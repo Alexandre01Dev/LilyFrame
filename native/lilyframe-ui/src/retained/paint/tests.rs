@@ -21107,6 +21107,59 @@ fn what_overflows_a_nested_spanner_goes_on_in_the_outer_columns() {
     );
 }
 
+/// A spanner of columns nested in another container's that avoids breaks inside it, or whose first piece is kept
+/// whole, goes to the next outer column when it does not fit the room left in this one, as Chromium 152 breaks before
+/// it (probed 2026-12-24: wptfix/probe/fx/p012.html, r012.html; WPT css-break `single-line-column-flex-fragmentation-012`
+/// in a block): in two columns 50 wide, 100 high, filled in turn, two of their own 25 wide, filled in turn, hold a block
+/// 50 wide and 160 high (80 high in each, the row before a spanner balanced) and a spanner 30 high; blocks 50 and 20
+/// high follow them. Avoiding breaks, or around a block that does, the spanner is in the second outer column, the
+/// nested columns in both; 20 high it stays; not avoiding them, it is broken, 20 and 10 high. Rects from the outer
+/// container's origin: the nested columns', the tall block's, the spanner's and the two blocks'.
+#[test]
+fn nested_spanners_that_avoid_breaks_go_whole_to_the_next_outer_column() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let spanner = |height: Option<f64>, flags: u32| {
+        let mut spanner = column_block(height);
+        spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL | flags, ..Multicol::default() });
+        spanner
+    };
+    let mut tall = column_block(Some(160.0));
+    tall.layout.width = Length::Points(50.0);
+    let mut avoiding = column_block(Some(30.0));
+    avoiding.multicol = Some(Multicol { flags: multicol_flags::AVOID_BREAK_INSIDE, ..Multicol::default() });
+    let lay_out = |spanner: Style, inside: Option<Style>| {
+        let (mut page, _) = document();
+        let mut operations = vec![
+            insert(None, root.clone()),
+            insert(Some(0), nest_columns(100.0, Some(100.0), true)),
+            insert(Some(1), nest_columns(50.0, None, true)),
+            insert(Some(2), tall.clone()),
+            insert(Some(2), spanner),
+        ];
+        operations.extend(inside.map(|inside| insert(Some(4), inside)));
+        operations.extend([insert(Some(1), column_block(Some(50.0))), insert(Some(1), column_block(Some(20.0)))]);
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        [rects[2], rects[3], rects[4], rects[rects.len() - 2], rects[rects.len() - 1]]
+    };
+    let avoid = multicol_flags::AVOID_BREAK_INSIDE;
+    let pushed = [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 75.0, 80.0), (50.0, 0.0, 50.0, 30.0), (50.0, 30.0, 50.0, 50.0), (50.0, 80.0, 50.0, 20.0)];
+    assert_eq!(lay_out(spanner(Some(30.0), avoid), None), pushed, "avoiding breaks");
+    assert_eq!(lay_out(spanner(None, 0), Some(avoiding)), pushed, "around a block that avoids them");
+    assert_eq!(
+        lay_out(spanner(Some(20.0), avoid), None),
+        [(0.0, 0.0, 50.0, 100.0), (0.0, 0.0, 75.0, 80.0), (0.0, 80.0, 50.0, 20.0), (50.0, 0.0, 50.0, 50.0), (50.0, 50.0, 50.0, 20.0)],
+        "fitting"
+    );
+    assert_eq!(
+        lay_out(spanner(Some(30.0), 0), None),
+        [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 75.0, 80.0), (0.0, 0.0, 100.0, 100.0), (50.0, 10.0, 50.0, 50.0), (50.0, 60.0, 50.0, 20.0)],
+        "broken"
+    );
+}
+
 /// Columns nested in another container's whose first piece does not fit the room left in the outer column go whole to
 /// the next one, as Chromium 152 breaks before them (probed 2026-12-23: wptfix/probe/nest/n3.html, n4.html, n5.html;
 /// WPT css-multicol `multicol-nested-008`, `-012`, `-022`): in two columns 100 high filled in turn, after a block 70

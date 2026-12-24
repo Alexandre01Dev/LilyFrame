@@ -3729,6 +3729,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 items[range.start].flags &= !multicol_flags::BREAK_BEFORE;
                 items[range.end - 1].flags &= !multicol_flags::BREAK_AFTER;
             }
+            // One that avoids breaks inside it, or whose first piece is kept whole, and does not fit the room left below
+            // what is before it: in the next outer column, as a block in columns would be (Chromium 152, probed:
+            // wptfix/probe/fx/r012.html: one 30 high, one 130 high and one around a block 30 high that avoids breaks,
+            // each 20 above an outer column's end; one 20 high stays, and one whose first line fits there).
+            let room_left = room_of(outer, first) - used;
+            let avoids = self.break_flags(laid.node) & multicol_flags::AVOID_BREAK_INSIDE != 0;
+            if used > 0.0
+                && let Some(piece) = items.get(range.start).filter(|_| !range.is_empty())
+                && (avoids && laid.height > room_left + 1e-9 || !piece.sliceable && piece.bottom() - single > room_left + 1e-9)
+            {
+                (outer, used) = (outer + 1, 0.0);
+            }
             // Its pieces in columns as high as the outer columns, from as far above its top as leaves the room there in
             // the first.
             let left = (room_of(outer, first) - used).max(0.0);
