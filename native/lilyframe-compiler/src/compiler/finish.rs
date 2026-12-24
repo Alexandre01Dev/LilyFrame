@@ -493,6 +493,11 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             | UiDisplay::TableColumn
             | UiDisplay::TableColumnGroup
     );
+    if track {
+        // Nor does overflow, whatever it computes to, nor paint containment's clip (Chromium 152, probed: a row `overflow:
+        // hidden` cuts nothing, one that scrolls has no scrollbar and goes on in the next column).
+        s.overflow = UiOverflow::Visible;
+    }
     if track && !is_root {
         // (Its font keeps the orientation its declared mode gave it, for its cells' `ch` too: Blink's FontBuilder has set
         // it before StyleAdjuster comes.)
@@ -564,6 +569,8 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // text-indent (document ABI 38), inherited: the core indents the first line of a block container's content by it.
     // It goes with the strut fields; a box sent without a font sends none (the host's document).
     s.text_indent = super::build::text_indent_of(c).unwrap_or(UiLength::Auto);
+    // word-spacing, with them as well: the tab stops of its lines are counted in its own spaces.
+    s.word_spacing = super::build::word_spacing_of(c).unwrap_or(0.0);
     // white-space, with the strut fields too: whether a line breaks between the boxes it holds (two pictures side by side).
     s.white_space = super::build::ui_white_space(&c.white_space);
     // unicode-bidi (document ABI 41): what an inline box opens for the bidi algorithm, in text_flags bits 4 to 6 with

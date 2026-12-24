@@ -46,8 +46,9 @@ const THINGS = [
   ['menu', 'Links', 'Liens', 'mp', 'links?|menu|navigation|liens?'],
   ['brand', 'Name', 'Nom', 'm', 'alder mill|name|brand|logo|nom|marque'],
   ['foot', 'Foot', 'Pied de page', 'm', 'foot(?:er)?(?: of the page)?|bottom|address|pied(?: de page)?|bas|adresse'],
+  ['page', 'Page', 'Page', 'f', 'whole page|page|site|background|everything|everywhere|texts|fond|tout|partout|textes'], // named with something else, it is only where that thing is
 ]
-const ALSO = { top: ['Top', 'Haut'], words: ['Words', 'Textes'], weight: ['Weights', 'Poids'], figure: ['Figure', 'Chiffre'], page: ['Page', 'Page'] }
+const ALSO = { top: ['Top', 'Haut'], words: ['Words', 'Textes'], weight: ['Weights', 'Poids'], figure: ['Figure', 'Chiffre'] }
 const GROUND = new Set(['action', 'hero', 'figures', 'foot', 'list', 'row']), LETTERS = s => s === 'action' || !GROUND.has(s) && s !== 'wheel' // what has a ground of its own, what is made of letters
 const SHORT = { title: 'Bread on Wednesday.', lead: 'We mill our own wheat and bake it.', action: 'Order', heading: 'This week' }
 const COLOURS = [['#2f6b4a', 'green', 'vert|verte|verts|vertes'], ['#24557f', 'blue', 'bleu|bleue|bleus|bleues'], ['#a8362a', 'red', 'rouge|rouge|rouges|rouges'], ['#f0a9b9', 'pink', 'rose|rose|roses|roses'], ['#d9752b', 'orange', 'orange|orange|orange|orange'], ['#5d4a86', 'purple', 'violet|violette|violets|violettes'], ['#6b4a32', 'brown', 'brun|brune|bruns|brunes'], ['wheat', 'yellow', 'jaune|jaune|jaunes|jaunes'], ['ink', 'black', 'noir|noire|noirs|noires'], ['paper', 'white', 'blanc|blanche|blancs|blanches'], ['flour', 'beige', 'beige|beige|beiges|beiges']]
@@ -56,16 +57,22 @@ const unit = v => v ? `${v}px` : '0', times = (v, k) => v.split(' ').map(x => /^
 /** A size made larger or smaller wherever it is set: for every device, and for phones when they have their own. */
 const scaled = (files, style, name, k, first) => ['', '@mobile'].flatMap(at => { const v = setting(files, style, name, false, at) ?? (at ? undefined : first); return v === undefined ? [] : [set(style, name, times(v, k), at)] })
 const mixed = (files, style, name, k) => { const c = colours(files, style)[name === 'background' ? 'ground' : 'text'], to = k > 0 ? 255 : 0; return '#' + [1, 3, 5].map(i => round(parseInt(c.slice(i, i + 2), 16) * (1 - abs(k)) + to * abs(k)).toString(16).padStart(2, '0')).join('') }
-const sized = k => (f, s) => s === 'wheel' ? [...scaled(f, s, 'width', k), ...scaled(f, s, 'height', k)] : s === 'action' ? [...scaled(f, s, 'font-size', k, '18px'), ...scaled(f, s, 'padding', k)] : GROUND.has(s) ? scaled(f, s, 'padding', k) : scaled(f, s, 'font-size', k, '18px')
-const roomy = k => (f, s) => s === 'menu' ? scaled(f, s, 'gap', k) : setting(f, s, 'padding') ? scaled(f, s, 'padding', k) : s === 'title' || s === 'lead' ? scaled(f, 'lead', 'margin', k) : []
-const shade = k => (f, s) => s === 'wheel' ? [] : GROUND.has(s) ? [set(s, 'background', mixed(f, s, 'background', k))] : [set(s, 'color', k < 0 && s === 'detail' ? 'ink' : mixed(f, s, 'color', k))]
+const styles = files => [...new Set(drawn(files).list.map(e => e.style).filter(Boolean))], everywhere = (files, name, k, first) => styles(files).flatMap(s => scaled(files, s, name, k, s === 'page' ? first : undefined)) // for the whole page: each size that is set, and the one the rest inherits
+const sized = k => (f, s) => s === 'page' ? everywhere(f, 'font-size', k, '18px') : s === 'wheel' ? [...scaled(f, s, 'width', k), ...scaled(f, s, 'height', k)] : s === 'action' ? [...scaled(f, s, 'font-size', k, '18px'), ...scaled(f, s, 'padding', k)] : GROUND.has(s) ? scaled(f, s, 'padding', k) : scaled(f, s, 'font-size', k, '18px')
+const roomy = k => (f, s) => s === 'page' ? everywhere(f, 'padding', k) : s === 'menu' ? scaled(f, s, 'gap', k) : setting(f, s, 'padding') ? scaled(f, s, 'padding', k) : s === 'title' || s === 'lead' ? scaled(f, 'lead', 'margin', k) : []
+const shade = k => (f, s) => s === 'wheel' || s === 'page' ? [] : GROUND.has(s) ? [set(s, 'background', mixed(f, s, 'background', k))] : [set(s, 'color', k < 0 && s === 'detail' ? 'ink' : mixed(f, s, 'color', k))]
 const letters = (name, value) => (f, s) => LETTERS(s) ? [set(s, name, value)] : []
-const centred = (f, s) => ['title', 'lead', 'action', 'hero'].includes(s) ? [set('words', 'align', 'center'), set('words', 'text-align', 'center')] : s === 'wheel' ? [] : [set(s === 'number' ? 'figures' : s, 'text-align', 'center')]
+const COLUMN = new Set(['title', 'lead', 'action', 'hero']), column = (align, text) => [set('words', 'align', align), set('words', 'text-align', text)] // the words of the band stand in one column
+const centred = (f, s) => COLUMN.has(s) ? column('center', 'center') : s === 'page' ? [...column('center', 'center'), set(s, 'text-align', 'center')] : s === 'wheel' ? [] : [set(s === 'number' ? 'figures' : s, 'text-align', 'center')]
+const aside = (order, align, text) => (f, s) => s === 'wheel' ? [set(s, 'order', order)] : COLUMN.has(s) ? column(align, text) : []
+const DAY = [theme('paper', '#ffffff'), theme('ink', '#1c1b18'), theme('dim', '#5b5850'), theme('flour', '#f3ede0')]
+/** A colour for a ground, or for its text. A black page is the evening, a white one the day: the whole theme follows. */
+const dyed = value => (f, s, text) => s === 'wheel' ? [] : s !== 'page' || text ? [set(s, GROUND.has(s) && !text ? 'background' : 'color', value)] : value === 'ink' ? [] : value === 'paper' ? DAY : [set(s, 'background', value)]
 // what can be wished: the words for it, how the panel says it, who does it, what it writes
 const WISHES = [
   ['smaller|small|tiny|reduce|shrink|(?:plus |tres )?petite?s?|reduire|reduis\\w*|rapetiss\\w*', 'smaller', 'plus petit|plus petite|plus petits|plus petites', 'layout', sized(.8)],
   ['larger|large|bigger|big|huge|enlarge|(?:plus |tres )?grande?s?|(?:plus |tres )?gros(?:se)?s?|agrandi\\w*', 'larger', 'plus grand|plus grande|plus grands|plus grandes', 'layout', sized(1.22)],
-  ['(?:more )?visible|stands? out|pop\\w*|(?:plus )?visibles?|en avant|ressort\\w*', 'more visible', 'plus visible|plus visible|plus visibles|plus visibles', 'layout', sized(1.4)],
+  ['(?:more )?visible|stands? out|pop\\w*|(?:can ?not|can t|don t|do not|hard to) (?:see|notice)|(?:plus )?visibles?|en avant|ressort\\w*|voi[ts] (?:pas|mal|a peine)', 'more visible', 'plus visible|plus visible|plus visibles|plus visibles', 'layout', sized(1.4)],
   ['shorter|short|brief\\w*|shorten|fewer words|simpler|simple|(?:plus )?courte?s?|raccourci\\w*|moins de mots', 'shorter', 'plus court|plus courte|plus courts|plus courtes', 'words', (f, s) => SHORT[s] ? [say(f, s, SHORT[s])] : []],
   ['squarer|square|sharp\\w*|(?:plus )?carree?s?|angles? droits?', 'square', 'carré|carrée|carrés|carrées', 'layout', (f, s) => GROUND.has(s) ? [set(s, 'radius', '0')] : []],
   ['round\\w*|soft\\w*|arrondi\\w*|(?:plus )?ronde?s?|(?:plus )?dou(?:x|ce)s?', 'rounder', 'plus rond|plus ronde|plus ronds|plus rondes', 'layout', (f, s) => GROUND.has(s) ? [set(s, 'radius', unit(min(40, (parseFloat(setting(f, s, 'radius')) || 0) + (s === 'action' ? 14 : 24))))] : []],
@@ -73,24 +80,25 @@ const WISHES = [
   ['thin\\w*|light weight|(?:plus )?fine?s?|(?:plus )?maigres?', 'thinner', 'plus fin|plus fine|plus fins|plus fines', 'words', letters('font-weight', '400')],
   ['italic\\w*|slanted|(?:en )?italiques?|penchee?s?', 'in italics', 'en italique|en italique|en italique|en italique', 'words', letters('font-style', 'italic')],
   ['upper ?case|capitals?|(?:en )?majuscules?|(?:en )?capitales?', 'in capitals', 'en capitales|en capitales|en capitales|en capitales', 'words', letters('text-transform', 'uppercase')],
-  ['cent(?:er|re)d?|(?:au )?centree?s?|(?:au )?milieu', 'centred', 'centré|centrée|centrés|centrées', 'layout', centred],
+  ['cent(?:er|re)[dz]?|centre[rz]|(?:au )?centree?s?|(?:au )?milieu', 'centred', 'centré|centrée|centrés|centrées', 'layout', centred],
   ['darker|dark|(?:plus )?foncee?s?|(?:plus )?sombres?', 'darker', 'plus foncé|plus foncée|plus foncés|plus foncées', 'contrast', shade(-.35)],
   ['lighter|light|paler|pale|bright\\w*|(?:plus )?claire?s?|eclairci\\w*', 'lighter', 'plus clair|plus claire|plus clairs|plus claires', 'contrast', shade(.35)],
   ['tight\\w*|compact|closer|denser|(?:plus )?serree?s?', 'tighter', 'plus serré|plus serrée|plus serrés|plus serrées', 'layout', roomy(.65)],
   ['(?:more )?(?:padding|room\\w*|air\\w*|space\\w*)|breathe|further apart|(?:plus )?aeree?s?|(?:plus )?ecartee?s?|respir\\w*|(?:plus )?(?:d.?espace|d.?air|de place)', 'with more room', 'plus aéré|plus aérée|plus aérés|plus aérées', 'layout', roomy(1.45)],
-  ['no|without|remove|delete|hide|drop|get rid of|sans|pas d[eu]?|enlev\\w*|retir\\w*|supprim\\w*|cach\\w*', 'gone', 'retiré|retirée|retirés|retirées', 'layout', (f, s) => [set(s, 'display', 'none')]],
-  ['(?:on|to) the left|left|(?:a )?gauche', 'on the left', 'à gauche|à gauche|à gauche|à gauche', 'layout', (f, s) => s === 'wheel' ? [set(s, 'order', '-1')] : []],
-  ['(?:on|to) the right|right|(?:a )?droite', 'on the right', 'à droite|à droite|à droite|à droite', 'layout', (f, s) => s === 'wheel' ? [set(s, 'order', '1')] : []],
-  ...COLOURS.map(([value, en, fr]) => [`${en}|${fr}`, en, fr, 'contrast', (f, s, text) => s === 'wheel' ? [] : [set(s, GROUND.has(s) && !text ? 'background' : 'color', value)]]),
+  ['no|without|remove|delete|hide|drop|get rid of|sans|pas d[eu]?|enlev\\w*|retir\\w*|supprim\\w*|cach\\w*', 'gone', 'retiré|retirée|retirés|retirées', 'layout', (f, s) => s === 'page' ? [] : [set(s, 'display', 'none')]],
+  ['(?:on|to) the left|left|(?:a )?gauche', 'on the left', 'à gauche|à gauche|à gauche|à gauche', 'layout', aside('-1', 'flex-start', null)],
+  ['(?:on|to) the right|right|(?:a )?droite', 'on the right', 'à droite|à droite|à droite|à droite', 'layout', aside(null, 'flex-end', 'right')],
+  ...COLOURS.map(([value, en, fr]) => [`${en}|${fr}`, en, fr, 'contrast', dyed(value)]),
+  ['colou?rs?|couleurs?', 'in another colour', 'd’une autre couleur|d’une autre couleur|d’une autre couleur|d’une autre couleur', 'contrast', (f, s, text) => dyed((s === 'page' ? ['flour', '#f0a9b9'] : ['#2f6b4a', '#24557f']).find(v => performAll(f, dyed(v)(f, s, text)) !== f))(f, s, text)], // the last one: only when no colour is named
 ]
 // "less bold", "too big": the opposite is meant, when there is one. "Not visible" and "not big enough" are complaints: the wish itself is meant.
 const LESS = 'less|too|moins|trop', NOT = 'not|not so|not as|not too|not in|no|without|pas|pas si|pas aussi|pas trop|pas d[eu]?|pas en|sans'
 const OPPOSITE = { larger: 'smaller', smaller: 'larger', 'more visible': 'smaller', bolder: 'thinner', thinner: 'bolder', rounder: 'square', square: 'rounder', darker: 'lighter', lighter: 'darker', tighter: 'with more room', 'with more room': 'tighter' }
 const whole = s => new RegExp(`(?<![a-z])(?:${s})(?![a-z])`, 'g'), plain = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’'`-]/g, ' ').replace(/\s+/g, ' ')
 const THING = THINGS.map(t => ({ style: t[0], en: t[1], fr: t[2], of: ['m', 'f', 'mp', 'fp'].indexOf(t[3]), re: whole(plain(t[4])) }))
-const WISH = WISHES.map(w => ({ re: whole(w[0]), less: whole(`(?:${w[1] === 'more visible' ? LESS : `${LESS}|${NOT}`}) (?:${w[0]})`), en: w[1], fr: w[2].split('|'), who: w[3], ops: w[4] }))
-const PHONE = 'phones?|mobiles?|smartphones?|telephones?|portables?', COMPUTER = 'computers?|desktops?|laptops?|ordinateurs?', LETTER = 'text|words|letters|texte|mots|lettres|ecriture', has = (s, words) => whole(words).test(s)
-const KEEP = "do not|don t|never|keep|leave|gard\\w*|laiss\\w*|ne? (?!est|sont)\\w+ pas" // "leave the wheel": nothing is asked of it
+const WISH = WISHES.map(w => ({ is: w[0], re: whole(w[0]), less: whole(`(?:${w[1] === 'more visible' ? LESS : `${LESS}|${NOT}`}) (?:${w[0]})`), en: w[1], fr: w[2].split('|'), who: w[3], ops: w[4] }))
+const PHONE = 'phones?|mobiles?|smartphones?|telephones?|portables?', COMPUTER = 'computers?|desktops?|laptops?|ordinateurs?', LETTER = 'texts?|words|letters|textes?|mots|lettres|ecriture', has = (s, words) => whole(words).test(s)
+const KEEP = "(?:do not|don t)(?! see| notice)|never|keep|leave|gard\\w*|laiss\\w*|ne? (?!est|sont|voi)\\w+ pas" // "leave the wheel": nothing is asked of it
 const SMALL = new Set('the a an my your this that these those also too as well both make put on in for is are it i want would like le la les l un une des de du d mon ma mes ce cette ces aussi tous toutes sur dans pour est sont mets mettez je veux voudrais'.split(' '))
 export const nameOf = (style, lang) => THING.find(t => t.style === style)?.[lang] ?? ALSO[style]?.[lang === 'fr' ? 1 : 0] ?? style
 
@@ -102,20 +110,25 @@ function things(clause) {
 }
 /** One clause: what it is about, what it wishes, on which device. `bare`: it names things and says nothing more. */
 function read([text, link]) {
-  let { about, rest } = things(text); const wishes = [], letters = has(text, LETTER) && about.some(t => GROUND.has(t.style)) // "the text of the button"
+  let { about, rest } = things(text); if (about.length > 1) about = about.filter(t => t.style !== 'page'); const wishes = [], letters = has(text, LETTER) && about.some(t => GROUND.has(t.style) || t.style === 'page') // "the text of the button"
   const where = has(rest, PHONE) ? '@mobile' : has(rest, COMPUTER) ? '@desktop' : '', take = re => { const found = re.test(rest); re.lastIndex = 0; rest = rest.replace(re, ' '); return found }
   if (letters) about = about.filter(t => t.style !== 'lead')
-  if (!take(whole(KEEP))) { if (!has(text, 'enough|assez')) for (const w of WISH) if (take(w.less)) wishes.push(WISH.find(x => x.en === OPPOSITE[w.en])); for (const w of WISH) if (take(w.re)) wishes.push(w) } else rest = 'kept'
+  if (!take(whole(KEEP))) { if (!has(text, 'enough|assez')) for (const w of WISH) if (take(w.less)) wishes.push(WISH.find(x => x.en === OPPOSITE[w.en])); for (const w of WISH) if ((w !== WISH.at(-1) || !wishes.length) && take(w.re)) wishes.push(w) } else rest = 'kept'
   return { about, wishes: wishes.filter(Boolean), where, letters, tied: / (?:and|et) /.test(link), bare: rest.replace(whole(`${PHONE}|${COMPUTER}`), ' ').split(' ').every(w => !w || SMALL.has(w)) }
+}
+/** "Change the title to Fresh bread": what follows is the new text, unless it is itself a wish ("to green", "en gras"). */
+function newWords(sentence) {
+  const m = /^\s*(?:please |can you |could you )?(?:change|replace|rename|rewrite|set|make|let|remplace\w*|renomme\w*|r[ée][ée]cri\w*|mets|mettez|[ée]cri\w*)\s(.+?)\s(?:to|into|with|by|say|says|par|en|dise)\s+(?!(?:some\w*|any\w*|an?|the|une?|quelque|le|la|les|be)\b)(.{2,90}?)\s*$/i.exec(sentence); if (!m) return null
+  const tail = plain(` ${m[2]} `); return things(plain(` ${m[1]} `)).about.length === 1 && !WISH.some(w => has(tail, w.is)) && !has(tail, `${PHONE}|${COMPUTER}`) ? [m[2], m[2]] : null
 }
 /** Reads a sentence: every "thing + wish" it holds becomes a piece. `chosen`: the style the visitor has selected, if any. */
 export function understand(sentence, files, chosen) {
-  const quoted = /["“«]\s*([^"”»]{1,90}?)\s*["”»]/.exec(sentence), all = plain(` ${quoted ? sentence.replace(quoted[0], ' ') : sentence} `), ready = id => ({ pieces: useful(files, PREPARED.find(p => p.id === id).pieces(files)), prepared: id })
+  const quoted = /["“«]\s*([^"”»]{1,90}?)\s*["”»]/.exec(sentence) ?? newWords(sentence), all = plain(` ${quoted ? sentence.replace(quoted[0], ' ') : sentence} `), ready = id => ({ pieces: useful(files, PREPARED.find(p => p.id === id).pieces(files)), prepared: id })
   const same = PREPARED.find(p => Object.values(p.words).some(w => plain(w).trim() === all.trim())); if (same) return ready(same.id)
   const pieces = [], choice = chosen ? THING.filter(t => t.style === chosen) : []; let named = null, now = files, already = false, wished = false
   const add = (who, t, en, fr, ops, more) => { if (performAll(now, ops) === now) { already ||= ops.length > 0; return } now = performAll(now, ops); pieces.push(piece(who, { en: `${t.en} ${en}`, fr: `${t.fr} ${fr}` }, ops, { style: t.style, ...more })) }
   if (quoted) { // words between quotes are the new words of the thing named
-    const t = things(all).about.concat(choice).find(t => LETTERS(t.style) && wordsOf(files, t.style)); if (t) add('words', t, 'rewritten', ['réécrit', 'réécrite'][t.of] ?? 'réécrits', [say(files, t.style, quoted[1])])
+    const t = things(all).about.concat(choice).find(t => LETTERS(t.style) && wordsOf(files, t.style)); if (t) add('words', t, 'rewritten', ['réécrit', 'réécrite'][t.of] ?? 'réécrits', [say(files, t.style, /\.$/.test(wordsOf(files, t.style)) ? quoted[1] : quoted[1].replace(/\.$/, ''))]) // the full stop of a request is not a word for a button
   } else {
     const cut = all.split(/([,.;:!?]| and | et | then | puis | but | mais )/), list = cut.filter((_, i) => i % 2 === 0).map((text, i) => read([` ${text} `, cut[2 * i - 1] ?? ''])).filter(c => c.about.length || c.wishes.length || c.where)
     const everywhere = list.find(c => !c.about.length && !c.wishes.length)?.where ?? '' // "on the phone, a larger title"
@@ -128,29 +141,35 @@ export function understand(sentence, files, chosen) {
       for (const t of of) for (const w of asks) {
         let ops = w.ops(now, t.style, letters); if (at) ops = ops.filter(o => o.kind !== 'text') // the words are the same on every device
         ops = at === '@mobile' ? [...new Map(ops.map(o => [o.name, { ...o, at }])).values()] : at ? ops.filter(o => !o.at).map(o => ({ ...o, at })) : ops
-        add(w.who, letters ? { ...t, en: `${t.en} text`, fr: `${t.fr}, texte`, of: 0 } : t, w.en, w.fr[letters ? 0 : t.of], ops, { phone: at === '@mobile', ...(ops.some(o => o.name === 'color') ? { reads: t.style } : {}) })
+        const of = !letters ? t : t.style === 'page' ? { ...t, en: 'Texts', fr: 'Textes', of: 2 } : { ...t, en: `${t.en} text`, fr: `${t.fr}, texte`, of: 0 }; add(w.who, of, w.en, w.fr[of.of], ops, { phone: at === '@mobile', ...(t.style === 'page' ? { on: ['page'] } : {}), ...(ops.some(o => o.name === 'color') ? { reads: t.style } : {}) })
       }
     }
   }
-  if (!pieces.length && !already && !named) { // no thing of the page was named: perhaps one of the three
-    if (has(all, 'evening|night|dark\\w*|soir\\w*|nuit|sombres?')) return ready('evening')
-    if (has(all, `${PHONE}|thumbs?|fingers?|pouces?|doigts?|touch`)) return ready('thumb')
+  const general = !named || named.every(t => t.style === 'page')
+  if (!pieces.length && !already && general) { // nothing smaller than the page was named: perhaps one of the three
+    if (has(all, 'evening|night|dark\\w*|black|soir\\w*|nuit|sombres?|noire?s?|foncee?s?')) return ready('evening')
+    if (has(all, `${PHONE}|thumbs?|fingers?|pouces?|doigts?|touch|responsive`)) return ready('thumb')
+    if (has(all, 'contraste?s?|accessib\\w*|readab\\w*|legib\\w*|lisib\\w*')) { const p = useful(files, [piece('contrast', { en: 'Details darker', fr: 'Détails plus foncés' }, [set('detail', 'color', 'ink')], { reads: 'detail' })]); return { pieces: p, already: !p.length } }
     if (has(all, 'simpl\\w*|shorter|clearer|plus court\\w*|top|haut')) return ready('simpler')
   }
-  return { pieces: [...pieces, ...readable(files, now, pieces)], already, which: wished && !named && !choice.length }
+  return { pieces: [...pieces, ...readable(files, now, pieces)], already, which: wished && general && !choice.length }
 }
-/** After a change of colours, the texts that can no longer be read: whoever watches the contrast proposes a cure. */
+/** After a change of colours, the texts that can no longer be read: whoever watches the contrast proposes a cure, in one piece. */
 function readable(before, after, pieces) {
   if (!pieces.some(p => p.ops.some(o => o.name === 'color' || o.name === 'background'))) return []
-  const T = tokens(after), out = new Map()
-  for (const e of drawn(after).list) {
-    if (!e.style || !e.kids.some(k => typeof k === 'string') || out.has(e.style)) continue
-    const lost = [false, true].filter(phone => contrast(after, e.style, phone) < 4.5 && contrast(before, e.style, phone) >= 4.5); if (!lost.length) continue // on the computer, on the phone
-    let owner = e; while (owner.up?.style && !lost.some(phone => setting(after, owner.style, 'color', phone) || setting(after, owner.style, 'background', phone))) owner = owner.up
-    if (pieces.some(p => p.ops.some(o => o.style === owner.style && o.name === 'color'))) continue // this very colour was asked for
-    const best = lost.map(phone => { const { ground } = colours(after, e.style, phone); return ratio(T.paper, ground) > ratio(T.ink, ground) ? 'paper' : 'ink' }), same = lost.length === 2 && best[0] === best[1]
-    const ops = same ? [set(owner.style, 'color', best[0])] : lost.map((phone, i) => set(owner.style, 'color', best[i], phone ? '@mobile' : '@desktop'))
-    out.set(owner.style, piece('contrast', { en: 'Text readable again', fr: 'Texte de nouveau lisible' }, ops, { reads: e.style }))
+  const asked = new Set(pieces.flatMap(p => p.ops).filter(o => o.name === 'color').map(o => o.style)), cure = []; let reads = null
+  for (let turn = 0; turn < 4; turn++) { // a cure is inherited: it can spoil a text further in, which is then cured in its turn
+    const T = tokens(after), ops = []
+    for (const e of drawn(after).list) {
+      if (!e.style || !e.kids.some(k => typeof k === 'string')) continue
+      const lost = [false, true].filter(phone => contrast(after, e.style, phone) < 4.5 && contrast(before, e.style, phone) >= 4.5); if (!lost.length) continue // on the computer, on the phone
+      let owner = e; while (owner.up?.style && !lost.some(phone => setting(after, owner.style, 'color', phone) || setting(after, owner.style, 'background', phone))) owner = owner.up
+      if (asked.has(owner.style) || ops.some(o => o.style === owner.style)) continue // this very colour was asked for, or it is being cured
+      const best = lost.map(phone => { const { ground } = colours(after, e.style, phone); return ratio(T.paper, ground) > ratio(T.ink, ground) ? 'paper' : 'ink' }), same = lost.length === 2 && best[0] === best[1]
+      ops.push(...(same ? [set(owner.style, 'color', best[0])] : lost.map((phone, i) => set(owner.style, 'color', best[i], phone ? '@mobile' : '@desktop')))); reads ??= e.style
+    }
+    if (!ops.length) break; cure.push(...ops); after = performAll(after, ops)
   }
-  return [...out.values()]
+  const owners = new Set(cure.map(o => o.style)), many = owners.size > 1
+  return cure.length ? [piece('contrast', many ? { en: 'Texts readable again', fr: 'Textes de nouveau lisibles' } : { en: 'Text readable again', fr: 'Texte de nouveau lisible' }, cure, { reads, ...(owners.has('page') ? { on: ['page'] } : {}) })] : []
 }

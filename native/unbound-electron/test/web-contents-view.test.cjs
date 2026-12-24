@@ -544,6 +544,27 @@ test('a view’s page runs in a page host of its own for its contents’ whole l
   assert.equal(out.windowNow, true);
 });
 
+test('a window is told which of its views are of one session, a private one’s a session apart', { skip: remoteOnly }, async () => {
+  const out = await withFakeFrogLight(`${TWO_PAGES}
+    const win = new BrowserWindow({ width: 600, height: 400, show: false });
+    const ids = [];
+    for (const partition of [undefined, undefined, 'private-1']) {
+      const v = new WebContentsView({ webPreferences: partition ? { partition } : {} });
+      win.contentView.addChildView(v);
+      v.setBounds({ x: 0, y: 0, width: 300, height: 400 });
+      await v.webContents.loadFile(path.join(dir, 'a.html'));
+      ids.push(v.webContents._win.id);
+    }
+    const told = (id) => log().find((l) => l.kind === 'command' && l.cmd.op === 'viewRemote' && l.cmd.id === id);
+    for (const id of ids) await until((l) => l.kind === 'command' && l.cmd.op === 'viewRemote' && l.cmd.id === id, 'view ' + id + ' shown');
+    return { sessions: ids.map((id) => told(id).cmd.session) };`, { views: 'remote' });
+  assert.equal(out.error, undefined, out.error);
+  const [a, b, apart] = out.sessions;
+  assert.ok(Number.isInteger(a) && a > 0, `a number: ${out.sessions}`);
+  assert.equal(b, a, 'two tabs of one profile');
+  assert.ok(Number.isInteger(apart) && apart !== a, 'a private window’s');
+});
+
 test('a window that cannot show page hosts (view-remote-failed) draws its views’ pages itself, as off macOS', { skip: remoteOnly }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const win = new BrowserWindow({ width: 600, height: 400, show: false });

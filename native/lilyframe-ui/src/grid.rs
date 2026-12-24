@@ -48,7 +48,7 @@ pub enum Breadth {
 }
 
 impl Breadth {
-    fn fixed(self) -> bool {
+    pub(crate) fn fixed(self) -> bool {
         matches!(self, Breadth::Length(_) | Breadth::Percent(_) | Breadth::Math(_))
     }
 }

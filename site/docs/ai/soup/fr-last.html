@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>La soupe de samedi</title>
+<style>
+  body { margin: 0; padding: 32px; background: #F5D362; color: #1D2B53;
+         font: 17px/1.45 system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: 210px 1fr; gap: 36px;
+         max-width: 700px; }
+  h1 { margin: 0 0 4px; font-size: 30px; line-height: 1.15; }
+  p { margin: 0; }
+  .pot { position: relative; height: 190px; border: 9px solid #1D2B53;
+         border-top-width: 0; border-radius: 0 0 52px 52px;
+         background: #B3264F; }
+  .pot::before { content: ""; position: absolute; z-index: -1; top: 34px;
+                 left: -26px; right: -26px; height: 16px;
+                 border-radius: 8px; background: #1D2B53; }
+  #empty { background: #FBE8A6; transition: height 0.4s; }
+  #left { margin: 16px 0; font-size: 22px; font-weight: 600; }
+  form { display: flex; align-items: flex-end; gap: 10px; }
+  label { display: block; font-size: 14px; }
+  input { width: 170px; height: 42px; box-sizing: border-box; padding: 0 12px;
+          border: 1px solid #A98B22; border-radius: 8px; background: #FFF8DF;
+          color: inherit; font: inherit; }
+  #bowls { width: 64px; }
+  button { height: 42px; padding: 0 16px; border: 0; border-radius: 8px;
+           background: #1D2B53; color: #FFF8DF; font: inherit;
+           font-weight: 600; white-space: nowrap; }
+  ul { margin: 18px 0 0; padding: 0; list-style: none; }
+  li { padding: 6px 0; border-top: 1px solid #D9B63C; }
+  @media (max-width: 560px) {
+    main { grid-template-columns: 1fr; gap: 24px; }
+    .pot { height: 130px; }
+    form { flex-wrap: wrap; }
+  }
+</style>
+<main>
+  <div class="pot"><div id="empty"></div></div>
+  <div>
+    <h1>La soupe de samedi</h1>
+    <p>Samedi 26 décembre, 13 h 30, au hangar.</p>
+    <p id="left" aria-live="polite"></p>
+    <form>
+      <div><label for="who">Votre nom</label>
+        <input id="who" autocomplete="off"></div>
+      <div><label for="bowls">Bols</label>
+        <input id="bowls" autocomplete="off" inputmode="numeric"></div>
+      <button>Je viens</button>
+    </form>
+    <ul><li>Nour, 2</li><li>Basile, 4</li><li>Inès, 1</li></ul>
+  </div>
+</main>
+<script>
+  const pot = 40, find = name => document.querySelector(name);
+  let taken = 7;
+
+  function show(words) {
+    const left = pot - taken;
+    find('#left').textContent = words ?? 'Il reste ' + left + ' bols';
+    find('#empty').style.height = 100 * taken / pot + '%';
+  }
+
+  find('form').addEventListener('submit', event => {
+    event.preventDefault();
+    const who = find('#who').value, bowls = Number(find('#bowls').value);
+    if (!who || !(bowls > 0)) return;
+    if (bowls > pot - taken) return show(`Il ne reste que ${pot - taken} bols`);
+    taken = taken + bowls;
+    const line = document.createElement('li');
+    line.textContent = who + ', ' + bowls;
+    find('ul').append(line);
+    show();
+  });
+  show();
+</script>
+</html>

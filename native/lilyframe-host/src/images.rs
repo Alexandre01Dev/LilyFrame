@@ -377,7 +377,7 @@ pub fn put_image_bytes(address: &str) -> Option<Arc<Cold>> {
 /// Resolves a live-page image source beyond the site's own folder: a cached remote/blob image (`put_web_image`) or a
 /// `file:` URL inside `GRANTED_IMAGE_ROOTS`.
 pub fn resolve_live_image(src: &str) -> Option<String> {
-    let trimmed = src.trim();
+    let trimmed = lilyframe_compiler::site::image_asked(src).1.trim();
     if has_web_image(trimmed) {
         return Some(trimmed.to_owned());
     }
@@ -388,7 +388,7 @@ pub fn resolve_live_image(src: &str) -> Option<String> {
 
 /// Natural size for a live-page image source resolved via `resolve_live_image`.
 pub fn live_image_size(src: &str) -> Option<(f64, f64)> {
-    let trimmed = src.trim();
+    let trimmed = lilyframe_compiler::site::image_asked(src).1.trim();
     if let Some((w, h)) = web_image_size(trimmed) {
         return Some((w as f64, h as f64));
     }
@@ -584,8 +584,9 @@ pub struct ImageStore {
     /// drawn, and let go once uploaded.
     rasters: RefCell<AddressMap<Option<(u32, u32)>>>,
     /// The raster images being decoded on a worker, by address (when it started), those waiting for a worker, and those
-    /// that failed (not decoded, too slow, past the page's budgets): not asked for again.
-    decoding: AddressMap<(std::sync::mpsc::Receiver<Option<Decoded>>, std::time::Instant)>,
+    /// that failed (not decoded, too slow, past the page's budgets): not asked for again. With the frame that last asked
+    /// for it (`UNASKED`).
+    decoding: AddressMap<(std::sync::mpsc::Receiver<Option<Decoded>>, std::time::Instant, u64)>,
     queued: AddressSet,
     refused: AddressSet,
     /// The page's budgets (the audit of site-images, E1): the pixels its raster images' textures hold, and all those
@@ -594,6 +595,9 @@ pub struct ImageStore {
     pub raster_decoded_pixels: u64,
     /// `PAGE_TEXTURE_PIXELS` (less, in a test).
     pub most_raster_pixels: u64,
+    /// What is asked for is not in the window yet, but about to be (`Host::pictures_ahead`): it is given the room and the
+    /// decoders the pictures seen leave, and gives them back as soon as one needs them.
+    pub ahead: bool,
     /// Where each address asked so far may be read from (`raster_address`'s answer, None: nowhere), found once: the
     /// file system is asked for an address never seen only, not at every draw (É1 of the check of 61935a0: two
     /// canonicalize a draw, 0.3 ms: a file named 10,000 times took 5.3 s a frame for ever). `address_checks` counts
@@ -741,6 +745,15 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
 /// without asking (`pending`), but a page's own motion may take many that draw nothing else.
 const ASKED_WITHIN: u64 = 600;
 
+/// How many frames a raster image decoded, or being decoded, waits to be asked for again: one begun ahead of a scroll that
+/// turned back, or gone by before it was ready, is asked for by no frame, and its pixels were kept as long as the page.
+/// (Looked at as another is begun: what is held is what was begun in that many frames.)
+const UNASKED: u64 = 12;
+
+/// How many frames before this one a texture made ready ahead counts as drawn: before those of the last frame, which are
+/// seen, for it gives its place to them; after those scrolled past, which give theirs first.
+const AHEAD_DRAWN: u64 = 2;
+
 /// A size not asked for in this long starts settling again when it is (a window dragged back to a size it had).
 const SETTLE_GAP: std::time::Duration = std::time::Duration::from_millis(400);
 
@@ -841,6 +854,7 @@ impl ImageStore {
             refused: AddressSet::default(),
             raster_texture_pixels: 0,
             most_raster_pixels: PAGE_TEXTURE_PIXELS,
+            ahead: false,
             raster_decoded_pixels: 0,
             addresses: RefCell::new(SharedMap::default()),
             address_checks: std::cell::Cell::new(0),
@@ -897,9 +911,10 @@ impl ImageStore {
         }
         // (A raster image's sizes are let go by when each was drawn last.)
         if let Some(of) = of {
+            let (of, drawn) = (of.clone(), self.drawn_now());
             self.clock += 1;
-            if let Some(v) = self.variants.get_mut(&**of).and_then(|all| all.iter_mut().find(|v| v.texture == texture)) {
-                (v.used, v.frame) = (self.clock, self.frame);
+            if let Some(v) = self.variants.get_mut(&*of).and_then(|all| all.iter_mut().find(|v| v.texture == texture)) {
+                (v.used, v.frame) = (self.clock, v.frame.max(drawn));
             }
         }
         true
@@ -983,6 +998,27 @@ impl ImageStore {
             }
         }
         (textures, freed)
+    }
+
+    /// The frame a raster image's texture asked for now counts as drawn in (`AHEAD_DRAWN`).
+    fn drawn_now(&self) -> u64 {
+        if self.ahead { self.frame.saturating_sub(AHEAD_DRAWN) } else { self.frame }
+    }
+
+    /// Whether a picture not seen yet may be decoded: beside those that are, and those on their way, in what the page's
+    /// textures may hold once the ones scrolled past have given their place; and while the page may still decode again
+    /// what it lets go.
+    fn room_ahead(&mut self, pixels: u64) -> bool {
+        if self.raster_decoded_pixels > PAGE_DECODED_PIXELS / 2 {
+            return false;
+        }
+        let coming: u64 = self.decoding.keys().filter_map(|k| self.raster_size(k)).map(|(w, h)| u64::from(w) * u64::from(h)).sum();
+        let over = (self.raster_texture_pixels + coming + pixels).saturating_sub(self.most_raster_pixels);
+        if over > 0 {
+            let (gone, _) = self.release_rasters(over * 4, self.frame.saturating_sub(AHEAD_DRAWN + 1));
+            self.dropped.extend(gone);
+        }
+        self.raster_texture_pixels + coming + pixels <= self.most_raster_pixels
     }
 
     /// Whether a raster image's file can still be read.
@@ -1402,7 +1438,8 @@ impl ImageStore {
         if self.refused.contains(address) {
             return None;
         }
-        if let Some((receiver, started)) = self.decoding.get(address) {
+        if let Some((receiver, started, asked)) = self.decoding.get_mut(address) {
+            *asked = self.frame;
             let decoded = match receiver.try_recv() {
                 Ok(decoded) => decoded,
                 Err(std::sync::mpsc::TryRecvError::Empty) if started.elapsed() <= self.decode_time => return None,
@@ -1432,8 +1469,14 @@ impl ImageStore {
             self.refused.insert(address.to_owned());
             return None;
         }
+        let frame = self.frame;
+        self.decoding.retain(|_, (_, _, asked)| *asked + UNASKED >= frame);
         // A worker's place, taken here and given back by the worker when it ends.
         let taken = DECODING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < DECODES_AT_ONCE).then_some(n + 1)).is_ok();
+        if !taken && self.ahead {
+            // (Asked for again by the next frame that still comes to it: nothing waits for it.)
+            return None;
+        }
         if !taken {
             trace_image!("queued", address, "{}: waiting for a decoder ({} decoding in the process)", traced(address), DECODING.load(Ordering::SeqCst));
             self.queued.insert(address.to_owned());
@@ -1499,7 +1542,7 @@ impl ImageStore {
             return None;
         }
         self.raster_decoded_pixels += pixels;
-        self.decoding.insert(address.to_owned(), (receive, std::time::Instant::now()));
+        self.decoding.insert(address.to_owned(), (receive, std::time::Instant::now(), self.frame));
         None
     }
 
@@ -1659,6 +1702,10 @@ impl ImageStore {
         };
         let upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32 = &mut changed;
         let suffix = suffix.as_str();
+        // (Ahead of a scroll, a file's pixels alone are got ready: the others are drawn by this thread as they come.)
+        if self.ahead && (self.images.contains_key(key) || lilyframe_compiler::gradient::is_gradient(key) || self.raster_address(key).is_none()) {
+            return None;
+        }
         if !self.images.contains_key(key) {
             if lilyframe_compiler::gradient::is_gradient(key) {
                 return self.gradient_image(key, upload, suffix);
@@ -1750,13 +1797,17 @@ impl ImageStore {
         let upload_key = cache_key.clone();
         cache_key.push_str(suffix);
         if let Some(t) = self.uploaded.get(&cache_key).copied() {
+            let drawn = self.drawn_now();
             if let Some(v) = self.variants.get_mut(key).and_then(|all| all.iter_mut().find(|v| v.key == cache_key)) {
-                (v.used, v.frame) = (self.clock, self.frame);
+                (v.used, v.frame) = (self.clock, v.frame.max(drawn));
             }
             if self.animations.contains_key(key) {
                 return Some(self.animate(key, &cache_key, &upload_key, t, rounded, upload));
             }
             return Some(t);
+        }
+        if self.ahead && !self.decoding.contains_key(key) && !self.room_ahead(u64::from(tw) * u64::from(th)) {
+            return None;
         }
         // When this texture was first asked for: those of the image not drawn since are no longer shown.
         let asked = *self.asked.entry(cache_key.clone()).or_insert(self.clock);
@@ -1815,10 +1866,16 @@ impl ImageStore {
         // yet.)
         let over = (self.raster_texture_pixels + pixels).saturating_sub(self.most_raster_pixels);
         if over > 0 {
-            let (gone, _) = self.release_rasters(over * 4, self.frame.saturating_sub(1));
+            // (One not seen yet takes the place of those scrolled past alone.)
+            let since = if self.ahead { AHEAD_DRAWN + 1 } else { 1 };
+            let (gone, _) = self.release_rasters(over * 4, self.frame.saturating_sub(since));
             self.dropped.extend(gone);
         }
         if self.raster_texture_pixels + pixels > self.most_raster_pixels {
+            if self.ahead {
+                // (Not refused: it is asked for again as it comes into view.)
+                return None;
+            }
             trace_image!("textures", key, "{}: refused, the page's textures hold {} pixels, all on screen or not to be read again", traced(key), self.raster_texture_pixels);
             self.refused.insert(key.to_owned());
             return None;
@@ -1835,7 +1892,8 @@ impl ImageStore {
         if texture != 0 {
             self.count_upload(texture, rgba.len());
             self.raster_texture_pixels += pixels;
-            self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: self.frame, texture });
+            let drawn = self.drawn_now();
+            self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: drawn, texture });
             let of = self.shared(key);
             self.made.insert(texture, (self.uploads, Some(of)));
         }
@@ -2087,6 +2145,11 @@ impl ImageStore {
     pub fn pending_count(&self) -> usize {
         let settling = self.settling.values().filter(|(_, last)| last.elapsed() < SETTLE_GAP).count();
         self.rendering.len() + settling + self.decoding.len() + self.queued.len()
+    }
+
+    /// How many raster images are being decoded, or decoded and not drawn yet.
+    pub fn decodes_held(&self) -> usize {
+        self.decoding.len()
     }
 
     /// Lets go of a raster (a sized SVG's or gradient's key) and its rounded variants (their keys are its own and a
@@ -2453,7 +2516,7 @@ mod tests {
         use super::{answered_image_key, file_image_size, has_web_image, keep_answered_image, web_image_bytes};
         let key = |url: &str, opaque: bool| answered_image_key(url, !opaque, "https://page.test");
         // (A GIF's head says its size.)
-        let gif = [&b"GIF89a"[..], &[5, 0, 7, 0, 0, 0, 0, 0x3B]].concat();
+        let gif = [&b"GIF89a"[..], &[5, 0, 7, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 5, 0, 7, 0]].concat();
         let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'></svg>".to_vec();
         let dir = std::env::temp_dir().join(format!("lfh-answered-image-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2486,7 +2549,7 @@ mod tests {
     #[test]
     fn answers_of_one_written_address_keep_their_own_bytes() {
         use super::{answered_image_key as key, keep_answered_image, web_image_bytes, web_image_size};
-        let gif = |w: u8| [&b"GIF89a"[..], &[w, 0, 7, 0, 0, 0, 0, 0x3B]].concat();
+        let gif = |w: u8| [&b"GIF89a"[..], &[w, 0, 7, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, w, 0, 7, 0]].concat();
         let (cors, opaque) = (key("https://a.twice.test/x.gif", true, "https://p.test"), key("https://b.twice.test/x.gif", false, "https://p.test"));
         assert!(keep_answered_image(Some("twice/x.gif"), &cors, gif(1), false, false).is_ok() && keep_answered_image(Some("twice/x.gif"), &opaque, gif(2), true, false).is_ok());
         assert_eq!(web_image_size("twice/x.gif"), Some((2, 7)));

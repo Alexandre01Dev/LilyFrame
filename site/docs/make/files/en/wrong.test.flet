@@ -1,0 +1,17 @@
+test("too many") {
+    page.locator("input").click();
+}
+
+test("a class") {
+    expect(page.locator(".pot")).toBeVisible();
+}
+
+test("a check that does not exist") {
+    expect(page.locator("#left")).toHaveClass("big");
+}
+
+test("a variable") {
+    const left = page.locator("#left");
+    expect(left).toHaveText("33 bowls left");
+    expect(left).not.toContainText("30");
+}

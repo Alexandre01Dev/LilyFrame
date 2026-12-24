@@ -24,24 +24,24 @@
  "tests": [
   {
    "name": "It waits at five minutes",
-   "ms": 11
+   "ms": 3
   },
   {
    "name": "Start hoists the class flag",
-   "ms": 133
+   "ms": 474
   },
   {
    "name": "At four minutes, the Blue Peter goes up",
-   "ms": 690
+   "ms": 560
   },
   {
    "name": "At one minute, it comes down",
-   "ms": 325
+   "ms": 435
   },
   {
    "name": "At zero, the race is on",
-   "ms": 4491
+   "ms": 3832
   }
  ],
- "end": "5 passed, 0 failed, 5 in all, 5652 ms"
+ "end": "5 passed, 0 failed, 5 in all, 5316 ms"
 }

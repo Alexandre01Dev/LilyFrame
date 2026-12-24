@@ -15,7 +15,7 @@ export { strings }
 
 const { max, min, abs } = Math, NAMES = ['home.fletx', 'shared.fletx', 'site.moss'], GLIDE = 300, BAR = 62 // how long a change of size takes; the height of the site's bar
 const icon = d => `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`
-const UNDO = icon('M5.5 3L2.5 6l3 3M3 6h6.5a3.5 3.5 0 0 1 0 7H7'), REDO = icon('M10.5 3l3 3-3 3M13 6H6.5a3.5 3.5 0 0 0 0 7H9'), CHECK = icon('M3 8.4l3.2 3.2L13 4.6')
+const UNDO = icon('M5.5 3L2.5 6l3 3M3 6h6.5a3.5 3.5 0 0 1 0 7H7'), REDO = icon('M10.5 3l3 3-3 3M13 6H6.5a3.5 3.5 0 0 0 0 7H9'), CHECK = icon('M3 8.4l3.2 3.2L13 4.6'), DOWN = icon('M8 3.2v9.4M4.2 8.9L8 12.7l3.8-3.8')
 const DROP = '<svg class="drop" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.2C10.6 4.4 13 7 13 10A5 5 0 0 1 3 10C3 7 5.4 4.4 8 1.2Z"/></svg>'
 
 const skeleton = t => `
@@ -24,7 +24,7 @@ const skeleton = t => `
   <div class="canvas">
     <p class="caption desk"><b>${t.desk}</b> 1200</p><p class="caption phone"><b>${t.phone}</b> 390</p>
     <div class="which" role="group"><button type="button" data-view="phone"><b>${t.phone}</b> 390</button><button type="button" data-view="desk"><b>${t.desk}</b> 1200</button></div>
-    ${['desk', 'phone'].map(f => `<div class="frame ${f}" tabindex="0" role="group" aria-label="${fill(t.page, t[f].toLowerCase())}"><div class="sheet"></div><div class="marks"></div></div>`).join('')}
+    ${['desk', 'phone'].map(f => `<div class="frame ${f}" tabindex="0" role="group" aria-label="${fill(t.page, t[f].toLowerCase())}"><div class="sheet"></div><div class="marks"></div><button type="button" class="rest" hidden>${DOWN}</button></div>`).join('')}
     <div class="agents" aria-hidden="true"></div>
   </div>
   <div class="side">
@@ -66,7 +66,7 @@ export function studio(root, { lang = 'en', calm = matchMedia('(prefers-reduced-
   const panel = review($('.files'), t, { light, toggle }), line = timeline($('.strip'), t, { go, compare })
 
   // ---- Drawing. With `ms`, what changes size on the page takes that long to do it.
-  function marks() { if (!app.history) return; for (const c of Object.values(agents)) c.draw(); for (const f of frames) if (visible(f)) f.draw() }
+  function marks() { if (!app.history) return; const edge = app.canvas.clientWidth + (app.narrow ? 8 : 34); for (const c of Object.values(agents)) c.draw(edge); for (const f of frames) if (visible(f)) { f.draw(); rest(f) } }
   let thrown = '' // the light the pages throw around them
   function show(ms = 0) {
     const { history: h, open, range, held } = app, files = app.files(), page = range ? range.b.files : held ? app.base() : files; let moves = false
@@ -80,19 +80,21 @@ export function studio(root, { lang = 'en', calm = matchMedia('(prefers-reduced-
   // ---- The list: what can be asked, then what is proposed, each piece with its box to keep it or not.
   const rows = keyed($('.answer'), x => {
     if (x.why) return Object.assign(document.createElement('p'), { className: 'why', textContent: x.why })
+    if (x.checks) return Object.assign(document.createElement('p'), { className: 'remark', innerHTML: `<span class="says"></span><span class="by">${t.who.contrast} <i>${t.ai}</i></span>` })
     const el = document.createElement(x.piece ? 'label' : 'button'); el.className = x.piece ? 'piece' : 'request'
     if (!x.piece) { el.type = 'button'; el.innerHTML = `${DROP}<span>${x.words}</span>`; el.onclick = () => send(x.words); return el }
     el.innerHTML = `<i class="pin">${x.n}</i><span class="what"></span><span class="by">${t.who[x.piece.who]} <i>${t.ai}</i></span><input type="checkbox">${CHECK}`; const box = el.children[3]
     el.onpointerenter = box.onfocus = () => light(el.piece); el.onpointerleave = box.onblur = () => light(null); box.onchange = () => toggle(el.piece); return el
   }, (el, x) => {
-    if (!x.piece) return void el.classList.toggle('used', !!x.used)
+    if (x.checks) { if (el.firstChild.textContent !== x.says) el.firstChild.textContent = x.says; return void el.classList.toggle('done', x.done) }
+    if (!x.piece) return void (x.words && el.classList.toggle('used', !!x.used))
     const p = el.piece = x.piece, [, what, , box] = el.children; el.className = `piece${p.done ? ' done' : ''}${p.kept ? '' : ' off'}${p === app.lit ? ' lit' : ''}`; box.checked = p.kept; box.disabled = !p.done
     const read = p.done && p.kept && p.reads ? min(...[false, true].filter(phone => p.ops.some(o => !o.at || o.at === (phone ? '@mobile' : '@desktop'))).map(phone => contrast(app.files(), p.reads, phone))) : 9, html = p.done ? p.title[lang] + (read < 4.5 ? ` <em>${fill(t.contrast, decimal(read, lang))}</em>` : '') : ''; if (what.innerHTML !== html) what.innerHTML = html // too pale to be read: it says so
   })
   const waits = refused => app.dropped?.base === app.history.now && !!app.dropped.refused === refused // a proposal set aside can come back: refused, by undoing; undone, by redoing
   function card() {
     const { history: h, open, range, chosen, held } = app, working = open?.working, n = open?.pieces.filter(p => p.kept).length, all = open?.pieces.length, ready = open && !working && !range, base = app.base()
-    rows(open ? open.pieces.map((piece, i) => ({ key: `${open.id}/${i}`, piece, n: i + 1 })) : app.help ? [app.help, ...t.examples].map((words, i) => ({ key: words, [i ? 'words' : 'why']: words })) : PREPARED.map(p => ({ key: p.id, words: p.words[lang], used: !useful(base, p.pieces(base)).length })))
+    rows(open ? [...open.pieces.map((piece, i) => ({ key: `${open.id}/${i}`, piece, n: i + 1 })), ...(open.checks ? [{ key: `${open.id}/remark`, checks: true, says: open.remark ?? (working ? '' : t.reading), done: !!open.remark }] : [])] : app.help ? [app.help, ...t.examples].map((words, i) => ({ key: words, [i ? 'words' : 'why']: words })) : PREPARED.map(p => ({ key: p.id, words: p.words[lang], used: !useful(base, p.pieces(base)).length })))
     const on = { keep: ready, refuse: ready, hold: ready, leave: range, skip: working && !range }; for (const name in on) $(`.decide .${name}`).hidden = !on[name]
     $('.keep').textContent = n === all ? t.keepAll : fill(t.keep, n, all); $('.keep').disabled = !n; $('.hold').setAttribute('aria-pressed', held)
     const busy = Object.values(agents).filter(c => c.awake && open?.pieces.some(p => p.who === c.who)).map(c => t.who[c.who]) // "Words and Layout at work"
@@ -120,14 +122,15 @@ export function studio(root, { lang = 'en', calm = matchMedia('(prefers-reduced-
   }
 
   // ---- Asking. A new request takes the place of the one that waits: nothing stays unless it was kept.
-  let asked = 0
+  let asked = 0; const field = text => { $('.ask input').value = text; $('.ask').classList.remove('typed') }
   function send(text) {
     text = text.trim(); if (!text || !app.history) return; app.started = true; app.endText()
     const ready = PREPARED.find(p => p.words[lang] === text), answer = ready ? null : understand(text, app.base(), app.chosen && app.styleOf(app.chosen.e)), prepared = ready ?? PREPARED.find(p => p.id === answer.prepared)
-    const pieces = prepared ? useful(app.base(), prepared.pieces(app.base())) : answer.pieces.slice(0, 6); crew.stop(); $('.ask input').value = text
-    Object.assign(app, { open: null, dropped: null, range: null, held: false, lit: null, hint: false, help: pieces.length || prepared || answer.already ? '' : answer.which ? t.which : t.nothing, said: !pieces.length && (prepared || answer.already) ? t.already : '' })
+    const pieces = prepared ? useful(app.base(), prepared.pieces(app.base())) : answer.pieces.slice(0, 6); crew.stop(); field(text)
+    const set = !pieces.length && app.open ? Object.assign(app.open, { refused: true }) : null // no answer: the proposal that waited is one "Undo" away
+    Object.assign(app, { open: null, dropped: set, range: null, held: false, lit: null, hint: false, help: pieces.length || prepared || answer.already ? '' : answer.which ? t.which : t.nothing, said: !pieces.length && (prepared || answer.already) ? t.already : '' })
     if (pieces.length) {
-      app.chosen = null; app.open = { id: ++asked, base: app.history.now, working: true, pieces: pieces.map(p => { let finish; const finished = new Promise(r => finish = r); return { ...p, phone: phoneOnly(p.ops), kept: true, now: null, frame: false, done: false, finished, finish } }) }
+      app.chosen = null; app.open = { id: ++asked, base: app.history.now, working: true, checks: !pieces.some(p => p.who === 'contrast' || phoneOnly(p.ops)), pieces: pieces.map(p => { let finish; const finished = new Promise(r => finish = r); return { ...p, phone: phoneOnly(p.ops), kept: true, now: null, frame: false, done: false, finished, finish } }) }
       if (app.narrow && app.open.pieces.some(p => p.phone)) { app.view = 'phone'; fit() }
     }
     show(GLIDE); if (app.open) crew.work(app.open)
@@ -136,7 +139,7 @@ export function studio(root, { lang = 'en', calm = matchMedia('(prefers-reduced-
   // ---- Deciding, one by one or all. Pointing at a piece lights its frames, its line in the list and its lines in the files.
   function light(p) { if (p === app.lit || p && !p.done) return; app.lit = p; show(); if (p) { panel.follow(p); bring(elementOf(app.files(), p.on[0]).key) } }
   function toggle(p) { if (p.done) { p.kept = !p.kept; show(GLIDE) } }
-  function close(said = '') { crew.stop(); Object.assign(app, { open: null, lit: null, held: false, said }); $('.ask input').value = '' }
+  function close(said = '') { crew.stop(); Object.assign(app, { open: null, lit: null, held: false, said }); field('') }
   /** Once, after the first decision: the button is chosen, and its tag says that it can be pulled. */
   function invite() { if (!app.invited) Object.assign(app, { invited: true, hint: true, chosen: { f: app.narrow ? app.shown() : desk, e: elementOf(app.base(), 'action') } }) }
   function decide(kept) {
@@ -162,7 +165,7 @@ export function studio(root, { lang = 'en', calm = matchMedia('(prefers-reduced-
   function go(r) { app.endText(); app.range = null; app.said = ''; if (r !== pending) { setAside(); app.history.go(r) } show(GLIDE) }
   function compare(a, b) { if (a === b) return; app.endText(); Object.assign(app, { hint: false, over: null, range: { a: a.n < b.n ? a : b, b: a.n < b.n ? b : a, start: a, at: app.range?.at ?? .5 } }); show() }
   function leave() { app.range = null; show() }
-  function again() { app.endText(); close(); const older = app.history; app.history = Object.assign(new History(older.first.files), { older }); Object.assign(app, { dropped: null, range: null, chosen: null, help: '' }); show(GLIDE) }
+  function again() { app.endText(); close(); const older = app.history; app.history = Object.assign(new History(older.first.files), { older }); Object.assign(app, { dropped: null, range: null, chosen: null, help: '' }); for (const f of frames) slideTo(f, 0); show(GLIDE) }
 
   $('.ask').onsubmit = e => { e.preventDefault(); send($('.ask input').value) }; $('.ask input').oninput = e => { app.started = true; $('.ask').classList.toggle('typed', !!e.target.value.trim()) }
   $('.keep').onclick = () => decide(true); $('.refuse').onclick = () => decide(false); $('.skip').onclick = () => clock.finish(); $('.leave').onclick = leave; $('.undo').onclick = undo; $('.redo').onclick = redo; $('.again').onclick = again
@@ -172,11 +175,11 @@ export function studio(root, { lang = 'en', calm = matchMedia('(prefers-reduced-
   hold.onpointerdown = e => { hold.setPointerCapture(e.pointerId); before(true) }; hold.onpointerup = hold.onpointercancel = hold.onblur = hold.onkeyup = release; hold.oncontextmenu = e => e.preventDefault()
   hold.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); before(true) } }
   root.addEventListener('keydown', e => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && e.target.tagName !== 'INPUT') { e.preventDefault(); e.shiftKey ? redo() : undo() }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.target.matches('.ask input')) { e.preventDefault(); e.shiftKey ? redo() : undo() }
     if (e.key === 'Escape') { if (app.range) leave(); else if (app.chosen) { app.chosen = null; app.hint = false; show() } }
   })
   for (const f of frames) f.el.onpointerdown = e => { // the line between two revisions is drawn from anywhere on the page
-    if (!app.range) return; e.preventDefault(); f.el.setPointerCapture(e.pointerId); const slide = m => { const r = f.el.getBoundingClientRect(); app.range.at = max(0, min(1, (m.clientX - r.left) / r.width)); marks() }; slide(e)
+    if (!app.range || e.target.closest('.rest')) return; e.preventDefault(); f.el.setPointerCapture(e.pointerId); const slide = m => { const r = f.el.getBoundingClientRect(); app.range.at = max(0, min(1, (m.clientX - r.left) / r.width)); marks() }; slide(e)
     f.el.addEventListener('pointermove', slide); f.el.onpointerup = f.el.onpointercancel = () => { f.el.removeEventListener('pointermove', slide); f.el.onpointerup = f.el.onpointercancel = null }
   }
 
@@ -190,14 +193,21 @@ export function studio(root, { lang = 'en', calm = matchMedia('(prefers-reduced-
     bench.dataset.shape = narrow ? 'narrow' : two ? 'two' : 'one'; bench.dataset.view = app.view; bench.style.setProperty('--pages', `${narrow ? wide : 1590 * desk.scale + GAP}px`); for (const b of root.querySelectorAll('.which button')) b.setAttribute('aria-pressed', b.dataset.view === app.view)
     for (const f of frames) { f.el.style.width = `${f.page.width * f.scale}px`; f.el.style.height = `${app.room}px`; f.el.style.setProperty('--s', f.scale); if (!narrow) slideTo(f, 0) }
     const o = app.canvas.getBoundingClientRect(), d = (narrow ? app.shown() : desk).el.getBoundingClientRect(); let x = d.right - o.left // at rest, the assistants wait in a row above the page
-    for (const c of Object.values(agents).reverse()) { x -= narrow ? 27 : c.el.offsetWidth + 10; const seat = { x, y: d.top - o.top - (narrow ? 33 : 46) }, resting = c.hold === c.seat; c.seat = () => seat; if (resting) c.hold = c.seat }
+    for (const c of Object.values(agents).reverse()) { x -= narrow ? min(27, wide * .07) : c.el.offsetWidth + 10; const seat = { x, y: d.top - o.top - (narrow ? 33 : 46) }, resting = c.hold === c.seat; c.seat = () => seat; if (resting) c.hold = c.seat }
   }
-  const slideTo = (f, pan) => { f.pan = pan; f.sheet.style.setProperty('--pan', `${pan}px`) }, below = f => max(0, f.page.host.offsetHeight * f.scale - app.room) // what the frame does not show
+  const slideTo = (f, pan) => { f.pan = pan; f.sheet.style.setProperty('--pan', `${pan}px`) }, below = f => max(0, max(f.page.host.offsetHeight, app.range && f.older ? f.older.host.offsetHeight : 0) * f.scale - app.room) // what the frame does not show
+  const glide = (f, to, from = f.pan) => clock.run(420, u => slideTo(f, from + (to - from) * (1 - (1 - u) ** 3)))
   /** The pages slide in their frames to show the place being worked on, when it is out of sight. */
   function bring(key) { return Promise.all(frames.filter(visible).map(f => {
     const b = f.page.box(key), from = f.pan, { room } = app, out = b.y - from < min(20, b.y) || b.y + min(b.h, room * .6) - from > room - 24, to = out ? max(0, min(below(f), b.y - room * .3)) : from
-    return abs(to - from) > 2 && clock.run(420, u => slideTo(f, from + (to - from) * (1 - (1 - u) ** 3)))
+    return abs(to - from) > 2 && glide(f, to)
   })) }
+  /** The button on the lower edge of a frame: it slides the page to what is out of sight, then back to its top. */
+  function rest(f) {
+    const el = f.el.lastChild, more = below(f), up = f.pan > more - 4; el.hidden = more < 12 || !!app.open?.working
+    if (!el.hidden && el.dataset.up !== String(up)) { el.dataset.up = up; el.setAttribute('aria-label', t.rest[+up]) }
+  }
+  for (const f of frames) f.el.lastChild.onclick = async e => { e.stopPropagation(); await glide(f, f.pan > below(f) - 4 ? 0 : min(below(f), f.pan + app.room * .8)); marks() }
   for (const b of root.querySelectorAll('.which button')) b.onclick = () => { app.view = b.dataset.view; fit(); show() }
 
   // ---- Over the page, the visitor's cursor is one of them: the same arrow in the other colour. The browser moves it, so it never lags.
@@ -212,14 +222,18 @@ export function studio(root, { lang = 'en', calm = matchMedia('(prefers-reduced-
   // ---- Opening the files, then waiting for eyes: the first request types itself, once, when the pages can be seen.
   let seen = false, wanted = true; const run = () => seen && wanted && !document.hidden ? clock.resume() : clock.pause()
   async function begin() {
-    if (app.started) return; app.started = true; const words = PREPARED[0].words[lang], field = $('.ask input'), free = n => !app.open && !app.chosen && field.value === words.slice(0, n); await clock.run(600)
-    for (let i = 1; i <= words.length; i++) { if (!free(i - 1)) return; field.value = words.slice(0, i); await clock.run(26) } await clock.run(280); if (free(words.length)) send(words)
+    if (app.started) return; app.started = true; const words = PREPARED[0].words[lang], input = $('.ask input'); await clock.run(600)
+    for (let i = 0; i <= words.length; i++) { // it stops as soon as the visitor does something else
+      if (input.value !== words.slice(0, i) || app.open) return; if (app.chosen) return field(''); if (i === words.length) break
+      input.value = words.slice(0, i + 1); await clock.run(i === words.length - 1 ? 300 : 26)
+    }
+    send(words)
   }
-  const files = NAMES.map(n => fetch(new URL(`alder-mill/${n}`, import.meta.url)).then(r => r.text())), faces = ['500 18px Fira', '400 18px Inter', '700 18px Inter', '13px JB'].map(f => document.fonts.load(f))
+  const files = NAMES.map(n => fetch(new URL(`alder-mill/${n}`, import.meta.url)).then(r => r.text())), faces = ['500 18px Fira', '400 18px Inter', '700 18px Inter', '13px JB'].map(f => document.fonts.load(f).catch(() => {}))
   Promise.all([...files, ...faces]).then(texts => {
     app.history = new History(Object.fromEntries(NAMES.map((n, i) => [n, openFile(n, texts[i])]))); clock.hurry = calm; fit(); show(); tall = desk.page.host.offsetHeight || tall; fit(); show(); pointer()
     new ResizeObserver(() => { fit(); show() }).observe($('header')); document.addEventListener('visibilitychange', run)
-    new IntersectionObserver(([e]) => { seen = e.isIntersecting; run(); if (e.intersectionRatio > .5) begin() }, { threshold: [0, .1, .51] }).observe(app.canvas)
+    new IntersectionObserver(list => { const e = list.at(-1); seen = e.isIntersecting; run(); if (e.intersectionRatio > .5) begin() }, { threshold: [0, .1, .51] }).observe(app.canvas)
   })
   return { pause() { wanted = false; run() }, resume() { wanted = true; run() }, /** the text of each file, as it stands */ get files() { return Object.fromEntries(NAMES.map(n => [n, app.files()[n].map(l => l.t).join('\n')])) } }
 }

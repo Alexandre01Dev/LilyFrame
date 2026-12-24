@@ -1181,9 +1181,34 @@ fn what_a_details_holds_is_in_a_block_under_its_summary() {
     );
 }
 
-/// A time field's clock is 1.05em and 2 px, a date field's calendar 1em, with their padding and the fields', all zoomed.
+/// A time field's clock is 1.05em and 2 px, a date field's calendar 1em, with their padding and the fields', all zoomed. Their
+/// parts are those of the system's language: told for English with AM and PM, by Chromium 152, and for French with 24
+/// hours, by Edge 159 on Windows, whose clock is 1.2em: only the sizes where both clocks come to the same.
 #[test]
 fn date_and_time_fields_are_zoomed() {
+    let (language, date, time) = lilyframe_compiler::dates::platform_formats();
+    match (language.as_str(), date.as_str(), time.as_str()) {
+        ("en", ..) if time.contains('t') => {}
+        ("fr", "dd/MM/yyyy", "HH:mm") => {
+            check(
+                "dates-fr",
+                "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:900px;border-top:1px solid}input{vertical-align:top}",
+                &[
+                    ("<section><input id=a type=time></section>", &[[0.0, 1.0, 74.0, 24.0]]),
+                    ("<section><input id=a type=time style='zoom:.5'></section>", &[[0.0, 1.0, 39.5, 12.0]]),
+                    ("<section><input id=a type=date></section>", &[[0.0, 1.0, 116.328, 21.328]]),
+                    ("<section><input id=a type=date style='font-size:20px'></section>", &[[0.0, 1.0, 167.0, 29.0]]),
+                    ("<section><input id=a type=date style='zoom:2'></section>", &[[0.0, 1.0, 226.656, 44.0]]),
+                    ("<section><input id=a type=datetime-local style='padding:5px;zoom:3'></section>", &[[0.0, 1.0, 500.0, 95.0]]),
+                ],
+            );
+            return;
+        }
+        _ => {
+            println!("not checked, no sizes told for {language}, {date}, {time}");
+            return;
+        }
+    }
     check(
         "dates",
         "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:900px;border-top:1px solid}input{vertical-align:top}",
@@ -1206,6 +1231,8 @@ fn date_and_time_fields_are_zoomed() {
 /// is the page's, and a <button>, have those they are given.
 #[test]
 fn an_input_button_of_the_theme_has_its_fonts_lines() {
+    // (Times is Times New Roman on Windows: Edge 159 gives its button 40 there.)
+    let times = if cfg!(windows) { 40.0 } else { 42.0 };
     check(
         "input-buttons",
         "body{margin:0;font:16px/20px Arial}section{display:flow-root;width:300px;border-top:1px solid}input,button{line-height:40px}",
@@ -1221,7 +1248,7 @@ fn an_input_button_of_the_theme_has_its_fonts_lines() {
             ("<section><input id=a type=submit value='ab cd' style='border-radius:4px'></section>", &[[0.0, 1.0, 48.609, 46.0]]),
             ("<section><input id=a type=submit value='ab cd' style='padding:0;color:red;box-shadow:0 0 1px red'></section>", &[[0.0, 2.0, 36.609, 19.0]]),
             ("<section><input id=a type=submit value='ab cd' style='font:inherit'></section>", &[[0.0, 1.0, 55.141, 24.0]]),
-            ("<section><input id=a type=submit value='ab cd' style='font:30px/1 Times'></section>", &[[0.0, 1.0, 80.141, 42.0]]),
+            ("<section><input id=a type=submit value='ab cd' style='font:30px/1 Times'></section>", &[[0.0, 1.0, 80.141, times]]),
             ("<section><input id=a type=submit value='ab cd' style='line-height:5px'></section>", &[[0.0, 1.0, 48.609, 21.0]]),
             ("<section><input id=a type=submit value='ab cd' style='zoom:2'></section>", &[[0.0, 1.0, 97.219, 43.0]]),
             ("<section><input id=a type=submit value='ab cd' style='white-space:normal;width:30px'></section>", &[[0.0, 1.0, 30.0, 36.0]]),

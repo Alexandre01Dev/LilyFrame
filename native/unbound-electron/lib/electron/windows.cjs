@@ -1013,30 +1013,40 @@ class BrowserWindow extends EventEmitter {
     if (/^https?:/i.test(url)) return this._navigateRemote(url, options || {}, { ...how, cache: reload ? how.cache || 'validate' : how.cache });
     this._leave();
     const wc = this.webContents;
-    const resolved = await resolvePage(url, { webContents: wc, resourceType: 'mainFrame' });
+    const navigation = this._navigation;
+    let resolved = await resolvePage(url, { webContents: wc, resourceType: 'mainFrame' }, how.site);
+    // (Another navigation meanwhile, or the window gone: a page's own is dropped, the app's loadURL goes on as before.)
+    if (how.byPage && (navigation !== this._navigation || this._destroyed)) throw Object.assign(new Error(`ERR_ABORTED (-3) loading '${url}'`), { code: 'ERR_ABORTED', errno: -3, url });
+    let failed = null;
     if (!resolved) {
       const e = new Error(`ERR_UNKNOWN_URL_SCHEME (-302) loading '${url}'`);
       e.code = 'ERR_UNKNOWN_URL_SCHEME';
       e.errno = -302;
       e.url = url;
       emitNative(wc, 'did-fail-load', cancelable(), -302, 'ERR_UNKNOWN_URL_SCHEME', url, true, 1, 1);
-      throw e;
+      // (Where a page of the app's scheme sent itself: an empty page, as for one of the web. It is read no further.)
+      if (!how.byPage || navigation !== this._navigation || this._destroyed) throw e;
+      failed = e;
+      resolved = { site: path.join(__dirname, 'blank'), page: 'index.html', empty: true };
     }
     wc._url = url;
+    this._ownSite = resolved.empty ? null : resolved.site;
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
     wc._loading = true;
     emitNative(wc, 'did-start-loading');
     emitNative(wc, 'did-start-navigation', { url, isSameDocument: false, isMainFrame: true, frame: wc.mainFrame, initiator: undefined }, url, false, true);
     if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
-    const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
+    const done = failed ? null : new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
     if (this._child || this._hostWindow) {
       // Another page: this window's FrogLight starts again (its link closes, the window stays); a view's page drawn
       // in a window is opened again there.
       this._respawning = true;
       this._kill();
     }
+    if (failed) this._navigating = null;
     await this._spawn(resolved);
+    if (failed) throw failed;
     return done;
   }
   /**
@@ -1077,7 +1087,7 @@ class BrowserWindow extends EventEmitter {
       resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page, coming: page, referrerPolicy: network().referrerPolicyOf(early.headers), document: folder }),
     );
     this._early = early;
-    const loaded = await lazy.protocol.loadPage(
+    let loaded = await lazy.protocol.loadPage(
       url,
       { webContents: wc, ...(how.initiator ? { initiator: how.initiator } : {}) },
       {
@@ -1102,9 +1112,13 @@ class BrowserWindow extends EventEmitter {
     );
     if (this._leaving === leaving) this._leaving = null;
     const aborted = navigation !== this._navigation || this._destroyed;
-    if (aborted || loaded.failed) {
+    let failed = null;
+    // (Answered with nothing to show, the window stays at its page, as it was when it went (navigation_request.cc's
+    // OnResponseStarted): it showed an empty one. No event tells of it, as in Electron, but the end of the loading.)
+    const nothing = !aborted && !loaded.failed && (loaded.status === 204 || loaded.status === 205);
+    if (aborted || loaded.failed || nothing) {
       lazy.protocol.dropDocument(folder);
-      const { errno, code } = aborted ? { errno: -3, code: 'ERR_ABORTED' } : loaded.failed;
+      const { errno, code } = aborted ? { errno: -3, code: 'ERR_ABORTED' } : nothing ? { errno: -2, code: 'ERR_FAILED' } : loaded.failed;
       const e = new Error(`${code} (${errno}) loading '${url}'`);
       e.code = code;
       e.errno = errno;
@@ -1112,21 +1126,29 @@ class BrowserWindow extends EventEmitter {
       this._endAhead(ahead);
       if (!this._destroyed) {
         if (!aborted) wc._loading = false;
-        emitNative(wc, 'did-fail-load', cancelable(), errno, code, url, true, frame.processId, frame.routingId);
+        if (!nothing) emitNative(wc, 'did-fail-load', cancelable(), errno, code, url, true, frame.processId, frame.routingId);
         if (!aborted) emitNative(wc, 'did-stop-loading');
       }
-      throw e;
+      // (Where a page sent itself, and that did not answer: an empty page at that address, as the one Chromium puts
+      // there, unless a listener of the above went elsewhere. The page before, read no further since it went, does not
+      // stay half there.)
+      const empty = how.byPage && !aborted && !nothing && code !== 'ERR_ABORTED' && navigation === this._navigation && !this._destroyed && lazy.protocol.emptyPage(url);
+      if (!empty) throw e;
+      failed = e;
+      loaded = empty;
     }
-    if (how.take && how.take({ url: loaded.url, status: loaded.status, headers: loaded.headers, file: loaded.file })) {
+    if (!failed && how.take && how.take({ url: loaded.url, status: loaded.status, headers: loaded.headers, file: loaded.file })) {
       this._endAhead(ahead);
       lazy.protocol.dropDocument(folder);
       return;
     }
     const resolved = remoteSite(loaded);
+    resolved.empty = !!failed;
     // (What this page's last compilation left, taken up by this one: compile-cache.cjs.)
     resolved.noStore = !mayKeep(loaded.headers);
     if (!posted && !resolved.noStore) resolved.kept = wc.session._compiled.args(loaded.url, how.cache === 'bypass');
     wc._url = loaded.url;
+    this._ownSite = null;
     // (What a reload asks again: the navigation's initiator and referrer, as Chromium's NavigationEntry keeps them.)
     wc._entry = { initiator: how.initiator, referrer: httpReferrer || '' };
     // (Its `document.referrer`, and what its answer lets its own requests say of it.)
@@ -1134,16 +1156,20 @@ class BrowserWindow extends EventEmitter {
     wc._referrerPolicy = network().referrerPolicyOf(loaded.headers);
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
-    emitNative(wc, 'did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
-    emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, true, frame.processId, frame.routingId);
+    if (!failed) {
+      emitNative(wc, 'did-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText);
+      emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, true, frame.processId, frame.routingId);
+    }
     if (this._navigating) this._navigating.reject(Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3, url }));
-    const done = new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
+    this._navigating = null;
+    const done = failed ? null : new Promise((resolve, reject) => (this._navigating = { resolve, reject }));
     if (this._child || this._hostWindow) {
       this._respawning = true;
       this._kill();
     }
-    wc._keepDocument(folder);
+    wc._keepDocument(loaded.folder);
     await this._spawn(resolved);
+    if (failed) throw failed;
     return done;
   }
   /** Another navigation starts, or the window is gone: the page being asked for is asked for no more. Its number. */
@@ -1226,6 +1252,7 @@ class BrowserWindow extends EventEmitter {
     if (this._ahead === ahead) this._ahead = null;
   }
   async _spawn(resolved) {
+    this._emptyPage = !!resolved.empty;
     const s = await ensureServer();
     // A WebContentsView's page whose view is in a window: drawn in that window, at the view's bounds (_hostView). One
     // in no window runs in a FrogLight window of its own, never shown, until its view is put in one.
@@ -1448,7 +1475,7 @@ class BrowserWindow extends EventEmitter {
     const shown = host._remoteShown;
     if (shown && shown.win === this._link && shown.page === host._link) return;
     host._remoteShown = { win: this._link, page: host._link };
-    this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewRemote', id: host.id, socket: host._viewOut });
+    this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewRemote', id: host.id, socket: host._viewOut, session: sessionNumber(host.webContents.session) });
   }
   /**
    * A WebContentsView's page drawn in this window, as Electron draws it: `host` (the page host holding the view's
@@ -1679,20 +1706,23 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'protocol':
         // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type. `module`: a
-        // module's credentials. What was asked before the page came is the page's alone.)
-        ((!frame && !opaque && !msg.module && !msg.document && this._early && this._early.take(String(msg.url), initiator)) ||
+        // module's credentials. `image`: a picture, whatever its address ends with, `no-cors` or an img's credentials under
+        // CORS. What was asked before the page came is the page's alone, a sheet or a font: never the answer of a picture,
+        // whose own says whether the page may read it.)
+        ((!frame && !opaque && !msg.module && !msg.image && !msg.document && this._early && this._early.take(String(msg.url), initiator)) ||
           resolvePage(String(msg.url), {
             webContents: wc,
-            resourceType: msg.module ? 'script' : resourceTypeOf(String(msg.url)),
+            resourceType: msg.module ? 'script' : msg.image ? 'image' : resourceTypeOf(String(msg.url)),
             initiator,
             document: (frame && frame._document) || (this._site && this._site.network && wc._documents[0]),
             // (`document`: an iframe's of the page's own origin, which that page's script holds.)
             ...(msg.document ? { ancestors: [...(opaque ? ['null'] : []), (frame || wc.mainFrame).origin, ...originsAround(frame || wc.mainFrame)] } : {}),
             ...by,
             ...(msg.module ? { module: msg.module === 'include' ? 'include' : 'same-origin' } : {}),
+            ...(msg.image ? { picture: ['include', 'same-origin'].includes(msg.image) ? msg.image : 'no-cors' } : {}),
           })
         ).then(
-          (r) => answer(JSON.stringify(r ? { path: r.file, keep: !!r.keep, ...(lazy.protocol.isNameless(r.file) ? { hold: true } : {}) } : { error: 'not found' })),
+          (r) => answer(JSON.stringify(r ? { path: r.file, keep: !!r.keep, ...r.picture, ...(lazy.protocol.isNameless(r.file) ? { hold: true } : {}) } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
         );
         break;
@@ -1724,8 +1754,10 @@ class BrowserWindow extends EventEmitter {
         this._frameLoad(msg, answer).catch((e) => answer(JSON.stringify({ error: e.message })));
         break;
       case 'navigate':
-        answer('1');
-        this._pageNavigation(msg.request || msg);
+        this._pageNavigation(msg.request || msg, (to) => {
+          if (to === 'goes' && link) link.goes = true;
+          answer(to);
+        });
         break;
       default:
         answer(JSON.stringify({ error: `no request ${msg && msg.t}` }));
@@ -1834,16 +1866,19 @@ class BrowserWindow extends EventEmitter {
     reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, referrer: loaded.referrer || '', disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
   }
   /**
-   * The page of the web asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
-   * will-frame-navigate and will-navigate, which the app may prevent, then the window loads the address.
+   * The page asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
+   * will-frame-navigate and will-navigate, which the app may prevent, then the window loads the address. The page waits
+   * for `answer`, whether it goes: it is read no further then, and one the app keeps must be read to its end. (Kept, and
+   * its window sent elsewhere by the listener itself, a browser's way: it goes.)
    */
-  _pageNavigation(msg) {
+  _pageNavigation(msg, answer = () => {}) {
     const wc = this.webContents;
     if (msg.reload) {
       // (location.reload(): the page's own navigation, its address the initiator and the referrer, the cache
       // validated (local_frame.cc, LocalFrame::Reload: ResourceRequestForReload, kClientRedirect, kValidateCache).)
+      answer(wc._url ? 'goes' : 'stays');
       if (!wc._url) return;
-      this._navigate(wc._url, true, { httpReferrer: wc._url }, { initiator: wc._url, cache: 'validate', byPage: true }).catch((err) => {
+      this._navigate(wc._url, true, { httpReferrer: wc._url }, { initiator: wc._url, cache: 'validate', byPage: true, site: this._ownSite }).catch((err) => {
         if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
       });
       return;
@@ -1852,18 +1887,56 @@ class BrowserWindow extends EventEmitter {
     try {
       url = new URL(String(msg.url || ''), wc._url || undefined).href;
     } catch {
+      answer('stays');
+      return;
+    }
+    const own = !/^https?:/i.test(wc._url);
+    const may = !own && /^https?:/i.test(url) ? 'goes' : own ? this._mayGo(url) : '';
+    if (!own && may !== 'goes') {
+      answer('stays');
       return;
     }
     const frame = wc.mainFrame;
+    const before = this._navigation;
     const details = { url, isSameDocument: false, isMainFrame: true, frame, initiator: frame };
     const frameEvent = Object.assign(cancelable(), details);
     emitNative(wc, 'will-frame-navigate', frameEvent);
     const e = Object.assign(cancelable(), details);
     emitNative(wc, 'will-navigate', e, url, false, true, frame.processId, frame.routingId);
-    if (frameEvent.defaultPrevented || e.defaultPrevented) return;
-    this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url, referrerPolicy: wc._referrerPolicy, byPage: true }).catch((err) => {
+    const prevented = frameEvent.defaultPrevented || e.defaultPrevented;
+    answer((prevented || may !== 'goes') && this._navigation === before ? 'stays' : 'goes');
+    if (prevented) return;
+    if (may !== 'goes') {
+      if (may === 'missing') emitNative(wc, 'did-fail-load', cancelable(), -6, 'ERR_FILE_NOT_FOUND', url, true, frame.processId, frame.routingId);
+      return;
+    }
+    this._navigate(url, false, { httpReferrer: wc._url }, { initiator: wc._url, referrerPolicy: wc._referrerPolicy, byPage: true, site: own ? this._ownSite : null }).catch((err) => {
       if (err && err.code !== 'ERR_ABORTED') process.stderr.write(`unbound-electron: window ${this.id}: ${err.message}\n`);
     });
+  }
+  /**
+   * Whether the app's own page shown may send its window to `url`, another page of the app: a file's page to a file of
+   * the folder it was served from (the links on the way resolved), either to a scheme the app answers. Never a page of the
+   * app's scheme to a file, as in Chromium. 'goes', 'missing' (the file is not there: the page stays), or ''.
+   */
+  _mayGo(url) {
+    const wc = this.webContents;
+    const scheme = (address) => address.split(':', 1)[0].toLowerCase();
+    if (scheme(url) !== 'file') return !/^https?:/i.test(url) && wc.session.protocol.isProtocolRegistered(scheme(url)) ? 'goes' : '';
+    if (scheme(wc._url) !== 'file' || !this._ownSite) return '';
+    let file;
+    try {
+      file = fileURLToPath(url);
+    } catch {
+      return '';
+    }
+    if (!isInside(file, this._ownSite)) return '';
+    try {
+      const at = fs.realpathSync(file);
+      return isInside(at, fs.realpathSync(this._ownSite)) && fs.statSync(at).isFile() ? 'goes' : '';
+    } catch {
+      return 'missing';
+    }
   }
   _windowEvent(msg) {
     const wc = this.webContents;
@@ -1875,8 +1948,9 @@ class BrowserWindow extends EventEmitter {
         this.close();
         break;
       case 'did-finish-load':
-        // (The blank page a window of views was started on is none of the app's: Electron's window loaded nothing.)
-        if (this._viewsOnly) break;
+        // (The blank page a window of views was started on is none of the app's: Electron's window loaded nothing. Nor is
+        // the one in the place of a page that did not come, whose did-fail-load it had.)
+        if (this._viewsOnly || this._emptyPage) break;
         wc._loading = false;
         emitNative(wc, 'dom-ready', cancelable());
         emitNative(wc, 'did-frame-finish-load', cancelable(), true, wc.mainFrame.processId, wc.mainFrame.routingId);
@@ -1915,7 +1989,7 @@ class BrowserWindow extends EventEmitter {
         break;
       }
       case 'page-title-updated': {
-        if (this._viewsOnly) break;
+        if (this._viewsOnly || this._emptyPage) break;
         const e = cancelable();
         wc._title = String(msg.title || '');
         this.emit('page-title-updated', e, wc._title, true);
@@ -2199,12 +2273,14 @@ class BrowserWindow extends EventEmitter {
       // first, however late this process comes to it.)
       setTimeout(() => setImmediate(() => (link.left.over = true)), LAST_ANSWERS).unref();
     };
-    // (A page that listens to none of its last events and answered all it was asked is ended at once.)
+    // (A page that listens to none of its last events and answered all it was asked is ended at once; one that went by
+    // itself, once the script that sent it is through: what it said next was lost, its window ended as it spoke.)
     const { hears } = link.page;
+    const speaks = hears || link.goes === true;
     const frame = leftFrame(link.page, wc.id);
     link.page.leave(frame, wc._subframes);
-    link.left = { frame, asked, answered: () => hears || asked.size || finish(), over: false };
-    if (link.closed || (!asked.size && !hears)) {
+    link.left = { frame, asked, answered: () => speaks || asked.size || finish(), over: false };
+    if (link.closed || (!asked.size && !speaks)) {
       finish();
       return;
     }
@@ -2214,7 +2290,7 @@ class BrowserWindow extends EventEmitter {
     };
     timer = setTimeout(hears ? late : finish, LAST_ANSWERS);
     link.once('close', finish);
-    if (!hears) return;
+    if (!speaks) return;
     // (Nothing of it runs after them: it answers no more.)
     link.once('left', finish);
     if (!dropped) link.sendJson(TO_WINDOW.COMMAND, { op: 'leave' });
@@ -2753,8 +2829,9 @@ function resourceTypeOf(url) {
 /**
  * The windows' page for `url`: the folder FrogLight serves (`site`) and the page in it, or null. `context` is the
  * requester ({ webContents, resourceType }), for the session's webRequest listeners (lib/electron/protocol.cjs).
+ * `folder`: the one a file's page that goes to this one was served from, which serves this one too.
  */
-async function resolvePage(url, context = null) {
+async function resolvePage(url, context = null, folder = null) {
   let parsed;
   try {
     parsed = new URL(url);
@@ -2778,16 +2855,16 @@ async function resolvePage(url, context = null) {
     const mirror = lazy.protocol.spoolSite(url);
     if (mirror && isInside(file, mirror.root)) {
       const page = path.relative(mirror.root, file).split(path.sep).join('/') + query + hash;
-      return { site: mirror.root, page, file, keep, schemeSite: { root: mirror.root, base: mirror.base } };
+      return { site: mirror.root, page, file, keep, picture: told.picture, schemeSite: { root: mirror.root, base: mirror.base } };
     }
   }
   // The folder served: UNBOUND_ELECTRON_SITE, else the app's folder when the page is in it (an Electron page reads the
   // app's other files by URL), else the page's own folder.
   const appPath = lazy.app.getAppPath();
-  let site = process.env.UNBOUND_ELECTRON_SITE ? path.resolve(process.env.UNBOUND_ELECTRON_SITE) : null;
+  let site = folder || (process.env.UNBOUND_ELECTRON_SITE ? path.resolve(process.env.UNBOUND_ELECTRON_SITE) : null);
   if (!site || !isInside(file, site)) site = isInside(file, appPath) ? appPath : path.dirname(file);
   const page = path.relative(site, file).split(path.sep).join('/') + query + hash;
-  return { site, page, file, keep };
+  return { site, page, file, keep, picture: told.picture };
 }
 
 /** The origins of the pages around `frame`, the nearest first, as WebFrameMain's `origin` says them ('null': an opaque one). */
@@ -2851,6 +2928,14 @@ function pageCookieURL(wc, url, frame = null) {
 
 /** Routing ids of subframes: after every WebContents' id (a main frame's routing id is its WebContents' id). */
 let nextSubframeId = 1 << 20;
+// What a window is told of a view's session: its number in this process, the same for the pages of one session only (a
+// window shows a page's picture for another's, for a moment, only between those).
+const sessionNumbers = new WeakMap();
+let sessionsNumbered = 0;
+function sessionNumber(session) {
+  if (!sessionNumbers.has(session)) sessionNumbers.set(session, ++sessionsNumbered);
+  return sessionNumbers.get(session);
+}
 
 /**
  * An iframe of `wc`'s page, as Electron's WebFrameMain gives it (shell/browser/api/electron_api_web_frame_main.cc):
@@ -3028,11 +3113,7 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
   // (What the console of a browser says: CORS's refusal, the network's error; nothing of a request its page stopped.)
   const failed = (failure, why) => {
     if (raw && raw.signal.aborted) return;
-    const wc = context && context.webContents;
-    const said = why || `Failed to load resource: net::${failure.code}`;
-    const left = context && context.page && context.page.left;
-    if (wc && !wc._destroyed && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }, left && { frame: left }), 3, said, 0, String(url));
-    process.stderr.write(`unbound-electron: ${said}\n`);
+    lazy.protocol.toldFailed(url, { failed: failure, console: why }, context);
   };
   if (r.failed) {
     failed(r.failed, r.console);

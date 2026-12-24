@@ -3,7 +3,7 @@
   // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
   /* global hostProperty:writable, layoutCacheOn:writable, forceLayout:writable, hostSelection:writable */
   /* global hostImageReady:writable, hostAnimation:writable, allowConstruct:writable, frameName:writable */
-  /* global currentScript:writable, connectedSteps:writable, childrenChanged:writable, attributeSteps:writable */
+  /* global currentScript:writable, connectedSteps:writable, disconnectedSteps:writable, childrenChanged:writable, attributeSteps:writable */
   /* global documentWrite:writable, pointerCaptureChanged:writable, pointerCapture:writable, execClipboard:writable */
   /* global historyIndex:writable, viewport:writable, colorScheme:writable, reportedTitle:writable */
   /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, pageLanguages:writable, readyState:writable, clock:writable, clockLive:writable */
@@ -42,7 +42,7 @@
           scrollState.delete(id); alreadyStarted.delete(id); layoutCache.delete(id); boxCache.delete(id);
           computedDeclsCache.delete(id); manualAssigned.delete(id); controls.delete(id);
           popoverOpen.delete(id); modals.delete(id); dialogs.delete(id); queuedToggles.delete(id); targetElements.delete(id);
-          clicking.delete(id); submitting.delete(id); imageRequests.delete(id); imageNaturals.delete(id); imageStates.delete(id);
+          clicking.delete(id); submitting.delete(id); imageRequests.delete(id); dropImage(id); imagesWereNear.delete(id);
           pendingToggles.delete(id); parserInserted.delete(id); streamOpenStyles.delete(id); registered.delete(id);
           assignedCache.delete(id); ceStates.delete(id); isValues.delete(id); opaqueOf.delete(id);
           handlersScanned.delete(id);
@@ -132,13 +132,37 @@
   // copied, then read back, some 6 MB a frame. A host that answers neither is not asked again.
   let canvasesShown = !realmParent;
   let canvasBytes = true;
+  // The canvases whose pixels the host has (id -> host id), and those of them taken out of the page during the call. One
+  // still out at its end is told gone ('canvas.gone': its host id): the host kept its pixels and its texture for as
+  // long as the page, a chart drawn again on a new canvas each time adding its own. One put in shows what was drawn on
+  // it before, its pixels given then: drawn while out of the page, it stayed empty.
+  const shownCanvases = new Map();
+  const canvasesOut = new Set();
   function flushCanvases() {
     takeCanvases(canvasesShown ? showCanvas : null);
+    if (canvasesOut.size === 0) return;
+    for (const id of canvasesOut) {
+      if (inDocument(id) === mainDocument) continue;
+      const h = N.hostId(id);
+      hostCall('canvas.gone', `${numberIsNaN(h) ? shownCanvases.get(id) : h}`);
+      shownCanvases.delete(id);
+    }
+    canvasesOut.clear();
+  }
+  {
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => {
+      previousConnected(id);
+      if (canvasesShown && !shownCanvases.has(id) && isHtml(id, 'canvas')) canvasPutIn(wrap(id));
+    };
+    const previousDisconnected = disconnectedSteps;
+    disconnectedSteps = (id) => { previousDisconnected(id); if (shownCanvases.size !== 0 && shownCanvases.has(id)) canvasesOut.add(id); };
   }
   function showCanvas(element, px, w, height) {
     const id = idOf(element);
     const h = id ? N.hostId(id) : Number.NaN;
     if (!canvasesShown || numberIsNaN(h) || !px || !w || !height || inDocument(id) !== mainDocument) return;
+    shownCanvases.set(id, h);
     if (canvasBytes) {
       if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}\n`, px) === '1') return;
       canvasBytes = false;
@@ -398,7 +422,7 @@
   }
   const globals = {
     window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,
-    document: documentObject, location, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
+    document: documentObject, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
     performance: performanceObject, crypto: cryptoObject, customElements: (() => { allowConstruct++; try { return new CustomElementRegistry(); } finally { allowConstruct--; } })(),
     localStorage: makeStorage('local'), sessionStorage: makeStorage('session'), CSS, visualViewport: visualViewportObject, isSecureContext: true,
     crossOriginIsolated: false, origin: undefined, clientInformation: navigatorObject, styleMedia: { type: 'screen', matchMedium: (q) => evaluateMedia(q) },
@@ -459,6 +483,13 @@
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
+  // `window.location = address` goes there, and nothing takes its place (WebIDL's [PutForwards=href, LegacyUnforgeable]):
+  // written over as the other globals are, it went nowhere, and the page lost its `location`. (Fixed once this realm is
+  // known to be a page's: a worker's has another, 0865-workers.js.)
+  Object.defineProperty(G, 'location', {
+    ...Object.getOwnPropertyDescriptor({ get location() { return location; }, set location(address) { location.href = address; } }, 'location'),
+    enumerable: true, configurable: !realmParent,
+  });
   // localStorage and sessionStorage: a SecurityError in an opaque origin's document (07-window.js's opaqueOrigin), read
   // only, as WebIDL's readonly attributes.
   for (const name of ['localStorage', 'sessionStorage']) {
@@ -1566,9 +1597,20 @@
   // The document being read (readPage), null once it is loaded; the host told that it waits for scripts on their way;
   // the async ones among them, which its load event waits for; whether it is there.
   let pageRead = null, readWaits = false, asyncComing = 0, loadWaits = false;
+  // Whether the page, still read, sent itself elsewhere (Chromium 152, HTML's "abort a document"): none of its scripts not
+  // run yet runs, it is `complete` then and there, and neither DOMContentLoaded nor `load` comes, even when there is
+  // nothing to show where it goes. What it set going goes on. (Its elements are all put in, unlike there: the host draws them.)
+  let readStopped = false;
+  stopReading = () => {
+    // (An iframe's page goes nowhere by itself yet.)
+    if (pageRead === null || readStopped || frameWorld) return;
+    readStopped = true;
+    readyState = 'complete';
+    fireEvent(documentObject, new Event('readystatechange'));
+  };
   const parseInsertedByScript = [];
   // What the attributes of the element `buildNode` made ask for besides being set (buildChildren): a name the window
-  // gives (1), pictures (2), a handler's text (4), a customized built-in (8).
+  // gives (1), pictures (2), a handler's text (4), a customized built-in (8), the focus (16).
   let modelAsks = 0;
   // The page's body in its model, and its element when a script of the head opened it by what it wrote, before the
   // model's was reached (openBody), with what its attributes ask for.
@@ -1603,6 +1645,7 @@
       else if (k === 'style') modelAsks |= 2;
       else if (k === 'is') modelAsks |= 8;
       else if (k.charCodeAt(0) === 111 && k.charCodeAt(1) === 110) modelAsks |= 4;
+      else if (k === 'autofocus') modelAsks |= 16;
       if (elementNs === HTML_NS && k.charCodeAt(0) !== 120) N.setAttr(e, k, String(v));
       else if (elementNs === SVG_NS && SVG_ATTR_CASE.has(k)) N.setAttrNS(e, '', SVG_ATTR_CASE.get(k), String(v));
       else if (k.startsWith('xlink:')) N.setAttrNS(e, XLINK_NS, k, String(v));
@@ -1684,6 +1727,7 @@
         // (Scanned otherwise as the element is first wrapped.)
         if (asks & 4) materializeHandlersOf(id);
         if (asks & 1) trackNamed(id);
+        if (asks & 16) autofocusInserted(id);
         const more = BUILT_WITH_MORE.has(tag), custom = tag.includes('-') || (asks & 8) !== 0;
         if (more || custom) quieten(false);
         if (more && isHtml(id, 'img')) updateImageData(id);
@@ -1730,6 +1774,7 @@
   }
   // HTML's script end tag: a microtask checkpoint first (observers hear of what the parser put in).
   function runParsedScript(id) {
+    if (readStopped) return;
     checkpoint();
     if (runScriptElement(id, false)) fireLoadOrError(id, 'load');
     checkpoint();
@@ -1737,6 +1782,7 @@
   // The name of a script of the page whose file is on its way, null for one that is there: a page from the web is shown,
   // and goes on, while its files come. (An iframe's waits for its own: its page is told of its load as it starts.)
   function scriptComing(id, module = false) {
+    if (readStopped) return null;
     const src = (N.getAttr(id, 'src') || '').trim();
     if (!networkPage || frameWorld || src === '' || /^(blob|data):/i.test(src)) return null;
     const name = askedName(id, src, module), coming = hostJson('script.coming', [name]);
@@ -1792,7 +1838,7 @@
         else {
           // HTML's script end tag: a microtask checkpoint first (observers hear of what the parser put in).
           checkpoint();
-          if (runScriptElement(c, false)) fireLoadOrError(c, 'load');
+          if (!readStopped && runScriptElement(c, false)) fireLoadOrError(c, 'load');
         }
         checkpoint();
         continue;
@@ -2010,6 +2056,18 @@
       for (const n of entered) fireEvent(wrap(n), mouseEvent('mouseenter', m, Object.assign({ relatedTarget: toOld }, quiet)));
     }
   }
+  // What a press holds is `:active` for the page's scripts as it is for its style sheets, the left button's: the element
+  // pressed, what it is in, a label's control. From before its `pointerdown` to before its `pointerup`, wherever the
+  // pointer goes meanwhile (asked of Chromium 152). Nothing was, for a script: `matches(':active')` said no in the press's
+  // own events.
+  let activeHeld = [];
+  function holdActive(id) {
+    for (const n of activeHeld) N.setState(n, STATE_ACTIVE, false);
+    activeHeld = id ? composedChain(id) : [];
+    const label = activeHeld.find((n) => isHtml(n, 'label')), control = label ? labelControl(label) : 0;
+    if (control) activeHeld.push(control);
+    for (const n of activeHeld) N.setState(n, STATE_ACTIVE, true);
+  }
   // gotpointercapture and lostpointercapture, when setPointerCapture or releasePointerCapture changed the capture.
   function captureEvents(m) {
     if (!pointerCaptureChanged) return;
@@ -2193,13 +2251,14 @@
         const ok = fireEvent(wrap(target), ev);
         // (Cancelled, it keeps no mousemove from the page: only a pointerdown does.)
         if (!input.suppressMouse && fireEvent(wrap(target), mouseEvent('mousemove', m)) && sliderHeld) slideToPointer();
-        if (input.buttons & 1) dragEditing();
+        if (input.buttons & 1) { dragField(); dragEditing(); }
         captureEvents(m);
         return ok ? '' : 'prevented';
       }
       case 'down': {
         input.buttons |= BUTTON_BITS[button] || 0;
         if (!captured) hoverTo(under, m);
+        if (button === 0) holdActive(under);
         const now = Date.now();
         const again = button === input.downButton && now - input.downAt < 500 && Math.abs(input.x - input.downX) < 5 && Math.abs(input.y - input.downY) < 5;
         input.clicks = again ? input.clicks + 1 : 1;
@@ -2217,13 +2276,14 @@
           const slides = button === 0 && pressSlider(target);
           let f = target;
           while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
-          if (f && N.kind(f) === 1) focusElement(f, null, 'press');
+          const field = button === 0 && isTextField(target), before = field ? selectionOf(target) : null, had = focused === target;
+          if (f && N.kind(f) === 1) focusElement(f, true, 'press');
           else {
-            focusElement(0, null, 'press');
+            focusElement(0, true, 'press');
             focusStart = { at: wrap(target), gone: false };
           }
           if (slides) captureSlider(m);
-          editing = button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
+          editing = field ? pressField(target, input.clicks, !!i.shiftKey, before, had) : button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
         }
         captureEvents(m);
         // ('editing': the caret is placed; the host selects nothing of its own.)
@@ -2231,6 +2291,8 @@
       }
       case 'up': {
         input.buttons &= ~(BUTTON_BITS[button] || 0);
+        if (button === 0) holdActive(0);
+        const placed = button === 0 ? pressing : null;
         if (button === 0) pressing = null;
         pressEnds(target, input.x, input.y);
         if (button === 0) captureSlider(m);
@@ -2252,6 +2314,8 @@
             fireEvent(wrap(clickTarget), pointerEvent('auxclick', m, { button, detail: input.clicks }));
           }
         }
+        if (button === 0) releaseField();
+        if (placed) releaseEditing(placed);
         // Windows opens the context menu when the right button goes up.
         if (button === 2) fireEvent(wrap(locked || under), pointerEvent('contextmenu', m, { button, detail: 0 }));
         if (pointerCapture) { pointerCapture = 0; pointerCaptureChanged = true; }
@@ -2313,10 +2377,11 @@
     if (data === text) data = fits;
     text = fits;
     const v = el.value;
-    const selected = [el.selectionStart, el.selectionEnd];
+    const selected = selectionOf(id).slice(0, 2);
     el.value = v.slice(0, start) + text + v.slice(end);
     const caret = start + text.length;
-    el.setSelectionRange(caret, caret);
+    selectInField(id, caret, caret);
+    showTyped(id);
     noteFieldEdit(el, v, { kind: inputKind, at: start, old: v.slice(start, end), text, selected });
     if (!typing || typing.id !== id) typing = { id, from: v };
     fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: inputKind, data: data ?? null }));
@@ -2361,8 +2426,9 @@
     h.open = false;
     const { at, old, text, selected } = edit;
     el.value = h.value = back ? v.slice(0, at) + old + v.slice(at + text.length) : v.slice(0, at) + text + v.slice(at + old.length);
-    if (back) el.setSelectionRange(...selected);
-    else el.setSelectionRange(at + text.length, at + text.length);
+    if (back) selectInField(id, ...selected);
+    else selectInField(id, at + text.length, at + text.length);
+    showTyped(id);
     if (!typing || typing.id !== id) typing = { id, from: v };
     fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: back ? 'historyUndo' : 'historyRedo', data: null }));
     return true;
@@ -2370,7 +2436,7 @@
   const WORD = /[\p{L}\p{N}_]/u;
   const wordLeft = (v, i) => { while (i > 0 && !WORD.test(v[i - 1])) i--; while (i > 0 && WORD.test(v[i - 1])) i--; return i; };
   const wordRight = (v, i) => { while (i < v.length && !WORD.test(v[i])) i++; while (i < v.length && WORD.test(v[i])) i++; return i; };
-  const lineStart = (v, i) => v.lastIndexOf('\n', i - 1) + 1;
+  const lineStart = (v, i) => (i > 0 ? v.lastIndexOf('\n', i - 1) + 1 : 0);
   const lineEnd = (v, i) => { const k = v.indexOf('\n', i); return k < 0 ? v.length : k; };
   const isLow = (c) => c >= 0xdc00 && c <= 0xdfff, isHigh = (c) => c >= 0xd800 && c <= 0xdbff;
   const charBefore = (v, i) => (i >= 2 && isLow(v.charCodeAt(i - 1)) && isHigh(v.charCodeAt(i - 2)) ? 2 : 1);
@@ -2441,14 +2507,13 @@
     // The editing commands a page calls on a text control (VS Code's Select All in an input box, a script's insertText).
     if (command === 'selectall') {
       if (!editable(id)) return false;
-      const el = wrap(id);
-      el.setSelectionRange(0, el.value.length);
+      selectInField(id, 0, fieldText(id).length, 'none', SELECT);
       return true;
     }
     if (['inserttext', 'delete', 'forwarddelete', 'undo', 'redo'].includes(command)) {
       if (!editable(id)) return false;
       const el = wrap(id), before = commanded;
-      let [s, e] = [el.selectionStart, el.selectionEnd];
+      let [s, e] = selectionOf(id);
       commanded = true;
       try {
         if (command === 'undo' || command === 'redo') return undoField(id, command === 'undo');
@@ -2457,14 +2522,14 @@
         return s === e || editText(id, s, e, '', command === 'delete' ? 'deleteContentBackward' : 'deleteContentForward');
       } finally { commanded = before; }
     }
-    if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const el = wrap(id); editText(id, el.selectionStart, el.selectionEnd, t, 'insertFromPaste', t); } : inHost ? pasteText : null);
+    if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const [s, e] = selectionOf(id); editText(id, s, e, t, 'insertFromPaste', t); } : inHost ? pasteText : null);
     if (command !== 'copy' && command !== 'cut') return false;
     // (A script's copy: with `clipboard-write` during the user's gesture only, as browsers want an activation.)
     if (!clipboardWriteAllowed()) return false;
     let selected = null, after = null;
     if (editable(id)) {
       const el = wrap(id);
-      const [s, e] = [el.selectionStart, el.selectionEnd];
+      const [s, e] = selectionOf(id);
       selected = el.value.slice(s, e);
       if (command === 'cut') after = () => editText(id, s, e, '', 'deleteByCut');
     } else {
@@ -2499,23 +2564,24 @@
       const held = elements.splice(start, end - start);
       elements.splice(elements.indexOf(idOf(invoker)) + 1, 0, ...held);
     }
-    const all = elements.filter((e) => takesFocus(e) && tabIndexOf(e) >= 0 && !(isHtml(e, 'dialog') && getA(e, 'tabindex') === null));
-    all.sort((a, b) => { const x = tabIndexOf(a), y = tabIndexOf(b); return (x === 0) - (y === 0) || (x - y); });
-    const step = back ? all.length - 1 : 1;
-    let at = all.indexOf(from);
-    if (at < 0) {
-      // (From what Tab does not stop at, a dialog or a press's element: what follows it, or comes before.)
-      const after = new Set(elements.slice(elements.indexOf(from) + 1));
-      at = elements.includes(from) ? all.findIndex((e) => tabIndexOf(e) === 0 && after.has(e)) : 0;
-      if (at < 0) at = 0;
-      if (!back) at += all.length - 1;
-    } else if (gone && back) at++;
-    for (let i = 0; i < all.length; i++) {
-      at = (at + step) % all.length;
-      if (!isFocusable(all[at]) || !isRendered(all[at])) continue;
-      focusElement(all[at], null, 'tab');
-      return;
-    }
+    const stops = (e) => takesFocus(e) && tabIndexOf(e) >= 0 && !(isHtml(e, 'dialog') && getA(e, 'tabindex') === null) && isFocusable(e) && isRendered(e);
+    const marked = modal || popoverOpen.size ? elements : N.query(mainDocument, '[tabindex]', true) || [];
+    const first = marked.filter((e) => tabIndexOf(e) > 0).sort((a, b) => tabIndexOf(a) - tabIndexOf(b));
+    // Looked at one by one from there, to the one that takes it: all of them were at each Tab, 40,000 fields of a table.
+    const step = back ? -1 : 1;
+    const look = (list, from, end) => {
+      for (let i = from; i !== end; i += step) if ((list === first || tabIndexOf(list[i]) <= 0) && stops(list[i])) return list[i];
+      return 0;
+    };
+    const all = (list) => (back ? look(list, list.length - 1, -1) : look(list, 0, list.length));
+    // (Where one was taken out, the one that has its place now comes before it.)
+    const past = (list, at) => look(list, back && gone ? at : at + step, back ? -1 : list.length);
+    const upTo = (list, at) => (back ? look(list, list.length - 1, at - 1) : look(list, 0, at + 1));
+    const marks = first.indexOf(from), here = from ? elements.indexOf(from) : -1;
+    const to = marks >= 0 ? past(first, marks) || all(elements) || upTo(first, marks)
+      : here >= 0 ? past(elements, here) || all(first) || upTo(elements, here)
+        : back ? all(elements) || all(first) : all(first) || all(elements);
+    if (to) focusElement(to, false, 'tab');
   }
   // A key's keypress, on what has the focus (its body when nothing has): false when the page cancelled it.
   function keypress(id, key, code, i) {
@@ -2560,8 +2626,10 @@
     if (editable(id)) {
       const el = wrap(id);
       const v = el.value;
-      const s = el.selectionStart, e = el.selectionEnd;
-      const backward = el.selectionDirection === 'backward';
+      const [s, e, direction] = selectionOf(id);
+      // (On macOS what the pointer selected has no direction: an arrow moves the end on its side.)
+      // (Option and the left arrow alone go from its end.)
+      const backward = direction === 'backward' || (lilyMacintosh && direction === 'none' && ((shift && key === 'ArrowLeft') || key === 'ArrowUp' || key === 'Home'));
       const anchor = backward ? e : s, focusAt = backward ? s : e;
       const textarea = isHtml(id, 'textarea');
       // (macOS: Option for a word, Command for the line and the text; elsewhere Control for a word and the text.)
@@ -2570,8 +2638,9 @@
         to = Math.max(0, Math.min(v.length, to));
         // (What is typed after a move is undone on its own.)
         if (fieldEdits.has(el)) fieldEdits.get(el).open = false;
-        if (shift) el.setSelectionRange(Math.min(anchor, to), Math.max(anchor, to), to < anchor ? 'backward' : 'forward');
-        else el.setSelectionRange(to, to);
+        if (shift) selectInField(id, Math.min(anchor, to), Math.max(anchor, to), to < anchor ? 'backward' : 'forward', to === anchor ? 0 : SELECT);
+        else selectInField(id, to, to);
+        if (to !== focusAt) showTyped(id, true);
         return true;
       };
       switch (key) {
@@ -2625,7 +2694,7 @@
         switch (String(key).toLowerCase()) {
           case 'z': return undoField(id, !shift);
           case 'y': if (!lilyMacintosh) return undoField(id, false); break;
-          case 'a': el.setSelectionRange(0, v.length); return true;
+          case 'a': selectInField(id, 0, v.length, 'none', SELECT); return true;
           case 'c': return clipboardAction(id, 'copy', v.slice(s, e), null) || true;
           case 'x': return clipboardAction(id, 'cut', v.slice(s, e), () => editText(id, s, e, '', 'deleteByCut')) || true;
           case 'v': return pasteAction(id, (t) => editText(id, s, e, t, 'insertFromPaste', t));
@@ -2669,8 +2738,8 @@
     // (Into what has the focus now: keypress's handlers may have moved it.)
     const into = focused;
     if (!editable(into)) return typeText(data) ? 'handled' : '';
-    const el = wrap(into);
-    editText(into, el.selectionStart, el.selectionEnd, data, 'insertText', data);
+    const [start, end] = selectionOf(into);
+    editText(into, start, end, data, 'insertText', data);
     return 'handled';
   }
 
@@ -2716,9 +2785,18 @@
     reorderParseInserted();
     for (const host of declaredHosts.splice(0)) N.resend(host);
     updateTarget();
+    const read = () => {
+      currentScript = null;
+      reportTitle();
+      reportIcons();
+      documentFontsReady();
+      withdrawLilyframe();
+    };
+    if (readStopped) return read();
     readyState = 'interactive';
     timePage('domInteractive');
     const run = (id, module) => {
+      if (readStopped) return;
       if (runScriptElement(id, module) || module) fireLoadOrError(id, 'load');
       checkpoint();
     };
@@ -2732,6 +2810,7 @@
       if (name !== null) yield name;
       run(id, module);
     }
+    if (readStopped) return read();
     currentScript = null;
     fireEvent(documentObject, new Event('readystatechange'));
     checkpoint();
@@ -2742,8 +2821,10 @@
     checkpoint();
     settlePageLinks();
     documentFontsReady();
+    if (readStopped) return withdrawLilyframe();
     timePage('domContentLoadedEventEnd');
     if (asyncComing) yield null;
+    if (readStopped) return withdrawLilyframe();
     timePage('domComplete');
     readyState = 'complete';
     fireEvent(documentObject, new Event('readystatechange'));
@@ -2794,6 +2875,7 @@
       if (m.liveClock) runClock();
     },
     __lily_load(text) {
+      if (!workerOptions) Object.defineProperty(G, 'location', { configurable: false });
       const m = JSON.parse(text);
       const url = m.href || 'about:blank';
       mainState().url = url;
@@ -2907,7 +2989,7 @@
       const init = Object.assign({ bubbles: m.bubbles !== false, cancelable: m.cancelable !== false, composed: true, view: G }, m.init || {});
       const id = idOf(target);
       if (m.type === 'focus' || m.type === 'blur') {
-        focusElement(m.type === 'focus' ? id || 0 : 0);
+        focusElement(m.type === 'focus' ? id || 0 : 0, true);
         checkpoint();
         return '';
       }
@@ -2946,7 +3028,7 @@
         let f = id;
         while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
         focusRing.keyed = false;
-        focusElement(f && N.kind(f) === 1 ? f : 0, null, 'press');
+        focusElement(f && N.kind(f) === 1 ? f : 0, true, 'press');
       }
       // A key the page did not cancel: its default action (in a text control, Tab, Enter on a button…).
       // (229: the input method's, which has its say after it.)
@@ -3042,6 +3124,13 @@
     },
     // What the user selected in the page's text ([its two ends], null for nothing).
     __lily_selection(text) { invalidateLayoutCache(); selectionFromHost(text); checkpoint(); return ''; },
+    // Lazy images that came near the window (their host ids): their pictures are asked for.
+    __lily_images_near(text) {
+      for (const h of JSON.parse(text)) { const id = N.byHostId(+h); if (id) imageNear(id); }
+    },
+    // Pictures of the web came (what `image.coming` was asked for each, tabs between them): the images that wait for them
+    // ask again, in a task.
+    __lily_pictures_come(text) { queueTask(() => askLateImages(text.split('\t'))); },
     // The host laid the page out again (an image's size arrived, a transition or an animation moved a box): the
     // intersection and resize observers look again at the next frame, as a browser's do at each rendering.
     __lily_relaid() {

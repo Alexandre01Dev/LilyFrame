@@ -3,11 +3,13 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>The AI section, alone</title>
 <link rel="stylesheet" href="../../../commun.css"><link rel="stylesheet" href="../../code.css"><link rel="stylesheet" href="ai.css">
-<style>body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif;overflow-x:hidden}</style>
+<style>body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif;overflow-x:hidden}.room{height:220vh}</style>
 <section id="ai"></section>
 <script type="module">
+// ?lang=fr   ?apps=timer,crew,log   ?room puts two empty screens before and after, to try what happens when one arrives and leaves
 import { ai } from './ai.js'
-const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang
-window.scene = ai(document.querySelector('#ai'), { lang })
+const asked = new URLSearchParams(location.search), lang = asked.get('lang') === 'fr' ? 'fr' : 'en', root = document.querySelector('#ai'); document.documentElement.lang = lang
+if (asked.has('room')) for (const side of ['beforebegin', 'afterend']) root.insertAdjacentHTML(side, '<div class="room"></div>')
+window.scene = ai(root, { lang, apps: asked.get('apps')?.split(',') })
 </script>
 </html>

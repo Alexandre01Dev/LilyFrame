@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>What may I touch?</title><body><script>
+const lily = globalThis.lilyframe, here = location.href.replace(/^file:\/\//, '').replace(/club\/[^/]*$/, '').replace(/^(?=[^/])/, '/')
+const say = (name, text) => console.log('TRY ' + JSON.stringify([name, text]))
+const text = bytes => new TextDecoder().decode(bytes).trim()
+const tries = [
+  ['own', async () => 'read, ' + (await (await fetch('index.html')).text()).length + ' signs'],
+  ['read', async () => text(lily.fs.readFile(here + 'notes/soup.txt'))],
+  ['write', async () => { lily.fs.writeFile(here + 'notes/new.txt', new TextEncoder().encode('Lily, 3')); return 'written' }],
+  ['beside', async () => text(lily.fs.readFile(here + 'other.txt'))],
+  ['site', async () => 'answers ' + (await fetch('https://example.com')).status],
+  ['machine', async () => 'answers ' + (await fetch('http://localhost:8125/lilyframe/home/')).status],
+  ['clipboard', async () => 'read, ' + (await navigator.clipboard.readText()).length + ' signs'],
+]
+say('here', here);
+(async () => { for (const [name, f] of tries) { try { say(name, await f()) } catch (e) { say(name, e.name + ': ' + e.message) } } say('end', '') })()
+</script></body></html>

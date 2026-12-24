@@ -1,0 +1,121 @@
+$ FROGLIGHT_TEST_TIMEOUT_FRAMES=30 froglight --site names --size 700x600 --test absent.test.flet
+# 2026-12-24 02:21
+[ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
+[MetalBackend] Metal 3 - Apple M2
+…/names: compiled in the process in 143.1 ms (120 nodes), beside the engine's start
+froglight test: absent.test.flet (27 tests)
+scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
+[MetalWindow] backend Metal actif : Metal 3 - Apple M2
+[ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
+[WINDOW CREATED] start hidden requested via window_set_hidden_hint — waiting for window_show
+[WINDOW CREATED] initial framebuffer=1400x1200
+[MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1400x1200
+[WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
+[RT] engine_create_render_target(1400x1200) fbo=268435459 tex=1610612741 depth=1610612742
+froglight: …/names: 120 nodes, 0 scripts as bytecode, window 700x600 (Metal 3 - Apple M2), opened in 1908 ms
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  selectOption
+        absent.test.flet:1: getByRole("combobox").selectOption() is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.0.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  dragTo
+        absent.test.flet:2: locator("#go").dragTo() is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.1.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  setInputFiles
+        absent.test.flet:3: locator("#go").setInputFiles() is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.2.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  tap
+        absent.test.flet:4: locator("#go").tap() is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.3.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  innerText
+        absent.test.flet:5: expect(locator).toBe is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.4.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  evaluate
+        absent.test.flet:6: a locator expected after page, found .evaluate
+[CAPTURE] 1400x1200 -> absent.test.flet.5.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  route
+        absent.test.flet:7: a locator expected after page, found .route
+[CAPTURE] 1400x1200 -> absent.test.flet.6.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  reload
+        absent.test.flet:8: a locator expected after page, found .reload
+[CAPTURE] 1400x1200 -> absent.test.flet.7.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  title
+        absent.test.flet:9: expect(page).toHaveTitle is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.8.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  url
+        absent.test.flet:10: expect(page).toHaveURL is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.9.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  class
+        absent.test.flet:11: expect(locator).toHaveClass is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.10.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  attribute
+        absent.test.flet:12: expect(locator).toHaveAttribute is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.11.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  css
+        absent.test.flet:13: expect(locator).toHaveCSS is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.12.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  editable
+        absent.test.flet:14: expect(locator).toBeEditable is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.13.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  empty
+        absent.test.flet:15: expect(locator).toBeEmpty is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.14.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  alt
+        absent.test.flet:16: a locator expected after page, found .getByAltText
+[CAPTURE] 1400x1200 -> absent.test.flet.15.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  byTitle
+        absent.test.flet:17: a locator expected after page, found .getByTitle
+[CAPTURE] 1400x1200 -> absent.test.flet.16.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  strict
+        absent.test.flet:18: getByRole("button", { name: "Call" }): 3 elements (strict mode: add .first() or narrow it)
+[CAPTURE] 1400x1200 -> absent.test.flet.17.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  wheel
+        absent.test.flet:19: page.mouse.wheel is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.18.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  context
+        absent.test.flet:20: `context` is not known here (page, expect)
+[CAPTURE] 1400x1200 -> absent.test.flet.19.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  log
+        absent.test.flet:21: `console` is not known here (page, expect)
+[CAPTURE] 1400x1200 -> absent.test.flet.20.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  mouse down
+        absent.test.flet:22: page.mouse.down is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.21.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  click right (626 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  element shot missing
+        absent.test.flet:24: expect(locator).toHaveScreenshot is not supported
+[CAPTURE] 1400x1200 -> absent.test.flet.23.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+        press: unknown key Hop
+  ok  unknown key (426 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  hidden click
+        absent.test.flet:26: locator("#hidden"): not visible
+[CAPTURE] 1400x1200 -> absent.test.flet.25.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  disabled click
+        absent.test.flet:27: getByRole("button", { name: "Closed" }): disabled
+[CAPTURE] 1400x1200 -> absent.test.flet.26.failure.bmp
+froglight test: 2 passed, 25 failed, 27 in all, 20480 ms

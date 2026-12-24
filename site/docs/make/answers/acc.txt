@@ -1,0 +1,50 @@
+$ FROGLIGHT_TEST_TIMEOUT_FRAMES=90 froglight --site names --size 700x600 --test acc.test.flet
+# 2026-12-24 02:20
+[ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
+[MetalBackend] Metal 3 - Apple M2
+…/names: compiled in the process in 157.5 ms (120 nodes), beside the engine's start
+froglight test: acc.test.flet (12 tests)
+scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
+[MetalWindow] backend Metal actif : Metal 3 - Apple M2
+[ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
+[WINDOW CREATED] start hidden requested via window_set_hidden_hint — waiting for window_show
+[WINDOW CREATED] initial framebuffer=1400x1200
+[MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1400x1200
+[WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
+[RT] engine_create_render_target(1400x1200) fbo=268435459 tex=1610612741 depth=1610612742
+froglight: …/names: 120 nodes, 0 scripts as bytecode, window 700x600 (Metal 3 - Apple M2), opened in 1806 ms
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  plain (120 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  accent (550 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  const (723 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  accent typed (871 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  textarea accent (952 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  replace by hand, Meta+A (547 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  clear
+        acc.test.flet:7: expect(locator("#boat")).toHaveValue("") : obtenu "Heron"
+[CAPTURE] 1400x1200 -> acc.test.flet.6.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  text= one word (185 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  data-testid
+        acc.test.flet:9: expect(getByTestId("marked")).toBeVisible() : obtenu no element
+[CAPTURE] 1400x1200 -> acc.test.flet.8.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  a class
+        acc.test.flet:10: expect(locator(".gone")).toBeAttached() : obtenu 0 elements
+[CAPTURE] 1400x1200 -> acc.test.flet.9.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  a child
+        acc.test.flet:11: expect(locator("ul > li")).toHaveCount() : obtenu 0 elements
+[CAPTURE] 1400x1200 -> acc.test.flet.10.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  label around
+        acc.test.flet:12: expect(getByLabel("Boat")).toHaveValue("Heron") : obtenu getByLabel("Boat"): no element
+[CAPTURE] 1400x1200 -> acc.test.flet.11.failure.bmp
+froglight test: 7 passed, 5 failed, 12 in all, 13316 ms

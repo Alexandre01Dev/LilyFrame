@@ -34,7 +34,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 import javax.swing.Timer;
 import lilyframe.Event;
@@ -309,7 +308,9 @@ public final class Check {
 
     private static boolean frog() {
         String told = System.getenv("LILYFRAME_FROG");
-        return told != null || Arrays.stream(System.getenv("PATH").split(File.pathSeparator)).anyMatch(folder -> new File(folder, "frog").isFile());
+        // (An empty one says that there is none.)
+        if (told != null) return !told.isEmpty();
+        return Arrays.stream(System.getenv("PATH").split(File.pathSeparator)).anyMatch(folder -> new File(folder, "frog").isFile());
     }
 
     private static void froglet(Path pages) throws Exception {
@@ -434,8 +435,6 @@ public final class Check {
         for (long end = System.nanoTime() + LONG.toNanos(); System.nanoTime() < end;) {
             page.await(View.Until.IDLE, Duration.ofMillis(50));
             for (Event event; (event = page.poll()) != null; others.add(event)) if (event.kind() == kind) return event;
-            // (At intervals, as a program does: the library misses a save now and then when it is called without a pause.)
-            LockSupport.parkNanos(5_000_000);
         }
         System.out.println("  in place of " + kind + ": " + others);
         return null;

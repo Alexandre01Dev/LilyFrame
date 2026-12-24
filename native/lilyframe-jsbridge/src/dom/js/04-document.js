@@ -490,7 +490,7 @@
     Object.defineProperty(Document.prototype, Symbol.unscopables, { value: u, configurable: true });
   }
   let pageHidden = false;
-  const byTag = (doc, tag) => cachedCollection(doc, '\u0004tag:' + tag, () => liveList(HTMLCollection.prototype, () => N.elements(doc, 1, tag).filter((e) => N.ns(e) === 1)));
+  const byTag = (doc, tag) => cachedCollection(doc, '\u0004tag:' + tag, () => liveList(HTMLCollection.prototype, () => N.elements(doc, 1, tag).filter((e) => N.ns(e) === 1), elementsMoved));
   class HTMLDocument extends Document {}
   class XMLDocument extends Document {
     load() { return false; }
@@ -502,7 +502,7 @@
   }
   // document.all: an HTMLAllCollection (not falsy here: QuickJS has no [[IsHTMLDDA]]).
   function allCollection(doc) {
-    return cachedCollection(doc, '\u0004all', () => liveList(HTMLCollection.prototype, () => N.elements(doc, 0, '')));
+    return cachedCollection(doc, '\u0004all', () => liveList(HTMLCollection.prototype, () => N.elements(doc, 0, ''), elementsMoved));
   }
   // document.write while the page is read: the markup goes in after the running script; later, it replaces nothing.
   let documentWrite = (_doc, _text) => {}; // (09-host.js gives it its body.)

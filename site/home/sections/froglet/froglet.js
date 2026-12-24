@@ -4,24 +4,26 @@
 // The code shown is the file itself (app/<lang>/heron.fletx and heron.moss), fetched; the window is what frog wrote from it (app/build.sh).
 import { paint } from '../../code.js'
 
-const SITE = 'http://localhost:8125/', FILES = ['heron.fletx', 'heron.moss']
+const SITE = '/', FILES = ['heron.fletx', 'heron.moss']
 export const strings = {
   en: {
     title: ['Written in', 'Froglet.'], learn: 'Learn Froglet', back: 'Back to the start', hint: 'Change this 15',
-    lead: 'This file is this application. Point at a line to see the part it makes. Change what is underlined, and the window follows.',
-    others: 'Your program is in {}? It opens the same page.', or: ' or ', from: '{}, which opens hud.fletx, a page written in Froglet.',
-    soon: 'In preparation: C#, Rust, Swift, Avalonia, Godot, Unity, Unreal Engine 5.',
+    lead: 'This file is this application. Point at a line to see the part it makes, or click a job when it is done. Change a value underlined in green: the window follows.',
+    touch: 'This file is this application. Touch a line to see the part it makes, or a job when it is done. Change a value underlined in green: the window follows.',
+    others: 'Your program is in {}? It can open a Froglet page too, on macOS for now.', or: ' or ', from: '{} opens hud.fletx, a health bar and a bag written in Froglet.',
+    soon: ['C#, Rust, Swift, Avalonia and Godot\u00a0.NET\u00a0too.', 'Unity and Unreal Engine\u00a05: written, not tried in the editor yet.'],
     // said aloud only
     files: 'The two files of the application', keys: 'the up and down arrows light the part of the window each line makes',
-    window: 'The application, running: the jobs before the launch', minutes: 'minutes', name: 'the name of the boat',
+    window: 'The application, running: the jobs before the launch', minutes: 'minutes', name: 'the name of the boat', jobs: n => `${n} ${n === 1 ? 'job' : 'jobs'}`,
   },
   fr: {
     title: ['Écrit en', 'Froglet.'], learn: 'Apprendre Froglet', back: 'Revenir au début', hint: 'Changez ce 15',
-    lead: 'Ce fichier est cette application. Montrez une ligne pour voir la partie qu’elle dessine. Changez ce qui est souligné, et la fenêtre suit.',
-    others: 'Votre programme est en {} ? Il ouvre la même page.', or: ' ou ', from: '{}, qui ouvre hud.fletx, une page écrite en Froglet.',
-    soon: 'En préparation : C#, Rust, Swift, Avalonia, Godot, Unity, Unreal Engine 5.',
+    lead: 'Ce fichier est cette application. Passez sur une ligne pour voir ce qu’elle dessine, ou cliquez sur une tâche quand elle est faite. Changez une valeur soulignée en vert\u00a0: la fenêtre suit.',
+    touch: 'Ce fichier est cette application. Touchez une ligne pour voir ce qu’elle dessine, ou une tâche quand elle est faite. Changez une valeur soulignée en vert\u00a0: la fenêtre suit.',
+    others: 'Votre programme est en {}\u00a0? Il peut aussi ouvrir une page Froglet, sur macOS pour l’instant.', or: ' ou ', from: '{} ouvre hud.fletx, une barre de vie et un sac écrits en Froglet.',
+    soon: ['C#, Rust, Swift, Avalonia et Godot\u00a0.NET\u00a0aussi.', 'Unity et Unreal Engine\u00a05\u00a0: écrit, pas encore essayé dans l’éditeur.'],
     files: 'Les deux fichiers de l’application', keys: 'les flèches haut et bas éclairent la partie de la fenêtre que dessine chaque ligne',
-    window: 'L’application en marche : ce qui reste à faire avant le départ', minutes: 'minutes', name: 'le nom du bateau',
+    window: 'L’application en marche\u00a0: ce qui reste à faire avant la mise à l’eau', minutes: 'minutes', name: 'le nom du bateau', jobs: n => `${n} ${n < 2 ? 'tâche' : 'tâches'}`,
   },
 }
 
@@ -39,17 +41,20 @@ const MAKES = {
     [MARKUP, ['planks']],
     [/\S/, ['window']],
   ],
-  'heron.moss': [ // here a line is read with the head of its block before it
+  'heron.moss': [ // here a line is read with the heads of its blocks before it: "style page ::after     content: …"
     [/^tokens .*paint:/, ['painted']],
     [/^tokens .*primer:/, ['left']],
     [/^tokens .*dawn:/, ['sky']],
+    [/^tokens .*wood:/, ['rail', 'bow']],
     [/^tokens .*inset/, ['hull']],
-    [/^style page .*(transition|afloat)/, ['window']],
-    [/^style page /, ['sky']],
+    [/^style page .*(::after|afloat)/, ['water']],
+    [/^style page .*(#|background)/, ['sky']],
     [/^style time/, ['time']],
     [/^style note/, ['note']],
     [/^style plank .*variant/, ['done']],
+    [/^style plank .*:hover/, ['left']],
     [/^style plank/, ['planks']],
+    [/^style name .*::after/, ['bow']],
     [/^style name/, ['name']],
     [/\S/, ['window']],
   ],
@@ -62,7 +67,7 @@ const POTS = {
   dawn: ['#FFCFA3', '#FF9E7A', '#F7A8C4', '#FFE08A', '#CFE6EE', '#8FB3C4'],
 }
 
-// ---- the other languages: lines of the repository's examples as they are, their common margin taken off. All of them open the same page.
+// ---- the other languages: lines of the repository's examples as they are, their common margin taken off. All five open bindings/examples/hud.fletx.
 const HOSTS = [
   { name: 'Python', language: 'python', path: 'bindings/python/examples/bag.py', lines: String.raw`with lilyframe.Page.open(HERE.parents[1] / "examples" / "hud.fletx", 292, 170, scale=2, transparent=True) as hud:
     # What the page may ask of this program.
@@ -151,13 +156,13 @@ export function froglet(root, { lang = 'en' } = {}) {
   const hosts = HOSTS.map(({ name }, i) => `<button type="button" aria-expanded="false" data-host="${i}">${name}</button>`)
   root.classList.add('froglet-section')
   root.innerHTML = `<div class="stage"><svg class="beams" aria-hidden="true"></svg>
-<div class="head"><h2>${t.title[0]} <b>${t.title[1]}</b></h2><p class="lead">${t.lead}</p><a class="learn" href="${SITE}${lang}/index.html">${t.learn}</a></div>
+<div class="head"><h2>${t.title[0]} <b>${t.title[1]}</b></h2><p class="lead">${matchMedia('(hover:none)').matches ? t.touch : t.lead}</p><a class="learn" href="${SITE}${lang}/index.html">${t.learn}</a></div>
 <div class="file"><div class="tabs"><div role="tablist" aria-label="${t.files}">${FILES.map(f => `<button type="button" role="tab"><span>${f}</span></button>`).join('')}</div>
 <button type="button" class="again" hidden>${t.back}</button></div>
 ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: ${t.keys}"></pre>`).join('')}</div>
 <div class="glow"></div><div class="app"><iframe title="${t.window}"></iframe><svg class="shade" aria-hidden="true"><path/></svg><i></i></div></div>
-<div class="others"><p>${t.others.replace('{}', hosts.slice(0, -1).join(', ') + t.or + hosts.at(-1))}</p>
-<div class="fold"><div><pre></pre><p></p></div></div><p class="soon">${t.soon}</p></div><p class="aloud" aria-live="polite"></p>`
+<div class="others"><p>${t.others.replace(/\{\}(\s?\?)/, (_, mark) => hosts.slice(0, -1).join(', ') + t.or + `<span class="keep">${hosts.at(-1)}${mark}</span>`)}</p>
+<div class="fold"><div><p></p><pre></pre></div></div><p class="soon">${t.soon.join('<br>')}</p></div><p class="aloud" aria-live="polite"></p>`
 
   const $ = s => root.querySelector(s), $$ = s => [...root.querySelectorAll(s)]
   const stage = $('.stage'), app = $('.app'), frame = $('iframe'), beams = $('.beams'), hole = $('.shade path'), again = $('.again')
@@ -167,7 +172,8 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
   let built, wanted                 // what the files say, and what the code says now
   let done = [], start = []         // the jobs done now, in the order of the program, and those done as it opens
   let target = null, caret = null   // what is pointed at now, and where the light stays afterwards
-  let playing = true, seen = false, finger = false, from = 0, leaving = 0
+  let playing = true, seen = false, finger = false, leaving = 0
+  let mouse = '', from = NaN        // where the mouse was last; where the page was when one pointed at a line, for scrolling puts that light out
 
   // ---- the code: each line is painted, knows the parts it makes, and holds what can be changed
   function field(kind, key, value, label) {
@@ -179,10 +185,10 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
     + ` data-token="${key}" data-colour="${colour}"><i style="background:${colour}"></i></button>`
   function write(f, source) {
     const moss = f.name.endsWith('.moss'), painted = (moss ? paint(source, 'moss') : screen(source)).split('\n')
-    let block = ''
+    let block = '', inner = ''
     f.lines = source.replace(/\n$/, '').split('\n').map((line, i) => {
-      if (/^\w/.test(line)) block = line.replace(/ ?{.*/, ' ')
-      const full = moss && line.trim() ? block + line : line, rule = MAKES[f.name].find(([rule]) => rule.test(full)), indent = line.match(/^ */)[0].length
+      if (/^\w/.test(line)) { block = line.replace(/ ?{.*/, ' '); inner = '' } else if (/^ {4}::after /.test(line)) inner = '::after '
+      const full = moss && line.trim() ? block + inner + line : line, rule = MAKES[f.name].find(([rule]) => rule.test(full)), indent = line.match(/^ */)[0].length
       const job = line.match(/Job\(name: "(.+?)".*minutes: (\d+)/), value = line.match(/(?:state|derived) (\w+)/), token = moss && line.match(/^ +(\w+): (#\w{6})$/)
       let html = painted[i].slice(indent), beside = ''
       if (job) html = html.replace(`<span class="c-nu">${job[2]}</span>`, field('minutes', job[1], job[2], `${job[1]}, ${t.minutes}`)).replace('minutes', '<span class="keep">minutes') + '</span>'
@@ -190,6 +196,7 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
       if (token) html = html.replace(/<span class="c-nu">(<i[^>]*><\/i>)[^<]*<\/span>/, (_, chip) => chip.replace('<i', `<i data-chip="${token[1]}"`) + field('colour', token[1], token[2], token[1]))
       if (token) beside = `<span class="aside pots" role="radiogroup" aria-label="${token[1]}">${POTS[token[1]].map((colour, k) => pot(token[1], colour, k)).join('')}</span>`
       if (value) beside = `<span class="aside now" data-value="${value[1]}"></span>`
+      if (/^ {4}}/.test(line)) inner = ''
       const el = document.createElement('span'); el.className = 'line'; el.style.setProperty('--in', indent)
       el.innerHTML = `<span class="ink">${indent ? `<span class="in">${' '.repeat(indent)}</span>` : ''}<span class="src">${html}</span>${beside}</span>\n`
       return { el, ink: el.firstChild, text: line, full, makes: rule ? rule[1] ?? [job[1]] : [] }
@@ -199,21 +206,33 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
   }
 
   // ---- the window: where each part is now, as bands across it, and the colour of the light it gives
-  const RAIL = 13 // the varnished rail is a shadow above the plank of the name
+  const RAIL = 13, HEAD = 18 // the varnished rail is a shadow above the plank of the name; the head of the stem stands a little higher
   const planks = () => [...page.querySelectorAll('button')], nameOf = plank => plank.querySelector('b').textContent, isDone = plank => /-done\b/.test(plank.className)
+  const afloat = () => /-afloat\b/.test(page.className), surface = () => page.getBoundingClientRect().bottom - (parseFloat(view.getComputedStyle(page, '::after').height) || 0)
   const band = (el, light, above = 0, below = 0) => { const r = el.getBoundingClientRect(); return { top: r.top - above, bottom: r.bottom + below, light } }
   function bands(part) {
-    const [time, note] = page.querySelectorAll('p'), name = band(page.querySelector('h1'), 'paint', RAIL)
-    const jobs = which => planks().filter(which).map(p => band(p, isDone(p) ? 'paint' : 'primer')), all = () => true
+    const [time, note] = page.querySelectorAll('p'), name = { ...band(page.querySelector('h1'), 'paint', RAIL), shape: 'hull' }
+    const jobs = which => planks().filter(which).map(p => ({ ...band(p, isDone(p) ? 'paint' : 'primer'), shape: 'hull' })), all = () => true
     const found = {
-      sky: () => [{ top: 0, bottom: name.top, light: 'dawn' }], time: () => [band(time, 'dawn', 6, 2)], note: () => [band(note, 'dawn', 5, 6)], name: () => [name],
+      sky: () => [{ top: 0, bottom: name.top, light: 'dawn', shape: 'sky' }], time: () => [band(time, 'dawn', 6, 2)], note: () => [band(note, 'dawn', 5, 6)], name: () => [name],
+      rail: () => [{ top: name.top, bottom: name.top + RAIL, light: 'wood', shape: 'hull' }], bow: () => [{ shape: 'bow' }], // (the bow is at the far side: no beam)
+      water: () => [{ top: surface(), bottom: app.clientHeight, light: 'sea' }],
       planks: () => jobs(all), done: () => jobs(isDone), left: () => jobs(p => !isDone(p)), painted: () => [name, ...jobs(isDone)], hull: () => [name, ...jobs(all)],
     }[part] ?? (() => jobs(p => nameOf(p) === part))
     return found().reduce((list, b) => { // neighbours of one colour make one band
       const last = list.at(-1)
-      if (last?.light === b.light && Math.abs(last.bottom - b.top) < 2) last.bottom = b.bottom; else list.push(b)
+      if (last && last.light === b.light && Math.abs(last.bottom - b.top) < 2) last.bottom = b.bottom; else list.push(b)
       return list
     }, [])
+  }
+  // The opening of the shade over one band. The planks end at the stem, which the sheet draws as a quarter of an ellipse; beyond it is the sea.
+  function opening({ top, bottom, shape }) {
+    const w = app.clientWidth, h = app.clientHeight, keel = page.querySelector('h1').getBoundingClientRect().top, low = Math.min(surface(), h)
+    const x = (y, k) => w * (.64 + .28 * Math.sqrt(Math.max(0, k * k - (Math.max(0, y - keel) / h / .636) ** 2))), arc = k => `A${w * .28 * k} ${h * .636 * k} 0 0`
+    if (shape === 'hull') return `M0 ${top}H${x(top, 1.04)}V${Math.max(top, keel)}${arc(1.04)} 1 ${x(bottom, 1.04)} ${bottom}H0Z`
+    if (shape === 'sky') return `M0 0H${w}V${low}H${x(low, 1.04)}${arc(1.04)} 0 ${x(keel, 1.04)} ${keel}V${bottom}H0Z`
+    if (shape === 'bow') return `M${w} ${keel - HEAD}V${low}H${x(low, 1)}${arc(1)} 0 ${x(keel, 1)} ${keel}V${keel - HEAD}Z`
+    return `M0 ${top}H${w}V${bottom}H0Z`
   }
   function partAt(el) {
     const plank = el.closest('button'), p = el.closest('p')
@@ -223,12 +242,13 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
     const job = planks().some(p => nameOf(p) === part), maker = file === files[0] ? MARKUP : /^style plank/
     return file.lines.filter(l => l.makes.includes(part) || job && maker.test(l.full) || part === 'sky' && /s\.page/.test(l.text))
   }
-  const lineOf = el => file.lines.find(l => l.el.contains(el))
+  const lineOf = el => file.lines.find(l => l.el.contains(el)), partsOf = line => line.makes[0] === 'water' && !afloat() ? ['window'] : line.makes // no water yet
 
   // ---- pointing: a line lights its parts, a part lights its lines
   function point(next) {
-    clearTimeout(leaving); target = next
-    const line = next?.line, whole = line?.makes[0] === 'window', changing = !!line?.el.contains(document.activeElement) // one wants to see the window whole
+    stay(); if (next !== target) from = NaN
+    target = next
+    const line = next?.line, whole = !!line && partsOf(line)[0] === 'window', changing = !!line?.el.contains(document.activeElement) // one wants to see the window whole
     const lit = !next ? [] : line ? [line] : linesOf(next.part)
     if (next && !whole) caret = next
     for (const l of file.lines) l.el.classList.toggle('lit', lit.includes(l))
@@ -237,21 +257,22 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
     draw()
   }
   const rest = () => { const line = $('.edit:focus') && lineOf(document.activeElement); point(line ? { line } : null) } // back to what is being typed
-  const stay = () => clearTimeout(leaving), leave = () => { stay(); leaving = setTimeout(rest, 90) }
+  const show = next => { point(next); from = scrollY }
+  const stay = () => { clearTimeout(leaving); leaving = 0 }, leave = () => { leaving ||= setTimeout(rest, 150) } // time to go from a line to the window
 
   // the shade over the window, open at the parts; and one beam from each part to each run of lines, behind their text
   const paths = []
   function draw() {
     const now = target ?? caret; if (!page || !now) return
-    const lines = now.part ? linesOf(now.part) : [now.line], places = (now.part ? [now.part] : now.line.makes).flatMap(part => part === 'window' ? [] : bands(part))
-    if (target?.line) { const w = app.clientWidth; hole.setAttribute('d', `M0 0H${w}V${app.clientHeight}H0Z` + places.map(b => `M0 ${b.top}H${w}V${b.bottom}H0Z`).join('')) }
+    const lines = now.part ? linesOf(now.part) : [now.line], places = (now.part ? [now.part] : partsOf(now.line)).flatMap(part => part === 'window' ? [] : bands(part))
+    if (target?.line) hole.setAttribute('d', `M0 0H${app.clientWidth}V${app.clientHeight}H0Z` + places.map(opening).join(''))
     if (!wide.matches) return
     const area = stage.getBoundingClientRect(), win = app.getBoundingClientRect(), edge = win.left - area.left, runs = []; let k = 0
     for (const l of lines) {
       const r = l.el.getBoundingClientRect(), top = r.top - area.top, bottom = r.bottom - area.top, right = l.ink.getBoundingClientRect().right - area.left + 14, last = runs.at(-1)
       if (last && Math.abs(last.bottom - top) < 2) { last.bottom = bottom; last.right = Math.max(last.right, right) } else runs.push({ top, bottom, right })
     }
-    for (const run of runs) for (const b of places) {
+    for (const run of runs) for (const b of places.filter(b => b.light)) {
       const top = win.top - area.top + b.top, bottom = win.top - area.top + b.bottom, x = Math.min(run.right, edge - 24), bend = (edge - x) * .56
       const path = paths[k] ??= beams.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'path')); k++
       path.setAttribute('d', `M-16 ${run.top}H${x}C${x + bend} ${run.top} ${edge - bend} ${top} ${edge + 1} ${top}V${bottom}C${edge - bend} ${bottom} ${x + bend} ${run.bottom} ${x} ${run.bottom}H-16Z`)
@@ -261,7 +282,7 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
   }
   // the light is strong at the window and fades to the margin; its colours are those of the sheet
   function lamps() {
-    const stops = [[0, 0], [.2, .075], [.66, .1], [.86, .2], [1, .58]], colours = { paint: 'color-mix(in srgb,var(--paint) 62%,#fff)', primer: 'var(--primer)', dawn: 'var(--dawn)' }
+    const stops = [[0, 0], [.2, .075], [.66, .1], [.86, .2], [1, .58]], colours = { paint: 'color-mix(in srgb,var(--paint) 62%,#fff)', primer: 'var(--primer)', dawn: 'var(--dawn)', wood: '#D9964A', sea: '#8ED2D6' }
     paths.length = 0
     beams.innerHTML = `<defs>${Object.entries(colours).map(([name, colour]) => `<linearGradient id="froglet-${name}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${app.offsetLeft}" y2="0">${
       stops.map(([at, opacity]) => `<stop offset="${at}" style="stop-color:${colour};stop-opacity:${opacity}"/>`).join('')}</linearGradient>`).join('')}</defs>`
@@ -269,9 +290,10 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
 
   // ---- the values of now, read from the running window. The last job done comes last, as in the program.
   function read() {
+    for (const plank of planks()) plank.setAttribute('aria-pressed', isDone(plank)) // the paint, for those who listen to the page
     const names = planks().filter(isDone).map(nameOf)
     done = [...done.filter(n => names.includes(n)), ...names.filter(n => !done.includes(n))]
-    const values = { done: `[${done.map(n => `"${n}"`).join(', ')}]`, left: `${planks().length - done.length} jobs`, minutes: page.querySelector('p').textContent.match(/\d+/)[0] }
+    const values = { done: `[${done.map(n => `"${n}"`).join(', ')}]`, left: t.jobs(planks().length - done.length), minutes: page.querySelector('p').textContent.match(/\d+/)[0] }
     for (const el of $$('.now')) {
       const value = values[el.dataset.value], was = el.textContent; if (was === value) continue
       el.textContent = value; el.classList.remove('new'); if (was) { void el.offsetWidth; el.classList.add('new') }
@@ -328,6 +350,7 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
     restart()
   }
   const change = (el, value) => { el.textContent = value; apply(el, value); if (el === document.activeElement) getSelection().selectAllChildren(el) }
+  let held = '' // what stood there before one began to type: a place left empty gets it back
   const tidy = () => { for (const el of $$('.edit')) if (el !== document.activeElement) el.textContent = valueIn(wanted, el.dataset) }
   root.addEventListener('input', e => {
     const el = e.target.closest?.('.edit'); if (!el || !built) return
@@ -342,11 +365,12 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
   // ---- the keyboard: in the code the arrows move the light; in a number they count; among the pots and the two files they choose
   root.addEventListener('focusin', e => {
     const el = e.target.closest('.edit'), line = lineOf(e.target)
-    if (el) requestAnimationFrame(() => getSelection().selectAllChildren(el))
+    if (el) { held = el.textContent; requestAnimationFrame(() => getSelection().selectAllChildren(el)) }
     if (line) point({ line })
   })
   root.addEventListener('focusout', e => {
     if (!built || !e.target.closest('.code')) return
+    const el = e.target.closest('.edit'); if (el && !el.textContent.trim() && el.dataset.kind !== 'colour') apply(el, held)
     tidy(); if (!e.relatedTarget?.closest?.('.code')) leave()
   })
   root.addEventListener('keydown', e => {
@@ -366,13 +390,15 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
   })
 
   // ---- the mouse and the finger. The text of a line answers, not the empty space after it: on the way to the window the light stays.
-  root.addEventListener('pointerover', e => {
-    if (e.pointerType === 'touch') return
+  // A page that scrolls under a mouse at rest changes nothing: only a mouse that moves points.
+  const moves = e => { const here = `${e.screenX} ${e.screenY}`, moved = here !== mouse; mouse = here; return moved && e.pointerType !== 'touch' }
+  root.addEventListener('pointermove', e => {
+    if (!moves(e)) return
     const ink = e.target.closest('.ink'), line = ink && lineOf(ink)
-    if (!line) { if (target?.line) leave() } else { stay(); if (line.makes.length && line !== target?.line) point({ line }) }
+    if (!line) { if (target?.line) leave() } else { stay(); if (line.makes.length && line !== target?.line) show({ line }) }
   })
   root.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') leave() })
-  const down = e => { finger = e.pointerType === 'touch'; from = scrollY }
+  const down = e => { finger = e.pointerType === 'touch' }
   root.addEventListener('pointerdown', down)
   root.addEventListener('click', e => {
     const tab = e.target.closest('[role=tab]'), pot = e.target.closest('[data-token]'), host = e.target.closest('[data-host]')
@@ -381,7 +407,7 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
     else if (host) unfold(host)
     else if (e.target.closest('.again')) begin()
     else if (e.target.closest('.hint')) lineOf(e.target).el.querySelector('.edit').focus()
-    else if (finger && !e.target.closest('.edit')) { const line = e.target.closest('.line') && lineOf(e.target); point(line?.makes.length && line !== target?.line ? { line } : null) }
+    else if (finger && !e.target.closest('.edit')) { const line = e.target.closest('.line') && lineOf(e.target); show(line?.makes.length && line !== target?.line ? { line } : null) }
   })
   root.addEventListener('copy', e => { // the code goes out as it is in the file, without the editor's remarks
     const range = getSelection().rangeCount && getSelection().getRangeAt(0); if (!range || !range.intersectsNode(file.pre)) return
@@ -425,22 +451,20 @@ ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: 
     wanted = { name: built.name, minutes: [...built.minutes], colours: { ...colours } }
 
     const at = e => ({ part: partAt(e.target) })
-    doc.addEventListener('pointerover', e => { if (e.pointerType === 'touch') return; stay(); if (partAt(e.target) !== target?.part) point(at(e)) })
+    doc.addEventListener('pointermove', e => { if (!moves(e)) return; stay(); if (partAt(e.target) !== target?.part) point(at(e)) })
     doc.documentElement.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') leave() })
-    doc.addEventListener('pointerdown', down); doc.addEventListener('click', e => { if (finger) point(at(e)) })
+    doc.addEventListener('pointerdown', down); doc.addEventListener('click', e => { if (finger && e.isTrusted) show(at(e)) })
     doc.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) point(at(e)) }); doc.addEventListener('focusout', leave)
-    let rising = 0; const along = () => { draw(); if (rising) requestAnimationFrame(along) } // while the hull rises, the light goes with it
-    for (const [name, step] of [['transitionrun', 1], ['transitionend', -1], ['transitioncancel', -1]]) doc.addEventListener(name, e => {
-      if (e.target !== page || e.propertyName !== 'transform') return
-      const still = !rising; rising = Math.max(0, rising + step); if (still) along(); else draw()
-    })
+    let rising = false // while the water lifts the hull, the light goes with it
+    const along = () => { draw(); rising = page.getAnimations({ subtree: true }).some(a => a.transitionProperty === 'height'); if (rising) requestAnimationFrame(along) }
+    doc.addEventListener('transitionrun', e => { if (e.propertyName === 'height' && !rising) along() })
     lamps(); watch(); read(); open(file); app.classList.add('on')
     new ResizeObserver(() => { lamps(); draw() }).observe(stage); document.fonts.ready.then(draw)
   }
 
-  // ---- nothing runs by itself. In view, the light follows the scroll; a finger that scrolls to read puts the light out.
+  // ---- nothing runs by itself. In view, the light follows the scroll; scrolling to read puts out the light of a finger, or of a line.
   let due = 0
-  const follow = () => { due = 0; if (target && finger && Math.abs(scrollY - from) > 60) rest(); else draw() }
+  const follow = () => { due = 0; if (target && Math.abs(scrollY - from) > 60) rest(); else draw() }
   addEventListener('scroll', () => { if (playing && seen && !due) due = requestAnimationFrame(follow) }, { passive: true })
   const near = new IntersectionObserver(([e]) => { if (e.isIntersecting) { near.disconnect(); load().catch(error => console.error('Froglet section:', error)) } }, { rootMargin: '900px 0px' })
   near.observe(root)

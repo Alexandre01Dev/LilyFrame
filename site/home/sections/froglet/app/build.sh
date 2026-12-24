@@ -1,6 +1,10 @@
-#!/bin/zsh
-# Builds the application of this section, in English and in French, with the site's frog: heron.html, heron.css, heron.js, froglet-vm.js.
-# The section shows these very sources, and nothing touches what the compiler writes.
-here=${0:A:h}; frog=$HOME/build/site-frog/frog
-cp $here/en/heron.moss $here/fr/heron.moss
-for lang in en fr; do nice -n 15 $frog build --target web $here/$lang/heron.fletx -o $here/$lang || exit 1; done
+#!/bin/bash
+# Builds the application of the Froglet section, in place, in the two languages. The sheet is the English one; only its two comments are French.
+#     bash build.sh [frog]
+set -e
+frog=${1:-$HOME/build/site-frog/frog}
+cd "$(dirname "$0")"
+sed -e 's|// the water .*|// l’eau monte et soulève le bateau|' -e 's|// the bow: .*|// la proue : son étrave, et la mer au-delà|' en/heron.moss > fr/heron.moss
+for lang in en fr; do
+  (cd "$lang" && "$frog" build --target web heron.fletx -o .)
+done

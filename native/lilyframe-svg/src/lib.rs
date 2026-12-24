@@ -19,6 +19,17 @@
 //! It also draws the form controls the C# host draws through it: checkboxes and radio buttons (LilyTogglePainter) and a
 //! drop-down list's chevron.
 
+// As std's, but a line to a stream nobody reads any more is dropped: std's stop the program there, and the browser that
+// started this one may have ended (its pipe is then closed).
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        let line = ::std::format!($($arg)*) + "\n";
+        let _ = ::std::io::Write::write_all(&mut ::std::io::stderr(), line.as_bytes());
+    }};
+}
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

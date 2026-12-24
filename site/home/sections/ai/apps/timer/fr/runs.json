@@ -24,24 +24,24 @@
  "tests": [
   {
    "name": "Il attend à cinq minutes",
-   "ms": 3
+   "ms": 9
   },
   {
-   "name": "Lancer hisse le pavillon de série",
-   "ms": 226
+   "name": "Lancer hisse le pavillon de classe",
+   "ms": 229
   },
   {
    "name": "À quatre minutes, le pavillon P monte",
-   "ms": 386
+   "ms": 245
   },
   {
    "name": "À une minute, il descend",
-   "ms": 169
+   "ms": 538
   },
   {
    "name": "À zéro, la course est partie",
-   "ms": 4072
+   "ms": 2389
   }
  ],
- "end": "5 passed, 0 failed, 5 in all, 4856 ms"
+ "end": "5 passed, 0 failed, 5 in all, 3411 ms"
 }

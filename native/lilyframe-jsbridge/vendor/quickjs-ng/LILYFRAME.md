@@ -56,3 +56,25 @@ have a time budget. The seed is left as it is, random and not mixed into the has
 
 Cost: none measured. A `Map` of 100,000 keys filled then read takes 435.2 M instructions with a seed a context and 435.6 M
 with one a runtime (medians of 5 runs, release build, Apple M1 Pro; `cost_of_a_map_of_100_000_keys`, ignored by the suites).
+
+## A module graph (security, 2026-12-23)
+
+Comments marked `LilyFrame (graph)`. Tests: `src/tests/module_graph.rs`, also run under AddressSanitizer.
+
+Upstream's `js_resolve_module` marks a module `resolved` before what it imports is loaded, depth first, each module's
+imports loaded as it is compiled (the loader's `JS_Eval`). When one cannot be loaded, the modules under way are freed
+(`js_free_modules(ctx, JS_FREE_MODULE_NOT_RESOLVED)`), but one of them that had already been marked stays in the context's
+list, with its pointers to those freed. The next import that reached it read them.
+
+- `js_resolve_module` loads the graph from a queue: all the imports of a module, then theirs. When one fails, every module
+  the queue reached is unmarked: none is taken for resolved again before each of its imports was.
+- The two calls that freed what was not resolved are gone: the modules that came stay for the next import, which asks
+  again for what is missing. They go with their context.
+- `JS_EVAL_FLAG_LILY_UNRESOLVED`: the loader (`module_loader`, `lilyjs.c`) compiles a module and loads nothing of what it
+  imports. Without it each module began a graph of its own inside its importer's.
+- `lily_loading_graph`: a graph asked for while another is being loaded (a loader may run scripts) is a TypeError.
+- `js_create_module_function` goes through the graph from a queue too, and looks at each module that is not linked yet:
+  upstream did not go under one whose function was made, which a failure could leave with imports that had none.
+
+A graph is no longer a chain of native calls, one in the other, for each module under another: 200 modules in a chain
+load as before, one of 2,000 is refused by the linking (a RangeError), which still is one.

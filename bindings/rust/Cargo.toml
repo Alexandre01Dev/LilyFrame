@@ -1,0 +1,7 @@
+[package]
+name = "lilyframe-embed"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Interfaces and scripts in Froglet, or in HTML, inside a Rust application: a safe interface over the lilyframe_embed library, loaded at run time."
+readme = "README.md"

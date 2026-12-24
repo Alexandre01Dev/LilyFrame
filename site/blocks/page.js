@@ -3,8 +3,9 @@ import { readPage } from './read.js';
 import { Stage } from './stage.js';
 import { Glide, KEYS, EYE, SMALLER, view, eyesAt, under } from './camera.js';
 import { Visitor } from './walk.js';
+import { foot } from './sign.js';
 import { strings } from './strings.js';
-import { isRoom, room, say } from './rooms.js';
+import { ARRIVE, LEAVE, isRoom, room, say } from './rooms.js';
 
 const $ = (s) => document.querySelector(s), { min, max, abs, hypot, exp, log, atan, atan2, cos, PI } = Math, clamp = (v, a, b) => max(a, min(b, v));
 const root = document.documentElement, canvas = $('#world'), veil = $('#veil'), hud = $('#hud'), home = $('.page'), calm = matchMedia('(prefers-reduced-motion: reduce)');
@@ -14,7 +15,7 @@ let page = home, name = '', W = 0, H = 0, dpr = 1, plan = null, stage = null, vi
 let mode = 'flat', pose = null, speed = null, time = 0, last = 0, running = false, slow = 0, quick = 0, tries = 0, lean = null, leaving = null, walked = 0, inView = true;
 
 const hand = { yaw: 0, tilt: 0, toYaw: 0, toTilt: 0 }, glide = new Glide();
-say(home, t, lang); root.classList.add('said');
+say(home, t, lang); root.classList.remove('wait');
 
 // ---- where the camera wants to be, in each view
 const flat = () => ({ x: W / 2, y: clamp(scrollY + H / 2, 0, plan.h), z: 0, tilt: 0, yaw: 0, look: 0, size: 0, deep: 0, near: 0, stand: 0 });
@@ -28,6 +29,7 @@ function hosted() {
   if (x === null) return { ...model(), z: 0.6 * plan.u * near, yaw: -0.34 * near, tilt: 0.5 * near, size: log(1 - SMALLER * near), deep: (near * (1 - SMALLER)) / EYE, near };
   const pitch = atan(-y), yaw = atan(x * cos(pitch)); return { ...flat(), near, deep: (1 - SMALLER * near) / (EYE * cos(pitch) * cos(yaw)) };
 }
+const leans = () => !!lean && lean.x !== null; // (the browser turns the plane itself: then the links of the page are where the pointer is)
 const wanted = () => (lean ? hosted() : mode === 'walk' ? walk() : mode === 'model' ? (leaving ? into(leaving) : model()) : flat());
 
 // ---- the world is read from the page, while it is at rest, and again when the page changes
@@ -50,15 +52,15 @@ function flatOnly(why) {
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); stage = null; stale = true; mode = 'flat'; glide.left = pose = speed = leaving = null; root.classList.remove('deep'); tell(); });
 canvas.addEventListener('webglcontextrestored', () => prepare());
 
-/** Where a visitor arrives: on the water in front of everything, or before the door they come out of. */
+/** Where a visitor arrives, in squares, and where the eyes go: in front of everything, or before the door they come out of. */
 function arrive(from) {
-  const { u } = plan, wide = plan.w / u, long = plan.h / u, narrow = plan.columns < 12, door = from && plan.blocks.find((b) => b.href === `#${from}`);
+  const { u } = plan, long = plan.h / u, narrow = plan.columns < 12, door = from && stage.world.blocks.find((b) => b.href === `#${from}`);
   if (door) {
-    const g = door.gate, side = g ? g.side : 1, way = [[0, 0], [0, 1], [-1, 0], [0, -1], [1, 0]][side], at = (i) => (g ? (g.lo[i] + g.hi[i]) / 2 : i ? door.y + door.h : door.x + door.w / 2) / u + way[i] * 1.15, [x, y] = [at(0), at(1)];
-    const out = atan2(way[0], -way[1]), to = atan2(wide / 2 - x, y - long * 0.55); return [x, y, out + clamp(atan2(Math.sin(to - out), cos(to - out)), -1.25, 1.25)];
+    const g = door.gate, way = [[0, 0], [0, 1], [-1, 0], [0, -1], [1, 0]][g ? g.side : 1], at = (i) => (g ? (g.lo[i] + g.hi[i]) / 2 : i ? door.y + door.h : door.x + door.w / 2) / u + way[i] * (narrow ? 0.55 : 1.1);
+    return [at(0), at(1), LEAVE[from][+narrow]];
   }
-  if (name) return narrow ? [wide * 0.3, long + 3.4, 0.1] : [wide * 0.54, long + 3.8, 0];
-  const title = plan.blocks.find((b) => b.title); return narrow ? [wide * 0.67, long + 4.5, -0.05] : [(title.x + title.w / 2) / u - 0.1, long + 5, 0];
+  if (name) { const [x, y, heading, look] = ARRIVE[name][+narrow], a = page.getBoundingClientRect(), b = page.querySelector('.exhibit').getBoundingClientRect(); return [(b.x - a.x + b.width * x) / u, (b.y - a.y + b.height * y) / u, heading, look]; }
+  return narrow ? [plan.left / u + 8.23, 24.5, -0.18, 0.05] : [foot(plan).aim / u - 0.07, long + 5, 0]; // (on a phone, beside the pool: the lamp, a door, and the whole name above)
 }
 
 /** To another view: one movement of the camera, which can be turned elsewhere on its way. */
@@ -74,11 +76,11 @@ function go(next) {
 /** Puts the camera somewhere at once: for the pictures, and for a page that includes this one. */
 function put(next, { yaw = 0, tilt = 0, x, y, heading = 0, look = 0, up = 0 } = {}) {
   if (!ready()) return; mode = next; glide.left = null; leaving = null; Object.assign(hand, { yaw, tilt, toYaw: yaw, toTilt: tilt });
-  if (next === 'walk') { visitor.stand(...(x === undefined ? arrive() : [x, y, heading])); visitor.look = visitor.nod = look; if (up) visitor.z = visitor.low = up; }
+  if (next === 'walk') { visitor.stand(...(x === undefined ? arrive() : [x, y, heading, look])); if (up) visitor.z = visitor.low = up; }
   tell(); wake();
 }
 const still = () => { visitor.keys.clear(); visitor.stick = [0, 0]; fingers.clear(); hud.classList.remove('thumb'); };
-const tell = () => { root.dataset.mode = mode; canvas.style.cursor = ''; hud.classList.toggle('told', mode === 'walk' && walked > 2.5); };
+const tell = () => { root.dataset.mode = mode; $('.turn').textContent = t.hud[name ? 'back' : 'turn']; canvas.style.cursor = ''; hud.classList.toggle('told', mode === 'walk' && walked > 2.5); };
 
 // ---- the loop: it sleeps when nothing moves
 const wake = () => { if (!running) { running = true; last = 0; requestAnimationFrame(frame); } };
@@ -87,17 +89,16 @@ function frame(now) {
   const follow = 1 - exp(-dt / 0.036); hand.yaw += (hand.toYaw - hand.yaw) * follow; hand.tilt += (hand.toTilt - hand.tilt) * follow;
   if (mode === 'walk' && !leaving) { const [x, y] = [visitor.x, visitor.y]; for (let n = Math.ceil(dt / 0.017); n > 0; n--) visitor.step(dt / Math.ceil(dt / 0.017)); if (!glide.goes) walked += hypot(visitor.x - x, visitor.y - y); if (walked > 2.5) tell(); }
   const before = pose; glide.step(dt); pose = glide.put(wanted()); speed = before && Object.fromEntries(KEYS.map((k) => [k, (pose[k] - before[k]) / dt]));
-  const deep = mode !== 'flat' || glide.goes || !!lean; root.classList.toggle('deep', deep);
+  const deep = mode !== 'flat' || glide.goes || !!lean; root.classList.toggle('deep', deep); root.classList.toggle('leans', leans());
   if (deep) { for (let n = 0; n < 2; n++) stage.brighten(); draw(); }
   const moves = glide.goes || !stage.lit || leaving || abs(hand.toYaw - hand.yaw) + abs(hand.toTilt - hand.tilt) > 1e-4 || (mode === 'walk' && (!visitor.still || time - stage.stirred < 7));
   if (!deep) pose = speed = null; if (deep && moves && !document.hidden && inView) requestAnimationFrame(frame); else running = false;
 }
-const draw = () => { stage.size(W, H, dpr); stage.draw(view(pose, W, H, lean && lean.x !== null ? lean : null), pose, time); };
+const draw = () => { stage.size(W, H, dpr); stage.draw(view(pose, W, H, leans() ? lean : null), pose, time); };
 /** Too slow for this graphics card: the picture is drawn a little smaller. When it has been quick for some seconds, it is tried larger again, twice at most. */
 function pace(ms) {
   if (ms > 400) return; const spare = stage.cost > 0 && stage.cost < 9; // (the card has time left: something else is slow, and a smaller picture would not help)
   slow = ms > 24 && !spare ? slow + 1 : max(0, slow - 0.34); quick = ms < 20 || spare ? quick + 1 : 0;
-
   if (slow > 14 && stage.scale > 0.5) { stage.scale = max(0.5, stage.scale * 0.84); slow = quick = 0; } else if (quick > 260 && stage.scale < 1 && tries < 2) { stage.scale = min(1, stage.scale / 0.7); quick = 0; tries++; }
 }
 
@@ -113,7 +114,7 @@ function turn(to) {
   to = isRoom(to) ? to : ''; const from = name; leaving = null; if (to === from) { veil.classList.remove('on'); return; }
   name = to; const next = to ? room(to, t) : home; page.replaceWith(next); page = next; bind(page);
   document.title = to ? `${t.number[to]}, ${t.museum}` : t.museum; $('meta[name=theme-color]').content = paper(to); root.classList.toggle('day', !!to); scrollTo(0, 0); stale = true; glide.left = null; pose = speed = null;
-  if (mode === 'walk' && ready()) { for (let n = 0; n < 40; n++) stage.brighten(); visitor.stand(...arrive(from)); wake(); } else { mode = 'flat'; root.classList.remove('deep'); page.querySelector('h1').tabIndex = -1; page.querySelector('h1').focus({ preventScroll: true }); prepare(); }
+  if (mode === 'walk' && ready()) { for (let n = 0; n < 40; n++) stage.brighten(); visitor.stand(...arrive(from)); wake(); } else { mode = 'flat'; root.classList.remove('deep'); page.querySelector('h1').tabIndex = -1; page.querySelector('h1').focus({ preventScroll: true }); prepare(); if (lean && stage) wake(); }
   tell(); requestAnimationFrame(() => requestAnimationFrame(() => veil.classList.remove('on')));
 }
 for (const said of ['popstate', 'hashchange']) addEventListener(said, () => turn(location.hash.slice(1)));
@@ -122,16 +123,20 @@ for (const said of ['popstate', 'hashchange']) addEventListener(said, () => turn
 const onText = (e) => { const r = page.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; return !e.target.closest('a, button') && plan.words.some((w) => x > w.x - 4 && x < w.x + w.w + 4 && y > w.y && y < w.y + w.h); };
 const fingers = new Map(); let held = null;
 addEventListener('pointerdown', (e) => {
-  if (e.button || leaving || hud.contains(e.target) || (mode === 'flat' && (!ready() || (e.pointerType === 'mouse' && onText(e))))) return;
+  if (e.button || leaving || hud.contains(e.target) || (mode === 'flat' && (!ready() || (!pose && e.pointerType === 'mouse' && onText(e))))) return;
   if (mode === 'walk' && e.pointerType !== 'mouse') return thumb(e);
   held = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, far: false };
 });
 addEventListener('pointermove', (e) => {
-  if (mode === 'walk' && document.pointerLockElement === canvas) return face(e.movementX, e.movementY, 0.0021);
+  if (mode === 'walk' && document.pointerLockElement === canvas) return face(clamp(e.movementX, -160, 160), clamp(e.movementY, -160, 160), 0.0021);
   if (fingers.has(e.pointerId)) return thumb(e);
   if (!held && mode === 'model' && pose && e.pointerType === 'mouse') { const b = blockAt(e.clientX, e.clientY); canvas.style.cursor = b && (b.href || b.e.matches('.walk')) ? 'pointer' : ''; }
-  if (!held || e.pointerId !== held.id) return;
-  if (!held.far) { if (hypot(e.clientX - held.x0, e.clientY - held.y0) < 5) return; held.far = true; getSelection().removeAllRanges(); root.classList.add('held'); if (mode === 'flat') go('model'); }
+  if (!held || e.pointerId !== held.id || lean) return;
+  if (!held.far) {
+    const across = abs(e.clientX - held.x0), along = abs(e.clientY - held.y0), finger = e.pointerType !== 'mouse' && mode === 'flat' && !pose; if (hypot(across, along) < (finger ? 9 : 5)) return;
+    if (finger && along > across * 0.8) { held = null; return; } // (a finger that goes up or down scrolls, as on any page)
+    held.far = true; getSelection().removeAllRanges(); root.classList.add('held'); if (mode === 'flat') go('model');
+  }
   const dx = e.clientX - held.x, dy = e.clientY - held.y; held.x = e.clientX; held.y = e.clientY;
   if (mode === 'walk') face(dx, dy, 0.0034); else if (mode === 'model') { hand.toYaw = clamp(hand.toYaw + dx * 0.0042, -SIDE, SIDE); hand.toTilt = clamp(hand.toTilt - dy * 0.0042, BACK, OVER); wake(); }
 });
@@ -140,8 +145,7 @@ addEventListener('pointerup', (e) => {
   if (fingers.has(e.pointerId)) return thumb(e); if (!held || e.pointerId !== held.id) return;
   const { far } = held; held = null; root.classList.remove('held');
   if (far) { if (mode === 'model' && abs(hand.toYaw) < 0.06 && abs(hand.toTilt) < 0.06) go('flat'); addEventListener('click', quiet, { capture: true, once: true }); setTimeout(() => removeEventListener('click', quiet, true), 60); return; }
-  if (mode === 'walk') canvas.requestPointerLock?.()?.catch?.(noLock);
-  if (mode === 'model' && pose) { const b = blockAt(e.clientX, e.clientY); if (!b || b.title) go('flat'); else if (b.href) leave(b); else if (b.e.matches('.walk')) go('walk'); }
+  if (mode === 'walk') lend(true); else if (pose && !leans()) { const b = blockAt(e.clientX, e.clientY); if (b?.href) leave(b); else if (b?.e.matches('.walk')) walkIn(); else if (mode === 'model') go('flat'); } // (also while the page is still landing)
 });
 addEventListener('pointercancel', (e) => { if (fingers.has(e.pointerId)) thumb(e); held = null; root.classList.remove('held'); });
 const quiet = (e) => { e.preventDefault(); e.stopPropagation(); }; // (the end of a drag is not a click on the link under it)
@@ -167,7 +171,7 @@ const WALK = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'A
 addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || leaving) return;
   const on = document.activeElement, idle = !on || !on.matches('a, button'); show(e.code, true);
-  if (e.code === 'Escape') { if (mode !== 'flat') { e.preventDefault(); go('flat'); } } else if (e.code === 'Enter') { if (idle && mode !== 'walk') { e.preventDefault(); go('walk'); } } else if (mode === 'walk') {
+  if (e.code === 'Escape') { if (mode !== 'flat') { e.preventDefault(); go('flat'); } } else if (e.code === 'Enter') { if (idle && mode !== 'walk') { e.preventDefault(); walkIn(); } } else if (mode === 'walk') {
     if (WALK.has(e.code)) { e.preventDefault(); visitor.keys.add(e.code); wake(); } else if (e.code === 'Space') { e.preventDefault(); visitor.jump(); wake(); }
   } else if (LEAN[e.code] && idle && (mode === 'model' || LEAN[e.code][0])) {
     e.preventDefault(); if (mode === 'flat') go('model'); if (mode !== 'model') return;
@@ -175,16 +179,19 @@ addEventListener('keydown', (e) => {
   }
 });
 addEventListener('keyup', (e) => { show(e.code, false); visitor?.keys.delete(e.code); }); addEventListener('blur', () => visitor?.keys.clear());
-document.addEventListener('pointerlockchange', () => { const locked = document.pointerLockElement === canvas; root.classList.toggle('locked', locked); if (!locked && mode === 'walk' && document.hasFocus() && !leaving) go('flat'); });
+document.addEventListener('pointerlockchange', () => { const locked = document.pointerLockElement === canvas; root.classList.toggle('locked', locked); hint(locked ? 'lent' : 'look'); if (!locked && mode === 'walk' && document.hasFocus() && !leaving) go('flat'); });
+/** Lends the pointer to the world: the mouse looks around without a button, and Escape gives it back. A browser, or a frame, may refuse. */
+function lend(asked) { const no = () => asked && hint('drag'); if (!canvas.requestPointerLock) return no(); try { canvas.requestPointerLock()?.catch?.(no); } catch { no(); } }
+function walkIn() { go('walk'); if (mode === 'walk' && matchMedia('(pointer:fine)').matches) lend(false); }
 /** What each page needs: its button, and the flat view for someone who goes from link to link with the Tab key. */
-function bind(p) { p.addEventListener('focusin', () => { if (mode !== 'flat') go('flat'); }); p.querySelector('.walk')?.addEventListener('click', (e) => { e.currentTarget.blur(); go('walk'); }); }
+function bind(p) { p.addEventListener('focusin', () => { if (mode !== 'flat') go('flat'); }); p.querySelector('.walk')?.addEventListener('click', (e) => { e.currentTarget.blur(); walkIn(); }); }
 bind(home);
 
 // ---- the few words over the world
 hud.innerHTML = `<button class="back" type="button"><span class="to-page">${t.hud.page}</span><span class="to-flat">${t.hud.flat}</span><kbd>${t.hud.keys[2]}</kbd></button><i class="dot"></i><i class="stick"><i></i></i>
-<p class="turn">${t.hud.turn}</p><p class="thumbs">${t.hud.thumbs}</p>
-<div class="keys"><div><div class="wasd"><kbd data-key="KeyW"></kbd><kbd data-key="KeyA"></kbd><kbd data-key="KeyS"></kbd><kbd data-key="KeyD"></kbd></div>${t.hud.walk}</div><div><kbd data-key="ShiftLeft">${t.hud.keys[0]}</kbd>${t.hud.run}</div><div><kbd data-key="Space">${t.hud.keys[1]}</kbd>${t.hud.jump}</div><p>${canvas.requestPointerLock ? t.hud.look : t.hud.drag}</p></div>`;
-const noLock = () => { $('.keys p').textContent = t.hud.drag; }; // (a browser, or a frame, that does not lend the pointer: a drag looks around)
+<p class="turn"></p><p class="thumbs">${t.hud.thumbs}</p>
+<div class="keys"><span><kbd data-key="KeyW"></kbd><kbd data-key="KeyA"></kbd><kbd data-key="KeyS"></kbd><kbd data-key="KeyD"></kbd>${t.hud.walk}</span><span><kbd data-key="ShiftLeft">${t.hud.keys[0]}</kbd>${t.hud.run}</span><span><kbd data-key="Space">${t.hud.keys[1]}</kbd>${t.hud.jump}</span><span class="look"></span></div>`;
+const hint = (how) => { $('.look').textContent = t.hud[how]; }; hint(canvas.requestPointerLock ? 'look' : 'drag');
 
 $('.back').addEventListener('click', (e) => { e.currentTarget.blur(); go('flat'); });
 const caps = [...hud.querySelectorAll('[data-key]')], show = (code, on) => caps.find((k) => k.dataset.key === code)?.classList.toggle('on', on), letters = (get) => caps.slice(0, 4).forEach((k) => (k.textContent = get(k.dataset.key).toUpperCase()));

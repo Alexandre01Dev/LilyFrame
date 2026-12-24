@@ -1,0 +1,19 @@
+config_version=5
+
+[application]
+
+config/name="LilyFrame"
+run/main_scene="res://hud/hud.tscn"
+config/features=PackedStringArray("4.8", "C#")
+
+[display]
+
+window/dpi/allow_hidpi=true
+
+[rendering]
+
+environment/defaults/default_clear_color=Color(0.13, 0.15, 0.19, 1)
+
+[dotnet]
+
+project/assembly_name="LilyFrameExample"

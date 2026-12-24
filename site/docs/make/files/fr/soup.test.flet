@@ -1,0 +1,15 @@
+test("trois bols pris, il en reste trente") {
+    page.getByLabel("Votre nom").fill("Lily");
+    page.getByLabel("Bols").fill("3");
+    page.getByRole("button", { name: "Je viens" }).click();
+    expect(page.locator("#left")).toHaveText("Il reste 30 bols");
+    expect(page.getByRole("listitem")).toHaveCount(4);
+}
+
+test("personne ne prend un bol qui manque") {
+    page.getByLabel("Votre nom").fill("Théo");
+    page.getByLabel("Bols").fill("50");
+    page.getByRole("button", { name: "Je viens" }).click();
+    expect(page.locator("#left")).toHaveText("Il ne reste que 33 bols");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+}

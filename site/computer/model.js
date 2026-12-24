@@ -7,10 +7,10 @@ export const KIND = { shell: 0, bezel: 1, board: 2, key: 3, wood: 4, cord: 5, fo
 // ---- The measures. The picture comes first, everything else is drawn around it: a wide machine, and an upright one for a phone.
 export const measures = tall => {
   const p = tall ? { w: 21.6, h: 25.2, bx: .5, by: .52 } : { w: 36, h: 21, bx: .8, by: .6 } // bx, by: how far the middle of a side bows out
-  const ring = tall ? 1.05 : 1.3, side = tall ? 1.45 : 1.75, top = tall ? 1.45 : 1.6, chin = tall ? 2.9 : 3.4
+  const ring = tall ? .66 : .78, side = tall ? 1.5 : 2, top = tall ? 1.5 : 1.7, chin = tall ? 2.9 : 3.4
   // where the things of the front are: the drive, the lamp, the loudspeaker, the badge
   const front = tall ? { DRIVE_X: 6.4, DRIVE_W: 4.3, LAMP_X: .9, RIBS_X: -4.4, BADGE_X: -10.7 } : { DRIVE_X: 13.2, DRIVE_W: 5.6, LAMP_X: 6.3, RIBS_X: -13.2, BADGE_X: -18.6 }
-  return { tall, ring, chin, front: { ...front, CHIN: chin / 2 + .42 }, picture: { ...p, y: chin + ring + p.h / 2, z: -2.6 }, face: { w: p.w + 2 * (ring + side), h: p.h + 2 * ring + top + chin, r: 1.9 } }
+  return { tall, ring, chin, front: { ...front, CHIN: chin / 2 + .18, HIGH: chin / 2 - .88 }, picture: { ...p, y: chin + ring + p.h / 2, z: -2.6 }, face: { w: p.w + 2 * (ring + side), h: p.h + 2 * ring + top + chin, r: 1.9 } }
 }
 const DECK = { y: 5.2, plank: 9.1, gap: .5, thick: 1.7 }
 
@@ -61,11 +61,11 @@ const curve = (P, n) => { const o = []; for (let i = 0; i < P.length - 1; i++) f
 
 // ---- The case: one skin from the edge of the glass to the back.
 function shell(S, M, { picture: p, face: f, ring, chin }) {
-  const N = [14, 11, 13], o = { x: 0, y: p.y, bx: p.bx, by: p.by }, flat = { bx: 0, by: 0 }, mouth = { ...o, w: p.w + 2 * ring, h: p.h + 2 * ring, bx: p.bx * .3, by: p.by * .3, r: 2.5, z: -.42 }, glass = { ...o, w: p.w + .7, h: p.h + .7, r: 2.1, z: -2.9 }
+  const N = [14, 11, 13], o = { x: 0, y: p.y, bx: p.bx, by: p.by }, flat = { bx: 0, by: 0 }, mouth = { ...o, w: p.w + 2 * ring, h: p.h + 2 * ring, bx: p.bx * .3, by: p.by * .3, r: 2.5, z: -.7 }, glass = { ...o, w: p.w + .84 - 2 * p.bx, h: p.h + .84 - 2 * p.by, r: 2.1, z: -2.9 } // (dark glass around the picture: four millimetres everywhere)
   // the frame of the glass
   S.skin([{ ...glass, z: -5 }, glass, ...between(glass, mouth, 6)].map(q => cut(q, N)), M, [KIND.bezel, 0, 0, 0], { sharp: [1] })
   // the lip, the face, the round edge, the side, a groove, then the tub that holds the tube
-  const lip = Array.from({ length: 5 }, (_, i) => { const t = i / 4 * 1.02; return { ...mouth, w: mouth.w + sin(t), h: mouth.h + sin(t), r: 2.5 + .5 * sin(t), z: -.42 + .42 * sin(t * 1.54) } })
+  const lip = Array.from({ length: 8 }, (_, i) => { const t = i / 7 * PI / 2; return { ...mouth, w: mouth.w + 1.5 * (1 - cos(t)), h: mouth.h + 1.5 * (1 - cos(t)), r: 2.5 + .75 * (1 - cos(t)), z: -.7 + .7 * sin(t) } })
   const face = { x: 0, y: f.h / 2, w: f.w, h: f.h, r: f.r, ...flat }, R = .85, bend = edge(face, R, 0, 6), side = { ...face, z: -12.2 }, neck = { ...face, w: f.w - .9, h: f.h - .9, r: 1.8 }
   const tub = [[0, .98, .975, 1.9, .5], [.05, .98, .975, 1.9, .5], [.2, .96, .944, 2.4, .49], [.4, .905, .87, 3.2, .469], [.6, .826, .778, 3.8, .435], [.8, .747, .685, 4, .401], [.95, .697, .623, 4, .38], [1, .674, .599, 3.8, .373]].map(([t, w, h, r, y]) => ({ x: 0, y: y * f.h, w: w * f.w, h: h * f.h, r, z: mix(-13, -37, t), ...flat }))
   const end = tub.at(-1), back = [{ ...end, w: end.w - 1, h: end.h - 1, r: 3.4, z: -37.7 }, { ...end, w: end.w * .6, h: end.h * .6, r: 2, z: -37.7 }, { ...end, w: .01, h: .01, r: .001, z: -37.7 }]

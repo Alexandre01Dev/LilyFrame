@@ -1,0 +1,51 @@
+<!-- One player, seen twice: in Avalonia's controls, and in a page written in Froglet (../../examples/hud.fletx) over the
+     game's scene. What is done in one is seen in the other. -->
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:lf="using:LilyFrame.Embed"
+        xmlns:game="using:Example"
+        x:Class="Example.MainWindow"
+        x:DataType="game:Player"
+        Title="Froglet in Avalonia" Width="740" Height="360" RequestedThemeVariant="Dark">
+  <Grid ColumnDefinitions="300,*">
+    <StackPanel Margin="24" Spacing="16">
+      <TextBlock Text="Avalonia's own controls" FontWeight="SemiBold" />
+      <ListBox Name="Bag" ItemsSource="{Binding Bag}" CornerRadius="8">
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="game:Item">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding Name}" />
+              <TextBlock Grid.Column="1" Text="{Binding Count}" Opacity="0.6" />
+            </Grid>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <Slider Name="Health" Maximum="100" Value="{Binding Health}" />
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <Button Name="Drink" Content="Drink" Command="{Binding Use}" CommandParameter="Potion" />
+        <Button Name="Hurt" Content="Take a hit" Command="{Binding Hurt}" />
+        <Button Name="Rest" Content="Rest" Click="OnRest" />
+      </StackPanel>
+    </StackPanel>
+
+    <Panel Grid.Column="1">
+      <Panel.Background>
+        <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+          <GradientStop Offset="0" Color="#16213e" />
+          <GradientStop Offset="0.7" Color="#7a4069" />
+          <GradientStop Offset="1" Color="#e8985e" />
+        </LinearGradientBrush>
+      </Panel.Background>
+      <Ellipse Width="64" Height="64" Margin="40" Fill="#fdf0d5" HorizontalAlignment="Right" VerticalAlignment="Top" />
+      <Path Height="110" Stretch="Fill" Fill="#241a35" VerticalAlignment="Bottom"
+            Data="M0,60 L60,20 L120,55 L200,5 L290,50 L350,25 L440,60 L440,110 L0,110 Z" />
+
+      <lf:LilyFrameView Name="Hud" Source="examples/hud.fletx" Watch="True" Transparent="True" Margin="24">
+        <lf:Bind Name="health" Value="{Binding Health}" />
+        <lf:Bind Name="items" Value="{Binding Bag}" />
+        <lf:Define Name="use" Command="{Binding Use}" />
+        <lf:Define Name="price" Function="{Binding PriceOf}" />
+      </lf:LilyFrameView>
+    </Panel>
+  </Grid>
+</Window>

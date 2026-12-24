@@ -22,7 +22,7 @@ export function marksOver(app, f, { toggle, light, pull, nudge }) {
   const update = (el, m) => {
     const cls = `mark ${m.cls}`; if (el.className !== cls) el.className = cls
     el.style.transform = `translate(${m.x.toFixed(1)}px,${m.y.toFixed(1)}px)`; el.style.width = `${m.w.toFixed(1)}px`; el.style.height = `${m.h.toFixed(1)}px`
-    if (m.piece) { const pin = el.firstChild; el.piece = m.piece; pin.hidden = !m.pin; if (pin.textContent !== String(m.pin)) pin.textContent = m.pin; pin.style.marginTop = `${m.down ?? 0}px`; pin.title = m.piece.title[lang]; pin.setAttribute('aria-pressed', m.piece.kept) }
+    if (m.piece) { const pin = el.firstChild; el.piece = m.piece; pin.hidden = !m.pin; if (pin.textContent !== String(m.pin)) pin.textContent = m.pin; pin.style.marginTop = `${m.down ?? 0}px`; pin.style.marginLeft = app.narrow && m.x < 6 ? '6px' : ''; pin.title = m.piece.title[lang]; pin.setAttribute('aria-pressed', m.piece.kept) }
     if (m.tag && el.firstChild.textContent !== m.tag) el.firstChild.textContent = m.tag
     if (m.sides) m.sides.forEach((n, i) => { el.children[i].textContent = n })
     if (m.grip) {
@@ -63,8 +63,9 @@ export function marksOver(app, f, { toggle, light, pull, nudge }) {
     }
   }
 
+  const tall = page => Math.floor(page.host.getBoundingClientRect().height)
   return () => {
-    const list = [], files = app.files(), wide = f.el.clientWidth, high = app.room; f.sheet.style.height = `${min(high, Math.floor(f.page.host.getBoundingClientRect().height))}px`
+    const list = [], files = app.files(), wide = f.el.clientWidth, high = app.room; f.sheet.style.height = `${min(high, max(tall(f.page), app.range ? tall(f.older) : 0))}px`
     const add = (key, cls, b, more = {}, grow = 0, up = grow) => { // `grow` and `up` go round the element, never out of the page
       const top = b.y - f.pan; if (top > high || top + b.h < -4) return; const edge = grow && 2, x = max(edge, b.x - grow), y = max(edge, top - up)
       list.push({ key, cls, x, y, w: max(0, min(wide - edge, b.x + b.w + grow) - x), h: max(0, min(high - edge, top + b.h + up) - y), ...more })

@@ -1,0 +1,17 @@
+<!doctype html>
+<title>pressed</title>
+<style>
+  body { margin: 0; font: 16px/20px Arial; }
+  div, button, label, a, input { display: block; height: 20px; width: 200px; margin: 0; padding: 0; border: 0; }
+  section { padding-left: 20px; width: 220px; }
+</style>
+<section id=s><div id=d><span id=t>press</span></div></section>
+<button id=b>b</button><button id=off disabled>off</button><label id=l for=c>label</label><input id=c type=checkbox>
+<a id=a href="#x">link</a><input id=f value=text><div id=e>else</div><div id=h></div>
+<script>
+  h.attachShadow({ mode: 'open' }).innerHTML = '<p id=in style="margin: 0; height: 20px">in</p>';
+  const L = [];
+  const on = () => [...document.querySelectorAll(':active')].map((e) => e.id || e.localName).join(' ') + (h.shadowRoot.querySelector(':active') ? ' in' : '');
+  for (const t of ['pointerdown', 'mousedown', 'focusin', 'pointerup', 'mouseup', 'click']) addEventListener(t, (e) => L.push(`${t}: ${on()}`), true);
+  const state = () => ({ now: on(), heard: L.splice(0) });
+</script>

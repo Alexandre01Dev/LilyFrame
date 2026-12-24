@@ -1,0 +1,51 @@
+// The words of the section and of the game, in English and in French.
+export const strings = {
+  en: {
+    title: 'The HUD is a page.',
+    lead: 'Five Lamps is a small game made for this site. The health, the map, the objects and the messages are HTML and CSS, the way LilyFrame draws them over a game of your own. Point at a piece to read its lines, and change it while the game runs.',
+    state: 'Today it runs in a C or C++ program on macOS, and with FrogEngine on Windows. Godot, Unity and Unreal Engine 5 are in preparation.',
+    yours: 'Your browser draws this game and its page.',
+    play: 'Play', goOn: 'Go on', lift: 'Lift the page off', land: 'Put it back', hands: 'to walk, the mouse to look, a click to act, 1 to 5 for the objects.', use: 'Use', leave: 'Leave the game', frame: 'Five Lamps, a small game', still: 'This game needs WebGL 2, which this browser does not have.',
+    panel: { clear: 'Transparency', bend: 'Curve', swing: 'Movement', look: 'Colour', size: 'Size', side: 'Side', left: 'Left', right: 'Right', looks: { pond: 'Pond', lotus: 'Lotus', sea: 'Sea', paper: 'Paper' }, small: 'Smaller', large: 'Larger' },
+    pieces: { health: 'Health', task: 'Task', map: 'Map', bag: 'Objects', news: 'Messages', aim: 'Aim' },
+    game: {
+      task: 'Light the five lamps', until: 'High water in', names: { nour: 'Nour', basile: 'Basile', ines: 'Inès', theo: 'Théo', mint: 'Mint', lily: 'Lily' },
+      objects: { lantern: 'Lantern', orange: 'Orange', plank: 'Planks', net: 'Net', horn: 'Horn' }, many: { plank: 'planks' },
+      aim: { lamp: 'Light the lamp', wisp: 'Catch it', eat: 'Eat it', plank: 'Lay a plank' },
+      found: { orange: 'It gives health back', plank: 'Lay one on the water', net: 'It catches the cold lights' }, from: (who) => `From ${who}`,
+      lamp: 'Lamp lit', left: (n) => (n === 1 ? 'One is still dark' : `${['', '', 'Two', 'Three', 'Four'][n]} are still dark`), none: 'That was the last one',
+      back: (who) => `${who} is back`, saw: { nour: 'She saw your lamp', basile: 'With his rope and his anchor', ines: 'With a crate of oranges', theo: 'He rowed the whole way', mint: 'Soaked, and very happy' },
+      stones: ['The tide is rising', 'The stones will go under'], soon: ['High water in 30 seconds', 'Stay on the boards'], wisp: ['A cold light', 'The net catches it'], caught: ['Caught', 'It is gone for a while'],
+      talks: {
+        hello: { who: 'lily', text: 'Five boats are still out, and the tide is rising. Will you light the lamps?', replies: [{ text: 'On my way', says: 'The boards stay dry.' }, { text: 'Where are they?', seek: true, says: 'On your map. The white rings.' }] },
+        orange: { who: 'ines', text: 'I have oranges. Only oranges. Want one?', replies: [{ text: 'Yes please', gift: true }, { text: 'Keep them', says: 'More for me, then.' }] },
+      },
+      horn: (wind) => `I hear you! There is a dark lamp to the ${wind}.`, winds: ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'], pulled: 'Got you! That water is cold. Mind the edge.',
+      won: 'All five are home', lost: (n) => (n ? `${n} of 5 are home` : 'Nobody is home yet'), time: (s) => `In ${Math.floor(s / 60)} min ${String(Math.floor(s % 60)).padStart(2, '0')} s`, high: 'The water is high. The others sleep on their boats.', again: 'Play again', play: 'Play',
+    },
+  },
+  fr: {
+    title: 'Le HUD est une page.',
+    lead: 'Cinq Lampes est un petit jeu fait pour ce site. La santé, la carte, les objets et les messages y sont en HTML et CSS, comme LilyFrame les dessine par-dessus votre propre jeu. Montrez un élément pour lire ses lignes, et changez-le pendant que le jeu tourne.',
+    state: 'Aujourd’hui, cela marche dans un programme en C ou C++ sur macOS, et avec FrogEngine sur Windows. Godot, Unity et Unreal Engine 5 sont en préparation.',
+    yours: 'C’est votre navigateur qui dessine ce jeu et sa page.',
+    play: 'Jouer', goOn: 'Continuer', lift: 'Décoller la page', land: 'La remettre', hands: 'pour marcher, la souris pour regarder, un clic pour agir, 1 à 5 pour les objets.', use: 'Agir', leave: 'Quitter le jeu', frame: 'Cinq Lampes, un petit jeu', still: 'Ce jeu demande WebGL 2, que ce navigateur n’a pas.',
+    panel: { clear: 'Transparence', bend: 'Courbe', swing: 'Mouvement', look: 'Couleur', size: 'Taille', side: 'Côté', left: 'Gauche', right: 'Droite', looks: { pond: 'Étang', lotus: 'Lotus', sea: 'Mer', paper: 'Papier' }, small: 'Plus petit', large: 'Plus grand' },
+    pieces: { health: 'Santé', task: 'Tâche', map: 'Carte', bag: 'Objets', news: 'Messages', aim: 'Visée' },
+    game: {
+      task: 'Allumez les cinq lampes', until: 'Pleine mer dans', names: { nour: 'Nour', basile: 'Basile', ines: 'Inès', theo: 'Théo', mint: 'Mint', lily: 'Lily' },
+      objects: { lantern: 'Lanterne', orange: 'Orange', plank: 'Planches', net: 'Filet', horn: 'Corne' }, many: { plank: 'planches' },
+      aim: { lamp: 'Allumer la lampe', wisp: 'L’attraper', eat: 'La manger', plank: 'Poser une planche' },
+      found: { orange: 'Elle rend de la santé', plank: 'Posez-en une sur l’eau', net: 'Il attrape les lueurs froides' }, from: (who) => `De la part d’${who}`,
+      lamp: 'Lampe allumée', left: (n) => (n === 1 ? 'Il en reste une' : `Il en reste ${['', '', 'deux', 'trois', 'quatre'][n]}`), none: 'C’était la dernière',
+      back: (who) => `${who} est de retour`, saw: { nour: 'Elle a vu votre lampe', basile: 'Avec sa corde et son ancre', ines: 'Avec une caisse d’oranges', theo: 'Il a ramé tout du long', mint: 'Trempée, et ravie' },
+      stones: ['La marée monte', 'Les pierres vont disparaître'], soon: ['Pleine mer dans 30 secondes', 'Restez sur les planches'], wisp: ['Une lueur froide', 'Le filet l’attrape'], caught: ['Attrapée', 'Partie pour un moment'],
+      talks: {
+        hello: { who: 'lily', text: 'Cinq bateaux sont encore sur l’eau, et la marée monte. Vous allumez les lampes ?', replies: [{ text: 'J’y vais', says: 'Les planches restent au sec.' }, { text: 'Où sont-elles ?', seek: true, says: 'Sur votre carte. Les anneaux blancs.' }] },
+        orange: { who: 'ines', text: 'J’ai des oranges. Que des oranges. Vous en voulez une ?', replies: [{ text: 'Oui, merci', gift: true }, { text: 'Gardez-les', says: 'Tant mieux pour moi.' }] },
+      },
+      horn: (wind) => `Je vous entends ! Il y a une lampe éteinte ${wind}.`, winds: ['au nord', 'au nord-est', 'à l’est', 'au sud-est', 'au sud', 'au sud-ouest', 'à l’ouest', 'au nord-ouest'], pulled: 'Je vous tiens ! Cette eau est froide. Attention au bord.',
+      won: 'Tout le monde est rentré', lost: (n) => (n ? `${n} sur 5 sont rentrés` : 'Personne n’est encore rentré'), time: (s) => `En ${Math.floor(s / 60)} min ${String(Math.floor(s % 60)).padStart(2, '0')} s`, high: 'L’eau est haute. Les autres dorment sur leur bateau.', again: 'Rejouer', play: 'Jouer',
+    },
+  },
+}

@@ -305,6 +305,10 @@ pub(crate) trait Source {
     fn cloned(&self, _node: u32) -> bool {
         false
     }
+    /// The tab stops of the container's lines (None: those of the font each tab is in).
+    fn stops(&self, _container: u32) -> Option<crate::text::Stops> {
+        None
+    }
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
@@ -499,8 +503,8 @@ struct Pending {
     width: f64,
     node: u32,
     kept: f64,
-    /// There is a tab in it.
-    tabbed: bool,
+    /// How many characters it is, when there is a tab in it: 0 without.
+    tabbed: usize,
 }
 
 /// A subtree aligned to its line's top or bottom, or by all it holds, on a line: its root, and how far above and below its
@@ -593,8 +597,8 @@ pub(crate) trait Sink {
     /// first): the painter's text run covers it, so a decoration is drawn under it as Edge draws it (an underline under
     /// a code line's indent and between its tokens). Not given in a line the bidi algorithm reorders.
     fn space(&mut self, _node: u32, _x: f64, _width: f64, _baseline: f64) {}
-    /// Kept white space with a tab in it, as `space`.
-    fn tab(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+    /// Kept white space of `count` characters, a tab among them, as `space`.
+    fn tab(&mut self, node: u32, x: f64, width: f64, baseline: f64, _count: usize) {
         self.space(node, x, width, baseline);
     }
     /// Kept white space that ends a line, as `space`: the boxes it is in reach past it, though it may hang.
@@ -1727,27 +1731,17 @@ impl Sink for StretchedLine<'_> {
     }
 
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        // Each kept space is one.
-        let count = match given_item(self.source, node) {
-            Item::Text { font, style, .. } => {
-                let style = &style.fitted(self.fit);
-                self.shares.of(style.justify);
-                if style.white_space.keeps_spaces() {
-                    (width / text::word_width(font, style, " ")).round().clamp(1.0, 10_000.0) as usize
-                } else {
-                    1
-                }
-            }
-            _ => 1,
-        };
-        let room: f64 = (0..count).map(|_| self.shares.cluster(' ').1).sum();
-        self.sink.space(node, x + self.moved, width + room, baseline);
-        self.moved += room;
+        self.tab(node, x, width, baseline, kept_spaces(&given_item(self.source, node), self.fit, width));
     }
 
-    fn tab(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.space(node, x, width, baseline);
-        self.shares.tab();
+    // (Each kept space and each tab is one: Chromium 152 widens the tabs too, once they are at their stops.)
+    fn tab(&mut self, node: u32, x: f64, width: f64, baseline: f64, count: usize) {
+        if let Item::Text { style, .. } = given_item(self.source, node) {
+            self.shares.of(style.justify);
+        }
+        let room: f64 = (0..count.min(MAX_KEPT_SPACES)).map(|_| self.shares.cluster(' ').1).sum();
+        self.sink.space(node, x + self.moved, width + room, baseline);
+        self.moved += room;
     }
 
     fn hang(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
@@ -1789,6 +1783,19 @@ impl Sink for StretchedLine<'_> {
 
     fn reorders(&self) -> bool {
         self.sink.reorders()
+    }
+}
+
+/// The most kept characters of one gap a justified line gives room to.
+const MAX_KEPT_SPACES: usize = 10_000;
+
+/// How many spaces of a text are `width` wide on a line of its size times `fit`: one where they collapse.
+fn kept_spaces(item: &Item<'_>, fit: f64, width: f64) -> usize {
+    match item {
+        Item::Text { font, style, .. } if style.white_space.keeps_spaces() => {
+            (width / text::word_width(font, &style.fitted(fit), " ")).round().clamp(1.0, MAX_KEPT_SPACES as f64) as usize
+        }
+        _ => 1,
     }
 }
 
@@ -2148,8 +2155,11 @@ struct Cursor<'s, S: Source> {
     /// Of the kerning of the last word (or space) with the next text, what is in that text's first letter
     /// (`Font::second_share`): the edges of the inline boxes between them are before it.
     late: f64,
-    /// The room `text-autospace` puts after the last word given, in its width.
-    gap: f64,
+    /// The last text opened that a room of `text-autospace` is in or before, and whether the next text has one before its
+    /// first letter (`room_after`).
+    rooms: Rooms,
+    /// Something other than a text came since the last one opened.
+    apart: bool,
     /// The last character of the last word given, while only edges and opportunities came after it: the next text's
     /// first word touches it, and they may break apart as the first one's text says (`text::breaks_across`; Chromium
     /// asks it at the end of each item, in that item's style; whether it keeps white space as letters:
@@ -2161,6 +2171,39 @@ struct Cursor<'s, S: Source> {
     letter: Option<char>,
     /// It is on the run's first line, which has a style of its own (`Source::first_line`).
     first: bool,
+}
+
+/// Where the last room of `text-autospace` in the paragraph is: nowhere yet, in or before the text being read, or before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LastRoom {
+    #[default]
+    Never,
+    Here,
+    Before,
+}
+
+/// What a cursor knows of `text-autospace`'s rooms between texts (`Cursor::room_after`).
+#[derive(Clone, Copy, Debug, Default)]
+struct Rooms {
+    last: LastRoom,
+    /// There is one before the next text: what of it is that text's to give, and whether the two are parts of one text.
+    next: Option<(f64, bool)>,
+    /// What the text being read has yet to give before its first letter, likewise.
+    here: (f64, bool),
+    /// Something is between the text being read and the one before: they are no parts of one text.
+    apart: bool,
+}
+
+impl Rooms {
+    /// A text is opened, with a room `inside` it or not, something between it and the one before (`apart`) or not.
+    fn open(&mut self, inside: bool, apart: bool) {
+        self.last = match self.last {
+            _ if inside || self.next.is_some() => LastRoom::Here,
+            LastRoom::Here if apart => LastRoom::Before,
+            last => last,
+        };
+        (self.here, self.apart) = (self.next.take().unwrap_or_default(), apart);
+    }
 }
 
 /// How far a cursor is on a first line, whatever the style its texts have there (which may cut them in other runs): how
@@ -2242,7 +2285,8 @@ impl<S: Source> Clone for Cursor<'_, S> {
             context: self.context,
             peeking: self.peeking,
             late: self.late,
-            gap: self.gap,
+            rooms: self.rooms,
+            apart: self.apart,
             last: self.last,
             given: self.given,
             letter: self.letter,
@@ -2279,7 +2323,8 @@ impl<'s, S: Source> Cursor<'s, S> {
             context: root,
             peeking: false,
             late: 0.0,
-            gap: 0.0,
+            rooms: Rooms::default(),
+            apart: true,
             last: None,
             given: 0,
             letter: None,
@@ -2304,7 +2349,8 @@ impl<'s, S: Source> Cursor<'s, S> {
     /// Texts set right to left kern the other way round (`Reading::reversed`), and none does across the edge of a box
     /// that opens something for the bidi algorithm: its text is a run of its own.
     fn kern_after(&self, last: char, font: &Font, style: &TextStyle, place: Place, reversed: bool) -> f64 {
-        let kern = |next| if reversed { text::kern(font, style, next, last) } else { text::kern(font, style, last, next) };
+        // (Without the room of `text-autospace`: `Cursor::room_after`.)
+        let kern = |next| if reversed { text::kern_alone(font, style, next, last) } else { text::kern_alone(font, style, last, next) };
         let mut peek = self.clone();
         peek.peeking = true;
         loop {
@@ -2361,26 +2407,33 @@ impl<'s, S: Source> Cursor<'s, S> {
         }
     }
 
-    /// The room `text-autospace` puts after a text that ends with `word`, before the next one: whatever its font is and
-    /// the edges between them are.
-    fn gap_after(&self, word: &str, style: &TextStyle) -> f64 {
-        // (Not from an ideograph past the first plane: Chromium 152 sees the half of its UTF-16 pair there.)
-        let Some(last) = word.chars().rev().find(|&c| !holds_to_previous(c)).filter(|&c| c < '\u{10000}') else { return 0.0 };
+    /// The room `text-autospace` puts between a text that ends with `word` and the next one, whatever its font is and the
+    /// edges between them are: what is after the first one, in its size. The next one has it before its first letter
+    /// instead, in its own, when the last room of the paragraph was before the first one, or that one is set right to left
+    /// (Chromium 152, probed; Blink's `TextAutoSpace` knows of the first one only when its last room was there). Between two
+    /// parts of one text (one a fallback font has) it goes where a line breaks there.
+    #[inline(never)]
+    fn room_after(&mut self, word: &str, style: &TextStyle, reversed: bool) -> f64 {
+        let Some(last) = word.chars().rev().find(|&c| !holds_to_previous(c)) else { return 0.0 };
         let mut peek = self.clone();
-        peek.peeking = true;
-        loop {
+        (peek.peeking, peek.apart) = (true, false);
+        let (room, size) = loop {
             match peek.next_raw() {
                 Some(Piece::Open { .. } | Piece::Close { .. } | Piece::Opportunity { .. }) => {}
                 Some(Piece::Word { text, .. }) => {
-                    let spaced = peek.reading.as_ref().is_some_and(|reading| reading.style.autospace);
-                    return match text.chars().next() {
-                        Some(first) if spaced => text::autospace::between(last, first) * style.font_size,
-                        _ => 0.0,
-                    };
+                    let Some(next) = peek.reading.as_ref().filter(|reading| reading.style.autospace) else { return 0.0 };
+                    break (text.chars().next().map_or(0.0, |first| text::autospace::between(last, first)), next.style.font_size);
                 }
                 _ => return 0.0,
             }
+        };
+        if room == 0.0 {
+            return 0.0;
         }
+        let one = !peek.rooms.apart;
+        let after = !one && self.rooms.last != LastRoom::Before && !reversed;
+        self.rooms.next = Some((if after { 0.0 } else if one { room * style.font_size } else { room * size }, one));
+        if after { room * style.font_size } else { 0.0 }
     }
 
     /// Whether `node`'s text is set right to left whatever its characters: the nearest inline box around it that
@@ -2650,8 +2703,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             && !self.owed
             && !text.is_empty()
             && !text.ends_with(text::SOFT_HYPHEN)
-            // (`text-autospace` gives a word room only while the next one is on its line.)
-            && self.reading.as_ref().is_some_and(|reading| reading.node == node && reading.breaks && !reading.style.autospace && reading.words.goes_on())
+            && self.reading.as_ref().is_some_and(|reading| reading.node == node && reading.breaks && reading.words.goes_on())
     }
 
     /// Whether an absolute box's place comes next, from a cursor its next piece was put back in.
@@ -2786,20 +2838,12 @@ impl<'s, S: Source> Cursor<'s, S> {
                     }
                     if !self.peeking {
                         self.late = late;
-                        self.gap = 0.0;
                         if ends && style.autospace {
-                            self.gap = self.gap_after(word.text, style);
-                            width += self.gap;
+                            width += self.room_after(word.text, style, reversed);
                         }
                     }
-                    let piece = Piece::Word {
-                        node,
-                        text: word.text,
-                        width,
-                        ascent: metrics.baseline,
-                        descent: metrics.height - metrics.baseline,
-                        place,
-                    };
+                    let of = |text, width| Piece::Word { node, text, width, ascent: metrics.baseline, descent: metrics.height - metrics.baseline, place };
+                    let piece = of(word.text, width);
                     if word.kept > 0.0 {
                         let kept = Piece::Space {
                             node,
@@ -2844,14 +2888,13 @@ impl<'s, S: Source> Cursor<'s, S> {
                     // breaks, as between two words of one text (Edge 158 breaks `が<a>水平線</a>が` around 水平線), or
                     // where the style breaks between any two letters.
                     // (The one before says, or what it is in: `closed`.)
-                    if first
-                        && let Some((last, Some((wrap, letters)))) = self.last
-                        && text::breaks_across(last, word.text, wrap, letters)
-                    {
-                        queue(&mut self.queued, piece);
-                        return Some(Piece::OPPORTUNITY);
-                    }
-                    return Some(piece);
+                    let parts = first
+                        && matches!(self.last, Some((last, Some((wrap, letters)))) if text::breaks_across(last, word.text, wrap, letters));
+                    // The room before it, a word of no letter: on its line where they part, but with nothing between them.
+                    let (room, one) = std::mem::take(&mut self.rooms.here);
+                    let (kern, room) = if parts && one { (room, 0.0) } else { (0.0, room) };
+                    let opportunity = parts.then_some(Piece::Opportunity { node, kern });
+                    return give(&mut self.queued, [opportunity, (room > 0.0).then(|| of("", room)), Some(piece), None]);
                 }
                 // The segment's words are read: its kept spaces after them.
                 let (lead, kept) = reading.words.trailing();
@@ -2945,6 +2988,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                 continue;
             }
             if let Some(boxed) = self.closing.take() {
+                self.apart = true;
                 self.finish(boxed);
                 // The box's end edge where the box is; what follows is in its parent's context.
                 let place = self.context.place;
@@ -2971,7 +3015,9 @@ impl<'s, S: Source> Cursor<'s, S> {
                 });
             }
             let node = self.node?;
-            match self.item(node) {
+            let item = self.item(node);
+            self.apart |= !matches!(item, Item::Text { .. } | Item::Skip);
+            match item {
                 Item::Text { font, text, style } => {
                     // Its segments between newlines when it keeps them, else the whole text.
                     let white_space = style.white_space;
@@ -2985,6 +3031,8 @@ impl<'s, S: Source> Cursor<'s, S> {
                         .after(self.letter)
                         .in_right_to_left(font.kerns() && self.in_right_to_left(node));
                     self.letter = text::script::last_letter(text).or(self.letter);
+                    let inside = style.autospace && !self.peeking && text::autospace::inside(text);
+                    self.rooms.open(inside, std::mem::take(&mut self.apart));
                     let keeps = white_space.keeps_spaces();
                     // A text run with nothing but collapsible white space is one collapsible space; one of zero-width
                     // spaces only is none, but a break opportunity (Edge 158, WPT CSS2 `text-indent-intrinsic-002`:
@@ -3286,8 +3334,6 @@ struct Segment<'s, S: Source> {
     snap: Snap,
     /// The text its last word is of, when that ends with a soft hyphen.
     soft: Option<u32>,
-    /// The room `text-autospace` puts after its last word, in its width: none where the line breaks.
-    gap: f64,
     /// It ends with start edges that take room, before a space (`Breaker::segment_before`).
     starts: bool,
     /// It ends with an inline box that has nothing in it.
@@ -3633,7 +3679,11 @@ impl<'s, S: Source> Breaker<'s, S> {
     #[inline(never)]
     fn tabs_width(&self, node: u32, tabs: &str, x: f64) -> f64 {
         match given_item(self.source, node) {
-            Item::Text { font, style, .. } => text::gap_width(font, &style.fitted(self.run.fit), tabs, x),
+            Item::Text { font, style, .. } => {
+                let fit = self.run.fit;
+                let stops = self.source.stops(self.run.container).map(|of| text::Stops { space: of.space * fit, letter: of.letter * fit });
+                text::gap_width(font, &style.fitted(fit), tabs, x, stops)
+            }
             _ => 0.0,
         }
     }
@@ -3670,7 +3720,6 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut marker = false;
         // The text its last word is of, when that ends with a soft hyphen.
         let mut soft: Option<u32> = None;
-        let mut gap = 0.0;
         // Where its texts end, the farthest.
         let mut crest = f64::NEG_INFINITY;
         // It ends with start edges that take room, before a space.
@@ -3724,7 +3773,6 @@ impl<'s, S: Source> Breaker<'s, S> {
                     marker &= text.is_empty();
                     hollow &= text.is_empty();
                     soft = text.ends_with(text::SOFT_HYPHEN).then_some(node);
-                    gap = cursor.gap * self.run.fit;
                     at.content = true;
                     let extent = Extent::NONE.with(ascent, descent, place);
                     (width, extent, false, Some(node))
@@ -3855,7 +3903,6 @@ impl<'s, S: Source> Breaker<'s, S> {
             hollow: hollow && word,
             snap: measure.snap,
             soft,
-            gap,
             starts,
             vacant,
         }
@@ -4007,7 +4054,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                             if tabs.is_empty() {
                                 sink.space(node, x, space, line.baseline);
                             } else {
-                                sink.tab(node, x, space, line.baseline);
+                                sink.tab(node, x, space, line.baseline, tabs.chars().count());
                             }
                         }
                         width += gap + space;
@@ -4019,11 +4066,17 @@ impl<'s, S: Source> Breaker<'s, S> {
                     pending = Some(match pending {
                         Some(before) if kept => {
                             let width = before.width + space;
-                            Pending { width, kept: width, tabbed: before.tabbed || !tabs.is_empty(), ..before }
+                            let tabbed = if before.tabbed == 0 && tabs.is_empty() {
+                                0
+                            } else {
+                                let count = |known: usize, node, width| if known > 0 { known } else { kept_spaces(&self.source.item(node), self.run.fit, width) };
+                                count(before.tabbed, before.node, before.width) + count(tabs.chars().count(), node, space)
+                            };
+                            Pending { width, kept: width, tabbed, ..before }
                         }
                         Some(before) if before.kept > 0.0 => Pending { width: before.width + space, ..before },
                         Some(before) => before,
-                        None => Pending { width: space, node, kept: if kept { space } else { 0.0 }, tabbed: !tabs.is_empty() },
+                        None => Pending { width: space, node, kept: if kept { space } else { 0.0 }, tabbed: tabs.chars().count() },
                     });
                 }
                 Piece::Opportunity { node, kern } => {
@@ -4129,8 +4182,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                                 if spaced && let Some(Pending { node, tabbed, .. }) = pending {
                                     let from = *offset + width + space_gap + *share * spaces as f64;
                                     if x > from {
-                                        let give = if tabbed { Sink::tab } else { Sink::space };
-                                        give(&mut **sink, node, from, x - from, line.baseline);
+                                        match tabbed {
+                                            0 => sink.space(node, from, x - from, line.baseline),
+                                            count => sink.tab(node, from, x - from, line.baseline, count),
+                                        }
                                     }
                                 }
                                 sink.word(node, text, x + gap, word, line.baseline_of(at));
@@ -4198,7 +4253,6 @@ impl<'s, S: Source> Breaker<'s, S> {
                         hollow: _,
                         snap: segment_snap,
                         soft,
-                        gap,
                         starts: _,
                         vacant: segment_vacant,
                     } = segment;
@@ -4237,10 +4291,6 @@ impl<'s, S: Source> Breaker<'s, S> {
                     // It ends with a soft hyphen the line has to break at: the hyphen is on the line.
                     let hyphen = soft.map_or(0.0, |node| self.hyphen_at(node, &after, reach, line_width));
                     reach += hyphen;
-                    // The room after it before another script's letter is only there when that one comes on the line.
-                    let trim = if gap > 0.0 && self.breaks_after(&after, segment_snap, reach, line_width) { gap } else { 0.0 };
-                    reach -= trim;
-                    let segment = segment - trim;
                     // A line's first segment that does not fit breaks its first word where it overflows, when its
                     // text allows it (`overflow-wrap`, CSS Text 3 §5.5): the start on this line, the rest on the next.
                     let reach = reach + past;
@@ -4343,15 +4393,17 @@ impl<'s, S: Source> Breaker<'s, S> {
                         if spaced && let Some(Pending { node, tabbed, .. }) = pending {
                             let from = *offset + width + space_gap + *share * spaces as f64;
                             if x > from {
-                                let give = if tabbed { Sink::tab } else { Sink::space };
-                                give(&mut **sink, node, from, x - from, line.baseline);
+                                match tabbed {
+                                    0 => sink.space(node, from, x - from, line.baseline),
+                                    count => sink.tab(node, from, x - from, line.baseline, count),
+                                }
                             }
                         }
                         // The edges that waited after the space: there, before what follows them.
                         if let Some((from, count)) = waiting {
                             self.emit(&from, count, x, *line, &mut **sink, after_space);
                         }
-                        self.emit_hyphenated(&before, pieces, x + edges_gap, *line, &mut **sink, ahead, hyphen, trim);
+                        self.emit_hyphenated(&before, pieces, x + edges_gap, *line, &mut **sink, ahead, hyphen);
                     }
                     vacant = segment_vacant;
                     if segment_inked {
@@ -4782,7 +4834,7 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// Put `pieces` pieces from `from` at `x` in `line`, `snap` the text item open before them (the rounding of the
     /// items that end among them goes before what follows each).
     fn emit(&self, from: &Cursor<'s, S>, pieces: usize, x: f64, line: LineBox<'_>, sink: &mut dyn Sink, snap: Snap) {
-        self.emit_hyphenated(from, pieces, x, line, sink, snap, 0.0, 0.0);
+        self.emit_hyphenated(from, pieces, x, line, sink, snap, 0.0);
     }
 
     /// Whether an absolute box's place is among the `pieces` from `from`.
@@ -4848,28 +4900,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         false
     }
 
-    /// Whether a line `line_width` wide breaks after the segment that ends at `after`, `reach` from its start: what comes
-    /// next does not fit.
-    #[inline(never)]
-    fn breaks_after(&self, after: &Cursor<'s, S>, snap: Snap, reach: f64, line_width: f64) -> bool {
-        let mut next = after.clone();
-        loop {
-            let mark = next.mark();
-            match next.next() {
-                Some(Piece::Opportunity { .. }) => {}
-                Some(piece @ (Piece::Word { .. } | Piece::Open { .. })) => {
-                    next.unread(piece, mark);
-                    let segment = self.segment(&next, snap, reach);
-                    let room = segment.width - segment.gap + segment.snap.gap();
-                    return reach + room > line_width + text::unit() + FIT_EPSILON;
-                }
-                _ => return true,
-            }
-        }
-    }
-
-    /// `emit`, with a hyphen `hyphen` wide (0 for none) after the soft one the last of its words ends with, that word
-    /// without the last `trim` of its width.
+    /// `emit`, with a hyphen `hyphen` wide (0 for none) after the soft one the last of its words ends with.
     #[allow(clippy::too_many_arguments)]
     fn emit_hyphenated(
         &self,
@@ -4880,13 +4911,12 @@ impl<'s, S: Source> Breaker<'s, S> {
         sink: &mut dyn Sink,
         snap: Snap,
         hyphen: f64,
-        trim: f64,
     ) {
         let mut cursor = from.clone();
         let (mut x, mut snap) = (x, snap);
         // The baseline of the last piece that has one: a space's (its piece does not know its place).
         let mut last_baseline = line.baseline;
-        for given in 1..=pieces {
+        for _ in 0..pieces {
             match cursor.next() {
                 Some(Piece::Word {
                     node,
@@ -4895,14 +4925,6 @@ impl<'s, S: Source> Breaker<'s, S> {
                     place,
                     ..
                 }) => {
-                    let width = if trim > 0.0 && cursor.gap > 0.0 && {
-                        let mut rest = cursor.clone();
-                        !(given..pieces).any(|_| matches!(rest.next(), Some(Piece::Word { .. })))
-                    } {
-                        width - trim
-                    } else {
-                        width
-                    };
                     x += snap.before(Some(node), width);
                     last_baseline = line.baseline_of(place);
                     sink.word(node, text, x, width, last_baseline);
@@ -5829,7 +5851,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     let before = std::mem::take(&mut indent) + std::mem::take(&mut lead);
                     let alone = if before == 0.0 { self.text_alone(&from, segment.pieces) } else { None };
-                    let mut width = segment.width - segment.gap + segment.snap.gap() + before;
+                    let mut width = segment.width + segment.snap.gap() + before;
                     // (A line no wider than it breaks at its soft hyphen, whatever follows.)
                     if let Some(node) = segment.soft {
                         width += self.hyphen_at(node, &segment.after, width, width);

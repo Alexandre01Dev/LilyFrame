@@ -1399,7 +1399,7 @@ impl Compilation {
                 }
                 None => false,
             },
-            "column-height" => match self.column_length(value, c) {
+            "column-height" => match self.column_height(value, c) {
                 Some(h) => {
                     c.column_height = h;
                     true
@@ -1412,7 +1412,7 @@ impl Compilation {
                 let height = match halves.as_slice() {
                     [_] => 0.0,
                     [_, after] => match tokens(after).as_slice() {
-                        [one] => match self.column_length(one, c) {
+                        [one] => match self.column_height(one, c) {
                             Some(height) => height,
                             None => return false,
                         },
@@ -1521,6 +1521,12 @@ impl Compilation {
     }
 
     /// `column-width`: auto (0), or a length not below 0 (no percentage), in px, at most 1e9.
+    fn column_height(&mut self, value: &str, c: &Computed) -> Option<f64> {
+        // (0 is `auto` in the record: a height of 0, which is none, as the least the core reads as one.)
+        let height = self.column_length(value, c)?;
+        Some(if value == "auto" { 0.0 } else { height.max(crate::ui::UiMulticol::LEAST_HEIGHT) })
+    }
+
     fn column_length(&mut self, value: &str, c: &Computed) -> Option<f64> {
         if value == "auto" {
             return Some(0.0);

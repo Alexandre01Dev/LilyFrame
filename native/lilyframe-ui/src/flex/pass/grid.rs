@@ -32,6 +32,8 @@ pub(super) struct GridTrack {
     touched: bool,
     /// An empty track of an `auto-fit` repeat (§7.2.3.2): no size, no gutter.
     collapsed: bool,
+    /// Of an axis whose list is `subgrid` in a box that is no subgrid: its growth limit is its base size (`build_tracks`).
+    lone: bool,
     /// How many tracks it stands for.
     count: u32,
     /// Its place in the order the item being distributed shares its space in (`u32::MAX`: none).
@@ -51,6 +53,7 @@ impl GridTrack {
             growable: false,
             touched: false,
             collapsed: false,
+            lone: false,
             count: 1,
             rank: u32::MAX,
         }
@@ -231,6 +234,8 @@ const MAX_SUBGRID_SPAN: u32 = 1000;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GridName {
     column: bool,
+    /// Of a `subgrid` list in a box that is no subgrid: it names no line of its own, only those of the subgrids in it.
+    handed: bool,
     line: u32,
     period: u32,
     times: u32,
@@ -355,6 +360,8 @@ pub(super) struct GridFrame<'s> {
     /// end once its parent's are sized (a range of `grid_subgrid_lines`, empty before).
     subgrid: [u32; 2],
     subgrid_lines: [(u32, u32); 2],
+    /// Per axis, whether its list is `subgrid` though it is no subgrid there.
+    lone: [bool; 2],
     /// Its carried items' entries, from `carried` in `grid_carried`.
     carried: usize,
 }
@@ -439,8 +446,8 @@ impl Step {
                 matches!(track.min, Breadth::MinContent | Breadth::MaxContent)
             }
             Step::MaxContentMinimums => track.min == Breadth::MaxContent,
-            Step::IntrinsicMaximums => track.intrinsic_max(),
-            Step::MaxContentMaximums => track.max_content_max(),
+            Step::IntrinsicMaximums => track.intrinsic_max() && !track.lone,
+            Step::MaxContentMaximums => track.max_content_max() && !track.lone,
         }
     }
 }
@@ -487,7 +494,8 @@ struct Collect<'w> {
     /// The container.
     node: u32,
     /// A subgrid's list: each `[...]` names a line of its own and there are no tracks; `named` when the grid is a
-    /// subgrid in this axis (else the list is `none`); the lists the current repeat has.
+    /// subgrid in this axis (else the list is `none` to it, and its names go to the subgrids in it alone, as Edge 159
+    /// does: WPT css-grid `grid-lanes/subgrid/…/column-line-names-012`); the lists the current repeat has.
     subgrid: bool,
     named: bool,
     lists: u32,
@@ -501,9 +509,6 @@ impl Collect<'_> {
 
 impl TrackSink for Collect<'_> {
     fn name(&mut self, name: &str) {
-        if self.subgrid && !self.named {
-            return;
-        }
         let start = name.as_ptr() as usize - self.list.as_ptr() as usize + self.offset;
         let line = match self.repeat {
             Some(_) if self.subgrid => self.lists,
@@ -512,6 +517,7 @@ impl TrackSink for Collect<'_> {
         };
         let entry = GridName {
             column: self.column,
+            handed: self.subgrid && !self.named,
             line,
             period: 0,
             times: 1,
@@ -567,6 +573,7 @@ impl TrackSink for Collect<'_> {
         // A count past the most tracks there are makes as many as one at it.
         let times = match count {
             Repeat::Count(times) => times.min(strings::MAX_GRID_LINE),
+            Repeat::AutoFill | Repeat::AutoFit if self.subgrid && !self.named => 0,
             Repeat::AutoFill | Repeat::AutoFit => self.repetitions,
         };
         if times == 0 {
@@ -1020,6 +1027,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 Some(grid),
             )?;
         }
+        let rows = self.keep_grid_rows(&frame, content_top, child_count);
         self.end_grid_frame(&frame);
         let record = self.new_box(
             node,
@@ -1043,9 +1051,93 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let last = aligned[2].or(aligned[3]).or(last.map(|(_, baseline)| baseline));
         self.ws.records[record as usize].baseline = first.map_or(f64::NAN, clip);
         self.set_last_baseline(record, last.map(clip))?;
+        if let Some(rows) = rows {
+            self.ws.grid_rows[rows].children = self.ws.records[record as usize].children;
+        }
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
+    }
+
+    /// Keeps the rows of a grid laid out inside columns, its items' areas from its border box's top (`multicol::RowArea`),
+    /// for the columns to break it by them. Where they are kept; none outside columns or when there is no room for them
+    /// (the columns then go by its items alone).
+    fn keep_grid_rows(&mut self, frame: &GridFrame<'s>, content_top: f64, child_count: usize) -> Option<usize> {
+        if self.columns_depth == 0 || child_count == 0 || self.ws.row_areas.try_reserve(child_count).is_err() || self.ws.grid_rows.try_reserve(1).is_err() {
+            return None;
+        }
+        let start = self.ws.row_areas.len();
+        let (Ok(first), Ok(count)) = (u32::try_from(start), u32::try_from(child_count)) else {
+            return None;
+        };
+        self.ws.row_areas.resize(start + child_count, super::multicol::RowArea::NONE);
+        for item in frame.items.0..frame.items.0 + frame.items.1 {
+            let entry = self.ws.grid_items[item];
+            if entry.carried != NONE {
+                continue;
+            }
+            let (top, height) = self.area(frame, entry, 1);
+            let runs = self.runs_of(frame, 1, &entry);
+            // (A subgrid's own rows are its grid's.)
+            let fixed = frame.subgrid[1] == 0 && self.ws.grid_tracks[runs.0..runs.1].iter().all(|track| track.min.fixed() && track.max.fixed());
+            let area = super::multicol::RowArea {
+                top: content_top + top,
+                bottom: content_top + top + height,
+                grows: !fixed && entry.lines[1].1 - entry.lines[1].0 == 1,
+            };
+            self.ws.row_areas[start + entry.index as usize] = area;
+        }
+        let empty = self.keep_empty_rows(frame, content_top);
+        self.ws.grid_rows.push(super::multicol::GridRows { children: NONE, start: first, count, empty });
+        Some(self.ws.grid_rows.len() - 1)
+    }
+
+    /// Keeps the rows of a grid that no item is in, from the top, after its items' (`keep_grid_rows`): how many. Rows with
+    /// no room between them are one, and so are more than `MOST` alike. None when there is no room for them.
+    fn keep_empty_rows(&mut self, frame: &GridFrame<'s>, content_top: f64) -> u32 {
+        const MOST: u32 = 1000;
+        let (ranges, range_count) = frame.range_axis(1);
+        let start = self.ws.row_areas.len();
+        // How many more items are in each range than in the one before it.
+        let mut items: Vec<i32> = Vec::new();
+        if items.try_reserve_exact(range_count + 1).is_err() {
+            return 0;
+        }
+        items.resize(range_count + 1, 0);
+        for entry in &self.ws.grid_items[frame.items.0..frame.items.0 + frame.items.1] {
+            if entry.carried == NONE {
+                items[entry.spans[1].0 as usize] += 1;
+                items[entry.spans[1].1 as usize] -= 1;
+            }
+        }
+        let mut inside = 0;
+        for (range, more) in self.ws.grid_ranges[ranges..ranges + range_count].iter().zip(items) {
+            inside += more;
+            let height = range.end - range.position;
+            if inside > 0 || range.collapsed || height <= 0.0 {
+                continue;
+            }
+            let parts = if range.step > 0.0 && range.tracks <= MOST { range.tracks } else { 1 };
+            if self.ws.row_areas.try_reserve(parts as usize).is_err() {
+                self.ws.row_areas.truncate(start);
+                return 0;
+            }
+            let tracks = &self.ws.grid_tracks[frame.axis(1).0 + range.first as usize..][..range.runs as usize];
+            let mut top = content_top + range.position;
+            for part in 0..parts {
+                let own = if tracks.len() > 1 && parts > 1 {
+                    tracks[(part % range.period) as usize].base
+                } else {
+                    (height - range.step * f64::from(parts - 1)) / f64::from(parts)
+                };
+                match self.ws.row_areas[start..].last_mut() {
+                    Some(before) if top <= before.bottom + 1e-6 => before.bottom = top + own,
+                    _ => self.ws.row_areas.push(super::multicol::RowArea { top, bottom: top + own, grows: false }),
+                }
+                top += own + range.step;
+            }
+        }
+        u32::try_from(self.ws.row_areas.len() - start).unwrap_or(0)
     }
 
     /// The content size of a size-contained grid along `axis`: its explicit tracks' and their gaps', as if it held no item
@@ -1158,17 +1250,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         extra_width: f64,
         extra_height: f64,
     ) -> [(Option<f64>, Option<f64>); 2] {
-        let inner = |length: Length, reference: Option<f64>, extra: f64| {
-            dimension(length, reference, extra, style).map(|value| (value - extra).max(0.0))
+        // (`stretch`: its containing block's size less its margins. Edge 159, WPT css-grid
+        // `grid-container-auto-fill-max-width-stretch-orthogonal-002`.)
+        let margins = style.margin.resolve(cb_width);
+        let inner = |length: Length, reference: Option<f64>, extra: f64, margins: f64| {
+            let filled = reference.filter(|_| length == Length::Stretch).map(|room| room - margins);
+            filled.or_else(|| dimension(length, reference, extra, style)).map(|value| (value - extra).max(0.0))
         };
+        let (across, down) = (margins.horizontal(), margins.vertical());
         let mut limits = [
             (
-                inner(style.min_width, cb_width, extra_width),
-                inner(style.max_width, cb_width, extra_width),
+                inner(style.min_width, cb_width, extra_width, across),
+                inner(style.max_width, cb_width, extra_width, across),
             ),
             (
-                inner(style.min_height, cb_height, extra_height),
-                inner(style.max_height, cb_height, extra_height),
+                inner(style.min_height, cb_height, extra_height, down),
+                inner(style.max_height, cb_height, extra_height, down),
             ),
         ];
         // A ratio transfers the other axis's minimum to an axis without one (CSS Sizing 4 §5.2.1; Edge 158, WPT
@@ -1324,6 +1421,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             leading: [0, 0],
             subgrid,
             subgrid_lines,
+            lone: std::array::from_fn(|axis| subgrid[axis] == 0 && strings::is_subgrid(parts[axis])),
             carried: self.ws.grid_carried.len(),
         };
         let style = self.style(node);
@@ -1408,6 +1506,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let named = |entry: &&GridName| {
             let found = &text_of(entry.node)[entry.start as usize..entry.end as usize];
             entry.column == (axis == 0)
+                && !entry.handed
                 && found.len() == name.len() + suffix.len()
                 && found.starts_with(name)
                 && found.ends_with(suffix)
@@ -1856,16 +1955,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // Its first and last lines are its content box's, the others where its parent has them, in that box or not: a
             // track its edges cover has no size, and starts at its own line (Edge 159, probed with paddings wider than a
             // track; WPT css-grid `subgrid/abs-pos-002`).
-            // Its row's shared baselines, from where this track starts and ends.
-            let (first, last) = if axis == 1 && !turn.swap {
-                let (shared_first, shared_last) = self.shared_baselines(frame, track);
-                (
-                    shared_first - (origin + low - self.line_start(frame, 1, track)),
-                    shared_last - (self.line_end(frame, 1, track + 1) - origin - high),
-                )
-            } else {
-                (f64::NAN, f64::NAN)
-            };
+            // Its row's or column's shared baselines, from where this track starts and ends.
+            let (shared_first, shared_last) = self.shared_baselines(frame, axis, track);
+            let (first, last) = (
+                shared_first - (origin + low - self.line_start(frame, axis, track)),
+                shared_last - (self.line_end(frame, axis, track + 1) - origin - high),
+            );
             push(
                 &mut self.ws.grid_subgrid_lines,
                 SubgridLine {
@@ -2007,6 +2102,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
             let renamed = GridName {
                 column: own == 0,
+                handed: false,
                 line: line as u32,
                 times: (end - skip + 1) as u32,
                 ..name
@@ -2073,8 +2169,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// The first and last baselines a row of `frame` shares (the largest ascents of its baseline-aligned items that
     /// start there, from its start and from its end; NaN for none).
-    fn shared_baselines(&self, frame: &GridFrame<'s>, row: i32) -> (f64, f64) {
-        let (ranges, range_count) = frame.range_axis(1);
+    fn shared_baselines(&self, frame: &GridFrame<'s>, axis: usize, row: i32) -> (f64, f64) {
+        let (ranges, range_count) = frame.range_axis(axis);
         let axis_ranges = &self.ws.grid_ranges[ranges..ranges + range_count];
         let at = axis_ranges.partition_point(|range| range.line <= row);
         let Some(range) = at.checked_sub(1).and_then(|at| axis_ranges.get(at)) else {
@@ -2083,7 +2179,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let last = i64::from(range.line) + i64::from(range.tracks) - 1;
         // A subgrid's own subgrids share with its parent too, through it (Edge 159, probed two levels down; WPT css-grid
         // `subgrid/subgrid-baseline-007`).
-        let (lines, line_count) = frame.subgrid_lines[1];
+        let (lines, line_count) = frame.subgrid_lines[axis];
         let (first_above, last_above) = match u32::try_from(row) {
             Ok(row) if row < line_count => {
                 let line = self.ws.grid_subgrid_lines[lines as usize + row as usize];
@@ -3008,9 +3104,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 };
                 let runs = period.min(tracks);
                 let first = (self.ws.grid_tracks.len() - track_base) as u32;
+                // A `subgrid` list of a box that is no subgrid makes no track, and no `grid-auto-rows` or `-columns` sizes
+                // those its items make: each is `auto`, no larger than its items' minimum contributions but for what it is
+                // stretched by (Edge 159, probed on 600 cases; WPT css-grid
+                // `row-auto-placed-subgrid-standalone-columns-001`).
+                let lone = frame.lone[axis];
                 for offset in 0..runs {
                     let mut track =
                         self.ws.grid_templates[pattern + ((phase + offset) % period) as usize];
+                    if lone {
+                        track = GridTrack::new(TrackSize { min: Breadth::Auto, max: Breadth::Auto });
+                        track.lone = true;
+                    }
                     track.count = (tracks - offset).div_ceil(period);
                     track.collapsed = fit;
                     push(&mut self.ws.grid_tracks, track)?;
@@ -3544,6 +3649,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && !matches!(space_kind, Space::Definite(_))
                 && !(flex && matches!(space_kind, Space::MinContent))
                 && !scroller
+                && !frame.lone[axis]
             {
                 let min_content = self.contribution(frame, item, axis, 1, gaps, depth)?;
                 let limited = match self.fixed_limit(span, gap) {
@@ -4302,7 +4408,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             && style.width.is_auto()
             && style.height.is_auto()
             && auto_count(&style.margin, false) == 0
-            && alignment(&self.style(container), &style) == Align::Stretch
+            && match alignment(&self.style(container), &style) {
+                Align::Stretch => true,
+                Align::Normal => !style.replaced,
+                _ => false,
+            }
     }
 
     /// Give the items whose widths follow their rows' height that height, forgetting their column contributions;
@@ -4437,6 +4547,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let own = self.grid_gaps(subgrid.node, &style, Some(inner), inner_height);
         let (child_base, child_count) = self.push_children(subgrid.node)?;
         let limits = self.grid_limits(&style, Some(area), Some(rows), 0.0, 0.0);
+        // Across this grid, its columns are along this grid's rows: the item's height here is its area's width there.
+        let turned = !self.uniform && self.orthogonal(subgrid.node);
+        let (own, limits, sizes) = if turned {
+            ([own[1], own[0]], [limits[1], limits[0]], [inner_height, Some(inner)])
+        } else {
+            (own, limits, [Some(inner), inner_height])
+        };
         // The subgrid in its own writing mode and direction (its rows along this grid's).
         let outer = self.frame;
         if !self.uniform {
@@ -4445,7 +4562,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let sub = match self.grid_frame(
             subgrid.node,
             (child_base, child_count),
-            [Some(inner), inner_height],
+            sizes,
             limits,
             own,
         ) {
@@ -4455,13 +4572,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 return Err(error);
             }
         };
-        let space = inner_height.map_or(Space::MaxContent, Space::Definite);
+        let space = |axis: usize| sizes[axis].map_or(Space::MaxContent, Space::Definite);
         let height = self
-            .size_axis(&sub, 0, Space::Definite(inner), own, Some(inner), depth + 1)
-            .and_then(|()| self.size_axis(&sub, 1, space, own, inner_height, depth + 1))
+            .size_axis(&sub, 0, space(0), own, sizes[0], depth + 1)
+            .and_then(|()| if turned { Ok(()) } else { self.size_axis(&sub, 1, space(1), own, sizes[1], depth + 1) })
             .and_then(|()| {
                 let source = sub.items.0 + carried.source as usize;
-                if source < sub.items.0 + sub.items.1 {
+                if source < sub.items.0 + sub.items.1 && turned {
+                    self.item_width(&sub, source, own, depth + 1)
+                } else if source < sub.items.0 + sub.items.1 {
                     self.carried_row_height(&sub, source, own, depth + 1)
                 } else {
                     Ok(0.0)
@@ -4512,16 +4631,25 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return None;
         }
         let carried = self.carried_of(entry);
-        if carried.is_some() && (axis == 0 || entry.axes & 2 == 0) {
+        if carried.is_some() && entry.axes & (1 << axis) == 0 {
             return None;
         }
         let style = self.style(entry.node);
         let container = self.style(carried.map_or(frame.node, |carried| carried.container));
-        let last = aligned_to_last_baseline(&container, &style, axis)?;
+        // In its own grid's axes, across this one's in a turned subgrid.
+        let turned = carried.is_some_and(|carried| !self.uniform && self.orthogonal(carried.container));
+        let last = aligned_to_last_baseline(&container, &style, axis ^ usize::from(turned))?;
         if auto_count(&style.margin, axis == 0) > 0 {
             return None;
         }
-        let (bits, start, mode) = self.baseline_mode(frame.node, entry.node, axis == 1, last);
+        let (mut bits, start, mode) = self.baseline_mode(frame.node, entry.node, axis == 1, last);
+        // A synthesized one is of its own grid's kind here too: alone, it does not move.
+        if let Some(carried) = carried.filter(|_| turned) {
+            let strut = self.measurer.as_deref().and_then(|m| m.strut(NodeId(self.source_of(carried.container))));
+            let sideways = strut.is_some_and(|strut| strut.sideways);
+            let vertical = self.frame_of(carried.container).is_vertical() && !sideways;
+            bits = if vertical { bits | BASE_CENTRAL } else { bits & !BASE_CENTRAL };
+        }
         Some((bits, start == last, mode))
     }
 
@@ -4821,15 +4949,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let range = &self.ws.grid_ranges[ranges + range];
                 if minor { range.minor } else { range.major }
             });
-        if axis == 0 {
-            return shared;
-        }
-        // A subgrid's row shares its parent's baseline there.
-        let (lines, line_count) = frame.subgrid_lines[1];
+        // A subgrid's track shares its parent's baseline there.
+        let (lines, line_count) = frame.subgrid_lines[axis];
         let row = if minor {
-            i64::from(entry.lines[1].1) - 1
+            i64::from(entry.lines[axis].1) - 1
         } else {
-            i64::from(entry.lines[1].0)
+            i64::from(entry.lines[axis].0)
         };
         if line_count == 0 || row < 0 || row >= i64::from(line_count) {
             return shared;

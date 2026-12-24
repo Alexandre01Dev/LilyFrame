@@ -1,0 +1,369 @@
+test("count page.locator(\"title\")") { expect(page.locator("title")).toHaveCount(999); }
+test("text page.locator(\"title\")") { expect(page.locator("title")).toHaveText("?"); }
+test("seen page.locator(\"title\")") { expect(page.locator("title")).not.toBeVisible(); expect(page.locator("title")).toBeVisible(); }
+test("count page.locator(\"head\")") { expect(page.locator("head")).toHaveCount(999); }
+test("text page.locator(\"head\")") { expect(page.locator("head")).toHaveText("?"); }
+test("seen page.locator(\"head\")") { expect(page.locator("head")).not.toBeVisible(); expect(page.locator("head")).toBeVisible(); }
+test("count page.locator(\"html\")") { expect(page.locator("html")).toHaveCount(999); }
+test("text page.locator(\"html\")") { expect(page.locator("html")).toHaveText("?"); }
+test("seen page.locator(\"html\")") { expect(page.locator("html")).not.toBeVisible(); expect(page.locator("html")).toBeVisible(); }
+test("count page.locator(\"body\")") { expect(page.locator("body")).toHaveCount(999); }
+test("text page.locator(\"body\")") { expect(page.locator("body")).toHaveText("?"); }
+test("seen page.locator(\"body\")") { expect(page.locator("body")).not.toBeVisible(); expect(page.locator("body")).toBeVisible(); }
+test("count page.locator(\"script\")") { expect(page.locator("script")).toHaveCount(999); }
+test("text page.locator(\"script\")") { expect(page.locator("script")).toHaveText("?"); }
+test("seen page.locator(\"script\")") { expect(page.locator("script")).not.toBeVisible(); expect(page.locator("script")).toBeVisible(); }
+test("count page.locator(\"style\")") { expect(page.locator("style")).toHaveCount(999); }
+test("text page.locator(\"style\")") { expect(page.locator("style")).toHaveText("?"); }
+test("seen page.locator(\"style\")") { expect(page.locator("style")).not.toBeVisible(); expect(page.locator("style")).toBeVisible(); }
+test("count page.locator(\"meta\")") { expect(page.locator("meta")).toHaveCount(999); }
+test("text page.locator(\"meta\")") { expect(page.locator("meta")).toHaveText("?"); }
+test("seen page.locator(\"meta\")") { expect(page.locator("meta")).not.toBeVisible(); expect(page.locator("meta")).toBeVisible(); }
+test("count page.locator(\"h1\")") { expect(page.locator("h1")).toHaveCount(999); }
+test("text page.locator(\"h1\")") { expect(page.locator("h1")).toHaveText("?"); }
+test("seen page.locator(\"h1\")") { expect(page.locator("h1")).not.toBeVisible(); expect(page.locator("h1")).toBeVisible(); }
+test("count page.locator(\"#title\")") { expect(page.locator("#title")).toHaveCount(999); }
+test("text page.locator(\"#title\")") { expect(page.locator("#title")).toHaveText("?"); }
+test("seen page.locator(\"#title\")") { expect(page.locator("#title")).not.toBeVisible(); expect(page.locator("#title")).toBeVisible(); }
+test("count page.locator(\"[id=title]\")") { expect(page.locator("[id=title]")).toHaveCount(999); }
+test("text page.locator(\"[id=title]\")") { expect(page.locator("[id=title]")).toHaveText("?"); }
+test("seen page.locator(\"[id=title]\")") { expect(page.locator("[id=title]")).not.toBeVisible(); expect(page.locator("[id=title]")).toBeVisible(); }
+test("count page.getByText(\"Probe title\")") { expect(page.getByText("Probe title")).toHaveCount(999); }
+test("text page.getByText(\"Probe title\")") { expect(page.getByText("Probe title")).toHaveText("?"); }
+test("seen page.getByText(\"Probe title\")") { expect(page.getByText("Probe title")).not.toBeVisible(); expect(page.getByText("Probe title")).toBeVisible(); }
+test("count page.getByText(\"Old Quay\")") { expect(page.getByText("Old Quay")).toHaveCount(999); }
+test("text page.getByText(\"Old Quay\")") { expect(page.getByText("Old Quay")).toHaveText("?"); }
+test("seen page.getByText(\"Old Quay\")") { expect(page.getByText("Old Quay")).not.toBeVisible(); expect(page.getByText("Old Quay")).toBeVisible(); }
+test("count page.getByText(\"old\")") { expect(page.getByText("old")).toHaveCount(999); }
+test("text page.getByText(\"old\")") { expect(page.getByText("old")).toHaveText("?"); }
+test("seen page.getByText(\"old\")") { expect(page.getByText("old")).not.toBeVisible(); expect(page.getByText("old")).toBeVisible(); }
+test("count page.getByText(\"Old\", { exact: true })") { expect(page.getByText("Old", { exact: true })).toHaveCount(999); }
+test("text page.getByText(\"Old\", { exact: true })") { expect(page.getByText("Old", { exact: true })).toHaveText("?"); }
+test("seen page.getByText(\"Old\", { exact: true })") { expect(page.getByText("Old", { exact: true })).not.toBeVisible(); expect(page.getByText("Old", { exact: true })).toBeVisible(); }
+test("count page.locator(\"#count\")") { expect(page.locator("#count")).toHaveCount(999); }
+test("text page.locator(\"#count\")") { expect(page.locator("#count")).toHaveText("?"); }
+test("seen page.locator(\"#count\")") { expect(page.locator("#count")).not.toBeVisible(); expect(page.locator("#count")).toBeVisible(); }
+test("count page.locator(\"#mixed\")") { expect(page.locator("#mixed")).toHaveCount(999); }
+test("text page.locator(\"#mixed\")") { expect(page.locator("#mixed")).toHaveText("?"); }
+test("seen page.locator(\"#mixed\")") { expect(page.locator("#mixed")).not.toBeVisible(); expect(page.locator("#mixed")).toBeVisible(); }
+test("count page.getByText(\"two\")") { expect(page.getByText("two")).toHaveCount(999); }
+test("text page.getByText(\"two\")") { expect(page.getByText("two")).toHaveText("?"); }
+test("seen page.getByText(\"two\")") { expect(page.getByText("two")).not.toBeVisible(); expect(page.getByText("two")).toBeVisible(); }
+test("count page.getByText(\"One\")") { expect(page.getByText("One")).toHaveCount(999); }
+test("text page.getByText(\"One\")") { expect(page.getByText("One")).toHaveText("?"); }
+test("seen page.getByText(\"One\")") { expect(page.getByText("One")).not.toBeVisible(); expect(page.getByText("One")).toBeVisible(); }
+test("count page.getByText(\"three\")") { expect(page.getByText("three")).toHaveCount(999); }
+test("text page.getByText(\"three\")") { expect(page.getByText("three")).toHaveText("?"); }
+test("seen page.getByText(\"three\")") { expect(page.getByText("three")).not.toBeVisible(); expect(page.getByText("three")).toBeVisible(); }
+test("count page.locator(\"#blocks\")") { expect(page.locator("#blocks")).toHaveCount(999); }
+test("text page.locator(\"#blocks\")") { expect(page.locator("#blocks")).toHaveText("?"); }
+test("seen page.locator(\"#blocks\")") { expect(page.locator("#blocks")).not.toBeVisible(); expect(page.locator("#blocks")).toBeVisible(); }
+test("count page.locator(\"#blocks2\")") { expect(page.locator("#blocks2")).toHaveCount(999); }
+test("text page.locator(\"#blocks2\")") { expect(page.locator("#blocks2")).toHaveText("?"); }
+test("seen page.locator(\"#blocks2\")") { expect(page.locator("#blocks2")).not.toBeVisible(); expect(page.locator("#blocks2")).toBeVisible(); }
+test("count page.locator(\"#dots\")") { expect(page.locator("#dots")).toHaveCount(999); }
+test("text page.locator(\"#dots\")") { expect(page.locator("#dots")).toHaveText("?"); }
+test("seen page.locator(\"#dots\")") { expect(page.locator("#dots")).not.toBeVisible(); expect(page.locator("#dots")).toBeVisible(); }
+test("count page.locator(\"#dots li\")") { expect(page.locator("#dots li")).toHaveCount(999); }
+test("text page.locator(\"#dots li\")") { expect(page.locator("#dots li")).toHaveText("?"); }
+test("seen page.locator(\"#dots li\")") { expect(page.locator("#dots li")).not.toBeVisible(); expect(page.locator("#dots li")).toBeVisible(); }
+test("count page.locator(\"#dots li\").first()") { expect(page.locator("#dots li").first()).toHaveCount(999); }
+test("text page.locator(\"#dots li\").first()") { expect(page.locator("#dots li").first()).toHaveText("?"); }
+test("seen page.locator(\"#dots li\").first()") { expect(page.locator("#dots li").first()).not.toBeVisible(); expect(page.locator("#dots li").first()).toBeVisible(); }
+test("count page.locator(\"#nums li\").last()") { expect(page.locator("#nums li").last()).toHaveCount(999); }
+test("text page.locator(\"#nums li\").last()") { expect(page.locator("#nums li").last()).toHaveText("?"); }
+test("seen page.locator(\"#nums li\").last()") { expect(page.locator("#nums li").last()).not.toBeVisible(); expect(page.locator("#nums li").last()).toBeVisible(); }
+test("count page.getByRole(\"listitem\")") { expect(page.getByRole("listitem")).toHaveCount(999); }
+test("text page.getByRole(\"listitem\")") { expect(page.getByRole("listitem")).toHaveText("?"); }
+test("seen page.getByRole(\"listitem\")") { expect(page.getByRole("listitem")).not.toBeVisible(); expect(page.getByRole("listitem")).toBeVisible(); }
+test("count page.getByRole(\"list\")") { expect(page.getByRole("list")).toHaveCount(999); }
+test("text page.getByRole(\"list\")") { expect(page.getByRole("list")).toHaveText("?"); }
+test("seen page.getByRole(\"list\")") { expect(page.getByRole("list")).not.toBeVisible(); expect(page.getByRole("list")).toBeVisible(); }
+test("count page.locator(\"#plain\")") { expect(page.locator("#plain")).toHaveCount(999); }
+test("text page.locator(\"#plain\")") { expect(page.locator("#plain")).toHaveText("?"); }
+test("seen page.locator(\"#plain\")") { expect(page.locator("#plain")).not.toBeVisible(); expect(page.locator("#plain")).toBeVisible(); }
+test("count page.locator(\"#plain li\")") { expect(page.locator("#plain li")).toHaveCount(999); }
+test("text page.locator(\"#plain li\")") { expect(page.locator("#plain li")).toHaveText("?"); }
+test("seen page.locator(\"#plain li\")") { expect(page.locator("#plain li")).not.toBeVisible(); expect(page.locator("#plain li")).toBeVisible(); }
+test("count page.locator(\"#plain li\").first()") { expect(page.locator("#plain li").first()).toHaveCount(999); }
+test("text page.locator(\"#plain li\").first()") { expect(page.locator("#plain li").first()).toHaveText("?"); }
+test("seen page.locator(\"#plain li\").first()") { expect(page.locator("#plain li").first()).not.toBeVisible(); expect(page.locator("#plain li").first()).toBeVisible(); }
+test("count page.locator(\"#plain li\").nth(1)") { expect(page.locator("#plain li").nth(1)).toHaveCount(999); }
+test("text page.locator(\"#plain li\").nth(1)") { expect(page.locator("#plain li").nth(1)).toHaveText("?"); }
+test("seen page.locator(\"#plain li\").nth(1)") { expect(page.locator("#plain li").nth(1)).not.toBeVisible(); expect(page.locator("#plain li").nth(1)).toBeVisible(); }
+test("count page.locator(\"#plain li\").nth(2)") { expect(page.locator("#plain li").nth(2)).toHaveCount(999); }
+test("text page.locator(\"#plain li\").nth(2)") { expect(page.locator("#plain li").nth(2)).toHaveText("?"); }
+test("seen page.locator(\"#plain li\").nth(2)") { expect(page.locator("#plain li").nth(2)).not.toBeVisible(); expect(page.locator("#plain li").nth(2)).toBeVisible(); }
+test("count page.locator(\"#plain li\").nth(3)") { expect(page.locator("#plain li").nth(3)).toHaveCount(999); }
+test("text page.locator(\"#plain li\").nth(3)") { expect(page.locator("#plain li").nth(3)).toHaveText("?"); }
+test("seen page.locator(\"#plain li\").nth(3)") { expect(page.locator("#plain li").nth(3)).not.toBeVisible(); expect(page.locator("#plain li").nth(3)).toBeVisible(); }
+test("count page.locator(\"#plain li\").nth(4)") { expect(page.locator("#plain li").nth(4)).toHaveCount(999); }
+test("text page.locator(\"#plain li\").nth(4)") { expect(page.locator("#plain li").nth(4)).toHaveText("?"); }
+test("seen page.locator(\"#plain li\").nth(4)") { expect(page.locator("#plain li").nth(4)).not.toBeVisible(); expect(page.locator("#plain li").nth(4)).toBeVisible(); }
+test("count page.locator(\"#plain li\").nth(-1)") { expect(page.locator("#plain li").nth(-1)).toHaveCount(999); }
+test("text page.locator(\"#plain li\").nth(-1)") { expect(page.locator("#plain li").nth(-1)).toHaveText("?"); }
+test("seen page.locator(\"#plain li\").nth(-1)") { expect(page.locator("#plain li").nth(-1)).not.toBeVisible(); expect(page.locator("#plain li").nth(-1)).toBeVisible(); }
+test("count page.getByRole(\"listitem\").filter({ hasText: \"oak\" })") { expect(page.getByRole("listitem").filter({ hasText: "oak" })).toHaveCount(999); }
+test("text page.getByRole(\"listitem\").filter({ hasText: \"oak\" })") { expect(page.getByRole("listitem").filter({ hasText: "oak" })).toHaveText("?"); }
+test("seen page.getByRole(\"listitem\").filter({ hasText: \"oak\" })") { expect(page.getByRole("listitem").filter({ hasText: "oak" })).not.toBeVisible(); expect(page.getByRole("listitem").filter({ hasText: "oak" })).toBeVisible(); }
+test("count page.getByRole(\"listitem\").filter({ hasText: \"Dunlin\" })") { expect(page.getByRole("listitem").filter({ hasText: "Dunlin" })).toHaveCount(999); }
+test("text page.getByRole(\"listitem\").filter({ hasText: \"Dunlin\" })") { expect(page.getByRole("listitem").filter({ hasText: "Dunlin" })).toHaveText("?"); }
+test("seen page.getByRole(\"listitem\").filter({ hasText: \"Dunlin\" })") { expect(page.getByRole("listitem").filter({ hasText: "Dunlin" })).not.toBeVisible(); expect(page.getByRole("listitem").filter({ hasText: "Dunlin" })).toBeVisible(); }
+test("count page.getByText(\"Avocet\")") { expect(page.getByText("Avocet")).toHaveCount(999); }
+test("text page.getByText(\"Avocet\")") { expect(page.getByText("Avocet")).toHaveText("?"); }
+test("seen page.getByText(\"Avocet\")") { expect(page.getByText("Avocet")).not.toBeVisible(); expect(page.getByText("Avocet")).toBeVisible(); }
+test("count page.getByText(\"Avocet oak\")") { expect(page.getByText("Avocet oak")).toHaveCount(999); }
+test("text page.getByText(\"Avocet oak\")") { expect(page.getByText("Avocet oak")).toHaveText("?"); }
+test("seen page.getByText(\"Avocet oak\")") { expect(page.getByText("Avocet oak")).not.toBeVisible(); expect(page.getByText("Avocet oak")).toBeVisible(); }
+test("count page.getByText(\"Petrel\")") { expect(page.getByText("Petrel")).toHaveCount(999); }
+test("text page.getByText(\"Petrel\")") { expect(page.getByText("Petrel")).toHaveText("?"); }
+test("seen page.getByText(\"Petrel\")") { expect(page.getByText("Petrel")).not.toBeVisible(); expect(page.getByText("Petrel")).toBeVisible(); }
+test("count page.getByText(\"Petrellarch\")") { expect(page.getByText("Petrellarch")).toHaveCount(999); }
+test("text page.getByText(\"Petrellarch\")") { expect(page.getByText("Petrellarch")).toHaveText("?"); }
+test("seen page.getByText(\"Petrellarch\")") { expect(page.getByText("Petrellarch")).not.toBeVisible(); expect(page.getByText("Petrellarch")).toBeVisible(); }
+test("count page.getByText(\"Dunlin\")") { expect(page.getByText("Dunlin")).toHaveCount(999); }
+test("text page.getByText(\"Dunlin\")") { expect(page.getByText("Dunlin")).toHaveText("?"); }
+test("seen page.getByText(\"Dunlin\")") { expect(page.getByText("Dunlin")).not.toBeVisible(); expect(page.getByText("Dunlin")).toBeVisible(); }
+test("count page.getByText(\"Plover\")") { expect(page.getByText("Plover")).toHaveCount(999); }
+test("text page.getByText(\"Plover\")") { expect(page.getByText("Plover")).toHaveText("?"); }
+test("seen page.getByText(\"Plover\")") { expect(page.getByText("Plover")).not.toBeVisible(); expect(page.getByText("Plover")).toBeVisible(); }
+test("count page.getByText(\"I am not shown\")") { expect(page.getByText("I am not shown")).toHaveCount(999); }
+test("text page.getByText(\"I am not shown\")") { expect(page.getByText("I am not shown")).toHaveText("?"); }
+test("seen page.getByText(\"I am not shown\")") { expect(page.getByText("I am not shown")).not.toBeVisible(); expect(page.getByText("I am not shown")).toBeVisible(); }
+test("count page.locator(\"#gone\")") { expect(page.locator("#gone")).toHaveCount(999); }
+test("text page.locator(\"#gone\")") { expect(page.locator("#gone")).toHaveText("?"); }
+test("seen page.locator(\"#gone\")") { expect(page.locator("#gone")).not.toBeVisible(); expect(page.locator("#gone")).toBeVisible(); }
+test("count page.locator(\"#invisible\")") { expect(page.locator("#invisible")).toHaveCount(999); }
+test("text page.locator(\"#invisible\")") { expect(page.locator("#invisible")).toHaveText("?"); }
+test("seen page.locator(\"#invisible\")") { expect(page.locator("#invisible")).not.toBeVisible(); expect(page.locator("#invisible")).toBeVisible(); }
+test("count page.getByText(\"I hold my place\")") { expect(page.getByText("I hold my place")).toHaveCount(999); }
+test("text page.getByText(\"I hold my place\")") { expect(page.getByText("I hold my place")).toHaveText("?"); }
+test("seen page.getByText(\"I hold my place\")") { expect(page.getByText("I hold my place")).not.toBeVisible(); expect(page.getByText("I hold my place")).toBeVisible(); }
+test("count page.locator(\"#faint\")") { expect(page.locator("#faint")).toHaveCount(999); }
+test("text page.locator(\"#faint\")") { expect(page.locator("#faint")).toHaveText("?"); }
+test("seen page.locator(\"#faint\")") { expect(page.locator("#faint")).not.toBeVisible(); expect(page.locator("#faint")).toBeVisible(); }
+test("count page.locator(\"#upper\")") { expect(page.locator("#upper")).toHaveCount(999); }
+test("text page.locator(\"#upper\")") { expect(page.locator("#upper")).toHaveText("?"); }
+test("seen page.locator(\"#upper\")") { expect(page.locator("#upper")).not.toBeVisible(); expect(page.locator("#upper")).toBeVisible(); }
+test("count page.getByText(\"Shout\")") { expect(page.getByText("Shout")).toHaveCount(999); }
+test("text page.getByText(\"Shout\")") { expect(page.getByText("Shout")).toHaveText("?"); }
+test("seen page.getByText(\"Shout\")") { expect(page.getByText("Shout")).not.toBeVisible(); expect(page.getByText("Shout")).toBeVisible(); }
+test("count page.getByText(\"SHOUT\", { exact: true })") { expect(page.getByText("SHOUT", { exact: true })).toHaveCount(999); }
+test("text page.getByText(\"SHOUT\", { exact: true })") { expect(page.getByText("SHOUT", { exact: true })).toHaveText("?"); }
+test("seen page.getByText(\"SHOUT\", { exact: true })") { expect(page.getByText("SHOUT", { exact: true })).not.toBeVisible(); expect(page.getByText("SHOUT", { exact: true })).toBeVisible(); }
+test("count page.locator(\"#empty\")") { expect(page.locator("#empty")).toHaveCount(999); }
+test("text page.locator(\"#empty\")") { expect(page.locator("#empty")).toHaveText("?"); }
+test("seen page.locator(\"#empty\")") { expect(page.locator("#empty")).not.toBeVisible(); expect(page.locator("#empty")).toBeVisible(); }
+test("count page.getByLabel(\"Boat\")") { expect(page.getByLabel("Boat")).toHaveCount(999); }
+test("text page.getByLabel(\"Boat\")") { expect(page.getByLabel("Boat")).toHaveText("?"); }
+test("seen page.getByLabel(\"Boat\")") { expect(page.getByLabel("Boat")).not.toBeVisible(); expect(page.getByLabel("Boat")).toBeVisible(); }
+test("count page.getByLabel(\"Length\")") { expect(page.getByLabel("Length")).toHaveCount(999); }
+test("text page.getByLabel(\"Length\")") { expect(page.getByLabel("Length")).toHaveText("?"); }
+test("seen page.getByLabel(\"Length\")") { expect(page.getByLabel("Length")).not.toBeVisible(); expect(page.getByLabel("Length")).toBeVisible(); }
+test("count page.getByLabel(\"Your e-mail\")") { expect(page.getByLabel("Your e-mail")).toHaveCount(999); }
+test("text page.getByLabel(\"Your e-mail\")") { expect(page.getByLabel("Your e-mail")).toHaveText("?"); }
+test("seen page.getByLabel(\"Your e-mail\")") { expect(page.getByLabel("Your e-mail")).not.toBeVisible(); expect(page.getByLabel("Your e-mail")).toBeVisible(); }
+test("count page.getByLabel(\"Note\")") { expect(page.getByLabel("Note")).toHaveCount(999); }
+test("text page.getByLabel(\"Note\")") { expect(page.getByLabel("Note")).toHaveText("?"); }
+test("seen page.getByLabel(\"Note\")") { expect(page.getByLabel("Note")).not.toBeVisible(); expect(page.getByLabel("Note")).toBeVisible(); }
+test("count page.getByLabel(\"I agree\")") { expect(page.getByLabel("I agree")).toHaveCount(999); }
+test("text page.getByLabel(\"I agree\")") { expect(page.getByLabel("I agree")).toHaveText("?"); }
+test("seen page.getByLabel(\"I agree\")") { expect(page.getByLabel("I agree")).not.toBeVisible(); expect(page.getByLabel("I agree")).toBeVisible(); }
+test("count page.getByLabel(\"Port\")") { expect(page.getByLabel("Port")).toHaveCount(999); }
+test("text page.getByLabel(\"Port\")") { expect(page.getByLabel("Port")).toHaveText("?"); }
+test("seen page.getByLabel(\"Port\")") { expect(page.getByLabel("Port")).not.toBeVisible(); expect(page.getByLabel("Port")).toBeVisible(); }
+test("count page.getByPlaceholder(\"Name of\")") { expect(page.getByPlaceholder("Name of")).toHaveCount(999); }
+test("text page.getByPlaceholder(\"Name of\")") { expect(page.getByPlaceholder("Name of")).toHaveText("?"); }
+test("seen page.getByPlaceholder(\"Name of\")") { expect(page.getByPlaceholder("Name of")).not.toBeVisible(); expect(page.getByPlaceholder("Name of")).toBeVisible(); }
+test("count page.getByPlaceholder(\"Anything\")") { expect(page.getByPlaceholder("Anything")).toHaveCount(999); }
+test("text page.getByPlaceholder(\"Anything\")") { expect(page.getByPlaceholder("Anything")).toHaveText("?"); }
+test("seen page.getByPlaceholder(\"Anything\")") { expect(page.getByPlaceholder("Anything")).not.toBeVisible(); expect(page.getByPlaceholder("Anything")).toBeVisible(); }
+test("count page.getByRole(\"textbox\")") { expect(page.getByRole("textbox")).toHaveCount(999); }
+test("text page.getByRole(\"textbox\")") { expect(page.getByRole("textbox")).toHaveText("?"); }
+test("seen page.getByRole(\"textbox\")") { expect(page.getByRole("textbox")).not.toBeVisible(); expect(page.getByRole("textbox")).toBeVisible(); }
+test("count page.getByRole(\"checkbox\")") { expect(page.getByRole("checkbox")).toHaveCount(999); }
+test("text page.getByRole(\"checkbox\")") { expect(page.getByRole("checkbox")).toHaveText("?"); }
+test("seen page.getByRole(\"checkbox\")") { expect(page.getByRole("checkbox")).not.toBeVisible(); expect(page.getByRole("checkbox")).toBeVisible(); }
+test("count page.getByRole(\"radio\")") { expect(page.getByRole("radio")).toHaveCount(999); }
+test("text page.getByRole(\"radio\")") { expect(page.getByRole("radio")).toHaveText("?"); }
+test("seen page.getByRole(\"radio\")") { expect(page.getByRole("radio")).not.toBeVisible(); expect(page.getByRole("radio")).toBeVisible(); }
+test("count page.getByRole(\"combobox\")") { expect(page.getByRole("combobox")).toHaveCount(999); }
+test("text page.getByRole(\"combobox\")") { expect(page.getByRole("combobox")).toHaveText("?"); }
+test("seen page.getByRole(\"combobox\")") { expect(page.getByRole("combobox")).not.toBeVisible(); expect(page.getByRole("combobox")).toBeVisible(); }
+test("count page.getByRole(\"option\")") { expect(page.getByRole("option")).toHaveCount(999); }
+test("text page.getByRole(\"option\")") { expect(page.getByRole("option")).toHaveText("?"); }
+test("seen page.getByRole(\"option\")") { expect(page.getByRole("option")).not.toBeVisible(); expect(page.getByRole("option")).toBeVisible(); }
+test("count page.getByRole(\"button\")") { expect(page.getByRole("button")).toHaveCount(999); }
+test("text page.getByRole(\"button\")") { expect(page.getByRole("button")).toHaveText("?"); }
+test("seen page.getByRole(\"button\")") { expect(page.getByRole("button")).not.toBeVisible(); expect(page.getByRole("button")).toBeVisible(); }
+test("count page.getByRole(\"button\", { name: \"Book\" })") { expect(page.getByRole("button", { name: "Book" })).toHaveCount(999); }
+test("text page.getByRole(\"button\", { name: \"Book\" })") { expect(page.getByRole("button", { name: "Book" })).toHaveText("?"); }
+test("seen page.getByRole(\"button\", { name: \"Book\" })") { expect(page.getByRole("button", { name: "Book" })).not.toBeVisible(); expect(page.getByRole("button", { name: "Book" })).toBeVisible(); }
+test("count page.getByRole(\"button\", { name: \"Send it\" })") { expect(page.getByRole("button", { name: "Send it" })).toHaveCount(999); }
+test("text page.getByRole(\"button\", { name: \"Send it\" })") { expect(page.getByRole("button", { name: "Send it" })).toHaveText("?"); }
+test("seen page.getByRole(\"button\", { name: \"Send it\" })") { expect(page.getByRole("button", { name: "Send it" })).not.toBeVisible(); expect(page.getByRole("button", { name: "Send it" })).toBeVisible(); }
+test("count page.getByRole(\"button\", { name: \"Closed\" })") { expect(page.getByRole("button", { name: "Closed" })).toHaveCount(999); }
+test("text page.getByRole(\"button\", { name: \"Closed\" })") { expect(page.getByRole("button", { name: "Closed" })).toHaveText("?"); }
+test("seen page.getByRole(\"button\", { name: \"Closed\" })") { expect(page.getByRole("button", { name: "Closed" })).not.toBeVisible(); expect(page.getByRole("button", { name: "Closed" })).toBeVisible(); }
+test("count page.getByRole(\"button\", { name: \"Close\" })") { expect(page.getByRole("button", { name: "Close" })).toHaveCount(999); }
+test("text page.getByRole(\"button\", { name: \"Close\" })") { expect(page.getByRole("button", { name: "Close" })).toHaveText("?"); }
+test("seen page.getByRole(\"button\", { name: \"Close\" })") { expect(page.getByRole("button", { name: "Close" })).not.toBeVisible(); expect(page.getByRole("button", { name: "Close" })).toBeVisible(); }
+test("count page.getByRole(\"button\", { name: \"Close the page\" })") { expect(page.getByRole("button", { name: "Close the page" })).toHaveCount(999); }
+test("text page.getByRole(\"button\", { name: \"Close the page\" })") { expect(page.getByRole("button", { name: "Close the page" })).toHaveText("?"); }
+test("seen page.getByRole(\"button\", { name: \"Close the page\" })") { expect(page.getByRole("button", { name: "Close the page" })).not.toBeVisible(); expect(page.getByRole("button", { name: "Close the page" })).toBeVisible(); }
+test("count page.getByRole(\"button\", { name: \"Close\", exact: true })") { expect(page.getByRole("button", { name: "Close", exact: true })).toHaveCount(999); }
+test("text page.getByRole(\"button\", { name: \"Close\", exact: true })") { expect(page.getByRole("button", { name: "Close", exact: true })).toHaveText("?"); }
+test("seen page.getByRole(\"button\", { name: \"Close\", exact: true })") { expect(page.getByRole("button", { name: "Close", exact: true })).not.toBeVisible(); expect(page.getByRole("button", { name: "Close", exact: true })).toBeVisible(); }
+test("count page.getByRole(\"link\")") { expect(page.getByRole("link")).toHaveCount(999); }
+test("text page.getByRole(\"link\")") { expect(page.getByRole("link")).toHaveText("?"); }
+test("seen page.getByRole(\"link\")") { expect(page.getByRole("link")).not.toBeVisible(); expect(page.getByRole("link")).toBeVisible(); }
+test("count page.getByRole(\"link\", { name: \"Charts\" })") { expect(page.getByRole("link", { name: "Charts" })).toHaveCount(999); }
+test("text page.getByRole(\"link\", { name: \"Charts\" })") { expect(page.getByRole("link", { name: "Charts" })).toHaveText("?"); }
+test("seen page.getByRole(\"link\", { name: \"Charts\" })") { expect(page.getByRole("link", { name: "Charts" })).not.toBeVisible(); expect(page.getByRole("link", { name: "Charts" })).toBeVisible(); }
+test("count page.getByRole(\"heading\")") { expect(page.getByRole("heading")).toHaveCount(999); }
+test("text page.getByRole(\"heading\")") { expect(page.getByRole("heading")).toHaveText("?"); }
+test("seen page.getByRole(\"heading\")") { expect(page.getByRole("heading")).not.toBeVisible(); expect(page.getByRole("heading")).toBeVisible(); }
+test("count page.getByRole(\"heading\", { name: \"Quay\" })") { expect(page.getByRole("heading", { name: "Quay" })).toHaveCount(999); }
+test("text page.getByRole(\"heading\", { name: \"Quay\" })") { expect(page.getByRole("heading", { name: "Quay" })).toHaveText("?"); }
+test("seen page.getByRole(\"heading\", { name: \"Quay\" })") { expect(page.getByRole("heading", { name: "Quay" })).not.toBeVisible(); expect(page.getByRole("heading", { name: "Quay" })).toBeVisible(); }
+test("count page.getByRole(\"navigation\")") { expect(page.getByRole("navigation")).toHaveCount(999); }
+test("text page.getByRole(\"navigation\")") { expect(page.getByRole("navigation")).toHaveText("?"); }
+test("seen page.getByRole(\"navigation\")") { expect(page.getByRole("navigation")).not.toBeVisible(); expect(page.getByRole("navigation")).toBeVisible(); }
+test("count page.getByRole(\"spinbutton\")") { expect(page.getByRole("spinbutton")).toHaveCount(999); }
+test("text page.getByRole(\"spinbutton\")") { expect(page.getByRole("spinbutton")).toHaveText("?"); }
+test("seen page.getByRole(\"spinbutton\")") { expect(page.getByRole("spinbutton")).not.toBeVisible(); expect(page.getByRole("spinbutton")).toBeVisible(); }
+test("count page.getByText(\"Book it\")") { expect(page.getByText("Book it")).toHaveCount(999); }
+test("text page.getByText(\"Book it\")") { expect(page.getByText("Book it")).toHaveText("?"); }
+test("seen page.getByText(\"Book it\")") { expect(page.getByText("Book it")).not.toBeVisible(); expect(page.getByText("Book it")).toBeVisible(); }
+test("count page.getByText(\"Send it\")") { expect(page.getByText("Send it")).toHaveCount(999); }
+test("text page.getByText(\"Send it\")") { expect(page.getByText("Send it")).toHaveText("?"); }
+test("seen page.getByText(\"Send it\")") { expect(page.getByText("Send it")).not.toBeVisible(); expect(page.getByText("Send it")).toBeVisible(); }
+test("count page.getByText(\"Boat\")") { expect(page.getByText("Boat")).toHaveCount(999); }
+test("text page.getByText(\"Boat\")") { expect(page.getByText("Boat")).toHaveText("?"); }
+test("seen page.getByText(\"Boat\")") { expect(page.getByText("Boat")).not.toBeVisible(); expect(page.getByText("Boat")).toBeVisible(); }
+test("count page.getByText(\"Length\")") { expect(page.getByText("Length")).toHaveCount(999); }
+test("text page.getByText(\"Length\")") { expect(page.getByText("Length")).toHaveText("?"); }
+test("seen page.getByText(\"Length\")") { expect(page.getByText("Length")).not.toBeVisible(); expect(page.getByText("Length")).toBeVisible(); }
+test("count page.getByText(\"Charts\")") { expect(page.getByText("Charts")).toHaveCount(999); }
+test("text page.getByText(\"Charts\")") { expect(page.getByText("Charts")).toHaveText("?"); }
+test("seen page.getByText(\"Charts\")") { expect(page.getByText("Charts")).not.toBeVisible(); expect(page.getByText("Charts")).toBeVisible(); }
+test("count page.getByText(\"More\")") { expect(page.getByText("More")).toHaveCount(999); }
+test("text page.getByText(\"More\")") { expect(page.getByText("More")).toHaveText("?"); }
+test("seen page.getByText(\"More\")") { expect(page.getByText("More")).not.toBeVisible(); expect(page.getByText("More")).toBeVisible(); }
+test("count page.getByText(\"Inside the details\")") { expect(page.getByText("Inside the details")).toHaveCount(999); }
+test("text page.getByText(\"Inside the details\")") { expect(page.getByText("Inside the details")).toHaveText("?"); }
+test("seen page.getByText(\"Inside the details\")") { expect(page.getByText("Inside the details")).not.toBeVisible(); expect(page.getByText("Inside the details")).toBeVisible(); }
+test("count page.locator(\"details\")") { expect(page.locator("details")).toHaveCount(999); }
+test("text page.locator(\"details\")") { expect(page.locator("details")).toHaveText("?"); }
+test("seen page.locator(\"details\")") { expect(page.locator("details")).not.toBeVisible(); expect(page.locator("details")).toBeVisible(); }
+test("count page.locator(\"details p\")") { expect(page.locator("details p")).toHaveCount(999); }
+test("text page.locator(\"details p\")") { expect(page.locator("details p")).toHaveText("?"); }
+test("seen page.locator(\"details p\")") { expect(page.locator("details p")).not.toBeVisible(); expect(page.locator("details p")).toBeVisible(); }
+test("count page.locator(\"#flex\")") { expect(page.locator("#flex")).toHaveCount(999); }
+test("text page.locator(\"#flex\")") { expect(page.locator("#flex")).toHaveText("?"); }
+test("seen page.locator(\"#flex\")") { expect(page.locator("#flex")).not.toBeVisible(); expect(page.locator("#flex")).toBeVisible(); }
+test("count page.locator(\"#flex span\")") { expect(page.locator("#flex span")).toHaveCount(999); }
+test("text page.locator(\"#flex span\")") { expect(page.locator("#flex span")).toHaveText("?"); }
+test("seen page.locator(\"#flex span\")") { expect(page.locator("#flex span")).not.toBeVisible(); expect(page.locator("#flex span")).toBeVisible(); }
+test("count page.getByText(\"left\")") { expect(page.getByText("left")).toHaveCount(999); }
+test("text page.getByText(\"left\")") { expect(page.getByText("left")).toHaveText("?"); }
+test("seen page.getByText(\"left\")") { expect(page.getByText("left")).not.toBeVisible(); expect(page.getByText("left")).toBeVisible(); }
+test("count page.getByText(\"text\")") { expect(page.getByText("text")).toHaveCount(999); }
+test("text page.getByText(\"text\")") { expect(page.getByText("text")).toHaveText("?"); }
+test("seen page.getByText(\"text\")") { expect(page.getByText("text")).not.toBeVisible(); expect(page.getByText("text")).toBeVisible(); }
+test("count page.getByTestId(\"berth-12\")") { expect(page.getByTestId("berth-12")).toHaveCount(999); }
+test("text page.getByTestId(\"berth-12\")") { expect(page.getByTestId("berth-12")).toHaveText("?"); }
+test("seen page.getByTestId(\"berth-12\")") { expect(page.getByTestId("berth-12")).not.toBeVisible(); expect(page.getByTestId("berth-12")).toBeVisible(); }
+test("count page.getByTestId(\"boat\")") { expect(page.getByTestId("boat")).toHaveCount(999); }
+test("text page.getByTestId(\"boat\")") { expect(page.getByTestId("boat")).toHaveText("?"); }
+test("seen page.getByTestId(\"boat\")") { expect(page.getByTestId("boat")).not.toBeVisible(); expect(page.getByTestId("boat")).toBeVisible(); }
+test("count page.locator(\"[data-testid=berth-12]\")") { expect(page.locator("[data-testid=berth-12]")).toHaveCount(999); }
+test("text page.locator(\"[data-testid=berth-12]\")") { expect(page.locator("[data-testid=berth-12]")).toHaveText("?"); }
+test("seen page.locator(\"[data-testid=berth-12]\")") { expect(page.locator("[data-testid=berth-12]")).not.toBeVisible(); expect(page.locator("[data-testid=berth-12]")).toBeVisible(); }
+test("count page.locator(\"[name=boatname]\")") { expect(page.locator("[name=boatname]")).toHaveCount(999); }
+test("text page.locator(\"[name=boatname]\")") { expect(page.locator("[name=boatname]")).toHaveText("?"); }
+test("seen page.locator(\"[name=boatname]\")") { expect(page.locator("[name=boatname]")).not.toBeVisible(); expect(page.locator("[name=boatname]")).toBeVisible(); }
+test("count page.locator(\"[name=r]\")") { expect(page.locator("[name=r]")).toHaveCount(999); }
+test("text page.locator(\"[name=r]\")") { expect(page.locator("[name=r]")).toHaveText("?"); }
+test("seen page.locator(\"[name=r]\")") { expect(page.locator("[name=r]")).not.toBeVisible(); expect(page.locator("[name=r]")).toBeVisible(); }
+test("count page.locator(\"input\")") { expect(page.locator("input")).toHaveCount(999); }
+test("text page.locator(\"input\")") { expect(page.locator("input")).toHaveText("?"); }
+test("seen page.locator(\"input\")") { expect(page.locator("input")).not.toBeVisible(); expect(page.locator("input")).toBeVisible(); }
+test("count page.locator(\"input#boat\")") { expect(page.locator("input#boat")).toHaveCount(999); }
+test("text page.locator(\"input#boat\")") { expect(page.locator("input#boat")).toHaveText("?"); }
+test("seen page.locator(\"input#boat\")") { expect(page.locator("input#boat")).not.toBeVisible(); expect(page.locator("input#boat")).toBeVisible(); }
+test("count page.locator(\"[placeholder='Name of the boat']\")") { expect(page.locator("[placeholder='Name of the boat']")).toHaveCount(999); }
+test("text page.locator(\"[placeholder='Name of the boat']\")") { expect(page.locator("[placeholder='Name of the boat']")).toHaveText("?"); }
+test("seen page.locator(\"[placeholder='Name of the boat']\")") { expect(page.locator("[placeholder='Name of the boat']")).not.toBeVisible(); expect(page.locator("[placeholder='Name of the boat']")).toBeVisible(); }
+test("count page.locator(\"[href='#x']\")") { expect(page.locator("[href='#x']")).toHaveCount(999); }
+test("text page.locator(\"[href='#x']\")") { expect(page.locator("[href='#x']")).toHaveText("?"); }
+test("seen page.locator(\"[href='#x']\")") { expect(page.locator("[href='#x']")).not.toBeVisible(); expect(page.locator("[href='#x']")).toBeVisible(); }
+test("count page.locator(\"[aria-label='Your e-mail']\")") { expect(page.locator("[aria-label='Your e-mail']")).toHaveCount(999); }
+test("text page.locator(\"[aria-label='Your e-mail']\")") { expect(page.locator("[aria-label='Your e-mail']")).toHaveText("?"); }
+test("seen page.locator(\"[aria-label='Your e-mail']\")") { expect(page.locator("[aria-label='Your e-mail']")).not.toBeVisible(); expect(page.locator("[aria-label='Your e-mail']")).toBeVisible(); }
+test("count page.locator(\"[role=button]\")") { expect(page.locator("[role=button]")).toHaveCount(999); }
+test("text page.locator(\"[role=button]\")") { expect(page.locator("[role=button]")).toHaveText("?"); }
+test("seen page.locator(\"[role=button]\")") { expect(page.locator("[role=button]")).not.toBeVisible(); expect(page.locator("[role=button]")).toBeVisible(); }
+test("count page.locator(\".nl\")") { expect(page.locator(".nl")).toHaveCount(999); }
+test("text page.locator(\".nl\")") { expect(page.locator(".nl")).toHaveText("?"); }
+test("seen page.locator(\".nl\")") { expect(page.locator(".nl")).not.toBeVisible(); expect(page.locator(".nl")).toBeVisible(); }
+test("count page.locator(\"p.none\")") { expect(page.locator("p.none")).toHaveCount(999); }
+test("text page.locator(\"p.none\")") { expect(page.locator("p.none")).toHaveText("?"); }
+test("seen page.locator(\"p.none\")") { expect(page.locator("p.none")).not.toBeVisible(); expect(page.locator("p.none")).toBeVisible(); }
+test("count page.locator(\"form button\")") { expect(page.locator("form button")).toHaveCount(999); }
+test("text page.locator(\"form button\")") { expect(page.locator("form button")).toHaveText("?"); }
+test("seen page.locator(\"form button\")") { expect(page.locator("form button")).not.toBeVisible(); expect(page.locator("form button")).toBeVisible(); }
+test("count page.locator(\"form > button\")") { expect(page.locator("form > button")).toHaveCount(999); }
+test("text page.locator(\"form > button\")") { expect(page.locator("form > button")).toHaveText("?"); }
+test("seen page.locator(\"form > button\")") { expect(page.locator("form > button")).not.toBeVisible(); expect(page.locator("form > button")).toBeVisible(); }
+test("count page.locator(\"text=Old Quay\")") { expect(page.locator("text=Old Quay")).toHaveCount(999); }
+test("text page.locator(\"text=Old Quay\")") { expect(page.locator("text=Old Quay")).toHaveText("?"); }
+test("seen page.locator(\"text=Old Quay\")") { expect(page.locator("text=Old Quay")).not.toBeVisible(); expect(page.locator("text=Old Quay")).toBeVisible(); }
+test("count page.locator(\"text=\\\"Book it\\\"\")") { expect(page.locator("text=\"Book it\"")).toHaveCount(999); }
+test("text page.locator(\"text=\\\"Book it\\\"\")") { expect(page.locator("text=\"Book it\"")).toHaveText("?"); }
+test("seen page.locator(\"text=\\\"Book it\\\"\")") { expect(page.locator("text=\"Book it\"")).not.toBeVisible(); expect(page.locator("text=\"Book it\"")).toBeVisible(); }
+test("count page.locator(\"body h1\")") { expect(page.locator("body h1")).toHaveCount(999); }
+test("text page.locator(\"body h1\")") { expect(page.locator("body h1")).toHaveText("?"); }
+test("seen page.locator(\"body h1\")") { expect(page.locator("body h1")).not.toBeVisible(); expect(page.locator("body h1")).toBeVisible(); }
+test("count page.locator(\"html\")") { expect(page.locator("html")).toHaveCount(999); }
+test("text page.locator(\"html\")") { expect(page.locator("html")).toHaveText("?"); }
+test("seen page.locator(\"html\")") { expect(page.locator("html")).not.toBeVisible(); expect(page.locator("html")).toBeVisible(); }
+test("count page.locator(\"*\")") { expect(page.locator("*")).toHaveCount(999); }
+test("text page.locator(\"*\")") { expect(page.locator("*")).toHaveText("?"); }
+test("seen page.locator(\"*\")") { expect(page.locator("*")).not.toBeVisible(); expect(page.locator("*")).toBeVisible(); }
+test("count page.locator(\"svg\")") { expect(page.locator("svg")).toHaveCount(999); }
+test("text page.locator(\"svg\")") { expect(page.locator("svg")).toHaveText("?"); }
+test("seen page.locator(\"svg\")") { expect(page.locator("svg")).not.toBeVisible(); expect(page.locator("svg")).toBeVisible(); }
+test("count page.locator(\"path\")") { expect(page.locator("path")).toHaveCount(999); }
+test("text page.locator(\"path\")") { expect(page.locator("path")).toHaveText("?"); }
+test("seen page.locator(\"path\")") { expect(page.locator("path")).not.toBeVisible(); expect(page.locator("path")).toBeVisible(); }
+test("count page.locator(\"option\")") { expect(page.locator("option")).toHaveCount(999); }
+test("text page.locator(\"option\")") { expect(page.locator("option")).toHaveText("?"); }
+test("seen page.locator(\"option\")") { expect(page.locator("option")).not.toBeVisible(); expect(page.locator("option")).toBeVisible(); }
+test("count page.locator(\"br\")") { expect(page.locator("br")).toHaveCount(999); }
+test("text page.locator(\"br\")") { expect(page.locator("br")).toHaveText("?"); }
+test("seen page.locator(\"br\")") { expect(page.locator("br")).not.toBeVisible(); expect(page.locator("br")).toBeVisible(); }
+test("count page.locator(\"label\")") { expect(page.locator("label")).toHaveCount(999); }
+test("text page.locator(\"label\")") { expect(page.locator("label")).toHaveText("?"); }
+test("seen page.locator(\"label\")") { expect(page.locator("label")).not.toBeVisible(); expect(page.locator("label")).toBeVisible(); }
+test("count page.locator(\"#nb\")") { expect(page.locator("#nb")).toHaveCount(999); }
+test("text page.locator(\"#nb\")") { expect(page.locator("#nb")).toHaveText("?"); }
+test("seen page.locator(\"#nb\")") { expect(page.locator("#nb")).not.toBeVisible(); expect(page.locator("#nb")).toBeVisible(); }
+test("count page.locator(\"form\").getByRole(\"button\")") { expect(page.locator("form").getByRole("button")).toHaveCount(999); }
+test("text page.locator(\"form\").getByRole(\"button\")") { expect(page.locator("form").getByRole("button")).toHaveText("?"); }
+test("seen page.locator(\"form\").getByRole(\"button\")") { expect(page.locator("form").getByRole("button")).not.toBeVisible(); expect(page.locator("form").getByRole("button")).toBeVisible(); }
+test("count page.locator(\"form\").getByText(\"Book it\")") { expect(page.locator("form").getByText("Book it")).toHaveCount(999); }
+test("text page.locator(\"form\").getByText(\"Book it\")") { expect(page.locator("form").getByText("Book it")).toHaveText("?"); }
+test("seen page.locator(\"form\").getByText(\"Book it\")") { expect(page.locator("form").getByText("Book it")).not.toBeVisible(); expect(page.locator("form").getByText("Book it")).toBeVisible(); }
+test("count page.locator(\"#plain\").getByText(\"oak\")") { expect(page.locator("#plain").getByText("oak")).toHaveCount(999); }
+test("text page.locator(\"#plain\").getByText(\"oak\")") { expect(page.locator("#plain").getByText("oak")).toHaveText("?"); }
+test("seen page.locator(\"#plain\").getByText(\"oak\")") { expect(page.locator("#plain").getByText("oak")).not.toBeVisible(); expect(page.locator("#plain").getByText("oak")).toBeVisible(); }
+test("count page.locator(\"#plain\").locator(\"li\")") { expect(page.locator("#plain").locator("li")).toHaveCount(999); }
+test("text page.locator(\"#plain\").locator(\"li\")") { expect(page.locator("#plain").locator("li")).toHaveText("?"); }
+test("seen page.locator(\"#plain\").locator(\"li\")") { expect(page.locator("#plain").locator("li")).not.toBeVisible(); expect(page.locator("#plain").locator("li")).toBeVisible(); }
+test("count page.locator(\"#plain li\", { hasText: \"larch\" })") { expect(page.locator("#plain li", { hasText: "larch" })).toHaveCount(999); }
+test("text page.locator(\"#plain li\", { hasText: \"larch\" })") { expect(page.locator("#plain li", { hasText: "larch" })).toHaveText("?"); }
+test("seen page.locator(\"#plain li\", { hasText: \"larch\" })") { expect(page.locator("#plain li", { hasText: "larch" })).not.toBeVisible(); expect(page.locator("#plain li", { hasText: "larch" })).toBeVisible(); }
+test("count page.getByRole(\"listitem\").first().getByText(\"Heron\")") { expect(page.getByRole("listitem").first().getByText("Heron")).toHaveCount(999); }
+test("text page.getByRole(\"listitem\").first().getByText(\"Heron\")") { expect(page.getByRole("listitem").first().getByText("Heron")).toHaveText("?"); }
+test("seen page.getByRole(\"listitem\").first().getByText(\"Heron\")") { expect(page.getByRole("listitem").first().getByText("Heron")).not.toBeVisible(); expect(page.getByRole("listitem").first().getByText("Heron")).toBeVisible(); }

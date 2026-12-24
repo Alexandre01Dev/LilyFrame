@@ -77,7 +77,7 @@ export async function scene(canvas, { lang = 'en', tall: upright = false } = {})
   const small = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); small.canvas.width = 16; small.canvas.height = 12
   const picture = c => {
     g.bindTexture(g.TEXTURE_2D, pic); g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, false); g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, g.RGBA, g.UNSIGNED_BYTE, c); g.generateMipmap(g.TEXTURE_2D)
-    small.drawImage(c, 0, 0, 16, 12); const d = small.getImageData(0, 0, 16, 12).data, s = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) s[k] += (d[i + k] / 255) ** 2.2; mean = s.map(v => v / 192); wanted = max(.9, min(2.9, (.5 / max(.004, .21 * mean[0] + .72 * mean[1] + .07 * mean[2])) ** .42)) // (a dark page: the film is exposed longer, though not enough to hide that it is dark)
+    small.drawImage(c, 0, 0, 16, 12); const d = small.getImageData(0, 0, 16, 12).data, s = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) s[k] += (d[i + k] / 255) ** 2.2; mean = s.map(v => v / 192); const k = .5 / max(.004, .21 * mean[0] + .72 * mean[1] + .07 * mean[2]); wanted = k > 1 ? min(2.9, k ** .42) : max(.64, k ** .85) // (a dark page: the film is exposed longer, though not enough to hide that it is dark; a white one: less, or the letters of the keys would drown)
   }
 
   // ---- The size of everything that depends on the window.
@@ -93,12 +93,12 @@ export async function scene(canvas, { lang = 'en', tall: upright = false } = {})
     const hw = Math.ceil(W / 9), hh = Math.ceil(H / 9); halo = [0, 1].map(() => { const t = keep('Texture', texture(hw, hh, g.RGBA16F)); return { t, f: keep('Framebuffer', target(t)), hw, hh } })
   }
 
-  /** Nothing is drawn for a while: what depends on the window is given back. `resize` makes it again. */
-  const rest = () => { forget(); w = h = 0 }
 
   // ---- One picture.
   const timer = []; let cost = 0
-  function draw({ view, eye, fov, shift, tape, cut: CUT, fill: FILL, glow, time, live, pxy, rings, focus, lensing, led, pressed = [] }) {
+  /** `rows`: the first and the last row that are seen, from the top; the others stay empty. */
+  function draw({ view, eye, fov, shift, tape, cut: CUT, fill: FILL, glow, time, live, pxy, rings, focus, lensing, led, pressed = [], rows: seen = [0, 1e5] }) {
+    const from = max(0, Math.floor(seen[0] * dpr)), to = min(h, Math.ceil(seen[1] * dpr)), only = on => { if (on) { g.enable(g.SCISSOR_TEST); g.scissor(0, h - to, w, max(1, to - from)) } else g.disable(g.SCISSOR_TEST) }
     const a = w / h, fy = 1 / tan(fov / 2), fx = fy / a, n = 3, f = 20000, A = -(f + n) / (f - n), B = -2 * f * n / (f - n), V = undo(view)
     const lens0 = k => [fx * k, 0, 0, 0, 0, fy * k, 0, 0, -shift[0] * k, -shift[1] * k, A, -1, 0, 0, B, 0]
     const VP = times(lens0(1), V), MV = times(times(lens0(.9), V), [1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), X = view.slice(0, 3), Y = view.slice(4, 7), Z = view.slice(8, 11)
@@ -110,18 +110,18 @@ export async function scene(canvas, { lang = 'en', tall: upright = false } = {})
     const down = [0, 1, 2, 3].flatMap(i => (pressed[i] ? [pressed[i].i, pressed[i].v] : [-9, 0])), solids = (vp, e, flip) => { g.bindVertexArray(vao); use(P.solid, { ...light, VP: vp, EYE: e, B0, B1, WOOD: wood, RELIEF: relief, GRAIN: grain, CAPS: caps, DK: undo(deck.frame), DECK: [...big, rows / tall, 1], MIRROR: flip, LED: led, DOWN: down, KEYS: along(M.groups[2], [0, 1, 0]) }); g.drawElements(g.TRIANGLES, corners[0], g.UNSIGNED_INT, 0) }
     g.bindFramebuffer(g.FRAMEBUFFER, mirror); g.viewport(0, 0, ...ref); g.clearColor(0, 0, 0, 0); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT); solids(MV, [eye[0], -eye[1], eye[2]], 1)
     g.bindVertexArray(quad); use(P.emit, { VP: MV, SW, HP, PIC: pic, GLOW: glow, SOFT: .4 }); g.drawArrays(g.TRIANGLE_STRIP, 0, 4); mips(mirrored)
-    g.bindFramebuffer(g.FRAMEBUFFER, main); g.viewport(0, 0, w, h); g.clearColor(0, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT)
-    solids(VP, eye, 0); g.bindVertexArray(quad); use(P.water, { ...light, VP, REF: mirrored, MV, RING: rings, PLANE: [2, -46], LIVE: live }); g.drawArrays(g.TRIANGLE_STRIP, 0, 4); fill(P.night, { ...light, RAY })
+    g.bindFramebuffer(g.FRAMEBUFFER, main); g.viewport(0, 0, w, h); only(true); g.clearColor(0, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT)
+    solids(VP, eye, 0); g.bindVertexArray(quad); use(P.water, { ...light, VP, REF: mirrored, MV, RING: rings, PLANE: [2, -46], DK: undo(deck.frame), HALF: [deck.w / 2, deck.deep / 2], LIVE: live }); g.drawArrays(g.TRIANGLE_STRIP, 0, 4); fill(P.night, { ...light, RAY })
     g.bindVertexArray(lens); use(P.glass, { ...light, VP, TAPE: tape, LINE: (devicePixelRatio || 1) > 1.4 ? 2.3 : 3, CUT, PXY: pxy, FILL, BOW: M.bow }); g.drawElements(g.TRIANGLES, corners[1], g.UNSIGNED_INT, 0)
     g.bindFramebuffer(g.READ_FRAMEBUFFER, main); g.bindFramebuffer(g.DRAW_FRAMEBUFFER, soft); g.blitFramebuffer(0, 0, w, h, 0, 0, w, h, g.COLOR_BUFFER_BIT, g.NEAREST); g.blitFramebuffer(0, 0, w, h, 0, 0, w, h, g.DEPTH_BUFFER_BIT, g.NEAREST)
-    g.invalidateFramebuffer(g.READ_FRAMEBUFFER, [g.COLOR_ATTACHMENT0, g.DEPTH_ATTACHMENT]); g.disable(g.DEPTH_TEST)
+    g.invalidateFramebuffer(g.READ_FRAMEBUFFER, [g.COLOR_ATTACHMENT0, g.DEPTH_ATTACHMENT]); g.disable(g.DEPTH_TEST); only(false)
     // the halo: the picture alone, small, blurred twice
-    const { hw, hh } = halo[0]; g.bindFramebuffer(g.FRAMEBUFFER, halo[0].f); g.viewport(0, 0, hw, hh); g.clearColor(0, 0, 0, 0); g.clear(g.COLOR_BUFFER_BIT); g.bindVertexArray(quad); use(P.emit, { VP, SW, HP, PIC: pic, GLOW: glow * .07, SOFT: 3.5 }); g.drawArrays(g.TRIANGLE_STRIP, 0, 4)
+    const { hw, hh } = halo[0]; g.bindFramebuffer(g.FRAMEBUFFER, halo[0].f); g.viewport(0, 0, hw, hh); g.clearColor(0, 0, 0, 0); g.clear(g.COLOR_BUFFER_BIT); g.bindVertexArray(quad); use(P.emit, { VP, SW, HP, PIC: pic, GLOW: glow * .06, SOFT: 3.5 }); g.drawArrays(g.TRIANGLE_STRIP, 0, 4)
     for (const k of [1, 2.2, 4]) for (const [i, d] of [[1, [k / hw, 0]], [0, [0, k / hh]]]) { g.bindFramebuffer(g.FRAMEBUFFER, halo[i].f); fill(P.blur, { A: halo[1 - i].t, STEP: d }) }
-    g.bindFramebuffer(g.FRAMEBUFFER, null); g.viewport(0, 0, w, h); fill(P.film, { A: color, Z: depth, HALO: halo[0].t, SIZE: [w, h], PROJ: [A, B], FOCUS: focus, LENS: lensing, TIME: time, LIVE: live, DPR: dpr })
+    g.bindFramebuffer(g.FRAMEBUFFER, null); g.viewport(0, 0, w, h); only(true); fill(P.film, { A: color, Z: depth, HALO: halo[0].t, SIZE: [w, h], PROJ: [A, B], FOCUS: focus, LENS: lensing, TIME: time, LIVE: live, DPR: dpr }); only(false)
     if (draw.timed) g.endQuery(clock.TIME_ELAPSED_EXT)
     while (timer.length && g.getQueryParameter(timer[0], g.QUERY_RESULT_AVAILABLE)) { const q = timer.shift(), ms = g.getQueryParameter(q, g.QUERY_RESULT) / 1e6; g.deleteQuery(q); if (!g.getParameter(clock.GPU_DISJOINT_EXT)) cost = cost ? mix(cost, ms, .1) : ms }
     return more
   }
-  return { g, M, SW, SC, draw, resize, rest, picture, key: code => CODES.indexOf(code), get cost() { return cost }, get baking() { return part < PARTS }, get size() { return [w, h, dpr] } }
+  return { g, M, SW, SC, draw, resize, picture, key: code => CODES.indexOf(code), get cost() { return cost }, get baking() { return part < PARTS }, get size() { return [w, h, dpr] } }
 }

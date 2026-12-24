@@ -540,7 +540,8 @@ fn resource(url: &str) -> Option<(&'static str, &'static str, Vec<u8>)> {
 /// The main process, answering as unbound-electron's: a page's request of its own origin whole (`basic`), another's that
 /// asks CORS refused but for `cors.test`, one that asks nothing opaque, its bytes given for what is decoded here alone (an
 /// img's, a film's: `destination`); a file the page names (a script, a sheet, a picture of the page) by its path, one
-/// asked with CORS (`cors`) from `cors.test` alone; an iframe's document by its file, for a frame of its own. What it
+/// asked with CORS (`module`, `image`) from `cors.test` alone, a picture said `readable` when its page may read it; an
+/// iframe's document by its file, for a frame of its own. What it
 /// refuses besides (orb.cjs: another site's JSON and HTML named as a script, a picture, a film) is given here: the page is
 /// told no more of it.
 fn main_process(mut main: UnixStream, dir: PathBuf, asked: Arc<Mutex<BTreeSet<String>>>) {
@@ -576,13 +577,15 @@ fn main_process(mut main: UnixStream, dir: PathBuf, asked: Arc<Mutex<BTreeSet<St
             let how = if text.contains(r#""t":"protocol-fetch""#) { format!("fetch {} {}", field("mode"), field("destination")) } else { field("t") };
             asked.lock().unwrap().insert(format!("{name} {}", how.trim()));
             if text.contains(r#""t":"protocol""#) {
-                let cors = field("module");
+                let (module, image) = (field("module"), field("image"));
+                let cors = if image == "no-cors" { module } else { module + &image };
                 if !cors.is_empty() && url.starts_with("https://other.test/") {
                     reply("{}");
                     continue;
                 }
                 // (Kept where the mirror of its site has it, protocol.cjs's `spool`: a redirect's at the site it ended at.)
-                reply(&format!(r#"{{"path":{:?}}}"#, plain(&kept(&url, &cors, &bytes))));
+                let readable = if !image.is_empty() && (!cors.is_empty() || url.starts_with("https://page.test/")) { r#","readable":true"# } else { "" };
+                reply(&format!(r#"{{"path":{:?}{readable}}}"#, plain(&kept(&url, &cors, &bytes))));
                 continue;
             }
             // (An iframe's document, its own frame's: another site's too, which the page around it is never to have.)

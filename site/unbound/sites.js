@@ -6,7 +6,7 @@ const RACINE = new URL('/', import.meta.url), LILY = new URL('../', import.meta.
 
 /** `hote` : son nom. `dossier` : où il est servi. `tu` : le dossier de sa première page, que ses adresses taisent. `dit` : ceux qu'elles disent. `perdue` : sa page pour une adresse sans page. `parle` : il attend sa langue dans l'adresse. */
 const SITES = [
-  { hote: 'lilyframe.dev', dossier: LILY, tu: 'accueil', dit: /./, parle: true },
+  { hote: 'lilyframe.dev', dossier: LILY, tu: 'home', dit: /./, parle: true },
   { hote: 'froglet.run', dossier: '/', tu: LANGUE, dit: /^([a-z]{2}(-\w+)?|shared|try)(\/|$)/, perdue: `/${LANGUE}/404.html` },
 ];
 /** Les trois onglets du départ, qui sont aussi les favoris. Le dernier est devant. */

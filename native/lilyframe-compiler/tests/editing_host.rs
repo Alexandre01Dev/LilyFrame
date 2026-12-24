@@ -28,6 +28,8 @@ fn an_empty_editing_host_has_a_line() {
     let p = page("<div id=e contenteditable></div>");
     let line = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("::empty-line")).unwrap();
     assert_eq!((line.text.as_deref(), line.selectable), (Some("\u{200B}"), false));
+    // Margins pass it (`LF_UI_MARGIN_LINE_IF_EMPTY`).
+    assert_eq!(line.style.margin_trim.0 & 128, 128);
 }
 
 #[test]

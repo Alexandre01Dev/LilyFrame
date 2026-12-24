@@ -69,8 +69,7 @@ fn an_animation_of_no_duration_gives_its_ends() {
         ("animation:b 0s both", 10.0),
         ("animation:c 0s both", 10.0),
         ("animation:b 0s both reverse", 20.0),
-        // (Not alike: `animation:a 0s both,b 0s both` is 100 wide in Chromium, the end that `b` does not give being what `a`
-        // makes of the box; 10 here, the box's own.)
+        ("animation:a 0s both,b 0s both", 100.0),
         ("animation:b both", 10.0),
     ]);
     let mut view = open("ends-font", "<p id=p style='animation:m both;margin:0;font:16px/1.5 Arial'>abc</p>");
@@ -95,5 +94,112 @@ fn a_waiting_animation_is_before_its_first_step() {
         ("animation:a 10s 5s steps(4,start) both reverse", 100.0),
         ("animation:a 10s -10s steps(2,start) both", 100.0),
         ("animation:a 10s -5s steps(2,start) both paused", 100.0),
+    ]);
+}
+
+/// The values each style gives its box, which holds an `x`: its width, margin, opacity, the angle and the place of its
+/// transformation, its text's red and green and size, its background's green, its shadow's blur, whether it is drawn.
+fn check_values(name: &str, keyframes: &str, told: &[(&str, &[(&str, f64)])]) {
+    let content: String = told.iter().enumerate().map(|(k, (style, _))| format!("<i id=n{k} style=\"{style}\">x</i>")).collect();
+    let mut view = open(name, &format!("<style>{keyframes}i{{color:#000;font:16px/20px Arial}}</style>{content}"));
+    let mut wrong = Vec::new();
+    for (k, (style, values)) in told.iter().enumerate() {
+        let index = named(&view, &format!("n{k}"));
+        let shown = view.box_shown(index).unwrap();
+        let node = &view.page.nodes[index];
+        let text = node.children.iter().find(|&&child| view.page.nodes[child].text.is_some());
+        let text = &view.page.nodes[*text.unwrap()].text_style;
+        let transform = node.style.transform();
+        for (value, told) in values.iter() {
+            let found = match *value {
+                "width" => shown[2],
+                "margin" => shown[0],
+                "opacity" => node.group_opacity.unwrap_or(1.0),
+                "angle" => transform[1].atan2(transform[0]).to_degrees().rem_euclid(360.0),
+                "place" => transform[4],
+                "red" => f64::from(text.rgba >> 24),
+                "green" => f64::from(text.rgba >> 16 & 255),
+                "size" => text.font_size,
+                "back" => f64::from(node.style.rgba() >> 16 & 255),
+                "blur" => node.shadows.as_ref().map_or(0.0, |shadows| shadows[0].blur),
+                "drawn" => f64::from(u8::from(text.rgba & 255 != 0)),
+                _ => unreachable!("{value}"),
+            };
+            if (found - told).abs() > 0.05 {
+                wrong.push(format!("{style}: {value} found {found}, told {told}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An end that an animation does not give is what the ones before it make of the box at that time, its own value when they
+/// have no effect (Web Animations 1 §5.3.3's neutral keyframes; the values are Chromium 152's).
+#[test]
+fn an_animation_starts_from_what_the_ones_before_it_make() {
+    let keyframes = "@keyframes e{to{width:200px}}@keyframes in{from{opacity:0}to{opacity:1}}@keyframes in1{from{opacity:0}}\
+        @keyframes out{to{opacity:0}}@keyframes half{50%{opacity:.5}}@keyframes r{to{transform:rotate(90deg)}}\
+        @keyframes r2{to{transform:rotate(180deg)}}@keyframes r3{from{transform:rotate(180deg)}}\
+        @keyframes t{to{transform:translate(50px)}}@keyframes ml{to{margin-left:40px}}\
+        @keyframes col{from,to{color:rgb(200,0,0)}}@keyframes col2{to{color:rgb(0,200,0)}}\
+        @keyframes bg{from,to{background:rgb(100,0,0)}}@keyframes bg2{to{background:rgb(0,100,0)}}\
+        @keyframes f{from,to{font-size:30px}}@keyframes f2{to{font-size:50px}}@keyframes v{from,to{visibility:hidden}}\
+        @keyframes v2{to{visibility:visible}}@keyframes s{from,to{box-shadow:0 0 10px #000}}@keyframes s2{to{box-shadow:0 0 30px #000}}";
+    check_values("over", keyframes, &[
+        ("animation:b 0s both,a 0s both", &[("width", 100.0)]),
+        ("animation:a 4s -1s linear paused,b 4s -1s linear paused", &[("width", 21.25)]),
+        ("animation:a 4s -2s linear paused,b 4s -2s linear paused", &[("width", 35.0)]),
+        ("animation:a 4s -3s linear paused,b 4s -3s linear paused", &[("width", 61.25)]),
+        ("animation:a 4s -2s linear paused,c 4s -2s linear paused", &[("width", 58.328)]),
+        ("animation:a 4s -2s linear paused,e 4s -2s linear paused", &[("width", 125.0)]),
+        ("animation:a 4s -2s linear paused,e 4s 2s linear paused", &[("width", 50.0)]),
+        ("animation:a 4s -2s linear paused,e 4s 2s linear both paused", &[("width", 50.0)]),
+        ("animation:a 4s -2s linear paused,e 4s -5s linear both paused", &[("width", 200.0)]),
+        ("animation:a 4s -2s linear paused,e 4s -2s linear paused,b 4s -1s linear paused", &[("width", 46.25)]),
+        ("animation:e 4s -2s linear paused,e 4s -2s linear paused", &[("width", 152.5)]),
+        ("animation:a 4s -2s linear paused,b 4s -2s linear paused,b 4s -2s linear paused", &[("width", 27.5)]),
+        ("animation:a 4s -2s linear paused,e 4s -2s linear reverse paused", &[("width", 125.0)]),
+        ("animation:a 4s -2s linear paused,ml 4s -2s linear paused", &[("width", 50.0), ("margin", 20.0)]),
+        // What fades in, then out: shown between the two.
+        ("opacity:0;animation:in 1s -2s linear both,out 1s 3s linear forwards", &[("opacity", 1.0)]),
+        ("opacity:0;animation:in 1s -2s linear both paused,out 1s -.5s linear forwards paused", &[("opacity", 0.5)]),
+        ("opacity:0;animation:in 1s -.5s linear both paused,out 1s 3s linear forwards paused", &[("opacity", 0.5)]),
+        ("opacity:0;animation:in 1s -.5s linear both paused,out 1s 3s linear both paused", &[("opacity", 0.5)]),
+        ("opacity:0;animation:in 1s -.5s linear both paused,out 1s -.5s linear both paused", &[("opacity", 0.25)]),
+        ("opacity:.4;animation:in1 1s -.5s linear both paused,half 1s -.25s linear both paused", &[("opacity", 0.35)]),
+        ("animation:r 4s -2s linear paused,r2 4s -2s linear paused", &[("angle", 112.5)]),
+        ("animation:r 4s -2s linear paused,r3 4s -1s linear paused", &[("angle", 146.25)]),
+        ("animation:r 4s -2s linear paused,t 4s -2s linear paused", &[("angle", 22.5), ("place", 25.0)]),
+        ("animation:t 4s -2s linear paused,r2 4s -2s linear paused", &[("angle", 90.0), ("place", 12.5)]),
+        ("transform:translate(20px);animation:t 4s -2s linear paused,t 4s -2s linear paused", &[("place", 42.5)]),
+        ("animation:r 4s -2s linear paused,t 4s 2s linear paused", &[("angle", 45.0), ("place", 0.0)]),
+        ("animation:col 4s -2s linear paused,col2 4s -2s linear paused", &[("red", 100.0), ("green", 100.0)]),
+        ("animation:bg 4s -2s linear paused,bg2 4s -1s linear paused", &[("back", 25.0)]),
+        ("animation:f 4s -2s linear paused,f2 4s -2s linear paused", &[("size", 40.0)]),
+        ("animation:f 4s -2s linear paused,f2 4s 1s linear paused", &[("size", 30.0)]),
+        ("animation:v 4s -2s linear paused,v2 4s -2s linear paused", &[("drawn", 1.0)]),
+        ("animation:s 4s -2s linear paused,s2 4s -2s linear paused", &[("blur", 20.0)]),
+        ("animation:s 4s -2s linear paused,s2 4s 2s linear paused", &[("blur", 10.0)]),
+    ]);
+}
+
+/// Each property moves between the keyframes that give it, eased as the first of them is, whatever the others give
+/// (Chromium 152).
+#[test]
+fn a_keyframe_without_a_property_does_not_stop_it() {
+    let keyframes = "@keyframes g{0%{width:0;opacity:0}50%{opacity:.8}100%{width:100px;opacity:1}}\
+        @keyframes h{0%{width:0}50%{width:80px;opacity:.2}100%{opacity:1}}\
+        @keyframes j{0%{width:0;animation-timing-function:step-end}50%{opacity:.2;animation-timing-function:step-start}100%{width:100px}}\
+        @keyframes in1{from{opacity:0}}";
+    check_values("through", keyframes, &[
+        ("animation:g 4s -1s linear paused", &[("width", 25.0), ("opacity", 0.4)]),
+        ("animation:g 4s -2s linear paused", &[("width", 50.0), ("opacity", 0.8)]),
+        ("animation:g 4s -3s linear paused", &[("width", 75.0), ("opacity", 0.9)]),
+        ("animation:h 4s -1s linear paused", &[("width", 40.0), ("opacity", 0.6)]),
+        ("animation:h 4s -2s linear paused", &[("width", 80.0), ("opacity", 0.2)]),
+        ("animation:h 4s -3s linear paused", &[("width", 45.0), ("opacity", 0.6)]),
+        ("animation:j 4s -1s linear paused", &[("width", 0.0), ("opacity", 1.0)]),
+        ("animation:j 4s -3s linear paused", &[("width", 0.0), ("opacity", 1.0)]),
+        ("animation:h 4s -2s linear paused,in1 4s -1s linear paused", &[("width", 80.0), ("opacity", 0.05)]),
     ]);
 }

@@ -77,27 +77,41 @@ impl Holding {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StickyBox {
     pub node: usize,
-    /// Its top in the page where the flow puts it, and where the core drew it.
+    /// Its top in the page where the flow puts it, nothing around it stuck, and where the core drew it.
     pub y: f32,
     pub scene_y: f32,
     pub height: f32,
     pub top: Option<f32>,
     pub bottom: Option<f32>,
-    /// Its containing block's content box (its parent's), which it does not leave.
-    pub container_top: f32,
-    pub container_bottom: f32,
+    /// How far its margin box is from its containing block's top and bottom there (below 0: past it), which it does not
+    /// leave.
+    pub before: f32,
+    pub after: f32,
+    /// The sticky boxes it and its containing block are in, by their places in the list (before its own): they move with
+    /// those. (A cell of a sticky row is in the row, and its containing block, the table, is not.)
+    pub outer: Option<usize>,
+    pub block_outer: Option<usize>,
 }
 
 impl StickyBox {
-    /// From where the core drew it to where it belongs in a window `height` high scrolled to `scroll_y`.
-    pub fn offset(&self, scroll_y: f32, height: f32) -> f32 {
-        let (mut offset, view_top) = (0f32, self.y - scroll_y);
-        if let Some(top) = self.top.filter(|&top| view_top < top) {
-            offset = (top - view_top).min((self.container_bottom - (self.y + self.height)).max(0.0));
-        } else if let Some(bottom) = self.bottom.filter(|&bottom| view_top + self.height > height - bottom) {
-            offset = -(view_top + self.height - (height - bottom)).min((self.y - self.container_top).max(0.0));
+    /// From where the core drew each of `boxes` to where it belongs in a window `height` high scrolled to `scroll_y`.
+    pub fn offsets(boxes: &[StickyBox], scroll_y: f32, height: f32) -> Vec<f32> {
+        // How far each is moved from where the flow puts it, those it is in with it.
+        let mut moved: Vec<f32> = Vec::with_capacity(boxes.len());
+        for b in boxes {
+            let of = |outer: Option<usize>| outer.map_or(0.0, |outer| moved[outer]);
+            let (with, block) = (of(b.outer), of(b.block_outer));
+            // (As the core at a scroll of 0, `sticky_axis_shift`: its bottom inset, then its top one, which wins.)
+            let (view_top, mut own) = (b.y + with - scroll_y, 0.0f32);
+            if let Some(bottom) = b.bottom {
+                own -= (view_top + b.height - (height - bottom)).max(0.0).min((b.before + with - block).max(0.0));
+            }
+            if let Some(top) = b.top {
+                own += (top - (view_top + own)).max(0.0).min((b.after - with + block - own).max(0.0));
+            }
+            moved.push(with + own);
         }
-        self.y - self.scene_y + offset
+        boxes.iter().zip(moved).map(|(b, moved)| b.y - b.scene_y + moved).collect()
     }
 }
 
@@ -136,13 +150,11 @@ impl HeldPicture {
         }
         let device = |v: f32| (v * self.pixels).round() / self.pixels;
         let (at, height) = (self.at, self.window_height);
+        let [from, to] = [at, y].map(|scroll| StickyBox::offsets(&self.sticky, scroll, height));
         let by = |part: Part| match part {
             Part::Still => 0.0,
             Part::Page => device(at) - device(y),
-            Part::Sticky(i) => {
-                let b = &self.sticky[i as usize];
-                device(b.offset(y, height) - y) - device(b.offset(at, height) - at)
-            }
+            Part::Sticky(i) => device(to[i as usize] - y) - device(from[i as usize] - at),
         };
         let (page, moved) = (y - at, self.marks.iter().map(|m| by(m.part)).collect::<Vec<f32>>());
         let list = &mut self.list;

@@ -292,3 +292,49 @@ fn a_rules_width_is_rounded_as_a_line_width() {
     assert_eq!(multicol(&p, "b").rule_width, 1.0);
     assert_eq!(multicol(&p, "c").rule_width, 2.0);
 }
+
+/// A `column-height` of 0 is a height, not `auto` (Edge 159; WPT css-multicol `column-height-021`): the least the record tells
+/// from none, in `columns` too, inherited too.
+#[test]
+fn a_column_height_of_zero_is_no_auto() {
+    let p = compile(
+        "<!DOCTYPE html><div id=a style='columns: 2 / 0'><p id=b style='column-height: inherit'></p></div><div id=c style='column-height: 0px'></div><div id=d style='columns: 2 / auto'></div>",
+        CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() },
+    );
+    let height = |name: &str| p.tree.nodes.iter().find(|n| n.name.as_deref() == Some(name)).unwrap().multicol.as_deref().map(|m| m.column_height);
+    let least = Some(1.0 / 1024.0);
+    assert_eq!([height("a"), height("b"), height("c"), height("d")], [least, least, least, Some(0.0)]);
+}
+
+/// What stands for a `column-height` of 0 in the record is told by no computed value.
+#[test]
+fn what_a_column_height_of_zero_is_sent_as_is_not_told() {
+    let mut p = compile(
+        "<!DOCTYPE html><div id=a style='columns: 2 / 0; column-height: 0'>a</div>",
+        CompileOptions { best_effort: true, states: true, keep_compilation: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() },
+    );
+    let a = p.dom.find_by_id(lilyframe_compiler::html::DOCUMENT, "a").unwrap();
+    let told = p.resolved_style(a, None, None, None).unwrap();
+    assert!(told.iter().any(|(name, value)| *name == "column-count" && value == "2"));
+    assert!(told.iter().all(|(_, value)| !value.contains("0.0009") && !value.contains("9.765")), "{told:?}");
+    assert!(told.iter().any(|(name, value)| *name == "column-height" && value == "0px"), "{told:?}");
+}
+
+/// The computed values of a container's columns, as Edge 159 tells them.
+#[test]
+fn a_containers_column_values_are_told() {
+    let mut p = compile(
+        "<!DOCTYPE html><div id=a></div><div id=b style='column-height: 50px; column-wrap: wrap; column-fill: auto; column-span: all'></div><div id=c style='zoom: 2; column-height: 0; column-wrap: nowrap'></div><div id=d style='font-size: 10px; column-height: 2em'></div><div id=e style='column-height: 7px; columns: 3'></div>",
+        CompileOptions { best_effort: true, states: true, keep_compilation: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() },
+    );
+    let mut told = |id: &str| {
+        let node = p.dom.find_by_id(lilyframe_compiler::html::DOCUMENT, id).unwrap();
+        let all = p.resolved_style(node, None, None, None).unwrap();
+        ["column-height", "column-wrap", "column-fill", "column-span"].map(|name| all.iter().find(|(n, _)| *n == name).unwrap().1.to_string()).join(" ")
+    };
+    assert_eq!(told("a"), "auto auto balance none");
+    assert_eq!(told("b"), "50px wrap auto all");
+    assert_eq!(told("c"), "0px nowrap balance none");
+    assert_eq!(told("d"), "20px auto balance none");
+    assert_eq!(told("e"), "auto auto balance none");
+}

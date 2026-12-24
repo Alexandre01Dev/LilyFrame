@@ -40,10 +40,9 @@ library uses `set_json`, `get_json`, `call_json` and `define_json`, which are te
 **Froglet without a page**, for rules, tools and mods: `auto rules = lilyframe::Script::open("mods/rules.flet")`, then `define`,
 `set`, `get` and `call` as above ([`examples/rules.cpp`](examples/rules.cpp)).
 
-**Edit and see**: with `options.watch = true`, a page is loaded again when one of its files is saved, with the values it had. A
-mistake is told on the standard error, with its file, line and column, and the page stays. A style given by `set_style` is given
-again by the program, in `Handlers::loaded`. Froglet's compiler `frog` builds the pages, from the `PATH`, `$LILYFRAME_FROG` or
-`lilyframe::init`.
+**Edit and see**: with `options.watch = true`, a page is loaded again when one of its files is saved, with the values it had
+and the styles the program gave. A mistake is told on the standard error, with its file, line and column, and the page stays.
+Froglet's compiler `frog` builds the pages, from the `PATH`, `$LILYFRAME_FROG` or `lilyframe::init`.
 
 **What ships**: the folder that `frog embed --release ui` makes of the pages, the library `lilyframe_embed`, and
 `lilyframe_jsbridge` beside it for pages that have JavaScript. No compiler: `lilyframe::init`, whose `frog` is then `""`,

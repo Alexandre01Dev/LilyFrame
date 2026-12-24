@@ -58,3 +58,39 @@ fn texts_of_boxless_elements_join_those_around_them() {
     assert_eq!(items("flex", "<s>a <script></script>b</s><i>c</i>"), ["a b", "c"]);
     assert_eq!(items("grid", "<s><s>x</s> <template></template>y </s>z<i>i</i><s> w </s>"), ["x y z", "i", "w"]);
 }
+
+/// A lone text with an indent, which is its container's, is in a box that has it (Edge 159, probed on 424 cases): the core
+/// has none for a text by itself. Without one it needs no box.
+#[test]
+fn a_lone_text_has_its_containers_indent() {
+    for display in ["flex", "inline-flex", "grid", "inline-grid"] {
+        for (indent, boxed) in [("10px", true), ("-5px", true), ("10%", true), ("0", false)] {
+            let html = format!(
+                "<!DOCTYPE html><div style='text-indent: {indent}'><div id=box style='display: {display}'>one <i>two</i> three</div></div>"
+            );
+            let p = compile(&html, CompileOptions { best_effort: true, ..CompileOptions::default() });
+            let nodes = &p.tree.nodes;
+            let list = nodes.iter().find(|n| n.name.as_deref() == Some("box")).unwrap();
+            let items: Vec<_> = list.children.iter().map(|&n| &nodes[n]).collect();
+            assert_eq!(items.len(), 3, "{display} {indent}");
+            for item in [items[0], items[2]] {
+                assert_eq!(item.text.is_none(), boxed, "{display} {indent}");
+                assert!(!boxed || item.style.text_indent == list.style.text_indent, "{display} {indent}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_indented_text_alone_is_in_a_block_of_its_lines() {
+    let held = |indent: &str, body: &str| {
+        let html = format!("<!DOCTYPE html><div id=box style='display: flex; text-indent: {indent}'>{body}</div>");
+        let p = compile(&html, CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() });
+        let list = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("box")).unwrap();
+        list.children.iter().map(|&n| p.tree[n].name.as_deref().unwrap_or("").to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(held("0", "a<i id=i>x</i>b"), ["#text", "i", "#text"]);
+    for indent in ["20px", "-9999px", "10%"] {
+        assert_eq!(held(indent, "a<i id=i>x</i>b"), ["#text-item", "i", "#text-item"], "{indent}");
+    }
+}

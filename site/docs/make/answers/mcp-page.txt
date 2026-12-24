@@ -1,0 +1,25 @@
+$ froglight --site soup --size 720x420 --hidden --inspect-port 0
+# 2026-12-24 02:44, exit 0
+[ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
+[MetalBackend] Metal 3 - Apple M2
+…/soup: compiled in the process in 382.8 ms (35 nodes), beside the engine's start
+scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
+[MetalWindow] backend Metal actif : Metal 3 - Apple M2
+[ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
+[WINDOW CREATED] start hidden requested via window_set_hidden_hint — waiting for window_show
+[WINDOW CREATED] initial framebuffer=1440x840
+[MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1440x840
+[WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
+inspector: agents at ws://127.0.0.1:54934/inspector?token=…
+inspector: agent endpoint written to …/cache/inspector/agent.json
+froglight: …/soup: 35 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 2539 ms
+scripts: started (0 of 0 scripts' bytecode given)
+froglight: start-up snapshot taken (38 KB in 6 ms)
+inspector: agent "mcp" connected
+inspector: agent "mcp" left
+[MetalWindow] fenêtre 1 au repos : drawable de réserve rendu
+exit: working set 120.0 MB, private 29.8 MB; 0 frames drawn while the window was resized; scrolled 0.0 (sideways 0.0 of 0.0), zoom 100 %, pinch 1.00 at 0,0
+exit: 2 frames presented, 13 laid out as the picture on screen and not drawn again
+exit: peak private 39.3 MB, peak working set 0.0 MB
+exit: memory budget 0.0 MB: usage 17.5 MB, peak 22.4, soft limit 0.0, 0 soft overs, 0 hard overs, gave back 0.0 MB, 0 pressure events; glyphs 1.2 (gave 0.0), images 0.0 (gave 0.0), shadows 0.0 (gave 0.0), styles 0.0 (gave 0.0), gpu 0.0 (gave 0.0), js 1.7 (gave 0.0)
+froglight: start-up snapshot taken on closing (38 KB in 6 ms)

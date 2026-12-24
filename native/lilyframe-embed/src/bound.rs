@@ -38,6 +38,16 @@ struct Kept {
     touched: bool,
 }
 
+/// What a page that is loaded again is given back, and what is said of what it cannot take.
+#[derive(Default)]
+pub struct Again {
+    /// Names and their JSON.
+    pub values: Vec<(String, String)>,
+    /// Custom properties and their CSS values.
+    pub styles: Vec<(String, String)>,
+    pub lost: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct Bound {
     /// Which load the page is of: what an earlier one still says is nothing to the application any more.
@@ -47,6 +57,8 @@ pub struct Bound {
     pub description: Option<Arc<Description>>,
     /// The last value of each name.
     values: BTreeMap<String, Kept>,
+    /// The styles the application gave, by the names it knows them by.
+    styles: BTreeMap<String, String>,
     calls: HashMap<u32, Call>,
     /// The page's questions, by the number the application has: which load, and the page's own number.
     asks: HashMap<u32, (u64, String)>,
@@ -66,16 +78,17 @@ impl Bound {
         // (Its calls wait until that page is gone, and are told so then. What was set before any page is for the first one.)
         if self.epoch != 0 {
             self.values.clear();
+            self.styles.clear();
         }
         (self.epoch, self.froglet, self.description) = (epoch, froglet, description);
         self.asks.clear();
     }
 
-    /// The page is loaded again, as `description` now says it is: the values to give it back, and what is said of those
-    /// that cannot be kept. The others start as the new page says.
-    pub fn again(&mut self, description: Option<Arc<Description>>) -> (Vec<(String, String)>, Vec<String>) {
+    /// The page is loaded again, as `description` now says it is: the values and the styles to give it back, and what is
+    /// said of those that cannot be kept. The others start as the new page says.
+    pub fn again(&mut self, description: Option<Arc<Description>>) -> Again {
         self.asks.clear();
-        let mut lost = Vec::new();
+        let Again { mut styles, mut lost, .. } = Again::default();
         self.values.retain(|name, kept| {
             let fits = match description.as_deref() {
                 Some(d) => d
@@ -91,8 +104,20 @@ impl Bound {
             }
             kept.touched && fits.is_ok()
         });
+        self.styles.retain(|name, value| {
+            let property = match description.as_deref() {
+                _ if name.starts_with("--") => Some(name),
+                Some(d) => d.styles.get(name).and_then(Option::as_ref),
+                None => None,
+            };
+            match property {
+                Some(property) => styles.push((property.clone(), value.clone())),
+                None => lost.push(format!("a style was not kept: the page has no {name} to change any more")),
+            }
+            property.is_some()
+        });
         self.description = description;
-        (self.values.iter().map(|(n, k)| (n.clone(), k.json.clone())).collect(), lost)
+        Again { values: self.values.iter().map(|(n, k)| (n.clone(), k.json.clone())).collect(), styles, lost }
     }
 
     fn description(&self) -> Option<&Description> {
@@ -221,7 +246,7 @@ impl Shared {
         if time.is_zero() {
             return Err(Failure::new(Status::Timeout, "the page has not answered yet"));
         }
-        self.until(Instant::now() + time, "the page has not answered in the time given", take)
+        self.answered(Instant::now() + time, "the page has not answered in the time given", take)
     }
 
     /// The application's answer to a question of the page's (LFE_EVENT_CALL).
@@ -271,6 +296,14 @@ impl Shared {
                 None => return Err(Failure::argument(format!("{name}: a page of CSS has custom properties, --{name}"))),
             }
         };
+        // (Known before it is sent: a page loaded again in between is given it twice, not never.)
+        {
+            let styles = &mut self.state().bound.styles;
+            match value {
+                "" => styles.remove(name),
+                _ => styles.insert(name.to_owned(), value.to_owned()),
+            };
+        }
         self.send(Command::Tell("lf:style", format!("[{},{}]", json::quote(&property), json::quote(value))))
     }
 

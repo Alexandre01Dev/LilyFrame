@@ -281,7 +281,7 @@ fn start(e: &Engine, args: &Args, width: i32, height: i32) -> Result<(i32, u32, 
         (e.window_set_hidden_hint)(1);
     }
     let window = unsafe { (e.window_create)(width, height, c("FrogLight batch").as_ptr(), 0) };
-    if window < 0 {
+    if !crate::window_made(window) {
         return Err("the engine could not open a window".into());
     }
     unsafe {

@@ -1,0 +1,7 @@
+$ froglight --help
+# 2026-12-24 02:44, exit 64, 0.4 s
+froglight: unknown argument '--help'
+usage: froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp] [--memory] … (see docs/froglight.md)
+       an app: froglight --site <folder> --page <page> --app --grant froglet-native[,system][,project][,unbound] [--project-frog <frog>] [--unbound-launcher <bin/unbound-electron.js> [--unbound-node <node>]]
+       --prepare | --live <html,styling,render|all> --compiled <parts> --runtime <parts>
+       --site dist --build app.lfb   |   froglight app.lfb

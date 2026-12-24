@@ -3,9 +3,9 @@ test("Il attend à cinq minutes") {
     expect(page.locator("#up")).toHaveText("Aucun pavillon");
 }
 
-test("Lancer hisse le pavillon de série") {
+test("Lancer hisse le pavillon de classe") {
     page.getByRole("button", { name: "Lancer" }).click();
-    expect(page.locator("#up")).toHaveText("Pavillon de série");
+    expect(page.locator("#up")).toHaveText("Pavillon de classe");
 }
 
 test("À quatre minutes, le pavillon P monte") {
@@ -15,7 +15,7 @@ test("À quatre minutes, le pavillon P monte") {
 
 test("À une minute, il descend") {
     page.getByRole("button", { name: "1:00" }).click();
-    expect(page.locator("#up")).toHaveText("Pavillon P affalé");
+    expect(page.locator("#up")).toHaveText("Pavillon P amené");
 }
 
 test("À zéro, la course est partie") {

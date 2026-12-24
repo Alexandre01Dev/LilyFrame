@@ -5,9 +5,12 @@
 <title>Square Museum</title>
 <meta name="description" content="A museum of squares. The page is its plan, and one can walk in it.">
 <meta name="theme-color" content="#07161B">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath fill='%2307161B' d='M0 0h8v8H0z'/%3E%3Cpath fill='%23D6DAD0' d='M4 1h3v3H4z'/%3E%3Cpath fill='%23F78BB6' d='M4 5h2v2H4z'/%3E%3Cpath fill='%23FFC24D' d='M1 5h2v2H1z'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="../commun.css">
 <link rel="stylesheet" href="style.css">
-<script>if (/[?&]lang=fr/.test(location.search)) document.documentElement.lang = 'fr'; document.documentElement.classList.add('js');</script>
+<script>/* The words below are the English ones of the first page: only when others are asked for does the page wait for its script. */
+{ const root = document.documentElement, french = /[?&]lang=fr/.test(location.search); if (french) root.lang = 'fr'; if (french || location.hash.length > 1) root.classList.add('wait'); }</script>
+<noscript><style>.walk{visibility:hidden}</style></noscript>
 <main class="page home">
   <h1 class="block title">Square Museum</h1>
   <!-- Three squares in the colour of the paper: nobody sees them on the page, and in depth they are a stair to the roof. -->
@@ -28,4 +31,4 @@
 <canvas id="world" aria-hidden="true"></canvas>
 <div id="veil"></div>
 <div id="hud"></div>
-<script type="module" src="page.js"></script>
+<script type="module" src="page.js" onerror="document.documentElement.classList.remove('wait')"></script>

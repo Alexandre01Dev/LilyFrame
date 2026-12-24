@@ -15,7 +15,7 @@
 //! block-end border and padding of a split box (step 2c) after `fragmentation_utils.cc`'s `FinishFragmentation`.
 //!
 //! Not yet: lines of a run with an atomic inline inside an inline box (an inline-block, an image: painted from its own
-//! box, which would move line by line; one right in the run moves with its line) or a float, a box with an outline or a transformation other than a translation (it stays whole), `orphans` and `widows` other than 2 (`column-span: all` splits the columns into rows, `share_columns`, from a
+//! box, which would move line by line; one right in the run moves with its line) or a float, a box with a transformation other than a translation (it stays whole), `orphans` and `widows` other than 2 (`column-span: all` splits the columns into rows, `share_columns`, from a
 //! container's own children or deeper in the blocks they split), floats with content beside them (they stay where the single
 //! column puts them; one alone in its band moves as a block), absolute boxes in rows of columns between spanners or with `column-height` (they move with the box that laid them out;
 //! in one row, `Pass::share_absolutes` breaks them on their own), in a vertical writing mode the painter's part of a
@@ -70,6 +70,56 @@ pub(crate) struct Band {
     pub(crate) pushed: bool,
 }
 
+impl Workspace {
+    /// Sorts the bands' places by their nested containers' nodes and by their outer ones' (`band_nodes`, `band_outers`),
+    /// after bands were asked for or dropped: each lookup is then a binary search (10,000 nested containers in one
+    /// outer's columns, each looking its band up in a walk over all, grew with their square).
+    pub(super) fn index_bands(&mut self) -> Result<(), FlexError> {
+        let count = self.bands.len();
+        for list in [&mut self.band_nodes, &mut self.band_outers] {
+            list.clear();
+            list.try_reserve(count).map_err(|_| FlexError::AllocationFailed)?;
+        }
+        for (at, band) in self.bands.iter().enumerate() {
+            self.band_nodes.push((band.node, at as u32));
+            self.band_outers.push((band.outer, at as u32));
+        }
+        self.band_nodes.sort_unstable();
+        self.band_outers.sort_unstable();
+        Ok(())
+    }
+
+    /// The last band asked for of the container `node` nested in columns (in `outer`'s when given).
+    pub(super) fn band_of_node(&self, node: u32, outer: Option<u32>) -> Option<usize> {
+        let start = self.band_nodes.partition_point(|&(of, _)| of < node);
+        let end = start + self.band_nodes[start..].partition_point(|&(of, _)| of == node);
+        self.band_nodes[start..end].iter().rev().map(|&(_, at)| at as usize).find(|&at| outer.is_none_or(|outer| self.bands[at].outer == outer))
+    }
+
+    /// Whether the columns of `outer` asked for bands.
+    pub(super) fn holds_bands(&self, outer: u32) -> bool {
+        let at = self.band_outers.partition_point(|&(of, _)| of < outer);
+        self.band_outers.get(at).is_some_and(|&(of, _)| of == outer)
+    }
+
+    /// Drops the bands `outer`'s columns asked for (their rows are its own layout's).
+    pub(super) fn drop_bands(&mut self, outer: u32) -> Result<(), FlexError> {
+        if !self.holds_bands(outer) {
+            return Ok(());
+        }
+        self.bands.retain(|band| band.outer != outer);
+        self.index_bands()
+    }
+}
+
+/// Whether a box's in-flow children stack in its block direction as blocks do: a block container's, or a single-line
+/// column flex container's items (`Pass::fragmentation` breaks them as blocks). Chromium 152 lets a multi-column
+/// container among them go on in rows in the columns around as in a block (probed; WPT
+/// css-break `flexbox/single-line-column-flex-fragmentation-012`).
+pub(super) fn stacks_blocks(style: &Style) -> bool {
+    style.display.is_block() || style.display == Display::Flex && style.direction == FlexDirection::Column && style.wrap == FlexWrap::NoWrap
+}
+
 /// The most multi-column containers around one that lays those nested in it out in rows (`Band`, `Pass::compute_core`):
 /// each of its layouts is a pass of its own for the boxes in it that hold columns (`Pass::band_stamp`), so a box under
 /// k of them may be laid out 2^k times as often as elsewhere; deeper ones stay as in one column (Chromium has no such
@@ -92,6 +142,36 @@ struct BandRows {
     lift: f64,
     pitch: f64,
     first: f64,
+    /// How far below the one before each is, with `column-height` (`Pass::share_wrapped_spans`): 0 in outer columns.
+    down: f64,
+}
+
+/// A part of a row of columns `column-height` high in the columns around it (`Pass::share_banded_rows`): the outer column
+/// it is in, how far down it (below the content box's top in the first) and how high it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RowPart {
+    outer: u32,
+    top: f64,
+    height: f64,
+}
+
+/// How far apart rows of columns `height` high (`column-height`) are, less their gap, and how much their columns take: at least
+/// a pixel, so that content goes on in rows of no height (Edge 159, probed on 324 cases; WPT css-multicol
+/// `column-height-021` and `-023`).
+fn column_room(height: f64) -> (f64, f64) {
+    (if height < crate::text::unit() { 0.0 } else { height }, height.max(1.0))
+}
+
+/// What `Pass::share_banded_rows` made: its rows of columns and spanners, those rows' parts (each content's last as high as it
+/// goes there), how many outer columns the container takes and how high it is in the last, the room of the first and the most
+/// columns that hold content.
+struct BandedRows {
+    rows: Vec<RowPlan>,
+    parts: Vec<RowPart>,
+    outers: u32,
+    last: f64,
+    room: f64,
+    filled: u32,
 }
 
 /// A container's used columns: how many, how wide, and the gap between two.
@@ -145,6 +225,9 @@ pub(crate) struct ColumnItem {
     /// when they do not fit in this one (Chromium 158 breaks before a box whose block-start border and padding would
     /// be split; WPT css-break `increase-fragmentainer-size-tall-border`: a 50 px top border 10 px from the column's end).
     pub head: f64,
+    /// How far from its top the piece itself starts, under the block-start edges of the boxes that start with it
+    /// (`Pass::lead_costs`).
+    pub lead: f64,
     pub group: u32,
     pub line: u32,
     pub lines: u32,
@@ -159,6 +242,10 @@ pub(crate) struct ColumnItem {
     /// Their block-end border and padding when the piece is not one of theirs (theirs is their last fragment's):
     /// every fragment of theirs ends with them, so the piece's column holds them after it.
     pub clone_tail: f64,
+    /// The block-end border and padding of its own `clone` box in the piece: at the end of one that may be cut, whose last
+    /// cut needs none of `clone_tail` for them, or the piece itself, which no break comes before, as every fragment ends
+    /// with them (Chromium 152, WPT css-break `box-decoration-break-clone-011`, `-018`).
+    pub clone_end: f64,
     /// What `text-box-trim` takes over a line that is its column's first and under one that ends a column, off `clone_head`
     /// and `clone_tail` (`Pass::trim_costs`).
     pub trims: [f64; 2],
@@ -181,12 +268,28 @@ const OWN_HEIGHT: u32 = 1 << 31;
 /// gaps between lines are truncated at the breaks is in four columns 60 high all the same).
 const OWN_HEIGHT_MOST: u32 = 1 << 27;
 
+/// With `OWN_HEIGHT`, a box whose height is a least one (`min-height`, one stretched over its line or row): it ends as far
+/// below its first piece as it is high, or where its content ends when breaks took that further (Chromium 152, probed: with
+/// 110 in it that ends 30 into the second column, a box `min-height: 120px` ends there too, one `height: 120px` 20 into it).
+const OWN_HEIGHT_LEAST: u32 = 1 << 26;
+
+/// The border spacing under a table's last row (its last piece but for its border and padding): it goes no further than its
+/// column, what is under it still in there (Chromium 152, probed: 30 of it under a row that ends at 90, in columns 100 high,
+/// is 10 high, and 5 over a border of 5).
+const SPACING: u32 = 1 << 25;
+
 /// The first piece of a box with `break-inside: avoid` taller than its columns may be (`Pass::fragmentation`), which
 /// they break inside all the same: a break before it when something is above it in its column, inside it only from a
 /// column's top, as Blink breaks before a box rather than inside it against `avoid` (`MovePastBreakpoint`), and its
 /// row of columns as tall as their limit, as Blink's first balancing pass takes it whole (Chromium 152: a box 150 high
 /// that avoids breaks, 30 below the top of columns 100 high, is 100 high in the second column and 50 in the third).
 const TALL_AVOID: u32 = 1 << 30;
+
+/// What is kept whole under the block-start edges of the boxes that start with it, too high for a column with them, which are
+/// the piece before (`Pass::collect_pieces`): a break before those when something is above them in the column, else between
+/// the two (Chromium 152, probed: in columns 100 high, a block 90 high in a box of 20 of padding, 30 down the first, is in the
+/// third column and the padding in the second; with that box at the first one's top, in the second and the first).
+const UNDER_EDGES: u32 = 1 << 24;
 
 /// A float kept whole (`Pass::float_stands_alone`), which fits in a column only with its block-end margin: Blink 158
 /// lays out a float with its margins, not truncated at a break as a block's (WPT css-break `float-013`: a float 100
@@ -201,6 +304,12 @@ const IN_FLOAT: u32 = 1 << 28;
 /// avoid` or `avoid-column`, the ones of the boxes it starts or ends).
 const BEFORE: u32 = multicol_flags::BREAK_BEFORE | multicol_flags::AVOID_BREAK_BEFORE;
 const AFTER: u32 = multicol_flags::BREAK_AFTER | multicol_flags::AVOID_BREAK_AFTER;
+
+/// What a piece asks of the break after it (`AFTER`) as what the next one asks of the break before it.
+fn as_before(after: u32) -> u32 {
+    let ask = |flag: u32, before: u32| if after & flag != 0 { before } else { 0 };
+    ask(multicol_flags::BREAK_AFTER, multicol_flags::BREAK_BEFORE) | ask(multicol_flags::AVOID_BREAK_AFTER, multicol_flags::AVOID_BREAK_BEFORE)
+}
 
 /// Whether a break before piece `index` is one to avoid (its own `break-before: avoid`, the one before's `break-after:
 /// avoid`): Blink's `kBreakAppealViolatingBreakAvoid`.
@@ -238,6 +347,35 @@ pub(crate) struct RunExtent {
     pub count: u32,
     pub lead: u32,
     pub origin: f64,
+}
+
+/// The rows a grid laid out inside columns put its items in (`Pass::keep_grid_rows`): its record's children (its layout
+/// identity, [`NONE`] until the record is made) and where those of each child start and end, `count` of them from `start`
+/// in `Workspace::row_areas`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GridRows {
+    pub children: u32,
+    pub start: u32,
+    pub count: u32,
+    /// How many rows with no item in them come after those, from the top (`Pass::keep_empty_rows`).
+    pub empty: u32,
+}
+
+/// Where the rows of a grid item start and end (NaN for a child in none), and whether what breaks make it taller by makes
+/// them higher: not rows whose heights are lengths, nor those of an item that spans several (Chromium 152, probed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RowArea {
+    pub top: f64,
+    pub bottom: f64,
+    pub grows: bool,
+}
+
+impl RowArea {
+    pub const NONE: Self = Self { top: f64::NAN, bottom: f64::NAN, grows: false };
+
+    fn from(self, origin: f64) -> Self {
+        Self { top: self.top + origin, bottom: self.bottom + origin, ..self }
+    }
 }
 
 /// A run between blocks the columns broke between its lines, for the painter: its block's placed record's children
@@ -445,6 +583,7 @@ impl ColumnItem {
             flags: flags & AFTER,
             sliceable: false,
             head: 0.0,
+            lead: 0.0,
             group: NONE,
             line: 0,
             lines: 0,
@@ -453,6 +592,7 @@ impl ColumnItem {
             tail: true,
             clone_head: 0.0,
             clone_tail: 0.0,
+            clone_end: 0.0,
             trims: [0.0; 2],
             trimmed: false,
         }
@@ -511,6 +651,9 @@ pub(crate) struct ParallelSet {
     /// The room a flex container's set keeps before it past a break (`Pass::kept_before`): when the end of the column
     /// the fill is in falls in it, the set goes on in the column its offset reaches (`Filling::parallel`).
     pub kept: f64,
+    /// The rows its flows are in when it is of a grid's items and they are known: `Flows::rows[rows..rows + count]`, in
+    /// the order they start in; [`NONE`] otherwise.
+    pub rows: u32,
 }
 
 /// The parallel sets among a fill's items (`ParallelSet`), in the order of their first items, their indices counted
@@ -524,6 +667,11 @@ pub(crate) struct Flows<'a> {
     pub base: u32,
     pub resumes: &'a [(u32, f64, bool)],
     pub lift: f64,
+    /// The flows (their indices in `starts`, in order) of table cells that span rows: beside their row and those after it,
+    /// they do not say where their row ends (`Filling::parallel`).
+    pub spans: &'a [u32],
+    /// The rows of the flows of grids' sets (`ParallelSet::rows`), in the single column.
+    pub rows: &'a [RowArea],
 }
 
 impl Flows<'_> {
@@ -536,7 +684,7 @@ impl Flows<'_> {
             self.resumes.partition_point(|&(item, ..)| (item as usize) < range.start),
             self.resumes.partition_point(|&(item, ..)| (item as usize) < range.end),
         );
-        Flows { sets: &self.sets[low..high], starts: self.starts, base: range.start as u32, resumes: &self.resumes[from..to], lift: self.lift }
+        Flows { sets: &self.sets[low..high], starts: self.starts, base: range.start as u32, resumes: &self.resumes[from..to], lift: self.lift, spans: self.spans, rows: self.rows }
     }
 }
 
@@ -685,7 +833,7 @@ impl Filling<'_, '_> {
             tops.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
             tops.push(segment);
         }
-        if !self.flows.resumes.is_empty() {
+        if !self.flows.resumes.is_empty() || !self.moved.is_empty() {
             self.own_tops.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
             self.own_tops.push(segment);
         }
@@ -790,21 +938,26 @@ impl Filling<'_, '_> {
     /// The column `at` goes on to, its first item `target`: the next column at that item's border box (`parallel`
     /// false) or, in a flow, the next one `height` lower, the rest of the flow moved up to it.
     fn next_column(&mut self, at: &mut At, target: usize, parallel: bool) -> Result<(), FlexError> {
+        self.next_column_from(at, target, self.items[target].top, parallel)
+    }
+
+    /// `next_column`, the column starting at `from` in the single column and not at its first item (a grid's row).
+    fn next_column_from(&mut self, at: &mut At, target: usize, from: f64, parallel: bool) -> Result<(), FlexError> {
         at.column += 1;
         (at.start, at.open) = (target, target);
         if parallel {
             // (Below the block-start border and padding of the `clone` boxes the break is inside.)
             at.top += self.height;
-            at.shift = at.top + self.items[target].clone_head - self.items[target].top;
+            at.shift = at.top + self.items[target].clone_head - from;
         } else if let Some((known, floats)) = self.known_top(at.column) {
             // A column an overflow reached: its top kept, what follows moved up to it; below floats' pieces there when
             // the single column put it below them (its clearance, which Blink gives it in that column).
             at.top = known;
-            let up = known + self.items[target].clone_head - self.items[target].top;
+            let up = known + self.items[target].clone_head - from;
             at.shift = if floats { at.shift.max(up) } else { up };
         } else {
             // (Below the block-start border and padding of the `clone` boxes the break is inside.)
-            at.top = self.items[target].top + at.shift - self.items[target].clone_head;
+            at.top = from + at.shift - self.items[target].clone_head;
             self.record(Tops { column: at.column, top: at.top, step: 0.0 })?;
         }
         self.reached = self.reached.max(at.column);
@@ -872,30 +1025,49 @@ impl Filling<'_, '_> {
             let sliced = item.sliceable && self.cuts;
             // A box's own height ends no further below its first piece than it is high: the room its content took
             // more is taken from it (`OWN_HEIGHT`).
-            if item.flags & OWN_HEIGHT != 0
+            // (Not a table's border spacing, right under its last row wherever that goes.)
+            if item.flags & (OWN_HEIGHT | SPACING) == OWN_HEIGHT
                 && let Some(first) = (item.line as usize).checked_sub(base).filter(|&first| first < index)
                 && let Some(&moved) = self.moved.get(first)
             {
                 let most = item.flags & OWN_HEIGHT_MOST != 0;
+                // (How far its content may take it past its own height.)
+                let least = if item.flags & OWN_HEIGHT_LEAST != 0 { item.height } else { f64::INFINITY };
                 if parallel {
                     // (A flow's columns are `height` apart: as high below its first piece as the box is.)
-                    at.shift = if most { at.shift.min(moved) } else { moved };
+                    at.shift = if most { at.shift.min(moved) } else { moved.max(at.shift - least) };
                 } else {
                     // Its columns start where their first pieces do: its end is as far below its first piece, the
-                    // columns it took counted whole, as it is high (Chromium 152, probed: wptfix/probe/hcut.html).
+                    // columns it took counted whole, as it is high (Chromium 152, probed on a block with a border
+                    // broken between two columns).
                     let column = f64::from(self.placement[first].0);
                     let from = items[first].top + moved - self.column_tops[first];
+                    // It ended in a column before the one a forced break took its content to: what follows goes on from
+                    // there, that content beside it (Chromium 152, probed: a block 50 high in columns 100 high whose child
+                    // starts the second, what follows 50 below its top in the first; so does one that ends right at a
+                    // column's end, its bottom margin cut there).
+                    let below = from + item.top + item.height - items[first].top - (f64::from(at.column) - column) * height;
+                    let past = at.column.saturating_sub(self.placement[first].0);
+                    if past > 0 && !most && item.flags & OWN_HEIGHT_LEAST == 0 && !self.spent && height > 0.0 && below < 1e-9 {
+                        let back = (((-below / height).floor() as u32).saturating_add(1)).min(past);
+                        let floats = self.ahead.is_some_and(|(_, floats)| floats);
+                        self.ahead = Some((self.reached.max(at.column), floats));
+                        self.reached = self.reached.max(at.column);
+                        at.column -= back;
+                        at.top = top_of(&self.own_tops, at.column);
+                        (at.start, at.open) = (index - 1, index - 1);
+                    }
                     // (Consumed whole before this column, its height past its content ends at its top: Chromium 152,
-                    // probed: wptfix/probe/flex/f10.html, a block 100 high in columns 100 high whose second child a
+                    // probed: a block 100 high in columns 100 high whose second child a
                     // forced break puts in the second, what follows at that one's top.)
                     let end = (from + item.top - items[first].top - (f64::from(at.column) - column) * height)
                         .max(if most { 0.0 } else { -item.height });
                     let over = item.top + at.shift - at.top - end;
-                    at.shift -= if most { over.max(0.0) } else { over };
+                    at.shift -= if most { over.max(0.0) } else { over.min(least) };
                 }
                 // Consumed whole, it ends in the column its height reaches, as far into it as that height goes on
                 // past the columns before, as Blink's fragments of it fill each column (Chromium 152, probed:
-                // wptfix/probe/flex/f9.html: a box 180 high in columns 50 high whose second child goes on in the
+                // a box 180 high in columns 50 high whose second child goes on in the
                 // second, the margin 30 above it truncated at the break, ends 30 into the fourth).
                 let past = item.top + at.shift - at.top;
                 if !most && !self.spent && height > 0.0 && (parallel || self.ahead.is_none()) && past > height + 1e-9 {
@@ -910,6 +1082,11 @@ impl Filling<'_, '_> {
                         (at.start, at.open) = (index, index);
                     }
                 }
+            }
+            if item.flags & SPACING != 0 && height > 0.0 {
+                let under = items.get(index + 1).filter(|next| next.tail).map_or(0.0, |next| next.height);
+                let over = item.top + at.shift + item.height + under + item.clone_tail - at.top - height;
+                at.shift -= over.clamp(0.0, item.height);
             }
             let top = item.top + at.shift;
             // A flow's first item below its set's top goes on in the columns its offset reaches (a grid item in a later
@@ -937,7 +1114,7 @@ impl Filling<'_, '_> {
                         || top >= at.top + height - reserve - 1e-9
                         || top + item.head > at.top + height - reserve + 1e-9 && top > at.top + 1e-9
                 } else {
-                    forced || used > height + 1e-9
+                    forced || used > height + 1e-9 && !(item.tail && item.clone_end > 0.0)
                 };
                 if breaks {
                     // A line of a split block may take lines before it along (`orphans`, `widows`): the column starts
@@ -949,11 +1126,13 @@ impl Filling<'_, '_> {
                             let violates;
                             (target, violates) = line_break(items, index, at.start);
                             self.violating |= violates;
-                        } else if item.tail && index - 1 > at.start {
+                        } else if item.tail && index - 1 > at.start && !(items[index - 1].flags & OWN_HEIGHT != 0 && items[index - 1].sliceable) {
                             // A break before a box's block-end border and padding is a last resort: its last piece goes
                             // on to the next column with them when something stays in this one (Edge 158, `column-fill:
                             // auto` 60 high: two blocks 30 high in a box with a 10 px bottom border, the second and the
-                            // border in the second column), `orphans` and `widows` kept when that piece is a line.
+                            // border in the second column), `orphans` and `widows` kept when that piece is a line. Not
+                            // the box's own height past its content, which ends the column (Chromium 152, probed: a box
+                            // 170 high 30 down the first, its border at the third's top).
                             let before = index - 1;
                             target = if items[before].group != NONE {
                                 let violates;
@@ -966,8 +1145,12 @@ impl Filling<'_, '_> {
                         }
                     }
                     // One to avoid goes before an earlier piece of the column when one may take it.
+                    // (Nor before the edges above what is kept whole at the column's top: they would be there again.)
+                    let edges_first = items[target].flags & UNDER_EDGES != 0
+                        && target.checked_sub(1).is_some_and(|edges| items[edges].top + at.shift <= at.top + 1e-9);
                     if !forced
                         && target > at.start
+                        && !edges_first
                         && avoids_break_before(items, target)
                         && let Some(earlier) = self.earlier_break(target, at.open, range.clone())
                     {
@@ -998,7 +1181,8 @@ impl Filling<'_, '_> {
                 let (reserve, repeat) =
                     if height - item.clone_tail - item.clone_head < crate::text::unit() { (0.0, 0.0) } else { (item.clone_tail, item.clone_head) };
                 let step = height - reserve - repeat;
-                let over = item.bottom() + at.shift - at.top - (height - reserve) - 1e-9;
+                let own = item.clone_end.min(reserve);
+                let over = item.bottom() + at.shift - at.top - (height - reserve + own) - 1e-9;
                 if over > 0.0 {
                     let cuts = (over / step).ceil().min(f64::from(MAX_SLICED_COLUMNS.saturating_sub(at.column))) as u32;
                     if cuts > 0 {
@@ -1049,14 +1233,22 @@ impl Filling<'_, '_> {
     /// the break as a block's (Edge 158, WPT css-break `flexbox/increase-fragmentainer-size-flex-item-trailing-margin`:
     /// a flex line with an item 50 high and 10 below it, 40 down in columns 90 high, is in the second column).
     fn breaks_first(&mut self, index: usize, at: At, after: bool) -> bool {
+        let set = self.flows.sets[index];
+        // (Of a grid's items, those in the highest row: `grid_rows`.)
+        let flows = self.row_from(&set, 0);
+        self.row_breaks_first(index, flows, index + 1, at, after)
+    }
+
+    /// `breaks_first` for the flows `flows` of set `index`, the sets nested in them from `nested` on.
+    fn row_breaks_first(&mut self, index: usize, flows: std::ops::Range<usize>, mut nested: usize, at: At, after: bool) -> bool {
         let (items, height, base) = (self.items, self.height, self.flows.base as usize);
         let set = self.flows.sets[index];
         let starts = &self.flows.starts[set.flows as usize..(set.flows + set.count) as usize];
-        let mut nested = index + 1;
+        let first = starts[flows.start] as usize - base;
         let end = index + 1 + set.inner as usize;
         let mut breaks = false;
-        for (flow, &start) in starts.iter().enumerate() {
-            let start = start as usize - base;
+        for flow in flows {
+            let start = starts[flow] as usize - base;
             let stop = starts.get(flow + 1).map_or(set.join as usize, |&next| next as usize) - base;
             while nested < end && (self.flows.sets[nested].first as usize - base) < start {
                 nested += 1 + self.flows.sets[nested].inner as usize;
@@ -1069,14 +1261,17 @@ impl Filling<'_, '_> {
             let top = item.top + at.shift;
             let forced = after || item.flags & multicol_flags::BREAK_BEFORE != 0 || item.flags & TALL_AVOID != 0 && top > at.top + 1e-9;
             // (A flow below the set's top past the column's end goes on in the next columns: `run`.)
-            if start != set.first as usize - base && height > 0.0 && top >= at.top + height {
+            if start != first && height > 0.0 && top >= at.top + height {
                 breaks |= forced;
             } else if item.sliceable && self.cuts {
                 // (With the block-end border and padding of the `clone` boxes it is in, as `run` breaks it.)
                 let end = at.top + height - item.clone_tail;
                 breaks |= forced || top >= end - 1e-9 || top + item.head > end + 1e-9 && top > at.top + 1e-9;
             } else {
-                let used = top + item.height + item.clone_tail - at.top;
+                // (Edges, and what is kept whole under them does not fit there: `collect_pieces`.)
+                let under = items[start..stop].get(1).filter(|next| next.flags & UNDER_EDGES != 0 && top > at.top + 1e-9);
+                let lowest = under.unwrap_or(item);
+                let used = lowest.bottom() + at.shift + lowest.clone_tail - at.top;
                 if !forced && used > height + 1e-9 {
                     self.short(used - height);
                 }
@@ -1095,6 +1290,20 @@ impl Filling<'_, '_> {
         breaks
     }
 
+    /// The flows of `set` in the row its flow `from` starts in, all of them when its rows are not known.
+    fn row_from(&self, set: &ParallelSet, from: usize) -> std::ops::Range<usize> {
+        let count = set.count as usize;
+        let Some(rows) = self.flows.rows.get(set.rows as usize..).and_then(|rows| rows.get(..count)) else {
+            return from..count;
+        };
+        from..from + rows[from..].iter().take_while(|row| row.top <= rows[from].top + 1e-6).count()
+    }
+
+    /// How many columns past the one whose top is `top` a piece that ends at `end` ends in, columns `height` apart.
+    fn columns_past(&self, top: f64, end: f64) -> u32 {
+        if self.height <= 0.0 { 0 } else { ((end - top) / self.height - 1e-9).floor().clamp(0.0, f64::from(MAX_SLICED_COLUMNS)) as u32 }
+    }
+
     /// Fills parallel set `index` from `at` (in a flow when `parallel`; a forced break after the item before it:
     /// `after`): broken before as a whole when a flow would break before its first piece and something is above it in
     /// the column, then each flow from there, and its join where the lowest ends. Returns where the fill ends and whether
@@ -1102,8 +1311,12 @@ impl Filling<'_, '_> {
     fn parallel(&mut self, index: usize, mut at: At, parallel: bool, after: bool) -> Result<(At, bool), FlexError> {
         let (height, base) = (self.height, self.flows.base as usize);
         let set = self.flows.sets[index];
+        if set.rows != NONE {
+            return self.grid_rows(index, at, parallel, after);
+        }
         let (first, join) = (set.first as usize - base, set.join as usize - base);
         let mut pushed = false;
+        let spans = |flow: usize| !self.flows.spans.is_empty() && self.flows.spans.binary_search(&(set.flows + flow as u32)).is_ok();
         // (Its highest flow's first item, which its alignment may put below its first item.)
         let starts = &self.flows.starts[set.flows as usize..(set.flows + set.count) as usize];
         let highest = starts
@@ -1113,10 +1326,10 @@ impl Filling<'_, '_> {
         // A flex container's set past the column's end, the end in the room it keeps before it (`ParallelSet::kept`),
         // goes on in the column its offset reaches, from where it is in it: Blink's `FlexLayoutAlgorithm` places an
         // item at its offset, and pushes on only one that does not fit there (Chromium 152, probed:
-        // wptfix/probe/flex/f1.html: in columns 100 high, an item 140 down a column flex container 180 high is 40 down
+        // in columns 100 high, an item 140 down a column flex container 180 high is 40 down
         // the second column; one whose top margin of 130 starts it 80 down that column goes on to the third; WPT
         // css-break `flexbox/single-line-column-flex-fragmentation-064`). A gap, a block's top margin or a grid row's
-        // gap is truncated at the break instead (f2.html, f3.html).
+        // gap is truncated at the break instead (probed).
         let top = self.items[highest].top + at.shift;
         let kept_from = self.items[first].top + at.shift - set.kept;
         if set.kept > 0.0
@@ -1147,6 +1360,8 @@ impl Filling<'_, '_> {
         let before = first > at.start;
         let (mut column, mut end, mut content) = (at.column, f64::NEG_INFINITY, f64::NEG_INFINITY);
         let (mut nested, last) = (index + 1, index + 1 + set.inner as usize);
+        // The cells that span rows: the most one took more than its height, and the last column of any.
+        let mut spanned: Option<(f64, u32)> = None;
         for flow in 0..set.count as usize {
             let start = self.flows.starts[(set.flows as usize) + flow] as usize - base;
             let stop = if flow + 1 < set.count as usize {
@@ -1161,6 +1376,12 @@ impl Filling<'_, '_> {
             if start < stop {
                 let from = At { start: if before { start - 1 } else { start }, ..at };
                 let (out, _) = self.run(start..stop, from, nested..inner, true, after && before)?;
+                if spans(flow) {
+                    let (grown, reached) = spanned.unwrap_or((0.0, at.column));
+                    spanned = Some((grown.max(out.shift - at.shift), reached.max(out.column)));
+                    nested = inner;
+                    continue;
+                }
                 column = column.max(out.column);
                 let piece = &self.items[stop - 1];
                 end = end.max(piece.bottom() + piece.margin_after.max(0.0) + out.shift);
@@ -1168,6 +1389,133 @@ impl Filling<'_, '_> {
             }
             nested = inner;
         }
+        if spanned.is_some() && end < self.items[join].top + at.shift {
+            // A row whose cells all span: as high as it is.
+            (end, content) = (self.items[join].top + at.shift, self.items[join].top + at.shift);
+            column = column.max(at.column + self.columns_past(at.top, end));
+        }
+        if let Some((grown, reached)) = spanned.filter(|&(grown, _)| grown > 1e-9)
+            && reached == column
+        {
+            // A cell that breaks made higher makes the row it starts in as much higher, when both end in the same column.
+            end = end.max(self.items[join].top + at.shift + grown);
+            column = column.max(at.column + self.columns_past(at.top, end));
+        }
+        Ok((self.end_set(join, at, (column, end, content), parallel)?, pushed))
+    }
+
+    /// `parallel` for a set of a grid whose rows are known (`ParallelSet::rows`), those an item spans or overflows into
+    /// among them. Each row is broken before as a whole, with those after it, when an item in it does; it starts in the
+    /// column its top is in, its items as far below that top as their alignment and margins put them, and moves down by
+    /// what breaks made those above it higher (`RowArea::grows`), as Blink's `GridLayoutAlgorithm` places them
+    /// (Chromium 152, probed; WPT css-break `grid/grid-item-fragmentation-004`, `-027`, `-028`, `-029`). What follows the
+    /// set goes on from the end of its last row, whatever overflows it.
+    fn grid_rows(&mut self, index: usize, mut at: At, parallel: bool, after: bool) -> Result<(At, bool), FlexError> {
+        let (height, base) = (self.height, self.flows.base as usize);
+        let set = self.flows.sets[index];
+        let (first, join, count) = (set.first as usize - base, set.join as usize - base, set.count as usize);
+        let (starts, rows) = (&self.flows.starts[set.flows as usize..][..count], &self.flows.rows[set.rows as usize..][..count]);
+        let mut pushed = false;
+        if first > at.start && self.breaks_first(index, at, after) {
+            pushed = true;
+            // (With the edges of the boxes that start with it: `Pass::lead_costs`.)
+            self.next_column_from(&mut at, first, rows[0].top.min(self.items[first].top), parallel)?;
+            (at.start, at.open) = (first, first);
+        }
+        let (mut nested, last) = (index + 1, index + 1 + set.inner as usize);
+        let (mut furthest, mut column, mut end, mut content) = (at.column, at.column, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        // The rows filled whose end is not above the row reached: that end (in 1/64 px), and what they moved it by.
+        let mut open: std::collections::BinaryHeap<std::cmp::Reverse<(i64, usize)>> = std::collections::BinaryHeap::new();
+        let mut moved: Vec<f64> = Vec::new();
+        let more_rows = self.row_from(&set, 0).end < count;
+        if more_rows {
+            open.try_reserve(count).map_err(|_| FlexError::AllocationFailed)?;
+            moved.try_reserve(count).map_err(|_| FlexError::AllocationFailed)?;
+        }
+        let units = |place: f64| (place * 64.0).round() as i64;
+        let (mut row, mut flow) = (at, 0);
+        while flow < count {
+            let flows = self.row_from(&set, flow);
+            let mut before = first > at.start;
+            if flow > 0 {
+                // Below the rows above it, where breaks moved their ends; at the top of the next column when the end of the
+                // one they end in is in the gap between them.
+                let mut above = f64::NEG_INFINITY;
+                while let Some(&std::cmp::Reverse((bottom, done))) = open.peek()
+                    && bottom <= units(rows[flow].top)
+                {
+                    open.pop();
+                    row.shift = row.shift.max(moved[done]);
+                    above = above.max(rows[done].bottom + moved[done]);
+                }
+                let mut top = rows[flow].top + row.shift;
+                if height > 0.0 {
+                    if above.is_finite() {
+                        let ends = at.top + f64::from(self.columns_past(at.top, above) + 1) * height;
+                        if top > ends {
+                            row.shift -= top - ends;
+                            top = ends;
+                        }
+                    }
+                    let past = ((top - at.top) / height + 1e-9).floor().clamp(0.0, f64::from(MAX_SLICED_COLUMNS));
+                    (row.column, row.top) = (at.column + past as u32, at.top + past * height);
+                }
+                before = top > row.top + 1e-9;
+                if before && self.row_breaks_first(index, flows.clone(), nested, row, false) {
+                    (row.column, row.top) = (row.column + 1, row.top + height);
+                    row.shift += row.top - top;
+                    before = false;
+                    self.reached = self.reached.max(row.column);
+                }
+            }
+            for flow in flows.clone() {
+                let start = starts[flow] as usize - base;
+                let stop = starts.get(flow + 1).map_or(join, |&next| next as usize - base);
+                let mut inner = nested;
+                while inner < last && (self.flows.sets[inner].first as usize - base) < stop {
+                    inner += 1 + self.flows.sets[inner].inner as usize;
+                }
+                // Where its rows end once it is broken: at its end when they grow with it, less what it overflows them by.
+                let area = rows[flow];
+                let mut needed = area.bottom + row.shift;
+                if start < stop {
+                    let from = At { start: if before { start - 1 } else { start }, ..row };
+                    let (out, _) = self.run(start..stop, from, nested..inner, true, after && before && flows.start == 0)?;
+                    let piece = &self.items[stop - 1];
+                    let bottom = piece.bottom() + piece.margin_after.max(0.0);
+                    if area.grows {
+                        needed = needed.max(bottom + out.shift - (bottom - area.bottom).max(0.0));
+                    }
+                    let own = (bottom + out.shift - needed).abs() < 1e-6;
+                    column = column.max(if own { out.column } else { at.column + self.columns_past(at.top, needed) });
+                    content = content.max(if own { piece.bottom() + out.shift } else { needed });
+                    furthest = furthest.max(out.column);
+                }
+                end = end.max(needed);
+                if more_rows {
+                    open.push(std::cmp::Reverse((units(area.bottom), moved.len())));
+                    moved.push(needed - area.bottom);
+                }
+                nested = inner;
+            }
+            flow = flows.end;
+        }
+        let ended = self.end_set(join, at, (column, end, content), parallel)?;
+        if !parallel && furthest > ended.column && !self.own_tops.is_empty() {
+            // What overflows its rows is in later columns: what follows goes back from there (`resume_at`).
+            if ended.column == at.column {
+                self.record(Tops { column: at.column + 1, top: at.top + height, step: height })?;
+            }
+            let more = f64::from(furthest - ended.column) * height;
+            return Ok((At { column: furthest, top: ended.top + more, open: join, ..ended }, pushed));
+        }
+        Ok((ended, pushed))
+    }
+
+    /// Where the fill goes on after a set filled from `at`, its closing piece `join`: `column` the last its flows end in,
+    /// `end` where the lowest of them does with its block-end margin, `content` without it.
+    fn end_set(&mut self, join: usize, at: At, (mut column, end, content): (u32, f64, f64), parallel: bool) -> Result<At, FlexError> {
+        let height = self.height;
         // What follows goes on below the lowest flow, never above where the set ends in the single column.
         let mut shift = at.shift + (end - (self.items[join].top + at.shift)).max(0.0);
         // Its items' block-end margins past the end of the column their content ends in: the set ends with its
@@ -1196,7 +1544,7 @@ impl Filling<'_, '_> {
         }
         // (The column it ends in, its first item before it when the set began in it.)
         let open = if column == at.column { at.open } else { join };
-        Ok((At { column, top, start: join, shift, open }, pushed))
+        Ok(At { column, top, start: join, shift, open })
     }
 }
 
@@ -1226,6 +1574,7 @@ fn clip_overflow(items: &mut [ColumnItem], bottom: f64) {
     for item in items {
         if item.top >= bottom {
             (item.top, item.height, item.margin_after, item.head, item.sliceable) = (bottom, 0.0, 0.0, 0.0, false);
+            item.lead = 0.0;
             item.flags &= !(BEFORE | AFTER);
         } else if item.bottom() > bottom {
             (item.height, item.margin_after) = (bottom - item.top, 0.0);
@@ -1262,6 +1611,15 @@ fn end_piece(holds: Option<bool>, items: &[ColumnItem], end: f64) -> Option<Colu
     Some(ColumnItem { top: end, flags: if exact { 0 } else { OWN_HEIGHT_MOST }, sliceable: false, ..rest_piece() })
 }
 
+/// The end of a split box whose block size is its own (`Pass::holds_height`) that its content goes past, down to
+/// `lowest`: a piece of no height there (`OWN_HEIGHT`), so that what follows the box goes on from as far below its first
+/// piece as it is high, whatever its content took on at the breaks past that end (Chromium 152, probed: a block 120 high
+/// of three blocks 60 high kept whole, in columns 100 high, ends 20 into the second, its third block in the third; one 50
+/// high of seven lines ends in the first, its last two lines in the second).
+fn passed_end(holds: Option<bool>, lowest: f64, end: f64) -> Option<ColumnItem> {
+    holds.filter(|_| lowest > end + 1e-9).map(|_| ColumnItem { top: end, sliceable: false, ..rest_piece() })
+}
+
 /// A piece of a box's height past its content (`rest_of`), cut as an empty block is; its top and height to set.
 fn rest_piece() -> ColumnItem {
     ColumnItem {
@@ -1271,6 +1629,7 @@ fn rest_piece() -> ColumnItem {
         flags: 0,
         sliceable: true,
         head: 0.0,
+        lead: 0.0,
         group: NONE,
         line: 0,
         lines: 0,
@@ -1279,6 +1638,7 @@ fn rest_piece() -> ColumnItem {
         tail: false,
         clone_head: 0.0,
         clone_tail: 0.0,
+        clone_end: 0.0,
         trims: [0.0; 2],
         trimmed: false,
     }
@@ -1477,7 +1837,7 @@ fn balanced_height_flows(
         .fold(0.0, f64::max)
         // A first piece kept whole below the first column's top (a top margin the container's start does not truncate,
         // a block-start border and padding, or a top margin kept below a spanner: `Pass::row_after_spanner`) takes that
-        // room of the column too, as Blink's balancing counts it (Chromium 152, probed: wptfix/probe/span/s4.html: a
+        // room of the column too, as Blink's balancing counts it (Chromium 152, probed: a
         // block 20 high below a top margin of 20, in two balanced columns, makes them 40 high; WPT css-multicol
         // `multicol-fill-balance-009`, `-012`).
         .max(items.first().filter(|first| !first.sliceable && first.flags & TALL_AVOID == 0).map_or(0.0, ColumnItem::bottom));
@@ -1639,7 +1999,7 @@ fn fill_with_absolutes(
     }
     let (mut used, mut shortage, mut violating) = fill_flows(items, flows, height, placement, Some(&mut *scratch), None)?;
     // (Not always the last piece's column after an overflow: `Filling::resume_at`.)
-    let last = if flows.resumes.is_empty() { placement.last().map_or(0, |&(_, last)| last) } else { used.saturating_sub(1) };
+    let last = used.saturating_sub(1);
     for flow in absolutes.iter_mut() {
         let (column, column_top, taken) = absolute_start(scratch, last, flow.top, height);
         flow.filled.clear();
@@ -1826,6 +2186,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             flags: 0,
             sliceable: false,
             head: 0.0,
+            lead: 0.0,
             group: if lines > 0 { 0 } else { NONE },
             line,
             lines,
@@ -1836,6 +2197,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             tail: false,
             clone_head: 0.0,
             clone_tail: 0.0,
+            clone_end: 0.0,
             trims: [0.0; 2],
             trimmed: false,
         };
@@ -2036,7 +2398,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// and how many columns hold content (at most `u16::MAX`, which the display list's rules use: audit of 2026-11-25,
     /// A1), and with spanners, its entry of rows (`Workspace::column_rows`), which its record completes. `definite` is
     /// the content box's definite height (then the columns are that tall when `column-fill: auto`, at most that tall
-    /// when balanced), `maximum` its maximum. Its own runs between blocks broken between their lines come back with the
+    /// when balanced), `given` whether that height is one its parent gave it (flexed, stretched: `Sizing::given_height`),
+    /// `maximum` its maximum. Its own runs between blocks broken between their lines come back with the
     /// frame the painter breaks them again in ([`OwnRuns`]). Its own absolute children's static positions (theirs in
     /// `Workspace::statics` from `statics`) go to their columns ([`OwnStatic`]). `ends`: what `text-box-trim` its first and
     /// last lines have.
@@ -2049,7 +2412,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         columns: Columns,
         (child_base, child_count, result_base, runs_at, statics): (usize, usize, usize, usize, usize),
         (content_top, content_left, available): (f64, f64, f64),
-        definite: Option<f64>,
+        (definite, given): (Option<f64>, bool),
         maximum: Option<f64>,
         ends: u8,
     ) -> Result<(f64, u16, Option<usize>, Option<OwnRuns>, [Option<f64>; 2]), PassError> {
@@ -2092,7 +2455,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // nested in them lay it out again in rows that go on in them (`Band`): the first time, it is cut where it
         // reaches a column's end.
         // (Not one laid out in such rows itself.)
-        let banded = self.ws.bands.iter().rposition(|band| band.node == node);
+        let banded = self.ws.band_of_node(node, None);
         // (Not one under `MAX_BAND_LEVELS` others: it is laid out once.)
         let band_height = definite.filter(|_| {
             banded.is_none()
@@ -2103,12 +2466,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 && self.columns_mode == WritingMode::HorizontalTb
                 && style.text_direction == crate::flex::Direction::Ltr
         });
-        let probe = band_height.is_some() && !self.ws.bands.iter().any(|band| band.outer == node);
+        let probe = band_height.is_some() && !self.ws.holds_bands(node);
         let banding = band_height.map(|_| (node, probe));
         self.trims_columns = style.text_box & text_box::BOTH != 0;
         // In such rows with spanners, in an automatic height, its spanners' pieces too (`Pass::share_banded_spans`),
-        // when what they hold lets them.
-        let mut span_pieces = banded.is_some() && definite.is_none() && column_height.is_none() && !wraps;
+        // when what they hold lets them. (A height its parent gave it is one these rows gave it first: an item of a
+        // single-line column flex container, flexed to its content's height, `stacks_blocks`.)
+        let mut span_pieces = banded.is_some() && (definite.is_none() || given) && column_height.is_some() == wraps;
+        // (In rows that go on in outer columns, its columns are no higher than those: a box taller that avoids breaks
+        // inside it is broken there as in them, Chromium 152, probed: a spanner 130 high.)
+        let pieces_bound = bound.or(banded.map(|at| self.ws.bands[at].height));
         loop {
             let mut budget = FLOAT_BAND_BUDGET.saturating_add(child_count.saturating_mul(4));
             // Its own runs between its blocks, still pending (`Pass::keep_run`), in the order of their children.
@@ -2157,7 +2524,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let lists = (&mut boxes, &mut items, &mut breaks, &mut runs);
                     let found = (broken.then_some(&mut absolutes), parallel.then_some(&mut parallels));
                     (self.banding, self.span_pieces) = (banding, span_pieces);
-                    let collected = self.collect_pieces(placed, (content_top, (0.0, 0.0), true, (bound, split_empty)), lists.0, lists.1, lists.2, lists.3, found);
+                    let collected = self.collect_pieces(placed, (content_top, (0.0, 0.0), true, (pieces_bound, split_empty)), lists.0, lists.1, lists.2, lists.3, found);
                     (self.banding, self.span_pieces) = (None, false);
                     collected.map_err(|error| self.fail(node, error))?;
                 }
@@ -2194,14 +2561,60 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.clone_costs(&boxes, &mut items);
         self.trim_costs((node, [style.text_box & text_box::BOTH, ends]), content_top, &boxes, &runs, &breaks, &mut items);
         self.repeat_costs(&mut boxes, &mut items, bound);
+        self.lead_costs(content_top, &boxes, &breaks, &mut items, bound);
+        self.columns_along(&mut boxes);
         let mut placement = Vec::new();
         placement
             .try_reserve(items.len())
             .map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         placement.resize(items.len(), (0u32, 0u32));
+        // Nested in columns that its end cut, its rows `column-height` high go on in them, with its spanners or without.
+        if let Some(at) = banded
+            && let Some(high) = column_height
+            && wraps
+            && absolutes.is_empty()
+            && (span_pieces || breaks.is_empty() && parallels.resumes.is_empty() && !items.iter().any(|item| item.flags & OWN_HEIGHT != 0))
+            && self.bands_in_columns(node)
+        {
+            let band = self.ws.bands[at];
+            let count = columns.count.max(1);
+            let high = column_room(high).1;
+            let gap = style.row_gap.resolve_gap(definite).max(0.0);
+            let mut tops: Vec<Tops> = Vec::new();
+            let mut shifts: Vec<f64> = Vec::new();
+            if items.iter().any(|item| item.flags & OWN_HEIGHT != 0) {
+                shifts.try_reserve(items.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+                shifts.resize(items.len(), 0.0);
+            }
+            let flows = Flows { sets: &[], starts: &parallels.starts, base: 0, resumes: &parallels.resumes, lift: 0.0, rows: &parallels.rows, spans: &parallels.spans };
+            let lists = (&boxes[..], &mut items[..], &mut placement[..], &mut tops, &mut shifts[..]);
+            let balance = !multicol.fills_sequentially();
+            let closed = style.border.bottom > 0.0 || style.padding.resolve(Some(available)).bottom > 0.0;
+            let shared = self.share_banded_rows(node, lists, (&breaks, flows), count, band, (high, gap), (content_top, closed, definite), balance)?;
+            if !shifts.is_empty() {
+                shift_pieces(&mut items, &mut boxes, &shifts);
+            }
+            let pushed = band.pushed || shared.room > band.room + 1e-9;
+            let band = Band { rows: shared.outers, last: shared.last, room: shared.room, pushed, ..band };
+            self.ws.bands[at] = band;
+            for own in &mut own_statics {
+                own.row = own.row.saturating_mul(2).min(shared.rows.len().saturating_sub(1) as u32);
+            }
+            let band_rows = BandRows { lift: band.room - band.height, pitch: band.pitch, first: band.room, down: 0.0 };
+            let placed = Placed { columns, content_top, content_left, per_row: count, row_pitch: 0.0, last_row: (u32::MAX, 0.0), band: Some(band_rows), parts: &shared.parts };
+            let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &shared.rows, &placed, (&parallels.orders, &mut own_statics))?;
+            self.note_own_statics(node, &own_statics)?;
+            let baselines = self
+                .column_baselines(&boxes, (&items, &runs), (&placement, &tops), &shared.rows, &placed)
+                .map_err(|error| self.fail(node, error))?;
+            let own = (!own.is_empty()).then(|| OwnRuns { frame: [0.0, 0.0, columns.width, high], runs: own });
+            let extent = if shared.outers == 1 { shared.last } else { band.room + f64::from(shared.outers - 2) * band.height + shared.last };
+            return Ok((extent, u16::try_from(shared.filled).unwrap_or(u16::MAX), None, own, baselines));
+        }
         // Nested in columns that its end cut, in rows that go on in them with its spanners (`Band`, `SegmentBand`).
         if let Some(at) = banded
             && span_pieces
+            && column_height.is_none()
             && !breaks.is_empty()
         {
             let band = self.ws.bands[at];
@@ -2211,7 +2624,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 shifts.try_reserve(items.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
                 shifts.resize(items.len(), 0.0);
             }
-            let flows = Flows { sets: &[], starts: &parallels.starts, base: 0, resumes: &parallels.resumes, lift: 0.0 };
+            let flows = Flows { sets: &[], starts: &parallels.starts, base: 0, resumes: &parallels.resumes, lift: 0.0, spans: &[], rows: &[] };
             let lists = (&boxes[..], &mut items[..], &mut placement[..], &mut tops, &mut shifts[..]);
             let balance = !multicol.fills_sequentially();
             let (rows, outer, last, filled, room) = self.share_banded_spans(node, lists, &breaks, flows, columns.count.max(1), band, content_top, balance)?;
@@ -2225,8 +2638,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             for own in &mut own_statics {
                 own.row = own.row.saturating_mul(2).min(rows.len().saturating_sub(1) as u32);
             }
-            let band_rows = BandRows { lift: band.room - band.height, pitch: band.pitch, first: band.room };
-            let placed = Placed { columns, content_top, content_left, per_row: columns.count.max(1), row_pitch: 0.0, last_row: (outer - 1, last), band: Some(band_rows) };
+            let band_rows = BandRows { lift: band.room - band.height, pitch: band.pitch, first: band.room, down: 0.0 };
+            let placed = Placed { columns, content_top, content_left, per_row: columns.count.max(1), row_pitch: 0.0, last_row: (outer - 1, last), band: Some(band_rows), parts: &[] };
             let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &rows, &placed, (&parallels.orders, &mut own_statics))?;
             self.note_own_statics(node, &own_statics)?;
             let baselines = self
@@ -2236,34 +2649,58 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let extent = if outer == 1 { last } else { band.room + f64::from(outer - 2) * band.height + last };
             return Ok((extent, u16::try_from(filled).unwrap_or(u16::MAX), None, own, baselines));
         }
-        // Nested in columns that its end cut, in rows that go on in them (`Band`): without spanners, absolute boxes
-        // broken on their own or pieces broken in parallel.
+        // Nested in columns that its end cut, in rows that go on in them (`Band`): without spanners or pieces broken in
+        // parallel.
         if let Some(at) = banded
             && breaks.is_empty()
-            && absolutes.is_empty()
             && parallels.sets.is_empty()
             && parallels.resumes.is_empty()
-            && !items.iter().any(|item| item.flags & OWN_HEIGHT != 0)
             && self.bands_in_columns(node)
         {
             let band = self.ws.bands[at];
             let count = columns.count.max(1);
             let mut tops: Vec<Tops> = Vec::new();
-            let lists = (&mut items[..], &mut placement[..], &mut tops);
-            let (rows, last, filled, room) = self.share_banded(node, lists, count, band, content_top, definite, !multicol.fills_sequentially())?;
+            let mut shifts: Vec<f64> = Vec::new();
+            if items.iter().any(|item| item.flags & OWN_HEIGHT != 0) {
+                shifts.try_reserve(items.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+                shifts.resize(items.len(), 0.0);
+            }
+            let balance = !multicol.fills_sequentially();
+            // (A balanced row over its absolute boxes too, as `share_row`'s: in its first row only, for now.)
+            let mut flows_of_absolutes = if balance && !absolutes.is_empty() {
+                self.absolute_flows(&boxes, &absolutes, content_top, bound).map_err(|error| self.fail(node, error))?
+            } else {
+                Vec::new()
+            };
+            let lists = (&mut items[..], &mut placement[..], &mut tops, &mut shifts[..]);
+            let (rows, last, filled, room) =
+                self.share_banded(node, lists, count, band, content_top, definite, (balance, &mut flows_of_absolutes))?;
+            if !shifts.is_empty() {
+                shift_pieces(&mut items, &mut boxes, &shifts);
+            }
             let pushed = band.pushed || room > band.room + 1e-9;
             let band = Band { rows, last, room, pushed, ..band };
             self.ws.bands[at] = band;
             let tops_end = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
-            let plan = RowPlan { first: 0, end: items.len() as u32, tops_start: 0, tops_end, row_top: 0.0, height: band.height, delta: 0.0, band: None };
-            let band_rows = BandRows { lift: band.room - band.height, pitch: band.pitch, first: band.room };
+            let plan = RowPlan { first: 0, end: items.len() as u32, tops_start: 0, tops_end, row_top: 0.0, height: band.height, delta: 0.0, band: None, parts: 0 };
+            let band_rows = BandRows { lift: band.room - band.height, pitch: band.pitch, first: band.room, down: 0.0 };
             let last_row = (rows - 1, last);
-            let placed = Placed { columns, content_top, content_left, per_row: count, row_pitch: 0.0, last_row, band: Some(band_rows) };
+            let placed = Placed { columns, content_top, content_left, per_row: count, row_pitch: 0.0, last_row, band: Some(band_rows), parts: &[] };
             let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &[plan], &placed, (&parallels.orders, &mut own_statics))?;
             self.note_own_statics(node, &own_statics)?;
             let baselines = self
                 .column_baselines(&boxes, (&items, &runs), (&placement, &tops), &[plan], &placed)
                 .map_err(|error| self.fail(node, error))?;
+            // Its absolute boxes broken on their own in those rows' columns (`Pass::share_absolute`), as high as their row,
+            // the last's as the outer columns when filled in turn in an automatic height: they make it no higher
+            // (Chromium 152, probed; WPT css-multicol `getclientrects-003`: an absolute box 170
+            // high 160 down a relative block 350 high, in nested columns 50 down outer ones 100 high, is in three, 40,
+            // 100 and 30 high; balanced, its pieces in the last row as high as it, probed too).
+            if !absolutes.is_empty() {
+                let last_row = if definite.is_none() && !balance { (u32::MAX, 0.0) } else { last_row };
+                let placed = Placed { last_row, ..placed };
+                self.share_absolutes(node, &boxes, &absolutes, (&placement, &tops), plan, &placed)?;
+            }
             let own = (!own.is_empty()).then(|| OwnRuns { frame: [0.0, 0.0, columns.width, band.room], runs: own });
             let extent = if rows == 1 { last } else { band.room + f64::from(rows - 2) * band.height + last };
             return Ok((extent, u16::try_from(filled).unwrap_or(u16::MAX), None, own, baselines));
@@ -2275,13 +2712,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // it (`column-height-005`, `-030`). Every row is that high, the last one too, its content balanced or not
         // (`column-height-014`: the container 4 rows of 25 high for 160 px of content in two columns).
         if breaks.is_empty()
-            && let Some(height) = column_height.or(definite.filter(|_| wraps)).filter(|&height| height >= crate::text::unit())
+            && let Some(height) = column_height.or(definite.filter(|&height| wraps && height >= crate::text::unit()))
         {
+            let (height, room) = column_room(height);
             let per_row = if wraps { columns.count.max(1) } else { u32::MAX };
             let mut tops: Vec<Tops> = Vec::new();
             let lists = (&mut items[..], &mut placement[..], &mut tops);
             let balance = !multicol.fills_sequentially();
-            let (plan, rows, last, last_height) = self.share_wrapped(node, lists, (columns.count.max(1), per_row, height), balance)?;
+            let (plan, rows, last, last_height) = self.share_wrapped(node, lists, (columns.count.max(1), per_row, room), balance)?;
             let gap = style.row_gap.resolve_gap(definite).max(0.0);
             let row_pitch = height + gap;
             let mut entry: Option<usize> = None;
@@ -2291,7 +2729,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             let filled = if rows > 1 { per_row } else { last };
             let last_row = (rows - 1, last_height);
-            let placed = Placed { columns, content_top, content_left, per_row, row_pitch, last_row, band: None };
+            let placed = Placed { columns, content_top, content_left, per_row, row_pitch, last_row, band: None, parts: &[] };
             let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &[plan], &placed, (&parallels.orders, &mut own_statics))?;
             self.note_own_statics(node, &own_statics)?;
             let baselines = self
@@ -2300,6 +2738,43 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let own = (!own.is_empty())
                 .then(|| OwnRuns { frame: [0.0, 0.0, columns.width, height], runs: own });
             let extent = f64::from(rows) * row_pitch - gap;
+            return Ok((extent, u16::try_from(filled).unwrap_or(u16::MAX), entry, own, baselines));
+        }
+        // The same with spanners, when they wrap (`Pass::share_wrapped_spans`).
+        if !breaks.is_empty()
+            && wraps
+            && absolutes.is_empty()
+            && !items.iter().any(|item| item.flags & OWN_HEIGHT != 0)
+            && let Some(height) = column_height.or(definite.filter(|&height| height >= crate::text::unit()))
+        {
+            let (height, room) = column_room(height);
+            let mut tops: Vec<Tops> = Vec::new();
+            let pitch = height + style.row_gap.resolve_gap(definite).max(0.0);
+            let count = columns.count.max(1);
+            let lists = (&mut boxes[..], &mut items[..], &mut placement[..], &mut tops);
+            let balance = !multicol.fills_sequentially();
+            let (rows, tracks, filled, used) = self.share_wrapped_spans(node, lists, &breaks, count, (room, pitch), (content_top, available, definite), balance)?;
+            let mut entry: Option<usize> = None;
+            for (row, used) in &rows {
+                let Some(own) = row.band.filter(|_| row.first < row.end) else { continue };
+                for at in 0..=own.last.0 {
+                    let top = f64::from(own.outer + at) * pitch + if at == 0 { row.row_top } else { 0.0 };
+                    let high = if at == own.last.0 { own.last.1 } else if at == 0 { own.first } else { height };
+                    let held = if at == own.last.0 { used.saturating_sub(at * count) } else { count };
+                    self.note_row(&mut entry, top, high, u16::try_from(held).unwrap_or(u16::MAX))?;
+                }
+            }
+            let rows: Vec<RowPlan> = rows.into_iter().map(|(row, _)| row).collect();
+            let band = BandRows { lift: 0.0, pitch: 0.0, first: height, down: pitch };
+            let placed = Placed { columns, content_top, content_left, per_row: count, row_pitch: 0.0, last_row: (u32::MAX, 0.0), band: Some(band), parts: &[] };
+            let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &rows, &placed, (&parallels.orders, &mut own_statics))?;
+            self.note_own_statics(node, &own_statics)?;
+            let baselines = self
+                .column_baselines(&boxes, (&items, &runs), (&placement, &tops), &rows, &placed)
+                .map_err(|error| self.fail(node, error))?;
+            let own = (!own.is_empty()).then(|| OwnRuns { frame: [0.0, 0.0, columns.width, height], runs: own });
+            // (A spanner taller than its row may end in the gap under it: the row's end, but at the next one's start.)
+            let extent = f64::from(tracks - 1) * pitch + if used > pitch - 1e-9 { pitch } else { height };
             return Ok((extent, u16::try_from(filled).unwrap_or(u16::MAX), entry, own, baselines));
         }
         // Rows of columns between spanners, as Blink's column rows: each balanced on its own, a spanner below the row
@@ -2319,16 +2794,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // columns (`outer_column_room`): Blink bounds them by the room left in the outer column, the absolute boxes'
         // overflow going on in further columns (WPT css-break `out-of-flow-in-multicolumn-020`: in columns 100 high,
         // nested ones holding 200 of content and absolute boxes 350 high are 100 high); once the outer columns' first
-        // layout gave it (`Band`), by the room left below what is before it there (probed: wptfix/probe/oof/a1.html U,
+        // layout gave it (`Band`), by the room left below what is before it there (probed:
         // after a block 10 high, columns 90 high).
+        // Laid out in such rows (`Band`) but here (`share_banded` takes no piece broken in parallel, nor spanners
+        // `share_banded_spans` does not take), in its first row's room all the same, its content past it in columns
+        // beside it, where those rows go when it starts at an outer column's top (Chromium 152 goes on in rows,
+        // probed: a flex row of items 400 high in nested columns of outer ones 100 high;
+        // WPT css-break `flexbox/multi-line-column-flex-fragmentation-035`).
+        let unbanded = banded.filter(|_| self.columns_depth > 1).map(|at| self.ws.bands[at].room);
         let nested_room = if self.columns_depth > 1 && !absolutes.is_empty() {
-            banded.map(|at| self.ws.bands[at].room).or_else(|| self.outer_column_room(node))
+            unbanded.or_else(|| self.outer_column_room(node))
         } else {
-            None
+            unbanded
         };
         let bounded = |limit: Option<f64>, flows: &[AbsoluteFlow]| match (limit, nested_room) {
-            (Some(limit), Some(room)) if !flows.is_empty() => Some(limit.min(room)),
-            (None, room) if !flows.is_empty() => room,
+            (Some(limit), Some(room)) if unbanded.is_some() || !flows.is_empty() => Some(limit.min(room)),
+            (None, room) if unbanded.is_some() || !flows.is_empty() => room,
             (limit, _) => limit,
         };
         let mut start = 0usize;
@@ -2339,7 +2820,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             shifts.try_reserve(items.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
             shifts.resize(items.len(), 0.0);
         }
-        let flows = Flows { sets: &parallels.sets, starts: &parallels.starts, base: 0, resumes: &parallels.resumes, lift: 0.0 };
+        let flows = Flows { sets: &parallels.sets, starts: &parallels.starts, base: 0, resumes: &parallels.resumes, lift: 0.0, spans: &parallels.spans, rows: &parallels.rows };
         // The absolute boxes broken on their own go to the row of columns they are in, before the spanner after them
         // in the tree (Blink lays one out in the columns of the row its start is in, as many more as it needs beside
         // them: WPT css-break `out-of-flow-in-multicolumn-015`), and take part in balancing it (`AbsoluteFlow`). The
@@ -2392,7 +2873,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             spanner.span_shift = shift;
             let single = spanner.y - shift.1 - content_top;
             // Children of the container in turn with nothing between them: their margins meet, as siblings' do
-            // (Chromium 152, probed: wptfix/probe/span/s2.html: bottom and top margins of 20 and 20 are 20 apart, of 10
+            // (Chromium 152, probed: bottom and top margins of 20 and 20 are 20 apart, of 10
             // and 30 are 30; WPT css-multicol `multicol-span-all-margin-001`).
             let gap = if spanner.parent == NONE {
                 match met {
@@ -2454,10 +2935,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.request_bands(node, &boxes, &items, (&placement, &tops), height, columns)?;
         }
         if !shifts.is_empty() {
+            self.stretch_in_rows(&mut boxes, &mut items, &mut placement, &shifts);
             shift_pieces(&mut items, &mut boxes, &shifts);
         }
         let (per_row, row_pitch, last_row) = (u32::MAX, 0.0, (u32::MAX, 0.0));
-        let placed = Placed { columns, content_top, content_left, per_row, row_pitch, last_row, band: None };
+        let placed = Placed { columns, content_top, content_left, per_row, row_pitch, last_row, band: None, parts: &[] };
         let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &rows, &placed, (&parallels.orders, &mut own_statics))?;
         self.note_own_statics(node, &own_statics)?;
         let baselines = self
@@ -2471,7 +2953,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         // (In an automatic height, as high as its row: `share_row`.) Filled in turn in another container's columns, as
         // high as its own content in them: its absolute boxes are broken in columns as high as the room there, but
-        // make it no higher (Chromium 152, probed: wptfix/probe/oof/a1.html; WPT css-break
+        // make it no higher (Chromium 152, probed; WPT css-break
         // `out-of-flow-in-multicolumn-021`: in columns 100 high, nested ones of no content around an absolute box 400
         // high are 0 high), as they do when not nested.
         let height = match (sequential, definite) {
@@ -2580,7 +3062,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         own_placement.try_reserve(own_items.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         own_placement.resize(own_items.len(), (0, 0));
         let mut own_tops: Vec<Tops> = Vec::new();
-        fill(&own_items, height, &mut own_placement, Some(&mut own_tops)).map_err(|error| self.fail(node, error))?;
+        // In rows that go on in the columns around (`Band`), each row's columns as high as it (`Placed::row_height`: the
+        // first's room, the last's height when given, the outer columns' else): filled again from where that changes,
+        // past the first row, at the last's start and past it.
+        let height_at = |own: u32| placed.row_height(&row, column.saturating_add(own), height).max(crate::text::unit());
+        fill(&own_items, height_at(0), &mut own_placement, Some(&mut own_tops)).map_err(|error| self.fail(node, error))?;
+        if placed.band.is_some() {
+            let per_row = placed.per_row.max(1);
+            let last_start = placed.last_row.0.saturating_mul(per_row);
+            let changes = [per_row, last_start, last_start.saturating_add(per_row)];
+            let mut previous = 0;
+            for change in changes.into_iter().filter(|&change| change > column).map(|change| change - column) {
+                let reached = own_placement.iter().map(|&(_, last)| last).max().unwrap_or(0);
+                if change == previous || reached < change || (height_at(change) - height_at(change - 1)).abs() < 1e-9 {
+                    continue;
+                }
+                previous = change;
+                let lists = (&mut own_items[..], &mut own_placement[..], &mut own_tops);
+                self.refill(node, lists, (change, None), &mut [], |(tail, own, own_tops), _| fill(tail, height_at(change), own, Some(own_tops)))?;
+            }
+        }
         if taken {
             own_items.remove(0);
             own_placement.remove(0);
@@ -2638,6 +3139,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         self.clone_costs(&own_boxes, &mut own_items);
         self.trim_costs((NONE, [0; 2]), content_top, &own_boxes, &own_runs, &[], &mut own_items);
+        self.lead_costs(content_top, &own_boxes, &[], &mut own_items, bound);
         let mut at = laid_box.parent;
         while at != NONE {
             let within = boxes[at as usize];
@@ -2651,9 +3153,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// The room of the columns around a multi-column container nested in another one's: the nearest multi-column
-    /// ancestor's column height, or its definite height in points (its content box's); none when it is not known
-    /// before its columns are (an automatic height: they are as high as their content). The room left there below the
-    /// nested container's start is not counted.
+    /// ancestor's column height, or its definite height in points (its content box's); through ancestors of an
+    /// automatic height filled in turn, whose columns are as high as the room around them, the nearest one's above
+    /// them (Chromium 152, probed: an absolute box 150 high two and three containers
+    /// down columns 100 high is 100 and 50 high in their columns); none when it is not known before its columns are (a
+    /// balanced ancestor of an automatic height balances them with its own content, probed). The room left there
+    /// below the nested container's start is not counted.
     fn outer_column_room(&self, node: u32) -> Option<f64> {
         let mut at = self.source.parent(self.source_of(node));
         for _ in 0..MAX_FLEX_DEPTH {
@@ -2664,7 +3169,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 let style = self.source.style(parent);
                 let Length::Points(height) = style.height else {
-                    return None;
+                    if !multicol.fills_sequentially() || !matches!(style.max_height, Length::Auto) {
+                        return None;
+                    }
+                    at = self.source.parent(parent);
+                    continue;
                 };
                 return Some(match style.box_sizing {
                     BoxSizing::ContentBox => height,
@@ -2705,7 +3214,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (count, per_row, height): (u32, u32, f64),
         balance: bool,
     ) -> Result<(RowPlan, u32, u32, f64), PassError> {
-        let mut plan = RowPlan { first: 0, end: items.len() as u32, tops_start: 0, tops_end: 0, row_top: 0.0, height, delta: 0.0, band: None };
+        let mut plan = RowPlan { first: 0, end: items.len() as u32, tops_start: 0, tops_end: 0, row_top: 0.0, height, delta: 0.0, band: None, parts: 0 };
         if items.is_empty() {
             return Ok((plan, 1, 0, height));
         }
@@ -2715,7 +3224,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut last_height = height;
         if balance {
             // The last row's pieces, from where its first column starts: a piece cut there goes on from that point.
-            let balanced = self.refill(node, (&mut *items, &mut *placement, &mut *tops), (base, None), |(tail, own, own_tops)| {
+            let balanced = self.refill(node, (&mut *items, &mut *placement, &mut *tops), (base, None), &mut [], |(tail, own, own_tops), _| {
                 balanced_height(tail, count, Some(height), own, own_tops)
             })?;
             last_height = balanced.unwrap_or(last_height);
@@ -2728,24 +3237,30 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Shares the pieces from column `base` on out again with `share` (given them from where that column starts in the
     /// single column, a piece cut there going on from that point, and their own placement and tops, numbered from 0),
     /// numbering their columns on from `base`; from piece `pushed` on, from its top, when given. `None` when no piece
-    /// reaches that column.
+    /// reaches that column. With `shifts` (what the fill moved each piece by, `fill_flows`; empty without), `share` is
+    /// given the flows its pieces are counted in (a box's own height whose first piece is before them: at its place) and
+    /// their own shifts, from where the fill had moved the first, written back on top of that.
     fn refill<T>(
         &mut self,
         node: u32,
         (items, placement, tops): (&mut [ColumnItem], &mut [(u32, u32)], &mut Vec<Tops>),
         (base, pushed): (u32, Option<usize>),
-        share: impl FnOnce((&mut [ColumnItem], &mut [(u32, u32)], &mut Vec<Tops>)) -> Result<T, FlexError>,
+        shifts: &mut [f64],
+        share: impl FnOnce((&mut [ColumnItem], &mut [(u32, u32)], &mut Vec<Tops>), (Flows<'static>, Option<&mut [f64]>)) -> Result<T, FlexError>,
     ) -> Result<Option<T>, PassError> {
         let at = pushed.unwrap_or_else(|| placement.partition_point(|&(_, last)| last < base));
         if at >= items.len() {
             return Ok(None);
         }
-        let from = if pushed.is_some() { items[at].top } else { top_of(tops, base) };
-        let cut = items[at].top < from - 1e-9;
+        // (The columns' tops are where the fill moved the pieces to.)
+        let lift = shifts.get(at).copied().unwrap_or(0.0);
+        let from = if pushed.is_some() { items[at].top + lift } else { top_of(tops, base) };
+        let cut = items[at].top + lift < from - 1e-9;
         let mut tail: Vec<ColumnItem> = Vec::new();
         tail.try_reserve(items.len() - at).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         for (index, &item) in items[at..].iter().enumerate() {
             let mut item = item;
+            item.top += lift;
             if index == 0 && cut {
                 item.height = (item.bottom() - from).max(0.0);
                 item.top = from;
@@ -2759,7 +3274,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         own.try_reserve(tail.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         own.resize(tail.len(), (0, 0));
         let mut own_tops = Vec::new();
-        let shared = share((&mut tail[..], &mut own[..], &mut own_tops)).map_err(|error| self.fail(node, error))?;
+        let mut own_shifts: Vec<f64> = Vec::new();
+        if !shifts.is_empty() {
+            own_shifts.try_reserve(tail.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+            own_shifts.resize(tail.len(), 0.0);
+        }
+        let flows = Flows { base: at as u32, ..Flows::default() };
+        let own_moves = (!own_shifts.is_empty()).then_some(&mut own_shifts[..]);
+        let shared = share((&mut tail[..], &mut own[..], &mut own_tops), (flows, own_moves)).map_err(|error| self.fail(node, error))?;
+        let start = at.min(shifts.len());
+        for (shift, own) in shifts[start..].iter_mut().zip(&own_shifts) {
+            *shift = lift + own;
+        }
         for (index, &(first, last)) in own.iter().enumerate() {
             let start = if index == 0 && cut { placement[at].0 } else { base.saturating_add(first) };
             placement[at + index] = (start, base.saturating_add(last));
@@ -2782,28 +3308,32 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// the outer columns, every row but the last full. In an automatic height the last is balanced when `balance`, else
     /// filled in turn and as high as its content when that takes one column; in a definite one, its rows take that
     /// height, the last what the others leave. Its columns are numbered on from row to row, their tops written into
-    /// `tops`. `head`: its block-start border and padding. Returns how many rows (one at least), the last's height, how
-    /// many columns hold content and how high its first row is.
+    /// `tops`, and what the fills move each piece by in `shifts` (empty without: a box's own height, `OWN_HEIGHT`; one
+    /// whose first piece is in a row before its last ends at its place). Balanced in its first row over `absolutes` too
+    /// (not yet in a last row after it). `head`: its block-start border and padding.
+    /// Returns how many rows (one at least), the last's height, how many columns hold content and how high its first
+    /// row is.
     #[allow(clippy::too_many_arguments)]
     fn share_banded(
         &mut self,
         node: u32,
-        (items, placement, tops): (&mut [ColumnItem], &mut [(u32, u32)], &mut Vec<Tops>),
+        (items, placement, tops, shifts): (&mut [ColumnItem], &mut [(u32, u32)], &mut Vec<Tops>, &mut [f64]),
         count: u32,
         band: Band,
         head: f64,
         definite: Option<f64>,
-        balance: bool,
+        (balance, absolutes): (bool, &mut [AbsoluteFlow]),
     ) -> Result<(u32, f64, u32, f64), PassError> {
         let count = count.max(1);
         let (room, height) = (band.room.max(0.0), band.height.max(crate::text::unit()));
         // In a definite height, its rows by that height.
         let rows_of = |definite: f64| if definite <= room + 1e-9 { 1 } else { 1 + ((definite - room) / height - 1e-9).ceil().min(f64::from(MAX_SLICED_COLUMNS)) as u32 };
         let last_of = |definite: f64, rows: u32| if rows == 1 { definite } else { definite - room - f64::from(rows - 2) * height };
-        // How high the content goes in the last column it reaches, from that column's top.
-        let content_end = |items: &[ColumnItem], placement: &[(u32, u32)], tops: &[Tops]| {
+        // How high the content goes in the last column it reaches, from that column's top (where the fills moved it).
+        let content_end = |items: &[ColumnItem], placement: &[(u32, u32)], tops: &[Tops], shifts: &[f64]| {
             let column = placement.last().map_or(0, |&(_, last)| last);
-            let end = items.iter().zip(placement).filter(|&(_, &(_, last))| last == column).map(|(item, _)| item.bottom()).fold(0.0, f64::max);
+            let moved = |index: usize| shifts.get(index).copied().unwrap_or(0.0);
+            let end = (0..items.len()).filter(|&index| placement[index].1 == column).map(|index| items[index].bottom() + moved(index)).fold(0.0, f64::max);
             (end - top_of(tops, column)).max(0.0)
         };
         if items.is_empty() {
@@ -2814,7 +3344,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // outer columns 160 high, its line after a block 100 high in its second column).
         let breaks = definite.is_none_or(|definite| definite > room + 1e-9);
         let first = if breaks { room } else { definite.unwrap_or(room).max(crate::text::unit()) };
-        let (used, _, _) = fill(items, first, placement, Some(&mut *tops)).map_err(|error| self.fail(node, error))?;
+        let moves = (!shifts.is_empty()).then_some(&mut *shifts);
+        let (used, _, _) = fill_flows(items, Flows::default(), first, placement, Some(&mut *tops), moves).map_err(|error| self.fail(node, error))?;
         let filled = |placement: &[(u32, u32)]| placement.iter().map(|&(_, last)| last).max().map_or(0, |last| last + 1);
         // A piece kept whole that overflows a column of its first row starts the next one, as high as the outer
         // columns, when that first row is not at their top: Blink 158 breaks before monolithic content that does not
@@ -2825,12 +3356,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 (0..items.len()).find(|&index| {
                     let (first, _) = placement[index];
                     let item = &items[index];
-                    first < count && !item.sliceable && item.bottom() - top_of(&tops[..], first) > room + 1e-9
+                    let bottom = item.bottom() + shifts.get(index).copied().unwrap_or(0.0);
+                    first < count && !item.sliceable && bottom - top_of(&tops[..], first) > room + 1e-9
                 })
             })
             .flatten();
         // Its first piece among them: the break goes before the container, which starts at the next outer column's top
-        // (Chromium 152, probed: wptfix/probe/nest/n2.html, with a block-start border or padding too; WPT css-multicol
+        // (Chromium 152, probed: with a block-start border or padding too; WPT css-multicol
         // `multicol-nested-008`: a block 100 high with `break-inside: avoid` 60 down outer columns 160 high is in the
         // second, `-012`: a line 32 high, 8 down). Once: the room is then the whole column's.
         if let Some(index) = pushed
@@ -2839,7 +3371,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         {
             tops.clear();
             let band = Band { room: height - head.max(0.0), ..band };
-            return self.share_banded(node, (items, placement, tops), count, band, head, definite, balance);
+            return self.share_banded(node, (items, placement, tops, shifts), count, band, head, definite, (balance, absolutes));
         }
         if let Some(definite) = definite {
             // Its rows in its height: the first `room` high, the next ones as high as the outer columns, the last what
@@ -2848,13 +3380,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let last = last_of(definite, rows);
             if rows > 1 {
                 let middle = rows - 2;
-                self.refill(node, (&mut *items, &mut *placement, &mut *tops), (count, pushed), |(tail, own, own_tops)| {
-                    fill(tail, if middle == 0 { last } else { height }, own, Some(own_tops))
+                self.refill(node, (&mut *items, &mut *placement, &mut *tops), (count, pushed), shifts, |(tail, own, own_tops), (flows, moves)| {
+                    fill_flows(tail, flows, if middle == 0 { last } else { height }, own, Some(own_tops), moves)
                 })?;
                 if middle > 0 {
                     let base = count.saturating_mul(rows - 1);
                     let lists = (&mut *items, &mut *placement, &mut *tops);
-                    self.refill(node, lists, (base, None), |(tail, own, own_tops)| fill(tail, last.max(crate::text::unit()), own, Some(own_tops)))?;
+                    self.refill(node, lists, (base, None), shifts, |(tail, own, own_tops), (flows, moves)| {
+                        fill_flows(tail, flows, last.max(crate::text::unit()), own, Some(own_tops), moves)
+                    })?;
                 }
             }
             return Ok((rows, last, filled(&placement[..]), room));
@@ -2862,32 +3396,364 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if used <= count && pushed.is_none() {
             // In its first row: balanced, or as high as its content in one column, the room in more.
             let last = if balance {
-                balanced_height(&items[..], count, Some(room), &mut placement[..], &mut *tops).map_err(|error| self.fail(node, error))?
+                let moves = (!shifts.is_empty()).then_some(&mut *shifts);
+                balanced_height_flows(&items[..], Flows::default(), count, Some(room), &mut placement[..], &mut *tops, moves, absolutes)
+                    .map_err(|error| self.fail(node, error))?
             } else if used <= 1 {
-                content_end(&items[..], &placement[..], &tops[..]).min(room)
+                content_end(&items[..], &placement[..], &tops[..], shifts).min(room)
             } else {
                 room
             };
             return Ok((1, last, filled(&placement[..]), room));
         }
         // The rows after its first, every one full but the last.
-        let shared = self.refill(node, (&mut *items, &mut *placement, &mut *tops), (count, pushed), |(tail, own, own_tops)| {
-            let (used, _, _) = fill(tail, height, own, Some(&mut *own_tops))?;
+        let shared = self.refill(node, (&mut *items, &mut *placement, &mut *tops), (count, pushed), shifts, |(tail, own, own_tops), (flows, moves)| {
+            let (used, _, _) = fill_flows(tail, flows, height, own, Some(&mut *own_tops), moves)?;
             Ok(used.div_ceil(count).max(1))
         })?;
         let rows = 1 + shared.unwrap_or(1);
         let base = count.saturating_mul(rows - 1);
         let last = if balance {
-            let balanced = self.refill(node, (&mut *items, &mut *placement, &mut *tops), (base, None), |(tail, own, own_tops)| {
-                balanced_height(tail, count, Some(height), own, own_tops)
+            let balanced = self.refill(node, (&mut *items, &mut *placement, &mut *tops), (base, None), shifts, |(tail, own, own_tops), (flows, moves)| {
+                balanced_height_flows(tail, flows, count, Some(height), own, own_tops, moves, &mut [])
             })?;
             balanced.unwrap_or(height)
         } else if filled(&placement[..]) <= base + 1 {
-            content_end(&items[..], &placement[..], &tops[..]).min(height)
+            content_end(&items[..], &placement[..], &tops[..], shifts).min(height)
         } else {
             height
         };
         Ok((rows, last, filled(&placement[..]), room))
+    }
+
+    /// Shares the pieces of a container whose rows of columns wrap (`column-height`, `column-wrap: wrap`) out around its
+    /// spanners (Edge 159, probed on 688 cases; WPT css-gaps `multicol-gap-decorations-002`): the rows are tracks `height`
+    /// high, `pitch` apart. A row before a spanner is balanced; the spanner is below it when it fits what its track has
+    /// left, else at the start of the next one, whole; the columns after it go on in what its track then has left, and in
+    /// the tracks after. Returns a row for the pieces before each spanner and after the last, with how many columns hold
+    /// content in it, how many tracks there are, the most columns that hold content and how far down the last track it ends.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn share_wrapped_spans(
+        &mut self,
+        node: u32,
+        (boxes, items, placement, tops): (&mut [ColumnBox], &mut [ColumnItem], &mut [(u32, u32)], &mut Vec<Tops>),
+        breaks: &[(u32, u32)],
+        count: u32,
+        (height, pitch): (f64, f64),
+        (content_top, available, definite): (f64, f64, Option<f64>),
+        balance: bool,
+    ) -> Result<(Vec<(RowPlan, u32)>, u32, u32, f64), PassError> {
+        let mut rows: Vec<(RowPlan, u32)> = Vec::new();
+        rows.try_reserve(breaks.len() + 1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+        // The track the next row or spanner starts in, how far down it, and where its content starts in the single column.
+        let (mut track, mut used, mut flow_top) = (0u32, 0.0f64, 0.0);
+        let (mut start, mut filled) = (0usize, 0u32);
+        // The spanner before, as `share_columns`'s.
+        let (mut after, mut previous): (Option<(usize, f64, f64)>, Option<(usize, f64)>) = (None, None);
+        for segment in 0..=breaks.len() {
+            let end = breaks.get(segment).map_or(items.len(), |&(at, _)| at as usize);
+            if let Some(own) = after.take()
+                && start < end
+                && let Some(top) = self.row_after_spanner(boxes, items, own, start)
+            {
+                flow_top = top;
+            }
+            if start < end && height - used < crate::text::unit() {
+                (track, used) = (track + 1, 0.0);
+            }
+            let room = (height - used).max(0.0);
+            for item in &mut items[start..end] {
+                item.top -= flow_top;
+            }
+            let content = items[start..end].iter().map(ColumnItem::bottom).fold(0.0, f64::max);
+            let mut own_tops: Vec<Tops> = Vec::new();
+            let (own_rows, last, own_filled, own_room) = if start < end {
+                let band = Band { outer: NONE, node, room, height, pitch: 0.0, rows: 0, last: 0.0, pushed: false };
+                let lists = (&mut items[start..end], &mut placement[start..end], &mut own_tops, &mut [][..]);
+                self.share_banded(node, lists, count, band, 0.0, None, (balance || segment < breaks.len(), &mut []))?
+            } else {
+                (1, 0.0, 0, room)
+            };
+            // (Its first piece did not fit that room.)
+            if own_room > room + 1e-9 {
+                (track, used) = (track + 1, 0.0);
+            }
+            let tops_start = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+            tops.try_reserve(own_tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+            tops.extend_from_slice(&own_tops);
+            let tops_end = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+            let own = SegmentBand { outer: track, per_row: count, first: own_room, last: (own_rows - 1, last) };
+            let plan = RowPlan { first: start as u32, end: end as u32, tops_start, tops_end, row_top: used, height, delta: used - flow_top, band: Some(own), parts: 0 };
+            rows.push((plan, own_filled));
+            filled = filled.max(own_filled.min(count));
+            (track, used) = if own_rows == 1 { (track, used + last) } else { (track + own_rows - 1, last) };
+            let Some(&(_, spanner)) = breaks.get(segment) else {
+                break;
+            };
+            let index = spanner as usize;
+            let laid = self.ws.records[boxes[index].record as usize];
+            let shift = self.style(laid.node).relative_offset(Some(available), definite);
+            let met = previous.filter(|&(before, _)| boxes[before].end as usize == index && start == end).map(|(_, margin)| margin);
+            let spanner = &mut boxes[index];
+            spanner.span_shift = shift;
+            let single = spanner.y - shift.1 - content_top;
+            let top = laid.margins.top;
+            let gap = match met {
+                _ if spanner.parent != NONE => (single - flow_top - content).max(0.0),
+                Some(margin) => margin.max(top).max(0.0) + margin.min(top).min(0.0) - margin,
+                None => top,
+            };
+            if used > 0.0 && used + gap + laid.height > height + 1e-9 {
+                (track, used) = (track + 1, 0.0);
+            } else {
+                used += gap;
+            }
+            spanner.span_top = f64::from(track) * pitch + used;
+            previous = (spanner.parent == NONE).then_some((index, laid.margins.bottom));
+            after = Some((index, single + laid.height, laid.margins.bottom));
+            used += laid.height + laid.margins.bottom;
+            // (Taller than its track: the next row goes on in the one it ends in.)
+            if used > height + 1e-9 && pitch > 0.0 {
+                let over = ((used - 1e-9) / pitch).floor().min(f64::from(u32::MAX - track - 1));
+                (track, used) = (track + over as u32, used - over * pitch);
+            }
+            flow_top = single + laid.height + laid.margins.bottom;
+            start = end;
+        }
+        Ok((rows, track + 1, filled, used))
+    }
+
+    /// Shares the pieces of a container nested in another's columns out in rows `high` high, `gap` apart (`column-height`),
+    /// which go on in those columns (`Band`; Edge 159, probed on 540 cases; WPT css-gaps
+    /// `multicol-gap-decorations-fragmentation-004`): a row the outer column's end cuts goes on in the next one with what is
+    /// left of its height, its columns filled part by part; a later row that does not fit under the one before starts there whole. The part its content
+    /// ends in is balanced when `balance`; its row takes the rest of its height there all the same, and in the outer columns after when
+    /// the container is `closed` by a border or padding. `head`: its block-start border and padding.
+    fn share_banded_rows(
+        &mut self,
+        node: u32,
+        (boxes, items, placement, tops, shifts): (&[ColumnBox], &mut [ColumnItem], &mut [(u32, u32)], &mut Vec<Tops>, &mut [f64]),
+        (breaks, flows): (&[(u32, u32)], Flows<'_>),
+        count: u32,
+        band: Band,
+        (high, gap): (f64, f64),
+        (head, closed, definite): (f64, bool, Option<f64>),
+        balance: bool,
+    ) -> Result<BandedRows, PassError> {
+        let unit = crate::text::unit();
+        let height = band.height.max(unit);
+        let mut room = band.room.max(0.0);
+        // (Its first piece does not fit its first part: it starts in the next outer column, as in `share_banded`.)
+        if let Some(first) = items[..breaks.first().map_or(items.len(), |&(at, _)| at as usize)].iter().find(|item| item.height > 1e-9)
+            && !first.sliceable
+            && first.height > room.min(high) + 1e-9
+            && room < high.min(height - head) - 1e-9
+        {
+            room = height - head.max(0.0);
+        }
+        let room_of = |outer: u32| if outer == 0 { room } else { height };
+        let mut parts: Vec<RowPart> = Vec::new();
+        let (mut outer, mut used, mut left) = (0u32, 0.0f64, high);
+        // The next row, below its gap; whole in the next outer column when it does not fit under this one.
+        let next_row = |outer: u32, used: f64| if used + gap + high > room_of(outer) + 1e-9 { (outer + 1, 0.0) } else { (outer, used + gap) };
+        let mut rows: Vec<RowPlan> = Vec::new();
+        rows.try_reserve(2 * breaks.len() + 1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+        let (mut start, mut flow_top, mut filled) = (0usize, 0.0f64, 0u32);
+        // The spanner before, as `share_columns`'s.
+        let (mut after, mut previous): (Option<(usize, f64, f64)>, Option<(usize, f64)>) = (None, None);
+        let mut own: Vec<ColumnItem> = Vec::new();
+        let mut own_placement: Vec<(u32, u32)> = Vec::new();
+        let mut own_tops: Vec<Tops> = Vec::new();
+        for segment in 0..=breaks.len() {
+        let stop = breaks.get(segment).map_or(items.len(), |&(at, _)| at as usize);
+        if let Some(own) = after.take()
+            && start < stop
+            && let Some(top) = self.row_after_spanner(boxes, items, own, start)
+        {
+            flow_top = top;
+        }
+        for item in &mut items[start..stop] {
+            item.top -= flow_top;
+        }
+        // The next piece, where its part starts in the single column, and whether it goes on from the part before.
+        let (mut at, mut from, mut cut) = (start, 0.0f64, false);
+        let own_parts = parts.len();
+        let tops_start = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+        // (A row the spanner before it ended: the next, cut where the outer column ends when it does not fit there.)
+        if start < stop && left < unit {
+            left = high;
+            (outer, used) = if used + gap > room_of(outer) - unit { (outer + 1, 0.0) } else { (outer, used + gap) };
+        }
+        while at < stop {
+            if room_of(outer) - used < unit {
+                (outer, used) = (outer + 1, 0.0);
+            }
+            let part = left.min(room_of(outer) - used);
+            let base = ((parts.len() - own_parts) as u32).saturating_mul(count);
+            // (Past the most parts: the rest in columns beside the last.)
+            let ends = parts.len() as u32 + 1 >= MAX_SLICED_COLUMNS / count.max(1);
+            // The pieces that may be in it: those above where its columns end when full, more when some overflow.
+            let mut window = 8usize;
+            let end = from + f64::from(count) * part;
+            loop {
+                let last = at.saturating_add(window).min(stop);
+                own.clear();
+                own.try_reserve(last - at).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+                for (index, &item) in items[at..last].iter().enumerate() {
+                    let mut item = item;
+                    if index == 0 && cut {
+                        (item.height, item.top, item.head) = ((item.bottom() - from).max(0.0), from, 0.0);
+                        item.flags &= !BEFORE;
+                    }
+                    item.top -= from;
+                    own.push(item);
+                }
+                own_placement.clear();
+                own_placement.try_reserve(own.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+                own_placement.resize(own.len(), (0, 0));
+                if last == stop || items[last - 1].top >= end {
+                    fill(&own, part, &mut own_placement, Some(&mut own_tops)).map_err(|error| self.fail(node, error))?;
+                    if last == stop || own_placement.last().is_some_and(|&(first, _)| first >= count) {
+                        break;
+                    }
+                }
+                window = window.saturating_mul(2);
+            }
+            // A piece kept whole that does not fit what an outer column's end leaves of a row goes on after it.
+            let pushed = (part < high - 1e-9 && !(used <= 0.0 && outer > 0))
+                .then(|| {
+                    (0..own.len()).find(|&index| {
+                        let (first, _) = own_placement[index];
+                        first < count && !own[index].sliceable && own[index].bottom() - top_of(&own_tops, first) > part + 1e-9
+                    })
+                })
+                .flatten();
+            let next = pushed.or_else(|| own_placement.iter().position(|&(_, last)| last >= count)).filter(|_| !ends);
+            let mut reached = part;
+            if next.is_none() && (balance || segment < breaks.len()) && !ends {
+                reached = balanced_height(&mut own[..], count, Some(part), &mut own_placement[..], &mut own_tops).map_err(|error| self.fail(node, error))?;
+            }
+            // Its pieces' columns and those columns' tops, numbered on from the parts before.
+            let held = next.map_or(own.len(), |next| if pushed.is_none() && own_placement[next].0 < count { next + 1 } else { next });
+            let most = if ends { u32::MAX } else { count - 1 };
+            for (index, &(first, last)) in own_placement[..held].iter().enumerate() {
+                let start = if index == 0 && cut { placement[at].0 } else { base.saturating_add(first) };
+                placement[at + index] = (start, base.saturating_add(last.min(most)));
+                filled = filled.max(last.min(most).saturating_add(1));
+            }
+            tops.try_reserve(own_tops.len() + 1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+            tops.push(Tops { column: base, top: from, step: 0.0 });
+            tops.extend(own_tops.iter().filter(|segment| segment.column <= most).map(|segment| Tops {
+                column: base.saturating_add(segment.column),
+                top: from + segment.top,
+                step: segment.step,
+            }));
+            parts.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+            parts.push(RowPart { outer, top: used, height: part });
+            let Some(next) = next else {
+                // Its content's end: a spanner goes on from there, what is left of the row is taken after the last.
+                if let Some(last) = parts.last_mut() {
+                    last.height = reached;
+                }
+                if segment < breaks.len() {
+                    (used, left) = (used + reached, left - reached);
+                }
+                break;
+            };
+            (used, left) = (used + part, left - part);
+            if pushed.is_some() {
+                (from, cut) = (from + own[next].top, next == 0 && cut);
+            } else {
+                (from, cut) = (from + top_of(&own_tops, count), own_placement[next].0 < count || next == 0 && cut);
+            }
+            at += next;
+            if left < unit {
+                left = high;
+                (outer, used) = next_row(outer, used);
+            }
+        }
+        if start < stop {
+            let tops_end = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+            rows.push(RowPlan { first: start as u32, end: stop as u32, tops_start, tops_end, row_top: 0.0, height: high, delta: -flow_top, band: None, parts: own_parts as u32 });
+        } else {
+            // (No column of its own: its rows are where the spanners put them.)
+            let own = SegmentBand { outer, per_row: count, first: 0.0, last: (0, 0.0) };
+            rows.push(RowPlan { first: start as u32, end: stop as u32, tops_start, tops_end: tops_start, row_top: used, height: high, delta: used - flow_top, band: Some(own), parts: 0 });
+        }
+        let Some(&(_, spanner)) = breaks.get(segment) else {
+            break;
+        };
+        // The spanner: in what its row has left when it fits there, else in the next row; cut where an outer column ends.
+        let index = spanner as usize;
+        let laid_box = boxes[index];
+        let laid = self.ws.records[laid_box.record as usize];
+        let range = stop..(laid_box.last as usize).clamp(stop, items.len());
+        let single = laid_box.y - head;
+        let gap_above = match previous.filter(|&(before, _)| boxes[before].end as usize == index && start == stop) {
+            Some((_, margin)) => margin.max(laid.margins.top).max(0.0) + margin.min(laid.margins.top).min(0.0) - margin,
+            None => laid.margins.top,
+        };
+        // (One whose row ends with the outer column is cut there instead, and what goes on starts a row at the next's top.)
+        let mut starts_row = None;
+        if left < high && gap_above + laid.height > left + 1e-9 {
+            if used + left < room_of(outer) - 1e-9 {
+                (outer, used) = next_row(outer, used + left);
+                left = high;
+            } else {
+                starts_row = Some(outer);
+                (used, left) = (used + gap_above, left - gap_above);
+            }
+        } else {
+            (used, left) = ((used + gap_above).max(0.0), left - gap_above);
+        }
+        if room_of(outer) - used < unit {
+            (outer, used) = (outer + 1, 0.0);
+        }
+        for item in &mut items[range.clone()] {
+            item.flags &= !(multicol_flags::BREAK_BEFORE | multicol_flags::BREAK_AFTER);
+        }
+        let lists = (&mut *items, &mut *placement, &mut *tops, &mut *shifts);
+        let plan;
+        (plan, outer, used) = self.share_band_spanner(node, lists, (laid.height, single, range.clone()), flows, height, (outer, used, room_of(outer) - used))?;
+        rows.push(plan);
+        left = match starts_row {
+            Some(before) if outer > before => high - used - laid.margins.bottom,
+            _ => left - laid.height - laid.margins.bottom,
+        }
+        .max(0.0);
+        used += laid.margins.bottom;
+        previous = Some((index, laid.margins.bottom));
+        after = Some((index, single + laid.height, laid.margins.bottom));
+        flow_top = single + laid.height + laid.margins.bottom;
+        start = range.end;
+        }
+        // Closed after that height, its content all in its first part: nothing breaks in it, so it starts in the next outer
+        // column.
+        if closed && breaks.is_empty() && parts.len() == 1 && outer == 0 && left > room - used + unit && room < height - head.max(0.0) - 1e-9 {
+            tops.clear();
+            let band = Band { room: height - head.max(0.0), ..band };
+            return self.share_banded_rows(node, (boxes, items, placement, tops, shifts), (breaks, flows), count, band, (high, gap), (head, closed, definite), balance);
+        }
+        // What is left of its last row's height: up to the outer column's end, past it when a block-end border or padding
+        // comes after it.
+        let part = left.min((room_of(outer) - used).max(0.0));
+        (used, left) = (used + part, left - part);
+        if closed && left >= unit {
+            // (The outer columns after are each `height` high: counted, for a page may ask for a row of millions of them.)
+            let whole = (left / height).floor();
+            let rest = left - whole * height;
+            let (more, last) = if rest >= unit { (whole + 1.0, rest) } else { (whole, height) };
+            (outer, used) = (outer.saturating_add(more.min(f64::from(MAX_SLICED_COLUMNS)) as u32), last);
+        }
+        let (outers, last) = match definite {
+            Some(definite) if definite <= room + 1e-9 => (1, definite),
+            Some(definite) => {
+                let rows = 1 + ((definite - room) / height - 1e-9).ceil().clamp(1.0, f64::from(MAX_SLICED_COLUMNS)) as u32;
+                (rows, definite - room - f64::from(rows - 2) * height)
+            }
+            None => (outer + 1, used),
+        };
+        Ok(BandedRows { rows, parts, outers, last, room, filled })
     }
 
     /// Whether a multi-column container's pieces with its spanners' (`Pass::span_pieces`) may go on in rows in the
@@ -2960,10 +3826,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let at_start = outer == 0 && used <= 0.0;
             let (own_rows, last, own_filled, own_room) = if start < end {
                 let own = Band { room, ..band };
-                let lists = (&mut items[start..end], &mut placement[start..end], &mut own_tops);
+                let lists = (&mut items[start..end], &mut placement[start..end], &mut own_tops, &mut [][..]);
                 // (Only the last row is filled in turn: `share_columns`.)
                 let balance = balance || segment < breaks.len();
-                self.share_banded(node, lists, count, own, if at_start { content_top } else { 0.0 }, None, balance)?
+                self.share_banded(node, lists, count, own, if at_start { content_top } else { 0.0 }, None, (balance, &mut []))?
             } else {
                 (1, 0.0, 0, room)
             };
@@ -2981,7 +3847,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let tops_end = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
             let own = SegmentBand { outer, per_row: count, first: own_room, last: (own_rows - 1, last) };
             let delta = used - flow_top;
-            rows.push(RowPlan { first: start as u32, end: end as u32, tops_start, tops_end, row_top: used, height, delta, band: Some(own) });
+            rows.push(RowPlan { first: start as u32, end: end as u32, tops_start, tops_end, row_top: used, height, delta, band: Some(own), parts: 0 });
             filled = filled.max(own_filled);
             (outer, used) = if own_rows == 1 { (outer, used + last) } else { (outer + own_rows - 1, last) };
             let Some(&(_, spanner)) = breaks.get(segment) else {
@@ -3013,56 +3879,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 items[range.start].flags &= !multicol_flags::BREAK_BEFORE;
                 items[range.end - 1].flags &= !multicol_flags::BREAK_AFTER;
             }
-            // Its pieces in columns as high as the outer columns, from as far above its top as leaves the room there in
-            // the first.
-            let left = (room_of(outer, first) - used).max(0.0);
-            let lead = height - left;
-            let own_flow = single - lead;
-            for item in &mut items[range.clone()] {
-                item.top -= own_flow;
-            }
-            let mut own_tops: Vec<Tops> = Vec::new();
-            if !range.is_empty() {
-                let own_flows = Flows { lift: own_flow, ..flows.within(range.clone()) };
-                let own_shifts = (!shifts.is_empty()).then(|| &mut shifts[range.clone()]);
-                fill_flows(&items[range.clone()], own_flows, height, &mut placement[range.clone()], Some(&mut own_tops), own_shifts)
-                    .map_err(|error| self.fail(node, error))?;
-            }
-            // Its end: its block size from its top, moved on with its last piece when that ends it (its own block size
-            // consumed past breaks: `OWN_HEIGHT`); then the column it is in and how far down.
-            let mut own_end = lead + laid.height;
-            if let Some(last) = range.end.checked_sub(1).filter(|&last| last >= range.start)
-                && (items[last].bottom() - own_end).abs() < 1e-6
+            // One that avoids breaks inside it, or whose first piece is kept whole, and does not fit the room left below
+            // what is before it: in the next outer column, as a block in columns would be (Chromium 152, probed:
+            // one 30 high, one 130 high and one around a block 30 high that avoids breaks,
+            // each 20 above an outer column's end; one 20 high stays, and one whose first line fits there).
+            let room_left = room_of(outer, first) - used;
+            let avoids = self.break_flags(laid.node) & multicol_flags::AVOID_BREAK_INSIDE != 0;
+            if used > 0.0
+                && let Some(piece) = items.get(range.start).filter(|_| !range.is_empty())
+                && (avoids && laid.height > room_left + 1e-9 || !piece.sliceable && piece.bottom() - single > room_left + 1e-9)
             {
-                own_end += shifts.get(last).copied().unwrap_or(0.0);
+                (outer, used) = (outer + 1, 0.0);
             }
-            let columns = placement[range.clone()].iter().map(|&(_, last)| last).max().unwrap_or(0);
-            let (mut low, mut high) = (0u32, columns);
-            while low < high {
-                let middle = low + (high - low).div_ceil(2);
-                if top_of(&own_tops, middle) < own_end - 1e-9 {
-                    low = middle;
-                } else {
-                    high = middle - 1;
-                }
-            }
-            // How high its content is in its last column, from that column's top (its first's: `lead` above its room).
-            let shift_of = |index: usize| shifts.get(index).copied().unwrap_or(0.0);
-            let bottom = range
-                .clone()
-                .filter(|&index| placement[index].1 == columns)
-                .map(|index| items[index].bottom() + shift_of(index))
-                .fold(own_end.min(top_of(&own_tops, columns) + height), f64::max);
-            let last = (bottom - top_of(&own_tops, columns)).max(0.0);
-            let tops_start = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
-            tops.try_reserve(own_tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
-            tops.extend_from_slice(&own_tops);
-            let tops_end = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
-            let row_top = used - lead;
-            let own = SegmentBand { outer, per_row: 1, first: height, last: (columns, last) };
-            let (first_row, end_row) = (range.start as u32, range.end as u32);
-            rows.push(RowPlan { first: first_row, end: end_row, tops_start, tops_end, row_top, height, delta: row_top - own_flow, band: Some(own) });
-            (outer, used) = if low == 0 { (outer, used + own_end - lead) } else { (outer + low, own_end - top_of(&own_tops, low)) };
+            let left = (room_of(outer, first) - used).max(0.0);
+            let lists = (&mut *items, &mut *placement, &mut *tops, &mut *shifts);
+            let plan;
+            (plan, outer, used) = self.share_band_spanner(node, lists, (laid.height, single, range.clone()), flows, height, (outer, used, left))?;
+            rows.push(plan);
             used += laid.margins.bottom;
             // (Not before a row of the container's columns, which starts its columns anyway: probe span/s8.html J.)
             let next = breaks.get(segment + 1).map_or(items.len(), |&(at, _)| at as usize);
@@ -3077,6 +3910,70 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // (Where it ends: at most the end of its last outer column.)
         let last = used.clamp(0.0, room_of(outer, first));
         Ok((rows, outer + 1, last, filled, first))
+    }
+
+    /// Shares the pieces `range` of a spanner `laid_height` high, its top at `single` in the single column, out in one column of
+    /// the content box's width in each outer column, `height` high, from `used` down the outer column `outer`, which has `left`
+    /// there: its row, and the outer column it ends in and how far down (`Pass::share_banded_spans`).
+    #[allow(clippy::type_complexity)]
+    fn share_band_spanner(
+        &mut self,
+        node: u32,
+        (items, placement, tops, shifts): (&mut [ColumnItem], &mut [(u32, u32)], &mut Vec<Tops>, &mut [f64]),
+        (laid_height, single, range): (f64, f64, std::ops::Range<usize>),
+        flows: Flows<'_>,
+        height: f64,
+        (outer, used, left): (u32, f64, f64),
+    ) -> Result<(RowPlan, u32, f64), PassError> {
+        // Its pieces in columns as high as the outer columns, from as far above its top as leaves the room there in
+        // the first.
+        let lead = height - left;
+        let own_flow = single - lead;
+        for item in &mut items[range.clone()] {
+            item.top -= own_flow;
+        }
+        let mut own_tops: Vec<Tops> = Vec::new();
+        if !range.is_empty() {
+            let own_flows = Flows { lift: own_flow, ..flows.within(range.clone()) };
+            let own_shifts = (!shifts.is_empty()).then(|| &mut shifts[range.clone()]);
+            fill_flows(&items[range.clone()], own_flows, height, &mut placement[range.clone()], Some(&mut own_tops), own_shifts)
+                .map_err(|error| self.fail(node, error))?;
+        }
+        // Its end: its block size from its top, moved on with its last piece when that ends it (its own block size
+        // consumed past breaks: `OWN_HEIGHT`); then the column it is in and how far down.
+        let mut own_end = lead + laid_height;
+        if let Some(last) = range.end.checked_sub(1).filter(|&last| last >= range.start)
+            && (items[last].bottom() - own_end).abs() < 1e-6
+        {
+            own_end += shifts.get(last).copied().unwrap_or(0.0);
+        }
+        let columns = placement[range.clone()].iter().map(|&(_, last)| last).max().unwrap_or(0);
+        let (mut low, mut high) = (0u32, columns);
+        while low < high {
+            let middle = low + (high - low).div_ceil(2);
+            if top_of(&own_tops, middle) < own_end - 1e-9 {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        // How high its content is in its last column, from that column's top (its first's: `lead` above its room).
+        let shift_of = |index: usize| shifts.get(index).copied().unwrap_or(0.0);
+        let bottom = range
+            .clone()
+            .filter(|&index| placement[index].1 == columns)
+            .map(|index| items[index].bottom() + shift_of(index))
+            .fold(own_end.min(top_of(&own_tops, columns) + height), f64::max);
+        let last = (bottom - top_of(&own_tops, columns)).max(0.0);
+        let tops_start = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+        tops.try_reserve(own_tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+        tops.extend_from_slice(&own_tops);
+        let tops_end = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+        let row_top = used - lead;
+        let own = SegmentBand { outer, per_row: 1, first: height, last: (columns, last) };
+        let (first_row, end_row) = (range.start as u32, range.end as u32);
+        let plan = RowPlan { first: first_row, end: end_row, tops_start, tops_end, row_top, height, delta: row_top - own_flow, band: Some(own), parts: 0 };
+        Ok(if low == 0 { (plan, outer, used + own_end - lead) } else { (plan, outer + low, own_end - top_of(&own_tops, low)) })
     }
 
     /// Shares the pieces `range` of a row out between its columns (`row`: its top from the content box's top, where
@@ -3103,6 +4000,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             height: 0.0,
             delta: row_top - flow_top,
             band: None,
+            parts: 0,
         };
         if range.is_empty() {
             return Ok((plan, 0));
@@ -3157,7 +4055,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         plan.tops_end = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         // Placement only grows, but back after an overflow (`Filling::resume_at`): the last item's last column is the
         // last column.
-        let last = if flows.resumes.is_empty() { placement.last().map(|&(_, last)| last) } else { placement.iter().map(|&(_, last)| last).max() };
+        let last = placement.iter().map(|&(_, last)| last).max();
         let filled = last.map_or(0, |last| last.saturating_add(1));
         Ok((plan, u16::try_from(filled).unwrap_or(u16::MAX)))
     }
@@ -3282,9 +4180,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         lowest
     }
 
+    /// Whether a multi-column container's content took more columns than it has (overflow columns: its columns as
+    /// high as the room left in the ones around it, for the absolute boxes they break, `nested_room`, or forced
+    /// breaks): nested in columns, that content goes on in rows in them (`Band`), as Chromium 152 lays it out (probed;
+    /// WPT css-break `out-of-flow-in-multicolumn-037`: nested columns around blocks 400
+    /// high, a fixed box in a translated one among them, are in four outer columns).
+    fn overflows_columns(&self, laid: &BoxRecord) -> bool {
+        let Some(multicol) = self.multicol_of(laid.node) else {
+            return false;
+        };
+        let style = self.own_style(laid.node);
+        let available = laid.width - style.border.horizontal() - laid.padding.left - laid.padding.right;
+        u32::from(laid.columns) > columns_for(&multicol, style, available).count
+    }
+
     /// How far below a multi-column container's border-box top the absolute boxes broken in its columns reach, as they
     /// were (`Pass::share_absolutes`: each the union of its fragments): those its content lays out, not its own (which
-    /// Chromium 152 breaks in the columns around: wptfix/probe/oof/a2.html; not yet here). Walked down to
+    /// the columns around break: `collect_pieces`). Walked down to
     /// `SPANNER_OVERFLOW_WALK` boxes, past which what is below them is not looked at.
     fn absolute_overflow(&self, laid: &BoxRecord) -> f64 {
         if laid.child_count == 0 || self.multicol_of(laid.node).is_none() {
@@ -3325,7 +4237,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// `break-before: column`, or after a spanner with `break-after: column`. Chromium 152 goes on in the next outer
     /// column there (WPT css-multicol `spanner-fragmentation-010`: a spanner with `break-before: column` after a block,
     /// in nested columns that fit the outer one), but not for a `break-after` before the container's own columns, whose
-    /// row starts its columns anyway (probed 2026-12-23: wptfix/probe/span/s8.html; WPT `spanner-fragmentation-012`).
+    /// row starts its columns anyway (probed 2026-12-23 with forced breaks around the
+    /// spanners of nested columns; WPT `spanner-fragmentation-012`).
     fn spanner_breaks(&self, laid: &BoxRecord) -> impl Iterator<Item = f64> + '_ {
         let multicol = laid.child_count > 0 && self.multicol_of(laid.node).is_some();
         let children = if multicol { &self.ws.record_children[laid.children as usize..][..laid.child_count as usize] } else { &[][..] };
@@ -3349,7 +4262,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// container's writing mode, `Pass::columns_mode`: a vertical one's in its frame as a horizontal one's), with no
     /// formatting context of its own (`overflow: clip` makes none and is split: Blink 158's `LayoutBox::IsMonolithic`,
     /// core/layout/layout_box.cc, keeps whole only `HasUnsplittableScrollingOverflow`, a scroll container), not to be
-    /// kept whole (`break-inside: avoid`, an outline or a transformation other than a translation),
+    /// kept whole (`break-inside: avoid`, a transformation other than a translation),
     /// not measured, replaced, size-contained or a multi-column container.
     /// `flow_root`: a `flow-root` too (a fieldset), which the columns split as a block (Blink 158 fragments any block
     /// flow that is not monolithic), and a single-line column flex container, whose items stack as blocks do (Blink
@@ -3393,6 +4306,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // (Size containment makes it monolithic: Blink 158's `LayoutBox::IsMonolithic`; WPT css-break
             // `flexbox/monolithic-overflow-001`.)
             && style.contain & crate::flex::contain::BLOCK_SIZE == 0
+            // (A fieldset's legend, its anonymous box without a baseline: monolithic, WPT css-break `fieldset-004`.)
+            && !(style.anonymous && style.contain & crate::flex::contain::NO_BASELINE != 0)
             && !self.is_measured(node)
             && !self.source.is_replaced(source)
             && !self.source.unbreakable(source)
@@ -3401,7 +4316,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// Where the row of columns after a spanner starts in the single column (`flow_top`) for its first content to keep
     /// its top margin, which the single column made meet the spanner's bottom margin and Blink's rows do not (Chromium
-    /// 152, probed: wptfix/probe/span/s2.html: a block with a top margin of 20 after a spanner with a bottom margin of
+    /// 152, probed: a block with a top margin of 20 after a spanner with a bottom margin of
     /// 20 is 40 below it, in a block too; WPT css-multicol `multicol-span-all-margin-bottom-001`). `after`: the
     /// spanner's box, its bottom in the single column and its bottom margin; `first`: the row's first piece. None
     /// where the single column did not put that piece where those margins meet.
@@ -3444,7 +4359,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             };
             let laid = self.ws.records[laid_box.record as usize];
-            let down = items[item].top - top_of(tops, start);
+            let down = items[item].top + items[item].lead - top_of(tops, start);
             let room = height - down - self.head_of(&laid);
             // (Not cut, but what overflows a spanner in it past the column's end goes on in the next ones: WPT
             // css-multicol `spanner-fragmentation-004`; or, below what is before it there, its absolute boxes broken in
@@ -3452,13 +4367,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // the column's, which it has without one.)
             let past = |overflow: f64| down + overflow > height + 1e-9;
             let below = room < height - 1e-9;
-            if (end <= start && !past(self.spanner_overflow(&laid)) && !(below && past(self.absolute_overflow(&laid)))) || room < crate::text::unit() {
+            if (end <= start && !past(self.spanner_overflow(&laid)) && !(below && past(self.absolute_overflow(&laid))) && !self.overflows_columns(&laid))
+                || room < crate::text::unit()
+            {
                 continue;
             }
             self.ws.bands.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
             self.ws.bands.push(Band { outer: node, node: laid.node, room, height, pitch: columns.width + columns.gap, rows: 0, last: 0.0, pushed: false });
         }
-        Ok(())
+        self.ws.index_bands().map_err(|error| self.fail(node, error))
     }
 
     /// What a box of the columns collecting their pieces (`Pass::banding`) is to them as a multi-column container
@@ -3471,7 +4388,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if laid.node & VARIANT != 0 || !self.bands_in_columns(laid.node) || !self.flows_from(outer, laid.node) {
             return NONE;
         }
-        match self.ws.bands.iter().rposition(|band| band.outer == outer && band.node == laid.node) {
+        match self.ws.band_of_node(laid.node, Some(outer)) {
             Some(at) if self.ws.bands[at].rows > 0 => at as u32,
             Some(_) => NONE,
             None if probe => BAND_PROBE,
@@ -3480,7 +4397,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// The room the set a flex container's child `next` starts keeps before it past a break (`ParallelSet::kept`), as
-    /// Chromium 152 breaks it (probed: wptfix/probe/flex/f1.html, f3.html): in a single-line column flex container,
+    /// Chromium 152 breaks it (probed): in a single-line column flex container,
     /// from the gap after the item before it (truncated at a break) to its border box, the free room `justify-content`
     /// leaves there and its top margin; in rows, the top margin of a line's first item. None in other writing modes or
     /// reversed directions.
@@ -3524,10 +4441,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
     }
 
-    /// Whether `node` is in `outer`'s flow through in-flow blocks alone (`Pass::flows_columns`). Not yet in a flex or
-    /// grid item, a float or an inline block: their pieces are broken in parallel or kept whole, not as the rows' are
-    /// (Chromium 152 goes on with the rows of one in a flex item too, probed: wptfix/probe/nest/n3.html; laid out in
-    /// rows there, WPT css-break `flexbox/single-line-column-flex-fragmentation-046` lost its boxes).
+    /// Whether `node` is in `outer`'s flow through in-flow blocks alone, or items of single-line column flex containers,
+    /// which stack as blocks do (`stacks_blocks`, `Pass::flows_columns`). Not yet in other flex or grid items, a float or
+    /// an inline block: their pieces are broken in parallel or kept whole, not as the rows' are (Chromium 152 goes on
+    /// with the rows of one in a flex item too, probed).
     fn flows_from(&self, outer: u32, node: u32) -> bool {
         let outer = self.source_of(outer);
         let mut at = self.source.parent(self.source_of(node));
@@ -3538,7 +4455,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     if self.in_flow(parent)
                         && !self.floating(parent)
                         && !self.inline_level(parent)
-                        && self.own_style(parent).display.is_block() =>
+                        && stacks_blocks(self.own_style(parent)) =>
                 {
                     at = self.source.parent(parent);
                 }
@@ -3550,7 +4467,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// Whether a multi-column container in columns may go on in them in rows (`Band`): a block in their block direction
     /// (horizontal, left to right, as theirs must be), in their flow, without `column-height` or `column-wrap`, and not
-    /// to be kept whole otherwise (`break-inside: avoid`, size containment, a scroll container, an outline or a
+    /// to be kept whole otherwise (`break-inside: avoid`, size containment, a scroll container, a
     /// transformation: `splits_by_style`).
     fn bands_in_columns(&self, node: u32) -> bool {
         let Some(multicol) = self.multicol_of(node) else {
@@ -3569,14 +4486,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             && self.break_flags(node) & multicol_flags::AVOID_BREAK_INSIDE == 0
             && style.contain & crate::flex::contain::BLOCK_SIZE == 0
             && !self.source.unbreakable(self.source_of(node))
-            && multicol.height <= 0.0
-            && multicol.wrap() != ColumnWrap::Wrap
+            && if multicol.height > 0.0 { multicol.wrap() != ColumnWrap::NoWrap } else { multicol.wrap() != ColumnWrap::Wrap }
     }
 
     /// How the columns may break a box laid out in the single column (CSS Fragmentation 3 §4, as Edge 158 breaks
     /// them): between its children when they are all in-flow block-level boxes, between its lines when its content is
     /// one run of text and inline boxes, anywhere when it is an empty block, not at all otherwise; its border and padding
-    /// are sliced at the breaks (step 2c). Not split for now (Blink splits them): a box with an outline or a
+    /// are sliced at the breaks (step 2c). Not split for now (Blink splits them): a box with a
     /// transformation other than a translation ([`LayoutSource::unbreakable`]: drawn once, not in each fragment), `break-inside: avoid` (Blink breaks inside when nothing better fits),
     /// a scroll container, a flex or grid box (broken in parallel: `Fragmentation::Parallel`), a table (its rows broken
     /// as a grid's, its cells as blocks) or a MathML box, a multi-column container, replaced or measured content,
@@ -3625,10 +4541,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // (Children not rendered, `display: none`: nothing to break, among blocks; WPT css-align `blocks/align-content-block-002`:
         // a `script` after the blocks of a body in columns kept it whole.)
         let mut hidden = 0usize;
+        // A row or a table that holds no part of a table.
+        let mut loose = matches!(style.display, Display::Table | Display::TableRow);
+        // (Inline absolute boxes an ancestor lays out, `inline_placeholder`: on the lines, which they move with.)
+        let mut on_lines = 0usize;
         for &index in &self.ws.record_children[children.clone()] {
             let child = &self.ws.records[index as usize];
             if self.placeholder(child) {
                 placeholders += 1;
+                continue;
+            }
+            if self.inline_placeholder(child) && parallel.is_none() {
+                on_lines += 1;
                 continue;
             }
             if self.not_rendered(child) {
@@ -3648,26 +4572,35 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             {
                 return Fragmentation::Whole;
             }
-            // (Not yet: a table's columns, which run along all its rows; a cell that spans rows, past its row's end. Its
-            // header and footer groups are repeated in each of its fragments when they avoid breaks: `repeat_costs`.)
-            if matches!(self.own_style(child.node).display, Display::TableColumn | Display::TableColumnGroup)
-                || style.display == Display::TableRow && child.y + child.height > record.height + 1e-6
-            {
-                return Fragmentation::Whole;
+            // A table's columns run along all its rows (`Pass::columns_along`). (Its header and footer groups are repeated
+            // in each of its fragments when they avoid breaks: `repeat_costs`.)
+            if matches!(self.own_style(child.node).display, Display::TableColumn | Display::TableColumnGroup) {
+                if style.display != Display::Table || !self.plain_columns(child) {
+                    return Fragmentation::Whole;
+                }
+                continue;
             }
+            loose &= !self.is_table_part(child) && self.own_style(child.node).display != Display::TableCaption;
             inline += usize::from(self.inline_level(child.node));
         }
-        if let Some(lines) = parallel {
+        // (What an anonymous cell alone in its row or its table holds, whose children are that box's: as a block's.)
+        if let Some(lines) = parallel
+            && !(loose && inline > 0)
+        {
             return if inline == 0 && hidden == 0 && !empty { Fragmentation::Parallel(lines) } else { Fragmentation::Whole };
         }
         match inline {
+            0 if on_lines > 0 => Fragmentation::Whole,
             0 => Fragmentation::Split,
             // (Lines with a hidden child among them: kept whole, as before.)
             _ if hidden > 0 => Fragmentation::Whole,
             _ if empty => Fragmentation::Whole,
-            // (Lines and absolute boxes among them: kept whole, as before they were broken on their own.)
+            // (Lines and absolute boxes it lays out among them: kept whole, as before they were broken on their own.)
             _ if holds_absolutes => Fragmentation::Whole,
-            all if all + placeholders == children.len() => self.lines_of(record).map_or(Fragmentation::Whole, Fragmentation::Lines),
+            all if all + placeholders + on_lines == children.len() => {
+                self.lines_of(record).map_or(Fragmentation::Whole, Fragmentation::Lines)
+            }
+            _ if on_lines > 0 => Fragmentation::Whole,
             _ => Fragmentation::Split,
         }
     }
@@ -3750,7 +4683,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 Display::Table | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup | Display::TableRow
             );
         // A single-line row flex container is one line: one set, whatever its items' alignment leaves between them
-        // (Chromium 152, probed: wptfix/probe/flex/f2.html: in columns 100 high, an item `align-self: end` 140 down a
+        // (Chromium 152, probed: in columns 100 high, an item `align-self: end` 140 down a
         // flex row 180 high is 40 down the second column; WPT css-break `flexbox/single-line-row-flex-fragmentation-043`).
         let single = {
             let style = self.own_style(record.node);
@@ -3761,6 +4694,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         // The mark of the set being planned, and how many flows it has.
         let (mut set, mut flows) = (usize::MAX, 0u32);
+        // Whether it is of a table's rows, and whether several children are in it, or a cell that goes past its `row`'s end.
+        let (mut rows, mut together) = (false, false);
+        let row = (self.own_style(record.node).display == Display::TableRow).then_some(record.height);
         let alone = |marks: &mut Vec<u8>, set: usize, flows: u32| {
             if table && flows == 1 && let Some(own) = marks.get_mut(set) {
                 *own = ALONE;
@@ -3769,12 +4705,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         for at in 0..count {
             let child = self.ws.record_children[start + order.map_or(at, |order| order[at] as usize)];
             let laid = &self.ws.records[child as usize];
-            if absolutes && self.laid_absolute(laid) || self.placeholder(laid) {
+            if absolutes && self.laid_absolute(laid) || self.placeholder(laid) || table && self.is_column(laid) {
                 marks.push(0);
                 continue;
             }
-            let (top, bottom) = (laid.y, laid.y + laid.height.max(0.0));
-            let own = if !started {
+            // (Where it is in the flow: `position: relative` moves it over the others.)
+            let top = laid.y - self.relative_shift(laid.node).1;
+            let bottom = top + laid.height.max(0.0);
+            let is_row = table && self.own_style(laid.node).display == Display::TableRow;
+            // The rows the cells of one before span into go on after it in its flow, those cells beside them all
+            // (`Flows::spans`); among the cells of anonymous rows, not yet.
+            let joined = started && table && top < lowest - 1e-6 && (is_row || rows);
+            if joined && !(is_row && rows && top >= last - 1e-6) {
+                marks.truncate(mark);
+                return Ok(false);
+            }
+            let own = if joined {
+                together = true;
+                0
+            } else if !started {
                 // (No item above the first: it would be above the column the fill puts the set in.)
                 before = top;
                 SET_STARTS | FLOW_STARTS
@@ -3792,17 +4741,285 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 return Ok(false);
             };
             started = true;
-            lowest = lowest.max(bottom);
+            lowest = lowest.max(if is_row { bottom.max(top + self.cells_end(laid)) } else { bottom });
             last = bottom;
             if own & SET_STARTS != 0 {
-                alone(marks, set, flows);
-                (set, flows) = (marks.len(), 0);
+                alone(marks, set, if together { 0 } else { flows });
+                (set, flows, together, rows) = (marks.len(), 0, false, is_row);
             }
+            // (A cell that spans rows, alone in its row, is not the row's: a flow of its own.)
+            together |= row.is_some_and(|height| bottom > height + 1e-6);
             flows += u32::from(own & FLOW_STARTS != 0);
             marks.push(own);
         }
-        alone(marks, set, flows);
+        alone(marks, set, if together { 0 } else { flows });
         Ok(true)
+    }
+
+    /// The rows of a grid laid out inside columns: where those of each of its children start and end, from its border box's
+    /// top (`Pass::keep_grid_rows`).
+    fn rows_of(&self, record: &BoxRecord) -> Option<&[RowArea]> {
+        if self.own_style(record.node).display != Display::Grid || record.child_count == 0 {
+            return None;
+        }
+        let known = &self.ws.grid_rows;
+        let own = known.get(known.partition_point(|rows| rows.children < record.children))?;
+        (own.children == record.children && own.count == record.child_count).then(|| &self.ws.row_areas[own.start as usize..][..own.count as usize])
+    }
+
+    /// The rows of a grid laid out inside columns that no item is in, from the top, as `rows_of`.
+    fn empty_rows_of(&self, record: &BoxRecord) -> &[RowArea] {
+        if self.own_style(record.node).display != Display::Grid || record.child_count == 0 {
+            return &[];
+        }
+        let known = &self.ws.grid_rows;
+        match known.get(known.partition_point(|rows| rows.children < record.children)) {
+            Some(own) if own.children == record.children && own.count == record.child_count => {
+                &self.ws.row_areas[(own.start + own.count) as usize..][..own.empty as usize]
+            }
+            _ => &[],
+        }
+    }
+
+    /// The rows of a grid that no item is in after its last piece so far and above `until`, a piece each, cut as an empty
+    /// block, so that what a break moved moves them with it, and with them the rows below and the grid's end (Edge 159 and
+    /// Chromium 152, probed: a grid of four rows 40 high in columns 100 high, its second item 70 high, ends 20 into the
+    /// third). `origin`: its border box's top in the single column. Whether there are any.
+    fn push_empty_rows(&self, record: &BoxRecord, origin: f64, until: f64, items: &mut Vec<ColumnItem>) -> Result<bool, FlexError> {
+        let Some(from) = items.last().map(|item| item.bottom() - origin) else {
+            return Ok(false);
+        };
+        let rows = self.empty_rows_of(record);
+        let rows = &rows[rows.partition_point(|row| row.top < from - 1e-6)..];
+        let rows = &rows[..rows.partition_point(|row| row.top < until - 1e-6)];
+        items.try_reserve(rows.len()).map_err(|_| FlexError::AllocationFailed)?;
+        items.extend(rows.iter().map(|row| ColumnItem { top: origin + row.top, height: row.bottom - row.top, ..rest_piece() }));
+        Ok(!rows.is_empty())
+    }
+
+    /// `plan_parallel` for a grid whose rows are known: its items by the rows they start in, a set of those whose rows, or
+    /// what overflows them, overlap. Its marks are in `found`; where the order they are visited in starts there, when it
+    /// is not theirs (an item in an earlier row than one before it: the boxes out of flow first). None when it has no known
+    /// rows.
+    fn plan_grid(&self, record: &BoxRecord, absolutes: bool, found: &mut Parallels) -> Result<Option<Option<u32>>, FlexError> {
+        let Some(rows) = self.rows_of(record) else {
+            return Ok(None);
+        };
+        let children = &self.ws.record_children[record.children as usize..][..record.child_count as usize];
+        let laid = |index: usize| &self.ws.records[children[index] as usize];
+        let item = |index: usize| !(absolutes && self.laid_absolute(laid(index)) || self.placeholder(laid(index)));
+        if (0..rows.len()).any(|index| item(index) && rows[index].top.is_nan()) {
+            return Ok(None);
+        }
+        let mut last = f64::NEG_INFINITY;
+        let ordered = (0..rows.len()).filter(|&index| item(index)).all(|index| std::mem::replace(&mut last, rows[index].top) <= rows[index].top + 1e-6);
+        let from = found.orders.len();
+        if !ordered {
+            found.orders.try_reserve(rows.len()).map_err(|_| FlexError::AllocationFailed)?;
+            found.orders.extend((0..rows.len()).filter(|&index| !item(index)).map(|index| index as u32));
+            let own = found.orders.len();
+            found.orders.extend((0..rows.len()).filter(|&index| item(index)).map(|index| index as u32));
+            found.orders[own..].sort_by(|&a, &b| rows[a as usize].top.total_cmp(&rows[b as usize].top));
+        }
+        found.marks.try_reserve(rows.len()).map_err(|_| FlexError::AllocationFailed)?;
+        // The end of the lowest row so far, or of what overflows it; and the set being planned: its first item's mark, and
+        // whether that item starts at its row's top.
+        let mut lowest = f64::NEG_INFINITY;
+        let mut set: Option<(usize, bool)> = None;
+        let room = |marks: &mut Vec<u8>, set: Option<(usize, bool)>| {
+            if let Some((mark, false)) = set {
+                marks[mark] |= ROOM_ABOVE;
+            }
+        };
+        for at in 0..rows.len() {
+            let index = if ordered { at } else { found.orders[from + at] as usize };
+            if !item(index) {
+                found.marks.push(0);
+                continue;
+            }
+            let (own, row) = (laid(index), rows[index]);
+            let top = own.y - self.relative_shift(own.node).1;
+            let mut mark = FLOW_STARTS;
+            if set.is_none() || row.top >= lowest - 1e-6 {
+                room(&mut found.marks, set);
+                set = Some((found.marks.len(), top <= row.top + 1e-6));
+                mark |= SET_STARTS;
+            }
+            lowest = lowest.max(row.bottom).max(top + own.height);
+            found.marks.push(mark);
+        }
+        room(&mut found.marks, set);
+        Ok(Some((!ordered).then_some(from as u32)))
+    }
+
+    /// How far down a table row its cells go, those that span rows past its end.
+    fn cells_end(&self, row: &BoxRecord) -> f64 {
+        let cells = &self.ws.record_children[row.children as usize..(row.children + row.child_count) as usize];
+        let ends = cells.iter().filter(|&&cell| cell != NONE).map(|&cell| &self.ws.records[cell as usize]);
+        ends.filter(|cell| self.own_style(cell.node).display == Display::TableCell).map(|cell| cell.y + cell.height).fold(0.0, f64::max)
+    }
+
+    /// Whether a box is a block of no height that its margins may go through, so are those in it.
+    fn is_hollow(&self, record: &BoxRecord) -> bool {
+        let style = self.own_style(record.node);
+        record.height <= 0.0
+            && style.display == Display::Block
+            && !style.inline
+            && !independent_context(style)
+            && !self.source.is_replaced(self.source_of(record.node))
+            && record.child_count == 0
+    }
+
+    /// Whether a box is a table's column or column group.
+    fn is_column(&self, record: &BoxRecord) -> bool {
+        matches!(self.own_style(record.node).display, Display::TableColumn | Display::TableColumnGroup)
+    }
+
+    /// Whether a box is a table, a row group, a row or a cell.
+    fn is_table_part(&self, record: &BoxRecord) -> bool {
+        matches!(
+            self.own_style(record.node).display,
+            Display::Table | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup | Display::TableRow | Display::TableCell
+        )
+    }
+
+    /// Whether a box is a cell that spans rows, laid out past the end of the one it is in.
+    fn is_spanning(&self, boxes: &[ColumnBox], cell: &ColumnBox) -> bool {
+        boxes.get(cell.parent as usize).is_some_and(|row| {
+            let (own, row) = (&self.ws.records[cell.record as usize], &self.ws.records[row.record as usize]);
+            own.y + own.height > row.height + 1e-6
+                && self.own_style(own.node).display == Display::TableCell
+                && self.own_style(row.node).display == Display::TableRow
+        })
+    }
+
+    /// Makes the boxes stretched over a row of cells or of grid items that breaks made higher as high as the row: they end
+    /// with it, in its last column (Chromium 152, probed; WPT css-break `table/table-cell-expansion-004`,
+    /// `grid/grid-item-fragmentation-022`). `shifts`: what the pieces are about to be moved by (`shift_pieces`).
+    fn stretch_in_rows(&self, boxes: &mut [ColumnBox], items: &mut [ColumnItem], placement: &mut [(u32, u32)], shifts: &[f64]) {
+        for laid_box in boxes.iter_mut().filter(|laid_box| laid_box.row != NONE && laid_box.last > laid_box.first) {
+            let (first, last, row) = (laid_box.first as usize, laid_box.last as usize - 1, laid_box.row as usize);
+            if shifts[row] <= shifts[last] + 1e-6 {
+                continue;
+            }
+            if laid_box.split || laid_box.lines != NONE {
+                laid_box.last = laid_box.row + 1;
+            } else if first == last && items[first].sliceable {
+                let grown = shifts[row] - shifts[first];
+                items[first].height += grown;
+                laid_box.height += grown;
+                placement[first].1 = placement[row].1;
+            }
+        }
+    }
+
+    /// Whether a box ends with the row of cells or of grid items it is in, whatever is in the row: a cell that spans no row
+    /// after it, a grid item stretched over its area.
+    fn ends_with_row(&self, parent: &BoxRecord, laid: &BoxRecord) -> bool {
+        let (holder, style) = (self.own_style(parent.node), self.own_style(laid.node));
+        match holder.display {
+            Display::TableRow => style.display == Display::TableCell,
+            Display::Grid => {
+                style.height == Length::Auto
+                    && alignment(holder, style).stretches()
+                    && !style.position.out_of_flow()
+                    && !matches!(style.margin.top, Length::Auto)
+                    && !matches!(style.margin.bottom, Length::Auto)
+            }
+            _ => false,
+        }
+    }
+
+    /// The parts of `span` (as `spans` of `place_pieces`: a row of columns, its first and last column, its last piece) between
+    /// which a break is between two rows of a row group, or of the table a column is of: each ends with its last row, not with
+    /// its column. A cell that spans rows goes on past it alone (Chromium 152, probed).
+    fn between_rows(&self, boxes: &[ColumnBox], index: usize, span: (u32, u32, u32, u32), placement: &[(u32, u32)], parts: &mut Vec<(u32, u32, u32, u32)>) {
+        let (row, start, end, piece) = span;
+        let display = |part: &ColumnBox| self.own_style(self.ws.records[part.record as usize].node).display;
+        let group = |part: &ColumnBox| matches!(display(part), Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup);
+        // The rows' box: the group, or the column's table.
+        let mut own = index;
+        while matches!(display(&boxes[own]), Display::TableColumn | Display::TableColumnGroup) && boxes[own].parent != NONE {
+            own = boxes[own].parent as usize;
+        }
+        if end > start && piece != NONE && (own != index || group(&boxes[own])) {
+            let mut from = start;
+            // The last row before: the last column it is in, and its last piece.
+            let mut before: Option<(u32, u32)> = None;
+            let mut child = own + 1;
+            while child < (boxes[own].end as usize).min(boxes.len()) {
+                let part = &boxes[child];
+                // (A table's groups are gone into; a row group alone has none.)
+                if own != index && part.split && group(part) {
+                    child += 1;
+                    continue;
+                }
+                let next = (part.end as usize).max(child + 1);
+                if part.last > part.first && matches!(display(part), Display::TableRow) {
+                    let (first, last) = (placement[part.first as usize].0, placement[part.last as usize - 1].1);
+                    if let Some((column, item)) = before
+                        && first > column
+                        && (from..end).contains(&column)
+                    {
+                        parts.push((row, from, column, item));
+                        from = first;
+                    }
+                    before = Some((last, part.last - 1));
+                }
+                child = next;
+            }
+            parts.push((row, from, end, piece));
+        } else {
+            parts.push(span);
+        }
+    }
+
+    /// Whether a table's column holds nothing, a column group nothing but such columns.
+    fn plain_columns(&self, record: &BoxRecord) -> bool {
+        let held = &self.ws.record_children[record.children as usize..(record.children + record.child_count) as usize];
+        held.is_empty()
+            || self.own_style(record.node).display == Display::TableColumnGroup
+                && held.iter().all(|&column| {
+                    column != NONE && {
+                        let column = &self.ws.records[column as usize];
+                        column.child_count == 0 && self.own_style(column.node).display == Display::TableColumn
+                    }
+                })
+    }
+
+    /// Gives each table's columns the pieces of its rows, along which they are: a fragment in each of the columns the rows
+    /// are in, from the first row's top to the last one's end.
+    fn columns_along(&self, boxes: &mut [ColumnBox]) {
+        let mut at = 0;
+        while at < boxes.len() {
+            let own = boxes[at];
+            let next = (own.end as usize).max(at + 1).min(boxes.len());
+            if own.last > own.first || own.parent == NONE || own.spanner || !self.is_column(&self.ws.records[own.record as usize]) {
+                at += 1;
+                continue;
+            }
+            // The rows of its table: its parts but its captions, all together.
+            let table = own.parent as usize;
+            let (mut first, mut last, mut part) = (NONE, 0, table + 1);
+            while part < (boxes[table].end as usize).min(boxes.len()) {
+                let laid = &boxes[part];
+                let display = self.own_style(self.ws.records[laid.record as usize].node).display;
+                if laid.last > laid.first && !matches!(display, Display::TableCaption | Display::TableColumn | Display::TableColumnGroup) {
+                    (first, last) = (first.min(laid.first), last.max(laid.last));
+                }
+                part = (laid.end as usize).max(part + 1);
+            }
+            // (Its columns come before its rows or among them: the others are met here once.)
+            let mut part = at;
+            while part < (boxes[table].end as usize).min(boxes.len()) {
+                let end = (boxes[part].end as usize).max(part + 1).min(boxes.len());
+                if self.is_column(&self.ws.records[boxes[part].record as usize]) && last > first {
+                    boxes[part..end].iter_mut().for_each(|column| (column.first, column.last) = (first, last));
+                }
+                part = end;
+            }
+            at = if last > first { at + 1 } else { next };
+        }
     }
 
     /// Whether a float's margin box is alone in its band of the block direction among `siblings` (records of its
@@ -3842,25 +5059,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// percentage is in its offset: the columns break it where it would be without it and move its fragments by it
     /// (`span_shift`, `place_pieces`), as Blink applies relative offsets after fragmentation (WPT css-break
     /// `out-of-flow-in-multicolumn-042`: a relative box 200 high moved 50 down is in two columns 100 high, not three).
-    /// Nothing for any other box, a table's part (its table places it) or an offset with a percentage (moved with the
-    /// single column, as before).
+    /// Nothing for any other box or an offset with a percentage (moved with the single column, as before).
     fn relative_shift(&self, node: u32) -> (f64, f64) {
         if node & VARIANT != 0 {
             return (0.0, 0.0);
         }
         let style = self.own_style(node);
-        if style.position != Position::Relative
-            || matches!(
-                style.display,
-                Display::Table
-                    | Display::TableRowGroup
-                    | Display::TableHeaderGroup
-                    | Display::TableFooterGroup
-                    | Display::TableRow
-                    | Display::TableCell
-                    | Display::TableCaption
-            )
-        {
+        if style.position != Position::Relative {
             return (0.0, 0.0);
         }
         // The one `Pass::place` uses: the start's, else the end's.
@@ -3870,7 +5075,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (Length::Auto, Length::Auto) => Some(0.0),
             _ => None,
         };
-        match (used(style.inset.left, style.inset.right), used(style.inset.top, style.inset.bottom)) {
+        // (In the frame's terms, as the records are: across the page in vertical columns.)
+        let inset = self.style(node).inset;
+        match (used(inset.left, inset.right), used(inset.top, inset.bottom)) {
             (Some(x), Some(y)) => (x, y),
             _ => (0.0, 0.0),
         }
@@ -3913,6 +5120,41 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         record.flags & (PENDING | STATIC_X) == PENDING
     }
 
+    /// Whether a box stands for an absolute child (`placeholder`) of the grid `parent` that an ancestor lays out.
+    fn grid_placeholder(&self, record: &BoxRecord, parent: u32) -> bool {
+        self.placeholder(record) && self.own_style(self.ws.records[parent as usize].node).display == Display::Grid
+    }
+
+    /// Whether a box on a block's lines stands for an inline absolute box an ancestor lays out ([`PENDING`] on a line:
+    /// [`STATIC_X`]): no piece of the content, it moves with the line its static position is on (`Pass::place_lines`).
+    fn inline_placeholder(&self, record: &BoxRecord) -> bool {
+        record.flags & (PENDING | STATIC_X) == PENDING | STATIC_X && record.node & VARIANT == 0
+    }
+
+    /// Whether a box in a block's run moves with the line its top is on when the columns break the block between its
+    /// lines (`Pass::place_lines`), not looked into: an atomic inline, an absolute box laid out in the run (its
+    /// containing block an inline box of it), an inline absolute box an ancestor lays out (`inline_placeholder`).
+    /// Chromium 152 breaks the lines around them (WPT css-anchor-position `anchor-position-inline-004`: a block of two
+    /// lines in an inline box, with absolute boxes, its first line left at the end of a column).
+    fn moves_with_line(&self, record: &BoxRecord) -> bool {
+        self.inline_placeholder(record)
+            || record.flags & PENDING == 0
+                && record.node & VARIANT == 0
+                && (self.laid_absolute(record) || matches!(self.inline_kind(record.node), super::inline_run::InlineKind::Atomic))
+    }
+
+    /// Whether an inline box in a block's run holds boxes that move with their lines (`moves_with_line`), or inline
+    /// boxes that may: `Pass::place_lines` places its children again.
+    fn holds_line_movers(&self, record: &BoxRecord) -> bool {
+        record.child_count > 0
+            && record.node & VARIANT == 0
+            && matches!(self.inline_kind(record.node), super::inline_run::InlineKind::Box)
+            && self.ws.record_children[record.children as usize..][..record.child_count as usize].iter().any(|&child| {
+                let child = &self.ws.records[child as usize];
+                child.child_count > 0 || self.moves_with_line(child)
+            })
+    }
+
     /// A box not rendered (`display: none`): no piece, nothing drawn.
     fn not_rendered(&self, record: &BoxRecord) -> bool {
         self.own_style(record.node).display == Display::None
@@ -3921,8 +5163,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// The line boxes a block whose content is one run kept inside columns (`keep_lines`; at least two, or one in a
     /// block taller than it, whose own height Blink breaks: WPT css-multicol `multicol-span-all-children-height-001`; or one
     /// that the columns trim),
-    /// when its run holds only text and inline boxes (an atomic inline is painted from its own box, which would have to
-    /// move with its line, and a float or an absolute box would stay where the single column put it).
+    /// when its run holds only text, inline boxes and boxes that move with their lines (`moves_with_line`: atomic
+    /// inlines, absolute boxes; a float would stay where the single column put it).
     fn lines_of(&self, record: &BoxRecord) -> Option<u32> {
         let at = self.ws.line_sets.partition_point(|set| set.children < record.children);
         let set = self.ws.line_sets.get(at).copied().filter(|set| set.children == record.children && set.count >= 1)?;
@@ -3933,21 +5175,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         {
             return None;
         }
-        // Every box below: a text run or an inline box (`InlineKind::Text`, `InlineKind::Box`), or among its own
-        // children an atomic inline, which moves with its line (`place_lines`; not looked into).
+        // Every box below: a text run or an inline box (`InlineKind::Text`, `InlineKind::Box`), or a box that moves with
+        // its line (`place_lines`; not looked into).
         let mut stack: Vec<u32> = Vec::new();
         stack.try_reserve(record.child_count as usize).ok()?;
         let range = record.children as usize..record.children as usize + record.child_count as usize;
-        for &child in &self.ws.record_children[range] {
-            let laid = &self.ws.records[child as usize];
-            if laid.flags & PENDING == 0
-                && laid.node & VARIANT == 0
-                && matches!(self.inline_kind(laid.node), super::inline_run::InlineKind::Atomic)
-            {
-                continue;
-            }
-            stack.push(child);
-        }
+        stack.extend_from_slice(&self.ws.record_children[range]);
         let mut seen = 0usize;
         while let Some(child) = stack.pop() {
             seen += 1;
@@ -3955,6 +5188,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 return None;
             }
             let child = &self.ws.records[child as usize];
+            if self.moves_with_line(child) {
+                continue;
+            }
             if child.flags & PENDING != 0
                 || child.node & VARIANT != 0
                 || !matches!(
@@ -3973,13 +5209,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// The breaks to avoid a box kept whole carries from its first and last in-flow descendants, as their container
     /// carries them (CSS Fragmentation 3 §3.1; WPT css-break `break-between-avoid-009`: a block with `break-before:
-    /// avoid` first in a box with `break-inside: avoid`): none from inside a scroll container.
-    fn carried_avoids(&self, record: &BoxRecord) -> u32 {
+    /// avoid` first in a box with `break-inside: avoid`): none from inside a scroll container. With `forced`, their forced
+    /// breaks too, whatever its overflow, but not from columns of its own: those of a box with no height, which has no break
+    /// inside it, and of a grid's or a flex line's item (Edge 159, probed; WPT css-break
+    /// `grid/grid-item-fragmentation-045`: `break-after: column` on the empty child of an empty block; not a block's child
+    /// kept whole, `monolithic-content-with-forced-break-001`).
+    fn carried_breaks(&self, record: &BoxRecord, forced: bool) -> u32 {
+        use multicol_flags::{AVOID_BREAK_AFTER, AVOID_BREAK_BEFORE, BREAK_AFTER, BREAK_BEFORE};
         let mut carried = 0;
-        for (bit, last) in [(multicol_flags::AVOID_BREAK_BEFORE, false), (multicol_flags::AVOID_BREAK_AFTER, true)] {
+        for (bit, last) in [(AVOID_BREAK_BEFORE, false), (AVOID_BREAK_AFTER, true), (BREAK_BEFORE, false), (BREAK_AFTER, true)] {
+            let force = matches!(bit, BREAK_BEFORE | BREAK_AFTER);
+            if force && !forced {
+                continue;
+            }
             let mut at = *record;
             for _ in 0..MAX_CARRIED_DEPTH {
-                if at.node & VARIANT != 0 || !matches!(self.own_style(at.node).overflow_y(), Overflow::Visible | Overflow::Clip) {
+                let within = if force { self.multicol_of(at.node).is_some() } else { !matches!(self.style(at.node).overflow_y(), Overflow::Visible | Overflow::Clip) };
+                if at.node & VARIANT != 0 || within {
                     break;
                 }
                 let children = &self.ws.record_children[at.children as usize..(at.children + at.child_count) as usize];
@@ -4000,19 +5246,46 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// A box's block-start border and padding: what its first fragment starts with.
     fn head_of(&self, record: &BoxRecord) -> f64 {
-        (self.own_style(record.node).border.top + record.padding.top).max(0.0)
+        (self.style(record.node).border.top + record.padding.top).max(0.0)
+    }
+
+    /// Whether each fragment of a box repeats its border and padding (`box-decoration-break: clone`).
+    fn clones_edges(&self, node: u32) -> bool {
+        self.source.multicol(self.source_of(node)).map_or(0, |own| own.flags) & multicol_flags::DECORATION_CLONE != 0
+    }
+
+    /// Whether a column may end between a box's block-start edges and what it starts with: a grid container's first row, a
+    /// column flex container's first item.
+    fn parts_edges(&self, node: u32) -> bool {
+        let style = self.own_style(node);
+        style.display == Display::Grid || style.display == Display::Flex && matches!(style.direction, FlexDirection::Column | FlexDirection::ColumnReverse)
+    }
+
+    /// The block-start border and padding of a box when they are a piece of their own, its first row or item broken before
+    /// like the others: a grid container's, a column may end in them too, and those of a column flex container, kept whole
+    /// (Chromium 152, probed: 20 of padding 85 down a column 100 high end 5 into the next for a grid, which starts there for
+    /// a flex container; 70 down, both start in the first column and have an item 50 high in the second). Not those that
+    /// each fragment repeats.
+    fn head_apart(&self, record: &BoxRecord) -> Option<ColumnItem> {
+        let height = self.head_of(record);
+        let sliceable = self.own_style(record.node).display == Display::Grid;
+        (height > 0.0 && self.parts_edges(record.node) && !self.clones_edges(record.node)).then(|| ColumnItem { height, sliceable, head: if sliceable { 0.0 } else { height }, ..rest_piece() })
     }
 
     /// Whether a box's block size is its own and not its content's, so that it does not grow when its content moves on
     /// in the columns (`end_piece`): a definite height, or a maximum height it reaches, as Blink clamps the block size
-    /// its fragments consume (Chromium 152, probed: wptfix/probe/flex/f6.html: a block `max-height: 200px` whose
+    /// its fragments consume (Chromium 152, probed: a block `max-height: 200px` whose
     /// children are 50 and 150 high, in columns 100 high, the second pushed to the next column, ends 100 into it; WPT
     /// css-break `flexbox/single-line-column-flex-fragmentation-026`). Not yet a maximum it does not reach, which its
     /// growth reaches all the same (one 220 high there ends 120 into it).
     /// `Some(true)` for a definite height (consumed whole), `Some(false)` for a maximum (`OWN_HEIGHT_MOST`).
+    /// None for a table and its parts: their heights are least ones, which their content grows past, whatever their maximum
+    /// (Chromium 152, probed: a cell `height: 180px` whose second child of 80 a break takes to the next column ends 80 into
+    /// it, one of 240 px 40 into the third; a row of 90 with 150 in it ends where that ends).
     fn holds_height(&self, record: &BoxRecord) -> Option<bool> {
-        let style = self.own_style(record.node);
+        let style = &*self.style(record.node);
         match style.max_height {
+            _ if self.is_table_part(record) => None,
             _ if matches!(style.height, Length::Points(_)) => Some(true),
             Length::Points(most) => {
                 let edges = match style.box_sizing {
@@ -4027,7 +5300,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// A box's block-end border and padding (step 2c): what its last fragment ends with.
     fn tail_of(&self, record: &BoxRecord) -> f64 {
-        (self.own_style(record.node).border.bottom + record.padding.bottom).max(0.0)
+        (self.style(record.node).border.bottom + record.padding.bottom).max(0.0)
     }
 
     /// What breaks inside `box-decoration-break: clone` boxes cost (CSS Fragmentation 3 §5.4, as Blink 158 lays out
@@ -4046,11 +5319,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let broken = laid_box.split || laid_box.lines != NONE;
             let (head, tail) = (self.head_of(record), self.tail_of(record));
             let last = pieces.end - 1;
+            // What of a border box's height is past its content counts them in every fragment (Chromium 152, probed: one 130
+            // high in columns 100 high goes 30 into the second, its content box as high, 100, goes 60 into it).
+            let border_box = self.own_style(record.node).box_sizing == BoxSizing::BorderBox;
             for (index, item) in items[pieces.clone()].iter_mut().enumerate() {
+                if border_box && (!broken || item.flags & OWN_HEIGHT != 0 && item.line == laid_box.first) {
+                    continue;
+                }
                 item.clone_head += head;
                 // (Its own block-end border and padding, a piece of their own after its content, end it once.)
-                if !(broken && tail > 0.0 && pieces.start + index == last) {
+                if broken && tail > 0.0 && pieces.start + index == last {
+                    item.clone_end = tail;
+                } else {
                     item.clone_tail += tail;
+                    if !broken {
+                        item.clone_end = tail;
+                    }
                 }
             }
         }
@@ -4207,14 +5491,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// The block-start and block-end border and padding of the `clone` boxes around `laid_box`: where its fragments
     /// after its first start, below their row's top, and where those before its last end, above their row's bottom.
     /// Its first piece's costs less its own (none at all on a page without `clone`).
-    fn clone_around(&self, laid_box: &ColumnBox, items: &[ColumnItem]) -> (f64, f64) {
+    fn clone_around(&self, boxes: &[ColumnBox], laid_box: &ColumnBox, items: &[ColumnItem]) -> (f64, f64) {
         let Some(item) = items.get(laid_box.first as usize).filter(|_| laid_box.last > laid_box.first) else {
             return (0.0, 0.0);
         };
         if item.clone_head == 0.0 && item.clone_tail == 0.0 && item.trims == [0.0; 2] {
             return (0.0, 0.0);
         }
-        let (head, tail) = self.own_clone(laid_box, items);
+        let (head, mut tail) = self.own_clone(laid_box, items);
+        // (A table's repeated footer is in it: its first piece may be of the rows, which keep the room for that. Its header,
+        // before them, keeps none.)
+        if laid_box.repeated[0] == NONE && let Some(footer) = boxes.get(laid_box.repeated[1] as usize) && item.clone_tail > 0.0 {
+            let style = self.own_style(self.ws.records[laid_box.record as usize].node);
+            tail += footer.height + if style.table.collapse { 0.0 } else { style.table.spacing_y.max(0.0) };
+        }
         ((item.clone_head + item.trims[0] - head).max(0.0), (item.clone_tail + item.trims[1] - tail).max(0.0))
     }
 
@@ -4271,6 +5561,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             if let Some(footer) = footer {
                 boxes[footer].repeated = [header.map_or(start, |header| boxes[header].first), start];
+                boxes[table].repeated[1] = footer as u32;
             }
             // Its header goes on with its first row, never alone at a column's end (Chromium 152, probed: a header 20
             // high 70 down columns 100 high, before a row 30 high, goes to the next column with it), and the grid's
@@ -4287,6 +5578,42 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let above = (self.head_of(record) + spacing).min(piece.top - floor).max(0.0);
                     (piece.top, piece.height) = (piece.top - above, piece.height + above);
                 }
+            }
+        }
+    }
+
+    /// A break is no nearer to a box's first content than the box's top: no column ends between the block-start border and
+    /// padding of a split box, or its first child's top margin, and that child (Blink breaks before a first child as a last
+    /// resort; Chromium 152, probed: in columns 100 high, 70 down the first, a box of 20 of padding around lines 20 high, or
+    /// around a block 50 high kept whole, is in the second with them). Its first piece starts at its top and has them as its
+    /// `head`. Not what a `clone` box's `clone_head` counts already, nor above a float, which leaves its box behind, nor
+    /// across one of the `spanners`, nor above a piece kept whole that would then be higher than the columns (`bound`), which
+    /// goes to the next one without them. (Not those of `head_apart`.)
+    fn lead_costs(&self, content_top: f64, boxes: &[ColumnBox], spanners: &[(u32, u32)], items: &mut [ColumnItem], bound: Option<f64>) {
+        let mut index = 0;
+        while index < boxes.len() {
+            let outer = &boxes[index];
+            index += 1;
+            let first = outer.first as usize;
+            let node = |own: &ColumnBox| self.ws.records[own.record as usize].node;
+            let leads = |own: &ColumnBox| (own.split || own.lines != NONE) && !own.inline && !own.spanner && own.last > own.first;
+            if !leads(outer) || items.get(first).is_none_or(|item| item.flags & IN_FLOAT != 0 && !self.floating(node(outer))) {
+                continue;
+            }
+            // (The boxes that start with it: right after it.)
+            let mut cloned = if self.clone_breaks(outer, items) { self.head_of(&self.ws.records[outer.record as usize]) } else { 0.0 };
+            while let Some(own) = boxes.get(index).filter(|own| own.first as usize == first && index < outer.end as usize) {
+                if leads(own) && self.clone_breaks(own, items) {
+                    cloned += self.head_of(&self.ws.records[own.record as usize]);
+                }
+                index += 1;
+            }
+            let item = &mut items[first];
+            let lead = item.top - (outer.y - content_top + cloned);
+            let whole = !item.sliceable && bound.is_some_and(|bound| item.height <= bound + 1e-9 && item.height + lead > bound + 1e-9);
+            if lead > 1e-9 && !whole && spanners.binary_search_by_key(&outer.first, |&(at, _)| at).is_err() {
+                // (A hair more than nothing: at the very end of a column too they go on with what they start.)
+                (item.top, item.height, item.head, item.lead) = (item.top - lead, item.height + lead, item.head.max(1e-6) + lead, lead);
             }
         }
     }
@@ -4375,7 +5702,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 within = NONE as usize;
                 continue;
             }
-            if part.last > part.first && part.first >= grid && display(part) != Display::TableCaption {
+            if part.last > part.first
+                && part.first >= grid
+                && !matches!(display(part), Display::TableCaption | Display::TableColumn | Display::TableColumnGroup)
+            {
                 let anonymous = !matches!(display(part), Display::TableRow) && !group(part);
                 let (first, last_piece) = (placement[part.first as usize].0, placement[part.last as usize - 1].1);
                 if first > column {
@@ -4481,6 +5811,55 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         ws.pending_runs.truncate(mark);
     }
 
+    /// Keeps the lines of the box whose record's children are `from` for its copy, whose are `to` (the last made), `dy`
+    /// lower: a cell's content aligned in its row, an anonymous cell's in its row's own box.
+    pub(super) fn copy_lines(&mut self, from: u32, to: u32, dy: f64) {
+        let ws = &mut *self.ws;
+        let lower = |lines: &mut Vec<[f64; 3]>, (start, count): (u32, u32)| {
+            let at = lines.len();
+            if at + count as usize >= NONE as usize || lines.try_reserve(count as usize).is_err() {
+                return None;
+            }
+            for line in start as usize..start as usize + count as usize {
+                let [top, height, baseline] = lines[line];
+                lines.push([top + dy, height, baseline + dy]);
+            }
+            Some(at as u32)
+        };
+        let at = ws.line_sets.partition_point(|set| set.children < from);
+        if let Some(&set) = ws.line_sets.get(at).filter(|set| set.children == from)
+            && ws.line_sets.last().is_none_or(|last| last.children < to)
+            && ws.line_sets.try_reserve(1).is_ok()
+            && let Some(start) = lower(&mut ws.line_boxes, (set.start, set.count))
+        {
+            ws.line_sets.push(LineSet { children: to, start, ..set });
+        }
+        let first = ws.run_extents.partition_point(|run| run.children < from);
+        let count = ws.run_extents[first..].iter().take_while(|run| run.children == from).count();
+        if ws.run_extents.last().is_none_or(|last| last.children < to) && ws.run_extents.try_reserve(count).is_ok() {
+            for index in first..first + count {
+                let run = ws.run_extents[index];
+                if let Some(start) = lower(&mut ws.line_boxes, (run.start, run.count)) {
+                    ws.run_extents.push(RunExtent { children: to, start, origin: run.origin + dy, ..run });
+                }
+            }
+        }
+    }
+
+    /// A table cell the columns cut whatever they do, higher than they are (`bound`), with its content at its top and not
+    /// where its `vertical-align` puts it in its row (Chromium 152, probed; WPT css-break `table/table-cell-expansion-004`):
+    /// the record made for it (`Workspace::top_cells`), else `child`.
+    fn at_top(&self, child: u32, bound: Option<f64>) -> u32 {
+        let cells = &self.ws.top_cells;
+        match bound {
+            Some(bound) if !cells.is_empty() && self.ws.records[child as usize].height > bound + 1e-9 => {
+                let at = cells.partition_point(|&(cell, _)| cell < child);
+                cells.get(at).filter(|&&(cell, _)| cell == child).map_or(child, |&(_, top)| top)
+            }
+            _ => child,
+        }
+    }
+
     /// The run of the block whose record's children are `children` that starts at its child `first`.
     fn run_at(&self, children: u32, first: u32) -> Option<RunExtent> {
         let runs = &self.ws.run_extents;
@@ -4566,6 +5945,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 flags: if line == 0 { flags } else { 0 },
                 sliceable: false,
                 head: 0.0,
+                lead: 0.0,
                 group,
                 line: line as u32,
                 lines: run.count,
@@ -4574,6 +5954,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 tail: false,
                 clone_head: 0.0,
                 clone_tail: 0.0,
+                clone_end: 0.0,
                 trims: [0.0; 2],
                 trimmed: false,
             });
@@ -4612,6 +5993,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 order: NONE,
                 repeated: [NONE; 2],
                 band: NONE,
+                row: NONE,
             });
         }
         if let Some(holder) = boxes.get_mut(parent as usize) {
@@ -4691,6 +6073,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     order: NONE,
                     repeated: [NONE; 2],
                     band: NONE,
+                    row: NONE,
                 });
                 return Ok(());
             }
@@ -4718,7 +6101,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     order: NONE,
                     repeated: [NONE; 2],
                     band: NONE,
+                    row: NONE,
                 });
+                return Ok(());
+            }
+            // A table's column, or a group of them: no piece of its own, it is along the table's rows (`columns_along`).
+            if parent != NONE && pass.is_column(&laid) {
+                let columns = laid.children as usize..(laid.children + laid.child_count) as usize;
+                boxes.try_reserve(columns.len() + 1).map_err(|_| FlexError::AllocationFailed)?;
+                let group = boxes.len() as u32;
+                let end = group + 1 + laid.child_count;
+                boxes.push(ColumnBox { split: laid.child_count > 0, end, ..ColumnBox::without_pieces(record, parent, (x, y), &laid, items.len() as u32) });
+                for (at, &column) in pass.ws.record_children[columns].iter().enumerate() {
+                    let own = pass.ws.records[column as usize];
+                    let end = group + 2 + at as u32;
+                    boxes.push(ColumnBox { end, ..ColumnBox::without_pieces(column, group, (x + laid.x, y + laid.y), &own, items.len() as u32) });
+                }
                 return Ok(());
             }
             // A spanner: the row of columns before it ends there (`share_columns`), and it goes across the content
@@ -4751,16 +6149,53 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     order: NONE,
                     repeated: [NONE; 2],
                     band: NONE,
+                    row: NONE,
                 });
                 before.set(0);
                 return Ok(());
             }
-            let flags = pass.break_flags(laid.node) | pass.spanner_edges(&laid);
+            let mut flags = pass.break_flags(laid.node) | pass.spanner_edges(&laid);
+            // A forced break before an empty box that only empty ones precede in its parent: none, as they are at no place
+            // to break at yet (Chromium 152, probed; WPT css-break `grid/grid-lanes/overflow-clip-003`).
+            let mut leads = false;
+            if let Some(around) = open.last_mut() {
+                let hollow = pass.is_hollow(&laid);
+                leads = around.led == Some(true) && laid.height <= 0.0;
+                if hollow && around.led == Some(true) {
+                    flags &= !multicol_flags::BREAK_BEFORE;
+                }
+                if pass.in_flow(laid.node) && !pass.floating(laid.node) {
+                    around.led = Some(hollow && around.led != Some(false));
+                }
+            }
             before.set(before.get() | (flags & BEFORE));
             let index = boxes.len();
             let shift = pass.relative_shift(laid.node);
             let (x, y) = (x + laid.x - shift.0, y + laid.y - shift.1);
-            let mut fragmentation = pass.fragmentation(&laid, absolutes.is_some(), (bound, empty));
+            // The top of the outermost of the boxes around it that it starts, alone or beside others (a flex line's item, a
+            // row's cell): with it, no nearer place to break before it (`lead_costs`), which leaves it less than a column to
+            // be whole in.
+            let starts = |own: &Open| {
+                let first = boxes[own.index].first;
+                first as usize == items.len()
+                    || own.set != NONE
+                        && found.as_deref().is_some_and(|found| {
+                            let set = &found.sets[own.set as usize];
+                            let flow = found.open.last().is_some_and(|flow| flow.set == own.set && flow.start as usize == items.len());
+                            set.first == first && flow && pass.own_style(pass.ws.records[boxes[own.index].record as usize].node).display != Display::Grid
+                        })
+            };
+            // (What an alignment puts lower in its flex or grid container is not under its edges alone.)
+            let aligned = |own: &Open| {
+                let around = &pass.ws.records[boxes[own.index].record as usize];
+                matches!(pass.own_style(around.node).display, Display::Flex | Display::Grid)
+                    && y > boxes[own.index].y + pass.head_of(around) + laid.margins.top.max(0.0) + 1e-6
+            };
+            let from = open.last().filter(|own| starts(own) && !aligned(own)).map_or(y, |own| own.from.min(y));
+            let room = bound.map(|bound| bound - (y - from));
+            // (None left: the column after is its own.)
+            let mut fragmentation = pass.fragmentation(&laid, absolutes.is_some(), (room.map_or(bound, |room| if room > 1e-9 { Some(room) } else { bound }), empty));
+            let in_set = found.as_deref().is_some_and(|found| !found.open.is_empty());
             let depth = open.last().map_or(0, |own| own.depth);
             let (mut plan, mut order) = (NONE, NONE);
             if let Fragmentation::Parallel(lines) = fragmentation {
@@ -4769,9 +6204,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     && depth < MAX_PARALLEL_DEPTH
                 {
                     let at = found.marks.len() as u32;
+                    let by_rows = pass.plan_grid(&laid, absolutes.is_some(), found)?;
                     // In their order, else in the order they are laid out in (`visual_order`).
-                    let mut own = pass.visual_order(&laid, Some(lines), false, &mut found.orders)?;
-                    let mut planned = pass.plan_parallel(&laid, lines, absolutes.is_some(), &mut found.marks, own.map(|own| &found.orders[own as usize..]))?;
+                    let mut own = match by_rows {
+                        Some(own) => own,
+                        None => pass.visual_order(&laid, Some(lines), false, &mut found.orders)?,
+                    };
+                    let mut planned = by_rows.is_some()
+                        || pass.plan_parallel(&laid, lines, absolutes.is_some(), &mut found.marks, own.map(|own| &found.orders[own as usize..]))?;
                     if !planned && own.is_none() && !lines {
                         own = pass.visual_order(&laid, Some(lines), true, &mut found.orders)?;
                         if let Some(own) = own {
@@ -4793,10 +6233,30 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     None => {}
                 }
             }
+            // Whether it carries its content's forced breaks when it is kept whole.
+            let carries = laid.height <= 0.0
+                || open.last().is_some_and(|own| {
+                    own.plan != NONE
+                        && matches!(pass.own_style(pass.ws.records[boxes[own.index].record as usize].node).display, Display::Grid | Display::Flex)
+                });
             // (Split with `break-inside: avoid`: taller than the columns, its first piece pushed on: `TALL_AVOID`.)
             let tall_avoid = if fragmentation != Fragmentation::Whole && flags & multicol_flags::AVOID_BREAK_INSIDE != 0 { TALL_AVOID } else { 0 };
             // A multi-column container nested in these columns (`Band`): in rows that go on in them, once they are known.
             let band = if fragmentation == Fragmentation::Whole { pass.band_of(&laid) } else { NONE };
+            // Whole and too high for a column that starts with what is above it in those boxes: that is a piece of its own,
+            // the last resort of a place to break after it (Chromium 152, probed). Not when a fragment repeats it: it would be
+            // above it in the next column too (WPT css-break `box-decoration-break-clone-011`).
+            if fragmentation == Fragmentation::Whole
+                && band == NONE
+                && y > from + 1e-9
+                && room.is_some_and(|room| laid.height > room + 1e-9)
+                && !pass.floating(laid.node)
+                && !open.iter().rev().take_while(|own| own.from <= from).any(|own| pass.clones_edges(pass.ws.records[boxes[own.index].record as usize].node))
+            {
+                items.try_reserve(2).map_err(|_| FlexError::AllocationFailed)?;
+                let flags = before.replace(multicol_flags::AVOID_BREAK_BEFORE | UNDER_EDGES);
+                items.push(ColumnItem { top: from - content_top, height: y - from, flags, head: y - from, sliceable: false, ..rest_piece() });
+            }
             boxes.push(ColumnBox {
                 record,
                 parent,
@@ -4821,6 +6281,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 order,
                 repeated: [NONE; 2],
                 band,
+                row: NONE,
             });
             if let Fragmentation::Lines(set) = fragmentation {
                 let set = pass.ws.line_sets[set as usize];
@@ -4840,6 +6301,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             | if last { flags & AFTER } else { 0 },
                         sliceable: false,
                         head: 0.0,
+                        lead: 0.0,
                         group: index as u32,
                         line: line as u32,
                         lines: set.count,
@@ -4848,17 +6310,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         tail: false,
                         clone_head: 0.0,
                         clone_tail: 0.0,
+                        clone_end: 0.0,
                         trims: [0.0; 2],
                         trimmed: false,
                     });
                 }
-                if pass.own_style(laid.node).overflow_y() == Overflow::Clip {
+                if pass.style(laid.node).overflow_y() == Overflow::Clip {
                     let first = boxes[index].first as usize;
                     clip_overflow(&mut items[first..], y - content_top + laid.height);
                 }
                 let (own, end) = (&items[boxes[index].first as usize..], y - content_top + laid.height - tail);
-                if let Some(mut rest) = rest_of(own, end, false).or_else(|| end_piece(pass.holds_height(&laid), own, end)) {
-                    (rest.flags, rest.line) = (OWN_HEIGHT | rest.flags & OWN_HEIGHT_MOST, boxes[index].first);
+                let holds = pass.holds_height(&laid);
+                let rest = rest_of(own, end, false).or_else(|| end_piece(holds, own, end));
+                // (In a set what follows it goes on below its lowest flow.)
+                let past = || passed_end(holds.filter(|_| !in_set), own.iter().map(ColumnItem::bottom).fold(end, f64::max), end);
+                if let Some(mut rest) = rest.or_else(past) {
+                    let least = if holds.is_none() { OWN_HEIGHT_LEAST } else { 0 };
+                    (rest.flags, rest.line) = (OWN_HEIGHT | least | rest.flags & OWN_HEIGHT_MOST, boxes[index].first);
                     if tail <= 0.0 {
                         // (The bottom margin after its last piece, which is now this one.)
                         let last = items.len() - 1;
@@ -4876,12 +6344,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 before.set(0);
                 boxes[index].last = items.len() as u32;
             } else if fragmentation == Fragmentation::Split {
+                if let Some(head) = pass.head_apart(&laid) {
+                    items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                    items.push(ColumnItem { top: y - content_top, flags: before.replace(0), ..head });
+                }
                 open.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                 let spanners = spanners && pass.carries_spanners(laid.node, &pass.style(laid.node));
-                open.push(Open { index, next: 0, spanners, plan: NONE, set: NONE, depth, order, grid: GridScan::default() });
+                // (Below its own border and padding an empty box is at a place of its own.)
+                let led = (pass.head_of(&laid) > 0.0).then_some(false);
+                open.push(Open { index, next: 0, spanners, plan: NONE, set: NONE, depth, order, led, from, grid: GridScan::default() });
             } else if plan != NONE {
+                if let Some(head) = pass.head_apart(&laid) {
+                    items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                    items.push(ColumnItem { top: y - content_top, flags: before.replace(0), ..head });
+                }
                 open.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-                open.push(Open { index, next: 0, spanners: false, plan, set: NONE, depth: depth + 1, order, grid: GridScan::default() });
+                open.push(Open { index, next: 0, spanners: false, plan, set: NONE, depth: depth + 1, order, led: Some(false), from, grid: GridScan::default() });
             } else if band < BAND_PROBE {
                 // Its rows, a piece each (`Band`): the first with its block-start border and padding, to the end of the
                 // column it starts in; the next ones as high as the columns, the last as its own; then its block-end
@@ -4904,6 +6382,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             | if end { flags & AFTER } else { 0 },
                         sliceable: false,
                         head: if row == 0 { head } else { 0.0 },
+                        lead: 0.0,
                         group: NONE,
                         line: 0,
                         lines: 0,
@@ -4912,6 +6391,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         tail: false,
                         clone_head: 0.0,
                         clone_tail: 0.0,
+                        clone_end: 0.0,
                         trims: [0.0; 2],
                         trimmed: false,
                     });
@@ -4941,7 +6421,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     margin_after: laid.margins.bottom,
                     flags: before.get()
                         | (flags & AFTER)
-                        | if fragmentation == Fragmentation::Whole { pass.carried_avoids(&laid) } else { tall_avoid }
+                        | if fragmentation == Fragmentation::Whole { pass.carried_breaks(&laid, carries) & if leads { !multicol_flags::BREAK_BEFORE } else { !0 } } else { tall_avoid }
                         // (A float of no children is one piece, its own: `IN_FLOAT` here, not when it closes.)
                         | match (fragmentation, pass.floating(laid.node)) {
                             (Fragmentation::Whole, true) => MARGIN_FITS | IN_FLOAT,
@@ -4952,6 +6432,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // ends, which gives its first row's room.)
                     sliceable: fragmentation == Fragmentation::Slice || band == BAND_PROBE,
                     head: if from > 0.0 { 0.0 } else { pass.head_of(&laid) },
+                    lead: 0.0,
                     group: NONE,
                     line: 0,
                     lines: 0,
@@ -4960,11 +6441,55 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     tail: false,
                     clone_head: 0.0,
                     clone_tail: 0.0,
+                    clone_end: 0.0,
                     trims: [0.0; 2],
                     trimmed: false,
                 });
                 before.set(0);
                 boxes[index].last = items.len() as u32;
+            }
+            // A multi-column container's own absolute boxes (it laid them out, their containing block): broken in these
+            // columns on their own, from where its pieces are, not in its columns (Chromium 152, probed;
+            // WPT css-break `out-of-flow-in-multicolumn-046`: one 200 high in nested columns
+            // of no content is in two outer columns, 100 high each).
+            if fragmentation == Fragmentation::Whole
+                && pass.multicol_of(laid.node).is_some()
+                && let Some(list) = absolutes.as_deref_mut()
+            {
+                let children = laid.children as usize..(laid.children + laid.child_count) as usize;
+                for &child in &pass.ws.record_children[children] {
+                    let own = pass.ws.records[child as usize];
+                    if !pass.laid_absolute(&own) {
+                        continue;
+                    }
+                    reserve(boxes, items)?;
+                    list.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                    list.push((boxes.len() as u32, child));
+                    boxes.push(ColumnBox {
+                        record: child,
+                        parent: index as u32,
+                        x: boxes[index].x + own.x,
+                        y: boxes[index].y + own.y,
+                        first: items.len() as u32,
+                        last: items.len() as u32,
+                        end: boxes.len() as u32 + 1,
+                        split: false,
+                        after: 0,
+                        lines: NONE,
+                        width: own.width,
+                        height: own.height,
+                        spanner: false,
+                        span_top: 0.0,
+                        span_shift: (0.0, 0.0),
+                        inline: false,
+                        holds_runs: false,
+                        order: NONE,
+                        repeated: [NONE; 2],
+                        band: NONE,
+                        row: NONE,
+                    });
+                }
+                boxes[index].end = boxes.len() as u32;
             }
             Ok(())
         };
@@ -4980,7 +6505,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     && let Some(run) = self.run_at(laid.children, next).filter(|run| run.end > next && run.end <= laid.child_count)
                     && self.plain_run(self.ws.record_children[children + next as usize..children + run.end as usize].iter().copied())
                 {
-                    open.last_mut().expect("an open box").next = run.end;
+                    let own = open.last_mut().expect("an open box");
+                    (own.next, own.led) = (run.end, Some(false));
                     let holder = self.style(laid.node);
                     let records = self.ws.record_children[children + next as usize..children + run.end as usize].iter().copied();
                     self.push_run(records, (index as u32, origin), run, content_top, before.replace(0), (holder.orphans, holder.widows), boxes, items, runs)?;
@@ -4992,35 +6518,87 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     && let Some(found) = parallels.as_deref_mut()
                 {
                     let mark = found.marks[(plan + next) as usize];
+                    let bottom = boxes[index].y - content_top + laid.height;
                     if mark & ALONE != 0 && set != NONE {
-                        found.close(items, set as usize)?;
+                        found.close(items, boxes, set as usize, bottom)?;
                         open.last_mut().expect("an open box").set = NONE;
                     }
                     if mark & SET_STARTS != 0 {
                         if set != NONE {
-                            found.close(items, set as usize)?;
+                            found.close(items, boxes, set as usize, bottom)?;
+                            // (No break after a grid's first rows when the next one is at its top all the same: nothing is above it.)
+                            let at = if order == NONE { next } else { found.orders[(order + next) as usize] };
+                            if self.rows_of(&laid).is_some_and(|rows| rows[at as usize].top <= self.head_of(&laid) + 1e-6)
+                                && let Some(join) = items.last_mut()
+                            {
+                                join.flags &= !multicol_flags::BREAK_AFTER;
+                            }
+                        }
+                        // The room above a grid's first row with an item, as above.
+                        let at = if order == NONE { next } else { found.orders[(order + next) as usize] };
+                        // (After its edges, when they are a piece of their own.)
+                        let starts = boxes[index].first as usize + usize::from(self.head_apart(&laid).is_some()) == items.len();
+                        if !starts
+                            && let Some(row) = self.rows_of(&laid).map(|rows| rows[at as usize])
+                        {
+                            self.push_empty_rows(&laid, boxes[index].y - content_top, row.top, items)?;
+                        }
+                        if starts
+                            && let Some(row) = self.rows_of(&laid).map(|rows| rows[at as usize])
+                            && let head = self.head_of(&laid)
+                            && row.top > head + 1e-6
+                        {
+                            items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                            let top = boxes[index].y - content_top + head;
+                            items.push(ColumnItem { top, height: row.top - head, flags: before.replace(0), ..rest_piece() });
                         }
                         found.sets.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-                        let flows = found.starts.len() as u32;
                         let kept = if order == NONE { self.kept_before(&laid, next) } else { 0.0 };
-                        found.sets.push(ParallelSet { first: items.len() as u32, join: NONE, flows, count: 0, inner: 0, kept });
+                        found.sets.push(ParallelSet { first: items.len() as u32, join: NONE, flows: NONE, count: 0, inner: 0, kept, rows: NONE });
                         open.last_mut().expect("an open box").set = found.sets.len() as u32 - 1;
+                    }
+                    if mark & ROOM_ABOVE != 0 {
+                        // The room above the first item of a grid's row that is below its top, where its alignment or its
+                        // margins put it: the grid's own, cut as an empty block, so that the row starts where its top is
+                        // (Chromium 152, WPT css-break `grid/grid-item-fragmentation-004`: a row 200 high in columns 100
+                        // high, its item at its end; `-026`: an item 100 below its row's top beside one there).
+                        let at = if order == NONE { next } else { found.orders[(order + next) as usize] };
+                        let child = &self.ws.records[self.ws.record_children[children + at as usize] as usize];
+                        if let Some(row) = self.rows_of(&laid).map(|rows| rows[at as usize]) {
+                            let own = child.y - self.relative_shift(child.node).1;
+                            let row = RowArea { top: row.top, bottom: own.min(row.bottom), grows: false }.from(boxes[index].y - content_top);
+                            found.open.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                            let set = found.sets.len() as u32 - 1;
+                            found.open.push(OpenFlow { set, start: items.len() as u32, laid_box: NONE, spans: false, end: f64::NAN, row });
+                            items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                            items.push(ColumnItem { top: row.top, height: row.bottom - row.top, ..rest_piece() });
+                        }
                     }
                     if mark & FLOW_STARTS != 0 {
                         let set = open.last().expect("an open box").set as usize;
-                        found.starts.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-                        found.starts.push(items.len() as u32);
-                        found.sets[set].count += 1;
+                        let at = if order == NONE { next } else { found.orders[(order + next) as usize] };
+                        let child = &self.ws.records[self.ws.record_children[children + at as usize] as usize];
+                        // A cell that spans rows, past its row's end.
+                        let spans = child.y + child.height > laid.height + 1e-6 && self.own_style(laid.node).display == Display::TableRow;
+                        found.open.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                        let end = if !spans && self.ends_with_row(&laid, child) {
+                            boxes[index].y - content_top + child.y - self.relative_shift(child.node).1 + child.height + child.margins.bottom
+                        } else {
+                            f64::NAN
+                        };
+                        // (All of a grid's: `plan_grid`.)
+                        let row = self.rows_of(&laid).map_or(RowArea::NONE, |rows| rows[at as usize].from(boxes[index].y - content_top));
+                        found.open.push(OpenFlow { set: set as u32, start: items.len() as u32, laid_box: boxes.len() as u32, spans, end, row });
                     }
                 }
                 let at = match parallels.as_deref() {
                     Some(found) if order != NONE => found.orders[(order + next) as usize],
                     _ => next,
                 };
-                let child = self.ws.record_children[children + at as usize];
+                let child = self.at_top(self.ws.record_children[children + at as usize], bound);
                 // The room an item of a single-line column flex container keeps before it (`Pass::kept_before`): a
                 // piece of its own, cut as an empty block, so that the item is where its offset puts it in the columns
-                // that room reaches (Chromium 152, probed: wptfix/probe/flex/f1.html; WPT css-break
+                // that room reaches (Chromium 152, probed; WPT css-break
                 // `flexbox/single-line-column-flex-fragmentation-064`). Not before a forced break or one to avoid.
                 if plan == NONE
                     && order == NONE
@@ -5043,9 +6621,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 if set != NONE
                     && let Some(found) = parallels.as_deref_mut()
                 {
-                    found.close(items, set as usize)?;
+                    let bottom = boxes[index].y - content_top + laid.height;
+                    found.close(items, boxes, set as usize, bottom)?;
                 }
                 let in_parallel = open.last().is_some_and(|own| own.plan != NONE);
+                let emptied = plan != NONE
+                    && items.len() as u32 != boxes[index].first
+                    && self.push_empty_rows(&laid, boxes[index].y - content_top, f64::INFINITY, items)?;
                 // A box whose children are all absolute boxes broken on their own: cut as an empty block, its forced
                 // breaks its own.
                 if items.len() as u32 == boxes[index].first {
@@ -5058,6 +6640,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         flags: before.replace(0) | (flags & AFTER) | if flags & multicol_flags::AVOID_BREAK_INSIDE != 0 { TALL_AVOID } else { 0 },
                         sliceable: laid.height > 0.0,
                         head: self.head_of(&laid),
+                        lead: 0.0,
                         group: NONE,
                         line: 0,
                         lines: 0,
@@ -5066,6 +6649,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         tail: false,
                         clone_head: 0.0,
                         clone_tail: 0.0,
+                        clone_end: 0.0,
                         trims: [0.0; 2],
                         trimmed: false,
                     });
@@ -5075,9 +6659,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     continue;
                 }
                 // What its content overflows of a box that clips it in the block direction, no further than its end.
-                if self.own_style(laid.node).overflow_y() == Overflow::Clip {
+                if self.style(laid.node).overflow_y() == Overflow::Clip {
                     let first = boxes[index].first as usize;
-                    clip_overflow(&mut items[first..], boxes[index].y - content_top + laid.height);
+                    let bottom = boxes[index].y - content_top + laid.height;
+                    clip_overflow(&mut items[first..], bottom);
+                    if let Some(found) = parallels.as_deref_mut() {
+                        found.clip(first, bottom);
+                    }
                 }
                 // Its block-end border and padding: a piece of their own after its last child's (step 2c), and its
                 // height past its content before them.
@@ -5092,17 +6680,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let resumed = parallels
                     .as_deref()
                     .and_then(|found| found.resumes.last().filter(|&&(item, ..)| item as usize == items.len()))
-                    .map(|&(_, from, _)| from);
+                    .map(|&(_, from, _)| from)
+                    .or_else(|| items.last().filter(|_| emptied).map(ColumnItem::bottom));
                 let mut at_end = false;
+                let content = items.len() - 1;
                 let rest = match resumed {
                     Some(from) => (end > from + 1e-9).then(|| ColumnItem { top: from, height: end - from, ..rest_piece() }),
-                    None => rest_after(own.last(), lowest, end, true).or_else(|| {
-                        at_end = true;
-                        end_piece(self.holds_height(&laid), own, end)
-                    }),
+                    None => rest_after(own.last(), lowest, end, true),
                 };
+                let rest = rest.or_else(|| {
+                    at_end = true;
+                    end_piece(self.holds_height(&laid), own, end)
+                });
                 if let Some(mut rest) = rest {
-                    (rest.flags, rest.line) = (OWN_HEIGHT | rest.flags & OWN_HEIGHT_MOST, boxes[index].first);
+                    let least = if self.holds_height(&laid).is_none() { OWN_HEIGHT_LEAST } else { 0 };
+                    (rest.flags, rest.line) = (OWN_HEIGHT | least | rest.flags & OWN_HEIGHT_MOST, boxes[index].first);
                     // (A piece of no height at its end is now its last: the breaks after its last piece go after it, as
                     // they did with no such piece; WPT css-break `flexbox/multi-line-column-flex-fragmentation-024`,
                     // a flex line's `break-after: avoid`.)
@@ -5110,6 +6702,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         let last = items.len() - 1;
                         rest.flags |= items[last].flags & AFTER;
                         items[last].flags &= !AFTER;
+                    }
+                    let table = &self.own_style(laid.node).table;
+                    if self.own_style(laid.node).display == Display::Table && !table.collapse && rest.height <= table.spacing_y + 1e-6 {
+                        rest.flags |= SPACING;
                     }
                     // (Its own bottom margin after it, as after its block-end border and padding.)
                     rest.margin_after = if tail > 0.0 { 0.0 } else { laid.margins.bottom };
@@ -5120,21 +6716,39 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // do its block-end border and padding, where its block size ends whatever overflows it, as Blink's
                 // fragments consume a box's block size (`FinishFragmentation`; Chromium 152, WPT css-break
                 // `block-max-height-001b`: a box 152 high whose child is 202 high, in columns 70 high, ends in the
-                // third, the child in the fourth); not for a container broken in parallel or in one (what follows a set
-                // goes on below its lowest flow).
+                // third, the child in the fourth); not for a flex container broken in parallel nor in a set (what follows a
+                // set goes on below its lowest flow). A row of one cell is no set (`ALONE`; WPT css-break
+                // `table/section-with-overflow-001`: a footer after a row 40 high whose cell's child overflows it).
                 let own_end = boxes[index].y - content_top + laid.height;
-                let overflows = plan == NONE && open.iter().all(|own| own.plan == NONE) && lowest > own_end + 1e-9;
+                let flex = |own: &BoxRecord| self.own_style(own.node).display == Display::Flex;
+                let in_set = parallels.as_deref().is_some_and(|found| !found.open.is_empty()) || plan != NONE && flex(&laid);
+                let overflows = !in_set && lowest > own_end + 1e-9;
                 let own_tail = u32::try_from(items.len()).map_err(|_| FlexError::AllocationFailed)?;
+                // (Not past floats alone: what clears them is below them.)
+                let told = passed_end(self.holds_height(&laid).filter(|_| !in_set), in_flow, end);
+                if let Some(told) = told {
+                    items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                    let margin_after = if tail > 0.0 { 0.0 } else { laid.margins.bottom };
+                    items.push(ColumnItem { margin_after, flags: OWN_HEIGHT, line: boxes[index].first, ..told });
+                }
                 if tail > 0.0 {
                     items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                     items.push(ColumnItem::tail(end, tail, laid.margins.bottom, 0));
+                }
+                // A forced break after its last child is after it: its own height and its block-end edges come first
+                // (Chromium 152, probed: a block 50 high whose last child, 10 high, has one is 50 high in the same column).
+                if items.len() - 1 > content {
+                    let forced = items[content].flags & multicol_flags::BREAK_AFTER;
+                    items[content].flags &= !forced;
+                    let last = items.len() - 1;
+                    items[last].flags |= forced;
                 }
                 if let Some(found) = parallels.as_deref_mut()
                     && overflows
                 {
                     let next = u32::try_from(items.len()).map_err(|_| FlexError::AllocationFailed)?;
                     for (item, from) in [(own_tail, end), (next, own_end)] {
-                        if item == next || tail > 0.0 {
+                        if item == next || tail > 0.0 || told.is_some() {
                             // (The outermost box's end, of boxes that end together.)
                             if found.resumes.last().is_some_and(|&(last, ..)| last == item) {
                                 found.resumes.pop();
@@ -5155,6 +6769,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 closed.last = items.len() as u32;
                 closed.end = end;
                 let after = closed.after;
+                // Edges that are a piece of their own break with the first row or item after them too (Chromium 152, probed: a
+                // grid whose first item has `break-before: column` starts in the next column, that item in the one after it).
+                if let Some([head, next, ..]) = items.get_mut(closed.first as usize..)
+                    && self.head_apart(&laid).is_some()
+                {
+                    head.flags |= next.flags & multicol_flags::BREAK_BEFORE;
+                }
+                // One with none of its own, under the edges of the boxes around it: it goes on whole with what is kept whole in
+                // it (Chromium 152, probed: a grid in a box of 20 of padding, its first item too high under them).
+                if self.parts_edges(laid.node)
+                    && items.get(closed.first as usize + 1).is_some_and(|next| next.flags & UNDER_EDGES != 0)
+                    && self.head_of(&laid) <= 0.0
+                {
+                    closed.first += 1;
+                }
                 // (A split box that avoids breaks inside it is taller than the columns: `TALL_AVOID`.)
                 if self.break_flags(laid.node) & multicol_flags::AVOID_BREAK_INSIDE != 0
                     && let Some(first) = items.get_mut(closed.first as usize)
@@ -5265,7 +6894,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 };
                 let lines = self.ws.line_boxes.get(set.start as usize..set.start as usize + set.count as usize).unwrap_or(&[]);
                 for (line, &[top, _, baseline]) in lines.iter().enumerate().take(last - first) {
-                    let y = (!baseline.is_nan()).then(|| place(first + line, items[first + line].top + baseline - top)).flatten();
+                    let y = (!baseline.is_nan()).then(|| place(first + line, items[first + line].top + items[first + line].lead + baseline - top)).flatten();
                     take(&mut found, 0, y);
                     take(&mut found, 1, y);
                 }
@@ -5283,7 +6912,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             for (line, &[top, _, baseline]) in lines.iter().enumerate() {
                 let item = run.first as usize + line;
                 if let Some(piece) = items.get(item).filter(|_| !baseline.is_nan()) {
-                    let y = place(item, piece.top + baseline - top);
+                    let y = place(item, piece.top + piece.lead + baseline - top);
                     take(&mut found, 0, y);
                     take(&mut found, 1, y);
                 }
@@ -5371,6 +7000,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut runs: Vec<(u32, u32)> = Vec::new();
         runs.try_reserve(boxes.len()).map_err(|_| allocation_failed())?;
         let mut spans: Vec<(u32, u32, u32, u32)> = Vec::new();
+        let mut parts: Vec<(u32, u32, u32, u32)> = Vec::new();
         // How many spanners are before each box in the tree: a box after `k` of them starts in row `k`, and one that
         // holds some goes on in the rows after them.
         let mut spanners_before: Vec<u32> = Vec::new();
@@ -5426,7 +7056,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             // A box around spanners alone: its fragments are all empty but for its block-start border and padding, and
-            // the union keeps the last (`union_of`; Chromium 152, probed: wptfix/probe/span/s1.html; WPT css-multicol
+            // the union keeps the last (`union_of`; Chromium 152, probed; WPT css-multicol
             // `multicol-span-all-015`: a block around a spanner is its empty fragment below it).
             if laid_box.last <= laid_box.first
                 && let Some((first, last)) = spanned
@@ -5450,6 +7080,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // fragmentainer its parent's layout reached it in).
                 let first = laid_box.first as usize;
                 let (index, column) = match boxes.get(laid_box.parent as usize) {
+                    // (A grid's is in the grid's box, whatever is before it: where the grid starts.)
+                    Some(parent) if self.grid_placeholder(&laid, parent.record) && (parent.first as usize) < placement.len() => {
+                        (row_at(parent.first), placement[parent.first as usize].0)
+                    }
                     Some(parent) if laid.flags & PENDING != 0 && first > parent.first as usize && first <= placement.len() => {
                         (row_at(laid_box.first - 1), placement[first - 1].1)
                     }
@@ -5462,7 +7096,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 runs.push((from, from));
                 rects.push(Rect {
                     x: layout_unit(laid_box.x + shift(row, column)),
-                    y: y_in(row, column, laid_box.y),
+                    y: y_in(row, column, match boxes.get(laid_box.parent as usize) {
+                        Some(parent) if self.grid_placeholder(&laid, parent.record) => parent.y + laid.y,
+                        _ => laid_box.y,
+                    }),
                     width: laid.width,
                     height: laid.height,
                 });
@@ -5479,15 +7116,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             let (first, last) = (laid_box.first, laid_box.last);
             let (row_first, row_last) = (row_at(first), row_at(last - 1));
+            // A table's column of no width: its fragments are all empty, the last one where the first is in its column
+            // (Chromium 152, probed: one 5 below its table's top is 5 below the top of the last column).
+            if laid.width <= 0.0 && self.is_column(&laid) {
+                let row = &rows[row_first];
+                let (start, end) = (placement[first as usize].0, placement[last as usize - 1].1);
+                runs.push((from, from));
+                rects.push(Rect { x: layout_unit(laid_box.x + shift(&rows[row_last], end)), y: y_in(row, start, laid_box.y), width: 0.0, height: 0.0 });
+                continue;
+            }
             // A split box of no height whose content goes on in later columns: its fragments are all empty, and Blink's
             // union of a box's fragments skips an empty one but for the last (`gfx::RectF::Union`, in
             // `getBoundingClientRect`): the last, at the top of the column its content ends in (WPT css-break
             // `float-in-self-collapsing-block-000`: around a float broken in two columns, at the second's top).
+            // (Its content's end, not its own past that: `passed_end`.)
             if laid.height <= 0.0 && laid_box.split && !laid_box.holds_runs {
-                let end = placement[last as usize - 1].1;
+                let content = (first as usize..last as usize).rev().find(|&piece| items[piece].flags & OWN_HEIGHT == 0 || items[piece].height > 0.0);
+                let end = placement[content.unwrap_or(last as usize - 1)].1;
                 if row_first != row_last || end > placement[first as usize].0 {
                     let row = &rows[row_last];
-                    let (above, _) = self.clone_around(laid_box, items);
+                    let (above, _) = self.clone_around(boxes, laid_box, items);
                     runs.push((from, from));
                     rects.push(Rect {
                         x: layout_unit(laid_box.x + shift(row, end)),
@@ -5504,13 +7152,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // height grows with its content: WPT css-break `flexbox/single-line-column-flex-fragmentation-008`, a box
             // 100 high whose item a break pushes on ends in its first column, the item going on in the second). Its
             // last column and bottom, from the container's border-box origin.
-            let definite = !matches!(self.own_style(laid.node).height, Length::Auto);
-            let head = self.head_of(&laid);
+            // (A table's column has neither: along the rows.)
+            let along = self.is_column(&laid);
+            // (A table's parts grow with their content; but a cell that spans rows ends with its height when the row it starts
+            // in did not grow with it: Chromium 152, probed.)
+            let table_part = along || self.is_table_part(&laid);
+            let kept = table_part
+                && self.is_spanning(boxes, laid_box)
+                && laid_box.height - laid.height > {
+                    let row = &boxes[laid_box.parent as usize];
+                    row.height - self.ws.records[row.record as usize].height + 1e-6
+                };
+            let definite = kept || !table_part && !matches!(self.style(laid.node).height, Length::Auto);
+            let head = if along { 0.0 } else { self.head_of(&laid) };
             // In `clone` boxes: its fragments after its first start below their border and padding, those before its
             // last end above them; one of its own repeats its own in each fragment (Blink 158, WPT css-break
             // `box-decoration-break-clone-001`: a child 140 high in a box of 15 at both ends, 70 in each column).
-            let (above, below) = self.clone_around(laid_box, items);
-            let (own_head, own_tail) = self.own_clone(laid_box, items);
+            let (above, below) = self.clone_around(boxes, laid_box, items);
+            let (own_head, own_tail) = match self.own_style(laid.node).box_sizing {
+                BoxSizing::BorderBox => (0.0, 0.0),
+                BoxSizing::ContentBox => self.own_clone(laid_box, items),
+            };
             let [over, under] = trimmed(laid_box);
             let own_end = (row_first == row_last).then(|| {
                 let row = &rows[row_first];
@@ -5519,7 +7181,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // (Its last piece with a height: an empty box after a bottom margin collapsed through it overflows
                 // nothing.)
                 let reached = items[first as usize..last as usize].iter().rev().find(|item| item.height > 0.0).map_or(f64::NEG_INFINITY, ColumnItem::bottom);
-                let overflows = bottom < reached - 1e-9;
+                let overflows = !table_part && bottom < reached - 1e-9;
                 let row_height = placed.row_height(row, start, row.height);
                 let per_row = placed.per_row(row);
                 if !(definite || overflows) || start / per_row != end / per_row || row_height <= 0.0 {
@@ -5613,7 +7275,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // million runs, 321 MB).
             if count <= MAX_FRAGMENT_RUNS {
                 spans.try_reserve(count).map_err(|_| allocation_failed())?;
-                spans.extend((row_first..=row_last).filter_map(span_of).flat_map(|span| wrapped(span, placed.per_row(&rows[span.0 as usize]))));
+                for span in (row_first..=row_last).filter_map(span_of).flat_map(|span| wrapped(span, placed.per_row(&rows[span.0 as usize]))) {
+                    if table_part {
+                        self.between_rows(boxes, index, span, placement, &mut spans);
+                    } else {
+                        spans.push(span);
+                    }
+                }
             }
             runs.push((from, spans.len() as u32));
             if fragments <= 1 && spanned.is_none() {
@@ -5625,10 +7293,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     x: layout_unit(laid_box.x + shift(row, column)),
                     y: y_in(row, column, laid_box.y) + over,
                     width: laid.width,
-                    height: laid.height - over - under,
+                    // (A table is as high as its rows and the border spacing its column's end leaves it: `SPACING`.)
+                    height: if table_part { laid_box.height } else { laid.height } - over - under,
                 });
                 continue;
             }
+            // The spacing of a row group's table, or a column's.
+            let spacing = if table_part {
+                let mut table = laid_box;
+                while let Some(around) = boxes.get(table.parent as usize).filter(|_| self.own_style(self.ws.records[table.record as usize].node).display != Display::Table) {
+                    table = around;
+                }
+                let style = self.own_style(self.ws.records[table.record as usize].node);
+                if style.table.collapse || style.display != Display::Table { 0.0 } else { style.table.spacing_y.max(0.0) }
+            } else {
+                0.0
+            };
             // The union of its fragments (`union_of`), those of the rows between its spanners with none of its pieces
             // empty at their tops (its first, from its top with its block-start border and padding); and its last
             // one's column, top and bottom.
@@ -5646,8 +7326,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     last_fragment = Some((left, top, bottom));
                     parts_at += 1;
                 }
-                let parts = span_of(row_index).into_iter().flat_map(|span| wrapped(span, placed.per_row(&rows[span.0 as usize])));
-                for (index, start, end, piece) in parts {
+                parts.clear();
+                for part in span_of(row_index).into_iter().flat_map(|span| wrapped(span, placed.per_row(&rows[span.0 as usize]))) {
+                    if table_part {
+                        self.between_rows(boxes, index, part, placement, &mut parts);
+                    } else {
+                        parts.push(part);
+                    }
+                }
+                for &(index, start, end, piece) in &parts {
                     let at = parts_at;
                     parts_at += 1;
                     let row = &rows[index as usize];
@@ -5657,10 +7344,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // A part that a row's end cuts (column-wrap) ends there.
                     let last_bottom = if piece == NONE {
                         row_bottom
+                    } else if table_part && piece + 1 < last {
+                        // (The spacing below its last row there with it, as far as the column goes: Chromium 152, probed.)
+                        (piece_end(row, end, piece) + spacing).min(row_bottom - below)
                     } else if Some(index) == last_span {
                         own_end.map_or_else(|| y_in(row, end, laid_box.y + laid_box.height) - under, |(_, bottom)| bottom)
                     } else {
                         piece_end(row, end, piece)
+                    };
+                    // (Its last fragment empty, at the top of the column a forced break starts: left out, `union_of`.)
+                    let bare = if above > 0.0 { row_top + above } else { row_top };
+                    let (end, last_bottom, b) = if end > start && laid.width > 0.0 && last_bottom <= bare + 1e-9 && (end > start + 1 || first_top < row_bottom) {
+                        (end - 1, row_bottom - below, shift(row, end - 1))
+                    } else {
+                        (end, last_bottom, b)
                     };
                     let several = end > start;
                     // (Within the border and padding of the `clone` boxes around it.)
@@ -5670,8 +7367,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let mut bottom = if several { last_bottom.max(row_bottom) } else { last_bottom };
                     last_fragment = Some((b, if several { row_top } else { first_top }, last_bottom));
                     // Its block-start border and padding are not broken: a first fragment at a column's top overflows it
-                    // with them (Blink 158, WPT css-break `fieldset-003`: a border 60 wide in columns 40 high).
-                    if at == 0 && several {
+                    // with them (Blink 158, WPT css-break `fieldset-003`: a border 60 wide in columns 40 high). But for a
+                    // grid container's, a piece of their own.
+                    if at == 0 && several && !self.head_apart(&laid).is_some_and(|head| head.sliceable) {
                         bottom = bottom.max(first_top + head);
                     }
                     union_of(&mut union, [a.min(b), a.max(b), top, bottom], laid.width);
@@ -5761,13 +7459,29 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // a column, `COLUMN_X`.)
                     let (flags, width) =
                         if self.placeholder(&laid) { (laid.flags | COLUMN_X, boxes[index].width) } else { (laid.flags, own.width) };
+                    // (A grid's: its height too, and the columns it goes on in, `COLUMN_X`.)
+                    let (mut width, mut height, mut padding) = (width, own.height, laid.padding);
+                    if self.grid_placeholder(&laid, boxes[index].record) {
+                        let first = boxes[index].first;
+                        let row = &rows[row_at(first)];
+                        let column = placement.get(first as usize).map_or(0, |place| place.0);
+                        let room = placed.row_height(row, column, row.height);
+                        let top = own.y - row_box(row, column).0;
+                        // (Down to where its last piece ends: what breaks pushed on made it higher.)
+                        let last = boxes[index].last - 1;
+                        let end = placement.get(last as usize).map_or(column, |place| place.1);
+                        let down = f64::from(end - column) * room + piece_end(row, end, last) - row_box(row, end).0 - (top - laid.y);
+                        (width, height) = if column_x(laid.flags) { (laid.width, laid.height) } else { (width, down) };
+                        padding = Edges { left: pitch, top, right: 0.0, bottom: room };
+                    }
                     // (Moved by its relative offset, from where the columns put it: `relative_shift`.)
                     let (dx, dy) = if boxes[child].spanner { (0.0, 0.0) } else { boxes[child].span_shift };
                     let copy = self.push_record(BoxRecord {
                         x: own.x - rect.x + dx,
                         y: own.y - rect.y + dy,
                         width,
-                        height: own.height,
+                        height,
+                        padding,
                         flags,
                         ..laid
                     })?;
@@ -5796,7 +7510,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 if boxes[index].holds_runs && moved {
                     // Its runs' lines are broken again in its first column, as wide as its content box (`ColumnRun`).
                     let laid = self.ws.records[current as usize];
-                    let border = self.own_style(laid.node).border;
+                    let border = self.style(laid.node).border;
                     let horizontal = border.left + border.right + laid.padding.left + laid.padding.right;
                     let vertical = border.top + border.bottom + laid.padding.top + laid.padding.bottom;
                     let laid_box = boxes[index];
@@ -5828,8 +7542,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 if start + count >= NONE as usize || from + count > start {
                     return Err(allocation_failed());
                 }
+                // (Its own absolute boxes these columns break, `collect_pieces`, after it in the order of its children:
+                // theirs, as they place them.)
+                let own_absolutes = &boxes[index + 1..(boxes[index].end as usize).clamp(index + 1, boxes.len())];
+                let mut next_absolute = 0;
                 for at in from..from + count {
-                    let child = self.ws.records[self.ws.record_children[at] as usize];
+                    let record = self.ws.record_children[at];
+                    if own_absolutes.get(next_absolute).is_some_and(|own| own.record == record) {
+                        next_absolute += 1;
+                        push(&mut self.ws.record_children, record)?;
+                        continue;
+                    }
+                    let child = self.ws.records[record as usize];
                     let copy = self.push_record(BoxRecord { x: child.x + dx, y: child.y + dy, ..child })?;
                     push(&mut self.ws.record_children, copy)?;
                 }
@@ -5861,7 +7585,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     own.iter().map(|&(row, start, end, _)| shift(&rows[row as usize], start).min(shift(&rows[row as usize], end))).fold(f64::INFINITY, f64::min);
                 let start = self.ws.fragment_runs.len();
                 self.ws.fragment_runs.try_reserve(own.len()).map_err(|_| allocation_failed())?;
-                let (above, below) = self.clone_around(&laid_box, items);
+                let (above, below) = self.clone_around(boxes, &laid_box, items);
                 for (at, &(row, first, last, piece)) in own.iter().enumerate() {
                     let row = &rows[row as usize];
                     let (row_top, row_bottom) = row_box(row, first);
@@ -5932,7 +7656,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     continue;
                 }
                 let laid = self.ws.records[boxes[parent].record as usize];
-                let border = self.own_style(laid.node).border;
+                let border = self.style(laid.node).border;
                 (laid.children, rects[parent].y + border.top + laid.padding.top, fragments[0].1)
             };
             let row = row_of(run.first);
@@ -5982,7 +7706,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let laid = self.ws.records[laid_box.record as usize];
         let (dx, dy) = (shift(first), delta - top_of(first));
         // Its first fragment's content box from its own: its border box's move, less its border and padding.
-        let border = self.own_style(laid.node).border;
+        let border = self.style(laid.node).border;
         let frame = [
             layout_unit(laid_box.x + dx) - rect.x,
             layout_unit(laid_box.y + dy) - rect.y,
@@ -6003,30 +7727,31 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             lines.try_reserve(own.len()).map_err(|_| allocation_failed())?;
             lines.extend(own.iter().map(|&[top, height, _]| [top, height]));
         }
-        let first_top = items.get(laid_box.first as usize).map_or(0.0, |item| item.top);
+        let first_top = items.get(laid_box.first as usize).map_or(0.0, |item| item.top + item.lead);
         let moved = |line: usize| {
             let item = laid_box.first as usize + line;
             let column = placement[item].0;
             // (A line an `overflow: clip` moved to its box's end, `clip_overflow`, is drawn where it was.)
             let extra = match (lines.get(line), lines.first()) {
                 (Some(&[top, height]), Some(&[first, _])) if items[item].height > 0.0 || height <= 0.0 => {
-                    (items[item].top - first_top) - (top - first)
+                    (items[item].top + items[item].lead - first_top) - (top - first)
                 }
                 _ => 0.0,
             };
             (column, shift(column) - dx, delta - top_of(column) - dy + extra)
         };
         let line_count = lines.len().min((laid_box.last - laid_box.first) as usize);
+        let line_at = |y: f64| lines[..line_count].partition_point(|&[top, height]| top + height <= y + 1e-6).min(line_count - 1);
+        // (Inline boxes that hold boxes moving with their lines: their copies and their tops from the block's, whose
+        // children are placed again below, once the block's are.)
+        let mut nested: Vec<(u32, f64)> = Vec::new();
         for index in 0..count {
             let child = self.ws.record_children[laid.children as usize + index];
             let own = self.ws.records[child as usize];
             let (mut x, mut y) = (own.x + frame[0], own.y + frame[1]);
-            let line_of = || lines[..line_count].partition_point(|&[top, height]| top + height <= own.y + 1e-6).min(line_count - 1);
-            // An atomic inline moves with its line, the first that ends below its top (`lines_of`).
-            if line_count > 0
-                && own.node & VARIANT == 0
-                && matches!(self.inline_kind(own.node), super::inline_run::InlineKind::Atomic)
-            {
+            let line_of = || line_at(own.y);
+            // An atomic inline or an absolute box moves with its line, the first that ends below its top (`lines_of`).
+            if line_count > 0 && self.moves_with_line(&own) {
                 let (_, line_dx, line_dy) = moved(line_of());
                 (x, y) = (x + line_dx, y + line_dy);
             } else if line_count > 0 && self.is_forced_break(own.node) {
@@ -6044,6 +7769,34 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             let copy = self.push_record(BoxRecord { x, y, ..own })?;
             push(&mut self.ws.record_children, copy)?;
+            if line_count > 0 && self.holds_line_movers(&own) {
+                push(&mut nested, (copy, own.y))?;
+            }
+        }
+        // Their children, from their inline box's place (which the painter keeps in its first fragment): a box that moves
+        // with its line by its line's move, the others where they are. Each record below the block once at most.
+        let mut at = 0;
+        while let Some(&(copy, top)) = nested.get(at) {
+            at += 1;
+            let own = self.ws.records[copy as usize];
+            let start = self.ws.record_children.len();
+            if start + own.child_count as usize >= NONE as usize {
+                return Err(allocation_failed());
+            }
+            for index in 0..own.child_count as usize {
+                let child = self.ws.records[self.ws.record_children[own.children as usize + index] as usize];
+                let (mut x, mut y) = (child.x, child.y);
+                if self.moves_with_line(&child) {
+                    let (_, line_dx, line_dy) = moved(line_at(top + child.y));
+                    (x, y) = (x + line_dx, y + line_dy);
+                }
+                let placed = self.push_record(BoxRecord { x, y, ..child })?;
+                push(&mut self.ws.record_children, placed)?;
+                if self.holds_line_movers(&child) {
+                    push(&mut nested, (placed, top + child.y))?;
+                }
+            }
+            self.ws.records[copy as usize].children = start as u32;
         }
         let shifts = self.ws.column_shifts.len();
         let mut previous = (first, 0.0);
@@ -6174,11 +7927,42 @@ struct ColumnBox {
     order: u32,
     /// A table's footer group repeated in each of its fragments (`Pass::repeat_costs`): the piece its table's grid
     /// starts with, in whose column its box is, that of its first fragment, and its grid's first piece below its header
-    /// (`NONE`: none).
+    /// (`NONE`: none). Its table's: no piece, and the footer.
     repeated: [u32; 2],
     /// A multi-column container nested in these columns, in rows that go on in them: its `Band` in `Workspace::bands`,
     /// or `BAND_PROBE` before they are known (`NONE`: none).
     band: u32,
+    /// The piece that ends the row it is stretched over (`Pass::stretch_in_rows`; `NONE`: none).
+    row: u32,
+}
+
+impl ColumnBox {
+    /// A box with no piece among them, before the `first`th: laid out as `laid`, its parent's border box at `x`, `y`.
+    fn without_pieces(record: u32, parent: u32, (x, y): (f64, f64), laid: &BoxRecord, first: u32) -> Self {
+        ColumnBox {
+            record,
+            parent,
+            x: x + laid.x,
+            y: y + laid.y,
+            first,
+            last: first,
+            end: 0,
+            split: false,
+            after: 0,
+            lines: NONE,
+            width: laid.width,
+            height: laid.height,
+            spanner: false,
+            span_top: 0.0,
+            span_shift: (0.0, 0.0),
+            inline: false,
+            holds_runs: false,
+            order: NONE,
+            repeated: [NONE; 2],
+            band: NONE,
+            row: NONE,
+        }
+    }
 }
 
 /// A multi-column container's own absolute box (`Pass::share_columns`): its index in `Workspace::statics`, how many
@@ -6206,6 +7990,10 @@ struct Open {
     depth: u32,
     /// The order its children are visited in (`ColumnBox::order`).
     order: u32,
+    /// Whether the children in flow visited so far are all empty blocks (`Pass::is_hollow`); none yet.
+    led: Option<bool>,
+    /// The top of the outermost box around it, or its own, that starts with its first piece.
+    from: f64,
     /// A table's: what `Pass::empty_grid` has looked at of its boxes and pieces.
     grid: GridScan,
 }
@@ -6233,6 +8021,8 @@ const FLOW_STARTS: u8 = 2;
 /// no set, its pieces broken as a block's in the flow around it, where the repeated header and footer of its table hold
 /// (`Pass::repeat_costs`; a set's flows keep them only between whole pieces).
 const ALONE: u8 = 4;
+/// The first item of a set of a grid's items when all those in its first row are below that row's top (`Pass::plan_grid`).
+const ROOM_ABOVE: u8 = 8;
 
 /// The most containers broken in parallel one in another (`fill_flows` walks each set's flows in turn, nested ones
 /// within): one deeper is kept whole.
@@ -6241,12 +8031,32 @@ const MAX_PARALLEL_DEPTH: u32 = 16;
 /// How deep `Pass::carried_avoids` looks for a box kept whole's first and last descendants.
 const MAX_CARRIED_DEPTH: u32 = 64;
 
+/// A flow of a set still open (`Parallels::open`): its set, its first item and box, whether it is a table cell that spans
+/// rows, and where its box's margin box ends when it ends with its row (`Pass::ends_with_row`; NaN otherwise).
+#[derive(Clone, Copy, Debug)]
+struct OpenFlow {
+    set: u32,
+    start: u32,
+    laid_box: u32,
+    spans: bool,
+    end: f64,
+    /// The rows of a grid item, in the single column (`Pass::rows_of`).
+    row: RowArea,
+}
+
 /// The parallel sets `Pass::collect_pieces` found (`ParallelSet`, in the order of their first items), their flows'
 /// first items, and its plans of the containers it breaks in parallel (`Pass::plan_parallel`).
 #[derive(Debug, Default)]
 struct Parallels {
     sets: Vec<ParallelSet>,
     starts: Vec<u32>,
+    /// The flows of table cells that span rows (`Flows::spans`).
+    spans: Vec<u32>,
+    /// The rows of the flows of grids' sets (`ParallelSet::rows`).
+    rows: Vec<RowArea>,
+    /// The flows of the sets still open, those of a set nested in another after those of that one so far: a set's go to
+    /// `starts` together when it is closed.
+    open: Vec<OpenFlow>,
     marks: Vec<u8>,
     /// Where the fill resumes after a box whose content overflows it (`Flows::resumes`).
     resumes: Vec<(u32, f64, bool)>,
@@ -6256,25 +8066,86 @@ struct Parallels {
 }
 
 impl Parallels {
+    /// `clip_overflow` for what is known of the sets among the pieces from `first` on.
+    fn clip(&mut self, first: usize, bottom: f64) {
+        for set in self.sets.iter().rev().take_while(|set| set.first as usize >= first).filter(|set| set.rows != NONE) {
+            for row in &mut self.rows[set.rows as usize..][..set.count as usize] {
+                (row.top, row.bottom) = (row.top.min(bottom), row.bottom.min(bottom));
+            }
+        }
+        for (_, from, _) in self.resumes.iter_mut().rev().take_while(|(item, ..)| *item as usize > first) {
+            *from = from.min(bottom);
+        }
+    }
+
     /// Ends set `set` after the last of `items`, with its join where the lowest of its flows ends in the single column
     /// (its last piece's bottom margin after it): a forced break before a flow's first piece goes before the set, and one
     /// after a flow's last piece after it, as Blink breaks before or after a flex line or a grid row whose item has
     /// one; so do breaks to avoid (Blink joins its items' break values: WPT css-break
     /// `flexbox/single-line-row-flex-fragmentation-019`). A set with no piece is dropped.
-    fn close(&mut self, items: &mut Vec<ColumnItem>, set: usize) -> Result<(), FlexError> {
-        let own = self.sets[set];
-        let first = own.first as usize;
-        if first >= items.len() || own.count == 0 {
+    /// `bottom`: its container's, where a table row's set ends however far the cells that span rows go.
+    fn close(&mut self, items: &mut Vec<ColumnItem>, boxes: &mut [ColumnBox], set: usize, bottom: f64) -> Result<(), FlexError> {
+        let from = self.open.iter().rposition(|flow| flow.set as usize != set).map_or(0, |before| before + 1);
+        let first = self.sets[set].first as usize;
+        if first >= items.len() || from == self.open.len() {
             self.sets.truncate(set);
-            self.starts.truncate(own.flows as usize);
+            self.open.truncate(from);
             return Ok(());
         }
-        let flows = own.flows as usize..(own.flows + own.count) as usize;
+        let lowest = || items[first..].iter().map(|item| item.bottom() + item.margin_after.max(0.0)).fold(f64::NEG_INFINITY, f64::max);
+        // (A set of a grid's ends with its rows, whatever overflows them.)
+        let by_rows = !self.open[from].row.top.is_nan();
+        let end = if self.open[from..].iter().any(|flow| flow.spans) {
+            bottom
+        } else if by_rows {
+            self.open[from..].iter().map(|flow| flow.row.bottom).fold(f64::NEG_INFINITY, f64::max)
+        } else {
+            lowest()
+        };
+        let overflows = by_rows && self.open[from..].iter().any(|flow| !flow.row.grows) || by_rows && lowest() > end + 1e-9;
+        let rows = self.rows.len();
+        if by_rows {
+            self.rows.try_reserve(self.open.len() - from).map_err(|_| FlexError::AllocationFailed)?;
+            self.rows.extend(self.open[from..].iter().map(|flow| flow.row));
+            self.sets[set].rows = rows as u32;
+        }
+        let flows = self.starts.len()..self.starts.len() + self.open.len() - from;
+        self.starts.try_reserve(flows.len()).map_err(|_| FlexError::AllocationFailed)?;
+        for flow in self.open.drain(from..) {
+            // (Where its closing piece goes: `join`.)
+            if (flow.end - end).abs() < 1e-6 && let Some(laid_box) = boxes.get_mut(flow.laid_box as usize) {
+                laid_box.row = items.len() as u32;
+            }
+            if flow.spans {
+                self.spans.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                self.spans.push(self.starts.len() as u32);
+            }
+            self.starts.push(flow.start);
+        }
+        (self.sets[set].flows, self.sets[set].count) = (flows.start as u32, flows.len() as u32);
         let (mut before, mut after) = (0u32, 0u32);
         for flow in flows.clone() {
             let start = self.starts[flow] as usize;
             let stop = if flow + 1 < flows.end { self.starts[flow + 1] as usize } else { items.len() };
-            if start < stop {
+            if start < stop && by_rows {
+                // Before the first flow of its row, and before the first row after its own.
+                let (rows, own) = (&self.rows[rows..], &self.rows[rows + flow - flows.start]);
+                let first_of = |top: f64| rows.partition_point(|row| row.top < top - 1e-6);
+                let lead = self.starts[flows.start + first_of(own.top)] as usize;
+                if start != lead {
+                    let breaks = items[start].flags & BEFORE;
+                    items[start].flags &= !BEFORE;
+                    items[lead].flags |= breaks;
+                }
+                let breaks = items[stop - 1].flags & AFTER;
+                if breaks != 0 {
+                    items[stop - 1].flags &= !AFTER;
+                    match self.starts[flows.clone()].get(first_of(own.bottom)) {
+                        Some(&next) if (stop..items.len()).contains(&(next as usize)) => items[next as usize].flags |= as_before(breaks),
+                        _ => after |= breaks,
+                    }
+                }
+            } else if start < stop {
                 if start != first {
                     before |= items[start].flags & BEFORE;
                     items[start].flags &= !BEFORE;
@@ -6284,7 +8155,6 @@ impl Parallels {
             }
         }
         items[first].flags |= before;
-        let end = items[first..].iter().map(|item| item.bottom() + item.margin_after.max(0.0)).fold(f64::NEG_INFINITY, f64::max);
         items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
         items.push(ColumnItem { tail: false, ..ColumnItem::tail(end, 0.0, 0.0, after) });
         let (join, inner) = (items.len() - 1, self.sets.len() - set - 1);
@@ -6292,6 +8162,12 @@ impl Parallels {
             return Err(FlexError::AllocationFailed);
         };
         (self.sets[set].join, self.sets[set].inner) = (join, inner);
+        // What overflows a grid's rows is beside what follows them (`Filling::resume_at`; in another set, `grid_rows` goes
+        // back itself).
+        if overflows && self.open.is_empty() {
+            self.resumes.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+            self.resumes.push((join + 1, end, false));
+        }
         Ok(())
     }
 }
@@ -6332,7 +8208,7 @@ struct NestedAbsolutes {
 /// `column-height-014`). In rows that go on in the columns around it (`Band`): where they are, `per_row` its column
 /// count.
 #[derive(Clone, Copy, Debug)]
-struct Placed {
+struct Placed<'a> {
     columns: Columns,
     content_top: f64,
     content_left: f64,
@@ -6340,9 +8216,20 @@ struct Placed {
     row_pitch: f64,
     last_row: (u32, f64),
     band: Option<BandRows>,
+    /// Its rows of columns when each is of its own height (`RowPart`), empty else.
+    parts: &'a [RowPart],
 }
 
-impl Placed {
+impl Placed<'_> {
+    /// The part of a row of columns `column` is in, when they are of their own heights.
+    fn part(&self, row: &RowPlan, column: u32) -> Option<RowPart> {
+        if row.band.is_some() {
+            return None;
+        }
+        let at = (row.parts + column / self.per_row.max(1)) as usize;
+        self.parts.get(at).or(self.parts.last()).copied()
+    }
+
     /// Where the single column's `y` (from the container's border-box origin) goes in `column` of `row`, whose
     /// columns' tops are in `tops`.
     fn y_in(&self, tops: &[Tops], row: &RowPlan, column: u32, y: f64) -> f64 {
@@ -6358,9 +8245,12 @@ impl Placed {
     /// How far below the first row of columns `column`'s row is (`row`'s own `row_top` below it for a segment's first:
     /// `SegmentBand`).
     fn lift(&self, row: &RowPlan, column: u32) -> f64 {
+        if let (Some(part), Some(band)) = (self.part(row, column), self.band) {
+            return part.top + if part.outer > 0 { band.lift } else { 0.0 };
+        }
         if let (Some(own), Some(band)) = (row.band, self.band) {
             let at = column / own.per_row.max(1);
-            let lift = if own.outer + at > 0 { band.lift } else { 0.0 };
+            let lift = if own.outer + at > 0 { band.lift + f64::from(own.outer + at) * band.down } else { 0.0 };
             return if at > 0 { lift - row.row_top } else { lift };
         }
         let row = column / self.per_row.max(1);
@@ -6373,6 +8263,9 @@ impl Placed {
 
     /// How far right of the first column `column` of `row` is, columns `pitch` apart.
     fn shift(&self, row: &RowPlan, column: u32, pitch: f64) -> f64 {
+        if let (Some(part), Some(band)) = (self.part(row, column), self.band) {
+            return f64::from(column % self.per_row.max(1)) * pitch + f64::from(part.outer) * band.pitch;
+        }
         if let (Some(own), Some(band)) = (row.band, self.band) {
             let per_row = own.per_row.max(1);
             return f64::from(column % per_row) * pitch + f64::from(own.outer + column / per_row) * band.pitch;
@@ -6387,6 +8280,9 @@ impl Placed {
         if let Some(own) = row.band {
             let at = column / own.per_row.max(1);
             return if at == own.last.0 { own.last.1 } else if at == 0 { own.first } else { height };
+        }
+        if let Some(part) = self.part(row, column) {
+            return part.height;
         }
         let row = column / self.per_row.max(1);
         match self.band {
@@ -6410,6 +8306,8 @@ struct RowPlan {
     height: f64,
     delta: f64,
     band: Option<SegmentBand>,
+    /// Where its parts start in `Placed::parts`, when its rows are of their own heights.
+    parts: u32,
 }
 
 /// A row of columns or a spanner of a container with spanners laid out in rows that go on in the columns around it
@@ -6489,6 +8387,35 @@ mod tests {
         assert_eq!(ws.box_fragments(era, 9), None, "a later committed era");
     }
 
+    /// The bands' places (`Workspace::index_bands`): the last asked for of a nested container, in any outer one's
+    /// columns or in a given one's, whether an outer one's columns asked for any, and dropped with that one's rows;
+    /// a box's fragments shared with its copy's identity by a binary search (`Workspace::share_painter_tables`), the
+    /// list staying sorted by its children.
+    #[test]
+    fn bands_and_fragments_are_found_without_a_walk() {
+        let mut ws = Workspace::default();
+        let band = |outer, node, room| Band { outer, node, room, height: 100.0, pitch: 50.0, rows: 0, last: 0.0, pushed: false };
+        ws.bands.extend([band(3, 8, 10.0), band(1, 5, 20.0), band(3, 5, 30.0), band(1, 9, 40.0)]);
+        ws.index_bands().unwrap();
+        assert_eq!(ws.band_of_node(5, None), Some(2), "the last asked for");
+        assert_eq!(ws.band_of_node(5, Some(1)), Some(1));
+        assert_eq!(ws.band_of_node(8, Some(1)), None);
+        assert_eq!(ws.band_of_node(7, None), None);
+        assert!(ws.holds_bands(1) && ws.holds_bands(3) && !ws.holds_bands(2) && !ws.holds_bands(4));
+        ws.drop_bands(3).unwrap();
+        assert_eq!(ws.bands.iter().map(|band| band.room).collect::<Vec<_>>(), [20.0, 40.0]);
+        assert_eq!((ws.band_of_node(5, None), ws.band_of_node(9, None), ws.band_of_node(8, None)), (Some(0), Some(1), None));
+        assert!(!ws.holds_bands(3) && ws.holds_bands(1));
+
+        for (children, start) in [(2, 0), (6, 1), (6, 2), (11, 3)] {
+            ws.box_fragments.push(BoxFragments { children, start, count: 1 });
+        }
+        ws.share_painter_tables(6, 20).unwrap();
+        ws.share_painter_tables(4, 21).unwrap();
+        let shared = ws.box_fragments.iter().map(|of| (of.children, of.start)).collect::<Vec<_>>();
+        assert_eq!(shared, [(2, 0), (6, 1), (6, 2), (11, 3), (20, 1), (20, 2)]);
+    }
+
     fn item(top: f64, height: f64) -> ColumnItem {
         ColumnItem {
             top,
@@ -6497,6 +8424,7 @@ mod tests {
             flags: 0,
             sliceable: false,
             head: 0.0,
+            lead: 0.0,
             group: NONE,
             line: 0,
             lines: 0,
@@ -6505,6 +8433,7 @@ mod tests {
             tail: false,
             clone_head: 0.0,
             clone_tail: 0.0,
+            clone_end: 0.0,
             trims: [0.0; 2],
             trimmed: false,
         }

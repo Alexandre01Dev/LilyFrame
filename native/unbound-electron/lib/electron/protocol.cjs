@@ -313,13 +313,14 @@ function spoolSite(url, within = null) {
 
 /**
  * A name of an address as a file's. A page is named to its window with its query and its fragment after it: a `?` and a `#`
- * that are the name's own (`/a%23b`) are written otherwise, or the window looked for `/a` and closed. So is, on Windows, what
- * it refuses in a name: it takes none of `< > : " | ? * \\`, no control character, and drops a
+ * that are the name's own (`/a%23b`) are written otherwise, or the window looked for `/a` and closed. So are a `:` and a `\`,
+ * which it takes for a drive's and for what parts two names (`/a:b/` closed its window); and, on Windows, what
+ * the system refuses in a name: it takes none of `< > : " | ? * \\`, no control character, and drops a
  * last dot or space. Each is at its place in U+F000 to U+F07F, as Cygwin and WSL write them. The window reads the address
  * back (lilyframe-compiler's site.rs, `scheme_site_address`). `/wiki/File:a.png` was the stream `a.png` of a file `File`:
  * its window closed; `/a|b` was a page whose `location` was another.
  */
-const REFUSED = process.platform === 'win32' ? /[<>:"|?*#\\\x01-\x1f]|[. ]$/g : /[?#]/g;
+const REFUSED = process.platform === 'win32' ? /[<>:"|?*#\\\x01-\x1f]|[. ]$/g : /[?#:\\]/g;
 const fileName = (name) => name.replace(REFUSED, (c) => String.fromCharCode(0xf000 + c.charCodeAt(0)));
 
 /**
@@ -738,6 +739,10 @@ const SUBRESOURCE = {
 /** A module, or a script with a `crossorigin` attribute (`context.module`, its credentials): what it exports is its page's to read, so another origin's is CORS's to let
  *  through. */
 const MODULE = { mode: 'cors', destination: 'script' };
+/** An img with a `crossorigin` attribute (`context.picture`, its credentials; `no-cors` without one). */
+const PICTURE = { mode: 'cors', destination: 'image' };
+/** The credentials of a file asked under CORS by the page's markup (`MODULE`, `PICTURE`); none for any other. */
+const underCors = (context) => (context && (context.module || (context.picture !== 'no-cors' && context.picture))) || null;
 
 /**
  * The answer to a request of `url` ({ method, headers, body, context, … }) as respond() of a protocol gives it
@@ -903,10 +908,10 @@ async function respondOnce(url, init = {}, redirects = 0) {
   const crossOrigin = !!init.cors || (!!pageOrigin && parsed.origin !== pageOrigin);
   // (What the request is for: a page's fetch its own mode, destination `empty`; a navigation `navigate` (loadPage);
   // a file the page names the mode and destination Blink fetches it with, by its type.)
-  const subresource = !fromPage && !init.mode ? (context && context.module ? MODULE : SUBRESOURCE[resourceType]) : null;
+  const subresource = !fromPage && !init.mode ? (underCors(context) ? (context.module ? MODULE : PICTURE) : SUBRESOURCE[resourceType]) : null;
   const mode = init.mode || (fromPage ? 'cors' : subresource ? subresource.mode : 'no-cors');
   const destination = init.destination || (fromPage ? 'empty' : subresource ? subresource.destination : null);
-  const credentials = init.credentials || (subresource && context && context.module) || (fromPage || (subresource && mode === 'cors') ? 'same-origin' : 'include');
+  const credentials = init.credentials || (subresource && underCors(context)) || (fromPage || (subresource && mode === 'cors') ? 'same-origin' : 'include');
   const withCookies = credentials === 'include' || (credentials === 'same-origin' && !crossOrigin);
   // (Which of them, by their SameSite; an answer that is a window's page may set any (ComputeSameSiteContextForResponse).)
   const site = isWeb && withCookies ? sameSiteOf(url, context, { navigates: mode === 'navigate', method: upper }) : 'cross';
@@ -1208,6 +1213,11 @@ async function respondOnce(url, init = {}, redirects = 0) {
     answer = { status: 0, statusText: '', headers: {}, bytes, opaque: true, ...behind, ...(stream && decoded ? { stream, length, keep } : {}) };
   }
   if (noStore) answer.noStore = true;
+  // (A picture the page may read, on a canvas, and not only show: one CORS let through, or whose every address on its way
+  // was its page's own origin's, wherever it ended. Not said, it is not.)
+  if (isWeb && context && context.picture) {
+    answer.readable = !webSecurity || !!answer.cors || [...(Array.isArray(init.urlChain) ? init.urlChain : []), url].every((u) => network.originOf(u) === pageOrigin);
+  }
   web._notify('responseStarted', done);
   // (A page's body that comes as it is read: over once it is, or its failure said (`ended`).)
   if (answer.stream && fromPage) answer.ended = (e) => (e ? web._notify('errorOccurred', { ...details, fromCache: false, error: `net::${network.netError(e).code}` }) : web._notify('completed', done));
@@ -1215,6 +1225,15 @@ async function respondOnce(url, init = {}, redirects = 0) {
   answer.url = url;
   answer.referrer = referrer;
   return answer;
+}
+
+/** What the console of a browser says of a page's request that failed: CORS's refusal, or the network's error. */
+function toldFailed(url, { failed, console: why }, context) {
+  const said = why || `Failed to load resource: net::${failed.code}`;
+  const wc = context && context.webContents;
+  const left = context && context.page && context.page.left;
+  if (wc && !wc._destroyed && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }, left && { frame: left }), 3, said, 0, String(url));
+  process.stderr.write(`unbound-electron: ${said}\n`);
 }
 
 /** Whether the document an iframe asked for says it is not to be shown within pages of the origins `ancestors` (framing.cjs),
@@ -1237,11 +1256,16 @@ async function resolveToFile(url, context = null, told = {}) {
     process.stderr.write(`unbound-electron: the handler of ${url} threw: ${e && e.stack ? e.stack : e}\n`);
     return null;
   }
+  if (answer && answer.failed && context && context.picture) toldFailed(url, answer, context);
   if (!answer || answer.blocked || answer.failed) return null;
   if (context && refusedIn(context.ancestors, answer.url || url, answer)) return null;
   told.keep = sessionOf(context)._keeps && !answer.noStore && mayKeep(answer.headers);
+  // (What its window goes by for the scripts of the page: `readable`, theirs to read; `passing`, not to be stored.)
+  if (context && context.picture) told.picture = { ...(answer.readable ? { readable: true } : {}), ...(answer.noStore ? { passing: true } : {}) };
   if (answer.file) return answer.file;
-  if (answer.status < 200 || answer.status > 299) return null;
+  // (A picture is one whatever its status says: a server's 404 that is a picture is shown, and fires its `load`.)
+  const well = answer.status >= 200 && answer.status <= 299;
+  if (!well && !(context && context.picture && answer.bytes && answer.bytes.length)) return null;
   // (Its page gone meanwhile: written, it would stay.)
   const page = context && context.document;
   if (page && !kept.has(page)) return null;
@@ -1251,7 +1275,8 @@ async function resolveToFile(url, context = null, told = {}) {
   // (A module CORS let through is read from a folder of its own, gone with its page as the documents of its iframes: in the
   // one all share, the same address asked with the user's cookies would be written over it, and read by the page that was
   // let read only the other.)
-  const apart = answer.cors && context && context.module ? documentFolder() : null;
+  // (So is a picture CORS let through, and one that came with an error: neither is what the address is for the others.)
+  const apart = (answer.cors && underCors(context)) || !well ? documentFolder() : null;
   const folders = apart && context.webContents && context.webContents._documents;
   if (folders) folders.push(apart);
   return spool(answer.url || url, answer.bytes, { query: subresource, within: apart || filesOf(page), nameless: page && staysOffDisk(answer, context) });
@@ -1310,6 +1335,16 @@ async function loadPage(url, context = {}, options = {}) {
   return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {}, referrer };
 }
 
+/** The page put where one of the web did not answer (Chromium's error page, which Electron leaves empty): nothing at the
+ *  address `url`, as loadPage gives a page; none of it kept for that address. null when it cannot be written. */
+function emptyPage(url) {
+  const folder = documentFolder();
+  const file = spool(url, Buffer.from('<!doctype html>'), { within: folder });
+  if (file) return { file, folder, url, status: 0, statusText: '', headers: { 'cache-control': 'no-store' }, referrer: '', empty: true };
+  dropDocument(folder);
+  return null;
+}
+
 /** The session that options name (`webPreferences`, a request's): `session`, else `partition`, else the default one
  *  (web_contents.cc, net-client-request.ts). */
 function sessionNamed({ session: given, partition } = {}) {
@@ -1339,8 +1374,10 @@ module.exports = {
   matchesPattern,
   respond,
   resolveToFile,
+  toldFailed,
   sameSiteOf,
   loadPage,
+  emptyPage,
   documentFolder,
   filesOf,
   dropDocument,

@@ -1,0 +1,48 @@
+$ froglight --site names --size 700x600 --test names.test.flet
+# 2026-12-24 02:19
+[ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
+[MetalBackend] Metal 3 - Apple M2
+…/names: compiled in the process in 208.0 ms (120 nodes), beside the engine's start
+froglight test: names.test.flet (13 tests)
+scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
+[MetalWindow] backend Metal actif : Metal 3 - Apple M2
+[ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
+[WINDOW CREATED] start hidden requested via window_set_hidden_hint — waiting for window_show
+[WINDOW CREATED] initial framebuffer=1400x1200
+[MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1400x1200
+[WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
+[RT] engine_create_render_target(1400x1200) fbo=268435459 tex=1610612741 depth=1610612742
+froglight: …/names: 120 nodes, 0 scripts as bytecode, window 700x600 (Metal 3 - Apple M2), opened in 3336 ms
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  getByRole, every role (469 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  getByText, the innermost, case ignored (570 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  getByText exact (736 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  getByLabel, label for (370 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  getByLabel, aria-label
+        names.test.flet:29: expect(getByLabel("Sail")).toHaveValue("tan") : obtenu getByLabel("Sail"): no element
+[CAPTURE] 1400x1200 -> names.test.flet.4.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  getByPlaceholder (626 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  getByTestId reads the id (325 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  locator by id, tag, tag and id (168 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  locator by attribute
+        names.test.flet:33: expect(locator("[aria-label=Sail]")).toHaveCount() : obtenu 0 elements
+[CAPTURE] 1400x1200 -> names.test.flet.8.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ÉCHEC  locator down the tree, text=
+        names.test.flet:34: expect(locator("text=Reed Island")).toBeVisible() : obtenu no element
+[CAPTURE] 1400x1200 -> names.test.flet.9.failure.bmp
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  locator with hasText, filter (772 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  first, last, nth (104 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+  ok  one inside the other (116 ms)
+froglight test: 10 passed, 3 failed, 13 in all, 10789 ms

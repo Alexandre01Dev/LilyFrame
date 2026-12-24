@@ -174,13 +174,13 @@
   }
   function elementsByTagName(root, qn) {
     return cachedCollection(root, '\u0001' + qn, () =>
-      liveList(HTMLCollection.prototype, () => (qn === '*' ? N.elements(root, 0, '') : N.elements(root, 1, qn))));
+      liveList(HTMLCollection.prototype, () => (qn === '*' ? N.elements(root, 0, '') : N.elements(root, 1, qn)), elementsMoved));
   }
   function elementsByTagNameNS(root, ns, local) {
     ns = ns === '' || ns === null || ns === undefined ? null : String(ns);
     return cachedCollection(root, '\u0002' + ns + '\u0002' + local, () =>
       liveList(HTMLCollection.prototype, () => N.elements(root, 0, '').filter((e) =>
-        (ns === '*' || (N.string(e, 2) || null) === ns) && (local === '*' || N.string(e, 0) === local))));
+        (ns === '*' || (N.string(e, 2) || null) === ns) && (local === '*' || N.string(e, 0) === local)), elementsMoved));
   }
   function elementsByClassName(root, names) {
     return cachedCollection(root, '\u0003' + names, () => liveList(HTMLCollection.prototype, () => {
@@ -382,10 +382,7 @@
     getHTML(options) { return serializeChildren(this[ID], options); }
     setHTMLUnsafe(html) { this.innerHTML = html; }
     getBoundingClientRect() { return boxOf(this[ID]); }
-    getClientRects() {
-      const r = boxOf(this[ID]);
-      return r.width === 0 && r.height === 0 && !N.hostId(this[ID]) ? [] : [r];
-    }
+    getClientRects() { return rectsOf(this[ID]); }
     get clientWidth() { const w = windowSize(this[ID], 0); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientWidth : boxOf(this[ID]).width); }
     get clientHeight() { const w = windowSize(this[ID], 1); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientHeight : boxOf(this[ID]).height); }
     get clientTop() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(l.border[1]) : 0; }
@@ -544,27 +541,35 @@
   // 'nearest'). The host's boxes are where they show, the window's and the boxes' scroll counted (as `box` and `layout`
   // answer): the element followed as each box around it scrolls.
   function scrollIntoViewOf(id, block, inline) {
+    if (N.kind(id) !== 1 || !isConnected(id)) return;
+    bringIntoView(id, flatParent(id), boxOf(id), block, inline);
+  }
+  // The same for `area`, where it shows, a part of the element (a caret): `around`, the first box that may scroll to it.
+  // 'shown', of what takes the focus: in the middle when none of it is in view, else as 'nearest' (Blink's).
+  function bringIntoView(id, around, area, block, inline) {
     const delta = (start, size, portStart, portSize, how) => {
       const end = start + size, portEnd = portStart + portSize;
       if (how === 'start') return start - portStart;
       if (how === 'end') return end - portEnd;
       if (how === 'center') return start + size / 2 - (portStart + portSize / 2);
+      if (how === 'shown' && (end <= portStart || start >= portEnd)) return start + size / 2 - (portStart + portSize / 2);
       // 'nearest': nothing when it is in view or covers it; else the nearer edge (the far one for a larger element).
       if ((start >= portStart && end <= portEnd) || (start <= portStart && end >= portEnd)) return 0;
       return (start < portStart) === (size > portSize) ? end - portEnd : start - portStart;
     };
-    if (N.kind(id) !== 1 || !isConnected(id)) return;
-    const e = boxOf(id);
-    let [x, y] = [e.x, e.y];
-    for (let p = N.parent(id); p && N.kind(p) === 1 && !scrollsViewport(p); p = N.parent(p)) {
+    let { x, y } = area;
+    // (What is in a fixed box moves with nothing around that box: the page would go on scrolling to a bar out of view.)
+    const fixed = ((layoutOf(id)?.flags ?? 0) & 2) !== 0;
+    for (let p = around; p && !scrollsViewport(p); p = flatParent(p)) {
       const l = layoutOf(p);
+      if (fixed && l && !l.none && !(l.flags & 2)) return;
       if (!l || !(l.flags & 1)) continue;
       const s = scrollState.get(p) || { left: l.scrollX, top: l.scrollY };
       // Its scrollport where it is drawn; what it scrolls is in its own units (a box drawn at half its size scrolls
       // twice as far as the element moves on the screen).
       const { port: [left, top, right, bottom], scale: [sx, sy] } = drawnPort(l);
-      const dx = delta(x, e.width, left, right - left, inline);
-      const dy = delta(y, e.height, top, bottom - top, block);
+      const dx = delta(x, area.width, left, right - left, inline);
+      const dy = delta(y, area.height, top, bottom - top, block);
       // A box drawn flat, or so small that the distance in its units is not a number, is left where it is.
       const toLeft = s.left + (dx ? dx / sx : 0), toTop = s.top + (dy ? dy / sy : 0);
       if ((dx || dy) && Number.isFinite(toLeft) && Number.isFinite(toTop)) scrollTo(p, toLeft, toTop);
@@ -572,7 +577,8 @@
       x -= (now.left - s.left) * sx;
       y -= (now.top - s.top) * sy;
     }
-    const dx = delta(x, e.width, 0, viewport[0], inline), dy = delta(y, e.height, 0, viewport[1], block);
+    if (fixed) return;
+    const dx = delta(x, area.width, 0, viewport[0], inline), dy = delta(y, area.height, 0, viewport[1], block);
     if (dx || dy) scrollWindow(windowScroll.x + dx, windowScroll.y + dy, false);
   }
 
@@ -715,6 +721,16 @@
     const coords = Array.isArray(r) ? [r[0], r[1], r[2], r[3]] : [0, 0, 0, 0];
     if (canCache) boxCache.set(id, coords);
     return new DOMRect(coords[0], coords[1], coords[2], coords[3]);
+  }
+
+  // An element's boxes where they show: one for each line an inline element is on (from the host's lines; an older host's: its
+  // border box), none for an element without a box.
+  function rectsOf(id) {
+    const h = N.hostId(id);
+    if (numberIsNaN(h)) return [];
+    forceLayout();
+    const rects = hostJson('rects', String(h));
+    return Array.isArray(rects) && rects.every(Array.isArray) ? rects.map(([x, y, width, height]) => new DOMRect(x, y, width, height)) : [boxOf(id)];
   }
 
   // ---- DOMRect, DOMPoint (geometry the layout gives). ----

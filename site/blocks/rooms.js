@@ -16,18 +16,26 @@ const windows = () => { const closed = { 1: 1.1, 6: 1.9, 12: 0.7, 11: 2.7 }, all
 
 /** Nine squares of land between their roads, cut into strips: x, y, how many strips, across or along, and what grows. */
 const LAND = [[0, 0, 2, 'x', 'gs'], [4.5, 0, 1, 'x', 'f'], [9, 0, 4, 'y', 'sgfg'], [0, 4.5, 4, 'y', 'fsgs'], [4.5, 4.5, 2, 'y', 'gf'], [9, 4.5, 1, 'x', 'w'], [0, 9, 1, 'x', 's'], [4.5, 9, 4, 'x', 'gfsg'], [9, 9, 2, 'x', 'fg']];
-const fields = () => [13, LAND.flatMap(([x, y, n, way, grows]) => [...grows].map((g, i) => { const d = 4 / n, high = { g: 0.3, f: 0.12, s: 0.05, w: 0 }[g] + 0.035 * ((x + y + i) % 3); return piece(way === 'x' ? x + i * d : x, way === 'y' ? y + i * d : y, way === 'x' ? d : 4, way === 'y' ? d : 4, high, { g: 'block green', f: 'block soft', s: 'block', w: 'pool' }[g]); }))];
+const fields = () => [13, LAND.flatMap(([x, y, n, way, grows]) => [...grows].map((g, i) => { const d = 4 / n, high = { g: 0.42, f: 0.15, s: 0.05, w: 0 }[g] + { g: 0.09, f: 0.05, s: 0.03, w: 0 }[g] * ((x + y + i) % 3); return piece(way === 'x' ? x + i * d : x, way === 'y' ? y + i * d : y, way === 'x' ? d : 4, way === 'y' ? d : 4, high, { g: 'block green', f: 'block soft', s: 'block', w: 'pool' }[g]); }))];
 
 /** The moon in 16 squares by 16. Each row of it is a wall. */
 const MOON = ['................', '.....####.......', '....###.........', '...###..........', '..####..........', '.####...........', '.####...........', '.#####..........', '.#####..........', '.#####..........', '.######.......#.', '..#######....##.', '...##########...', '....########....', '.....######.....', '................'];
 const show = () => { const all = [piece(0, 0, 16, 16, 0, 'pool')], bright = [[11, 3], [13, 6], [9, 8]]; MOON.forEach((row, y) => { for (const run of row.matchAll(/#+/g)) all.push(piece(run.index, y, run[0].length, 1, 0.5 + 0.17 * (Math.abs(y - 7.5) < 5 ? 5 - Math.abs(y - 7.5) : 0.4) * 1.6, 'block')); }); bright.forEach(([x, y], i) => all.push(piece(x, y, 1, 1, [0.9, 1.7, 0.45][i], 'block lamp'))); return [16, all]; };
 
 const PLANS = { chessboards, tiles, windows, fields, show };
+/** Where a visitor arrives in a room, as a photographer would choose it, on a wide page and on a phone: x and y as parts of the drawing, then
+ * where the eyes go: around, and up. */
+export const ARRIVE = {
+  chessboards: [[1.02, 1.03, -0.78, -0.04], [0.921, 1.063, -0.32, 0.02]], tiles: [[0.146, 0.99, 0.5, 0.02], [0.396, 1.094, -0.03, 0.03]], windows: [[0.669, 1.058, -0.6, 0], [0.383, 1.25, 0.055, 0]],
+  fields: [[1.045, 0.692, -1.1, -0.03], [1.046, 0.7, -0.56, 0]], show: [[0.831, 0.662, -1.2, 0.02], [0.831, 0.662, -1.2, 0.02]],
+};
+/** Coming out of a room, one stands before its door: here is where the eyes go, on a wide page and on a phone. */
+export const LEAVE = { chessboards: [-3.05, -3], tiles: [-1.62, 1.05], windows: [1.18, 0.1], fields: [-1.6, -2], show: [1.35, -1.7] };
 export const isRoom = (name) => name in PLANS;
 /** A room as a page. */
 export function room(name, t) {
   const [n, pieces] = PLANS[name](), exhibit = make('div', { className: 'exhibit' }, ...pieces); exhibit.style.setProperty('--n', n);
-  return make('main', { className: 'page light room' }, make('h1', { className: 'block title', textContent: t.number[name] }), make('div', { className: 'lead' }, ...t.rooms[name].map((text) => make('p', { textContent: text }))), exhibit, make('a', { className: 'block out', href: '#' }, make('span', { textContent: t.out })));
+  return make('main', { className: 'page light room' }, make('h1', { className: 'block title', textContent: t.number[name] }), make('div', { className: 'lead' }, ...t.rooms[name].map((text) => make('p', { textContent: text }))), exhibit, make('a', { className: 'block out', href: '#' }, make('span', { textContent: t.out })), make('button', { className: 'block walk', type: 'button' }, make('span', { textContent: t.walk })));
 }
 /** The words of the first page, in the language asked for. */
 export function say(page, t, lang) {

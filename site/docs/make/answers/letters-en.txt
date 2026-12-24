@@ -1,0 +1,56 @@
+$ froglight --site soup --size 720x420 --hidden --inspect-port 0
+# 2026-12-24 04:17, then questions asked through inspector-mcp.py
+inspector-mcp: connected to the page
+>> inspect_paint_at {"x":404,"y":129} 351 ms 
+{"items":[{"clip":[0,0,720,420],"index":74,"kind":"glyph","label":"p#left","layers":0,"node":"e26","rect":[399,120,8.5,16],"rgba":"#1d2b53ff","texture":1610612742},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":404,"y":129}
+>> inspect_paint_at {"x":407,"y":129} 16 ms 
+{"items":[{"clip":[0,0,720,420],"index":74,"kind":"glyph","label":"p#left","layers":0,"node":"e26","rect":[399,120,8.5,16],"rgba":"#1d2b53ff","texture":1610612742},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":407,"y":129}
+>> inspect_paint_at {"x":410,"y":129} 50 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":410,"y":129}
+>> inspect_paint_at {"x":413,"y":129} 13 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":413,"y":129}
+>> inspect_paint_at {"x":416,"y":129} 10 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":416,"y":129}
+>> inspect_paint_at {"x":419,"y":129} 7 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":419,"y":129}
+>> inspect_paint_at {"x":422,"y":129} 7 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":422,"y":129}
+>> inspect_paint_at {"x":425,"y":129} 7 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":425,"y":129}
+>> inspect_paint_at {"x":428,"y":129} 7 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":428,"y":129}
+>> inspect_paint_at {"x":431,"y":129} 5 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":431,"y":129}
+>> inspect_paint_at {"x":628,"y":203} 6 ms 
+{"items":[{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,127.5,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":628,"y":203}
+>> inspect_paint_at {"x":631,"y":203} 7 ms 
+{"items":[{"clip":[0,0,720,420],"index":95,"kind":"glyph","label":"button","layers":0,"node":"e42","rect":[629.5,192.5,4,14.5],"rgba":"#fff8dfff","texture":1610612741},{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,127.5,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":631,"y":203}
+>> inspect_paint_at {"x":634,"y":203} 7 ms 
+{"items":[{"clip":[0,0,720,420],"index":96,"kind":"glyph","label":"button","layers":0,"node":"e42","rect":[634,196.5,9,10.5],"rgba":"#fff8dfff","texture":1610612741},{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,127.5,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":634,"y":203}
+>> inspect_paint_at {"x":637,"y":203} 6 ms 
+{"items":[{"clip":[0,0,720,420],"index":96,"kind":"glyph","label":"button","layers":0,"node":"e42","rect":[634,196.5,9,10.5],"rgba":"#fff8dfff","texture":1610612741},{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,127.5,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":637,"y":203}
+>> inspect_paint_at {"x":640,"y":203} 7 ms 
+{"items":[{"clip":[0,0,720,420],"index":96,"kind":"glyph","label":"button","layers":0,"node":"e42","rect":[634,196.5,9,10.5],"rgba":"#fff8dfff","texture":1610612741},{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,127.5,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":640,"y":203}
+>> inspect_paint_at {"x":643,"y":203} 7 ms 
+{"items":[{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,127.5,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":643,"y":203}
+>> inspect_paint_at {"x":646,"y":203} 7 ms 
+{"items":[{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,127.5,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":646,"y":203}
+>> inspect_paint_at {"x":649,"y":203} 7 ms 
+{"items":[{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,127.5,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":649,"y":203}
+---- froglight
+[ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
+[MetalBackend] Metal 3 - Apple M2
+…/soup: compiled in the process in 693.7 ms (38 nodes), beside the engine's start
+scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
+[MetalWindow] backend Metal actif : Metal 3 - Apple M2
+[ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
+[WINDOW CREATED] start hidden requested via window_set_hidden_hint — waiting for window_show
+[WINDOW CREATED] initial framebuffer=1440x840
+[MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1440x840
+[WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
+inspector: agents at ws://127.0.0.1:55694/inspector?token=…
+inspector: agent endpoint written to …/cache-agent/inspector/agent.json
+froglight: …/soup: 38 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 2490 ms
+scripts: started (0 of 0 scripts' bytecode given)
+inspector: agent "mcp" connected
+

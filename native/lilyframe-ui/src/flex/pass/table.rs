@@ -1853,7 +1853,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.set_last_baseline(shifted, last)?;
         }
         self.ws.results.truncate(base);
+        if self.columns_depth > 0 {
+            self.copy_lines(laid.children, self.ws.records[shifted as usize].children, dy);
+            push(&mut self.ws.top_cells, (shifted, record))?;
+        }
         Ok(shifted)
+    }
+
+    /// A cell just laid out placed at `x` and `y` in its row, its group or its table; inside columns, with its record for
+    /// when they cut it (`Workspace::top_cells`), its content as it was before `shifted` moved it.
+    fn place_cell(&mut self, cell: u32, (x, y): (f64, f64), width: f64, height: Option<f64>) -> Result<u32, PassError> {
+        let placed = self.place(cell, x, y, Edges::default(), Some(width), height)?;
+        if let Some(&(moved, laid)) = self.ws.top_cells.last()
+            && moved == cell
+        {
+            let (laid, own) = (self.ws.records[laid as usize], self.ws.records[placed as usize]);
+            let top = self.push_record(BoxRecord { children: laid.children, child_count: laid.child_count, baseline: laid.baseline, last: laid.last, ..own })?;
+            if let Some(noted) = self.ws.top_cells.last_mut() {
+                *noted = (placed, top);
+            }
+        }
+        Ok(placed)
     }
 
     /// Whether what `node` holds is placed along the axes of the frame being laid out.
@@ -2388,11 +2408,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .table_cells
                 .get(self.ws.table_rows[grid.rows].first_cell as usize)
                 .is_some_and(|cell| cell.index == ANONYMOUS);
+        // That cell's children, and its place, for its lines (`Pass::copy_lines`).
+        let mut lines_of = None;
         if anonymous {
             let cell = self.ws.table_rows[grid.rows].first_cell as usize;
             let (record, x) = self.laid_cell(cell, depth, grid, (inner_width, spacing_x))?;
             let y = self.ws.table_rows[grid.rows].y;
             self.spread_cell(record, (x, y), result_base)?;
+            lines_of = Some((self.ws.records[record as usize].children, y));
         }
         let parts = if anonymous { 0 } else { child_count };
         // Where the last group, row and cell of its children were found: the next one is after it.
@@ -2485,7 +2508,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         let (record, x) =
                             self.laid_cell(cell, depth, grid, (inner_width, spacing_x))?;
                         let y = self.ws.table_rows[self.ws.table_cells[cell].row as usize].y;
-                        self.place(record, x, y, Edges::default(), Some(inner_width), None)?
+                        self.place_cell(record, (x, y), inner_width, None)?
                     }
                     None => NONE,
                 },
@@ -2542,6 +2565,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // their tops, a caption below or not, gives a flex row's `last baseline` the second row's bottom, as a block
         // or a grid holding it; WPT css-flexbox `alignment/flex-align-baseline-table-001`).
         self.ws.records[record as usize].baseline = first_baseline.unwrap_or(f64::NAN);
+        if self.columns_depth > 0
+            && let Some((cell, y)) = lines_of
+        {
+            self.copy_lines(cell, self.ws.records[record as usize].children, y);
+        }
         let last = row_count.checked_sub(1).map(|last| {
             let row = self.ws.table_rows[grid.rows + last];
             row.y + row.baseline()
@@ -2911,6 +2939,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         for _ in 0..child_count {
             push(&mut self.ws.results, NONE)?;
         }
+        // The children of its anonymous cell of all its content, for its lines (`Pass::copy_lines`).
+        let mut loose = None;
         // The row starts at the first column.
         let row_left = self
             .ws
@@ -2926,17 +2956,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // An anonymous cell's children are the row's (from its run's first).
                 let start = self.ws.table_cells[cell as usize].run as usize;
                 self.spread_cell(record, (x, 0.0), base + start)?;
+                loose = (entry.cell_count == 1 && start == 0).then(|| self.ws.records[record as usize].children);
                 continue;
             }
             let row_height = specified_height(&self.style(entry.node));
-            let placed = self.place(
-                record,
-                x,
-                0.0,
-                Edges::default(),
-                Some(inner_width),
-                row_height,
-            )?;
+            let placed = self.place_cell(record, (x, 0.0), inner_width, row_height)?;
             self.ws.results[base + index as usize] = placed;
         }
         self.finish(depth + 1, child_base, child_count, base)?;
@@ -2966,6 +2990,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             child_count,
         )?;
         self.ws.records[record as usize].baseline = entry.baseline();
+        if self.columns_depth > 0
+            && let Some(cell) = loose
+        {
+            self.copy_lines(cell, self.ws.records[record as usize].children, 0.0);
+        }
         self.ws.results.truncate(base);
         self.ws.children.truncate(child_base);
         Ok(record)
@@ -3288,14 +3317,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let (record, x) =
                     self.laid_cell(cell, depth + 1, grid, (inner_width, spacing_x))?;
                 let y = self.ws.table_rows[self.ws.table_cells[cell].row as usize].y - top;
-                self.ws.results[base + index] = self.place(
-                    record,
-                    x - left,
-                    y,
-                    Edges::default(),
-                    Some(inner_width),
-                    None,
-                )?;
+                self.ws.results[base + index] = self.place_cell(record, (x - left, y), inner_width, None)?;
                 continue;
             }
             while row < rows.end && self.ws.table_rows[row].node == NONE {

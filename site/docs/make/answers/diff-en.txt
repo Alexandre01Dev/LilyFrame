@@ -1,0 +1,3 @@
+$ froglight --diff before.bmp after.bmp --diff-out changed.bmp
+# 2026-12-24 02:56, exit 0, 1.0 s
+diff before.bmp | after.bmp: 1440x840 compared, identical 98.04 %, within 8 98.05 %, mean |d| 1.327

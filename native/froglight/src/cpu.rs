@@ -205,6 +205,11 @@ impl Host for CpuHost {
         self.images.pending(key)
     }
 
+    fn pictures_ahead(&mut self, on: bool) -> bool {
+        self.images.ahead = on;
+        true
+    }
+
     fn forget_image(&mut self, key: &str) {
         for texture in self.images.forget(key) {
             self.textures.remove(&texture);

@@ -1,0 +1,62 @@
+$ froglight --site soup --size 720x420 --hidden --inspect-port 0
+# 2026-12-24 04:17, then questions asked through inspector-mcp.py
+inspector-mcp: connected to the page
+>> inspect_paint_at {"x":416,"y":129} 33 ms 
+{"items":[{"clip":[0,0,720,420],"index":69,"kind":"glyph","label":"p#left","layers":0,"node":"e26","rect":[413,122.5,11.5,13.5],"rgba":"#1d2b53ff","texture":1610612741},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":416,"y":129}
+>> inspect_paint_at {"x":419,"y":129} 6 ms 
+{"items":[{"clip":[0,0,720,420],"index":69,"kind":"glyph","label":"p#left","layers":0,"node":"e26","rect":[413,122.5,11.5,13.5],"rgba":"#1d2b53ff","texture":1610612741},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":419,"y":129}
+>> inspect_paint_at {"x":422,"y":129} 10 ms 
+{"items":[{"clip":[0,0,720,420],"index":69,"kind":"glyph","label":"p#left","layers":0,"node":"e26","rect":[413,122.5,11.5,13.5],"rgba":"#1d2b53ff","texture":1610612741},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":422,"y":129}
+>> inspect_paint_at {"x":425,"y":129} 6 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":425,"y":129}
+>> inspect_paint_at {"x":428,"y":129} 5 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":428,"y":129}
+>> inspect_paint_at {"x":431,"y":129} 9 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":431,"y":129}
+>> inspect_paint_at {"x":434,"y":129} 7 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":434,"y":129}
+>> inspect_paint_at {"x":437,"y":129} 9 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":437,"y":129}
+>> inspect_paint_at {"x":440,"y":129} 16 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":440,"y":129}
+>> inspect_paint_at {"x":443,"y":129} 2 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":443,"y":129}
+>> inspect_paint_at {"x":446,"y":129} 12 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":446,"y":129}
+>> inspect_paint_at {"x":449,"y":129} 37 ms 
+{"items":[{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":449,"y":129}
+>> inspect_paint_at {"x":596,"y":203} 52 ms 
+{"items":[{"clip":[0,0,720,420],"index":87,"kind":"glyph","label":"button","layers":0,"node":"e42","rect":[594.5,196.5,9.5,10.5],"rgba":"#fff8dfff","texture":1610612741},{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,97,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":596,"y":203}
+>> inspect_paint_at {"x":599,"y":203} 130 ms 
+{"items":[{"clip":[0,0,720,420],"index":87,"kind":"glyph","label":"button","layers":0,"node":"e42","rect":[594.5,196.5,9.5,10.5],"rgba":"#fff8dfff","texture":1610612741},{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,97,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":599,"y":203}
+>> inspect_paint_at {"x":602,"y":203} 55 ms 
+{"items":[{"clip":[0,0,720,420],"index":87,"kind":"glyph","label":"button","layers":0,"node":"e42","rect":[594.5,196.5,9.5,10.5],"rgba":"#fff8dfff","texture":1610612741},{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,97,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":602,"y":203}
+>> inspect_paint_at {"x":605,"y":203} 34 ms 
+{"items":[{"clip":[0,0,720,420],"index":88,"kind":"glyph","label":"button","layers":0,"node":"e42","rect":[604,196.5,9.5,11],"rgba":"#fff8dfff","texture":1610612741},{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,97,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":605,"y":203}
+>> inspect_paint_at {"x":608,"y":203} 30 ms 
+{"items":[{"clip":[0,0,720,420],"index":88,"kind":"glyph","label":"button","layers":0,"node":"e42","rect":[604,196.5,9.5,11],"rgba":"#fff8dfff","texture":1610612741},{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,97,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":608,"y":203}
+>> inspect_paint_at {"x":611,"y":203} 6 ms 
+{"items":[{"clip":[0,0,720,420],"index":88,"kind":"glyph","label":"button","layers":0,"node":"e42","rect":[604,196.5,9.5,11],"rgba":"#fff8dfff","texture":1610612741},{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,97,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":611,"y":203}
+>> inspect_paint_at {"x":614,"y":203} 12 ms 
+{"items":[{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,97,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":614,"y":203}
+>> inspect_paint_at {"x":617,"y":203} 14 ms 
+{"items":[{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,97,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":617,"y":203}
+>> inspect_paint_at {"x":620,"y":203} 6 ms 
+{"items":[{"clip":[0,0,720,420],"index":6,"kind":"rect","label":"button","layers":0,"node":"e42","radius":8,"rect":[532,179.5,97,42],"rgba":"#1d2b53ff"},{"index":0,"kind":"rect","layers":0,"rect":[-1,-1,722,422],"rgba":"#f5d362ff"}],"x":620,"y":203}
+---- froglight
+[ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
+[MetalBackend] Metal 3 - Apple M2
+…/soup: compiled in the process in 678.7 ms (38 nodes), beside the engine's start
+scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
+[MetalWindow] backend Metal actif : Metal 3 - Apple M2
+[ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
+[WINDOW CREATED] start hidden requested via window_set_hidden_hint — waiting for window_show
+[WINDOW CREATED] initial framebuffer=1440x840
+[MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1440x840
+[WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
+inspector: agents at ws://127.0.0.1:55724/inspector?token=…
+inspector: agent endpoint written to …/cache-agent/inspector/agent.json
+froglight: …/soup: 38 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 1760 ms
+scripts: started (0 of 0 scripts' bytecode given)
+inspector: agent "mcp" connected
+

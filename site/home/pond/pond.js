@@ -13,8 +13,8 @@ import { SIX } from './six.js'
 const { PI, sin, min, max, abs, hypot, exp, sqrt, round } = Math, clamp = (v, a, b) => max(a, min(b, v)), mix = (a, b, t) => a + (b - a) * t
 
 export const strings = {
-  en: { title: 'Your apps, everywhere.', text: 'Write your app once, in HTML and CSS. LilyFrame opens it on Windows, macOS, iOS, Android and the web. Click these: they run.', learn: 'Learn', weigh: 'See what it weighs', open: n => `Open ${n}`, apps: 'Six applications that run' },
-  fr: { title: 'Vos apps, partout.', text: 'Écrivez votre application une fois, en HTML et en CSS. LilyFrame l’ouvre sur Windows, macOS, iOS, Android et sur le web. Cliquez sur celles-ci : elles marchent.', learn: 'Apprendre', weigh: 'Voir ce que ça pèse', open: n => `Ouvrir ${n}`, apps: 'Six applications qui marchent' },
+  en: { title: 'Your apps, everywhere.', text: 'Write your app once, in HTML and CSS. LilyFrame opens it on Windows, macOS, iOS, Android and the web. These six run: open one.', learn: 'Learn', weigh: 'See what it weighs', open: n => `Open ${n}`, apps: 'Six applications that run' },
+  fr: { title: 'Vos apps, partout.', text: 'Écrivez votre application une fois, en HTML et en CSS. LilyFrame l’ouvre sur Windows, macOS, iOS, Android et sur le web. Ces six marchent : ouvrez-en une.', learn: 'Apprendre', weigh: 'Voir ce que ça pèse', open: n => `Ouvrir ${n}`, apps: 'Six applications qui marchent' },
 }
 const LAMPS = [[.045, 9, .9, .9], [.118, 15, .75, .5], [.332, 7, 1, .75], [.655, 11, .2, .55], [.742, 8, .95, 1], [.872, 13, .85, .6], [.958, 7, .1, .5]] // along the far shore: where, how high, how warm, how strong
 const spring = (v, stiff = 46, slow = 2 * sqrt(stiff)) => ({ v, to: v, d: 0, step(h) { this.d += ((this.to - this.v) * stiff - this.d * slow) * h; this.v += this.d * h }, set(x) { this.v = this.to = x; this.d = 0 } })

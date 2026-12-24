@@ -6,7 +6,7 @@ use lilyframe_host::images;
 #[test]
 fn a_process_told_so_puts_no_picture_away() {
     // (A GIF's head, which says its size.)
-    let mut gif = [&b"GIF89a"[..], &[5, 0, 7, 0, 0, 0, 0, 0x3B]].concat();
+    let mut gif = [&b"GIF89a"[..], &[5, 0, 7, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 5, 0, 7, 0]].concat();
     gif.resize(1 << 20, 0);
     let kept = |name: &str, no_store: bool| {
         let url = format!("https://rest.test/{name}");

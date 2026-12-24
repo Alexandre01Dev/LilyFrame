@@ -23,20 +23,20 @@
  "tests": [
   {
    "name": "Five of seven are painted",
-   "ms": 2
+   "ms": 5
   },
   {
    "name": "A bare plank gets its primer first",
-   "ms": 1017
+   "ms": 816
   },
   {
    "name": "A primed plank gets its paint",
-   "ms": 883
+   "ms": 405
   },
   {
    "name": "All painted, she is ready for Saturday",
-   "ms": 1084
+   "ms": 1406
   }
  ],
- "end": "4 passed, 0 failed, 4 in all, 3006 ms"
+ "end": "4 passed, 0 failed, 4 in all, 2657 ms"
 }

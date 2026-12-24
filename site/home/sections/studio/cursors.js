@@ -32,9 +32,13 @@ export class Cursor {
     this.who = who; this.x = this.y = 0; this.hold = this.seat = this.at = this.look = null; this.awake = false; this.el = document.createElement('div'); this.el.className = 'agent'
     this.el.innerHTML = `<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="${ARROW}"/></svg><span><b>${name}</b><i>${ai}</i></span><em></em>`; this.value = this.el.lastChild
   }
-  wake(yes) { this.awake = yes; this.el.classList.toggle('awake', yes) }
-  say(text = '', bad = false) { if (this.value.textContent !== text) this.value.textContent = text; this.value.classList.toggle('bad', bad) }
-  draw() { if (this.hold) ({ x: this.x, y: this.y } = this.hold()); this.el.style.transform = `translate(${this.x.toFixed(1)}px,${this.y.toFixed(1)}px)` }
+  wake(yes) { this.awake = yes; this.wide = 0; this.el.classList.toggle('awake', yes) }
+  say(text = '', bad = false) { if (this.value.textContent !== text) { this.value.textContent = text; this.wide = 0 } this.value.classList.toggle('bad', bad) }
+  /** Its label never goes beyond `edge`: it slides back under the arrow. */
+  draw(edge) {
+    if (this.hold) ({ x: this.x, y: this.y } = this.hold()); this.wide ||= max(...[this.el.children[1], this.value].map(n => n.offsetLeft + n.offsetWidth)) // measured again when what it says changes
+    this.el.style.transform = `translate(${this.x.toFixed(1)}px,${this.y.toFixed(1)}px)`; this.el.style.setProperty('--back', `${min(0, edge - this.x - this.wide).toFixed(1)}px`)
+  }
   /** Goes to a place the way a hand does: off quickly, along a slight curve, a little too far, then exactly there. A later trip replaces this one; true when it arrived. */
   async go(clock, place, slow = 1) {
     const a = { x: this.x, y: this.y }, b = place(), d = hypot(b.x - a.x, b.y - a.y), side = b.x > a.x ? 1 : -1, trip = this.trip = (this.trip ?? 0) + 1; this.hold = null

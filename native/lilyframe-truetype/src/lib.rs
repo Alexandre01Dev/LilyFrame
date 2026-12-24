@@ -8,6 +8,17 @@
 //! its own `truetype` module, with the `Measure` it measures by), so that a font from a page is parsed by one code
 //! whichever crate reads it. No dependency.
 
+// As std's, but a line to a stream nobody reads any more is dropped: std's stop the program there, and the browser that
+// started this one may have ended (its pipe is then closed).
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        let line = ::std::format!($($arg)*) + "\n";
+        let _ = ::std::io::Write::write_all(&mut ::std::io::stderr(), line.as_bytes());
+    }};
+}
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -84,6 +95,9 @@ impl Measure for Edge {
 
 pub struct TrueType<M: Measure> {
     pub units_per_em: u16,
+    /// The same to a fraction, which measures are made with: a font an @font-face rule's `size-adjust` makes larger or
+    /// smaller has 1052.63 for 1000 at 95 %, which its head cannot say (`EM`).
+    pub em: f64,
     /// The width of the box every glyph fits in (head's xMax - xMin), in font units: Chromium's maximum character width
     /// on Windows, which sizes a text field (`size`).
     pub box_width: u32,
@@ -405,6 +419,16 @@ fn face_tables(file: &mut (impl std::io::Read + std::io::Seek), length: u64, fac
     Some((font, 0))
 }
 
+/// The table of our own in which a font we made says its em to a fraction (16.16 font units).
+pub const EM: &[u8; 4] = b"LFem";
+
+/// `EM`'s value, for a font whose head says `units`: that where there is none, or where it is not that one to a fraction
+/// (any font of the web may hold a table of this name).
+pub fn exact_em(table: Option<&[u8]>, units: u16) -> f64 {
+    let units = f64::from(units);
+    table.and_then(|table| u32_at(table, 0)).map(|em| f64::from(em) / 65536.0).filter(|em| (em - units).abs() <= 0.5).unwrap_or(units)
+}
+
 impl<M: Measure> TrueType<M> {
     /// A font file, or a collection's face named "path#index" (msyh.ttc#1: the C# host's TrueTypeMetrics.Load). None for
     /// a file larger than the measure's `MAX_FILE` (its length asked first: nothing of it is read).
@@ -453,7 +477,7 @@ impl<M: Measure> TrueType<M> {
             file.seek(std::io::SeekFrom::Start(at)).ok()?;
             file.read_exact(bytes).ok()
         };
-        let unit = size / f64::from(self.units_per_em);
+        let unit = size / self.em;
         let (mut at, mut before, mut ink) = (0.0, None, None::<[f64; 4]>);
         for c in text.chars() {
             let glyph = self.glyph(c as u32)?;
@@ -508,6 +532,7 @@ impl<M: Measure> TrueType<M> {
         if !(16..=16384).contains(&units_per_em) {
             return None;
         }
+        let em = exact_em(table(EM), units_per_em);
         let box_width = (i16_at(head, 40).unwrap_or(0) as i32 - i16_at(head, 36).unwrap_or(0) as i32).max(0) as u32;
         let hhea = table(b"hhea")?;
         let metric_count = u16_at(hhea, 34)? as usize;
@@ -554,7 +579,7 @@ impl<M: Measure> TrueType<M> {
                 ligatures.ascii |= 1 << c;
             }
         }
-        let mut parsed = TrueType { units_per_em, box_width, x_height, cap_height, advances, glyphs, vertical, kerning, ligatures, gdi, measure: PhantomData };
+        let mut parsed = TrueType { units_per_em, em, box_width, x_height, cap_height, advances, glyphs, vertical, kerning, ligatures, gdi, measure: PhantomData };
         parsed.measure_x(face, &mut |at, bytes| {
             let at = usize::try_from(at).ok()?;
             bytes.copy_from_slice(font.get(at..at.checked_add(bytes.len())?)?);
@@ -614,12 +639,12 @@ impl<M: Measure> TrueType<M> {
         }
         let advance = self.advances[glyph.min(self.advances.len() - 1)];
         if self.vertical.emoji {
-            return Some(emoji_advance(advance as f64 / self.units_per_em as f64, size));
+            return Some(emoji_advance(advance as f64 / self.em, size));
         }
         if !M::GDI_CLASSIC {
-            return Some(advance as f64 * size / self.units_per_em as f64);
+            return Some(advance as f64 * size / self.em);
         }
-        let advance = advance as f64 / self.units_per_em as f64;
+        let advance = advance as f64 / self.em;
         Some(if self.gdi_classic(size) { (advance * size.round()).round() } else { advance * size })
     }
 
@@ -628,7 +653,7 @@ impl<M: Measure> TrueType<M> {
     /// ignorables, the soft hyphen and the Hangul fillers.
     pub fn box_advance(&self, c: u32, size: f64) -> Option<f64> {
         let shows = !default_ignorable(c) && !matches!(c, 0x115F | 0x1160 | 0x3164 | 0xFFA0) && char::from_u32(c).is_some_and(|c| !c.is_whitespace() && !c.is_control() && c != '\u{AD}');
-        shows.then(|| self.advances[0] as f64 * size / self.units_per_em as f64)
+        shows.then(|| self.advances[0] as f64 * size / self.em)
     }
 
     /// The advance of a space character the font has no glyph for but its plain space, as HarfBuzz sets it with that glyph
@@ -657,17 +682,17 @@ impl<M: Measure> TrueType<M> {
     /// The advance of glyph `glyph` at `size` pixels (the SVG engine's text, set by glyph).
     pub fn glyph_advance(&self, glyph: u32, size: f64) -> f64 {
         let advance = self.advances[(glyph as usize).min(self.advances.len() - 1)];
-        advance as f64 * size / self.units_per_em as f64
+        advance as f64 * size / self.em
     }
 
     /// The capitals' height at `size` pixels (0 where the font says none).
     pub fn cap_height(&self, size: f64) -> f64 {
-        f64::from(self.cap_height.max(0)) * size / f64::from(self.units_per_em)
+        f64::from(self.cap_height.max(0)) * size / self.em
     }
 
     /// The x-height at `size` pixels (0 where the font says none).
     pub fn x_height(&self, size: f64) -> f64 {
-        f64::from(self.x_height.max(0)) * size / f64::from(self.units_per_em)
+        f64::from(self.x_height.max(0)) * size / self.em
     }
 
     /// The kerning between two glyphs at `size` pixels (0 for none, or a malformed table).
@@ -675,13 +700,13 @@ impl<M: Measure> TrueType<M> {
         if !self.kerning.any() {
             return 0.0;
         }
-        self.kerning.pair(first, second).unwrap_or(0) as f64 * size / self.units_per_em as f64
+        self.kerning.pair(first, second).unwrap_or(0) as f64 * size / self.em
     }
 
     /// Ascent and descent (positive) at `size`, unrounded, from the metrics `line_metrics` reads.
     pub fn ascent_descent(&self, size: f64) -> (f64, f64) {
         let v = self.vertical;
-        let scale = size / self.units_per_em as f64;
+        let scale = size / self.em;
         if cfg!(target_os = "macos") {
             let (ascent, descent, _) = v.mac();
             return (ascent as f64 * scale, descent as f64 * scale);
@@ -734,18 +759,18 @@ impl<M: Measure> TrueType<M> {
     /// The font with the line metrics of another it stands in for: its ascent, descent (positive) and line gap, and how much
     /// of the em is above its baseline, in ems. Its vertical advances stay its own.
     pub fn with_lines(mut self, ascent: f64, descent: f64, gap: f64, em_ascent: f64) -> Self {
-        let units = |ems: f64| (ems * f64::from(self.units_per_em)).round() as i32;
+        let units = |ems: f64| (ems * self.em).round() as i32;
         self.vertical = Vertical { hhea_ascender: units(ascent), hhea_descender: -units(descent), hhea_line_gap: units(gap), typo_ascender: units(em_ascent), typo_descender: units(em_ascent - 1.0), fixed: true, advances: self.vertical.advances, ..Vertical::default() };
         self
     }
 
     /// `line_metrics` on macOS (`Vertical::mac`).
     fn mac_line_metrics(&self, size: f64) -> (f64, f64, f64) {
-        let scale = size / self.units_per_em as f64;
+        let scale = size / self.em;
         let (ascent, descent, gap) = self.vertical.mac();
         // (In 16.16 ems: Songti's 1.06 at 25 px is 26.49994, which rounds to 26, not 26.5.)
         let rounded = |units: i32| {
-            let exact = units as f64 / self.units_per_em as f64;
+            let exact = units as f64 / self.em;
             (if self.vertical.fixed { (exact * 65536.0).round() / 65536.0 } else { exact } * size).round()
         };
         let (mut ascent, descent) = (rounded(ascent), rounded(descent));
@@ -758,7 +783,7 @@ impl<M: Measure> TrueType<M> {
     /// `line_metrics` on Windows, as DirectWrite reports them.
     fn windows_line_metrics(&self, size: f64) -> (f64, f64, f64) {
         let v = self.vertical;
-        let scale = size / self.units_per_em as f64;
+        let scale = size / self.em;
         let (ascent, descent, gap) = if v.use_typo || v.win_ascent + v.win_descent == 0 {
             if v.use_typo {
                 (v.typo_ascender, -v.typo_descender, v.typo_line_gap)
@@ -822,7 +847,7 @@ impl<M: Measure> TrueType<M> {
         let mut mapped: Vec<(u32, u32)> = characters.iter().filter_map(|&c| self.glyph(c).map(|g| (c, g))).collect();
         mapped.sort_unstable();
         mapped.dedup();
-        let scale = size / self.units_per_em as f64;
+        let scale = size / self.em;
         let mut pairs = Vec::new();
         let seconds: Vec<u32> = mapped.iter().map(|m| m.1).collect();
         let mut classes = Vec::new();

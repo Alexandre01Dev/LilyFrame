@@ -104,7 +104,7 @@ impl FontFiles {
         let units = prepared
             .or_else(|| self.kerning.iter().find_map(|set| set.subset((file, table), &characters)))
             .unwrap_or_else(|| {
-                let em = f64::from(font.units_per_em);
+                let em = font.em;
                 if stands.is_empty() {
                     return font.kerning_pairs(&characters, em);
                 }
@@ -137,7 +137,7 @@ impl FontFiles {
     }
 
     fn scale_pairs(units: &[metrics::Pair], font: &TrueType, size: f64) -> Vec<core::KernPair> {
-        let scale = size / f64::from(font.units_per_em);
+        let scale = size / font.em;
         units.iter().map(|&(left, right, value)| core::KernPair { left, right, adjustment: value * scale }).collect()
     }
 
@@ -2161,6 +2161,44 @@ impl Document {
         Some(state)
     }
 
+    /// `scroll` for many boxes at once, where each was put (None: a node with no box). It is said of none that it moved
+    /// (`take_scrolled`): they are put back where they were.
+    pub(crate) fn scroll_back(&mut self, boxes: &[(usize, f64, f64)]) -> Vec<Option<(f64, f64)>> {
+        /// What the core takes in one call.
+        const MOST: usize = 10_000;
+        let mut put = Vec::with_capacity(boxes.len());
+        for boxes in boxes.chunks(MOST) {
+            let entry = |&(n, x, y): &(usize, f64, f64)| core::Scroll { node: self.ids.get(n).copied().unwrap_or_default(), x, y, ..Default::default() };
+            let entries: Vec<core::Scroll> = boxes.iter().map(entry).collect();
+            let mut states = vec![core::Scroll::default(); entries.len()];
+            let mut out = core::PointerResult::default();
+            let count = entries.len() as u32;
+            // SAFETY: as many entries as said, and room for a state each.
+            let status = unsafe { core::lf_ui_document_set_scroll(self.doc, entries.as_ptr(), count, states.as_mut_ptr(), count, &mut out) };
+            let has_box = |state: &core::Scroll| status == core::OK && state.node != core::NodeId::default();
+            put.extend(states.iter().map(|state| has_box(state).then_some((state.x, state.y))));
+        }
+        if put.iter().all(Option::is_none) {
+            return put;
+        }
+        self.scrolled_since_read = true;
+        self.layout_owed |= !self.anchor_records.is_empty();
+        let moved = |(&(n, ..), put): (&(usize, f64, f64), &Option<(f64, f64)>)| Some((self.ids[n], (*put)?));
+        let mut moved: std::collections::HashMap<NodeId, (f64, f64)> = boxes.iter().zip(&put).filter_map(moved).collect();
+        for (id, x, y) in &mut self.offsets {
+            if let Some(to) = moved.remove(id) {
+                (*x, *y) = to;
+            }
+        }
+        // (In the order asked for, those that had none.)
+        let new = boxes.iter().filter_map(|&(n, ..)| moved.remove_entry(self.ids.get(n)?)).map(|(id, (x, y))| (id, x, y));
+        self.offsets.extend(new);
+        self.offsets.retain(|&(_, x, y)| x != 0.0 || y != 0.0);
+        self.offsets_serial += 1;
+        self.offsets_when = Some(std::time::Instant::now());
+        put
+    }
+
     /// A scroll container's offset as the core has it now (none at the origin).
     fn set_offset(&mut self, id: NodeId, x: f64, y: f64) {
         let at = self.offsets.iter().position(|o| o.0 == id);
@@ -2294,6 +2332,18 @@ impl Document {
         (status == core::OK).then(|| block.into())
     }
 
+    /// What a sticky box may move by up and down as the window scrolls, in the document's coordinates at a scroll of 0:
+    /// where the flow puts its top, how far its margin box is from its containing block's top and bottom, and its `top`
+    /// and `bottom` in pixels. None for a node that is no sticky box or has no box.
+    pub fn read_sticky_room(&self, n: usize) -> Option<(f64, [f64; 2], [Option<f64>; 2])> {
+        let id = *self.ids.get(n)?;
+        let mut room = [0.0f64; 10];
+        // SAFETY: a live document, and ten values to fill.
+        let status = unsafe { core::lf_ui_document_sticky_room(self.doc, id, room.as_mut_ptr()) };
+        let inset = |at: usize| (!room[at].is_nan()).then_some(room[at]);
+        (status == core::OK).then(|| (room[1], [room[3], room[5]], [inset(7), inset(9)]))
+    }
+
     /// Where nodes' boxes are: `read_box`'s records with the flags, the border and drawn boxes, the border widths and
     /// the client size alone, which cost no walk of a node's children. One for each node, given to `each` in order: None
     /// for a node without a box.
@@ -2390,6 +2440,39 @@ impl Document {
             return None;
         }
         self.node_of(hit)
+    }
+
+    /// A node's boxes where they are drawn (`getClientRects`): one for each line an inline box or a text is on, else its box;
+    /// none for a node without one.
+    pub fn client_rects(&self, n: usize) -> Vec<[f64; 4]> {
+        let Some(&id) = self.ids.get(n) else { return Vec::new() };
+        let mut rects = vec![[0.0f64; 4]; 4];
+        // (Again when there are more than there was room for.)
+        for _ in 0..2 {
+            let mut count = 0;
+            // SAFETY: a live document, `rects.len()` boxes of four values to fill, and their count.
+            let status = unsafe {
+                core::lf_ui_document_read_client_rects(self.doc, id, rects.as_mut_ptr().cast(), rects.len() as u32, &mut count)
+            };
+            if status == core::OK {
+                rects.truncate(count as usize);
+                return rects;
+            }
+            if status != core::BUFFER_TOO_SMALL {
+                break;
+            }
+            rects.resize(count as usize, [0.0; 4]);
+        }
+        Vec::new()
+    }
+
+    /// Whether a node whose rectangle in the scene holds a point is there: an inline box or a text on one of its lines (the
+    /// rectangle of a wrapped link holds the text beside it too).
+    pub fn is_at(&self, id: NodeId, x: f64, y: f64) -> bool {
+        let mut there = 1;
+        // SAFETY: a live document, and one value to fill.
+        let status = unsafe { core::lf_ui_document_is_at(self.doc, id, x, y, &mut there) };
+        status != core::OK || there != 0
     }
 
     /// The cursor at a point of the document (its coordinates: the view's scroll added), as the core resolves it:

@@ -738,7 +738,7 @@
     }
     set tabIndex(v) { setA(this[ID], 'tabindex', String(toLong(v))); }
     click() { clickElement(this, false); }
-    focus(options) { focusElement(this[ID], options); }
+    focus(options) { focusElement(this[ID], focusedStill(options)); }
     blur() { if (focused === this[ID]) focusElement(0); }
     get isContentEditable() { return editMode(this[ID]) !== ''; }
     get contentEditable() {
@@ -926,18 +926,17 @@
     const h = N.hostId(focused);
     if (!numberIsNaN(h)) hostCall('focus', `${h} visible`);
   }
-  // (`by`: 'press' or 'tab' when the user moves the focus; a script does otherwise.)
-  function focusElement(id, options, by) {
-    void options;
+  // `preventScroll` of a FocusOptions.
+  function focusedStill(options) {
+    if (options === undefined || options === null) return false;
+    if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError("Failed to execute 'focus' on 'HTMLElement': The provided value is not of type 'FocusOptions'.");
+    return !!options.preventScroll;
+  }
+  // (`still`: the page is not scrolled to it. `by`: 'press' or 'tab' when the user moves the focus; a script does otherwise.)
+  function focusElement(id, still = false, by) {
     if (id) {
-      const sr = shadowOf.get(id);
-      if (sr && shadowRoots.get(sr).delegatesFocus && !isFocusable(id)) {
-        const inner = N.elements(sr, 0, '').find(isFocusable);
-        if (inner) id = inner;
-      }
-      if (!isFocusable(id)) return;
-      // (What does not show takes no focus from a script; a press or Tab found it shown.)
-      if (!by && id !== focused && !canShow(id)) return;
+      id = focusedFor(id, by);
+      if (!id) return;
     }
     if (id === focused) return;
     if (by) focusRing.pressed = by === 'press';
@@ -960,22 +959,86 @@
       focused = id;
       focusShadowed = shadowRoots.has(N.root(id));
       N.setState(id, STATE_FOCUS, true);
-      // (Where a press puts the caret, the window's field alone knows yet: at the end for the page.)
-      if (by === 'press' && isTextField(id)) selectionOf(id, true);
       const edited = isEdited(id), ring = by !== 'press' && (!focusRing.pressed || focusRing.keyed);
       if (edited || ring) N.setState(id, STATE_FOCUS_VISIBLE, true);
       const h = N.hostId(id);
       // (A field always shows it: for the host, `visible` is one that Tab reached, whose text it selects.)
       if (!numberIsNaN(h)) hostCall('focus', (edited ? by === 'tab' : ring) ? `${h} visible` : String(h));
-      // (Tab selects what an input holds; the caret of a text area, or of what a script focuses, is where it was.)
-      if (by !== 'press' && isTextField(id)) {
-        if (by === 'tab' && isHtml(id, 'input')) control(id).selection = [0, inputValue(id).length, 'none'];
-        const [start, end] = selectionOf(id);
-        hostSelection(id, start, end);
+      // (Tab selects what an input holds; the caret of a text area, or of what a script or a press focuses, is where it was.)
+      if (isTextField(id)) {
+        if (by === 'tab' && isHtml(id, 'input')) selectInField(id, 0, inputValue(id).length, 'none', SELECT);
+        else showSelection(id);
+        // (Told each time, moved or not.)
+        tellSelection(id, MOVED);
       }
+      // (Before its events: their handlers find the page where it goes.)
+      if (!still) showFocused(id);
       fireFocus(id, 'focus', old);
       fireFocus(id, 'focusin', old);
       selectionFollowsFocus(id, by);
+    }
+  }
+  // What took the focus is brought in view, as Blink does it (Element::focus): its caret in a text area or an editing
+  // host, else all of it. Nothing scrolled before: Tab went on under the window's edge, and what was typed next with it.
+  // Not laid out yet, it is looked at once more at the next frame, if it has the focus still (`focusOwed`).
+  let focusOwed = 0;
+  function showFocused(id, again = true) {
+    focusOwed = 0;
+    if (!layoutCacheOn || inDocument(id) !== N.main()) return;
+    const l = layoutOf(id);
+    if (!l || l.none) {
+      if (again && layoutCacheOn) { focusOwed = id; queueRenderingStep(); }
+      return;
+    }
+    const area = isHtml(id, 'textarea'), host = !area && editingHost(id) === id;
+    const caret = area ? fieldCaret(id) : host ? caretInHost(id) : null;
+    // (An editing host may scroll itself; the lines of a text area the host's field moves.)
+    if (caret) bringIntoView(id, host ? id : flatParent(id), caretArea(caret), 'shown', 'nearest');
+    else scrollIntoViewOf(id, 'shown', 'nearest');
+  }
+  function fieldCaret(id) {
+    const r = hostJson('field.caret', String(N.hostId(id)));
+    return Array.isArray(r) ? new DOMRect(r[0], r[1], 0, r[2]) : null;
+  }
+  // The caret of the field the user types in, or moves it in with a key (`moved`), is brought in view by the host once the
+  // page is laid out with it: no layout is made for it at each letter.
+  function showTyped(id, moved = false) {
+    if (id && id === focused && !commanded && inDocument(id) === N.main()) hostCall('field.show', moved ? 'moved' : 'typed');
+  }
+  // What has the focus once it is given to `id`: itself, or what its shadow tree leaves it to; 0 where nothing takes it.
+  function focusedFor(id, by) {
+    const sr = shadowOf.get(id);
+    if (sr && shadowRoots.get(sr).delegatesFocus && !isFocusable(id)) {
+      const inner = N.elements(sr, 0, '').find(isFocusable);
+      if (inner) id = inner;
+    }
+    // (What does not show takes no focus from a script; a press or Tab found it shown.)
+    return isFocusable(id) && (by || id === focused || canShow(id)) ? id : 0;
+  }
+
+  // ---- The attribute `autofocus`: what a page gives the focus as it first shows. ----
+
+  // The elements put in the page with it, the last put in last; the next frame looks at them (07-window.js), until one
+  // takes the focus or something else had it first: null from then on, for good. (An iframe's page: none yet.)
+  let autofocused = realmParent ? null : new Set();
+  function autofocusInserted(id) {
+    if (frameWorld) autofocused = null;
+    if (!autofocused || inDocument(id) !== N.main()) return;
+    const e = wrap(id);
+    autofocused.delete(e);
+    autofocused.add(e);
+    queueRenderingStep();
+  }
+  function flushAutofocus() {
+    // (An address that names a place of the page is where the user goes.)
+    if (focused || targetElement) { autofocused = null; return; }
+    for (const e of autofocused) {
+      autofocused.delete(e);
+      const id = inDocument(e[ID]) === N.main() ? focusedFor(e[ID]) : 0;
+      if (!id) continue;
+      autofocused = null;
+      focusElement(id);
+      return;
     }
   }
   // Whether what a script focuses shows: as Blink, which lays the page out for it (Element::focus). True where the host
@@ -1156,7 +1219,7 @@
       const old = inputValue(id);
       c.value = sanitize(type, v, id);
       c.dirty = true;
-      if (old !== c.value) c.selection = [c.value.length, c.value.length, 'none'];
+      if (old !== c.value) caretToEnd(id, c.value.length);
       if (!fromUser) hostProperty(id, 'value', c.value);
     } else if (mode === 'default' || mode === 'default/on') setA(id, 'value', v);
     else if (v === '') control(id).files = [];
@@ -1267,7 +1330,9 @@
   cloningSteps = (from, to) => {
     const c = controls.get(from);
     if (c) {
-      controls.set(to, { ...c });
+      const { selection, ...copied } = c;
+      void selection;
+      controls.set(to, copied);
       if (c.checkedDirty || c.selectedDirty) {
         N.setState(to, STATE_CHECKED_DIRTY, true);
         N.setState(to, STATE_CHECKED, !!(c.checked ?? c.selected));
@@ -1349,7 +1414,7 @@
           if (target && (target === control || N.contains(control, target))) return;
           if (target && interactiveInside(target, id)) return;
           // (The focus first: Blink's HTMLLabelElement::DefaultEventHandler.)
-          if (isFocusable(control)) focusElement(control, null, 'press');
+          if (isFocusable(control)) focusElement(control, false, 'press');
           wrap(control).click();
         },
       };
@@ -1549,7 +1614,8 @@
   // When `net` is granted (or `src` is a `blob:` URL), remote/blob bytes are fetched and registered in the host's
   // image cache (`image.put`) before `load` fires so dynamic icons (e.g. Open VSX extension icons) display natively.
   // A request settles on a record of the image (imageRecordAt), kept by its URL in `imageResources`, the HTML Standard's
-  // list of available images (another img of that URL finds it), never by an img's id, which a freed node gives up:
+  // list of available images (another img of that URL, asked for the same way, finds it), never by an img's id, which a
+  // freed node gives up:
   //   { url, kind, w, h, from, key?, bytes?, held, shown }: w and h the natural size as the image shows, turned by its
   //   EXIF orientation (Blink's naturalWidth respects it: html_image_element.cc). kind 'raster': an image the bridge
   //   decodes (src/image: decode.rs, the host's own decoder), its bytes asked for when a canvas first draws it, `from`
@@ -1559,22 +1625,23 @@
   //   (another origin without 'net', a host that tells nothing but that it has the file): it loads, sized 0 x 0, and a
   //   canvas draws nothing of it, tainted all the same. `shown`: the host was given its bytes (image.put).
   // The img's own state, by id and forgotten with its node (09-host.js) as its pending request and its naturals are:
-  // `imageStates`, { url: the absolute URL chosen, rec: its record, null when broken (`failed`: a fetch failed, which a
-  // canvas throws for; else nothing was asked: an empty URL), undefined while pending; waiters: its decode() calls }.
+  // `imageStates`, { url: the absolute URL chosen, had: the record it had until its new one comes, rec: its record, null when
+  // broken (`failed`: a fetch failed, which a canvas throws for; else nothing was asked: an empty URL), undefined while
+  // pending; waiters: its decode() calls }.
   const imageRequests = new Map(); // img id -> its latest request (a number no other request had, of any img)
   let imageRequestCount = 0;
   const imageNaturals = new Map(); // img id -> [naturalWidth, naturalHeight]
-  const imageStates = new Map(); // img id -> { url, rec, failed, waiters }
+  const imageStates = new Map(); // img id -> { url, rec, failed, waiters, lazy, waiting, nothing }
   // An img's requests are its document's: made by the realm that holds it, which keeps their state, whichever realm's
   // methods are used on the img (one made in an iframe, moved to the page, then given its src: it never loaded, the
   // iframe's realm finding it in no document of its own). Found by the realm's wrapper maker (shared.realms), so that
   // nothing more keeps a removed iframe's realm; this realm's own when the document's is gone or it is of no window.
-  const ownImages = { requests: imageRequests, naturals: imageNaturals, states: imageStates, update: updateOwnImage, choose: chooseOwnImage, leave: leaveOwnImage };
+  const ownImages = { requests: imageRequests, naturals: imageNaturals, states: imageStates, update: updateOwnImage, choose: chooseOwnImage, leave: leaveOwnImage, near: imageNear };
   makeWrapper.images = ownImages;
   const documentImages = (doc) => (shared.realmCount > 1 && shared.realms.get(doc)?.images) || ownImages;
   const imagesOf = (id) => documentImages(N.owner(id));
   const updateImageData = (id) => imagesOf(id).update(id);
-  const imageResources = new Map(); // absolute URL -> its record (the list of available images: last used last)
+  const imageResources = new Map(); // imageName -> its record (the list of available images: last used last)
   const MAX_IMAGE_RESOURCES = 256;
   const MAX_IMAGE_RESOURCE_BYTES = 64 * 1024 * 1024; // the bytes the records keep ('bytes'), at most
   let imageResourceBytes = 0;
@@ -1583,14 +1650,32 @@
   const imageInfoOf = (source) => (typeof N.imageInfo === 'function' && source !== null && source !== undefined ? N.imageInfo(source) : null);
   // Whether the page's own bytes (a Blob's, a data: URL's) are an SVG's text.
   const looksLikeSvg = (bytes) => /<svg[\s>/]/i.test(String.fromCharCode.apply(null, bytes.subarray(0, 4096)));
+  // How an img asks for its image, by its `crossorigin` attribute (null for none): `no-cors`, `cors`, or `cors+` with the
+  // user's cookies. What CORS let the page read is not what it was only let show: each has its own request and record.
+  const imageMode = (crossOrigin) => (crossOrigin === null ? 'no-cors' : String(crossOrigin).toLowerCase() === 'use-credentials' ? 'cors+' : 'cors');
+  const imageName = (href, crossOrigin) => (crossOrigin === null || !/^https?:/i.test(href) ? href : href + '\n' + imageMode(crossOrigin));
+  // One its server says not to store is known while an img has it, or is given its address again; then the next asks anew,
+  // as Chromium 152's does. (`holders`: the states of the imgs that have it, or had it until their new one comes.)
+  function letGoOfImage(rec, state) {
+    if (!rec || !rec.holders) return;
+    rec.holders.delete(state);
+    if (rec.holders.size > 0) return;
+    queueTask(() => {
+      const known = imageResources.get(rec.name);
+      if (!rec.holders || rec.holders.size > 0 || known && known !== rec) return;
+      if (known) { imageResources.delete(rec.name); imageResourceBytes -= rec.held; }
+      hostCall('image.forget', rec.asked);
+    });
+  }
   function rememberImage(rec) {
-    const old = imageResources.get(rec.url);
-    if (old) { imageResources.delete(rec.url); imageResourceBytes -= old.held; }
-    imageResources.set(rec.url, rec);
+    const name = rec.name ?? rec.url;
+    const old = imageResources.get(name);
+    if (old) { imageResources.delete(name); imageResourceBytes -= old.held; }
+    imageResources.set(name, rec);
     imageResourceBytes += rec.held;
     while (imageResources.size > 1 && (imageResources.size > MAX_IMAGE_RESOURCES || imageResourceBytes > MAX_IMAGE_RESOURCE_BYTES)) {
       const oldest = imageResources.keys().next().value;
-      if (oldest === rec.url) break;
+      if (oldest === name) break;
       imageResourceBytes -= imageResources.get(oldest).held;
       imageResources.delete(oldest);
     }
@@ -1706,7 +1791,7 @@
   // record, or null when there is none. `blob`: a blob: URL's bytes, captured as the request started. `crossOrigin`:
   // the img's crossorigin attribute, null for none.
   function imageRecordAt(href, raw, doc, blob, crossOrigin = null) {
-    const known = imageResources.get(href);
+    const known = imageResources.get(imageName(href, crossOrigin));
     if (known) return rememberImage(known);
     if (href.startsWith('blob:')) {
       if (!blob) return null;
@@ -1729,18 +1814,10 @@
     const origin = originOfAddress(href);
     if (origin === null) return null;
     if (origin !== ownOrigin()) return otherOriginImage(href, raw, crossOrigin);
-    // A file of the site, an app's or a granted folder's: its size as it shows, the host's answer ("[w,h]", "[w,h,1]"
-    // for an SVG, "0": no file, or no image).
+    // A file of the site, an app's or a granted folder's.
+    const had = hostImage(href, crossOrigin);
+    if (had !== undefined) return had;
     const path = sitePath(href);
-    const answer = hostCall('image.size', path);
-    if (answer === '0') return null;
-    if (typeof answer === 'string' && answer !== '') {
-      let size = null;
-      try { size = JSON.parse(answer); } catch { size = null; }
-      if (Array.isArray(size) && size.length >= 2) {
-        return rememberImage({ url: href, kind: size[2] ? 'svg' : 'raster', w: size[0] | 0, h: size[1] | 0, from: 'fetch', held: 0 });
-      }
-    }
     // A host that does not tell (an older one; an address an Electron app's main process answers, whose handler gave
     // no file): whether it has the file at all first ("1" or "0"; anything else, it cannot tell), so that a missing
     // image is not asked of the handler a second time; then its bytes, read natively and let go.
@@ -1755,6 +1832,33 @@
       return null;
     }
     return { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
+  }
+  // What the host is asked of the image at `href` (`image.coming`, `image.size`): its address, and how it is asked for when
+  // that is not as an img of the page's own origin asks.
+  function askedImage(href, crossOrigin) {
+    const own = (originOfAddress(href) ?? ownOrigin()) === ownOrigin();
+    return own && (crossOrigin === null || !/^https?:/i.test(href)) ? sitePath(href) : href + '\n' + imageMode(crossOrigin);
+  }
+  // The record of the image the host has at `href`, by its size as it shows ("[w,h]", then 1 for an SVG, 1 for one the page
+  // may read, 1 for one its server says not to store; "0": no file, or no image, null); undefined when it does not tell.
+  // One of another origin is never read unless the host says so.
+  function hostImage(href, crossOrigin) {
+    const asked = askedImage(href, crossOrigin), own = (originOfAddress(href) ?? ownOrigin()) === ownOrigin();
+    // (A page's own origin that is no site of the web's: its file, however it is asked for.)
+    const answer = hostCall('image.size', asked) ?? (own && asked !== sitePath(href) ? hostCall('image.size', sitePath(href)) : null);
+    if (answer === '0') return null;
+    let size = null;
+    if (typeof answer === 'string' && answer !== '') try { size = JSON.parse(answer); } catch { size = null; }
+    if (!Array.isArray(size) || size.length < 2) return undefined;
+    const [w, h, svg, may, passing] = size, readable = may === undefined ? own : may === 1;
+    const rec = { url: href, name: imageName(href, crossOrigin), asked, kind: svg ? 'svg' : 'raster', w: w | 0, h: h | 0, held: 0, cors: !own && readable, tainted: !readable };
+    if (!svg) {
+      rec.from = own && readable ? 'fetch' : 'kept';
+      rec.key = href + '\n' + imageMode(crossOrigin);
+      rec.crossOrigin = crossOrigin;
+    }
+    if (passing) rec.holders = new Set();
+    return rememberImage(rec);
   }
   // Another origin's image in a realm without 'net' (an iframe of another origin has none: trust.rs): the host's, when it
   // fetches the web for the page (an Electron app's main process does, through the page's session, for a page from the
@@ -1780,9 +1884,19 @@
   // fetches them. Claude's sign-in challenge (an iframe of another origin, its pictures fetched one at a time, each
   // while the whole window waited) took a click 5 to 10 s later. False: not such a request, or the host answers it at
   // once (imageRecordAt then asks it).
+  // One the host fetches for the page to be built with is that very request (`image.coming`, as an image of the page's own
+  // origin): made here too, each was downloaded twice. The script has its size, whether CORS let it through, and no more.
   function otherOriginImageLater(href, raw, crossOrigin, done) {
-    if (!/^https?:/i.test(href) || imageResources.has(href)) return false;
+    if (!/^https?:/i.test(href) || imageResources.has(imageName(href, crossOrigin))) return false;
     if ((originOfAddress(href) ?? ownOrigin()) === ownOrigin()) return false;
+    const asked = askedImage(href, crossOrigin), coming = hostCall('image.coming', asked);
+    if (coming === '1' || coming === '0') {
+      const take = () => done(imageResources.get(imageName(href, crossOrigin)) ?? hostImage(href, crossOrigin) ?? null);
+      const came = () => (imageComing(href, crossOrigin) ? imageLater(asked, came) : take());
+      if (coming === '1') imageLater(asked, came);
+      else queueTask(take);
+      return true;
+    }
     // (`keep`: the host keeps the image's bytes, drawn by the address as written, and tells its size, `kept`: they never
     // come through the realm. One CORS let through that it does not keep comes as bytes; any other is broken.)
     const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin), raw: true, keep: raw };
@@ -1793,20 +1907,21 @@
   function otherOriginRecord(href, raw, crossOrigin, fetched, kept) {
     const unknown = { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
     if (fetched === undefined) return unknown;
+    const remember = (rec) => { rec.name = imageName(href, crossOrigin); return rememberImage(rec); };
     if (fetched === null) return null;
     const cors = crossOrigin !== null && fetched.response === 'cors', opaque = fetched.response === 'opaque';
     if (Array.isArray(kept) && kept.length >= 2) {
       const w = kept[0], h = kept[1];
-      return rememberImage(kept[2] ? { url: href, kind: 'svg', w, h, held: 0, shown: true, cors, tainted: !cors }
+      return remember(kept[2] ? { url: href, kind: 'svg', w, h, held: 0, shown: true, cors, tainted: !cors }
         : { url: href, kind: 'raster', w, h, from: 'kept', key: href + (opaque ? '\nno-cors' : '\ncors'), held: 0, shown: true, cors, tainted: !cors });
     }
     const bytes = fetched.source;
     if (!fetched.given && typeof bytes !== 'string' || !bytes.length) return unknown;
     const info = imageInfoOf(bytes);
     const sz = putHostImage(raw, bytes);
-    if (info && sz) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors, tainted: !cors });
-    if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors, tainted: !cors });
-    if (sz) return rememberImage({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors, tainted: !cors });
+    if (info && sz) return remember({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors, tainted: !cors });
+    if (info) return remember({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors, tainted: !cors });
+    if (sz) return remember({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors, tainted: !cors });
     return null;
   }
   // A data: URL's payload as N.imageInfo and N.imageDecode take it (base64 as it is, other text as its bytes), or null.
@@ -1867,7 +1982,7 @@
   const keptBytes = (key) => {
     key = '' + key;
     const at = S.apply(S.indexOf, key, ['\n']), b64 = hostCall('image.bytes', key);
-    return { __proto__: null, bytes: typeof b64 === 'string' && b64 !== '' ? b64 : null, foreign: at >= 0 && S.apply(S.slice, key, [at + 1]) !== 'cors' };
+    return { __proto__: null, bytes: typeof b64 === 'string' && b64 !== '' ? b64 : null, foreign: at >= 0 && !(S.apply(S.slice, key, [at + 1]) === 'cors' || S.apply(S.slice, key, [at + 1]) === 'cors+') };
   };
   const ownBytes = (bytes) => ({ __proto__: null, bytes, foreign: false });
   function imageBytesOf(rec) {
@@ -1880,7 +1995,7 @@
       // which the host kept, and a canvas it is drawn into is tainted (`tainted`, 0864-canvas.js's imageSource), as one
       // that ended there otherwise, or that is not to be had any more.)
       case 'fetch': {
-        const f = imageFetch(rec.url, { picture: true, ...otherOriginRequest(null) });
+        const f = imageFetch(rec.url, { picture: true, ...otherOriginRequest(rec.crossOrigin ?? null) });
         if (!f) { if (shared.network) rec.tainted = true; return ownBytes(null); }
         const foreign = f.response === 'opaque' || !readableByPage(f.url ?? rec.url);
         if (foreign) rec.tainted = true;
@@ -2015,6 +2130,23 @@
   }
   // An image's natural size in CSS px: its file's over its density.
   const naturalsOf = (rec, density) => (density === 1 ? [rec.w, rec.h] : [Math.floor(rec.w / density + 1e-6), Math.floor(rec.h / density + 1e-6)]);
+  // The lazy images (`loading=lazy`) whose picture is not asked for yet: `waiting` of their state asks for it, called once
+  // the host says that they are near the window (`__lily_images_near`) or they are lazy no more. Until then `complete` is
+  // false, `currentSrc` empty, no event comes, and decode() is not settled; one a script made and put nowhere waits for
+  // ever; one of an address that another image has asked for waits too until the page has it (Chromium 152, all of it).
+  // Under a host that does not tell, they are asked for as the others are.
+  let imagesWait;
+  // The lazy images whose picture was asked for: whatever their src becomes, it is asked for at once. (One that was eager
+  // then is not: made lazy since, it waits for its next.)
+  const imagesWereNear = new Set();
+  const isLazy = (id) => /^lazy$/i.test(N.getAttr(id, 'loading') ?? '');
+  const hostTellsNear = () => (imagesWait ??= hostCall('images.wait', '') === '1');
+  const waitsToBeNear = (id, href) => isLazy(id) && !imagesWereNear.has(id) && !imageResources.has(imageName(href, N.getAttr(id, 'crossorigin')));
+  function imageNear(id) {
+    const state = imageStates.get(id);
+    if (state?.lazy) imagesWereNear.add(id);
+    state?.waiting?.();
+  }
   // decode() calls waiting on an img: each settled as its request settled (EncodingError when it is broken or its
   // pixels cannot be had), or rejected all when another request replaces it.
   const decodeRefused = () => fail('EncodingError', 'The source image cannot be decoded.');
@@ -2024,11 +2156,19 @@
     if (rec.kind === 'raster' && !imagePixelsOf(rec)) return reject(decodeRefused());
     resolve();
   }
-  // What an img has of its image, let go of.
-  function forgetImage(id) {
+  // What an img has of its image, let go of: one freed with its node, then any other, whose decode() calls are refused.
+  function dropImage(id) {
+    const state = imageStates.get(id);
     imageNaturals.delete(id);
-    const before = imageStates.get(id);
+    if (!state) return undefined;
     imageStates.delete(id);
+    letGoOfImage(state.rec, state);
+    letGoOfImage(state.had, state);
+    return state;
+  }
+  function forgetImage(id) {
+    const before = dropImage(id);
+    if (before?.waiting) imageRequests.delete(id);
     if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
   }
   // It goes to another document: one on its way ends with no event.
@@ -2054,31 +2194,64 @@
     if (doc !== N.main() && !isFrameDocument(doc)) return;
     const src = N.getAttr(id, 'src');
     const srcset = N.getAttr(id, 'srcset');
+    const before = imageStates.get(id), had = before ? before.rec ?? before.had : null;
     forgetImage(id);
     if (src === null && srcset === null && !pictureOf(id)) return;
     const [chosen, density] = chosenImage(id);
-    // (A picture whose sources are none for this window yet, and an img that has nothing itself: no image, no event.)
-    if (src === null && srcset === null && chosen === '') return;
+    // (A picture whose sources are none for this window yet, a srcset of nothing, and no src: no image, no event.)
+    if (src === null && chosen.trim() === '') return;
     // (Numbered across the images: a request of an img freed since finds its id given to another img, whose own
     // request has another number.)
     const n = ++imageRequestCount;
     imageRequests.set(id, n);
-    // (The img's wrapper, held until the request ends: an image script made and let go of, `new Image()` given a src,
-    // still loads and fires, its listeners kept with its wrapper.)
-    const pin = liveWrapper(id);
     const raw = chosen.trim();
     const href = raw === '' ? '' : addressIn(doc, raw) ?? '';
-    const state = { url: href, raw, density, rec: undefined, failed: false, waiters: [] };
+    // (`nothing`: there is no address to ask, and the image is complete, broken, before its `error` comes: at once for an
+    // empty src, in a microtask for one that cannot be read, which currentSrc gives as it was written. Chromium 152.)
+    const state = { url: href || raw, raw, density, rec: undefined, failed: false, waiters: [], lazy: false, waiting: null, nothing: chosen === '' && !src, had };
+    if (had && had.holders) had.holders.add(state);
     imageStates.set(id, state);
-    // A blob's bytes as the request starts (the URL may be revoked before its task runs: the image still loads).
-    const blobRecord = href.startsWith('blob:') && blobURLs.has(href) ? blobData.get(blobURLs.get(href)) : null;
-    const blob = blobRecord ? blobRecord.bytes : null;
+    if (href === '' && !state.nothing) enqueueMicrotask(() => { state.nothing = true; });
+    // A blob's bytes as the address is given (the URL may be revoked before its task runs: the image still loads).
+    const blob = blobAt(href);
+    if (href === '' || doc !== N.main() || !hostTellsNear()) return askImage(id, n, doc, state, href, blob);
+    // Whether it waits to be near is known in a microtask, as Blink's (image_loader.cc): a script gives an img its src,
+    // then its `loading`, and a far one was asked for in between. (Its wrapper held until then: see askImage.)
+    const pin = liveWrapper(id);
+    state.url = '';
+    state.waiting = () => { state.waiting = null; state.url = href; askImage(id, n, doc, state, href, blob, pin); };
+    enqueueMicrotask(() => {
+      if (imageStates.get(id) !== state || !state.waiting) return;
+      state.lazy = isLazy(id);
+      if (!waitsToBeNear(id, href)) {
+        // (Lazy, of an address the page has: it is lazy no more, as one that came near.)
+        if (state.lazy) imagesWereNear.add(id);
+        return state.waiting();
+      }
+      // (Its wrapper and its blob's bytes held no more: one put nowhere waits for ever, and goes with its page's last
+      // reference to it; one whose blob: address is revoked meanwhile is broken once it is near, in Chromium too.)
+      state.waiting = () => { state.waiting = null; state.url = href; askImage(id, n, doc, state, href, blobAt(href)); };
+    });
+  }
+  function blobAt(href) {
+    const record = href.startsWith('blob:') && blobURLs.has(href) ? blobData.get(blobURLs.get(href)) : null;
+    return record ? record.bytes : null;
+  }
+  // The request `n` of an img of `doc`, for the image at `href` (none for ''), `blob` its bytes when it is a blob's.
+  function askImage(id, n, doc, state, href, blob, pin = liveWrapper(id)) {
+    const { raw } = state;
+    // (The img's wrapper, held until the request ends: an image script made and let go of, `new Image()` given a src,
+    // still loads and fires, its listeners kept with its wrapper.)
     const settle = (rec) => {
-      if (imageRequests.get(id) !== n) return;
+      if (imageRequests.get(id) !== n) return letGoOfImage(rec, state);
       imageRequests.delete(id);
       // (Moved out of an iframe's page that is gone, whose realm nobody told: asked for again by its new document's.)
-      if (N.owner(id) !== doc) return;
+      if (N.owner(id) !== doc) return letGoOfImage(rec, state);
+      const had = state.had;
       state.rec = rec;
+      state.had = null;
+      if (rec !== had) letGoOfImage(had, state);
+      if (rec && rec.holders) rec.holders.add(state);
       state.failed = !rec && href !== '';
       if (rec && (rec.w || rec.h)) imageNaturals.set(id, naturalsOf(rec, state.density));
       if (rec && rec.shown) hostImageReady(id);
@@ -2092,8 +2265,9 @@
     // session: the page's Referer, its cookies, its webRequest listeners), the bridge's own (`net`, which carries none
     // of them) only when the host does not answer it. (Before, a granted `net` took them first: a server checking the
     // Referer refused the pictures of Claude's page.) One known already is the one had, however it came.
-    if (href !== '' && otherOriginImageLater(href, raw, N.getAttr(id, 'crossorigin'), settle)) return;
-    if (href !== '' && doc === N.main() && !imageResources.has(href) && netRoute(href)) {
+    const crossOrigin = N.getAttr(id, 'crossorigin');
+    if (href !== '' && otherOriginImageLater(href, raw, crossOrigin, settle)) return;
+    if (href !== '' && doc === N.main() && !imageResources.has(imageName(href, crossOrigin)) && netRoute(href)) {
       fetchRemoteImage(raw, href).then((rec) => {
         queueTask(() => settle(rec ? rememberImage(rec) : null));
       }, () => {
@@ -2103,29 +2277,41 @@
     }
     const request = () => {
       if (imageRequests.get(id) !== n) return;
-      if (href !== '' && imageComing(href)) return imageLater(request);
-      settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, N.getAttr(id, 'crossorigin')));
+      if (href !== '' && imageComing(href, crossOrigin)) return imageLater(askedImage(href, crossOrigin), request);
+      settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, crossOrigin));
     };
     queueTask(request);
   }
   // Whether an image of the web is still to come: the host asks for it (an Electron app's main process, for a page from
   // the web) and answers at once, "1" while it has no answer. Asked for without it, its size kept the whole page
   // waiting for it.
-  function imageComing(href) {
-    return /^https?:/i.test(href) && !imageResources.has(href) && hostCall('image.coming', sitePath(href)) === '1';
+  function imageComing(href, crossOrigin) {
+    return /^https?:/i.test(href) && !imageResources.has(imageName(href, crossOrigin)) && hostCall('image.coming', askedImage(href, crossOrigin)) === '1';
   }
-  // The requests of images still to come, made again together a little later, less often while none has come.
-  let imagesLate = [];
+  // The requests of images still to come, by the address the host was asked for: made again once it says that the picture
+  // came (`__lily_pictures_come`), or all together a little later, less often while none has come.
+  const imagesLate = new Map();
   let imagesLateEvery = 50;
-  function imageLater(request) {
-    imagesLate.push(request);
-    if (imagesLate.length > 1) return;
+  let imagesLateTimer = false;
+  function imageLater(address, request) {
+    const waiting = imagesLate.get(address);
+    if (waiting) waiting.push(request);
+    else imagesLate.set(address, [request]);
+    if (imagesLateTimer) return;
+    imagesLateTimer = true;
     addTimer(() => {
-      const due = imagesLate;
-      imagesLate = [];
-      for (const again of due) again();
-      imagesLateEvery = imagesLate.length === due.length ? Math.min(imagesLateEvery * 2, 800) : 50;
+      imagesLateTimer = false;
+      const due = imagesLate.size;
+      askLateImages([...imagesLate.keys()]);
+      imagesLateEvery = due > 0 && imagesLate.size === due ? Math.min(imagesLateEvery * 2, 800) : 50;
     }, imagesLateEvery, [], false);
+  }
+  function askLateImages(addresses) {
+    for (const address of addresses) {
+      const due = imagesLate.get(address) ?? [];
+      imagesLate.delete(address);
+      for (const again of due) again();
+    }
   }
   // The pictures of the web an element's style attribute names (a background's, a mask's, a border's image): asked of
   // the network as an img's are (the main process first, then the bridge's own `net`), each once, then every element of
@@ -2135,13 +2321,19 @@
   // img of the same address had loaded it.
   const STYLE_URLS = /url\(\s*(['"]?)(https?:\/\/[^'")\s]+)\1\s*\)/gi;
   const styleImagesAsked = new Set();
+  // Whether what names a picture is to be drawn again for it: the host was given its bytes here. (One the host fetched itself
+  // is brought in by the page, wherever it is named. Its style holds it, no img: it is not let go of with one.)
+  function givenHere(rec) {
+    if (rec) rec.holders = null;
+    return !!rec && rec.shown === true;
+  }
   function loadStyleImages(e, text = N.getAttr(e, 'style')) {
     if (!text || !text.includes('url(') || N.owner(e) !== N.main()) return;
     for (const m of text.matchAll(STYLE_URLS)) {
       const raw = m[2];
       if (styleImagesAsked.has(raw)) continue;
       styleImagesAsked.add(raw);
-      const done = (rec) => queueTask(() => { if (rec) restyleNaming(raw); });
+      const done = (rec) => queueTask(() => { if (givenHere(rec)) restyleNaming(raw); });
       if (imageResources.has(raw) || otherOriginImageLater(raw, raw, null, done)) continue;
       if (netRoute(raw)) fetchRemoteImage(raw, raw).then(done, () => {});
     }
@@ -2169,7 +2361,7 @@
     if (href === null) return;
     svgImagesAsked.add(raw);
     const done = (rec) => queueTask(() => {
-      if (!rec) return;
+      if (!givenHere(rec)) return;
       for (const other of N.elements(N.main(), 2, 'image')) if (svgImageURL(other) === raw) hostImageReady(other);
     });
     if (otherOriginImageLater(href, raw, null, done)) return;
@@ -2181,8 +2373,12 @@
     attributeSteps = (e, local, ns, old, value) => {
       previous(e, local, ns, old, value);
       if (ns === null && (local === 'src' || local === 'srcset') && isHtml(e, 'img')) updateImageData(e);
+      // (Asked for in another way, another request, and its `load` again: Chromium 152, "relevant mutations".)
+      if (ns === null && local === 'crossorigin' && isHtml(e, 'img') && imageMode(old) !== imageMode(value)) updateImageData(e);
       if (ns === null && old !== value) {
         if (local === 'sizes' && isHtml(e, 'img')) chooseImageAgain(e);
+        // (Lazy no more: asked for at the end of the script that made it so.)
+        else if (local === 'loading' && !isLazy(e) && isHtml(e, 'img') && imagesOf(e).states.get(e)?.waiting) enqueueMicrotask(() => { if (!isLazy(e)) imagesOf(e).near(e); });
         else if (IMAGE_SOURCE_ATTRIBUTES.has(local) && isHtml(e, 'source')) choosePictureAgain(N.parent(e));
       }
       if (local === 'href' && value !== null) loadSvgImage(e);
@@ -2218,7 +2414,7 @@
     Object.defineProperties(c.prototype, {
       naturalWidth: { get() { return imagesOf(this[ID]).naturals.get(this[ID])?.[0] ?? 0; }, configurable: true },
       naturalHeight: { get() { return imagesOf(this[ID]).naturals.get(this[ID])?.[1] ?? 0; }, configurable: true },
-      complete: { get() { return !imagesOf(this[ID]).requests.has(this[ID]); }, configurable: true },
+      complete: { get() { const images = imagesOf(this[ID]); return !images.requests.has(this[ID]) || images.states.get(this[ID])?.nothing === true; }, configurable: true },
       currentSrc: { get() { return imagesOf(this[ID]).states.get(this[ID])?.url ?? ''; }, configurable: true },
       x: { get() { return Math.round(boxOf(this[ID]).x); }, configurable: true },
       y: { get() { return Math.round(boxOf(this[ID]).y); }, configurable: true },
@@ -2442,7 +2638,12 @@
   }
   {
     const previousConnected = connectedSteps;
-    connectedSteps = (id) => { previousConnected(id); if (N.kind(id) === 1) mediaInserted(id); };
+    connectedSteps = (id) => {
+      previousConnected(id);
+      if (N.kind(id) !== 1) return;
+      mediaInserted(id);
+      if (autofocused && N.getAttr(id, 'autofocus') !== null) autofocusInserted(id);
+    };
     const previousDisconnected = disconnectedSteps;
     disconnectedSteps = (id) => { previousDisconnected(id); if (mediaApi && (isHtml(id, 'video') || isHtml(id, 'audio'))) mediaApi.removed(id); };
     const previousAttribute = attributeSteps;
@@ -2459,7 +2660,7 @@
   });
   iface('HTMLMapElement', 'map', (c) => {
     reflect(c, 'name');
-    Object.defineProperty(c.prototype, 'areas', { get() { const id = this[ID]; return cachedCollection(id, '\u0004areas', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'area'))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'areas', { get() { const id = this[ID]; return cachedCollection(id, '\u0004areas', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'area'), elementsMoved)); }, configurable: true });
   });
   iface('HTMLAreaElement', 'area', (c) => { reflect(c, 'alt coords shape noHref:b:nohref'); anchor(c); });
   // (The canvas element, its 2D context, ImageData, OffscreenCanvas and ImageBitmap: 0864-canvas.js.)
@@ -2530,9 +2731,63 @@
     c.supports = (type) => type === 'classic' || type === 'module' || type === 'importmap';
   });
   const parserInserted = new Set();
+  // The last row among a table section's children, or 0.
+  const lastRowIn = (section) => {
+    let x = N.last(section);
+    while (x && !isHtml(x, 'tr')) x = N.prev(x);
+    return x;
+  };
+  // The row a new one goes before at `index` of `rows` (0: after the last), and the row there is at `index` (-1: the last).
+  // The rows past the index are not gone through: a table is often made, or emptied, row by row.
+  const rowFor = (rows, index) => {
+    if (index < -1 || (index > 0 && !rows[index - 1])) throw fail('IndexSizeError', 'The index is out of range.');
+    return index === -1 ? 0 : idOf(rows[index]) ?? 0;
+  };
+  const rowAt = (rows, index, last) => {
+    if (index === -1) return last();
+    const row = index < 0 ? undefined : idOf(rows[index]);
+    if (!row) throw fail('IndexSizeError', 'The index is out of range.');
+    return row;
+  };
   iface('HTMLTableElement', 'table', (c) => {
     reflect(c, 'align border frame rules summary width bgColor:s:bgcolor cellPadding:s:cellpadding cellSpacing:s:cellspacing');
     const child = (id, local) => childIds(id).find((x) => isHtml(x, local)) || 0;
+    // What holds a table's rows, in its `rows`' order: its heads, its own rows and its bodies, its feet.
+    const rowHolders = (id) => {
+      const heads = [], own = [], feet = [];
+      for (let x = N.first(id); x; x = N.next(x)) {
+        if (isHtml(x, 'tr') || isHtml(x, 'tbody')) own.push(x);
+        else if (isHtml(x, 'thead')) heads.push(x);
+        else if (isHtml(x, 'tfoot')) feet.push(x);
+      }
+      return heads.concat(own, feet);
+    };
+    // (A live list's walk: as far as it is read.)
+    const rowWalk = (id) => {
+      const holders = rowHolders(id);
+      let at = 0, section = null;
+      return (out, last) => {
+        while (out.length <= last) {
+          if (section !== null) {
+            if (section(out, last)) section = null;
+          } else if (at < holders.length) {
+            const holder = holders[at++];
+            if (isHtml(holder, 'tr')) out.push(holder);
+            else section = childWalk(holder, (x) => isHtml(x, 'tr'))();
+          } else return true;
+        }
+        return false;
+      };
+    };
+    // A table's last row, or 0, without going through the others.
+    const lastRow = (id) => {
+      const holders = rowHolders(id);
+      for (let at = holders.length - 1; at >= 0; at--) {
+        const row = isHtml(holders[at], 'tr') ? holders[at] : lastRowIn(holders[at]);
+        if (row) return row;
+      }
+      return 0;
+    };
     Object.defineProperties(c.prototype, {
       caption: {
         get() { return wrap(child(this[ID], 'caption')); },
@@ -2559,19 +2814,11 @@
         },
         configurable: true,
       },
-      tBodies: { get() { const id = this[ID]; return cachedCollection(id, '\u0004tbodies', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tbody')))); }, configurable: true },
+      tBodies: { get() { const id = this[ID]; return cachedCollection(id, '\u0004tbodies', () => liveList(HTMLCollection.prototype, childWalk(id, (x) => isHtml(x, 'tbody')), elementsMoved)); }, configurable: true },
       rows: {
         get() {
           const id = this[ID];
-          return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, () => {
-            const kids = childIds(id);
-            const rowsOf = (s) => childIds(s).filter((x) => isHtml(x, 'tr'));
-            const out = [];
-            for (const s of kids.filter((x) => isHtml(x, 'thead'))) out.push(...rowsOf(s));
-            for (const x of kids) if (isHtml(x, 'tr')) out.push(x); else if (isHtml(x, 'tbody')) out.push(...rowsOf(x));
-            for (const s of kids.filter((x) => isHtml(x, 'tfoot'))) out.push(...rowsOf(s));
-            return out;
-          }));
+          return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, () => rowWalk(id), elementsMoved));
         },
         configurable: true,
       },
@@ -2591,57 +2838,43 @@
         return wrap(x);
       },
       insertRow(index = -1) {
-        const rows = this.rows;
-        index = toLong(index);
-        if (index < -1 || index > rows.length) throw fail('IndexSizeError', 'The index is out of range.');
-        const tr = make(this[ID], 'tr');
-        if (rows.length === 0) {
+        const at = rowFor(this.rows, toLong(index));
+        const tr = make(this[ID], 'tr'), last = at ? 0 : lastRow(this[ID]);
+        if (at) preInsert(tr, N.parent(at), at);
+        else if (last) preInsert(tr, N.parent(last), 0);
+        else {
           const bodies = childIds(this[ID]).filter((y) => isHtml(y, 'tbody'));
           if (bodies.length) preInsert(tr, bodies[bodies.length - 1], 0);
           else { const tb = make(this[ID], 'tbody'); N.insert(tb, tr, 0); preInsert(tb, this[ID], 0); }
-        } else if (index === -1 || index === rows.length) {
-          const last = idOf(rows[rows.length - 1]);
-          preInsert(tr, N.parent(last), 0);
-        } else {
-          const at = idOf(rows[index]);
-          preInsert(tr, N.parent(at), at);
         }
         return wrap(tr);
       },
       deleteRow(index) {
-        const rows = this.rows;
-        index = toLong(index);
-        if (index === -1) { if (rows.length) removeNode(idOf(rows[rows.length - 1])); return; }
-        if (index < 0 || index >= rows.length) throw fail('IndexSizeError', 'The index is out of range.');
-        removeNode(idOf(rows[index]));
+        const row = rowAt(this.rows, toLong(index), () => lastRow(this[ID]));
+        if (row) removeNode(row);
       },
     });
   });
   iface('HTMLTableCaptionElement', 'caption', (c) => reflect(c, 'align'));
   iface('HTMLTableColElement', 'col colgroup', (c) => reflect(c, 'span:p align ch:s:char chOff:s:charoff vAlign:s:valign width'));
   const sectionRows = (c) => {
-    Object.defineProperty(c.prototype, 'rows', { get() { const id = this[ID]; return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tr')))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'rows', { get() { const id = this[ID]; return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, childWalk(id, (x) => isHtml(x, 'tr')), elementsMoved)); }, configurable: true });
     c.prototype.insertRow = function (index = -1) {
-      const rows = this.rows;
-      index = toLong(index);
-      if (index < -1 || index > rows.length) throw fail('IndexSizeError', 'The index is out of range.');
+      const at = rowFor(this.rows, toLong(index));
       const tr = N.createElement(N.owner(this[ID]), HTML_NS, 'tr');
-      preInsert(tr, this[ID], index === -1 || index === rows.length ? 0 : idOf(rows[index]));
+      preInsert(tr, this[ID], at);
       return wrap(tr);
     };
     c.prototype.deleteRow = function (index) {
-      const rows = this.rows;
-      index = toLong(index);
-      if (index === -1) { if (rows.length) removeNode(idOf(rows[rows.length - 1])); return; }
-      if (index < 0 || index >= rows.length) throw fail('IndexSizeError', 'The index is out of range.');
-      removeNode(idOf(rows[index]));
+      const row = rowAt(this.rows, toLong(index), () => lastRowIn(this[ID]));
+      if (row) removeNode(row);
     };
   };
   iface('HTMLTableSectionElement', 'thead tbody tfoot', (c) => { reflect(c, 'align ch:s:char chOff:s:charoff vAlign:s:valign'); sectionRows(c); });
   iface('HTMLTableRowElement', 'tr', (c) => {
     reflect(c, 'align ch:s:char chOff:s:charoff vAlign:s:valign bgColor:s:bgcolor');
     Object.defineProperties(c.prototype, {
-      cells: { get() { const id = this[ID]; return cachedCollection(id, '\u0004cells', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'td') || isHtml(x, 'th')))); }, configurable: true },
+      cells: { get() { const id = this[ID]; return cachedCollection(id, '\u0004cells', () => liveList(HTMLCollection.prototype, childWalk(id, (x) => isHtml(x, 'td') || isHtml(x, 'th')), elementsMoved)); }, configurable: true },
       rowIndex: {
         get() {
           let table = N.parent(this[ID]);
@@ -2798,18 +3031,24 @@
       valueAsDate: { get() { const n = this.valueAsNumber; return ['date', 'month', 'week', 'time'].includes(this.type) && !Number.isNaN(n) ? new Date(n) : null; }, set(d) { this.value = d ? d.toISOString().slice(0, 10) : ''; }, configurable: true },
       files: { get() { return inputType(this[ID]) === 'file' ? control(this[ID]).files || [] : null; }, set(v) { if (inputType(this[ID]) === 'file') control(this[ID]).files = v; }, configurable: true },
       list: { get() { const l = getA(this[ID], 'list'); if (!l) return null; const e = N.elements(N.root(this[ID]), 3, l)[0]; return e && isHtml(e, 'datalist') ? wrap(e) : null; }, configurable: true },
-      selectionStart: { get() { return selectionOf(this[ID])[0]; }, set(v) { const s = selectionOf(this[ID]); this.setSelectionRange(v, Math.max(v, s[1])); }, configurable: true },
-      selectionEnd: { get() { return selectionOf(this[ID])[1]; }, set(v) { const s = selectionOf(this[ID]); this.setSelectionRange(s[0], v); }, configurable: true },
-      selectionDirection: { get() { return selectionOf(this[ID])[2]; }, set(v) { const s = selectionOf(this[ID]); this.setSelectionRange(s[0], s[1], v); }, configurable: true },
+      ...Object.fromEntries(['selectionStart', 'selectionEnd', 'selectionDirection'].map((name, i) => [name, {
+        // (None in an address or a number, though the user selects in one.)
+        get() { return SELECTABLE_INPUTS.has(inputType(this[ID])) ? selectionOf(this[ID])[i] : null; },
+        set(v) {
+          if (!SELECTABLE_INPUTS.has(inputType(this[ID]))) throw noSelection(this[ID], `Failed to set the '${name}' property on`);
+          const s = [...selectionOf(this[ID])];
+          s[i] = v;
+          if (i === 0) s[1] = Math.max(v, s[1]);
+          selectByScript(this[ID], ...s);
+        },
+        configurable: true,
+      }])),
     });
     Object.assign(c.prototype, {
-      select() { const v = inputValue(this[ID]); control(this[ID]).selection = [0, v.length, 'none']; hostSelection(this[ID], 0, v.length); fireSimple(this[ID], 'select', { bubbles: true }); },
+      select() { if (isTextField(this[ID])) selectInField(this[ID], 0, inputValue(this[ID]).length, 'none', SELECT); },
       setSelectionRange(start, end, direction = 'none') {
-        const len = inputValue(this[ID]).length;
-        start = Math.min(Number(start) >>> 0, len);
-        end = Math.min(Number(end) >>> 0, len);
-        control(this[ID]).selection = [Math.min(start, end), end, ['forward', 'backward'].includes(direction) ? direction : 'none'];
-        hostSelection(this[ID], Math.min(start, end), end);
+        if (!SELECTABLE_INPUTS.has(inputType(this[ID]))) throw noSelection(this[ID], "Failed to execute 'setSelectionRange' on");
+        selectByScript(this[ID], start, end, direction);
       },
       setRangeText(text, start, end) {
         const v = inputValue(this[ID]);
@@ -2831,15 +3070,57 @@
       showPicker() {},
     });
   });
-  // The controls the user types text in.
+  // The controls the user types text in, and the inputs whose selection a script may ask or set.
   const isTextField = (id) => isElementId(id) && (isHtml(id, 'textarea') || (isHtml(id, 'input') && TEXT_INPUTS.has(inputType(id))));
-  // A text control's selection: [start, end, direction]. At its start until something moves it (`end`: at its end): only a
-  // value a script sets, or what is typed, takes the caret there.
-  function selectionOf(id, end = false) {
-    const c = control(id), length = (isHtml(id, 'textarea') ? textareaValue(id) : inputValue(id)).length;
-    if (!c.selection) c.selection = end ? [length, length, 'none'] : [0, 0, 'none'];
+  const SELECTABLE_INPUTS = new Set(['text', 'search', 'tel', 'url', 'password']);
+  const noSelection = (id, what) => fail('InvalidStateError', `${what} 'HTMLInputElement': The input element's type ('${inputType(id)}') does not support selection.`);
+  const fieldText = (id) => (isHtml(id, 'textarea') ? textareaValue(id) : inputValue(id));
+  // A text control's selection: [start, end, direction]. At its start until something moves it: only a value a script
+  // sets, or what is typed, takes the caret to its end.
+  function selectionOf(id) {
+    const c = control(id), length = fieldText(id).length;
+    if (!c.selection) c.selection = [0, 0, 'none'];
     else if (c.selection[1] > length) c.selection = [Math.min(c.selection[0], length), length, c.selection[2]];
     return c.selection;
+  }
+  // The control's own events of it, in a task, once for all that moved it meanwhile: `select` (what a script selected, or
+  // the user) and `selectionchange`, as Blink's.
+  const SELECT = 1, MOVED = 2;
+  const selectionsToTell = new Map();
+  function tellSelection(id, what) {
+    const before = selectionsToTell.get(id);
+    selectionsToTell.set(id, before | what);
+    if (before !== undefined) return;
+    const el = wrap(id);
+    queueTask(() => {
+      const all = selectionsToTell.get(id);
+      selectionsToTell.delete(id);
+      if (all & SELECT) fireEvent(el, new Event('select', { bubbles: true }));
+      if (all & MOVED) fireEvent(el, new Event('selectionchange', { bubbles: true }));
+    });
+  }
+  // Moves it, the host's field with it. `back`: the end that moves on, which the field keeps in sight, is its start.
+  function selectInField(id, start, end, direction = 'none', what = 0, back = direction === 'backward') {
+    const [s, e, d] = selectionOf(id);
+    control(id).selection = [start, end, direction];
+    showSelection(id, back);
+    if (s !== start || e !== end || d !== direction) tellSelection(id, what | MOVED);
+  }
+  function showSelection(id, back = selectionOf(id)[2] === 'backward') {
+    const [start, end] = selectionOf(id);
+    hostSelection(id, ...(back ? [end, start] : [start, end]));
+  }
+  function selectByScript(id, start, end, direction) {
+    const length = fieldText(id).length;
+    end = Math.min(Number(end) >>> 0, length);
+    start = Math.min(Number(start) >>> 0, end);
+    selectInField(id, start, end, ['forward', 'backward'].includes(direction) ? direction : 'none', SELECT);
+  }
+  // (The host's field does the same with the value it is given.)
+  function caretToEnd(id, length) {
+    const [s, e, d] = selectionOf(id);
+    control(id).selection = [length, length, 'none'];
+    if (s !== length || e !== length || d !== 'none') tellSelection(id, MOVED);
   }
   iface('HTMLButtonElement', 'button', (c) => {
     reflect(c, 'disabled:b formAction:u:formaction formNoValidate:b:formnovalidate formTarget:s:formtarget name value popoverTargetAction:s:popovertargetaction');
@@ -2877,7 +3158,7 @@
         get() {
           const id = this[ID];
           return cachedCollection(id, '\u0004options', () => {
-            const l = liveList(HTMLOptionsCollection.prototype, () => optionsOf(id));
+            const l = liveList(HTMLOptionsCollection.prototype, () => optionsOf(id), elementsMoved);
             optionsOwner.set(l, id);
             return l;
           });
@@ -2938,7 +3219,7 @@
     });
   });
   iface('HTMLDataListElement', 'datalist', (c) => {
-    Object.defineProperty(c.prototype, 'options', { get() { const id = this[ID]; return cachedCollection(id, '\u0004options', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'option'))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'options', { get() { const id = this[ID]; return cachedCollection(id, '\u0004options', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'option'), elementsMoved)); }, configurable: true });
   });
   iface('HTMLOptGroupElement', 'optgroup', (c) => reflect(c, 'disabled:b label'));
   const HTMLOptionElement = iface('HTMLOptionElement', 'option', (c) => {
@@ -2981,7 +3262,7 @@
       defaultValue: { get() { return N.string(this[ID], 4); }, set(v) { this.textContent = v; }, enumerable: true, configurable: true },
       value: {
         get() { return textareaValue(this[ID]); },
-        set(v) { const s = control(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; s.selection = [s.value.length, s.value.length, 'none']; hostProperty(this[ID], 'value', s.value); },
+        set(v) { const s = control(this[ID]), old = textareaValue(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; hostProperty(this[ID], 'value', s.value); if (old !== s.value) caretToEnd(this[ID], s.value.length); },
         enumerable: true, configurable: true,
       },
       textLength: { get() { return textareaValue(this[ID]).length; }, configurable: true },
@@ -2990,14 +3271,8 @@
       selectionDirection: { get() { return selectionOf(this[ID])[2]; }, configurable: true },
     });
     Object.assign(c.prototype, {
-      select() { const n = textareaValue(this[ID]).length; control(this[ID]).selection = [0, n, 'none']; hostSelection(this[ID], 0, n); },
-      setSelectionRange(start, end, direction = 'none') {
-        const len = textareaValue(this[ID]).length;
-        start = Math.min(Number(start) >>> 0, len);
-        end = Math.min(Number(end) >>> 0, len);
-        control(this[ID]).selection = [Math.min(start, end), end, direction];
-        hostSelection(this[ID], Math.min(start, end), end);
-      },
+      select() { selectInField(this[ID], 0, textareaValue(this[ID]).length, 'none', SELECT); },
+      setSelectionRange(start, end, direction = 'none') { selectByScript(this[ID], start, end, direction); },
       setRangeText(text, start, end) {
         const v = textareaValue(this[ID]);
         const [s0, e0] = selectionOf(this[ID]);
@@ -3087,7 +3362,7 @@
     get viewportElement() { return this.ownerSVGElement; }
     get tabIndex() { const n = parseInteger(getA(this[ID], 'tabindex') ?? ''); return n === null ? -1 : n; }
     set tabIndex(v) { setA(this[ID], 'tabindex', String(toLong(v))); }
-    focus() { focusElement(this[ID]); }
+    focus(options) { focusElement(this[ID], focusedStill(options)); }
     blur() { if (focused === this[ID]) focusElement(0); }
     get nonce() { return getA(this[ID], 'nonce') ?? ''; }
     set nonce(v) { setA(this[ID], 'nonce', String(v)); }
@@ -3169,7 +3444,7 @@
     set style(v) { styleOf(this[ID]).cssText = v; }
     get tabIndex() { const n = parseInteger(getA(this[ID], 'tabindex') ?? ''); return n === null ? -1 : n; }
     set tabIndex(v) { setA(this[ID], 'tabindex', String(toLong(v))); }
-    focus() { focusElement(this[ID]); }
+    focus(options) { focusElement(this[ID], focusedStill(options)); }
     blur() { if (focused === this[ID]) focusElement(0); }
   }
 

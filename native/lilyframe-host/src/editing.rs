@@ -91,7 +91,7 @@ pub(crate) enum Spot {
 }
 
 impl Spot {
-    fn node(self) -> usize {
+    pub(crate) fn node(self) -> usize {
         match self {
             Spot::Text(p) => p.leaf,
             Spot::Edge(n, _) | Spot::Inside(n) => n,
@@ -624,7 +624,7 @@ impl View {
         lilyframe_compiler::css_color::color(&values.first()?.1)
     }
 
-    /// The bridge's questions (`edit.at`, `edit.rect`, `edit.rects`), answered in the viewport's coordinates.
+    /// The bridge's questions (`edit.at`, `edit.field`, `edit.rect`, `edit.rects`), answered in the viewport's coordinates.
     pub(crate) fn edit_question(&mut self, live: &LiveSite, nodes: &Places, op: &str, arg: &str) -> Option<String> {
         let asked = json::parse(arg)?;
         let v = asked.array();
@@ -644,6 +644,15 @@ impl View {
                     Spot::Inside(n) => DomPlace::Inside(element(n)?),
                 };
                 Some(place.json(up))
+            }
+            // [x, y, a text control]: the character of its text nearest the point, by its rank in its value; none for what
+            // is not drawn as a field. (Its text is never given: a password's stays the page's own.)
+            "edit.field" => {
+                let point = (v.first()?.num()? as f32 + ox, v.get(1)?.num()? as f32 + oy);
+                let n = *nodes.element_node.get(&i32::try_from(v.get(2)?.int()?).ok()?)?;
+                let leaf = self.fields.get(&n)?.spec.leaf;
+                let lines = leaf.map(|leaf| self.read_lines(leaf, leaf)).unwrap_or_default();
+                Some(self.field_index_in(n, point, &lines.iter().collect::<Vec<_>>()).to_string())
             }
             // A place, and whether at its line's end: the caret there, [x, top, height].
             "edit.rect" => {

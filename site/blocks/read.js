@@ -1,6 +1,7 @@
 // Reads a page from its own HTML: its blocks, its water, its words, and where each one is. Everything else is made from this,
 // so the page seen flat and the world one walks in cannot disagree. Lengths are in CSS pixels, from the page's top left corner.
-// A block's depth is written in its CSS: `--high` (in squares of the grid) and `--door` (side, size, place along the side).
+// A block's depth is written in its CSS: `--high` (in squares of the grid) and `--door` (side, size, place along the side). A title may
+// say where its middle is when it stands (`--middle`, in squares from the left of the grid).
 
 const NAMES = { south: 1, west: 2, north: 3, east: 4 };
 export const rgb = (text) => { const v = (text.match(/[\d.]+/g) || []).map(Number); return v.length && v[3] !== 0 ? v.slice(0, 3).map((n) => n / 255) : null; };
@@ -15,7 +16,7 @@ export function readPage(page) {
     shapes.push(box);
     if (e.matches('.pool')) { box.pool = true; continue; }
     const say = (name) => style.getPropertyValue(name).trim().split(/\s+/), [side, size = 1, at = 0.5] = say('--door');
-    Object.assign(box, { high: (parseFloat(say('--high')[0]) || 0) * u, glow: parseFloat(say('--glow')[0]) || 0, href: e.getAttribute('href'), title: e.matches('.title') });
+    Object.assign(box, { high: (parseFloat(say('--high')[0]) || 0) * u, glow: parseFloat(say('--glow')[0]) || 0, href: e.getAttribute('href'), title: e.matches('.title'), middle: (parseFloat(say('--middle')[0]) || 0) * u });
     if (NAMES[side]) box.door = { side: NAMES[side], size: size * u, at: +at };
     blocks.push(box);
   }

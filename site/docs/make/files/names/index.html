@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Names</title>
+<style>
+body{margin:0;font:16px/1.4 sans-serif;color:#17332b;background:#f4fbf6}
+.gone{display:none}.tall{height:900px}
+td,th{padding:2px 8px}
+button{font:inherit}
+#hot:hover{color:#c00}
+</style></head>
+<body>
+<header>The club</header>
+<nav><a href="/tides">Tides</a> <a href="/crew">Crew</a></nav>
+<main>
+<h1 id="title">Names</h1>
+<img src="heron.svg" alt="Heron" width="40" height="20">
+<p id="says">Nothing yet</p>
+<p data-testid="marked">Marked by data-testid</p>
+<p id="hot">Hover me</p>
+<label for="who">Your name</label> <input id="who" name="who" placeholder="Lily">
+<label>Boat <input id="boat" value="Heron"></label>
+<input aria-label="Sail" value="tan">
+<textarea aria-label="Note" id="note"></textarea>
+<label for="crew">In the crew</label> <input type="checkbox" id="crew">
+<label for="port">Port</label><input type="radio" name="side" id="port"><label for="star">Starboard</label><input type="radio" name="side" id="star">
+<select id="tide" aria-label="Tide"><option>High</option><option>Low</option></select>
+<input type="range" id="wind" aria-label="Wind" min="0" max="12" value="4">
+<progress id="coat" value="3" max="7"></progress> <meter id="fuel" value="0.6"></meter>
+<button type="button" id="go">Go</button> <button type="button" id="twice">Twice</button> <button type="button" disabled>Closed</button>
+<ul><li>Nour <button type="button">Call</button></li><li>Basile <button type="button">Call</button></li><li>Inès <button type="button">Call</button></li></ul>
+<table><tr><th>Day</th><th>High</th></tr><tr><td>Saturday</td><td>12:58</td></tr></table>
+<button type="button" id="ring" aria-label="Ring the bell"><img src="heron.svg" alt="" width="20" height="10"></button> <div role="button" id="fake">Pretend</div> <span class="buoy" id="buoy">Red</span>
+<p class="gone" id="hidden">You do not see me</p>
+<dialog id="box" open>A question</dialog>
+<div class="tall"></div>
+<button type="button" id="far">Far below</button>
+</main>
+<footer>Reed Island</footer>
+<script>
+const $ = id => document.getElementById(id), say = s => $('says').textContent = s;
+$('go').onclick = () => say('Went'); $('twice').ondblclick = () => say('Twice'); $('far').onclick = () => say('Found it');
+$('hot').addEventListener('mouseenter', () => say('Hot'));
+$('who').addEventListener('keydown', e => { if (e.key === 'Enter') say('Hello ' + $('who').value) });
+$('wind').addEventListener('input', () => say('Wind ' + $('wind').value));
+$('tide').addEventListener('change', () => say('Tide ' + $('tide').value));
+document.querySelectorAll('li button').forEach(b => b.onclick = () => say('Called ' + b.parentNode.firstChild.data.trim()));
+setTimeout(() => { const p = document.createElement('p'); p.id = 'late'; p.textContent = 'I came late'; document.querySelector('main').prepend(p) }, 700);
+</script>
+</body></html>

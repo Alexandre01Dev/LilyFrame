@@ -10,7 +10,7 @@ body { margin: 0 }
 .sheet { padding: min(34px, 4vh) 5% }
 h1, p { margin: 0 }
 .boat { position: relative; margin: auto }
-.boat { width: min(100%, 2.44 * (100vh - 290px)) }
+.boat { width: min(100%, 2.44 * (100vh - 306px)) }
 .boat img { display: block; width: 100%; padding: 58px 0 }
 .place { position: absolute; display: grid; white-space: nowrap }
 .bow { left: 25%; top: 0 }
@@ -21,6 +21,8 @@ h1, p { margin: 0 }
 .tiller { top: calc(50% - 3px); height: 6px }
 .tiller { rotate: -13deg; transform-origin: 100% 50% }
 .tiller { transition: rotate .9s cubic-bezier(.3, .8, .3, 1) }
+@media (prefers-reduced-motion: reduce) {
+  .tiller { transition: none } }
 .sheet[data-crew="complete"] .tiller { rotate: 0deg }
 .sign { display: flex; flex-wrap: wrap; align-items: baseline }
 .sign { gap: 8px 16px; min-height: 48px }

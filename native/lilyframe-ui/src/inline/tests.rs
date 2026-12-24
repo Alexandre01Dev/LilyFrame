@@ -1226,13 +1226,14 @@ fn kerned() -> &'static Font {
         let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
         glyphs.extend(('A'..='Z').map(|letter| (letter as u32, 8.0)));
         glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
-        glyphs.push(('т' as u32, 8.0));
+        glyphs.extend([('т' as u32, 8.0), ('字' as u32, 16.0)]);
         let metrics = font().metrics();
         let pairs = [
             (' ' as u32, 'A' as u32, -0.5),
             ('P' as u32, 'A' as u32, -1.5),
             ('a' as u32, ' ' as u32, -0.25),
             ('т' as u32, 'A' as u32, -1.0),
+            ('字' as u32, 'A' as u32, -1.0),
         ];
         Font::kerned(metrics, &glyphs, &pairs).unwrap()
     })
@@ -2183,4 +2184,60 @@ fn a_box_aligned_in_an_aligned_box_goes_to_its_top_or_bottom() {
     assert_eq!(baselines, [(words[0], 55.0), (words[1], 13.0), (after, 73.0)]);
     assert_eq!(collect.atomics, [(tall, 16.0, 0.0)]);
     assert_eq!((lines.count, lines.height), (2, 78.0));
+}
+
+/// `text-autospace` between texts (Chromium 152, probed on 60 lines in Arial): an eighth of an em between an ideograph and
+/// a letter, at the end of the first one, in its size; at the start of the second one, in its own, when the paragraph's
+/// last such room is before the first one. There it stays where the line breaks; within one text it goes.
+#[test]
+fn the_room_between_an_ideograph_and_a_letter_is_in_one_of_their_boxes() {
+    const SPACED: TextStyle = TextStyle { autospace: true, ..STYLE };
+    // Each text's box: where it starts and ends, a line after the other; ` ` is no text's.
+    let boxes = |texts: &[&'static str], width: f64| {
+        let mut tree = Tree::new();
+        let mut inlines = Vec::new();
+        for &text in texts {
+            if text == " " {
+                tree.add(0, Node::Text(text, SPACED));
+                continue;
+            }
+            let inline = tree.add(0, Node::Inline);
+            inlines.push((inline, tree.add(inline, Node::Text(text, SPACED))));
+        }
+        let (lines, collect) = lay_out(&tree, width, None, TextAlign::Start);
+        let at = inlines.into_iter().map(|(inline, text)| {
+            let start = collect.words.iter().find(|word| word.0 == text).unwrap().2;
+            (start, collect.edges.iter().find(|edge| edge.0 == inline && !edge.1).unwrap().2)
+        });
+        (at.collect::<Vec<_>>(), lines.widest, lines.count)
+    };
+    // The first room is at the end of what is before it, and so are those of a text the last one was at or in.
+    assert_eq!(boxes(&["ab", "字", "c"], 500.0), (vec![(0.0, 18.0), (18.0, 36.0), (36.0, 44.0)], 44.0, 1));
+    assert_eq!(boxes(&["字a", "字"], 500.0), (vec![(0.0, 28.0), (28.0, 44.0)], 44.0, 1));
+    // The last one was before "b": the ideograph has it before it, and the next one after it.
+    assert_eq!(boxes(&["字a", "b", "字", "c"], 500.0), (vec![(0.0, 26.0), (26.0, 34.0), (34.0, 54.0), (54.0, 62.0)], 62.0, 1));
+    // None past a space, nor between two of a kind.
+    assert_eq!(boxes(&["ab", " ", "字", "水"], 500.0).0, [(0.0, 16.0), (20.0, 36.0), (36.0, 52.0)]);
+    // Where the line breaks between them it stays: past 17, and at the next line's start.
+    assert_eq!(boxes(&["ab", "字"], 17.0), (vec![(0.0, 18.0), (0.0, 16.0)], 18.0, 2));
+    assert_eq!(boxes(&["字a", "b", "字"], 34.0), (vec![(0.0, 26.0), (26.0, 34.0), (0.0, 18.0)], 34.0, 2));
+    // Within a text it goes, but is counted while the letters are on one line.
+    assert_eq!((boxes(&["ab字"], 34.0).2, boxes(&["ab字"], 33.0).2), (1, 2));
+    // Two parts of it, as a fallback font cuts it, are one text.
+    let parts = |width: f64| {
+        let mut tree = Tree::new();
+        let inline = tree.add(0, Node::Inline);
+        let (first, second) = (tree.add(inline, Node::Text("ab", SPACED)), tree.add(inline, Node::Text("字", SPACED)));
+        let (lines, collect) = lay_out(&tree, width, None, TextAlign::Start);
+        assert_eq!((collect.words[0].0, collect.words[1].0), (first, second));
+        (collect.words[1].2, lines.widest, lines.count)
+    };
+    assert_eq!((parts(34.0), parts(33.0)), ((18.0, 34.0, 1), (0.0, 16.0, 2)));
+    // Counted once between texts of one font as well (letters of two scripts do not kern).
+    let mut tree = Tree::new();
+    let (first, second) = (tree.add(0, Node::Inline), tree.add(0, Node::Inline));
+    tree.add(first, Node::KernedWith("字", SPACED));
+    tree.add(second, Node::KernedWith("A", SPACED));
+    let (lines, collect) = lay_out(&tree, 500.0, None, TextAlign::Start);
+    assert_eq!((collect.words[1].2, lines.widest), (18.0, 26.0));
 }

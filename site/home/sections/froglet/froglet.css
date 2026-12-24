@@ -7,43 +7,43 @@
 .froglet-section .head{grid-area:1/1;position:relative;z-index:1;margin-bottom:54px}
 .froglet-section h2{font-weight:500;font-size:clamp(34px,4vw,64px);line-height:1.04;letter-spacing:-.03em}
 .froglet-section h2 b{font-weight:500;font-size:1.96em;line-height:.9;letter-spacing:-.045em;color:#5CC582}
-.froglet-section .lead{max-width:31em;margin-top:26px;font-size:20px;line-height:1.5;color:#DCEBE8}
+.froglet-section .lead{max-width:31em;text-wrap:pretty;margin-top:26px;font-size:20px;line-height:1.5;color:#DCEBE8}
 .froglet-section .learn{display:inline-flex;align-items:center;min-height:48px;margin-top:26px;padding:0 20px;border-radius:12px;background:#CFE9E41F;font-weight:500;font-size:16.5px;transition:background-color .18s}.froglet-section .learn:hover{background:#CFE9E433}
-.froglet-section :is(a,button,pre):focus-visible{outline:3px solid #FFCF5C;outline-offset:3px}
+.froglet-section :is(a,button,pre):focus-visible{outline:3px solid #FFCF5C;outline-offset:3px}.froglet-section .code:focus-visible{outline-offset:11px}
 
 /* the two files, one click apart */
 .froglet-section .file{grid-area:2/1;position:relative;z-index:1;min-width:0}
-.froglet-section .tabs,.froglet-section .tabs>div{display:flex;align-items:center;gap:28px;height:44px}.froglet-section .tabs{margin-bottom:16px;font-size:17px}
-.froglet-section .tabs button{height:44px;color:#8DB0AD;transition:color .18s}.froglet-section .tabs [role=tab]{display:flex;align-items:center;font-family:JB,monospace;font-size:16px}.froglet-section .tabs button:hover,.froglet-section .tabs [aria-selected=true]{color:#EFF7F2}
-.froglet-section .tabs [aria-selected=true] span{box-shadow:0 5px 0 -3px var(--night),0 7px 0 -3px #5CC582}
+.froglet-section .tabs,.froglet-section .tabs>div{display:flex;align-items:center;gap:6px;height:44px}.froglet-section .tabs{margin:0 0 16px -14px;font-size:17px}
+.froglet-section .tabs button{height:44px;color:#8DB0AD;transition:color .18s,background-color .18s}.froglet-section .tabs [role=tab]{display:flex;align-items:center;height:38px;padding:0 14px;border-radius:10px;font-family:JB,monospace;font-size:16px}.froglet-section .tabs button:hover,.froglet-section .tabs [aria-selected=true]{color:#EFF7F2}
+.froglet-section .tabs [aria-selected=true]{background:#CFE9E41F}
 .froglet-section .tabs i{width:11px;height:11px;margin-left:5px;border-radius:3px}.froglet-section .tabs span+i{margin-left:12px}
 .froglet-section .tabs .again{margin-left:auto;white-space:nowrap;padding:0 2px;color:#DCEBE8;font-weight:500;text-decoration:underline;text-decoration-color:#CFE9E455;text-underline-offset:5px}.froglet-section .tabs .again[hidden]{display:none}
 
 /* the code: every line is a row, dimmed when another one is lit; the values of now stay bright, for they change while one acts */
-.froglet-section .code{margin:0;font:400 var(--size)/var(--row) JB,monospace;font-variant-ligatures:none;white-space:pre;tab-size:4;border-radius:6px}.froglet-section .code[hidden]{display:none}
-.froglet-section .line{display:block;min-height:var(--row)}.froglet-section .ink>*{transition:opacity .16s}.froglet-section .pointing .line:not(.lit) .ink>:not(.now){opacity:.4}
+.froglet-section .code{scroll-margin:calc(var(--bar,0px) + 20px) 0 20px;margin:0;font:400 var(--size)/var(--row) JB,monospace;font-variant-ligatures:none;white-space:pre;tab-size:4;border-radius:6px}.froglet-section .code[hidden]{display:none}
+.froglet-section .line{display:block;min-height:var(--row);scroll-margin:calc(var(--bar,0px) + 40px) 0 40px}.froglet-section .ink>*{transition:opacity .16s}.froglet-section .pointing .line:not(.lit) .ink>:not(.now){opacity:.4}
 .froglet-section .edit{display:inline-block;min-width:1ch;text-indent:0;line-height:1.25;border-radius:3px;outline:0;cursor:text;text-decoration:underline;text-decoration-color:#5CC582;text-decoration-thickness:2px;text-underline-offset:5px;transition:background-color .16s}
 .froglet-section .edit:hover{background:#5CC5822E}.froglet-section .edit:focus{background:#5CC5823D;box-shadow:0 0 0 2px #FFCF5C}
 /* what the editor says beside the code, in its own voice: the values of now, a hint, the pots of paint */
 .froglet-section .aside{margin-left:2ch;font:400 .9em/1 Fira,sans-serif;white-space:nowrap;-webkit-user-select:none;user-select:none}
 .froglet-section .now{border-radius:2px;color:#FFD58A}.froglet-section .now::before{content:"";display:inline-block;width:6px;height:6px;margin-right:.55em;border-radius:50%;background:#FFC24D;vertical-align:.14em}.froglet-section .now.new{animation:froglet-now 1.3s ease-out}@keyframes froglet-now{from{color:#FFF6E0;background:#FFC24D59;box-shadow:0 0 0 5px #FFC24D59}to{background:#FFC24D00;box-shadow:0 0 0 5px #FFC24D00}}
 .froglet-section .hint{color:#8DB0AD;cursor:pointer}
-.froglet-section .pots{display:inline-flex;vertical-align:middle;margin-top:-3px}.froglet-section .pots button{width:30px;height:var(--row);display:grid;place-items:center}.froglet-section .pots i{width:16px;height:16px;border-radius:50%;box-shadow:0 0 0 1px #EFF7F22E;transition:transform .16s,box-shadow .16s}.froglet-section .pots button:hover i{transform:scale(1.2)}.froglet-section .pots [aria-checked=true] i{box-shadow:0 0 0 2px var(--night),0 0 0 3.5px #EFF7F2}
+.froglet-section .pots{display:inline-flex;vertical-align:middle;margin-top:-3px}.froglet-section .pots button{width:30px;height:var(--row);display:grid;place-items:center}.froglet-section .pots i{width:16px;height:16px;border-radius:50%;box-shadow:0 0 0 1px #EFF7F22E;transition:transform .16s,box-shadow .16s}.froglet-section .pots button:focus-visible{outline:0}.froglet-section .pots button:focus-visible i{outline:3px solid #FFCF5C;outline-offset:4px}.froglet-section .pots button:hover i{transform:scale(1.2)}.froglet-section .pots [aria-checked=true] i{box-shadow:0 0 0 2px var(--night),0 0 0 3.5px #EFF7F2}
 
 /* the window, always beside the lines being read */
-.froglet-section .app{grid-area:1/2/3/3;position:sticky;z-index:1;top:calc((100vh + var(--bar,0px) - var(--tall))/2);height:var(--tall);border-radius:11px;overflow:hidden;background:#12545F}
+.froglet-section .app{grid-area:1/2/3/3;position:sticky;z-index:1;top:calc((100vh + var(--bar,0px) - var(--tall))/2);height:var(--tall);border-radius:11px;overflow:hidden;background:linear-gradient(180deg,#143A4C,#42667B 20%,var(--dawn) 36%,#1F5F6B 36%)}
 .froglet-section .glow{grid-area:1/2/3/3;position:sticky;z-index:0;top:calc((100vh + var(--bar,0px) - var(--tall))/2);height:var(--tall);border-radius:11px;pointer-events:none;box-shadow:0 0 0 .5px #ffffff3d,0 -50px 110px -70px #6E97A9,0 70px 120px -66px color-mix(in srgb,var(--paint) 80%,transparent)}
 .froglet-section .glow::after{content:"";position:absolute;inset:-4px;border:1.5px solid #EFF7F2D9;border-radius:14px;opacity:0;transition:opacity .16s}.froglet-section .stage.whole .glow::after{opacity:1}
 .froglet-section iframe{display:block;width:100%;height:100%;border:0;opacity:0;transition:opacity .5s}.froglet-section .app.on iframe{opacity:1}
-.froglet-section .app>i{position:absolute;left:19px;top:18px;width:11px;height:11px;border-radius:50%;background:#FFF6E84D;box-shadow:19px 0 #FFF6E84D,38px 0 #FFF6E84D;pointer-events:none}
+.froglet-section .app>i{position:absolute;left:20px;top:15px;width:10px;height:10px;border-radius:50%;background:#FFF6E84D;box-shadow:17px 0 #FFF6E84D,34px 0 #FFF6E84D;pointer-events:none}
 .froglet-section .shade{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:0;transition:opacity .16s}.froglet-section .shade path{fill:#05121799;fill-rule:evenodd}.froglet-section .stage.shaded .shade{opacity:1}
 .froglet-section .beams{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;mix-blend-mode:screen;opacity:0;transition:opacity .5s}.froglet-section .stage.on .beams{opacity:.72}.froglet-section .stage.on.pointed .beams{opacity:1;transition-duration:.16s}
 
 /* the others, quietly */
 .froglet-section .others{position:relative;z-index:1;margin-top:96px;color:#BBD5D2}
-.froglet-section .others>p button{padding:3px 1px;color:#EFF7F2;text-decoration:underline;text-decoration-color:#CFE9E44D;text-underline-offset:5px;transition:text-decoration-color .18s}.froglet-section .others>p button:hover,.froglet-section .others>p [aria-expanded=true]{text-decoration-color:#EFF7F2}
+.froglet-section .others .keep{white-space:nowrap}.froglet-section .others>p button{position:relative;padding:3px 1px;line-height:1.2;color:#EFF7F2;text-decoration:underline;text-decoration-color:#CFE9E44D;text-underline-offset:5px;transition:text-decoration-color .18s}.froglet-section .others>p button:hover,.froglet-section .others>p [aria-expanded=true]{text-decoration-color:#EFF7F2}
 .froglet-section .fold{display:grid;grid-template-rows:0fr;visibility:hidden;transition:grid-template-rows .28s cubic-bezier(.3,.7,.3,1),visibility .28s}.froglet-section .fold.open{grid-template-rows:1fr;visibility:visible}.froglet-section .fold>div{min-height:0;overflow:hidden}
-.froglet-section .fold pre{margin:22px 0 0;font:400 15px/23px JB,monospace;font-variant-ligatures:none;white-space:pre-wrap;color:#EFF7F2}.froglet-section .fold p{margin:12px 0 0;font-size:16px;color:#8DB0AD}
+.froglet-section .fold p{margin:22px 0 0;font-size:16px;color:#8DB0AD}.froglet-section .fold pre{margin:12px 0 16px;font:400 15px/23px JB,monospace;font-variant-ligatures:none;white-space:pre-wrap;color:#EFF7F2}
 .froglet-section .soon{margin-top:12px;color:#8DB0AD}
 .froglet-section .aloud{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
@@ -52,14 +52,15 @@
 @media(max-width:1359px){.froglet-section{--size:16px;--row:23px;--wide:clamp(340px,calc(100vw - 860px),400px);--tall:min(620px,calc(100vh - var(--bar,0px) - 80px));--gap:44px}}
 /* one column: the window stays at the top with some night around it, and the file passes under it */
 @media(max-width:1179px){.froglet-section{--size:16px;--row:24px;--tall:clamp(290px,46vh,430px);padding-top:88px;padding-bottom:88px}
-.froglet-section .stage{display:flex;flex-direction:column;align-items:stretch}.froglet-section .head{margin-bottom:34px}.froglet-section .file{order:2;margin-top:18px}
-.froglet-section .app{order:1;flex:none;top:calc(var(--bar,0px) + 12px);z-index:3;box-shadow:0 0 0 10px var(--night),0 0 10px 12px var(--night)}.froglet-section :is(.glow,.beams,.app>i){display:none}}
+.froglet-section .stage{display:flex;flex-direction:column;align-items:stretch}.froglet-section .head{margin-bottom:34px}.froglet-section .file{order:2;margin-top:28px}
+.froglet-section .app{order:1;flex:none;top:calc(var(--bar,0px) + 12px);z-index:3;box-shadow:0 0 0 10px var(--night),0 0 10px 12px var(--night)}.froglet-section :is(.glow,.beams,.app>i){display:none}
+.froglet-section :is(.code,.line,.line *){scroll-margin-top:calc(var(--bar,0px) + var(--tall) + 44px)}}
 /* a phone held sideways is too low to keep the window in view: it scrolls with the page */
-@media(max-width:1179px) and (max-height:480px){.froglet-section{--tall:400px}.froglet-section .app{position:relative;top:0;box-shadow:none}}
-@media(max-width:760px){.froglet-section{--size:13.5px;--row:21px}.froglet-section h2 b{display:block;margin-top:4px;font-size:2.35em}.froglet-section .lead{font-size:18.5px}.froglet-section .tabs,.froglet-section .tabs>div{gap:clamp(10px,3.6vw,18px)}.froglet-section .tabs{font-size:15px}.froglet-section .tabs [role=tab]{font-size:clamp(13.5px,3.9vw,16px)}
+@media(max-width:1179px) and (max-height:480px){.froglet-section{--tall:400px}.froglet-section .app{position:relative;top:0;box-shadow:none}.froglet-section :is(.code,.line,.line *){scroll-margin-top:calc(var(--bar,0px) + 40px)}}
+@media(max-width:760px){.froglet-section{--size:13.5px;--row:21px}.froglet-section h2 b{display:block;margin-top:4px;font-size:2.35em}.froglet-section .lead{font-size:18.5px}.froglet-section .tabs,.froglet-section .tabs>div{gap:2px}.froglet-section .tabs{margin-left:-12px;font-size:15px}.froglet-section .tabs [role=tab]{padding:0 12px;font-size:clamp(13.5px,3.9vw,16px)}
 .froglet-section .tabs .again{white-space:normal;line-height:1.2;text-align:right}.froglet-section .tabs:has(.again:not([hidden])) i{display:none}
 .froglet-section .line{white-space:pre-wrap;padding-left:calc((var(--in) / 2 + 2) * 1ch);text-indent:calc((var(--in) / 2 + 2) * -1ch)}.froglet-section .line .in{font-size:.5em;line-height:0}.froglet-section .aside{text-indent:0}.froglet-section .keep{white-space:nowrap}.froglet-section .now{white-space:normal}
 .froglet-section .fold pre{font-size:13px;line-height:20px}}
 /* a finger needs more room than a mouse */
-@media(pointer:coarse){.froglet-section .edit{position:relative}.froglet-section .edit::after{content:"";position:absolute;inset:-9px -14px}.froglet-section .pots button{width:38px;height:38px}}
+@media(pointer:coarse){.froglet-section .edit{position:relative}.froglet-section .edit::after{content:"";position:absolute;inset:-9px -14px}.froglet-section .pots button{width:38px;height:38px}.froglet-section .others>p button::after{content:"";position:absolute;inset:-6px -5px}}
 @media(prefers-reduced-motion:reduce){.froglet-section *{transition:none!important;animation:none!important}}

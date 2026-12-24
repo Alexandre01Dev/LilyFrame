@@ -277,6 +277,7 @@ def froglet():
         for name in ("hud.fletx", "hud.moss", "rules.flet"):
             shutil.copy(OWN / name, folder)
         froglet_page(Path(folder))
+        froglet_swept(Path(folder))
         froglet_script(Path(folder))
         froglet_saved(Path(folder))
     examples()
@@ -322,6 +323,13 @@ def froglet_page(folder):
                 check(says(error, *words), f"a mistake is named: {error}")
 
 
+def froglet_swept(folder):
+    """What frog wrote beside the page was swept away, not its own folder: the page is built again."""
+    (folder / "hud.html").unlink()
+    with Page.open(folder / "hud.fletx", 300, 260) as hud:
+        check(hud.get("health") == 100 and (folder / "hud.html").exists(), "a page whose built file is gone is built again")
+
+
 def froglet_script(folder):
     with Script.open(folder / "rules.flet") as rules:
         rules.define("random", lambda most: 1)
@@ -348,6 +356,16 @@ def froglet_script(folder):
         except Error as error:
             check(says(error, "broken.flet", "2", "below zero"), f"so has one while it runs: {error}")
         check(script.call("half", 4) == 2, "and it goes on")
+    # (An endless loop is ended the same way after 100,000,000 turns: some seven seconds, not spent here.)
+    broken.write_text("export fun swell(): Int {\n    var text = \"0123456789abcdef\";\n    while (true) { text = \"${text}${text}\"; }\n"
+                      "    return text.length;\n}\nexport fun fine(): Int { return 7; }\n")
+    with Script.open(broken) as script:
+        try:
+            script.call("swell")
+            check(False, "a script that takes all the memory there is")
+        except Error as error:
+            check(says(error, "broken.flet:3", "FLET5007"), f"what would take all the memory is ended, with its line: {error}")
+        check(script.call("fine") == 7, "and the next call is answered")
 
 
 def froglet_saved(folder):
@@ -471,6 +489,62 @@ def stay_behind():
     return nothing
 
 
+def sharp_widget(root, until):
+    """A Mac's own layer over the widget, in a window that is far outside the screen."""
+    import tkinter
+    from tkinter import ttk
+
+    import lilyframe.tk
+
+    window = tkinter.Toplevel(root)
+    window.overrideredirect(True)
+    window.geometry("400x300+-4000+100")
+    tabs = ttk.Notebook(window)
+    first, second = tkinter.Frame(tabs), tkinter.Frame(tabs)
+    tabs.add(first, text="one")
+    tabs.add(second, text="two")
+    tabs.pack(fill="both", expand=True)
+    clip = tkinter.Frame(first, width=200, height=100)
+    clip.place(x=10, y=20)
+    page = lilyframe.tk.Page(clip, width=300, height=80)
+    page.place(x=0, y=0)
+    page.view.load_html("<body style='margin:0;background:#123456'><p>under a clip")
+    plain = lilyframe.tk.Page(first, width=50, height=40, sharp=False)
+    plain.place(x=10, y=140)
+    plain.view.load_html("<body style='background:#123456'>")
+    until(lambda: page._layer is not None and page._layer.frame is not None, "the page has a layer of its window")
+    layer = page._layer
+    size = (round(300 * layer.density), round(80 * layer.density))
+    until(lambda: (layer.frame.width, layer.frame.height) == size, f"its picture has the screen's pixels: {size}")
+    surfaces = ctypes.CDLL("/System/Library/Frameworks/IOSurface.framework/IOSurface")
+    surfaces.IOSurfaceGetBaseAddress.restype, surfaces.IOSurfaceGetBaseAddress.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+
+    def corner():
+        # (Its last row: BGRA.)
+        start = surfaces.IOSurfaceGetBaseAddress(layer.frame.surface) + (layer.frame.height - 1) * layer.frame.stride
+        return ctypes.string_at(start, 4) == bytes((0x56, 0x34, 0x12, 0xFF))
+
+    until(corner, "and the page's colour")
+
+    def shown():
+        return layer._placed[0]
+
+    left, above = clip.winfo_rootx() - window.winfo_rootx(), clip.winfo_rooty() - window.winfo_rooty()
+    until(lambda: layer._placed[4:8] == (left, above, left + 200, above + 80), "no more of it than its frame lets one see")
+    clip.place(x=30, y=20)
+    until(lambda: layer._placed[4] == left + 20, "it follows a frame around it that moves")
+    tabs.select(second)
+    until(lambda: not shown(), "it goes with its tab")
+    tabs.select(first)
+    until(shown, "and comes back with it")
+    page.place(x=0, y=150)
+    until(lambda: not shown(), "nothing of it is seen outside its frame")
+    until(lambda: plain._image.width() == 50 and plain._layer is None, "sharp=False: Tk draws the page")
+    window.destroy()
+    check(layer._layer is None and not layer._held and page.view.closed, "the layer and its pictures end with the window")
+    layer.close()
+
+
 def widget():
     try:
         import tkinter
@@ -513,7 +587,8 @@ def widget():
     until(message({"kind": "ready"}), "the page says it is ready")
     until(lambda: page._image.width() == 480 and page._image.get(56, 140) == BUTTON, "the button's colour in Tk's image")
     page.event_generate("<Motion>", x=56, y=140)
-    until(lambda: str(page.cget("cursor")) == "hand2", "the pointer's look over a button")
+    hand = "pointinghand" if sys.platform == "darwin" else "hand2"
+    until(lambda: str(page.cget("cursor")) == hand, "the pointer's look over a button")
     page.event_generate("<ButtonPress>", button=1, x=100, y=130)
     page.event_generate("<ButtonRelease>", button=1, x=100, y=130)
     until(message({"kind": "count", "count": 1}), "the button answers a click")
@@ -551,6 +626,8 @@ def widget():
     until(lambda: page._image.width() == 300 and page._image.height() == 200, "the page is as large as its widget")
     for name in lilyframe.tk._CURSORS.values():
         page.configure(cursor=name)
+    if sys.platform == "darwin":
+        sharp_widget(root, until)
 
     # A page that says something ends its own widget: nothing of it runs after that.
     faults = []

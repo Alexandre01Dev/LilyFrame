@@ -1684,6 +1684,29 @@ uint32_t lf_ui_document_read_boxes(lf_ui_document *document, const lf_ui_node_id
                                    lf_ui_pointer_result *out_result);
 
 /*
+ * Whether a node's box is at a point, both as laid out (lf_ui_scene_item's coordinates; additive to document ABI 52:
+ * absent from older libraries, resolve it explicitly): *out is 1 when its rectangle holds the point and, for an inline
+ * box or a text that goes over several lines, one of them does, else 0. The rectangle of a wrapped link holds the text
+ * beside its first and last lines too: a host that looks for a point in the scene asks this of the ones that hold it.
+ * *out is written for LF_UI_OK alone. LF_UI_INVALID_ARGUMENT for a null or overlapping pointer or a point that is not
+ * finite; LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an identifier that names no live node of the document;
+ * LF_UI_STALE_REVISION while changes wait for their layout (lf_ui_document_hold_layout).
+ */
+uint32_t lf_ui_document_is_at(lf_ui_document *document, lf_ui_node_id node, double x, double y, uint32_t *out);
+
+/*
+ * A node's boxes where they are drawn, as getClientRects gives them (additive to document ABI 52: absent from older
+ * libraries, resolve it explicitly): one for each line an inline box or a text is on, from the first, else its box
+ * (lf_ui_box's drawn_x, drawn_y, drawn_width, drawn_height); none for a node without a box. rects takes four values a box:
+ * x, y, width, height, for rect_capacity boxes, and may be null when that is 0. *out_count is how many there are, written
+ * for LF_UI_OK and for LF_UI_BUFFER_TOO_SMALL (no box is written then). LF_UI_INVALID_ARGUMENT for a null or
+ * overlapping pointer; LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an identifier that names no live node of the document;
+ * LF_UI_STALE_REVISION while changes wait for their layout (lf_ui_document_hold_layout).
+ */
+uint32_t lf_ui_document_read_client_rects(lf_ui_document *document, lf_ui_node_id node, double *rects,
+                                          uint32_t rect_capacity, uint32_t *out_count);
+
+/*
  * Where each node's box is (additive to document ABI 51: absent from older libraries, resolve it explicitly): the
  * record of lf_ui_document_read_boxes with its flags, its border box as laid out and as drawn, its border widths and
  * its client size, every other member zero. For a host that asks thousands of boxes a frame: the rest of the record
@@ -1704,6 +1727,16 @@ uint32_t lf_ui_document_read_places(lf_ui_document *document, const lf_ui_node_i
  * (lf_ui_document_hold_layout).
  */
 uint32_t lf_ui_document_inline_containing_block(lf_ui_document *document, lf_ui_node_id node, double *out);
+
+/*
+ * What a sticky box may move by as the window scrolls, for a host that scrolls it itself (CSS Positioned Layout 3 3.4;
+ * additive to document ABI 52: absent from older libraries, resolve it explicitly). out takes ten values, across then
+ * down: where the flow puts its border box (2), how far its margin box is from its containing block's edge before it
+ * (2) and after it (2), then its left, top, right and bottom insets in pixels, a percentage taken of the root's box,
+ * NaN for auto (4); in lf_ui_document_read_boxes' coordinates at a scroll of 0. LF_UI_INVALID_REFERENCE for a node
+ * that is no sticky box or has no box; the other errors are lf_ui_document_inline_containing_block's.
+ */
+uint32_t lf_ui_document_sticky_room(lf_ui_document *document, lf_ui_node_id node, double *out);
 
 /* Each node's committed style as the host sent it (getComputedStyle's declared values; used sizes
  * and edges are read_boxes'), its string offsets zero (they named the batch's text; lengths are kept);

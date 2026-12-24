@@ -47,19 +47,20 @@ void main(){ivec2 c=ivec2(gl_VertexID&511,gl_VertexID>>9);L=texelFetch(B0,c,0);S
 export const SOLID_F = at => HEAD + Object.entries(at).map(([k, v]) => `#define ${k} ${v.toFixed(3)}\n`).join('') + NOISE + LIGHT + `
 in vec3 P,N,O;in vec4 W,L;in float S;out vec4 color;
 uniform sampler2D B0,B1,WOOD,RELIEF,GRAIN,CAPS;uniform mat4 DK;uniform vec4 DECK;uniform float MIRROR,LED;
+float FW; // how much of the solid a pixel covers, in centimetres (asked once: inside a branch the card would not know)
 float box(vec2 p,vec2 c,vec2 h,float r){vec2 q=abs(p-c)-h+r;return length(max(q,0.))+min(max(q.x,q.y),0.)-r;}
 /** A cut in the surface, from its distance: how deep (x), and which way its edge leans (yz). */
-vec3 cut(float d,vec2 g,float w){float a=max(w,fwidth(d));float k=clamp(d/a,-1.,1.);return vec3(smoothstep(a*.5,-a*.5,d),g*(1.-k*k)*min(1.,w*1.6/a));}
+vec3 cut(float d,vec2 g,float w){float a=max(w,FW);float k=clamp(d/a,-1.,1.);return vec3(smoothstep(a*.5,-a*.5,d),g*(1.-k*k)*min(1.,w*1.6/a));}
 #define CUT(F,q,w) cut(F(q),vec2(F(q+vec2(.02,0))-F(q),F(q+vec2(0,.02))-F(q))/.02,w)
 // the drive and its mouth, its button, the ribs of the loudspeaker; then slots, for the vents of the tub: the share of a pixel that falls in them
-float drive(vec2 q){return box(q,vec2(DRIVE_X,CHIN),vec2(DRIVE_W,.98),.25);}
-float mouth(vec2 q){return min(box(q,vec2(DRIVE_X,CHIN+.2),vec2(DRIVE_W-1.1,.15),.06),box(q,vec2(DRIVE_X,CHIN+.1),vec2(.95,.36),.3));}
-float knob(vec2 q){return box(q,vec2(DRIVE_X+DRIVE_W-1.1,CHIN-.52),vec2(.62,.2),.08);}
-float ribs(vec2 q){return max(abs(fract((q.x+13.2)/.56)-.5)*.56-.1,max(abs(q.y-CHIN)-.95,abs(q.x-RIBS_X)-2.52));}
-float slots(float x,float period,float open){float w=max(fwidth(x)*1.3/period,1e-3);vec2 e=x/period+vec2(-.5,.5)*w,k=floor(e)*open+min(fract(e),open);return (k.y-k.x)/w;}
-float soft(float d){float a=fwidth(d)*.8+.02;return smoothstep(a,-a,d);}
+float drive(vec2 q){return box(q,vec2(DRIVE_X,CHIN),vec2(DRIVE_W,HIGH),.22);}
+float mouth(vec2 q){return min(box(q,vec2(DRIVE_X,CHIN+HIGH*.26),vec2(DRIVE_W-1.1,.13),.06),box(q,vec2(DRIVE_X,CHIN+HIGH*.16),vec2(.95,HIGH*.38),.28));}
+float knob(vec2 q){return box(q,vec2(DRIVE_X+DRIVE_W-1.1,CHIN-HIGH*.52),vec2(.62,HIGH*.22),.08);}
+float ribs(vec2 q){return max(abs(fract((q.x+13.2)/.56)-.5)*.56-.1,max(abs(q.y-CHIN)-HIGH*.94,abs(q.x-RIBS_X)-2.52));}
+float slots(float x,float period,float open){float w=max(FW*1.3/period,1e-3);vec2 e=x/period+vec2(-.5,.5)*w,k=floor(e)*open+min(fract(e),open);return (k.y-k.x)/w;}
+float soft(float d){float a=FW*.8+.02;return smoothstep(a,-a,d);}
 void main(){
-if(MIRROR>.5&&P.y<0.)discard;
+FW=length(fwidth(O))*.7;if(MIRROR>.5&&P.y<0.)discard;
 int kind=int(W.x+.5);vec3 n=normalize(N),v=normalize(EYE-P);if(dot(n,v)<0.&&kind!=4)n=normalize(n-v*dot(n,v)*1.02);
 vec3 sp=(SC*vec4(P,1.)).xyz,ln=mat3(SC)*n,alb=vec3(.5),emit=vec3(0);float rough=.5,f0=.04,vis=L.a,dark=1.,sky=S;vec3 ind=L.rgb;
 if(kind==0){ // the case: cream plastic that has yellowed, more where the sun came
@@ -68,12 +69,12 @@ if(kind==0){ // the case: cream plastic that has yellowed, more where the sun ca
   if(ln.z>.75){
     vec3 c1=CUT(drive,q,.12);ln.xy+=c1.yz*.55;alb*=1.-.1*c1.x;ln.xy-=CUT(knob,q,.1).yz*.6;carve=CUT(mouth,q,.07);vec3 c2=CUT(ribs,q,.07);carve=c2.x>carve.x?c2:carve+c2*vec3(0,1,1);
     float d3=box(q,vec2(LAMP_X,CHIN-.1),vec2(.36,.12),.06);emit=vec3(1.,.55,.10)*smoothstep(.03,-.03,d3)*LED;alb*=mix(1.,.25,smoothstep(.09,.0,d3)); // its lamp
-    vec2 m=q-vec2(BADGE_X,CHIN);float r=length(m),aa=fwidth(r)+.004,bead=smoothstep(aa,-aa,length(m-vec2(.3,.3))-.2); // the badge: a leaf and its flower
+    vec2 m=q-vec2(BADGE_X,CHIN);float r=length(m),aa=FW+.004,bead=smoothstep(aa,-aa,length(m-vec2(.3,.3))-.2); // the badge: a leaf and its flower
     ink=max(smoothstep(aa,-aa,max(r-.58,min(m.x,m.y))),bead);paint=mix(vec3(.045,.30,.11),vec3(.85,.17,.36),bead);
   }else if(O.z<-13.&&abs(ln.x)>.5)carve.x=slots(O.z,1.25,.36)*soft(max(abs(O.y-FACE_H*.52-(O.z+14.)*.12)-FACE_H*.17-(O.z+27.)*.16,abs(O.z+21.8)-6.2));
   else if(O.z<-13.&&ln.y>.5)carve.x=slots(O.z,1.25,.36)*soft(max(abs(O.x)-FACE_H*.25+(-14.-O.z)*.12,abs(O.z+24.3)-6.9));
   // two fine grooves run around the whole front part
-  if(O.z>-12.2&&abs(ln.y)<.6){float y=O.y-.62,g=abs(abs(y)-.17);float w=max(.075,fwidth(O.y)*.8),k=clamp(1.-g/w,0.,1.)*min(1.,.075/w*1.3);dark*=1.-.72*k;ln.y+=sign(abs(y)-.17)*sign(y)*k*.35;}
+  if(O.z>-12.2&&abs(ln.y)<.6){float y=O.y-.62,g=abs(abs(y)-.17);float w=max(.075,FW*.8),k=clamp(1.-g/w,0.,1.)*min(1.,.075/w*1.3);dark*=1.-.72*k;ln.y+=sign(abs(y)-.17)*sign(y)*k*.35;}
   if(ln.z>.75)ln.xy+=carve.yz*.75;dark*=1.-.94*carve.x;alb=mix(alb,paint,ink);
   // seen close, the skin of the plastic is not smooth
   vec2 t=abs(ln.z)>.7?O.xy:abs(ln.x)>.7?O.zy:O.xz;vec3 gr=texture(GRAIN,t*.34).xyz*2.-1.;ln.xy+=gr.xy*.055;ln=normalize(ln);
@@ -131,7 +132,7 @@ float s(vec2 p){return t(p,32.)*.6+t(p,64.)*.4;}void main(){float e=1./256.,h=s(
 // ---- The water.
 export const WATER_V = HEAD + `layout(location=0) in vec2 p;uniform mat4 VP;uniform vec3 EYE;out vec3 P;void main(){vec2 q=vec2(EYE.x+(p.x-.5)*30000.,mix(EYE.z+60.,EYE.z-14000.,p.y));P=vec3(q.x,0.,q.y);gl_Position=VP*vec4(P,1.);}`
 export const WATER_F = HEAD + NOISE + LIGHT + `
-in vec3 P;out vec4 color;uniform sampler2D REF;uniform mat4 MV;uniform vec4 RING[8];uniform vec2 PLANE;uniform float LIVE;
+in vec3 P;out vec4 color;uniform sampler2D REF;uniform mat4 MV,DK;uniform vec4 RING[8];uniform vec2 PLANE,HALF;uniform float LIVE;
 float swell(vec2 p){float t=TIME;return vn(p*vec2(.042,.105)+vec2(t*.10,t*.23))*.9+.42*vn(p*vec2(.10,.27)+vec2(-t*.21,t*.34)+7.)+.17*vn(p*vec2(.24,.66)+vec2(t*.3,-t*.52)+19.);}
 void main(){
   vec3 v=EYE-P;float dist=length(v);v/=dist;float far=1./(1.+dist*dist*5e-6);
@@ -142,7 +143,8 @@ void main(){
   for(int i=0;i<8;i++){float k=(float(i)+j)/8.*2.-1.;k*=abs(k)*.6+.4;vec3 r=reflect(-v,normalize(vec3(-g.x+rowdy*.35*sin(float(i)*2.4+j*6.3),1.,-g.y+rowdy*k*1.5)));r.y=abs(r.y)+1e-3;
     // where the ray meets the upright plane through the machine; the mirrored camera sees that point there
     if(r.z<-.02){float t=(PLANE.x-P.z)/r.z;t=t<0.?(PLANE.y-P.z)/r.z:t;if(t>0.){vec3 hit=P+r*t;hit.y+=9.*smoothstep(3.,15.,hit.y);vec4 q=MV*vec4(hit,1.);vec2 u=q.xy/q.w*.5+.5;if(q.w>0.&&max(abs(u.x-.5),abs(u.y-.5))<.5)c+=textureLod(REF,u,clamp(log2(dist*.004+1.),0.,2.));}}}
-  c*=.125;c.rgb*=1.+2.*c.rgb;{vec3 r=reflect(-v,n);r.y=abs(r.y)+1e-3;c.rgb+=night(r)*(1.-c.a);}
+  c*=.125;c.rgb*=1.+2.*c.rgb;vec2 u0=abs((DK*vec4(P,1.)).xz)-HALF;c=mix(vec4(.0008,.0016,.0018,1.),c,smoothstep(-.6,.2,max(u0.x,u0.y))); // (under the planks the water only sees their dark side)
+  {vec3 r=reflect(-v,n);r.y=abs(r.y)+1e-3;c.rgb+=night(r)*(1.-c.a);}
   float cosv=max(dot(v,n),0.),fr=.02+.98*pow(1.-cosv,5.);fr=pow(fr,.52);
   vec3 deep=mix(vec3(.0030,.0118,.0152),vec3(.0052,.0240,.0300),smoothstep(100.,900.,dist));
   // the lamp also goes a little way into the water
@@ -193,7 +195,7 @@ void main(){
   vec3 env=night(vec3(w.x,abs(w.y),w.z))*2.2+AVG*GLOW*vec3(.30,.26,.20)*smoothstep(.15,-.55,w.y)*smoothstep(-.2,.6,r.z)*.30;
   float cloud=smoothstep(.20,.42,w.y)*smoothstep(.45,.98,dot(normalize(w.xz),vec2(-.966,.26)));
   float rim=(1.-inside)*smoothstep(1.4,.05,s);vec3 sheen=film(air(env*fr+vec3(.0012,.0016,.0017)+tint(vec3(clamp(q,-HP,HP),.6))*rim*.06,P));
-  color=vec4(dec(add)+sheen*mix(1.,.12,inside)+vec3(.30,.56,.62)*.036*cloud,alpha);}`
+  color=vec4(dec(add)+sheen*mix(1.,.12,inside)+vec3(.34,.58,.63)*.085*cloud,alpha);}`
 
 // ---- The last pass: focus, the halo of a bright screen in a lens, grain.
 export const BLUR_F = HEAD + `in vec2 uv;out vec4 color;uniform sampler2D A;uniform vec2 STEP;void main(){vec4 c=texture(A,uv)*.2270270;c+=(texture(A,uv+STEP*1.3846154)+texture(A,uv-STEP*1.3846154))*.3162162;c+=(texture(A,uv+STEP*3.2307692)+texture(A,uv-STEP*3.2307692))*.0702703;color=c;}`

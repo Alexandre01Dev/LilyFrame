@@ -3207,7 +3207,7 @@ fn an_anchored_box_takes_the_lengths_of_a_try() {
 }
 
 /// `anchor-center` (CSS Anchor Positioning 1 §4.1; rules 6 and 7, `Pass::anchor_centered`) as Chromium 152 places it,
-/// probed with 31 boxes (wptfix/probe/ac1 to ac3.html): in a relative block 100 square, an anchor 50 square at 40, 40
+/// probed with 31 boxes in three pages: in a relative block 100 square, an anchor 50 square at 40, 40
 /// (its center at 65), a box below it (`top: anchor(bottom)`) with `justify-self: anchor-center`. The 5 in
 /// right-to-left blocks are the view's (a pass with writing modes leaves anchors to the host): lilyframe-host's
 /// `the_view_centers_boxes_in_a_right_to_left_block_on_their_anchors`. An `auto` inset is 0; the box is sized in its
@@ -3240,7 +3240,7 @@ fn anchor_center_places_a_box_as_chromium_does() {
         expected,
     };
     let rows = [
-        // ac1.html
+        // The first page probed.
         row(None, (0.0, 100.0)),
         Row { max_width: Some(60.0), ..row(None, (35.0, 60.0)) },
         row(Some(30.0), (50.0, 30.0)),
@@ -3251,7 +3251,7 @@ fn anchor_center_places_a_box_as_chromium_does() {
         Row { insets: [Some(10.0), Some(10.0)], ..row(Some(140.0), (0.0, 140.0)) },
         Row { overflow: (false, true), ..row(Some(30.0), (50.0, 30.0)) },
         Row { overflow: (true, false), ..row(Some(80.0), (25.0, 80.0)) },
-        // ac2.html
+        // The second.
         Row { insets: [Some(10.0), Some(60.0)], ..row(Some(50.0), (40.0, 50.0)) },
         Row { insets: [Some(30.0), Some(0.0)], ..row(Some(50.0), (40.0, 50.0)) },
         Row { insets: [Some(60.0), Some(0.0)], ..row(Some(50.0), (40.0, 50.0)) },
@@ -3262,7 +3262,7 @@ fn anchor_center_places_a_box_as_chromium_does() {
         Row { margins: [0.0, 20.0], ..row(Some(30.0), (40.0, 30.0)) },
         Row { insets: [Some(60.0), None], ..row(None, (60.0, 40.0)) },
         Row { found: false, ..row(Some(30.0), (35.0, 30.0)) },
-        // ac3.html
+        // The third.
         Row { overflow: (false, true), ..row(Some(80.0), (25.0, 80.0)) },
         Row { overflow: (false, true), ..row(Some(140.0), (-5.0, 140.0)) },
         Row { overflow: (true, false), ..row(Some(140.0), (0.0, 140.0)) },
@@ -3333,7 +3333,7 @@ fn anchor_center_places_a_box_as_chromium_does() {
             assert_eq!(rect.y, 90.0, "row {index}");
         }
     }
-    // ac1.html's eleventh: in y, from 65 less half its 60, inside its block (0 to 100).
+    // The first page's eleventh: in y, from 65 less half its 60, inside its block (0 to 100).
     let rect = lay_out(&row(None, (0.0, 0.0)), true);
     assert_eq!((rect.x, rect.y, rect.width, rect.height), (90.0, 35.0, 20.0, 60.0));
 }
@@ -7846,5 +7846,106 @@ fn a_ratio_transfers_a_stretched_height_to_a_flex_items_width() {
             let (item, filling) = (bounds(&layout, item), bounds(&layout, filling));
             assert_eq!((item.width, filling.width, filling.height), (120.0, 120.0, 60.0), "{:?} {:?} {:?} {float:?}", sizes.height, sizes.min_height, sizes.max_height);
         }
+    }
+}
+
+/// The automatic minimum height of a column's item counts a block of a preferred ratio at the width it is given, not as if it
+/// were empty (Edge 159, probed on 346 cases): in a column 60 high and 300 wide, an item around an `aspect-ratio: 2` block
+/// was shrunk to 60, its content past it.
+#[test]
+fn a_column_item_is_as_high_as_the_ratio_boxes_in_it() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for height in [Length::Auto, Length::Percent(100.0)] {
+        for grow in [0.0, 1.0] {
+            for nested in [false, true] {
+                let mut tree = FlexTree::new(Style { width: p(1000.0), ..block });
+                let column = Style { direction: FlexDirection::Column, width: p(300.0), height: p(60.0), ..Style::default() };
+                let column = tree.add(NodeId::ROOT, column).unwrap();
+                let item = tree.add(column, Style { grow, ..block }).unwrap();
+                let parent = if nested && height.is_auto() { tree.add(item, block).unwrap() } else { item };
+                let ratio = tree.add(parent, Style { height, aspect_ratio: Some(2.0), ..block }).unwrap();
+                let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+                let (item, ratio) = (bounds(&layout, item), bounds(&layout, ratio));
+                assert_eq!((item.height, ratio.width, ratio.height), (150.0, 300.0, 150.0), "{height:?} {grow} {nested}");
+            }
+        }
+    }
+}
+
+/// `safe` keeps an absolute box at its static position in a block container from going back past its containing block's
+/// start, in both axes, whether that container is the containing block or a block in it (Edge 159, probed on 342 cases; WPT
+/// css-grid `column-grid-lanes-alignment-positioned-items-002`): 10 in and down, an `end` box 90 x 70 starts at 0, not 60
+/// above it; `unsafe`, or neither, leaves it there.
+#[test]
+fn safe_keeps_an_absolute_box_in_a_block_in_its_containing_block() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    let place = |justify: Justify, align: Align, safe: bool, nested: bool, (width, height): (f64, f64)| {
+        let mut tree = FlexTree::new(Style { width: p(1000.0), ..block });
+        let padding = EdgeLengths { left: p(10.0), top: p(10.0), right: p(10.0), bottom: p(10.0) };
+        let around = tree
+            .add(NodeId::ROOT, Style { width: p(60.0), height: p(40.0), padding, position: Position::Relative, ..block })
+            .unwrap();
+        let parent =
+            if nested { tree.add(around, Style { position: Position::Static, ..block }).unwrap() } else { around };
+        let absolute = Style {
+            position: Position::Absolute,
+            width: p(width),
+            height: p(height),
+            justify_self: JustifyAlign { value: justify, safe },
+            align_self: align,
+            align_self_safe: safe,
+            ..block
+        };
+        let absolute = tree.add(parent, absolute).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        // (In its parent's border box: the block in the containing block is 10 in and down.)
+        let (within, inner) = (if nested { 10.0 } else { 0.0 }, bounds(&layout, absolute));
+        (within + inner.x, within + inner.y)
+    };
+    for nested in [false, true] {
+        let large = (90.0, 70.0);
+        assert_eq!(place(Justify::End, Align::FlexEnd, true, nested, large), (0.0, 0.0), "{nested}");
+        assert_eq!(place(Justify::End, Align::FlexEnd, false, nested, large), (-20.0, -60.0), "{nested}");
+        assert_eq!(place(Justify::Center, Align::Center, true, nested, large), (0.0, 0.0), "{nested}");
+        assert_eq!(place(Justify::Center, Align::Center, false, nested, large), (-5.0, -25.0), "{nested}");
+        // With room enough, where it is aligned.
+        assert_eq!(place(Justify::End, Align::FlexEnd, true, nested, (20.0, 10.0)), (50.0, 0.0), "{nested}");
+        assert_eq!(place(Justify::Center, Align::Center, true, nested, (20.0, 10.0)), (30.0, 5.0), "{nested}");
+    }
+}
+
+/// What a level of nested blocks takes of the stack: `Pass::block` and what it is called through hold their frames at every
+/// one, and the deepest page (`MAX_FLEX_DEPTH`) is to fit in the 4 MiB the host's tests of deep pages give a Windows debug
+/// build (`structure.rs`), whose overflow ends the program without a word. 21,592 bytes of `block` alone ended them
+/// (2026-12-24). An optimised build takes far less.
+#[test]
+fn a_level_of_blocks_takes_little_of_the_stack() {
+    /// The lowest address a leaf was measured at.
+    struct Lowest(usize);
+    impl ContentMeasurer for Lowest {
+        fn measure(&mut self, _: NodeId, _: MeasureRequest) -> Size {
+            let here = 0u8;
+            self.0 = self.0.min(std::hint::black_box(&raw const here) as usize);
+            Size { width: 10.0, height: 10.0 }
+        }
+    }
+    let lowest = |levels: usize| {
+        let block = Style { display: Display::Block, position: Position::Static, ..Style::default() };
+        let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+        let mut parent = NodeId::ROOT;
+        for _ in 0..levels {
+            parent = tree.add(parent, block).unwrap();
+        }
+        tree.add_measured(parent, block).unwrap();
+        let mut measurer = Lowest(usize::MAX);
+        compute_layout(&tree, Constraints::default(), Some(&mut measurer)).unwrap();
+        measurer.0
+    };
+    let level = std::thread::Builder::new().stack_size(32 << 20).spawn(move || (lowest(20) - lowest(100)) / 80).unwrap().join().unwrap();
+    println!("a level of blocks takes {level} bytes of the stack");
+    if cfg!(all(windows, debug_assertions)) {
+        let most = 30_000;
+        let frames = "Pass::compute, compute_core, lay_out_box and block";
+        assert!(level <= most, "a level of blocks takes {level} bytes of the stack, more than {most}: the frames of {frames} are to be made smaller");
     }
 }

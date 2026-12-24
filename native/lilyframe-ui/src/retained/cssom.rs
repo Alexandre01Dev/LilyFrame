@@ -35,6 +35,20 @@ fn drawn(value: f64) -> f64 {
     if value.is_nan() { 0.0 } else { value.clamp(-DRAWN_LIMIT, DRAWN_LIMIT) }
 }
 
+/// What a sticky box may move by (`UiDocument::sticky_room`), across then down, in the document's coordinates at a scroll
+/// of 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StickyRoom {
+    /// Its border box's corner where the flow puts it, before it sticks: what its sticky ancestors move it by is in it.
+    pub origin: [f64; 2],
+    /// How far its margin box is from its containing block's edge before it, and from the one after it: below zero where
+    /// it is past that edge.
+    pub before: [f64; 2],
+    pub after: [f64; 2],
+    /// Its left, top, right and bottom insets, a percentage taken of the root's box; NaN for `auto`.
+    pub inset: [f64; 4],
+}
+
 /// A node's boxes as the CSSOM View reads them; all zero for a node without a box.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NodeBoxes {
@@ -215,6 +229,7 @@ impl UiDocument {
 
     /// The place of the box of `slot`, laid out at `rect` with the scrollbars of `scroller`.
     fn placed(&self, slot: u32, rect: Rect, scroller: [f32; 4], way: WayUp) -> NodePlace {
+        let rect = self.set_at(slot, rect);
         let style = &self.styles[slot as usize].layout;
         let mut flags = box_flags::LAID_OUT;
         if style.scroll_container() {
@@ -295,6 +310,7 @@ impl UiDocument {
             return Some(NodeBoxes::default());
         }
         let NodePlace { flags, border_box, drawn_box, border, client } = self.placed(slot, rect, entry.scroller, self.way_walked(slot));
+        let rect = self.set_at(slot, rect);
         let (margin, padding) = self.used_edges(slot, rect.width);
         let [across, down] = if flags & (box_flags::INLINE | box_flags::SCROLLS) != 0 {
             self.scroll_range(slot)
@@ -397,6 +413,19 @@ impl UiDocument {
         around(corners)
     }
 
+    /// Where `part` of the box of `slot`, laid out at `rect` and at `place`, is drawn.
+    pub(super) fn part_drawn(&self, slot: u32, rect: Rect, part: Rect, place: &NodePlace) -> crate::flex::Rect {
+        let (dx, dy) = (rect.x - place.border_box.x, rect.y - place.border_box.y);
+        self.drawn_box(slot, part, crate::flex::Rect { x: part.x - dx, y: part.y - dy, width: part.width, height: part.height })
+    }
+
+    /// A placed box's content box, its padding as its layout resolved it; None for one that is not shown.
+    pub(super) fn content_box_of(&self, slot: u32) -> Option<super::paint::PaintRect> {
+        let rect = self.slots.get(slot as usize)?.node.as_ref()?.rect?;
+        let (_, padding) = self.used_edges(slot, rect.width);
+        self.content_box_within(slot, padding)
+    }
+
     fn committed_boxes(&self) -> Boxes<'_> {
         Boxes {
             slots: &self.slots,
@@ -458,19 +487,24 @@ impl UiDocument {
             style.margin.resolve(Some(width)),
             style.padding.resolve(Some(width)),
         );
+        let Some((record, parent)) = self.laid_record(slot) else {
+            return resolved;
+        };
+        let parent_mode = frame::Frame::of(&self.styles[parent as usize].layout);
+        (
+            frame::physical_edges(record.margins, parent_mode),
+            frame::physical_edges(record.padding, parent_mode),
+        )
+    }
+
+    /// The record a node's parent laid it out with, and that parent (past any `display: contents`): None once the
+    /// parent's layout is not of this era.
+    fn laid_record(&self, slot: u32) -> Option<(crate::flex::pass::BoxRecord, u32)> {
         let boxes = self.committed_boxes();
-        let Some(parent) = boxes.parent(slot) else {
-            return resolved;
-        };
-        let Some(identity) = self.slots[parent as usize]
-            .node
-            .as_ref()
-            .and_then(|node| node.layout)
-        else {
-            return resolved;
-        };
+        let parent = boxes.parent(slot)?;
+        let identity = self.slots[parent as usize].node.as_ref().and_then(|node| node.layout)?;
         if identity.era != self.engine.era() {
-            return resolved;
+            return None;
         }
         // Its record, by the index its placement kept: counting the siblings before it at each read cost the siblings
         // squared for a read of each (the audit of scroll-geometry, H1: 40 000 siblings 7.2 s a pass, 100 000 55 s).
@@ -483,7 +517,7 @@ impl UiDocument {
                 .filter(|record| self.engine.source_of(record.node) == slot)
         };
         let record = match of_slot(kept) {
-            Some(record) => record,
+            Some(record) => *record,
             None => {
                 let mut index = 0u32;
                 let mut child = boxes.first_child(parent);
@@ -497,19 +531,67 @@ impl UiDocument {
                     child = boxes.next_sibling(current);
                 }
                 if child.is_none() || index >= identity.child_count {
-                    return resolved;
+                    return None;
                 }
-                let Some(record) = self.engine.child_record(identity.children, index) else {
-                    return resolved;
-                };
-                record
+                *self.engine.child_record(identity.children, index)?
             }
         };
-        let parent_mode = frame::Frame::of(&self.styles[parent as usize].layout);
-        (
-            frame::physical_edges(record.margins, parent_mode),
-            frame::physical_edges(record.padding, parent_mode),
-        )
+        Some((record, parent))
+    }
+
+    /// What a live sticky box that has a box may move by as the page scrolls: `sticky_shift`'s own terms, for a host that
+    /// scrolls the window itself. None for any other node.
+    pub fn sticky_room(&self, node: NodeId) -> Option<StickyRoom> {
+        let entry = committed_node(&self.slots, self.epoch, node)?;
+        let (slot, placed) = (node.slot, entry.rect?);
+        let style = &self.styles[slot as usize].layout;
+        if style.position != Position::Sticky || self.boxless(slot) {
+            return None;
+        }
+        let rect_of = |slot: u32| self.slots[slot as usize].node.as_ref().and_then(|node| node.rect);
+        let (record, parent) = self.laid_record(slot)?;
+        let around = rect_of(parent)?;
+        let (x, y, ..) = frame::physical_rect(
+            (record.x, record.y, record.width, record.height),
+            frame::Frame::of(&self.styles[parent as usize].layout),
+            (around.width, around.height),
+        );
+        let rect = Rect { x: around.x + x, y: around.y + y, ..placed };
+        let boxes = self.committed_boxes();
+        let block = super::sticky_block(
+            std::iter::successors(Some(parent), |&above| boxes.parent(above)).map(|above| (above, &self.styles[above as usize].layout)),
+        )?;
+        let origin = rect_of(block)?;
+        let block_style = &self.styles[block as usize].layout;
+        let laid = self.slots[block as usize].node.as_ref().and_then(|node| node.layout);
+        let children = laid.into_iter().flat_map(|laid| (0..laid.child_count).filter_map(move |index| self.engine.child_record(laid.children, index)));
+        let children = children.map(|child| {
+            let mode = frame::Frame::of(block_style);
+            let (x, y, width, height) = frame::physical_rect((child.x, child.y, child.width, child.height), mode, (origin.width, origin.height));
+            (Rect { x: origin.x + x, y: origin.y + y, width, height }, child.margins)
+        });
+        let block = super::sticky_container(block_style, self.content_box(block, origin), children);
+        let margins = super::sticky_margins(style, record.margins);
+        let mut root = parent;
+        while let Some(above) = boxes.parent(root) {
+            root = above;
+        }
+        let window = rect_of(root)?;
+        let inset = |length: crate::flex::Length, of: f64| length.resolve(Some(of)).unwrap_or(f64::NAN);
+        Some(StickyRoom {
+            origin: [rect.x, rect.y],
+            before: [rect.x - margins.left - block.x, rect.y - margins.top - block.y],
+            after: [
+                block.x + block.width - (rect.x + rect.width + margins.right),
+                block.y + block.height - (rect.y + rect.height + margins.bottom),
+            ],
+            inset: [
+                inset(style.inset.left, window.width),
+                inset(style.inset.top, window.height),
+                inset(style.inset.right, window.width),
+                inset(style.inset.bottom, window.height),
+            ],
+        })
     }
 
     /// The nearest positioned ancestor with a box; for a box that is not positioned, the nearest table cell or table

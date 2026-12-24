@@ -1,0 +1,109 @@
+<article lang="en">
+<h1>Give it what it needs</h1>
+<p class="lead">An assistant that works in your project folder needs a file that says how one works there, and the right to run a few commands. The inspector, which answers its questions about an open page, comes next.</p>
+
+<h2 id="agents">The instructions</h2>
+<p>Put this file at the root of the project and call it <code>AGENTS.md</code>. Several assistants read a file of that name before they start. For another one, give it the name of the file in your first request.</p>
+<pre data-file="AGENTS.md" data-type="md"><<file en/AGENTS.md>></pre>
+<p>We ran each command of this file as it is written, and tried each thing it says about tests. It asks to play a failed test again because a right page fails now and then, <a href="try.html#again">once in <<again>> runs</a> with us. Put your own page and your own tests in it, add what only your project knows, and keep it short. The assistant reads it every time.</p>
+
+<h2 id="commands">The commands it may run</h2>
+<p>Most assistants ask you before each command, or take a list of those that may pass. These may pass.</p>
+<table>
+<thead><tr><th>Command</th><th>What it does</th><th>What it writes</th></tr></thead>
+<tbody>
+<tr><td><code>froglight --site … --test …</code></td><td>Opens the page out of sight and plays its tests.</td><td>A picture for each failure, beside the tests.</td></tr>
+<tr><td><code>froglight --site … --capture …</code></td><td>Draws the page and takes its picture.</td><td>The picture.</td></tr>
+<tr><td><code>froglight --diff before.bmp after.bmp</code></td><td>Compares two pictures.</td><td>A third one, with <code>--diff-out</code>.</td></tr>
+<tr><td><code>frog check --dry-run main.flet</code></td><td>Reads a program written in Froglet and says what is wrong in it.</td><td>Nothing.</td></tr>
+</tbody>
+</table>
+<p class="care">Keep the question for two words, <code>--grant</code> and <code>--net</code>. They let a page reach your files and the network. <a href="allow.html">What it may touch</a> explains both.</p>
+<p>Each run of <code>froglight</code> also ends with a number that the assistant can read.</p>
+<table>
+<thead><tr><th>Number</th><th>What happened</th></tr></thead>
+<tbody>
+<tr><td><code>0</code></td><td>Everything went well.</td></tr>
+<tr><td><code>1</code></td><td>A test failed, or a file is missing or cannot be read.</td></tr>
+<tr><td><code>64</code></td><td>The command itself is wrong, an unknown option for instance.</td></tr>
+</tbody>
+</table>
+
+<h2 id="follow">A page that follows its file</h2>
+<p>With <code>--watch</code> the page stays open and takes each change as soon as its file is saved. With <code>--watch-capture</code> it also takes a new picture, and says so in one line. The assistant has only to wait for that line.</p>
+<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --watch --watch-capture shot.bmp</kbd>
+<<part watch-css "event":"reloaded" 2>></pre>
+<p>Here the styles are in a file of their own, <code>soup.css</code>. The assistant changed it, then it changed the page. A new style sheet is a <code>restyle</code>: what the script was holding is still there. A change in the page is a <code>reload</code>: the script starts again. Take <code>--hidden</code> away and you have the window in front of you while it works.</p>
+
+<h2 id="inspector">The inspector, as tools</h2>
+<p>The inspector is the panel where you read the tree of a page and its styles. An assistant can ask it the same things through MCP, the protocol by which many assistants are given tools. It receives twenty-six of them, listed in <a href="see.html#tools">Let it look</a>.</p>
+<p>Open the page first, with a door for the inspector. FrogLight chooses a free one when you write 0.</p>
+<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --inspect-port 0</kbd>
+<<part mcp-page agents 1>></pre>
+<p>Then say where the tools are. Assistants keep this in a file whose name and place vary. What it holds looks like this.</p>
+<pre data-file=".mcp.json" data-type="json"><<file mcp.json>></pre>
+<p>The script finds the open page by itself. We tried this file with a small client of our own, with no model behind it. It received the twenty-six tools, and its first question had an answer.</p>
+<p><span class="yet"></span> The script is in LilyFrame’s repository. It does not come with FrogLight.</p>
+<p class="care">The address holds a token, which changes at each run. A program of this computer that knows it can drive the page, so do not leave it in a file or a message.</p>
+
+<h2 id="froglet">With Froglet</h2>
+<p>When the program behind a page is written in Froglet, <code>frog new</code> puts an <code>AGENTS.md</code> in the new project. It sends the assistant to the rules of the language, and asks it to run <code>frog check</code> after each change. That command repairs what it is sure of, prints each line it changed, then gives what is left: a code, a line, a cure.</p>
+<p><code>frog explain FLET1771</code> says more about a code. <code>frog mcp</code> gives the same help as tools: five of them.</p>
+
+<p class="run-note">Commands run on 24 December 2026 with FrogLight <code>ab7d54bc</code>, on a Mac (macOS 26.1, Apple M2). FrogLight’s own log is left out.</p>
+</article>
+
+<article lang="fr">
+<h1>Lui donner ce qu’il faut</h1>
+<p class="lead">Un assistant qui travaille dans le dossier de votre projet a besoin d’un fichier qui dit comment on y travaille, et du droit de lancer quelques commandes. Vient ensuite l’inspecteur, qui répond à ses questions sur une page ouverte.</p>
+
+<h2 id="agents">Les consignes</h2>
+<p>Mettez ce fichier à la racine du projet et appelez-le <code>AGENTS.md</code>. Plusieurs assistants lisent un fichier de ce nom avant de commencer. Pour un autre, donnez-lui le nom du fichier dans votre première demande.</p>
+<pre data-file="AGENTS.md" data-type="md"><<file fr/AGENTS.md>></pre>
+<p>Nous avons lancé chaque commande de ce fichier telle qu’elle est écrite, et essayé chaque chose qu’il dit des tests. Il demande de rejouer un test en échec parce qu’une page juste échoue de temps en temps, <a href="try.html#again">une fois sur <<again>></a> chez nous. Mettez-y votre page et vos tests, ajoutez ce que seul votre projet sait, et gardez-le court. L’assistant le relit chaque fois.</p>
+
+<h2 id="commands">Les commandes qu’il peut lancer</h2>
+<p>La plupart des assistants demandent avant chaque commande, ou acceptent une liste de celles qui peuvent passer. Celles-ci peuvent passer.</p>
+<table>
+<thead><tr><th>Commande</th><th>Ce qu’elle fait</th><th>Ce qu’elle écrit</th></tr></thead>
+<tbody>
+<tr><td><code>froglight --site … --test …</code></td><td>Ouvre la page sans la montrer et joue ses tests.</td><td>Une image par échec, à côté des tests.</td></tr>
+<tr><td><code>froglight --site … --capture …</code></td><td>Dessine la page et la prend en image.</td><td>L’image.</td></tr>
+<tr><td><code>froglight --diff before.bmp after.bmp</code></td><td>Compare deux images.</td><td>Une troisième, avec <code>--diff-out</code>.</td></tr>
+<tr><td><code>frog check --dry-run main.flet</code></td><td>Lit un programme écrit en Froglet et dit ce qui n’y va pas.</td><td>Rien.</td></tr>
+</tbody>
+</table>
+<p class="care">Gardez la question pour deux mots, <code>--grant</code> et <code>--net</code>. Ils laissent une page atteindre vos fichiers et le réseau. <a href="allow.html">Ce qu’il peut toucher</a> les explique tous les deux.</p>
+<p>Chaque passage de <code>froglight</code> finit aussi par un nombre, que l’assistant peut lire.</p>
+<table>
+<thead><tr><th>Nombre</th><th>Ce qui s’est passé</th></tr></thead>
+<tbody>
+<tr><td><code>0</code></td><td>Tout s’est bien passé.</td></tr>
+<tr><td><code>1</code></td><td>Un test a échoué, ou un fichier manque ou ne peut pas être lu.</td></tr>
+<tr><td><code>64</code></td><td>C’est la commande qui est fausse, une option inconnue par exemple.</td></tr>
+</tbody>
+</table>
+
+<h2 id="follow">Une page qui suit son fichier</h2>
+<p>Avec <code>--watch</code>, la page reste ouverte et prend chaque changement dès que son fichier est enregistré. Avec <code>--watch-capture</code>, elle refait aussi son image, et le dit en une ligne. L’assistant n’a qu’à attendre cette ligne.</p>
+<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --watch --watch-capture shot.bmp</kbd>
+<<part watch-css "event":"reloaded" 2>></pre>
+<p>Ici, les styles sont dans un fichier à part, <code>soup.css</code>. L’assistant l’a changé, puis il a changé la page. Une nouvelle feuille de style est un <code>restyle</code> : ce que le script avait en mémoire est toujours là. Un changement dans la page est un <code>reload</code> : le script repart du début. Sans <code>--hidden</code>, vous avez la fenêtre devant vous pendant qu’il travaille.</p>
+
+<h2 id="inspector">L’inspecteur, comme outils</h2>
+<p>L’inspecteur est le panneau où l’on lit l’arbre d’une page et ses styles. Un assistant peut lui demander les mêmes choses par MCP, le protocole par lequel beaucoup d’assistants reçoivent des outils. Il en reçoit vingt-six, que donne la page <a href="see.html#tools">Le laisser regarder</a>.</p>
+<p>Ouvrez d’abord la page, avec une porte pour l’inspecteur. FrogLight en choisit une libre quand on écrit 0.</p>
+<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --inspect-port 0</kbd>
+<<part mcp-page agents 1>></pre>
+<p>Dites ensuite où sont les outils. Les assistants gardent cela dans un fichier dont le nom et la place varient. Voici à quoi ressemble son contenu.</p>
+<pre data-file=".mcp.json" data-type="json"><<file mcp.json>></pre>
+<p>Le script trouve seul la page ouverte. Nous avons essayé ce fichier avec un petit client à nous, sans aucun modèle derrière. Il a reçu les vingt-six outils, et sa première question a eu une réponse.</p>
+<p><span class="yet"></span> Le script est dans le dépôt de LilyFrame. Il n’est pas livré avec FrogLight.</p>
+<p class="care">L’adresse contient un jeton, qui change à chaque lancement. Un programme de cet ordinateur qui le connaît peut conduire la page : ne le laissez ni dans un fichier, ni dans un message.</p>
+
+<h2 id="froglet">Avec Froglet</h2>
+<p>Quand le programme derrière une page est écrit en Froglet, <code>frog new</code> met un <code>AGENTS.md</code> dans le nouveau projet. Il renvoie l’assistant aux règles du langage, et lui demande de lancer <code>frog check</code> après chaque changement. Cette commande répare ce dont elle est sûre, montre chaque ligne changée, puis donne ce qui reste : un code, une ligne, un remède.</p>
+<p><code>frog explain FLET1771</code> en dit plus sur un code. <code>frog mcp</code> donne la même aide sous forme d’outils, au nombre de cinq.</p>
+
+<p class="run-note">Commandes lancées le 24 décembre 2026 avec FrogLight <code>ab7d54bc</code>, sur un Mac (macOS 26.1, Apple M2). Le journal de FrogLight n’est pas reproduit.</p>
+</article>

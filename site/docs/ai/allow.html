@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>What it may touch, LilyFrame</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill='%234FB36B' d='M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z'/%3E%3Ccircle fill='%23F78BB6' cx='14.4' cy='5.6' r='2.9'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="../docs.css"><link rel="stylesheet" href="ai.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+<noscript><style>article{visibility:visible!important}</style></noscript>
+</head>
+<body>
+<main>
+
+<article lang="en">
+<h1>What it may touch</h1>
+<p class="lead">Two programs decide. The one your assistant runs in says which files it may change and which commands it may start. FrogLight says what a page may reach once it is open. This page is about FrogLight, and about what is still missing.</p>
+
+<h2 id="page">A page has no right by itself</h2>
+<p>A page that FrogLight opens reads its own folder. It cannot read your other files, reach the network or read the clipboard, whoever wrote it. You give the rights on the command line, for that run.</p>
+<p>Choose what you give. The page here tries everything. We ran it nine times, once for each pair of choices, and these are the answers it had.</p>
+<div class="rights"></div>
+<p>The messages are cut before their explanations. With no right over files, <code>lilyframe.fs</code> is not there at all, and this is what <code>undefined</code> says.</p>
+
+<h2 id="rights">The rights one can give</h2>
+<table>
+<thead><tr><th>Right</th><th>What it opens</th></tr></thead>
+<tbody>
+<tr><td><code>--grant fs-read=notes</code></td><td>Reading in this folder and nowhere else, through <code>lilyframe.fs</code>.</td></tr>
+<tr><td><code>--grant fs=notes</code></td><td>Reading and writing in this folder.</td></tr>
+<tr><td><code>--net https://example.com</code></td><td>This site and no other.</td></tr>
+<tr><td><code>--net-local 8125</code></td><td>A program of this computer that listens on this port.</td></tr>
+<tr><td><code>--grant clipboard-write</code></td><td>Writing in the clipboard, while someone clicks or presses a key. <code>clipboard-read</code> does the same for reading.</td></tr>
+<tr><td><code>--grant open-external</code></td><td>Opening a web or mail address outside the page without a click.</td></tr>
+<tr><td><code>--grant pty</code> <code>--grant node</code></td><td>Starting programs. They can do whatever you can do.</td></tr>
+</tbody>
+</table>
+<p>Several rights are separated by commas: <code>--grant fs=notes,clipboard-write</code>. Several folders are separated by semicolons, and the whole goes between quotes: <code>--grant "fs=notes;letters"</code>.</p>
+<p>A page never writes in its own folder, even when the right you gave covers it. It cannot change what will run the next time.</p>
+<p class="care">Give <code>pty</code> and <code>node</code> only to a program that you would install. They are made for applications, a code editor for instance.</p>
+
+<h2 id="assistant">What the assistant itself may do</h2>
+<p>The assistant does not go through these doors. It has the rights that its own program gives it, and most of those programs ask you before they run a command or change a file. LilyFrame has no hold on them.</p>
+<p>So whoever may start <code>froglight</code> may also write <code>--grant</code>. Let the commands without <code>--grant</code> and <code>--net</code> pass by themselves, and answer for the others.</p>
+<p>Through the inspector, an assistant does what the page can do: read it, change it while it is open, run a line of script in it. It has none of your files that the page does not have.</p>
+
+<h2 id="keys">Keys and secrets</h2>
+<ul>
+<li>Put no password and no key in a page or in its script. Whoever has the page has the key.</li>
+<li>If a service asks for a key, let a program of yours hold it, ask the service and give the page the answer.</li>
+<li>A picture shows what the page shows, names and messages included. Look at it before you send it to an assistant.</li>
+<li>The inspector’s address holds a token. It works like a key until the page is closed.</li>
+</ul>
+
+<h2 id="review">Before you keep its work</h2>
+<ul>
+<li>Read the lines it changed. A small request should touch few of them.</li>
+<li>Look at the tests it changed. A test rewritten to expect whatever the page does will pass, and it proves nothing.</li>
+<li>Look at the pictures at both sizes.</li>
+<li>Look for <code>--grant</code> and <code>--net</code> in what it wrote, and for addresses of other sites.</li>
+</ul>
+
+<h2 id="missing">What is missing</h2>
+<h3>No system sandbox</h3>
+<p>FrogLight holds these rights by itself. The system puts no second wall around it. Open pages whose origin you know, as you would run a program.</p>
+<h3>Chrome’s developer tools protocol is not spoken</h3>
+<p>Playwright and Puppeteer cannot drive a LilyFrame page from outside. The tests of <a href="try.html">Let it try the page</a> are played by FrogLight itself, with Playwright’s names.</p>
+<h3>Linux has been tried little</h3>
+<p>Everything on these pages was run on a Mac. Expect surprises on Linux.</p>
+
+<p class="run-note">Commands run on 24 December 2026 with FrogLight <code>ab7d54bc</code>, on a Mac (macOS 26.1, Apple M2). The rights over the clipboard, <code>open-external</code>, <code>pty</code> and <code>node</code> were read in the sources and not tried.</p>
+</article>
+
+<article lang="fr">
+<h1>Ce qu’il peut toucher</h1>
+<p class="lead">Deux programmes décident. Celui où vit votre assistant dit quels fichiers il peut changer et quelles commandes il peut lancer. FrogLight dit ce qu’une page peut atteindre une fois ouverte. Cette page parle de FrogLight, et de ce qui manque encore.</p>
+
+<h2 id="page">Une page n’a aucun droit d’elle-même</h2>
+<p>Une page ouverte par FrogLight lit son propre dossier. Elle ne peut ni lire vos autres fichiers, ni atteindre le réseau, ni lire le presse-papiers, quel que soit son auteur. Vous donnez les droits dans la commande, pour cette fois.</p>
+<p>Choisissez ce que vous donnez. La page, ici, essaie tout. Nous l’avons lancée neuf fois, une par paire de choix, et voici les réponses qu’elle a eues.</p>
+<div class="rights"></div>
+<p>Les messages sont coupés avant leurs explications. Sans droit sur les fichiers, <code>lilyframe.fs</code> n’existe pas, et c’est ce que dit <code>undefined</code>.</p>
+
+<h2 id="rights">Les droits que l’on peut donner</h2>
+<table>
+<thead><tr><th>Droit</th><th>Ce qu’il ouvre</th></tr></thead>
+<tbody>
+<tr><td><code>--grant fs-read=notes</code></td><td>Lire dans ce dossier et nulle part ailleurs, par <code>lilyframe.fs</code>.</td></tr>
+<tr><td><code>--grant fs=notes</code></td><td>Lire et écrire dans ce dossier.</td></tr>
+<tr><td><code>--net https://example.com</code></td><td>Ce site et aucun autre.</td></tr>
+<tr><td><code>--net-local 8125</code></td><td>Un programme de cet ordinateur qui écoute sur ce port.</td></tr>
+<tr><td><code>--grant clipboard-write</code></td><td>Écrire dans le presse-papiers, pendant que quelqu’un clique ou appuie sur une touche. <code>clipboard-read</code> fait de même pour lire.</td></tr>
+<tr><td><code>--grant open-external</code></td><td>Ouvrir une adresse web ou mail hors de la page, sans clic.</td></tr>
+<tr><td><code>--grant pty</code> <code>--grant node</code></td><td>Lancer des programmes. Ils peuvent tout ce que vous pouvez.</td></tr>
+</tbody>
+</table>
+<p>Plusieurs droits se séparent par des virgules : <code>--grant fs=notes,clipboard-write</code>. Plusieurs dossiers se séparent par des points-virgules, le tout entre guillemets : <code>--grant "fs=notes;letters"</code>.</p>
+<p>Une page n’écrit jamais dans son propre dossier, même si le droit donné le couvre. Elle ne peut pas changer ce qui sera lancé la fois suivante.</p>
+<p class="care">Ne donnez <code>pty</code> et <code>node</code> qu’à un programme que vous installeriez. Ils sont faits pour des applications, un éditeur de code par exemple.</p>
+
+<h2 id="assistant">Ce que l’assistant lui-même peut faire</h2>
+<p>L’assistant ne passe pas par ces portes. Il a les droits que son propre programme lui donne, et la plupart de ces programmes vous demandent avant de lancer une commande ou de changer un fichier. LilyFrame n’a pas prise sur eux.</p>
+<p>Qui peut lancer <code>froglight</code> peut donc aussi écrire <code>--grant</code>. Laissez passer seules les commandes sans <code>--grant</code> ni <code>--net</code>, et répondez vous-même pour les autres.</p>
+<p>Par l’inspecteur, un assistant fait ce que la page peut faire : la lire, la changer tant qu’elle est ouverte, y lancer une ligne de script. Il n’atteint aucun de vos fichiers que la page n’atteint pas.</p>
+
+<h2 id="keys">Les clés et les secrets</h2>
+<ul>
+<li>Ne mettez ni mot de passe ni clé dans une page ou dans son script. Qui a la page a la clé.</li>
+<li>Si un service demande une clé, laissez un programme à vous la garder, interroger le service et donner la réponse à la page.</li>
+<li>Une image montre ce que montre la page, noms et messages compris. Regardez-la avant de l’envoyer à un assistant.</li>
+<li>L’adresse de l’inspecteur contient un jeton. Il sert de clé jusqu’à ce que la page soit fermée.</li>
+</ul>
+
+<h2 id="review">Avant de garder son travail</h2>
+<ul>
+<li>Lisez les lignes changées. Une petite demande devrait en toucher peu.</li>
+<li>Regardez les tests qu’il a changés. Un test réécrit pour attendre ce que fait la page passera, et il ne prouve rien.</li>
+<li>Regardez les images, aux deux tailles.</li>
+<li>Cherchez <code>--grant</code> et <code>--net</code> dans ce qu’il a écrit, et les adresses d’autres sites.</li>
+</ul>
+
+<h2 id="missing">Ce qui manque</h2>
+<h3>Pas de bac à sable du système</h3>
+<p>FrogLight tient ces droits tout seul. Le système ne met pas de second mur autour de lui. Ouvrez des pages dont vous connaissez l’origine, comme vous lanceriez un programme.</p>
+<h3>Le protocole des outils de développement de Chrome n’est pas parlé</h3>
+<p>Playwright et Puppeteer ne peuvent pas conduire une page LilyFrame de l’extérieur. Les tests de <a href="try.html">Le laisser essayer la page</a> sont joués par FrogLight lui-même, avec les noms de Playwright.</p>
+<h3>Linux a été peu essayé</h3>
+<p>Tout ce qui est sur ces pages a été lancé sur un Mac. Attendez-vous à des surprises sous Linux.</p>
+
+<p class="run-note">Commandes lancées le 24 décembre 2026 avec FrogLight <code>ab7d54bc</code>, sur un Mac (macOS 26.1, Apple M2). Les droits sur le presse-papiers, <code>open-external</code>, <code>pty</code> et <code>node</code> ont été lus dans les sources, et non essayés.</p>
+</article>
+</main>
+<script type="module" src="../docs.js"></script>
+<script type="module" src="rights.js"></script>
+</body>
+</html>

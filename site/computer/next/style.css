@@ -1,0 +1,30 @@
+/* The page around the machine: a few words on the dark side of the water, and two buttons. */
+:root{--night:#07161B;--light:#EFF7F2;--soft:#A9C6C3;--pink:#F78BB6;--margin:max(clamp(20px,4vw,60px),calc(50% - 780px))}
+html,body{height:100%;overflow:hidden;overscroll-behavior:none}
+body{background:var(--night);color:var(--light);font:400 18px/1.5 Fira,sans-serif}
+.pond{position:fixed;inset:0;overflow:hidden;background:linear-gradient(#07171D,#0A232B 30%,#12363F 38%,#0A232B 60%,var(--night))}
+#screen{background:#0B1013;z-index:0}
+#night{position:absolute;inset:0;width:100%;height:100%;z-index:1;touch-action:none;opacity:0;transition:opacity .9s}.ready #night{opacity:1}
+.flat #screen{border-radius:14px}
+.around{position:absolute;inset:0;z-index:2;pointer-events:none}.around a,.around button{pointer-events:auto}
+header{display:flex;align-items:center;justify-content:space-between;height:76px;padding:0 var(--margin)}
+.logo{display:flex;align-items:center;gap:10px;font-weight:500;font-size:22px;letter-spacing:-.02em}
+.other{color:var(--soft);padding:8px 0}.other:hover{color:var(--light)}
+.words{position:absolute;left:var(--margin);top:50%;width:min(40%,520px);transform:translateY(-54%)}
+h1{font-weight:500;font-size:clamp(64px,min(9.2vw,17vh),168px);line-height:.94;letter-spacing:-.05em;margin-left:-.05em}
+.sentence{margin-top:clamp(18px,3vh,30px);font-size:clamp(18px,1.45vw,23px);line-height:1.45;color:#D5E6E2;text-wrap:pretty}
+.state{margin-top:10px;color:var(--soft)}
+button{font:500 18px/1 Fira,sans-serif}
+.enter{margin-top:clamp(22px,4vh,36px);height:54px;padding:0 30px;border-radius:14px;background:var(--pink);color:#3B0B22}.enter:hover{background:#FFA3C6}
+.leave{position:absolute;z-index:3;right:20px;bottom:20px;height:42px;padding:0 17px;border-radius:12px;background:#0C2229E6;color:var(--light);font-size:16px;animation:come .3s .25s both}@keyframes come{from{opacity:0}}.leave:hover{background:#17414A}
+a:focus-visible,button:focus-visible{outline:3px solid #FFCF5C;outline-offset:3px;border-radius:8px}.enter:focus-visible{border-radius:14px}
+
+/* A tall window: the machine above, the words below, on the darkest water. */
+@media (max-aspect-ratio:19/20){
+  .words{inset:auto 0 0;width:auto;transform:none;padding:clamp(70px,13vh,130px) var(--margin) calc(22px + env(safe-area-inset-bottom));background:linear-gradient(#07161B00,#07161BB3 34%,#07161BE6)}
+  h1{font-size:clamp(56px,22.5vw,150px)}.sentence{margin-top:14px;font-size:clamp(17px,2.4vw,24px);max-width:34em}.state{margin-top:6px}.enter{margin-top:20px}
+  .leave{right:8px;bottom:calc(6px + env(safe-area-inset-bottom));height:32px;padding:0 13px;border-radius:10px;font-size:15px}.leave::after{content:"";position:absolute;inset:-8px} /* small to the eye, larger to the finger */
+}
+/* A low window: a phone on its side. */
+@media (max-height:480px) and (min-aspect-ratio:19/20){header{height:56px}h1{font-size:clamp(44px,19vh,72px)}.sentence{font-size:16px;margin-top:10px}.state{margin-top:4px;font-size:16px}.enter{margin-top:14px;height:46px}.words{transform:translateY(-44%)}}
+@media (prefers-reduced-motion:reduce){#night{transition:none}.leave{animation:none}}

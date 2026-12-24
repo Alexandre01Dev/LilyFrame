@@ -4,9 +4,9 @@ import { tilt } from './tilt.js'
 
 export const strings = {
   en: { panel: 'How the page turns', arrive: 'Arrive', scroll: 'Scroll', hand: 'Hand', strength: 'Strength',
-    sayArrive: 'Press Arrive again to see it once more.', sayScroll: 'Go from one part of the page to the next.', sayHand: 'Hold an empty place and pull. With the keyboard: KEY and the arrows.', sayTouch: 'Turn it with two fingers.', sayStill: 'Your system asks for less motion. Only Hand answers.' },
+    sayArrive: 'Press Arrive again to see it once more.', sayScroll: 'Go from one part of the page to the next.', sayHand: 'Hold an empty place and pull. Or KEY and the arrows.', sayTouch: 'Turn it with two fingers.', sayStill: 'Your system asks for less motion. Only Hand answers.' },
   fr: { panel: 'Comment la page tourne', arrive: 'Arrivée', scroll: 'Défilement', hand: 'Main', strength: 'Force',
-    sayArrive: 'Appuyez encore sur Arrivée pour la revoir.', sayScroll: 'Passez d’une partie de la page à la suivante.', sayHand: 'Tenez un endroit vide et tirez. Au clavier : KEY et les flèches.', sayTouch: 'Tournez-la avec deux doigts.', sayStill: 'Votre système demande moins de mouvement. Seule la main répond.' },
+    sayArrive: 'Appuyez encore sur Arrivée pour la revoir.', sayScroll: 'Passez d’une partie de la page à la suivante.', sayHand: 'Tenez un endroit vide et tirez. Sinon, KEY et les flèches.', sayTouch: 'Tournez-la avec deux doigts.', sayStill: 'Votre système demande moins de mouvement. Seule la main répond.' },
 }
 const query = new URLSearchParams(location.search), lang = query.get('lang') in strings ? query.get('lang') : 'en', words = strings[lang], MODES = ['arrive', 'scroll', 'hand']
 const KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Option' : 'Alt', POSE = { arrive: [14, 28], scroll: [13, 10], hand: [-12, 26] } // as far as each goes, at a strength of 60
@@ -15,8 +15,9 @@ const model = window.model = tilt(document.querySelector('main'), { mode, streng
 
 // The home page is read from its own folder (`<base>`): its links to its own parts must stay on this page.
 addEventListener('click', e => { const a = e.target.closest?.('a[href^="#"]'); if (a) a.href = location.pathname + location.search + a.getAttribute('href') }, true)
-// The two windows that float in the section on weights: the water passes in front of them, so they stand lower than others.
-addEventListener('load', () => { for (const w of document.querySelectorAll('.harbour')) w.dataset.depth = 12 })
+// Two things the page cannot say by itself: in the section on weights the water passes in front of the windows, so they stand lower than others; and the colours inside a frame cannot be read.
+const tell = () => { for (const w of document.querySelectorAll('.harbour')) w.dataset.depth = 12; const first = document.querySelector('.start .page'); if (first) first.dataset.side = '#F78BB6'; return first && document.querySelector('.harbour') }
+{ const wait = setInterval(() => { if (tell()) clearInterval(wait) }, 500) } // (its sections come one after the other)
 
 // ---- the panel
 const panel = document.createElement('form'); panel.className = 'tilt-panel'; panel.lang = lang; panel.dataset.depth = 'none'

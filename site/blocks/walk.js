@@ -1,4 +1,5 @@
 // The visitor: a round body that walks, slides along the walls, climbs a low step, jumps, and wades in the thin water. Lengths in squares (u).
+import { foot } from './sign.js';
 const { sin, cos, hypot, min, max, exp, abs, PI } = Math;
 export const EYES = 0.56;
 const BODY = 0.17, STEP = 0.16, PACE = 1.7, RUN = 3.6, PULL = 9.5, LEAP = 3.35, OUT = 7; // how far one may go into the water around
@@ -9,10 +10,14 @@ export class Visitor {
     this.blocks = world.blocks.map((b) => ({ b, x0: b.lo[0] / u, y0: b.lo[1] / u, x1: b.hi[0] / u, y1: b.hi[1] / u, top: b.high / u, gate: b.gate && { side: b.gate.side, lo: b.gate.lo.map((v) => v / u), hi: b.gate.hi.map((v) => v / u) }, all: b.glow > 0 }));
     // (The letters of the title stand on their block, at its edge: one walks behind them, not through them.)
     const sign = world.plan.words.filter((w) => w.block?.title), title = this.blocks.find((k) => k.b.title);
-    if (sign.length && title) { const x0 = min(...sign.map((w) => w.x)) / u, x1 = max(...sign.map((w) => w.x + w.w)) / u, thin = 0.0575 * (x1 - x0); this.blocks.push({ b: title.b, x0: x0 + thin, x1: x1 - thin, y0: title.y1 - 0.22, y1: title.y1, top: title.top + 2.4 }); }
+    if (sign.length && title) { const { from, to } = foot(world.plan); this.blocks.push({ b: title.b, x0: from / u, x1: to / u, y0: title.y1 - 0.22, y1: title.y1, top: title.top + 2.4 }); }
     this.pools = world.plan.shapes.filter((s) => s.pool).map((s) => [s.x / u, s.y / u, (s.x + s.w) / u, (s.y + s.h) / u]); this.wide = world.plan.w / u; this.long = world.plan.h / u;
   }
-  stand(x, y, heading) { Object.assign(this, { x, y, heading, look: 0, turn: heading, nod: 0, vx: 0, vy: 0, vz: 0, way: 0, ringAt: 0, sway: 0, inside: null }); this.z = this.under(x, y, 0); this.low = this.z; }
+  /** Puts the visitor at a place, on the ground or on the low block that is there. */
+  stand(x, y, heading, look = 0) {
+    Object.assign(this, { x, y, heading, look, turn: heading, nod: look, vx: 0, vy: 0, vz: 0, way: 0, ringAt: 0, sway: 0, inside: null }); this.z = this.under(x, y, 0);
+    for (const k of this.blocks) if (k.top < 0.7 && x > k.x0 && x < k.x1 && y > k.y0 && y < k.y1) this.z = max(this.z, k.top); this.low = this.z;
+  }
   /** Is there room for a body here, outside every block? */
   free() { return !this.blocks.some((k) => k.top > this.z + STEP && this.x > k.x0 - BODY && this.x < k.x1 + BODY && this.y > k.y0 - BODY && this.y < k.y1 + BODY); }
   wet(x, y) { return x < 0 || y < 0 || x > this.wide || y > this.long || this.pools.some(([a, b, c, d]) => x > a && x < c && y > b && y < d); }

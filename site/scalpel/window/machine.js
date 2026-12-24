@@ -21,7 +21,7 @@ const filling = (t, seed, period) => ((t / period + seed) % 1 + 1) % 1;
 const STATS = "/tmp/reed-logbook-stats";
 const NODE = "/apps/reed-logbook/runtime/node";
 const LOGBOOK = "/apps/reed-logbook";
-const TIDES = "/Applications/Tide Table.app/Contents";
+const TIDES = "/Applications/Reed Tides.app/Contents";
 
 /** The logbook's windows. The photos are the one that opens and closes. */
 export const logbook = {
@@ -29,6 +29,7 @@ export const logbook = {
     photos: 0,        // the photos window's pid, 0 while it is closed
     openedAt: 0,
     kept: 0,          // how many times the photos were closed: each one leaves its pictures behind (the leak)
+    seen: 0,          // the same number when Scalpel last measured
     nextPid: 4178,
 };
 
@@ -62,10 +63,10 @@ function table() {
         row(4126, 4120, "/apps/unbound/froglight", "--app-name", "Logbook", "--electron"),
         row(4131, 4120, "/apps/unbound/froglight", "--app-name", "Chart", "--electron"),
         row(4139, 4120, NODE, "/apps/unbound/lib/utility-child.cjs", LOGBOOK + "/tide-worker.js"),
-        row(3866, 1, TIDES + "/MacOS/Tide Table"),
-        row(3870, 3866, TIDES + "/Frameworks/Tide Table Helper (GPU).app/Contents/MacOS/Tide Table Helper (GPU)", "--type=gpu-process", "--user-data-dir=/data/reed/tide-table"),
-        row(3871, 3866, TIDES + "/Frameworks/Tide Table Helper.app/Contents/MacOS/Tide Table Helper", "--type=utility", "--utility-sub-type=network.mojom.NetworkService", "--user-data-dir=/data/reed/tide-table"),
-        row(3879, 3866, TIDES + "/Frameworks/Tide Table Helper (Renderer).app/Contents/MacOS/Tide Table Helper (Renderer)", "--type=renderer", "--user-data-dir=/data/reed/tide-table", "--app-path=" + TIDES + "/Resources/app.asar"),
+        row(3866, 1, TIDES + "/MacOS/Reed Tides"),
+        row(3870, 3866, TIDES + "/Frameworks/Reed Tides Helper (GPU).app/Contents/MacOS/Reed Tides Helper (GPU)", "--type=gpu-process", "--user-data-dir=/data/reed/tides"),
+        row(3871, 3866, TIDES + "/Frameworks/Reed Tides Helper.app/Contents/MacOS/Reed Tides Helper", "--type=utility", "--utility-sub-type=network.mojom.NetworkService", "--user-data-dir=/data/reed/tides"),
+        row(3879, 3866, TIDES + "/Frameworks/Reed Tides Helper (Renderer).app/Contents/MacOS/Reed Tides Helper (Renderer)", "--type=renderer", "--user-data-dir=/data/reed/tides", "--app-path=" + TIDES + "/Resources/app.asar"),
     ];
     if (logbook.photos) rows.push(row(logbook.photos, 4120, "/apps/unbound/froglight", "--app-name", "Photos", "--electron"));
     return rows;
@@ -200,6 +201,19 @@ function heapFile(pid, isolate) {
     return { pid, thread: isolate.thread, what: isolate.what, at: Date.now(), heap: { total: sum("size"), used: sum("used"), physical: sum("physical"), malloced: Math.round(0.4 * MB), external: Math.round(external), limit: 4096 * MB, contexts: 2 }, spaces };
 }
 
+/** The JavaScript heap of a window's page, space by space. */
+function pageHeap(pid) {
+    const held = memoryOf(pid)[V8];
+    const spaces = Object.entries({ old_space: [0.6, 0.54], new_space: [0.2, 0.12], code_space: [0.07, 0.06], large_object_space: [0.09, 0.09], trusted_space: [0.04, 0.03] })
+        .map(([name, [size, used]]) => ({ name, size: bytes(held * size), used: Math.round(held * used * MB), physical: bytes(held * size) }));
+    const sum = (key) => spaces.reduce((a, s) => a + s[key], 0);
+    return {
+        at: Date.now(),
+        worlds: [{ world: "page", heap: { total: sum("size"), used: sum("used"), physical: sum("physical"), malloced: Math.round(0.3 * MB), external: Math.round(0.6 * MB), limit: 4096 * MB, contexts: 1, detached: 0 },
+            code: { code: Math.round(held * 0.04 * MB), bytecode: Math.round(held * 0.03 * MB), sources: Math.round(1.1 * MB) }, spaces }],
+    };
+}
+
 function windowFile(pid) {
     const t = seconds();
     const photos = pid === logbook.photos;
@@ -211,20 +225,23 @@ function windowFile(pid) {
     const slow = photos ? 184.6 : work * 2.3;
     const frame = (n, ms, at) => ({ frame: n, at_s: at, work: ms, events: 1, input: 0.1, steps: 0.2, scripts: ms * 0.62, view: ms * 0.14, draw: ms * 0.17, present: ms * 0.06, drawn: true });
     const life = photos ? t - logbook.openedAt : t + 1900;
+    const opening = photos && life < 3;   // (the last two seconds still hold the three slow pictures of its opening)
+    const slowest = [frame(photos ? 9 : 1204, slow, photos ? 0.4 : 101.3), frame(photos ? 14 : 5210, slow * 0.45, photos ? 0.9 : 434.1), frame(photos ? 22 : 6033, slow * 0.3, photos ? 1.4 : 502.7)];
     const count = Math.round(life * rate);
     return {
         what: "froglight", pid, at: Date.now(), started: Date.now() - Math.round(life * 1000), window: { width, height, scale: 2 },
         frames: { presented: count, skipped: Math.round(count * 0.04) },
         interval: {
-            seconds: 2, presented, skipped: 2, over_16_7: photos && life < 8 ? 3 : 0, over_33: photos && life < 8 ? 1 : 0,
-            work_ms: { count: presented, p50: work, p90: work * 1.5, p99: work * 2.1, max: work * 2.3 },
-            gap_ms: { count: presented, p50: 1000 / rate, p90: 1080 / rate, p99: 1300 / rate, max: 1500 / rate },
+            seconds: 2, presented, skipped: 2, over_16_7: opening ? 3 : 0, over_33: opening ? 3 : 0,
+            work_ms: { count: presented, p50: work, p90: work * 1.5, p99: opening ? slow * 0.45 : work * 2.1, max: opening ? slow : work * 2.3 },
+            gap_ms: { count: presented, p50: 1000 / rate, p90: 1080 / rate, p99: opening ? 96 : 1300 / rate, max: opening ? 191 : 1500 / rate },
             stages_ms: { input: presented * 0.1, steps: presented * 0.2, scripts: presented * work * 0.55, view: presented * work * 0.16, draw: presented * work * 0.21, present: presented * work * 0.08 },
-            slowest: [frame(count - 31, work * 2.3, life - 0.6), frame(count - 12, work * 1.9, life - 0.2)],
+            slowest: opening ? slowest : [frame(count - 31, work * 2.3, life - 0.6), frame(count - 12, work * 1.9, life - 0.2)],
         },
-        slowest: [frame(photos ? 9 : 1204, slow, photos ? 0.4 : 101.3), frame(photos ? 14 : 5210, slow * 0.45, photos ? 0.9 : 434.1), frame(photos ? 22 : 6033, slow * 0.3, photos ? 1.4 : 502.7)],
-        gpu: { layer_targets: 3, layer_target_bytes: Math.round(width * height * 4 * 4 * 1.2), images: photos ? 24 : pid === 4131 ? 41 : 9, image_bytes: Math.round((photos ? 31 : pid === 4131 ? 18 : 4) * MB), glyph_faces: 4, glyphs: photos ? 96 : 388 },
+        slowest,
+        gpu: { layer_targets: 3, layer_target_bytes: Math.round(width * height * 4 * 4 * 1.2), images: photos ? 7 : pid === 4131 ? 41 : 9, image_bytes: Math.round((photos ? 31 : pid === 4131 ? 18 : 4) * MB), glyph_faces: 4, glyphs: photos ? 96 : 388 },
         process: { footprint: footprintOf(pid), resident: Math.round(footprintOf(pid) * 1.2) },
+        js: pageHeap(pid),
     };
 }
 
@@ -249,7 +266,10 @@ const answers = {
         return { ...p, started: started - 1900000, cpuNs: c.cpuNs, rss: Math.round(footprintOf(p.pid) * 1.25), threads: c.threads };
     }),
     environments: (text) => pidsIn(text).filter((pid) => running(pid) && pid >= 4000).map((pid) => ({ pid, name: "UNBOUND_ELECTRON_HEAP_STATS", value: STATS })),
-    footprints: (text) => pidsIn(text).filter(running).map((pid) => ({ pid, name: table().find((p) => p.pid === pid).name, categories: categoriesOf(pid) })),
+    footprints: (text) => {
+        logbook.seen = logbook.kept;
+        return pidsIn(text).filter(running).map((pid) => ({ pid, name: table().find((p) => p.pid === pid).name, categories: categoriesOf(pid) }));
+    },
     memory: (text) => {
         const [all, gpu = ""] = text.split(";");
         const measured = pidsIn(gpu);

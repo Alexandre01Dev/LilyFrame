@@ -30,7 +30,7 @@ void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1);ab=c;p=a0.xyz+a1.xyz*c.x+a
 gl_Position=View*vec4(p.xy,Turned>.5?2.*Level-p.z:p.z,1.);}`;
 
 export const FACES_F = HEAD + SHOW + SKY + FOG + SHADE + `in vec3 p;in vec2 ab;flat in vec3 N,along,down,tone;flat in vec4 spot,door,kind;flat in vec2 size;flat in uvec2 shadows;out vec4 o;
-uniform sampler2D Flat,Light,Mirror;uniform vec2 LightSize,Page,Res;uniform float Near,Left,Lamp,T,Pale;uniform vec3 MoonC,SkyC,Glow;uniform vec4 Ring[12];uniform vec3 Right,Down;
+uniform sampler2D Flat,Light,Mirror,Polish;uniform vec2 LightSize,Page,Res;uniform float Near,Left,Lamp,T,Pale,Level,Gloss;uniform vec3 MoonC,SkyC,Glow;uniform vec4 Ring[12];uniform vec3 Right,Down;
 // rings on the water, where someone steps
 vec2 slope(vec2 q){vec2 g=vec2(0.);for(int i=0;i<12;i++){float a=T-Ring[i].z;if(Ring[i].w<=0.||a<0.||a>7.)continue;vec2 d=(q-Ring[i].xy)/U;float r=length(d)+1e-4,l=r-a*2.1;g+=d/r*Ring[i].w*exp(-l*l*3.4)*exp(-a*.72)*sin(l*12.5)*smoothstep(0.,.12,r);}return g;}
 // the light inside a room, seen through its door: a floor, walls and a ceiling, and the eye finds which one it sees
@@ -44,18 +44,21 @@ vec3 v=p*Eye.w-Eye.xyz;v=normalize(v);float up=step(.5,N.z);
 vec2 at=ab*spot.zw;if(kind.x<.5)at=clamp(at,vec2(.5),spot.zw-.5);vec4 li=spot.z>0.?texture(Light,(spot.xy+at)/LightSize):vec4(0.,0.,0.,1.);
 float m=max(dot(N,Moon),0.);if(m>0.&&(shadows.x|shadows.y)!=0u)m*=shade(p+N*.4,shadows);
 // (a dark stone is polished: it takes some of the light that a pale one would)
-vec3 c=tone*(MoonC*m+SkyC*li.a+li.rgb*Lamp)+vec3(.050,.060,.058)*(li.rgb*Lamp+SkyC*li.a*.5*Near)*(1.-Pale)*smoothstep(.03,.012,max(tone.r,max(tone.g,tone.b)))*step(kind.x,1.5);
+vec3 l=li.rgb*Lamp;l/=1.+.55*max(l.r,max(l.g,l.b)); // (near a door a wall is bright, never brighter than its paint allows)
+vec3 c=tone*(MoonC*m+SkyC*li.a+l)+vec3(.030,.052,.062)*(l+SkyC*li.a*.5*Near)*(1.-Pale)*smoothstep(.03,.012,max(tone.r,max(tone.g,tone.b)))*step(kind.x,1.5);
 if(kind.y>0.){float e=1.-.22*smoothstep(.5,0.,min(min(ab.x,1.-ab.x),min(ab.y,1.-ab.y)*1.4));c=tone*mix(1.,kind.y*e,Near*(1.-up*.55));}
 if(door.z>0.){vec2 q=ab*size-door.xy,f=fwidth(ab*size);vec2 s=clamp(q/f+.5,0.,1.);s.x*=clamp((door.z-q.x)/f.x+.5,0.,1.);c=mix(c,room(clamp(q,vec2(0.),door.zw),v),s.x*s.y);}
 if(kind.x>.5&&kind.x<1.5){ // the ground: polished, laid in squares
 vec2 g=vec2(p.x-Left,p.y)/U,f=fwidth(g)+1e-5,l=abs(fract(g-.5)-.5);float w=.011,line=max(clamp((w-l.x)/f.x+.5,0.,1.)*min(1.,2.*w/f.x),clamp((w-l.y)/f.y+.5,0.,1.)*min(1.,2.*w/f.y));
-float s=pow(1.-max(-v.z,0.),5.),k=(.03+.62*s)*(1.-Pale*.55);vec2 uv=gl_FragCoord.xy/Res;vec3 r=vec3(0.);for(int i=0;i<7;i++){float y=(float(i)-3.)/3.;r+=textureLod(Mirror,uv+vec2(0.,y*.018),2.6).rgb*(1.-.25*y*y);}r/=6.12;
-c=mix(c,r,k*Near);c=mix(c,c*mix(.5,.86,Pale)+vec3(.003,.007,.008)*(1.-Pale),line*Near);}
+float s=pow(1.-max(-v.z,0.),5.),k=(.03+.62*s)*(1.-Pale*.55);vec2 uv=gl_FragCoord.xy/Res;
+// (the stone scatters what it mirrors: the foot of a block is sharp, its top is soft, and longer than it is wide)
+float up=textureLod(Polish,uv,3.).a*8.*U,far=Eye.w<1e-5?0.:up/(Eye.z/Eye.w+up),lod=log2(1.+Gloss*.03*far);vec3 r=vec3(0.);for(int i=0;i<9;i++){float y=(float(i)-4.)/4.;r+=textureLod(Polish,uv+vec2(0.,y*.05*far),lod).rgb*(1.-.45*y*y);}r/=7.3125;
+c=mix(c,r,k*Near);c*=1.-line*Near*mix(.42,.14,Pale);}
 if(kind.x>1.5){ // still water: from above its own dark, from near a mirror
 vec2 g=slope(p.xy),ahead=normalize(v.xy+1e-6);vec3 n=normalize(vec3(-g*.2,1.));float s=.02+.98*pow(1.-max(-dot(v,n),0.),5.);vec2 uv=gl_FragCoord.xy/Res+vec2(dot(g,Right.xy)*.016,dot(g,ahead)*.045);
 c=mix(tone,textureLod(Mirror,uv,0.).rgb,clamp(s,0.,1.))+Low*max(-dot(g,ahead),0.)*.2*(1.-Pale);}
 float past=Near<.004?1.:0.;bool page=p.x>=-past&&p.y>=-past&&p.x<=Page.x+past&&p.y<=Page.y+past; // (flat, one point more: the edge of the page may fall between two samples)
-c=mix(c,Low,fog(p));o=vec4(show(c)+grain(gl_FragCoord.xy)*(1.-Raw),1.);
+c=mix(c,Low,fog(p));o=vec4(show(c)+grain(gl_FragCoord.xy)*(1.-Raw),Raw>.5?clamp((p.z-Level)/(8.*U),0.,1.):1.);
 if(up>.5&&page&&Raw<.5){float k=smoothstep(.0,.42,Near);if(k<1.)o.rgb=mix(textureGrad(Flat,q0,qx,qy).rgb,o.rgb,k);}
 
 }`;
@@ -79,6 +82,39 @@ return h.y*(h.x*textureLod(Ink,l,0.).r+k.x*textureLod(Ink,vec2(r.x,l.y),0.).r)+k
 void main(){vec2 t=uv*InkSize,X=dFdx(t),Y=dFdy(t);float x=length(X),y=length(Y),m=max(x,y),n=min(x,y),a=texture(Ink,uv).r,looks=m<.7?1.:ink.w>1.?0.:6.;
 if(n<.8&&looks>0.){float s=0.;for(float i=0.;i<looks;i++)s+=clamp((near(t+(x>y?X:Y)*((i+.5)/looks-.5))-.5)/max(n*.62,.02)+.5,0.,1.);a=mix(s/looks,a,max(smoothstep(.45,.8,n),smoothstep(14.,26.,m)));}
 if(a<.004)discard;o=vec4(show(mix(ink.rgb,Low,fog(p))),1.)*a*Seen*min(ink.w,1.);}`;
+
+/** The title: one box for each line, and in it the letters, found by following the ray of each dot (sign.js). Only the far sides of the box are drawn: each dot once. */
+export const SIGN_V = `#version 300 es
+layout(location=0) in vec4 a0;layout(location=1) in vec4 a1;layout(location=2) in vec4 a2;layout(location=3) in vec4 a3;layout(location=4) in vec4 a4;uniform mat4 View;uniform float Turned,Level;uniform highp vec4 Eye;
+out vec3 p;flat out vec3 C,A,D,B,size;flat out float point;flat out vec4 spot;
+void main(){int f=gl_InstanceID%6,axis=f>>1;float e=float(f&1);vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1);vec3 q=axis==0?vec3(e,c):axis==1?vec3(c.x,e,c.y):vec3(c,e);p=a0.xyz+a1.xyz*q.x+a2.xyz*q.y+a3.xyz*q.z;
+size=vec3(length(a1.xyz),length(a2.xyz),length(a3.xyz));C=a0.xyz;A=a1.xyz/size.x;D=a2.xyz/size.y;B=a3.xyz/size.z;point=a0.w;spot=a4;
+vec3 h=Eye.xyz-C*Eye.w;float a=axis==0?dot(h,A):axis==1?dot(h,D):dot(h,B);bool near=e<.5?a<0.:a>size[axis]*Eye.w;gl_Position=near?vec4(9.,9.,9.,1.):View*vec4(p.xy,Turned>.5?2.*Level-p.z:p.z,1.);}`;
+export const SIGN_F = `#version 300 es
+precision highp float;precision highp sampler2D;in vec3 p;flat in vec3 C,A,D,B,size;flat in float point;flat in vec4 spot;out vec4 o;
+uniform sampler2D Edge;uniform vec2 EdgeSize;uniform mat4 View;uniform float Turned,Level,Dot;uniform vec3 Moon,MoonC,SkyC,Ink,Stone;
+` + SHOW + SKY + FOG + `// how far the nearest edge of a letter is, and which way is out of it
+float away(vec2 q){return textureLod(Edge,(spot.xy+q/size.xy*spot.zw)/EdgeSize,0.).r*point;}
+vec2 out_(vec2 q){float e=1.5*size.x/spot.z;vec2 g=vec2(away(q+vec2(e,0.))-away(q-vec2(e,0.)),away(q+vec2(0.,e))-away(q-vec2(0.,e)));return g/(length(g)+1e-6);}
+// a side: the moon, unless another letter stands before it, and the sky, less of it in the hollow of a letter
+vec3 side(vec2 q,float z,vec2 n){vec3 N=A*n.x+D*n.y,l=vec3(dot(Moon,A),dot(Moon,D),dot(Moon,B));float m=max(dot(N,Moon),0.),k=1.,s=.02*U,last=-.003*U,end=((l.z>0.?size.z:0.)-z)/l.z,v=length(l.xy);
+// (only what the ray comes nearer to can shade it; between two strides it may pass closer than at either end: how close is worked out from both)
+if(m>0.)for(int i=0;i<26&&s<end&&k>.004;i++){float e=away(q+l.xy*s);if(e<last){float y=e>0.?e*e/(2.*last):0.,d=y>0.?sqrt(e*e-y*y):e;k=min(k,smoothstep(-.02,.08,d/(max(s*v-y,0.)+.1*U)));}last=max(e,0.);s+=max(e*.7,.02*U)/v;}
+return Stone*(MoonC*m*k+SkyC*(.55+.45*N.z)*(.3+.7*clamp(away(q+n*.16*U)/(.16*U),0.,1.)));}
+// what one ray finds: its colour times how much of it a letter covers, that part, and the place
+vec4 look(vec3 p,float fine,out vec3 at){vec3 d=normalize(p*Eye.w-Eye.xyz),i=p-C,q=vec3(dot(i,A),dot(i,D),dot(i,B)),r=vec3(dot(d,A),dot(d,D),dot(d,B));r+=vec3(lessThan(abs(r),vec3(1e-6)))*2e-6;
+vec3 n=min(-q/r,(size-q)/r);float t=max(n.x,max(n.y,n.z));bool face=t==n.z;if(Eye.w>1e-5){float e=-length(p-Eye.xyz/Eye.w);if(e>t){t=e;face=false;}}
+vec3 h=p+d*t;q+=r*t;float w=(View*vec4(h.xy,Turned>.5?2.*Level-h.z:h.z,1.)).w*Dot*fine,v=length(r.xy),e=away(q.xy),full=0.,rest=0.;vec2 g=vec2(0.),c=q.xy;vec3 lit=vec3(0.);at=h;
+#define WIDE w*sqrt(1.+pow(dot(g,r.xy)/r.z,2.))
+if(face){g=out_(q.xy);full=clamp(.5-e/(WIDE),0.,1.);}
+if(full<1.&&v>1e-5){vec2 k=r.xy/v;float end=-t*v,s=0.,m=1e9;bool met=false;if(face&&e<.5*w){c+=g*(.5*w-e);e=.5*w;}
+for(int j=0;j<48;j++){if(e<.08*w){met=true;break;}m=min(m,e);if(s>=end)break;s=min(end,s+max(e*.96,.06*w));e=away(c+k*s);}
+g=out_(c+k*s);if(met)for(float j=.5;j<20.;j*=2.)m=min(m,away(c+k*min(end,s+j*w)));rest=clamp(.5-m/(s>=end-.5*w?WIDE:w),0.,1.);
+if(rest>0.){if(full<.5)at=h+d*(s/v);lit=side(c+k*s,q.z+r.z*s/v,g);}}
+vec3 x=(full>0.?(r.z>0.?Ink:Stone*(MoonC*max(dot(B,Moon),0.)+SkyC)):vec3(0.))*full+lit*(1.-full)*rest;float a=full+(1.-full)*rest;return vec4(mix(x,Low*a,fog(at)),a);}
+// (four rays for one dot: the edges between the sides are smooth too; one is enough in a mirror. The dot is as near as the nearest of them.)
+void main(){vec3 X=dFdx(p),Y=dFdy(p),at;vec4 all=vec4(0.),z,first=vec4(0.,0.,1.,1.);int n=Raw>.5?1:4;for(int i=0;i<n;i++){vec2 k=n<2?vec2(0.):vec2(i==0?-.125:i==1?.375:i==2?.125:-.375,i==0?-.375:i==1?-.125:i==2?.375:.125);vec4 c=look(p+X*k.x+Y*k.y,n<2?1.:.7,at);all+=c;z=View*vec4(at.xy,Turned>.5?2.*Level-at.z:at.z,1.);if(c.a>.02&&z.z*first.w<first.z*z.w)first=z;}
+if(all.a<.01)discard;o=vec4(show(all.rgb/all.a),1.)*all.a/float(n);gl_FragDepth=clamp(first.z/first.w*.5+.5,0.,1.);}`;
 
 /** The light of the lamps and of the sky, worked out once for every spot of every face: rays, and the exact light of a lit rectangle. */
 export const BAKE_V = HEAD + FACE + `uniform vec2 Size;out vec3 p;flat out vec3 N;flat out float own;

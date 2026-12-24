@@ -139,6 +139,11 @@ pub trait ContentMeasurer {
         None
     }
 
+    /// The tab stops of the lines a block container lays out; `None` without a font of its own.
+    fn stops(&self, _node: NodeId) -> Option<crate::text::Stops> {
+        None
+    }
+
     /// `strut`, its text `fit` times as large (`text-fit`).
     fn fitted_strut(&self, _node: NodeId, _fit: f64) -> Option<Strut> {
         None
@@ -283,7 +288,7 @@ impl FlexTree {
         Ok(())
     }
 
-    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints an outline or a transformation other
+    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints a transformation other
     /// than a translation).
     pub fn set_unbreakable(&mut self, node: NodeId) -> Result<(), FlexError> {
         let node = self

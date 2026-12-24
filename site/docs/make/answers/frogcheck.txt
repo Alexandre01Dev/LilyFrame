@@ -1,0 +1,12 @@
+$ frog check --dry-run main.flet
+# 2026-12-24 02:41, exit 1
+error FLET1771: The page 'index.html' has no element with the id 'timer' (9 id(s); nearest: time).
+  --> …/main.flet:26:10
+   |
+26 |     page.timer.setText(text);
+   |          ^^^^^
+  = help: 'index.html' has the id 'time': page.time.
+  = write: page.time.setText(text);
+
+error: Compilation failed: 1 error(s)
+help: Froglet's rules in one page: frog brief

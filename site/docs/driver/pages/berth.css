@@ -1,0 +1,28 @@
+/* A berth on a harbour chart: land in buff, shallow water in blue, what matters in magenta, as on a sea chart. The boat is drawn at its true length. */
+*{box-sizing:border-box}
+html{height:100%}
+body{margin:0;min-height:100%;display:flex;flex-direction:column;background:#F7F5EA;color:#23404A;font:400 17px/1.4 Fira,sans-serif}
+.chart{position:relative;flex:1;min-height:196px;overflow:hidden;background:#B9DEE6}
+.quay{position:absolute;left:0;top:0;bottom:0;width:7%;background:#EAD9A6;border-right:2px solid #23404A}
+.berth{position:absolute;left:7%;top:50%;width:69.750%;height:112px;margin-top:-64px}
+.berth::before,.berth::after{content:"";position:absolute;left:0;right:0;top:0;height:12px;border:2px solid #23404A;border-left:0;border-radius:0 5px 5px 0;background:#EAD9A6}
+.berth::after{top:auto;bottom:0}
+.scale{position:absolute;left:7%;top:50%;width:93%;margin-top:54px;height:30px;font:400 14px/1 JB,monospace}
+.scale i{position:absolute;top:4px;font-style:normal;transform:translateX(-100%);padding-right:5px;border-right:2px solid #23404A;height:14px}
+#hull{position:absolute;left:7%;top:50%;height:66px;margin-top:-41px;width:0;transition:width .3s}
+#hull svg{display:block;width:100%;height:100%}
+.depth{position:absolute;font:500 19px/1 News,serif;color:#4B8494}
+h1{position:absolute;left:10%;top:15px;margin:0;font:500 38px/1 News,serif;letter-spacing:-.02em;color:#A3246B}
+form{display:grid;grid-template-columns:.9fr 1.2fr auto;gap:5px 14px;align-items:end;padding:18px 30px 0}
+label{grid-row:1}
+input{grid-row:2;width:100%;min-width:0;height:48px;padding:0 13px;border:2px solid #23404A;border-radius:4px;background:#fff;color:#16323C;font:400 20px/1 Fira,sans-serif;outline:0}
+input:focus{border-color:#1D6F86;box-shadow:0 0 0 3px #9FD2DE}
+button{grid-row:2;height:48px;padding:0 24px;border:0;border-radius:4px;background:#23404A;color:#fff;font:500 18px/1 Fira,sans-serif;cursor:pointer}
+button:hover{background:#1D6F86}
+button:active{background:#A3246B}
+#answer{margin:0;padding:15px 30px 20px;min-height:70px;font:500 27px/1.3 News,serif;letter-spacing:-.012em}
+#answer.refused{color:#A3246B}
+@media(max-width:460px){
+body{font-size:14px}.chart{min-height:140px}h1{font-size:26px;top:9px}.berth{height:74px;margin-top:-34px}.scale{margin-top:47px;font-size:11px}.depth{font-size:15px}#hull{height:42px;margin-top:-18px}
+form{padding:10px 18px 0;gap:3px 8px;grid-template-columns:.75fr 1.25fr auto}input,button{height:42px;font-size:16px;padding:0 10px}button{padding:0 14px}#answer{padding:8px 18px 10px;min-height:44px;font-size:20px}
+}

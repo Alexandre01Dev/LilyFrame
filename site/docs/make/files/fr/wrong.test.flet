@@ -1,0 +1,17 @@
+test("trop de champs") {
+    page.locator("input").click();
+}
+
+test("une classe") {
+    expect(page.locator(".pot")).toBeVisible();
+}
+
+test("une vérification qui n’existe pas") {
+    expect(page.locator("#left")).toHaveClass("big");
+}
+
+test("une variable") {
+    const left = page.locator("#left");
+    expect(left).toHaveText("Il reste 33 bols");
+    expect(left).not.toContainText("30");
+}

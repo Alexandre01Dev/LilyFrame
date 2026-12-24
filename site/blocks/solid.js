@@ -62,7 +62,7 @@ export function build(plan, moon) {
   for (const p of pools) { edge([p.x, p.y, 0], [p.w, 0, 0]); edge([p.x + p.w, p.y, 0], [0, p.h, 0]); edge([p.x + p.w, p.y + p.h, 0], [-p.w, 0, 0]); edge([p.x, p.y + p.h, 0], [0, -p.h, 0]); }
   edge([0, plan.h, 0], [plan.w, 0, 0]); edge([0, 0, 0], [0, plan.h, 0]); edge([plan.w, 0, 0], [-plan.w, 0, 0]); edge([plan.w, plan.h, 0], [0, -plan.h, 0]);
   // ---- and the still water, all around, to the horizon
-  const far = 260 * u, sea = { kind: WATER, tint: linear(plan.light ? plan.paper : plan.water) }, inside = 0.02 * u;
+  const far = 260 * u, sea = { kind: WATER, tint: linear(plan.water) }, inside = 0.02 * u;
   for (const [x, y, w, h] of [[-far, -far, 2 * far + plan.w, far + inside], [-far, plan.h - inside, 2 * far + plan.w, far], [-far, 0, far + inside, plan.h], [plan.w - inside, 0, far, plan.h]]) face([x, y, level], [w, 0, 0], [0, h, 0], sea);
   const data = new Float32Array(faces.length * FACE), whole = new Uint32Array(data.buffer);
   faces.forEach((f, n) => { data.set(f.slice(0, 24), n * FACE); whole.set(f.slice(24).map((v) => v >>> 0), n * FACE + 24); });
@@ -74,7 +74,7 @@ export function letter(world, most, glow) {
   const { plan, u, blocks } = world, all = [];
   const top = (w) => (w.block ? (blocks.find((b) => b.e === w.block.e)?.high ?? 0) : 0) + 0.012 * u;
   for (const w of plan.words) {
-    const sharp = w.block?.title ? 3.4 : w.block ? (w.size < 40 ? 6 : 3) : 9; // (dots of the picture for one point: what one walks on is seen from very near)
+    const sharp = w.block?.title ? 2.5 : w.block ? (w.size < 40 ? 6 : 3) : 9; // (dots of the picture for one point: what one walks on is seen from very near, and a title rises before that)
     all.push({ w, sharp, corner: [w.x, w.y, top(w)], along: [w.w, 0, 0], down: [0, w.h, 0], colour: linear(w.colour.match(/[\d.]+/g).slice(0, 3).map((v) => v / 255)), sign: !!w.block?.title });
   }
   // ---- a room says its number and its name beside its door, in letters cut through the wall: the light inside shines in them
@@ -92,9 +92,9 @@ export function letter(world, most, glow) {
     if (number && f.tall > 1.9 * u) { const size = min(0.62 * u, (room - 2 * pad) / name.text.length / WIDE), up = foot + size * 1.32; cut(name.text, size, foot); cut(number.text, (g.size - up) / CAPITAL, up, from + pad - 0.03 * u); }
     else { const text = number ? `${number.text}\u2002${name.text}` : name.text; cut(text, min(0.46 * u, (room - 1.6 * pad) / text.length / WIDE), foot * 0.9); }
   }
-  const shelf = new Shelves(most, 6); let k = 1;
-  const lay = () => { Object.assign(shelf, { x: 6, y: 6, tall: 0 }); all.sort((a, b) => b.w.h * b.sharp - a.w.h * a.sharp).forEach((t) => { t.size = [ceil(t.w.w * t.sharp * k) + 2, ceil(t.w.h * t.sharp * k) + 2]; t.at = shelf.put(...t.size); }); return shelf.height; };
-  while (lay() > most || all.some((t) => t.size[0] > most - 12)) k *= 0.85;
+  const shelf = new Shelves(most, 14); let k = 1; // (wide gaps: seen small, a line must not read its neighbour)
+  const lay = () => { Object.assign(shelf, { x: 14, y: 14, tall: 0 }); all.sort((a, b) => b.w.h * b.sharp - a.w.h * a.sharp).forEach((t) => { t.size = [ceil(t.w.w * t.sharp * k) + 2, ceil(t.w.h * t.sharp * k) + 2]; t.at = shelf.put(...t.size); }); return shelf.height; };
+  while (lay() > most || all.some((t) => t.size[0] > most - 28)) k *= 0.85;
   const canvas = document.createElement('canvas'); canvas.width = most; canvas.height = min(most, 2 ** ceil(Math.log2(shelf.height)));
   const pen = canvas.getContext('2d');
   for (const t of all) { pen.setTransform(t.sharp * k, 0, 0, t.sharp * k, t.at[0] + 1 - t.w.x * t.sharp * k, t.at[1] + 1 - t.w.y * t.sharp * k); write(pen, t.w, '#fff'); t.uv = [(t.at[0] + 1) / canvas.width, (t.at[1] + 1) / canvas.height, (t.w.w * t.sharp * k) / canvas.width, (t.w.h * t.sharp * k) / canvas.height]; }

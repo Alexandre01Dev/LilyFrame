@@ -124,4 +124,13 @@ fn a_canvas_shows_its_own_pixels_beside_another_documents_canvas_of_the_same_id(
     drop(frame);
     assert_eq!(canvas_drawn(&mut page.view, &mut host), red);
     assert_eq!(host.canvas_textures(), 1, "the frame's canvas texture given back once its view went");
+
+    // A page that draws on a new canvas each time and takes the last one out: one texture, not one for each.
+    for id in 30..60 {
+        page.view.forget_canvas(if id == 30 { 20 } else { id - 1 });
+        page.view.set_canvas(id, Some(in_page), 2, 1, green.clone());
+        assert_eq!(canvas_drawn(&mut page.view, &mut host), green);
+    }
+    page.view.forget_canvas(7);
+    assert_eq!((host.canvas_textures(), page.view.canvases.len()), (1, 1), "the canvases taken out kept nothing");
 }

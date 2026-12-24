@@ -1,0 +1,27 @@
+test("selectOption") { page.getByRole("combobox").selectOption("Low"); }
+test("dragTo") { page.locator("#go").dragTo(page.locator("#twice")); }
+test("setInputFiles") { page.locator("#go").setInputFiles("a.txt"); }
+test("tap") { page.locator("#go").tap(); }
+test("innerText") { expect(page.locator("#says").innerText()).toBe("x"); }
+test("evaluate") { page.evaluate("1"); }
+test("route") { page.route("a", "b"); }
+test("reload") { page.reload(); }
+test("title") { expect(page).toHaveTitle("Names"); }
+test("url") { expect(page).toHaveURL("x"); }
+test("class") { expect(page.locator("#hidden")).toHaveClass("gone"); }
+test("attribute") { expect(page.locator("#go")).toHaveAttribute("type", "button"); }
+test("css") { expect(page.locator("#go")).toHaveCSS("color", "red"); }
+test("editable") { expect(page.locator("#who")).toBeEditable(); }
+test("empty") { expect(page.locator("#who")).toBeEmpty(); }
+test("alt") { page.getByAltText("Heron").click(); }
+test("byTitle") { page.getByTitle("x").click(); }
+test("strict") { page.getByRole("button", { name: "Call" }).click(); }
+test("wheel") { page.mouse.wheel(0, 100); }
+test("context") { context.newPage(); }
+test("log") { console.log("a"); }
+test("mouse down") { page.mouse.down(); }
+test("click right") { page.locator("#go").click({ button: "right" }); }
+test("element shot missing") { expect(page.locator("#go")).toHaveScreenshot("go.bmp"); }
+test("unknown key") { page.locator("#who").press("Hop"); }
+test("hidden click") { page.locator("#hidden").click(); }
+test("disabled click") { page.getByRole("button", { name: "Closed" }).click(); }

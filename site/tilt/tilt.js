@@ -29,10 +29,17 @@ const DEEP = { space: -9e4, sheet: -2, fall: 1, plate: 2, bar: 3, veil: 9e4, dar
 
 const PICTURE = 'img,video,canvas,svg,iframe,picture,object'
 const CONTROL = 'button,input,select,textarea,summary,a,[role=button],[role=tab],[role=switch],[role=radio],[role=slider],[role=spinbutton]'
+const DRAWN = 'input:is([type=range],[type=checkbox],[type=radio]),progress,meter' // (the browser draws them: their background is not seen)
 const LINES = 'p,li,dt,dd,blockquote,pre,figcaption,label,th,td', MUTE = /^(SCRIPT|STYLE|TEMPLATE|LINK|NOSCRIPT|TILT-.*)$/
 const PAPER = 'background-color background-image background-size background-position background-repeat background-origin'.split(' '), BARE = { 'background-color': 'transparent', 'background-image': 'none' }
 const FONT = ('font-family font-size font-weight font-style font-stretch font-feature-settings font-variant-numeric letter-spacing word-spacing line-height text-align text-indent '
   + 'text-transform text-wrap white-space padding-top padding-right padding-bottom padding-left box-sizing width height direction word-break overflow-wrap hyphens').split(' ')
+const KID = [...FONT, ...'display position top right bottom left margin-top margin-right margin-bottom margin-left vertical-align transform'.split(' ')]
+/** How an element inside a title looks: its slices are no longer where the page's rules find it. */
+function dress(c) {
+  if (c.tagName === 'BR') return null; const s = getComputedStyle(c)
+  return { ink: read(s.color), font: KID.map(p => `${p}:${s.getPropertyValue(p)}`).join(';') + ';background:none;box-shadow:none;animation:none;transition:none' + (c.getBoundingClientRect().width < 2 ? ';display:none' : c.matches(PICTURE) ? ';visibility:hidden' : '') }
+}
 
 // ---- Colours
 const COLOUR = /(?:rgba?|color|oklab|oklch|lab|lch)\([^)]+\)/g, known = new Map(); let dab = null
@@ -50,6 +57,8 @@ function paint(st, ground = [0, 0, 0], least = .3) {
   const all = (st.backgroundImage.match(COLOUR) || []).map(read).filter(c => c[3] > least)
   return all.length ? [0, 1, 2].map(i => all.reduce((s, c) => s + mix(ground[i], c[i], c[3]), 0) / all.length) : null
 }
+/** Does a picture fill its background? A small one that is not repeated is only an icon. */
+const covered = st => /url\(/.test(st.backgroundImage) && (/cover|contain|100%/.test(st.backgroundSize) || /(^|[ ,])(repeat|round|space)/.test(st.backgroundRepeat))
 /** What goes round a box and gives its sides their colour: a border, or a ring made of shadow (`0 0 0 7px`), which also makes the box larger. */
 function frameOf(st) {
   let ring = null; for (const [, c, px] of st.boxShadow.matchAll(/(\w+\([^)]+\)) 0px 0px 0px ([\d.]+)px(?! inset)/g)) if (+px > (ring?.out ?? 1.4) && read(c)[3] > .6) ring = { colour: read(c), out: +px }
@@ -100,13 +109,16 @@ export function tilt(root, options = {}) {
   let stale = 2, bars = false // since it was read: 1, something has changed; 2, the page was laid out again and the plan is worth nothing. And whether a bar has changed
 
   // ==== The survey: what stands on the page, how high, of what colour =================================================
+  const set = (...values) => values.some(v => v && v !== 'none' && v !== 'normal')
   const forms = (st, item) => st.position === 'fixed' || st.position === 'sticky' || (st.zIndex !== 'auto' && (st.position !== 'static' || item)) || +st.opacity < 1 || st.transform !== 'none'
-    || st.filter !== 'none' || (st.backdropFilter || 'none') !== 'none' || st.clipPath !== 'none' || st.isolation === 'isolate' || st.mixBlendMode !== 'normal'
+    || set(st.translate, st.rotate, st.scale, st.perspective, st.maskImage || st.webkitMaskImage, st.containerType) || st.transformStyle === 'preserve-3d' || st.filter !== 'none' || (st.backdropFilter || 'none') !== 'none' || st.clipPath !== 'none' || st.isolation === 'isolate' || st.mixBlendMode !== 'normal'
     || /transform|opacity|filter/.test(st.willChange) || /paint|layout|strict|content/.test(st.contain)
   const speaks = n => { for (const c of n.childNodes) if (c.nodeType === 3 && c.data.trim()) return true; return false }
   const LOOSE = CSS.supports('overflow-clip-margin', '1px')
   /** Does it stay in the window while the page scrolls: fixed, or sticky and now against its edge? */
   const sticks = (st, b) => st.position === 'fixed' || (st.position === 'sticky' && (abs(b.top - parseFloat(st.top)) < 1.5 || abs(here.h - b.bottom - parseFloat(st.bottom)) < 1.5))
+  /** Is it in the window, or not far from it? */
+  const near = t => { if (t.part.fixed) return true; const y = t.y + gone(t.pin); return y < here.y + here.h * 1.5 && y + t.h > here.y - here.h * .5 }
   /** How far such a thing, inside the page, has gone along the page since it was read (px). */
   const gone = pin => pin ? pin.moved + (pin.held ? here.y - pin.from : 0) : 0
 
@@ -116,13 +128,18 @@ export function tilt(root, options = {}) {
     if (draft) { for (const p of draft.parts) if (!p.fixed) { p.dx = scrollX; p.dy = scrollY } while (draft.todo.length && performance.now() < until) look(draft, ...draft.todo.pop()); if (!draft.todo.length) { plan = draft; draft = null } }
     if (plan && bars) again(); return !!plan
   }
-  const sizes = new ResizeObserver(list => { for (const e of list) for (const p of plan?.parts ?? []) if (p.node === e.target) p.tall = e.borderBoxSize?.[0].blockSize ?? p.tall })
+  let stirred = 0; const raised = new WeakMap(), grown = new Set(), sizes = new ResizeObserver(list => {
+    for (const e of list) {
+      const { inlineSize: w, blockSize: h } = e.borderBoxSize[0], t = raised.get(e.target); for (const p of plan?.parts ?? []) if (p.node === e.target) p.tall = h
+      if (built && (t?.up || t?.lost) && abs(w - t.size[0]) + abs(h - t.size[1]) > 3) { grown.add(t); stirred = performance.now(); wake() } // (its sides no longer fit)
+    }
+  })
   /** Reads the bars again, and only them. */
   function again() { bars = false; plan.nodes = null; for (const all of ['things', 'clips']) plan[all] = plan[all].filter(t => !t.part.bar); for (const p of plan.parts) if (p.bar) measure(plan, p); while (plan.todo.length) look(plan, ...plan.todo.pop()) }
   /** Begins a new reading. The parts are `root`, and all that is beside it up to the body. */
   function chart() {
     for (const s of [...document.styleSheets, ...document.adoptedStyleSheets]) tell(s)
-    stale = 0; bars = false; draft = { parts: [], apart: [], things: [], clips: [], pins: [], joints: [], todo: [], W: html.clientWidth, H: html.scrollHeight, paper: paint(getComputedStyle(body)) || paint(getComputedStyle(html)) || [255, 255, 255] }
+    stale = 0; bars = false; draft = { parts: [], apart: [], things: [], left: new Set(), clips: [], pins: [], joints: [], todo: [], W: html.clientWidth, H: html.scrollHeight, paper: paint(getComputedStyle(body)) || paint(getComputedStyle(html)) || [255, 255, 255] }
     for (let a = root; a !== body; a = a.parentElement) for (const node of a.parentElement.children) {
       if ((node !== root && node.contains(root)) || MUTE.test(node.tagName) || !node.getClientRects().length) continue
       if (node.dataset.depth === 'none') { if (getComputedStyle(node).translate === 'none') draft.apart.push(node); continue }
@@ -138,15 +155,17 @@ export function tilt(root, options = {}) {
     const z = !fixed ? 0 : colour || (scrollY > b.height && b.width > into.W * .6) ? clamp(into.W * .05, 18, BAR) : 8
     if (fixed) sizes.observe(node)
     Object.assign(part, { fixed, bar: fixed || st.position === 'sticky', tall: b.height, z, dx, dy, x: b.left + dx, y: b.top + dy, w: b.width, h: b.height, colour, layer: +st.zIndex || 1, tone: colour || into.paper, paper: !fixed && colour ? PAPER.map(p => `${p}:${st.getPropertyValue(p)}`).join(';') : '' })
-    const inner = new DOMMatrix().translate(part.x + node.clientLeft, part.y + node.clientTop), next = { part, stack: context(node, inner, z, part, []), floor: { ...part, w: fixed ? b.width : into.W, ground: true }, clip: null, tone: part.tone, item: /flex|grid/.test(st.display), inside: false, scrolls: false, pin: null }
+    const inner = new DOMMatrix().translate(part.x + node.clientLeft, part.y + node.clientTop), next = { part, stack: context(node, inner, z, part, []), floor: { ...part, w: fixed ? b.width : into.W, ground: true }, clip: null, tone: part.tone, item: /flex|grid/.test(st.display), inside: false, scrolls: /auto|scroll|hidden/.test(st.overflowX + st.overflowY), pin: null }
     cut(into, node, st, part, next, inner, true); part.stack = next.stack; later(into, node, next)
   }
   /** What an element hides of what is in it. A section is let loose while it turns; in a box that scrolls or cuts, things stand less high near its edge, and have their sides in it. */
   function cut(into, n, st, { x, y, w, h }, next, inner, whole, alone) {
     const openX = st.overflowX === 'visible', openY = st.overflowY === 'visible', open = openX || openY; if (openX && openY) return
-    const over = n.scrollHeight - n.clientHeight, more = !openY && over >= 40, { z, part, on, pin } = next.stack
-    if (LOOSE && whole && !n.scrollLeft && !n.scrollTop && n.scrollWidth - n.clientWidth < 40 && !(more && /auto|scroll/.test(st.overflowY)) && !parseFloat(st.borderTopLeftRadius)) {
-      into.clips.push({ n, part, y, h, give: open ? max(400, over + 60) : more ? 24 : 140, block: st.display === 'block' && !/clip/.test(st.overflowX + st.overflowY) })
+    const over = n.scrollHeight - n.clientHeight, more = !openY && over >= 40, { z, part, on, pin } = next.stack, hid = /hidden|auto|scroll/.test(st.overflowX + st.overflowY)
+    if (LOOSE && whole && !/inline/.test(st.display) && !n.scrollLeft && !n.scrollTop && n.scrollWidth - n.clientWidth < 40 && !(more && /auto|scroll/.test(st.overflowY)) && !parseFloat(st.borderTopLeftRadius)) {
+      // (`hidden` made it a block of its own, that may be smaller than what it holds, and where sticky things stay: `clip` does not)
+      const least = hid ? Object.fromEntries([['min-width', st.minWidth], ['min-height', st.minHeight]].filter(([, v]) => v === 'auto').map(([p]) => [p, '0'])) : {}
+      into.clips.push(next.loose = { n, part, y, h, hid, outer: next.loose, keep: false, styles: { overflow: 'clip', 'overflow-clip-margin': `${open ? max(400, over + 60) : more ? 24 : 140}px`, ...(hid && st.display === 'block' ? { display: 'flow-root' } : {}), ...least } })
       if (more) next.clip = { x, y, w, h, z: next.floor.z, give: 24 }; return // (something is really cut at its foot: only a little)
     }
     next.clip = { x: openX ? x - 1e6 : x, y: openY ? y - 1e6 : y, w: openX ? w + 2e6 : w, h: openY ? h + 2e6 : h, z: next.floor.z, give: 0 }
@@ -154,39 +173,58 @@ export function tilt(root, options = {}) {
   }
   const later = (into, n, at) => { for (let c = n.lastElementChild; c; c = c.previousElementSibling) into.todo.push([c, at]) } // (the last one first: they are taken from the end)
 
+  /** What fills a box from the inside, and gives it its colour. */
+  function cover(n, b, tone, cuts, deep = 3) {
+    for (const c of n.children) {
+      const r = c.getBoundingClientRect(), more = [b.left - r.left, b.top - r.top, r.right - b.right, r.bottom - b.bottom]; if (more.some(v => v < -1.5 || (v > 1.5 && !cuts))) continue
+      const st = getComputedStyle(c); if (st.transformStyle === 'preserve-3d') continue // (a scene stands by itself)
+      const got = c.matches(PICTURE) || paint(st, tone) ? c : deep && cover(c, b, tone, cuts, deep - 1); if (got) return got
+    }
+    return null
+  }
   /** Reads one element: what it is, how high it stands, and what its children stand on. */
   function look(into, n, at) {
     const want = n.dataset?.depth; if (want === 'none' || MUTE.test(n.tagName) || n.checkVisibility?.() === false) return // (a closed menu has a box, and is not drawn)
-    const st = getComputedStyle(n); if (st.display === 'none' || st.visibility === 'hidden' || +st.opacity === 0 || (n.getAttribute('aria-hidden') === 'true' && want === undefined)) return
+    const st = getComputedStyle(n); if (st.display === 'none' || +st.opacity === 0) return
+    const mute = st.visibility === 'hidden' || (n.getAttribute('aria-hidden') === 'true' && want === undefined) // (decoration, or not seen for now: it does not stand by itself, but goes with what it is laid on)
     const { part, stack, floor, clip } = at, k = stack.k, b = n.getBoundingClientRect(), x = b.left + part.dx, y = b.top + part.dy, w = b.width, h = b.height
     // what moves it by CSS: `translate`, `rotate` and `scale` (`pre`), then `transform`. What already stands in 3D is left as it is
     const own = st.transform === 'none' ? null : new DOMMatrix(st.transform), put = [st.translate, st.rotate, st.scale].map(v => v && v !== 'none' ? v : ''), moved = own || put.some(Boolean)
-    if (st.transformStyle === 'preserve-3d' || (own && !own.is2D) || / .* |[xyz]/.test(put[1])) return
+    const scene = st.transformStyle === 'preserve-3d'; if ((own && !own.is2D) || / .* |[xyz]/.test(put[1])) return into.left.add(n)
     const pre = put.some(Boolean) ? new DOMMatrix() : null, [sx, sy = sx] = put[2] ? put[2].split(' ').map(Number) : [1]
     if (pre) { const [tx = '0', ty = '0'] = put[0].split(' '), px = (v, size) => parseFloat(v || 0) * (/%$/.test(v) ? (size || 0) / 100 : 1); pre.translateSelf(px(tx, n.offsetWidth), px(ty, n.offsetHeight)).rotateSelf(parseFloat(put[1]) || 0).scaleSelf(sx, sy) }
     const M = pre ? own ? pre.multiply(own) : pre : own || new DOMMatrix(), a = moved ? hypot(M.a, M.b) || 1 : 1, turned = abs(M.b) > 1e-4 || abs(stack.m.b) > 1e-4
 
-    const placed = st.position === 'absolute' || st.position === 'fixed', colour = paint(st, at.tone, n.matches(CONTROL) ? .05 : .3)
+    const placed = st.position === 'absolute' || st.position === 'fixed', picture = n.matches(PICTURE), dyed = n.matches(DRAWN) && st.appearance !== 'none' ? null : paint(st, at.tone, n.matches(CONTROL) ? .05 : .3)
+    // (a box that has just the colour of what it stands on, and no edge, is not seen from the front: it is no box)
+    const bare = dyed && st.backgroundImage === 'none' && st.boxShadow === 'none' && !parseFloat(st.borderTopWidth) && hypot(...dyed.map((v, i) => v - at.tone[i])) < 4 ? null : dyed
+    // a layer that only holds a box as large as itself, or a box that shows nothing but what fills it, is that box: raised in its place, it has its sides under its neighbours, not over them
+    const cuts = !picture && (st.overflowX !== 'visible' || st.overflowY !== 'visible'), skin = !bare && !picture && w && h && (cuts || forms(st, at.item)) ? cover(n, b, at.tone, cuts) : null
+    if (scene && ((!skin && !bare) || n.getAnimations().length)) return into.left.add(n) // (a scene in 3D, flat for now, is one block with what fills it; opening, or with nothing that fills it, it is left as it is)
+    const face = skin ? getComputedStyle(skin) : st, shows = skin ?? n, colour = bare || (skin && paint(face, at.tone))
     const framed = !colour && ['Top', 'Right', 'Left'].every(s => parseFloat(st[`border${s}Width`]) > 0) && (read(st.borderTopColor) || [])[3] > .3
     const wide = w >= .95 * floor.w, full = wide && (floor.ground || h >= .92 * floor.h), faint = +st.opacity < .4 || /blur/.test(st.filter)
     // what it is
     let kind = ''
-    if (!w || !h || faint || st.display === 'inline' || st.display === 'contents' || +st.zIndex < 0) kind = ''
-    else if (n.matches(PICTURE)) kind = w < 36 || h < 36 || full ? '' : n.matches('svg,canvas') && !colour ? (at.inside ? '' : 'text') : 'picture' // (a drawing on nothing has no sides)
+    if (mute || !w || !h || faint || st.display === 'inline' || st.display === 'contents' || +st.zIndex < 0) kind = ''
+    else if (shows.matches(PICTURE)) kind = w < 36 || h < 36 || full ? '' : shows.matches('svg,canvas') && !colour ? (at.inside ? '' : 'text') : 'picture' // (a drawing on nothing has no sides)
     else if (colour || framed) kind = full ? '' : n.matches(CONTROL) || (h < 60 && speaks(n)) ? 'button' : 'window'
     else if (at.inside) kind = ''
     else if (/^H[1-6]$/.test(n.tagName)) kind = 'title'
     else if (n.matches(CONTROL) || speaks(n) || (n.matches(LINES) && !n.firstElementChild?.matches(CONTROL))) kind = 'text' // (a line that only holds a button is nothing)
-    // what sticks to the window inside the page has to be carried along; a fixed thing would even lose its place
-    const hangs = st.position === 'fixed' && !part.bar, pin = hangs || (st.position === 'sticky' && !part.bar && !at.scrolls) ? { n, page: y, moved: 0, from: 0, held: false, outer: at.pin } : at.pin
+    // what sticks to the window inside the page has to be carried along; a fixed thing would even lose its place (unless it already hangs from something of the page)
+    const hangs = st.position === 'fixed' && !part.bar && !at.holds, pin = hangs || (st.position === 'sticky' && !part.bar && !at.scrolls) ? { n, page: y, moved: 0, from: 0, held: false, outer: at.pin } : at.pin
+    if (st.position === 'sticky') for (let c = at.loose; c; c = c.outer) c.keep ||= c.hid
     if (pin !== at.pin) into.pins.push(pin); if (hangs && !kind && w && h) kind = full ? 'rider' : 'window'
     // what an animation of the page moves would leave its sides behind: it stands, and has none
     if (kind && st.animationName !== 'none' && n.getAnimations().some(a => a.effect?.getKeyframes().some(f => f.transform || f.translate || f.scale || f.rotate))) kind = 'text'
     // what is laid over a raised thing, without being in it, stands on it too
-    const below = placed ? stack.on.findLast(t => x + w * .5 > t.x && x + w * .5 < t.x + t.w && y + h * .5 > t.y && y + h * .5 < t.y + t.h) : null
-    if (!kind && below && ((st.outlineStyle !== 'none' && parseFloat(st.outlineWidth) > 0) || !floor.ground)) kind = 'rider'
+    const below = placed || at.item ? stack.on.findLast(t => x + w * .5 > t.x && x + w * .5 < t.x + t.w && y + h * .5 > t.y && y + h * .5 < t.y + t.h) : null
+    const within = below && x > below.x - 8 && y > below.y - 8 && x + w < below.x + below.w + 8 && y + h < below.y + below.h + 8
+    if (!kind && below && (within || (!mute && ((st.outlineStyle !== 'none' && parseFloat(st.outlineWidth) > 0) || !floor.ground)))) kind = 'rider'
+    if (mute && !kind) return
 
-    const next = { ...at, tone: colour || at.tone, item: /flex|grid/.test(st.display), scrolls: at.scrolls || /auto|scroll/.test(st.overflowX + st.overflowY), pin }, raised = kind || want !== undefined, cuts = st.overflowX !== 'visible' || st.overflowY !== 'visible'
+    const next = { ...at, tone: colour || at.tone, moves: at.moves || moved, holds: at.holds || moved || st.filter !== 'none' || (st.backdropFilter || 'none') !== 'none' || st.perspective !== 'none' || /transform|perspective|filter/.test(st.willChange) || /paint|layout|strict|content/.test(st.contain), item: /flex|grid/.test(st.display), scrolls: at.scrolls || /auto|scroll|hidden/.test(st.overflowX + st.overflowY), pin }, raised = kind || want !== undefined
     let laid = null, inner = null
     if (raised || cuts || forms(st, at.item)) {
       // where it was laid, without what moves it, in the px of its stacking context: its middle is the one point its own transforms cannot hide
@@ -208,24 +246,25 @@ export function tilt(root, options = {}) {
         }
       }
       const cut = trim ?? (/inset\(([^)]+)\)/.exec(st.clipPath)?.[1] || '0').split(' ').map(v => max(0, parseFloat(v))), [c0, c1 = c0, c2 = c0, c3 = c1] = cut
-      const frame = colour || framed ? frameOf(st) : null, out = frame?.out ?? 0, page = stack.m.transformPoint({ x: laid.ox, y: laid.oy }), corner = stack.m.transformPoint(laid)
+      const rim = cuts ? st : face, frame = colour || framed ? frameOf(face) : null, out = frame?.out ?? 0, page = stack.m.transformPoint({ x: laid.ox, y: laid.oy }), corner = stack.m.transformPoint(laid)
       const t = {
-        n, kind, part, stack, pin, hangs: hangs && [corner.x - part.stack.x, corner.y - part.stack.y, laid.w, laid.h], from: 0, foot, z: foot + up, base: floor.z, x, y, w, h, solid: !!colour || kind === 'picture', glass: !!colour && !/url\(/.test(st.backgroundImage) && !(st.backgroundColor + st.backgroundImage).match(COLOUR).some(c => read(c)[3] > .98),
+        n, at, kind, part, stack, pin, hangs: hangs && [corner.x - part.stack.x, corner.y - part.stack.y, laid.w, laid.h], from: 0, foot, z: foot + up, base: floor.z, x, y, w, h, solid: !!colour || kind === 'picture', glass: !!colour && !covered(face) && !(face.backgroundColor + face.backgroundImage).match(COLOUR).some(c => read(c)[3] > .98),
         ox: page.x, oy: page.y, lx: laid.ox, ly: laid.oy, pre, was: moved ? M : null, put, scale: [sx, sy], // the middle of its own transforms, on the page and in its context
         box: { // what its sides are built on: the ring round it with it, and without what is cut off
           x: laid.x + c3 - out, y: laid.y + c0 - out, w: laid.w - c1 - c3 + 2 * out, h: laid.h - c0 - c2 + 2 * out,
-          r: [st.borderTopLeftRadius, st.borderTopRightRadius, st.borderBottomRightRadius, st.borderBottomLeftRadius].map((v, i) => { const r = trim?.[i] || trim?.[(i + 3) % 4] ? 0 : parseFloat(v) * (/%$/.test(v) ? laid.w / 100 : 1) || 0; return min(r && r + out, laid.w / 2 + out, laid.h / 2 + out) }),
+          r: [rim.borderTopLeftRadius, rim.borderTopRightRadius, rim.borderBottomRightRadius, rim.borderBottomLeftRadius].map((v, i) => { const r = trim?.[i] || trim?.[(i + 3) % 4] ? 0 : parseFloat(v) * (/%$/.test(v) ? laid.w / 100 : 1) || 0; return min(r && r + out, laid.w / 2 + out, laid.h / 2 + out) }),
         },
         trim: trim && `inset(${trim.map(v => v ? n2(v / a) + 'px' : '-60px').join(' ')})`,
-        placed: st.position !== 'static' || at.item, front: +st.zIndex >= 1 || +st.zIndex < 0, eases: /all|translate|scale/.test(st.transitionProperty) && /[1-9]/.test(st.transitionDuration),
-        colour: n.dataset?.side ? n.dataset.side.match(/\w\w/g).map(v => parseInt(v, 16)) : frame?.colour || colour || (kind === 'picture' ? [70, 96, 104] : null),
-        ink: read(st.color), tone: at.tone, font: kind === 'title' ? FONT.map(p => `${p}:${st.getPropertyValue(p)}`).join(';') : '',
+        placed: st.position !== 'static' || at.item, front: +st.zIndex >= 1 || +st.zIndex < 0, step: below && !(+st.zIndex >= 1) ? below.step + 1 : 0, eases: /all|translate|scale/.test(st.transitionProperty) && /[1-9]/.test(st.transitionDuration),
+        page: shows.tagName === 'IFRAME', colour: shows.dataset?.side ? shows.dataset.side.match(/\w\w/g).map(v => parseInt(v, 16)) : frame?.colour || colour || (kind === 'picture' ? [70, 96, 104] : null),
+        ink: read(st.color), tone: at.tone, font: kind === 'title' ? FONT.map(p => `${p}:${st.getPropertyValue(p)}`).join(';') : '', kids: kind === 'title' && n.firstElementChild ? [...n.querySelectorAll('*')].map(dress) : null,
+        moves: at.moves || moved, size: [laid.w, laid.h], scene,
       }
       into.things.push(t); stack.on.push(t)
       next.floor = { x, y, w, h, z: t.z }; next.stack = context(n, inner, t.z, part, [], pin); next.inside = at.inside || words || kind === 'button'
     } else if (forms(st, at.item)) next.stack = context(n, inner, stack.z, part, [], pin)
     if (cuts) cut(into, n, st, { x, y, w, h }, next, inner, !kind, st.position === 'static' ? { position: 'relative', isolation: 'isolate' } : { isolation: 'isolate' })
-    if (!n.matches(PICTURE)) later(into, n, next)
+    if (!picture && !scene && !mute) later(into, n, next)
   }
 
   // ==== What is built: only what is in view, and only while it turns ==================================================
@@ -246,26 +285,34 @@ export function tilt(root, options = {}) {
     })
     return all
   }
-  /** The same letters again, in one colour: a slice of their thickness. */
-  function letters(t, style) { const e = make('ink', t.font + ';' + style); e.append(...t.n.cloneNode(true).childNodes); for (const c of e.querySelectorAll('*')) { c.removeAttribute('id'); c.style.color = 'inherit' } return e }
-  /** Where the sides and the shadows of a stacking context live: under its raised things. */
+  /** The same letters again, one slice of their thickness. `tint`: the colour of this slice, for letters of a colour. */
+  function letters(t, style, tint) {
+    const e = make('ink', `${t.font};${style};color:${tint(t.ink)}`); e.append(...t.n.cloneNode(true).childNodes)
+    if (t.kids) e.querySelectorAll('*').forEach((c, i) => { const kid = t.kids[i]; c.removeAttribute('id'); if (kid) c.style.cssText = `${kid.font};color:${tint(kid.ink)}` }); return e
+  }
+  /** Where the sides and the shadows of a stacking context live: under its raised things. What stands on one of them, without being in it, has its own a step above. */
   function under(s, tone) {
     if (s.under) return s.under
     s.dusk = light(tone) < 64 ? .72 : .36; if (s.alone) built.undo.push(wear(s.node, s.alone))
-    s.under = shell('under', 'width:0;height:0;min-width:0;min-height:0;margin:0;padding:0;border:0;z-index:0;opacity:1;transform:none;translate:none;animation:none;transition:none'); s.shade = make('shade', 'width:0;height:0'); s.under.append(s.shade); s.node.append(s.under); built.stacks.push(s); return s.under
+    s.under = shell('under', 'width:0;height:0;min-width:0;min-height:0;margin:0;padding:0;border:0;z-index:' + (s.step ?? 0) + ';opacity:1;transform:none;translate:none;animation:none;transition:none'); s.shade = make('shade', 'width:0;height:0'); s.under.append(s.shade); s.node.append(s.under); built.stacks.push(s); return s.under
   }
 
   /** Pushed by the scroll, the page is seen for a moment and from nearly in front: fewer things stand, with fewer sides. */
   const brief = () => on('scroll') && !asked && !arrival, limit = () => round((brief() ? 56 : 150) * share)
   const place = () => { here.x = scrollX; here.y = scrollY } // (the event of the last scroll may still be on its way)
-  function build() {
+  function build(sure = false) {
     place(); for (const p of plan.parts) if (p.bar) { const b = p.node.getBoundingClientRect(); if (abs(b.top + (p.fixed ? 0 : here.y) - p.y) + abs(b.height - p.h) > 1) bars = true } if (bars) again()
     for (const p of plan.pins) { const b = p.n.getBoundingClientRect(); p.moved = b.top + here.y - p.page; p.from = here.y; p.held = sticks(getComputedStyle(p.n), b) }
+    // a script may have moved a box, or made it larger, without a word to anyone: then the page is read again
+    if (!sure && plan.things.some(t => {
+      if (t.moves || !t.solid || !t.colour || !near(t)) return false; const b = t.n.getBoundingClientRect(), at = t.part.fixed ? { x: 0, y: 0 } : here
+      return abs(b.left + at.x - t.x) + abs(b.top + at.y - t.y - gone(t.pin)) + abs(b.width - t.w) + abs(b.height - t.h) > 3
+    })) { stale = max(stale, 1); draft = null; survey(); return build(true) }
     const { W, H, paper } = plan, dark = light(paper) < 64; eye = clamp(1.67 * max(W, here.h), 1400, 3000); night ??= pond()
     built = { undo: [], stacks: [], things: new Set(), queue: [], near: null, whole: false, fresh: true }
     built.space = shell('space', `position:fixed;inset:0;z-index:-2;overflow:hidden;background:#02070a;transform:translateZ(${DEEP.space}px)`); built.space.append(night)
     built.sheet = shell('sheet', `width:${W}px;height:${H}px;z-index:-1;transform-origin:0 0;transform-style:preserve-3d;will-change:transform;background:${css(paper)};box-shadow:0 0 0 1px ${dark ? '#8FD0D859' : '#ffffffd9'}`)
-    built.sheet.append(...boards({ x: 0, y: 0, w: W, h: H, r: [0, 0, 0, 0] }, 0, SHEET, dark ? WET : paper))
+    edge()
     const R = ceil(hypot(W, here.h) / 2) + 20; built.veil = shell('veil', `position:fixed;left:${round(W / 2 - R)}px;top:${round(here.h / 2 - R)}px;width:${2 * R}px;height:${2 * R}px;z-index:2147483000;`
       + 'background:linear-gradient(90deg,#02080b,#02080bcc 11%,#02080b75 24%,#02080b30 37%,#02080b0b 47%,#02080b00 55%);opacity:0;will-change:transform,opacity')
     // a turned page is larger than itself: the body cuts it, so the window's scroll keeps its length
@@ -278,7 +325,32 @@ export function tilt(root, options = {}) {
       // what a part is painted with goes on the sheet: it would hide what hangs over it from the part before
       if (p.paper) { built.sheet.append(make('floor', `left:${n2(p.x)}px;top:${n2(p.y)}px;width:${n2(p.w)}px;height:${n2(p.h)}px;transform:translateZ(.3px);${p.paper}`)); built.undo.push(wear(p.node, BARE)) }
     }
-    gather()
+    gather(); lend(true)
+  }
+  /** The sheet, as long as the page, and its four sides. */
+  function edge() {
+    const { W, H, paper } = plan; for (const e of built.edge ?? []) e.remove(); built.sheet.style.height = H + 'px'
+    built.sheet.prepend(...built.edge = boards({ x: 0, y: 0, w: W, h: H, r: [0, 0, 0, 0] }, 0, SHEET, light(paper) < 64 ? WET : paper))
+  }
+  /** Boxes that have another size, and what is in them, are read again and raised again: they, and nothing else. */
+  function renew(list) {
+    for (const p of plan.parts) if (!p.fixed) { p.dx = scrollX; p.dy = scrollY } plan.nodes = null; built.near = null
+    for (const t of list) {
+      if (t.pin || !(t.lost || plan.things.includes(t))) continue; const { on } = t.stack, i = on.indexOf(t), after = i < 0 ? [t] : on.splice(i), inside = new Set(plan.things.filter(o => t.n.contains(o.n)))
+      for (const o of inside) if (o.up) lower(o); plan.things = plan.things.filter(o => !inside.has(o))
+      if (t.n.isConnected) look(plan, t.n, t.at); while (plan.todo.length) look(plan, ...plan.todo.pop()); on.push(...after.slice(1)) // (in its place among its neighbours)
+      if (!plan.things.some(o => o.n === t.n)) { t.lost = true; t.size = [t.n.offsetWidth, t.n.offsetHeight]; raised.set(t.n, t); sizes.observe(t.n); built.undo.push(() => sizes.unobserve(t.n)) } // (between two states it may show nothing: it is still watched)
+    }
+  }
+  /** The page was laid out again under what stands: a part of it came later, a font. What has not moved stays; what has moved lies down until the page is read again. True when nothing had to. */
+  function keep() {
+    let all = true; built.old = true; lie(); if (html.scrollHeight !== plan.H) { plan.H = html.scrollHeight; edge() }
+    for (const p of plan.parts) if (!p.fixed) { const b = p.node.getBoundingClientRect(); p.x = b.left + here.x; p.y = b.top + here.y }
+    for (const t of built.things) {
+      if (t.moves || t.pin) continue; const b = t.n.getBoundingClientRect(), at = t.part.fixed ? { x: 0, y: 0 } : here
+      if (abs(b.left + at.x - t.x) + abs(b.top + at.y - t.y) + abs(b.width - t.w) + abs(b.height - t.h) > 2.5) { t.off = true; lower(t); all = false }
+    }
+    return all
   }
   /** A fixed bar is a plate of glass: it has edges, a little light on it, and its shadow falls on the page far below. */
   function glaze(p) {
@@ -297,51 +369,59 @@ export function tilt(root, options = {}) {
   /** What comes in view is queued, the largest first; what is far from it is taken down. */
   function gather() {
     const { y, h } = here, top = y - h * .5, bottom = y + h * 1.5, quick = brief(); if (built.near !== null && abs(built.near - y) < h * .16) return; built.near = y
-    const above = t => t.y + gone(t.pin)
-    for (const t of built.things) if (!t.part.fixed && (above(t) > bottom + h * .5 || above(t) + t.h < top - h * .5)) lower(t)
-    if (!tight) for (const c of plan.clips) if (!c.off && (c.part.fixed || (c.y < bottom && c.y + c.h > top))) {
-      c.off = true; const back = wear(c.n, { overflow: 'clip', 'overflow-clip-margin': c.give + 'px', ...(c.block ? { display: 'flow-root' } : {}) }); built.undo.push(() => { c.off = false; back() })
+    for (const t of built.things) if (!t.part.fixed) { const at = t.y + gone(t.pin); if (at > bottom + h * .5 || at + t.h < top - h * .5) lower(t) }
+    if (!tight) for (const c of plan.clips) if (!c.off && !c.keep && (c.part.fixed || (c.y < bottom && c.y + c.h > top))) {
+      c.off = true; const back = wear(c.n, c.styles); built.undo.push(() => { c.off = false; back() })
     }
-    built.queue = plan.things.filter(t => !t.up && t.n.isConnected && (t.part.fixed || (above(t) < bottom && above(t) + t.h > top)) && !(quick && t.kind === 'text' && t.foot === t.stack.z)) // (in a push, words alone do not show that they stand)
+    built.queue = plan.things.filter(t => !t.up && !t.off && t.n.isConnected && near(t) && !(quick && t.kind === 'text' && t.foot === t.stack.z)) // (in a push, words alone do not show that they stand)
       .sort((a, b) => b.w * b.h - a.w * a.h).slice(0, max(0, limit() - built.things.size))
   }
   /** Raises the queued things, for so many milliseconds: the browser has to paint them too. Once all have stood, they may be seen. */
   function work(ms) { const until = performance.now() + ms; while (built.queue.length && performance.now() < until) raise(built.queue.shift()); built.whole ||= !built.queue.length }
   function raise(t) {
     const { stack: s, kind, box } = t, { x, y, w, h, r } = box, K = s.k, foot = (t.foot - s.z) / K, up = (t.z - t.foot) / K, back = [], quick = brief(), at = (px, py, pz) => `transform:translate3d(${n2(px)}px,${n2(py)}px,${n2(pz)}px)`
-    back.push(wear(t.n, { translate: t.put[0] || 'none', scale: '1', 'will-change': 'transform', ...(t.eases ? { transition: 'none' } : {}), ...(t.trim ? { 'clip-path': t.trim } : {}), ...(t.placed ? {} : { position: 'relative' }), ...(t.front ? {} : { 'z-index': '1' }),
+    back.push(wear(t.n, { translate: t.put[0] || 'none', scale: '1', 'will-change': 'transform', ...(t.eases ? { transition: 'none' } : {}), ...(t.trim ? { 'clip-path': t.trim } : {}), ...(t.placed ? {} : { position: 'relative' }), ...(t.front ? {} : { 'z-index': String(1 + t.step) }),
       ...(t.hangs ? { left: n2(t.hangs[0]) + 'px', top: n2(t.hangs[1] + gone(t.pin)) + 'px', right: 'auto', bottom: 'auto', width: n2(t.hangs[2]) + 'px', height: n2(t.hangs[3]) + 'px', margin: '0', 'box-sizing': 'border-box' } : {}) })); t.from = here.y
-    t.up = { back, goes: null }; built.things.add(t); if (kind === 'text' || kind === 'rider' || !(kind === 'title' || (t.solid && t.colour))) return
-    let sides = under(s, t.tone), shade = s.shade; const add = (to, e) => { to.append(e); back.push(() => e.remove()); return e }
+    const made = []; t.up = { back, goes: null, made }; built.things.add(t); if (kind === 'text' || kind === 'rider' || !(kind === 'title' || (t.solid && t.colour))) return
+    if (kind !== 'title') { raised.set(t.n, t); sizes.observe(t.n); back.push(() => { if (!t.part.bar || t.n !== t.part.node) sizes.unobserve(t.n) }) }
+    let layer = s; for (let i = 1; i <= t.step; i++) layer = layer.over ??= { ...s, under: null, shade: null, over: null, step: i }
+    let sides = under(layer, t.tone), shade = layer.shade; const add = (to, e) => { to.append(e); made.push(e); back.push(() => e.remove()); return e }
     if (t.was || t.pin?.n === t.n) { // it has transforms of its own, that a script may change while the page is turned, or it sticks to the window: what is built for it goes with it
       const group = () => make('group', 'width:0;height:0;transform-style:preserve-3d'); t.up.goes = { sides: sides = add(sides, group()), shade: shade = add(shade, group()), own: null, by: 0 }
     }
     const by = light(t.tone) > 128 // (it stands on a light ground)
     const reach = quick ? 460 * max(1, amount()) : 1e4, slip = (max(abs(t.x + t.w / 2 - plan.W / 2) + t.w / 2, 500) + min(reach, 800)) * (t.z - t.foot) / eye // how far the eye may go, and its face slide from its foot
     if (kind === 'title') {
-      const m = clamp(ceil(slip / 1.1), 3, quick ? 6 : 10), edge = blend(t.ink, sideOf(t.tone), by ? .3 : .64) // (the sides of the letters take the colour of the ground)
-      add(shade, letters(t, `color:transparent;text-shadow:0 0 ${n2(up)}px #000,0 0 ${n2(up * .4)}px #000;${at(x + up * .3, y + up * .7, 0)}`))
-      for (let i = 0; i < m; i++) { const c = css(edge, mix(by ? .8 : .42, .95, (i / (m - 1)) ** 1.3)); add(sides, letters(t, `color:${c};text-shadow:0 0 1px ${c};${at(x, y, foot + up * i / m)}`)) }
+      const m = clamp(ceil(slip / 1.1), 3, quick ? 6 : 10), wall = sideOf(t.tone) // (the sides of the letters take the colour of the ground)
+      add(shade, letters(t, `text-shadow:0 0 ${n2(up)}px #000,0 0 ${n2(up * .4)}px #000;${at(x + up * .3, y + up * .7, 0)}`, () => 'transparent'))
+      for (let i = 0; i < m; i++) { const lit = mix(by ? .8 : .42, .95, (i / (m - 1)) ** 1.3); add(sides, letters(t, `text-shadow:0 0 1px currentColor;${at(x, y, foot + up * i / m)}`, ink => css(blend(ink, wall, by ? .3 : .64), lit))) }
       return
     }
     const side = sideOf(t.colour), size = `width:${n2(w)}px;height:${n2(h)}px;border-radius:${r.map(v => n2(v) + 'px').join(' ')}`, away = h + up * 4 // (a box hides the shadow behind it: it is set apart, and only its shadow falls here)
     add(shade, make('cast', `${size};box-shadow:0 ${n2(away)}px ${n2(up * .45)}px #000${t.glass ? 4 : 8},${n2(up * .2)}px ${n2(away + up * .5)}px ${n2(up * 1.6)}px #000${t.glass ? 5 : 'c'};${at(x + up * .12, y + up * .3 - away, 0)}`))
-    if (t.n.tagName === 'IFRAME') add(sides, make('slice', `${size};background:${css(t.colour)};${at(x, y, foot + up - .3)}`)) // (a frame may not have painted yet what the turn brings into view)
+    if (t.page) add(sides, make('slice', `${size};background:${css(t.colour)};${at(x, y, foot + up - .3)}`)) // (a frame may not have painted yet what the turn brings into view)
     if (t.w * t.h > (quick ? 26000 : 6000)) for (const e of boards(box, foot + up, up, side, t.was ? undefined : [(plan.W / 2 - reach - s.x) / K, (plan.W / 2 + reach - s.x) / K], by)) add(sides, e)
     else for (let i = 0, m = clamp(ceil(slip / 1.8), 2, 7); i < m; i++) { // a small one is a pile of slices, the last one in the light
       const c = i === m - 1 ? css(glint(side), .86) : css(side, day(mix(.42, .8, i / m), by)); add(sides, make('slice', `${size};${t.glass ? 'box-shadow:inset 0 0 0 1.4px ' : 'background:'}${c};${at(x, y, foot + up * i / m)}`)) // (one sees through glass: only its rim)
     }
   }
   function lower(t) { for (const off of t.up.back) off(); t.up = null; built.things.delete(t) }
+  /** What the page hides while it is turned takes its sides and its shadow with it: they fade as it fades, and are taken off once it is not seen. */
+  function fade(n) {
+    const a = n.getAnimations().find(a => a.transitionProperty === 'opacity'), opacity = a?.effect.getKeyframes().at(-1)?.opacity; if (opacity === undefined) return
+    const { duration, delay, easing } = a.effect.getTiming(); for (const t of built.things) if (n.contains(t.n)) for (const e of t.up.made) e.animate({ opacity }, { duration, delay, easing, fill: 'forwards' })
+  }
+  const SEEN = { checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true }
+  function hide(where) { for (const t of built.things) if (where.contains(t.n) && t.n.checkVisibility?.(SEEN) === false) { t.off = true; lower(t) } }
   function clear() {
-    if (!built) return; for (const t of built.things) lower(t); for (const s of built.stacks) { s.under.remove(); s.under = s.shade = null }
+    if (!built) return; lend(false); for (const t of built.things) lower(t); for (const s of built.stacks) { s.under.remove(); s.under = s.shade = null }
     for (const p of plan.parts) { p.plate?.remove(); p.fall?.remove(); p.plate = p.fall = p.sheen = null }
     for (const back of built.undo.reverse()) back(); for (const e of [built.space, built.sheet, built.veil]) e?.remove(); built = null
   }
 
   // ==== A picture of it: a few numbers, nothing read ==================================================================
   function draw() {
-    const { rx, ry, rz, s, spread } = now, vw = plan.W, vh = here.h, X = rx * RAD, Y = ry * RAD, Z = rz * RAD
+    lies = false; const { rx, ry, rz, s, spread } = now, vw = plan.W, vh = here.h, X = rx * RAD, Y = ry * RAD, Z = rz * RAD
     // where the eye is, seen from the page: its foot on the sheet, from the middle of the window, and its distance
     let a = 0, b = 0, c = eye / s; [b, c] = [c * sin(X), c * cos(X)]; [a, c] = [-c * sin(Y), c * cos(Y)]; [a, b] = [a * cos(Z) + b * sin(Z), b * cos(Z) - a * sin(Z)]
     const E = c / max(spread, 1e-4) // (all heights made smaller, or the eye as much farther: the same picture)
@@ -387,17 +467,32 @@ export function tilt(root, options = {}) {
   }
 
   // ==== The canvases of the page keep their last picture while it turns: their frames wait, or come more slowly =======
-  let waiting = null, due = 0
+  let waiting = null, due = 0, theirs = null
   function hold(on) {
     if (options.hold === false || on === !!waiting) return
-    if (on) { let n = 0; waiting = new Map(); window.requestAnimationFrame = f => { waiting.set(--n, f); return n }; window.cancelAnimationFrame = i => i < 0 ? waiting?.delete(i) : noFrame(i) }
-    else { const all = [...waiting.values()]; waiting = null; window.requestAnimationFrame = nextFrame; window.cancelAnimationFrame = noFrame; for (const f of all) nextFrame(f) }
+    if (on) { let n = 0; waiting = new Map(); const [, stop] = theirs = [window.requestAnimationFrame, window.cancelAnimationFrame]; window.requestAnimationFrame = f => { waiting.set(--n, f); return n }; window.cancelAnimationFrame = i => i < 0 ? waiting?.delete(i) : stop.call(window, i) }
+    else { const all = [...waiting.values()]; waiting = null; [window.requestAnimationFrame, window.cancelAnimationFrame] = theirs; for (const f of all) window.requestAnimationFrame(f) }
   }
   function breathe(t) { if (!waiting?.size || t < due) return; const from = performance.now(), all = [...waiting.values()]; waiting.clear(); for (const f of all) try { f(t) } catch (e) { setTimeout(() => { throw e }) } due = t + (performance.now() - from > 5 ? 500 : 40) }
 
+  // ==== The page's own scripts may measure it meanwhile, and keep the sizes they find: they must find it as it lies ======
+  const MEASURES = [[Element, 'getBoundingClientRect'], [Element, 'getClientRects'], [Range, 'getBoundingClientRect'], [Range, 'getClientRects'], [Element, 'scrollIntoView'], [HTMLElement, 'focus']]
+  let lent = null, lies = false
+  function lend(on) {
+    if (options.hold === false || on === !!lent) return
+    if (on) lent = MEASURES.map(([kind, name]) => { const own = kind.prototype[name]; kind.prototype[name] = function (...with_) { lie(); return own.apply(this, with_) }; return () => { kind.prototype[name] = own } })
+    else { for (const back of lent) back(); lent = null }
+  }
+  /** Flat, until this task is over: the browser paints nothing before, so nobody sees it. */
+  function lie() {
+    if (lies || !built) return; lies = true; queueMicrotask(() => { if (lies && built) draw(); lies = false })
+    for (const p of plan.parts) p.node.style.setProperty('transform', 'none', 'important')
+    for (const t of built.things) { t.n.style.setProperty('scale', t.put[2] || 'none', 'important'); t.n.style.setProperty('translate', t.put[0] || 'none', 'important') }
+  }
+
   // ==== The movement ==================================================================================================
   const FLAT = { rx: 0, ry: 0, rz: 0, s: 1, spread: 0 }, REST = { rx: 0, ry: 0, rz: 0, s: 0, spread: 0 }
-  let now = { ...FLAT }, goal = { ...FLAT }, pace = { ...REST }, stiff = 10, id = 0, last = 0, flatSince = 0, share = 1, frames = 0, began = 0, cost = 0, worst = 0, before = 0, anew = 0, lull = 200 // (what its frames cost: on the whole, the worst, and the worst before it moves)
+  let now = { ...FLAT }, goal = { ...FLAT }, pace = { ...REST }, stiff = 10, id = 0, last = 0, flatSince = 0, share = 1, frames = 0, began = 0, cost = 0, worst = 0, before = 0, soon = 0, anew = 0, lull = 200 // (what its frames cost: on the whole, the worst, and the worst before it moves)
   /** A spring that does not bounce, solved exactly: the same at any frame rate. */
   const spring = dt => { for (const k in now) { const d = now[k] - goal[k], e = exp(-stiff * dt), v = pace[k] + stiff * d; now[k] = goal[k] + (d + v * dt) * e; pace[k] = (pace[k] - stiff * v * dt) * e } }
   const lying = () => abs(now.rx) + abs(now.ry) + abs(now.rz) < .03 && abs(1 - now.s) < 4e-4 && now.spread < .006
@@ -408,7 +503,10 @@ export function tilt(root, options = {}) {
     const flat = !going && lying(); if (!flat) flatSince = t; else if (!built || t - flatSince > (on('scroll') ? 160 : 40)) return end()
     try {
       if (built) built.fresh = false
-      if (built && stale > 1 && !brief() && t > anew) { anew = t + (lull = min(lull * 2, 4000)); clear(); survey(); build(); work(60) } // (the page was laid out again under it: built anew, in one go, and less and less often)
+      if (built && grown.size && stale < 2 && t - stirred > 120) { built.old = true; if (!arrival && !brief()) renew([...grown]); grown.clear() } // (once they have settled)
+      if (built && stale > 1 && t > soon) { // (the page was laid out again under it: built anew only when that shows and there is time for it, in one go, and less and less often)
+        soon = t + 90; grown.clear(); if (keep() || arrival || brief()) stale = 1; else if (t > anew) { anew = t + (lull = min(lull * 2, 4000)); clear(); survey(); build(); work(60) }
+      }
       if (built && bars) { bars = false; for (const p of plan.parts) if (p.fixed) polish(p) }
       if (!built) { if ((plan && stale < 2) || survey(arrival && !slow ? 3.3 : 1e9)) build() } else { gather(); work(slow ? 12 : 1.3) } // (the arrival reads the page behind the night, a little a frame)
       if (built) { hold(!flat); if (!flat && (arrival || !on('scroll'))) breathe(t); draw() } watch.takeRecords() // (these changes are ours)
@@ -419,7 +517,7 @@ export function tilt(root, options = {}) {
   function end() {
     if (id) noFrame(id); if (frames > 12) { const mean = (last - began) / frames; share = clamp(share * (mean > 34 ? .8 : mean < 20 ? 1.3 : 1), .6, 1) } // a slow machine stands fewer things
     id = frames = way = speed = 0; lull = 200; arrival = grip = asked = null; cursor(''); dark?.remove(); dark = null; now = { ...FLAT }; goal = { ...FLAT }; pace = { ...REST }
-    if (built) { clear(); stale ||= 1 } watch.takeRecords(); hold(false); prepare() // (the page has lived meanwhile: it is read again, in idle moments)
+    if (built) { stale = max(stale, built.old ? 2 : 1); clear() } watch.takeRecords(); hold(false); prepare() // (the page has lived meanwhile: it is read again, in idle moments)
   }
 
   // ==== The three ways ================================================================================================
@@ -473,17 +571,17 @@ export function tilt(root, options = {}) {
   const cursor = v => { if (html.style.cursor === v) return; html.style.cursor = v; if (!html.getAttribute('style')) html.removeAttribute('style') }
   /** Nothing there but the sheet? */
   const empty = e => {
-    if (e.target.closest?.(CONTROL + ',[data-depth=none]')) return false; if (built) return true; if (!plan || stale > 1) survey()
-    plan.nodes ??= new Set(plan.things.map(t => t.n)); for (let n = e.target; n; n = n.parentElement) if (plan.nodes.has(n)) return false; return true
+    if (!e.target.isConnected || e.target.closest?.(CONTROL + ',[data-depth=none]')) return false; if (built) return true; if (!plan || stale > 1) survey()
+    plan.nodes ??= new Set(plan.things.map(t => t.n)); for (let n = e.target; n; n = n.parentElement) if (plan.nodes.has(n) || plan.left.has(n)) return false; return true
   }
   const hear = (type, f, o) => addEventListener(type, f, o)
   const aim = e => { const v = e.clientX / here.w * 2 - 1; if (abs(v) > .12) side = clamp(sign(v) * (.45 + .55 * abs(v)), -1, 1) }
   hear('pointerdown', e => { aim(e); if (arrival) arrival.rate = 3; if (on('hand') && e.altKey && !e.button && e.pointerType !== 'touch' && !e.target.closest?.('[data-depth=none]')) { e.stopPropagation(); grab(e.clientX, e.clientY, e.pointerId, 1) } }, true)
   hear('pointerdown', e => { if (on('hand') && !grip && !e.button && !e.ctrlKey && e.pointerType !== 'touch' && !e.defaultPrevented && empty(e)) grab(e.clientX, e.clientY, e.pointerId, still.matches ? 0 : 1) })
   hear('mousedown', e => { if (grip) e.preventDefault() }, true)
-  hear('pointermove', e => {
-    aim(e); if (grip?.by === e.pointerId) pull(e.clientX, e.clientY); else if (on('hand') && !grip && e.pointerType === 'mouse' && !built) cursor(empty(e) ? 'grab' : '')
-  }, { passive: true })
+  hear('pointermove', e => { aim(e); if (on('hand') && !grip && e.pointerType === 'mouse' && !built) cursor(empty(e) ? 'grab' : '') }, { passive: true })
+  hear('pointermove', e => { if (grip?.by !== e.pointerId) return; pull(e.clientX, e.clientY); if (grip.far >= 4) e.stopPropagation() }, true) // (the hand holds the page: what is on it does not follow the pointer)
+  hear('mousemove', e => { if (grip?.far >= 4) e.stopPropagation() }, true)
   for (const type of ['pointerup', 'pointercancel']) hear(type, e => { if (grip?.by === e.pointerId) release() }, true)
   hear('click', e => { if (dragged) { e.preventDefault(); e.stopPropagation(); dragged = false } else if (built && e.target.closest?.('a[href*="#"]')) end() }, true) // (a link to a place of the page finds it flat)
   hear('dragstart', e => { if (grip) e.preventDefault() }, true)
@@ -528,16 +626,23 @@ export function tilt(root, options = {}) {
   function prepare(ms = 250) { if (planned || (!on('scroll') && !on('hand'))) return; planned = true; setTimeout(() => idle(ready, { timeout: 1500 }), ms) }
   function ready() { planned = false; if (built || arrival || document.hidden) return; survey(3); if (draft) { planned = true; idle(ready, { timeout: 500 }) } else { night ??= pond(); if (stale) prepare(1000) } }
   const old = how => { stale = max(stale, how); prepare() }, changed = m => m.type === 'attributes' || [...m.addedNodes, ...m.removedNodes].some(n => n.nodeType === 1), inBar = n => plan?.parts.some(p => p.bar && p.node.contains(n))
-  const watch = new MutationObserver(list => { const real = list.filter(changed); if (!real.length) return; if (real.every(m => inBar(m.target))) { bars = true; prepare() } else old(1) })
+  const watch = new MutationObserver(list => { const real = list.filter(changed); if (!real.length) return; if (real.every(m => inBar(m.target))) { bars = true; prepare() } else { old(1); if (built) for (const n of new Set(real.map(m => m.target))) hide(n) } })
   watch.observe(body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'open', 'data-depth', 'data-side'] }); document.fonts.addEventListener?.('loadingdone', () => old(2))
   let size = 0; new ResizeObserver(() => {
     const s = root.offsetWidth + root.offsetHeight / 1e5, was = size; size = s; if (!was || s === was || (built?.fresh && tight)) return
     if (built?.fresh) tight = true; old(2) // (it has just been built: that is what moved the page)
   }).observe(root)
   // what a transition of the page has moved was read on its way (and a bar has its new colour only at the end)
-  hear('transitionend', e => { if (inBar(e.target)) { bars = true; prepare() } else if (/transform|translate|scale|rotate|opacity|width|height|margin|padding|top|left|gap|flex|grid/.test(e.propertyName)) old(1) }, true)
+  hear('transitionend', e => { if (built && /opacity|visibility/.test(e.propertyName)) hide(e.target); if (inBar(e.target)) { bars = true; prepare() } else if (/transform|translate|scale|rotate|opacity|width|height|margin|padding|top|left|gap|flex|grid/.test(e.propertyName)) old(1) }, true)
   hear('animationend', () => old(1), true)
-  hear('resize', () => { here.w = innerWidth; here.h = innerHeight; if (plan?.W !== html.clientWidth) { end(); night = null; old(2) } })
+  hear('transitionrun', e => {
+    if (!built) return; const t = raised.get(e.target); if (e.propertyName === 'opacity') fade(e.target)
+    if (t?.up && t.scene && /transform|rotate|scale|translate/.test(e.propertyName)) { t.off = true; lower(t) } // (a scene that opens is on its own again)
+  }, true)
+  hear('resize', () => {
+    here.w = innerWidth; here.h = innerHeight; if (plan?.W === html.clientWidth) return
+    if (!arrival || built) end(); night = null; old(2) // (a phone finds its width while the page loads: the arrival is still to come)
+  })
   document.addEventListener('visibilitychange', () => { if (document.hidden && !arrival) end() }); hear('beforeprint', end); hear('pagehide', end)
 
   const api = {
@@ -552,7 +657,7 @@ export function tilt(root, options = {}) {
     /** Turns to a pose and stays there: degrees, degrees, and how far things stand out (1: as high as they are; left out, what the strength says). */
     turn(rx, ry, spread = relief(), more = {}) {
       const { at, ...pose } = more; if (arrival) end(); place(); asked = { rx, ry, rz: 0, s: far(hypot(rx, ry)), spread, ...pose }; if (!at) wake()
-      else { now = { ...asked }; if (!built) { survey(); build() } else gather(); hold(true); work(1e3); draw() } return api // (at once, for a picture)
+      else { now = { ...asked }; if (!built) { stale = 2; survey(); build() } else gather(); hold(true); work(1e3); draw() } return api // (at once, for a picture)
     },
     rest() { asked = grip = null; if (built) wake(); return api },
     /** For a panel or a test. */

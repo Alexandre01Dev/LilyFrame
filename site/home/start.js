@@ -1,21 +1,22 @@
 // The first page: one writes it on the left, it opens on the right, in its window, on the water.
 const T = {
   en: { title: 'Start with a page.', text: 'One HTML file is enough. Change this one: the window follows.', file: 'hello.html', back: 'Put the text back', about: 'The file hello.html', learn: 'Learn', reference: 'See the reference', hello: 'Hello', say: 'Say hello', thanks: 'Thank you!' },
-  fr: { title: 'Commencez par une page.', text: 'Un seul fichier HTML suffit. Changez celui-ci : la fenêtre suit.', file: 'bonjour.html', back: 'Remettre le texte', about: 'Le fichier bonjour.html', learn: 'Apprendre', reference: 'Voir la référence', hello: 'Bonjour', say: 'Dites bonjour', thanks: 'Merci !' },
+  fr: { title: 'Commencez par une page.', text: 'Un seul fichier HTML suffit. Changez celui-ci : la fenêtre suit.', file: 'bonjour.html', back: 'Remettre le texte', about: 'Le fichier bonjour.html', learn: 'Apprendre', reference: 'Voir la référence', hello: 'Bonjour', say: 'Dites bonjour', thanks: 'Merci !' },
 }
 const first = t => `<style>
-  body { background: #F78BB6; color: #3B0B22 }
+  body { background: #F78BB6 }
   h1 { font-size: 58px }
 </style>
 
 <h1>${t.hello}</h1>
-<button onclick="this.textContent = '${t.thanks}'">
+<button
+  onclick="this.innerText = '${t.thanks}'">
   ${t.say}
 </button>
 `
 const safe = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;'), WORDS = /(<!--[\s\S]*?-->)|(<\/?[a-zA-Z][\w-]*|\/?>)|("[^"\n]*"|'[^'\n]*')|(#[0-9a-fA-F]{3,8}\b|\b\d[\d.]*(?:px|em|rem|%|s)?\b)|([\w-]+)(?=\s*[:=])/g
 const colour = s => { let r = '', i = 0; for (const m of s.matchAll(WORDS)) { r += safe(s.slice(i, m.index)) + `<span class="${m[1] ? 'c' : m[2] ? 'm' : m[3] ? 't' : m[4] ? 'n' : 'f'}">${safe(m[0])}</span>`; i = m.index + m[0].length } return r + safe(s.slice(i)) + '\n' }
-const BASE = '<!doctype html><meta charset="utf-8"><style>html{height:100%}body{margin:0;min-height:100%;box-sizing:border-box;padding:26px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;font:18px/1.4 system-ui,sans-serif;background:#fff;color:#111}h1{margin:0 0 18px;letter-spacing:-.03em;line-height:1.05}button{font:600 18px system-ui;padding:12px 20px;border:0;border-radius:12px;background:#3B0B22;color:#fff;cursor:pointer}button:focus-visible{outline:3px solid #FFCF5C}</style>'
+const BASE = '<!doctype html><meta charset="utf-8"><style>html{height:100%}body{margin:0;min-height:100%;box-sizing:border-box;padding:26px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;font:18px/1.4 system-ui,sans-serif;background:#fff;color:#2B0918}h1{margin:0 0 18px;letter-spacing:-.03em;line-height:1.05}button{font:600 18px system-ui;padding:12px 20px;border:0;border-radius:12px;background:#3B0B22;color:#fff;cursor:pointer}button:focus-visible{outline:3px solid #FFCF5C}</style>'
 // the reflection is the same page, upside down: it gets the same clicks
 const LINK = `<script>addEventListener('click',e=>{const a=[...document.querySelectorAll('*')].indexOf(e.target);if(e.isTrusted)parent.postMessage({click:a},'*')});addEventListener('message',e=>{if(e.source===parent&&e.data&&e.data.click>=0){const n=document.querySelectorAll('*')[e.data.click];n&&n.click&&n.click()}})<\/script>`
 

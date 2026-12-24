@@ -1,0 +1,83 @@
+// The picture of the game: raw WebGL 2, no library. Each picture is drawn twice, first upside down for the water, then as it is.
+import * as code from './shaders.js'
+const { sin, cos, tan, min, max, round, floor, PI } = Math
+
+/** Matrices by columns: a times b, then a few that place things. */
+const times = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]; return o }
+export const place = ([x, y, z], turn = 0, size = 1, lean = 0, roll = 0) => { const [s, c, sl, cl, sr, cr] = [sin(turn), cos(turn), sin(lean), cos(lean), sin(roll), cos(roll)]; const Y = [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1], X = [1, 0, 0, 0, 0, cl, sl, 0, 0, -sl, cl, 0, 0, 0, 0, 1], Z = [cr, sr, 0, 0, -sr, cr, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], m = times(times(Y, X), Z); for (let i = 0; i < 12; i++) m[i] *= size; m[12] = x; m[13] = y; m[14] = z; return m }
+const ONE = place([0, 0, 0]), FIELD = 60 * PI / 180
+
+export class Picture {
+  constructor(canvas, world) {
+    const g = this.g = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'high-performance' }); if (!g) throw Error('no WebGL 2')
+    Object.assign(this, { canvas, world, fine: 1, slow: 0, w: 0, h: 0 }); this.start()
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lost = true }); canvas.addEventListener('webglcontextrestored', () => { this.lost = false; this.w = 0; this.start(); this.size(...this.asked) })
+  }
+  /** A program for the card. All are asked for first, then waited for, so that the card can prepare them side by side. */
+  program(v, f) {
+    const { g } = this, p = g.createProgram(); for (const [type, text] of [[g.VERTEX_SHADER, v], [g.FRAGMENT_SHADER, f]]) { const s = g.createShader(type); g.shaderSource(s, text); g.compileShader(s); g.attachShader(p, s) }
+    g.linkProgram(p); return { p, u: {} }
+  }
+  /** True once every program is there; before that nothing is drawn, and nothing waits. */
+  ready() {
+    if (this.set) return true; const { g } = this, all = [this.solid, this.sky, this.water, this.glow], later = g.getExtension('KHR_parallel_shader_compile'); if (later && !all.every(({ p }) => g.getProgramParameter(p, later.COMPLETION_STATUS_KHR))) return false
+    for (const { p, u } of all) this.names(p, u); return this.set = true
+  }
+  names(p, u) {
+    const { g } = this; if (!g.getProgramParameter(p, g.LINK_STATUS)) throw Error(g.getAttachedShaders(p).map((s) => g.getShaderInfoLog(s)).join('\n') + g.getProgramInfoLog(p))
+    for (let i = 0; i < g.getProgramParameter(p, g.ACTIVE_UNIFORMS); i++) { const { name } = g.getActiveUniform(p, i); u[name.replace('[0]', '')] = g.getUniformLocation(p, name) }
+  }
+  start() {
+    const { g, world } = this; this.set = false
+    this.solid = this.program(code.SOLID_V, code.SOLID_F); this.sky = this.program(code.SKY_V, code.SKY_F); this.water = this.program(code.WATER_V, code.WATER_F); this.glow = this.program(code.GLOW_V, code.GLOW_F)
+    this.none = g.createVertexArray(); this.vao = g.createVertexArray(); g.bindVertexArray(this.vao); this.corners = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, this.corners); g.bufferData(g.ARRAY_BUFFER, world.mesh.data, g.STATIC_DRAW); g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, g.createBuffer()); g.bufferData(g.ELEMENT_ARRAY_BUFFER, world.mesh.index, g.STATIC_DRAW)
+    for (const [n, count, type, at] of [[0, 3, g.FLOAT, 0], [1, 4, g.UNSIGNED_BYTE, 12], [2, 4, g.UNSIGNED_BYTE, 16], [3, 4, g.UNSIGNED_BYTE, 20], [4, 4, g.UNSIGNED_BYTE, 24], [5, 2, g.FLOAT, 28]]) { g.enableVertexAttribArray(n); g.vertexAttribPointer(n, count, type, type !== g.FLOAT, 36, at) }
+    this.flames = g.createVertexArray(); g.bindVertexArray(this.flames); this.flameData = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, this.flameData); g.bufferData(g.ARRAY_BUFFER, 32 * 32, g.DYNAMIC_DRAW); for (const n of [0, 1]) { g.enableVertexAttribArray(n); g.vertexAttribPointer(n, 4, g.FLOAT, false, 32, n * 16); g.vertexAttribDivisor(n, 1) } g.bindVertexArray(null)
+    // (How high the ground is, one dot for a square metre: the water is thin over what is just under it.)
+    this.ground = g.createTexture(); g.bindTexture(g.TEXTURE_2D, this.ground); this.soundings()
+    for (const [k, v] of [[g.TEXTURE_MIN_FILTER, g.LINEAR], [g.TEXTURE_MAG_FILTER, g.LINEAR], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, k, v)
+    this.mirror = g.createTexture(); this.frame = g.createFramebuffer(); this.depth = g.createRenderbuffer()
+  }
+  /** Tells the water how high the ground is now. */
+  soundings() { const { g, world } = this, b = new Uint8Array(world.wide * world.long); world.top.forEach((v, i) => { b[i] = min(255, max(0, round((v + 2) / 5 * 255))) }); g.bindTexture(g.TEXTURE_2D, this.ground); g.pixelStorei(g.UNPACK_ALIGNMENT, 1); g.texImage2D(g.TEXTURE_2D, 0, g.R8, world.wide, world.long, 0, g.RED, g.UNSIGNED_BYTE, b); g.pixelStorei(g.UNPACK_ALIGNMENT, 4) }
+  /** The light of the lamps, when it is ready: it comes a little after the first picture. */
+  relight() { const { g, world } = this; g.bindBuffer(g.ARRAY_BUFFER, this.corners); g.bufferData(g.ARRAY_BUFFER, world.mesh.data, g.STATIC_DRAW) }
+
+  size(width, height, dpr) {
+    this.asked = [width, height, dpr]; const { g, canvas } = this, w = max(2, round(width * dpr * this.fine)), h = max(2, round(height * dpr * this.fine)); if (this.w === w && this.h === h) return
+    this.w = canvas.width = w; this.h = canvas.height = h; const mw = this.mw = max(2, round(w * 0.5)), mh = this.mh = max(2, round(h * 0.5)), levels = floor(Math.log2(max(mw, mh))) + 1
+    g.deleteTexture(this.mirror); this.mirror = g.createTexture(); g.bindTexture(g.TEXTURE_2D, this.mirror); g.texStorage2D(g.TEXTURE_2D, levels, g.RGBA8, mw, mh); for (const [k, v] of [[g.TEXTURE_MIN_FILTER, g.LINEAR_MIPMAP_LINEAR], [g.TEXTURE_MAG_FILTER, g.LINEAR], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, k, v)
+    g.bindRenderbuffer(g.RENDERBUFFER, this.depth); g.renderbufferStorage(g.RENDERBUFFER, g.DEPTH_COMPONENT24, mw, mh); g.bindFramebuffer(g.FRAMEBUFFER, this.frame); g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, this.mirror, 0); g.framebufferRenderbuffer(g.FRAMEBUFFER, g.DEPTH_ATTACHMENT, g.RENDERBUFFER, this.depth); g.bindFramebuffer(g.FRAMEBUFFER, null)
+  }
+
+  /** One picture of `s`, the state of the game (see play.js). */
+  draw(s) {
+    if (this.lost || !this.w || !this.ready()) return false; const { g, world, w, h } = this, { eye, turn, nod } = s
+    const near = 0.06, far = 320, f = 1 / max(tan(FIELD / 2), min(0.95, tan(0.62) * h / w)), [st, ct, sn, cn] = [sin(turn), cos(turn), sin(nod), cos(nod)]
+    const right = [ct, 0, st], ahead = [st * cn, sn, -ct * cn], up = [-st * sn, cn, ct * sn], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    const view = new Float32Array([right[0], up[0], -ahead[0], 0, right[1], up[1], -ahead[1], 0, right[2], up[2], -ahead[2], 0, -dot(right, eye), -dot(up, eye), dot(ahead, eye), 1]), lens = new Float32Array([f * h / w, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]), VP = times(lens, view), ray = new Float32Array([...right.map((v) => v * w / h / f), ...up.map((v) => v / f), ...ahead])
+    this.view = { right, up, ahead, VP }
+    const lamps = new Float32Array(20), wisps = new Float32Array(12), bows = new Float32Array(20); world.lamps.forEach((l, i) => lamps.set([...l.light, s.lamps[i]], i * 4)); s.wisps.slice(0, 3).forEach((v, i) => wisps.set([v.x, v.y, v.z, v.power], i * 4)); s.boats.forEach((v, i) => { if (v.power > 0) bows.set([v.x - sin(v.turn) * 1.5, v.y + 0.7, v.z - cos(v.turn) * 1.5, v.power], i * 4) })
+    const hand = [eye[0] + right[0] * 0.42 + ahead[0] * 0.7, eye[1] - 0.35, eye[2] + right[2] * 0.42 + ahead[2] * 0.7]
+    // ---- the flames, for the soft light around them
+    const flames = []; world.lamps.forEach((l, i) => { if (s.lamps[i] > 0.01) flames.push(...l.light, 1.5, 1, 0.52, 0.16, 0.62 * s.lamps[i]) }); for (const v of s.wisps) if (v.power > 0.01) flames.push(v.x, v.y, v.z, 0.95, 0.3, 0.75, 0.95, 0.55 * v.power); for (const v of s.boats) if (v.power > 0.01) flames.push(v.x - sin(v.turn) * 1.5, v.y + 0.55, v.z - cos(v.turn) * 1.5, 0.6, 1, 0.52, 0.16, 0.6 * v.power)
+    if (flames.length) { g.bindBuffer(g.ARRAY_BUFFER, this.flameData); g.bufferSubData(g.ARRAY_BUFFER, 0, new Float32Array(flames.slice(0, 256))) }
+
+    const pass = (turned) => {
+      const { p, u } = this.solid; g.useProgram(p); g.uniformMatrix4fv(u.VP, false, VP); g.uniform1f(u.Tide, s.tide); g.uniform1f(u.Turned, turned); g.uniform1f(u.T, s.time); g.uniform3fv(u.Eye, eye); g.uniform3fv(u.Hand, hand); g.uniform1f(u.Power, s.glow); g.uniform1f(u.Mist, 0.0105); g.uniform4fv(u.Lamp, lamps); g.uniform4fv(u.Wisp, wisps); g.uniform4fv(u.Bow, bows)
+      g.enable(g.DEPTH_TEST); g.depthMask(true); g.disable(g.BLEND); g.enable(g.CULL_FACE); g.frontFace(turned ? g.CW : g.CCW); g.bindVertexArray(this.vao)
+      const part = (name, m) => { const [from, count] = world.parts[name]; g.uniformMatrix4fv(u.M, false, m); g.drawElements(g.TRIANGLES, count, g.UNSIGNED_INT, from * 4) }; part('ground', ONE)
+      for (const v of s.boats) if (v.out) part('boat-' + v.who, place([v.x, v.y, v.z], v.turn, 1, v.lean, v.roll)); for (const v of s.wisps) if (v.power > 0.02) part('wisp', place([v.x, v.y, v.z], v.turn, 0.6 + 0.4 * v.power))
+      for (const v of s.finds) if (!v.taken) part(v.kind, place([v.x, v.y, v.z], s.time * 0.8 + v.x, v.kind === 'net' ? 0.75 : 1)); for (const v of s.decks) part('deck', place([v.x, v.y, v.z], v.turn))
+      g.disable(g.CULL_FACE); g.useProgram(this.sky.p); g.uniformMatrix3fv(this.sky.u.Ray, false, ray); g.uniform1f(this.sky.u.Turned, turned); g.depthFunc(g.LEQUAL); g.bindVertexArray(this.none); g.drawArrays(g.TRIANGLES, 0, 3)
+    }, glows = (turned) => { if (!flames.length) return; const { p, u } = this.glow; g.useProgram(p); g.uniformMatrix4fv(u.VP, false, VP); g.uniform3fv(u.Right, right); g.uniform3fv(u.Up, up); g.uniform1f(u.Turned, turned); g.uniform1f(u.Tide, s.tide); g.enable(g.BLEND); g.blendFunc(g.ONE, g.ONE); g.depthMask(false); g.disable(g.CULL_FACE); g.bindVertexArray(this.flames); g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, flames.length / 8); g.depthMask(true); g.disable(g.BLEND) }
+
+    g.bindFramebuffer(g.FRAMEBUFFER, this.frame); g.viewport(0, 0, this.mw, this.mh); g.clearColor(0.02, 0.07, 0.09, 1); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT); pass(1); glows(1); g.bindFramebuffer(g.FRAMEBUFFER, null); g.activeTexture(g.TEXTURE0); g.bindTexture(g.TEXTURE_2D, this.mirror); g.generateMipmap(g.TEXTURE_2D)
+    g.viewport(0, 0, w, h); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT); pass(0)
+    { const { p, u } = this.water; g.useProgram(p); g.uniformMatrix4fv(u.VP, false, VP); g.uniform1f(u.Tide, s.tide); g.uniform3fv(u.Eye, eye); g.uniform1f(u.T, s.time); g.uniform1f(u.Mist, 0.0105); g.uniform2f(u.Res, w, h); g.uniform2f(u.Map, world.wide, world.long); g.uniform4fv(u.Ring, s.rings); g.uniform1i(u.Mirror, 0); g.uniform1i(u.Ground, 1); g.activeTexture(g.TEXTURE1); g.bindTexture(g.TEXTURE_2D, this.ground); g.activeTexture(g.TEXTURE0); g.enable(g.BLEND); g.blendFunc(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA); g.disable(g.CULL_FACE); g.bindVertexArray(this.none); g.drawArrays(g.TRIANGLE_STRIP, 0, 4); g.disable(g.BLEND) }
+    glows(0)
+    // ---- what is in the hand, always in front
+    if (s.held) { const { p, u } = this.solid, { kind, at: [aside, below, front], turn: a, lean = 0, size } = s.held, at = [min(aside, front * w / h / f - 0.07), below, front]; g.useProgram(p); g.uniform1f(u.Turned, 0); g.clear(g.DEPTH_BUFFER_BIT); g.enable(g.CULL_FACE); g.frontFace(g.CCW); g.bindVertexArray(this.vao); const m = place([0, 1, 2].map((i) => eye[i] + right[i] * at[0] + up[i] * at[1] + ahead[i] * at[2]), -turn + a, size, lean), [from, count] = world.parts[kind]; g.uniform3fv(u.Hand, [0, 1, 2].map((i) => eye[i] + right[i] * (at[0] - 0.5) + up[i] * 0.35 + ahead[i] * (at[2] - 0.55))); g.uniform1f(u.Power, max(1.1, s.glow * 0.6)); g.uniformMatrix4fv(u.M, false, m); g.drawElements(g.TRIANGLES, count, g.UNSIGNED_INT, from * 4); g.disable(g.CULL_FACE) }
+    g.bindVertexArray(null); return true
+  }
+}

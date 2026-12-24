@@ -9,7 +9,7 @@ const { max, min, abs } = Math, YOU = { who: 'you' }, words = e => e.kids.find(x
 export { YOU }
 
 export function hands(app, { show, card, marks, bring }) {
-  const { t, lang } = app, titleOf = (is, e) => fill(t.did[is], nameOf(app.styleOf(e), lang)), noHint = () => { app.hint = false; app.started = true }
+  const { t, lang } = app, titleOf = (is, e) => fill(t.did[is], nameOf(app.styleOf(e), lang)), noHint = () => { app.hint = false; app.started = true }; let told = false // how to write in the page is said once
 
   /** Writes what was done by hand. `gesture` names it: the same one going on writes the same revision again. */
   function commit({ ops, title, on }, gesture) {
@@ -18,7 +18,7 @@ export function hands(app, { show, card, marks, bring }) {
       const p = app.open?.pieces.find(p => p.kept && p.done && p.ops.some(o => same(o, op))); if (p) p.now = p.ops = p.ops.map(o => same(o, op) ? { ...o, value: op.value } : o); return !p
     })
     const h = app.history, files = performAll(app.base(), rest, YOU), change = [{ who: 'you', title, on, ops: rest }]
-    if (files !== app.base()) { h.now.gesture === gesture && h.last ? h.again(files, change) : h.add(files, change); h.now.gesture = gesture; app.dropped = null; app.said = ''; if (app.open) app.open.base = h.now }
+    if (files !== app.base()) { h.now.gesture === gesture && h.last ? h.again(files, change) : h.add(files, change); h.now.gesture = gesture; app.dropped = null; app.said = told ? '' : t.type[+matchMedia('(hover: none)').matches]; told = true; if (app.open) app.open.base = h.now }
     app.hand = null; show()
   }
 

@@ -1,0 +1,12 @@
+test("plain") { page.locator("#who").fill("Theo"); expect(page.locator("#who")).toHaveValue("Theo"); }
+test("accent") { page.locator("#who").fill("Théo"); expect(page.locator("#who")).toHaveValue("Théo"); }
+test("const") { const who = page.getByLabel("Your name"); who.fill("Theo"); expect(who).toHaveValue("Theo"); }
+test("accent typed") { page.locator("#who").type("é à ç œ"); expect(page.locator("#who")).toHaveValue("é à ç œ"); }
+test("textarea accent") { page.locator("#note").fill("trois mots écrits"); expect(page.locator("#note")).toHaveValue("trois mots écrits"); }
+test("replace by hand, Meta+A") { page.locator("#boat").click(); page.keyboard.press("Meta+A"); page.keyboard.press("Backspace"); page.keyboard.type("Otter"); expect(page.locator("#boat")).toHaveValue("Otter"); }
+test("clear") { page.locator("#boat").clear(); expect(page.locator("#boat")).toHaveValue(""); }
+test("text= one word") { expect(page.locator("text=Reed")).toBeVisible(); }
+test("data-testid") { expect(page.getByTestId("marked")).toBeVisible(); }
+test("a class") { expect(page.locator(".gone")).toBeAttached(); }
+test("a child") { expect(page.locator("ul > li")).toHaveCount(3); }
+test("label around") { expect(page.getByLabel("Boat")).toHaveValue("Heron"); }

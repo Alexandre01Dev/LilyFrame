@@ -20,6 +20,7 @@ export class Page {
   }
   /** Shows these files. With `ms`, what changes size takes that long to do it, and the rest of the page follows because it is really laid out. */
   show(files, ms = 0) {
+    if (files === this.files && this.drawn) return false; this.files = files
     const now = drawn(files), style = css(files, this.phone), was = ms && this.nodes.length ? this.sizes() : null
     if (now === this.drawn && style === this.style) return false
     for (const a of this.moving) a.cancel(); this.moving = []

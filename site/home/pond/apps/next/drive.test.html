@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The car, flat</title>
+<link rel="stylesheet" href="../../../../commun.css"><link rel="stylesheet" href="../../six.css"><link rel="stylesheet" href="drive.css">
+<style>body{background:#0B2229;color:#EFF7F2;font:400 15px/1.4 Fira,sans-serif;padding:16px}.flat{position:relative;overflow:hidden;flex:none}.device.flat{border-radius:22px}#row{display:flex;flex-wrap:wrap;gap:16px}</style>
+<div id="row"></div>
+<script type="module">
+// The application without its device. ?lang=fr, ?as=small for the poster, ?k=.908 for the size it has on the screen, ?n=4 for several,
+// ?hand to live by hand: run(o, 12) lives twelve seconds of the window `o` at once, ?calm for someone who asks for less movement
+const q = new URLSearchParams(location.search), PAGE = [760, 262]; if (q.has('calm')) window.matchMedia = () => ({ matches: true }); let wait = new Map(), id = 0, now = 1000, who = null
+if (q.has('hand')) { requestAnimationFrame = f => { wait.set(++id, [f, who]); return id }; cancelAnimationFrame = i => wait.delete(i) }
+window.run = (o, s, step = .1) => { for (let i = 0; i < s / step; i++) { now += step * 1000; for (const [k, [f, w]] of [...wait]) if (w === o) { wait.delete(k); who = w; f(now); who = null } } }
+const { default: app } = await import('./drive.js')
+/** One more window on the page: { s: its element, handle, count: how many times it said that it changed }. */
+window.make = ({ mode = q.get('as') ?? 'device', lang = q.get('lang') === 'fr' ? 'fr' : 'en', k = q.get('k') ?? 1 } = {}) => {
+  const [w, h] = mode === 'small' ? app.small : PAGE, s = document.createElement('section'), o = { s, count: 0 }; document.documentElement.lang = lang
+  s.className = `app six ${app.id} ${mode} flat`; s.style.cssText = `width:${w}px;height:${h}px;zoom:${k}`; s.innerHTML = app.html(app.words[lang], app.name[lang]); document.querySelector('#row').append(s)
+  o.handle = app.mount(s, () => { o.count++ }, app.words[lang], lang); o.handle.shape(mode); if (mode !== 'small') o.handle.grow(1, w, h); who = o; o.handle.resume(); who = null; return o
+}
+window.all = Array.from({ length: +(q.get('n') ?? 1) }, () => make())
+</script>
+</html>

@@ -1218,6 +1218,22 @@ impl Node {
                     }
                 }
             }
+            prop::ANIMATION_GAPS => {
+                // Read whole first (a record that does not is refused); given to the animations read before it when they are
+                // as many, each with as many keyframes.
+                let mut all: Vec<Vec<lilyframe_compiler::motion::Gap>> = Vec::new();
+                for _ in 0..r.i32().filter(|&count| count >= 0)? {
+                    let frames = r.i32().filter(|&count| count >= 0)?;
+                    all.push((0..frames).map(|_| Some(lilyframe_compiler::motion::Gap { skipped: r.u64()?, neutral: r.u64()? })).collect::<Option<_>>()?);
+                }
+                if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
+                    && animations.len() == all.len()
+                {
+                    for (a, gaps) in animations.iter_mut().zip(all).filter(|(a, gaps)| a.frames.len() == gaps.len()) {
+                        a.gaps = gaps;
+                    }
+                }
+            }
             prop::GROUP_OPACITY => self.group_opacity = Some(r.f64()?),
             prop::FILTER => {
                 // Its colour matrix, unless its steps were read (FILTER_STEPS comes after it and wins).
@@ -1482,6 +1498,7 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
             end_delay: 0.0,
             easing: lilyframe_compiler::motion::Easing::linear(),
             discrete: Vec::new(),
+            gaps: Vec::new(),
         });
     }
     r.at_end().then_some((animations, animated_opacity))
@@ -1554,7 +1571,7 @@ impl Node {
             }
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
-            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS | prop::ANIMATION_CUSTOM => {
+            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS | prop::ANIMATION_CUSTOM | prop::ANIMATION_GAPS => {
                 self.motion = from.motion.clone()
             }
             prop::TRANSFORM_SOURCE => (self.transform_source, self.factors) = (from.transform_source.clone(), from.factors.clone()),
@@ -2775,6 +2792,7 @@ mod animation_record_tests {
             end_delay: 0.0,
             easing: lilyframe_compiler::motion::Easing::linear(),
             discrete: Vec::new(),
+            gaps: Vec::new(),
         }
     }
 

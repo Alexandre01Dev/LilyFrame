@@ -28,6 +28,9 @@ mod reclaim;
 /// The media elements, over a host whose players say what the tests make them say (src/media.js).
 mod media_elements;
 
+/// An `<img>` of another origin, asked for by the host once (dom/js/03-html.js).
+mod foreign_images;
+
 /// Full screen (dom/js/0898-fullscreen.js).
 mod fullscreen;
 
@@ -39,6 +42,13 @@ mod pixel_sources;
 
 /// getElementById and `#id` queries answered by the native DOM's id index, through every change a script makes.
 mod id_index;
+
+/// Live collections: right after every change, and not walked again at each step of a loop.
+mod live_lists;
+
+/// Module graphs that cannot be loaded, linked or run.
+#[cfg(not(feature = "bellard"))]
+mod module_graph;
 
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
@@ -108,6 +118,8 @@ struct HostState {
     /// 'canvas' (in base64), which a host that refuses the first is given (`refuse_canvas_bytes`, as an older one).
     canvases: Vec<ShownCanvas>,
     refuse_canvas_bytes: bool,
+    /// The canvases it was told left the page ('canvas.gone').
+    canvases_gone: Vec<String>,
     /// An envelope (and its script's source) the host tries to give the world inside each of its calls, as a host
     /// answering script.load with a marker does; and what each try gave: (the realm that asked, lfjs_load_bytecode's
     /// status, lfjs_give_cached_script's).
@@ -133,6 +145,13 @@ struct HostState {
     files: std::collections::HashMap<String, Vec<u8>>,
     /// The host tells no image's size (`image.size` unanswered: an older host, or an Electron app's own scheme).
     no_image_size: bool,
+    /// The host tells which lazy images are near the window (`images.wait`, then `__lily_images_near`), as lilyframe-host does.
+    tells_near: bool,
+    /// The pictures of the web that are still to come (`image.coming`, as lilyframe-host answers it in a window that shows
+    /// its page before them); None: the host does not answer.
+    coming: Option<std::collections::HashSet<String>>,
+    /// What `image.size` answers for a picture of the web, by what it is asked (`foreign_images`).
+    web_sizes: std::collections::HashMap<String, String>,
     /// Files of `files` whose request ended elsewhere, by their path: the address `fetch` says it ended at (redirected,
     /// as an Electron app's main process answers a redirect).
     redirects: std::collections::HashMap<String, String>,
@@ -270,11 +289,14 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             }
             false
         } => None,
+        // (One the host keeps where it is.)
         "navigate" => {
             state.navigated.push(arg.to_string());
-            None
+            Some(if arg.contains("kept.html") { "1" } else { "goes" }.to_string())
         }
         "fs.available" => Some("1".to_string()),
+        // (A text control's characters, each 10 px wide.)
+        "edit.field" => crate::json::Json::parse(arg).ok().and_then(|a| a.array().first()?.num()).map(|x| ((x / 10.0).round() as i64).to_string()),
         // (Taken, as lilyframe-host takes them: frames.rs carries them to the other world; dropped, as it drops one
         // whose target origin is not the other window's.)
         "frame.post" | "frame.up" if arg.contains("\nhttps://refused.example\n") => Some("0".to_string()),
@@ -326,7 +348,9 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
                 crate::image::base64(&state.files[name])
             ))
         }
-        "image.size" if !state.files.is_empty() && !state.no_image_size => {
+        "image.size" if state.web_sizes.contains_key(arg) => state.web_sizes.get(arg).cloned(),
+        // (An address and how it is asked for: of the web's pictures alone.)
+        "image.size" if !state.files.is_empty() && !state.no_image_size && !arg.contains('\n') => {
             let file = arg.strip_prefix("/site/").and_then(|name| state.files.get(name));
             Some(match file {
                 Some(bytes) => match crate::image::decode::info(bytes) {
@@ -337,6 +361,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
                 None => "0".to_string(),
             })
         }
+        "image.coming" => state.coming.as_ref().map(|c| if c.contains(arg) { "1" } else { "0" }.to_string()),
+        "images.wait" => state.tells_near.then(|| "1".to_string()),
         "image.put" => {
             let (url, b64) = arg.split_once('\n').unwrap_or((arg, ""));
             let info = crate::image::unbase64(b64.as_bytes()).and_then(|bytes| crate::image::decode::info(&bytes));
@@ -433,6 +459,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.console.push(arg.to_string());
             None
         }
+        "canvas.gone" => {
+            state.canvases_gone.push(arg.to_string());
+            Some("1".to_string())
+        }
         "canvas" => {
             state.canvases.push(shown_canvas("canvas", arg.as_bytes()));
             Some("1".to_string())
@@ -493,6 +523,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         }
         // #outer (host id 7) a box 60 px tall that scrolls, #go (8) below its bottom in the layout; others anywhere.
         "box" => Some(match arg { "7" => "[0,100,200,60]", "8" => "[10,180,30,20]", _ => "[10,20,30,40]" }.to_string()),
+        // #go on two lines, #outer in no box, the others as an older host answers.
+        "rects" => match arg { "7" => Some("[]".to_string()), "8" => Some("[[10,180,20,10],[0,190,30,10]]".to_string()), _ => None },
         "layout" => (arg == "7").then(|| "[0,100,200,60,1,0,0,0,0,0,0,0,0,0,0,0,0,200,60,200,300,0,0,-1,0,100]".to_string()),
         // A scroll asked by a script: where it got, the window clamped at 1000, a box at how far it scrolls (50 for one
         // not laid out); kept.
@@ -780,6 +812,67 @@ fn cases_on_page(page: &str, script: &str, chromium: &str) {
 #[test]
 fn the_load_of_a_resource_is_heard_by_whoever_listens() {
     cases_as_chromium(include_str!("tests/load_listeners.js"), include_str!("tests/load_listeners.txt"));
+}
+
+/// What a lazy image says of itself until it is near the window, and what makes it ask: the test's page has no window, its
+/// host says that an image is near once it has a `data-near` (whose style brings it there in Chromium).
+#[test]
+fn a_lazy_image_waits_to_be_near_the_window() {
+    let (script, chromium) = (include_str!("tests/lazy_images.js"), include_str!("tests/lazy_images.txt"));
+    let mut differing = Vec::new();
+    for line in chromium.lines() {
+        let (name, wanted) = line.split_once(": ").unwrap();
+        let mut w = World::new();
+        w.host.tells_near = true;
+        w.call("__lily_load", PAGE);
+        w.call("__lily_run", "");
+        let all = script[script.find("({").unwrap()..].trim_end();
+        w.eval(&format!(
+            "globalThis.said = undefined;
+             (async () => {{ const all = {all}; const p = all.parts(); await all.cases.{name}(p); return p.log.join(' | '); }})().then((r) => {{ said = r; }}, (e) => {{ said = 'threw ' + e; }}); 0"
+        ));
+        for t in 1..4000 {
+            let changes = w.call("__lily_mutations", "");
+            for part in changes.split(r#"{"o":"attr","i":"#).skip(1) {
+                let (id, rest) = part.split_once(',').unwrap();
+                if rest.starts_with(r#""n":"data-near","v":"""#) {
+                    w.call("__lily_images_near", &format!("[{id}]"));
+                }
+            }
+            w.call("__lily_pump", &t.to_string());
+        }
+        let said = w.eval("String(said)");
+        if said != wanted {
+            differing.push(format!("{name}\n    Chromium {wanted}\n        here {said}"));
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+/// An image whose picture is still to come asks again as the host says that it came, not up to 800 ms later: `load`, and
+/// what a page does then. By its address: the images that wait for others are not gone over. One the host says nothing of
+/// asks again after a while, as before.
+#[test]
+fn an_image_is_told_as_its_picture_comes() {
+    let address = |n: &str| format!("https://pictures.test/{n}.png\nno-cors");
+    let mut w = World::new();
+    w.host.coming = Some(["a", "b"].map(address).into());
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("globalThis.told = []; for (const n of ['a', 'a', 'b']) { const i = new Image(); i.onload = i.onerror = () => told.push(n); i.src = `https://pictures.test/${n}.png`; }");
+    w.call("__lily_pump", "1");
+    let asked = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "image.coming").map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    assert_eq!(asked(&w), ["a", "a", "b"].map(address));
+    w.host.coming.as_mut().unwrap().remove(&address("a"));
+    w.call("__lily_pictures_come", &format!("{}\t", address("a")));
+    w.call("__lily_pump", "2");
+    assert_eq!(w.eval("told.join()"), "a,a");
+    assert_eq!(asked(&w)[3..], ["a", "a"].map(address), "not of the other");
+    w.host.coming.as_mut().unwrap().clear();
+    for t in 3..200 {
+        w.call("__lily_pump", &t.to_string());
+    }
+    assert_eq!(w.eval("told.join()"), "a,a,b");
 }
 
 /// The `<base>` a document's addresses are read against, whatever comes, goes, moves or changes.
@@ -2109,6 +2202,22 @@ fn selectors_html_classes_and_styles() {
     assert_eq!(w.eval("document.getElementById('outer').innerHTML"), "<ul><li>1</li><li class=\"x\">2 &amp; 3</li></ul><br>");
     assert_eq!(w.eval("document.querySelector('li.x').textContent"), "2 & 3");
     assert_eq!(w.eval("document.getElementById('label').getBoundingClientRect().width"), "30");
+}
+
+/// `getClientRects`: the boxes the host gives, one for each line an inline element is on, for the element and for a range over
+/// it; none for one that has no box or is in no document; its border box from a host that does not know its lines.
+#[test]
+fn client_rects_are_the_boxes_an_element_is_on() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let rects = |of: &str| w.eval(&format!("Array.from({of}.getClientRects(), (r) => [r.x, r.y, r.width, r.height, r instanceof DOMRect].join()).join(' ')"));
+    assert_eq!(rects("document.getElementById('go')"), "10,180,20,10,true 0,190,30,10,true");
+    assert_eq!(rects("document.getElementById('outer')"), "");
+    assert_eq!(rects("document.getElementById('label')"), "10,20,30,40,true");
+    assert_eq!(rects("document.createElement('p')"), "");
+    let range = "(() => { const r = document.createRange(); r.selectNode(document.getElementById('go')); return r; })()";
+    assert!(rects(range).starts_with("10,180,20,10,true 0,190,30,10,true"), "{}", rects(range));
 }
 
 #[test]
@@ -4045,6 +4154,77 @@ fn a_navigation_outside_the_app_waits_for_the_users_gesture_or_open_external() {
     w.call("__lily_run", "");
     w.eval("location.href = 'https://example.com/a'; open('https://example.com/b');");
     assert_eq!((w.host.navigated.len(), w.host.opened.len()), (1, 1));
+}
+
+/// `window.location = address`, the way most scripts send their page elsewhere, goes there as `location.href` does; a
+/// script cannot put something else in its place. (It was written over as any global: the page stayed, without its
+/// `location`.)
+#[test]
+fn a_window_goes_where_its_location_is_written() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let ways = ["window.location = 'A'", "location = 'A'", "self.location = 'A'", "document.location = 'A'", "var location = 'A'", "location.href = 'A'"];
+    for (n, way) in ways.iter().enumerate() {
+        w.eval(&way.replace("'A'", &format!("'a{n}.html'")));
+        assert_eq!(w.host.navigated.len(), n + 1, "{way}");
+        assert!(w.host.navigated[n].contains(&format!("a{n}.html")), "{way}: {:?}", w.host.navigated[n]);
+        assert_eq!(w.eval("Object.prototype.toString.call(window.location) + (location === document.location)"), "[object Location]true", "{way}");
+    }
+    w.eval("window.location = '#part'");
+    assert_eq!(w.eval("location.hash"), "#part");
+    assert_eq!(w.eval("(() => { try { Object.defineProperty(window, 'location', { value: 1 }); } catch (e) { return e.name } })()"), "TypeError");
+    assert_eq!(w.eval("String(Reflect.deleteProperty(window, 'location'))"), "false");
+    let before = w.host.navigated.len();
+    // What is no text is no address.
+    for way in ["window.location = Symbol()", "location.href = Symbol()", "location.assign(Symbol())", "location.replace(Symbol())", "location.hash = Symbol()"] {
+        assert_eq!(w.eval(&format!("(() => {{ try {{ {way}; }} catch (e) {{ return e.name }} }})()")), "TypeError", "{way}");
+    }
+    for way in ["window.location = 'http://['", "location.assign('http://[')", "location.replace('http://[')", "document.location = 'http://['"] {
+        assert_eq!(w.eval(&format!("(() => {{ try {{ {way}; }} catch (e) {{ return e.name }} }})()")), "SyntaxError", "{way}");
+    }
+    // A script runs in this page, in a task of its own, and sends it nowhere.
+    w.eval("globalThis.ran = ''; window.location = 'javascript:ran%20+=%20document.title%20+%20\"!\"'; ran += 'first '");
+    w.call("__lily_pump", "1000");
+    assert_eq!(w.eval("ran.startsWith('first ') && ran.endsWith('!')"), "true");
+    assert_eq!(w.host.navigated.len(), before);
+    // To the web, on the user's gesture only, as the others.
+    w.eval("window.location = 'https://attacker.example/c?d=1'");
+    assert_eq!(w.host.navigated.len(), before);
+}
+
+/// A page that sends itself elsewhere as it is read is read no further: the scripts after that one do not run, it is
+/// `complete` there and then, and neither DOMContentLoaded nor `load` comes; its timers go on (Chromium 152,
+/// test/fixtures/window-location). An address of its own, a fragment's, stops nothing.
+#[test]
+fn a_page_on_its_way_elsewhere_is_read_no_further() {
+    let page = |first: &str| {
+        let script = |i: u32, code: &str| format!(r#"{{"i":{i},"t":"script","a":{{}},"r":{}}}"#, crate::json::quote(code));
+        let watch = "globalThis.log = []; for (const e of ['readystatechange', 'DOMContentLoaded']) document.addEventListener(e, () => log.push(e + ' ' + document.readyState)); \
+            addEventListener('load', () => log.push('load')); setTimeout(() => log.push('a timer'), 5);";
+        let text = format!(
+            r##"{{"href":"file:///site/m.html","document":{{"i":0,"t":"#document","c":[{{"i":1,"t":"html","a":{{}},"c":[{{"i":2,"t":"body","a":{{}},"c":[{},{},{{"i":5,"t":"p","a":{{"id":"after"}},"c":[]}}]}}]}}]}}}}"##,
+            script(3, &format!("{watch} {first}; log.push('its rest')")),
+            script(4, "log.push('the next script')"),
+        );
+        let w = World::new();
+        w.call("__lily_load", &text);
+        w.call("__lily_run", "");
+        w.call("__lily_pump", "100");
+        w
+    };
+    const WHOLE: &str = "its rest,the next script,readystatechange interactive,DOMContentLoaded interactive,readystatechange complete,load,a timer";
+    for way in ["window.location = 'a.html'", "location.assign('a.html')", "location.reload()"] {
+        let w = page(way);
+        assert_eq!(w.eval("log.join()"), "readystatechange complete,its rest,a timer", "{way}");
+        assert_eq!(w.host.asked.iter().filter(|(op, _)| op == "navigate").count(), 1, "{way}");
+        // (Its elements are there, as the host draws them.)
+        assert_eq!(w.eval("String(document.getElementById('after') !== null) + document.readyState"), "truecomplete");
+    }
+    // (Nor one that stays: the same page's part, what the host keeps it from.)
+    for way in ["window.location = '#part'", "window.location = 'https://example.test/'", "window.location = 'javascript:0'", "window.location = 'kept.html'", "location.assign('kept.html')"] {
+        assert_eq!(page(way).eval("log.join()"), WHOLE, "{way}");
+    }
 }
 
 /// The Web Crypto audit's four abuses of `__lily_load` by a page (2026-11-25), each refused: the host's entries are not
@@ -6269,12 +6449,20 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
 }
 
 // Modal dialogs and popovers: focus, Escape, light dismiss, what is inert.
+#[path = "tests_autofocus.rs"]
+mod autofocus;
 #[path = "tests_composition.rs"]
 mod composition;
 #[path = "tests_editing.rs"]
 mod editing;
+#[path = "tests_pressed.rs"]
+mod pressed;
+#[path = "tests_field_caret.rs"]
+mod field_caret;
 #[path = "tests_fields.rs"]
 mod fields;
+#[path = "tests_focus_shown.rs"]
+mod focus_shown;
 #[path = "tests_slider.rs"]
 mod slider;
 #[path = "tests_top_layer.rs"]

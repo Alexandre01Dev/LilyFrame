@@ -2,34 +2,43 @@ tokens {
     paint: #1B7F54
     primer: #F0E7DA
     dawn: #FFCFA3
+    wood: #A8652A; sea: #1F5F6B
     lap: inset 0 -2px #13262B, inset 0 9px 9px -5px #0B2338C0,
-        inset 0 -4px #FFF0D8, inset 0 -26px 24px -18px #FFC98A90
+        inset 0 -4px #FFF0D8, inset 0 -30px 26px -22px #FFD9A066
 }
 
-page { body { margin: 0; background: #12545F; font: 18px 1.2 Fira } }
+page { body { margin: 0; color: #FFF6E8; font: 18px 1.2 Fira } }
 style page {
-    display: flex; direction: column; height: 100vh; color: #FFF6E8
-    background: linear-gradient(180deg, #143A4C, #4B7288 17%, dawn 37%)
-    transition: transform 1600ms ease-in-out
-    variant afloat { transform: translateY(-3vh) }
-    ::after {
-        content: ""; position: absolute; left: 76%; bottom: 66vh
-        width: 14px; height: 14px; radius: 50%; background: #FFFCF4
-        shadow: 0 0 10px 6px #FFF6E0, 0 0 90px 40px dawn
+    display: flex; direction: column; height: 100vh
+    background: radial-gradient(12px at 95vw 33vh,
+        #FFFCF4 92%, transparent), linear-gradient(180deg,
+        #143A4C, #42667B 20%, dawn 36%, sea 36%)
+    ::after { // l’eau monte et soulève le bateau
+        content: ""; position: relative; height: 0; transition: all 1600ms
+        background: linear-gradient(180deg,
+            #E4F4EF 2px, #2B7F8A99 3px, sea)
     }
+    variant afloat { ::after { height: 9vh; margin: -2vh 0 0 } }
 }
-style time { margin: 7vh 28px 0; font: 500 13vh 1 Fira }
+style time { margin: 5vh 28px 0; font: 500 min(13vh, 19vw) 1 Fira }
 style note { margin: 1vh 28px auto }
 
 style plank {
-    display: flex; align: center; justify: space-between
-    height: 10.6vh; padding: 0 28px; border: 0; font: 22px 1 Fira
-    color: #12292C; background: primer; shadow: lap, inset 0 0 paint
-    transition: all 700ms ease-out
+    display: flex; align: center; justify: space-between; height: 10.6vh
+    margin: 0 8vw 0 0; padding: 0 24vw 0 28px; border: 0
+    font: min(4.8vw, 24px) 1 Fira; color: #12292C; background: primer
+    shadow: lap, inset 0 0 paint; transition: all 700ms
+    :hover { shadow: lap, inset 14px 0 paint }
     variant done { shadow: lap, inset 100vw 0 paint; color: #FFFFFF }
 }
-style name extends plank {
-    margin: 0; font: italic 7vh 1 Newsreader
-    background: paint; color: #FFFFFF
-    shadow: 0 -4px #5B2E12, 0 -9px #A8652A, 0 -13px #D9964A, lap
+style name {
+    position: relative; height: 10.6vh; margin: 0 8vw 0 0; padding: 0 28px
+    font: italic 7vh 1.5 Newsreader; color: #FFFFFF; background: paint
+    shadow: 0 -4px #5B2E12, 0 -9px wood, 0 -13px #D9964A, lap
+    ::after { // la proue : son étrave, et la mer au-delà
+        content: ""; position: absolute; top: -18px; right: -1.1vw
+        width: 29.1vw; height: calc(63.6vh + 18px); pointer-events: none
+        background: radial-gradient(28vw 63.6vh at 0 18px,
+            transparent 99.7%, wood 100%, wood 103.9%, sea 104.3%)
+    }
 }

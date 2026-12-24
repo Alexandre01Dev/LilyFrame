@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What takes the focus is scrolled to</title>
+<style>
+  body { margin: 0; height: 9000px; position: relative; }
+  body > * { position: absolute; left: 0; }
+  input, textarea, button, a, div[tabindex], div[contenteditable] { display: block; box-sizing: border-box; width: 100px; height: 20px; margin: 0; padding: 0; border: 0; font: 10px/20px monospace; outline-offset: 0; }
+  .box { width: 200px; height: 100px; top: 30px; }
+  .box div { height: 500px; }
+</style>
+<body>
+<input id="first" style="top:0">
+<div id="box" class="box" tabindex="-1" style="overflow:auto;width:200px;height:100px"><div></div><input id="boxed"><div></div><input id="boxed2"></div>
+<div id="cut" class="box" style="overflow:hidden;left:210px"><div></div><input id="clipped"><div></div></div>
+<input id="near" style="top:200px">
+<input id="far" style="top:2000px">
+<div id="block" tabindex="0" style="top:2500px"></div>
+<button id="button" style="top:3000px">go</button>
+<a id="link" href="#none" style="top:3400px">there</a>
+<textarea id="area" style="top:3800px;height:60px">text</textarea>
+<div id="edit" contenteditable style="top:4200px;height:60px">text</div>
+<div id="tall" tabindex="0" style="top:5000px;height:1200px"></div>
+<input id="wide" style="top:6500px;left:1500px">
+<input id="margin" style="top:7000px;scroll-margin:30px">
+<input id="fixed" style="position:fixed;top:10px;left:250px">
+<input id="last" style="top:8000px">
+<label id="label" for="last" style="top:250px;height:20px">its field is far</label>
+<dialog id="dialog" style="top:7500px;margin:0;height:100px"><input id="asked"></dialog>
+<div id="popover" popover style="position:absolute;top:7700px;margin:0;height:100px"><input id="popped" autofocus></div>

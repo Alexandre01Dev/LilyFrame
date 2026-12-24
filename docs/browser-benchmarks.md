@@ -162,6 +162,44 @@ is enough. No difference was seen: under an animation by CSS, with 194 MB of its
 after the first ten seconds was 2.6, 2.6 and 3.3 ms when asked every time, 9.2, 2.5 and 3.3 ms with the rule.
 Quote: **with its date**.
 
+**A window nobody ever saw** (2026-12-24). A page's process sometimes kept 47 MB more at rest: 2 runs of 18, then 5 of
+5 of shorter ones, 45.4 to 47.5 MB at rest before and 88.5 to 93.6 after (a page of ours that makes and drops nodes in
+blocks; the build of `kit-b30`; dirty + swapped by `vmmap -summary`). It was no leak. The window had been opened out of
+sight and was never seen, so its page was never told to rest; thirty seconds after its start macOS's App Nap put the
+window's process aside, and with a load of 110 to 146 on eight cores it had no processor time at all: three of the
+page's four surfaces, 15.2 MB each, were on their way to it and none came back. App Nap's own log agrees with every run
+from 02:18 to 03:00: the windows it took and did not let go are those of the runs that jumped. Such a window now counts
+as covered after 20 seconds.
+
+The same page before and after that change, ten pairs in turn (`FROGLIGHT_OCCLUDED=0` in the same build for "before"; six
+blocks of 700 nodes, five seconds of rest after each; the page's process, dirty + swapped; `kit-opt-y`, with bench switches
+in the kit). App Nap put the window aside once in each of the twenty runs. The load was high, 26 to 137 on eight cores: it
+is what made the jump, and no time is quoted.
+
+| | Runs that jumped | The page at its most | The page at the end |
+|---|---|---|---|
+| before | 7 of 10 | **86.8 to 95.3 MB** (43.5 to 61.7 in the three others) | 42.7, 47.5 and 61.7 MB in those three |
+| after | **0 of 10** | 41.4 to 47.6 MB | **25.0 to 29.8 MB** |
+
+(A run that jumps stops there: it has no end to compare.) A comparison with a build of before has to set `FROGLIGHT_OCCLUDED=0`.
+
+A covered window keeps the last picture of its page, for the moment it is seen again: without it there was the page's
+colour alone until the next frame, 2 to 45 ms on a page of one line and 15 to 140 ms on Wikipedia's "Web browser" (ten
+returns each, through another tab, load 15 to 21). That picture is lent to the system meanwhile. One surface of 2560 x
+1552 held by a second process, its maker having let go of it, `footprint` of the two processes, one run:
+
+| | The page | The window |
+|---|---|---|
+| Before the surface | 12 | 12 |
+| Kept | 29 | 14 |
+| Kept, lent (`IOSurfaceSetPurgeable`, volatile) | 14 | 14 |
+| Taken back | 29, the picture whole | 14 |
+
+What is not checked: the session was locked while this was made, so a real window covered, then seen again, was only
+checked by the tests of its parts. A comparison with a build of before 2026-12-24 whose window opens out of sight needs
+`FROGLIGHT_OCCLUDED=0`: from 20 seconds on, the newer one rests as a covered window does. Quote: **no** (one machine,
+under load).
+
 Against other browsers, on the same machine but on other days and with other builds of ours, before the table of
 2026-12-23 above, which replaces it:
 
@@ -646,30 +684,55 @@ The price of the second is a file asked again by an iframe of another site than 
 visited once each on the same day: YouTube's home, a film's page there, lemonde.fr and 20minutes.fr made 35, 308, 492 and
 288 requests to the HTTP cache (repeats included), and no file was kept for two sites. A limit of that count: the consent
 these sites ask for was not given, and most of their iframes come after it. Nor does it see a file asked for twice by one
-page: a test of 2026-12-24 (a page on one server of this Mac, its pictures on another) finds that an `<img>` of another
-origin is, once to draw it and once to tell the page's scripts its size, where Chromium asks once. Not mended yet.
+page: a test of 2026-12-24 (a page on one server of this Mac, its pictures on another) found that an `<img>` of another
+origin was, once to draw it and once to tell the page's scripts its size, where Chromium asks once. Mended the same day
+(`692c6943`): asked for once ("One request for an image of another site" in browser-tests.md).
 
 ## Pictures and fonts that come after the page
 
-A page is laid out before its pictures and fonts are there, and changed in place when they come. The work of bringing them
-all in, in millions of instructions (median of 3; saved copies of the pages, their files answered from this Mac's disk; no
-window; 2026-12-24, on `b94d6126`), before and after `17cac8ca` and `324c5bc1`: the rules of the elements concerned are no
-longer matched again, and the folder of the site is looked at once for a change, not once for each element.
+A page is laid out before its pictures and fonts are there, and changed in place when they come. The work of bringing
+them all in, in millions of instructions (median of 3, the three within 3 % or 2 of each other; saved copies of the
+pages, their files answered from this Mac's disk; no window; what a page hides left out, as in the browser; 2026-12-24,
+on `0afa3114`):
 
-| | Before | After |
-|---|---|---|
-| Pictures of a Wikipedia article (Frog) | 535 | 169 |
-| Pictures of a longer one (France) | 766 | 293 |
-| Fonts of react.dev | 248 | 230 |
-| Fonts of developer.mozilla.org | 294 | 262 |
-| Fonts of lemonde.fr | 483 | 439 |
-| 40,000 elements with one background that is missing | 33,271 | 10,214 |
-| 40,000 `<img>` of one missing file | 33,550 | 10,478 |
+- **Before**: without the changes below.
+- **Rules and paths** (`17cac8ca`, `324c5bc1`): the rules of the elements concerned are no longer matched again, and the
+  folder of the site is looked at once for a change, not once for each element.
+- **All** (`e9c67625`, `1653da1f`, `6e6b647b` too): a box without a text of its own has only its strut made again when its
+  font comes; a list's next font is not asked for while the one before it is to come; a family's files that a text needs
+  are asked for together.
+
+| | Elements | Before | Rules and paths | All |
+|---|---|---|---|---|
+| Pictures of a Wikipedia article (Frog) | 595 | 535 | 168 | 169 |
+| Pictures of a longer one (France) | 927 | 767 | 291 | 291 |
+| Pictures of react.dev | 45 | 132 | 49 | 49 |
+| Pictures of developer.mozilla.org | 43 | 71 | 46 | 47 |
+| Pictures of lemonde.fr | 93 | 69 | 59 | 59 |
+| Pictures of a GitHub repository | 7 | 47 | 36 | 36 |
+| Pictures of Hacker News | 32 | 27 | 9 | 9 |
+| Fonts of react.dev | 1,091 | 243 | 225 | 155 |
+| Fonts of developer.mozilla.org | 296 | 245 | 216 | 207 |
+| Fonts of lemonde.fr | 1,654 | 359 | 332 | 239 |
+| Fonts of apple.com | 696 | 371 | 178 | 153 |
+| 40,000 elements with one background that is missing | 40,000 | 33,271 | 10,214 | not measured |
+| 40,000 `<img>` of one missing file | 40,000 | 33,550 | 10,478 | not measured |
+
+This table replaces one whose probe built what a page hides, unlike the browser: its figures for fonts were higher. The two
+pages of 40,000 elements hide nothing; theirs were taken on `b94d6126` and stand.
+
+apple.com asks for nine fonts, of which the saved copy has seven (666 KB); with a list's next font left alone it asks for
+five (638 KB), all of them there, and its first build goes from 1,844 to 1,730. YouTube is left out: the saved copy does not
+have its font.
 
 **What it costs**: a name that was missing is looked at each time it is asked for, so that a link made since cannot lead
 out of the site's folder. The first build of the last two pages takes 8 % and 15 % more for it (4,118 to 4,461 and 13,584
-to 15,638), that of a saved apple.com 3 % (1,737 to 1,791), eight others 0.3 % at most. It stays. The fonts of apple.com and
-of YouTube are left out: that measure did not say which of their files it had found.
+to 15,638), that of a saved apple.com 2 % (1,804 to 1,844), eight others 0.2 % at most. It stays.
+
+**No gain on these pages**: a family's files asked for together. All nine wait for one round of answers at most, before
+and after, and their builds move by 0.4 % at most (Hacker News, 81 to 82, one unit of rounding). It is for a text whose
+letters are in a second file of its family: on four pages made for it (Russian, Greek, Vietnamese, Polish), one round of
+answers instead of two, and 82 elements built again instead of 163 (162 in Polish).
 
 A long page's top, shown while the rest is compiled, goes on until 750 nodes after its first paragraph (`e26f7f1e`): the
 menus of a long Wikipedia article hold as many nodes as the top did, with nothing to see. Of ten long pages looked at, one

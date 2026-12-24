@@ -768,6 +768,113 @@ fn shown_at(store: &mut ImageStore, address: &str, width: f32, made: &mut u32, d
     }
 }
 
+/// Pictures about to come into view (`ImageStore::ahead`) take the room the others leave: those scrolled past give their
+/// place first, then they do, to one that is seen. Past that room one is not decoded, nor refused: it is shown as it comes.
+#[test]
+fn pictures_ahead_take_the_room_the_others_leave() {
+    const SIDE: u64 = 64 * 64;
+    let dir = std::env::temp_dir().join(format!("lilyframe-site-images-ahead-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let address: Vec<String> = (0..3000)
+        .map(|n| {
+            let file = dir.join(format!("{n}.png"));
+            // (A file has at most 1,024 links on NTFS.)
+            let first = dir.join(format!("{}.png", n / 1000 * 1000));
+            if n % 1000 == 0 {
+                std::fs::write(&first, large_png(64)).unwrap();
+            } else {
+                std::fs::hard_link(&first, &file).unwrap();
+            }
+            file.to_string_lossy().into_owned()
+        })
+        .collect();
+    let opened = |room: u64| {
+        let mut store = ImageStore::new(Default::default());
+        store.set_site(Some(dir.to_string_lossy().into_owned()));
+        store.most_raster_pixels = room * SIDE;
+        store
+    };
+    // Frames that ask for some pictures in view and some ahead, until as many as said are there: which.
+    let mut made = 0u32;
+    let mut frames = |store: &mut ImageStore, seen: &[usize], ahead: &[usize], want: usize| {
+        for n in 0.. {
+            store.begin_frame();
+            let mut there = Vec::new();
+            for (list, is_ahead) in [(seen, false), (ahead, true)] {
+                store.ahead = is_ahead;
+                for &k in list {
+                    let shown = store.image(&address[k], None, (64.0, 64.0), &mut |_, _, _, _| {
+                        made += 1;
+                        made
+                    });
+                    if shown.is_some() {
+                        there.push(k);
+                    }
+                }
+                store.ahead = false;
+            }
+            assert!(store.raster_texture_pixels <= store.most_raster_pixels);
+            // (Some more, for one too many to come.)
+            // (Those in view among them: a picture ahead may still have the place of one that is being decoded.)
+            if n > 20 && there.len() >= want && seen.iter().all(|k| there.contains(k)) {
+                return there;
+            }
+            assert!(n < 10_000, "{there:?} there of {want}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        unreachable!()
+    };
+    let mut store = opened(4);
+    assert_eq!(frames(&mut store, &[0, 1], &[], 2), [0, 1]);
+    // Two ahead beside them; then, those in view gone by, two more in their place.
+    assert_eq!(frames(&mut store, &[0, 1], &[2, 3], 4), [0, 1, 2, 3]);
+    assert_eq!(frames(&mut store, &[2], &[3, 4, 5], 4), [2, 3, 4, 5]);
+    // No room left: not decoded, and nothing waits for it.
+    let decoded = store.raster_decoded_pixels;
+    assert_eq!(frames(&mut store, &[2], &[3, 4, 5, 6], 4), [2, 3, 4, 5]);
+    assert_eq!(store.raster_decoded_pixels, decoded);
+    // Seen, it takes the place of one that is ahead.
+    assert_eq!(frames(&mut store, &[2, 6], &[3, 4, 5], 4), [2, 6, 4, 5]);
+    assert_eq!(frames(&mut store, &[6, 7, 8, 9], &[3, 4, 5], 4), [6, 7, 8, 9]);
+
+    // 3,000 pictures scrolled through, three in view and forty ahead: no more held than the page may, and every one there
+    // when the page stops, wherever it does.
+    let mut store = opened(12);
+    let (mut most, mut waiting) = (0, 0);
+    for first in (0..2950).step_by(3) {
+        store.begin_frame();
+        for (from, to, is_ahead) in [(first, first + 3, false), (first + 3, first + 43, true)] {
+            store.ahead = is_ahead;
+            for a in &address[from..to] {
+                store.image(a, None, (64.0, 64.0), &mut |_, _, _, _| 1);
+            }
+            store.ahead = false;
+        }
+        most = most.max(store.raster_texture_pixels / SIDE);
+        waiting = waiting.max(store.decodes_held());
+        std::thread::sleep(std::time::Duration::from_micros(300));
+    }
+    assert!(most <= 12 && waiting <= 60, "{most} held, and {waiting} decoded that nothing asks for any more");
+    assert_eq!(frames(&mut store, &[2947, 2948, 2949], &[], 3), [2947, 2948, 2949]);
+    for k in (0..2950).step_by(295) {
+        assert_eq!(frames(&mut store, &[k], &[], 1), [k]);
+    }
+
+    // One begun ahead of a scroll that turned back is not kept for ever.
+    let mut store = opened(12);
+    store.begin_frame();
+    store.ahead = true;
+    while store.decodes_held() == 0 {
+        store.image(&address[20], None, (64.0, 64.0), &mut |_, _, _, _| 1);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    store.ahead = false;
+    (0..13).for_each(|_| store.begin_frame());
+    assert_eq!((frames(&mut store, &[0], &[], 1), store.decodes_held()), (vec![0], 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Past what a page's textures may hold, the pictures scrolled out of sight give their place, the oldest first, and are
 /// shown again when they come back; with all of them on screen, the one too many is not shown.
 #[test]

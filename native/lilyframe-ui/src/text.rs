@@ -507,7 +507,7 @@ impl UnicodeBidi {
 }
 
 /// CSS `overflow-wrap` (`word-wrap`) and `word-break` (CSS Text 3 §5).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextWrap {
     pub overflow: OverflowWrap,
     pub word_break: WordBreak,
@@ -575,16 +575,31 @@ pub enum LineBreak {
 }
 
 /// CSS `tab-size` (CSS Text 3 §4.2): how far apart the tab stops of a text that keeps its tabs are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TabSize {
-    /// That many spaces, with their letter and word spacing.
-    Spaces(u8),
-    Pixels(u8),
+    /// That many spaces of the block container, with their letter and word spacing.
+    Spaces(f32),
+    Pixels(f32),
+}
+
+/// What the tab stops of a block container's lines are counted in: its own font's space with its letter and word spacing,
+/// whatever the text a tab is in has (CSS Text 3 §4.2; Chromium 152: a `<code>` smaller than its `<pre>`), and its letter
+/// spacing, a tab's whole advance when `tab-size` is 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stops {
+    pub space: f64,
+    pub letter: f64,
+}
+
+impl Stops {
+    pub(crate) fn of(font: &Font, style: &TextStyle) -> Stops {
+        Stops { space: space_advance(font, style), letter: style.letter_spacing }
+    }
 }
 
 impl Default for TabSize {
     fn default() -> TabSize {
-        TabSize::Spaces(8)
+        TabSize::Spaces(8.0)
     }
 }
 
@@ -595,7 +610,7 @@ impl TextWrap {
         word_break: WordBreak::Normal,
         style: WrapStyle::Auto,
         line_break: LineBreak::Auto,
-        tab: TabSize::Spaces(8),
+        tab: TabSize::Spaces(8.0),
     };
 
     /// A word wider than a line of its own breaks where it overflows (CSS Text 3 §5.5).
@@ -1439,6 +1454,11 @@ pub(crate) fn kern(font: &Font, style: &TextStyle, left: char, right: char) -> f
     Setter::new(font, style).kern(left, right)
 }
 
+/// `kern` without the room `text-autospace` puts between them.
+pub(crate) fn kern_alone(font: &Font, style: &TextStyle, left: char, right: char) -> f64 {
+    Setter::new(font, style).kerned(left, right)
+}
+
 /// How much of a word's `width`, `text` set in `style`, does not follow its font's size (`text-fit`): the spacings that are
 /// lengths.
 #[inline(never)]
@@ -1461,9 +1481,11 @@ pub(crate) fn space_advance(font: &Font, style: &TextStyle) -> f64 {
     Setter::new(font, style).character(' ')
 }
 
-/// The width of kept white space `gap` that holds a tab (`Word::tabs`), `x` from its line's start.
-pub(crate) fn gap_width(font: &Font, style: &TextStyle, gap: &str, x: f64) -> f64 {
-    Setter::new(font, style).gap_width(gap, x)
+/// The width of kept white space `gap` that holds a tab (`Word::tabs`), `x` from its line's start; `stops`: its block
+/// container's, its own when that has no font.
+pub(crate) fn gap_width(font: &Font, style: &TextStyle, gap: &str, x: f64, stops: Option<Stops>) -> f64 {
+    let setter = Setter::new(font, style);
+    setter.gap_between(gap, x, stops.unwrap_or_else(|| setter.stops()))
 }
 
 /// The width of `text` set as one word in `font` with `style`.
@@ -1730,7 +1752,7 @@ impl<'a> Setter<'a> {
         }
         let separator = match character {
             ' ' | '\u{a0}' => self.style.word_spacing,
-            '\t' => return self.tab(0.0),
+            '\t' => return self.tab(0.0, self.stops()),
             _ => 0.0,
         };
         shaped(self.advance(character)) + self.spacing(character) + separator
@@ -1757,22 +1779,31 @@ impl<'a> Setter<'a> {
 
     /// A tab's advance `x` from its line's start: to the next tab stop, or the one after it when that is nearer than half
     /// a space (CSS Text 3 §4.2; Chromium's `Font::TabWidth`).
-    fn tab(&self, x: f64) -> f64 {
+    fn tab(&self, x: f64, stops: Stops) -> f64 {
         let stop = match self.style.wrap.tab {
-            TabSize::Spaces(spaces) => f64::from(spaces) * self.character(' '),
+            TabSize::Spaces(spaces) => f64::from(spaces) * stops.space,
             TabSize::Pixels(pixels) => f64::from(pixels),
         };
         if stop <= 0.0 {
-            return self.style.letter_spacing;
+            return stops.letter;
         }
         let left = stop - x.rem_euclid(stop);
         if left < self.advance(' ') / 2.0 { left + stop } else { left }
     }
 
+    /// The tab stops of a text alone in its container, which has its font.
+    fn stops(&self) -> Stops {
+        Stops { space: self.character(' '), letter: self.style.letter_spacing }
+    }
+
     /// The width of kept white space `gap` (`Word::tabs`) that starts `x` from its line's start.
     pub(crate) fn gap_width(&self, gap: &str, x: f64) -> f64 {
+        self.gap_between(gap, x, self.stops())
+    }
+
+    fn gap_between(&self, gap: &str, x: f64, stops: Stops) -> f64 {
         gap.chars().fold(x, |at, character| {
-            at + if character == '\t' { self.tab(at) } else { self.character(character) }
+            at + if character == '\t' { self.tab(at, stops) } else { self.character(character) }
         }) - x
     }
 

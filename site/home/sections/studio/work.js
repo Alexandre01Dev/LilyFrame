@@ -28,13 +28,13 @@ export function assistants(app, { show, card, bring }) {
     piece.done = true; piece.finish(); c.say(''); show(GLIDE); await clock.run(380)
   }
   /** Whoever watches the contrast reads the title and the palest text, and says the lowest number. It is measured on the files. */
-  async function reads() {
+  async function reads(open) {
     const c = agents.contrast, f = app.narrow ? app.shown() : desk, files = app.files(), least = e => min(contrast(files, e.style), contrast(files, e.style, true))
     const texts = drawn(files).list.filter(e => e.style && e.kids.some(x => typeof x === 'string')), palest = texts.reduce((a, b) => least(b) < least(a) ? b : a); c.wake(true)
     for (const e of [texts.find(e => e.style === 'title'), palest]) {
       c.look = { f, key: e.key }; await c.go(clock, spot(f, () => PLACES.edge(f.page.box(e.key)))); c.say(fill(t.contrast, number(contrast(files, e.style)))); await clock.run(950); c.say('')
     }
-    c.look = null; app.said = fill(t.fine, number(least(palest))); card(); leave(c)
+    c.look = null; open.remark = fill(t.read, number(least(palest))); card(); leave(c)
   }
 
   return {
@@ -46,7 +46,7 @@ export function assistants(app, { show, card, bring }) {
         for (const p of list) { const first = pieces.slice(0, pieces.indexOf(p)); if (theme || p.reads) await Promise.all(first.filter(x => x.who !== p.who || theme).map(x => x.finished)); await one(c, p) }
         leave(c)
       }))
-      open.working = false; show(); if (!queues.has('contrast') && !pieces.some(p => p.phone)) await reads(); clock.hurry = app.calm
+      open.working = false; show(); if (open.checks) await reads(open); clock.hurry = app.calm
     },
     stop() { clock.drop(); clock.hurry = app.calm; for (const c of Object.values(agents)) { c.at = c.look = null; c.say(''); if (c.hold !== c.seat) leave(c); else c.wake(false) } },
   }

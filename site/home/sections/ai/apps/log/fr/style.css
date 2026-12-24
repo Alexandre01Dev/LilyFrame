@@ -29,6 +29,8 @@ h1 { left: 4% }
 .plank::before, .plank::after { inset: 0; scale: 0 1 }
 .plank::before, .plank::after { transform-origin: 0 0 }
 .plank::before, .plank::after { transition: scale .9s ease-out }
+@media (prefers-reduced-motion: reduce) {
+  .plank::before, .plank::after { transition: none } }
 .name { position: absolute; z-index: 1 }
 .name { left: 9.6%; top: 20.5%; rotate: 10deg }
 .side { pointer-events: none }

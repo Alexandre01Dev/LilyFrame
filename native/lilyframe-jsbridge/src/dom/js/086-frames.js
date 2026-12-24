@@ -81,7 +81,7 @@
   // What the page reaches of an iframe whose page is of another origin (HTML's WindowProxy for it): its messages, its
   // navigation, whether it is closed, the windows around it; never its document, whose contentDocument is null.
   function crossOriginFrameWindow(iframe) {
-    const navigate = (url) => { setA(iframe, 'src', String(url)); };
+    const navigate = (url) => { setA(iframe, 'src', `${url}`); };
     const location = crossOriginObject('Location', {
       href: { set: navigate },
       replace: { value: function replace(url) { navigate(url); } },

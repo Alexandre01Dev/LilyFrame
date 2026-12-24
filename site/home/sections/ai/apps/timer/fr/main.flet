@@ -26,15 +26,15 @@ fun show(): Void {
     page.time.setText(text);
     page.up.setText(match (now) {
         .ready => "Aucun pavillon",
-        .yellow => "Pavillon de série",
+        .yellow => "Pavillon de classe",
         .peter => "Pavillon P hissé",
         .race => "La course est partie",
-        _ => "Pavillon P affalé"
+        _ => "Pavillon P amené"
     });
     page.next.setText(match (now) {
-        .ready => "Premier signal à 10 h 55",
+        .ready => "Premier signal à 10 h 55",
         .yellow => "Pavillon P dans ${clock(left - 240)}",
-        .peter => "Affalé dans ${clock(left - 60)}",
+        .peter => "Amené dans ${clock(left - 60)}",
         .race => "depuis la corne",
         _ => "La corne à zéro"
     });

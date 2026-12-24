@@ -318,6 +318,8 @@
     const time = frameDue;
     lastFrame = time;
     frameDue = null;
+    if (focusOwed && focusOwed === focused) runTask(() => showFocused(focused, false));
+    if (autofocused && autofocused.size) runTask(flushAutofocus);
     runScrollSteps();
     // HTML's "update animations and send events" (0867-animations.js).
     updateAnimations(time + PAGE_TIME_OFFSET);
@@ -2287,10 +2289,18 @@
     }
     childRealms.each((r) => { if (r.__lily_leave) r.__lily_leave(''); });
   }
+  // The document on its way elsewhere is read no further (09-host.js): once the host answered that it `goes`. One it
+  // keeps is read to its end, as if nothing had been asked.
+  let stopReading = () => {};
   function navigate(url, replace) {
+    // (As a USVString is made: a Symbol is a TypeError.)
+    url = `${url}`;
     // (A document that goes goes nowhere else.)
     if (gone) return;
-    const target = new URL(String(url), documentBaseURL(N.main()));
+    let target;
+    try { target = new URL(url, documentBaseURL(N.main())); } catch { throw fail('SyntaxError', `'${url}' is not a valid URL.`); }
+    // (HTML's "navigate to a javascript: URL": run in this page, in a task of its own.)
+    if (/^javascript:/i.test(target.href)) { queueTask(() => runScriptAddress(target.href)); return; }
     const current = new URL(currentURL());
     if (target.href.split('#')[0] === current.href.split('#')[0] && target.hash !== '') {
       const oldURL = current.href;
@@ -2317,7 +2327,16 @@
     }
     // (An address of the web opened from an app's own page is another program's to show: this page stays.)
     if (!/^mailto:/i.test(target.href) && (!/^https?:/i.test(target.href) || /^https?:/i.test(currentURL()))) askedToGo();
-    try { hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}'); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
+    try {
+      if (hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}') === 'goes') stopReading();
+    } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
+  }
+  // A javascript: address of this page's, or given to it by one that may (its text, percent-decoded, a script of the page).
+  function runScriptAddress(href) {
+    if (gone || scriptless(N.main())) return;
+    let code;
+    try { code = decodeURIComponent(href.trim().slice(11)); } catch { code = href.trim().slice(11); }
+    try { evalScript(code, 'javascript: URL'); } catch (e) { reportException(e); }
   }
   followHyperlink = (id) => {
     const href = N.getAttr(id, 'href');
@@ -2332,8 +2351,7 @@
     }
     if (/^javascript:/i.test(href.trim())) {
       // (a link of a document shown without scripts runs nothing)
-      if (scriptless(N.owner(id))) return;
-      try { evalScript(decodeURIComponent(href.trim().slice(11)), 'javascript: URL'); } catch (e) { reportException(e); }
+      if (!scriptless(N.owner(id))) runScriptAddress(href);
       return;
     }
     navigate(href, false);
@@ -2393,7 +2411,7 @@
     get hash() { return new URL(currentURL()).hash; }
     set hash(v) {
       const u = new URL(currentURL());
-      v = String(v).replace(/^#/, '');
+      v = `${v}`.replace(/^#/, '');
       u.hash = v;
       navigate(u.href, false);
     }
@@ -2404,7 +2422,7 @@
     }
     assign(url) { navigate(url, false); }
     replace(url) { navigate(url, true); }
-    reload() { if (gone) return; askedToGo(); hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}'); }
+    reload() { if (gone) return; askedToGo(); if (hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}') === 'goes') stopReading(); }
     toString() { return currentURL(); }
     valueOf() { return this; }
   }

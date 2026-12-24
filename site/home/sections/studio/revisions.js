@@ -3,7 +3,7 @@
 import { Page, keyed } from './page.js'
 import { elementOf } from './project.js'
 
-const WIDE = 153, GAP = 14, STEP = WIDE + GAP, RAIL = 15, S = WIDE / 1200, SMALL = 46 / 390
+const WIDE = 153, HIGH = 84, GAP = 14, STEP = WIDE + GAP, RAIL = 15, S = WIDE / 1200, SMALL = 46 / 390
 
 export function timeline(box, t, { go, compare }) {
   box.innerHTML = `<svg class="rail" height="22" aria-hidden="true"><path class="all"/><path class="way"/><path class="span"/></svg><ol></ol><p class="about"><span>${t.hint}</span><span>${t.tap}</span></p>`
@@ -18,8 +18,11 @@ export function timeline(box, t, { go, compare }) {
     button.className = `rev ${r.by}${r.waiting ? ' waiting' : ''}${r.end ? ' end' : ''}`; r.now ? button.setAttribute('aria-current', 'true') : button.removeAttribute('aria-current')
     if (who.textContent !== r.who) who.textContent = who.title = r.who; if (what.textContent !== r.what) what.textContent = what.title = r.what
     if (r.phone && !li.small) { li.small = new Page(true); li.small.host.classList.add('small'); li.small.host.style.transform = `scale(${SMALL})`; li.small.host.inert = true; li.spots.before(li.small.host) }
-    li.small?.show(r.files); const on = li.small ?? li.page, o = li.small ? [WIDE - 390 * SMALL, 0] : [0, 0]
-    const spots = r.on.map(style => elementOf(r.files, style)).filter(e => e && e.style !== 'page').map(e => on.box(e.key)).filter(b => b.h && b.y + o[1] < 84).map(b => ({ ...b, x: b.x + o[0], y: b.y + o[1] })), html = spots.map(b => `<i style="left:${b.x - 1.5}px;top:${b.y - 1.5}px;width:${b.w + 3}px;height:${b.h + 3}px"></i>`).join('')
+    li.small?.show(r.files); const on = li.small ?? li.page, k = li.small ? SMALL : S, x = li.small ? WIDE - 390 * SMALL : 0
+    const boxes = r.on.map(style => elementOf(r.files, style)).filter(e => e && e.style !== 'page').map(e => on.box(e.key)), first = boxes.length ? Math.min(...boxes.map(b => b.y)) : 0
+    const down = boxes.some(b => b.y + Math.min(b.h, 20) < HIGH) ? 0 : Math.max(0, Math.min(first - HIGH / 3, on.host.offsetHeight * k - HIGH)) // what changed is lower: the picture shows that place
+    on.host.style.transform = `translateY(${-down}px) scale(${k})`
+    const html = boxes.filter(b => b.h && b.y - down < HIGH).map(b => `<i style="left:${b.x + x - 1.5}px;top:${b.y - down - 1.5}px;width:${b.w + 3}px;height:${b.h + 3}px"></i>`).join('')
     if (li.html !== html) li.spots.innerHTML = li.html = html
   })
   const x = i => i * STEP + 5, line = (a, b) => b === a + 1 ? `M${x(a)} ${RAIL}H${x(b)}` : `M${x(a)} ${RAIL}q0 -11 12 -11H${x(b) - 12}q12 0 12 11`

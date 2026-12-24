@@ -1,0 +1,10 @@
+test("option") { expect(page.getByRole("option")).toHaveCount(2); }
+test("option in a list") { expect(page.locator("option")).toHaveCount(2); }
+test("label of a checkbox") { page.getByLabel("In the crew").check(); expect(page.locator("#crew")).toBeChecked(); }
+test("radio by name") { page.getByRole("radio", { name: "Port" }).check(); expect(page.locator("#port")).toBeChecked(); }
+test("checkbox by role and name") { expect(page.getByRole("checkbox", { name: "In the crew" })).toHaveCount(1); }
+test("the select") { page.locator("#tide").click(); page.keyboard.press("ArrowDown"); page.keyboard.press("Enter"); expect(page.locator("#says")).toHaveText("Tide Low"); }
+test("press Meta+A") { page.locator("#boat").press("Meta+A"); page.keyboard.type("Otter"); expect(page.locator("#boat")).toHaveValue("Otter"); }
+test("text of a field") { expect(page.getByText("Heron")).toHaveCount(1); }
+test("goto goes nowhere") { page.goto("https://example.com/other"); expect(page.locator("#title")).toBeVisible(); }
+test("count on none") { expect(page.getByText("no such words")).toHaveCount(0); }

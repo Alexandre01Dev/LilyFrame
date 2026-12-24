@@ -48,8 +48,11 @@ pub mod grants;
 pub mod held;
 #[cfg(test)]
 mod held_tests;
+#[cfg(test)]
+mod sticky_tests;
 pub mod images;
 pub mod inflate;
+mod in_view;
 mod input;
 pub mod json;
 pub mod jsbridge;
@@ -97,6 +100,7 @@ pub mod trace;
 pub mod truetype;
 pub mod video;
 pub mod view;
+mod web_name;
 
 /// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.
 pub use lilyframe_compiler::fallback as font_fallback;

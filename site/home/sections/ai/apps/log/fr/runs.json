@@ -23,20 +23,20 @@
  "tests": [
   {
    "name": "Cinq bordés sur sept sont peints",
-   "ms": 3
+   "ms": 11
   },
   {
    "name": "Le bois nu reçoit d’abord l’apprêt",
-   "ms": 654
+   "ms": 952
   },
   {
    "name": "L’apprêt reçoit sa peinture",
-   "ms": 703
+   "ms": 1281
   },
   {
    "name": "Tout est peint, il est prêt pour samedi",
-   "ms": 1078
+   "ms": 1018
   }
  ],
- "end": "4 passed, 0 failed, 4 in all, 2481 ms"
+ "end": "4 passed, 0 failed, 4 in all, 3264 ms"
 }

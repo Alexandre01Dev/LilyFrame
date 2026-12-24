@@ -27,20 +27,20 @@
   },
   {
    "name": "A name goes to the tiller",
-   "ms": 266
+   "ms": 574
   },
   {
    "name": "The crew is complete",
-   "ms": 369
+   "ms": 1108
   },
   {
    "name": "Change frees the place",
-   "ms": 476
+   "ms": 1088
   },
   {
    "name": "An empty name changes nothing",
-   "ms": 286
+   "ms": 874
   }
  ],
- "end": "5 passed, 0 failed, 5 in all, 1400 ms"
+ "end": "5 passed, 0 failed, 5 in all, 3705 ms"
 }

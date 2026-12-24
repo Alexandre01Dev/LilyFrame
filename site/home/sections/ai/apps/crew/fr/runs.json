@@ -23,24 +23,24 @@
  "tests": [
   {
    "name": "Il reste une place, la barre",
-   "ms": 5
+   "ms": 3
   },
   {
    "name": "Un nom prend la barre",
-   "ms": 1218
+   "ms": 961
   },
   {
    "name": "L’équipage est au complet",
-   "ms": 1005
+   "ms": 723
   },
   {
    "name": "Changer libère la place",
-   "ms": 654
+   "ms": 736
   },
   {
    "name": "Un nom vide ne change rien",
-   "ms": 565
+   "ms": 748
   }
  ],
- "end": "5 passed, 0 failed, 5 in all, 3448 ms"
+ "end": "5 passed, 0 failed, 5 in all, 3187 ms"
 }

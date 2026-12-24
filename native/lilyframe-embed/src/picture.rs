@@ -1,8 +1,10 @@
 //! The pictures a view gives: the last whole one, what changed between any two of them, and those the application holds.
 //!
-//! The page draws on a canvas of its own (`paint`); `Gallery::publish` copies what changed into the front picture, under
-//! the view's lock, for as long as that copy takes. A picture held by the application is an `Arc`: the front picture is
-//! copied on the first write after, so a held one never changes.
+//! A page on a thread of the library's draws on a canvas of its own (`paint`); `Gallery::publish` copies what changed into
+//! the front picture, under the view's lock, for as long as that copy takes: the application never waits for a drawing. A
+//! page the application runs draws in the front picture itself (`lend`, `take_back`): nothing is copied, and a second
+//! picture, 33 MB for a screen of 3840 by 2160, is not there. A picture held by the application is an `Arc`: the front
+//! picture is copied on the first write after, so a held one never changes.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -109,7 +111,10 @@ pub struct Gallery {
     scale: f32,
     /// The front picture's number; 0 before the first.
     number: u64,
-    front: Arc<Vec<u8>>,
+    /// Its pixels, their bytes in the format's order.
+    front: Arc<Vec<u32>>,
+    /// The page draws in the front picture, which is not here.
+    lent: bool,
     /// What each of the last pictures changed, the oldest first.
     history: VecDeque<(u64, Vec<Rect>)>,
     /// The first picture that can be told as changes from: an earlier `since` gets the whole.
@@ -127,6 +132,7 @@ impl Gallery {
             scale: 1.0,
             number: 0,
             front: Arc::new(Vec::new()),
+            lent: false,
             history: VecDeque::new(),
             told_from: u64::MAX,
             #[cfg(target_os = "macos")]
@@ -143,32 +149,79 @@ impl Gallery {
     pub fn publish(&mut self, canvas: &[u32], (width, height): (u32, u32), scale: f32, dirty: &[Rect]) {
         let pixels = width as usize * height as usize;
         assert!(canvas.len() >= pixels && pixels > 0, "a canvas smaller than its picture");
-        let resized = (width, height) != (self.width, self.height) || scale.to_bits() != self.scale.to_bits();
         let whole = [Rect::whole(width, height)];
-        let dirty: &[Rect] = if resized || self.number == 0 { &whole } else { dirty };
-        if dirty.is_empty() {
-            return;
-        }
-        self.number += 1;
-        if resized || self.told_from == u64::MAX {
-            (self.width, self.height, self.scale) = (width, height, scale);
-            self.front = Arc::new(vec![0; pixels * 4]);
-            self.history.clear();
-            self.told_from = self.number;
-        } else {
-            self.history.push_back((self.number, fewer(dirty.to_vec(), 32)));
-            if self.history.len() > HISTORY {
-                self.told_from = self.history.pop_front().map_or(self.number, |(n, _)| n);
+        let dirty: &[Rect] = match self.count((width, height), scale, dirty) {
+            Change::Nothing => return,
+            Change::Whole => {
+                self.front = Arc::new(vec![0; pixels]);
+                &whole
             }
-        }
+            Change::Parts => dirty,
+        };
         let front = Arc::make_mut(&mut self.front);
         for r in dirty {
             for y in r.y..(r.y + r.height).min(height) {
                 let at = y as usize * width as usize + r.x as usize;
                 let wide = (r.width as usize).min(width as usize - r.x as usize);
-                write_row(&canvas[at..at + wide], &mut front[at * 4..(at + wide) * 4], self.format);
+                write_row(&canvas[at..at + wide], &mut front[at..at + wide], self.format);
             }
         }
+    }
+
+    /// Counts a picture in: its number, its size, what it changed.
+    fn count(&mut self, (width, height): (u32, u32), scale: f32, dirty: &[Rect]) -> Change {
+        let resized = (width, height) != (self.width, self.height) || scale.to_bits() != self.scale.to_bits();
+        let whole = resized || self.number == 0;
+        if dirty.is_empty() && !whole {
+            return Change::Nothing;
+        }
+        self.number += 1;
+        if whole {
+            (self.width, self.height, self.scale) = (width, height, scale);
+            self.history.clear();
+            self.told_from = self.number;
+            return Change::Whole;
+        }
+        self.history.push_back((self.number, fewer(dirty.to_vec(), 32)));
+        if self.history.len() > HISTORY {
+            self.told_from = self.history.pop_front().map_or(self.number, |(n, _)| n);
+        }
+        Change::Parts
+    }
+
+    /// Whether a canvas has the bytes of a picture of this format: it can be the front picture.
+    pub fn takes_canvas(&self) -> bool {
+        self.format == Format::Bgra && cfg!(target_endian = "little")
+    }
+
+    /// The front picture is let go: the canvas it is, if it is one, is the page's alone to draw in. Nobody reads a picture
+    /// until `take_back` or `lose` (`Shared::pictures` waits).
+    pub fn lend(&mut self) {
+        self.front = Arc::new(Vec::new());
+        self.lent = true;
+    }
+
+    pub fn is_lent(&self) -> bool {
+        self.lent
+    }
+
+    /// The canvas lent is the front picture again, as `publish` says it: `dirty` is where it changed.
+    pub fn take_back(&mut self, canvas: Arc<Vec<u32>>, size: (u32, u32), scale: f32, dirty: &[Rect]) {
+        assert!(self.takes_canvas() && self.lent, "a canvas that was not lent");
+        if !dirty.is_empty() {
+            self.count(size, scale, dirty);
+        }
+        self.lent = false;
+        if canvas.len() == self.width as usize * self.height as usize {
+            self.front = canvas;
+        } else {
+            self.lose();
+        }
+    }
+
+    /// The canvas lent does not come back whole (its page ended while it drew): there is no picture any more.
+    pub fn lose(&mut self) {
+        *self = Gallery::new(self.format);
     }
 
     /// The front picture against the one the caller has; None when it has it.
@@ -186,7 +239,7 @@ impl Gallery {
         Some(Told { number: self.number, width: self.width, height: self.height, scale: self.scale, dirty })
     }
 
-    pub fn front(&self) -> &Arc<Vec<u8>> {
+    pub fn front(&self) -> &Arc<Vec<u32>> {
         &self.front
     }
 
@@ -195,7 +248,7 @@ impl Gallery {
     pub fn surface(&mut self) -> Option<Arc<crate::surface::Slot>> {
         let mut pool = std::mem::take(&mut self.surfaces);
         let changed = |n| self.told(n).map(|t| t.dirty).unwrap_or_default();
-        let slot = pool.take(&self.front, (self.width, self.height), self.number, self.format == Format::Rgba, changed);
+        let slot = pool.take(bytes(&self.front), (self.width, self.height), self.number, self.format == Format::Rgba, changed);
         self.surfaces = pool;
         slot
     }
@@ -206,19 +259,31 @@ impl Gallery {
         if self.number == 0 || !(px >= 0.0 && py >= 0.0 && px < self.width as f32 && py < self.height as f32) {
             return 0;
         }
-        self.front[(py as usize * self.width as usize + px as usize) * 4 + 3]
+        self.front[py as usize * self.width as usize + px as usize].to_ne_bytes()[3]
     }
 }
 
-/// A row of 0xAARRGGBB pixels as bytes of a format.
-fn write_row(from: &[u32], to: &mut [u8], format: Format) {
-    for (p, out) in from.iter().zip(to.as_chunks_mut::<4>().0) {
-        let argb = *p;
+/// What a picture is beside the one before it.
+enum Change {
+    Nothing,
+    Parts,
+    Whole,
+}
+
+/// A row of 0xAARRGGBB pixels as pixels whose bytes are in a format's order.
+fn write_row(from: &[u32], to: &mut [u32], format: Format) {
+    for (&argb, out) in from.iter().zip(to) {
         *out = match format {
-            Format::Bgra => argb.to_le_bytes(),
-            Format::Rgba => ((argb & 0xFF00_FF00) | ((argb >> 16) & 0xFF) | ((argb & 0xFF) << 16)).to_le_bytes(),
+            Format::Bgra => argb.to_le(),
+            Format::Rgba => ((argb & 0xFF00_FF00) | ((argb >> 16) & 0xFF) | ((argb & 0xFF) << 16)).to_le(),
         };
     }
+}
+
+/// The bytes of pixels, four for each.
+pub fn bytes(pixels: &[u32]) -> &[u8] {
+    // SAFETY: the same memory, for as long; any byte of a u32 is a byte.
+    unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast(), size_of_val(pixels)) }
 }
 
 /// Copies `rects` of a picture whose rows are `width * 4` bytes to memory whose rows are `stride` bytes.
@@ -254,7 +319,7 @@ pub unsafe fn copy_rects(from: &[u8], (width, height): (u32, u32), to: *mut u8, 
 /// Kept only to keep it: a picture's bytes, or its surface, alive and unchanged.
 #[allow(dead_code)]
 pub enum Held {
-    Pixels(Arc<Vec<u8>>),
+    Pixels(Arc<Vec<u32>>),
     #[cfg(target_os = "macos")]
     Surface(Arc<crate::surface::Slot>),
 }
@@ -302,7 +367,7 @@ mod tests {
         let first = g.told(0).expect("a first picture");
         assert_eq!((first.number, first.dirty), (1, vec![Rect::whole(100, 50)]));
         assert_eq!(g.told(1), None);
-        assert_eq!(&g.front()[..4], &[0x30, 0x20, 0x10, 0xFF]);
+        assert_eq!(&bytes(g.front())[..4], &[0x30, 0x20, 0x10, 0xFF]);
 
         canvas[5 * 100 + 7] = 0xFFFF_FFFF;
         g.publish(&canvas, (100, 50), 1.0, &[rect(7, 5, 1, 1)]);
@@ -323,8 +388,45 @@ mod tests {
         g.publish(&[0xFF00_00FF; 4], (2, 2), 1.0, &[]);
         let held = g.front().clone();
         g.publish(&[0xFFFF_0000; 4], (2, 2), 1.0, &[Rect::whole(2, 2)]);
-        assert_eq!(&held[..4], &[0x00, 0x00, 0xFF, 0xFF]);
-        assert_eq!(&g.front()[..4], &[0xFF, 0x00, 0x00, 0xFF]);
+        assert_eq!(&bytes(&held)[..4], &[0x00, 0x00, 0xFF, 0xFF]);
+        assert_eq!(&bytes(g.front())[..4], &[0xFF, 0x00, 0x00, 0xFF]);
+    }
+
+    #[test]
+    #[cfg(target_endian = "little")]
+    fn a_page_draws_in_the_front_picture_itself() {
+        let mut g = Gallery::new(Format::Bgra);
+        let mut canvas = Arc::new(vec![0xFF10_2030u32; 4]);
+        g.lend();
+        g.take_back(canvas.clone(), (2, 2), 1.0, &[Rect::whole(2, 2)]);
+        assert_eq!((g.number(), &bytes(g.front())[..4]), (1, &[0x30, 0x20, 0x10, 0xFF][..]));
+        // Lent, it is drawn in where it is; nothing changed: the same picture.
+        let at = canvas.as_ptr();
+        g.lend();
+        assert!(g.is_lent());
+        g.take_back(canvas.clone(), (2, 2), 1.0, &[]);
+        assert_eq!((g.number(), g.is_lent()), (1, false));
+        g.lend();
+        Arc::make_mut(&mut canvas)[3] = 0;
+        g.take_back(canvas.clone(), (2, 2), 1.0, &[rect(1, 1, 1, 1)]);
+        assert_eq!((g.told(1).expect("newer").dirty, canvas.as_ptr()), (vec![rect(1, 1, 1, 1)], at));
+        // Held by the application, it does not change: the page draws in a copy.
+        let held = g.front().clone();
+        g.lend();
+        Arc::make_mut(&mut canvas)[0] = 7;
+        g.take_back(canvas.clone(), (2, 2), 1.0, &[rect(0, 0, 1, 1)]);
+        assert_eq!((held[0], g.front()[0], held.as_ptr()), (0xFF10_2030, 7, at));
+        // Another size; then a canvas that is not the picture's, and one that never comes back.
+        g.lend();
+        g.take_back(Arc::new(vec![1; 6]), (3, 2), 1.0, &[Rect::whole(3, 2)]);
+        assert_eq!(g.told(3).expect("resized").dirty, vec![Rect::whole(3, 2)]);
+        g.lend();
+        g.take_back(Arc::new(Vec::new()), (3, 2), 1.0, &[]);
+        assert_eq!((g.told(0), g.alpha_at(0.0, 0.0)), (None, 0));
+        g.lend();
+        g.lose();
+        assert_eq!((g.told(0), g.is_lent()), (None, false));
+        assert!(!Gallery::new(Format::Rgba).takes_canvas());
     }
 
     #[test]

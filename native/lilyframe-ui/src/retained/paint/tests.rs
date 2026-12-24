@@ -13,6 +13,7 @@ use crate::test_alloc::allocations;
 use crate::text::{Font, FontMetrics, TextStyle};
 
 mod nesting;
+mod wrapped_boxes;
 
 /// The text tests' font: 16 px, letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2 (lines of 18).
 fn font() -> Arc<Font> {
@@ -7404,6 +7405,31 @@ fn a_quirks_mode_html_element_and_body_fill_the_viewport() {
         insert(Some(2), child),
     ]);
     assert_eq!((rects[1].3, rects[2].3), (988.0, 20.0));
+    // A flex or grid body fills too, its margins apart from its child's, and within its maximum (Edge 159, probed; WPT
+    // css-flexbox `flexbox_quirks_body`): they were as tall as their content.
+    for display in [Display::Flex, Display::Grid] {
+        let body = block(display, None, 8.0, 8.0, true);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), body), insert(Some(2), child)]);
+        assert_eq!((rects[1].3, rects[2].1, rects[2].3), (988.0, 11.0, 972.0), "{display:?}");
+        let mut bounded = body;
+        bounded.layout.max_height = Length::Points(100.0);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), bounded), insert(Some(2), child)]);
+        assert_eq!((rects[1].3, rects[2].3), (988.0, 100.0), "{display:?}");
+        // Its content overflows a row, and makes a grid taller.
+        let tall = block(Display::Block, Some(1500.0), 0.0, 0.0, false);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), body), insert(Some(2), tall)]);
+        let height = if display == Display::Flex { 972.0 } else { 1500.0 };
+        assert_eq!((rects[2].3, rects[3].3), (height, 1500.0), "{display:?}");
+    }
+    // A column's items do not grow in the room it fills, nor does it cut its content.
+    let mut column = block(Display::Flex, None, 8.0, 8.0, true);
+    column.layout.direction = FlexDirection::Column;
+    for (content, height) in [(20.0, 972.0), (1500.0, 1500.0)] {
+        let mut item = block(Display::Block, Some(content), 0.0, 0.0, false);
+        item.layout.grow = 1.0;
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), column), insert(Some(2), item)]);
+        assert_eq!((rects[2].3, rects[3].3), (height, content));
+    }
     // A shorter viewport: both laid out again, not taken from the cache.
     let (mut document, _) = document();
     let ids = apply(
@@ -12567,6 +12593,166 @@ fn a_subgrid_in_a_subgrid_of_the_other_direction_keeps_its_own() {
     assert_eq!(rects[2], (90.0, 0.0, 60.0, 10.0));
     assert_eq!(rects[3], (90.0, 0.0, 30.0, 10.0));
     assert_eq!(rects[4], (120.0, 0.0, 30.0, 10.0));
+}
+
+/// The names of a `subgrid` list in a box that is no subgrid (no grid around it) name lines of the subgrids in it, and none
+/// of its own (Edge 159, probed; WPT css-grid `column-line-names-012` and `-017` of `grid-lanes/subgrid`): in four
+/// columns of 75, a subgrid on lines 2 to 5 has `a` at 75 and `b` at 150.
+#[test]
+fn a_subgrid_list_without_a_parent_grid_names_the_lines_of_the_subgrids_in_it() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line { number, named: false };
+    let place = |list: &str, name: &str, nested: bool| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let outer = grid_container(&mut text, 300.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, list)]);
+        let mut inner = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "subgrid")]);
+        inner.layout.width = Length::Auto;
+        (inner.layout.grid.column_start, inner.layout.grid.column_end) = (line(2), line(5));
+        let mut item =
+            grid_item(10.0, (GridLine::Line { number: 1, named: true }, GridLine::Auto), (line(1), GridLine::Auto));
+        item.grid = grid_text(&mut text, &[(grid_part::COLUMN_START, name)]);
+        let operations = if nested {
+            vec![insert(None, outer), insert(Some(0), inner), insert(Some(1), item)]
+        } else {
+            vec![insert(None, outer), insert(Some(0), item)]
+        };
+        let ids = apply(&mut document, &operations, &text);
+        let rect = *rects_of(&document, &ids).last().unwrap();
+        (rect.0, rect.2)
+    };
+    for list in ["subgrid [] [a] [b]", "subgrid [] repeat(1, [a] [b])"] {
+        assert_eq!(place(list, "a", true), (75.0, 75.0), "{list}");
+        assert_eq!(place(list, "b", true), (150.0, 75.0), "{list}");
+        // Its own item does not see them: as a name no line has.
+        assert_eq!(place(list, "b", false), place("subgrid", "b", false), "{list}");
+    }
+}
+
+/// A vertical subgrid that takes its rows from the columns of a horizontal grid gives them its item's lines at the length
+/// its own columns have, down the page (Edge 159, probed on 424 cases; WPT css-grid `subgrid/orthogonal-writing-mode-001`):
+/// two boxes of 10 are on one line, in a column 10 wide, not on two in one of 20.
+#[test]
+fn a_vertical_subgrids_lines_are_measured_down_its_own_columns() {
+    use crate::flex::{FlexWrap, JustifyContent, WritingMode};
+    use crate::retained::grid_part;
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[]);
+    grid.layout.justify_content = JustifyContent::FlexStart;
+    let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_ROWS, "subgrid")]);
+    subgrid.layout.width = Length::Auto;
+    subgrid.layout.align_self = Align::Auto;
+    subgrid.layout.writing_mode = WritingMode::VerticalRl;
+    let mut item = sized(0.0, 0.0);
+    (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+    item.layout.writing_mode = WritingMode::VerticalRl;
+    item.layout.wrap = FlexWrap::Wrap;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), subgrid),
+            insert(Some(1), item),
+            insert(Some(2), sized(10.0, 10.0)),
+            insert(Some(2), sized(10.0, 10.0)),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    let sizes: Vec<_> = rects[1..3].iter().map(|rect| (rect.2, rect.3)).collect();
+    assert_eq!(sizes, [(10.0, 20.0); 2]);
+    assert_eq!((rects[3].0, rects[3].1, rects[4].0, rects[4].1), (0.0, 0.0, 0.0, 10.0));
+}
+
+/// A column takes from an item of a preferred ratio the width its row's height gives it, `align-self: normal` as with
+/// `stretch` (Edge 159, probed on 432 cases): in a row of 50, a square makes an `auto` column 50 wide beside one of 10. It
+/// was as wide as what the grid had left, or nothing.
+#[test]
+fn a_column_is_as_wide_as_its_rows_height_makes_a_ratio_item() {
+    use crate::retained::grid_part;
+    let widths = |columns: &str, align: Align, width: f64| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let parts = [(grid_part::TEMPLATE_COLUMNS, columns), (grid_part::TEMPLATE_ROWS, "50px")];
+        let grid = grid_container(&mut text, width, (0.0, 0.0), &parts);
+        let mut item = sized(0.0, 0.0);
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.display = Display::Block;
+        item.layout.aspect_ratio = Some(1.0);
+        item.layout.align_self = align;
+        let mut other = item;
+        other.layout.aspect_ratio = None;
+        let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item), insert(Some(0), other)], &text);
+        rects_of(&document, &ids)[2].0
+    };
+    for columns in ["auto 10px", "1fr 10px", "min-content 10px"] {
+        for align in [Align::Normal, Align::Stretch] {
+            assert_eq!(widths(columns, align, 36.0), 50.0, "{columns} {align:?}");
+        }
+    }
+    assert_eq!(widths("min-content 10px", Align::FlexStart, 36.0), 0.0);
+}
+
+/// A `stretch` minimum or maximum counts an automatic repeat as the size it is of: its containing block's, less the grid's
+/// margins (Edge 159, probed on 96 cases; WPT css-grid `grid-container-auto-fill-max-width-stretch-orthogonal-002`): a float
+/// 200 at most repeats 30 px columns six times, five with margins of 15, not once.
+#[test]
+fn a_stretch_limit_counts_an_automatic_repeat() {
+    use crate::flex::Float;
+    use crate::retained::grid_part;
+    let width = |minimum: Length, maximum: Length, margin: f64| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut around = sized(200.0, 100.0);
+        around.layout.display = Display::FlowRoot;
+        let parts = [(grid_part::TEMPLATE_COLUMNS, "repeat(auto-fill, 30px)")];
+        let mut grid = grid_container(&mut text, 0.0, (0.0, 0.0), &parts);
+        grid.layout.float = Float::Left;
+        (grid.layout.width, grid.layout.min_width, grid.layout.max_width) = (Length::Auto, minimum, maximum);
+        (grid.layout.margin.left, grid.layout.margin.right) = (Length::Points(margin), Length::Points(margin));
+        let ids = apply(&mut document, &[insert(None, around), insert(Some(0), grid), insert(Some(1), sized(5.0, 5.0))], &text);
+        rects_of(&document, &ids)[1].2
+    };
+    assert_eq!(width(Length::Auto, Length::Auto, 0.0), 30.0);
+    assert_eq!(width(Length::Auto, Length::Stretch, 0.0), 180.0);
+    assert_eq!(width(Length::Auto, Length::Stretch, 15.0), 150.0);
+    assert_eq!(width(Length::Stretch, Length::Auto, 0.0), 210.0);
+}
+
+/// The tracks of an axis whose list is `subgrid` in a box that is no subgrid (no grid around it) are `auto` whatever
+/// `grid-auto-rows` says, and as large as their items' minimum contributions, not their content, when nothing stretches
+/// them (Edge 159, probed on 600 cases; WPT css-grid `row-auto-placed-subgrid-standalone-columns-001`): a row around an
+/// item 10 high is 10 high, and 0 with `min-height: 0`, where one of no list is 10.
+#[test]
+fn the_tracks_of_a_lone_subgrid_list_are_their_items_minimums() {
+    use crate::retained::grid_part;
+    let row = |list: &str, auto: &str, minimum: Length, height: Option<f64>| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut parts = vec![(grid_part::AUTO_ROWS, auto)];
+        if !list.is_empty() {
+            parts.insert(0, (grid_part::TEMPLATE_ROWS, list));
+        }
+        let mut grid = grid_container(&mut text, 100.0, (0.0, 0.0), &parts);
+        grid.layout.height = length(height);
+        grid.layout.align_content = flex::AlignContent::Stretch;
+        let mut item = sized(0.0, 0.0);
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.display = Display::Block;
+        item.layout.min_height = minimum;
+        let ids =
+            apply(&mut document, &[insert(None, grid), insert(Some(0), item), insert(Some(1), sized(10.0, 10.0))], &text);
+        rects_of(&document, &ids)[0].3
+    };
+    for (minimum, high) in [(Length::Auto, 10.0), (Length::Points(0.0), 0.0), (Length::Points(4.0), 4.0)] {
+        assert_eq!(row("subgrid", "auto", minimum, None), high, "{minimum:?}");
+        assert_eq!(row("subgrid [a]", "30px", minimum, None), high, "{minimum:?}");
+        assert_eq!(row("subgrid", "30px", minimum, Some(50.0)), 50.0, "{minimum:?}");
+        assert_eq!(row("", "auto", minimum, None), 10.0, "{minimum:?}");
+    }
+    assert_eq!(row("", "30px", Length::Auto, None), 30.0);
 }
 
 /// A vertical-rl subgrid in both axes of a horizontal grid lies across it (CSS Grid 2 §9; Edge 158, WPT css-grid
@@ -17888,6 +18074,41 @@ fn column_fill_auto_fills_columns_in_turn_and_overflows() {
     assert_eq!(rects[2], (6.0, 6.0, 300.0, height));
 }
 
+/// An outlined box is broken between the columns as another is, a whole outline around each of its fragments (Chromium 152, by
+/// a picture). An outline stays paint only there.
+#[test]
+fn a_box_broken_between_columns_has_an_outline_around_each_fragment() {
+    use crate::flex::{Multicol, multicol_flags};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(320.0, 100.0);
+    container.layout.column_gap = Length::Points(10.0);
+    container.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let outlined = |height: f64| Style { outline: true, rgba: 0x0000_ffff, ..static_block(20.0, height) };
+    let operations = [insert(None, root), insert(Some(0), container), insert(Some(1), outlined(230.0)), insert(Some(1), outlined(30.0))];
+    let ids = apply(&mut document, &operations, "");
+    let outlines = |document: &UiDocument, index: usize| -> Vec<(f64, f64, f64, f64)> {
+        let commands = document.display_list().commands;
+        let of = commands.iter().filter_map(|command| match *command {
+            PaintCommand::Outline { node, rect } if node == ids[index] => Some((rect.x, rect.y, rect.width, rect.height)),
+            _ => None,
+        });
+        of.collect()
+    };
+    let fragments = [(0.0, 0.0, 20.0, 100.0), (110.0, 0.0, 20.0, 100.0), (220.0, 0.0, 20.0, 30.0)];
+    assert_eq!(rects_of(&document, &ids)[2], (0.0, 0.0, 240.0, 100.0));
+    assert_eq!(outlines(&document, 2), fragments);
+    assert_eq!(outlines(&document, 3), [(220.0, 30.0, 20.0, 30.0)]);
+    // Taken off and put back, layout not run.
+    let invocations = document.layout_invocations;
+    apply(&mut document, &[patch(ids[2], fields::RGBA, Style { rgba: 0x0000_ffff, ..Style::default() })], "");
+    assert!(outlines(&document, 2).is_empty());
+    apply(&mut document, &[patch(ids[2], fields::RGBA, Style { outline: true, rgba: 0x0000_ffff, ..Style::default() })], "");
+    assert_eq!(outlines(&document, 2), fragments);
+    assert_eq!(document.layout_invocations, invocations);
+}
+
 /// An empty block with a ratio is no replaced element: the columns cut it as any empty block (Edge 158, WPT
 /// css-sizing `aspect-ratio/block-aspect-ratio-054`: `aspect-ratio: 1/16; width: 25px` in four columns 25 wide and
 /// 100 high, `column-fill: auto`, is four fragments of 25 x 100, their union 100 x 100; it was kept whole, 25 x 400).
@@ -17911,7 +18132,7 @@ fn an_empty_block_with_a_ratio_breaks_across_columns() {
 /// columns that hold content, as tall as its content box: three 92 wide columns 12 apart with content in all three
 /// give two rules 2 wide centred at 98 and 202 (mirrored in `rtl`); two empty blocks 30 high with 10 below each run
 /// into the third column, cut at the columns' ends (Edge 158, probed: 26.67 high columns), two rules too; two blocks
-/// of a background (kept whole), 90 and 40 high, in two columns give one; a `none` rule none.
+/// that hide their overflow (kept whole), 90 and 40 high, in two columns give one; a `none` rule none.
 #[test]
 fn column_rules_are_painted_between_columns_with_content() {
     use crate::flex::{Direction, Multicol, column_rule};
@@ -17941,15 +18162,15 @@ fn column_rules_are_painted_between_columns_with_content() {
             ..Multicol::default()
         });
         let mut operations = vec![insert(None, root), insert(Some(0), container)];
-        // "Four": two whole blocks with an outline, 90 and 40 high, in two of the three columns (90 high).
+        // "Four": two whole blocks, 90 and 40 high, in two of the three columns (90 high).
         let (count, height) = if children == 4 { (2, 40.0) } else { (children, if children == 2 { 30.0 } else { 20.0 }) };
         for index in 0..count {
             let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
             child.layout.margin.bottom = Length::Points(10.0);
             if children == 4 {
-                // Outlined, so kept whole (step 2c splits a box with a background).
-                child.outline = true;
+                // Clipped, so kept whole (step 2c splits a box with a background).
+                child.layout.overflow = Overflow::Hidden;
                 child.layout.height = Length::Points(if index == 0 { 90.0 } else { 40.0 });
             }
             operations.push(insert(Some(1), child));
@@ -18020,8 +18241,8 @@ fn column_rules_follow_the_columns_layout_filled() {
         for &(margin, left, height) in &children {
             let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
-            // Outlined, so kept whole: the columns would cut an empty block (step 2a), one with a background too (2c).
-            child.outline = true;
+            // Clipped, so kept whole: the columns would cut an empty block (step 2a), one with a background too (2c).
+            child.layout.overflow = Overflow::Hidden;
             child.layout.margin.left = Length::Points(margin);
             if left != 0.0 {
                 child.layout.position = Position::Relative;
@@ -18181,12 +18402,11 @@ fn blocks_are_split_between_columns_as_edge_splits_them() {
     }
 }
 
-/// The columns keep whole a box with an outline (drawn once, not in each fragment; steps 2a and 2c) and lay out again
-/// when it gains or loses one: a block of three 30 high blocks, then one 30 high, in three columns is split while
-/// transparent (40 high), split with a background (drawn in each of its three fragments, step 2c), whole with an
-/// outline (90 high), split again without.
+/// An outline or a background changes nothing to how the columns split a box, nor lays them out again: a block of three 30
+/// high blocks, then one 30 high, in three columns (40 high) is split whatever it is painted with, its background drawn
+/// in each of its three fragments (step 2c; Chromium 152: `a_box_broken_between_columns_has_an_outline_around_each_fragment`).
 #[test]
-fn an_outlined_block_stays_whole_and_its_outline_lays_columns_out_again() {
+fn an_outline_leaves_the_columns_a_block_is_split_in_as_they_are() {
     use crate::flex::Multicol;
     let (mut document, _) = document();
     let mut root = sized(1000.0, 600.0);
@@ -18210,16 +18430,13 @@ fn an_outlined_block_stays_whole_and_its_outline_lays_columns_out_again() {
     assert_eq!(rects_of(&document, &ids)[1].3, 40.0);
     // The background and the outline go under one mask.
     let style = |rgba: u32, outline: bool| Style { rgba, outline, ..Style::default() };
-    for (rgba, outline, height, outer_rect) in [
-        (0x3366_99ff, false, 40.0, (0.0, 0.0, 300.0, 40.0)),
-        (0x0000_0000, true, 90.0, (0.0, 0.0, 92.0, 90.0)),
-        (0x0000_0000, false, 40.0, (0.0, 0.0, 300.0, 40.0)),
-        (0x3366_99ff, true, 90.0, (0.0, 0.0, 92.0, 90.0)),
-    ] {
+    let invocations = document.layout_invocations;
+    for (rgba, outline) in [(0x3366_99ff, false), (0x0000_0000, true), (0x0000_0000, false), (0x3366_99ff, true)] {
         apply(&mut document, &[patch(ids[2], fields::RGBA, style(rgba, outline))], "");
+        assert_eq!(document.layout_invocations, invocations, "{rgba:#x} {outline}");
         let rects = rects_of(&document, &ids);
-        assert_eq!(rects[1].3, height, "{rgba:#x} {outline}");
-        assert_eq!(rects[2], outer_rect, "{rgba:#x} {outline}");
+        assert_eq!(rects[1].3, 40.0, "{rgba:#x} {outline}");
+        assert_eq!(rects[2], (0.0, 0.0, 300.0, 40.0), "{rgba:#x} {outline}");
         let fills: Vec<(f64, f64, f64, f64)> = document
             .display_list()
             .commands
@@ -18229,11 +18446,8 @@ fn an_outlined_block_stays_whole_and_its_outline_lays_columns_out_again() {
                 _ => None,
             })
             .collect();
-        let expected: &[(f64, f64, f64, f64)] = match (rgba != 0, outline) {
-            (false, _) => &[],
-            (true, false) => &[(0.0, 0.0, 92.0, 40.0), (104.0, 0.0, 92.0, 40.0), (208.0, 0.0, 92.0, 10.0)],
-            (true, true) => &[(0.0, 0.0, 92.0, 90.0)],
-        };
+        let expected: &[(f64, f64, f64, f64)] =
+            if rgba != 0 { &[(0.0, 0.0, 92.0, 40.0), (104.0, 0.0, 92.0, 40.0), (208.0, 0.0, 92.0, 10.0)] } else { &[] };
         assert_eq!(fills, expected, "{rgba:#x} {outline}");
     }
 }
@@ -18425,6 +18639,108 @@ fn atomic_inlines_move_with_their_lines_between_columns() {
     assert_eq!((rects[2].0, rects[2].1, rects[2].2), (0.0, 0.0, 300.0), "the block in both columns");
     assert_eq!(rects[5], (first.0 + 156.0, first.1, 80.0, 20.0), "the third at the second column's top");
     assert_eq!(rects[6], (second.0 + 156.0, second.1, 80.0, 20.0), "the fourth below it");
+}
+
+/// Lines in an inline box, or beside an absolute box an ancestor lays out or the inline box does, are broken between
+/// columns as any, the atomic inlines and the absolute box moved with their lines, as Chromium 152 breaks them (probed
+/// 2026-12-23; WPT css-anchor-position `anchor-position-inline-004`, css-break
+/// `out-of-flow-in-multicolumn-049`, `-067`, `-068`): in three columns 100 wide, 10 apart, 50 high, filled in turn,
+/// below a block 90 high, a block of two inline-blocks 100 by 10, `orphans` and `widows` 1, leaves its first line at the
+/// end of the second column, its second at the top of the third, with an absolute box 5 by 5 after them at the second's
+/// end; with `orphans` and `widows` 2, it goes whole to the third; the same in `vertical-rl`, the lines from the right.
+/// Rects: the block, then its inline-blocks and absolute box (not the inline box: Chromium's is the union of its
+/// fragments, not drawn here yet).
+#[test]
+fn lines_in_inline_boxes_and_beside_absolute_boxes_are_broken_between_columns() {
+    use crate::flex::{Multicol, Position, WritingMode, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = static_block(320.0, 50.0);
+    columns.layout.column_gap = Length::Points(10.0);
+    columns.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut inline_block = sized(100.0, 10.0);
+    inline_block.layout.display = Display::FlowRoot;
+    inline_block.layout.inline = true;
+    inline_block.layout.position = Position::Static;
+    let mut absolute = inline_level(sized(5.0, 5.0));
+    absolute.layout.display = Display::Block;
+    absolute.layout.position = Position::Absolute;
+    let mut inline_box = inline_level(Style::default());
+    inline_box.layout.display = Display::Block;
+    inline_box.layout.position = Position::Static;
+    // (In an inline box, after an absolute box, orphans and widows, the inline box positioned: the absolute box's
+    // containing block.)
+    let lay_out = |in_box: bool, with_absolute: bool, keep: u16, position: Position| {
+        let (mut page, _) = document();
+        let mut block = column_block(None);
+        (block.layout.orphans, block.layout.widows) = (keep, keep);
+        let mut operations = vec![
+            insert(None, root.clone()),
+            insert(Some(0), columns.clone()),
+            insert(Some(1), column_block(Some(90.0))),
+            insert(Some(1), block),
+        ];
+        let parent = if in_box {
+            let mut inline_box = inline_box.clone();
+            inline_box.layout.position = position;
+            operations.push(insert(Some(3), inline_box));
+            4
+        } else {
+            3
+        };
+        operations.extend([insert(Some(parent), inline_block.clone()), insert(Some(parent), inline_block.clone())]);
+        if with_absolute {
+            operations.push(insert(Some(parent), absolute.clone()));
+        }
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        let mut own = vec![rects[3]];
+        own.extend_from_slice(&rects[parent + 1..]);
+        own
+    };
+    let (block, first, second) = ((110.0, 0.0, 210.0, 50.0), (110.0, 40.0, 100.0, 10.0), (220.0, 0.0, 100.0, 10.0));
+    let still = Position::Static;
+    assert_eq!(lay_out(true, false, 1, still), [block, first, second], "in an inline box");
+    assert_eq!(lay_out(false, true, 1, still), [block, first, second, (320.0, 0.0, 5.0, 5.0)], "beside an absolute box");
+    assert_eq!(lay_out(true, true, 1, still), [block, first, second, (320.0, 0.0, 5.0, 5.0)], "both");
+    let positioned = lay_out(true, true, 1, Position::Relative);
+    assert_eq!(positioned, [block, first, second, (320.0, 0.0, 5.0, 5.0)], "its absolute box the inline box's");
+    assert_eq!(
+        lay_out(true, false, 2, still),
+        [(220.0, 0.0, 100.0, 20.0), (220.0, 0.0, 100.0, 10.0), (220.0, 10.0, 100.0, 10.0)],
+        "orphans and widows 2"
+    );
+    // In `vertical-rl`: columns 320 high, 50 wide, the block 90 wide, the inline-blocks 10 by 100.
+    let vertical = |mut style: Style| {
+        style.layout.writing_mode = WritingMode::VerticalRl;
+        style
+    };
+    let mut columns = vertical(static_block(50.0, 320.0));
+    columns.layout.column_gap = Length::Points(10.0);
+    columns.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut before = vertical(column_block(None));
+    (before.layout.width, before.layout.height) = (Length::Points(90.0), Length::Auto);
+    let mut block = vertical(column_block(None));
+    (block.layout.orphans, block.layout.widows) = (1, 1);
+    let mut inline_box = vertical(inline_box);
+    inline_box.layout.position = Position::Relative;
+    let mut inline_block = vertical(inline_block);
+    (inline_block.layout.width, inline_block.layout.height) = (Length::Points(10.0), Length::Points(100.0));
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root.clone()),
+        insert(Some(0), columns),
+        insert(Some(1), before),
+        insert(Some(1), block),
+        insert(Some(3), inline_box),
+        insert(Some(4), inline_block.clone()),
+        insert(Some(4), inline_block),
+        insert(Some(4), vertical(absolute)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let (block, first, second) = ((0.0, 110.0, 50.0, 210.0), (0.0, 110.0, 10.0, 100.0), (40.0, 220.0, 10.0, 100.0));
+    assert_eq!([rects[3], rects[5], rects[6], rects[7]], [block, first, second, (45.0, 320.0, 5.0, 5.0)], "vertical-rl");
 }
 
 /// A `<br>`'s box is its block's first fragment's origin plus where it is in its own fragment, as Chromium gives a text's
@@ -20016,6 +20332,205 @@ fn a_column_height_makes_rows_of_columns() {
     assert_eq!(rects[2..], placed);
 }
 
+/// A spanner taller than a row of columns takes as many of the rows' places, and what follows goes on in the one it ends in
+/// (Edge 159, probed on 336 cases; WPT css-multicol `column-height-006` and `-019`). Rows of no height, a `column-height` of 0
+/// (a value below 1/64 px here), are their gap apart, their columns a pixel high (324 cases; `-021` and `-023`).
+#[test]
+fn a_spanner_may_take_several_rows_and_a_row_may_have_no_height() {
+    use crate::flex::{Multicol, multicol_flags};
+    let lay_out = |height: f64, gap: f64, spanner: Option<f64>, blocks: usize| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = columns_of_count(2);
+        container.multicol = Some(Multicol { count: 2, height, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        container.layout.row_gap = Length::Points(gap);
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        if let Some(spanner) = spanner {
+            let mut across = column_block(Some(spanner));
+            across.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+            operations.push(insert(Some(1), across));
+        }
+        operations.extend((0..blocks).map(|_| insert(Some(1), column_block(Some(20.0)))));
+        let (mut page, _) = document();
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[1..].iter().map(|rect| (rect.0, rect.1, rect.2, rect.3)).collect::<Vec<_>>()
+    };
+    // Rows 20 high: 45 of a spanner end 5 down the third; 15 of the block there, 5 in the second column.
+    let rects = lay_out(20.0, 0.0, Some(45.0), 1);
+    assert_eq!((rects[0].3, rects[2]), (60.0, (0.0, 45.0, 300.0, 15.0)));
+    // One that ends in a gap: the container ends with its row; where the next row starts, there.
+    assert_eq!(lay_out(40.0, 10.0, Some(45.0), 0)[0].3, 40.0);
+    assert_eq!(lay_out(40.0, 10.0, Some(50.0), 0)[0].3, 50.0);
+    // Two pixels of a block 20 high to a row: ten rows, 10 apart.
+    let rects = lay_out(1.0 / 1024.0, 10.0, None, 1);
+    assert_eq!((rects[0].3, rects[1]), (90.0, (0.0, 0.0, 300.0, 91.0)));
+    assert_eq!(lay_out(1.0 / 1024.0, 0.0, None, 1)[0].3, 0.0);
+}
+
+/// Spanners among such nested rows (Edge 159, probed on 576 cases; WPT css-gaps `multicol-gap-decorations-007`), in the same
+/// outer columns: one goes in what its row has left under the content before it, balanced, and what follows takes the rest;
+/// one that does not fit there starts the next row; an outer column's end cuts one, and a row that comes after it.
+#[test]
+fn spanners_go_among_the_rows_of_a_column_height_in_the_columns_around_them() {
+    use crate::flex::{Multicol, multicol_flags};
+    let lay_out = |above: f64, height: f64, before: usize, spanner: f64, after: usize| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut outer = columns_of_count(3);
+        outer.layout.width = Length::Points(320.0);
+        outer.layout.height = Length::Points(100.0);
+        outer.layout.column_gap = Length::Points(10.0);
+        outer.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut inner = columns_of_count(2);
+        inner.layout.width = Length::Auto;
+        inner.layout.column_gap = Length::Points(20.0);
+        inner.layout.row_gap = Length::Points(10.0);
+        inner.multicol = Some(Multicol { count: 2, height, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut across = column_block(Some(spanner));
+        across.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        let mut operations =
+            vec![insert(None, root), insert(Some(0), outer), insert(Some(1), column_block(Some(above))), insert(Some(1), inner)];
+        operations.extend((0..before).map(|_| insert(Some(3), column_block(Some(20.0)))));
+        operations.push(insert(Some(3), across));
+        operations.extend((0..after).map(|_| insert(Some(3), column_block(Some(20.0)))));
+        operations.push(insert(Some(1), column_block(Some(5.0))));
+        let (mut page, _) = document();
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        // The spanner's, those of what follows it, and the block's after the container.
+        rects[4 + before..].to_vec()
+    };
+    // 85 down rows 40 high: 15 of the first there, 25 in the next column, whose 10 left do not hold the spanner.
+    assert_eq!(lay_out(85.0, 40.0, 3, 12.0, 0), [(110.0, 35.0, 100.0, 12.0), (110.0, 75.0, 100.0, 5.0)]);
+    // One 30 high after 10 of content there: 5 in the first column, 25 in the next.
+    assert_eq!(lay_out(85.0, 40.0, 1, 30.0, 0), [(0.0, 0.0, 210.0, 100.0), (110.0, 25.0, 100.0, 5.0)]);
+    // The row after one that ends its row is cut: 20 in the first column, 20 in the next.
+    let rects = lay_out(30.0, 40.0, 1, 30.0, 4);
+    assert_eq!((rects[0], rects[1], rects[2]), ((0.0, 40.0, 100.0, 30.0), (0.0, 80.0, 40.0, 20.0), (60.0, 80.0, 40.0, 20.0)));
+    assert_eq!((rects[3], rects[5]), ((110.0, 0.0, 40.0, 20.0), (110.0, 20.0, 100.0, 5.0)));
+    // One whose row ends with the outer column is cut there, not moved: 10 and 2; a row starts at the next column's top.
+    assert_eq!(lay_out(30.0, 70.0, 6, 12.0, 0), [(0.0, 0.0, 210.0, 100.0), (110.0, 70.0, 100.0, 5.0)]);
+}
+
+/// The rows of columns `column-height` high of a container nested in another's columns go on in those (Edge 159, probed on
+/// 540 cases; WPT css-gaps `multicol-gap-decorations-fragmentation-001` and `-004`), in outer columns 100 high and 100
+/// wide, 10 apart, after a block of some height: the first row is cut where its outer column ends and goes on in the next
+/// with what is left of its height, a later one that does not fit starts there whole, without its gap. A container closed
+/// by a border or padding, all of whose content is in a first part shorter than its row, starts in the next column.
+#[test]
+fn rows_of_a_column_height_go_on_in_the_columns_around_them() {
+    use crate::flex::{Multicol, multicol_flags};
+    let lay_out = |above: f64, height: f64, blocks: usize, padding: f64| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut outer = columns_of_count(3);
+        outer.layout.width = Length::Points(320.0);
+        outer.layout.height = Length::Points(100.0);
+        outer.layout.column_gap = Length::Points(10.0);
+        outer.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut inner = columns_of_count(2);
+        inner.layout.width = Length::Auto;
+        inner.layout.column_gap = Length::Points(20.0);
+        inner.layout.row_gap = Length::Points(10.0);
+        inner.layout.padding.bottom = Length::Points(padding);
+        inner.multicol = Some(Multicol { count: 2, height, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut operations =
+            vec![insert(None, root), insert(Some(0), outer), insert(Some(1), column_block(Some(above))), insert(Some(1), inner)];
+        operations.extend((0..blocks).map(|_| insert(Some(3), column_block(Some(20.0)))));
+        operations.push(insert(Some(1), column_block(Some(5.0))));
+        let (mut page, _) = document();
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[3..].to_vec()
+    };
+    // Rows 40 high, two in each outer column; the third starts the next one.
+    let rects = lay_out(0.0, 40.0, 9, 0.0);
+    assert_eq!(rects[0], (0.0, 0.0, 210.0, 100.0));
+    assert_eq!((rects[4], rects[5], rects[8]), ((60.0, 20.0, 40.0, 20.0), (0.0, 50.0, 40.0, 20.0), (60.0, 70.0, 40.0, 20.0)));
+    assert_eq!((rects[9], rects[10]), ((110.0, 0.0, 40.0, 20.0), (110.0, 40.0, 100.0, 5.0)));
+    // 85 down, the first row has 15 there and 25 in the next column.
+    let rects = lay_out(85.0, 40.0, 3, 0.0);
+    assert_eq!(rects[0], (0.0, 0.0, 210.0, 100.0));
+    assert_eq!((rects[1], rects[4]), ((0.0, 85.0, 100.0, 15.0), (110.0, 25.0, 100.0, 5.0)));
+    // A row that does not fit under the one before is not cut.
+    let rects = lay_out(30.0, 40.0, 5, 0.0);
+    assert_eq!((rects[1], rects[5], rects[6]), ((0.0, 30.0, 40.0, 20.0), (110.0, 0.0, 40.0, 20.0), (110.0, 40.0, 100.0, 5.0)));
+    // Its content in what 30 down leaves of a row 150 high: there; closed by padding, in the next column.
+    assert_eq!(lay_out(30.0, 150.0, 1, 0.0)[1], (0.0, 30.0, 40.0, 20.0));
+    assert_eq!(lay_out(30.0, 150.0, 1, 5.0)[1], (110.0, 0.0, 40.0, 20.0));
+    // (Closed, it takes the whole of its row's height: 100 in the second column, 50 in the third, then its padding.)
+    assert_eq!(lay_out(30.0, 150.0, 1, 5.0)[2], (220.0, 55.0, 100.0, 5.0));
+    // A row of millions of outer columns is counted, not gone over: a page that asks for it does not stop the program.
+    let started = std::time::Instant::now();
+    lay_out(0.0, 3.0e7, 1, 5.0);
+    let tiny = |above: f64| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut outer = columns_of_count(3);
+        outer.layout.width = Length::Points(320.0);
+        outer.layout.height = Length::Points(0.02);
+        outer.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut inner = columns_of_count(2);
+        inner.layout.width = Length::Auto;
+        inner.layout.padding.bottom = Length::Points(5.0);
+        inner.multicol = Some(Multicol { count: 2, height: 3.0e7, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), outer)];
+        for _ in 0..20 {
+            let parent = operations.len();
+            operations.push(insert(Some(1), inner.clone()));
+            operations.push(insert(Some(parent), column_block(Some(above))));
+        }
+        let (mut page, _) = document();
+        apply(&mut page, &operations, "");
+    };
+    tiny(0.01);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+/// Rows of columns that wrap go on around a spanner in tracks `column-height` high, `row-gap` apart (Edge 159, probed on
+/// 688 cases; WPT css-gaps `multicol-gap-decorations-002`): three blocks 20 high, balanced, are 30 high in the first of 40;
+/// a spanner 12 high does not fit under them and starts the second, 50 down, and three more take the 28 it leaves and go on in the third. A spanner taller than what
+/// its track has left starts the next one, whole, past its end when it is taller than a track. A rule in each row.
+#[test]
+fn a_column_height_makes_rows_around_a_spanner() {
+    use crate::flex::{Multicol, multicol_flags};
+    let lay_out = |before: usize, spanner: f64, after: usize, wrapped: bool| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = ruled_columns(2);
+        let multicol = container.multicol.unwrap_or_default();
+        container.multicol = Some(Multicol { count: 2, height: 40.0, flags: multicol_flags::FILL_AUTO, ..multicol });
+        container.layout.row_gap = Length::Points(10.0);
+        let mut across = column_block(Some(spanner));
+        across.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        let parent = if wrapped {
+            operations.push(insert(Some(1), column_block(None)));
+            2
+        } else {
+            1
+        };
+        operations.extend((0..before).map(|_| insert(Some(parent), column_block(Some(20.0)))));
+        operations.push(insert(Some(parent), across));
+        operations.extend((0..after).map(|_| insert(Some(parent), column_block(Some(20.0)))));
+        let (mut page, _) = document();
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        (rects[1].3, rects[parent as usize + 1 + before..].to_vec(), rules_of(&page, ids[1]))
+    };
+    for wrapped in [false, true] {
+        let (height, rects, rules) = lay_out(3, 12.0, 3, wrapped);
+        assert_eq!(height, 140.0, "{wrapped}");
+        let expected = [(0.0, 50.0, 300.0, 12.0), (0.0, 62.0, 144.0, 20.0), (0.0, 62.0, 300.0, 28.0), (0.0, 74.0, 300.0, 30.0)];
+        assert_eq!(rects, expected, "{wrapped}");
+        assert_eq!(rules, [(149.0, 0.0, 2.0, 30.0), (149.0, 62.0, 2.0, 28.0)], "{wrapped}");
+    }
+    let (height, rects, _) = lay_out(1, 50.0, 1, false);
+    assert_eq!((height, &rects[..]), (140.0, &[(0.0, 50.0, 300.0, 50.0), (0.0, 100.0, 144.0, 20.0)][..]));
+    // Nothing before it: at the first track's top.
+    let (height, rects, _) = lay_out(0, 12.0, 1, false);
+    assert_eq!((height, &rects[..]), (40.0, &[(0.0, 0.0, 300.0, 12.0), (0.0, 12.0, 144.0, 20.0)][..]));
+}
+
 /// An absolute box whose containing block the columns split is broken between them on its own, from where the single
 /// column put it (CSS Fragmentation 3, as Blink lays out a fragmentation context's absolute boxes in its
 /// fragmentainers; WPT css-break `out-of-flow-in-multicolumn-002`): in two columns 25 wide and 100 high filled in turn,
@@ -20192,7 +20707,7 @@ fn nest_columns(width: f64, height: Option<f64>, fill_auto: bool) -> Style {
 
 /// Columns filled in turn, of an automatic height, in another container's columns are as high as their own content:
 /// their absolute boxes are broken in columns as high as the room there but make them no higher, as Chromium 152 lays
-/// them out (probed 2026-12-23: wptfix/probe/oof/a1.html; WPT css-break `out-of-flow-in-multicolumn-021`), though not
+/// them out (probed 2026-12-23; WPT css-break `out-of-flow-in-multicolumn-021`), though not
 /// nested they do. In two columns 100 wide, no gap, filled in turn, two of their own 50 wide, filled in turn, around a
 /// relative block 30 high whose absolute box 25 wide and 150 high is broken in their two columns 100 high; around one of
 /// no height, whose absolute box is 50 high. Rects from the outer container's origin: the inner container, the relative
@@ -20232,9 +20747,147 @@ fn nested_columns_filled_in_turn_are_no_higher_for_their_absolute_boxes() {
     assert_eq!(lay_out(false, 0.0, 150.0)[0], (0.0, 0.0, 100.0, 150.0));
 }
 
+/// Columns nested in outer ones of a definite height filled in turn go on in rows in them with their absolute boxes and
+/// boxes of a definite height broken between their columns (`OWN_HEIGHT`), the absolute boxes broken in those rows'
+/// columns, as Chromium 152 lays them out (probed 2026-12-24; WPT css-multicol
+/// `getclientrects-003`). In three columns 400 wide in all, 100 high, 50 apart, filled in turn, after a block 50 high,
+/// two of their own, no gap, around a relative block: 350 high, an absolute box 30 wide and 170 high 160 down; of an
+/// automatic height, blocks 60 and 100 high, the absolute box 150 high between them; in balanced columns, 250 high,
+/// the absolute box 200 high 20 down. Rects (the unions of their fragments) from the outer container's origin: the
+/// nested container, the relative block, the absolute box; then the absolute box's fragments.
+#[test]
+fn nested_columns_go_on_in_rows_with_their_absolute_boxes_and_boxes_of_their_own_height() {
+    use crate::flex::{Multicol, Position, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut outer = nest_columns(400.0, Some(100.0), true);
+    outer.layout.column_gap = Length::Points(50.0);
+    outer.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let lay_out = |fill_auto: bool, height: Option<f64>, (blocks, absolute): (&[f64], (f64, f64, f64))| {
+        let (mut page, _) = document();
+        let mut relative = column_block(height);
+        relative.layout.position = Position::Relative;
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), outer.clone()), insert(Some(1), column_block(Some(50.0)))];
+        operations.extend([insert(Some(1), nest_columns(0.0, None, fill_auto)), insert(Some(3), relative)]);
+        let (width, high, after) = absolute;
+        let mut boxes = blocks.iter().map(|&block| insert(Some(4), column_block(Some(block)))).collect::<Vec<_>>();
+        let mut absolute = sized(width, high);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.rgba = 0x00ff_00ff;
+        boxes.insert(after as usize, insert(Some(4), absolute));
+        operations.extend(boxes);
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        (vec![rects[3], rects[4], rects[5 + after as usize]], fills_of_node(&page, ids[5 + after as usize]))
+    };
+    let own_height = lay_out(true, Some(350.0), (&[160.0], (30.0, 170.0, 1.0)));
+    assert_eq!(own_height.0, [(0.0, 0.0, 400.0, 100.0), (0.0, 0.0, 350.0, 100.0), (150.0, 0.0, 180.0, 100.0)], "350 high");
+    assert_eq!(own_height.1, [(150.0, 60.0, 30.0, 40.0), (200.0, 0.0, 30.0, 100.0), (300.0, 0.0, 30.0, 30.0)], "its fragments");
+    let automatic = lay_out(true, None, (&[60.0, 100.0], (10.0, 150.0, 1.0)));
+    assert_eq!(automatic.0, [(0.0, 0.0, 250.0, 100.0), (0.0, 0.0, 200.0, 100.0), (50.0, 0.0, 160.0, 100.0)], "automatic");
+    assert_eq!(automatic.1, [(50.0, 60.0, 10.0, 40.0), (150.0, 0.0, 10.0, 100.0), (200.0, 0.0, 10.0, 10.0)], "its fragments");
+    let balanced = lay_out(false, Some(250.0), (&[20.0], (10.0, 200.0, 1.0)));
+    assert_eq!(balanced.0, [(0.0, 0.0, 250.0, 100.0), (0.0, 0.0, 250.0, 100.0), (0.0, 0.0, 210.0, 100.0)], "balanced");
+    let pieces = [(0.0, 70.0, 10.0, 30.0), (50.0, 50.0, 10.0, 50.0), (150.0, 0.0, 10.0, 75.0), (200.0, 0.0, 10.0, 45.0)];
+    assert_eq!(balanced.1, pieces, "its fragments");
+    // Without absolute boxes (probed): in two columns 100 wide in all, 100 high, no gap, filled in turn, two of their
+    // own around a block 25 wide of blocks 100 high, 400 or 300 high, and after a block 30 high with one 10 high after
+    // them; the nested container, the block and the one after.
+    let alone = |fill_auto: bool, blocks: usize, before: f64| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), nest_columns(100.0, Some(100.0), true))];
+        if before > 0.0 {
+            operations.push(insert(Some(1), column_block(Some(before))));
+        }
+        let at = operations.len();
+        operations.push(insert(Some(1), nest_columns(0.0, None, fill_auto)));
+        let mut block = column_block(Some(100.0 * blocks as f64));
+        block.layout.width = Length::Points(25.0);
+        operations.push(insert(Some(at), block));
+        for _ in 0..blocks {
+            operations.push(insert(Some(at + 1), column_block(Some(100.0))));
+        }
+        operations.push(insert(Some(1), column_block(Some(10.0))));
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        vec![rects[at], rects[at + 1], rects[rects.len() - 1]]
+    };
+    let whole = (0.0, 0.0, 100.0, 100.0);
+    assert_eq!(alone(true, 4, 0.0)[..2], [whole, whole], "400 high");
+    assert_eq!(alone(false, 4, 0.0)[..2], [whole, whole], "400 high, balanced");
+    assert_eq!(alone(true, 3, 0.0)[..2], [whole, (0.0, 0.0, 75.0, 100.0)], "300 high");
+    assert_eq!(alone(true, 4, 30.0), [(0.0, 0.0, 150.0, 100.0), (0.0, 0.0, 125.0, 100.0), (100.0, 60.0, 50.0, 10.0)], "after 30");
+}
+
+/// Columns nested in outer ones of a definite height filled in turn, whose pieces cannot go on in rows there (pieces
+/// broken in parallel: a flex row), are as high as the room left there, the content past it in columns beside them, as
+/// Chromium 152 lays out their first row (probed 2026-12-24; WPT css-break
+/// `flexbox/multi-line-column-flex-fragmentation-035`). In two columns 100 wide in all, 100 high, no gap, filled in
+/// turn, two of their own 50 wide, around a flex row 25 wide of two items 12.5 wide and 400 high; after a block 30 high.
+/// Rects: the nested container (its first fragment in Chromium), the flex row and its items (the unions of their
+/// fragments; not after the block 30 high, where Chromium's next rows start at the next outer column's top).
+#[test]
+fn nested_columns_whose_pieces_cannot_go_on_in_rows_are_as_high_as_the_room_left() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut row = static_block(25.0, 0.0);
+    row.layout.height = Length::Auto;
+    row.layout.display = Display::Flex;
+    let lay_out = |before: f64| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), nest_columns(100.0, Some(100.0), true))];
+        if before > 0.0 {
+            operations.push(insert(Some(1), column_block(Some(before))));
+        }
+        let at = operations.len();
+        operations.extend([insert(Some(1), nest_columns(0.0, None, true)), insert(Some(at), row.clone())]);
+        operations.extend([insert(Some(at + 1), static_block(12.5, 400.0)), insert(Some(at + 1), static_block(12.5, 400.0))]);
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[at..at + 4].to_vec()
+    };
+    let items = [(0.0, 0.0, 87.5, 100.0), (12.5, 0.0, 87.5, 100.0)];
+    assert_eq!(lay_out(0.0), [(0.0, 0.0, 50.0, 100.0), (0.0, 0.0, 100.0, 100.0), items[0], items[1]], "at the top");
+    assert_eq!(lay_out(30.0)[0], (0.0, 30.0, 50.0, 70.0), "after a block 30 high");
+}
+
+/// The absolute boxes in columns nested two or three containers down, of automatic heights and filled in turn, are broken
+/// in the innermost one's columns, as high as the outer columns' room, the containers no higher for them, as Chromium 152
+/// lays them out (probed 2026-12-24; WPT css-break `out-of-flow-in-multicolumn-028`,
+/// `-081`). In two columns 200 wide in all, 100 high, no gap, filled in turn, columns of their own one in another, each
+/// two in its width, around a relative block of no height whose absolute box 5 wide is 150 high: 100 in the innermost's
+/// first column, 50 in its second. Rects from the outer container's origin: the nested containers, the relative block,
+/// the absolute box (the union of its fragments).
+#[test]
+fn absolute_boxes_two_containers_down_in_nested_columns_are_broken_in_the_innermost() {
+    use crate::flex::Position;
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut relative = column_block(Some(0.0));
+    relative.layout.position = Position::Relative;
+    let mut absolute = sized(5.0, 150.0);
+    absolute.layout.display = Display::Block;
+    absolute.layout.position = Position::Absolute;
+    absolute.layout.inset.top = Length::Points(0.0);
+    let lay_out = |depth: usize| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), nest_columns(200.0, Some(100.0), true))];
+        for level in 0..depth {
+            operations.push(insert(Some(level + 1), nest_columns(0.0, None, true)));
+        }
+        operations.extend([insert(Some(depth + 1), relative.clone()), insert(Some(depth + 2), absolute.clone())]);
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[2..].to_vec()
+    };
+    let two = [(0.0, 0.0, 100.0, 0.0), (0.0, 0.0, 50.0, 0.0), (0.0, 0.0, 25.0, 0.0), (0.0, 0.0, 30.0, 100.0)];
+    assert_eq!(lay_out(2), two, "two containers down");
+    let three = [(0.0, 0.0, 100.0, 0.0), (0.0, 0.0, 50.0, 0.0), (0.0, 0.0, 25.0, 0.0), (0.0, 0.0, 12.5, 0.0), (0.0, 0.0, 17.5, 100.0)];
+    assert_eq!(lay_out(3), three, "three");
+}
+
 /// An absolute box whose top is past the columns its container's content fills starts in the column it is on, at the
-/// start of one on its start, as Chromium 152 counts those columns past the last (probed 2026-12-23:
-/// wptfix/probe/oof/a4.html; WPT css-break `out-of-flow-in-multicolumn-025`). In two columns 100 wide in all, 100 high,
+/// start of one on its start, as Chromium 152 counts those columns past the last (probed 2026-12-23;
+/// WPT css-break `out-of-flow-in-multicolumn-025`). In two columns 100 wide in all, 100 high,
 /// no gap, filled in turn, around a relative block (of no height, or 100 high), an absolute box 50 wide of no height:
 /// 200 down, at the third column's top; 300 down after 100 of content, at the fourth's; 250 down, 50 down the third;
 /// 100 down a block of no height, at the first's end, as on the end of the last column the content fills.
@@ -20263,7 +20916,7 @@ fn absolute_boxes_past_the_columns_start_on_the_column_they_are_on() {
 }
 
 /// The absolute boxes broken in columns nested in another container's, filled in turn, are broken in the room left in
-/// its column below what is before them, as Chromium 152 lays them out (probed 2026-12-23: wptfix/probe/oof/a1.html U):
+/// its column below what is before them, as Chromium 152 lays them out (probed 2026-12-23):
 /// in two columns 100 wide, 100 high, no gap, filled in turn, after a block 10 high, two of their own 50 wide around a
 /// relative block of no height whose absolute box 25 wide is 150 high: 90 in their first column, 60 in their second;
 /// 20 high, in their first. Rects from the outer container's origin: the inner container, the relative block, the
@@ -20403,7 +21056,7 @@ fn nested_columns_go_on_in_rows_in_the_outer_columns() {
 }
 
 /// Columns with spanners nested in another container's go on in its next columns, their rows and spanners one after
-/// the other, as Chromium 152 fragments them (probed 2026-12-23: wptfix/probe/span/s6.html; WPT css-multicol
+/// the other, as Chromium 152 fragments them (probed 2026-12-23; WPT css-multicol
 /// `spanner-fragmentation-*`): in two columns 50 wide, 100 high, filled in turn, two columns of their own. A block 30
 /// high, spanners 50 and 50 high, a block 40 high: the first row 15 high, the second spanner 35 and 15 high in the two
 /// outer columns, the last row 20 high below it. A spanner 30 high and a bottom margin of 10, a spanner of blocks 40 and
@@ -20451,7 +21104,7 @@ fn nested_columns_with_spanners_go_on_in_the_outer_columns() {
 }
 
 /// Forced breaks at the spanners of columns nested in another container's break the outer columns, as Chromium 152
-/// does (probed 2026-12-23: wptfix/probe/span/s7.html, s8.html; WPT css-multicol `spanner-fragmentation-009` to
+/// does (probed 2026-12-23; WPT css-multicol `spanner-fragmentation-009` to
 /// `-012`): in two columns 50 wide, 100 high, filled in turn, two balanced columns of their own. After a block 30 high,
 /// the columns whose first child is a spanner with `break-before: column` go to the next outer column; a block after
 /// the columns whose last child is a spanner with `break-after: column`, there too; a spanner with `break-before:
@@ -20495,7 +21148,7 @@ fn forced_breaks_at_nested_spanners_break_the_outer_columns() {
 }
 
 /// What overflows a spanner of columns nested in another container's goes on in the next outer columns, as Chromium
-/// 152 breaks it (probed 2026-12-23: wptfix/probe/span/s6.html; WPT css-multicol `spanner-fragmentation-004`): in two
+/// 152 breaks it (probed 2026-12-23; WPT css-multicol `spanner-fragmentation-004`): in two
 /// columns 50 wide, 100 high, filled in turn, two balanced columns of their own hold a spanner 30 high of blocks 60
 /// and 50 high, a spanner 20 high and a block 40 high, 70 high in all: the second block 40 and 10 high in the two outer
 /// columns, what follows the first spanner from its end. Rects from the outer container's origin, in tree order from
@@ -20535,8 +21188,203 @@ fn what_overflows_a_nested_spanner_goes_on_in_the_outer_columns() {
     );
 }
 
+/// A spanner of columns nested in another container's that avoids breaks inside it, or whose first piece is kept
+/// whole, goes to the next outer column when it does not fit the room left in this one, as Chromium 152 breaks before
+/// it (probed 2026-12-24; WPT css-break `single-line-column-flex-fragmentation-012`
+/// in a block): in two columns 50 wide, 100 high, filled in turn, two of their own 25 wide, filled in turn, hold a block
+/// 50 wide and 160 high (80 high in each, the row before a spanner balanced) and a spanner 30 high; blocks 50 and 20
+/// high follow them. Avoiding breaks, or around a block that does, the spanner is in the second outer column, the
+/// nested columns in both; 20 high it stays; not avoiding them, it is broken, 20 and 10 high; 130 high, it is broken
+/// in the second and third, the nested columns no higher than the outer ones. Rects from the outer
+/// container's origin: the nested columns', the tall block's, the spanner's and the two blocks'.
+#[test]
+fn nested_spanners_that_avoid_breaks_go_whole_to_the_next_outer_column() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let spanner = |height: Option<f64>, flags: u32| {
+        let mut spanner = column_block(height);
+        spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL | flags, ..Multicol::default() });
+        spanner
+    };
+    let mut tall = column_block(Some(160.0));
+    tall.layout.width = Length::Points(50.0);
+    let mut avoiding = column_block(Some(30.0));
+    avoiding.multicol = Some(Multicol { flags: multicol_flags::AVOID_BREAK_INSIDE, ..Multicol::default() });
+    let lay_out = |spanner: Style, inside: Option<Style>| {
+        let (mut page, _) = document();
+        let mut operations = vec![
+            insert(None, root.clone()),
+            insert(Some(0), nest_columns(100.0, Some(100.0), true)),
+            insert(Some(1), nest_columns(50.0, None, true)),
+            insert(Some(2), tall.clone()),
+            insert(Some(2), spanner),
+        ];
+        operations.extend(inside.map(|inside| insert(Some(4), inside)));
+        operations.extend([insert(Some(1), column_block(Some(50.0))), insert(Some(1), column_block(Some(20.0)))]);
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        [rects[2], rects[3], rects[4], rects[rects.len() - 2], rects[rects.len() - 1]]
+    };
+    let avoid = multicol_flags::AVOID_BREAK_INSIDE;
+    let pushed = [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 75.0, 80.0), (50.0, 0.0, 50.0, 30.0), (50.0, 30.0, 50.0, 50.0), (50.0, 80.0, 50.0, 20.0)];
+    assert_eq!(lay_out(spanner(Some(30.0), avoid), None), pushed, "avoiding breaks");
+    assert_eq!(lay_out(spanner(None, 0), Some(avoiding)), pushed, "around a block that avoids them");
+    assert_eq!(
+        lay_out(spanner(Some(20.0), avoid), None),
+        [(0.0, 0.0, 50.0, 100.0), (0.0, 0.0, 75.0, 80.0), (0.0, 80.0, 50.0, 20.0), (50.0, 0.0, 50.0, 50.0), (50.0, 50.0, 50.0, 20.0)],
+        "fitting"
+    );
+    assert_eq!(
+        lay_out(spanner(Some(30.0), 0), None),
+        [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 75.0, 80.0), (0.0, 0.0, 100.0, 100.0), (50.0, 10.0, 50.0, 50.0), (50.0, 60.0, 50.0, 20.0)],
+        "broken"
+    );
+    // Taller than the outer columns, it avoids breaks in vain: in the next one, broken 100 and 30 high, what follows
+    // in a third.
+    assert_eq!(
+        lay_out(spanner(Some(130.0), avoid), None),
+        [(0.0, 0.0, 150.0, 100.0), (0.0, 0.0, 75.0, 80.0), (50.0, 0.0, 100.0, 100.0), (100.0, 30.0, 50.0, 50.0), (100.0, 80.0, 50.0, 20.0)],
+        "taller than the outer columns"
+    );
+}
+
+/// Columns nested in an item of a single-line column flex container, in another container's columns, go on in rows
+/// there as in a block, their spanners too, as Chromium 152 lays them out (probed 2026-12-24;
+/// WPT css-break `flexbox/single-line-column-flex-fragmentation-012`): in two columns 50 wide, 100 high,
+/// filled in turn, a column flex container holds two columns of their own 25 wide, filled in turn, around a block 50
+/// wide and 160 high (or 300) and a spanner 30 high, then items 50 and 20 high. The spanner that avoids breaks inside
+/// it is in the second outer column, one that does not is broken 20 and 10 high; after the block 300 high, in rows 100
+/// and 50 high, the spanner is 50 down the second outer column, the items after it go on in a third. Rects from the
+/// outer container's origin: the flex container's, the nested columns', the tall block's, the spanner's and the items'.
+#[test]
+fn nested_columns_in_a_column_flex_item_go_on_in_rows_as_in_a_block() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut flex = column_block(None);
+    flex.layout.display = Display::Flex;
+    flex.layout.direction = FlexDirection::Column;
+    let lay_out = |tall: f64, flags: u32| {
+        let mut block = column_block(Some(tall));
+        block.layout.width = Length::Points(50.0);
+        let mut spanner = column_block(Some(30.0));
+        spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL | flags, ..Multicol::default() });
+        let (mut page, _) = document();
+        let operations = [
+            insert(None, root.clone()),
+            insert(Some(0), nest_columns(100.0, Some(100.0), true)),
+            insert(Some(1), flex.clone()),
+            insert(Some(2), nest_columns(50.0, None, true)),
+            insert(Some(3), block),
+            insert(Some(3), spanner),
+            insert(Some(2), static_block(50.0, 50.0)),
+            insert(Some(2), static_block(50.0, 20.0)),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[2..].to_vec()
+    };
+    let both = (0.0, 0.0, 100.0, 100.0);
+    assert_eq!(
+        lay_out(160.0, multicol_flags::AVOID_BREAK_INSIDE),
+        [both, both, (0.0, 0.0, 75.0, 80.0), (50.0, 0.0, 50.0, 30.0), (50.0, 30.0, 50.0, 50.0), (50.0, 80.0, 50.0, 20.0)],
+        "avoiding breaks"
+    );
+    assert_eq!(
+        lay_out(160.0, 0),
+        [both, both, (0.0, 0.0, 75.0, 80.0), both, (50.0, 10.0, 50.0, 50.0), (50.0, 60.0, 50.0, 20.0)],
+        "broken"
+    );
+    assert_eq!(
+        lay_out(300.0, multicol_flags::AVOID_BREAK_INSIDE),
+        [(0.0, 0.0, 150.0, 100.0), both, (0.0, 0.0, 125.0, 100.0), (50.0, 50.0, 50.0, 30.0), (50.0, 0.0, 100.0, 100.0), (100.0, 30.0, 50.0, 20.0)],
+        "in two rows"
+    );
+}
+
+/// A multi-column container's own absolute boxes, whose containing block it is, are broken in the columns around it,
+/// not in its own, from where its pieces are there, as Chromium 152 breaks them (probed 2026-12-24;
+/// WPT css-break `out-of-flow-in-multicolumn-046`, `-047`): in two columns 50 wide, 100
+/// high, filled in turn, a relative container of two columns of its own, filled in turn. Empty, its box 200 high is in
+/// both outer columns; 100 down, before a block 200 high its columns share, it is in the second; after a block 30 high,
+/// 10 down and 150 high, it is 60 and 90 high; 20 down and 120 high in nested columns around a block 300 high, which go
+/// on in rows, 80 and 40 high. The absolute box's fragments, from the outer container's origin.
+#[test]
+fn a_nested_multicol_container_s_own_absolute_boxes_are_broken_in_the_outer_columns() {
+    use crate::flex::{EdgeLengths, Position};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let lay_out = |before: f64, (top, high): (f64, f64), after: Option<f64>| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), nest_columns(100.0, Some(100.0), true))];
+        if before > 0.0 {
+            operations.push(insert(Some(1), column_block(Some(before))));
+        }
+        let mut inner = nest_columns(50.0, None, true);
+        inner.layout.position = Position::Relative;
+        let at = operations.len();
+        operations.push(insert(Some(1), inner));
+        let mut absolute = sized(50.0, high);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inset = EdgeLengths { top: Length::Points(top), ..EdgeLengths::AUTO };
+        absolute.rgba = 0x00ff_00ff;
+        operations.push(insert(Some(at), absolute));
+        operations.extend(after.map(|block| insert(Some(at), column_block(Some(block)))));
+        let ids = apply(&mut page, &operations, "");
+        fills_of_node(&page, ids[at + 1])
+    };
+    assert_eq!(lay_out(0.0, (0.0, 200.0), None), [(0.0, 0.0, 50.0, 100.0), (50.0, 0.0, 50.0, 100.0)], "of no content");
+    assert_eq!(lay_out(0.0, (100.0, 100.0), Some(200.0)), [(50.0, 0.0, 50.0, 100.0)], "past its columns");
+    assert_eq!(lay_out(30.0, (10.0, 150.0), None), [(0.0, 40.0, 50.0, 60.0), (50.0, 0.0, 50.0, 90.0)], "below a block");
+    assert_eq!(lay_out(0.0, (20.0, 120.0), Some(300.0)), [(0.0, 20.0, 50.0, 80.0), (50.0, 0.0, 50.0, 40.0)], "in rows");
+}
+
+/// Columns nested in another container's whose content takes more columns than they have, as high as the room left
+/// in the outer ones (for the absolute boxes they break) or by forced breaks, go on in rows in the outer columns, as
+/// Chromium 152 lays them out (probed 2026-12-24; WPT css-break
+/// `out-of-flow-in-multicolumn-037`): in two columns 50 wide, 100 high, filled in turn, two of their own 25 wide,
+/// filled in turn, around a block 300 high and a relative one 50 high with an absolute box 20 x 30, 10 down; or four
+/// blocks 20 high, each after the first with a forced break before it. Rects from the outer container's origin: the
+/// nested columns', then their children's in tree order.
+#[test]
+fn nested_columns_whose_content_overflows_their_columns_go_on_in_rows() {
+    use crate::flex::{EdgeLengths, Multicol, Position, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let lay_out = |children: Vec<(usize, Style)>| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), nest_columns(100.0, Some(100.0), true)), insert(Some(1), nest_columns(50.0, None, true))];
+        operations.extend(children.into_iter().map(|(parent, style)| insert(Some(parent), style)));
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[2..].to_vec()
+    };
+    let mut relative = column_block(Some(50.0));
+    relative.layout.position = Position::Relative;
+    let mut absolute = sized(20.0, 30.0);
+    absolute.layout.display = Display::Block;
+    absolute.layout.position = Position::Absolute;
+    absolute.layout.inset = EdgeLengths { top: Length::Points(10.0), ..EdgeLengths::AUTO };
+    let both = (0.0, 0.0, 100.0, 100.0);
+    assert_eq!(
+        lay_out(vec![(2, column_block(Some(300.0))), (2, relative), (4, absolute)]),
+        [both, (0.0, 0.0, 75.0, 100.0), (75.0, 0.0, 25.0, 50.0), (75.0, 10.0, 20.0, 30.0)],
+        "with an absolute box"
+    );
+    let forced = || {
+        let mut block = column_block(Some(20.0));
+        block.multicol = Some(Multicol { flags: multicol_flags::BREAK_BEFORE, ..Multicol::default() });
+        block
+    };
+    assert_eq!(
+        lay_out(vec![(2, column_block(Some(20.0))), (2, forced()), (2, forced()), (2, forced())]),
+        [both, (0.0, 0.0, 25.0, 20.0), (25.0, 0.0, 25.0, 20.0), (50.0, 0.0, 25.0, 20.0), (75.0, 0.0, 25.0, 20.0)],
+        "by forced breaks"
+    );
+}
+
 /// Columns nested in another container's whose first piece does not fit the room left in the outer column go whole to
-/// the next one, as Chromium 152 breaks before them (probed 2026-12-23: wptfix/probe/nest/n3.html, n4.html, n5.html;
+/// the next one, as Chromium 152 breaks before them (probed 2026-12-23;
 /// WPT css-multicol `multicol-nested-008`, `-012`, `-022`): in two columns 100 high filled in turn, after a block 70
 /// high, a block 50 high with `break-inside: avoid` in two columns of their own, without and with a block-start border
 /// 10 high; columns 100 high of their own after a block 100 high in outer columns 160 high; and columns in a column
@@ -20567,7 +21415,7 @@ fn nested_columns_whose_first_piece_does_not_fit_go_to_the_next_column() {
         assert_eq!(rects_of(&page, &ids)[3..], [(50.0, 0.0, 50.0, 50.0 + border), (50.0, border, 25.0, 50.0)], "border {border}");
     }
     // 100 high after a block 100 high, in outer columns 160 high, its block 100 high kept whole: in the second outer
-    // column, its columns as high as it is, the block after that one in its second (n5.html; WPT css-multicol
+    // column, its columns as high as it is, the block after that one in its second (probed; WPT css-multicol
     // `multicol-nested-008`).
     let (mut page, _) = document();
     let operations = [
@@ -20982,12 +21830,12 @@ fn the_room_before_flex_items_is_looked_for_once_a_child() {
 }
 
 /// A flex container's item past the end of the column the fill is in goes on in the column its offset reaches, from
-/// where it is in it, as Chromium 152 places it (probed 2026-12-23: wptfix/probe/flex/f1.html; WPT css-break
+/// where it is in it, as Chromium 152 places it (probed 2026-12-23; WPT css-break
 /// `flexbox/single-line-column-flex-fragmentation-064`): in three columns 50 wide and 100 high filled in turn, a column
 /// flex container 180 high, `justify-content: space-between`, its items 50 and 40 high kept whole: the second 40 down
 /// the second column, the block after the container 80 down it; an item whose top margin of 130 starts it 80 down the
 /// second column goes on to the third's top. A block's child is not: its top margin is truncated at the break
-/// (f2.html). Rects from the columns' origin: the container's (the union of its fragments), its items', the block
+/// (probed). Rects from the columns' origin: the container's (the union of its fragments), its items', the block
 /// after it.
 #[test]
 fn flex_items_go_on_at_their_offsets_past_a_column_end() {
@@ -21028,7 +21876,7 @@ fn flex_items_go_on_at_their_offsets_past_a_column_end() {
     assert_eq!(lay_out(spaced, whole(40.0, 0.0)), [two, (0.0, 0.0, 20.0, 50.0), (50.0, 40.0, 20.0, 40.0), (50.0, 80.0, 50.0, 20.0)]);
     assert_eq!(lay_out(flex(None), whole(40.0, 130.0)), [all, (0.0, 0.0, 20.0, 50.0), (100.0, 0.0, 20.0, 40.0), (100.0, 40.0, 50.0, 20.0)]);
     assert_eq!(lay_out(column_block(None), whole(40.0, 130.0)), [two, (0.0, 0.0, 20.0, 50.0), (50.0, 0.0, 20.0, 40.0), (50.0, 40.0, 50.0, 20.0)]);
-    // A gap is truncated at the break (f3.html, f4.html): 130 after the first item, the second at the second column's
+    // A gap is truncated at the break (probed): 130 after the first item, the second at the second column's
     // top; 30, then 130 that `space-between` leaves in a container 250 high, the second 10 down the third column.
     let mut gap = flex(None);
     gap.layout.row_gap = Length::Points(130.0);
@@ -21038,7 +21886,7 @@ fn flex_items_go_on_at_their_offsets_past_a_column_end() {
     gap.layout.justify_content = crate::flex::JustifyContent::SpaceBetween;
     assert_eq!(lay_out(gap, whole(40.0, 0.0)), [all, (0.0, 0.0, 20.0, 50.0), (100.0, 10.0, 20.0, 40.0), (100.0, 50.0, 50.0, 20.0)]);
     // A single-line row is one line, an item `align-self: end` in a row 180 high 40 down the second column; in lines,
-    // a line's gap is truncated and an item's top margin is not (f4.html).
+    // a line's gap is truncated and an item's top margin is not (probed).
     let mut row = flex(Some(180.0));
     row.layout.direction = FlexDirection::Row;
     let mut end = whole(40.0, 0.0);
@@ -21160,8 +22008,8 @@ fn a_box_of_a_definite_height_does_not_grow_when_its_content_moves_on() {
 }
 
 /// A box's block size is its own once it reaches its maximum height, and its block-end border and padding go where
-/// that size ends whatever its content overflows (`Pass::holds_height`, `Filling::resume_at`; Chromium 152, probed:
-/// wptfix/probe/flex/f6.html to f8.html; WPT css-break `block-max-height-001b`): in two columns 50 wide and 100 high, a
+/// that size ends whatever its content overflows (`Pass::holds_height`, `Filling::resume_at`; Chromium 152, probed;
+/// WPT css-break `block-max-height-001b`): in two columns 50 wide and 100 high, a
 /// block of maximum height 110 holding blocks 80 and 30 high kept whole ends 10 into the second column, the block after
 /// it there (30 down if it grew); in three columns 50 wide and 50 high, a block of maximum height 60 with a bottom border
 /// 10 whose child is 150 high ends 20 into the second column with its border, the block after it there, its child in all
@@ -21214,12 +22062,12 @@ fn a_box_at_its_maximum_height_ends_where_its_block_size_does() {
 }
 
 /// A box of a definite height is consumed whole by the columns it is in, whatever breaks took from its content
-/// (`OWN_HEIGHT`; Chromium 152, probed: wptfix/probe/flex/f9.html; WPT css-break
+/// (`OWN_HEIGHT`; Chromium 152, probed; WPT css-break
 /// `flexbox/multi-line-row-flex-fragmentation-094`): in five columns 50 wide and 50 high, a block 180 high holding
 /// blocks 40 high 30 apart, the margin between them truncated at the break, ends 30 into the fourth column, the block
 /// after it there; so does a column flex container whose row gap of 30 is truncated so. In two columns 100 high, a
 /// block 100 high whose second child a forced break puts in the second ends at its top, the block after it there
-/// (Chromium 152, probed: wptfix/probe/flex/f10.html; WPT css-break `flexbox/single-line-column-flex-fragmentation-037`).
+/// (Chromium 152, probed; WPT css-break `flexbox/single-line-column-flex-fragmentation-037`).
 #[test]
 fn a_box_of_a_definite_height_is_consumed_whole_past_the_breaks_in_it() {
     use crate::flex::{FlexDirection, Multicol, contain, multicol_flags};
@@ -21584,7 +22432,7 @@ fn column_rules_in_a_vertical_writing_mode_run_across_the_page() {
 /// fragment, its block-end one on the left of its last, the top and bottom ones in both. The blocks of the vertical
 /// split test, the second with a border of 5 (its border box 60 wide still, `box-sizing: border-box`): its fragments
 /// 40 wide on the left of the first column and 20 on the right of the second (Chromium 152, probed:
-/// wptfix/probe/vcut.html, a content box 50 wide); in `vertical-lr` mirrored, the sides too.
+/// a content box 50 wide); in `vertical-lr` mirrored, the sides too.
 #[test]
 fn a_box_split_by_vertical_columns_is_cut_at_its_left_and_right_edges() {
     use crate::flex::{Multicol, WritingMode, multicol_flags};
@@ -21837,7 +22685,7 @@ fn what_follows_an_overflowed_box_goes_on_from_its_end() {
 
 /// A break gone back before what follows a box its content overflows, for a break to avoid after it, is not taken back
 /// to the column the box ends in (review of breaks-land, item 1: the fill went from one to the other for ever; Chromium
-/// 152, probed: wptfix/probe/loop1.html): in two columns 100 wide and 100 high, after a box 20 high whose child is 30
+/// 152, probed): in two columns 100 wide and 100 high, after a box 20 high whose child is 30
 /// high, a block 10 high 15 below it, then a flex row that avoids a break before it, of an item 80 high kept whole:
 /// the block at the second column's top, its margin truncated, the row below it with its item (boxes the columns move
 /// are where they are in the container's columns).
@@ -21875,7 +22723,7 @@ fn a_break_before_what_follows_an_overflowed_box_is_not_taken_back() {
 /// Past its budget of steps a fill breaks no more, what is left staying in the column it is in (`multicol::fill_flows`:
 /// no page holds the layout, whatever goes wrong; review of breaks-land, item 1): in two columns 100 wide and 100 high,
 /// five blocks 40 high that avoid breaks inside them are at 0 and 40 in the first column, 0 and 40 in the second, the
-/// fifth at the top of a third past the container (Chromium 152, probed: wptfix/probe/budget1.html); with a budget of
+/// fifth at the top of a third past the container (Chromium 152, probed); with a budget of
 /// three steps, the fifth at 80 in the second.
 #[test]
 fn a_fill_past_its_budget_leaves_what_is_left_in_its_column() {
@@ -22625,8 +23473,8 @@ fn past_the_fragment_budget_a_box_is_drawn_once_over_its_union() {
     assert_eq!(fills_of_node(&page, ids[2]), [rects_of(&page, &ids)[2]]);
 }
 
-/// A box broken by spanners is the union of its fragments as Blink's (`union_of`; Chromium 152, probed:
-/// wptfix/probe/span/s1.html; WPT css-multicol `multicol-span-all-015`, `multicol-span-all-list-item-001`): an empty
+/// A box broken by spanners is the union of its fragments as Blink's (`union_of`; Chromium 152, probed;
+/// WPT css-multicol `multicol-span-all-015`, `multicol-span-all-list-item-001`): an empty
 /// one adds nothing, and the union of empty ones is the last. In two columns 50 wide: a block around a spanner 40 high
 /// alone is its empty fragment below it; with a block 20 high before the spanner, that block's fragment; with one after
 /// it, the fragment after the spanner; with margins of 10 on both, below the spanner's bottom margin.
@@ -22670,7 +23518,7 @@ fn a_box_broken_by_spanners_is_the_union_of_its_fragments_as_blink_s() {
 }
 
 /// A first piece kept whole below the columns' top makes balanced columns as high as it reaches, as Chromium 152
-/// balances them (probed 2026-12-23: wptfix/probe/span/s4.html; WPT css-multicol `multicol-fill-balance-009`, `-012`):
+/// balances them (probed 2026-12-23; WPT css-multicol `multicol-fill-balance-009`, `-012`):
 /// in two columns 50 wide, a block 20 high below a top margin of 20 makes them 40 high, one below a margin of 30 before
 /// two more, 50 high (the two in the second column). Rects: the columns' container, then its children.
 #[test]
@@ -22702,7 +23550,7 @@ fn a_first_piece_kept_whole_below_the_columns_top_makes_them_as_high() {
     );
 }
 
-/// Margins around spanners as Chromium 152's (probed: wptfix/probe/span/s2.html; WPT css-multicol
+/// Margins around spanners as Chromium 152's (probed; WPT css-multicol
 /// `multicol-span-all-margin-001`, `multicol-span-all-margin-bottom-001`): children of the container that span in turn,
 /// nothing between them, have their margins meet as siblings' do (20 and 20 apart are 20; 10 and 30 are 30), not
 /// through an empty block between them (40); the first content of the row after a spanner keeps its own top margin
@@ -25404,6 +26252,9 @@ mod many_in_inline_boxes;
 /// Rows of images and inline blocks, and the empty boxes among them, where their lines break.
 mod rows_of_atomics;
 
+/// Tab stops, in the font of the block that lays its lines out.
+mod tab_stops;
+
 /// Lines whose text grows or shrinks to their room.
 mod text_fit;
 /// Boxes painted from a whole device pixel.
@@ -25862,8 +26713,12 @@ fn a_box_over_many_columns_is_walked_within_its_budget() {
         assert_eq!((first[0], first[35], second[0], second[39]), (0.0, 728.0, 728.0, 1560.0), "budget {budget:?}");
         assert_eq!(tall.len(), 1);
         assert_eq!(tall[0].0, 1560.0, "the tall line after the second span, in its last column");
-        let rects = rects_of(&document, &ids);
+        // What the layout says of them, not what is read (`UiDocument::set_at`: exact, from the lines themselves).
+        let told = rects_of(&document, &ids);
+        let rects: Vec<(f64, f64, f64, f64)> =
+            ids.iter().map(|id| document.slots[id.slot as usize].node.as_ref().unwrap().rect.unwrap()).map(|rect| (rect.x, rect.y, rect.width, rect.height)).collect();
         let (first, second) = (rects[2], rects[4]);
+        assert_eq!((told[2].3, told[4].3), (first.3, first.3), "budget {budget:?}: {told:?}");
         assert_eq!((first.0, second.0), (0.0, 728.0), "budget {budget:?}: {rects:?}");
         assert_eq!(first.0 + first.2, second.0 + second.2 - 832.0, "budget {budget:?}: {rects:?}");
         assert_eq!(first.1, second.1, "budget {budget:?}: {rects:?}");
@@ -26409,6 +27264,61 @@ fn an_empty_editing_host_is_a_line_high() {
         assert_eq!(height(display, bit, None, Some(Position::Absolute)), 21.0, "{display:?}");
         assert_eq!(height(display, bit, None, Some(Position::Static)), 8.0, "{display:?}");
         assert_eq!(height(display, 0, None, None), 3.0, "{display:?}");
+    }
+}
+
+/// The margin above an empty editing host, whose line the compiler marks (`margin_trim::LINE_IF_EMPTY` on its text), stays
+/// pending below it, as through an empty box, though it takes its line's height; so through a block with nothing else in
+/// it. One of a height of its own ends it, and one of no height is an empty box (Edge 159, probed on 172 cases).
+#[test]
+fn margins_pass_an_empty_editing_host() {
+    use crate::flex::margin_trim;
+    let line = margin_trim::LINE_IF_EMPTY;
+    // The host's height, and how far below it the next box is, after a box with a bottom margin of 16.
+    let gap = |bit: u8, height: Length, minimum: f64, wrapped: bool, margin: f64| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let block = |height: Length, top: f64, bottom: f64| {
+            let mut block = sized(100.0, 0.0);
+            block.layout.display = Display::Block;
+            block.layout.height = height;
+            block.layout.margin.top = Length::Points(top);
+            block.layout.margin.bottom = Length::Points(bottom);
+            block
+        };
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "\u{200B}"));
+        leaf.layout.margin_trim = bit;
+        let mut host = block(height, 0.0, 0.0);
+        host.layout.min_height = Length::Points(minimum);
+        let mut operations =
+            vec![insert(None, formatting_context()), insert(Some(0), block(Length::Points(10.0), 0.0, 16.0))];
+        let mut parent = 0;
+        if wrapped {
+            operations.push(insert(Some(0), block(Length::Auto, 0.0, 0.0)));
+            parent = 2;
+        }
+        let at = operations.len();
+        operations.extend([
+            insert(Some(parent), host),
+            insert(Some(at as _), leaf),
+            insert(Some(0), block(Length::Points(10.0), margin, 0.0)),
+        ]);
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let (host, next) = (rects[at], rects[at + 2]);
+        assert_eq!(host.1, 26.0);
+        (host.3, next.1 - host.1 - host.3)
+    };
+    let auto = Length::Auto;
+    let high = gap(0, auto, 0.0, false, 0.0).0;
+    assert!(high > 0.0);
+    for wrapped in [false, true] {
+        assert_eq!(gap(0, auto, 0.0, wrapped, 0.0), (high, 0.0));
+        assert_eq!(gap(line, auto, 0.0, wrapped, 0.0), (high, 16.0));
+        assert_eq!(gap(line, auto, 0.0, wrapped, 16.0), (high, 16.0));
+        assert_eq!(gap(line, auto, high + 5.0, wrapped, 0.0), (high + 5.0, 0.0));
+        assert_eq!(gap(line, Length::Points(15.0), 0.0, wrapped, 0.0), (15.0, 0.0));
+        assert_eq!(gap(line, Length::Points(0.0), 0.0, wrapped, 16.0), (0.0, 0.0));
     }
 }
 
@@ -27178,6 +28088,56 @@ fn baselines_are_shared_through_two_subgrids() {
         let rects = rects_of(&document, &ids);
         assert_eq!((rects[2 + levels].1, rects[3 + levels].1), (20.0, 0.0), "{levels} subgrids");
     }
+}
+
+/// A subgrid's items share the baseline of the outer grid's columns, as of its rows; in a vertical subgrid of a horizontal
+/// grid, by their alignment along its own axes, with a baseline synthesized as it does (their middle), so that one alone
+/// stays where it is (Edge 159, probed; WPT css-grid `subgrid/subgrid-baseline-002`, `-004`, `-009` and `-012`).
+#[test]
+fn a_subgrids_items_share_baselines_in_both_axes() {
+    use crate::flex::{GridLine, Justify, JustifyAlign, WritingMode};
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let cell = (line(1), line(2));
+    let start = JustifyAlign { value: Justify::Start, safe: false };
+    let baseline = JustifyAlign { value: Justify::Baseline, safe: false };
+    // An outer item (its size, left margin and alignments), if any, and one of 10 x 10 in the subgrid: the outer one's and
+    // that one's places.
+    let place = |outer: Option<(f64, f64, Align, JustifyAlign)>, mode: WritingMode, (align, justify): (Align, JustifyAlign)| {
+        let mut text = String::new();
+        let item = |size: f64, margin: f64, align: Align, justify: JustifyAlign| {
+            let mut item = grid_item(size, cell, cell);
+            item.layout.width = Length::Points(size);
+            item.layout.margin.left = Length::Points(margin);
+            (item.layout.align_self, item.layout.justify_self) = (align, justify);
+            item
+        };
+        let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[]);
+        grid.layout.justify_content = flex::JustifyContent::FlexStart;
+        let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "subgrid")]);
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::FlexStart;
+        subgrid.layout.justify_self = start;
+        subgrid.layout.writing_mode = mode;
+        (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = cell;
+        (subgrid.layout.grid.row_start, subgrid.layout.grid.row_end) = cell;
+        let mut operations =
+            vec![insert(None, grid), insert(Some(0), subgrid), insert(Some(1), item(10.0, 0.0, align, justify))];
+        if let Some((size, margin, align, justify)) = outer {
+            operations.push(insert(Some(0), item(size, margin, align, justify)));
+        }
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &operations, &text);
+        rects_of(&document, &ids)[2..].iter().map(|rect| (rect.0, rect.1)).collect::<Vec<_>>()
+    };
+    let (across, down) = ((Align::FlexStart, baseline), (Align::Baseline, start));
+    let indented = Some((30.0, 12.0, Align::FlexStart, baseline));
+    assert_eq!(place(indented, WritingMode::HorizontalTb, across), [(12.0, 0.0), (12.0, 0.0)]);
+    let high = Some((30.0, 0.0, Align::Baseline, start));
+    assert_eq!(place(high, WritingMode::VerticalRl, across), [(0.0, 25.0), (0.0, 0.0)]);
+    assert_eq!(place(high, WritingMode::VerticalRl, down), [(0.0, 0.0), (0.0, 0.0)]);
+    assert_eq!(place(None, WritingMode::VerticalRl, across), [(0.0, 0.0)]);
+    assert_eq!(place(None, WritingMode::VerticalRl, down), [(0.0, 0.0)]);
 }
 
 /// A patch of every field leaves none of the old style's: the flags that go with a field (`safe`, `unsafe`, a gutter, a

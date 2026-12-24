@@ -592,15 +592,23 @@
   // ---- Live collections. ----
 
   const isIndex = (key) => /^(0|[1-9]\d*)$/.test(key) && +key < 4294967295;
-  function liveList(proto, compute) {
+  // What makes a live list old: any change; a node, or an element, put in or taken out of a tree.
+  const anyChange = () => N.version(), nodesMoved = () => N.moved(0), elementsMoved = () => N.moved(1);
+  // `compute` gives the list, or a walk that adds to it as far as it is read (its nth item is asked: n + 1 of them) and
+  // says when it is at its end: a loop that takes the first item out until none is left goes through the list once.
+  function liveList(proto, compute, age = anyChange) {
     let cache = null;
+    let walk = null;
     let version = -1;
-    const items = () => {
-      const v = N.version();
+    const items = (last = Infinity) => {
+      const v = age();
       if (v !== version || cache === null) {
-        cache = compute();
+        const made = compute();
+        walk = typeof made === 'function' ? made : null;
+        cache = walk ? [] : made;
         version = v;
       }
+      if (walk !== null && cache.length <= last && walk(cache, last)) walk = null;
       return cache;
     };
     const target = Object.create(proto);
@@ -609,8 +617,8 @@
       get(t, key, receiver) {
         if (typeof key === 'string') {
           if (isIndex(key)) {
-            const list = items();
             const i = +key;
+            const list = items(i);
             return i < list.length ? wrapItem(list[i]) : undefined;
           }
           if (proto === HTMLCollection.prototype && !(key in t)) {
@@ -621,7 +629,7 @@
         return Reflect.get(t, key, receiver === proxy ? t : receiver);
       },
       has(t, key) {
-        if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) return +key < items().length;
+        if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) return +key < items(+key).length;
         return Reflect.has(t, key);
       },
       ownKeys(t) {
@@ -643,7 +651,7 @@
       },
       getOwnPropertyDescriptor(t, key) {
         if (typeof key === 'string' && isIndex(key)) {
-          const list = items();
+          const list = items(+key);
           if (+key < list.length) return { value: wrapItem(list[+key]), writable: false, enumerable: true, configurable: true };
           return undefined;
         }
@@ -659,7 +667,7 @@
         return Reflect.set(t, key, value, receiver === proxy ? t : receiver);
       },
       deleteProperty(t, key) {
-        if (typeof key === 'string' && isIndex(key)) return +key >= items().length;
+        if (typeof key === 'string' && isIndex(key)) return +key >= items(+key).length;
         if (typeof key === 'string' && proto === HTMLCollection.prototype && !Object.prototype.hasOwnProperty.call(t, key) && namedItem(items(), key)) return false;
         return Reflect.deleteProperty(t, key);
       },
@@ -711,34 +719,47 @@
     constructor() { throw new TypeError('Illegal constructor'); }
     get length() { return listItems(this).length; }
     item(index) {
-      const list = listItems(this);
       index = index >>> 0;
+      const list = listItems(this, index);
       return index < list.length ? wrapItem(list[index]) : null;
     }
+    // (As Array.prototype's: up to the length there was, over the list as each call leaves it.)
     forEach(callback, thisArg) {
-      const list = listItems(this);
-      for (let i = 0; i < list.length; i++) callback.call(thisArg, wrapItem(list[i]), i, this);
+      const n = listItems(this).length;
+      for (let i = 0; i < n; i++) {
+        const list = listItems(this, i);
+        if (i < list.length) callback.call(thisArg, wrapItem(list[i]), i, this);
+      }
     }
-    *entries() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield [i, wrapItem(list[i])]; }
-    *keys() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield i; }
-    *values() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield wrapItem(list[i]); }
+    *entries() { let i = 0; for (const x of walked(this)) yield [i++, x]; }
+    *keys() { let i = 0; for (const _ of walked(this)) yield i++; }
+    values() { return walked(this); }
     [Symbol.iterator]() { return this.values(); }
   }
   class HTMLCollection {
     constructor() { throw new TypeError('Illegal constructor'); }
     get length() { return listItems(this).length; }
     item(index) {
-      const list = listItems(this);
       index = index >>> 0;
+      const list = listItems(this, index);
       return index < list.length ? wrapItem(list[index]) : null;
     }
     namedItem(name) { return namedItem(listItems(this), String(name)); }
-    *[Symbol.iterator]() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield wrapItem(list[i]); }
+    [Symbol.iterator]() { return walked(this); }
   }
-  function listItems(collection) {
+  /** A collection gone through by index, as the list is at each step: a live one changes under a loop over it. */
+  function* walked(collection) {
+    for (let i = 0; ; i++) {
+      const list = listItems(collection, i);
+      if (i >= list.length) return;
+      yield wrapItem(list[i]);
+    }
+  }
+  /** A collection's items: all of them, or at least those up to the index `last`. */
+  function listItems(collection, last) {
     const f = collectionItems.get(collection);
     if (!f) throw new TypeError('Illegal invocation');
-    return f();
+    return f(last);
   }
   const childIds = (id) => {
     const out = [];
@@ -746,10 +767,27 @@
     return out;
   };
   const childElementIds = (id) => childIds(id).filter((c) => N.kind(c) === 1);
+  /**
+   * `id`'s children, for a live list: walked as far as it is read. All of them (`nodesMoved`), or the elements `keep` holds
+   * (`elementsMoved`): it is then the last element gone past that the walk goes on from, kept or not. A text after it may
+   * leave, or go elsewhere, without the list being old; an element may not.
+   */
+  const childWalk = (id, keep) => () => {
+    let passed = 0;
+    return (out, last) => {
+      for (let c = passed ? N.next(passed) : N.first(id); c; c = N.next(c)) {
+        if (keep !== undefined && N.kind(c) !== 1) continue;
+        passed = c;
+        if (keep === undefined || keep(c)) out.push(c);
+        if (out.length > last) return false;
+      }
+      return true;
+    };
+  };
   const childNodesCache = new WeakMap(); // wrapper -> its childNodes
   const childrenCache = new WeakMap(); // wrapper -> its children
-  const childNodesOf = (id) => perNode(childNodesCache, id, () => liveList(NodeList.prototype, () => childIds(id)));
-  const childrenOf = (id) => perNode(childrenCache, id, () => liveList(HTMLCollection.prototype, () => childElementIds(id)));
+  const childNodesOf = (id) => perNode(childNodesCache, id, () => liveList(NodeList.prototype, childWalk(id), nodesMoved));
+  const childrenOf = (id) => perNode(childrenCache, id, () => liveList(HTMLCollection.prototype, childWalk(id, () => true), elementsMoved));
 
   // ---- EventTarget (events.js fills dispatch in). ----
 

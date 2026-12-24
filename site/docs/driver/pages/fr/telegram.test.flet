@@ -1,0 +1,11 @@
+test("compte les mots") {
+    page.getByLabel("Message").fill("HERON RENTRE DIMANCHE");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("3 mots");
+}
+
+test("écrit un mot sans s") {
+    page.getByLabel("Message").fill("ARRIVÉ");
+    page.getByRole("button", { name: "Compter" }).click();
+    expect(page.locator("#count")).toHaveText("1 mot");
+}

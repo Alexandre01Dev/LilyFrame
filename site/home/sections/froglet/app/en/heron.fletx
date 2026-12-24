@@ -17,11 +17,11 @@ export fun App(): Node {
 
     fun tick(name: String) {
         const next = done.filter(other -> other != name)
-        if (next.length == done.length) { next.add(name) }
+        if (!done.contains(name)) { next.add(name) }
         done = next
     }
 
-    return <main class={s.page(afloat: minutes == 0)}>
+    return <main class={s.page(afloat: left.length == 0)}>
         <p class={s.time}>{minutes} min</p>
         <p class={s.note}>{left.length} to do before the launch</p>
         <h1 class={s.name}>Heron</h1>

@@ -1,0 +1,18 @@
+$ froglight --site soup --size 720x420 --test tests --test-workers 2
+# 2026-12-24 02:30, exit 0, 12.6 s
+PWTEST {"event":"begin","index":0,"name":"three bowls leave thirty","file":"…/tests/soup.test.flet"}
+PWTEST {"event":"pass","index":0,"name":"three bowls leave thirty","ms":876.1,"file":"…/tests/soup.test.flet"}
+PWTEST {"event":"begin","index":1,"name":"nobody gets a bowl that is not there","file":"…/tests/soup.test.flet"}
+PWTEST {"event":"pass","index":1,"name":"nobody gets a bowl that is not there","ms":2651.3,"file":"…/tests/soup.test.flet"}
+PWTEST {"event":"end","passed":2,"failed":0,"total":2,"ms":3577.7,"file":"…/tests/soup.test.flet"}
+…/tests/soup.test.flet
+  ok  three bowls leave thirty (876 ms)
+  ok  nobody gets a bowl that is not there (2651 ms)
+froglight test: 2 passed, 0 failed, 2 in all, 3578 ms
+PWTEST {"event":"begin","index":0,"name":"the page looks as it did","file":"…/tests/look.test.flet"}
+PWTEST {"event":"pass","index":0,"name":"the page looks as it did","ms":3278.5,"file":"…/tests/look.test.flet"}
+PWTEST {"event":"end","passed":1,"failed":0,"total":1,"ms":3295.4,"file":"…/tests/look.test.flet"}
+…/tests/look.test.flet
+  ok  the page looks as it did (3279 ms)
+froglight test: 1 passed, 0 failed, 1 in all, 3295 ms
+froglight test: 2 files on 2 servers, all passed in 12308 ms

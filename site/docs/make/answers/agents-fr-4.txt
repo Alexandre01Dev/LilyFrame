@@ -1,0 +1,4 @@
+$ sips -s format png narrow.bmp --out narrow.png
+# 2026-12-24 03:11, exit 0, 0.5 s
+…/story/fr/agents/narrow.bmp
+  …/story/fr/agents/narrow.png
