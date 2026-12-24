@@ -53,6 +53,10 @@ import lilyframe.LilyFrameException.Status;
  * there. A page whose scripts are heavy is made with {@link View.Options#threaded}: a thread of the library's runs it, and
  * calls the functions. Where a transparent page paints nothing, the mouse is that of the components behind. Close the panel
  * with its window.
+ *
+ * <p>An address, {@code "https://example.com"}, is shown as a path is. The bound property {@code address} says whose page is in the
+ * picture: show it to the user. {@code canGoBack} and {@code canGoForward} change with it, for the buttons that call
+ * {@link View#go}.
  */
 public class LilyFramePanel extends JPanel implements AutoCloseable {
     private static final long serialVersionUID = 1;
@@ -60,6 +64,8 @@ public class LilyFramePanel extends JPanel implements AutoCloseable {
     private static final int BUTTONS = InputEvent.BUTTON1_DOWN_MASK | InputEvent.BUTTON2_DOWN_MASK | InputEvent.BUTTON3_DOWN_MASK;
     /** What AWT makes of a trackpad's points on macOS: a tenth of a line each. */
     private static final double MAC_POINTS = 10;
+    /** The events taken in one go. */
+    private static final int MOST = 1000;
     /** Milliseconds between two turns of the page, at least. */
     private static final int TURN = 16;
 
@@ -68,6 +74,8 @@ public class LilyFramePanel extends JPanel implements AutoCloseable {
     private final boolean watched;
     private final Timer turn = new Timer(0, now -> turn());
     private long lastTurn;
+    /** The rest of the events is taken by a call of its own, soon. */
+    private boolean rests;
     private transient Consumer<Event> handler = event -> {};
     private transient Clipboard clipboard;
     private transient BufferedImage image;
@@ -75,6 +83,8 @@ public class LilyFramePanel extends JPanel implements AutoCloseable {
     private transient float imageScale;
     /** The number of the picture that {@code image} holds. */
     private long number;
+    private String address = "";
+    private boolean canGoBack, canGoForward;
     private Rectangle caret = new Rectangle();
     /** A key that is down, until the event that follows says what it types. */
     private transient KeyEvent pressed;
@@ -88,6 +98,12 @@ public class LilyFramePanel extends JPanel implements AutoCloseable {
     public LilyFramePanel(Path path, View.Options options) {
         this(options);
         page.show(path);
+    }
+
+    /** The same by its path as a text, or by an address, "https://example.com": a page of the web. */
+    public LilyFramePanel(String pathOrAddress, View.Options options) {
+        this(options);
+        page.show(pathOrAddress);
     }
 
     /** A panel without a page yet. */
@@ -114,6 +130,23 @@ public class LilyFramePanel extends JPanel implements AutoCloseable {
 
     public Page page() {
         return page;
+    }
+
+    /**
+     * The address of the page of the web in the picture, "" for a page of the program's own. Its changes are told to the
+     * listeners of the property {@code address}, on the event thread.
+     */
+    public String getAddress() {
+        return address;
+    }
+
+    /** Whether there is a page to go back to: a property bound as {@code address} is. */
+    public boolean getCanGoBack() {
+        return canGoBack;
+    }
+
+    public boolean getCanGoForward() {
+        return canGoForward;
     }
 
     /** Given each of the page's events, on the event thread, once the panel has done its own part. */
@@ -184,8 +217,20 @@ public class LilyFramePanel extends JPanel implements AutoCloseable {
     // ---- What the page says. ----
 
     private void take() {
+        if (rests) return;
         // (The handler may close the panel.)
-        for (Event event; !page.isClosed() && (event = page.poll()) != null;) {
+        for (int left = MOST; !page.isClosed(); left--) {
+            // (A page may talk without end: the rest waits behind the user's own events.)
+            if (left == 0) {
+                rests = true;
+                EventQueue.invokeLater(() -> {
+                    rests = false;
+                    take();
+                });
+                return;
+            }
+            Event event = page.poll();
+            if (event == null) return;
             switch (event.kind()) {
                 case FRAME -> takePicture();
                 case CURSOR -> setCursor(cursor(event.text()));
@@ -202,6 +247,7 @@ public class LilyFramePanel extends JPanel implements AutoCloseable {
                 default -> {}
             }
             try {
+                tellAddress();
                 handler.accept(event);
             } catch (RuntimeException e) {
                 // The events after this one are not lost with it.
@@ -209,6 +255,17 @@ public class LilyFramePanel extends JPanel implements AutoCloseable {
                 throw e;
             }
         }
+    }
+
+    private void tellAddress() {
+        String before = address;
+        boolean back = canGoBack, forward = canGoForward;
+        address = page.address();
+        canGoBack = page.canGoBack();
+        canGoForward = page.canGoForward();
+        firePropertyChange("address", before, address);
+        firePropertyChange("canGoBack", back, canGoBack);
+        firePropertyChange("canGoForward", forward, canGoForward);
     }
 
     private void takePicture() {

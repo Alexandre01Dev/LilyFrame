@@ -30,8 +30,13 @@ export enum PageEvent {
     Dead(String),
     Value(String, String),                   // the page changed a value: its name and its JSON
     Call(String, String, Int),               // the page calls the program: a name, the arguments' JSON, what `answer` takes
-    Diagnostic(Int, String)                  // what a page's build says: 1 warning, 2 error, and JSON with its file and line
+    Diagnostic(Int, String),                 // what a page's build says: 1 warning, 2 error, and JSON with its file and line
+    Address(String)                          // where the page of the web in the picture is, to be shown to the user; "": a page
+                                             // of the program's own took its place
 }
+
+/// The user's buttons for pages of the web; `Stop` gives up the page on its way.
+export enum Go { Back, Forward, Reload, Stop }
 
 /// One picture: `pixels[y * width + x]`, a pixel a UInt32 whose bytes in memory are R, G, B, A.
 export class Picture {
@@ -39,6 +44,16 @@ export class Picture {
     var width: Int = 0;
     var height: Int = 0;
     var pixels: List<UInt32> = [];
+}
+
+/// What a site is given, by its names. (One with a space in it would be two.)
+fun listed(names: List<String>): String {
+    for (name in names) {
+        if (name == "" || name.contains(" ") || name.contains("\t") || name.contains("\n") || name.contains("\r")) {
+            throw Error("LILYFRAME", "\"${name}\" is not the name of a function or of a value");
+        }
+    }
+    return names.join(" ");
 }
 
 fun words(count: Int): List<UInt32> {
@@ -91,13 +106,17 @@ fun textOf(from: List<UInt32>, length: Int): String {
 
 fun checked(status: Int, what: String): Int {
     if (status == LFE_OK || status == LFE_NOTHING) { return status; }
+    throw failure(status, what);
+}
+
+fun failure(status: Int, what: String): Error {
     List<UInt32> text = words(64);
     List<UInt32> length = [0];
     String why = lfe_status_text(status) ?? "status ${status}";
     if (lfe_last_error(ref text, 256, ref length) == LFE_OK) {
         why = textOf(text, if (length[0] > 255) 255 else length[0]);
     }
-    throw Error("LILYFRAME", "${what}: ${why}");
+    return Error("LILYFRAME", "${what}: ${why}");
 }
 
 export fun version(): String {
@@ -138,6 +157,12 @@ export class View : Disposable {
     var said: List<UInt32>;
     var text: List<UInt32>;
     var wake: List<Float>;
+    /// Whose page of the web is in the picture, "" for a page of the program's own, and whether `go` can go back and forward: as
+    /// the last `PageEvent.Address` says it.
+    var address: String = "";
+    var canGoBack: Bool = false;
+    var canGoForward: Bool = false;
+    var asks: Bool = false; // the program asked for a page, whose address has not come yet
 
     /// `watch`: development, what `open` opened is there again when its files are saved, its values kept.
     init(width: Int, height: Int, scale: Float = 1.0, transparent: Bool = false, grants: Int = 0, watch: Bool = false) {
@@ -158,10 +183,18 @@ export class View : Disposable {
         this.wake = [0.0];
     }
 
-    /// A page or a script of the program's own: hud.fletx, rules.flet, menu.html, or a folder. An absolute path.
+    /// A page or a script of the program's own: hud.fletx, rules.flet, menu.html, or a folder. An absolute path. Or an address,
+    /// "https://example.com": a page of the web, in a process of its own, which has nothing of the program's but what `allow` gives
+    /// its site. The Error says why it is not shown: the page there, if any, stays. (A page of the web that stays is called, and
+    /// given messages, again once `events` has told that the other did not come.)
     fun open(path: String) {
-        checked(lfe_view_open(this.id, path), "The page was not taken");
+        this.taken(lfe_view_open(this.id, path));
         checked(lfe_view_wait(this.id, LFE_WAIT_LOADED, 60000), "The page was not opened");
+    }
+
+    fun taken(status: Int) {
+        checked(status, "The page was not taken");
+        this.asks = true;
     }
 
     /// Gives the page a value, in JSON: a record is an object, an enum its name.
@@ -192,20 +225,71 @@ export class View : Disposable {
     /// Calls a function of the page's, `arguments` a JSON array, and waits for its answer in JSON.
     fun call(name: String, arguments: String = "[]"): String {
         List<UInt32> call = [0];
-        List<UInt32> length = [0];
         checked(lfe_view_call(this.id, name, arguments, arguments.utf8Length, ref call), "The page was not called");
-        Int status = lfe_view_result(this.id, call[0], 5000, ref this.text, this.text.length * 4, ref length);
+        return this.result(call[0], "The page's function failed");
+    }
+
+    fun result(call: Int, what: String): String {
+        List<UInt32> length = [0];
+        Int status = lfe_view_result(this.id, call, 5000, ref this.text, this.text.length * 4, ref length);
         if (status == LFE_BUFFER_TOO_SMALL) {
             this.text = words(length[0] / 4 + 1);
-            status = lfe_view_result(this.id, call[0], 5000, ref this.text, this.text.length * 4, ref length);
+            status = lfe_view_result(this.id, call, 5000, ref this.text, this.text.length * 4, ref length);
         }
-        checked(status, "The page's function failed");
+        checked(status, what);
         return textOf(this.text, length[0]);
     }
 
-    /// Answers a `PageEvent.Call` in JSON.
+    /// Answers a `PageEvent.Call` in JSON. When the page that asked has left since, nobody is told, and that is no error.
     fun answer(ask: Int, json: String) {
-        checked(lfe_view_answer(this.id, ask, json, json.utf8Length, null), "The answer was not taken");
+        this.answered(ask, lfe_view_answer(this.id, ask, json, json.utf8Length, null));
+    }
+
+    /// Answers it by an error: the page's call throws. A site is told no more than the function's name, the program the rest by a
+    /// `PageEvent.Console`.
+    fun fail(ask: Int, why: String) {
+        this.answered(ask, lfe_view_answer(this.id, ask, "", 0, why));
+    }
+
+    fun answered(ask: Int, status: Int) {
+        if (status == LFE_OK) { return; }
+        Error refused = failure(status, "The answer was not taken");
+        // (Refused as it is, or because nobody waits for it: a page that still waits takes this in its place.)
+        if (status == LFE_INVALID_ARGUMENT && lfe_view_answer(this.id, ask, "", 0, refused.message) == LFE_INVALID_ARGUMENT) { return; }
+        throw refused;
+    }
+
+    /// Gives a site these functions, which come as `PageEvent.Call`, these values of `set`'s, and messages: its pages have the
+    /// `lilyframe` object of an own page for them, and for nothing else. Any other site has nothing. `origin`:
+    /// "https://docs.example.com", or "https://*.example.com" for every site under that one; the last call for one counts. Any
+    /// script the site loads speaks for it: give it small functions, and check what they are given.
+    fun allow(origin: String, functions: List<String>, values: List<String>) {
+        checked(lfe_view_allow(this.id, origin, listed(functions), listed(values)), "The site was not bound");
+    }
+
+    /// Takes back all that `allow` gave: nothing of the site comes any more.
+    fun disallow(origin: String) {
+        checked(lfe_view_allow(this.id, origin, null, null), "The site was not unbound");
+    }
+
+    /// Runs a script in the page of the web there and waits for its last value, in JSON, as untrue as the site wants; it needs no
+    /// `allow`. With an origin, an Error when the page of another site is there.
+    fun run(script: String, origin: String? = null): String {
+        List<UInt32> call = [0];
+        Int status = lfe_view_run(this.id, origin, script, script.utf8Length, ref call);
+        if (status != LFE_OK) { throw failure(status, "The script was not run"); }
+        return this.result(call[0], "The script failed");
+    }
+
+    /// For pages of the web; false: there is nowhere to go. Events tell how it went.
+    fun go(where: Go): Bool {
+        Int way = match (where) {
+            Go.Back => LFE_GO_BACK,
+            Go.Forward => LFE_GO_FORWARD,
+            Go.Reload => LFE_GO_RELOAD,
+            Go.Stop => LFE_GO_STOP
+        };
+        return checked(lfe_view_go(this.id, way), "The view did not go") == LFE_OK;
     }
 
     /// A MOSS token ("color.accent") or a CSS custom property ("--accent"), while the page runs.
@@ -215,15 +299,15 @@ export class View : Disposable {
 
     /// Its folder is the site: the page reads nothing above it.
     fun loadFile(path: String) {
-        checked(lfe_view_load_file(this.id, path), "The page was not taken");
+        this.taken(lfe_view_load_file(this.id, path));
     }
 
     fun loadHtml(html: String) {
-        checked(lfe_view_load_html(this.id, html, html.utf8Length), "The page was not taken");
+        this.taken(lfe_view_load_html(this.id, html, html.utf8Length));
     }
 
     fun loadFolder(folder: String, page: String = "index.html") {
-        checked(lfe_view_load_folder(this.id, folder, page), "The page was not taken");
+        this.taken(lfe_view_load_folder(this.id, folder, page));
     }
 
     /// The page's turn. The seconds until it wants the next one: 0 at once, below 0 when only input changes it.
@@ -289,24 +373,38 @@ export class View : Disposable {
         checked(lfe_view_post(this.id, json, json.utf8Length), "The message was not taken");
     }
 
-    /// What the page said since the last call, oldest first.
+    /// What the page said since the last call, oldest first. What the program says next goes to the page whose `Address` was in the
+    /// last list: so a list ends where the user went to another page, and the next one begins with its address.
     fun events(): List<PageEvent> {
         List<PageEvent> all = [];
+        var room = true; // (without room for its text, an event is seen and stays)
         while (true) {
             put(this.said, 0, EVENT_WORDS * 4);
-            Int status = lfe_view_poll(this.id, ref this.said, ref this.text, this.text.length * 4);
+            Int status = lfe_view_poll(this.id, ref this.said, ref this.text, if (room) this.text.length * 4 else 0);
             if (status == LFE_BUFFER_TOO_SMALL) {
-                this.text = words(this.said[7] / 4 + 1);
+                if (room) {
+                    this.text = words(this.said[7] / 4 + 1);
+                } else if (this.said[1] == LFE_EVENT_ADDRESS) {
+                    return all;
+                }
+                room = true;
                 continue;
             }
             if (checked(status, "The events could not be read") == LFE_NOTHING) { return all; }
             PageEvent? one = this.eventOf(this.said[1], this.said[2], textOf(this.text, this.said[7]));
             if (one != null) { all.add(one); }
+            room = this.asks || all.length == 0;
         }
         return all;
     }
 
     fun eventOf(kind: Int, value: Int, text: String): PageEvent? {
+        if (kind == LFE_EVENT_ADDRESS) {
+            this.address = text;
+            this.canGoBack = value % 2 == 1;
+            this.canGoForward = value / 2 == 1;
+        }
+        if (kind == LFE_EVENT_ADDRESS || kind == LFE_EVENT_LOAD_FAILED) { this.asks = false; }
         if (kind == LFE_EVENT_FRAME) { return PageEvent.Frame(value == 1); }
         if (kind == LFE_EVENT_LOADED) { return PageEvent.Loaded(text); }
         if (kind == LFE_EVENT_LOAD_FAILED) { return PageEvent.LoadFailed(text); }
@@ -318,6 +416,7 @@ export class View : Disposable {
         if (kind == LFE_EVENT_CLIPBOARD) { return PageEvent.Clipboard(text); }
         if (kind == LFE_EVENT_CONSOLE) { return PageEvent.Console(value, text); }
         if (kind == LFE_EVENT_DEAD) { return PageEvent.Dead(text); }
+        if (kind == LFE_EVENT_ADDRESS) { return PageEvent.Address(text); }
         if (kind == LFE_EVENT_DIAGNOSTIC) { return PageEvent.Diagnostic(value, text); }
         if (kind == LFE_EVENT_VALUE || kind == LFE_EVENT_CALL) {
             Int equals = text.indexOf("=");

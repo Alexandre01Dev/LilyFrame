@@ -1,6 +1,7 @@
 // The check: `swift run Check` answers 0 or 1. The page of bindings/page is used through `LilyFrame` alone, then through
 // `LilyFrameView` in a window that is never shown, by the events AppKit would give it, then through SwiftUI; Bound.swift has
-// the pages bound to a program. A page's texts are never compared as pixels: only messages, sizes and flat colours are.
+// the pages bound to a program, and Web.swift a page of the web. A page's texts are never compared as pixels: only messages, sizes
+// and flat colours are.
 import AppKit
 import LilyFrameEmbed
 import SwiftUI
@@ -335,6 +336,7 @@ let parts: [(String, () throws -> Void)] = [
     ("a page bound to the program", boundPage),
     ("the end of its functions", functionsEnd),
     ("a bound page in a view", boundView),
+    ("a page of the web", web),
     ("Froglet", froglet),
 ]
 for (name, part) in parts {

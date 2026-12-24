@@ -1,0 +1,24 @@
+// A page of the web, without a window: its picture in out/site.bmp, whose page it is, and its title.
+//   frog run site.flet -- https://example.com
+import lilyframe.embed.{View, Picture, PageEvent};
+import bitmap.saveBitmap;
+include std.cli as cli;
+
+List<String> told = cli.args();
+String address = if (told.length > 0) told[0] else "https://example.com";
+
+using var site = View(900, 600, 2.0) {
+    site.open(address); // (where it cannot be shown, an Error says why)
+    site.settle();
+    for (said in site.events()) {
+        match (said) {
+            PageEvent.Address(where) => print("the page is at ${where}"),
+            PageEvent.Loaded(title) => print("its title is ${title}"),
+            _ => {}
+        }
+    }
+    Picture picture = Picture();
+    site.pixels(picture);
+    saveBitmap(picture, "out/site.bmp");
+    print("out/site.bmp: ${picture.width} by ${picture.height}");
+}

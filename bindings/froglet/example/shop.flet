@@ -1,0 +1,52 @@
+// The check's own site: a small server on 127.0.0.1, by the C library's sockets. It prints its port, then each request. /bound is
+// a page to bind, whose link leads to the same one of the address given first; /shop.html is the page given second, as a text;
+// any other path is one page more. ../check.sh starts it and ends it.
+include std.cli as cli;
+
+extern "c" {
+    fun socket(domain: Int32, kind: Int32, protocol: Int32): Int32
+    fun bind(socket: Int32, ref place: List<UInt32>, size: UInt32): Int32
+    fun listen(socket: Int32, waiting: Int32): Int32
+    fun getsockname(socket: Int32, ref place: List<UInt32>, ref size: List<UInt32>): Int32
+    fun accept(socket: Int32, ref place: List<UInt32>, ref size: List<UInt32>): Int32
+    fun read(file: Int32, ref bytes: List<UInt32>, size: UInt64): Int64
+    fun write(file: Int32, ref bytes: List<UInt32>, size: UInt64): Int64
+    fun send(socket: Int32, text: String, size: UInt64, flags: Int32): Int64
+    fun dprintf(file: Int32, text: String): Int32
+    fun close(file: Int32): Int32
+    fun signal(number: Int32, what: UInt64): UInt64
+}
+
+const PAGE = "<!doctype html><title>Shop</title><body style=\"margin:0;background:#c80000\" onclick=\"document.body.style.background = '#00c800'; fetch('/clicked')\"><script>window.lilyframe && fetch('/given')</script>";
+const BOUND = "<!doctype html><title>Bound</title><body style=\"margin:0\"><button style=\"position:absolute;left:0;top:0;width:100px;height:100px\">Buy</button><a href=\"AWAY/bound\" style=\"position:absolute;left:0;top:200px;width:100px;height:100px\">Away</a><script>const L = globalThis.lilyframe; if (L) { L.provide({ twice: (n) => n * 2 }); L.onmessage = (m) => L.postMessage({ echo: m }); document.querySelector('button').onclick = () => L.app.buy('Sword', 2).then((v) => L.postMessage(v)); }</script>";
+
+fun main() {
+    signal(13, 1); // (a visitor who leaves early is no reason to end)
+    Int32 server = socket(2, 1, 0);
+    List<UInt32> place = [528, 16777343, 0, 0]; // sockaddr_in as macOS lays it out: 16 bytes, IPv4, any port, 127.0.0.1
+    List<UInt32> size = [16];
+    if (bind(server, ref place, 16) != 0 || listen(server, 16) != 0 || getsockname(server, ref place, ref size) != 0) {
+        throw Error("SHOP", "No server on 127.0.0.1.");
+    }
+    dprintf(1, "${place[0] / 65536 % 256 * 256 + place[0] / 16777216}\n");
+    List<String> told = cli.args();
+    List<UInt32> request = []; // four letters each, the first one lowest: "GET ", "/bou", "nd H"
+    request.resize(2048, 0);
+    while (true) {
+        size[0] = 16;
+        Int32 visitor = accept(server, ref place, ref size);
+        if (visitor < 0) { return; }
+        Int length = read(visitor, ref request, 8192);
+        if (length > 0) {
+            write(1, ref request, length);
+            Bool isBound = request[1] == 1970233903; // "/bou"
+            Bool isShop = request[2] == 1952984688;  // "p.ht"
+            String page = if (isBound) BOUND.replace("AWAY", told[0]) else if (isShop) told[1] else PAGE;
+            String answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${page.utf8Length}\r\nConnection: close\r\n\r\n${page}";
+            send(visitor, answer, answer.utf8Length, 0);
+        }
+        close(visitor);
+    }
+}
+
+main();

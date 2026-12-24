@@ -3,7 +3,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$here/build"
-javac --release 22 -d "$here/build" $(find "$here/src" -name '*.java')
+find "$here/src" -name '*.java' -exec javac --release 22 -d "$here/build" {} +
 name="$1"
 shift
 exec java --enable-native-access=ALL-UNNAMED -cp "$here/build" "$here/example/$name.java" "$@"

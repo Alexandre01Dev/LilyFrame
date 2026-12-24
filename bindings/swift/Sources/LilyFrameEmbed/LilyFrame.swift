@@ -67,8 +67,11 @@ public class LilyFrame: @unchecked Sendable {
     }
 
     /// Optional, once, before the first page: where the library is, where the scripts' library is (else beside the first),
-    /// where pages granted `.storage` keep it (else in memory), and Froglet's compiler.
-    public static func setUp(library: URL? = nil, scripts: URL? = nil, data: URL? = nil, frog: Frog = .found) throws {
+    /// where pages granted `.storage` keep it (else in memory), Froglet's compiler, and the folder of the program that shows
+    /// pages of the web (else `web`, beside the library).
+    public static func setUp(
+        library: URL? = nil, scripts: URL? = nil, data: URL? = nil, frog: Frog = .found, pageHost: URL? = nil
+    ) throws {
         let f = try Library.functions(from: library)
         var options = lfe_library_options()
         options.size = UInt32(MemoryLayout<lfe_library_options>.size)
@@ -80,8 +83,11 @@ public class LilyFrame: @unchecked Sendable {
         let status = withOptionalCString(scripts?.path) { scripts in
             withOptionalCString(data?.path) { data in
                 withOptionalCString(compiler) { frog in
-                    (options.scripts_library, options.data_folder, options.frog) = (scripts, data, frog)
-                    return f.`init`(LFE_ABI_VERSION, &options)
+                    withOptionalCString(pageHost?.path) { host in
+                        (options.scripts_library, options.data_folder, options.frog) = (scripts, data, frog)
+                        options.page_host = host
+                        return f.`init`(LFE_ABI_VERSION, &options)
+                    }
                 }
             }
         }
@@ -112,7 +118,7 @@ public class LilyFrame: @unchecked Sendable {
             throw error
         }
         (self.f, self.id, self.kept) = (f, id, kept)
-        heard.watch = options.watch
+        (heard.watch, heard.wake) = (options.watch, options.wake)
     }
 
     deinit {
@@ -140,7 +146,7 @@ public class LilyFrame: @unchecked Sendable {
         if status != LFE_INVALID_VIEW { try check(status) }
         // (What the functions keep may keep this page.)
         kept.takeUnretainedValue().forget()
-        heard.end(LilyFrameError(status: .invalidView, message: "the page was closed"))
+        heard.close()
     }
 
     /// Whether the call did something, or had nothing to do; else its error.
@@ -160,33 +166,52 @@ public class LilyFrame: @unchecked Sendable {
 
     /// Shows a page or a script of the application's own: a `.fletx` page with its `.moss` styles, a `.flet` script, an
     /// `.html` page, or a folder of one. Froglet's are built when they changed. The event `.loaded` or `.loadFailed` tells
-    /// how it went; what is set or called right after is this page's, and the functions given stay.
+    /// how it went, for the last one asked for; what is set or called right after is this page's, and the functions given stay.
+    ///
+    /// Or an address, `URL(string: "https://example.com")`: a page of the web, in a process of its own, which has nothing of
+    /// the application's but what `allow` gives its site. `address` says whose page is in the picture: show it. The error
+    /// `.unsupported` says what is missing where none can be shown.
     public func open(_ file: URL) throws {
-        try check(f.view_open(id, file.path))
+        let isPath = file.isFileURL || file.scheme == nil
+        try heard.ask { try check(f.view_open(id, isPath ? file.path : file.absoluteString)) }
     }
+
+    /// The address of the page of the web in the picture, as the events heard so far say it; empty for a page of the
+    /// application's own.
+    public var address: String { heard.address }
+    /// Whether `go` has a page to go back to, told with the address.
+    public var canGoBack: Bool { heard.canGoBack }
+    public var canGoForward: Bool { heard.canGoForward }
+
+    /// The user's buttons for pages of the web; `stop` gives up the page on its way.
+    public enum Go: UInt32, Sendable { case back = 1, forward, reload, stop }
+
+    /// False: there is nowhere to go. The events tell how it went.
+    @discardableResult
+    public func go(_ to: Go) throws -> Bool { try check(f.view_go(id, to.rawValue)) }
 
     /// The same from texts, the page first.
     public func open(sources: KeyValuePairs<String, String>) throws {
         let texts = sources.map { (strdup($0.key)!, strdup($0.value)!) }
         defer { texts.forEach { free($0.0); free($0.1) } }
         let raw = texts.map { lfe_source(name: $0.0, text: $0.1, length: UInt32(clamping: strlen($0.1)), reserved: 0) }
-        try check(f.view_open_sources(id, raw, UInt32(clamping: raw.count)))
+        try heard.ask { try check(f.view_open_sources(id, raw, UInt32(clamping: raw.count))) }
     }
 
     /// Shows a page of the site in `folder`: it reads that folder and nothing above it. `page`: "index.html",
-    /// "docs/a.html?x=1#y". The event `.loaded` or `.loadFailed` tells how it went.
+    /// "docs/a.html?x=1#y". The event `.loaded` or `.loadFailed` tells how it went, for the last one asked for.
     public func load(folder: URL, page: String = "index.html") throws {
-        try check(f.view_load_folder(id, folder.path, page))
+        try heard.ask { try check(f.view_load_folder(id, folder.path, page)) }
     }
 
     /// Shows an HTML file: its own folder is the site.
     public func load(file: URL) throws {
-        try check(f.view_load_file(id, file.path))
+        try heard.ask { try check(f.view_load_file(id, file.path)) }
     }
 
     /// Shows a page given as text, which has no folder.
     public func load(html: String) throws {
-        try check(f.view_load_html(id, html, UInt32(clamping: html.utf8.count)))
+        try heard.ask { try check(f.view_load_html(id, html, UInt32(clamping: html.utf8.count))) }
     }
 
     public struct Turn: Equatable, Sendable {
@@ -255,15 +280,18 @@ public class LilyFrame: @unchecked Sendable {
         case frame(moving: Bool)
         /// The page is there; `again`: its files were saved (`Options.watch`).
         case loaded(title: String, again: Bool)
-        /// Why the page could not be read or compiled.
+        /// Why the page could not be read or compiled, or why a page of the web ended.
         case loadFailed(String)
         case title(String)
         /// The pointer's look, as CSS names it: "default", "pointer", "text"...
         case cursor(String)
         /// The JSON the page posted with `lilyframe.postMessage`.
         case message(String)
-        /// The address in its site the page goes to: loaded by itself.
+        /// The address in its site the page goes to: loaded by itself. For a page of the web, the whole address.
         case navigate(String)
+        /// Where the page of the web in the picture is, to be shown to the user; empty: a page of the application's own took
+        /// its place.
+        case address(String)
         /// A web or mail address the user asked to open: the application decides.
         case open(String)
         /// What the user copied or cut: for the system's clipboard.
@@ -305,30 +333,31 @@ public class LilyFrame: @unchecked Sendable {
         }
     }
 
-    /// The oldest event not taken yet; nil: there is none.
-    public func nextEvent() throws -> Event? {
-        try hear()
-        return heard.next()
-    }
+    /// The oldest event not taken yet; nil: there is none. What the application says next goes to the page whose `.address` it
+    /// was given last. So one that takes events does it at each turn, until there is none: where the user went waits for that,
+    /// and all that is said there.
+    public func nextEvent() throws -> Event? { try heard.next(poll) }
 
-    func poll() throws -> Event? {
+    /// `here`: the address of another page is not taken.
+    func poll(here: Bool) throws -> Heard.Said? {
         var event = lfe_event()
         event.size = UInt32(MemoryLayout<lfe_event>.size)
-        var capacity = 1024
+        // (Without room for its text, an event is seen and stays.)
+        var (capacity, seen) = (1024, !here)
         while true {
             var status = LFE_OK
             let text = String(unsafeUninitializedCapacity: capacity) { buffer in
                 status = buffer.withMemoryRebound(to: CChar.self) {
-                    f.view_poll(id, &event, $0.baseAddress, UInt32(clamping: capacity))
+                    f.view_poll(id, &event, $0.baseAddress, seen ? UInt32(clamping: capacity) : 0)
                 }
                 return status == LFE_OK ? min(Int(event.text_length), capacity - 1) : 0
             }
-            // (More than once: another thread may take the event this one made room for.)
             if status == LFE_BUFFER_TOO_SMALL {
-                capacity = Int(event.text_length) + 1
+                if !seen, event.kind == LFE_EVENT_ADDRESS { return nil }
+                (capacity, seen) = (max(capacity, Int(event.text_length) + 1), true)
                 continue
             }
-            return try check(status) ? Event(event, text) : nil
+            return try check(status) ? (Event(event, text), event.value) : nil
         }
     }
 
@@ -476,6 +505,7 @@ private extension LilyFrame.Event {
         case LFE_EVENT_CURSOR: self = .cursor(text)
         case LFE_EVENT_MESSAGE: self = .message(text)
         case LFE_EVENT_NAVIGATE: self = .navigate(text)
+        case LFE_EVENT_ADDRESS: self = .address(text)
         case LFE_EVENT_OPEN: self = .open(text)
         case LFE_EVENT_CLIPBOARD: self = .clipboard(text)
         case LFE_EVENT_CARET:

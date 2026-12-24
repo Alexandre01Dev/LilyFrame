@@ -10,6 +10,8 @@ public struct LilyFrameError: LocalizedError, CustomStringConvertible {
         /// The native library was not found, or could not be loaded.
         public static let noLibrary = Status(rawValue: .max)
         public static let invalidArgument = Status(rawValue: LFE_INVALID_ARGUMENT)
+        /// A script for a site when the page there is another's (`run`).
+        public static let nothing = Status(rawValue: LFE_NOTHING)
         public static let timeout = Status(rawValue: LFE_TIMEOUT)
         /// The page has been closed.
         public static let invalidView = Status(rawValue: LFE_INVALID_VIEW)

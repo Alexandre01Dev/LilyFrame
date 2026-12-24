@@ -57,8 +57,38 @@ it had. A mistake goes to `System.err` with its file, line and column, and the p
 `await lilyframe.app.price("Sword")` in its scripts, or `data-value="health"` and `data-call="use"` without a script
 ([`example/Menu.java`](example/Menu.java)).
 
+**A page of the web** opens with the same call, by its address:
+
+```java
+LilyFramePanel panel = new LilyFramePanel("https://example.com", new View.Options(900, 600));
+panel.addPropertyChangeListener("address", change -> bar.setText(panel.getAddress()));   // whose page it is: show it
+panel.page().show("https://example.org");                                                // another one, or a file's path
+```
+
+Without Swing, `Page.open("https://example.com", options)`, `page.address()` and the event `ADDRESS`. Where no page of the web
+can be shown, the error says what is missing (status `UNSUPPORTED`): for now they are shown on macOS on Apple silicon only, and
+need the folder `web` beside the library. [`example/Site.java`](example/Site.java) is a window with an address bar.
+
+It runs in a process of its own and has nothing of the program's but what `allow` gives its site:
+
+```java
+page.define("open", (String sample) -> editor.open(samples.get(sample)));              // as for a page of your own
+page.allow("https://docs.example.com", List.of("open"), List.of("theme"));             // there: await lilyframe.app.open("Ball")
+page.show("https://docs.example.com/start");
+page.set("theme", "dark");                                                             // there: lilyframe.values.theme
+page.send("highlight", 12);                                                            // what the site gives to lilyframe.provide
+String title = page.run("document.title", "https://docs.example.com", String.class);   // a script, for that site alone
+page.go(View.Go.BACK);                                                                 // false: nowhere to go
+page.disallow("https://docs.example.com");                                             // all is taken back
+```
+
+Any script the site loads speaks for it: give it small functions, and check what they are given. A value it writes is as true as it
+wants: what counts stays in the program ([`example/Bound.java`](example/Bound.java)). The panel's properties `canGoBack` and
+`canGoForward` change with `address`, for the buttons. What the program says goes to the page whose `ADDRESS` it polled last: one
+that polls does it at each turn (a panel sees to it).
+
 **Functions of the program's** take up to three arguments, whose types the lambda says: `(Item[] items, Double price) -> ...`. What
-one throws is the page's error, and goes to `System.err` with its trace. One that returns a `CompletableFuture` answers later; a
+one throws is the page's error, and goes to `System.err` with its trace (a site hears only `open failed`). One that returns a `CompletableFuture` answers later; a
 Froglet function that returns a value, as `price` does, is the exception: the page waits for it on the spot. In a panel they are
 called on the event thread, so they may touch Swing, and open a dialog.
 
@@ -107,7 +137,9 @@ bash bindings/java/run.sh Hud        # Froglet over a scene that Swing draws: a 
 bash bindings/java/run.sh Menu       # HTML, bound to the program
 bash bindings/java/run.sh Rules      # a Froglet script, without a window
 bash bindings/java/run.sh Example    # a site that knows nothing of its program
-bash bindings/java/run.sh Hud --check hud.png    # the same picture in a file, without a window (Menu and Example too)
+bash bindings/java/run.sh Site https://example.com    # a page of the web, under an address bar
+bash bindings/java/run.sh Bound http://127.0.0.1:8123/shop.html    # a site bound to the program (python3 bindings/site/serve.py)
+bash bindings/java/run.sh Hud --check hud.png    # the same picture in a file, without a window (the others with a window too)
 bash bindings/java/check.sh          # 0 when all is right, without a window
 ```
 
@@ -116,18 +148,21 @@ Froglet's compiler `frog` is needed to open a `.fletx` or a `.flet` that changed
 
 **What you ship**: `build/`, as it is or in a jar (`jar --create --file lilyframe.jar -C bindings/java/build .`), the libraries
 `lilyframe_embed` and `lilyframe_jsbridge` from `bindings/lib`, and your pages. For pages in Froglet, that is the folder that
-`frog embed --release ui` leaves; no compiler goes with it. The library is looked for where `LilyFrame.open` says, in
-`$LILYFRAME_EMBED` (the file), beside the jar or the classes, then in `bindings/lib`. Java asks for
+`frog embed --release ui` leaves; no compiler goes with it. For pages of the web, the folder `web` of `bindings/lib` as well,
+whole, beside the library or where `LilyFrame.open(library, data, frog, pageHost)` says. The library is looked for where
+`LilyFrame.open` says, in `$LILYFRAME_EMBED` (the file), beside the jar or the classes, then in `bindings/lib`. Java asks for
 `--enable-native-access=ALL-UNNAMED`; on the module path, `--enable-native-access=lilyframe`, and a module whose records go to a
 page says `opens its.package to lilyframe`.
 
 ## What was run
 
-On 2026-12-23, on a Mac (Apple silicon, macOS 27), with a development build of Froglet's compiler: `check.sh` with Java 25.0.2 and
-26.0.2, compiled for Java 22: 144 checks, none failed; 111 without a `frog`. The panel is checked without a screen: the check makes
-its events, and paints it in an image. The pictures of `Hud`, `Menu` and `Example` were looked at. The first listing above was
-compiled as it is, and run without its window. Not run: a real window (its focus, a real input method, a real trackpad, a change of
-screen), Java 22 to 24, Windows, Linux, Kotlin, a page built with `--release`.
+On 2026-12-24, on a Mac (Apple silicon, macOS 27), with a development build of Froglet's compiler: `check.sh` with Java 25.0.2,
+compiled for Java 22: 225 checks, none failed; 192 without a `frog`, 145 with a library that shows no page of the web. The sites
+of these checks are on the machine itself: no page of the internet was opened. The panel is checked without a screen: the check
+makes its events, and paints it in an image. On 2026-12-23, before pages of the web: Java 26.0.2 as well. The pictures of `Hud`,
+`Menu`, `Example`, `Site` and `Bound` were looked at. The first listing above was compiled as it is, and run without its window.
+Not run: a real window (its focus, a real input method, a real trackpad, a change of screen), Java 22 to 24, Windows, Linux,
+Kotlin, a page built with `--release`.
 
 ## Limits
 
