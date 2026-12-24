@@ -948,6 +948,10 @@ pub(crate) struct Workspace {
     /// Blink, as tall as its lines (`pending_runs`: those of the blocks being laid out, which their records complete).
     run_extents: Vec<multicol::RunExtent>,
     pending_runs: Vec<multicol::RunExtent>,
+    /// The rows of the grids laid out inside columns (`multicol::GridRows`, era-scoped, by the grid's record's children, in
+    /// their order), and where those of each of their items start and end.
+    grid_rows: Vec<multicol::GridRows>,
+    row_areas: Vec<multicol::RowArea>,
     /// The placed cells inside columns whose content is lower than their top for their alignment, in order, each with its
     /// record with that content at its top (`Pass::at_top`).
     top_cells: Vec<(u32, u32)>,
@@ -1071,6 +1075,8 @@ impl Workspace {
         self.line_boxes.clear();
         self.run_extents.clear();
         self.pending_runs.clear();
+        self.grid_rows.clear();
+        self.row_areas.clear();
         self.top_cells.clear();
         self.column_lines.clear();
         self.column_shifts.clear();
@@ -1285,6 +1291,8 @@ impl Workspace {
         fit(&mut self.line_sets);
         fit(&mut self.line_boxes);
         fit(&mut self.run_extents);
+        fit(&mut self.grid_rows);
+        fit(&mut self.row_areas);
         fit(&mut self.top_cells);
         fit(&mut self.column_lines);
         fit(&mut self.column_shifts);

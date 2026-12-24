@@ -357,3 +357,43 @@ fn a_table_is_broken_by_its_rows() {
         ],
     );
 }
+
+/// A grid is broken before a row as a whole; its rows are where they were but for what breaks made those above higher.
+#[test]
+fn a_grid_is_broken_by_its_rows() {
+    check(
+        "grids",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .g{display:grid;grid-template-columns:20px 20px} .r{break-inside:avoid;height:70px} .a{height:10px}",
+        &[
+            (r#"<section><div id=a class=g style="grid-template-rows:140px"><div id=b><p id=c class=r style="margin:0"></p><p id=d class=r style="margin:0"></p></div><div id=e></div><div id=f class=a></div></div><div id=g class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [0.0, 0.0, 20.0, 70.0], [110.0, 0.0, 20.0, 70.0], [20.0, 0.0, 130.0, 100.0], [110.0, 40.0, 20.0, 10.0], [110.0, 50.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=g><div id=b style="grid-row:span 2"><p id=c class=r style="margin:0"></p><p id=d class=r style="margin:0"></p></div><div id=e style="height:30px"></div><div id=f></div><div id=g class=a></div></div><div id=h class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [0.0, 0.0, 20.0, 70.0], [110.0, 0.0, 20.0, 70.0], [20.0, 0.0, 20.0, 30.0], [20.0, 0.0, 130.0, 100.0], [110.0, 40.0, 20.0, 10.0], [110.0, 50.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=g><div id=b style="grid-row:span 2"></div><div id=c><p id=d class=r style="margin:0"></p><p id=e class=r style="margin:0"></p></div><div id=f style="height:30px"></div><div id=g class=a></div></div><div id=h class=a></div></section>"#, &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 130.0, 100.0], [20.0, 0.0, 130.0, 100.0], [20.0, 0.0, 20.0, 70.0], [130.0, 0.0, 20.0, 70.0], [130.0, 70.0, 20.0, 30.0], [220.0, 0.0, 20.0, 10.0], [220.0, 10.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=g style="grid-template-rows:50px 100px"><div id=b style="height:100px"></div><div id=c></div><div id=d style="break-inside:avoid"></div><div id=e></div></div><div id=f class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 100.0], [20.0, 0.0, 20.0, 50.0], [110.0, 0.0, 20.0, 100.0], [130.0, 0.0, 20.0, 100.0], [220.0, 0.0, 100.0, 10.0]]),
+            (r#"<section><div id=a class=g style="grid-template-rows:50px 60px"><div id=b style="height:150px"></div><div id=c></div><div id=d style="break-inside:avoid"></div><div id=e></div></div><div id=f class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [20.0, 0.0, 20.0, 50.0], [110.0, 0.0, 20.0, 60.0], [130.0, 0.0, 20.0, 60.0], [110.0, 60.0, 100.0, 10.0]]),
+        ],
+    );
+    check(
+        "grids1",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .c{overflow:clip} .g{display:grid} .h{height:10px} p{margin:0;width:20px}",
+        &[
+            (r#"<section><div id=a class="c g" style="grid-template-rows:60px 60px 60px;height:150px"><p id=b style="height:60px;break-inside:avoid"></p><p id=c style="height:60px;break-inside:avoid"></p><p id=d style="height:60px;break-inside:avoid"></p></div><p id=e class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [110.0, 60.0, 20.0, 60.0], [110.0, 50.0, 20.0, 10.0]]),
+        ],
+    );
+    check(
+        "grids2",
+        "body{margin:0;font:16px/20px Arial} section{width:320px;height:100px;columns:4;column-gap:0;column-fill:auto;margin:0 0 150px} .g{display:grid} .w{width:60px}",
+        &[
+            (r#"<section><div id=a class="g w" style="grid-template:100px 100px / 50px;grid-template-areas:'a' 'b'"><i id=b style="grid-area:a;margin-top:100px;height:100px"></i></div></section>"#, &[[0.0, 0.0, 140.0, 100.0], [80.0, 0.0, 50.0, 100.0]]),
+        ],
+    );
+    check(
+        "grids3",
+        "body{margin:0;font:16px/20px Arial} section{width:320px;height:100px;columns:4;column-gap:0;column-fill:auto;margin:0 0 150px} .g{display:grid;grid-template-columns:50px} .w{width:60px}",
+        &[
+            (r#"<section><div id=a class="g w" style="grid-template-rows:100px 100px"><i id=b style="margin-top:100px;height:100px"></i></div></section>"#, &[[0.0, 0.0, 140.0, 100.0], [80.0, 0.0, 50.0, 100.0]]),
+            (r#"<section><div id=a class="g w" style="grid-template-rows:100px 100px"><i id=b style="margin-top:100px;height:60px"></i></div></section>"#, &[[0.0, 0.0, 140.0, 100.0], [80.0, 0.0, 50.0, 60.0]]),
+            (r#"<section><div id=a class="g w" style="grid-template-rows:100px 50px"><i id=b style="margin-top:100px;height:100px"></i></div></section>"#, &[[0.0, 0.0, 140.0, 100.0], [80.0, 0.0, 50.0, 100.0]]),
+            (r#"<section><div id=a class="g w" style="grid-template-rows:100px 100px"><i id=b style="grid-row:2;height:30px"></i></div></section>"#, &[[0.0, 0.0, 140.0, 100.0], [80.0, 0.0, 50.0, 30.0]]),
+        ],
+    );
+}
