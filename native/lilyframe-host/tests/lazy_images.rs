@@ -146,7 +146,6 @@ fn a_page_of_the_web_asks_for_its_far_lazy_images_once_it_is_scrolled_near_them(
     // (The page runs while its picture is on its way, and has it as it comes: not some 100 of these frames later, once the
     // image asks again by itself.)
     assert!(waiting > 40 && waited < 40, "{waiting} frames without it, its load {waited} frames after its answer");
-    // (Another site's is asked for twice, lazy or not, once to be drawn and once for its script's `load`. Chromium asks once:
-    // a fault known, docs/browser-tests.md.)
-    assert_eq!(steps[..3], ["eager edge edge near", "far farcdn farcdn source", "other"], "asked for, and when");
+    // (Once each, another site's too, which was asked for again for its script's `load`.)
+    assert_eq!(steps[..3], ["eager edge near", "far farcdn source", "other"], "asked for, and when");
 }

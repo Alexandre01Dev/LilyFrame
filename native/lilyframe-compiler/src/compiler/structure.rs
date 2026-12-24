@@ -100,7 +100,7 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
             }
             "selected" if element.tag == "option" => features.push((4, "checked".to_string())),
             // An image's picture, its size and its text: its own, and a rule sees them by an attribute selector only.
-            "src" | "srcset" | "sizes" | "width" | "height" | "alt" | "loading" | "decoding" | "fetchpriority" if element.tag == "img" => {}
+            "src" | "srcset" | "sizes" | "width" | "height" | "alt" | "loading" | "decoding" | "fetchpriority" | "crossorigin" if element.tag == "img" => {}
             // A picture or a font of its own come: noted as what no rule names, the rules it matched kept. (With nothing
             // noted it was taken for an element a changed style sheet may reach, and matched against every rule again.)
             PICTURE => {}

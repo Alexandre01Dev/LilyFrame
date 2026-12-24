@@ -26,6 +26,7 @@
 //! isolated worlds yet), takes `lilyframe` before the page's own scripts and keeps it to itself; what it gives the page
 //! is what the app's preload exposes with `contextBridge`.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
@@ -34,7 +35,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use lilyframe_compiler::keep;
-use lilyframe_compiler::site::PictureAnswer;
+use lilyframe_compiler::site::{IMAGE, IMAGE_COOKIES, IMAGE_CORS, PictureAnswer};
 
 /// Frame kinds, main process to window.
 pub const TO_PAGE: u8 = 1;
@@ -137,8 +138,19 @@ struct Link {
     /// and `ahead`, by whoever looks whether an address was asked and asks it: two that look at once are not both first.
     asking: Mutex<HashMap<String, bool>>,
     asked: Condvar,
+    /// What the main process said of the pictures among `files`, when there was something to say (`picture_told`).
+    told: Mutex<HashMap<String, PictureTold>>,
     /// Ends the connection (a page's, when the window drops the page); None for streams that cannot say.
     closer: Option<Closer>,
+}
+
+/// What the main process says with a picture of the web.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct PictureTold {
+    /// The page's scripts may read it: CORS let them, or no other origin had a part in it. Not said, it is only shown.
+    pub readable: bool,
+    /// Its server says not to store it: no other img has it once none of the page has it any more.
+    pub passing: bool,
 }
 
 type Closer = Box<dyn Fn() + Send + Sync>;
@@ -666,6 +678,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
         next_request: AtomicU64::new(1),
         files: Mutex::new(HashMap::new()),
         ahead: Mutex::new(HashMap::new()),
+        told: Mutex::new(HashMap::new()),
         asking: Mutex::default(),
         asked: Condvar::new(),
         closer,
@@ -763,10 +776,30 @@ pub fn module_of(name: &str) -> (Option<&'static str>, &str) {
     marked.unwrap_or((None, name))
 }
 
+/// `module_of` of a file asked as a module or as a picture (`site::IMAGE` and the two others).
+fn mark_of(name: &str) -> (Option<&'static str>, &str) {
+    let marks = [MODULE, MODULE_COOKIES, IMAGE, IMAGE_CORS, IMAGE_COOKIES];
+    marks.into_iter().find_map(|mark| Some((Some(mark), name.strip_prefix(mark)?))).unwrap_or((None, name))
+}
+
+/// The name a file is asked by. A picture of the web by its address's own form (`web_name`), as the page's markup and its
+/// script write it each their way; one of an application's own scheme by its address alone, which its handler answers the
+/// same however it is asked for.
+fn asked_name(name: &str) -> Cow<'_, str> {
+    match mark_of(name) {
+        (Some(IMAGE | IMAGE_CORS | IMAGE_COOKIES), url) if !web_address(url) => url.into(),
+        (Some(mark @ (IMAGE | IMAGE_CORS | IMAGE_COOKIES)), url) => match crate::web_name::own_form(url) {
+            Cow::Borrowed(_) => name.into(),
+            Cow::Owned(url) => format!("{mark}{url}").into(),
+        },
+        _ => name.into(),
+    }
+}
+
 /// Whether the main process answers `url` for this window: an address of the app's own scheme, and, for a page from
 /// the web, an address of the web.
 pub fn answers(url: &str) -> bool {
-    let (_, url) = module_of(url);
+    let (_, url) = mark_of(url);
     link().is_some_and(|l| own_scheme(url) || (l.init.network && web_address(url)))
 }
 
@@ -863,9 +896,10 @@ pub fn own_scheme(url: &str) -> bool {
 /// file may be anywhere it allows. Each address asked once (a module graph names thousands); None for a web scheme, a
 /// file the handler does not give, and when the main process does not answer.
 pub fn scheme_file(url: &str) -> Option<String> {
-    if !answers(module_of(url).1) {
+    if !answers(url) {
         return None;
     }
+    let url = &*asked_name(url);
     // (Its query and fragment are the handler's to read; the cache keeps the address as asked. Each page's own: a
     // view's page may be of another session, its handlers other.)
     let link = link()?;
@@ -880,16 +914,16 @@ pub fn scheme_file(url: &str) -> Option<String> {
         Some(id) => wait_reply(&link, id)?,
         None => wait_reply(&link, send_request(&link, &protocol_request(url), false)?)?,
     };
-    let file = file_for(&link, url, &answer);
+    let file = file_for(&link, &kept, &answer);
     remember_file(&link, &kept, file.clone());
     file
 }
 
-/// The addresses this thread's page read the files of so far (`scheme_file`), and those files (not its iframes',
-/// `kept_as`, nor its modules).
+/// What this thread's page read the files of so far (`scheme_file`), and those files (not its iframes', `kept_as`, nor its
+/// modules).
 pub fn files_read() -> Vec<(String, Option<String>)> {
     let Some(link) = link() else { return Vec::new() };
-    let mut files: Vec<_> = link.files.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(url, _)| !url.contains('\n')).map(|(url, file)| (url.clone(), file.clone())).collect();
+    let mut files: Vec<_> = link.files.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(name, _)| !name.contains("\n,") && module_of(name).0.is_none()).map(|(url, file)| (url.clone(), file.clone())).collect();
     files.sort_unstable();
     files
 }
@@ -930,13 +964,16 @@ impl Link {
 
 /// The request for the file an address of the app's own scheme is (`scheme_file`), as the page's (or its frame's).
 fn protocol_request(url: &str) -> String {
-    let (mark, url) = module_of(url);
-    let module = match mark {
-        None => "",
+    let (mark, url) = mark_of(url);
+    let kind = match mark {
+        Some(MODULE) => ",\"module\":\"same-origin\"",
         Some(MODULE_COOKIES) => ",\"module\":\"include\"",
-        Some(_) => ",\"module\":\"same-origin\"",
+        Some(IMAGE) => ",\"image\":\"no-cors\"",
+        Some(IMAGE_CORS) => ",\"image\":\"same-origin\"",
+        Some(IMAGE_COOKIES) => ",\"image\":\"include\"",
+        _ => "",
     };
-    format!("{{\"t\":\"protocol\",\"url\":{}{}{module}}}", crate::json::quote(url), frame_member())
+    format!("{{\"t\":\"protocol\",\"url\":{}{}{kind}}}", crate::json::quote(url), frame_member())
 }
 
 /// The file of an iframe's document at `url`, of the page's own origin (`script.load`'s `document`). Asked each time, its
@@ -967,12 +1004,25 @@ fn page_on_disk(disk: Option<&crate::json::Json>, web: bool) -> String {
     root
 }
 
-/// The file the main process's answer to `protocol_request` of `url` names; None for none. Whether what it holds may be
-/// kept is the answer's to say (`keep`, a boolean): not when it does not.
-fn file_for(link: &Link, url: &str, answer: &str) -> Option<String> {
+/// The address of what is kept as `kept` (`kept_as`), without who asked nor what as.
+fn address_of(kept: &str) -> &str {
+    mark_of(kept.split("\n,").next().unwrap_or(kept)).1
+}
+
+/// The file the main process's answer to `protocol_request` names, for what is kept as `kept` (`kept_as`); None for none.
+/// Whether what it holds may be kept is the answer's to say (`keep`, a boolean): not when it does not.
+fn file_for(link: &Link, kept: &str, answer: &str) -> Option<String> {
     let file = file_of(link, "path", answer)?;
-    let may = crate::json::parse(answer).and_then(|a| a.get("keep").and_then(|k| k.boolean())).unwrap_or(false);
-    keep::answered(module_of(url).1, &file, may);
+    let parsed = crate::json::parse(answer);
+    let says = |member: &str| parsed.as_ref().and_then(|a| a.get(member)?.boolean()).unwrap_or(false);
+    keep::answered(address_of(kept), &file, says("keep"));
+    let told = PictureTold { readable: says("readable"), passing: says("passing") };
+    let mut all = link.told.lock().unwrap_or_else(|e| e.into_inner());
+    if told != PictureTold::default() {
+        all.insert(kept.to_owned(), told);
+    } else {
+        all.remove(kept);
+    }
     Some(file)
 }
 
@@ -1014,7 +1064,7 @@ fn held_event(file: &str) -> String {
 
 /// The answer for what is kept as `kept` (`kept_as`), kept.
 fn remember_file(link: &Link, kept: &str, file: Option<String>) {
-    let url = kept.split("\n,").next().unwrap_or(kept);
+    let url = address_of(kept);
     if crate::images::trace_images() && !not_a_picture(url) {
         let frame = current_frame().map_or_else(|| "the page".to_owned(), |f| format!("frame {}", f.id));
         match &file {
@@ -1050,11 +1100,11 @@ const AHEAD_MOST: usize = 2048;
 /// same thread) frozen meanwhile. Nothing for an address known or under way already, one the main process does not
 /// answer, and past `AHEAD_MOST` under way.
 pub fn scheme_file_ahead(url: &str) {
-    if !answers(module_of(url).1) {
+    if !answers(url) {
         return;
     }
     // (A page of an application's own scheme asks for a module by its address alone.)
-    let url = if network_page() { url } else { module_of(url).1 };
+    let url = &*if network_page() { asked_name(url) } else { mark_of(url).1.into() };
     let Some(link) = link() else { return };
     let kept = kept_as(url);
     let kept = kept.as_ref();
@@ -1099,15 +1149,44 @@ pub fn pictures_come() -> u64 {
 /// answered. One of an app's own scheme (its handler answers at once), or in a process that shows its pages with their
 /// pictures, waited for (`scheme_file`).
 pub fn picture_file(url: &str) -> PictureAnswer {
-    if !BEFORE_PICTURES.load(Ordering::Relaxed) || !web_address(url) || !answers(url) {
+    if !BEFORE_PICTURES.load(Ordering::Relaxed) {
+        return PictureAnswer::Known(scheme_file(url));
+    }
+    picture_ahead(url)
+}
+
+/// `picture_file`, never waited for when it is of the web: for a script, whose page goes on.
+pub fn picture_ahead(url: &str) -> PictureAnswer {
+    if !web_address(mark_of(url).1) || !answers(url) {
         return PictureAnswer::Known(scheme_file(url));
     }
     let Some(link) = link() else { return PictureAnswer::Known(None) };
     picture_of(&link, url)
 }
 
+/// What the main process said of the picture kept as `name`.
+pub fn picture_told(name: &str) -> PictureTold {
+    link().and_then(|l| l.told.lock().unwrap_or_else(|e| e.into_inner()).get(&*kept_as(&asked_name(name))).copied()).unwrap_or_default()
+}
+
+/// The file kept as `name`, when it was asked for and has come; nothing is asked for.
+pub fn file_kept(name: &str) -> Option<String> {
+    link()?.files.lock().unwrap_or_else(|e| e.into_inner()).get(&*kept_as(&asked_name(name)))?.clone()
+}
+
+/// The answer kept as `name` is kept no more: whoever asks for it next asks the main process again. (One on its way stays.)
+pub fn forget_file(name: &str) {
+    if let Some(link) = link() {
+        let name = asked_name(name);
+        let kept = kept_as(&name);
+        link.files.lock().unwrap_or_else(|e| e.into_inner()).remove(&*kept);
+        link.told.lock().unwrap_or_else(|e| e.into_inner()).remove(&*kept);
+    }
+}
+
 /// `picture_file` of an address the main process answers, on `link`.
 fn picture_of(link: &Link, url: &str) -> PictureAnswer {
+    let url = &*asked_name(url);
     let kept = kept_as(url);
     let kept = kept.as_ref();
     // (Kept to the end, as in `scheme_file_ahead`: an answer taken is known before another thread looks for it.)
@@ -1139,7 +1218,7 @@ fn picture_of(link: &Link, url: &str) -> PictureAnswer {
     drop(state);
     ahead.remove(kept);
     drop(ahead);
-    let file = file_for(link, url, &answer);
+    let file = file_for(link, kept, &answer);
     remember_file(link, kept, file.clone());
     PictureAnswer::Known(file)
 }
@@ -1148,7 +1227,8 @@ fn picture_of(link: &Link, url: &str) -> PictureAnswer {
 /// (`scheme_file_ahead`), or will not any more.
 pub fn picture_come(url: &str) -> bool {
     let Some(link) = link() else { return true };
-    let kept = kept_as(url);
+    let url = asked_name(url);
+    let kept = kept_as(&url);
     let kept = kept.as_ref();
     let asking = link.asking.lock().unwrap_or_else(|e| e.into_inner());
     if asking.contains_key(kept) {
@@ -2437,7 +2517,7 @@ mod tests {
         use std::os::unix::net::UnixStream;
         let folder = std::env::temp_dir().join(format!("lilyframe-host-held-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("p.gif"), b"GIF89a\x07\x00\x05\x00\x00\x00\x00").unwrap();
+        std::fs::write(folder.join("p.gif"), b"GIF89a\x07\x00\x05\x00\x00\x00\x00\x2c\x00\x00\x00\x00\x07\x00\x05\x00").unwrap();
         std::fs::write(folder.join("a.css"), b"p { color: red }").unwrap();
         std::fs::write(folder.join("empty.css"), b"").unwrap();
         let (window_side, mut main) = UnixStream::pair().unwrap();
@@ -2472,7 +2552,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "no name is left");
         assert_eq!(site::image_size(&files[0]), Some((7.0, 5.0)));
         assert_eq!(crate::images::file_image_size(std::path::Path::new(&files[0])).as_deref(), Some("[7,5]"));
-        assert_eq!(site::read_image(&files[0]).map(|b| b.len()), Some(13));
+        assert_eq!(site::read_image(&files[0]).map(|b| b.len()), Some(22));
         assert!(crate::files::fetch_path(&files[1]).contains("text/css"), "{}", crate::files::fetch_path(&files[1]));
         assert_eq!(lilyframe_compiler::held::read(&files[2]).unwrap(), b"");
         assert_eq!(site::image_size(&files[3]), None);
@@ -2525,5 +2605,51 @@ mod tests {
         });
         drop_page(9308);
         main.join().unwrap();
+    }
+
+    /// A picture is the page's scripts' to read when the answer to its own request says so, and to that way of asking for it:
+    /// one that says nothing of it is only shown. Its address is one however it is written.
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_is_read_when_its_answer_says_so() {
+        use lilyframe_compiler::site::{IMAGE, IMAGE_COOKIES, IMAGE_CORS};
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let main = std::thread::spawn(move || {
+            assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            main.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+            let mut asked = Vec::new();
+            while let Ok(Some((_, body))) = read_frame(&mut main) {
+                let ask = crate::json::parse(std::str::from_utf8(&body[8..]).unwrap()).unwrap();
+                let says = |member: &str| ask.get(member).and_then(|m| m.str()).unwrap_or("nothing").to_owned();
+                let answer: &[u8] = match says("image").as_str() {
+                    "same-origin" => br#"{"path":"/spool/a.png","readable":true}"#,
+                    "include" => br#"{"path":"/spool/a.png","passing":true}"#,
+                    _ => br#"{"path":"/spool/a.png"}"#,
+                };
+                asked.push(format!("{} {}", says("url"), says("image")));
+                write_frame(&mut main, REPLY, &[&body[..8], answer].concat()).unwrap();
+            }
+            asked
+        });
+        connect_page_streams(9312, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        with_page(9312, || {
+            let told = |mark: &str, url: &str| {
+                assert_eq!(scheme_file(&format!("{mark}{url}")).as_deref(), Some("/spool/a.png"));
+                let told = picture_told(&format!("{mark}{url}"));
+                (told.readable, told.passing)
+            };
+            for url in ["https://other.test/a.png", "HTTPS://other.test/x/../a.png#top"] {
+                assert_eq!([IMAGE, IMAGE_CORS, IMAGE_COOKIES].map(|mark| told(mark, url)), [(false, false), (true, false), (false, true)], "{url}");
+            }
+            // Asked for by its address alone, as a script or a sheet is: nothing is said of it as a picture.
+            assert!(scheme_file("https://other.test/a.png").is_some());
+            assert!(!picture_told("https://other.test/never.png").readable);
+            forget_file(&format!("{IMAGE_CORS}https://other.test/a.png"));
+            assert!(!picture_told(&format!("{IMAGE_CORS}https://other.test/a.png")).readable, "let go of with its file");
+        });
+        drop_page(9312);
+        assert_eq!(main.join().unwrap(), ["no-cors", "same-origin", "include", "nothing"].map(|mode| format!("https://other.test/a.png {mode}")));
     }
 }

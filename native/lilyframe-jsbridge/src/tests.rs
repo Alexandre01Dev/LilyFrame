@@ -28,6 +28,9 @@ mod reclaim;
 /// The media elements, over a host whose players say what the tests make them say (src/media.js).
 mod media_elements;
 
+/// An `<img>` of another origin, asked for by the host once (dom/js/03-html.js).
+mod foreign_images;
+
 /// Full screen (dom/js/0898-fullscreen.js).
 mod fullscreen;
 
@@ -144,6 +147,8 @@ struct HostState {
     /// The pictures of the web that are still to come (`image.coming`, as lilyframe-host answers it in a window that shows
     /// its page before them); None: the host does not answer.
     coming: Option<std::collections::HashSet<String>>,
+    /// What `image.size` answers for a picture of the web, by what it is asked (`foreign_images`).
+    web_sizes: std::collections::HashMap<String, String>,
     /// Files of `files` whose request ended elsewhere, by their path: the address `fetch` says it ended at (redirected,
     /// as an Electron app's main process answers a redirect).
     redirects: std::collections::HashMap<String, String>,
@@ -340,7 +345,9 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
                 crate::image::base64(&state.files[name])
             ))
         }
-        "image.size" if !state.files.is_empty() && !state.no_image_size => {
+        "image.size" if state.web_sizes.contains_key(arg) => state.web_sizes.get(arg).cloned(),
+        // (An address and how it is asked for: of the web's pictures alone.)
+        "image.size" if !state.files.is_empty() && !state.no_image_size && !arg.contains('\n') => {
             let file = arg.strip_prefix("/site/").and_then(|name| state.files.get(name));
             Some(match file {
                 Some(bytes) => match crate::image::decode::info(bytes) {
@@ -842,7 +849,7 @@ fn a_lazy_image_waits_to_be_near_the_window() {
 /// asks again after a while, as before.
 #[test]
 fn an_image_is_told_as_its_picture_comes() {
-    let address = |n: &str| format!("https://pictures.test/{n}.png");
+    let address = |n: &str| format!("https://pictures.test/{n}.png\nno-cors");
     let mut w = World::new();
     w.host.coming = Some(["a", "b"].map(address).into());
     w.call("__lily_load", PAGE);
@@ -852,7 +859,7 @@ fn an_image_is_told_as_its_picture_comes() {
     let asked = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "image.coming").map(|(_, a)| a.clone()).collect::<Vec<_>>();
     assert_eq!(asked(&w), ["a", "a", "b"].map(address));
     w.host.coming.as_mut().unwrap().remove(&address("a"));
-    w.call("__lily_pictures_come", &format!("{}\n", address("a")));
+    w.call("__lily_pictures_come", &format!("{}\t", address("a")));
     w.call("__lily_pump", "2");
     assert_eq!(w.eval("told.join()"), "a,a");
     assert_eq!(asked(&w)[3..], ["a", "a"].map(address), "not of the other");

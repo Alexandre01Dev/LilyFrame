@@ -634,11 +634,50 @@ however far, when they are of the page's own origin. None of the ten was as Chro
 `eager` when it is missing or unknown, as the HTML standard says, where Chromium 152 says `auto`; an address that another
 image is waiting for gives its size to a far one once it comes, not its `naturalWidth`.
 
-**A fault found on the way, not of lazy images**: a picture of another origin is asked for twice, once to be drawn and once
-for the size and the `load` its script is told. Two servers on this machine, two runs alike in FrogLight at `70734840`: an
-`<img>` with a lifetime in the cache, without, `no-store` or `no-cache`, and a `new Image()`, are asked for twice each,
-Chromium 152 asks once; a style's background once in both. The cases above have pictures of their page's own origin, which
-are asked for once.
+### One request for an image of another site
+
+A picture of another origin was asked for twice: once by the page, to draw it, and once for its script, which needs the
+`load` event and a size. Chromium asks once. Now the script waits for the page's own request, as it does for a picture of
+the page's own origin, and is told the size, `load` or `error`, and nothing else: no bytes, no type, no status, no length.
+A canvas it is drawn into stays unreadable unless CORS let the page read it, or every address on its way was the page's own
+origin's. The process that asked says so with each picture; one it says nothing of is shown, and never read. (Two ways to
+lose that word were found while writing this, both closed: it was first the other way round, `foreign` for what may not be
+read; and a picture the page had first named as a style sheet took the answer of that sheet, asked for early, which does
+not say where it came from. The second is a case of the table.)
+
+The cases are 55 pages, each with two servers of its own on this machine: the page's and the pictures'. For each: the
+requests with their headers, the events in their order, the size at the end, and whether a canvas may be read. Chromium
+152 (headless) gave the same answers in two runs, kept in `test/fixtures/image-requests/chromium.txt`; the test
+(`image-requests.test.cjs`) compares every line in a real window.
+
+| Pages whose every line is Chromium's | |
+|---|---|
+| Before, on two earlier lists of 42 and 17 pages (V8) | 3 of 42, 1 of 17 |
+| Now (V8, one run) | 54 of 55 |
+
+(The real FrogLight, hidden windows, four pages at a time; 24 December 2026, a Mac of 8 cores and 16 GB, macOS 27.) Before,
+every such `<img>` was asked for twice, and two of one address three times. The page that differs names one address as a
+style sheet, then as an `<img>`: the sheet's request says it is a picture's, by the ending of its address; what the page
+sees is the same (`here.txt`).
+
+A first run had 51 of 55. Three pages change an `<img>` while its picture is on its way, 60 to 120 ms after their script
+starts; a window that was still starting had asked for the picture so long before that it had come, and its `load` was due.
+The delay of an answer is now counted from the page's first script. Chromium's lines did not change.
+
+What Chromium does that we had otherwise:
+
+- `crossorigin` and no `crossorigin` are two requests, never one answer; giving the attribute later, or taking it away,
+  asks again and fires `load` again.
+- What its server says `no-store` is shared while an `<img>` of the page has it, given its address again included. Once the
+  last one has let go of it, the next asks again.
+- An address is one however it is written: spaces, `..`, a fragment, an upper-case scheme, `//host/…`.
+- A 404 whose body is a picture fires `load`. An answer cut before the picture's data is an `error`; cut after, a `load`.
+  (Every length of 8 small files, in `tests/images/cut.txt`: PNG up to its first IDAT, JPEG its scan, GIF its first image,
+  WebP its first frame, BMP its header.)
+
+Not done: the page of an iframe that is gone leaves a `no-store` picture with the window until the page is left; an
+address with a user's name, an IPv6 host or a host to be written in Punycode is one name only when it is written the same
+way each time.
 
 ### How soon a lazy picture shows in a page scrolled fast
 

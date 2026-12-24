@@ -1550,7 +1550,8 @@
   // When `net` is granted (or `src` is a `blob:` URL), remote/blob bytes are fetched and registered in the host's
   // image cache (`image.put`) before `load` fires so dynamic icons (e.g. Open VSX extension icons) display natively.
   // A request settles on a record of the image (imageRecordAt), kept by its URL in `imageResources`, the HTML Standard's
-  // list of available images (another img of that URL finds it), never by an img's id, which a freed node gives up:
+  // list of available images (another img of that URL, asked for the same way, finds it), never by an img's id, which a
+  // freed node gives up:
   //   { url, kind, w, h, from, key?, bytes?, held, shown }: w and h the natural size as the image shows, turned by its
   //   EXIF orientation (Blink's naturalWidth respects it: html_image_element.cc). kind 'raster': an image the bridge
   //   decodes (src/image: decode.rs, the host's own decoder), its bytes asked for when a canvas first draws it, `from`
@@ -1560,8 +1561,9 @@
   //   (another origin without 'net', a host that tells nothing but that it has the file): it loads, sized 0 x 0, and a
   //   canvas draws nothing of it, tainted all the same. `shown`: the host was given its bytes (image.put).
   // The img's own state, by id and forgotten with its node (09-host.js) as its pending request and its naturals are:
-  // `imageStates`, { url: the absolute URL chosen, rec: its record, null when broken (`failed`: a fetch failed, which a
-  // canvas throws for; else nothing was asked: an empty URL), undefined while pending; waiters: its decode() calls }.
+  // `imageStates`, { url: the absolute URL chosen, had: the record it had until its new one comes, rec: its record, null when
+  // broken (`failed`: a fetch failed, which a canvas throws for; else nothing was asked: an empty URL), undefined while
+  // pending; waiters: its decode() calls }.
   const imageRequests = new Map(); // img id -> its latest request (a number no other request had, of any img)
   let imageRequestCount = 0;
   const imageNaturals = new Map(); // img id -> [naturalWidth, naturalHeight]
@@ -1575,7 +1577,7 @@
   const documentImages = (doc) => (shared.realmCount > 1 && shared.realms.get(doc)?.images) || ownImages;
   const imagesOf = (id) => documentImages(N.owner(id));
   const updateImageData = (id) => imagesOf(id).update(id);
-  const imageResources = new Map(); // absolute URL -> its record (the list of available images: last used last)
+  const imageResources = new Map(); // imageName -> its record (the list of available images: last used last)
   const MAX_IMAGE_RESOURCES = 256;
   const MAX_IMAGE_RESOURCE_BYTES = 64 * 1024 * 1024; // the bytes the records keep ('bytes'), at most
   let imageResourceBytes = 0;
@@ -1584,14 +1586,32 @@
   const imageInfoOf = (source) => (typeof N.imageInfo === 'function' && source !== null && source !== undefined ? N.imageInfo(source) : null);
   // Whether the page's own bytes (a Blob's, a data: URL's) are an SVG's text.
   const looksLikeSvg = (bytes) => /<svg[\s>/]/i.test(String.fromCharCode.apply(null, bytes.subarray(0, 4096)));
+  // How an img asks for its image, by its `crossorigin` attribute (null for none): `no-cors`, `cors`, or `cors+` with the
+  // user's cookies. What CORS let the page read is not what it was only let show: each has its own request and record.
+  const imageMode = (crossOrigin) => (crossOrigin === null ? 'no-cors' : String(crossOrigin).toLowerCase() === 'use-credentials' ? 'cors+' : 'cors');
+  const imageName = (href, crossOrigin) => (crossOrigin === null || !/^https?:/i.test(href) ? href : href + '\n' + imageMode(crossOrigin));
+  // One its server says not to store is known while an img has it, or is given its address again; then the next asks anew,
+  // as Chromium 152's does. (`holders`: the states of the imgs that have it, or had it until their new one comes.)
+  function letGoOfImage(rec, state) {
+    if (!rec || !rec.holders) return;
+    rec.holders.delete(state);
+    if (rec.holders.size > 0) return;
+    queueTask(() => {
+      const known = imageResources.get(rec.name);
+      if (!rec.holders || rec.holders.size > 0 || known && known !== rec) return;
+      if (known) { imageResources.delete(rec.name); imageResourceBytes -= rec.held; }
+      hostCall('image.forget', rec.asked);
+    });
+  }
   function rememberImage(rec) {
-    const old = imageResources.get(rec.url);
-    if (old) { imageResources.delete(rec.url); imageResourceBytes -= old.held; }
-    imageResources.set(rec.url, rec);
+    const name = rec.name ?? rec.url;
+    const old = imageResources.get(name);
+    if (old) { imageResources.delete(name); imageResourceBytes -= old.held; }
+    imageResources.set(name, rec);
     imageResourceBytes += rec.held;
     while (imageResources.size > 1 && (imageResources.size > MAX_IMAGE_RESOURCES || imageResourceBytes > MAX_IMAGE_RESOURCE_BYTES)) {
       const oldest = imageResources.keys().next().value;
-      if (oldest === rec.url) break;
+      if (oldest === name) break;
       imageResourceBytes -= imageResources.get(oldest).held;
       imageResources.delete(oldest);
     }
@@ -1707,7 +1727,7 @@
   // record, or null when there is none. `blob`: a blob: URL's bytes, captured as the request started. `crossOrigin`:
   // the img's crossorigin attribute, null for none.
   function imageRecordAt(href, raw, doc, blob, crossOrigin = null) {
-    const known = imageResources.get(href);
+    const known = imageResources.get(imageName(href, crossOrigin));
     if (known) return rememberImage(known);
     if (href.startsWith('blob:')) {
       if (!blob) return null;
@@ -1730,18 +1750,10 @@
     const origin = originOfAddress(href);
     if (origin === null) return null;
     if (origin !== ownOrigin()) return otherOriginImage(href, raw, crossOrigin);
-    // A file of the site, an app's or a granted folder's: its size as it shows, the host's answer ("[w,h]", "[w,h,1]"
-    // for an SVG, "0": no file, or no image).
+    // A file of the site, an app's or a granted folder's.
+    const had = hostImage(href, crossOrigin);
+    if (had !== undefined) return had;
     const path = sitePath(href);
-    const answer = hostCall('image.size', path);
-    if (answer === '0') return null;
-    if (typeof answer === 'string' && answer !== '') {
-      let size = null;
-      try { size = JSON.parse(answer); } catch { size = null; }
-      if (Array.isArray(size) && size.length >= 2) {
-        return rememberImage({ url: href, kind: size[2] ? 'svg' : 'raster', w: size[0] | 0, h: size[1] | 0, from: 'fetch', held: 0 });
-      }
-    }
     // A host that does not tell (an older one; an address an Electron app's main process answers, whose handler gave
     // no file): whether it has the file at all first ("1" or "0"; anything else, it cannot tell), so that a missing
     // image is not asked of the handler a second time; then its bytes, read natively and let go.
@@ -1756,6 +1768,33 @@
       return null;
     }
     return { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
+  }
+  // What the host is asked of the image at `href` (`image.coming`, `image.size`): its address, and how it is asked for when
+  // that is not as an img of the page's own origin asks.
+  function askedImage(href, crossOrigin) {
+    const own = (originOfAddress(href) ?? ownOrigin()) === ownOrigin();
+    return own && (crossOrigin === null || !/^https?:/i.test(href)) ? sitePath(href) : href + '\n' + imageMode(crossOrigin);
+  }
+  // The record of the image the host has at `href`, by its size as it shows ("[w,h]", then 1 for an SVG, 1 for one the page
+  // may read, 1 for one its server says not to store; "0": no file, or no image, null); undefined when it does not tell.
+  // One of another origin is never read unless the host says so.
+  function hostImage(href, crossOrigin) {
+    const asked = askedImage(href, crossOrigin), own = (originOfAddress(href) ?? ownOrigin()) === ownOrigin();
+    // (A page's own origin that is no site of the web's: its file, however it is asked for.)
+    const answer = hostCall('image.size', asked) ?? (own && asked !== sitePath(href) ? hostCall('image.size', sitePath(href)) : null);
+    if (answer === '0') return null;
+    let size = null;
+    if (typeof answer === 'string' && answer !== '') try { size = JSON.parse(answer); } catch { size = null; }
+    if (!Array.isArray(size) || size.length < 2) return undefined;
+    const [w, h, svg, may, passing] = size, readable = may === undefined ? own : may === 1;
+    const rec = { url: href, name: imageName(href, crossOrigin), asked, kind: svg ? 'svg' : 'raster', w: w | 0, h: h | 0, held: 0, cors: !own && readable, tainted: !readable };
+    if (!svg) {
+      rec.from = own && readable ? 'fetch' : 'kept';
+      rec.key = href + '\n' + imageMode(crossOrigin);
+      rec.crossOrigin = crossOrigin;
+    }
+    if (passing) rec.holders = new Set();
+    return rememberImage(rec);
   }
   // Another origin's image in a realm without 'net' (an iframe of another origin has none: trust.rs): the host's, when it
   // fetches the web for the page (an Electron app's main process does, through the page's session, for a page from the
@@ -1781,9 +1820,19 @@
   // fetches them. Claude's sign-in challenge (an iframe of another origin, its pictures fetched one at a time, each
   // while the whole window waited) took a click 5 to 10 s later. False: not such a request, or the host answers it at
   // once (imageRecordAt then asks it).
+  // One the host fetches for the page to be built with is that very request (`image.coming`, as an image of the page's own
+  // origin): made here too, each was downloaded twice. The script has its size, whether CORS let it through, and no more.
   function otherOriginImageLater(href, raw, crossOrigin, done) {
-    if (!/^https?:/i.test(href) || imageResources.has(href)) return false;
+    if (!/^https?:/i.test(href) || imageResources.has(imageName(href, crossOrigin))) return false;
     if ((originOfAddress(href) ?? ownOrigin()) === ownOrigin()) return false;
+    const asked = askedImage(href, crossOrigin), coming = hostCall('image.coming', asked);
+    if (coming === '1' || coming === '0') {
+      const take = () => done(imageResources.get(imageName(href, crossOrigin)) ?? hostImage(href, crossOrigin) ?? null);
+      const came = () => (imageComing(href, crossOrigin) ? imageLater(asked, came) : take());
+      if (coming === '1') imageLater(asked, came);
+      else queueTask(take);
+      return true;
+    }
     // (`keep`: the host keeps the image's bytes, drawn by the address as written, and tells its size, `kept`: they never
     // come through the realm. One CORS let through that it does not keep comes as bytes; any other is broken.)
     const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin), raw: true, keep: raw };
@@ -1794,20 +1843,21 @@
   function otherOriginRecord(href, raw, crossOrigin, fetched, kept) {
     const unknown = { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
     if (fetched === undefined) return unknown;
+    const remember = (rec) => { rec.name = imageName(href, crossOrigin); return rememberImage(rec); };
     if (fetched === null) return null;
     const cors = crossOrigin !== null && fetched.response === 'cors', opaque = fetched.response === 'opaque';
     if (Array.isArray(kept) && kept.length >= 2) {
       const w = kept[0], h = kept[1];
-      return rememberImage(kept[2] ? { url: href, kind: 'svg', w, h, held: 0, shown: true, cors, tainted: !cors }
+      return remember(kept[2] ? { url: href, kind: 'svg', w, h, held: 0, shown: true, cors, tainted: !cors }
         : { url: href, kind: 'raster', w, h, from: 'kept', key: href + (opaque ? '\nno-cors' : '\ncors'), held: 0, shown: true, cors, tainted: !cors });
     }
     const bytes = fetched.source;
     if (!fetched.given && typeof bytes !== 'string' || !bytes.length) return unknown;
     const info = imageInfoOf(bytes);
     const sz = putHostImage(raw, bytes);
-    if (info && sz) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors, tainted: !cors });
-    if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors, tainted: !cors });
-    if (sz) return rememberImage({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors, tainted: !cors });
+    if (info && sz) return remember({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors, tainted: !cors });
+    if (info) return remember({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors, tainted: !cors });
+    if (sz) return remember({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors, tainted: !cors });
     return null;
   }
   // A data: URL's payload as N.imageInfo and N.imageDecode take it (base64 as it is, other text as its bytes), or null.
@@ -1868,7 +1918,7 @@
   const keptBytes = (key) => {
     key = '' + key;
     const at = S.apply(S.indexOf, key, ['\n']), b64 = hostCall('image.bytes', key);
-    return { __proto__: null, bytes: typeof b64 === 'string' && b64 !== '' ? b64 : null, foreign: at >= 0 && S.apply(S.slice, key, [at + 1]) !== 'cors' };
+    return { __proto__: null, bytes: typeof b64 === 'string' && b64 !== '' ? b64 : null, foreign: at >= 0 && !(S.apply(S.slice, key, [at + 1]) === 'cors' || S.apply(S.slice, key, [at + 1]) === 'cors+') };
   };
   const ownBytes = (bytes) => ({ __proto__: null, bytes, foreign: false });
   function imageBytesOf(rec) {
@@ -1881,7 +1931,7 @@
       // which the host kept, and a canvas it is drawn into is tainted (`tainted`, 0864-canvas.js's imageSource), as one
       // that ended there otherwise, or that is not to be had any more.)
       case 'fetch': {
-        const f = imageFetch(rec.url, { picture: true, ...otherOriginRequest(null) });
+        const f = imageFetch(rec.url, { picture: true, ...otherOriginRequest(rec.crossOrigin ?? null) });
         if (!f) { if (shared.network) rec.tainted = true; return ownBytes(null); }
         const foreign = f.response === 'opaque' || !readableByPage(f.url ?? rec.url);
         if (foreign) rec.tainted = true;
@@ -2027,7 +2077,7 @@
   const imagesWereNear = new Set();
   const isLazy = (id) => /^lazy$/i.test(N.getAttr(id, 'loading') ?? '');
   const hostTellsNear = () => (imagesWait ??= hostCall('images.wait', '') === '1');
-  const waitsToBeNear = (id, href) => isLazy(id) && !imagesWereNear.has(id) && !imageResources.has(href);
+  const waitsToBeNear = (id, href) => isLazy(id) && !imagesWereNear.has(id) && !imageResources.has(imageName(href, N.getAttr(id, 'crossorigin')));
   function imageNear(id) {
     const state = imageStates.get(id);
     if (state?.lazy) imagesWereNear.add(id);
@@ -2042,11 +2092,18 @@
     if (rec.kind === 'raster' && !imagePixelsOf(rec)) return reject(decodeRefused());
     resolve();
   }
-  // What an img has of its image, let go of.
-  function forgetImage(id) {
+  // What an img has of its image, let go of: one freed with its node, then any other, whose decode() calls are refused.
+  function dropImage(id) {
+    const state = imageStates.get(id);
     imageNaturals.delete(id);
-    const before = imageStates.get(id);
+    if (!state) return undefined;
     imageStates.delete(id);
+    letGoOfImage(state.rec, state);
+    letGoOfImage(state.had, state);
+    return state;
+  }
+  function forgetImage(id) {
+    const before = dropImage(id);
     if (before?.waiting) imageRequests.delete(id);
     if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
   }
@@ -2073,6 +2130,7 @@
     if (doc !== N.main() && !isFrameDocument(doc)) return;
     const src = N.getAttr(id, 'src');
     const srcset = N.getAttr(id, 'srcset');
+    const before = imageStates.get(id), had = before ? before.rec ?? before.had : null;
     forgetImage(id);
     if (src === null && srcset === null && !pictureOf(id)) return;
     const [chosen, density] = chosenImage(id);
@@ -2086,7 +2144,8 @@
     const href = raw === '' ? '' : addressIn(doc, raw) ?? '';
     // (`nothing`: there is no address to ask, and the image is complete, broken, before its `error` comes: at once for an
     // empty src, in a microtask for one that cannot be read, which currentSrc gives as it was written. Chromium 152.)
-    const state = { url: href || raw, raw, density, rec: undefined, failed: false, waiters: [], lazy: false, waiting: null, nothing: chosen === '' && !src };
+    const state = { url: href || raw, raw, density, rec: undefined, failed: false, waiters: [], lazy: false, waiting: null, nothing: chosen === '' && !src, had };
+    if (had && had.holders) had.holders.add(state);
     imageStates.set(id, state);
     if (href === '' && !state.nothing) enqueueMicrotask(() => { state.nothing = true; });
     // A blob's bytes as the address is given (the URL may be revoked before its task runs: the image still loads).
@@ -2120,11 +2179,15 @@
     // (The img's wrapper, held until the request ends: an image script made and let go of, `new Image()` given a src,
     // still loads and fires, its listeners kept with its wrapper.)
     const settle = (rec) => {
-      if (imageRequests.get(id) !== n) return;
+      if (imageRequests.get(id) !== n) return letGoOfImage(rec, state);
       imageRequests.delete(id);
       // (Moved out of an iframe's page that is gone, whose realm nobody told: asked for again by its new document's.)
-      if (N.owner(id) !== doc) return;
+      if (N.owner(id) !== doc) return letGoOfImage(rec, state);
+      const had = state.had;
       state.rec = rec;
+      state.had = null;
+      if (rec !== had) letGoOfImage(had, state);
+      if (rec && rec.holders) rec.holders.add(state);
       state.failed = !rec && href !== '';
       if (rec && (rec.w || rec.h)) imageNaturals.set(id, naturalsOf(rec, state.density));
       if (rec && rec.shown) hostImageReady(id);
@@ -2138,8 +2201,9 @@
     // session: the page's Referer, its cookies, its webRequest listeners), the bridge's own (`net`, which carries none
     // of them) only when the host does not answer it. (Before, a granted `net` took them first: a server checking the
     // Referer refused the pictures of Claude's page.) One known already is the one had, however it came.
-    if (href !== '' && otherOriginImageLater(href, raw, N.getAttr(id, 'crossorigin'), settle)) return;
-    if (href !== '' && doc === N.main() && !imageResources.has(href) && netRoute(href)) {
+    const crossOrigin = N.getAttr(id, 'crossorigin');
+    if (href !== '' && otherOriginImageLater(href, raw, crossOrigin, settle)) return;
+    if (href !== '' && doc === N.main() && !imageResources.has(imageName(href, crossOrigin)) && netRoute(href)) {
       fetchRemoteImage(raw, href).then((rec) => {
         queueTask(() => settle(rec ? rememberImage(rec) : null));
       }, () => {
@@ -2149,16 +2213,16 @@
     }
     const request = () => {
       if (imageRequests.get(id) !== n) return;
-      if (href !== '' && imageComing(href)) return imageLater(sitePath(href), request);
-      settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, N.getAttr(id, 'crossorigin')));
+      if (href !== '' && imageComing(href, crossOrigin)) return imageLater(askedImage(href, crossOrigin), request);
+      settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, crossOrigin));
     };
     queueTask(request);
   }
   // Whether an image of the web is still to come: the host asks for it (an Electron app's main process, for a page from
   // the web) and answers at once, "1" while it has no answer. Asked for without it, its size kept the whole page
   // waiting for it.
-  function imageComing(href) {
-    return /^https?:/i.test(href) && !imageResources.has(href) && hostCall('image.coming', sitePath(href)) === '1';
+  function imageComing(href, crossOrigin) {
+    return /^https?:/i.test(href) && !imageResources.has(imageName(href, crossOrigin)) && hostCall('image.coming', askedImage(href, crossOrigin)) === '1';
   }
   // The requests of images still to come, by the address the host was asked for: made again once it says that the picture
   // came (`__lily_pictures_come`), or all together a little later, less often while none has come.
@@ -2193,13 +2257,19 @@
   // img of the same address had loaded it.
   const STYLE_URLS = /url\(\s*(['"]?)(https?:\/\/[^'")\s]+)\1\s*\)/gi;
   const styleImagesAsked = new Set();
+  // Whether what names a picture is to be drawn again for it: the host was given its bytes here. (One the host fetched itself
+  // is brought in by the page, wherever it is named. Its style holds it, no img: it is not let go of with one.)
+  function givenHere(rec) {
+    if (rec) rec.holders = null;
+    return !!rec && rec.shown === true;
+  }
   function loadStyleImages(e, text = N.getAttr(e, 'style')) {
     if (!text || !text.includes('url(') || N.owner(e) !== N.main()) return;
     for (const m of text.matchAll(STYLE_URLS)) {
       const raw = m[2];
       if (styleImagesAsked.has(raw)) continue;
       styleImagesAsked.add(raw);
-      const done = (rec) => queueTask(() => { if (rec) restyleNaming(raw); });
+      const done = (rec) => queueTask(() => { if (givenHere(rec)) restyleNaming(raw); });
       if (imageResources.has(raw) || otherOriginImageLater(raw, raw, null, done)) continue;
       if (netRoute(raw)) fetchRemoteImage(raw, raw).then(done, () => {});
     }
@@ -2227,7 +2297,7 @@
     if (href === null) return;
     svgImagesAsked.add(raw);
     const done = (rec) => queueTask(() => {
-      if (!rec) return;
+      if (!givenHere(rec)) return;
       for (const other of N.elements(N.main(), 2, 'image')) if (svgImageURL(other) === raw) hostImageReady(other);
     });
     if (otherOriginImageLater(href, raw, null, done)) return;
@@ -2239,6 +2309,8 @@
     attributeSteps = (e, local, ns, old, value) => {
       previous(e, local, ns, old, value);
       if (ns === null && (local === 'src' || local === 'srcset') && isHtml(e, 'img')) updateImageData(e);
+      // (Asked for in another way, another request, and its `load` again: Chromium 152, "relevant mutations".)
+      if (ns === null && local === 'crossorigin' && isHtml(e, 'img') && imageMode(old) !== imageMode(value)) updateImageData(e);
       if (ns === null && old !== value) {
         if (local === 'sizes' && isHtml(e, 'img')) chooseImageAgain(e);
         // (Lazy no more: asked for at the end of the script that made it so.)
