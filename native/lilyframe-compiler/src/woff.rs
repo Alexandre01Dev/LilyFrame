@@ -476,7 +476,10 @@ mod tests {
             std::fs::File::options().write(true).open(at(name)).unwrap().set_times(times).unwrap();
         }
         touch(&at("a.ttf"));
-        assert_eq!(std::fs::metadata(at("a.ttf")).unwrap().modified().unwrap(), day(0));
+        let told = std::fs::metadata(at("a.ttf")).unwrap();
+        assert_eq!(told.modified().unwrap(), day(0));
+        // (Written, not left to the system, which may keep no such times.)
+        assert!(told.accessed().unwrap() > day(1000), "{:?}", told.accessed());
         // The oldest was used last: the next one goes.
         trim_to(&dir.to_string_lossy(), &at("c.ttf"), 200);
         let left = ["a.ttf", "b.ttf", "c.ttf"].map(|name| std::path::Path::new(&at(name)).exists());
