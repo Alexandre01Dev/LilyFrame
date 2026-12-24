@@ -237,6 +237,11 @@ impl Multicol {
             && self.rule_style <= RULE_STYLE_LAST
     }
 
+    /// Whether it makes its box a multi-column container (the core's `Multicol::is_container`).
+    pub fn is_container(&self) -> bool {
+        self.column_count > 0 || self.column_width > 0.0 || self.column_height > 0.0
+    }
+
     /// The extras word for a node's columns (none without them).
     pub fn extras_of(multicol: Option<&Multicol>) -> u32 {
         if multicol.is_some_and(|m| *m != Multicol::default()) { EXTRA_MULTICOL } else { 0 }
@@ -689,6 +694,8 @@ unsafe extern "C" {
     ) -> u32;
     /// A node's boxes where they are drawn, one for each line for an inline box or a text: x, y, width and height each.
     pub fn lf_ui_document_read_client_rects(document: *mut Document, node: NodeId, rects: *mut f64, capacity: u32, count: *mut u32) -> u32;
+    /// The parts a transformed box the columns broke is drawn in: each of its fragments, x, y, width and height.
+    pub fn lf_ui_document_read_parts(document: *mut Document, node: NodeId, parts: *mut f64, capacity: u32, count: *mut u32) -> u32;
     /// Whether a node's box is at a point, both as laid out: on one of its lines for an inline box or a text.
     pub fn lf_ui_document_is_at(document: *mut Document, node: NodeId, x: f64, y: f64, out: *mut u32) -> u32;
     /// Each node's committed style as the host sent it (all zero for a node no longer in the document).

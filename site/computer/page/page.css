@@ -1,0 +1,23 @@
+/* Unbound's page under the computer. The pieces have their own sheets; here, what holds them together and the parts that only speak. */
+:root{--soft:#A9C6C3}
+/* (the computer's sheet speaks of `header`, `.words` and `.under` without saying whose they are: those of the pieces are not its own) */
+.rest :is(header,.words,.under){width:auto;height:auto;inset:auto;transform:none}
+.site-bar [aria-current=page]{color:var(--ink)}.site-bar .name{white-space:nowrap}.site-bar .name i{font-style:normal}
+.rest>section{position:relative;scroll-margin-top:62px}.rest>section[hidden]{display:none}.rest>section:empty{min-height:100vh}.rest>#scalpel:empty{min-height:calc(clamp(540px,100vh - 190px,780px) + 530px)}
+.rest a:focus-visible,.rest button:focus-visible{outline:3px solid #FFCF5C;outline-offset:3px;border-radius:6px}
+
+/* the parts that speak: a title at the left, the words at the right */
+.rest>.told h2{font-weight:500;font-size:clamp(34px,4vw,64px);line-height:1.04;letter-spacing:-.036em;text-wrap:balance}
+.rest>.told{padding:clamp(80px,12vh,150px) var(--marge);display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:26px clamp(24px,5vw,90px);align-items:start}
+.rest>.told>div{font-size:clamp(18px,1.5vw,23px);line-height:1.5;color:#DCEAE6;max-width:36em;text-wrap:pretty}.rest>.told>div>p+p{margin-top:22px}
+.rest>.told li+li{margin-top:26px}.rest>.told li a{font-weight:500;font-size:clamp(24px,2vw,31px);letter-spacing:-.02em;color:#EFF7F2;text-decoration:underline;text-decoration-color:#3E7C82;text-decoration-thickness:2px;text-underline-offset:7px}.rest>.told li a:hover{text-decoration-color:#F78BB6}.rest>.told li p{margin-top:8px;color:#C9DEDB}
+.rest>.told .licence{margin-top:44px;font-size:17px;color:var(--soft)}
+/* the pond at rest, under the last words (drawn by source/pond.py) */
+.still-pond{height:clamp(230px,29vw,470px);margin-top:clamp(-120px,-6vw,-40px);background:url(pond.svg) 50% 100%/cover no-repeat;-webkit-mask-image:linear-gradient(transparent,#000 30%,#000 74%,transparent);mask-image:linear-gradient(transparent,#000 30%,#000 74%,transparent);pointer-events:none}
+#begin{z-index:1}
+@media (max-width:860px){.still-pond{background-position:90% 100%}.rest>.told{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:1200px){.site-bar .name i{display:none}}
+/* The bar goes over the whole width: the computer begins under it, with its margins. Its water ends in the night of the page. */
+.pond{--margin:var(--marge)}
+@media not all and (max-aspect-ratio:3/2){@media (min-height:541px){.pond .machine{top:82px;height:calc(100svh - 98px)}}}
+.rest{position:relative}.rest::before{content:"";position:absolute;z-index:2;left:0;right:0;bottom:calc(100% - 2px);height:clamp(70px,12vh,120px);background:linear-gradient(#07161B00,#07161B73 40%,#07161BD9 72%,#07161B 94%);pointer-events:none}

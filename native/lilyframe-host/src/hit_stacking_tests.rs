@@ -475,3 +475,52 @@ fn a_fixed_box_in_a_positioned_box_that_draws_nothing_is_painted_once_and_in_ord
         assert_eq!(seen.first(), Some(&0xFF00_00FF), "{tag}: {seen:x?}");
     }
 }
+
+/// Boxes one in the other, each drawn in parts (turned, and broken by the columns): each takes a point back through its parts
+/// once a search, from what the one around it answered, and at 64 places at most: 120 of them look at no more than 128
+/// fragments each a search (from the page in each time, it was 2,638).
+#[test]
+fn a_point_goes_back_through_each_of_the_boxes_in_parts_once() {
+    // (An unoptimized build's frames are large.)
+    let size = if cfg!(debug_assertions) { 64 << 20 } else { 2 << 20 };
+    std::thread::Builder::new().stack_size(size).spawn(deep_boxes_in_parts).unwrap().join().unwrap();
+}
+
+fn deep_boxes_in_parts() {
+    let asked = |depth: usize| {
+        let body = format!(
+            "<div style='columns:4;column-gap:4px;column-fill:auto;width:396px;height:40px'>{}<p style='margin:0;height:140px;background:#c00'></p>{}</div>",
+            "<div style='transform:rotate(1deg)'>".repeat(depth),
+            "</div>".repeat(depth)
+        );
+        let o = open(&format!("parts-{depth}"), &body);
+        crate::view::PARTS_ASKED.with(|asked| asked.set(0));
+        let mut found = 0;
+        for x in 0..20 {
+            found += usize::from(o.view.hit_test_page(x as f32 * 20.0 + 5.0, 21.0, &|_| true).is_some());
+        }
+        assert!(found > 0, "{depth} boxes: nothing found");
+        crate::view::PARTS_ASKED.with(std::cell::Cell::get)
+    };
+    for depth in [40, 120] {
+        let looks = asked(depth);
+        eprintln!("fragments looked at by 20 searches in {depth} boxes: {looks}");
+        assert!(looks > 0 && looks <= 20 * depth * 128, "{depth} boxes: {looks}");
+    }
+}
+
+/// The core is asked where its columns broke a box for those in columns alone.
+#[test]
+fn a_box_in_no_columns_is_not_asked_of_the_core() {
+    let asked = |tag: &str, style: &str, more: &str| {
+        let pile = "<i style='position:absolute;left:0;top:0;width:300px;height:200px'></i>".repeat(300);
+        let o = open(tag, &format!("<div id=pile style='{style}'>{pile}</div>{more}"));
+        crate::document::BOXES_ASKED.with(|asked| asked.set(0));
+        assert_eq!(name_of(&o.view, o.view.deepest_at(100.0, 100.0)), "i", "{tag}");
+        crate::document::BOXES_ASKED.with(std::cell::Cell::get)
+    };
+    assert_eq!(asked("pile", "", ""), 0);
+    assert_eq!(asked("pile-break", "break-inside:avoid", ""), 0);
+    assert_eq!(asked("pile-beside", "", "<p style='columns:2'></p>"), 0);
+    assert!(asked("pile-columns", "columns:2", "") >= 300);
+}

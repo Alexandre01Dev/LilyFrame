@@ -920,9 +920,18 @@ impl Compilation {
         }
         let mut count = 0;
         let mut style = *self.tree[fresh].style;
+        // The html element's and the body's writing mode and direction are the window's too, and the html element uses the
+        // body's: changed, the page is compiled again.
+        if let Some((.., flow)) = self.viewport_inputs.get(&old) {
+            if (style.writing_mode, style.text_direction) != *flow {
+                self.unapplied += 1;
+            }
+            let used = &self.tree[old].style;
+            (style.writing_mode, style.text_direction) = (used.writing_mode, used.text_direction);
+        }
         // (A page whose nodes stay, a bundle's, keeps the viewport it was compiled with.)
         if self.restructures
-            && let Some((overflow, rgba, _)) = self.viewport_inputs.get_mut(&old)
+            && let Some((overflow, rgba, ..)) = self.viewport_inputs.get_mut(&old)
             && let Some(pass) = self.pass.as_mut()
         {
             pass.viewport_overflow |= *overflow != style.overflow;

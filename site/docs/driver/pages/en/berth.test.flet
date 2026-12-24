@@ -1,0 +1,13 @@
+test("refuses a boat that is too long") {
+    page.getByLabel("Boat").fill("Petrel");
+    page.getByLabel("Length").fill("14");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("12 metres at most.");
+}
+
+test("takes a boat of 9 metres") {
+    page.getByLabel("Boat").fill("Heron");
+    page.getByLabel("Length").fill("9");
+    page.getByRole("button", { name: "Book" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron has berth 12.");
+}

@@ -1,0 +1,11 @@
+// LilyFrame's documentation: a page is a .fletx component under content/<language>/, the shared parts are under shell/
+// (import site.{Page, Example, …}), the applications of the lessons under examples/. tools/build.mjs builds it, build.sh
+// calls it. HOW-TO-WRITE.md says how a page is written, ENGINE.md where this engine comes from.
+project docs {
+    sources = "shell"
+    include std
+    app { title = "LilyFrame documentation", theme-color = "#F3F8F6", theme-color-dark = "#07161B" }
+    // Ribbit's folder. This site has colours of its own for code (shell/parts/paint.js) and takes nothing of Ribbit; the tools
+    // find LilyFrame's clone beside this one, for the module that makes functions of the texts of the interface.
+    dependencies { frogengine.ribbit { path = "../../../../dev/alexandre/ribbit" } }
+}

@@ -145,9 +145,26 @@ and host are the same; 2026-12-24, 08:25 to 09:43, the machine as busy: 30 to 19
 | Electron side | 720 | 3 | 14 |
 | Browser, driven as a user would, with V8 and then with QuickJS (`f700785d`) | 42 and 42 | 0 | |
 
-What these runs found, first and last:
+And on the engine after that (`a42cd2cf`; 2026-12-24, 12:41 to 13:18, the machine busy: 20 to 250 programs waiting), each once:
 
-- **A regression of this lot, mended before it was pushed.** A module written in the page (`<script type="module"
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,198 | 0 | 9 |
+| Compiler | 1,125 | 0 | 4 |
+| Host | 1,439 | 0 | 6 |
+| FrogLight | 244 | 0 | 2 |
+| Fonts | 33 | 0 | |
+| HTML parser | 15 | 0 | |
+| Drawings (`lilyframe-svg`) | 47 | 0 | |
+| V8 bridge | 808 | 0 | 17 |
+| QuickJS bridge | 792 | 0 | 14 |
+| Electron side | 749 | 0 | 14 |
+| Its security files with QuickJS | 18 | 0 | |
+| Browser, driven as a user would, with V8 and then with QuickJS | 42 and 42 | 0 | |
+
+What the runs before the last found, first and last:
+
+- **A regression of that lot, mended before it was pushed.** A module written in the page (`<script type="module"
   crossorigin="use-credentials">`) asked for what it imports without the cookies its element says. The `foreign-modules` test
   failed 11 times of 11 with it, and passed 24 times of 24 since, with V8 and with QuickJS, 30 to 196 programs waiting.
 - **The page of an iframe asked for twice.** Two of the three above, the third is the test that holds them: an iframe that leaves
@@ -216,6 +233,7 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | tab stops and the room between texts of two scripts, spanners among nested rows by a Windows PC, what columns moved told where it is (`70e3a872`; 25 won, none lost) | 29,828 | 96.78 % |
 | nested columns that go on in rows, the edges of boxes, grids and fieldsets cut between columns, empty rows of a cut grid (`41bda1e6`; 31 won, none lost) | 29,859 | 96.88 % |
 | floats beside one another cut between columns, the string a hyphenated line ends with, letters that kern across a box's edge; rows of flex containers and grids whose breaks are bad ones, by a Windows PC (`8d5535ae`; 46 won, none lost) | 29,905 | 97.02 % |
+| absolute boxes in columns and down broken flex containers, what overflows a column and the heights and gaps of their rows, by a Windows PC and here; animated `::before` and `::after`, the drawings of an SVG past its box; boxes found under a turned clip (`a42cd2cf`; 53 won, none lost) | 29,958 | 97.20 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
 row before: the last three won 129 pages together and lost none.
@@ -470,6 +488,31 @@ On a justified line each tab is widened as each space is, once at its stop (21 l
 before the last tab.
 
 The one left: with `white-space: break-spaces`, a tab past its line's start is as wide as one at it. **Not mended yet.**
+
+### A page written from right to left, in its window
+
+The window has the writing mode and the direction of its page (CSS Writing Modes 3, "the principal writing mode"): the body's,
+or the html element's where the body gives the window nothing. So a page of `dir=rtl` narrower or wider than its window is set
+against its right side, and a box fixed or placed in it stands there too: with `left`, `right` and `width` all given it is `left`
+that gives way, and a box with neither stands at the right. Ours gave the direction to the page and not to the window: the text
+was right, and every such box was at the left.
+
+- Method: 17 pages of roots and of fixed and absolute boxes (right to left, vertical, both; html and body of different
+  directions; html narrower and wider than the window, with margins, with `contain`), laid out by Chromium 152 and by the
+  engine, each element's rectangle compared to within 0.02 px. MacBook Pro M1 Pro, macOS 27.0, window 1000 px wide, no bars,
+  scale 1, 2026-12-24. One run: layout has no noise.
+- Boxes that differ: none (up to 8 of the 12 of a page before).
+- The window's own vertical bar stays on its right, though a box that scrolls and runs from right to left has its bar on its left
+  (`LF_UI_OVERFLOW_BAR_ON_RIGHT`). Headless Chromium shows no classic bars: this follows its source and what Edge 159 showed on
+  Windows, and has not been compared box by box.
+- A change of the direction or of the writing mode of the html element or the body by a script or a width compiles the page
+  again; any other change of the two is still made in place.
+- Different, and known: an iframe whose page runs from right to left has its classic bar on its left in Chromium, on its right
+  here.
+- WPT: four pages of css-anchor-position (`position-area-overflow-icb-*`) pass with it, none of the 30,822 is lost.
+- Tests: `right_to_left_windows.rs` of the host (ten pages, Chromium's boxes), `window_direction.rs` of the compiler,
+  `a_right_to_left_window_keeps_its_bar_on_its_right` of the core. The host's `window_scrolls_back.rs` and `rtl_box_bars.rs`,
+  which were skipped but on Windows, hold no text: they now run on every machine.
 
 ### Letters that kern across an inline box's edge
 
@@ -789,6 +832,44 @@ error heard `load`, a module in error both, a `modulepreload` nothing, and a pic
 | V8 | 103 of 173 | 173 of 173 |
 | QuickJS | 103 of 173 | 173 of 173 |
 
+### What a form and a document give by name
+
+`document.login.user` is the field `user` of the form `login`: old pages read their forms so, and a script that found nothing
+there stopped. A form gives its fields by name, by id and by place, and its images by a name that is no field's; several of one
+name are a list that has a `value`; a field renamed is still given by its last name. A document gives its forms, images,
+iframes, embeds and objects. Each hides a member it has the name of, as `<input name=action>` hides the form's `action`.
+
+`a_form_and_a_document_give_what_the_page_names_as_chromium` (the bridge's tests, both engines) runs 75 cases of a page's
+script and compares each answer with Chromium 152's (`src/tests/named.json`, two runs alike): what is given, what `in`, the keys
+and the descriptors say, what an assignment and a `delete` do, and what changes as fields are put in, renamed, moved or
+taken out. Not compared: the keys that are symbols.
+
+A form's object is a Proxy for that, the document's names are accessors of its own, as Blink makes them. No name is kept up as the
+page changes: the DOM's core keeps the hashes of the names that fields ever had, so that a member's name (`className`)
+is known not to be one without a look at the form, and a form's fields are listed when one is read by name, once for as
+long as no field changes. `what_the_names_of_fields_cost`, in
+milliseconds, the middle one of three runs, the build before and the one after in turn, on a machine at a load of 124 to 150
+(Chromium 152's headless shell: the same lines, one run, a load of 110):
+
+| | QuickJS before | after | V8 before | after | Chromium |
+| --- | --- | --- | --- | --- | --- |
+| 1,000,000 `div.className` | 244 | 309 | 251 | 122 | 16 |
+| 1,000,000 `form.className` | 313 | 1,606 | 249 | 609 | 87 |
+| 1,000,000 `form.parentNode` | 352 | 2,007 | 34 | 379 | 100 |
+| 40,000 fields put in a form | 2,595 | 2,233 | 390 | 363 | 159,782 |
+| the first read by name | | 133 | | 80 | 32 |
+| each by name | | 146 | | 162 | 139 |
+| each by place, up to `form.length` | 402 | 187 | 89 | 49 | 50,792 |
+| `form.elements` gone through | 105 | 115 | 25 | 38 | 55 |
+| 1,000 fields renamed, a member read after each | 19 | 12 | 2 | 5 | 7,229 |
+| 20 fields renamed, one read by name after each | | 3,190 | | 2,344 | 116 |
+
+So a member of a form costs 0.4 µs more in V8 and 1.3 to 1.7 µs more in QuickJS, a form alone: no other element is a Proxy. And
+the fields are listed again after a rename: 0.1 s for 40,000 of them, where Chromium keeps a list by name.
+
+What is written in a `<form>` that a `<table>` splits is not in it here, nor sent with it: the parser gives such a field its
+form in Chromium.
+
 ### A window scrolled sideways
 
 `sideways.test.cjs`, 19 steps gone through at two places of a page of 3,000 by 3,000 pixels scrolled both ways, two runs of
@@ -831,6 +912,55 @@ after how long the timer came (a hidden window, this machine under a load of abo
 | the second, inline | 700 ms, 1401 ms | 0 ms, 1410 ms | 700 ms, 1421 ms | 700 ms, 1418 ms |
 | a deferred one | 700 ms, 700 ms | 0 ms, 709 ms | 700 ms, 718 ms | 700 ms, 718 ms |
 | the `load` event | 700 ms, 401 ms | 0 ms, 9 ms | 700 ms, 409 ms | 700 ms, 416 ms |
+
+### When a script put in the page runs, and how often
+
+The same steps in Chromium 152 (headless, the files served from this machine, two runs alike) and in the bridge, on a page
+of the web and on one of a folder: 10 lines on the scripts a `<template>` holds, 38 on modules and `blob:` files. The tests
+hold Chromium's lines: `a_templates_scripts_run_once_put_in_the_page`, `a_module_runs_once_whatever_names_it` and the two
+after it. Seven more pages import a graph that lacks a file, which is put there after the first import failed: Chromium
+answers `TypeError` still, and asked for it once (`src/tests/module_graph.rs`).
+
+| | Chromium 152 | before |
+| --- | --- | --- |
+| a script that a `<template>` of the page holds | runs when it, or a copy, is put in the page | ran as the page was read, never after |
+| a module file that two scripts name, or a script and an `import` | runs once, asked for once | ran once for each script |
+| one that throws | its error told for each script | the same, run again each time |
+| a module file that is not there | asked for once, an `error` for each script; missing for the page's life, though it comes | asked for each time |
+| a script, a module or not, of a `blob:` address | runs, also when the page lets go of the address right after | an `error`, never run |
+| an inline module that a script puts in | runs in a later task, of the text it had | ran inside the insertion |
+| an inline module | no `load` event | had one when it was in the page's markup |
+| a module that imports one that is not there | does not run, `error` on its script | the window's `error` |
+
+A module is known by its address, its fragment included: `m.js#here` is another one than `m.js`, in Chromium too. In a
+real window (V8, hidden, one run, 24 December 2026) the 38 lines are Chromium's too.
+
+#### Scripts in an svg
+
+None ran: not one that a page's markup holds, nor one that a script puts in. They are scripts as HTML's in Chromium, and go
+here through the same functions (`scriptSays` alone says what differs). A page of 18 lines as it is read, then 37 as a script
+steps through it (`src/tests/svg_scripts.html`), gives Chromium 152's 55 lines on a page of the web and on one of a folder
+(two runs of Chromium alike, 24 December 2026; `an_svgs_scripts_run_as_htmls`). In a real window (V8, hidden, one run) the 55
+lines are Chromium's too.
+
+- The file is named by `href`, by `xlink:href` without one; `src` says nothing, the text runs.
+- `type` counts (a module, an import map), and `async`. `defer`, `nomodule`, `language`, `crossorigin` and `referrerpolicy` say
+  nothing: a file with `defer` has the page wait for it, and the next script with it.
+- As HTML's, one that `innerHTML`, `insertAdjacentHTML` or a `DOMParser` made never runs. Unlike HTML's, neither does one of
+  `createContextualFragment`.
+
+Five faults of HTML's own scripts were found on the way, and mended with it:
+
+| | Chromium 152 | before |
+| --- | --- | --- |
+| the `src` of a script changed, or taken away, right after it was put in | the first file runs | the second one ran, or the text |
+| a file of the page's markup that is not there | its `error` comes before the script after it | came after |
+| `<h:script>` of an XML text, put in the page | never runs | ran |
+| `<script src="">`, or of spaces | nothing is asked for; its `error` comes in a task | the page itself was asked for, and run as a script: a `SyntaxError`, then `load` |
+| `href.baseVal` of an svg's script | its address, read and written | `href` was undefined |
+
+Not done: a script that `document.write` puts inside another element (`<div>`, `<svg>`) does not have the writing wait for its
+file, HTML's as an svg's. `href` is still undefined on the other elements of an svg that have one (`a`, `use`, `image`).
 
 ### Pictures ready before they come into view
 
@@ -940,12 +1070,11 @@ requests with their headers, the events in their order, the size at the end, and
 | Pages whose every line is Chromium's | |
 |---|---|
 | Before, on two earlier lists of 42 and 17 pages (V8) | 3 of 42, 1 of 17 |
-| Now (V8, one run) | 54 of 55 |
+| Now (V8, one run) | 55 of 55 |
 
 (The real FrogLight, hidden windows, four pages at a time; 24 December 2026, a Mac of 8 cores and 16 GB, macOS 27.) Before,
-every such `<img>` was asked for twice, and two of one address three times. The page that differs names one address as a
-style sheet, then as an `<img>`: the sheet's request says it is a picture's, by the ending of its address; what the page
-sees is the same (`here.txt`).
+every such `<img>` was asked for twice, and two of one address three times. It was 54 of 55 while a request's
+kind was guessed from its address (below): a style sheet whose address ends as a picture's said it was one.
 
 A first run had 51 of 55. Three pages change an `<img>` while its picture is on its way, 60 to 120 ms after their script
 starts; a window that was still starting had asked for the picture so long before that it had come, and its `load` was due.
@@ -965,6 +1094,93 @@ What Chromium does that we had otherwise:
 Not done: the page of an iframe that is gone leaves a `no-store` picture with the window until the page is left; an
 address with a user's name, an IPv6 host or a host to be written in Punycode is one name only when it is written the same
 way each time.
+
+### What a request says it is for
+
+A browser tells a server what a file is for: `Sec-Fetch-Dest` (a style sheet, a script, a font…), `Sec-Fetch-Mode` (whether
+CORS decides who reads it) and `Accept`. The main process guessed it from the ending of the address: `/css?family=Inter`
+was sent with no word of what it was for, a script at `/collect.png` as a picture, and a font whose address ends with
+nothing was asked for outside CORS. The guess also decided what `webRequest` tells the app (`resourceType`).
+
+Now the kind is what asks for the file: a `<link rel=stylesheet>` or an `@import`, a `<script>`, a `@font-face`, a worker, a
+player. The compiler and the window's host say it with the request (`site::AskedAs`), and one function of the main process
+reads it (`typeAsked`, `windows.cjs`). The address is not looked at. (Chromium 152 has one case where the ending counts: an
+`<embed>` without a `type`, whose address ends as a picture's, is asked for as a file and not as a document.)
+
+The cases are 36 ways to ask for a file, each with an address that ends with nothing, with the ending of its kind and with
+another kind's: 108 pages, from a server on this machine that writes down the headers it receives. Chromium 152 (headless)
+gave the same answers in two runs (`test/fixtures/request-kinds/chromium.txt`); the test (`request-kinds.test.cjs`) compares
+every line in a real window, and the pages that still differ are listed with why (`here.txt`).
+
+| Pages whose every request is as in Chromium | |
+|---|---|
+| Before (V8, one run) | 52 of 108 |
+| Now (V8, one run) | 84 of 108 |
+
+(The real FrogLight, hidden windows; 24 December 2026, a Mac of 8 cores and 16 GB, macOS 27.) Two things change for a page.
+A font of another site is now always asked for under CORS, so one the site does not share is refused, as in Chromium; and a
+worker's script says `worker`, `same-origin`.
+
+The 24 pages are 8 ways of asking, each the same whatever the address ends with: a style sheet with `crossorigin` and a
+mask's picture are asked for outside CORS; a script's `new FontFace` asks as its page's `fetch`; an `<object>` and an
+`<embed>` ask for a picture; and nothing is asked for a `<use>` of another file, a `<track>`, an `EventSource` (there is
+none), nor ahead for data (`rel=preload as=fetch`).
+
+### How much of its address a page says
+
+A page may ask that its address, or all of it but its site, is not told to those it asks things of: `<meta name=referrer>`,
+its answer's `Referrer-Policy`, `referrerpolicy` on an element, `rel=noreferrer` on a link, the options of a `fetch`. Only the
+answer's header was heard for everything; the meta and the attribute were heard for iframes alone. A page that asked for no
+`Referer` had one sent with its pictures, its scripts, its style sheets and its links.
+
+A request goes by the first of these that names a policy: what the element, the link or the script says; the page's last meta as
+it stood when the request was made; its answer. A word that names no policy counts for nothing. One place judges in the main
+process, which sends what a page asks for (`policyFor` and `referrerFor`). A script's `fetch` or `XMLHttpRequest` of another
+origin, without cookies, goes over the bridge's own network, which follows its redirects itself: it has the same rule
+(`net/cors.rs`), and one list of 34 lines tests both (`rule.txt`). A navigation is judged in `_navigate`, which every one goes through: a browser that
+stops a page's navigation to load the address itself says who asked, and not by what policy, so a judgement made earlier would
+have been right in our tests and absent from the browser.
+
+The cases are 184 pages, each with two servers of its own on this machine, the page's and another site's. For each: every
+request with its `Referer` and its `Origin`, and the `document.referrer` of the page a link leads to. Chromium 152 (headless)
+gave the same answers in two runs, kept in `test/fixtures/referrer-policies/chromium.txt`; the test
+(`referrer-policies.test.cjs`) compares every line in a real window, the navigations twice: left to the engine, and taken by the
+app as a browser takes them.
+
+Lines as Chromium's, in the real FrogLight (a hidden window, V8, 24 December 2026, a Mac of 8 cores and 16 GB, one run each):
+
+| | First run, 138 pages | Then, 150 pages | Now, 184 pages |
+|---|---|---|---|
+| What the page asks for, its navigations left to the engine | 68 of 117 | 112 of 129 | 149 of 163 |
+| Where its links and forms lead, taken by the app | 47 of 59 | 57 of 59 | 91 of 93 |
+
+The first run found a fault that every narrower test had missed, since each looked at the main process's network alone: a
+`fetch` or an `XMLHttpRequest` of another origin that goes over the bridge's own network always said the page's origin, to a
+page of `no-referrer` too. The policy goes with the request now, and the two networks are tested with the same list. The
+second run found that an `import()` in a script with a `referrerpolicy` went by the page's policy; it goes by the script's.
+
+What Chromium does that is easily missed:
+
+- The last meta put in the page wins, over the header too, even when it says more. It holds from where it stands: what is
+  asked for before it goes by the header. Emptied, renamed or taken out, it still holds.
+- `content` with spaces around it, or a list, is no policy; the old words (`never`, `always`, `default`,
+  `origin-when-crossorigin`) are, in a meta and on `<img>` and `<iframe>`, not on a link or a script.
+- What a module imports goes by its script's policy, not by its page's.
+- A redirect's own `Referrer-Policy` holds for the request it sends on, whether it says more or less; `document.referrer`
+  never says more than the navigation was asked with. A request that said nothing goes on saying nothing.
+- A navigation that posts says `Origin: null` when it has no `Referer`, and from the first redirect to another origin on. The
+  redirect's policy changes its `Referer`, not its `Origin`.
+
+Where we differ, on purpose or not yet done (`here.txt` holds the lines):
+
+- `rel=noreferrer` on a form is heard, as the HTML Standard asks. Chromium 152 does not hear it (7 cases, two runs).
+- A picture of an inline `<style>` follows the page's policy; Chromium says the page's origin even when the page asks for nobody.
+- What a style sheet, a module or a worker asks for says the page's address by the page's policy, not the sheet's, the module's
+  or the worker's by that file's own answer. A font of a sheet of another site is so told the page's origin, where Chromium tells
+  it the sheet's: more than it should know, and still to be mended.
+- A lazy picture goes by the policy the page has when it is asked for, not when its `<img>` was read.
+- A form goes by the browser's preload; the engine alone does not send it yet.
+- An address of `https` that asks one of `http` for something is tested on the function alone: these servers have no TLS.
 
 ### How soon a lazy picture shows in a page scrolled fast
 
@@ -1321,6 +1537,46 @@ right, until it is taken off the list.
 Two host tests failed for a reason of our own tool: it ran the programs of a suite in a folder without the library they
 load (`inspect_embedder`). And a test that needs an ideograph's font says that it was not checked when no engine is named.
 
+## Animations, instant by instant
+
+WPT looks at a page at rest: it says nothing of a wheel that turns by half. Animations are compared apart, since 2026-12-24.
+
+- Method: one animated thing is put many times on a sheet, each copy stopped at an instant of its own (`animation-play-state:
+  paused`, a negative delay). The sheet is one picture, taken by Chromium 152.0.7977.30 (headless) and by FrogLight in a hidden
+  window, 1280 by 800, and the two are compared by blocks of 40 pixels, then by eye. A thing moved by a script is put at its
+  place by the script. FrogLight draws at a scale of 2 and its picture is made smaller, Chromium at 1: edges are not smoothed alike, and
+  differences of a few pixels wide along them are counted as none.
+- Not measured so: whether the motion is smooth. That is counted elsewhere (frames sent to the screen).
+
+| What | Copies | Before | After |
+| --- | --- | --- | --- |
+| A loading wheel whose two halves are `::after` boxes, each cut by a turned box | 84 instants of one turn | no half drawn, at any instant | as Chromium at all 84 |
+| A shape cut by a turned box, with round corners or not | 48 pairs of angles | cut upright, or not cut along the sides | as Chromium at all 48 |
+| Forms of an animated `::before` and `::after` | 8 | none moved | as Chromium |
+| A drawing (inline svg) with a view box, a part of it out of its box, `overflow: visible` | 24 ways: by its attribute, by CSS, by a class with an animation, through `use`, a nested svg, a filter, a text, a thick line… | 18 cut at the box, 3 more not moved at all | as Chromium at all 24 |
+| A character of the Froglet site that jumps out of its box (its own trial page, the boxes made smaller) | 80 poses, 10 looked at closely | its head cut | as Chromium |
+
+What was wrong, each for every page and not for one:
+
+- A `::before` or `::after` had neither its animations nor its transitions.
+- A clip by a turned box cut at its round corners only.
+- What a drawing draws past its box was kept only when the svg had no view box, though nearly all have one.
+- `transform`, `translate`, `rotate`, `scale`, `transform-origin` and `transform-box` in CSS did nothing to a part of a drawing, nor did the
+  geometry properties (`cx`, `r`, `x`, `d`…): only the attributes were read. Nor were they animated.
+
+What it costs: a drawing of 242 shapes in 600 by 360 CSS pixels (scale 2), one of them moved by a script at each frame, takes
+16.4 ms of CPU time a frame cut at its box, 17.4 ms when it is not (3 runs of 400 frames each, taken in turn; the program before: 15.0
+and 15.0). The machine was loaded (load average 120): these are orders of size, and that a program is slower than another by
+9 % is not shown by them. The whole drawing is made again at each frame, though one shape in it has moved: that is
+the part to mend.
+
+What an animation still cannot move here, and does in Chromium: `filter`, `backdrop-filter`, `clip-path`, `mask`,
+`background-position` and `background-size` (the shimmer of a page being loaded), a gradient's own angle or colours, `outline`. SMIL
+(`<animate>`) is not played, nor the CSS animations inside a file shown by `<img>`. The arrow heads of a drawing (`marker`) are not drawn.
+
+Tests: `svg_motion.rs`, `animation_times.rs` (host), `transform_animation.rs`, `svg_values.rs` (compiler), `draw.rs` (clips),
+`css_transform.rs`, `ink.rs` (lilyframe-svg). Those of the first three files were seen to fail on the program before.
+
 ## Equal to itself
 
 Several shortcuts are only allowed because a test shows that they change nothing:
@@ -1464,6 +1720,30 @@ These have tests that must fail if the protection goes:
 - A script cannot read the clipboard without the user's own paste.
 - Markup a script puts in a `<template>`, or parses with `DOMParser`, neither runs nor loads anything.
 - A module graph that fails to load leaves nothing of itself in use (QuickJS, below).
+
+### What a page's Content-Security-Policy would refuse
+
+FrogLight does not enforce these policies yet (`frame-ancestors` apart, which it does). It can say what one would refuse: with
+`UNBOUND_ELECTRON_TRACE_POLICY=1` in the environment of the app, the main process writes on its error stream the policies of
+each document and each request they would refuse, by which directive. Nothing is refused by it, no query string is written, and
+without the variable no policy is read. A request is judged by the policies of the document that asks, at every address it is
+sent on to, for what its page asked it for: the destination its `Sec-Fetch-Dest` says (`protocol.cjs`, `destinationOf`).
+
+- **The matcher** (`lib/electron/csp.cjs`, `test/csp.test.cjs`): 96 lists of sources against 41 addresses for each of
+  `connect-src`, `frame-src` and `form-action`, 64 pages against `'self'`, 18 headers. The answers are Chromium 152's own, read
+  from the `securitypolicyviolation` events of pages of ours on this machine, and kept beside the test. `frame-src`,
+  `form-action` and `frame-ancestors` do not judge as the others do: Chromium reads them in another process, with stricter rules
+  for the ports and the paths.
+- **In a window** (`test/policy.test.cjs`): 35 files asked by a page, its sheets, its scripts, its worker and its iframe, under 7 policies,
+  beside what Chromium reports of the same page, in both JavaScript engines. Two requests are known not to be judged: those of
+  the bridge's own network (another site's answer, without credentials), which the main process never sees.
+- **On public sites**, 24 December 2026, French address, V8, first screen only, with the fidelity tool (one page at a time,
+  nothing enforced): 28 sites, 17 of which send a policy. FrogLight would have refused none of their requests, and Chromium,
+  read by its developer protocol on the same pages, refused no address. (It refused one `eval`, on Next.js's site: a page's
+  own text is not judged yet.) So that this zero means something, the same was done on three of them with a matcher that
+  refuses everything: every request is named but the page's own (83 of 84 on Wikipedia, 157 of 158 on Vercel, 216 of 218 on
+  GitLab, whose page is sent on once). Five sites refuse a browser they do not know and were left alone. Nothing was scrolled,
+  clicked or signed in to.
 
 ### Faults of safety found and mended
 

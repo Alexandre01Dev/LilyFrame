@@ -1,0 +1,198 @@
+// The blocks of code of the documentation, one program that the build runs for each of them (tools/build.mjs). It draws what is
+// around the lines. blocks.mjs works before and after it: ready() cuts the text into what is drawn here, dress() then gives the
+// lines their colours and their numbers, from what a <pre> says of itself in data-type, data-from, data-marks, data-signs and
+// data-near, how many are seen before one unfolds the others (data-short), and puts the page in its window.
+//
+// A block has one idea: what one does stands above the line of the water, in the head, and what comes back lies under it. The
+// name of a file and its lines, a command and its answer, a question to the inspector and what it says. The classes are those
+// that the pieces of the part "AI" make in the page (web/site.css): they are plain names, not styles of MOSS.
+//
+// data-do says what a button does, for web/bloc.js.
+include std.dom;
+include std.json as json;
+
+// A file of a block, and how many lines it has. In a lesson, state is "new", "changed" or "same", beside the lesson before it,
+// and marks names the lines that are new in it, "3-5,9". The reader changes a file, and its window follows: not one that is fixed,
+// because a compiler made something else of it.
+export record BlockFile { name: String, text: String, count: Int, state: String?, marks: String?, fixed: Bool? }
+
+// A file that is no text, a picture: a folder gives it with the others. data is in base64.
+export record Other { name: String, data: String }
+
+// The window of a lesson (example.json): the page it shows; whether it stands under the code, on the whole width; bar "page" when
+// the page draws its own title bar (lesson 6); light, the colour that the water takes, when the page does not say it itself.
+// width lets the reader make the window narrower, and scheme lets them choose the light of its page.
+export record Frame { page: String?, under: Bool?, bar: String?, light: String?, width: Bool?, scheme: Bool? }
+
+// A block, as ready() cuts it. draw says which: "typed", "excerpt", "lesson", "folder" or "window".
+//   typed    what one types (typed), what answers (said), where it runs when it is not everywhere (where); asks is a question
+//   excerpt  one file: its name, "" for none, the language of its text (type), the number of its first line (from), how many
+//            lines are seen before it is unfolded (short), the lines that are lit (mark), and the sign of each line of a change
+//   lesson   an application: its files, the commands that run it (run, and where), and its window. When the same one is there
+//            in Froglet and in HTML, written says which of the two this block is: "froglet" or "html". made is the folder that
+//            frog makes of it, when its window follows a change in Froglet too: the page then has the compiler
+export record Block {
+    id: String,
+    draw: String,
+    files: List<BlockFile>,
+    typed: List<String>?,
+    said: String?,
+    where: String?,
+    asks: Bool?,
+    name: String?,
+    type: String?,
+    from: String?,
+    short: String?,
+    mark: String?,
+    signs: String?,
+    folder: String?,
+    others: List<Other>?,
+    window: Frame?,
+    written: String?,
+    made: String?,
+    run: List<String>?
+}
+
+// A text of locales/, that the build puts there in the language of the page (tools/finish.mjs).
+fun Say(id: String, name: String? = null): Node { return <span data-words={id} data-name={name}></span>; }
+
+fun Copy(): Node { return <button class="copy" type="button" data-do="copy"><Say id="code.copy"/></button>; }
+
+// ---- A command, or a question to the inspector, and the answer
+
+fun Typed(block: Block): Element {
+    const typed: List<String> = block.typed ?? List<String>();
+    const said: String = block.said ?? "";
+    const where: String = block.where ?? "";
+    const asks: Bool = block.asks ?? false;
+    return <figure class={if (asks) "block asks" else "block runs"}>
+        <figcaption class="head"><span>{for (command in typed) key(command) <i data-paint={if (asks) "json" else "sh"}>{command}</i>}</span>{if (where != "") <small class="where">{where}</small>}<Copy/></figcaption>
+        {if (said != "") <pre class="body" data-type="answer" tabindex="0"><code>{said}</code></pre>}
+    </figure>;
+}
+
+// ---- Code that is shown: a piece of a file, or a change to one
+
+fun Excerpt(block: Block): Element {
+    const file = block.files[0];
+    const name: String = block.name ?? "";
+    const short: String = block.short ?? "";
+    const signs: String? = block.signs;
+    var looks = "block";
+    if (name == "") { looks = looks + " plain"; }
+    if (short != "") { looks = looks + " folded"; }
+    return <figure class={looks} data-short={if (short != "") short else null}>
+        <figcaption class="head"><span>{name}</span><Copy/></figcaption>
+        <pre class={if (block.from != null || signs != null) "body numbered" else "body"} data-file={name} data-type={block.type} data-from={block.from} data-marks={block.mark} data-signs={signs} tabindex="0"><code>{file.text}</code></pre>
+        {if (short != "") <button class="more" type="button" data-do="unfold" aria-expanded="false"><Say id="code.all" name={str(file.count)}/></button>}
+    </figure>;
+}
+
+// ---- An application: its files, one behind the other, and the window that shows its page
+
+// The two sides of an application. The choice holds for the whole site: web/bloc.js keeps it, and web/site.css shows one side.
+fun Side(name: String, chosen: String): Node {
+    return <button type="button" data-do="written" value={name} aria-pressed={if (name == chosen) "true" else "false"}><Say id={"written." + name}/></button>;
+}
+
+fun Sides(chosen: String): Node {
+    return <div class="sides" role="group" data-label="written.choose"><Side name="froglet" chosen={chosen}/><Side name="html" chosen={chosen}/></div>;
+}
+
+// What one types to get the window: the last lines of the block, after its files.
+fun Does(commands: List<String>, where: String): Node {
+    return <div class="does"><span>{for (command in commands) key(command) <i data-paint="sh">{command}</i>}</span>{if (where != "") <small class="where">{where}</small>}<Copy/></div>;
+}
+
+// What a lesson adds to a file is lit, and the lines that were there stay folded around it, one click away.
+fun Pane(file: BlockFile, shown: Bool, many: Bool): Node {
+    const marks: String = file.marks ?? "";
+    const folds = file.state == "changed" && marks != "";
+    return <div class={if (folds) "pane folds" else "pane"} role={if (many) "tabpanel" else null} aria-label={if (many) file.name else null} hidden={if (shown) null else ""}>
+        <pre class="body numbered" data-file={file.name} data-fixed={if (file.fixed ?? false) "" else null} data-type="" data-from="1" data-marks={if (marks != "") marks else null} data-near={if (folds) "1" else null} tabindex="0"><code>{file.text}</code></pre>
+        {if (folds) <button class="more" type="button" data-do="whole" aria-expanded="false"><Say id="code.whole" name={str(file.count)}/></button>}
+    </div>;
+}
+
+fun Tab(file: BlockFile, front: Bool, many: Bool): Node {
+    return <button type="button" class={if (file.state == "same") "as-before" else null} role={if (many) "tab" else null} data-do="show"
+        aria-selected={if (!many) null else if (front) "true" else "false"} tabindex={if (!many || front) null else "-1"}>{file.name}</button>;
+}
+
+fun Files(block: Block): Node {
+    // The first file that the lesson changes is the one in front.
+    var front = block.files[0].name;
+    for (file in block.files) {
+        if (file.state == "changed" || file.state == "new") {
+            front = file.name;
+            break;
+        }
+    }
+    const many = block.files.length > 1;
+    const folder: String = block.folder ?? "";
+    const run: List<String> = block.run ?? List<String>();
+    return <figure class="block files">
+        {if (block.written != null) <Sides chosen={block.written ?? ""}/>}
+        <div class="head">
+            <span class="where">{folder + "/"}</span>
+            <div class="tabs" role={if (many) "tablist" else null}>{for (file in block.files) key(file.name) <Tab file={file} front={file.name == front} many={many}/>}</div>
+            <button class="copy" type="button" data-do="reset" hidden=""><Say id="code.reset"/></button>
+            <Copy/>
+        </div>
+        {for (file in block.files) key(file.name) <Pane file={file} shown={file.name == front} many={many}/>}
+        {if (run.length > 0) <Does commands={run} where={block.where ?? ""}/>}
+    </figure>;
+}
+
+// What the reader can do to a window, above it: web/bloc.js answers.
+fun Tools(frame: Frame, id: String): Node {
+    return <div class="window-tools">
+        {if (frame.scheme ?? false) <div class="choice" role="radiogroup" data-label="window.light"><label><input type="radio" name={"light " + id} value="light"/><span><Say id="theme.light"/></span></label><label><input type="radio" name={"light " + id} value="dark"/><span><Say id="theme.dark"/></span></label></div>}
+        {if (frame.width ?? false) <label class="width"><output></output><input type="range" min="320" step="1" data-label="window.width"/></label>}
+    </div>;
+}
+
+// The page goes in a frame that dress() puts there: the reader's browser draws it when it comes into view, and it can reach
+// nothing of this page.
+fun Window(frame: Frame, id: String): Node {
+    return <figure class={if (frame.bar == "page") "window own-bar" else "window"} data-window="" data-bar={frame.bar} data-light={frame.light}>
+        {if ((frame.width ?? false) || (frame.scheme ?? false)) <Tools frame={frame} id={id}/>}
+        <div class="window-bar"><span class="window-title" data-window-title=""></span></div>
+        <div class="window-page" data-page={frame.page ?? "index.html"}></div>
+        <span class="glow" aria-hidden="true"></span>
+    </figure>;
+}
+
+fun Lesson(block: Block): Element {
+    const frame: Frame? = block.window;
+    if (frame == null) { return <div class="lesson" data-lesson={block.id} data-written={block.written}><Files block={block}/></div>; }
+    const under: Bool = frame.under ?? false;
+    var fixed = true;
+    for (file in block.files) { fixed = fixed && (file.fixed ?? false); }
+    return <div class={if (under) "lesson with-window wide under" else "lesson with-window wide"} data-lesson={block.id} data-written={block.written} data-made={block.made} data-fixed={if (fixed) "" else null}><Files block={block}/><Window frame={frame} id={block.id + (block.written ?? "")}/></div>;
+}
+
+// ---- The whole folder of an application, to be taken away
+
+fun Folder(block: Block): Element {
+    const others: List<Other> = block.others ?? List<Other>();
+    const folder: String = block.folder ?? "";
+    return <figure class="block folder" data-folder={folder} data-written={block.written}>
+        {if (block.written != null) <Sides chosen={block.written ?? ""}/>}
+        <figcaption class="head"><span>{folder + "/"}</span><button class="copy" type="button" data-do="take"><Say id="code.take"/></button></figcaption>
+        <ul class="body">
+            {for (file in block.files) key(file.name) <li><details><summary><b>{file.name}</b><small><Say id="code.lines" name={str(file.count)}/></small></summary><pre class="numbered" data-file={file.name} data-type="" data-from="1" tabindex="0"><code>{file.text}</code></pre></details><Copy/></li>}
+            {for (file in others) key(file.name) <li data-name={file.name} data-base64={file.data}><b>{file.name}</b></li>}
+        </ul>
+    </figure>;
+}
+
+// The block that a page shows, before anyone touches it.
+export fun drawBlock(data: String): Element {
+    const block: Block = json.decode<Block>(data);
+    if (block.draw == "typed") { return Typed(block); }
+    if (block.draw == "lesson") { return Lesson(block); }
+    if (block.draw == "folder") { return Folder(block); }
+    if (block.draw == "window") { return <div class="lesson alone"><Window frame={block.window ?? Frame(page: null, under: null, bar: null, light: null, width: null, scheme: null)} id={block.id}/></div>; }
+    return Excerpt(block);
+}

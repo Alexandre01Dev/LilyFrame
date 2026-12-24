@@ -1,0 +1,71 @@
+$ froglight --site pizza --size 720x420 --hidden --inspect-port 0
+# 2026-12-24 11:47, then questions asked through inspector-mcp.py
+>> inspect_context {} 22 ms 
+{"changes":[],"console":[],"host":"FrogLight","selection":null,"title":"Pizza on Saturday","url":"…/pizza/index.html","viewport":[0,0,720,420]}
+>> inspect_select {"selector":"form"} 93 ms 
+{"box":{"border":[0,0,0,0],"client":[220,186.59],"fixed":false,"height":186.59,"inline":false,"margin":[0,0,0,0],"padding":[0,0,0,0],"rect":[20,360.77,220,186.59],"scroll":[220,186.59,0,0],"scrolls":false,"width":220},"changes":[],"children":["e37 div","e43 div","e49 button"],"computed":{"align-items":{"from":"form","value":"flex-end"},"border-bottom-width":{"from":"layout","value":"0px"},"border-left-width":{"from":"layout","value":"0px"},"border-right-width":{"from":"layout","value":"0px"},"border-top-width":{"from":"layout","value":"0px"},"display":{"from":"form","value":"flex"},"flex-wrap":{"from":"form","value":"wrap"},"gap":{"from":"form","value":"10px"},"height":{"from":"layout","value":"186.59px"},"margin-bottom":{"from":"layout","value":"0px"},"margin-left":{"from":"layout","value":"0px"},"margin-right":{"from":"layout","value":"0px"},"margin-top":{"from":"layout","value":"0px"},"padding-bottom":{"from":"layout","value":"0px"},"padding-left":{"from":"layout","value":"0px"},"padding-right":{"from":"layout","value":"0px"},"padding-top":{"from":"layout","value":"0px"},"unicode-bidi":{"from":"address, blockquote, center, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p, plaintext,\npre, summary, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, search, table, caption, colgroup, col,\nthead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li, bdi, output, [dir=\"ltr\" i], [dir=\"rtl\" i],\n[dir=\"auto\" i]","value":"isolate"},"width":{"from":"layout","value":"220px"}},"console":[],"host":"FrogLight","html":"<form><div><label for=\"who\">Your name</label><input id=\"who\" autocomplete=\"off\"></input></div><div><label for=\"what\">You bring</label><input id=\"what\" autocomplete=\"off\"></input></div><button>Count me in</button></form>","label":"form","layout":{"children":3,"clips":false,"display":"flex","items":[[20,360.77,104,62.3],[20,433.06,132,62.3],[20,505.36,123.3,42]],"overflow":"visible visible","position":"static","scrolls":false,"stacking":false,"transformed":false},"parent":"e22 div","rules":["element.style {  } /* style attribute, rule inline */","form { flex-wrap: wrap; } /* <style>, rule 161 */","form { display: flex; align-items: flex-end; gap: 10px; } /* <style>, rule 152 */","address, blockquote, center, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p, plaintext,\npre, summary, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, search, table, caption, colgroup, col,\nthead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li, bdi, output, [dir=\"ltr\" i], [dir=\"rtl\" i],\n[dir=\"auto\" i] { unicode-bidi: isolate; } /* the browser's defaults, rule 49 */","html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr, legend,\nlisting, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section,\ndir, dd, dl, dt, menu, ol, ul, fieldset, details, summary, optgroup { ~~display: block;~~ } /* the browser's defaults, rule 0 */"],"selection":"e35","title":"Pizza on Saturday","url":"…/pizza/index.html","viewport":[0,0,260,420]}
+>> inspect_events {} 0 ms 
+{"events":[{"connected":true,"event":"agent","name":"mcp"},{"by":"mcp","event":"select","node":"e35"},{"event":"docked","side":"right"}]}
+>> inspect_query {"text":"Basile"} 153 ms 
+{"count":1,"how":"text","nodes":[{"label":"#text","node":"e57"}]}
+>> inspect_tree {"selector":"ul"} 39 ms 
+{"children":[{"attrs":[["lang","en"],["data-platform","macos"],["data-form-factor","desktop"],["data-lily-platform","macos"],["data-lily-target","native"]],"children":2,"kind":"element","node":"e2","shown":true,"tag":"html"}],"node":"e0"}
+>> inspect_describe {"selector":"form"} 179 ms 
+{"attrs":[],"box":{"border":[0,0,0,0],"client":[220,186.59],"fixed":false,"height":186.59,"inline":false,"margin":[0,0,0,0],"padding":[0,0,0,0],"rect":[20,360.77,220,186.59],"scroll":[220,186.59,0,0],"scrolls":false,"width":220},"classes":[],"computed":{"align-items":{"from":"form","value":"flex-end"},"border-bottom-width":{"from":"layout","value":"0px"},"border-left-width":{"from":"layout","value":"0px"},"border-right-width":{"from":"layout","value":"0px"},"border-top-width":{"from":"layout","value":"0px"},"display":{"from":"form","value":"flex"},"flex-wrap":{"from":"form","value":"wrap"},"gap":{"from":"form","value":"10px"},"height":{"from":"layout","value":"186.59px"},"margin-bottom":{"from":"layout","value":"0px"},"margin-left":{"from":"layout","value":"0px"},"margin-right":{"from":"layout","value":"0px"},"margin-top":{"from":"layout","value":"0px"},"padding-bottom":{"from":"layout","value":"0px"},"padding-left":{"from":"layout","value":"0px"},"padding-right":{"from":"layout","value":"0px"},"padding-top":{"from":"layout","value":"0px"},"unicode-bidi":{"from":"address, blockquote, center, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p, plaintext,\npre, summary, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, search, table, caption, colgroup, col,\nthead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li, bdi, output, [dir=\"ltr\" i], [dir=\"rtl\" i],\n[dir=\"auto\" i]","value":"isolate"},"width":{"from":"layout","value":"220px"}},"editable":true,"label":"form","layout":{"children":3,"clips":false,"display":"flex","items":[[20,360.77,104,62.3],[20,433.06,132,62.3],[20,505.36,123.3,42]],"overflow":"visible visible","position":"static","scrolls":false,"stacking":false,"transformed":false},"node":"e35","rules":[{"conditions":[],"declarations":[],"origin":"inline","rule":"inline","selectors":"element.style","sheet":"style attribute","specificity":[1,0,0,0]},{"conditions":[],"declarations":[{"disabled":false,"edited":false,"important":false,"index":0,"overridden":false,"property":"flex-wrap","value":"wrap"}],"origin":"author","pseudo":null,"rule":"161","selectors":"form","sheet":"<style>","specificity":[0,0,0,1]},{"conditions":[],"declarations":[{"disabled":false,"edited":false,"important":false,"index":0,"overridden":false,"property":"display","value":"flex"},{"disabled":false,"edited":false,"important":false,"index":1,"overridden":false,"property":"align-items","value":"flex-end"},{"disabled":false,"edited":false,"important":false,"index":2,"overridden":false,"property":"gap","value":"10px"}],"origin":"author","pseudo":null,"rule":"152","selectors":"form","sheet":"<style>","specificity":[0,0,0,1]},{"conditions":[],"declarations":[{"disabled":false,"edited":false,"important":false,"index":0,"overridden":false,"property":"unicode-bidi","value":"isolate"}],"origin":"user-agent","pseudo":null,"rule":"49","selectors":"address, blockquote, center, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p, plaintext,\npre, summary, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, search, table, caption, colgroup, col,\nthead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li, bdi, output, [dir=\"ltr\" i], [dir=\"rtl\" i],\n[dir=\"auto\" i]","sheet":"the browser's defaults","specificity":[0,0,0,1]},{"conditions":[],"declarations":[{"disabled":false,"edited":false,"important":false,"index":0,"overridden":true,"property":"display","value":"block"}],"origin":"user-agent","pseudo":null,"rule":"0","selectors":"html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr, legend,\nlisting, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section,\ndir, dd, dl, dt, menu, ol, ul, fieldset, details, summary, optgroup","sheet":"the browser's defaults","specificity":[0,0,0,1]}],"tag":"form"}
+>> inspect_paint_at {"x":340,"y":190} 4 ms 
+{"items":[],"x":340,"y":190}
+>> inspect_set_style {"selector":"main","property":"gap","value":"12px","where":"rule"} 11 ms 
+{"decl":1}
+>> inspect_toggle_style {"selector":"form","property":"gap","on":false} 33 ms 
+{"ok":true}
+>> inspect_set_class {"selector":"form","name":"wide","on":true} 11 ms 
+{"ok":true}
+>> inspect_set_attribute {"selector":"#who","name":"placeholder","value":"Lily"} 21 ms 
+{"ok":true}
+>> inspect_hide {"selector":".pizza"} 125 ms 
+{"hidden":true}
+>> inspect_remove {"selector":"ul"} 15 ms 
+{"ok":true}
+>> inspect_changes {} 88 ms 
+{"changes":["Set gap: 12px in main","Switched off gap in form","Added class wide on form","Set placeholder on input#who","Hid by display on div.pizza","Removed ul"]}
+>> inspect_undo {"steps":2} 56 ms 
+{"changes":["Set gap: 12px in main","Switched off gap in form","Added class wide on form","Set placeholder on input#who"]}
+>> inspect_eval {"code":"document.querySelector('#count').textContent"} 43 ms 
+{"type":"string","value":"4 at the table"}
+>> inspect_console {} 60 ms 
+{"messages":[],"next":0}
+>> inspect_device {} 26 ms 
+{"device":"iPhone 14 Pro","height":852,"kind":"phone","landscape":false,"on":false,"presets":[{"height":667,"kind":"phone","name":"iPhone SE","width":375},{"height":852,"kind":"phone","name":"iPhone 14 Pro","width":393},{"height":932,"kind":"phone","name":"iPhone 15 Pro Max","width":430},{"height":915,"kind":"phone","name":"Pixel 7","width":412},{"height":740,"kind":"phone","name":"Galaxy S8+","width":360},{"height":1024,"kind":"tablet","name":"iPad Mini","width":768},{"height":1180,"kind":"tablet","name":"iPad Air","width":820},{"height":1366,"kind":"tablet","name":"iPad Pro","width":1024},{"height":1368,"kind":"tablet","name":"Surface Pro 7","width":912},{"height":800,"kind":"desktop","name":"Laptop","width":1280}],"scale":1,"width":393,"zoom":"fit"}
+>> inspect_network {} 57 ms 
+{"epoch":0,"full":true,"recording":true,"records":[{"document":true,"end":0,"error":"","id":"d:file://…/pizza/index.html","initiator":"","kind":"document","method":"GET","mime":"text/html","seq":1,"size":4567,"start":0,"state":"done","status":200,"statusText":"OK","url":"file://…/pizza/index.html"}],"scripts":true,"seq":1}
+>> inspect_storage {} 45 ms 
+{"bytes":0,"items":[],"kind":"local"}
+>> inspect_sources {} 2 ms 
+{"directory":"","files":[{"mime":"text/html","path":"index.html","size":4567}],"inline":[{"label":"(inline style 1)","mime":"text/css","node":"e11","size":2373},{"label":"(inline script 1)","mime":"text/javascript","node":"e68","size":1301}],"page":"index.html","root":"pizza","truncated":false}
+>> inspect_stats {} 7 ms 
+{"changes":4,"clips":19,"domNodes":74,"fps":32,"frameMs":0.61,"frames":42,"items":128,"kinds":{"glyph":101,"image":2,"rect":21,"ring":2,"shape":2},"layers":0,"masks":0,"matrices":0,"memoryMb":62.08,"pageNodes":47,"requests":1}
+>> inspect_request {"op":"tree.path","args":{"node":"e12"}} 16 ms 
+["e0","e2","e12"]
+>> inspect_highlight {"selector":"button"} 10 ms 
+{"ok":true}
+>> inspect_open {"dock":"right"} 104 ms 
+the inspector is open
+>> inspect_hot_reload {"wait_seconds":1} 1001 ms 
+{"reloads":[],"note":"no change brought up in that time (is FrogLight started with --watch?)"}
+---- froglight
+[ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
+[MetalBackend] Metal 3 - Apple M2
+…/pizza: compiled in the process in 156.1 ms (46 nodes), beside the engine's start
+scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
+[MetalWindow] backend Metal actif : Metal 3 - Apple M2
+[ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
+[WINDOW CREATED] start hidden requested via window_set_hidden_hint — waiting for window_show
+[WINDOW CREATED] initial framebuffer=1440x840
+[MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1440x840
+[WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
+inspector: agents at ws://127.0.0.1:53601/inspector?token=…
+inspector: agent endpoint written to …/cache/inspector/agent.json
+froglight: …/pizza: 46 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 943 ms
+scripts: started (0 of 0 scripts' bytecode given)
+inspector: agent "mcp" connected
+inspector: open

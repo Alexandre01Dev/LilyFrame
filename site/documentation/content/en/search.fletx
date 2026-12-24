@@ -1,0 +1,12 @@
+include std.dom;
+import site.{Page, SearchHere, Words};
+
+// The search as a page of its own, for a link to it and for a browser without its script. Its words are texts of the
+// interface (locales/): the page is the same in every language.
+export fun App(): Node {
+    return <Page>
+        <p><Words id="search.help"/></p>
+        <SearchHere/>
+        <p><Words id="search.keys"/></p>
+    </Page>;
+}

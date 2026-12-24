@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The page that turns, alone</title>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="turn.css">
+<style>@font-face{font-family:Inter;src:url(../../polices/Inter-latin.woff2);font-weight:100 900}:root{--marge:max(clamp(18px,4vw,60px),calc(50% - 780px))}body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif}</style>
+<section id="turn"></section>
+<script type="module">
+// ?lang=fr for French; ?at=15 for the picture of that second. window.piece: what the page gets.
+import { turn } from './turn.js'
+const query = new URLSearchParams(location.search), lang = query.get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang
+window.piece = turn(document.querySelector('#turn'), { lang }); if (query.has('at')) piece.at(+query.get('at')); else piece.resume()
+</script>
+</html>

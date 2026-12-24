@@ -425,9 +425,9 @@ impl Fingerprint {
         });
         self.optional(overflow_y, |print, axis| print.variant(axis));
         // Document ABI 50.
-        let flex::ScrollbarGutter { stable, both_edges } = *scrollbar_gutter;
+        let flex::ScrollbarGutter { stable, both_edges, on_right } = *scrollbar_gutter;
         let flex::OverflowClipMargin { edge, length_64ths } = *overflow_clip_margin;
-        self.word(u64::from(stable) | u64::from(both_edges) << 1 | u64::from(length_64ths) << 16);
+        self.word(u64::from(stable) | u64::from(both_edges) << 1 | u64::from(on_right) << 2 | u64::from(length_64ths) << 16);
         self.variant(&edge);
     }
 

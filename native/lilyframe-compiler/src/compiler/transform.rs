@@ -1035,6 +1035,48 @@ pub fn transform_origin(value: Option<&str>, length: &dyn Fn(&str) -> Option<Len
     Some((x.unwrap_or(half), y.unwrap_or(half)))
 }
 
+/// A length as CSS writes it (`12px`, `50%`, `calc(12px + 50%)`): `compiled_length` reads it back.
+pub fn length_text(l: Length) -> String {
+    let format = crate::values::format;
+    match (l.points, l.fraction) {
+        (p, 0.0) => format!("{}px", format(p)),
+        (0.0, f) => format!("{}%", format(f * 100.0)),
+        (p, f) => format!("calc({}px + {}%)", format(p), format(f * 100.0)),
+    }
+}
+
+/// Functions as CSS writes them, their lengths in px and percentages and their angles in degrees; `none` without any.
+pub fn text(list: &[Primitive]) -> String {
+    if list.is_empty() {
+        return "none".into();
+    }
+    let n = |v: f64| crate::values::format(v);
+    let degrees = |v: f64| format!("{}deg", crate::values::format(v.to_degrees()));
+    let one = |f: &Primitive| match f {
+        Primitive::Translate(x, y, 0.0) => format!("translate({}, {})", length_text(*x), length_text(*y)),
+        Primitive::Translate(x, y, z) => format!("translate3d({}, {}, {}px)", length_text(*x), length_text(*y), n(*z)),
+        Primitive::Scale(x, y, 1.0) => format!("scale({}, {})", n(*x), n(*y)),
+        Primitive::Scale(x, y, z) => format!("scale3d({}, {}, {})", n(*x), n(*y), n(*z)),
+        Primitive::Rotate([0.0, 0.0, 1.0], t) => format!("rotate({})", degrees(*t)),
+        Primitive::Rotate([x, y, z], t) => format!("rotate3d({}, {}, {}, {})", n(*x), n(*y), n(*z), degrees(*t)),
+        Primitive::SkewX(x) => format!("skewX({})", degrees(*x)),
+        Primitive::SkewY(y) => format!("skewY({})", degrees(*y)),
+        Primitive::Skew(x, y) => format!("skew({}, {})", degrees(*x), degrees(*y)),
+        // (A matrix that is of two lists blended may move by a part of the box.)
+        Primitive::Matrix(m) => {
+            let turned = format!("matrix({}, {}, {}, {}, 0, 0)", n(m.a), n(m.b), n(m.c), n(m.d));
+            let (x, y) = (Length { points: m.e, fraction: m.ew }, Length { points: m.f, fraction: m.fh });
+            if (x, y) == (Length::ZERO, Length::ZERO) { turned } else { format!("translate({}, {}) {turned}", length_text(x), length_text(y)) }
+        }
+        Primitive::Matrix3d(m) => {
+            let columns: Vec<String> = (0..16).map(|i| n(m.m[i % 4][i / 4])).collect();
+            format!("matrix3d({})", columns.join(", "))
+        }
+        Primitive::Perspective(d) => format!("perspective({})", d.map_or("none".into(), |d| format!("{}px", n(d)))),
+    };
+    list.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
 fn arguments(inside: &str) -> Vec<&str> {
     // (A comma inside a min(), a max() or a clamp() is not one between two arguments.)
     crate::motion::top_level(inside, ',')

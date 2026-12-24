@@ -1173,7 +1173,8 @@
     if (!['button', 'input', 'select', 'textarea', 'fieldset', 'optgroup', 'option'].includes(local) && !formAssociatedCustom(id)) return false;
     return N.matches(id, ':disabled') === true;
   }
-  let formAssociatedCustom = (_id) => false;
+  // `formAssociations`: how many of the page's own elements became a field so far.
+  let formAssociatedCustom = (_id) => false, formAssociations = 0;
   const INPUT_TYPES = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local',
     'number', 'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
   const inputType = (id) => {
@@ -1433,7 +1434,7 @@
       }
       if (type === 'button') return { run() { if (!isDisabledControl(id)) activateTarget(id); } };
       if (type === 'submit' || type === 'image') return { run() { if (!isDisabledControl(id)) submitForm(formOwner(id), id); } };
-      if (type === 'reset') return { run() { const f = formOwner(id); if (f) wrap(f).reset(); } };
+      if (type === 'reset') return { run() { const f = formOwner(id); if (f) resetForm(f); } };
       return null;
     }
     if (local === 'button') {
@@ -1444,7 +1445,7 @@
           const f = formOwner(id);
           if (!f || type === 'button') activateTarget(id);
           if (type === 'submit' || !['reset', 'button'].includes(type)) submitForm(f, id);
-          else if (type === 'reset' && f) wrap(f).reset();
+          else if (type === 'reset' && f) resetForm(f);
         },
       };
     }
@@ -1931,20 +1932,21 @@
   // once (imageRecordAt then asks it).
   // One the host fetches for the page to be built with is that very request (`image.coming`, as an image of the page's own
   // origin): made here too, each was downloaded twice. The script has its size, whether CORS let it through, and no more.
-  function otherOriginImageLater(href, raw, crossOrigin, done) {
+  // `says`: what the img says of its page (`referrerpolicy`, saysOf), before the name the host is asked by.
+  function otherOriginImageLater(href, raw, crossOrigin, done, says = '') {
     if (!/^https?:/i.test(href) || imageResources.has(imageName(href, crossOrigin))) return false;
     if ((originOfAddress(href) ?? ownOrigin()) === ownOrigin()) return false;
-    const asked = askedImage(href, crossOrigin), coming = hostCall('image.coming', asked);
+    const asked = askedImage(href, crossOrigin), coming = hostCall('image.coming', says + asked);
     if (coming === '1' || coming === '0') {
       const take = () => done(imageResources.get(imageName(href, crossOrigin)) ?? hostImage(href, crossOrigin) ?? null);
-      const came = () => (imageComing(href, crossOrigin) ? imageLater(asked, came) : take());
+      const came = () => (imageComing(href, crossOrigin, says) ? imageLater(asked, came) : take());
       if (coming === '1') imageLater(asked, came);
       else queueTask(take);
       return true;
     }
     // (`keep`: the host keeps the image's bytes, drawn by the address as written, and tells its size, `kept`: they never
     // come through the realm. One CORS let through that it does not keep comes as bytes; any other is broken.)
-    const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin), raw: true, keep: raw };
+    const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin), ...(says === '' ? {} : { policy: says.slice(5, -1) }), raw: true, keep: raw };
     return hostRequestLater(request, (r, body, kept) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r, body), kept))) > 0;
   }
   // otherOriginImage's record of the host's answer (imageFetch's). `kept`: the size of the image it kept, [w, h], and 1
@@ -2314,8 +2316,8 @@
     // session: the page's Referer, its cookies, its webRequest listeners), the bridge's own (`net`, which carries none
     // of them) only when the host does not answer it. (Before, a granted `net` took them first: a server checking the
     // Referer refused the pictures of Claude's page.) One known already is the one had, however it came.
-    const crossOrigin = N.getAttr(id, 'crossorigin');
-    if (href !== '' && otherOriginImageLater(href, raw, crossOrigin, settle)) return;
+    const crossOrigin = N.getAttr(id, 'crossorigin'), says = saysOf(id, true);
+    if (href !== '' && otherOriginImageLater(href, raw, crossOrigin, settle, says)) return;
     if (href !== '' && doc === N.main() && !imageResources.has(imageName(href, crossOrigin)) && netRoute(href)) {
       fetchRemoteImage(raw, href).then((rec) => {
         queueTask(() => settle(rec ? rememberImage(rec) : null));
@@ -2326,7 +2328,7 @@
     }
     const request = () => {
       if (imageRequests.get(id) !== n) return;
-      if (href !== '' && imageComing(href, crossOrigin)) return imageLater(askedImage(href, crossOrigin), request);
+      if (href !== '' && imageComing(href, crossOrigin, says)) return imageLater(askedImage(href, crossOrigin), request);
       settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, crossOrigin));
     };
     queueTask(request);
@@ -2340,8 +2342,8 @@
   // Whether an image of the web is still to come: the host asks for it (an Electron app's main process, for a page from
   // the web) and answers at once, "1" while it has no answer. Asked for without it, its size kept the whole page
   // waiting for it.
-  function imageComing(href, crossOrigin) {
-    return /^https?:/i.test(href) && !imageResources.has(imageName(href, crossOrigin)) && hostCall('image.coming', askedImage(href, crossOrigin)) === '1';
+  function imageComing(href, crossOrigin, says = '') {
+    return /^https?:/i.test(href) && !imageResources.has(imageName(href, crossOrigin)) && hostCall('image.coming', says + askedImage(href, crossOrigin)) === '1';
   }
   // The requests of images still to come, by the address the host was asked for: made again once it says that the picture
   // came (`__lily_pictures_come`), or all together a little later, less often while none has come.
@@ -2404,10 +2406,9 @@
   // the needle's path; asked by nothing, the gauge stayed grey.) Its address as written is the one the svg's markup
   // gives the host, so a picture of the page's own origin, which the host has as the page's files, is not asked again.
   const svgImagesAsked = new Set();
-  function svgImageURL(e) {
-    const href = N.getAttr(e, 'href');
-    return (href !== null ? href : N.getAttrNS(e, XLINK_NS, 'href') ?? '').trim();
-  }
+  // What an svg's element names: its `href`, its `xlink:href` without one; null without either.
+  const svgHref = (e) => N.getAttr(e, 'href') ?? N.getAttrNS(e, XLINK_NS, 'href');
+  const svgImageURL = (e) => (svgHref(e) ?? '').trim();
   function loadSvgImage(e) {
     if (N.kind(e) !== 1 || N.ns(e) !== 2 || localNameOf(e) !== 'image' || N.owner(e) !== N.main()) return;
     const raw = svgImageURL(e);
@@ -2974,47 +2975,193 @@
 
   // Forms.
   const LISTED = new Set(['button', 'fieldset', 'input', 'object', 'output', 'select', 'textarea']);
-  function formElements(form) {
-    const root = N.root(form);
-    return N.elements(root, 0, '').filter((e) => N.ns(e) === 1 && (LISTED.has(localNameOf(e)) || formAssociatedCustom(e)) &&
-      !(isHtml(e, 'input') && inputType(e) === 'image') && formOwner(e) === form);
+  // What a form's list of fields is as old as: an element that came or went, a field's name, id, owner or type.
+  const fieldsAge = () => N.moved(2) + formAssociations;
+  const formRecords = new WeakMap(); // a form's wrapper -> its FormFields
+  const formRecord = (form) => formRecords.get(wrap(form));
+  const formElements = (form) => formRecord(form).read().list;
+  // The names that no field of any form ever had (N.fieldName), as asked since `asked`, the last change of one.
+  const notFields = { asked: -1, names: new Set() };
+  /**
+   * A form's fields, by their place and by their names (`form.q`), which hide the form's own members (HTML's named properties
+   * of a form): its wrapper is a Proxy with these for traps. Nothing is kept up as the page changes. A name read is first
+   * looked for among those that fields have had, whatever their form (`className` is not one, and goes on to the form);
+   * the form's own are listed when one is, once for as long as no field changes.
+   */
+  class FormFields {
+    constructor(id) {
+      this.id = id;
+      this.age = -1;
+      this.list = null; // its fields, in the tree's order
+      this.fields = null; // name -> the field, or the fields, of this id or name
+      this.images = null; // the same of its images, which are no fields: only for a name that is none's
+      this.past = null; // name -> the element last given by it, which the form gives still once it has another
+    }
+    read() {
+      const age = fieldsAge();
+      if (age === this.age) return this;
+      const { id } = this;
+      this.age = age;
+      this.list = N.elements(N.root(id), 0, '').filter((e) => N.ns(e) === 1 && (LISTED.has(localNameOf(e)) || formAssociatedCustom(e)) &&
+        !(isHtml(e, 'input') && inputType(e) === 'image') && formOwner(e) === id);
+      this.fields = this.images = null;
+      if (this.past !== null) for (const [name, e] of this.past) if (formOwner(e[ID]) !== id) this.past.delete(name);
+      return this;
+    }
+    // The elements of a name: undefined, one or an array of them.
+    named(name) {
+      if (this.fields === null) {
+        this.fields = namesOfElements(this.list);
+        this.images = namesOfElements(N.elements(this.id, 1, 'img').filter((e) => N.ns(e) === 1 && formOwner(e) === this.id));
+      }
+      return this.fields.get(name) ?? this.images.get(name);
+    }
+    // What the form gives by `key`, a string: undefined for what is its own or nobody's.
+    given(t, key) {
+      const c = key.charCodeAt(0);
+      if (c <= 57 && c >= 48 && isIndex(key)) {
+        const { list } = this.read();
+        return +key < list.length ? wrap(list[+key]) : undefined;
+      }
+      const age = fieldsAge();
+      if (age !== notFields.asked) { notFields.asked = age; notFields.names.clear(); }
+      let found;
+      if (key !== '' && !notFields.names.has(key)) {
+        if (N.fieldName(key)) found = this.read().named(key);
+        else {
+          // (A page that asks for ever other names does not keep them all.)
+          if (notFields.names.size >= 1000) notFields.names.clear();
+          notFields.names.add(key);
+        }
+      }
+      if (found === undefined) {
+        // (Asked of that one alone: all of them listed again, a member read after a field was renamed took 33 ms in a form of
+        // 40,000.)
+        const past = this.past?.get(key);
+        if (past === undefined || formOwner(past[ID]) === this.id) return past;
+        this.past.delete(key);
+        return undefined;
+      }
+      // (What the page defined for good is what it reads: a Proxy may not say otherwise.)
+      if (Object.getOwnPropertyDescriptor(t, key)?.configurable === false) return undefined;
+      const several = typeof found !== 'number', first = wrap(several ? found[0] : found);
+      if (this.past?.get(key) !== first) (this.past ??= new Map()).set(key, first);
+      return several ? fieldsOfName(this, key) : first;
+    }
+    get(t, key, receiver) {
+      if (typeof key === 'string') {
+        const given = this.given(t, key);
+        if (given !== undefined) return given;
+      } else if (key === ID) return this.id;
+      return Reflect.get(t, key, receiver);
+    }
+    has(t, key) { return (typeof key === 'string' && this.given(t, key) !== undefined) || Reflect.has(t, key); }
+    // (Its places are listed; its names are not, as in Chromium.)
+    ownKeys(t) {
+      const places = this.read().list.map((_, i) => String(i));
+      return places.concat(Reflect.ownKeys(t).filter((k) => typeof k !== 'string' || !isIndex(k) || +k >= places.length));
+    }
+    getOwnPropertyDescriptor(t, key) {
+      const value = typeof key === 'string' ? this.given(t, key) : undefined;
+      return value === undefined ? Reflect.getOwnPropertyDescriptor(t, key) : { value, writable: false, enumerable: isIndex(key), configurable: true };
+    }
+    defineProperty(t, key, d) {
+      if (typeof key === 'string' && (isIndex(key) || this.given(t, key) !== undefined)) return false;
+      return Reflect.defineProperty(t, key, d);
+    }
+    // (`form.action = x` with a field of that name: the form's own setter.)
+    set(t, key, value, receiver) {
+      if (typeof key === 'string') {
+        if (isIndex(key)) return false;
+        if (this.given(t, key) !== undefined) {
+          let d;
+          for (let o = Object.getPrototypeOf(t); o !== null && d === undefined; o = Object.getPrototypeOf(o)) d = Object.getOwnPropertyDescriptor(o, key);
+          if (typeof d?.set !== 'function') return false;
+          Reflect.apply(d.set, receiver, [value]);
+          return true;
+        }
+      }
+      return Reflect.set(t, key, value, receiver);
+    }
+    deleteProperty(t, key) {
+      if (typeof key === 'string' && this.given(t, key) !== undefined) return !isIndex(key);
+      return Reflect.deleteProperty(t, key);
+    }
+    preventExtensions() { return false; }
   }
+  // The elements of a list by their ids and names.
+  function namesOfElements(list) {
+    const by = new Map();
+    const add = (name, e) => {
+      const had = by.get(name);
+      if (had === undefined) by.set(name, e);
+      else if (typeof had === 'number') by.set(name, [had, e]);
+      else had.push(e);
+    };
+    for (const e of list) {
+      const id = N.getAttrNS(e, '', 'id'), name = N.getAttrNS(e, '', 'name');
+      if (id) add(id, e);
+      if (name && name !== id) add(name, e);
+    }
+    return by;
+  }
+  // The object of a node: a form's gives its fields.
+  function nodeObject(object, id) {
+    if (!isHtml(id, 'form')) return object;
+    const fields = new FormFields(id), form = new Proxy(object, fields);
+    formRecords.set(form, fields);
+    return form;
+  }
+  const fieldsOfName = (record, name) => cachedCollection(record.id, '\u0006' + name, () => liveList(RadioNodeList.prototype, () => {
+    const found = record.read().named(name);
+    return found === undefined ? [] : typeof found === 'number' ? [found] : found;
+  }, fieldsAge));
   class HTMLFormControlsCollection extends HTMLCollection {
-    namedItem(name) {
-      name = String(name);
-      if (!name) return null;
-      const matches = listItems(this).filter((e) => getA(e, 'id') === name || getA(e, 'name') === name);
-      if (matches.length === 0) return null;
-      if (matches.length === 1) return wrap(matches[0]);
-      return new RadioNodeList(matches);
-    }
+    namedItem(name) { return controlsNamed(controlsForm.get(this), String(name)) ?? null; }
   }
+  const controlsForm = new WeakMap(); // form.elements -> the form's FormFields
+  function controlsNamed(record, name) {
+    record.read().named('');
+    const found = record.fields.get(name);
+    return found === undefined ? undefined : typeof found === 'number' ? wrap(found) : fieldsOfName(record, name);
+  }
+  const controlsOf = (id) => cachedCollection(id, '\u0004elements', () => {
+    const record = formRecord(id), byName = { get: (key) => controlsNamed(record, key), keys: () => (record.read().named(''), record.fields.keys()) };
+    const list = liveList(HTMLFormControlsCollection.prototype, () => record.read().list, fieldsAge, byName);
+    controlsForm.set(list, record);
+    return list;
+  });
   class RadioNodeList extends NodeList {
-    constructor(ids) {
-      const list = staticList(ids);
-      Object.setPrototypeOf(list, RadioNodeList.prototype);
-      return list;
-    }
     get value() {
-      for (const n of this) if (isHtml(n[ID], 'input') && inputType(n[ID]) === 'radio' && checkedness(n[ID])) return inputValue(n[ID]);
+      for (const e of listItems(this)) if (isHtml(e, 'input') && inputType(e) === 'radio' && checkedness(e)) return inputValue(e);
       return '';
     }
     set value(v) {
       v = String(v);
-      for (const n of this) if (isHtml(n[ID], 'input') && inputType(n[ID]) === 'radio' && inputValue(n[ID]) === v) { setCheckedness(n[ID], true, false); return; }
+      for (const e of listItems(this)) if (isHtml(e, 'input') && inputType(e) === 'radio' && inputValue(e) === v) { setCheckedness(e, true, false); return; }
+    }
+  }
+  function resetForm(form) {
+    if (!fireSimple(form, 'reset', { bubbles: true, cancelable: true })) return;
+    for (const e of formElements(form)) {
+      resetControl(e);
+      if (isHtml(e, 'select')) for (const o of optionsOf(e)) resetControl(o);
+      hostProperty(e, 'reset', true);
     }
   }
   iface('HTMLFormElement', 'form', (c) => {
+    Object.defineProperty(c.prototype, Symbol.iterator, { value: Array.prototype[Symbol.iterator], writable: true, configurable: true });
     reflect(c, 'acceptCharset:s:accept-charset action:u autocomplete name noValidate:b:novalidate target rel relList:t:rel', { relList: HYPERLINK_REL });
     enumerated(c, 'method', 'method', ['get', 'post', 'dialog'], 'get', 'get');
     enumerated(c, 'enctype', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded', 'application/x-www-form-urlencoded');
     Object.defineProperty(c.prototype, 'encoding', Object.getOwnPropertyDescriptor(c.prototype, 'enctype'));
+    const METHOD = Object.getOwnPropertyDescriptor(c.prototype, 'method');
     Object.defineProperties(c.prototype, {
-      elements: { get() { const id = this[ID]; return cachedCollection(id, '\u0004elements', () => liveList(HTMLFormControlsCollection.prototype, () => formElements(id))); }, configurable: true },
+      elements: { get() { return controlsOf(this[ID]); }, configurable: true },
       length: { get() { return formElements(this[ID]).length; }, configurable: true },
     });
     Object.assign(c.prototype, {
-      submit() { if (isConnected(this[ID])) sendForm(this[ID], 0, getA(this[ID], 'action') ?? '', this.method); },
+      submit() { if (isConnected(this[ID])) sendForm(this[ID], 0, getA(this[ID], 'action') ?? '', METHOD.get.call(this)); },
       requestSubmit(submitter) {
         if (submitter !== undefined && submitter !== null) {
           const s = idOf(submitter);
@@ -3022,14 +3169,7 @@
           submitForm(this[ID], s);
         } else submitForm(this[ID], 0);
       },
-      reset() {
-        if (!fireSimple(this[ID], 'reset', { bubbles: true, cancelable: true })) return;
-        for (const e of formElements(this[ID])) {
-          resetControl(e);
-          if (isHtml(e, 'select')) for (const o of optionsOf(e)) resetControl(o);
-          hostProperty(e, 'reset', true);
-        }
-      },
+      reset() { resetForm(this[ID]); },
       checkValidity() { return true; },
       reportValidity() { return true; },
     });
@@ -3431,10 +3571,12 @@
     if (!strings) animated.set(w, (strings = new Map()));
     let a = strings.get(attr);
     if (!a) {
+      const said = () => (attr === 'href' ? svgHref(id) : getA(id, attr));
       a = Object.freeze(Object.defineProperties(new SVGAnimatedString(), Object.getOwnPropertyDescriptors({
-        get baseVal() { return getA(id, attr) ?? ''; },
-        set baseVal(v) { setA(id, attr, String(v)); },
-        get animVal() { return getA(id, attr) ?? ''; },
+        get baseVal() { return said() ?? ''; },
+        // (An address its element has as `xlink:href` alone is written there, Blink's SVGAnimatedHref.)
+        set baseVal(v) { if (attr === 'href' && getA(id, attr) === null && said() !== null) setAttributeValue(id, 'href', String(v), 'xlink', XLINK_NS); else setA(id, attr, String(v)); },
+        get animVal() { return said() ?? ''; },
       })));
       strings.set(attr, a);
       pins.set(a, w);
@@ -3479,7 +3621,13 @@
   svgInterface('SVGDescElement', SVGElement, 'desc');
   svgInterface('SVGMetadataElement', SVGElement, 'metadata');
   svgInterface('SVGStyleElement', SVGElement, 'style');
-  svgInterface('SVGScriptElement', SVGElement, 'script');
+  Object.defineProperties(svgInterface('SVGScriptElement', SVGElement, 'script').prototype, Object.getOwnPropertyDescriptors({
+    get type() { return getA(this[ID], 'type') ?? ''; },
+    set type(v) { setA(this[ID], 'type', String(v)); },
+    get async() { return getA(this[ID], 'async') !== null; },
+    set async(v) { if (v) setA(this[ID], 'async', ''); else removeAttributeByName(this[ID], 'async'); },
+    get href() { return animatedString(this[ID], 'href'); },
+  }));
   svgInterface('SVGLinearGradientElement', SVGElement, 'linearGradient');
   svgInterface('SVGRadialGradientElement', SVGElement, 'radialGradient');
   svgInterface('SVGStopElement', SVGElement, 'stop');

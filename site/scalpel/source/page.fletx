@@ -1,0 +1,8 @@
+/// Scalpel's window in a web page. Its own entry is scalpel.native.fletx, for a computer; the web starts from `App`.
+include std.dom;
+import app.frame.{startWindow};
+
+export fun App(): Node {
+    startWindow();
+    return <div hidden></div>;
+}

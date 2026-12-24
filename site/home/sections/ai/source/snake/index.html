@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="[[en|fr]]">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Snake</title>
+<link rel="stylesheet" href="style.css">
+<main id="board" class="board" data-game="wait" tabindex="0">
+  <output id="score" class="score">0</output>
+  <svg class="field" viewBox="-5 -5 140 100">
+    <defs>
+      <path id="line" d="M27,60Q30,60 30,55L30,45Q30,40 35,40L60,40"/>
+      <polygon id="tail" points="10,60 27,57 27,63"/>
+    </defs>
+    <g id="apple" class="apple" transform="translate(90,40)">
+      <ellipse class="shade" cx="1.2" cy="4" rx="4" ry="1.6"/>
+      <path class="flesh" d="M0-2.7c2-1.6 4.7-.8 4.7 2
+        0 3-2 5.4-4.7 4.9-2.7.5-4.7-1.9-4.7-4.9 0-2.8 2.7-3.6 4.7-2"/>
+      <path class="stem" d="M0-2.6q0-2 1.2-3"/>
+      <path class="leaf" d="M.6-4q1-2.6 3.8-2.1-.8 2.5-3.8 2.1"/>
+      <ellipse class="shine" cx="-2.3" cy="-.9" rx=".8" ry="1.2"/>
+    </g>
+    <g class="snake">
+      <g class="shade" transform="translate(1.2,2.4)">
+        <use href="#line"/><use href="#tail" class="tail"/></g>
+      <g class="edge">
+        <use href="#line"/><use href="#tail" class="tail"/></g>
+      <g class="skin" transform="translate(-.2,-.4)">
+        <use href="#line"/><use href="#tail" class="tail"/></g>
+      <use href="#line" class="spots" x="-.2" y="-.4"/>
+      <g id="head" class="head" transform="translate(60,40)">
+        <path class="tongue" d="M5 0h3l1.6-1.2M8 0l1.6 1.2"/>
+        <ellipse class="edge" cx=".6" rx="6" ry="5.2"/>
+        <ellipse class="skin" cx=".5" rx="5.4" ry="4.6"/>
+        <circle class="eye" cx="1.4" cy="-3" r="2.2"/>
+        <circle class="eye" cx="1.4" cy="3" r="2.2"/>
+        <circle cx="2.3" cy="-2.9" r="1.2"/>
+        <circle cx="2.3" cy="2.9" r="1.2"/>
+      </g>
+    </g>
+  </svg>
+  <p id="say" class="say">[[Arrow keys, or a finger|Les flèches, ou le doigt]]</p>
+</main>
+</html>

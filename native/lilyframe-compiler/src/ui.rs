@@ -294,6 +294,9 @@ pub mod lot48 {
     /// `overflow`'s bits 12 and 13: `scrollbar-gutter: stable` and, with it, `both-edges` (`LF_UI_OVERFLOW_GUTTER_*`).
     pub const OVERFLOW_GUTTER_STABLE: u32 = 1 << 12;
     pub const OVERFLOW_GUTTER_BOTH_EDGES: u32 = 1 << 13;
+    /// `overflow`'s bits 14 and 15, both set: a window's vertical scrollbar, on its right whatever its page's direction
+    /// (`LF_UI_OVERFLOW_BAR_ON_RIGHT`).
+    pub const OVERFLOW_BAR_ON_RIGHT: u32 = 3 << 14;
     /// `wrap`'s bits 16 to 31: `flex-line-count` (0 as 1; `LF_UI_FLEX_LINE_COUNT_SHIFT`).
     pub const FLEX_LINE_COUNT_SHIFT: u32 = 16;
     /// `float_side`'s bits 8 to 23 and 24 to 31: `initial-letter`'s size in 64ths of a line and its sink.

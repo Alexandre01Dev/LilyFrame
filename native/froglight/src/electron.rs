@@ -202,6 +202,8 @@ pub struct ElectronWindow {
 #[derive(Clone, Debug, Default)]
 pub struct StartOptions {
     pub show: bool,
+    /// A page host's: its view is one to be seen in a window, which is about to say how it shows it.
+    pub in_window: bool,
     pub title: Option<String>,
     pub width: Option<i32>,
     pub height: Option<i32>,
@@ -300,6 +302,7 @@ impl StartOptions {
         };
         StartOptions {
             show: j.get("show").and_then(Json::boolean).unwrap_or(true),
+            in_window: j.get("inWindow").and_then(Json::boolean).unwrap_or(false),
             title: j.get("title").and_then(Json::str).map(str::to_owned),
             width: int("width").filter(|w| *w > 0),
             height: int("height").filter(|h| *h > 0),

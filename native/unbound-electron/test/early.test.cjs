@@ -21,10 +21,10 @@ test('the sheets and the fonts a head names, in order, against its base', () => 
     </head><body><link rel=stylesheet href=late.css>`;
   const { found, over } = read(page);
   assert.deepEqual(found, [
-    'sheet https://site.example/a/one.css',
-    'sheet https://site.example/two.css?a=1&b=2',
+    'style https://site.example/a/one.css',
+    'style https://site.example/two.css?a=1&b=2',
     'font https://cdn.example/f.woff2',
-    'sheet https://other.example/dir/three.css',
+    'style https://other.example/dir/three.css',
   ]);
   assert.equal(over, true);
 });
@@ -33,20 +33,20 @@ test('what is no markup names nothing: comments, scripts, styles, noscript, temp
   const link = '<link rel=stylesheet href=no.css>';
   const { found } = read(`<!-- ${link} --><script>"${link}"</script><style>/*${link}*/</style><noscript>${link}</noscript>
     <template>${link}</template><title>${link}</title><link rel=stylesheet href=yes.css title="a > b">`);
-  assert.deepEqual(found, ['sheet https://site.example/a/yes.css']);
+  assert.deepEqual(found, ['style https://site.example/a/yes.css']);
 });
 
 test('the same files whatever the pieces the page comes in', () => {
   const page = `<!doctype html><!-- a --- b --><script>if (a < b) "</scripty>"</script ><link data-x='">' rel="stylesheet" href="a.css"><style>x{}</style><link rel=stylesheet href=b.css></head>`;
   for (let size = 1; size < 40; size++) {
     const parts = page.match(new RegExp(`[\\s\\S]{1,${size}}`, 'g'));
-    assert.deepEqual(read(null, parts).found, ['sheet https://site.example/a/a.css', 'sheet https://site.example/a/b.css'], `pieces of ${size}`);
+    assert.deepEqual(read(null, parts).found, ['style https://site.example/a/a.css', 'style https://site.example/a/b.css'], `pieces of ${size}`);
   }
 });
 
 test('an address of a page of the network never names a file of the disk, nor one a secure page cannot read', () => {
   const { found } = read('<link rel=stylesheet href="file:///etc/x.css"><link rel=stylesheet href="http://site.example/x.css"><link rel=stylesheet href="data:text/css,a{}"><link rel=stylesheet href="//site.example/y.css">');
-  assert.deepEqual(found, ['sheet https://site.example/y.css']);
+  assert.deepEqual(found, ['style https://site.example/y.css']);
 });
 
 test('an endless head, an endless tag and too many files end the reading', () => {
@@ -67,10 +67,11 @@ test('a compressed answer is heard as it comes; each file is given once, to its 
     const bytes = pack(Buffer.from(`<link rel=stylesheet href=a.css><link rel=stylesheet href=a.css>${'<meta name=x content=y>'.repeat(500)}</head>`));
     for (let i = 0; i < bytes.length; i += 7) early.body(bytes.subarray(i, i + 7));
     for (let i = 0; i < 50 && !asked.length; i++) await new Promise((r) => setTimeout(r, 5));
-    assert.deepEqual(asked, [['https://site.example/a.css', 'sheet', at]], name);
-    assert.equal(early.take('https://site.example/a.css', 'https://other.example/'), null);
-    assert.equal(await early.take('https://site.example/a.css', at), 'https://site.example/a.css');
-    assert.equal(early.take('https://site.example/a.css', at), null);
+    assert.deepEqual(asked, [['https://site.example/a.css', 'style', at]], name);
+    assert.equal(early.take('https://site.example/a.css', 'https://other.example/', 'style'), null);
+    assert.equal(early.take('https://site.example/a.css', at, 'script'), null, 'asked for as a style sheet');
+    assert.equal(await early.take('https://site.example/a.css', at, 'style'), 'https://site.example/a.css');
+    assert.equal(early.take('https://site.example/a.css', at, 'style'), null);
   }
 });
 

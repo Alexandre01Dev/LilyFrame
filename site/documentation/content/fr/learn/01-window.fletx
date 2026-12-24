@@ -1,0 +1,84 @@
+// from: 6f5a730d
+include std.dom;
+import site.{Page, Lead, Run, Example, Folder, InFroglet, InHtml, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Vous écrivez un écran avec les balises que vous connaissez. Deux commandes l’ouvrent dans sa propre fenêtre.</Lead>
+        <Example id="learn/01-window"/>
+        <p>
+            Écrivez un autre titre dans <code>main.fletx</code>, ou une autre couleur dans <code>notes.css</code> : la
+            fenêtre suit.
+        </p>
+
+        <h2>Faire le dossier</h2>
+        <p>Créez un dossier nommé <code>notes</code> et mettez-y les trois fichiers.</p>
+        <ul>
+            <li><code>main.fletx</code> est l’écran, en Froglet. <code>App</code> donne ce qu’on voit, et les balises
+                sont celles du HTML.</li>
+            <li><code>notes.css</code> est une feuille de style ordinaire. L’écran l’inclut, et la
+                classe <code>.notes</code> devient <code>css.notes</code>.</li>
+            <li><code>index.html</code> est la page autour de l’écran. Elle charge la feuille, et nomme l’écran qu’elle
+                montre.</li>
+        </ul>
+        <p>
+            L’onglet <em>HTML et JavaScript</em> contient le même carnet, en page web ordinaire. Dans ce cas, rien à
+            compiler : FrogLight ouvre le dossier tel quel.
+        </p>
+
+        <h2>L’ouvrir</h2>
+        <p>
+            Dans un terminal, allez dans le dossier qui contient <code>notes</code>. Puis tapez les deux commandes qui
+            sont sous le code.
+        </p>
+        <ul>
+            <li><code>frog build --target web notes -o out</code> vérifie l’écran, puis écrit une page et ce qu’il lui
+                faut dans <code>out</code>.</li>
+            <li><code>froglight --site out</code> ouvre l’<code>index.html</code> de ce dossier dans une fenêtre.</li>
+            <li><code>--size 720x480</code> donne la place de la page, en pixels CSS. Sans cette option, elle a 1 000
+                sur 1 000.</li>
+        </ul>
+        <p>
+            Pour l’instant, la barre de titre dit <em>FrogLight — out</em>. L’application aura un nom à elle dès
+            la <Xref page="learn/06-identity">leçon 6</Xref>.
+        </p>
+
+        <h2>Ce qui se passe</h2>
+        <p>
+            LilyFrame lit le HTML et le CSS, place chaque élément et dessine la page dans la fenêtre. Les fichiers
+            viennent directement du dossier : il n’y a pas de serveur à lancer. Quand vous changez l’écran, compilez-le
+            à nouveau. La <Xref page="learn/02-change">leçon 2</Xref> montre comment laisser ce travail à un programme.
+        </p>
+
+        <h2>Quand quelque chose cloche</h2>
+        <p>
+            <strong>Une classe a un mauvais nom.</strong> frog a lu la feuille. Il s’arrête, montre la ligne et écrit la
+            bonne :
+        </p>
+        <Run command="frog build --target web notes -o out" output="learn/01-window/output/wrong-class.txt"/>
+        <p>Le code en haut de cette page est vérifié de la même façon. Essayez-le là.</p>
+        <p>
+            <strong>La page s’ouvre sans ses couleurs.</strong> L’inclusion donne les noms des classes. Les couleurs
+            viennent de la feuille elle-même, que la ligne <code>&lt;link&gt;</code> d’<code>index.html</code> charge.
+        </p>
+        <p>
+            <strong>Le terminal dit « not a file of the site ».</strong> FrogLight a cherché la page et ne l’a pas
+            trouvée. Après <code>--site</code> vient le dossier que frog a écrit, vu de l’endroit où vous êtes dans le
+            terminal.
+        </p>
+
+        <h2>La prendre en photo</h2>
+        <InFroglet><Run command="froglight --site out --size 720x480 --capture notes.bmp" on="Windows, macOS"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --capture notes.bmp" on="Windows, macOS"/></InHtml>
+        <p>
+            Cette fois, aucune fenêtre ne s’ouvre. FrogLight dessine la page, l’enregistre
+            dans <code>notes.bmp</code> et s’arrête. Voici cette image. Sur un écran qui a deux points pour un pixel,
+            elle est deux fois plus large et deux fois plus haute.
+        </p>
+        <Shot src="examples/learn/01-window/output/froglet.fr.png" alt="Carnet : un champ blanc où on lit « Écrivez ici », et dessous une note pour samedi"/>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Un dossier, et sa page dans une fenêtre.</p>
+        <Folder id="learn/01-window"/>
+    </Page>;
+}

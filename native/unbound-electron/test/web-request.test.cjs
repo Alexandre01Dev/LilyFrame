@@ -104,13 +104,19 @@ test("a window's request names its frame as Electron's does: the main frame, fou
     });
     protocol.handle('app-f', (request) => request.headers.get('x-auth') === 'ok' ? new Response('<p>page</p>', { headers: { 'content-type': 'text/html' } }) : new Response('Not found', { status: 404 }));
     const page = await windows.resolvePage('app-f://app/', { webContents: wc, resourceType: 'mainFrame' });
-    const script = windows.resourceTypeOf('app-f://app/assets/a.js');
     win.destroy();
-    return { checked, served: !!(page && page.file), script };`);
+    return { checked, served: !!(page && page.file) };`);
   assert.equal(out.error, undefined, out.error);
   assert.deepEqual(out.checked, { resourceType: 'mainFrame', webContentsId: true, fromId: true, fromFrame: true, main: true, token: true });
   assert.equal(out.served, true, 'the page the handler serves once the listener authorized it');
-  assert.equal(out.script, 'script');
+});
+
+test('a listener is told what a file is for by what asks for it, never by how its address ends', () => {
+  const { typeAsked } = require('../lib/electron/windows.cjs');
+  const url = 'https://site.example/a.png';
+  const types = ['style', 'script', 'worker', 'font', 'video', 'audio', undefined, 'constructor'].map((what) => typeAsked({ url, for: what }));
+  assert.deepEqual(types, ['stylesheet', 'script', 'script', 'font', 'media', 'media', 'other', 'other']);
+  assert.deepEqual([{ module: 'include' }, { image: 'no-cors' }, { document: true }].map((more) => typeAsked({ url: 'https://site.example/a.css', ...more })), ['script', 'image', 'subFrame']);
 });
 
 test("a page's headers are asked about as they come: let through, its head is read before its end; refused, its body is not waited for", () => {

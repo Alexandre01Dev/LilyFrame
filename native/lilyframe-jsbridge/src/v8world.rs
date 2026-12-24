@@ -2949,6 +2949,12 @@ fn matches(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv
     if r == 2 { rv.set_null() } else { rv.set_bool(r != 0) }
 }
 
+fn field_name(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Ok(name) = s(scope, &args, 0) else { return };
+    let (p, n) = pn(&name);
+    rv.set_bool(unsafe { dom::lfdom_field_name(dom_of(scope), p, n) } != 0);
+}
+
 fn closest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let Ok(sel) = s(scope, &args, 1) else { return };
     let id = u(scope, &args, 0);
@@ -3135,7 +3141,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "parseFragment" => parse_fragment, "streamOpen" => stream_open, "streamWrite" => stream_write,
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
-        "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
+        "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version, "fieldName" => field_name,
         "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
         "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm,
         "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room,

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Probe title</title>
+<style>
+body{margin:20px;font:16px/1.5 sans-serif}.none{display:none}.vis{visibility:hidden}.op{opacity:0}.up{text-transform:uppercase}.nl{list-style:none;padding:0}
+</style></head>
+<body>
+<h1 id="title">Old Quay</h1>
+<p id="count">3   words
+  here</p>
+<p id="mixed">One <b>two</b> three<br>four</p>
+<div id="blocks"><p>alpha</p><p>beta</p></div>
+<div id="blocks2">
+  <p>alpha2</p>
+  <p>beta2</p>
+</div>
+<ul id="dots"><li>Heron</li><li>Kestrel</li></ul>
+<ol id="nums"><li>First</li><li>Second</li></ol>
+<ul id="plain" class="nl"><li><b>Avocet</b> <span>oak</span></li><li><b>Petrel</b><span>larch</span></li><li hidden>Dunlin</li><li class="none">Plover</li></ul>
+<p id="gone" class="none">I am not shown</p>
+<p id="invisible" class="vis">I hold my place</p>
+<p id="faint" class="op">I am faint</p>
+<p id="upper" class="up">Shout</p>
+<p id="empty"></p>
+<form id="form">
+<label for="boat">Boat</label> <input id="boat" name="boatname" placeholder="Name of the boat" value="Heron">
+<label>Length <input id="length" type="number" value="9"></label>
+<input id="mail" type="email" aria-label="Your e-mail">
+<label for="note">Note</label><textarea id="note" placeholder="Anything else">hello</textarea>
+<label for="agree">I agree</label><input id="agree" type="checkbox">
+<input id="r1" type="radio" name="r" checked><label for="r1">Port</label>
+<select id="berth"><option>North</option><option>South</option></select>
+<button id="go" type="button">Book it</button>
+<button type="button" disabled>Closed</button>
+<input type="submit" id="send" value="Send it">
+<button type="button" aria-label="Close the page"><svg width="10" height="10"><path d="M0 0h10v10z"/></svg></button>
+</form>
+<nav><a href="#x">Charts</a> <a>No link</a></nav>
+<details id="det"><summary>More</summary><p>Inside the details</p></details>
+<div id="flex" style="display:flex;gap:8px"> <span>left</span> text <span>right</span> </div>
+<div data-testid="berth-12">Twelve</div>
+<p id="nb">12&nbsp;m “quoted”</p>
+<script>document.querySelector('#empty').dataset.x = '1'</script>
+</body>
+</html>

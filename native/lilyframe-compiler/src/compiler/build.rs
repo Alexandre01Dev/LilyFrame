@@ -10,6 +10,7 @@ use crate::node::{
     shared_name, TableParts};
 use crate::number::{parse_double, parse_int};
 use crate::selector::{self, eq_ci};
+use crate::site::AskedAs;
 use crate::ui::*;
 use crate::values::{is_collapsible, pre_text, text_of};
 use std::collections::HashSet;
@@ -56,11 +57,19 @@ impl Compilation {
         let html = elements[0].node;
         let body = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(html)).map(|e| e.node);
         for n in std::iter::once(html).chain(body) {
-            self.viewport_inputs.insert(n, (self.tree[n].style.overflow, self.tree[n].style.rgba, self.tree[n].background.clone()));
+            let style = &self.tree[n].style;
+            let flow = (style.writing_mode, style.text_direction);
+            self.viewport_inputs.insert(n, (style.overflow, style.rgba, self.tree[n].background.clone(), flow));
         }
         let body = body.filter(|&b| {
             elements.iter().find(|e| e.node == b).is_none_or(|e| self.body_propagates(elements[0].element, e.element))
         });
+        // The principal writing mode and direction (CSS Writing Modes 3 §8): the body's, which the root element uses too.
+        let (writing_mode, text_direction) = self.viewport_inputs[&body.unwrap_or(html)].3;
+        if (writing_mode, text_direction) != self.viewport_inputs[&html].3 {
+            self.tree[html].style.writing_mode = writing_mode;
+            self.tree[html].style.text_direction = text_direction;
+        }
         let from = match body {
             Some(b) if lot48::overflow_visible(self.tree[html].style.overflow) => b,
             _ => html,
@@ -93,6 +102,8 @@ impl Compilation {
         }
         CompiledViewport {
             overflow,
+            writing_mode,
+            text_direction,
             scrollbar_width: self.tree[html].style.scrollbar_width,
             canvas_rgba: canvas,
             scrollbar,
@@ -476,7 +487,10 @@ impl Compilation {
             style.margin_trim |= UiMarginTrim::LineIfEmpty;
         }
         let mut animations = match &before_finish {
-            Some(before) => self.animations_of(element, before, parent, is_root, &tag, animated_opacity, &mut paint),
+            Some(before) => {
+                let of = Animated { element, pseudo: None, tag: &tag };
+                self.animations_of(of, before, parent, is_root, animated_opacity, &mut paint)
+            }
             None => None,
         };
         if let Some(before) = &starting_before
@@ -1856,7 +1870,7 @@ impl Compilation {
     /// §4, group opacity): compiled at opacity 1 (`c`'s set so), everything inside it unfaded, its own opacity on its node
     /// for the host to draw it as a layer (and for its transitions and animations to move). Its group opacity, and that
     /// opacity again when an animation moves it.
-    fn group_opacity(&self, c: &mut Computed) -> (Option<f64>, Option<f64>) {
+    pub(super) fn group_opacity(&self, c: &mut Computed) -> (Option<f64>, Option<f64>) {
         let animates_opacity = c.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|l| self.animates_opacity(l));
         // A filter's opacity() fades it as a whole too (its colour functions leave alpha as it is: the order is moot).
         let filter_opacity = c.filter.as_ref().map_or(1.0, |f| f.opacity);
@@ -2307,10 +2321,7 @@ impl Compilation {
         let sandbox = crate::node::Sandbox::of(e.attr("sandbox"));
         let scripts = self.options.iframe_scripts && !sandbox.scriptless;
         let is = |name: &str, value: &str| e.attr(name).unwrap_or("").trim().eq_ignore_ascii_case(value);
-        let referrer_policy = match crate::node::referrer_policy(e.attr("referrerpolicy").unwrap_or("")) {
-            0 => self.meta_referrer_policy(),
-            own => own,
-        };
+        let referrer_policy = self.referrer.of_element(&self.dom, element).unwrap_or(0);
         crate::node::Iframe {
             source: src.filter(|s| !s.is_empty()).map(str::to_string),
             file,
@@ -2328,19 +2339,6 @@ impl Compilation {
             kept: sandbox.kept,
             ..Default::default()
         }
-    }
-
-    /// The page's own policy for what its requests say of it: its last `<meta name=referrer>` that says one
-    /// (`Iframe::referrer_policy`).
-    fn meta_referrer_policy(&self) -> u8 {
-        let said = |id: ElementId| {
-            let e = &self.dom[id];
-            if e.tag != "meta" || !e.attr("name").is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer")) {
-                return None;
-            }
-            Some(crate::node::meta_referrer_policy(e.attr("content")?)).filter(|&p| p != 0)
-        };
-        self.dom.descendants_and_self(crate::html::DOCUMENT).into_iter().filter_map(said).last().unwrap_or(0)
     }
 
     /// A video's first <source> child with an address and not of an Ogg type.
@@ -2368,7 +2366,10 @@ impl Compilation {
         // video audit's E1 and E2); one of the web's that the host asks its authority for (`site::media_address`). The
         // poster is an image, decoded here.
         let address = match (&src, &self.options.site) {
-            (Some(s), Some((root, directory))) if !s.is_empty() => crate::site::media_address(root, directory, s),
+            (Some(s), Some((root, directory))) if !s.is_empty() => {
+                let what = if e.tag == "audio" { AskedAs::Audio } else { AskedAs::Video };
+                crate::site::asking(what, || crate::site::media_address(root, directory, s))
+            }
             _ => None,
         };
         let on_play = address.as_ref().is_some_and(|(_, web)| *web)
@@ -3066,8 +3067,17 @@ fn distinct_words(list: &str) -> Vec<String> {
     words
 }
 
+/// Whose animations are made (`Compilation::animations_of`): an element, or its pseudo-element (`before`, `after`…,
+/// without its colons), and the name `finish` knows it by.
+#[derive(Clone, Copy)]
+pub(super) struct Animated<'a> {
+    pub element: ElementId,
+    pub pseudo: Option<&'a str>,
+    pub tag: &'a str,
+}
+
 /// A node's transitions and animations (None when it has neither); the opacity an animation moves only with animations.
-fn node_motion(c: &Computed, animations: Option<Vec<crate::motion::Animation>>, animated_opacity: Option<f64>) -> Option<Box<crate::node::NodeMotion>> {
+pub(super) fn node_motion(c: &Computed, animations: Option<Vec<crate::motion::Animation>>, animated_opacity: Option<f64>) -> Option<Box<crate::node::NodeMotion>> {
     let m = c.motion.as_deref();
     let transitions = crate::motion::TransitionSpec::of(
         m.and_then(|m| m.transition_properties.as_deref()),
@@ -3620,25 +3630,26 @@ impl Compilation {
         })
     }
 
-    /// An element's animations (CSS Animations 1 §4): for each name its @keyframes give, its keyframes as the element's
-    /// values there, each computed as the element is with the keyframe's declarations applied over it (the element's own
+    /// The animations of an element or of one of its pseudo-elements (`of`; `parent` what it inherits, its element's values
+    /// for a pseudo-element; CSS Animations 1 §4): for each name its @keyframes give, its keyframes as the element's values there, each computed as the element is with the keyframe's declarations applied over it (the element's own
     /// values where a keyframe, or the implicit first and last, names none). What keyframes animate that is not run yet
     /// is reported in `not_drawn`.
-    #[allow(clippy::too_many_arguments)]
-    fn animations_of(
+    pub(super) fn animations_of(
         &mut self,
-        element: ElementId,
+        of: Animated,
         before: &Computed,
         parent: &Computed,
         is_root: bool,
-        tag: &str,
         own_opacity: Option<f64>,
         not_drawn: &mut HashSet<String>,
     ) -> Option<Vec<crate::motion::Animation>> {
         use crate::motion::{field, Animation, Easing, Keyframe};
+        let Animated { element, pseudo, tag } = of;
         let lists = before.motion.as_ref()?.animations.clone()?;
-        let dependents = self.var_dependents.get(&element).cloned().unwrap_or_default();
-        let important = self.important_of(element);
+        let (dependents, important) = match pseudo {
+            None => (self.var_dependents.get(&element).cloned().unwrap_or_default(), self.important_of(element)),
+            Some(which) => self.pseudo_dependents(element, which),
+        };
         let mut result: Option<Vec<Animation>> = None;
         for (i, name) in lists.names.iter().enumerate() {
             if name == "none" {
@@ -3685,7 +3696,8 @@ impl Compilation {
                 let last = frame(self, 1.0, &[]);
                 frames.push(last);
             }
-            let discrete = self.custom_keys(element, &rules, &timing.easing);
+            // (Custom properties' values of the moment are an element's to be given, not a pseudo-element's.)
+            let discrete = if pseudo.is_none() { self.custom_keys(element, &rules, &timing.easing) } else { Vec::new() };
             if fields == field::NONE && discrete.is_empty() {
                 continue;
             }
@@ -3906,6 +3918,29 @@ impl Compilation {
             }
         }
         Some(out)
+    }
+
+    /// Of a pseudo-element's declarations, those that read custom properties (what a registered one's animation moves,
+    /// `keyframe_of`) and the important ones (`important_of`).
+    #[allow(clippy::type_complexity)]
+    fn pseudo_dependents(&mut self, element: ElementId, which: &str) -> (std::rc::Rc<Vec<crate::css_parser::Declaration>>, Vec<std::rc::Rc<crate::css_parser::Declaration>>) {
+        let own: Vec<_> = self
+            .pseudo_of
+            .get(&element)
+            .into_iter()
+            .flat_map(|all| all.iter())
+            .filter(|p| p.0 == which && !p.1.declaration.property.starts_with("--"))
+            .map(|p| p.1.declaration.clone())
+            .collect();
+        let important = own.iter().filter(|d| d.important).cloned().collect();
+        let mut dependents = Vec::new();
+        if !self.cascade.registered.is_empty() {
+            let reading = own.into_iter().filter(|d| super::apply::has_substitution(&d.value)).collect();
+            dependents = self.expand_shared(reading, &mut HashSet::new()).iter().map(|d| (**d).clone()).collect();
+            // (Sampled at each rebuild with the page's values, as an element's.)
+            self.uses_viewport = true;
+        }
+        (std::rc::Rc::new(dependents), self.expand_shared(important, &mut HashSet::new()))
     }
 
     /// The important declarations of an element, which win over its animations (CSS Cascade 5 §6.1; Chromium 152, probed;

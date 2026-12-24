@@ -1,0 +1,22 @@
+$ froglight --site pizza --size 720x420 --hidden --watch --watch-capture shot.bmp
+# 2026-12-24 11:47, the style sheet changed, then the page, then the page was stopped
+[ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
+[MetalBackend] Metal 3 - Apple M2
+…/pizza: compiled in the process in 189.3 ms (46 nodes), beside the engine's start
+scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
+froglight: watching …/pizza: each change brought up in this window, one HOTRELOAD line each
+[MetalWindow] backend Metal actif : Metal 3 - Apple M2
+[ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
+[WINDOW CREATED] start hidden requested via window_set_hidden_hint — waiting for window_show
+[WINDOW CREATED] initial framebuffer=1440x840
+[MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1440x840
+[WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
+froglight: …/pizza: 46 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 812 ms
+scripts: started (0 of 0 scripts' bytecode given)
+[CAPTURE] 1440x840 -> shot.bmp
+HOTRELOAD {"event":"reloaded","kind":"restyle","ms":63.2,"files":["pizza.css"],"fieldsKept":0,"logicStatePreserved":true,"capture":"shot.bmp","captured":true}
+[MetalWindow] fenêtre 1 au repos : drawable de réserve rendu
+froglight: start-up snapshot taken (51 KB in 5 ms)
+scripts: started (0 of 0 scripts' bytecode given)
+[CAPTURE] 1440x840 -> shot.bmp
+HOTRELOAD {"event":"reloaded","kind":"reload","ms":187.1,"files":["index.html"],"fieldsKept":0,"logicStatePreserved":false,"capture":"shot.bmp","captured":true}

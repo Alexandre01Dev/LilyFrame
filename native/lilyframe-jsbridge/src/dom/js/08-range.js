@@ -372,7 +372,11 @@
       const doc = N.kind(s.sn) === 9 ? s.sn : N.owner(s.sn);
       if (!element || (isHtmlDocument(doc) && isHtml(element, 'html'))) element = N.createElement(doc, HTML_NS, 'body');
       const owner = markupOwner(element);
-      return wrap(N.parseFragment(element, owner, String(fragment), noScripting(owner)));
+      const made = N.parseFragment(element, owner, String(fragment), noScripting(owner));
+      // (HTML's scripts run once put in the page, unlike those of innerHTML; an svg's do not: Blink's
+      // Range::createContextualFragment takes the mark of having started from HTML's alone.)
+      for (const s of N.elements(made, 1, 'script')) if (!isHtml(s, 'script')) alreadyStarted.add(s);
+      return wrap(made);
     }
   }
   constants(Range, { START_TO_START: 0, START_TO_END: 1, END_TO_END: 2, END_TO_START: 3 });

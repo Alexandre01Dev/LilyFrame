@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The reader against FrogLight</title>
+<style>body{margin:24px;font:15px/1.5 system-ui,sans-serif;background:#07161B;color:#EFF7F2}iframe{width:520px;height:420px;border:0;background:#fff}td,th{padding:4px 14px 4px 0;text-align:left;vertical-align:top;font:13px/1.5 ui-monospace,monospace}th{color:#A9C6C3}</style>
+<h1>The reader against FrogLight</h1>
+<div id="out"></div>
+<iframe title="the page being tested"></iframe>
+<script type="module">
+import { compare, broken } from './compare.js'
+const frame = document.querySelector('iframe'), ask = new URLSearchParams(location.search), only = ask.get('only'), from = +(ask.get('from') ?? 0), to = +(ask.get('to') ?? 1e9), FILES = { probe: 'pages/probe.html', acts: 'pages/acts.html' }
+for (const page of ['telegram', 'boats', 'berth']) for (const lang of ['en', 'fr']) for (const more of ['', '.read']) FILES[`${page}.${lang}${more}`] = `../pages/${lang}/${page}.html`
+const all = []; try { for (const [name, page] of Object.entries(FILES)) if (!only || only.split(',').includes(name)) { frame.style.cssText = /probe/.test(name) ? 'width:240px;height:160px' : /acts/.test(name) ? '' : 'width:600px;height:480px'; all.push(await compare(name, page, frame, from, to)) }; if (!only || only === 'broken') all.push(await broken()) } catch (e) { all.push({ file: e.stack, same: 0, tests: 0, different: [] }) }
+const safe = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+document.querySelector('#out').innerHTML = all.map(r => `<h2>${r.file}: ${r.same} of ${r.tests} the same</h2>${r.different.length ? `<table><tr><th>test<th>FrogLight<th>here</tr>${r.different.map(d => `<tr><td>${safe(d.test)}<td>${safe(d.real)}<td>${safe(d.here)}`).join('')}</table>` : ''}`).join('')
+window.report = all
+</script>
+</html>

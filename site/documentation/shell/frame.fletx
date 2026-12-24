@@ -1,0 +1,298 @@
+// What surrounds the text of a page: the bar, the list of the pages, the title, the contents, the way to the next page, the
+// foot. The build (tools/build.mjs) compiles this file once, gives it the whole site (setSite), then asks it for the frame of
+// each page (drawFrame). It runs when the site is built, never in a reader's browser: what moves there is in web/site.js.
+//
+// There is no text here: each one is a key of locales/, a file for each language, and a function of the module `strings`,
+// which LilyFrame's lily.app.strings writes from these files when the site is built: "search.open" is t.searchOpen(). The
+// classes are plain names, whose rules are in web/site.css; the colours are in docs.moss.
+include std.dom;
+include std.json as json;
+include strings as t;
+include "docs.moss" as s;
+
+// ---- What the build knows of the site and of a page (tools/pages.mjs writes these records as JSON)
+
+// A page as a menu names it. number is a lesson's ("4") or "". A page that is planned but not written yet has written false:
+// link to it all the same, the build leaves its words and takes the link away until the page is there. level is the one of
+// coverage/pages.tsv: "soon" says that the page speaks of something that cannot be used yet. question is what the reader asks.
+export record PageLink { id: String, title: String, number: String, written: Bool, level: String?, question: String? }
+
+// The whole site, in reading order: the entries of the bar (coverage/entries.tsv), the parts under each, and the pages of each
+// part by groups (the column "group" of coverage/pages.tsv). Pages without a group are in one whose title is "".
+export record Group { title: String, pages: List<PageLink> }
+export record Part { id: String, title: String, groups: List<Group> }
+export record Entry { title: String, parts: List<Part> }
+
+// The course (coverage/parts.tsv), part by part.
+export record Chapter { page: PageLink, branch: String }
+export record BookPart { numeral: String, title: String, blurb: String, chapters: List<Chapter> }
+
+// How LilyFrame is installed (tools/settings.json). Until the day of the release, address is "" and there is no command.
+export record Command { system: String, text: String }
+export record Release { address: String, date: String, commands: List<Command> }
+
+export record Site { language: String, version: String, entries: List<Entry>, book: List<BookPart>, release: Release }
+
+// A section of the page: its <h2>, and the address it has.
+export record Heading { id: String, title: String }
+
+// A language the reader can choose, in its own words. offer is the sentence that offers this page in it, or "".
+export record Language { code: String, name: String, offer: String }
+
+// The page to draw. entry and part say where it is in the site above. previous and next have an empty id at the ends of a
+// part. words is the language of the text, English when the page has no translation, and direction the way it is written;
+// outdated says that the English page has changed since it was translated.
+export record PageData {
+    id: String,
+    title: String,
+    level: String,
+    headings: List<Heading>,
+    entry: String,
+    part: String,
+    previous: PageLink,
+    next: PageLink,
+    words: String,
+    direction: String,
+    outdated: Bool,
+    languages: List<Language>
+}
+
+// The entry of coverage/entries.tsv whose pages are beside the documentation: the search.
+const FRONT = "Front";
+
+var entries: List<Entry> = [];
+var book: List<BookPart> = [];
+var version: String = "";
+var commands: List<Command> = [];
+var release: Release = Release(address: "", date: "", commands: commands);
+
+export fun setSite(data: String) {
+    const site: Site = json.decode<Site>(data);
+    entries = List<Entry>();
+    for (entry in site.entries) { if (entry.title != FRONT) { entries.add(entry); } }
+    book = site.book;
+    version = site.version;
+    release = site.release;
+    t.setLocale(site.language);
+}
+
+// The address of a page, which the build turns into the way to it; that of a place beside the documentation, which is in
+// tools/settings.json (links).
+fun href(page: String): String { return "page:" + page; }
+fun beside(place: String): String { return "site:" + place; }
+
+fun isSoon(page: PageLink): Bool { return (page.level ?? "") == "soon"; }
+
+// ---- The drawings: a lily pad with its flower, the pad alone, the signs of the bar
+
+fun Pad(): Node { return <svg class="pad" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/></svg>; }
+
+fun Logo(): Node {
+    return <svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path class="leaf" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle class="flower" cx="14.4" cy="5.6" r="2.9"/></svg>;
+}
+
+fun Lens(): Node {
+    return <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.8 12.8 17.5 17.5"/></svg>;
+}
+
+fun Moon(): Node {
+    return <svg class="moon" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.5 11.8A7 7 0 0 1 8.2 3.5a7 7 0 1 0 8.3 8.3z"/></svg>;
+}
+
+fun Sun(): Node {
+    return <svg class="sun" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v1.6M10 16.6v1.6M1.8 10h1.6M16.6 10h1.6M4.2 4.2l1.1 1.1M14.7 14.7l1.1 1.1M4.2 15.8l1.1-1.1M14.7 5.3l1.1-1.1"/></svg>;
+}
+
+// ---- The bar
+
+// Each entry leads to its first page: a new part of the documentation is a line of coverage/entries.tsv. A page that is not
+// there yet leaves its words without the link: they keep the class "door" (tools/finish.mjs, unlink).
+fun Doors(page: PageData): Node {
+    return <nav aria-label={t.menuLabel()}>
+        {for (entry in entries) key(entry.title) <a class="door" href={href(entry.parts[0].groups[0].pages[0].id)} aria-current={if (entry.title == page.entry) "true" else null}>{entry.parts[0].title}</a>}
+    </nav>;
+}
+
+// The languages of the site, each one a link to this very page in it: web/site.js keeps the choice, and offers the reader's
+// own language on a page that exists in it (data-offer).
+fun Languages(page: PageData): Node {
+    return <details class="language" data-menu="">
+        <summary aria-label={t.languageLabel()}>{t.languageName()}</summary>
+        <div data-languages="">
+            {for (one in page.languages) key(one.code) <a href={"lang:" + one.code} hreflang={one.code} lang={one.code}
+                data-offer={if (one.offer != "") one.offer else null} aria-current={if (one.code == t.locale()) "true" else null}>{one.name}</a>}
+        </div>
+    </details>;
+}
+
+fun Bar(page: PageData): Node {
+    return <header class="site-bar">
+        <a class="skip" href="#text">{t.menuSkip()}</a>
+        <a class="logo" href={beside("home")}><Logo/>LilyFrame{" "}<span class="version-badge" title={t.siteStageNote()}><b>{version}</b>{" " + t.siteStage()}</span></a>
+        <button class="menu" type="button" aria-expanded="false" aria-controls="menu" data-menu-open="">{t.menuButton()}</button>
+        <div class="panel" id="menu">
+            <Doors page={page}/>
+            <nav class="beside" aria-label={t.menuBeside()}><a class="door" href={beside("unbound")}>Unbound</a><a class="door" href={beside("enterprise")}>{t.menuEnterprise()}</a></nav>
+            <Languages page={page}/>
+            <button class="turn" type="button" data-theme-turn="" aria-label={t.themeTurn()}><Moon/><Sun/></button>
+        </div>
+        {if (page.id != "search") <a class="search" href={href("search")} data-search-open="" aria-label={t.searchOpen()}><Lens/><span>{t.searchOpen()}</span><kbd aria-hidden="true">/</kbd></a>}
+    </header>;
+}
+
+// ---- The search (web/search.js finds, and fills this)
+
+// The field, what the search says, and the results. Its sentences are in data-…, with {words} and {count} for what only the
+// script knows. closes adds the button that closes the window around it.
+fun SearchPanel(closes: Bool): Node {
+    return <div class="search-panel" data-search="" data-count={t.searchCount("{count}")} data-none={t.searchNone("{words}")} data-closest={t.searchClosest()}
+        data-instead={t.searchInstead("{words}")} data-here={t.searchHere()} data-loading={t.searchLoading()} data-failed={t.searchFailed()}>
+        <div class="search-top">
+            <Lens/>
+            <input type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="search-hits" aria-label={t.searchOpen()}
+                placeholder={t.searchField()} autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" dir="auto"/>
+            {if (closes) <button type="button" data-search-close="">{t.searchClose()}</button>}
+        </div>
+        <p class="search-says" role="status" data-search-says=""></p>
+        <p class="search-tries" data-search-tries="">{t.searchTries()} {for (words in [t.searchTry1(), t.searchTry2(), t.searchTry3()]) key(words) <button type="button" dir="auto">{words}</button>}</p>
+        <div class="search-hits" id="search-hits" role="listbox" aria-label={t.searchOpen()}>
+            <a class="hit" role="option" hidden="" data-search-model="" data-current="hit now"><span class="hit-where"></span><span class="hit-title"></span><span class="hit-text"></span></a>
+        </div>
+        <p class="search-keys" aria-hidden="true"><kbd>↑</kbd> <kbd>↓</kbd> {t.searchMove()} <kbd>Enter</kbd> {t.searchGo()} {if (closes) <span><kbd>Esc</kbd> {t.searchLeave()}</span>}</p>
+    </div>;
+}
+
+// The panel in the text of a page: <SearchHere/> (site.fletx).
+export fun drawSearch(): Element { return <div><SearchPanel closes={false}/></div>; }
+
+// ---- Installing
+
+// <Install/> (site.fletx): before the release, that LilyFrame cannot be had yet; from that day on, the command for each system.
+export fun drawInstall(): Element {
+    if (release.address == "") { return <div><p>{t.installNotYet()}</p></div>; }
+    return <div>
+        <p>{t.installSince(release.date)} <a href={release.address}>{t.installFiles()}</a></p>
+        {for (command in release.commands) key(command.system) <div><p>{command.system}</p><figure data-code={command.text}></figure></div>}
+    </div>;
+}
+
+// ---- The list of the pages, on the left; under the bar on a narrow screen, where one line opens it
+
+fun entryOf(page: PageData): Entry? {
+    for (entry in entries) { if (entry.title == page.entry) { return entry; } }
+    return null;
+}
+
+// The page one reads has the pad of the logo. A lesson has its number.
+fun Line(page: PageData, other: PageLink): Node {
+    const here = other.id == page.id;
+    return <li><a class={if (other.number != "") "line numbered-line" else "line"} href={href(other.id)} aria-current={if (here) "page" else null}>
+        {if (here) <Pad/>}{if (other.number != "") <span class="number">{other.number}</span>}<span>{other.title}{if (isSoon(other)) <small>{t.pageSoon()}</small>}</span>
+    </a></li>;
+}
+
+fun Pages(page: PageData): Node {
+    const entry: Entry? = entryOf(page);
+    if (entry == null) { return <div class="side"></div>; }
+    const parts: List<Part> = entry.parts;
+    return <div class="side">
+        <button type="button" aria-expanded="false" aria-controls="pages" data-pages-open=""><span>{parts[0].title}</span>{page.title}</button>
+        <nav id="pages" aria-label={t.pagesLabel()}>
+            {for (part in parts) key(part.id) <div>
+                <h2>{part.title}</h2>
+                {for (group in part.groups) key(group.title) <div>{if (group.title != "") <h3>{group.title}</h3>}<ol>{for (other in group.pages) key(other.id) <Line page={page} other={other}/>}</ol></div>}
+            </div>}
+        </nav>
+    </div>;
+}
+
+// ---- The contents of the page: on the right when there is room, else under its first lines
+
+fun Sections(page: PageData): Node {
+    return <ol>{for (h in page.headings) key(h.id) <li><a href={"#" + h.id}>{h.title}</a></li>}</ol>;
+}
+
+// ---- The pages before and after
+
+fun Steps(page: PageData): Node {
+    const asks: String = page.next.question ?? "";
+    return <nav class="steps" aria-label={t.stepsLabel()}>
+        {if (page.previous.id != "") <a class="previous" href={href(page.previous.id)} rel="prev"><span>{t.stepsPrevious()}</span>{page.previous.title}</a>}
+        {if (page.next.id != "") <a class="next" href={href(page.next.id)} rel="next"><span>{t.stepsNext()}</span>{page.next.title}{if (asks != "") <small>{asks}</small>}</a>}
+    </nav>;
+}
+
+// ---- The foot of the site, as on the first page
+
+// Night, day, or the reader's system: web/site.js shows these buttons and keeps the choice.
+fun Lights(): Node {
+    return <span class="lights" role="group" aria-label={t.themeLabel()}>
+        <button type="button" data-theme-choice="dark">{t.themeDark()}</button>
+        <button type="button" data-theme-choice="light">{t.themeLight()}</button>
+        <button type="button" data-theme-choice="auto">{t.themeAuto()}</button>
+    </span>;
+}
+
+fun Foot(): Node {
+    return <footer class="site-foot">
+        <div class="rows">
+            <div><div class="logo"><Logo/>LilyFrame</div><p>{t.footSay()}</p><p class="by">{t.footBy()}</p></div>
+            <div><h3>{t.footDocs()}</h3><ul>{for (entry in entries) key(entry.title) <li><a class="to" href={href(entry.parts[0].groups[0].pages[0].id)}>{entry.parts[0].title}</a></li>}</ul></div>
+            <div><h3>{t.footAround()}</h3><ul><li><a class="to" href={beside("studio")}>LilyFrame Studio</a></li><li><a class="to" href={beside("unbound")}>Unbound</a></li><li><a class="to" href={beside("froglet")}>Froglet</a></li></ul></div>
+            <div><h3>{t.footProject()}</h3><ul><li><a class="to" href={beside("home")}>{t.footHome()}</a></li><li><a class="to" href={beside("enterprise")}>{t.menuEnterprise()}</a></li></ul></div>
+        </div>
+        <p class="last"><span>{t.footAuthor()}</span><span>{t.footLicence()}</span><span>{t.footMade()}</span><Lights/></p>
+    </footer>;
+}
+
+// ---- A whole page
+
+// What a page says of its own language: that it has no translation yet, or that the English one has changed since.
+fun Note(page: PageData): Node {
+    const foreign = page.words != t.locale();
+    return <p class="note">{if (foreign) t.pageNotTranslated() else t.pageOutdated()} {if (!foreign) <a href="lang:">{t.pageEnglish()}</a>}</p>;
+}
+
+// What the scripts say once somebody has done something, in the language of the page.
+fun Says(): Node {
+    return <div hidden="" data-says="" data-copied={t.codeCopied()} data-less={t.codeLess()} data-change={t.codeChange("{name}")} data-loading={t.codeLoading()} data-unloaded={t.codeUnloaded()} data-pixels={t.windowPixels("{name}")} data-link={t.pagesLink()}></div>;
+}
+
+// content is what the page's own program drew. The list of its sections goes after its first lines (data-after, finish.mjs).
+export fun drawFrame(data: String, content: Element): Element {
+    const page: PageData = json.decode<PageData>(data);
+    const several = page.headings.length > 1;
+    return <div>
+        <Bar page={page}/>
+        <div class={if (entryOf(page) == null) "columns alone" else "columns"}>
+            <Pages page={page}/>
+            <main id="text">
+                <article>
+                    <h1 lang={page.words} dir={page.direction}>{page.title}</h1>
+                    {if (page.level == "soon") <p class="state"><b>{t.pageSoon()}</b></p>}
+                    {if (page.words != t.locale() || page.outdated) <Note page={page}/>}
+                    {if (several) <details class="contents-here" data-after=".lead"><summary>{t.pagesSections()}</summary><Sections page={page}/></details>}
+                    {content}
+                    <Steps page={page}/>
+                </article>
+            </main>
+            {if (several) <nav class="contents" aria-label={t.pagesSections()} data-sections=""><h2>{t.pagesSections()}</h2><Sections page={page}/></nav>}
+        </div>
+        <Foot/>
+        <Says/>
+        {if (page.id != "search") <dialog class="search-window" aria-label={t.searchOpen()} data-search-window=""><SearchPanel closes={true}/></dialog>}
+    </div>;
+}
+
+// The lessons, part by part, each with the question it answers. A page asks for them with <Lessons/> (site.fletx).
+export fun drawBookContents(): Element {
+    return <div><div class="course">
+        {for (part in book) key(part.numeral) <div>
+            <h3>{part.title}</h3>
+            <p>{part.blurb}</p>
+            <ol>{for (chapter in part.chapters) key(chapter.page.id) <li><a class="lesson-line" href={href(chapter.page.id)}>
+                <span class="number">{chapter.page.number}</span><span class="name">{chapter.page.title}</span><span class="asks-what">{chapter.page.question ?? ""}</span>
+            </a></li>}</ol>
+        </div>}
+    </div></div>;
+}

@@ -1,0 +1,7 @@
+error FLET1343: `css.dya`: notes.css has no class that gives the member `dya`.
+  --> notes/main.fletx:9:27
+  |
+9 |         <aside class={css.dya}>
+  |                           ^^^
+  = help: the nearest classes of notes.css: `css.day` (.day), `css.text` (.text), `css.notes` (.notes).
+  = write: <aside class={css.day}>
