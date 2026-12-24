@@ -1,0 +1,69 @@
+test("placeholder is the text of an empty field") { expect(page.locator("#a")).toHaveText("?"); }
+test("placeholder found by text") { expect(page.getByText("Type here")).toHaveCount(9); }
+test("value found by text") { expect(page.getByText("old words")).toHaveCount(9); }
+test("fill an empty field") { page.locator("#a").fill("new"); expect(page.locator("#a")).toHaveValue("?"); }
+test("fill over words") { page.locator("#b").fill("new"); expect(page.locator("#b")).toHaveValue("?"); }
+test("fill over a text area") { page.locator("#c").fill("new"); expect(page.locator("#c")).toHaveValue("?"); }
+test("text of a filled field") { page.locator("#a").fill("new text"); expect(page.locator("#a")).toHaveText("?"); }
+test("found by the text typed") { page.locator("#a").fill("zebra"); expect(page.getByText("zebra")).toHaveCount(9); }
+test("clear") { page.locator("#b").clear(); expect(page.locator("#b")).toHaveValue("?"); }
+test("type adds at the end") { page.locator("#b").type(" more"); expect(page.locator("#b")).toHaveValue("?"); }
+test("pressSequentially") { page.locator("#a").pressSequentially("abc"); expect(page.locator("#a")).toHaveValue("?"); }
+test("press Enter in a field sends the form") { page.locator("#a").fill("x"); page.locator("#a").press("Enter"); expect(page.locator("#log")).toHaveText("?"); }
+test("keyboard press") { page.locator("#a").click(); page.keyboard.press("k"); expect(page.locator("#a")).toHaveValue("?"); }
+test("keyboard type") { page.locator("#a").click(); page.keyboard.type("Kz 9"); expect(page.locator("#a")).toHaveValue("?"); }
+test("keys seen") { page.locator("#a").press("ArrowDown"); expect(page.locator("#keys")).toHaveText("?"); }
+test("focus event") { page.locator("#a").click(); expect(page.locator("#keys")).toHaveText("?"); }
+test("blur event") { page.locator("#a").click(); page.locator("#b").click(); expect(page.locator("#keys")).toHaveText("?"); }
+test("Tab") { page.locator("#a").press("Tab"); expect(page.locator("#b")).toBeFocused(); expect(page.locator("#a")).toBeFocused(); }
+test("click sends") { page.getByRole("button", { name: "Send" }).click(); expect(page.locator("#log")).toHaveText("?"); }
+test("click plain") { page.locator("#plain").click(); expect(page.locator("#log")).toHaveText("?"); }
+test("button focused by a click") { page.locator("#plain").click(); expect(page.locator("#plain")).toBeFocused(); }
+test("click off") { page.locator("#off").click(); }
+test("check") { page.locator("#d").check(); expect(page.locator("#log")).toHaveText("?"); }
+test("checked") { page.locator("#d").check(); expect(page.locator("#d")).not.toBeChecked(); }
+test("uncheck") { page.locator("#e").uncheck(); expect(page.locator("#e")).toBeChecked(); }
+test("check twice does nothing") { page.locator("#e").check(); expect(page.locator("#e")).not.toBeChecked(); }
+test("hover") { page.locator("#plain").hover(); expect(page.locator("#hov")).toHaveText("?"); }
+test("dblclick") { page.locator("#plain").dblclick(); expect(page.locator("#dbl")).toHaveText("?"); }
+test("waits for what is late") { page.locator("#plain").click(); expect(page.locator("#late")).toHaveText("late"); }
+test("the list made again") { page.locator("#plain").click(); expect(page.getByRole("listitem")).toHaveCount(3); expect(page.getByRole("listitem").first()).toHaveText("?"); }
+test("the last of the list made again") { page.locator("#plain").click(); expect(page.getByRole("listitem")).toHaveCount(3); expect(page.getByRole("listitem").last()).toHaveText("?"); }
+test("far away is brought in view") { page.locator("#far").click(); expect(page.locator("#log")).toHaveText("?"); }
+test("select value") { expect(page.locator("#s")).toHaveValue("North"); }
+test("select text") { expect(page.locator("#s")).toHaveText("?"); }
+test("enabled") { expect(page.locator("#off")).toBeEnabled(); }
+test("disabled") { expect(page.locator("#go")).toBeDisabled(); }
+test("hidden") { expect(page.locator("#log")).toBeHidden(); }
+test("attached") { expect(page.locator("#zzz")).toBeAttached(); }
+test("not attached") { expect(page.locator("#log")).not.toBeAttached(); }
+test("contains") { expect(page.locator("#log")).toContainText("some"); }
+test("not text") { expect(page.locator("#log")).not.toHaveText("nothing"); }
+test("strict click") { page.getByRole("button").click(); }
+test("strict text") { expect(page.getByRole("listitem")).toHaveText("one"); }
+test("no element") { page.getByRole("button", { name: "Go away" }).click(); }
+test("unknown call") { page.getByAltText("x").click(); }
+test("unknown action") { page.locator("#a").scrollIntoViewIfNeeded(); }
+test("unknown matcher") { expect(page.locator("#a")).toHaveClass("x"); }
+test("unknown root") { browser.close(); }
+test("no action") { page.locator("#a"); }
+test("a string alone") { "words"; }
+test("fill without a text") { page.locator("#a").fill(); }
+test("fill with a number") { page.locator("#a").fill(12); }
+test("locator without a string") { page.locator(3).click(); }
+test("matcher without a text") { expect(page.locator("#a")).toHaveText(3); }
+test("count without a number") { expect(page.locator("#a")).toHaveCount("3"); }
+test("page matcher") { expect(page).toHaveTitle("x"); }
+test("no matcher") { expect(page.locator("#a")); }
+test("no subject") { expect().toBeVisible(); }
+test("subject a string") { expect("x").toBeVisible(); }
+test("subject not of page") { expect(thing).toBeVisible(); }
+test("mouse unknown") { page.mouse.down(); }
+test("filter without hasText") { page.getByRole("listitem").filter({ has: "x" }).click(); }
+test("nth without a number") { page.getByRole("listitem").nth("x").click(); }
+test("wait for a time") { page.waitForTimeout(100); expect(page.locator("#log")).toHaveText("?"); }
+test("waitFor") { page.locator("#zzz").waitFor(); }
+test("goto does nothing") { page.goto("other.html"); expect(page.locator("#log")).toHaveText("?"); }
+test("press an unknown key") { page.locator("#a").press("Banana"); expect(page.locator("#a")).toHaveValue("?"); }
+test("quotes in a text") { expect(page.locator("#log")).toHaveText("say \"x\" \\ é"); }
+test("no-break space") { expect(page.locator("#log")).toHaveText("3 mots"); }

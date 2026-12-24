@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>The hand, alone</title><link rel="stylesheet" href="../../../../commun.css">
+<style>body{background:#07161B;display:flex;gap:40px;padding:40px;align-items:flex-start}div{padding:30px;background:#EFDCA6}div.n{background:#07161B}svg{display:block;overflow:visible}
+.f{fill:#F78BB6;stroke:#2B0918;stroke-width:2.6;stroke-linejoin:round;stroke-linecap:round}.l{fill:none;stroke:#2B0918;stroke-width:2.2;stroke-linecap:round}.s{fill:#E46E9D}.n1{fill:#FFD9E6}.c{fill:#FFF4EA;stroke:#2B0918;stroke-width:2.6;stroke-linejoin:round}text{font:500 13px Fira;fill:#2B0918}</style>
+<body></body>
+<script type="module">
+const H = `<g><path class="f" d="M15 43V9.500C15 1 27.500 1 27.500 9.500V31C28 25 38 25 38.300 31.500V33.500C39 28 48.500 28.500 48.800 34.500V37C49.500 32 58 32.500 58 39V54C58 62 53.500 66 52 73H24.500C22 65 12.500 61 6.500 51.500C2.500 45 9 40 13 44.500L15 47Z"/>
+<path class="s" d="M56.700 45V54C56.700 61 52.500 65 51 71.700H42C48 64 53 58 56.700 45Z"/>
+<path class="l" d="M27.500 31V42M38.300 34V43.500M48.800 37.500V45M15 43V50"/>
+<path class="n1" d="M18 9.500C18 4.800 24.500 4.800 24.500 9.500V12C24.500 14 18 14 18 12Z"/>
+<path class="c" d="M21.500 73H55.500V90H21.500Z"/><text x="38.500" y="86" text-anchor="middle">AI</text></g>`
+for (const [cls, k, r] of [['', 1, 0], ['', 1, -26], ['n', 1, -26], ['', 4, 0], ['n', 4, -26]]) document.body.insertAdjacentHTML('beforeend', `<div class="${cls}"><svg width="${64 * k}" height="${92 * k}" viewBox="0 0 64 92" style="transform:rotate(${r}deg)">${H}</svg></div>`)
+</script></html>

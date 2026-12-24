@@ -1,0 +1,21 @@
+body {
+  margin: 0;
+  background: #f4f7f5;
+  color: #1b2130;
+  font: 16px/1.5 system-ui, sans-serif;
+}
+h1 { margin: 0 0 12px; font-size: 24px; }
+h2 { margin: 0; font-size: 16px; }
+p { margin: 0; }
+.notes { padding: 20px 24px; }
+.text {
+  width: 100%;
+  height: 220px;
+  box-sizing: border-box;
+  padding: 14px 16px;
+  border: 1px solid #cdd6d0;
+  border-radius: 8px;
+  background: #ffffff;
+  font: inherit;
+}
+.day { margin-top: 18px; }

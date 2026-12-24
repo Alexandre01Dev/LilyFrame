@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>An engine's window, alone</title>
+<!-- For us, never linked: the window named as this file, with the page in it, in the place and at the size it has in the section. ?lang=fr   ?at=3&light=0 -->
+<link rel="stylesheet" href="../../../../../commun.css"><link rel="stylesheet" href="../../../../code.css"><link rel="stylesheet" href="../embed.css">
+<style>@font-face{font-family:Inter;src:url(../../../../../polices/Inter-latin.woff2);font-weight:100 900}:root{--marge:max(clamp(18px,4vw,60px),calc(50% - 780px))}body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif;overflow-x:clip}.embed{padding-top:20px!important;padding-bottom:20px!important}.embed-others{margin-top:0!important}</style>
+<div class="embed"><div class="embed-others"><div class="embed-window" style="margin-top:0"></div></div></div>
+<script type="module">
+import { WORDS } from '../words.js'
+const name = location.pathname.match(/(\w+)\.html/)[1], ask = new URLSearchParams(location.search), lang = document.documentElement.lang = ask.get('lang') === 'fr' ? 'fr' : 'en', w = WORDS[lang], C = ['#FFC24D', '#F78BB6', '#5CC582', '#EFF7F2'], clamp = (v, a, b) => Math.min(b, Math.max(a, v))
+const sheet = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `${name}.css` }), [{ host: make }] = await Promise.all([import(`./${name}.js`), new Promise(done => { sheet.onload = done; document.head.append(sheet) })])
+const home = window.home = { at: +(ask.get('at') ?? 0), by: 10, said: [], program: {}, lamps: [[73, 0], [40, 3], [20, 0], [0, 1], [55, 2]].map(([light, c]) => ({ light, colour: C[c], last: light || 60 })) }
+if (ask.has('light')) home.lamps[home.at].light = +ask.get('light')
+const host = make(w), box = document.querySelector('.embed-window')
+box.innerHTML = `${host.frame}<iframe class="embed-page" src="../app/${lang}/page.html" title="${w.page}"></iframe><div class="embed-host">${host.html}</div>`
+const frame = box.querySelector('iframe'), lamp = () => home.lamps[home.at]
+let call
+function show() { if (call) { call('setRoom', w.rooms[home.at]); call('setLight', lamp().light); call('setColour', lamp().colour) } host.show(box, home) }
+const set = v => { lamp().light = clamp(Math.round(v), 0, 100); lamp().last = lamp().light || lamp().last; show() }
+const run = { dim: () => set(lamp().light - home.by), turn: () => set(lamp().light ? 0 : lamp().last), colour() { lamp().colour = C[(C.indexOf(lamp().colour) + 1) % 4]; show() } }
+frame.onload = () => { frame.contentWindow.program = { set }; call = frame.contentWindow.held.call; show() }
+box.addEventListener('click', e => { const room = e.target.closest('[data-room]'), act = e.target.closest('[data-run]')?.dataset.run; if (act) return run[act]?.(); if (room && +room.dataset.room !== home.at) { home.at = +room.dataset.room; show() } })
+box.addEventListener('change', e => { if (e.target.name === 'embed-colour') { lamp().colour = e.target.value; show() } })
+box.addEventListener('pointerdown', e => { const node = e.target.closest('[data-pull]'); if (!node || e.button) return
+  const move = e => { const r = node.getBoundingClientRect(), inset = +(node.dataset.inset ?? 0); set((e.clientX - r.left - inset) * 100 / (r.width - 2 * inset)) }
+  e.preventDefault(); node.setPointerCapture(e.pointerId); node.focus({ preventScroll: true }); move(e); node.addEventListener('pointermove', move); node.addEventListener('lostpointercapture', () => node.removeEventListener('pointermove', move), { once: true }) })
+box.addEventListener('keydown', e => { if (!e.target.closest('[data-pull]')) return; const by = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10, Home: -100, End: 100 }[e.key]; if (by && !e.defaultPrevented) { e.preventDefault(); set(lamp().light + by) } })
+show()
+</script>
+</html>

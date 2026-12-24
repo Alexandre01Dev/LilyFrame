@@ -1,0 +1,61 @@
+include std.dom;
+include "index.html" as page;
+include "style.css" as css;
+
+var left = 480;     // seconds before dinner
+var ticking = 0;    // the clock that runs, 0 when it waits
+
+fun step(): BoardStep {
+    return if (ticking == 0) BoardStep.ready
+        else if (left > 180) BoardStep.sauce
+        else if (left > 60) BoardStep.cheese
+        else if (left > 10) BoardStep.basil
+        else if (left > 0) BoardStep.ten
+        else BoardStep.table;
+}
+
+fun clock(s: Int): String {
+    return "${s / 60}:${s % 60 / 10}${s % 10}";
+}
+
+fun show(): Void {
+    const now = step();
+    page.board.addStyle(css.board(step: now));
+    const s = if (left < 0) -left else left;
+    const text = if (now == BoardStep.ten) "${s}" else clock(s);
+    page.time.setText(text);
+    page.what.setText(match (now) {
+        .ready => "The oven is hot",
+        .sauce => "Dough and sauce",
+        .cheese => "The cheese",
+        .table => "Dinner!",
+        _ => "The basil"
+    });
+    page.next.setText(match (now) {
+        .ready => "Dinner at 7:30",
+        .sauce => "Cheese in ${clock(left - 180)}",
+        .cheese => "Basil in ${clock(left - 60)}",
+        .table => "It is getting cold",
+        _ => "Call everybody"
+    });
+    page.start.setText(if (ticking == 0) "Start" else "Reset");
+}
+
+fun tick(): Void { left -= 1; show(); }
+
+fun jump(seconds: Int): Void {
+    if (ticking == 0) { ticking = setInterval(tick, 1000); }
+    left = seconds;
+    show();
+}
+
+page.start.onClick(fun(e: Event) {
+    if (ticking == 0) { jump(480); return; }
+    clearInterval(ticking);
+    ticking = 0; left = 480;
+    show();
+});
+page.eight.onClick(fun(e: Event) { jump(480); });
+page.three.onClick(fun(e: Event) { jump(180); });
+page.one.onClick(fun(e: Event) { jump(60); });
+page.ten.onClick(fun(e: Event) { jump(10); });

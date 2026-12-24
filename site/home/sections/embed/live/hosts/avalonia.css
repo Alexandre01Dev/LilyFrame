@@ -1,0 +1,44 @@
+@font-face{font-family:Inter;src:url(../../../../../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
+/* Avalonia's Fluent theme, dark. The accent is the Mac's own blue, as Avalonia takes it there, with the lighter and the darker that it works out of it. */
+.lights-avalonia{--accent:#007AFF;--lighter:#4EA3FF;--darker:#005FC6;--rest:#ffffff66;
+  container-type:inline-size;height:100%;background:#000;color:#fff;font:400 14px/17px Inter,system-ui,sans-serif;letter-spacing:0;-webkit-font-smoothing:antialiased}
+.lights-avalonia-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:0 28px;padding:24px}
+/* the ring of the keyboard stands inside the control: 2 of white, then 1 of black */
+.lights-avalonia :focus-visible,.lights-avalonia label:has(:focus-visible){outline:2px solid #fff;outline-offset:-2px;box-shadow:inset 0 0 0 3px #0009;border-radius:3px}.lights-avalonia input:focus-visible{outline:0}
+
+/* the window of macOS */
+.embed-window:has(>.lights-avalonia-bar,>*>.lights-avalonia-bar){--window-radius:10px;--window-ground:#000}
+.lights-avalonia-bar{position:relative;display:flex;align-items:center;gap:8px;height:28px;padding-left:8px;background:#383838;box-shadow:inset 0 .5px #606060,inset 0 1px #4C4C4C;color:#B4B4B4;font:700 13px/28px -apple-system,BlinkMacSystemFont,Inter,sans-serif;-webkit-font-smoothing:auto;cursor:default;user-select:none;-webkit-user-select:none}
+.lights-avalonia-bar i{width:12px;height:12px;border-radius:50%;background:#FF5F57;box-shadow:inset 0 0 0 .5px #F75D56}.lights-avalonia-bar i+i{background:#FEBC2E;box-shadow:inset 0 0 0 .5px #F6B72E}.lights-avalonia-bar i+i+i{background:#28C840;box-shadow:inset 0 0 0 .5px #28C23F}.lights-avalonia-bar span{position:absolute;inset:0;text-align:center}
+
+/* ListBox, with the round corners that the example gives it; ListBoxItem */
+.lights-avalonia-list{background:#2B2B2B;border-radius:8px;overflow:hidden}
+.lights-avalonia-list>div{display:flex;justify-content:space-between;padding:9px 12px 12px;cursor:default}.lights-avalonia-list span+span{opacity:.6}
+@media(hover:hover){.lights-avalonia-list>div:hover{background:#ffffff19}}.lights-avalonia-list>div:active{background:#ffffff33}
+.lights-avalonia-list>[aria-selected=true]{background:color-mix(in srgb,var(--accent) 60%,#0000)}@media(hover:hover){.lights-avalonia-list>[aria-selected=true]:hover{background:color-mix(in srgb,var(--accent) 80%,#0000)}}.lights-avalonia-list>[aria-selected=true]:active{background:color-mix(in srgb,var(--accent) 90%,#0000)}
+.lights-avalonia .lights-avalonia-list>:focus-visible{border-radius:0}
+
+/* the panel; Slider: a track of 2, a thumb of 20 */
+.lights-avalonia-panel{display:grid;gap:16px;justify-items:start}.lights-avalonia-panel p{margin:0 0 -8px}
+.lights-avalonia-slider{position:relative;width:100%;height:32px;touch-action:pan-y;cursor:default}
+.lights-avalonia-slider::before{content:"";position:absolute;left:0;right:0;top:15px;height:2px;border-radius:1px;background:linear-gradient(90deg,var(--accent) calc(var(--at)*1%),var(--rest) 0)}
+.lights-avalonia-slider i{position:absolute;top:6px;left:calc((100% - 20px)*var(--at)/100);width:20px;height:20px;border-radius:50%;background:var(--accent)}
+@media(hover:hover){.lights-avalonia-slider:hover{--rest:#ffffff99}.lights-avalonia-slider:hover i{background:var(--lighter)}}.lights-avalonia-slider:active i{background:var(--darker)}
+
+/* ToggleSwitch: 40 by 20, a knob of 10 that travels 20 */
+.lights-avalonia-switch{display:flex;align-items:center;gap:12px;height:32px;margin-left:-4px;padding:0 8px 0 4px;color:#fff;font:inherit;cursor:default}
+.lights-avalonia-switch i{position:relative;width:40px;height:20px;border-radius:10px;border:1px solid #ffffff99}.lights-avalonia-switch i::after{content:"";position:absolute;left:4px;top:4px;width:10px;height:10px;border-radius:50%;background:#ffffffcc;transition:transform .15s cubic-bezier(.1,.9,.2,1)}
+@media(hover:hover){.lights-avalonia-switch:hover i{border-color:#ffffffcc}}.lights-avalonia-switch:active i{background:#ffffff33}
+.lights-avalonia-switch[aria-checked=true] i{background:var(--accent);border-color:#0000;background-clip:border-box}.lights-avalonia-switch[aria-checked=true] i::after{background:#fff;transform:translateX(20px)}@media(hover:hover){.lights-avalonia-switch[aria-checked=true]:hover i{background:var(--lighter)}}.lights-avalonia-switch[aria-checked=true]:active i{background:var(--darker)}
+
+/* RadioButton: a circle of 20, a dot of 8 */
+.lights-avalonia-radios{display:grid;grid-template-columns:repeat(2,max-content);gap:0 12px;margin-left:-4px}
+.lights-avalonia-radios label{position:relative;display:flex;align-items:center;height:32px;padding:0 8px 0 4px;cursor:default}.lights-avalonia-radios input{position:absolute;opacity:0;margin:0;pointer-events:none}
+.lights-avalonia-radios i{display:grid;place-items:center;width:20px;height:20px;margin-right:8px;border-radius:50%;border:1px solid #ffffff99}@media(hover:hover){.lights-avalonia-radios label:hover i{border-color:#ffffffcc}}.lights-avalonia-radios label:active i{background:#ffffff33}
+.lights-avalonia-radios :checked+i{border:0;background:radial-gradient(circle,#fff 3.6px,#0000 4.4px) var(--accent)}@media(hover:hover){.lights-avalonia-radios label:hover :checked+i{background-color:var(--lighter)}}.lights-avalonia-radios label:active :checked+i{background-color:var(--darker)}
+.lights-avalonia-radios b{width:12px;height:12px;margin-right:8px;border-radius:50%}.lights-avalonia-radios span,.lights-avalonia-switch span{padding-bottom:1px}
+
+/* Button */
+.lights-avalonia-button{height:30px;padding:0 9px 1px;border-radius:3px;background:#ffffff33;color:#fff;font:inherit;cursor:default}@media(hover:hover){.lights-avalonia-button:hover{background:#ffffff1a}}.lights-avalonia-button:active{background:#ffffff66;transform:scale(.98)}
+
+@container (max-width:459px){.lights-avalonia-grid{display:block;padding:16px}.lights-avalonia-panel{margin-top:16px}}

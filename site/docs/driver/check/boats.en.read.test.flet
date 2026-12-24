@@ -1,0 +1,112 @@
+test("finds the boats built in oak") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("1 count") { expect(page.locator("html")).toHaveCount(99); }
+test("1 text") { expect(page.locator("html")).toHaveText("?"); }
+test("1 seen") { expect(page.locator("html")).toBeHidden(); }
+test("2 count") { expect(page.locator("body")).toHaveCount(99); }
+test("2 text") { expect(page.locator("body")).toHaveText("?"); }
+test("2 seen") { expect(page.locator("body")).toBeHidden(); }
+test("3 count") { expect(page.locator("h1")).toHaveCount(99); }
+test("3 text") { expect(page.locator("h1")).toHaveText("?"); }
+test("3 seen") { expect(page.locator("h1")).toBeHidden(); }
+test("4 count") { expect(page.locator("header")).toHaveCount(99); }
+test("4 text") { expect(page.locator("header")).toHaveText("?"); }
+test("4 seen") { expect(page.locator("header")).toBeHidden(); }
+test("5 count") { expect(page.locator("form")).toHaveCount(99); }
+test("5 text") { expect(page.locator("form")).toHaveText("?"); }
+test("5 seen") { expect(page.locator("form")).toBeHidden(); }
+test("6 count") { expect(page.locator("label")).toHaveCount(99); }
+test("6 text") { expect(page.locator("label")).toHaveText("?"); }
+test("6 seen") { expect(page.locator("label")).toBeHidden(); }
+test("7 count") { expect(page.locator("input")).toHaveCount(99); }
+test("7 text") { expect(page.locator("input")).toHaveText("?"); }
+test("7 seen") { expect(page.locator("input")).toBeHidden(); }
+test("8 count") { expect(page.locator("button")).toHaveCount(99); }
+test("8 text") { expect(page.locator("button")).toHaveText("?"); }
+test("8 seen") { expect(page.locator("button")).toBeHidden(); }
+test("9 count") { expect(page.locator("p")).toHaveCount(99); }
+test("9 text") { expect(page.locator("p")).toHaveText("?"); }
+test("9 seen") { expect(page.locator("p")).toBeHidden(); }
+test("10 count") { expect(page.locator("li")).toHaveCount(99); }
+test("10 text") { expect(page.locator("li")).toHaveText("?"); }
+test("10 seen") { expect(page.locator("li")).toBeHidden(); }
+test("11 count") { expect(page.locator("ul")).toHaveCount(99); }
+test("11 text") { expect(page.locator("ul")).toHaveText("?"); }
+test("11 seen") { expect(page.locator("ul")).toBeHidden(); }
+test("12 count") { expect(page.locator("ol")).toHaveCount(99); }
+test("12 text") { expect(page.locator("ol")).toHaveText("?"); }
+test("12 seen") { expect(page.locator("ol")).toBeHidden(); }
+test("13 count") { expect(page.locator("li").first()).toHaveCount(99); }
+test("13 text") { expect(page.locator("li").first()).toHaveText("?"); }
+test("13 seen") { expect(page.locator("li").first()).toBeHidden(); }
+test("14 count") { expect(page.locator("li").last()).toHaveCount(99); }
+test("14 text") { expect(page.locator("li").last()).toHaveText("?"); }
+test("14 seen") { expect(page.locator("li").last()).toBeHidden(); }
+test("15 count") { expect(page.locator("b")).toHaveCount(99); }
+test("15 text") { expect(page.locator("b")).toHaveText("?"); }
+test("15 seen") { expect(page.locator("b")).toBeHidden(); }
+test("16 count") { expect(page.locator("i")).toHaveCount(99); }
+test("16 text") { expect(page.locator("i")).toHaveText("?"); }
+test("16 seen") { expect(page.locator("i")).toBeHidden(); }
+test("17 count") { expect(page.locator("span")).toHaveCount(99); }
+test("17 text") { expect(page.locator("span")).toHaveText("?"); }
+test("17 seen") { expect(page.locator("span")).toBeHidden(); }
+test("18 count") { expect(page.locator("svg")).toHaveCount(99); }
+test("18 text") { expect(page.locator("svg")).toHaveText("?"); }
+test("18 seen") { expect(page.locator("svg")).toBeHidden(); }
+test("19 count") { expect(page.locator("#count")).toHaveCount(99); }
+test("19 text") { expect(page.locator("#count")).toHaveText("?"); }
+test("19 seen") { expect(page.locator("#count")).toBeHidden(); }
+test("20 count") { expect(page.locator("#total")).toHaveCount(99); }
+test("20 text") { expect(page.locator("#total")).toHaveText("?"); }
+test("20 seen") { expect(page.locator("#total")).toBeHidden(); }
+test("21 count") { expect(page.locator("#none")).toHaveCount(99); }
+test("21 text") { expect(page.locator("#none")).toHaveText("?"); }
+test("21 seen") { expect(page.locator("#none")).toBeHidden(); }
+test("22 count") { expect(page.locator("#answer")).toHaveCount(99); }
+test("22 text") { expect(page.locator("#answer")).toHaveText("?"); }
+test("22 seen") { expect(page.locator("#answer")).toBeHidden(); }
+test("23 count") { expect(page.locator("#hull")).toHaveCount(99); }
+test("23 text") { expect(page.locator("#hull")).toHaveText("?"); }
+test("23 seen") { expect(page.locator("#hull")).toBeHidden(); }
+test("24 count") { expect(page.getByRole("heading")).toHaveCount(99); }
+test("24 text") { expect(page.getByRole("heading")).toHaveText("?"); }
+test("24 seen") { expect(page.getByRole("heading")).toBeHidden(); }
+test("25 count") { expect(page.getByRole("list")).toHaveCount(99); }
+test("25 text") { expect(page.getByRole("list")).toHaveText("?"); }
+test("25 seen") { expect(page.getByRole("list")).toBeHidden(); }
+test("26 count") { expect(page.getByRole("listitem")).toHaveCount(99); }
+test("26 text") { expect(page.getByRole("listitem")).toHaveText("?"); }
+test("26 seen") { expect(page.getByRole("listitem")).toBeHidden(); }
+test("27 count") { expect(page.getByRole("textbox")).toHaveCount(99); }
+test("27 text") { expect(page.getByRole("textbox")).toHaveText("?"); }
+test("27 seen") { expect(page.getByRole("textbox")).toBeHidden(); }
+test("28 count") { expect(page.getByRole("button")).toHaveCount(99); }
+test("28 text") { expect(page.getByRole("button")).toHaveText("?"); }
+test("28 seen") { expect(page.getByRole("button")).toBeHidden(); }
+test("29 count") { expect(page.getByRole("banner")).toHaveCount(99); }
+test("29 text") { expect(page.getByRole("banner")).toHaveText("?"); }
+test("29 seen") { expect(page.getByRole("banner")).toBeHidden(); }
+test("30 count") { expect(page.getByText("Heron")).toHaveCount(99); }
+test("30 text") { expect(page.getByText("Heron")).toHaveText("?"); }
+test("30 seen") { expect(page.getByText("Heron")).toBeHidden(); }
+test("31 count") { expect(page.getByText("HERON")).toHaveCount(99); }
+test("31 text") { expect(page.getByText("HERON")).toHaveText("?"); }
+test("31 seen") { expect(page.getByText("HERON")).toBeHidden(); }
+test("32 count") { expect(page.getByText("oak")).toHaveCount(99); }
+test("32 text") { expect(page.getByText("oak")).toHaveText("?"); }
+test("32 seen") { expect(page.getByText("oak")).toBeHidden(); }
+test("33 count") { expect(page.getByText("12")).toHaveCount(99); }
+test("33 text") { expect(page.getByText("12")).toHaveText("?"); }
+test("33 seen") { expect(page.getByText("12")).toBeHidden(); }
+test("34 count") { expect(page.getByText("e")).toHaveCount(99); }
+test("34 text") { expect(page.getByText("e")).toHaveText("?"); }
+test("34 seen") { expect(page.getByText("e")).toBeHidden(); }
+test("35 count") { expect(page.getByText("3", { exact: true })).toHaveCount(99); }
+test("35 text") { expect(page.getByText("3", { exact: true })).toHaveText("?"); }
+test("35 seen") { expect(page.getByText("3", { exact: true })).toBeHidden(); }

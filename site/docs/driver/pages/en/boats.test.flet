@@ -1,0 +1,11 @@
+test("finds the boats built in oak") {
+    page.getByLabel("Find").fill("oak");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("says when there is none") {
+    page.getByLabel("Find").fill("plastic");
+    expect(page.locator("#none")).toHaveText("Nothing for plastic.");
+}

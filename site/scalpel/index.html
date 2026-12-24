@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scalpel</title>
+<link rel="stylesheet" href="../commun.css">
+<link rel="stylesheet" href="scalpel.css">
+<style>
+@font-face{font-family:Inter;src:url(../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
+html{background:#07161B}body{color:#EFF7F2;font-family:Fira,system-ui,sans-serif;overflow-x:hidden}
+</style>
+</head>
+<body>
+<section></section>
+<script type="module">
+import { scalpel } from "./scalpel.js";
+const lang = new URLSearchParams(location.search).get("lang") === "fr" ? "fr" : "en";
+document.documentElement.lang = lang;
+scalpel(document.querySelector("section"), { lang });
+</script>
+</body>
+</html>

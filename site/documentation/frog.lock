@@ -1,0 +1,14 @@
+{
+  "formatVersion": 2,
+  "requires": {
+    "frogengine.ribbit": "path:../../../../dev/alexandre/ribbit"
+  },
+  "packages": {
+    "frogengine.ribbit": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {},
+      "path": "../../../../dev/alexandre/ribbit"
+    }
+  }
+}

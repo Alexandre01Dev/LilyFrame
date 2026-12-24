@@ -1,0 +1,98 @@
+/* What comes next on Unbound's page: a film one holds by hand, then a browser an agent drives. The night around, the light on the two screens. */
+@font-face { font-family: Inter; src: url(../../polices/Inter-latin.woff2); font-weight: 100 900; font-display: swap } /* the letters of the window */
+.soon-section { --side: var(--marge, max(clamp(18px, 4vw, 60px), calc(50% - 780px))); --soft: #A9C6C3; --lamp: #FFC24D; padding: clamp(64px, 11vh, 120px) var(--side); color: #EFF7F2; font: 400 16px/1.2 Fira, sans-serif }
+.soon-section :is(h2, p, ol, ul) { margin: 0; padding: 0 } .soon-section :is(ol, ul) { list-style: none }
+.soon-section :is(ol, ul, .tabs) { font-variant-ligatures: none } /* a line of code is read letter by letter */
+.soon-section button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer }
+.soon-section :is(a, button, summary, select, [tabindex], [contenteditable]):focus-visible { outline: 3px solid #FFCF5C; outline-offset: 3px }
+.soon-section summary { display: none } /* only a phone folds the lines */
+.soon-section h2 { font-weight: 500; font-size: clamp(34px, 4vw, 64px); line-height: 1.04; letter-spacing: -.03em; text-wrap: balance }
+.soon-section .version-badge { display: inline-block; vertical-align: .38em; margin-left: .3em; padding: 6px 10px; border-radius: 8px; background: #CFE9E424; color: #CFE3E0; font-size: 14px; font-weight: 400; line-height: 1; letter-spacing: 0; white-space: nowrap }
+.soon-section .told p { margin-top: 18px; max-width: 34em; font-size: clamp(17px, 1.32vw, 20px); line-height: 1.5; color: var(--soft); text-wrap: pretty }
+
+/* the film, its ruler, and beside them the lines. The film and its ruler are always on the screen together */
+.soon-film { display: grid; grid-template: "told screen" auto "lines screen" 1fr / minmax(0, 456px) minmax(0, 1fr); gap: 34px clamp(32px, 3.4vw, 60px) }
+.soon-film .told { grid-area: told } .soon-film .screen { grid-area: screen; align-self: center; width: 100%; max-width: max(480px, calc((100svh - 140px) * 16 / 9)) } .soon-film .lines { grid-area: lines }
+.soon-film .picture { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: var(--cloth, #2355C4); border-radius: 6px 6px 0 0 }
+.soon-film iframe { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border: 0 }
+.soon-film .grip { position: absolute; inset: 0; cursor: grab; touch-action: pan-y } .soon-film .grip:active { cursor: grabbing }
+
+.soon-film .ruler { position: relative; height: 62px; cursor: ew-resize; touch-action: pan-y; user-select: none; -webkit-user-select: none; border-radius: 0 0 6px 6px }
+.soon-film .ruler svg { position: absolute; left: 0; top: 6px; width: 100%; height: 22px; fill: none; stroke: #7FA3A0 }
+.soon-film .ruler svg + svg { stroke: var(--lamp); clip-path: inset(-2px calc(100% - var(--at) * 100%) -2px 0) }
+.soon-film .ruler span { position: absolute; top: 32px; transform: translateX(-50%); font-size: 14px; color: var(--soft); white-space: nowrap }
+.soon-film .ruler > i { position: absolute; top: 0; left: calc(var(--at) * 100%); width: 2px; height: 34px; margin-left: -1px; background: var(--lamp) }
+.soon-film .ruler > i::after { content: ""; position: absolute; left: -7px; top: -6px; width: 16px; height: 16px; border-radius: 4px 4px 8px 8px; background: var(--lamp) }
+.soon-section .below { display: flex; align-items: center; gap: 14px; margin-top: 6px; font-size: 17px }
+.soon-section .below b { font-weight: 400; font-variant-numeric: tabular-nums; min-width: 9.6em } .soon-section .below span { margin-left: auto; color: var(--soft); font-size: 15px; text-align: right }
+.soon-film .play { flex: none; width: 48px; height: 48px; border-radius: 14px; background: #17414A } .soon-film .play:hover { background: #1F525D }
+.soon-film .play svg { display: block; width: 24px; margin: auto; fill: currentColor; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round }
+
+.soon-film .tabs { display: flex; gap: 4px; margin-left: -12px } .soon-film .tabs button { height: 38px; padding: 0 12px; border-radius: 10px; font: 500 15px JB, monospace; color: var(--soft) }
+.soon-film .tabs button:hover { color: #EFF7F2 } .soon-film .tabs [aria-selected=true] { background: #CFE9E41F; color: #EFF7F2 }
+.soon-film ol { margin-top: 12px; font: 500 14px/27px JB, monospace; color: #C3D6D3; min-height: 283px }
+.soon-film li { display: flex; justify-content: space-between; white-space: pre } .soon-film code { font: inherit; min-height: 13px }
+.soon-film li i { font-style: normal } .soon-film .kw { color: #C4A9F5 } .soon-film .fn, .soon-film .at { color: #F2CB86 } .soon-film .st { color: #95DDB0 } .soon-film .nu { color: #F5B07F } .soon-film .co { color: #7F9F9D } .soon-film .tg { color: #F78BB6 }
+.soon-film [contenteditable] { color: #EFF7F2; text-decoration: underline; text-decoration-color: #5CC582; text-decoration-thickness: 2px; text-underline-offset: 5px; border-radius: 4px; cursor: text }
+.soon-film [contenteditable]:hover { background: #5CC5822E } .soon-film [contenteditable]:focus { outline: none; background: #5CC5823D; box-shadow: 0 0 0 2px #FFCF5C }
+.soon-film samp { font-family: Fira, sans-serif; font-weight: 400; font-size: 14.5px; font-variant-numeric: tabular-nums; color: #7F9F9D } .soon-film .moves samp { color: #FFD58A }
+.soon-film .change { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; font-size: 15px; color: var(--soft) }
+.soon-film .cloths { display: flex; margin-right: -7px } .soon-film .cloths button { padding: 7px; border-radius: 50% } .soon-film .cloths button::before { content: ""; display: block; width: 18px; height: 18px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 1.5px #EFF7F266 }
+.soon-film .cloths [aria-checked=true]::before { box-shadow: 0 0 0 2.5px #07161B, 0 0 0 4.5px #EFF7F2 }
+
+/* narrower: the film takes the whole width, the lines come under it */
+@media (max-width: 1179px) { .soon-film { grid-template: "told" "screen" "lines" / minmax(0, 1fr); gap: 28px } .soon-film ol { min-height: 0 } .soon-film .lines { max-width: 620px } }
+/* on a phone: the film as wide as the screen, the lines folded behind a button */
+@media (max-width: 719px) {
+  .soon-film .picture { margin-inline: calc(0px - var(--side)); border-radius: 0 } /* the ruler keeps the margins: a finger that starts at the edge of a phone leaves the page */
+  .soon-film .ruler span { font-size: 12.5px }
+  .soon-section summary { display: flex; align-items: center; justify-content: space-between; height: 48px; padding: 0 20px 0 16px; border-radius: 14px; background: #17414A; font-size: 17px; cursor: pointer }
+  .soon-section summary::after { content: ""; width: 8px; height: 8px; border: solid; border-width: 0 2px 2px 0; translate: 0 -2px; rotate: 45deg } .soon-section [open] summary::after { translate: 0 2px; rotate: 225deg }
+  .soon-film [open] summary { margin-bottom: 14px }
+  .soon-film ol { font-size: clamp(10.5px, 2.95vw, 14px); line-height: 26px; overflow-x: auto; overflow-y: hidden } .soon-film samp span { display: none } /* the line already says what turns and what grows */ .soon-film .change { flex-wrap: wrap } .soon-film .cloths button { padding: 11px }
+}
+
+/* the browser an agent drives, and beside it the page as the agent reads it */
+.soon-agent { margin-top: clamp(110px, 19vh, 190px); display: grid; grid-template: "told told" auto "ask ask" auto "window mind" auto "below mind" 1fr / minmax(0, 1fr) minmax(0, 456px); column-gap: clamp(32px, 3.4vw, 60px) }
+.soon-agent .told { grid-area: told } .soon-agent .told p { max-width: 46em } .soon-agent .ask { grid-area: ask } .soon-agent .window { grid-area: window } .soon-agent .below { grid-area: below } .soon-agent .mind { grid-area: mind }
+.soon-agent .ask { margin: clamp(28px, 4vh, 44px) 0 18px; font: 500 clamp(23px, 2.2vw, 34px)/1.3 News, serif; letter-spacing: -.012em; text-indent: -.42em; text-wrap: balance }
+.soon-agent .ask::before { content: "\201C" } .soon-agent .ask::after { content: "\201D" } .soon-agent .ask:lang(fr) { text-indent: -.72em } .soon-agent .ask:lang(fr)::before { content: "\AB\A0" } .soon-agent .ask:lang(fr)::after { content: "\A0\BB" }
+.soon-agent .pick { position: relative } .soon-agent .pick b { font-weight: inherit; text-decoration: underline; text-decoration-color: #5CC582; text-decoration-thickness: 2px; text-underline-offset: 6px; border-radius: 4px }
+.soon-agent .pick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font: 400 16px Fira, sans-serif } .soon-agent .pick:hover b { background: #5CC5822E } .soon-agent .pick:focus-within b { background: #5CC5823D; box-shadow: 0 0 0 2px #FFCF5C }
+
+.soon-agent .window { border-radius: 12px; overflow: hidden; background: #18191B; color: #EBEDEF; font: 400 13px/1.4 Inter, sans-serif; box-shadow: 0 0 0 1px rgb(255 255 255 / .09), 0 30px 70px -20px #0009 }
+.soon-agent .window svg { display: block; flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round }
+.soon-agent .strip { display: flex; align-items: center; gap: 10px; height: 40px; padding: 4px 8px 0; color: #AFB1B5 }
+.soon-agent .tab { flex: 0 1 210px; display: flex; align-items: center; height: 32px; padding: 0 6px 0 11px; border-radius: 10px; background: #3F4042; color: #EEEEEE; white-space: nowrap } .soon-agent .tab svg { width: 18px; margin-left: auto; color: #AFB1B5 }
+.soon-agent .tab i { width: 14px; height: 11px; margin-right: 9px; background: linear-gradient(#E8412F 33%, #2355C4 0 66%, #FFC24D 0) } /* three boxes in a pile */
+.soon-agent .bar { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 8px; background: #292A2C; border-bottom: 1px solid #3D3E41 } .soon-agent .bar > :is(svg, small) { width: 32px; padding: 0 6px; font-size: 11px; text-align: center; opacity: .7 }
+.soon-agent .bar button { width: 32px; height: 32px; padding: 6px; border-radius: 10px } .soon-agent .bar button:hover:enabled { background: #3D3E41 } .soon-agent .bar button:disabled { opacity: .35; cursor: default }
+.soon-agent .address { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 33px; margin: 0 4px; padding: 0 9px; border: 1px solid #3D3E41; border-radius: 10px; background: #1B1C1E } .soon-agent .address span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .soon-agent .address svg { width: 17px; color: #AFB1B5 }
+.soon-agent .view { position: relative; height: 500px; overflow: hidden; background: #FBE7D0 } .soon-agent iframe { display: block; width: 100%; height: 100%; border: 0 }
+
+/* what the program shows over the page: what it reads, what it is about to touch, and its pointer */
+.soon-agent .over { position: absolute; inset: 0; overflow: hidden; pointer-events: none }
+.soon-agent .read { position: absolute; border: 1.5px solid #E0457F; border-radius: 6px; opacity: 0; animation: soon-read .5s ease-out both } @keyframes soon-read { 30% { opacity: .9 } }
+.soon-agent .around { position: absolute; border: 2.5px solid #E0457F; border-radius: 11px; opacity: 0; transition: opacity .16s } .soon-agent :is(.on, .press, .good).around { opacity: 1 }
+.soon-agent .press.around { animation: soon-press .4s ease-out both } @keyframes soon-press { from { background: #F78BB699 } to { background: #F78BB600 } } .soon-agent .good.around { border-color: #0E8F55 }
+.soon-agent .pointer { position: absolute; left: 0; top: 0; width: 100%; transform: translateX(calc(100% - 66px)); transition: transform .56s cubic-bezier(.5, 0, .2, 1), opacity .2s } .soon-agent .pointer > div { transform: translateY(446px); transition: transform .56s cubic-bezier(.25, 0, .35, 1) }
+.soon-agent .pointer svg { width: 30px; height: 34px; margin: -2px 0 0 -3px; fill: #F78BB6; stroke: #2B0918; stroke-width: 2.4 } .soon-agent .pointer b { position: absolute; left: 21px; top: 27px; padding: 4px 8px; border-radius: 8px; background: #F78BB6; color: #2B0918; box-shadow: 0 0 0 1.5px #2B0918; font: 500 13px/1 Fira, sans-serif }
+.soon-agent[data-state=yours] .pointer { opacity: .4 }
+
+.soon-agent .below { margin-top: 16px } .soon-agent .hand { flex: none; height: 48px; padding: 0 22px; border-radius: 14px; background: #17414A; font-size: 17px } .soon-agent .hand:hover { background: #1F525D }
+.soon-agent:is([data-state=new], [data-state=yours]) .hand { background: #F78BB6; color: #3B0B22; font-weight: 500 } .soon-agent:is([data-state=new], [data-state=yours]) .hand:hover { background: #FFA3C6 }
+.soon-agent h3 { margin: 0 0 8px; font-size: 17px; font-weight: 500; line-height: 1.3 } .soon-agent .tree ~ h3 { margin-top: 22px } .soon-agent .mind p { margin-top: 6px; font-size: 15px; color: var(--soft) }
+.soon-agent .tree { min-height: 288px; font: 400 13px/24px JB, monospace; color: #EFF7F2 } .soon-agent .tree li { padding: 0 8px; margin: 0 -8px; border-radius: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.soon-agent .tree i { font-style: normal; color: #C4A9F5 } .soon-agent .tree em { font-style: normal; color: #7F9F9D } .soon-agent .tree u { text-decoration: none; color: #95DDB0; margin-left: 1ch } .soon-agent .tree .more { color: #7F9F9D } .soon-agent .tree .on { background: #F78BB62E }
+.soon-agent .tree span { text-decoration: underline; text-decoration-color: #5CC58299; text-underline-offset: 5px; border-radius: 4px; cursor: text } .soon-agent .tree span:hover { background: #5CC5822E } .soon-agent .tree span:focus { outline: none; background: #5CC5823D; box-shadow: 0 0 0 2px #FFCF5C }
+.soon-agent .steps { font: 400 13.5px/21px JB, monospace; color: #C3D6D3 } .soon-agent .steps li { position: relative; padding: 2px 0 2px 38px; text-indent: -14px; overflow-wrap: anywhere }
+.soon-agent .steps li::before { content: ""; position: absolute; left: 4px; top: 10px; width: 7px; height: 7px; border-radius: 50%; background: #F78BB6 } .soon-agent .steps .done::before { left: 5px; top: 5px; width: 5px; height: 10px; border-radius: 0; background: none; border: solid #5CC582; border-width: 0 2px 2px 0; rotate: 40deg } .soon-agent .steps .lost { text-decoration: line-through; color: #7F9F9D } .soon-agent .steps .lost::before { background: #FFC24D }
+
+@media (max-width: 1179px) { .soon-agent { grid-template: "told" "ask" "window" "below" "mind" / minmax(0, 1fr) } .soon-agent .mind { margin-top: 30px } .soon-agent .tree { min-height: 0 } }
+@media (max-width: 719px) {
+  .soon-agent .window { margin-inline: calc(0px - var(--side)); border-radius: 0 } .soon-agent .bar small, .soon-agent .bar small + svg { display: none } .soon-agent .view { height: 560px } .soon-agent .pointer > div { transform: translateY(508px) } .soon-agent .ask { text-indent: 0 } .soon-agent .ask:lang(fr) { text-indent: 0 }
+  .soon-section .below { flex-wrap: wrap } .soon-section .below b { min-width: 0; flex: 1 } .soon-section .below span { flex-basis: 100%; margin: 0; text-align: left }
+  .soon-agent .mind { margin-top: 18px } .soon-agent [open] summary { margin-bottom: 14px } .soon-agent summary + h3 { display: none }
+  .soon-agent .tree, .soon-agent .steps { font-size: 12.5px } .soon-agent .tree { line-height: 34px } .soon-agent .mind p { margin-top: 12px }
+}
+@media (prefers-reduced-motion: reduce) { .soon-agent .pointer, .soon-agent .pointer > div, .soon-agent .around { transition: none } }

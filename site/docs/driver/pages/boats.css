@@ -1,0 +1,23 @@
+/* The boats at the quay, their names written in signal flags. */
+*{box-sizing:border-box}
+html{height:100%}
+body{margin:0;min-height:100%;padding:24px 30px 18px;background:#E9F1EE;color:#16323C;font:400 17px/1.4 Fira,sans-serif}
+header{display:flex;align-items:baseline;justify-content:space-between}
+h1{margin:0;font:500 34px/1.05 News,serif;letter-spacing:-.022em}
+#total{margin:0;font-weight:500;font-size:19px}
+form{display:flex;align-items:center;gap:14px;margin:12px 0 10px;border-bottom:3px solid #9DB6B0}
+form:focus-within{border-color:#1F4F9C}
+input{flex:1;min-width:0;height:44px;padding:0;border:0;background:none;color:#16323C;outline:0;font:400 22px/1 Fira,sans-serif}
+input::placeholder{color:#7D938F}
+ul{margin:0;padding:0;list-style:none}
+li{display:grid;grid-template-columns:168px 1fr auto 52px;align-items:center;gap:16px;height:47px;border-bottom:1px solid #C3D3CE}
+.flags{display:flex;gap:2px}
+.flags svg{width:22px;height:22px}
+b{font-weight:500;font-size:22px;letter-spacing:-.01em}
+li span:not(.flags){color:#48646A}
+i{font-style:normal;text-align:right}
+#none{margin:26px 0;font:500 27px/1.2 News,serif}
+@media(max-width:460px){
+body{padding:14px 18px 10px;font-size:14px}h1{font-size:24px}#total{font-size:15px}form{margin:4px 0;gap:10px}input{height:34px;font-size:17px}
+li{grid-template-columns:104px 1fr auto;gap:10px;height:32px}.flags{gap:1px}.flags svg{width:14px;height:14px}b{font-size:16px}i{display:none}#none{margin:14px 0;font-size:20px}
+}

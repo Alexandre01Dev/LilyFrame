@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><title>Berth 12</title>
+<link rel="stylesheet" href="../fonts.css"><link rel="stylesheet" href="../berth.css">
+</head>
+<body>
+<div class="chart">
+  <div class="quay"></div><div class="berth"></div><h1>Berth 12</h1>
+  <div class="scale"><i style="left:25%">4</i><i style="left:50%">8</i><i style="left:75%">12 m</i></div>
+  <span class="depth" style="right:5%;top:20%">2₄</span><span class="depth" style="right:14%;bottom:14%">3₁</span>
+  <div id="hull"><svg viewBox="0 0 100 100" preserveAspectRatio="none"><path fill="#fff" stroke="#23404A" stroke-width="2" vector-effect="non-scaling-stroke" d="M1 14C20 3 58 1 76 18C88 29 96 41 99.500 50C96 59 88 71 76 82C58 99 20 97 1 86z"/></svg></div>
+</div>
+<form>
+  <label for="boat">Boat</label><input id="boat" autocomplete="off">
+  <label for="metres">Length in metres</label><input id="metres" autocomplete="off">
+  <button type="button">Book</button>
+</form>
+<p id="answer">Free tonight.</p>
+<script>
+const boat = document.querySelector('#boat'), metres = document.querySelector('#metres')
+const hull = document.querySelector('#hull'), answer = document.querySelector('#answer'), most = '12'
+
+metres.addEventListener('input', () => { hull.style.width = Math.min(16, Number(metres.value)) * 5.8125 + '%' })
+
+document.querySelector('button').addEventListener('click', () => {
+  const long = metres.value > most
+  answer.textContent = long ? most + ' metres at most.' : boat.value + ' has berth 12.'
+  answer.className = long ? 'refused' : ''
+})
+</script>
+</body>
+</html>

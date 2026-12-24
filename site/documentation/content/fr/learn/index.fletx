@@ -1,0 +1,31 @@
+// from: 3d5d6072
+include std.dom;
+import site.{Page, Lead, Window, Aside, Install, Lessons};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Au fil de ces leçons, vous faites un petit carnet. Vous l’écrivez en Froglet, avec les balises du HTML et
+            votre propre CSS. Il a sa fenêtre à lui, et il ouvre et enregistre de vrais fichiers.
+        </Lead>
+        <Window id="learn/01-window"/>
+        <Aside>Ici, c’est votre navigateur qui dessine la page. Dans LilyFrame, elle s’ouvre dans sa propre fenêtre.</Aside>
+        <p>
+            Voilà le carnet après la première leçon. En avançant, il reçoit une icône, des boutons et un menu.
+        </p>
+
+        <h2>Ce qu’il vous faut</h2>
+        <p>
+            Un peu de HTML et de CSS, un éditeur de texte et un terminal. Froglet s’explique au fur et à mesure. Un
+            second onglet montre la même fenêtre, faite en HTML et en JavaScript.
+        </p>
+        <Install/>
+        <p>
+            Vous pouvez quand même lire les leçons, et changer leur code : la fenêtre à côté suit.
+        </p>
+
+        <h2>Les leçons</h2>
+        <p>Chacune prend cinq à huit minutes et répond à une question. Elles se suivent.</p>
+        <Lessons/>
+    </Page>;
+}
