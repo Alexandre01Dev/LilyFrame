@@ -22864,6 +22864,52 @@ fn a_fill_past_its_budget_leaves_what_is_left_in_its_column() {
     assert_eq!(lay_out(Some(3)), [(0.0, 0.0), (0.0, 40.0), (100.0, 0.0), (100.0, 40.0), (100.0, 80.0)]);
 }
 
+/// Floats beside one another, all a box holds, are broken in the columns side by side, each from where their band
+/// starts, as Chromium 152 breaks them (probed 2026-12-24, the cases below; WPT CSS2 `floats-clear-multicol-000`,
+/// `-002`, `-003`): in three columns 100 wide, 100 high, no gap, filled in turn, a box of no height around a float 15
+/// wide and 250 high on the left and one on the right: each in the three columns (215 x 100), the box where its last
+/// fragment is, at the third one's top, a block 3 high that clears them 50 down the third; after a block 10 high,
+/// floats 240 high: the same; a block 30 high that does not clear them goes on from the box's end, at the first
+/// column's top. Rects from the columns' origin: the box's, the floats', the block's after them.
+#[test]
+fn floats_beside_one_another_all_a_box_holds_are_broken_in_the_columns() {
+    use crate::flex::{Clear, Float, Multicol, multicol_flags};
+    let lay_out = |above: f64, clear: bool| {
+        let (mut page, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 100.0);
+        container.layout.column_gap = Length::Points(0.0);
+        container.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let float = |side: Float| {
+            let mut float = static_block(15.0, 250.0 - above);
+            float.layout.float = side;
+            float
+        };
+        let mut after = column_block(Some(if clear { 3.0 } else { 30.0 }));
+        if clear {
+            after.layout.clear = Clear::Both;
+        }
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        if above > 0.0 {
+            operations.push(insert(Some(1), column_block(Some(above))));
+        }
+        let at = operations.len();
+        operations.extend([
+            insert(Some(1), column_block(None)),
+            insert(Some(at), float(Float::Left)),
+            insert(Some(at), float(Float::Right)),
+            insert(Some(1), after),
+        ]);
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[at..].to_vec()
+    };
+    let floats = [(200.0, 0.0, 100.0, 0.0), (0.0, 0.0, 215.0, 100.0), (85.0, 0.0, 215.0, 100.0)];
+    assert_eq!(lay_out(0.0, true), [&floats[..], &[(200.0, 50.0, 100.0, 3.0)]].concat(), "a block that clears them");
+    assert_eq!(lay_out(10.0, true), [&floats[..], &[(200.0, 50.0, 100.0, 3.0)]].concat(), "after a block 10 high");
+    assert_eq!(lay_out(0.0, false), [&floats[..], &[(0.0, 0.0, 100.0, 30.0)]].concat(), "a block that does not clear them");
+}
+
 /// A float kept whole fits in a column only with its block-end margin, which Blink 158 does not truncate at a break as a
 /// block's (WPT css-break `float-013`): in two columns 50 wide and 200 high, a float 100 high that avoids breaks, with
 /// a margin of 1 below it, after a block 100 high goes to the second column's top; without the margin it stays.

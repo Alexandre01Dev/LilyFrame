@@ -955,6 +955,15 @@ impl Filling<'_, '_> {
             at.top = known;
             let up = known + self.items[target].clone_head - from;
             at.shift = if floats { at.shift.max(up) } else { up };
+            // (Below floats that go on in the columns after it, in the one that clearance reaches: WPT CSS2
+            // `floats-clear-multicol-002`, a box that clears floats 250 high in columns 100 high is 50 down the third.)
+            while floats && self.height > 0.0 && from + at.shift - at.top >= self.height - 1e-9 {
+                let Some((next, _)) = self.known_top(at.column + 1) else {
+                    break;
+                };
+                (at.column, at.top) = (at.column + 1, next);
+                at.shift = at.shift.max(next + self.items[target].clone_head - from);
+            }
         } else {
             // (Below the block-start border and padding of the `clone` boxes the break is inside.)
             at.top = from + at.shift - self.items[target].clone_head;
@@ -4609,6 +4618,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut loose = matches!(style.display, Display::Table | Display::TableRow);
         // (Inline absolute boxes an ancestor lays out, `inline_placeholder`: on the lines, which they move with.)
         let mut on_lines = 0usize;
+        // Floats beside another box in their band (`float_stands_alone`), and its children that are no floats.
+        let (mut beside, mut others) = (0usize, 0usize);
         for &index in &self.ws.record_children[children.clone()] {
             let child = &self.ws.records[index as usize];
             if self.placeholder(child) {
@@ -4628,14 +4639,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             // A float in a block, alone in its band: a piece as a block child (`float_stands_alone`).
             let float = self.floating(child.node);
-            if child.flags & PENDING != 0
-                || !self.in_flow(child.node)
-                || float
-                    && (parallel.is_some()
-                        || !self.float_stands_alone(index, self.ws.record_children[children.clone()].iter().copied(), &mut budget))
-            {
+            if child.flags & PENDING != 0 || !self.in_flow(child.node) || float && parallel.is_some() {
                 return Fragmentation::Whole;
             }
+            if float && !self.float_stands_alone(index, self.ws.record_children[children.clone()].iter().copied(), &mut budget) {
+                beside += 1;
+                continue;
+            }
+            others += usize::from(!float);
             // A table's columns run along all its rows (`Pass::columns_along`). (Its header and footer groups are repeated
             // in each of its fragments when they avoid breaks: `repeat_costs`.)
             if matches!(self.own_style(child.node).display, Display::TableColumn | Display::TableColumnGroup) {
@@ -4646,6 +4657,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             loose &= !self.is_table_part(child) && self.own_style(child.node).display != Display::TableCaption;
             inline += usize::from(self.inline_level(child.node));
+        }
+        // Floats beside one another, all a block holds: broken side by side, each from where its band starts, as a
+        // row's items are (`ParallelSet`; Chromium 152: two floats 250 high, left and right, in a box of no height,
+        // each in three columns 100 high; WPT CSS2 `floats-clear-multicol-000`). Beside anything else, kept whole.
+        if beside > 0 {
+            return if others == 0 && inline == 0 && hidden == 0 && on_lines == 0 { Fragmentation::Parallel(false) } else { Fragmentation::Whole };
         }
         // (What an anonymous cell alone in its row or its table holds, whose children are that box's: as a block's.)
         if let Some(lines) = parallel
@@ -8219,8 +8236,10 @@ impl Parallels {
             }
         }
         items[first].flags |= before;
+        // (Floats' set, all a block holds: its end is theirs, below which what clears them goes on: `IN_FLOAT`.)
+        let floats = if items[first..].iter().all(|item| item.flags & IN_FLOAT != 0) { IN_FLOAT } else { 0 };
         items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-        items.push(ColumnItem { tail: false, ..ColumnItem::tail(end, 0.0, 0.0, after) });
+        items.push(ColumnItem { tail: false, flags: (after & AFTER) | floats, ..ColumnItem::tail(end, 0.0, 0.0, after) });
         let (join, inner) = (items.len() - 1, self.sets.len() - set - 1);
         let (Ok(join), Ok(inner)) = (u32::try_from(join), u32::try_from(inner)) else {
             return Err(FlexError::AllocationFailed);
