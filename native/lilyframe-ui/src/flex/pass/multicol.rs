@@ -4318,10 +4318,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// of a box with `overflow: hidden` or of a `flow-root`).
     /// Not a spanner itself (the short check of the nested spanners, R3: a spanner in one was laid out 300 wide in a
     /// content box 290 wide); what is on a line carries none either (`inline_run` lays it out with no width for
-    /// spanners: one in a block in an inline box was 300 wide in a box 92 wide).
+    /// spanners: one in a block in an inline box was 300 wide in a box 92 wide). None is let out of the containing block of the
+    /// fixed boxes in it (Chromium 152, probed: a transformation, a translation too, `will-change: transform`, `perspective`,
+    /// `filter` and `contain: paint` hold it, `opacity` and `overflow: clip` do not; WPT css-multicol
+    /// `remove-transform-descendant-becomes-spanner`).
     pub(super) fn carries_spanners(&self, node: u32, style: &Style) -> bool {
         style.float == Float::None
             && !style.position.out_of_flow()
+            && !self.contains_fixed(node)
             && !self.spanner(node)
             && self.splits_by_style(node, style, false, false)
     }

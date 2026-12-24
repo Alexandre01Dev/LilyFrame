@@ -19909,6 +19909,35 @@ fn spanners_split_the_columns_into_rows_as_edge_does() {
     }
 }
 
+/// A box with a transformation, a translation too, holds the spanners in it, which are then blocks of its columns; it lets them out
+/// again without one (Chromium 152: a block 100 high in two columns is 50 high in them, as a spanner 100).
+#[test]
+fn a_transformed_box_lets_no_spanner_out() {
+    use crate::flex::{Multicol, multicol_flags};
+    use crate::retained::Transform;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(110.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(10.0);
+    container.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let mut plain = static_block(0.0, 0.0);
+    (plain.layout.width, plain.layout.height) = (Length::Auto, Length::Auto);
+    let mut spanner = static_block(0.0, 100.0);
+    spanner.layout.width = Length::Auto;
+    spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), container), insert(Some(1), plain.clone()), insert(Some(2), spanner)], "");
+    let found = |document: &UiDocument| (rects_of(document, &ids[1..2])[0].3, rects_of(document, &ids[3..])[0]);
+    assert_eq!(found(&document), (100.0, (0.0, 0.0, 110.0, 100.0)));
+    let moved = Transform { e: 3.0, f: 4.0, ..Transform::IDENTITY };
+    let larger = Transform { a: 2.0, d: 2.0, ..Transform::IDENTITY };
+    for (transform, height) in [(Some(moved), 50.0), (Some(larger), 50.0), (None, 100.0)] {
+        apply(&mut document, &[patch(ids[2], fields::POSITION, Style { transform, ..plain.clone() })], "");
+        assert_eq!(found(&document), (height, (0.0, 0.0, 110.0, height)), "{transform:?}");
+    }
+}
+
 /// With spanners, each row of columns draws its own rules, as tall as the row (Edge 158 paints no rule beside a
 /// spanner): the first case above with a rule 2 wide gives two rules 40 high at the top and two 20 high at 90.
 #[test]

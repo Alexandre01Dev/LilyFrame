@@ -2623,10 +2623,11 @@ impl UiDocument {
                             drawn_on_a_plane(&old, depth) != drawn_on_a_plane(&style, depth)
                         })
                         // A static box's absolute descendants are placed from it once it has a transformation (CSS
-                        // Transforms 1 §2), and no more once it has none.
+                        // Transforms 1 §2), and no more once it has none; it holds the spanners in it while it has one.
                         || (transformed(&old) != transformed(&style)
-                            && style.layout.position == flex::Position::Static
-                            && self.slots[slot as usize].node.is_some_and(|node| node.absolute_inside))
+                            && (self.multicols > 0
+                                || style.layout.position == flex::Position::Static
+                                    && self.slots[slot as usize].node.is_some_and(|node| node.absolute_inside)))
                         // An anchor is where its transformation and those around it draw it (`flex::pass::anchor`).
                         || (old.transform != style.transform && self.holds_anchor(slot))
                     {

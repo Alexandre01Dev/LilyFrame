@@ -1324,6 +1324,9 @@ lets no spanner through, as Edge 158 (probed on 2026-11-25, three columns 92 wid
 - a spanner first in a block 5 down, its own top margin 4: at 9;
 - a block with a top border of 4 and a bottom padding of 6, a spanner last in it: the padding alone in the second row,
   6 high, before what follows.
+A box that holds fixed boxes lets none through either (`transform`, a translation too, `will-change: transform`, `perspective`,
+`filter`, `contain: paint`): it is broken there as another block. `position: relative`, `overflow: clip` and `opacity` let it
+through (Chromium 152, probed on 2026-12-24; WPT css-multicol `multicol-span-all-017`).
 
 The layout keeps every piece of a container in one list, cut into rows at its spanners (`share_columns`): each row is
 balanced on its own, then every box is placed once (`place_pieces`), as the union of its fragments over all the rows it
