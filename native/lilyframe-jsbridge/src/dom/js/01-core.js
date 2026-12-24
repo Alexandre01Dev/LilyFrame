@@ -542,7 +542,13 @@
     else wrappers.set(id, object);
     return object;
   }
-  if (!shared.realms) shared.realms = new Map(); // document id -> that realm's wrapper maker
+  if (!shared.realms) {
+    const realms = shared.realms = new Map(); // document id -> that realm's wrapper maker
+    // The same asked with functions no page may have replaced, for a realm that starts (04-document.js). They are those of
+    // the realm that made the Map: with another realm's, QuickJS finds nothing (each of its contexts hashes its own way).
+    const get = Map.prototype.get, apply = Reflect.apply;
+    shared.makerOf = (doc) => apply(get, realms, [doc]);
+  }
   // (`inert`: the document of a template's contents that `id` is or is in, of one of this realm's.)
   const makeWrapper = (id, inert = 0) => {
     if (inert && !documents.has(inert)) inertDocumentMet(inert);
@@ -809,9 +815,11 @@
       const k = N.kind(id);
       value = value === null || value === undefined ? '' : String(value);
       if (k === 1 || k === 11) {
+        focusTakenOut(id, true);
         const removed = childIds(id);
         const wasConnected = removed.length > 0 && isConnected(id);
         if (rangesLive() || liveIterators.size) for (const c of removed) { if (rangesLive()) rangesRemoving(c, id); if (liveIterators.size) iteratorsRemoving(c); }
+        focusDropped(id, true);
         for (const c of removed) beforeRemove(c);
         const text = N.setTextContent(id, value);
         if (wasConnected) for (const c of removed) for (const d of inclusiveDescendantsShadowIncluding(c)) disconnectedSteps(d);
@@ -912,7 +920,8 @@
     removeChild(child) {
       requireNode(child, 'removeChild');
       const c = idOf(child);
-      if (N.parent(c) !== this[ID]) throw fail('NotFoundError', 'The node to be removed is not a child of this node.');
+      // (Asked again when what had the focus in it was told that it loses it: the page's handlers may have moved it.)
+      if (N.parent(c) !== this[ID] || (focusTakenOut(c) && N.parent(c) !== this[ID])) throw fail('NotFoundError', 'The node to be removed is not a child of this node.');
       removeNode(c);
       return child;
     }
@@ -1057,10 +1066,23 @@
     }
     return false;
   }
+  // What goes elsewhere leaves its parent first: true when the page heard that the focus in it is lost. Its handlers may have
+  // had it leave themselves: refused then, as in Blink, whose RemoveChild does it.
+  function leaveFirst(node) {
+    const from = N.parent(node);
+    if (!focusTakenOut(node)) return false;
+    if (N.parent(node) !== from) throw fail('NotFoundError', 'The node to be removed is no longer a child of this node.');
+    return true;
+  }
   function preInsert(node, parent, child) {
     ensurePreInsertionValidity(node, parent, child);
     let reference = child;
     if (reference === node) reference = N.next(node);
+    // (What had the focus in it was told: taken out, then all asked again of the tree the page's handlers left, as Blink.)
+    if (leaveFirst(node)) {
+      if (N.parent(node)) removeNode(node, false);
+      ensurePreInsertionValidity(node, parent, reference);
+    }
     insertNode(node, parent, reference, false);
     return node;
   }
@@ -1112,7 +1134,11 @@
     if (liveIterators.size) iteratorsRemoving(node);
     const wasConnected = isConnected(node);
     beforeRemove(node);
-    if (!suppress) queueChildList(parent, [], [node], previous, next);
+    // (Suppressed, its caller asked it for all it takes out.)
+    if (!suppress) {
+      focusDropped(node);
+      queueChildList(parent, [], [node], previous, next);
+    }
     N.remove(node);
     if (wasConnected) for (const d of inclusiveDescendantsShadowIncluding(node)) disconnectedSteps(d);
     childrenChanged(parent);
@@ -1145,22 +1171,33 @@
           throw fail('HierarchyRequestError', 'A document can have only one doctype, before its element.');
       }
     }
+    if (focusTakenOut(child) && N.parent(child) !== parent) throw fail('NotFoundError', 'The node to be replaced is not a child of this node.');
     let reference = N.next(child);
     if (reference === node) reference = N.next(node);
     const previous = N.prev(child);
     const nodes = N.kind(node) === 11 ? childIds(node) : [node];
+    const told = leaveFirst(node);
     if (N.parent(node)) removeNode(node, false);
     const removed = [];
-    if (N.parent(child)) {
+    if (N.parent(child) === parent) {
       removed.push(child);
+      focusDropped(child);
       removeNode(child, true);
     }
+    if (told) ensurePreInsertionValidity(node, parent, reference);
     insertNode(node, parent, reference, true);
     queueChildList(parent, nodes, removed, previous, reference);
     return child;
   }
   // Replace all children of `parent` with `node` (null: none); its records as one.
   function replaceAll(node, parent) {
+    const left = focusTakenOut(parent, true), moved = node !== 0 && leaveFirst(node);
+    if (node && (left || moved)) {
+      if (N.parent(node)) removeNode(node, false);
+      if (N.kind(parent) === 9) ensureDocumentReplacement(node);
+      else ensurePreInsertionValidity(node, parent, 0);
+    }
+    focusDropped(parent, true);
     const removed = childIds(parent);
     const added = node === 0 ? [] : N.kind(node) === 11 ? childIds(node) : [node];
     for (const c of removed) removeNode(c, true);
@@ -1175,7 +1212,7 @@
     if (old === doc) return;
     const brings = N.adopt(id, doc);
     rangesAdopted(old);
-    if (brings & (BRINGS_IMG | BRINGS_PICTURE)) picturesBrought(id, brings);
+    if (brings & (BRINGS_IMG | BRINGS_PICTURE)) picturesBrought(id, brings, old);
     if (brings & BRINGS_MEDIA) mediaBrought(id);
     // (Rows cloned from a template come here by the thousand: their nodes are gone through only when one may have
     // something of its own to see to.)
@@ -1186,7 +1223,7 @@
       const sr = shadowOf.get(d);
       if (sr) {
         const inside = N.adopt(sr, doc);
-        picturesBrought(sr, inside);
+        picturesBrought(sr, inside, old);
         if (inside & BRINGS_MEDIA) mediaBrought(sr);
       }
       adoptedSteps(d, old, doc);
@@ -1197,7 +1234,7 @@
     const copy = N.clone(id, deep ? 1 : 0, owner);
     if (k === 9) {
       const d = documents.get(id) || { kind: 'html', type: 'text/html', url: 'about:blank' };
-      documents.set(copy, { ...d, base: documentBaseURL(id) });
+      documents.set(copy, { ...d, base: undefined });
       N.setHtmlDocument(copy, d.kind !== 'xml');
       N.setQuirks(copy, N.quirks(id));
     }
@@ -1247,6 +1284,10 @@
   let childrenChanged = () => {};
   let characterDataChanged = () => {};
   let beforeRemove = () => {};
+  // What has the focus leaves with `node`, or with what `node` holds (`within`): it loses it first, still in its place,
+  // and hears of it (true: the page's handlers ran, what was found before them is to be found again); or it lost it, unheard.
+  let focusTakenOut = (_node, _within) => false;
+  let focusDropped = (_node, _within) => {};
   let afterRemove = () => {};
   const liveRanges = new Set();
   // Whether any realm over these nodes (an iframe's and its parent's) has live ranges: a change made by any realm's code

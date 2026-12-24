@@ -14,10 +14,10 @@ fn shape(dom: &Dom, e: ElementId) -> String {
     if element.is_text() {
         return format!("'{}'", element.text.as_deref().unwrap_or(""));
     }
-    if element.children.is_empty() {
+    let children: Vec<String> = element.held().map(|c| shape(dom, c)).collect();
+    if children.is_empty() {
         return element.tag.clone();
     }
-    let children: Vec<String> = element.children.iter().map(|&c| shape(dom, c)).collect();
     format!("{}({})", element.tag, children.join(" "))
 }
 
@@ -26,7 +26,7 @@ fn table(dom: &Dom) -> ElementId {
     dom.find(DOCUMENT, "table").expect("a table")
 }
 
-/// A page, and its first table's tree. The same lines as the C# HtmlColumnGroupTests.Cases.
+/// A page, and its first table's tree, or its body's: each is Chromium 152.0.7977.30's (DOMParser).
 const CASES: &[(&str, &str)] = &[
     // A row or a cell ends the group: the row gets its implied tbody, the cell its implied tbody and tr.
     ("<table><colgroup><col><tr><td>", "table(colgroup(col) tbody(tr(td)))"),
@@ -51,15 +51,15 @@ const CASES: &[(&str, &str)] = &[
     // A column after rows ends the row and its group, and gets a group of its own; the next row a new tbody.
     ("<table><tr><td>a<col><tr><td>b", "table(tbody(tr(td('a'))) colgroup(col) tbody(tr(td('b'))))"),
     ("<table><tbody><tr><td>a</td></tr></tbody><col><col><tr><td>b", "table(tbody(tr(td('a'))) colgroup(col col) tbody(tr(td('b'))))"),
-    // White space stays in the group; other text ends it, the white space before it staying (the text is then the
-    // table's: this parser does not move it before the table as HTML's foster parenting does).
+    // White space stays in the group; other text ends it, the white space before it staying, and goes before the table
+    // (HTML's foster parenting).
     ("<table> <col> <col> <tr> <td>x</td> </tr> </table>", "table(' ' colgroup(col ' ' col ' ') tbody(tr(' ' td('x') ' ') ' '))"),
     ("<table><colgroup> <col> </colgroup> <tr><td>", "table(colgroup(' ' col ' ') ' ' tbody(tr(td)))"),
-    ("<table><colgroup> <col> x <tr><td>", "table(colgroup(' ' col ' ') 'x ' tbody(tr(td)))"),
-    ("<table><col>x<col>", "table(colgroup(col) 'x' colgroup(col))"),
-    // A comment stays in it (and is not kept), any other element ends it.
+    ("<table><colgroup> <col> x <tr><td>", "body('x ' table(colgroup(' ' col ' ') tbody(tr(td))))"),
+    ("<table><col>x<col>", "body('x' table(colgroup(col) colgroup(col)))"),
+    // A comment stays in it (beside the tree), any other element ends it.
     ("<table><colgroup><col><!-- c --><col><tr>", "table(colgroup(col col) tbody(tr))"),
-    ("<table><colgroup><col><div>x</div><col>", "table(colgroup(col) div('x') colgroup(col))"),
+    ("<table><colgroup><col><div>x</div><col>", "body(div('x') table(colgroup(col) colgroup(col)))"),
     ("<table><col><style>td { color: red }</style><col>", "table(colgroup(col) style colgroup(col))"),
     // End tags: its own closes it, </col> is ignored, any other ends it.
     ("<table><colgroup><col></col><col></colgroup><col>", "table(colgroup(col col) colgroup(col))"),
@@ -77,12 +77,13 @@ const CASES: &[(&str, &str)] = &[
 fn a_column_group_holds_columns_only_and_anything_else_ends_it() {
     for &(html, tree) in CASES {
         let dom = parse(html, false);
-        assert_eq!(shape(&dom, table(&dom)), tree, "{html}");
+        let of = if tree.starts_with("body") { dom.find(DOCUMENT, "body").unwrap() } else { table(&dom) };
+        assert_eq!(shape(&dom, of), tree, "{html}");
         // Whatever the page: a column group's elements are columns (or templates), a row is in a row group, a cell in
         // a row.
         let mut stack = vec![DOCUMENT];
         while let Some(e) = stack.pop() {
-            stack.extend(dom[e].children.iter().rev());
+            stack.extend(dom[e].held());
             let Some(parent) = dom[e].parent else { continue };
             let (tag, inside) = (dom[e].tag.as_str(), dom[parent].tag.as_str());
             if inside == "colgroup" && !dom[e].is_text() {
@@ -125,14 +126,15 @@ fn the_row_after_a_column_is_implied_its_tbody_element_by_element() {
 
 #[test]
 fn only_htmls_white_space_stays_in_a_column_group() {
-    // Tab, line feed, form feed, carriage return and space are HTML's white space: they stay.
+    // Tab, line feed, form feed and space are HTML's white space: they stay (a carriage return is read as a line feed).
     let dom = parse("<table><colgroup>\t\n\u{c}\r <col>", false);
     let colgroup = dom.find(DOCUMENT, "colgroup").unwrap();
-    assert_eq!(shape(&dom, table(&dom)), "table(colgroup('\t\n\u{c}\r ' col))");
-    assert_eq!(dom[dom[colgroup].children[0]].text.as_deref(), Some("\t\n\u{c}\r "));
+    assert_eq!(shape(&dom, table(&dom)), "table(colgroup('\t\n\u{c}\n ' col))");
+    assert_eq!(dom[dom[colgroup].children[0]].text.as_deref(), Some("\t\n\u{c}\n "));
     // A no-break space is text like any other, written as a character reference or not: it ends the group.
     for nbsp in ["&nbsp;", "\u{a0}"] {
         let dom = parse(&format!("<table><colgroup> {nbsp}<col>"), false);
-        assert_eq!(shape(&dom, table(&dom)), "table(colgroup(' ') '\u{a0}' colgroup(col))", "{nbsp}");
+        let body = dom.find(DOCUMENT, "body").unwrap();
+        assert_eq!(shape(&dom, body), "body('\u{a0}' table(colgroup(' ') colgroup(col)))", "{nbsp}");
     }
 }

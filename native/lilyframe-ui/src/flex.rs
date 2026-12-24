@@ -11,6 +11,7 @@
 
 pub(crate) mod pass;
 mod style;
+pub(crate) use style::{in_units, of_units};
 
 pub use style::{
     Align, AlignContent, Bound, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
@@ -24,7 +25,7 @@ pub use style::{BaselineEdge, BaselineSource, InitialLetter, InlineBaseline, Siz
 pub use style::{ClipMarginEdge, ColumnWrap, Multicol, OverflowClipMargin, ScrollbarGutter, column_rule, multicol_flags};
 pub(crate) use style::LAYOUT_UNIT_MAX;
 pub use pass::anchor::{
-    AnchorRecordError, AnchorRule, Anchoring, FLIP_BLOCK, FLIP_INLINE, MAX_ANCHOR_FALLBACKS, MAX_ANCHOR_NAMES,
+    AnchorFormula, AnchorRecordError, AnchorRule, AnchorTerm, AnchorTry, AnchorZone, Anchoring, FLIP_BLOCK, FLIP_INLINE, MAX_ANCHOR_FALLBACKS, MAX_ANCHOR_NAMES,
     MAX_ANCHOR_RULES,
 };
 
@@ -138,6 +139,16 @@ pub trait ContentMeasurer {
         None
     }
 
+    /// `strut`, its text `fit` times as large (`text-fit`).
+    fn fitted_strut(&self, _node: NodeId, _fit: f64) -> Option<Strut> {
+        None
+    }
+
+    /// Whether a box's own style keeps its lines whole (`inline::Source::unwrapped`).
+    fn unwrapped(&self, _node: NodeId) -> bool {
+        false
+    }
+
     /// How wide the ellipsis of a block container's last clamped line is, in its own font.
     fn ellipsis(&self, _node: NodeId) -> f64 {
         0.0
@@ -185,6 +196,8 @@ pub struct Strut {
     pub bidi: crate::text::UnicodeBidi,
     /// Its lines take nothing of it where they hold none of its text (`TextStyle::hollow`).
     pub hollow: bool,
+    /// `text-fit`: how its lines are scaled.
+    pub fit: crate::text::TextFit,
     /// `text-orientation: sideways`: a vertical container's baseline is the alphabetic one, not the central one.
     pub sideways: bool,
 }
@@ -208,6 +221,10 @@ struct TreeNode {
     unbreakable: bool,
     /// Its anchor record (`FlexTree::set_anchoring`).
     anchoring: Option<Anchoring>,
+    /// Where its transformation draws it, at the size it is laid out at (`FlexTree::set_drawing`).
+    drawing: Option<Box<pass::anchor::Drawing>>,
+    /// How far it has scrolled what is in it (`FlexTree::set_scrolled`).
+    scrolled: (f64, f64),
 }
 
 /// The input tree: styles, children in document order, and which leaves have measured content.
@@ -238,6 +255,8 @@ impl FlexTree {
                 multicol: None,
                 unbreakable: false,
                 anchoring: None,
+                drawing: None,
+                scrolled: (0.0, 0.0),
             }],
             anchors: false,
         }
@@ -297,6 +316,18 @@ impl FlexTree {
             .ok_or(FlexError::InvalidTree)?;
         node.anchoring = Some(anchoring);
         self.anchors = true;
+        Ok(())
+    }
+
+    /// Give a node the drawing of its transformation at the size it is laid out at, for the anchors in it.
+    pub(crate) fn set_drawing(&mut self, node: NodeId, drawing: pass::anchor::Drawing) -> Result<(), FlexError> {
+        self.nodes.get_mut(node.index()).ok_or(FlexError::InvalidTree)?.drawing = Some(Box::new(drawing));
+        Ok(())
+    }
+
+    /// Scroll what is in a node, for the anchors in it.
+    pub(crate) fn set_scrolled(&mut self, node: NodeId, by: (f64, f64)) -> Result<(), FlexError> {
+        self.nodes.get_mut(node.index()).ok_or(FlexError::InvalidTree)?.scrolled = by;
         Ok(())
     }
 
@@ -393,6 +424,8 @@ impl FlexTree {
             multicol: None,
             unbreakable: false,
             anchoring: None,
+            drawing: None,
+            scrolled: (0.0, 0.0),
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
             self.nodes[last].next_sibling = Some(id);
@@ -504,6 +537,14 @@ impl pass::LayoutSource for FlexTree {
 
     fn anchoring(&self, node: u32) -> Option<&Anchoring> {
         self.nodes[node as usize].anchoring.as_ref()
+    }
+
+    fn drawing(&self, node: u32, _width: f64, _height: f64) -> Option<pass::anchor::Drawing> {
+        self.nodes[node as usize].drawing.as_deref().copied()
+    }
+
+    fn scrolled(&self, node: u32) -> (f64, f64) {
+        self.nodes[node as usize].scrolled
     }
 
     fn writing_modes(&self) -> bool {

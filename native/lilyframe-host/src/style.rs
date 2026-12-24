@@ -370,6 +370,11 @@ impl Style {
         self.u32_at(784) & 3 != 0
     }
 
+    /// Whether it is painted from a whole device pixel, with all that is in it (`LF_UI_CONTAIN_SETTLES`).
+    pub fn settles(&self) -> bool {
+        self.u32_at(784) & crate::core::CONTAIN_SETTLES != 0
+    }
+
     /// Whether the node is for its block's first line only (`LF_UI_CONTAIN_FIRST_LINE`): no box of its own.
     pub fn first_line(&self) -> bool {
         self.display() == DISPLAY_NONE && self.u32_at(784) & crate::core::CONTAIN_FIRST_LINE != 0
@@ -412,9 +417,10 @@ impl Style {
     pub fn word_spacing(&self) -> f64 {
         self.f64_at(920)
     }
-    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent).
+    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent), nor white space.
     pub fn clear_text_indent(&mut self) {
         self.set_length(904, Length::Auto);
+        self.set_u32(568, 0);
     }
     /// `overflow-x` (`LF_UI_OVERFLOW_*`): the word's low byte (document ABI 48: its bits 8 to 11 are `overflow-y`).
     pub fn overflow(&self) -> u32 {
@@ -427,9 +433,18 @@ impl Style {
             y => y - 1,
         }
     }
+    /// How many gutters a scroll container always keeps beside its content (`scrollbar-gutter`: the overflow word's bits 12,
+    /// `stable`, and 13, `both-edges`).
+    pub fn kept_gutters(&self) -> u32 {
+        (self.u32_at(32) >> 12 & 1) + (self.u32_at(32) >> 13 & 1)
+    }
     /// Whether either axis is not visible: the box clips (and may scroll).
     pub fn clips(&self) -> bool {
         self.overflow() != OVERFLOW_VISIBLE || self.overflow_y() != OVERFLOW_VISIBLE
+    }
+    /// Whether it is a scroll container: hidden, auto or scroll on an axis (CSS Overflow 3 §3.1; `clip` makes none).
+    pub fn scroll_container(&self) -> bool {
+        [self.overflow(), self.overflow_y()].iter().any(|&axis| !matches!(axis, OVERFLOW_VISIBLE | OVERFLOW_CLIP))
     }
     /// Whether the reader scrolls it on either axis (auto or scroll).
     pub fn user_scrolls(&self) -> bool {
@@ -462,6 +477,10 @@ impl Style {
     pub fn text_direction_rtl(&self) -> bool {
         self.u32_at(636) == 1
     }
+    /// Where an inline box is on its line (`LF_UI_VERTICAL_ALIGN_*`, 0 on the baseline).
+    pub fn vertical_align(&self) -> u32 {
+        self.u32_at(588)
+    }
     /// Its writing mode (`LF_UI_WRITING_MODE_*`, 0 where its lines are horizontal).
     pub fn writing_mode(&self) -> u32 {
         self.u32_at(core::mem::offset_of!(lilyframe_compiler::ui::UiStyle, writing_mode))
@@ -472,6 +491,11 @@ impl Style {
         use lilyframe_compiler::ui::UiWritingMode;
         let (vertical, reversed) = self.line_axis();
         (vertical, reversed, [UiWritingMode::VerticalRl, UiWritingMode::SidewaysRl].contains(&UiWritingMode(self.writing_mode())))
+    }
+    /// Whether its vertical scrollbar is on its left: its lines run right to left across the page (the core's
+    /// `Style::bar_on_left`).
+    pub fn bar_on_left(&self) -> bool {
+        self.line_axis() == (false, true)
     }
     /// Where its lines run (CSS Writing Modes 4 §2.1): whether down or up the page, and whether they start at the end of
     /// that axis (the right, or the bottom).

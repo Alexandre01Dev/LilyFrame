@@ -61,6 +61,10 @@ pub struct RestylePass {
     pub(super) first_line: FirstLine,
     /// A number the pass would show may be wrong (counters not known, or left stale before): the page is compiled again.
     pub(super) counters_unknown: bool,
+    /// The html element's or the body's own overflow, or background colour, is another (`patch_one`): the viewport's is
+    /// taken again (`take_viewport_again`).
+    pub(super) viewport_overflow: bool,
+    pub(super) canvas_colour: bool,
 }
 
 /// What an element's build is to find where its first line starts, in the children built for it: nothing, a place for a
@@ -420,10 +424,11 @@ impl Compilation {
     /// styled again, its rules' `resolution` and its images' srcsets and `image-set()`s answered for this one; returns
     /// how many nodes changed.
     fn set_pixel_ratio(&mut self, ratio: f64, patched: &mut HashSet<NodeId>) -> usize {
-        let asked = self.cascade.ratio_asked().is_some();
-        if !self.cascade.set_ratio(ratio) || !asked {
+        // (Whatever its rules ask: any line is of the screen's pixels, `line_width`, a field's width, a list's marker.)
+        if !self.cascade.set_ratio(ratio) {
             return 0;
         }
+        let _measured = crate::device::Measured::at(ratio);
         let all: HashSet<ElementId> = self.node_of.keys().collect();
         if all.is_empty() { 0 } else { self.rebuild(all, patched) }
     }
@@ -634,6 +639,7 @@ impl Compilation {
                 count += self.patch(old, fresh, patched);
             }
         }
+        count += self.take_viewport_again(patched);
         let pass = self.pass.take().unwrap();
         let adopted = !pass.inserted.is_empty();
         if adopted || !pass.removed.is_empty() {
@@ -673,7 +679,19 @@ impl Compilation {
             pass.first_line = FirstLine::No;
         }
         self.said = self.node_of.get(&element).map_or(super::Said::Nothing, super::Said::Before);
-        Some(self.build(element, &parent, is_root, hidden, &mut Vec::new()))
+        Some(self.build_alone(element, &parent, is_root, hidden))
+    }
+
+    /// The first <summary> of a <details> is now another thing to it: what else the <details> holds goes in a block of its
+    /// own, or out of it (`details_content`), so all of that is built again with the <details>.
+    pub(super) fn restyle_beside_summary(&mut self, element: ElementId) {
+        if self.dom[element].tag == "summary"
+            && let Some(details) = self.dom[element].parent.filter(|&parent| self.dom[parent].tag == "details")
+            && !self.in_details_content(element)
+        {
+            let held: Vec<ElementId> = self.dom.descendants_and_self(details).into_iter().filter(|&e| !self.dom[e].is_text()).collect();
+            self.pass.as_mut().unwrap().restyled.extend(held);
+        }
     }
 
     /// The elements built whose box is now another thing to their parent's (`outer_kind`): the parent built again with
@@ -683,19 +701,27 @@ impl Compilation {
     fn parents_built_again(&mut self, tops: &mut Vec<(ElementId, NodeId)>) {
         for _ in 0..16 {
             let mut parents: Vec<ElementId> = Vec::new();
+            let mut held: Vec<ElementId> = Vec::new();
             for &(element, fresh) in tops.iter() {
                 if Some(element) != self.root_element
                     && self.tree[fresh].name.as_deref() != Some(KEPT_NAME)
                     && (self.kind_in(self.node_of.of(element), self.node_of.of(element)) != self.kind_in(fresh, self.node_of.of(element)) || self.beside.contains_key(&fresh))
                     && let Some(p) = self.dom[element].parent
                     && let Some(parent) = self.with_node(p)
-                    && !parents.contains(&parent)
                 {
-                    parents.push(parent);
+                    if self.dom[element].tag == "summary" {
+                        held.push(element);
+                    }
+                    if !parents.contains(&parent) {
+                        parents.push(parent);
+                    }
                 }
             }
             if parents.is_empty() {
                 return;
+            }
+            for element in held {
+                self.restyle_beside_summary(element);
             }
             let ordered = self.document_order(&parents.iter().copied().collect());
             for parent in ordered {
@@ -768,6 +794,7 @@ impl Compilation {
         self.has_asked.remove(&e);
         self.pseudo_of.remove(&e);
         self.beside_of.remove(&e);
+        self.holders.remove(&e);
         self.cascade.forget(e);
     }
 
@@ -885,6 +912,15 @@ impl Compilation {
         }
         let mut count = 0;
         let mut style = *self.tree[fresh].style;
+        // (A page whose nodes stay, a bundle's, keeps the viewport it was compiled with.)
+        if self.restructures
+            && let Some((overflow, rgba, _)) = self.viewport_inputs.get_mut(&old)
+            && let Some(pass) = self.pass.as_mut()
+        {
+            pass.viewport_overflow |= *overflow != style.overflow;
+            pass.canvas_colour |= *rgba != style.rgba;
+            (*overflow, *rgba) = (style.overflow, style.rgba);
+        }
         // The root's overflow and the canvas's background stay the viewport's.
         if let Some(&(overflow, canvas)) = self.moved_to_viewport.get(&old) {
             if overflow {
@@ -1253,7 +1289,7 @@ pub(super) fn outer_kind(n: &Node) -> u32 {
 fn inherits_same(a: &Computed, b: &Computed) -> bool {
     // The colour and the style of the line drawn under, over or through the text of what is in the element.
     let decoration = |c: &Computed| {
-        if c.underline_own || c.overline_own || c.line_through_own {
+        if c.own_lines() != [false; 3] {
             (c.decoration_color.unwrap_or(c.color), c.decoration_style.clone())
         } else {
             (c.decoration_inherited_rgba, c.decoration_inherited_style.clone())
@@ -1307,9 +1343,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.selectable == b.selectable
         && a.selection_background == b.selection_background
         && a.selection_text == b.selection_text
-        && (a.underline_inherited || a.underline_own) == (b.underline_inherited || b.underline_own)
-        && (a.overline_inherited || a.overline_own) == (b.overline_inherited || b.overline_own)
-        && (a.line_through_inherited || a.line_through_own) == (b.line_through_inherited || b.line_through_own)
+        && a.text_lines() == b.text_lines()
         && a.text_shadows == b.text_shadows
         && a.group_opacity() == b.group_opacity()
         && a.caret_color == b.caret_color
@@ -1440,7 +1474,9 @@ impl CompiledPage {
         std::mem::swap(&mut c.dom, &mut self.dom);
         std::mem::swap(&mut c.tree, &mut self.tree);
         let pass = c.match_pass(kind);
+        let measured = crate::device::Measured::at(c.cascade.ratio_styled());
         let out = f(c);
+        drop(measured);
         c.note_has_asked(&pass);
         drop(pass);
         std::mem::swap(&mut c.dom, &mut self.dom);
@@ -1476,7 +1512,7 @@ impl CompiledPage {
     pub fn apply_states(&mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("states", |c| c.apply_states(hovered, active, focused, focus_visible, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
     /// The page after its scripts changed attributes of its elements (by their ids in its DOM; the value, None when the
@@ -1495,6 +1531,7 @@ impl CompiledPage {
                     self.dom[*e].remove_attr(name);
                 }
             }
+            self.dom.name(*e);
             if matches!(self.dom[*e].tag.as_str(), "style" | "link") {
                 dom_changes.sheets = true;
             }
@@ -1553,33 +1590,35 @@ impl CompiledPage {
     pub fn resize(&mut self, width: f64, height: f64) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("resize", |c| c.resize(width, height, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
     /// The page for a screen of another density: how many nodes changed, and which.
     pub fn set_pixel_ratio(&mut self, ratio: f64) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("pixel ratio", |c| c.set_pixel_ratio(ratio, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
-    /// The density of the screen the page is styled for; None when nothing of it depends on one.
+    /// The density of the screen the page is styled for; None when nothing of it asked it, and a CSS pixel covers whole
+    /// pixels of the screen (its lines would be others where it does not: `line_width`).
     pub fn pixel_ratio_asked(&self) -> Option<f64> {
-        self.compilation.as_ref().and_then(|c| c.cascade.ratio_asked())
+        let cascade = &self.compilation.as_ref()?.cascade;
+        cascade.ratio_asked().or_else(|| Some(cascade.ratio_styled()).filter(|r| r.fract() != 0.0))
     }
 
     /// The page for a user who asked for less motion, or no longer does: how many nodes changed, and which.
     pub fn set_less_motion(&mut self, less: bool) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("less motion", |c| c.set_less_motion(less, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
     /// The page for another colour scheme (the system's theme changed): how many nodes changed, and which.
     pub fn set_dark(&mut self, dark: bool) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("colour scheme", |c| c.set_dark(dark, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
     /// An element's visibility (`node`, its node or one of its text leaves) drawn as `drawn` (`node::VISIBLE`,
@@ -1602,7 +1641,7 @@ impl CompiledPage {
     pub fn animate_declarations(&mut self, node: NodeId, declarations: &[(String, String)]) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation("animated declarations", |c| c.animate_declarations(node, declarations, &mut patched)).unwrap_or(0);
-        (count, patched)
+        self.viewport_restyled(count, patched)
     }
 
     /// A script's keyframe effect on the element whose node is `node` (`Element.animate`, `new KeyframeEffect`), compiled

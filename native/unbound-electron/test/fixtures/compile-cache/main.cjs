@@ -43,7 +43,9 @@ app.whenReady().then(async () => {
   const view = new WebContentsView();
   win.contentView.addChildView(view);
   view.setBounds({ x: 0, y: 0, width: 400, height: 300 });
-  const wc = view.webContents;
+  // (Off macOS a view's page is drawn in its window's FrogLight, which keeps nothing of it compiled: a window's own page.)
+  const own = process.platform === 'darwin' ? null : new BrowserWindow({ width: 400, height: 300, show: false });
+  const wc = own ? own.webContents : view.webContents;
   let said = null;
   wc.on('compiled', (report) => (said = report));
   const loads = [];
@@ -96,8 +98,8 @@ app.whenReady().then(async () => {
   restFiles.push(wc._win._restFiles);
   const noStore = await load(() => wc.loadURL(`${base}/secret/`));
   restFiles.push(wc._win._restFiles);
-  const secret = new WebContentsView({ webPreferences: { partition: 'in memory' } });
-  win.contentView.addChildView(secret);
+  const secret = own ? new BrowserWindow({ show: false, webPreferences: { partition: 'in memory' } }) : new WebContentsView({ webPreferences: { partition: 'in memory' } });
+  if (!own) win.contentView.addChildView(secret);
   await secret.webContents.loadURL(`${base}/`);
   restFiles.push(secret.webContents._win._restFiles);
   session.defaultSession.setRestFiles(false);

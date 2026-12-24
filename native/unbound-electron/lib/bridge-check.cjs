@@ -62,8 +62,8 @@ const BRIDGE_FEATURES = [
   { what: "a page from the web's modulepreload links and later scripts asked of the host at once", since: '2503aebc', file: '09-host.js', text: "if (isHtml(id, 'link')) elementAhead(id);" },
   { what: "a blob: URL's image given to the host as the URL is made, for a style that names it", since: '9f5d9691', file: '07-window.js', text: 'putBlobImage(id, blobData.get(blob));' },
   { what: "a page's img of another origin asked of the host's network (its session) before the bridge's own", since: '6cf157a1', file: '03-html.js', text: "doc === N.main() && !imageResources.has(href) && netRoute(href)" },
-  { what: "an img's width and height its natural size until it shows (a preloaded new Image()), then its content box", since: 'b5460278', file: '03-html.js', text: "return imageNaturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;" },
-  { what: "a style sheet link's load event, once its sheet is read", since: '4487ef2e', file: '09-host.js', text: "if (sheetLink(id)) fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));" },
+  { what: "an img's width and height its natural size until it shows (a preloaded new Image()), then its content box", since: 'dcd9f3de', file: '03-html.js', text: "return imagesOf(id).naturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;" },
+  { what: "a style sheet link's load event, once its sheet is read", since: '2f9700f8', file: '09-host.js', text: "if (sheetLink(id)) fireLoadOrError(id, !readNow(id) || sheetExists(href) ? 'load' : 'error');" },
 ];
 
 /** What comes before the build stamp in the bridge (src/stamp.rs), and the stamp's forms. */
@@ -73,6 +73,8 @@ const STAMP_FORM = /^(?:[0-9a-f]{40}(?:-dirty)?|unknown)$/;
 const STAMP_ROOM = 64;
 /** The folder whose commits the stamp names, in a checkout. */
 const FOLDER = 'native/lilyframe-jsbridge';
+/** Its HTML parser, the page compiler's too, in a folder of its own: its commits count as the bridge's. */
+const PARSER = 'native/lilyframe-html';
 
 const scanned = new Map();
 // What earlier processes found, from the file rememberIn reads, and what this one found since (to be written there):
@@ -238,7 +240,7 @@ function headCommit(repo) {
 }
 
 /**
- * The commits of the checkout `repo` that touched FOLDER since `commit` (`{ subjects }`, each '<short hash> <subject>',
+ * The commits of the checkout `repo` that touched FOLDER or PARSER since `commit` (`{ subjects }`, each '<short hash> <subject>',
  * newest first), or why git could not say (`{ why }`). One `git log` per checkout, commit, HEAD and git, remembered;
  * a list of commits for a HEAD read from the checkout's files is kept for the next processes too (rememberIn), by
  * checkout, commit and HEAD: the commits between two commits are the same whichever git says them.
@@ -256,7 +258,7 @@ function commitsSince(repo, commit, git) {
   // (The checkout named, not one a git hook running this would point at.)
   const env = { ...process.env };
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) delete env[name];
-  const r = spawnSync(git, ['-C', repo, '--no-optional-locks', 'log', '--format=%h %s', `${commit}..HEAD`, '--', FOLDER], {
+  const r = spawnSync(git, ['-C', repo, '--no-optional-locks', 'log', '--format=%h %s', `${commit}..HEAD`, '--', FOLDER, PARSER], {
     encoding: 'utf8',
     env,
     timeout: 10000,

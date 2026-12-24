@@ -35,6 +35,8 @@ webgl = ["dep:lilyframe_webgl"]
 [dependencies]
 # The page's own colour reader, for the canvas's colours: no outside dependency of its own.
 lilyframe_css_color = { path = "../lilyframe-css-color" }
+# The HTML parser, shared with the page compiler: no dependency of its own.
+lilyframe_html = { path = "../lilyframe-html" }
 v8 = { version = "152.2.0", optional = true }
 # Chromium's network through lfnet.h, loaded at run time (native/lilyframe-cronet): no dependency of its own.
 lilyframe_cronet = { path = "../lilyframe-cronet", optional = true }

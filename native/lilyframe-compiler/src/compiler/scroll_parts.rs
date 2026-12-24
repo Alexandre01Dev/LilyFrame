@@ -85,15 +85,13 @@ impl Compilation {
             self.scroll_marker(element, c, (absolute, fixed), own, paint);
         }
         let root = Some(element) == self.root_element;
-        let transformed = c.motion.as_ref().is_some_and(|m| m.transform.is_some() || m.translate.is_some() || m.rotate.is_some() || m.scale.is_some());
-        let held = super::finish::held_by(c, &c.style, root);
-        let holds_fixed = root || transformed || held.has(UiContain::HoldsFixed);
+        let (holds_absolute, holds_fixed) = super::finish::holds(c, root);
         let mut scope = Scope {
             element,
             absolute,
             fixed,
-            holds_absolute: boxed && (holds_fixed || held.has(UiContain::HoldsAbsolutes) || c.style.position != UiPosition::Static),
-            holds_fixed: boxed && holds_fixed,
+            holds_absolute,
+            holds_fixed: boxed && (root || holds_fixed),
             passes_overflow: root && c.overflow_x == "visible" && c.overflow_y == "visible" && !contained(c),
             group: None,
             buttons: Vec::new(),
@@ -263,7 +261,7 @@ impl Compilation {
     /// The text and the images `content` puts in the box, counted at its element's place.
     fn scroll_content(&mut self, node: NodeId, element: ElementId, which: &str, p: &Computed, content: &str, own: &mut HashSet<String>) {
         self.apply_counters(element, None, p);
-        let mut images: Vec<(usize, String)> = Vec::new();
+        let mut images = super::pseudo::ContentPictures::new();
         let text = self.content(element, p, content, own, Some(&mut images));
         self.add_generated_content(node, &text.unwrap_or_default(), &images, which, p, own);
     }

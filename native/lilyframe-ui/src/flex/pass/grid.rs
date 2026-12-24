@@ -986,6 +986,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (gutter_width, gutter_height),
             contains,
         )?;
+        if contains {
+            let grid = GridBlock {
+                frame,
+                padding,
+                padding_box: [
+                    (used_width - style.border.horizontal() - gutter_width).max(0.0),
+                    (used_height - style.border.vertical() - gutter_height).max(0.0),
+                ],
+            };
+            self.keep_fixed_areas(&grid, (child_base, child_count, result_base), (used_width, used_height));
+        }
         self.finish(depth, child_base, child_count, result_base)?;
         // Absolute descendants whose containing block it is take the areas their lines name: the frame lives until
         // they are laid out.
@@ -1005,6 +1016,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 child_count,
                 (used_width, used_height),
                 (gutter_width, gutter_height),
+                padding,
                 Some(grid),
             )?;
         }
@@ -1817,7 +1829,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let area_start = self.line_start(frame, axis, start);
         let area_end = self.line_end(frame, axis, end);
         let origin = area_start + before;
-        let content = (area_end - area_start - before - after).max(0.0);
+        // (Below 0 where its edges take more than its area: its last line is then before its first, as Edge has it.)
+        let content = area_end - area_start - before - after;
         let base = self.ws.grid_subgrid_lines.len();
         for track in start..end {
             let low = if track == start {
@@ -1840,9 +1853,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     - gap / 2.0
                     - origin
             };
-            // A gap wider than its tracks takes them past its content box (as Edge), never before its start.
-            let low = low.max(0.0);
-            let high = high.max(low);
+            // Its first and last lines are its content box's, the others where its parent has them, in that box or not: a
+            // track its edges cover has no size, and starts at its own line (Edge 159, probed with paddings wider than a
+            // track; WPT css-grid `subgrid/abs-pos-002`).
             // Its row's shared baselines, from where this track starts and ends.
             let (first, last) = if axis == 1 && !turn.swap {
                 let (shared_first, shared_last) = self.shared_baselines(frame, track);
@@ -2068,9 +2081,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return (f64::NAN, f64::NAN);
         };
         let last = i64::from(range.line) + i64::from(range.tracks) - 1;
+        // A subgrid's own subgrids share with its parent too, through it (Edge 159, probed two levels down; WPT css-grid
+        // `subgrid/subgrid-baseline-007`).
+        let (lines, line_count) = frame.subgrid_lines[1];
+        let (first_above, last_above) = match u32::try_from(row) {
+            Ok(row) if row < line_count => {
+                let line = self.ws.grid_subgrid_lines[lines as usize + row as usize];
+                (line.first, line.last)
+            }
+            _ => (f64::NAN, f64::NAN),
+        };
+        // (`f64::max` leaves a NaN out.)
         (
-            if range.line == row { range.major } else { f64::NAN },
-            if last == i64::from(row) { range.minor } else { f64::NAN },
+            if range.line == row { range.major } else { f64::NAN }.max(first_above),
+            if last == i64::from(row) { range.minor } else { f64::NAN }.max(last_above),
         )
     }
 
@@ -2544,8 +2568,8 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
     let fixed = measure.others + (measure.other_count - 1.0) * gap;
     let most = (strings::MAX_GRID_LINE / measure.repeated_count).max(1);
     let count = match (available, minimum) {
-        (Some(available), _) if per > 0.0 => ((available - fixed) / per).floor(),
-        (None, Some(minimum)) if per > 0.0 => ((minimum - fixed) / per).ceil(),
+        (Some(available), _) if per > 0.0 => ((available - fixed) / per + 1e-9).floor(),
+        (None, Some(minimum)) if per > 0.0 => ((minimum - fixed) / per - 1e-9).ceil(),
         _ => 1.0,
     };
     (count.max(1.0) as u32).min(most)
@@ -2891,10 +2915,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut fits = [false; 2];
         for axis in 0..2 {
             let (mut lo, mut hi) = (0i32, frame.explicit[axis] as i32);
+            let mut last = i32::MIN;
             for item in items..items + count {
                 let lines = self.ws.grid_items[item].lines[axis];
                 lo = lo.min(lines.0);
                 hi = hi.max(lines.1);
+                last = last.max(lines.1);
+            }
+            // Without an explicit track, the grid ends where its last item does, before the first line too: no track is
+            // left empty after it (Edge 159, probed; WPT css-grid
+            // `grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/column-line-names-001`).
+            if frame.explicit[axis] == 0 && last < 0 && count > 0 {
+                hi = last;
             }
             frame.leading[axis] = -lo;
             frame.size[axis] = hi - lo;
@@ -3286,7 +3318,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         track.base += share;
                     }
                 }
-                let left = ((free - share * autos) * 64.0).round();
+                let left = crate::flex::in_units(free - share * autos).round();
                 if left >= 1.0 {
                     self.stretch_last_autos(frame, axis, left as u64);
                 }
@@ -3315,7 +3347,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 let track = &mut self.ws.grid_tracks[runs + (offset % range.period) as usize];
                 if track.max == Breadth::Auto && !track.collapsed {
-                    track.base += 1.0 / 64.0 / track.tracks();
+                    track.base += crate::text::unit() / track.tracks();
                     left -= 1;
                 }
             }
@@ -3330,7 +3362,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let room = |track: &GridTrack| track.limit - track.base;
         let open = |track: &GridTrack| !track.collapsed && room(track) > EPSILON;
         self.rank_tracks(span, |track| open(track).then(|| room(track) * track.tracks()));
-        let extra = if free.is_finite() { (free * 64.0).round() as i64 } else { 0 };
+        let extra = if free.is_finite() { crate::flex::in_units(free).round() as i64 } else { 0 };
         self.deal(span, extra, true, |track| {
             open(track).then(|| (track.tracks(), room(track) * track.tracks()))
         });
@@ -3589,7 +3621,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.rank_tracks(span, |track| {
                 affected(track).then(|| if equal { room(track) * track.tracks() } else { 0.0 })
             });
-            let extra = if space.is_finite() { (space * 64.0).round() as i64 } else { 0 };
+            let extra = if space.is_finite() { crate::flex::in_units(space).round() as i64 } else { 0 };
             let extra = self.deal(span, extra, true, |track| {
                 (affected(track) && room(track) > EPSILON && weight(track) > 0.0)
                     .then(|| (weight(track) * track.tracks(), room(track) * track.tracks()))
@@ -3678,13 +3710,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 (extra as f64 * ratio / sum) as i64
             };
             if room.is_finite() {
-                share = share.min((room * 64.0).round() as i64);
+                share = share.min(crate::flex::in_units(room).round() as i64);
             }
             let share = share.max(0);
             extra -= share;
             sum -= ratio;
             let track = &mut self.ws.grid_tracks[span.0 + offset];
-            track.increase += share as f64 / 64.0 / track.tracks();
+            track.increase += crate::flex::of_units(share as f64) / track.tracks();
         }
         extra
     }
@@ -3704,6 +3736,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// An item's area in an axis from its tracks' sizes (before they are placed): its tracks' sizes and the gutters
     /// between them.
     fn area_size(&self, frame: &GridFrame<'s>, entry: GridItem, axis: usize, gap: f64) -> f64 {
+        // Between its lines in a subgridded axis, whose first and last tracks its edges can cover.
+        if frame.subgrid_lines[axis].1 > 0 {
+            let (start, end) = entry.lines[axis];
+            return (self.line_end(frame, axis, end) - self.line_start(frame, axis, start)).max(0.0);
+        }
         self.runs_size(self.runs_of(frame, axis, &entry), gap)
     }
 
@@ -4024,24 +4061,50 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 count: child_count as u32,
                 child: index as u32,
                 origin: (style.border.left + area[0].0, style.border.top + area[1].0),
+                padding,
+                size: (grid.padding_box[0], grid.padding_box[1]),
             };
-            let (record, x, y, margins) = match self.placing_anchoring(child) {
+            let (record, x, y, margins, unseen) = match self.placing_anchoring(child) {
                 Some(anchoring) => {
-                    self.anchored_box(child, depth, (area[0].1, area[1].1), &style, static_frame, site, anchoring)?
+                    let (record, x, y, margins, _, unseen) = self.anchored_box(child, depth, (area[0].1, area[1].1), &style, static_frame, site, anchoring)?;
+                    (record, x, y, margins, unseen)
                 }
-                None => self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?,
+                None => {
+                    let (record, x, y, margins) = self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
+                    (record, x, y, margins, false)
+                }
             };
             let laid_out = self.ws.records[record as usize];
             let placed = self.push_record(BoxRecord {
                 x: style.border.left + area[0].0 + x,
                 y: style.border.top + area[1].0 + y,
                 margins,
-                ..laid_out
+                ..laid_out.marked(super::UNSEEN, unseen)
             })?;
             self.ws.results[result_base + index] = placed;
-            self.note_anchor_box(site, placed, (0.0, 0.0), true)?;
+            self.note_anchor_box(site, placed, None, true)?;
         }
         Ok(())
+    }
+
+    /// The fixed children a grid that contains absolute boxes leaves to the root: their static position is in the area
+    /// their lines name, as an absolute one's (Chromium 152, WPT css-grid
+    /// `abspos/grid-fixedpos-static-position-not-containing-block`: in the second row and column, not at the content
+    /// box's start; an `auto` line is the padding edge). Said in the pending record as a column's place is
+    /// ([`COLUMN_X`](super::COLUMN_X)), here in both axes.
+    fn keep_fixed_areas(&mut self, grid: &GridBlock<'s>, (child_base, child_count, result_base): (usize, usize, usize), (width, height): (f64, f64)) {
+        for index in 0..child_count {
+            let pending = self.ws.results[result_base + index];
+            if pending == NONE || self.ws.records[pending as usize].flags & super::PENDING == 0 {
+                continue;
+            }
+            let [(x, across), (y, down)] = self.absolute_area(grid, self.ws.children[child_base + index]);
+            let record = &mut self.ws.records[pending as usize];
+            (record.x, record.y) = (x - grid.padding.left, y - grid.padding.top);
+            (record.width, record.height) =
+                (width - grid.padding_box[0] + grid.padding.horizontal() + across, height - grid.padding_box[1] + grid.padding.vertical() + down);
+            record.flags |= super::COLUMN_X;
+        }
     }
 
     /// The area an absolute box whose containing block is the grid `grid` takes (CSS Grid 1 §9.1), whether a child of
@@ -4848,7 +4911,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     self.ws.grid_subgrid_lines[lines as usize + offset];
                 let range = &mut self.ws.grid_ranges[ranges + offset];
                 range.position = low;
-                range.end = high.max(low);
+                range.end = high;
                 range.step = gap;
             }
             return;
@@ -5126,8 +5189,8 @@ fn flip_subgrid_lines(lines: &mut [SubgridLine], content: f64) {
     lines.reverse();
     for track in lines {
         *track = SubgridLine {
-            low: (content - track.high).max(0.0),
-            high: (content - track.low).max(0.0),
+            low: content - track.high,
+            high: content - track.low,
             first: track.last,
             last: track.first,
         };
@@ -5197,13 +5260,13 @@ fn hold_in_subgrid(lines: &mut [(i32, i32); 2], automatic: [bool; 2], subgrid: [
 /// it leaves over: (size, leftover), or none for a track that keeps its base size `base`. In 64ths, in floats, as
 /// Chromium carries it: `LayoutUnit::FromRawValue(fr_share + kFloatEpsilon)`, then the leftover floored at 0.
 fn fr_share(fraction: f64, factor: f64, tracks: f64, base: f64, leftover: f32) -> Option<(f64, f32)> {
-    let fr = (fraction * 64.0) as f32;
+    let fr = crate::flex::in_units(fraction) as f32;
     let share = fr * (factor * tracks) as f32 + leftover;
     if !share.is_finite() {
         return None;
     }
     let raw = (share + f32::EPSILON).trunc();
-    let size = f64::from(raw) / 64.0;
+    let size = crate::flex::of_units(f64::from(raw));
     (size >= base * tracks).then_some((size, (share - raw).max(0.0)))
 }
 
@@ -5251,5 +5314,5 @@ fn has_own_height(style: &Style, rows_sized: bool) -> bool {
 }
 
 fn track_percent(basis: f64, value: f64) -> f64 {
-    crate::flex::style::layout_unit(f64::from(basis as f32 * value as f32 / 100.0))
+    crate::flex::style::percent_unit(basis, value)
 }

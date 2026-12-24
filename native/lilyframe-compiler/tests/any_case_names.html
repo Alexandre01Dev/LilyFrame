@@ -1,0 +1,31 @@
+<style>
+i { color: rgb(0, 0, 0) }
+.one { color: rgb(1, 0, 0) }
+.TWO { color: rgb(2, 0, 0) }
+#THREE { color: rgb(3, 0, 0) }
+#four { color: rgb(4, 0, 0) }
+:is(.FIVE, b) { color: rgb(5, 0, 0) }
+i:not(.Six):not(.other):not([id]) { background-color: rgb(6, 0, 0) }
+.Outer > .Seven { color: rgb(7, 0, 0) }
+.OUTER .eight { color: rgb(8, 0, 0) }
+.Before + .Nine { color: rgb(9, 0, 0) }
+p:has(.TEN) i { color: rgb(10, 0, 0) }
+:nth-child(2 of .Eleven) { color: rgb(11, 0, 0) }
+[class=TWELVE] { color: rgb(12, 0, 0) }
+[class=THIRTEEN i] { color: rgb(13, 0, 0) }
+[id=FOURTEEN] { color: rgb(14, 0, 0) }
+.ÉTÉ { color: rgb(15, 0, 0) }
+.éTÉ { color: rgb(16, 0, 0) }
+.Two.ONE { color: rgb(17, 0, 0) }
+@scope (.Scope) to (.Limit) { .Within { color: rgb(18, 0, 0) } }
+.Attr[class~=ATTR] { color: rgb(19, 0, 0) }
+@media all { @layer x { .LAYERED { color: rgb(20, 0, 0) !important } } }
+html.Js .Script { color: rgb(21, 0, 0) }
+.K { color: rgb(22, 0, 0) }
+</style>
+<body><i class=ONE>one</i><i class="x Two">two</i><i id=Three>three</i><i id=FOUR>four</i><i class=five>five</i><i class=SIX>six</i>
+<div class=oUTER><i class=SEVEN>7</i><div><i class=EIGHT>8</i></div></div><i class=BEFORE>b</i><i class=nine>9</i>
+<p><i class=ten>10</i></p><p><i class=eleven>11</i><i class=ELEVEN>11</i><i class=Eleven>11</i></p>
+<i class=twelve>12</i><i class=thirteen>13</i><i id=fourteen>14</i><i class=ÉtÉ>15</i><i class=été>16</i><i class="one two">17</i>
+<div class=SCOPE><i class=WITHIN>18</i><div class=LIMIT><i class=within>18</i></div></div><i class=attr>19</i><i class="ATTR">19</i><i class=layered>20</i>
+<i class=script>21</i><i class="&#x212A;">22</i><i class=k>22</i>

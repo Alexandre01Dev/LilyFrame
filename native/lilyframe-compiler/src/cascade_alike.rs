@@ -93,7 +93,7 @@ fn plain_part(part: &Simple) -> bool {
         Simple::Attribute(a) => a.op.is_none() || !["href", "src", "style", "title"].iter().any(|n| a.name.eq_ignore_ascii_case(n)),
         Simple::Pseudo(p) => match p.name.as_str() {
             "not" | "is" | "where" | "matches" => p.selectors.as_ref().is_some_and(|l| l.selectors.iter().all(plain_selector)),
-            "root" | "scope" | "defined" | "link" | "any-link" | "-webkit-any-link" => true,
+            "root" | "scope" | "defined" | "link" | "any-link" | "-webkit-any-link" | selector::IN_NAMESPACE => true,
             _ => false,
         },
     }
@@ -174,7 +174,7 @@ impl Alike {
         }
         let Alike { reads, classes, above, .. } = self;
         let mut read = |e: ElementId, of: usize| {
-            let class = match dom[e].attr("class") {
+            let class = match dom[e].class_names() {
                 None => 0,
                 Some(list) => match classes.get(list) {
                     Some(read) => read[of],

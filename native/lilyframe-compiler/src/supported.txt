@@ -252,6 +252,7 @@ position-anchor|1|v||auto none normal||
 position-area|2|||block-end block-start bottom center end inline-end inline-start left none right self-block-end self-block-start self-end self-inline-end self-inline-start self-start self-x-end self-x-start self-y-end self-y-start span-all span-block-end span-block-start span-bottom span-end span-inline-end span-inline-start span-left span-right span-self-block-end span-self-block-start span-self-end span-self-inline-end span-self-inline-start span-self-start span-self-x-end span-self-x-start span-self-y-end span-self-y-start span-start span-top span-x-end span-x-start span-y-end span-y-start start top x-end x-start y-end y-start||
 position-try|3,|v||block-end block-start bottom center end flip-block flip-inline flip-start flip-x flip-y inline-end inline-start left none right self-end self-start start top x-end x-start y-end y-start|most-block-size most-height most-inline-size most-width normal|
 position-try-fallbacks|5,|v||block-end block-start bottom center end flip-block flip-inline flip-start flip-x flip-y inline-end inline-start left none right self-end self-start start top x-end x-start y-end y-start||
+position-visibility|2|||always anchors-visible no-overflow||
 quotes|4||s|auto none||
 r stroke-width|1|chipuz||||
 resize|1|||auto block both horizontal inline none vertical||
@@ -289,6 +290,7 @@ text-decoration-line|4|||blink grammar-error line-through none overline spelling
 text-decoration-skip-ink|1|||all auto none||
 text-decoration-style|1|||dashed dotted double solid wavy||
 text-decoration-thickness|1|CPcpz||auto from-font||
+text-fit|3||c|grow none shrink|consistent per-line per-line-all|
 text-indent|3|CPcpz|||each-line hanging|
 text-justify|1|||auto distribute inter-character inter-word none||
 text-orientation|1|||mixed sideways upright||

@@ -2186,9 +2186,10 @@ fn give_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_
 /// The page asked to go elsewhere (`location`): a page of the same site (another one, the same with another query, the
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
-fn navigate(url: &str, site_root: Option<&str>) {
+fn navigate(url: &str, site_root: Option<&str>, leave: impl FnOnce()) {
     let Some(page) = page_of_site(url, site_root, "navigate") else { return };
     eprintln!("navigate: {page}");
+    leave();
     // (Android: an app does not start its own process again; the window is closed and FrogLight run again in this one
     // on the same activity window, android.rs.)
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -3062,9 +3063,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                             .map_err(|why| format!("froglight: no thread to open the page on: {why}"))?;
                         if first_picture.as_mut().is_some_and(|p| p.show(out, zoom.unwrap_or(1.0), || thread.is_finished())) {
                             trace("the page's kept picture shown");
-                        } else if let Some(most) = top {
+                        } else if let Some(end) = top {
                             let open = || open_page(site, &args.page, size, app, overlay, colors, options.clone(), electron_title_bar.as_ref());
-                            if first_screen::show(e, window, renderer, out, zoom, most, open, || thread.is_finished()) {
+                            if first_screen::show(e, window, renderer, out, zoom, end, open, || thread.is_finished()) {
                                 trace("the page's top shown");
                             }
                         }
@@ -3821,7 +3822,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     // The scripts' garbage of a page seen, given back in small steps: when the next one is, if some is left.
-    let mut trimming: Option<Instant> = None;
+    let mut trimming: Option<moving_rest::Steps> = None;
     // A frame since the trim (a page's timer, the heartbeat): what it built again is given back once it rests too.
     let mut built_since_trim = false;
     // When the last frame drawn since then was (its targets and its surface made again).
@@ -4131,7 +4132,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             match electron_window.as_mut() {
                 // (The main process decides: its BrowserWindow's `close` event, which an app may cancel.)
                 Some(w) => w.close_requested(e, window),
-                None => break,
+                None => {
+                    if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                        if s.hears_leaving(&view) {
+                            electron::hide_closing(e, window);
+                        }
+                        s.asked_to_go(w, &mut view, true);
+                        s.page_left(w, &mut view, Instant::now() + lilyframe_host::electron::LAST_EVENTS);
+                    }
+                    break;
+                }
             }
         }
         // std.project's `close()`: frog's project window is done (frog then says what it did).
@@ -4143,6 +4153,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             let out = w.apply(e, window, view.app_window.as_mut());
             #[cfg(windows)]
             transfers.update(out.accept_files, out.drag_file);
+            if let (Some(own), Some(w), Some(s)) = (out.asked_to_go, world.as_mut(), scripts.as_mut()) {
+                s.asked_to_go(w, &mut view, own);
+            }
+            if out.leave {
+                if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                    s.page_left(w, &mut view, Instant::now() + lilyframe_host::electron::LAST_EVENTS);
+                }
+                // (What they asked is sent: the main process waits for nothing more of this page.)
+                lilyframe_host::electron::send_event("{\"ev\":\"left\"}");
+            }
             if out.close {
                 break;
             }
@@ -4279,9 +4299,23 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         } else if args.trim && capture.is_none() && bench.is_none() && !args.self_test
             && let Some(part) = moving_rest.due(turn)
         {
-            give_back(part, e, window, &mut view, &mut host, &mut renderer, world.as_mut());
+            if part == moving_rest::Part::Scripts {
+                if world.as_mut().and_then(js::JsBridge::collect_soon) == Some(true) {
+                    trimming = Some(moving_rest::Steps::between_frames(trimming, turn));
+                }
+            } else {
+                give_back(part, e, window, &mut view, &mut host, &mut renderer);
+            }
             if std::env::var_os("FROG_TRACE_MEMORY").is_some() {
                 eprintln!("moving: {part:?} given back in {:.2} ms at {:.1}s", ms_since(turn, Instant::now()), started.elapsed().as_secs_f64());
+            }
+        }
+        // One step of the scripts' collection a turn: an input, a frame wanted come before the next, and put back that of a
+        // page at rest.
+        if let Some(steps) = trimming.filter(|s| s.due_at(trimmed && !dirty, last_frame, view.playing(), turn).is_some_and(|t| turn >= t)) {
+            trimming = steps.go_on(|| world.as_mut()?.trim_step(TRIM_STEP_MS));
+            if trimming.is_none() {
+                let _ = std::thread::Builder::new().name("lilyframe-give-back".into()).spawn(sys::trim);
             }
         }
         // (The zoom keys zoom the page: its main process told, which zooms the pages of the same origin with it.)
@@ -4798,6 +4832,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     view: &mut view,
                     renderer: &mut renderer,
                     world: std::cell::RefCell::new(world.as_mut()),
+                    seen: !was_unseen && !hidden_window,
+                    steps: &mut trimming,
+                    scripts_asked: false,
+                    refused: Default::default(),
                     gpu_given_back: false,
                 };
                 if update {
@@ -5015,7 +5053,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 if let Some(s) = scripts.as_mut() {
                     s.trim_idle();
                 }
-                trimming = (!unseen && !hidden_window || view.playing()).then_some(now);
+                trimming = (!unseen && !hidden_window || view.playing()).then(|| moving_rest::Steps::at_rest(now));
                 if trimming.is_none() && let Some(w) = world.as_mut() {
                     w.trim_if_worth();
                 }
@@ -5077,14 +5115,6 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if let Some(vo) = view_out.as_mut() {
                 vo.rest(now);
             }
-            // (One step a turn of the loop: an input, a frame wanted come before the next, and put the trim back.)
-            let still = |t: Instant| moving_rest::step_at(t, last_frame, view.playing(), now);
-            if trimmed && trimming.is_some_and(|t| now >= still(t)) {
-                trimming = world.as_mut().and_then(|w| w.trim_step(TRIM_STEP_MS)).map(|wait| Instant::now() + wait);
-                if trimming.is_none() {
-                    let _ = std::thread::Builder::new().name("lilyframe-give-back".into()).spawn(sys::trim);
-                }
-            }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
             let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
             // (A pass of the memory budget waiting its turn: the loop comes round for it.)
@@ -5092,7 +5122,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             #[cfg(target_os = "macos")]
             let views_wake = [views_wake, window_rest.as_ref().and_then(|r| r.wake_at())].into_iter().flatten().min();
             let wake = [view.wake_at(), script_wake, owed, step_wake, splash_wake, views_wake, out_retry, inspector.wake_at(), memory_wake,
-                startup_release.filter(|_| startup_spares), rest_again.filter(|_| built_since_trim), trimming.filter(|_| trimmed).map(still)]
+                startup_release.filter(|_| startup_spares), rest_again.filter(|_| built_since_trim), trimming.and_then(|s| s.due_at(trimmed, last_frame, view.playing(), now))]
                 .into_iter().flatten().min();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let wake = wake.into_iter().chain(android::fling_wake()).min();
@@ -5467,7 +5497,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         if let Some(url) = scripts.as_mut().and_then(|s| s.take_navigation()) {
             let root = scripts.as_ref().and_then(|s| s.site_root());
-            navigate(&url, root.as_deref());
+            navigate(&url, root.as_deref(), || {
+                if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                    s.page_left(w, &mut view, Instant::now() + lilyframe_host::electron::LAST_EVENTS);
+                }
+            });
         }
         // Another window of the app the page opened on a gesture (window.open of a page of its site): another FrogLight.
         let windows = scripts.as_mut().map(|s| s.take_windows()).unwrap_or_default();
@@ -6208,6 +6242,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     // (A Froglet page on FletVm, --fletvm: its world made again, which opens the logic's bytecode as
                     // it is now. The last one let go first: the runner runs one page at a time.)
                     drop(world.take());
+                    trimming = None;
                     world = match froglet_script.as_ref().filter(|_| FLETVM.get().is_some()) {
                         Some(script) => {
                             let channels = froglet_channels(dom.as_ref().map(|d| d.document.as_str()), &args);
@@ -6658,10 +6693,11 @@ fn steps_finished(steps_done: usize, steps: usize, now: Instant, wait_until: Ins
 /// frame): a caret's or a clock's frame takes a millisecond or two.
 const BUSY_FRAME_MS: f64 = 10.0;
 
-/// The scripts' garbage given back at rest: this much of it at a time.
+/// The scripts' garbage given back: this much of it at a time.
 const TRIM_STEP_MS: u32 = 3;
 
-/// One part of what a page always moving gives back (`moving_rest`): nothing of it is made again by its next frame.
+/// One part of what a page always moving gives back (`moving_rest`), but the scripts': nothing of it is made again by its
+/// next frame.
 fn give_back(
     part: moving_rest::Part,
     e: &engine::Engine,
@@ -6669,15 +6705,11 @@ fn give_back(
     view: &mut lilyframe_host::view::View,
     host: &mut host::EngineHost,
     renderer: &mut renderer::Renderer,
-    world: Option<&mut js::JsBridge>,
 ) {
     use moving_rest::Part;
     match part {
-        Part::Scripts => {
-            if let Some(w) = world {
-                w.collect_soon();
-            }
-        }
+        // (Collected in steps by the loop.)
+        Part::Scripts => {}
         Part::Styles => view.trim_styles(),
         Part::Layout => view.trim_layout(),
         Part::Pictures => host.images.trim(),

@@ -4,7 +4,8 @@
 //! instance this writes, its outlines and advances those of the weight. Before, `font-weight: 500` and `600` were drawn
 //! and measured as the font's default instance (400).
 //!
-//! What is applied: fvar's axes normalized, avar's maps, gvar's deltas (shared and private point numbers, intermediate
+//! What is applied: fvar's axes normalized, avar's maps (and its deltas, version 2), the features GSUB has at that place of
+//! the axes, gvar's deltas (shared and private point numbers, intermediate
 //! regions, the untouched points interpolated as the spec's IUP), the phantom points' deltas to each glyph's advance and
 //! left side bearing. The other axes stay at their defaults. The outlines are written without hinting instructions; the
 //! tables of variations (fvar, gvar, avar, HVAR, MVAR, STAT, cvar) and those of device metrics (hdmx, LTSH, VDMX) are
@@ -146,7 +147,7 @@ fn coordinates(t: &[([u8; 4], &[u8])], values: &[([u8; 4], f64)]) -> Option<Vec<
         .collect();
     if let Some(avar) = table(t, b"avar") {
         let mut at = 8;
-        for c in coords.iter_mut() {
+        for c in coords.iter_mut().take(u16_at(avar, 6)? as usize) {
             let n = u16_at(avar, at)? as usize;
             let maps: Vec<(f64, f64)> = (0..n).map(|i| Some((f2dot14_at(avar, at + 2 + 4 * i)?, f2dot14_at(avar, at + 4 + 4 * i)?))).collect::<Option<_>>()?;
             at += 2 + 4 * n;
@@ -156,6 +157,17 @@ fn coordinates(t: &[([u8; 4], &[u8])], values: &[([u8; 4], f64)]) -> Option<Vec<
                 } else {
                     let (a, b) = (maps[i - 1], maps[i]);
                     *c = a.1 + (b.1 - a.1) * (*c - a.0) / (b.0 - a.0);
+                }
+            }
+        }
+        // Version 2: each axis moved by its deltas at the place these maps give (OpenType 1.9.1).
+        if u16_at(avar, 0)? == 2 {
+            let (map, store) = (u32_at(avar, at)? as usize, u32_at(avar, at + 4)? as usize);
+            if store != 0 {
+                let (store, mapped) = (avar.get(store..)?, coords.clone());
+                for (axis, c) in coords.iter_mut().enumerate() {
+                    let (outer, inner) = if map == 0 { (0, axis) } else { delta_place(avar.get(map..)?, axis)? };
+                    *c = (*c + item_delta(store, outer, inner, &mapped)? / 16384.0).clamp(-1.0, 1.0);
                 }
             }
         }
@@ -500,26 +512,85 @@ fn kerning_at(gpos: &[u8], gdef: &[u8], coords: &[f64]) -> Option<Vec<u8>> {
     changed.then_some(out)
 }
 
+/// The (outer, inner) place of `index`'s deltas in a map of delta sets, its last entry's past them all.
+fn delta_place(map: &[u8], index: usize) -> Option<(usize, usize)> {
+    let (format, entry) = (*map.first()?, *map.get(1)?);
+    let (count, start) = if format == 1 { (u32_at(map, 2)? as usize, 6) } else { (u16_at(map, 2)? as usize, 4) };
+    let size = ((entry >> 4) & 3) as usize + 1;
+    let inner_bits = (entry & 0xF) as usize + 1;
+    let i = index.min(count.saturating_sub(1));
+    let mut v = 0u32;
+    for b in 0..size {
+        v = (v << 8) | *map.get(start + i * size + b)? as u32;
+    }
+    Some(((v >> inner_bits) as usize, (v & ((1u32 << inner_bits) - 1)) as usize))
+}
+
 /// HVAR's advance delta for a glyph at `coords` (it rules over gvar's phantom points when the font has it).
 fn hvar_advance(hvar: &[u8], glyph: usize, coords: &[f64]) -> Option<f64> {
     let store = hvar.get(u32_at(hvar, 4)? as usize..)?;
     let map = u32_at(hvar, 8)? as usize;
-    let (outer, inner) = if map == 0 {
-        (0, glyph)
-    } else {
-        let m = hvar.get(map..)?;
-        let (format, entry) = (*m.first()?, *m.get(1)?);
-        let (count, start) = if format == 1 { (u32_at(m, 2)? as usize, 6) } else { (u16_at(m, 2)? as usize, 4) };
-        let size = ((entry >> 4) & 3) as usize + 1;
-        let inner_bits = (entry & 0xF) as usize + 1;
-        let i = glyph.min(count.saturating_sub(1));
-        let mut v = 0u32;
-        for b in 0..size {
-            v = (v << 8) | *m.get(start + i * size + b)? as u32;
-        }
-        ((v >> inner_bits) as usize, (v & ((1u32 << inner_bits) - 1)) as usize)
-    };
+    let (outer, inner) = if map == 0 { (0, glyph) } else { delta_place(hvar.get(map..)?, glyph)? };
     item_delta(store, outer, inner, coords)
+}
+
+/// GSUB with the features its variations put for its own at `coords` (OpenType's FeatureVariations: the first record
+/// whose conditions are all met), and those of them that every text has. None when there are none there.
+fn features_at(gsub: &[u8], coords: &[f64]) -> Option<(Vec<u8>, std::collections::BTreeMap<[u8; 4], u16>)> {
+    let at = if u16_at(gsub, 2)? > 0 { u32_at(gsub, 10)? as usize } else { 0 };
+    if at == 0 {
+        return None;
+    }
+    // (No more conditions than the table has bytes: a malformed one's sets lie over each other.)
+    let mut left = gsub.len();
+    let mut met = |set: usize| -> Option<bool> {
+        if set == 0 {
+            return Some(true);
+        }
+        let set = at + set;
+        for i in 0..u16_at(gsub, set)? as usize {
+            left = left.checked_sub(1)?;
+            let condition = set + u32_at(gsub, set + 2 + 4 * i)? as usize;
+            let on = coords.get(u16_at(gsub, condition + 2)? as usize).copied().unwrap_or(0.0);
+            if u16_at(gsub, condition)? != 1 || !(f2dot14_at(gsub, condition + 4)?..=f2dot14_at(gsub, condition + 6)?).contains(&on) {
+                return Some(false);
+            }
+        }
+        Some(true)
+    };
+    let mut record = at + 8;
+    let mut last = u32_at(gsub, at + 4)?;
+    while last > 0 && !met(u32_at(gsub, record)? as usize)? {
+        (record, last) = (record + 8, last - 1);
+    }
+    let put = at + if last > 0 { u32_at(gsub, record + 4)? as usize } else { return None };
+    let list = u16_at(gsub, 6)? as usize;
+    let mut out = gsub.to_vec();
+    out.get_mut(10..14)?.fill(0);
+    let mut always = std::collections::BTreeMap::new();
+    for i in 0..u16_at(gsub, put + 4)? as usize {
+        let entry = put + 6 + 6 * i;
+        let index = u16_at(gsub, entry)? as usize;
+        if index >= u16_at(gsub, list)? as usize {
+            continue;
+        }
+        let (named, feature) = (list + 2 + 6 * index, put + u32_at(gsub, entry + 2)? as usize);
+        let (own, lookups) = (list + u16_at(gsub, named + 4)? as usize, u16_at(gsub, feature + 2)?);
+        if let Some(offset) = feature.checked_sub(list).and_then(|offset| u16::try_from(offset).ok()) {
+            out[named + 4..named + 6].copy_from_slice(&offset.to_be_bytes());
+        } else if lookups <= u16_at(gsub, own + 2)? {
+            // (Too far for the list's offsets: written over the feature's own lookups.)
+            let size = 2 + 2 * lookups as usize;
+            out.get_mut(own + 2..own + 2 + size)?.copy_from_slice(gsub.get(feature + 2..feature + 2 + size)?);
+        } else {
+            continue;
+        }
+        let tag: [u8; 4] = gsub.get(named..named + 4)?.try_into().ok()?;
+        if matches!(&tag, b"rvrn" | b"rlig" | b"rclt" | b"ccmp") {
+            always.insert(tag, 1);
+        }
+    }
+    Some((out, always))
 }
 
 /// A simple glyph read: contour ends, flags (on curve), points.
@@ -1008,11 +1079,16 @@ pub fn instance_at(sfnt: &[u8], values: &[([u8; 4], f64)]) -> Option<Vec<u8>> {
     new_hhea[10..12].copy_from_slice(&widest.to_be_bytes());
     new_hhea[34..36].copy_from_slice(&(glyphs as u16).to_be_bytes());
     let new_gpos = table(&t, b"GPOS").zip(table(&t, b"GDEF")).and_then(|(gpos, gdef)| kerning_at(gpos, gdef, &coords));
+    // The glyphs it draws its letters with at this place of its axes (`rvrn`: a bold dollar whose bar is cut) are in its cmap.
+    let new_gsub = table(&t, b"GSUB").and_then(|gsub| features_at(gsub, &coords));
+    let new_cmap = new_gsub.as_ref().zip(table(&t, b"cmap")).and_then(|((gsub, always), cmap)| featured_cmap(gsub, cmap, always));
     use std::borrow::Cow;
     let mut out_tables: Vec<([u8; 4], Cow<'_, [u8]>)> = Vec::new();
     for (tag, data) in &t {
         let replaced = match tag {
             b"GPOS" if new_gpos.is_some() => Cow::Borrowed(new_gpos.as_deref().unwrap_or(data)),
+            b"GSUB" if new_gsub.is_some() => Cow::Borrowed(new_gsub.as_ref().map_or(*data, |new| new.0.as_slice())),
+            b"cmap" if new_cmap.is_some() => Cow::Borrowed(new_cmap.as_deref().unwrap_or(data)),
             b"fvar" | b"gvar" | b"avar" | b"HVAR" | b"MVAR" | b"STAT" | b"cvar" | b"hdmx" | b"LTSH" | b"VDMX" => continue,
             b"glyf" => Cow::Borrowed(new_glyf.as_slice()),
             b"loca" => Cow::Borrowed(new_loca.as_slice()),
@@ -1123,8 +1199,8 @@ fn instance_path(file: &str, hash: u64, suffix: &str) -> Option<String> {
         return None;
     }
     let crate::keep::Place { folder, site } = crate::keep::instance_place(file)?;
-    // (The 3: one more each time instances are made differently, for those already written to be made again.)
-    let name = format!("{site}{hash:016x}-3-{suffix}.ttf");
+    // (The 4: one more each time instances are made differently, for those already written to be made again.)
+    let name = format!("{site}{hash:016x}-4-{suffix}.ttf");
     let path = if cfg!(windows) { crate::site::combine(&folder, &name) } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
     Some(path)
 }
@@ -1675,9 +1751,18 @@ fn characters(cmap: &[u8]) -> Option<Vec<(u32, u16)>> {
 /// cmap. None when they change none of them.
 pub fn featured(sfnt: &[u8], features: &std::collections::BTreeMap<[u8; 4], u16>) -> Option<Vec<u8>> {
     let all = tables(sfnt)?;
-    let gsub = table(&all, b"GSUB")?;
+    let cmap = featured_cmap(table(&all, b"GSUB")?, table(&all, b"cmap")?, features)?;
+    let made = all.iter().map(|(tag, data)| (*tag, std::borrow::Cow::Borrowed(if tag == b"cmap" { cmap.as_slice() } else { *data })));
+    let mut out = write_sfnt(made.collect())?;
+    // (A font of CFF outlines keeps its kind.)
+    out[..4].copy_from_slice(sfnt.get(..4)?);
+    Some(out)
+}
+
+/// `cmap` with the glyphs `features` put for its own; None when they change none of them.
+fn featured_cmap(gsub: &[u8], cmap: &[u8], features: &std::collections::BTreeMap<[u8; 4], u16>) -> Option<Vec<u8>> {
     let lookups = substitutions(gsub, features).filter(|l| !l.is_empty())?;
-    let mut characters = characters(table(&all, b"cmap")?)?;
+    let mut characters = characters(cmap)?;
     let mut changed = false;
     for (_, glyph) in &mut characters {
         let drawn = substituted(gsub, &lookups, *glyph);
@@ -1707,11 +1792,7 @@ pub fn featured(sfnt: &[u8], features: &std::collections::BTreeMap<[u8; 4], u16>
             cmap.extend_from_slice(&long.to_be_bytes());
         }
     }
-    let made = all.iter().map(|(tag, data)| (*tag, if tag == b"cmap" { std::borrow::Cow::Owned(cmap.clone()) } else { std::borrow::Cow::Borrowed(*data) }));
-    let mut out = write_sfnt(made.collect())?;
-    // (A font of CFF outlines keeps its kind.)
-    out[..4].copy_from_slice(sfnt.get(..4)?);
-    Some(out)
+    Some(cmap)
 }
 
 /// Whether a site's face, or one of its unicode-range subsets, puts other glyphs for its letters under an OpenType
@@ -2073,6 +2154,74 @@ mod tests {
         assert_eq!(drawn("\"cv10\", \"cv11\" 0"), None);
         let asked = super::font_features("tabular-nums slashed-zero", "\"tnum\" 0, 'ss01', bad, \"toolong\"");
         assert_eq!(asked.into_iter().collect::<Vec<_>>(), vec![(*b"ss01", 1), (*b"tnum", 0), (*b"zero", 1)]);
+    }
+
+    /// The features a font has at a place of its axes are those of the instance: `rvrn` in its cmap, `ss01` when asked for.
+    #[test]
+    fn features_vary_with_the_axes() {
+        use std::borrow::Cow::Owned;
+        let be = |words: &[u16]| words.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+        // From half of its axis, `rvrn` draws `a` with glyph 3 and `ss01` draws `b` with glyph 4; `ss01` is `a`'s 3 before.
+        let font = |far: usize| {
+            let variations = 110 + far as u32;
+            let mut gsub = be(&[1, 1, 14, 36, 60, (variations >> 16) as u16, variations as u16, 1]);
+            gsub.extend_from_slice(b"DFLT");
+            gsub.extend_from_slice(&be(&[8, 4, 0, 0, 0xFFFF, 2, 0, 1]));
+            assert_eq!(gsub.len(), 36);
+            gsub.extend_from_slice(&be(&[2]));
+            gsub.extend_from_slice(b"rvrn");
+            gsub.extend_from_slice(&be(&[14]));
+            gsub.extend_from_slice(b"ss01");
+            gsub.extend_from_slice(&be(&[18, 0, 0, 0, 1, 0]));
+            assert_eq!(gsub.len(), 60);
+            gsub.extend_from_slice(&be(&[2, 6, 28, 1, 0, 1, 8, 2, 8, 1, 3, 1, 1, 1, 1, 0, 1, 8, 2, 8, 1, 4, 1, 1, 2]));
+            assert_eq!(gsub.len(), 110);
+            gsub.resize(110 + far, 0);
+            gsub.extend_from_slice(&be(&[1, 0, 0, 1, 0, 16, 0, 30, 1, 0, 6, 1, 0, 0x2000, 0x4000])); // one record, its condition
+            gsub.extend_from_slice(&be(&[1, 0, 2, 0, 0, 18, 1, 0, 24, 0, 1, 0, 0, 1, 1])); // the two features there
+            let cmap = be(&[0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 98, 0xFFFF, 0, 97, 0xFFFF, (1u16).wrapping_sub(97), 1, 0, 0]);
+            let plain = test_font();
+            let mut tables: Vec<_> = super::tables(&plain).unwrap().into_iter().map(|(tag, data)| (tag, Owned(data.to_vec()))).collect();
+            tables.extend([(*b"GSUB", Owned(gsub)), (*b"cmap", Owned(cmap))]);
+            super::write_sfnt(tables).unwrap()
+        };
+        let drawn = |sfnt: &[u8]| super::characters(super::table(&super::tables(sfnt).unwrap(), b"cmap").unwrap()).unwrap();
+        for (far, size, own, styled) in [
+            (0, 25.0, [1, 2], [3, 2]),
+            (0, 30.0, [3, 2], [3, 4]),
+            (0, 40.0, [3, 2], [3, 4]),
+            // (Too far for an offset: the feature that has as many lookups of its own takes them.)
+            (70_000, 25.0, [1, 2], [3, 2]),
+            (70_000, 40.0, [1, 2], [1, 4]),
+        ] {
+            let made = super::instance_at(&font(far), &[(*b"opsz", size)]).unwrap();
+            assert_eq!(drawn(&made), vec![(97, own[0]), (98, own[1])], "{far} {size}");
+            let featured = super::featured(&made, &super::font_features("", "\"ss01\"")).unwrap();
+            assert_eq!(drawn(&featured), vec![(97, styled[0]), (98, styled[1])], "{far} {size}");
+        }
+    }
+
+    /// `avar`'s version 2 moves an axis by its deltas at the place its maps give.
+    #[test]
+    fn the_second_avar_moves_an_axis_by_its_deltas() {
+        use std::borrow::Cow::Owned;
+        let avar = |version: u16| {
+            let mut words = vec![version, 0, 0, 1, 3, 0xC000, 0xC000, 0, 0, 0x4000, 0x4000, 0, 0, 0, 30];
+            words.extend([1, 0, 12, 1, 0, 22, 1, 1, 0, 0x4000, 0x4000, 1, 1, 1, 0, 0xE000]); // -0.5 at the axis's end
+            words.iter().flat_map(|w: &u16| w.to_be_bytes()).collect::<Vec<u8>>()
+        };
+        let plain = test_font();
+        let at = |version: u16, size: f64| {
+            let avar = avar(version);
+            let mut tables = super::tables(&plain).unwrap();
+            tables.push((*b"avar", avar.as_slice()));
+            super::coordinates(&tables, &[(*b"opsz", size)])
+        };
+        for (size, first, second) in [(20.0, 0.0, 0.0), (30.0, 0.5, 0.25), (40.0, 1.0, 0.5), (15.0, -0.5, -0.5)] {
+            assert_eq!((at(1, size), at(2, size)), (Some(vec![first]), Some(vec![second])), "{size}");
+        }
+        let written = super::write_sfnt(vec![(*b"avar", Owned(avar(2)[..34].to_vec())), (*b"fvar", Owned(super::table(&super::tables(&plain).unwrap(), b"fvar").unwrap().to_vec()))]).unwrap();
+        assert_eq!(super::coordinates(&super::tables(&written).unwrap(), &[(*b"opsz", 30.0)]), None, "cut short");
     }
 
     #[test]

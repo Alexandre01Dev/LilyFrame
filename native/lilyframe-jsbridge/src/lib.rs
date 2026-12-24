@@ -301,19 +301,21 @@ pub unsafe extern "C" fn lfjs_trim_step(js: *mut Lfjs, milliseconds: u32) -> c_i
     0
 }
 
-/// Asks for a collection of the world's heap that does not stop its page (a page always moving, which `lfjs_trim` waits
-/// for in vain): done in the next calls, under V8; nothing under the other engines, whose collections stop it.
+/// Asks for a collection of the world's heap in small steps, for a page always moving (which `lfjs_trim` waits for in
+/// vain), when the world let go of enough since the last one: 1 when one is under way, this one or another, for
+/// `lfjs_trim_step` to see through, 0 when it is not worth it, -1 under the other engines than V8, whose collections stop
+/// the page.
 ///
 /// # Safety
 /// `js` is a live world (or null), called on its owning thread outside a nested host callback.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfjs_collect_soon(js: *mut Lfjs) {
+pub unsafe extern "C" fn lfjs_collect_soon(js: *mut Lfjs) -> c_int {
     #[cfg(feature = "v8")]
     if !js.is_null() {
-        unsafe { v8world::lilyjs_collect_soon(js) };
+        return c_int::from(unsafe { v8world::lilyjs_collect_soon(js) });
     }
-    #[cfg(not(feature = "v8"))]
     let _ = js;
+    if cfg!(feature = "v8") { 0 } else { -1 }
 }
 
 /// Gives the bridge the host's rule for what a page's scripts may leave on the disk (code_cache.rs): `kept` is asked with

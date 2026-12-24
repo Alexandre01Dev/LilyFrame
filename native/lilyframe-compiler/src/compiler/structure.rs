@@ -11,7 +11,7 @@ use crate::by_element::NumberOf;
 use crate::cascade::{Cascade, Invalidation, Names};
 use crate::html::{ElementId, DOCUMENT};
 use crate::node::{Node, NodeId};
-use crate::ui::UiOverflow;
+use crate::ui::{lot48, UiOverflow};
 use std::collections::{HashMap, HashSet};
 
 /// What scripts changed in a page's DOM since its tree was last compiled (elements by their ids in its DOM).
@@ -74,17 +74,18 @@ pub const TEXTAREA_VALUE: &str = "\0value";
 ///
 /// `picture`: the element is an inline svg's or in one, its attributes the picture's (`d`, `transform`, `fill`, `x`): the
 /// picture is drawn again with them, and a rule sees them by an attribute selector only.
-fn changed_features(element: &crate::html::Element, previous: &[(String, Option<String>)], picture: bool) -> Option<Vec<(u8, String)>> {
+/// `any_case`: classes and ids match in any case, their names here in lower case (`Dom::any_case`).
+fn changed_features(element: &crate::html::Element, previous: &[(String, Option<String>)], picture: bool, any_case: bool) -> Option<Vec<(u8, String)>> {
     let mut features = Vec::new();
     for (name, before) in previous {
-        let now = element.attr(name);
+        let before = &before.as_ref().map(|b| if any_case && matches!(name.as_str(), "class" | "id") { b.to_ascii_lowercase().into() } else { std::borrow::Cow::from(b.as_str()) });
         match name.as_str() {
             "class" => {
                 let was: HashSet<&str> = before.as_deref().map(|c| crate::html::class_words(c).collect()).unwrap_or_default();
-                let is: HashSet<&str> = now.map(|c| crate::html::class_words(c).collect()).unwrap_or_default();
+                let is: HashSet<&str> = element.class_names().map(|c| crate::html::class_words(c).collect()).unwrap_or_default();
                 features.extend(was.symmetric_difference(&is).map(|c| (2, c.to_string())));
             }
-            "id" => features.extend(before.as_deref().into_iter().chain(now).map(|i| (1, i.to_string()))),
+            "id" => features.extend(before.as_deref().into_iter().chain(element.id_name()).map(|i| (1, i.to_string()))),
             "style" | "role" | "title" | "tabindex" | "draggable" => {}
             n if n.starts_with("data-") || n.starts_with("aria-") => {}
             n if picture && !matches!(n, "lang" | "xml:lang" | "dir" | "href" | "xlink:href") => {}
@@ -98,8 +99,9 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
             "selected" if element.tag == "option" => features.push((4, "checked".to_string())),
             // An image's picture, its size and its text: its own, and a rule sees them by an attribute selector only.
             "src" | "srcset" | "sizes" | "width" | "height" | "alt" | "loading" | "decoding" | "fetchpriority" if element.tag == "img" => {}
-            // A picture of its own come: nothing a rule can name.
-            PICTURE => continue,
+            // A picture or a font of its own come: noted as what no rule names, the rules it matched kept. (With nothing
+            // noted it was taken for an element a changed style sheet may reach, and matched against every rule again.)
+            PICTURE => {}
             // A textarea's value is its text: what `:empty` says of it.
             TEXTAREA_VALUE if element.tag == "textarea" => {
                 features.extend(["empty", "placeholder-shown", "valid", "invalid"].map(|p| (4, p.to_string())));
@@ -578,7 +580,7 @@ impl Compilation {
         let drawn = self.node_of.contains_key(&e);
         let svg = if drawn { None } else { self.picture_of(e) };
         let picture = svg.is_some() || drawn && self.dom[e].tag == "svg";
-        let features = || changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture));
+        let features = || changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture, self.dom.matches_in_any_case()));
         if let Some(svg) = svg
             && !p_changed
             && let Some(features) = features()
@@ -781,7 +783,7 @@ impl Compilation {
                 continue;
             }
             let picture = self.dom[e].tag == "svg" || self.picture_of(e).is_some();
-            let features = changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture));
+            let features = changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture, self.dom.matches_in_any_case()));
             if features.is_none_or(|f| self.cascade.has_may_see(&f)) {
                 seen.push(e);
             }
@@ -1021,14 +1023,14 @@ impl Compilation {
             return;
         };
         let e = &self.dom[c];
-        let classes: Vec<&str> = e.attr("class").map(|k| crate::html::class_words(k).filter(|w| positional.subtree.classes.contains(*w)).collect()).unwrap_or_default();
+        let classes: Vec<&str> = e.class_names().map(|k| crate::html::class_words(k).filter(|w| positional.subtree.classes.contains(*w)).collect()).unwrap_or_default();
         eprintln!(
             "positional: the subtree of <{} class={:?}> restyled: every subtree {}, its tag {}, its id {}, its classes {:?}, as a child of its parent {}",
             e.tag,
             e.attr("class"),
             positional.subtree.all,
             positional.subtree.tags.contains(e.local_name()),
-            e.id().is_some_and(|i| positional.subtree.ids.contains(i)),
+            e.id_name().is_some_and(|i| positional.subtree.ids.contains(i)),
             classes,
             positional.subtrees_of.may_match(&self.dom[p])
         );
@@ -1142,7 +1144,7 @@ impl Compilation {
         }
         let old = self.node_of.of(element);
         self.said = super::Said::Before(old);
-        let fresh = self.build(element, parent, is_root, hidden, &mut Vec::new());
+        let fresh = self.build_alone(element, parent, is_root, hidden);
         self.reconcile(old, fresh, st);
     }
 
@@ -1317,6 +1319,7 @@ impl Compilation {
                 return;
             };
             self.beside.clear();
+            self.restyle_beside_summary(top);
             top = around;
             kind = self.kind_in(self.node_of.of(top), self.node_of.of(top));
             self.pass.as_mut().unwrap().restyled.insert(top);
@@ -1619,7 +1622,7 @@ impl Compilation {
         }
         if st.viewport_overflow {
             let own = |c: &Self, n: NodeId| c.viewport_inputs[&n].0;
-            let from = body.filter(|_| own(self, html) == UiOverflow::Visible).unwrap_or(html);
+            let from = body.filter(|_| lot48::overflow_visible(own(self, html))).unwrap_or(html);
             for n in std::iter::once(html).chain(body) {
                 let takes = n == from;
                 let overflow = if takes { UiOverflow::Visible } else { own(self, n) };
@@ -1636,7 +1639,7 @@ impl Compilation {
                     self.moved_to_viewport.remove(&n);
                 }
             }
-            st.overflow = Some(super::build::viewport_overflow(own(self, from)));
+            st.overflow = Some(super::build::viewport_overflow(own(self, from), own(self, html)));
         }
         if !st.canvas_colour {
             return Ok(());
@@ -1665,6 +1668,26 @@ impl Compilation {
         }
         st.canvas = Some(painted.map_or(0, |p| rgba_of(self, p)));
         Ok(())
+    }
+
+    /// The viewport's overflow and the canvas's colour after a restyle (a state, a width, a colour scheme) gave the html
+    /// element or the body others (`patch_one`), as a script's change takes them (`recolour_canvas`); how many nodes that
+    /// changed. The canvas stays while either has images, and all of it where it cannot be taken so (`unapplied`).
+    pub(super) fn take_viewport_again(&mut self, patched: &mut HashSet<NodeId>) -> usize {
+        let Some(pass) = self.pass.as_ref() else { return 0 };
+        let canvas_colour = pass.canvas_colour && self.viewport_inputs.values().all(|v| v.2.is_none());
+        if !pass.viewport_overflow && !canvas_colour {
+            return 0;
+        }
+        let mut st = Reconcile { viewport_overflow: pass.viewport_overflow, canvas_colour, ..Reconcile::default() };
+        if self.recolour_canvas(&mut st).is_err() {
+            self.unapplied += 1;
+            return 0;
+        }
+        self.viewport_taken = (st.overflow, st.canvas);
+        let before = patched.len();
+        patched.extend(st.recoloured);
+        patched.len() - before
     }
 
     pub(super) fn key_of_old(&self, o: NodeId) -> Option<ElementId> {
@@ -1711,7 +1734,8 @@ impl Compilation {
     }
 
     /// Between two elements that correspond: old elements taken out, fresh ones adopted, the rest paired by place when
-    /// alike (a text with a text, a box with a box of the same name).
+    /// alike (a text with a text, a box with a box of the same name), past a few that are gone (a <details>'s own summary
+    /// once it holds one: the box of what else it holds is the same).
     fn match_between(&mut self, old: &[NodeId], fresh: &[NodeId], out: &mut Vec<NodeId>, st: &mut Reconcile) {
         let rest: Vec<NodeId> = old.iter().copied().filter(|&o| self.key_of_old(o).is_none()).collect();
         for &o in old {
@@ -1719,11 +1743,14 @@ impl Compilation {
                 st.removed.push(o);
             }
         }
+        const PASSED: usize = 8;
         let mut k = 0;
         for &f in fresh {
-            if self.key_of_fresh(f).is_none() && k < rest.len() && self.alike_boxes(rest[k], f) {
-                let o = rest[k];
-                k += 1;
+            let next = if self.key_of_fresh(f).is_none() { rest[k..].iter().take(PASSED).position(|&o| self.alike_boxes(o, f)) } else { None };
+            if let Some(passed) = next {
+                st.removed.extend_from_slice(&rest[k..k + passed]);
+                let o = rest[k + passed];
+                k += passed + 1;
                 self.reconcile(o, f, st);
                 out.push(o);
             } else {
@@ -1813,7 +1840,14 @@ impl CompiledPage {
         std::mem::swap(&mut c.dom, &mut self.dom);
         std::mem::swap(&mut c.tree, &mut self.tree);
         let pass = c.match_pass("DOM changes");
+        // (On the pixels the page is styled for, as a restyle is: `with_compilation`.)
+        let measured = crate::device::Measured::at(c.cascade.ratio_styled());
+        // (As the page's compilation holds it. Before, a font that came had its folder asked of the system for each of
+        // the elements set in it.)
+        let checking = crate::site::checking();
         let mut out = c.restructure(changes);
+        drop(checking);
+        drop(measured);
         c.note_has_asked(&pass);
         if pass.refused().is_some() {
             out = Err(REFUSED);
@@ -1879,6 +1913,20 @@ impl CompiledPage {
     /// Whether a sheet the page was made without has come (`come` holds of its address): the sheets are to be read again.
     pub fn sheet_come(&self, come: &dyn Fn(&str) -> bool) -> bool {
         self.compilation.as_ref().is_some_and(|c| c.coming_sheets.iter().any(|a| come(a)))
+    }
+
+    /// What a restyle changed, with the viewport's node when it took its overflow or its colour again
+    /// (`Compilation::take_viewport_again`).
+    pub(super) fn viewport_restyled(&mut self, count: usize, patched: HashSet<NodeId>) -> (usize, HashSet<NodeId>) {
+        let (overflow, canvas) = self.compilation.as_mut().map(|c| std::mem::take(&mut c.viewport_taken)).unwrap_or_default();
+        let mut r = Restructured { count, patched, ..Restructured::default() };
+        if let Some(canvas) = canvas {
+            self.recolour_viewport(canvas, &mut r);
+        }
+        if let Some(overflow) = overflow {
+            self.viewport_scrolls(overflow, &mut r);
+        }
+        (r.count, r.patched)
     }
 
     /// The canvas a change took again (`Restructured::canvas`): noted in the page's viewport, with the root element's
@@ -1975,6 +2023,7 @@ impl CompiledPage {
             all.extend(&c.rubies);
             all.extend(&c.first_lined);
             all.extend(&c.beside_of);
+            all.extend(c.holders.keys());
             all.extend(c.coming.keys());
             all.extend(c.order_of.keys());
             all.extend(&c.viewport_elements);
@@ -2048,6 +2097,7 @@ impl Compilation {
             self.rubies.remove(&e);
             self.first_lined.remove(&e);
             self.beside_of.remove(&e);
+            self.holders.remove(&e);
             self.coming.remove(&e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);

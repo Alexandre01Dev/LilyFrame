@@ -1,0 +1,22 @@
+# The cases of html5lib-tests (commit 9329e64, tree-construction) whose tree is not the suite's here: the file, the case's
+# place in it from 0, and why. Each was given to Chromium 152.0.7977.30 on 2026-12-23. A case that agrees with the suite
+# again fails the test that reads this list (tests/trees.rs).
+
+# Chromium parses processing instructions in HTML; the suite has the standard's comments of before.
+html5test-com:11 <?import …> is a processing instruction
+tests1:43 <?COMMENT?> is a processing instruction
+tests1:46 <?COM--MENT?> is a processing instruction
+tests1:39 <? at the end of the input is dropped, as an unfinished processing instruction
+
+# Chromium leaves a head's noscript at a <head> tag, that the standard ignores there (scripting off).
+noscript01:12 the comment after <noscript><head> is the head's
+
+# Chromium's innerHTML of a select keeps an input, as of any other element: the select is no open element there.
+tests_innerHTML_1:75 <input> in a select's fragment
+
+# The parser's tree is Chromium's; the option copied into <selectedcontent> is the select element's doing, afterwards
+# (HTML's "clone selected option into select descendant selectedcontent elements"). LilyFrame's select does not do it.
+webkit02:44 selectedcontent is empty
+webkit02:45 selectedcontent is empty
+webkit02:46 selectedcontent is empty
+webkit02:47 selectedcontent is empty

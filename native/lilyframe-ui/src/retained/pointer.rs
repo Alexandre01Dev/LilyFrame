@@ -344,6 +344,7 @@ impl UiDocument {
             space: self.space(),
             around: Around::default(),
             layers: self.z_indexed > 0,
+            settling: self.settling > 0,
             origin: (x, y),
             root_clipped: false,
         };
@@ -742,6 +743,8 @@ struct Hit<'d> {
     around: Around,
     /// The document holds a `z-index`: layers other than 0 can exist.
     layers: bool,
+    /// It holds boxes painted from a whole device pixel.
+    settling: bool,
     /// The point, and whether the root's clip cuts it off (for fixed boxes).
     origin: Point,
     root_clipped: bool,
@@ -752,6 +755,8 @@ struct Hit<'d> {
 #[derive(Clone, Copy)]
 struct Spot {
     at: Point,
+    /// How much further than where they are laid out those boxes are painted (`UiDocument::settled`): `at` has it.
+    settled: Point,
     clipped: bool,
     /// In a clip with no room: only the boxes in it that are out of it can be hit.
     hidden: bool,
@@ -766,6 +771,7 @@ struct Spot {
 #[derive(Clone, Copy)]
 struct Held {
     at: Point,
+    settled: Point,
     clipped: bool,
     hidden: bool,
 }
@@ -773,7 +779,8 @@ struct Held {
 impl Spot {
     /// At a containing block: what is in it, absolute or not, takes the point alike.
     fn at(at: Point, clipped: bool) -> Spot {
-        Spot { at, clipped, hidden: false, held: Held { at, clipped, hidden: false }, pinned: None }
+        let settled = (0.0, 0.0);
+        Spot { at, settled, clipped, hidden: false, held: Held { at, settled, clipped, hidden: false }, pinned: None }
     }
 }
 
@@ -827,18 +834,20 @@ impl Hit<'_> {
     /// block), when it is shown and its subtree's bounds hold the point (or it has a fixed box below, which has its own).
     fn visit(&self, slot: u32, spot: Spot) -> Option<Spot> {
         let style = self.document.styles.get(slot as usize)?;
-        if style.layout.display == Display::None {
+        if style.layout.display == Display::None || self.document.unseen(slot) {
             return None;
         }
         let node = self.node(slot)?;
         let spot = match style.layout.position {
             Position::Fixed if Some(slot) != self.document.root => match spot.pinned {
-                Some(held) => Spot { at: held.at, clipped: held.clipped, hidden: held.hidden, held, pinned: spot.pinned },
+                Some(held) => {
+                    Spot { at: held.at, settled: held.settled, clipped: held.clipped, hidden: held.hidden, held, pinned: spot.pinned }
+                }
                 None => Spot::at(self.origin, self.root_clipped),
             },
             Position::Absolute if style.layout.display != Display::Contents => {
-                let Held { at, clipped, hidden } = spot.held;
-                Spot { at, clipped, hidden, ..spot }
+                let Held { at, settled, clipped, hidden } = spot.held;
+                Spot { at, settled, clipped, hidden, ..spot }
             }
             _ => spot,
         };
@@ -854,10 +863,18 @@ impl Hit<'_> {
             }
             let spot = self.on_plane(space, slot, spot)?.0;
             return (node.fixed_inside
-                || (!spot.clipped && node.bounds.contains(spot.at.0, spot.at.1))
+                || (!spot.clipped && self.bounds_hold(node, spot.at))
                 || self.holds_out(slot, spot))
             .then_some(spot);
         }
+        // A box painted from a whole device pixel is hit where it is painted, as what is in it.
+        let spot = if self.settling {
+            let settled = self.document.settled(slot, spot.settled);
+            let at = (spot.at.0 - (settled.0 - spot.settled.0), spot.at.1 - (settled.1 - spot.settled.1));
+            Spot { at, settled, ..spot }
+        } else {
+            spot
+        };
         // A transformed box (document ABI 37) is drawn through its transformation: the point goes back through it, into
         // the box's space as laid out, for the box and everything inside it (as the display list draws them).
         let spot = match (style.transform, node.rect) {
@@ -880,7 +897,20 @@ impl Hit<'_> {
         if node.fixed_inside {
             return Some(spot);
         }
-        ((!spot.clipped && node.bounds.contains(spot.at.0, spot.at.1)) || self.holds_out(slot, spot)).then_some(spot)
+        ((!spot.clipped && self.bounds_hold(node, spot.at)) || self.holds_out(slot, spot)).then_some(spot)
+    }
+
+    /// Whether a point can be on something in `node`, by its subtree's bounds, as laid out: what is in it can be painted a
+    /// little out of them where a box settles on a device pixel (`UiDocument::settled`).
+    fn bounds_hold(&self, node: &super::Node, at: Point) -> bool {
+        const PAST: f64 = 2.0;
+        let bounds = node.bounds;
+        bounds.contains(at.0, at.1)
+            || self.settling
+                && at.0 >= bounds.x - PAST
+                && at.1 >= bounds.y - PAST
+                && at.0 < bounds.x + bounds.width + PAST
+                && at.1 < bounds.y + bounds.height + PAST
     }
 
     /// Where the walk stands on the plane `slot`, and how near it is there: `spot` among the boxes its context starts among.
@@ -893,8 +923,9 @@ impl Hit<'_> {
         }
         let (at, near) = map.drawn_at(spot.at)?;
         // (It contains what is placed in it, or lies on the plane of the box that does, and as that one.)
-        let held = Held { at, clipped: spot.clipped, hidden: spot.hidden };
-        Some((Spot { at, clipped: spot.clipped, hidden: spot.hidden, held, pinned: Some(held) }, near))
+        let settled = (0.0, 0.0);
+        let held = Held { at, settled, clipped: spot.clipped, hidden: spot.hidden };
+        Some((Spot { at, settled, clipped: spot.clipped, hidden: spot.hidden, held, pinned: Some(held) }, near))
     }
 
     /// The planes of the 3D rendering context `first` starts, the nearest at the point first and, on one plane, the last
@@ -904,7 +935,7 @@ impl Hit<'_> {
         for (order, &slot) in space.context(first).iter().enumerate() {
             if let Some((at, near)) = self.on_plane(space, slot, spot)
                 && let Some(node) = self.node(slot)
-                && (node.fixed_inside || node.bounds.contains(at.at.0, at.at.1))
+                && (node.fixed_inside || self.bounds_hold(node, at.at))
                 && planes.try_reserve(1).is_ok()
             {
                 // (To a thousandth: two boxes on one plane come out of their maps apart by a rounding.)
@@ -919,7 +950,7 @@ impl Hit<'_> {
     fn holds_out(&self, slot: u32, spot: Spot) -> bool {
         self.document.lets_absolute_out(slot)
             && !spot.held.clipped
-            && self.node(slot).is_some_and(|node| node.bounds.contains(spot.held.at.0, spot.held.at.1))
+            && self.node(slot).is_some_and(|node| self.bounds_hold(node, spot.held.at))
     }
 
     /// Where the walk stands among `slot`'s children: the point moved by its scroll offset, cut off when its clip does
@@ -936,13 +967,14 @@ impl Hit<'_> {
         }
         let (x, y) = self.document.scroll_of(slot);
         let at = (spot.at.0 + x, spot.at.1 + y);
-        let held = if self.document.contains_absolute(slot) { Held { at, clipped, hidden } } else { spot.held };
+        let settled = spot.settled;
+        let held = if self.document.contains_absolute(slot) { Held { at, settled, clipped, hidden } } else { spot.held };
         let pinned = if Some(slot) != self.document.root && self.document.contains_fixed(slot) {
-            Some(Held { at, clipped, hidden })
+            Some(Held { at, settled, clipped, hidden })
         } else {
             spot.pinned
         };
-        Some(Spot { at, clipped, hidden, held, pinned })
+        Some(Spot { at, settled, clipped, hidden, held, pinned })
     }
 
     /// Its own box holds the point, outside its rounded corners, no clip cuts it off, and it takes pointers

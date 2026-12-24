@@ -1138,7 +1138,8 @@ fn render_counted(
 fn render_rows(drawing: &bands::Drawing, rows: std::ops::Range<usize>) -> Option<(Vec<u8>, (u32, u64))> {
     let bands::Drawing { ref root, width, height, viewport_width, viewport_height, area, .. } = *drawing;
     let (w, h) = (width as f64, height as f64);
-    let b = view_box(root).unwrap_or([
+    let boxed = view_box(root);
+    let b = boxed.unwrap_or([
         0.0,
         0.0,
         length(root.attr("width")).unwrap_or(if viewport_width > 0.0 { viewport_width } else { w }),
@@ -1154,6 +1155,9 @@ fn render_rows(drawing: &bands::Drawing, rows: std::ops::Range<usize>) -> Option
             let (sx, sy) = (w / (a[2] - a[0]), h / (a[3] - a[1]));
             (sx, sy, -a[0] * sx + b[0] * sx, -a[1] * sy + b[1] * sy)
         }
+        // A picture without a view box fills what it is drawn in, whatever its preserveAspectRatio (Blink makes it one of its
+        // size with `none`; Edge 159). An inline svg's size is its box's: the same to it.
+        None if boxed.is_none() => (w / b[2], h / b[3], 0.0, 0.0),
         None => pattern::aspect_fit(b, w, h, root.attr("preserveAspectRatio")),
     };
     let view = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32);
@@ -3421,6 +3425,16 @@ mod tests {
         assert_eq!(sizeless_in("<svg width='10' viewBox='0 0 20 10'/>", 48.0, 30.0), Some((10.0, 5.0)));
         assert_eq!(sizeless_in("<svg width='20' height='10'/>", 48.0, 30.0), None);
         assert_eq!(sizeless_in("<html/>", 48.0, 30.0), None);
+    }
+
+    /// Without a view box, a picture is stretched over its pixels (Edge 159: a background of `background-size: 100px 30px`).
+    #[test]
+    fn a_picture_without_a_view_box_is_stretched() {
+        for (size, stretched) in [("width='20' height='10'", true), ("width='20' height='10' preserveAspectRatio='xMinYMin meet'", true), ("viewBox='0 0 20 10'", false)] {
+            let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' {size}><rect width='20' height='10' fill='#ff0000'/></svg>");
+            let rgba = render(&svg, 20, 40).unwrap();
+            assert_eq!([rgba[3], rgba[rgba.len() - 1]], if stretched { [255, 255] } else { [0, 0] }, "{size}");
+        }
     }
 
     #[test]

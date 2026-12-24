@@ -166,13 +166,13 @@ fn a_video_is_sized_by_its_metadata_and_drawn_with_its_controls() {
     let n = opened.view.page.nodes.iter().position(|n| n.name.as_deref() == Some("v")).expect("the video's node");
     let laid = opened.view.doc.box_of(n).expect("laid out");
     assert_eq!((laid.width, laid.height), (640.0, 360.0), "sized by its metadata (300 by 150 before)");
-    // Its picture at the second frame, in its box (2 by 2 contained in 640 by 360: 360 high, centred).
+    // Its picture at the second frame, in its box: placed by the size it is shown at, not by its pixels' (2 by 2).
     let mut list = DrawList::new();
     opened.view.frame(&mut host, &mut list, bounds, 1.0).expect("a second frame");
     assert!(!opened.view.settling(), "its picture is in");
     let picture = texture_of(&host, |k| k.starts_with("video:")).expect("its picture uploaded");
     let item = list.items.iter().find(|i| i.kind == ItemKind::Image && i.texture == picture).expect("its picture drawn");
-    assert_eq!(item.rect, Rect::new(140.0, 0.0, 360.0, 360.0));
+    assert_eq!(item.rect, Rect::new(0.0, 0.0, 640.0, 360.0));
     // Its controls over it: the gradient over the bottom 124 px, the timeline's track, the buttons, the time.
     let gradient = texture_of(&host, |k| k == "video-controls-gradient").expect("the gradient");
     let g = list.items.iter().find(|i| i.texture == gradient).expect("the gradient drawn");

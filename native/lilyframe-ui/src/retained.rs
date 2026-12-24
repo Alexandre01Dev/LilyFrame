@@ -616,6 +616,14 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
         strut(&self.styles[node.0 as usize], self.fonts)
     }
 
+    fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
+        fitted_strut(&self.styles[node.0 as usize], self.fonts, fit)
+    }
+
+    fn unwrapped(&self, node: flex::NodeId) -> bool {
+        unwrapped(&self.styles[node.0 as usize])
+    }
+
     fn ellipsis(&self, node: flex::NodeId) -> f64 {
         ellipsis(&self.styles[node.0 as usize], self.fonts)
     }
@@ -655,9 +663,23 @@ fn ellipsis(style: &Style, fonts: &[Option<Arc<Font>>]) -> f64 {
     crate::inline::ellipsis_of(font, &plain).1
 }
 
+/// Whether the lines of a box of this style do not wrap.
+fn unwrapped(style: &Style) -> bool {
+    style.strut.is_some_and(|strut| !strut.style.white_space.wraps())
+}
+
 /// A container's strut and line alignment.
 fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
+    strut_of(style.strut?, fonts)
+}
+
+/// `strut`, its text `fit` times as large (`text-fit`).
+fn fitted_strut(style: &Style, fonts: &[Option<Arc<Font>>], fit: f64) -> Option<flex::Strut> {
     let strut = style.strut?;
+    strut_of(Strut { style: strut.style.fitted(fit), ..strut }, fonts)
+}
+
+fn strut_of(strut: Strut, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
     let font = font_at(fonts, strut.font);
     let traits = font.map_or(Default::default(), |font| text::scaled_traits(font, &strut.style));
     Some(flex::Strut {
@@ -679,6 +701,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
         indent: strut.style.indent,
         bidi: strut.style.bidi,
         hollow: strut.style.hollow,
+        fit: strut.style.fit,
         sideways: strut.style.orientation == text::TextOrientation::Sideways,
     })
 }
@@ -785,6 +808,7 @@ impl StylePatch {
             to.contain = from.contain;
             to.compressible = from.compressible;
             to.anonymous = from.anonymous;
+            to.settles = from.settles;
             to.contain_intrinsic_width = from.contain_intrinsic_width;
             to.contain_intrinsic_height = from.contain_intrinsic_height;
             // So does the line clamp (document ABI 32).
@@ -801,33 +825,42 @@ impl StylePatch {
         }
         if has(fields::WRAP) {
             to.wrap = from.wrap;
+            to.flex_line_count = from.flex_line_count;
         }
         if has(fields::JUSTIFY_CONTENT) {
             to.justify_content = from.justify_content;
+            to.justify_content_safe = from.justify_content_safe;
         }
         // A block container's justify-items and a block-level box's justify-self go with the flex alignments.
         if has(fields::ALIGN_ITEMS) {
             to.align_items = from.align_items;
+            to.align_items_safe = from.align_items_safe;
             to.justify_items = from.justify_items;
         }
         if has(fields::ALIGN_SELF) {
             to.align_self = from.align_self;
+            (to.align_self_safe, to.align_self_unsafe) = (from.align_self_safe, from.align_self_unsafe);
             to.justify_self = from.justify_self;
+            to.justify_self_unsafe = from.justify_self_unsafe;
             to.vertical_align = from.vertical_align;
         }
         if has(fields::ALIGN_CONTENT) {
             to.align_content = from.align_content;
+            (to.align_content_safe, to.align_content_unsafe) = (from.align_content_safe, from.align_content_unsafe);
         }
         if has(fields::POSITION) {
             to.position = from.position;
             to.float = from.float;
+            to.initial_letter = from.initial_letter;
             to.clear = from.clear;
         }
-        // The scrollbars' width goes with the overflow (document ABI 9).
+        // The scrollbars' width goes with the overflow (document ABI 9), and what its word's high bits say (ABI 50).
         if has(fields::OVERFLOW) {
             to.overflow = from.overflow;
             to.overflow_y = from.overflow_y;
             to.scrollbar_width = from.scrollbar_width;
+            to.scrollbar_gutter = from.scrollbar_gutter;
+            to.overflow_clip_margin = from.overflow_clip_margin;
         }
         if has(fields::BOX_SIZING) {
             to.box_sizing = from.box_sizing;
@@ -1227,13 +1260,17 @@ struct Node {
     /// The baseline it sits on in a line, from the top of `rect` (NaN when the box has none): an inline-block's
     /// last (CSS 2.1 §10.8.1), any other box's first. The painter sets a line of inline boxes again from it.
     baseline: f64,
-    /// A scroll container's end padding (right, bottom: its in-flow children's scrollable overflow reaches past them)
+    /// A scroll container's end padding (right, bottom, or left, top, `flex::pass::scrolls_back`: its in-flow children's scrollable overflow reaches past them)
     /// and the scrollbars the layout gave it (the vertical bar's width, the horizontal bar's height); zero for any
     /// other box. Single precision: padding and scrollbars in points, and nodes stay small.
     scroller: [f32; 4],
     /// A multi-column container's columns as its layout filled them (`BoxRecord::columns`), 0 for any other box: its
     /// rules go in the gaps between them (audit of 2026-11-25, A1).
     columns: u16,
+    /// Its content box has a height of its own (`flex::pass::DEFINITE`), which its inline boxes' offsets are of.
+    definite: bool,
+    /// Its `position-visibility` hides it, with all it holds (`flex::pass::UNSEEN`): neither drawn, hit nor told.
+    unseen: bool,
     /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
     fixed_inside: bool,
     /// An absolute box is below it with none but static boxes between them (one with a transformation among them, which
@@ -1355,10 +1392,13 @@ struct StagedTree<'a> {
     annotated: bool,
     /// The nodes' anchor records, by slot (`UiDocument::set_anchors`).
     anchors: &'a [AnchorEntry],
+    /// What the host says of the boxes seen in depth (`space`).
+    depths: &'a strings::SlotStrings,
+    scrolls: &'a [scroll::ScrollOffset],
 }
 
 /// A node's anchor record (CSS Anchor Positioning 1, `UiDocument::set_anchors`), kept between batches by its slot.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct AnchorEntry {
     slot: u32,
     generation: u32,
@@ -1553,9 +1593,19 @@ fn multicol_container(style: &Style) -> bool {
     style.multicol.is_some_and(|multicol| multicol.is_container())
 }
 
+/// A box painted from a whole device pixel (`flex::Style::settles`).
+pub(crate) fn settles(style: &Style) -> bool {
+    style.layout.settles
+}
+
 /// A ruby column on a line (`flex::contain::RUBY_COLUMN`).
 fn ruby_column(style: &Style) -> bool {
     style.layout.contain & flex::contain::RUBY_COLUMN != 0
+}
+
+/// A box with its edges on each of its fragments.
+fn cloned_box(style: &Style) -> bool {
+    style.multicol.is_some_and(|multicol| multicol.clones())
 }
 
 fn transformed(style: &Style) -> bool {
@@ -1655,6 +1705,16 @@ impl LayoutSource for StagedTree<'_> {
     fn anchoring(&self, node: u32) -> Option<&flex::Anchoring> {
         anchoring_of(self.anchors, self.slots, node)
     }
+
+    fn drawing(&self, node: u32, width: f64, height: f64) -> Option<flex::pass::anchor::Drawing> {
+        self.slots[node as usize].node.as_ref()?;
+        space::drawing(&self.styles[node as usize], &self.depths[node as usize], self.parent(node).is_none(), width, height)
+    }
+
+    fn scrolled(&self, node: u32) -> (f64, f64) {
+        let live = |entry: &&scroll::ScrollOffset| entry.slot == node && self.slots[node as usize].node.is_some() && entry.generation == self.slots[node as usize].generation;
+        self.scrolls.iter().find(live).map_or((0.0, 0.0), |entry| (entry.x, entry.y))
+    }
 }
 
 /// Bounded retained document.
@@ -1692,11 +1752,16 @@ pub struct UiDocument {
     /// The band of the page painted, top and bottom in the page's space (`set_paint_window`): the in-flow boxes all
     /// of whose in-flow content is outside it are not painted. None: everything is.
     pub(crate) paint_window: std::cell::Cell<Option<(f64, f64)>>,
+    /// The device pixels a point covers (`set_paint_scale`).
+    pub(crate) paint_scale: std::cell::Cell<f64>,
+    /// Committed styles of boxes painted from a whole device pixel (`flex::Style::settles`; removed nodes' included):
+    /// none, and neither the painter nor hit-testing looks for them.
+    pub(crate) settling: usize,
     /// How far down and up each slot's subtree reaches, for the scene and document revisions it was found at.
     pub(crate) extents: std::cell::RefCell<paint::Extents>,
     /// How far the boxes asked about scroll (`scroll`), by slot, for one scene and document revision: a host asks at
     /// each frame, and each answer walks all the box holds.
-    scroll_rooms: std::cell::RefCell<(u64, u64, Vec<(u32, (f64, f64))>)>,
+    scroll_rooms: std::cell::RefCell<(u64, u64, Vec<(u32, scroll::Range)>)>,
     /// The painter's inline runs of each block container as it last drew them (`paint::CachedRuns`): drawn again from
     /// here while the block's layout, content box and place are the same and no node in it was touched since.
     pub(crate) run_cache: std::cell::RefCell<std::collections::HashMap<u32, paint::CachedRuns>>,
@@ -1709,6 +1774,9 @@ pub struct UiDocument {
     /// Committed styles of ruby columns (`flex::contain::RUBY_COLUMN`; removed nodes' included): none, and the painter
     /// asks no line about them.
     pub(crate) ruby_columns: usize,
+    /// Committed styles of boxes with their edges on each of their fragments (`Multicol::clones`; removed nodes' included):
+    /// none, and the painter asks no line about them.
+    pub(crate) cloned_boxes: usize,
     /// The arena: one copy, which a batch edits in place (`slot_journal` keeps what it changed).
     slots: Vec<Slot>,
     /// Each slot's style, beside the arena so that moving or re-placing a node copies a small node, not
@@ -1850,12 +1918,15 @@ impl UiDocument {
             outlined: 0,
             paint_layers: std::cell::RefCell::new(Vec::new()),
             paint_window: std::cell::Cell::new(None),
+            paint_scale: std::cell::Cell::new(1.0),
+            settling: 0,
             extents: std::cell::RefCell::default(),
             scroll_rooms: std::cell::RefCell::new((u64::MAX, u64::MAX, Vec::new())),
             run_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
             ruby_columns: 0,
+            cloned_boxes: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
             free: Vec::new(),
@@ -1991,6 +2062,22 @@ impl UiDocument {
             scene_revision: self.scene_revision,
             rects,
         }
+    }
+
+    /// Whether `slot` is laid out but not shown by its `position-visibility`; what it holds is not either.
+    pub(crate) fn unseen(&self, slot: u32) -> bool {
+        self.slots.get(slot as usize).and_then(|entry| entry.node.as_ref()).is_some_and(|node| node.unseen)
+    }
+
+    /// The slots of the boxes not shown (`unseen`): only a box with an anchor record is one.
+    pub(crate) fn unseen_slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.anchors.iter().map(|entry| entry.slot).filter(|&slot| self.unseen(slot))
+    }
+
+    /// Whether `slot` is one of the boxes not shown, or in one.
+    pub(crate) fn in_unseen(&self, slot: u32) -> bool {
+        let up = |&at: &u32| self.slots.get(at as usize).and_then(|entry| entry.node.as_ref()).and_then(|node| node.parent);
+        std::iter::successors(Some(slot), up).take(MAX_DEPTH as usize + 1).any(|at| self.unseen(at))
     }
 
     /// The committed scene in painter (pre)order, read directly from the committed arena.
@@ -2501,6 +2588,8 @@ impl UiDocument {
                         || (transformed(&old) != transformed(&style)
                             && style.layout.position == flex::Position::Static
                             && self.slots[slot as usize].node.is_some_and(|node| node.absolute_inside))
+                        // An anchor is where its transformation and those around it draw it (`flex::pass::anchor`).
+                        || (old.transform != style.transform && self.holds_anchor(slot))
                     {
                         self.invalidate_ancestry(slot)?;
                     }
@@ -2794,6 +2883,9 @@ impl UiDocument {
         }
         self.touch(slot)?;
         self.depths.set(slot, source).map_err(|_| RetainedError::AllocationFailed)?;
+        if self.holds_anchor(slot) {
+            self.invalidate_ancestry(slot)?;
+        }
         self.moves_out(slot)
     }
 
@@ -2873,13 +2965,13 @@ impl UiDocument {
             return Err(AnchorError::StaleId);
         }
         let entry = AnchorEntry { slot: node.slot, generation: node.generation, order: 0, anchoring };
-        let same = |had: &AnchorEntry| had.slot == node.slot && had.generation == node.generation && had.anchoring == anchoring;
+        let same = |had: &AnchorEntry| had.slot == node.slot && had.generation == node.generation && had.anchoring == entry.anchoring;
         // The record it has: its last change, or (none given since the batch) its committed one.
         let unchanged = match self.anchor_changes.last() {
             Some(last) => same(last),
             None => match self.anchors.binary_search_by_key(&node.slot, |entry| entry.slot) {
                 Ok(at) => same(&self.anchors[at]),
-                Err(_) => anchoring == flex::Anchoring::default(),
+                Err(_) => entry.anchoring == flex::Anchoring::default(),
             },
         };
         if unchanged {
@@ -2929,18 +3021,18 @@ impl UiDocument {
             });
             match (self.anchors.get(old), change) {
                 (Some(had), Some(last)) if had.slot < changes[last].slot => {
-                    merged.push(*had);
+                    merged.push(had.clone());
                     old += 1;
                 }
                 (had, Some(last)) => {
                     old += had.is_some_and(|had| had.slot == changes[last].slot) as usize;
                     if changes[last].anchoring != empty {
-                        merged.push(changes[last]);
+                        merged.push(changes[last].clone());
                     }
                     new = last + 1;
                 }
                 (Some(had), None) => {
-                    merged.push(*had);
+                    merged.push(had.clone());
                     old += 1;
                 }
                 (None, None) => break,
@@ -2962,6 +3054,23 @@ impl UiDocument {
             }
         }
         Ok(!self.anchor_dirty.is_empty())
+    }
+
+    /// Whether `slot` or a node in it is an anchor by some name: up from each anchor of the document, none for a
+    /// document without any.
+    fn holds_anchor(&self, slot: u32) -> bool {
+        self.anchors.iter().filter(|entry| !entry.anchoring.names().is_empty()).any(|entry| {
+            let mut at = Some(entry.slot);
+            // Bounded even on a corrupted arena, as `invalidate_ancestry`.
+            for _ in 0..=self.slots.len() {
+                match at {
+                    Some(index) if index == slot => return true,
+                    Some(index) => at = self.slots[index as usize].node.as_ref().and_then(|node| node.parent),
+                    None => return false,
+                }
+            }
+            false
+        })
     }
 
     /// A slot's anchor record, when it holds a live node and has one (`set_anchors`; the verifier's oracle).
@@ -3099,6 +3208,8 @@ impl UiDocument {
             writing_modes: self.writing_modes,
             annotated: self.annotated(),
             anchors: &self.anchors,
+            depths: &self.depths,
+            scrolls: &self.scrolls,
         };
         let mut measuring = Measuring {
             slots: &self.slots,
@@ -3328,6 +3439,9 @@ impl UiDocument {
         if let Some(node) = self.slots[slot as usize].node.as_ref() {
             let [_, _, bar_x, bar_y] = node.scroller.map(f64::from);
             view.width = (view.width - bar_x).max(0.0);
+            if self.styles[slot as usize].layout.bar_on_left() {
+                view.x += bar_x;
+            }
             view.height = (view.height - bar_y).max(0.0);
         }
         view
@@ -3353,6 +3467,8 @@ impl UiDocument {
             staged.baseline = f64::NAN;
             staged.scroller = [0.0; 4];
             staged.columns = 0;
+            staged.definite = false;
+            staged.unseen = false;
         }
         Ok(Placement {
             slot,
@@ -3460,6 +3576,8 @@ impl UiDocument {
             && node.baseline.to_bits() == baseline.to_bits()
             && node.scroller == scroller
             && node.columns == laid_out.columns
+            && node.definite == laid_out.definite()
+            && node.unseen == laid_out.unseen()
             && node.record_index == record_index
         {
             return Ok(None);
@@ -3474,6 +3592,8 @@ impl UiDocument {
         staged.baseline = baseline;
         staged.scroller = scroller;
         staged.columns = laid_out.columns;
+        staged.definite = laid_out.definite();
+        staged.unseen = laid_out.unseen();
         staged.record_index = record_index;
         Ok(Some(Placement {
             slot,
@@ -3499,7 +3619,7 @@ impl UiDocument {
             let Some(node) = self.slots[slot as usize].node.as_ref() else {
                 continue;
             };
-            let (rect, rgba) = (node.rect, self.styles[slot as usize].rgba);
+            let (rect, rgba, unseen) = (node.rect, self.styles[slot as usize].rgba, node.unseen);
             // (Not placed yet: its update comes with the layout it waits for.)
             if rect.is_none() && self.held {
                 continue;
@@ -3514,6 +3634,7 @@ impl UiDocument {
                 same_paint(self.committed_style(slot), &self.styles[slot as usize])
                     && !self.depths.journaled(slot)
                     && old.rect.is_some_and(|old| old.same_bits(rect))
+                    && old.unseen == unseen
             });
             if !unchanged {
                 self.push_command(SceneCommand::Update {
@@ -3567,6 +3688,10 @@ impl UiDocument {
                 self.multicols = (self.multicols + usize::from(new)).saturating_sub(usize::from(old));
                 let (old, new) = (ruby_column(self.committed_style(slot)), ruby_column(&self.styles[slot as usize]));
                 self.ruby_columns = (self.ruby_columns + usize::from(new)).saturating_sub(usize::from(old));
+                let (old, new) = (cloned_box(self.committed_style(slot)), cloned_box(&self.styles[slot as usize]));
+                self.cloned_boxes = (self.cloned_boxes + usize::from(new)).saturating_sub(usize::from(old));
+                let (old, new) = (settles(self.committed_style(slot)), settles(&self.styles[slot as usize]));
+                self.settling = (self.settling + usize::from(new)).saturating_sub(usize::from(old));
             }
         }
     }
@@ -3583,6 +3708,8 @@ impl UiDocument {
                 self.multicols =
                     (self.multicols + usize::from(multicol_container(&default))).saturating_sub(usize::from(multicol_container(&old)));
                 self.ruby_columns = self.ruby_columns.saturating_sub(usize::from(ruby_column(&old)));
+                self.cloned_boxes = self.cloned_boxes.saturating_sub(usize::from(cloned_box(&old)));
+                self.settling = self.settling.saturating_sub(usize::from(settles(&old)));
             }
         }
     }
@@ -3590,10 +3717,14 @@ impl UiDocument {
     /// Publish a staged batch. Infallible: everything that can fail happened while staging.
     pub(crate) fn commit_staged(&mut self) -> BatchSummary {
         let summary = self.commit_staged_batch();
-        // LF_TEST_REST: every batch followed by a rest (`trim_idle`), the whole suite run so once.
+        // LF_TEST_REST: every batch followed by a rest (`trim_idle`), the whole suite run so once. (Asked once: Windows
+        // allocates to read it, which the tests that count allocations counted.)
         #[cfg(test)]
-        if std::env::var_os("LF_TEST_REST").is_some() {
-            self.trim_idle();
+        {
+            static REST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("LF_TEST_REST").is_some());
+            if *REST {
+                self.trim_idle();
+            }
         }
         summary
     }
@@ -3615,6 +3746,8 @@ impl UiDocument {
                 self.outlined += self.styles.iter_from(committed_len).filter(|style| style.outline).count();
                 self.multicols += self.styles.iter_from(committed_len).filter(|style| multicol_container(style)).count();
                 self.ruby_columns += self.styles.iter_from(committed_len).filter(|style| ruby_column(style)).count();
+                self.cloned_boxes += self.styles.iter_from(committed_len).filter(|style| cloned_box(style)).count();
+                self.settling += self.styles.iter_from(committed_len).filter(|style| settles(style)).count();
                 self.recount_restyled(committed_len);
                 self.release_removed_styles();
                 self.texts.commit();
@@ -3890,6 +4023,8 @@ impl UiDocument {
             baseline: f64::NAN,
             scroller: [0.0; 4],
             columns: 0,
+            definite: false,
+            unseen: false,
             fixed_inside: false,
             absolute_inside: false,
             record_index: 0,
@@ -4174,6 +4309,8 @@ impl UiDocument {
         assert_eq!(self.outlined, self.styles.iter().filter(|style| style.outline).count());
         assert_eq!(self.multicols, self.styles.iter().filter(|style| multicol_container(style)).count());
         assert_eq!(self.ruby_columns, self.styles.iter().filter(|style| ruby_column(style)).count());
+        assert_eq!(self.cloned_boxes, self.styles.iter().filter(|style| cloned_box(style)).count());
+        assert_eq!(self.settling, self.styles.iter().filter(|style| settles(style)).count());
         assert!(self.slot_journal.is_empty() && self.style_journal.is_empty());
         self.texts.verify(self.slots.len());
         self.labels.verify(self.slots.len());
@@ -4282,7 +4419,17 @@ impl UiDocument {
                 tree.set_unbreakable(id).unwrap();
             }
             if let (Some(anchoring), Some(tree)) = (self.anchoring(slot), tree.as_mut()) {
-                tree.set_anchoring(id, *anchoring).unwrap();
+                tree.set_anchoring(id, anchoring.clone()).unwrap();
+            }
+            if let Some(rect) = self.slots[slot as usize].node.and_then(|node| node.rect)
+                && let Some(drawing) = space::drawing(&self.styles[slot as usize], &self.depths[slot as usize], self.boxes().parent(slot).is_none(), rect.width, rect.height)
+            {
+                tree.as_mut().unwrap().set_drawing(id, drawing).unwrap();
+            }
+            if let (Some(tree), scrolled) = (tree.as_mut(), self.scroll_of(slot))
+                && scrolled != (0.0, 0.0)
+            {
+                tree.set_scrolled(id, scrolled).unwrap();
             }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {
@@ -4370,6 +4517,15 @@ impl UiDocument {
             fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
                 let slot = *self.slots.get(node.0 as usize)? as usize;
                 strut(&self.document.styles[slot], &self.document.fonts)
+            }
+
+            fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
+                let slot = *self.slots.get(node.0 as usize)? as usize;
+                fitted_strut(&self.document.styles[slot], &self.document.fonts, fit)
+            }
+
+            fn unwrapped(&self, node: flex::NodeId) -> bool {
+                self.slots.get(node.0 as usize).is_some_and(|&slot| unwrapped(&self.document.styles[slot as usize]))
             }
 
             fn ellipsis(&self, node: flex::NodeId) -> f64 {
@@ -4554,7 +4710,7 @@ impl Iterator for CommittedScene<'_> {
 }
 
 /// What a scroll container keeps for its scrollable overflow, from its box as laid out in `frame`: its end padding
-/// (right, bottom) and its scrollbars (vertical, horizontal). Zeros for any other box.
+/// (right, bottom; left, top where its content goes that way: `scrolls_back`) and its scrollbars (vertical, horizontal). Zeros for any other box.
 fn scroller_room(layout: &flex::Style, laid_out: &flex::pass::BoxRecord, frame: flex::pass::frame::Frame) -> [f32; 4] {
     if !layout.scroll_container() {
         return [0.0; 4];
@@ -4567,9 +4723,10 @@ fn scroller_room(layout: &flex::Style, laid_out: &flex::pass::BoxRecord, frame: 
         }
     };
     let padding = flex::pass::frame::physical_edges(laid_out.padding, frame);
+    let (left, up) = flex::pass::scrolls_back(layout);
     [
-        padding.right as f32,
-        padding.bottom as f32,
+        if left { padding.left } else { padding.right } as f32,
+        if up { padding.top } else { padding.bottom } as f32,
         bar(crate::flex::pass::VERTICAL_BAR),
         bar(crate::flex::pass::HORIZONTAL_BAR),
     ]

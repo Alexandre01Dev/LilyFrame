@@ -338,6 +338,10 @@ name = "lilyframe_css_color"
 version = "0.1.0"
 
 [[package]]
+name = "lilyframe_html"
+version = "0.1.0"
+
+[[package]]
 name = "lilyframe_jsbridge"
 version = "0.1.0"
 dependencies = [
@@ -345,6 +349,7 @@ dependencies = [
  "libc",
  "lilyframe_cronet",
  "lilyframe_css_color",
+ "lilyframe_html",
  "lilyframe_webgl",
  "v8",
 ]

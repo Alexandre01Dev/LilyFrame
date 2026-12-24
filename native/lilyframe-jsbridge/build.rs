@@ -120,7 +120,7 @@ fn link_hermes() {
 }
 
 /// LFJS_SOURCE_STAMP, the build stamp every engine's library carries (src/stamp.rs). It is the last commit that touched
-/// this crate's folder, with `-dirty` after it when the folder had changes not committed. It is `unknown` without git
+/// this crate's folder or its HTML parser's (native/lilyframe-html), with `-dirty` after it when the folder had changes not committed. It is `unknown` without git
 /// (a tarball, a package's build), outside a repository that tracks the folder, or on any error of git's: the build
 /// never fails for it. unbound-electron warns when the bridge it runs on lacks commits of the checkout it runs from
 /// (lib/bridge-check.cjs).
@@ -138,9 +138,9 @@ fn source_stamp() {
         }
         String::from_utf8(out.stdout).ok().map(|s| s.trim().to_string())
     };
-    let commit = git(&["log", "-1", "--format=%H", "--", "."]).filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()));
+    let commit = git(&["log", "-1", "--format=%H", "--", ".", "../lilyframe-html"]).filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()));
     let stamp = match commit {
-        Some(c) => match git(&["status", "--porcelain", "--", "."]) {
+        Some(c) => match git(&["status", "--porcelain", "--", ".", "../lilyframe-html"]) {
             Some(changes) if changes.is_empty() => c,
             Some(_) => format!("{c}-dirty"),
             None => "unknown".to_string(),

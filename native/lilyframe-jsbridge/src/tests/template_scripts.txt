@@ -1,0 +1,10 @@
+the page read: page
+async: true true true true true true true true; outside: false false
+import of a name only its import map has: TypeError
+async in a copy: true true true true true true true true
+at once: inline current
+a copy put in: a.js, b.js, c.js, m.js, module
+another: a.js, b.js, c.js, inline current, module
+a copy of the inner template's: d.js, inner
+the contents themselves: a.js, b.js, c.js, inline current, module
+all of them moved again: nothing

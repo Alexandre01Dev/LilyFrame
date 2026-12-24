@@ -154,7 +154,7 @@ pub mod prop {
     /// readers (drawn as a box). 59 is BACKGROUND_BOXES.
     pub const BORDER_SHAPE: u16 = 60;
     /// An element's anchor positioning (`anchor::AnchorSpec::to_bytes`): the names it anchors by, its default anchor,
-    /// its insets and sizes read from an anchor, its fallbacks' flips. Skipped by older readers (the insets' fallbacks
+    /// its insets and sizes read from an anchor, its fallbacks (flips, and @position-try rules). Skipped by older readers (the insets' fallbacks
     /// stay).
     pub const ANCHOR: u16 = 61;
     /// A text leaf's underline offset (text-underline-offset) when not auto: how far under the baseline its underline
@@ -1195,13 +1195,13 @@ pub fn core_refusal(tree: &Tree, root: NodeId) -> Option<String> {
 /// M-1-bis: an animation to opacity: 0 or translateX(-9999px) drew what flattening put beside it). The C#
 /// LilyCoreTree.Lost.
 pub fn lost_by_flattening(node: &crate::node::Node) -> Option<&'static str> {
-    use crate::ui::{UiEdgeLengths, UiLength, UiLengthUnit, UiOverflow, UiPosition};
+    use crate::ui::{UiEdgeLengths, UiLength, UiLengthUnit, UiPosition};
     let s = &node.style;
     let negative = |l: &UiLength| match l.bounds() {
         Some((a, b)) => a < 0.0 || b < 0.0,
         None => l.unit != UiLengthUnit::Auto && l.value < 0.0,
     };
-    if s.overflow != UiOverflow::Visible {
+    if !crate::ui::lot48::overflow_visible(s.overflow) {
         Some("overflow clip")
     } else if node.group_opacity.is_some_and(|o| o < 1.0) {
         Some("opacity")

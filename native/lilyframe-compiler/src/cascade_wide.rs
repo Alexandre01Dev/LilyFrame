@@ -72,8 +72,8 @@ impl<'a> Index<'a> {
             };
             let element = &dom[e];
             put(0, element.local_name());
-            element.id().into_iter().for_each(|i| put(1, i));
-            element.attr("class").into_iter().flat_map(crate::html::class_words).for_each(|c| put(2, c));
+            element.id_name().into_iter().for_each(|i| put(1, i));
+            element.class_names().into_iter().flat_map(crate::html::class_words).for_each(|c| put(2, c));
             if !changes.attributes.contains(&e) {
                 continue;
             }
@@ -83,6 +83,8 @@ impl<'a> Index<'a> {
             };
             for (name, value) in list {
                 match (name.as_str(), value.as_deref()) {
+                    // (Names with capitals that match in any case: as if not told, which is to be followed further.)
+                    ("id" | "class", Some(value)) if dom.matches_in_any_case() && value.bytes().any(|b| b.is_ascii_uppercase()) => untold.push(e),
                     ("id", Some(value)) => put(1, value),
                     ("class", Some(value)) => crate::html::class_words(value).for_each(|c| put(2, c)),
                     _ => {}
@@ -161,8 +163,8 @@ impl<'a> Names<'a> {
         let element = &self.dom[e];
         compound.parts.iter().all(|part| match part {
             Simple::Type(n) => &**n == "*" || element.local_name() == &**n || element.tag.bytes().any(|b| b.is_ascii_uppercase()) || n.contains('|'),
-            Simple::Id(n) => element.id() == Some(&**n) || self.had(e, "id", |v| v == &**n),
-            Simple::Class(n) => element.has_class(n) || self.had(e, "class", |v| crate::html::class_words(v).any(|w| w == &**n)),
+            Simple::Id(n) => element.id_name() == Some(&**n) || self.had(e, "id", |v| v.eq_ignore_ascii_case(n)),
+            Simple::Class(n) => element.has_class(n) || self.had(e, "class", |v| crate::html::class_words(v).any(|w| w.eq_ignore_ascii_case(n))),
             Simple::Attribute(a) => {
                 let is = |v: &str| selector::attribute_is(v, a.op.as_deref(), &a.value, a.ignore_case);
                 element.attr(&a.name).is_some_and(is) || self.had(e, &a.name, is)

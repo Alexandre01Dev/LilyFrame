@@ -73,3 +73,56 @@ fn the_lines_style_comes_from_the_box_that_decorates() {
     assert_eq!(style(&p, "inner").decoration_style, 1);
     assert_eq!(style(&p, "plain").decoration_style, 0);
 }
+
+/// Where the lines of a box stop: at what is out of its flow, floats or is an atom of a line, each with the lines of its
+/// own; a `display: contents` element draws none and lets those around it through (Edge 159, 2026-12-23: MDN's banners,
+/// a link of `display: contents` and one whose words are positioned, were underlined here).
+#[test]
+fn lines_stop_where_edge_stops_them() {
+    let p = page(
+        "<!DOCTYPE html><html><head><style>a, .u { text-decoration: underline; }</style></head><body>\
+         <a style=\"display: contents\"><div id=\"contents-flex\" style=\"display: flex\">x</div></a>\
+         <a style=\"display: contents\" id=\"contents\">x</a>\
+         <a style=\"display: block\"><div id=\"block\">x</div></a>\
+         <a style=\"display: flex\"><span id=\"item\">x</span></a>\
+         <a style=\"display: flex\"><span id=\"atom-item\" style=\"display: inline-block\">x</span></a>\
+         <a style=\"display: flex\"><span id=\"floating-item\" style=\"float: left\">x</span></a>\
+         <a style=\"display: inline-flex\"><span id=\"in-atom\">x</span></a>\
+         <div class=\"u\"><span id=\"through\" style=\"display: contents\">x</span>\
+         <span id=\"inline-block\" style=\"display: inline-block\">x</span>\
+         <span id=\"inline-flex\" style=\"display: inline-flex\">x</span>\
+         <span id=\"inline-grid\" style=\"display: inline-grid\">x</span>\
+         <span id=\"inline-table\" style=\"display: inline-table\">x</span>\
+         <span id=\"own\" style=\"display: inline-block; text-decoration: underline\">x</span>\
+         <ruby id=\"ruby\">x<rt id=\"annotation\">y</rt></ruby>\
+         <span id=\"relative\" style=\"position: relative\">x</span>\
+         <div id=\"root\" style=\"display: flow-root\">x</div>\
+         <div id=\"float\" style=\"float: left\">x</div>\
+         <div id=\"absolute\" style=\"position: absolute\">x</div>\
+         <div style=\"position: fixed\"><b id=\"in-fixed\">x</b></div></div>\
+         </body></html>",
+    );
+    for (id, underlined) in [
+        ("contents-flex", false),
+        ("contents", false),
+        ("block", true),
+        ("item", true),
+        ("atom-item", true),
+        ("floating-item", false),
+        ("in-atom", true),
+        ("through", true),
+        ("inline-block", false),
+        ("inline-flex", false),
+        ("inline-grid", false),
+        ("inline-table", false),
+        ("own", true),
+        ("annotation", false),
+        ("relative", true),
+        ("root", true),
+        ("float", false),
+        ("absolute", false),
+        ("in-fixed", false),
+    ] {
+        assert_eq!(style(&p, id).underline, underlined, "#{id}");
+    }
+}

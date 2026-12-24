@@ -309,8 +309,16 @@ pub mod context {
     pub const CONTENT_HIDDEN: u32 = 1 << 15;
     /// will-change naming a property that has a box's 3D contents flattened (CSS Transforms 2 §4.1's grouping ones).
     pub const WILL_CHANGE_GROUP: u32 = 1 << 16;
-    pub const WILL_CHANGE_ALL: u32 =
-        WILL_CHANGE | WILL_CHANGE_Z_INDEX | WILL_CHANGE_TRANSFORM | WILL_CHANGE_FILTER | WILL_CHANGE_CONTAIN | WILL_CHANGE_POSITION | WILL_CHANGE_GROUP;
+    /// will-change naming a transformation that has the box painted from a whole device pixel (`finish::held_by`).
+    pub const WILL_CHANGE_SETTLES: u32 = 1 << 17;
+    pub const WILL_CHANGE_ALL: u32 = WILL_CHANGE
+        | WILL_CHANGE_Z_INDEX
+        | WILL_CHANGE_TRANSFORM
+        | WILL_CHANGE_FILTER
+        | WILL_CHANGE_CONTAIN
+        | WILL_CHANGE_POSITION
+        | WILL_CHANGE_GROUP
+        | WILL_CHANGE_SETTLES;
 }
 
 /// The computed values few elements have, apart (`Computed::rare`): 1.1 KB that each of a page's thousands of styles held
@@ -512,6 +520,8 @@ pub struct Computed {
     pub overflow_x: Atom,
     pub overflow_y: Atom,
     pub scrollbar_keyword: Atom,
+    /// `scrollbar-gutter`, as the overflow word has it (`lot48::OVERFLOW_GUTTER_STABLE`, `OVERFLOW_GUTTER_BOTH_EDGES`).
+    pub scrollbar_gutter: u32,
     pub logical: i32,
     // Inherited.
     /// The effective zoom (CSS Viewport 1 §5, inherited): the product of the element's zoom and its ancestors'. The
@@ -658,6 +668,8 @@ pub const SAFE_CONTENT: u8 = 4;
 pub const SAFE_JUSTIFY: u8 = 8;
 /// `align-self` has CSS `unsafe`, written.
 pub const UNSAFE_SELF: u8 = 16;
+/// So has `align-content`.
+pub const UNSAFE_CONTENT: u8 = 32;
 
 impl RareComputed {
     /// CSS's initial values.
@@ -898,6 +910,18 @@ impl Computed {
         self.context_reasons & context::CONTENT_HIDDEN != 0
     }
 
+    /// The lines (under, over, through) this element draws on the text in it: those its `text-decoration` names, none
+    /// for a `display: contents` element, which has no box to draw them (Edge 159; those around it go on through it).
+    pub fn own_lines(&self) -> [bool; 3] {
+        if self.display == "contents" { [false; 3] } else { [self.underline_own, self.overline_own, self.line_through_own] }
+    }
+
+    /// The lines on its text: its own, and those of the boxes around it.
+    pub fn text_lines(&self) -> [bool; 3] {
+        let [under, over, through] = self.own_lines();
+        [under || self.underline_inherited, over || self.overline_inherited, through || self.line_through_inherited]
+    }
+
     /// Whether what it holds itself is seen: its text, its picture.
     pub fn shows_contents(&self) -> bool {
         self.visible && !self.skips_contents()
@@ -952,6 +976,7 @@ impl Computed {
             overflow_x: "visible".into(),
             overflow_y: "visible".into(),
             scrollbar_keyword: "auto".into(),
+            scrollbar_gutter: 0,
             logical: 0,
             zoom: 1.0,
             font_size: 16.0,
@@ -1102,16 +1127,17 @@ impl Computed {
         c.selection_background = parent.selection_background;
         c.selection_text = parent.selection_text;
         c.cursor = parent.cursor.clone();
-        c.underline_inherited = parent.underline_inherited || parent.underline_own;
-        c.overline_inherited = parent.overline_inherited || parent.overline_own;
-        c.line_through_inherited = parent.line_through_inherited || parent.line_through_own;
+        let own = parent.own_lines();
+        c.underline_inherited = parent.underline_inherited || own[0];
+        c.overline_inherited = parent.overline_inherited || own[1];
+        c.line_through_inherited = parent.line_through_inherited || own[2];
         c.text_shadows = parent.text_shadows.clone();
-        c.decoration_inherited_rgba = if parent.underline_own || parent.overline_own || parent.line_through_own {
+        c.decoration_inherited_rgba = if own != [false; 3] {
             parent.decoration_color.unwrap_or(parent.color)
         } else {
             parent.decoration_inherited_rgba
         };
-        c.decoration_inherited_style = if parent.underline_own || parent.overline_own || parent.line_through_own {
+        c.decoration_inherited_style = if own != [false; 3] {
             parent.decoration_style.clone()
         } else {
             parent.decoration_inherited_style.clone()

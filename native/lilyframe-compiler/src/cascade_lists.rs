@@ -51,6 +51,8 @@ impl Declared {
 #[derive(Debug, Default)]
 pub struct Sheets {
     list: Box<[Cascaded]>,
+    /// The properties whose presentational hints they roll back too (`resolved`); none for nearly every element.
+    reverts: Box<[String]>,
     /// Of which declarations they are, not of what these say: two lists of the same ones have the same.
     pub(crate) hash: u64,
     /// What the cache of computed values asks of them, once asked (`MatchedKey`).
@@ -59,9 +61,15 @@ pub struct Sheets {
 }
 
 impl Sheets {
-    fn new(list: Vec<Cascaded>) -> Sheets {
-        let hash = identity(list.iter().map(|c| &c.declaration));
-        Sheets { list: list.into(), hash, ..Sheets::default() }
+    fn new((list, reverts): (Vec<Cascaded>, Vec<String>)) -> Sheets {
+        use std::hash::{BuildHasher, Hash};
+        let mut hash = identity(list.iter().map(|c| &c.declaration));
+        if !reverts.is_empty() {
+            let mut h = crate::fast::Seeded::default().build_hasher();
+            (hash, &reverts).hash(&mut h);
+            hash = std::hash::Hasher::finish(&h);
+        }
+        Sheets { list: list.into(), reverts: reverts.into(), hash, ..Sheets::default() }
     }
 }
 
@@ -77,6 +85,7 @@ impl PartialEq for Sheets {
     fn eq(&self, other: &Sheets) -> bool {
         self.hash == other.hash
             && self.list.len() == other.list.len()
+            && self.reverts == other.reverts
             && self.list.iter().zip(&other.list).all(|(a, b)| Rc::ptr_eq(&a.declaration, &b.declaration))
     }
 }
@@ -96,6 +105,19 @@ pub struct Own {
     pub(crate) inline: Option<Rc<[Rc<Declaration>]>>,
     /// Both together, when there is a style attribute.
     all: Option<Vec<Cascaded>>,
+    /// `Sheets::reverts` of both together, when one of them takes others' place.
+    reverts: Option<Box<[String]>>,
+}
+
+impl Own {
+    /// HTML's presentational hints without those a `revert` rolls back: they are the author's (CSS Cascade 5 §6.1, §7.3.1).
+    pub(crate) fn hinted(&self, mut hints: Vec<Declaration>) -> Vec<Declaration> {
+        let reverts = self.reverts.as_deref().unwrap_or(&self.sheets.reverts);
+        if !reverts.is_empty() {
+            hints.retain(|hint| !reverts.iter().any(|property| rolled_back(property, &hint.property)));
+        }
+        hints
+    }
 }
 
 impl std::ops::Deref for Own {
@@ -120,7 +142,8 @@ pub struct Generated {
 pub type OfPseudo = Rc<Generated>;
 
 impl Generated {
-    fn new(list: Vec<(Atom, Cascaded)>) -> Generated {
+    fn new(mut list: Vec<(Atom, Cascaded)>) -> Generated {
+        list.retain(|(name, c)| takes(name, &c.declaration.property));
         let hash = identity(list.iter().map(|(_, c)| &c.declaration));
         let read_by_element = list.iter().any(|(name, _)| name == "selection" || name.starts_with("-webkit-scrollbar"));
         Generated { list: list.into(), hash, read_by_element }
@@ -139,6 +162,40 @@ impl PartialEq for Generated {
         self.hash == other.hash
             && self.list.len() == other.list.len()
             && self.list.iter().zip(&other.list).all(|(a, b)| Rc::ptr_eq(&a.1.declaration, &b.1.declaration) && a.0 == b.0)
+    }
+}
+
+/// Whether a pseudo-element takes a property: `::first-line`, `::first-letter` and `::marker` take a few alone, by the names
+/// they are written with (CSS Pseudo-Elements 4 §2.1.1, §2.3.2 and §4.2, as Chromium 152: `padding-top` but no
+/// `padding-block-start` on a first letter, no `display` or `position` on any).
+fn takes(pseudo: &str, property: &str) -> bool {
+    let of = |starts: &[&str], names: &[&str]| starts.iter().any(|start| property.starts_with(start)) || names.contains(&property);
+    let line = || {
+        of(
+            &["--", "font", "background", "text-decoration", "text-underline"],
+            &[
+                "color", "line-height", "letter-spacing", "word-spacing", "text-transform", "text-shadow", "text-justify", "vertical-align", "opacity", "visibility",
+                "box-shadow", "-webkit-font-smoothing", "-webkit-font-feature-settings", "-webkit-background-clip", "-webkit-background-origin", "-webkit-background-size",
+                "-webkit-box-shadow", "-webkit-opacity",
+            ],
+        )
+    };
+    match pseudo {
+        "first-line" => line() || matches!(property, "ruby-position"),
+        "first-letter" => {
+            line()
+                || matches!(property, "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "float" | "initial-letter")
+                || of(&["border", "-webkit-border", "margin", "-webkit-margin", "corner-"], &[]) && !matches!(property, "border-collapse" | "border-shape" | "margin-trim")
+        }
+        "marker" | "before::marker" | "after::marker" => of(
+            &["--", "font", "text-emphasis", "-webkit-text-emphasis", "animation", "-webkit-animation", "transition", "-webkit-transition"],
+            &[
+                "color", "content", "cursor", "direction", "hyphens", "letter-spacing", "word-spacing", "line-break", "line-height", "overflow-wrap", "word-wrap", "tab-size",
+                "text-combine-upright", "text-decoration-skip-ink", "text-orientation", "-webkit-text-orientation", "text-shadow", "text-transform", "text-wrap",
+                "text-wrap-style", "unicode-bidi", "word-break", "-webkit-font-feature-settings",
+            ],
+        ),
+        _ => true,
     }
 }
 
@@ -312,7 +369,7 @@ impl Cascade {
         let sheets = Rc::new(Sheets::new(if declared.resets {
             resolved(declared.at.iter().map(|&(rule, i)| self.found_at(rule, i)).collect())
         } else {
-            declared.at.iter().map(|&(rule, i)| self.cascaded(rule, i)).collect()
+            (declared.at.iter().map(|&(rule, i)| self.cascaded(rule, i)).collect(), Vec::new())
         }));
         if self.weighed.passing {
             *declared.kept.borrow_mut() = Some(sheets.clone());
@@ -326,9 +383,10 @@ impl Cascade {
     pub(super) fn own(&mut self, declared: &Rc<Declared>, style: Option<&str>) -> Own {
         let sheets = self.sheets(declared);
         let inline = style.filter(|s| !s.is_empty()).map(|text| self.inline_styles.read(text)).filter(|list| !list.is_empty());
-        let Some(inline) = inline else { return Own { sheets, inline: None, all: None } };
+        let Some(inline) = inline else { return Own { sheets, inline: None, all: None, reverts: None } };
         let source = self.inline_styles.source();
         let cascaded = |d: &Rc<Declaration>| Cascaded { declaration: d.clone(), source: source.clone() };
+        let mut reverts = None;
         let all = if declared.resets || inline.iter().any(|d| resets(d)) {
             // (Each list is in order (`weigh`): the style attribute's go between.)
             let of_rules = |at: &[(u32, u32)]| at.iter().map(|&(rule, i)| self.found_at(rule, i)).collect::<Vec<_>>();
@@ -337,7 +395,9 @@ impl Cascade {
                 of.map(|(i, d)| Found::inline(i, cascaded(d))).collect::<Vec<_>>()
             };
             let (normal, author) = (declared.normal, declared.author);
-            resolved([of_rules(&declared.at[..normal]), of_style(false), of_rules(&declared.at[normal..author]), of_style(true), of_rules(&declared.at[author..])].concat())
+            let (all, past) = resolved([of_rules(&declared.at[..normal]), of_style(false), of_rules(&declared.at[normal..author]), of_style(true), of_rules(&declared.at[author..])].concat());
+            reverts = Some(past.into());
+            all
         } else {
             let mut all = Vec::with_capacity(sheets.len() + inline.len());
             all.extend_from_slice(&sheets[..declared.normal]);
@@ -347,7 +407,7 @@ impl Cascade {
             all.extend_from_slice(&sheets[declared.author..]);
             all
         };
-        Own { sheets, inline: Some(inline), all: Some(all) }
+        Own { sheets, inline: Some(inline), all: Some(all), reverts }
     }
 
     /// The same from declarations found one by one, those of an inspector's edits: none is kept.
@@ -358,7 +418,7 @@ impl Cascade {
             found.extend(read.iter().enumerate().map(|(i, d)| Found::inline(i, Cascaded { declaration: d.clone(), source: source.clone() })));
         }
         found.sort_by(precedence);
-        Own { sheets: Rc::new(Sheets::new(resolved(found))), inline: None, all: None }
+        Own { sheets: Rc::new(Sheets::new(resolved(found))), inline: None, all: None, reverts: None }
     }
 
     pub(super) fn generated_edited(mut generated: Vec<(Atom, Found)>) -> OfPseudo {
@@ -369,7 +429,7 @@ impl Cascade {
 
 impl Own {
     pub(super) fn none() -> Own {
-        Own { sheets: Rc::default(), inline: None, all: None }
+        Own { sheets: Rc::default(), inline: None, all: None, reverts: None }
     }
 }
 

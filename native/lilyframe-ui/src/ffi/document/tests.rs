@@ -146,7 +146,7 @@ impl Mirror {
                         width: command.width,
                         height: command.height,
                         rgba: command.rgba,
-                        reserved: 0,
+                        flags: 0,
                     });
                 }
                 kind => panic!("unknown scene command {kind}"),
@@ -1660,6 +1660,32 @@ fn vertical_align_round_trips_through_the_abi() {
 /// A block container's `text-indent` (points or a percentage, any sign) and its `word-spacing` decode into its strut
 /// under the content mask and encode back (document ABI 38); outside the mask they must be zero.
 #[test]
+fn a_calc_text_indent_and_text_fit_are_read_and_written_back() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = RawStyle {
+        font_size: 16.0,
+        text_indent: RawLength { unit: LENGTH_CALC, reserved: 10.0f32.to_bits(), value: 20.0 },
+        text_flags: 2 << TEXT_FIT_SHIFT | 1 << TEXT_FIT_LINES_SHIFT | TEXT_FLAGS_LETTER_PERCENT,
+        text_align: 750 << TEXT_FIT_LIMIT_SHIFT | TEXT_ALIGN_END,
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    let set = style.strut.unwrap().style;
+    assert_eq!(set.indent, TextIndent { px: 20.0, percent: 10.0 });
+    assert_eq!(set.indent.resolve(200.0), 40.0);
+    assert_eq!(set.indent.resolve(f64::INFINITY), 20.0);
+    assert_eq!(set.fit, TextFit { scale: FitScale::Shrink, lines: FitLines::PerLine, limit: 0.75, letters: true, words: false });
+    assert_eq!(set.align, TextAlign::End);
+    let back = raw_style(&style);
+    assert_eq!((back.text_indent.unit, back.text_indent.reserved, back.text_indent.value), (LENGTH_CALC, 10.0f32.to_bits(), 20.0));
+    assert_eq!((back.text_flags, back.text_align), (raw.text_flags, raw.text_align));
+    // Both bits of a pair say nothing.
+    for flags in [3 << TEXT_FIT_SHIFT, 3 << TEXT_FIT_LINES_SHIFT, 1 << 15] {
+        assert!(decode_style(&RawStyle { text_flags: flags, ..raw }, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+}
+
+#[test]
 fn text_indent_and_word_spacing_round_trip_through_the_abi() {
     let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
     for (unit, value, spacing) in [
@@ -1683,11 +1709,11 @@ fn text_indent_and_word_spacing_round_trip_through_the_abi() {
             .expect("a container's text fields are its strut");
         assert_eq!(
             (
-                strut.style.indent.value,
+                strut.style.indent.px,
                 strut.style.indent.percent,
                 strut.style.word_spacing
             ),
-            (value, unit == LENGTH_PERCENT, spacing)
+            if unit == LENGTH_PERCENT { (0.0, value, spacing) } else { (value, 0.0, spacing) }
         );
         let back = raw_style(&style);
         assert_eq!(
@@ -1885,7 +1911,7 @@ fn the_compressible_flag_round_trips_through_the_abi() {
         assert_eq!((style.layout.contain, style.layout.compressible), (bits, compressible), "{word:#x}");
         assert_eq!(raw_style(&style).contain, word);
     }
-    for word in [0x400, CONTAIN_COMPRESSIBLE | 0x400, 1 << 31, u32::MAX] {
+    for word in [0x800, CONTAIN_COMPRESSIBLE | 0x800, 1 << 31, u32::MAX] {
         let raw = RawStyle { contain: word, ..base };
         assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{word:#x}");
     }
@@ -1899,12 +1925,18 @@ fn the_compressible_flag_round_trips_through_the_abi() {
 fn the_anonymous_flag_round_trips_through_the_abi() {
     assert_eq!(CONTAIN_ANONYMOUS, 0x200);
     let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
-    for (word, anonymous, compressible) in
-        [(0, false, false), (CONTAIN_ANONYMOUS, true, false), (CONTAIN_ANONYMOUS | CONTAIN_COMPRESSIBLE | 1, true, true)]
-    {
+    for (word, anonymous, compressible) in [
+        (0, false, false),
+        (CONTAIN_ANONYMOUS, true, false),
+        (CONTAIN_ANONYMOUS | CONTAIN_COMPRESSIBLE | 1, true, true),
+        // And a box painted from a whole device pixel.
+        (CONTAIN_SETTLES, false, false),
+        (CONTAIN_SETTLES | CONTAIN_ANONYMOUS | 0xFF, true, false),
+    ] {
         let raw = RawStyle { contain: word, ..base };
         let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
         assert_eq!((style.layout.anonymous, style.layout.compressible), (anonymous, compressible), "{word:#x}");
+        assert_eq!(style.layout.settles, word & 0x400 != 0, "{word:#x}");
         assert_eq!(raw_style(&style).contain, word);
     }
 }
@@ -1942,11 +1974,21 @@ fn font_kerning_round_trips_through_the_abi() {
             font_kerning: 3,
             ..base
         },
-        // A text flag past `unicode-bidi` (document ABI 41), a `unicode-bidi` past the last one, and an
-        // `overflow-wrap` past `anywhere`.
+        // The one text flag nothing uses, a `text-fit` past the last scale and one past the last lines, a `unicode-bidi`
+        // past the last one, and an `overflow-wrap` past `anywhere`.
         RawStyle {
             font_size: 16.0,
-            text_flags: 1 << 9,
+            text_flags: 1 << 15,
+            ..base
+        },
+        RawStyle {
+            font_size: 16.0,
+            text_flags: 3 << 9,
+            ..base
+        },
+        RawStyle {
+            font_size: 16.0,
+            text_flags: 1 << 9 | 3 << 11,
             ..base
         },
         RawStyle {
@@ -2689,7 +2731,7 @@ fn an_outline_command_crosses_the_abi() {
 }
 
 /// `text_align` carries `text-align-last` in its bits 8 to 11 (`LF_UI_TEXT_ALIGN_LAST_*`): both decode and encode
-/// back; a value past `justify`, a bit above them, or an unknown `text-align` beside one is malformed.
+/// back; a value past `justify` or an unknown `text-align` beside one is malformed. (Its high half is `text-fit`'s limit.)
 #[test]
 fn text_align_carries_text_align_last_above_its_low_byte() {
     use crate::text::{TextAlignLast, TextJustify};
@@ -2726,7 +2768,7 @@ fn text_align_carries_text_align_last_above_its_low_byte() {
         assert_eq!(style.strut.unwrap().style.justify, expected);
         assert_eq!(raw_style(&style).text_align, word);
     }
-    for malformed in [5 << 8, 6 << 12, 3 | 1 << 16, 4 | 1 << 8, 1 << 31, 0xff] {
+    for malformed in [5 << 8, 6 << 12, 4 | 1 << 8, 1 << 16 | 5 << 8, 0xff] {
         assert!(
             decode_style(&raw(malformed), FIELD_ALL, semantic_fields::ALL).is_none(),
             "{malformed:#x}"
@@ -2828,6 +2870,11 @@ fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
             assert_eq!((back.align_content, back.justify_content), (value | safe, value | safe));
         }
     }
+    // `LF_UI_ALIGN_UNSAFE` on `align_content` (document ABI 52); `justify_content` has none.
+    let spills = decode(&RawStyle { align_content: 0x202, ..base }).unwrap();
+    assert!(spills.layout.align_content_unsafe && !spills.layout.align_content_safe);
+    assert_eq!(raw_style(&spills).align_content, 0x202);
+    assert!(decode(&RawStyle { justify_content: 0x202, ..base }).is_none());
     let baselines = decode(&RawStyle { align_content: 7, justify_content: 8, ..base }).unwrap();
     assert_eq!(
         (baselines.layout.align_content, baselines.layout.justify_content),
@@ -2837,10 +2884,17 @@ fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
         assert!(decode(&RawStyle { align_items: malformed, ..base }).is_none(), "align_items {malformed:#x}");
         assert!(decode(&RawStyle { align_self: malformed, ..base }).is_none(), "align_self {malformed:#x}");
     }
-    for malformed in [9u32, 0x200, 0x109, 1 << 31] {
+    for malformed in [9u32, 0x400, 0x109, 0x209, 1 << 31] {
         assert!(decode(&RawStyle { align_content: malformed, ..base }).is_none(), "align_content {malformed:#x}");
+    }
+    for malformed in [9u32, 0x200, 0x109, 1 << 31] {
         assert!(decode(&RawStyle { justify_content: malformed, ..base }).is_none(), "justify_content {malformed:#x}");
     }
+    // `LF_UI_ALIGN_UNSAFE` on `align_content`, not on `justify_content`.
+    let over = decode(&RawStyle { align_content: 0x202, ..base }).unwrap();
+    assert!(over.layout.align_content_unsafe && !over.layout.align_content_safe);
+    assert_eq!((over.layout.align_content, raw_style(&over).align_content), (AlignContent::Center, 0x202));
+    assert!(decode(&RawStyle { justify_content: 0x202, ..base }).is_none());
     // `wrap`: 3 is `balance`, 4 `wrap-reverse balance`.
     for (word, count) in [(3u32, 0u16), (4, 0), (4 | 2 << 16, 2), (3 | 1 << 16, 1), (3 | 7 << 16, 7), (0xffff << 16, 0xffff), (1 | 2 << 16, 2)] {
         let style = decode(&RawStyle { wrap: word, ..base }).unwrap();
@@ -2960,4 +3014,89 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
     // `box-decoration-break: clone` is bit 9; the bits past it are unknown.
     assert_eq!(columns(0.0, multicol_flags::DECORATION_CLONE).unwrap().flags, multicol_flags::DECORATION_CLONE);
     assert!(columns(0.0, 1 << 10).is_none());
+}
+
+/// `lf_ui_document_inline_containing_block`: the block of an inline box over two lines, and each error, which leaves `out`
+/// as it was.
+#[test]
+fn an_inline_containing_block_is_read_or_its_error_said() {
+    let mut doc = Doc::new(0);
+    let display = |mut operation: RawOperation, display: Display, inline: bool| {
+        operation.style.display = DISPLAYS.iter().position(|&entry| entry == (display, inline)).unwrap() as u32;
+        operation
+    };
+    let mut boxed = display(insert_op(inserted_ref(0), 0.0, 0.0, ROW, 2), Display::Block, true);
+    boxed.style.width = RawLength::default();
+    boxed.style.height = RawLength::default();
+    let atom = |parent: u32| display(insert_op(inserted_ref(parent), 40.0, 10.0, ROW, 3), Display::FlowRoot, true);
+    let absolute = |parent: u32| {
+        let mut operation = insert_op(inserted_ref(parent), 1.0, 1.0, ROW, 4);
+        operation.style.position = 1;
+        operation
+    };
+    let mut gone = boxed;
+    gone.style.display = 2; // display: none
+    doc.apply_ok(&[
+        display(insert_op(RawNodeRef::default(), 100.0, 100.0, ROW, 1), Display::Block, false),
+        boxed,
+        atom(1),
+        atom(1),
+        atom(1),
+        boxed,
+        gone,
+        atom(6),
+        boxed,
+        atom(8),
+        absolute(1),
+    ]);
+    let ids = doc.inserted[..11].to_vec();
+    let untouched = [-7.0f64; 4];
+    let read = |doc: &Doc, node: RawNodeId| {
+        let mut out = untouched;
+        // SAFETY: a live document and a writable array apart from it.
+        let status = unsafe { lf_ui_document_inline_containing_block(doc.handle, node, out.as_mut_ptr()) };
+        (status, out)
+    };
+    // (Three boxes 40 wide in 100: from the first line's start to the second one's 40.)
+    let (status, block) = read(&doc, ids[1]);
+    assert_eq!((status, block), (OK, [0.0, 10.0, 40.0, 10.0]));
+    let failed = |status: u32| (status, untouched);
+    // SAFETY: null pointers are refused before any read or write.
+    unsafe {
+        assert_eq!(lf_ui_document_inline_containing_block(doc.handle, ids[1], null_mut()), INVALID_ARGUMENT);
+        let mut out = untouched;
+        assert_eq!(lf_ui_document_inline_containing_block(null_mut(), ids[1], out.as_mut_ptr()), INVALID_ARGUMENT);
+        assert_eq!(out, untouched);
+        let within = doc.handle.cast::<f64>();
+        assert_eq!(lf_ui_document_inline_containing_block(doc.handle, ids[1], within), INVALID_ARGUMENT);
+    }
+    assert_eq!(read(&doc, ids[0]), failed(INVALID_REFERENCE), "a block");
+    assert_eq!(read(&doc, ids[2]), failed(INVALID_REFERENCE), "an inline-block");
+    assert_eq!(read(&doc, ids[5]), failed(INVALID_REFERENCE), "an empty inline box");
+    assert_eq!(read(&doc, ids[8]), failed(INVALID_REFERENCE), "one without an absolute box");
+    assert_eq!(read(&doc, ids[6]), failed(INVALID_REFERENCE), "one not displayed");
+    let mut other = Doc::new(0);
+    assert_eq!(read(&other, ids[1]), failed(WRONG_DOCUMENT));
+    other.apply_ok(&[insert_op(RawNodeRef::default(), 1.0, 1.0, ROW, 1)]);
+    assert_eq!(read(&other, RawNodeId::default()), failed(WRONG_DOCUMENT));
+    // A change waiting for its layout, then laid out.
+    // SAFETY: the test owns the handle exclusively.
+    assert_eq!(unsafe { lf_ui_document_hold_layout(doc.handle, 1) }, OK);
+    doc.apply_ok(&[width_op(existing(ids[0]), 200.0)]);
+    assert_eq!(read(&doc, ids[1]), failed(STALE_REVISION));
+    // SAFETY: as above.
+    assert_eq!(unsafe { lf_ui_document_hold_layout(doc.handle, 0) }, OK);
+    doc.apply_ok(&[]);
+    let (status, block) = read(&doc, ids[1]);
+    assert_eq!((status, block[2]), (OK, 120.0), "one line of the three");
+    // After a panic.
+    // SAFETY: the test owns the handle exclusively.
+    unsafe { (*doc.handle).state_mut().panic_while_staging = true };
+    assert_eq!(doc.apply(&[color_op(existing(ids[0]), 2)]).0, PANIC);
+    assert_eq!(read(&doc, ids[1]), failed(DOCUMENT_POISONED));
+    let mut doc = Doc::new(0);
+    doc.apply_ok(&[insert_op(RawNodeRef::default(), 10.0, 10.0, ROW, 1), insert_op(inserted_ref(0), 1.0, 1.0, ROW, 1)]);
+    let removed = doc.inserted[1];
+    doc.apply_ok(&[remove_op(existing(removed))]);
+    assert_eq!(read(&doc, removed), failed(STALE_ID));
 }

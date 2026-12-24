@@ -234,7 +234,8 @@ async function site() {
       read = null;
       asked = {};
       await load(`${b}/holds/${encodeURIComponent(name)}`);
-      for (let i = 0; i < (name.endsWith('no scripts') ? 30 : 300) && !read; i++) await sleep(50);
+      // (By the clock: fifty milliseconds asked for are sixty on Windows.)
+      for (const end = Date.now() + (name.endsWith('no scripts') ? 1500 : 15000); Date.now() < end && !read; ) await sleep(50);
       out[name] = { read: read || {}, asked: Object.fromEntries(Object.keys(asked).sort().map((k) => [k, [...asked[k]].sort().join(', ')])) };
     }
     return out;

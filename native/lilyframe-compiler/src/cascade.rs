@@ -573,6 +573,8 @@ const SEED_HELD_AT_MOST: usize = if cfg!(test) { 20_000 } else { 1 << 22 };
 #[derive(Default)]
 pub struct CascadeSeed {
     inputs: Vec<SheetInput>,
+    /// Whether its selectors' names are in lower case (`Cascade::any_case`): of no use to a cascade that has them otherwise.
+    any_case: bool,
     /// The cascade's state after each input.
     states: Vec<Rc<SheetState>>,
     entries: Vec<Rc<Entry>>,
@@ -619,6 +621,7 @@ impl CascadeSeed {
     /// The seed as it was when `cascade`, taken again, was last made from it; its rule indexes the cascade's own.
     pub fn restore(&mut self, snapshot: &SeedSnapshot, cascade: &Cascade) {
         self.inputs = snapshot.inputs.clone();
+        self.any_case = cascade.any_case;
         self.states = snapshot.states.clone();
         self.entries = snapshot.entries.clone();
         self.orders = snapshot.orders.clone();
@@ -654,6 +657,8 @@ const CONTAINER_MARK: char = '\u{1}';
 pub struct Cascade {
     /// The style sheets of the page's shadow trees.
     pub trees: Rc<Trees>,
+    /// Whether the page's classes and ids match in any case (`Dom::any_case`): said before its sheets are added.
+    pub any_case: bool,
     /// The selectors of the sheet being added that another core read (`sheets_ahead`).
     selectors_read: crate::sheets_ahead::Selectors,
     /// The ones being added (`SheetInput::sheets`), and the element they are in (`SheetInput::owner`).
@@ -763,6 +768,8 @@ pub struct Cascade {
     /// The page's @counter-style rules by name, in the order first met (the last of a name wins, in its place), their
     /// descriptors as written (the C# `CounterStyles`).
     pub counter_styles: Vec<(String, Vec<crate::css_parser::Declaration>)>,
+    /// The @position-try rules by name, the last of a name (CSS Anchor Positioning 1 §5.3).
+    pub position_tries: HashMap<String, Rc<Vec<crate::css_parser::Declaration>>>,
     /// The style sheets' @font-face fonts: (face as the platform's are named, e.g. "codicon" or "inter bold italic",
     /// its sources' addresses in order, as the sheet wrote them, rebased to the site's root, its unicode-range). A face
     /// may have several rules, one per unicode-range subset (Google Fonts' latin, latin-ext, cyrillic...), in the
@@ -843,12 +850,12 @@ impl<T: Default> ByKey<T> {
             }
         }
         if !self.ids.is_empty()
-            && let Some(v) = element.id().and_then(|i| self.ids.get(i))
+            && let Some(v) = element.id_name().and_then(|i| self.ids.get(i))
         {
             out.push(v);
         }
         if !self.classes.is_empty()
-            && let Some(c) = element.attr("class")
+            && let Some(c) = element.class_names()
         {
             out.extend(crate::html::class_words(c).filter_map(|w| self.classes.get(w)));
         }
@@ -920,8 +927,8 @@ impl Invalidation {
             || self.tags.contains(element.local_name())
             // (`linearGradient` as a script or an XML page made it, the names here being lower case.)
             || (!self.tags.is_empty() && element.tag.bytes().any(|b| b.is_ascii_uppercase()))
-            || element.id().is_some_and(|i| self.ids.contains(i))
-            || element.attr("class").is_some_and(|c| crate::html::class_words(c).any(|w| self.classes.contains(w)))
+            || element.id_name().is_some_and(|i| self.ids.contains(i))
+            || element.class_names().is_some_and(|c| crate::html::class_words(c).any(|w| self.classes.contains(w)))
             || (self.root && element.parent == Some(crate::html::DOCUMENT))
             || (self.inline_animation && element.attr("style").is_some_and(|s| s.to_ascii_lowercase().contains("animation")))
     }
@@ -1553,10 +1560,13 @@ fn precedence(a: &Found, b: &Found) -> Ordering {
 /// each property declared for the element and the inherited ones, at its place. What is left falls to the lower
 /// declarations, which come first (Kassina's `all: revert-layer` under `[data-kx]` in its `lf-page` layer: a div a
 /// block again, the browser's, not the layer's flex).
-fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
+///
+/// With them, the properties a `revert` of the page's rolls back to the browser's style: past the presentational hints too.
+fn resolved(found: Vec<Found>) -> (Vec<Cascaded>, Vec<String>) {
     if !found.iter().any(|f| resets(&f.value.declaration)) {
-        return found.into_iter().map(|f| f.value).collect();
+        return (found.into_iter().map(|f| f.value).collect(), Vec::new());
     }
+    let mut reverts = Vec::new();
     let n = found.len();
     let mut keep = vec![true; n];
     for i in (0..n).rev() {
@@ -1576,6 +1586,9 @@ fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
             if same && keep[j] && rolled_back(&property, &found[j].value.declaration.property) {
                 keep[j] = false;
             }
+        }
+        if kind == Some("revert") && !user_agent(&found[i]) {
+            reverts.push(property);
         }
     }
     let mut out = Vec::with_capacity(n);
@@ -1606,7 +1619,7 @@ fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
             }
         }
     }
-    out
+    (out, reverts)
 }
 
 /// `resolved` for an element's pseudo-elements, each by its name: one's `all: revert` leaves the others' declarations
@@ -1621,7 +1634,7 @@ fn resolved_by_name(mut found: Vec<(crate::atom::Atom, Found)>) -> Vec<(crate::a
         let name = name.clone();
         let (of, others): (Vec<_>, Vec<_>) = found.into_iter().partition(|(n, _)| *n == name);
         found = others;
-        out.extend(resolved(of.into_iter().map(|(_, f)| f).collect()).into_iter().map(|value| (name.clone(), value)));
+        out.extend(resolved(of.into_iter().map(|(_, f)| f).collect()).0.into_iter().map(|value| (name.clone(), value)));
     }
     out
 }
@@ -1677,6 +1690,7 @@ impl Cascade {
     pub fn new(media: Media, load: Option<Loader>) -> Cascade {
         Cascade {
             trees: Rc::default(),
+            any_case: false,
             selectors_read: Default::default(),
             adding: DOCUMENT_SHEETS,
             owner: None,
@@ -1733,6 +1747,7 @@ impl Cascade {
             rules_added: false,
             starting: Vec::new(),
             counter_styles: Vec::new(),
+            position_tries: Default::default(),
             font_faces: Vec::new(),
         }
     }
@@ -1765,6 +1780,9 @@ impl Cascade {
             return;
         };
         let mut seed = seed.borrow_mut();
+        if seed.any_case != self.any_case {
+            *seed = CascadeSeed { any_case: self.any_case, ..CascadeSeed::default() };
+        }
         let common = seed.inputs.iter().zip(&inputs).take_while(|(a, b)| a == b).count();
         if common > 0 {
             let at = &seed.states[common - 1];
@@ -1995,8 +2013,12 @@ impl Cascade {
             prefix = Some(p);
         }
         let mut values = SheetDeclarations { source: Rc::from(source), values: HashSet::default(), block: None };
-        let outer = std::mem::replace(&mut self.selectors_read, selectors);
-        self.with_condition(media_list, |c| c.flatten(sheet.rules, origin, &mut values, &key, prefix.as_deref(), None));
+        // (Selectors read ahead are read without the namespaces of their sheet.)
+        let spaces = namespaces(&sheet.rules);
+        let outer = std::mem::replace(&mut self.selectors_read, if spaces.is_empty() { selectors } else { Default::default() });
+        selector::with_namespaces(spaces, || {
+            self.with_condition(media_list, |c| c.flatten(sheet.rules, origin, &mut values, &key, prefix.as_deref(), None));
+        });
         self.selectors_read = outer;
         // (The next sheet's first rule forgets again what is made of these from now on.)
         self.rules_added = false;
@@ -2045,7 +2067,7 @@ impl Cascade {
                     }
                 }
                 Rule::Block { name, prelude, rules } if name == "scope" => {
-                    let Some(scope) = scope::Scope::new(&prelude, self.owner, self.scope.clone()) else {
+                    let Some(scope) = scope::Scope::new(&prelude, self.any_case, self.owner, self.scope.clone()) else {
                         self.warnings.push(format!("rule dropped: @scope {prelude}"));
                         continue;
                     };
@@ -2074,6 +2096,13 @@ impl Cascade {
                 Rule::At { .. } => {}
                 Rule::FontFace { declarations } => self.font_face(&declarations),
                 Rule::CounterStyle { name, descriptors } => self.add_counter_style(&name, &descriptors),
+                // (A shadow tree's are its own: not kept. Names are compared as the values naming them are kept.)
+                Rule::PositionTry { name, declarations } => {
+                    let name = name.trim().to_lowercase();
+                    if self.adding == DOCUMENT_SHEETS && name.starts_with("--") {
+                        self.add_other(reuse::Other::PositionTry(name, Rc::new(declarations)));
+                    }
+                }
             }
         }
     }
@@ -2112,14 +2141,15 @@ impl Cascade {
         self.keyframes.insert(name, frames);
     }
 
-    /// An @counter-style rule of a name of its own (CSS Counter Styles 3 §3): not none, not a CSS-wide keyword, not
-    /// decimal or disc. The last of a name wins.
+    /// An @counter-style rule of a name of its own (CSS Counter Styles 3 §3): not none, not a CSS-wide keyword, not one of
+    /// the styles a page does not redefine (decimal and the symbols drawn). The last of a name wins.
     fn add_counter_style(&mut self, name: &str, descriptors: &[Declaration]) {
         let name = name.trim();
         let lower = crate::compiler::lower_invariant(name);
         if name.is_empty()
             || name.contains(' ')
-            || matches!(lower.as_str(), "none" | "decimal" | "disc" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer")
+            || matches!(lower.as_str(), "decimal" | "disc" | "square" | "circle" | "disclosure-open" | "disclosure-closed")
+            || matches!(lower.as_str(), "none" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer")
         {
             return;
         }
@@ -2283,7 +2313,10 @@ impl Cascade {
             declarations: declarations.into_iter().map(|d| sheet.intern(d)).collect(),
             selectors: selectors.into(),
         });
-        for selector in list.selectors {
+        for mut selector in list.selectors {
+            if self.any_case {
+                selector::lower_names(&mut selector);
+            }
             self.orders.push(at);
             let ancestor_keys = selector::ancestor_keys(&selector);
             let mut subject = selector.subject_in();
@@ -2652,7 +2685,10 @@ impl Cascade {
                     let at = self.order;
                     self.order += 1;
                     let declarations = Rc::new(declarations.clone());
-                    for selector in list.selectors {
+                    for mut selector in list.selectors {
+                        if self.any_case {
+                            selector::lower_names(&mut selector);
+                        }
                         self.add_other(reuse::Other::Starting(selector, declarations.clone(), at));
                     }
                 }
@@ -3791,6 +3827,29 @@ fn import_prelude(prelude: &str) -> Option<(String, usize)> {
     None
 }
 
+/// The namespaces a style sheet declares: its `@namespace` rules before any other but `@import` and `@layer x;` (CSS
+/// Namespaces 3 §3).
+fn namespaces(rules: &[Rule]) -> selector::Namespaces {
+    let mut spaces = Vec::new();
+    for rule in rules {
+        let Rule::At { name, prelude } = rule else { break };
+        match name.as_str() {
+            "namespace" => {
+                let prelude = prelude.trim();
+                let prefix = if import_prelude(prelude).is_some() { "" } else { prelude.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')).next().unwrap_or("") };
+                if let Some((space, end)) = import_prelude(&prelude[prefix.len()..])
+                    && prelude[prefix.len() + end..].trim().is_empty()
+                {
+                    spaces.push((prefix.to_string(), space.trim().to_string()));
+                }
+            }
+            "import" | "layer" | "charset" => {}
+            _ => break,
+        }
+    }
+    spaces
+}
+
 /// The index of the first character from `j` that is not white space.
 fn skip_white(text: &str, mut j: usize) -> usize {
     while let Some(c) = text[j..].chars().next().filter(|c| c.is_whitespace()) {
@@ -4271,10 +4330,10 @@ impl AncestorKeys {
     fn own(dom: &Dom, element: ElementId, keys: &mut Vec<u64>) {
         let e = &dom[element];
         keys.push(selector::ancestor_key(0, e.local_name()));
-        if let Some(id) = e.id() {
+        if let Some(id) = e.id_name() {
             keys.push(selector::ancestor_key(1, id));
         }
-        if let Some(classes) = e.attr("class") {
+        if let Some(classes) = e.class_names() {
             keys.extend(class_words(classes).map(|c| selector::ancestor_key(2, c)));
         }
     }
@@ -4444,7 +4503,7 @@ impl RuleIndex {
 
     fn distinct_classes(dom: &Dom, element: ElementId) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
-        if let Some(classes) = dom[element].attr("class") {
+        if let Some(classes) = dom[element].class_names() {
             for n in class_words(classes) {
                 if !names.contains(&n) {
                     names.push(n);
@@ -4458,7 +4517,7 @@ impl RuleIndex {
     fn candidates(&self, dom: &Dom, element: ElementId) -> Vec<usize> {
         let mut found: Vec<u32> = Vec::new();
         let mut ancestors = None;
-        if let Some(id) = dom[element].id() {
+        if let Some(id) = dom[element].id_name() {
             if let Some(ids) = self.by_id.get(id) {
                 found.extend_from_slice(ids);
             }
@@ -4506,7 +4565,7 @@ impl RuleIndex {
             };
             let mut keys = None;
             let mut lists: Vec<&[u32]> = Vec::new();
-            if let Some(id) = dom[element].id() {
+            if let Some(id) = dom[element].id_name() {
                 lists.extend(self.by_id.get(id));
                 self.under(dom, element, 0, id, &mut keys, |l| lists.push(l));
             }
@@ -4659,6 +4718,21 @@ mod tests {
         assert_eq!(here.font_faces, there.font_faces);
     }
 
+    /// A seed's rules have their names as the page they were read for matches them: a page of another mode reads its own.
+    #[test]
+    fn a_seed_gives_its_rules_to_no_page_of_another_mode() {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let inputs = vec![SheetInput { css: ".Foo { color: red } @starting-style { #Up { color: red } }".into(), origin: Origin::Author, source: "s.css".into(), media: None, sheets: 0, owner: None }];
+        let seed = RefCell::new(CascadeSeed::default());
+        for (any_case, reused) in [(true, 0), (true, 1), (false, 0), (false, 1), (true, 0)] {
+            let mut cascade = Cascade::new(media, None);
+            cascade.any_case = any_case;
+            cascade.add_all(inputs.clone(), Some(&seed));
+            let [Simple::Class(name)] = &*cascade.entries[0].selector.compounds[0].parts else { panic!("a class") };
+            assert_eq!((&**name, seed.borrow().reused), (if any_case { "foo" } else { "Foo" }, reused));
+        }
+    }
+
     /// The audit of main's merge 2, S5: 600 stylesheets of 200 layers each made the seed's states hold 72 million layer
     /// entries (each state the tables whole). Each layer is held once now, by the state of the stylesheet that
     /// registered it; a cascade made again from the seed has the same layers, ids and order as one made whole; past
@@ -4724,7 +4798,7 @@ mod tests {
         let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
         let n = 300;
         let inputs: Vec<SheetInput> = (0..n)
-            .map(|i| SheetInput { css: format!("p:bogus{i} {{ color: red }} .x{i} {{ color: blue }} ns{i}|p {{ color: green }}").into(), origin: Origin::Author, source: format!("s{i}.css"), media: None, sheets: 0, owner: None })
+            .map(|i| SheetInput { css: format!("p:bogus{i} {{ color: red }} .x{i} {{ color: blue }} .c{i} || td {{ color: green }}").into(), origin: Origin::Author, source: format!("s{i}.css"), media: None, sheets: 0, owner: None })
             .collect();
         let seed = RefCell::new(CascadeSeed::default());
         let mut first = Cascade::new(media, None);
@@ -4886,8 +4960,10 @@ mod tests {
         // (Not read: a function as the first thing of a feature, `(calc(10px * 30) <= width)`: its parenthesis is taken
         // for a nested condition's. False, as before.)
         assert_eq!(at(700.0).evaluate("(calc(10px * 30) <= width)"), Some(false));
+        // An infinite length is the longest there is (Chromium 152).
+        assert_eq!(at(1000.0).evaluate("(width < calc(1px / 0))"), Some(true));
         // Not a length: false, as before.
-        for bad in ["(width < calc(1rem * ))", "(width < calc(10px + 5%))", "(width < calc(3))", "(width < calc(1furlong * 2))", "(width < calc(1px / 0))"] {
+        for bad in ["(width < calc(1rem * ))", "(width < calc(10px + 5%))", "(width < calc(3))", "(width < calc(1furlong * 2))"] {
             assert_eq!(at(1000.0).evaluate(bad), Some(false), "{bad}");
         }
         // (A unit that is none is not a pixel: the query that would be true with it taken for one is false.)

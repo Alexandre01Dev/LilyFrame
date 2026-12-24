@@ -840,11 +840,11 @@ asserts. Bench unchanged (Taffy 1404 of 1422, grid 533 of 539, WPT 571); Rust te
 ## Document ABI 18: scrolling
 
 No structure changes; two functions, with `lf_ui_scroll` (48 bytes, C# `UiScroll`): `node` (offset 0), `x`, `y`
-(16, 24), `max_x`, `max_y` (32, 40). The scroll position is the core's, so that every host (FrogEngine's C#,
+(16, 24), `max_x`, `max_y` (32, 40); 64 bytes since ABI 52, with `min_x`, `min_y` (48, 56, below). The scroll position is the core's, so that every host (FrogEngine's C#,
 FrogLight's Rust) hit-tests, routes events and draws scrolled boxes the same way.
 
 - `lf_ui_document_set_scroll(document, scrolls, count, states, capacity, result)` (C# `RustUiDocument.SetScroll`):
-  each entry scrolls its node to its `x` and `y` (`max_x`, `max_y` ignored), in order, each clamped between 0 and how
+  each entry scrolls its node to its `x` and `y` (`max_x`, `max_y` ignored), in order, each clamped to how
   far the node scrolls; one state per entry comes back (the node, where it is scrolled, how far it scrolls; all zero for
   an identifier naming no live node, which changes nothing). A non-finite offset is `LF_UI_MALFORMED_INPUT` at its entry
   (`error_input`) and changes nothing; buffers and statuses as for hit-testing (at most `LF_UI_MAX_POINTER_INPUTS`
@@ -1288,7 +1288,9 @@ wide, 12 apart) at 0, 104 and 208, two in each, the container 60 high; floats wi
 - a box over several columns is one rectangle, the union of its fragments (Edge's `getBoundingClientRect`): from its
   first column to its last, as high as the columns. Its children are placed again from it.
 
-The pieces are balanced as before. The columns are at least as tall as the tallest piece kept whole; a piece that may
+The pieces are balanced as before. The columns are at least as tall as the tallest piece kept whole, and as a first
+piece kept whole reaches below their top (Chromium 152: a block 20 high below a top margin of 20, in two columns, makes
+them 40 high); a piece that may
 be cut runs on into the next columns, at most 131 070 of them, and the rest overflows the last. A forced break before
 or after a box goes before its first piece or after its last. The work is the document's, not the columns': cuts are counted, a
 cut piece's columns are one segment of tops, the balancing estimate searches the 1/64 px lattice (about 36 × 17 steps
@@ -1301,7 +1303,10 @@ first containers'): 2 000 containers each filling 65 535 columns with one cut bl
 2026-11-25): each row balanced on its own, a spanner below the row before it with its margins its own, the next row
 below it; `column-fill: auto` fills only the last row, in the height left. Each row draws its own rules, as tall as
 the row. Six blocks 20 high, a spanner 30 high with margins of 10, three blocks, in three columns: rows 40 and 20 high,
-the spanner at 50, the container 110 high.
+the spanner at 50, the container 110 high. Margins meet as Chromium 152's (probed on 2026-12-23): two spanners in turn,
+children of the container with nothing between them, have their margins meet as siblings' do (10 and 30 are 30 apart),
+not through an empty block between them; the first content of the row after a spanner keeps its own top margin below
+the spanner's bottom one (20 and 20: 40 below it), in a block too.
 
 A spanner deeper in the container, in blocks the columns split, spans too: it is laid out across the content box, as
 wide whatever the padding of the blocks it is in, and each of them is split around it, in the row before and the row
@@ -1348,9 +1353,18 @@ block-end ones in its last, as Edge 158 (probed on 2026-11-25 with `getClientRec
 - a box's block-end border and padding go with its last piece: a break before them is a last resort (Blink's
   `FinishFragmentation`), so two blocks 30 high in a box with a bottom border of 10, `column-fill: auto` 60 high, put
   the second block in the second column with the border, not the border alone;
-- nested boxes each have their fragments (a box with a border of 4 around one with a border of 2 and padding of 3).
+- nested boxes each have their fragments (a box with a border of 4 around one with a border of 2 and padding of 3);
+- a box's fragments consume its block size, as Blink's (`FinishFragmentation`; Chromium 152, probed on 2026-12-23): one
+  of a definite or minimum height ends as far below its start as it is high, the columns it crosses counted whole,
+  whatever breaks took from its content (a margin or a flex row gap truncated at a break: a block 180 high in columns
+  50 high ends 30 into the fourth) or added to it (a forced break: what follows goes on at the next column's top); one
+  at its `max-height` grows no more when breaks push its content on; one its content overflows ends at its own end,
+  its block-end border and padding there and what follows after them (WPT css-break `block-max-height-001b`).
 
-The box is still one rectangle, the union of its fragments. The display list draws its background
+The box is still one rectangle, the union of its fragments as Blink's (`gfx::RectF::Union`): an empty fragment adds
+nothing to it, and the union of empty ones is the last (Chromium 152, probed on 2026-12-23: a block around a spanner
+alone is its empty fragment below it, one with a block before the spanner that block's fragment). The display list
+draws its background
 (`LF_UI_PAINT_FILL`) and its border (`LF_UI_PAINT_BORDER`) once in each fragment, several commands with the same
 `node`: a fragment's border has no top width but in the first fragment and no bottom width but in the last, and its
 corners are rounded only there (`Workspace::box_fragments`, `paint_fragments`). Within a budget for the whole list:
@@ -1363,15 +1377,62 @@ Kept whole for now, though Edge splits them:
 - a box with an outline or a transformation (drawn once, not in each fragment). Columns lay out again when such a box
   gains or loses one, while the document has multi-column containers;
 - `break-inside: avoid` (Blink breaks inside when nothing better fits), scroll containers, flex, grid, table and MathML
-  boxes, replaced or measured content, nested multi-column containers.
+  boxes, replaced or measured content, nested multi-column containers but those of step 2d.
 
 Not yet either: `orphans` and `widows` other than 2, a split line's or fragment's hit-testing (text in a later column
-hits its block, the union), the empty space a box with a definite height keeps after its content (never cut: it goes
-with the box's end border and padding, or the columns leave it out), a spanner in a block the columns keep whole
+hits its block, the union), a box below its `max-height` that breaks push past it (Chromium clamps it there), a
+spanner in a block the columns keep whole
 for other reasons than its style (one with both inline and block children, or a float among them: laid out across the
-content box all the same, inside that block), a block's empty fragments before or after a spanner (Edge counts them in
-the block's rectangle), floats and absolute boxes inside the columns (left where
+content box all the same, inside that block), floats and absolute boxes inside the columns (left where
 the strip puts them), a container whose content is inline-level (one column), vertical writing modes.
+
+**Step 2d: nested multi-column containers** (no change to the ABI; `flex/pass/multicol.rs`, `Band`). As Chromium 152
+(probed on 2026-12-23, WPT css-multicol `multicol-nested-*`), a multi-column container in the flow of another's columns,
+of a definite height and filled in turn, that the end of an outer column cuts goes on in rows of its own columns in
+the next outer columns: in outer columns 100 high, one 50 down has a first row 50 high, then one 100 high in the next
+outer column, its last row what is left (filled in turn), balanced, or what its own definite height leaves; what
+follows it goes after its last row. One whose first piece does not fit the room left goes to the next outer column
+whole (the outer columns break before it, its first row a column high but for its block-start border and padding); one
+of a definite height within the room is one row that high. The outer container lays its content out twice: the first
+time the nested one is cut where it reaches a column's end, which gives its first row's room; the second time it is
+laid out in those rows, which the outer columns move each as a piece. Inside another container's first layout, a
+nested one leaves its second to that container's second: a container k levels down is laid out k + 1 times, not 2^k.
+
+A nested one of automatic height with spanners (`column-span: all`, children of it) goes on in the outer columns in
+segments, as Chromium 152 (probed on 2026-12-23, WPT css-multicol `spanner-fragmentation-000` to `-011`): its content
+between spanners in rows of its own columns, in the room left in each outer column; each spanner across one outer
+column, broken between the outer columns as a block (its margins meeting or kept as in the container's own rows, cut at
+an outer column's end). A forced break before its first spanner or after its last breaks the outer columns before or
+after it; one before a spanner between others, or after one that another spanner follows, there too: the first layout
+cuts it there (not after one that its own columns follow, whose row starts columns anyway: WPT
+`spanner-fragmentation-012`). What overflows a
+spanner past the outer column's end goes on in the next one: the first layout cuts it as if that overflow were its
+content. Not yet: rules of such a container (none drawn), spanners deeper than its children, one with absolute boxes
+or column sets inside (laid out as before, in one row).
+
+A nested one of automatic height filled in turn is as high as its own content, its absolute boxes broken in columns as
+high as the room of the outer columns but making it no higher, as Chromium 152 (probed on 2026-12-23: in columns 100
+high, nested ones around a relative block 30 high whose absolute box is 150 high are 30 high, the absolute box in their
+two columns 100 high; WPT css-break `out-of-flow-in-multicolumn-021`); not nested, its absolute boxes make it as high
+as they reach. Below what comes before it in the outer column, they are broken in columns as high as the room left
+there (after a block 10 high in columns 100 high, 90): the outer columns' first layout asks for it (`Band`) when they
+reach past that column's end, and the second lays it out in that room. Not yet: such boxes two or more containers
+down, in columns nested in nested ones (whose nearest container has no definite height), are not broken at all, the
+containers as high as they reach; Chromium 152 breaks them in the innermost container's columns as high as the outer
+column's room (probed on 2026-12-23: wptfix/probe/oof/a5.html, in columns 100 high, an absolute box 150 high two and
+three containers down is 100 and 50 high in their columns).
+
+Two bounds keep that from growing with depth. Each layout of a container that nests others is a pass of its own for
+the boxes in it that hold columns: the layout cache keeps theirs for that layout only, once for each key
+(`LayoutEntry::band`, `Pass::band_stamp`), and everything else as before. And only containers under fewer than three
+others (`MAX_BAND_LEVELS`) lay out those nested in them in rows: under each of them, a box holding columns that is
+asked for two sizes (`min-height: min-content`, a flex row's measure) is laid out twice as often, so 2^k grows up to
+the third level and no further (16 times at most). A fourth level, under three, still goes on in rows in the third's
+columns, but what it holds is laid out once, in its own columns as if alone, and broken between the fourth's columns
+as a block's children are (WPT's css-multicol and css-break pages nest four levels at most). Not yet: nested
+containers in flex or grid items, floats and inline blocks, which Chromium lays out in rows too (WPT css-break
+`flexbox/single-line-column-flex-fragmentation-012`); the rules of rows of columns (drawn over their union); a second
+container cut in the same outer column; `column-height`.
 
 The display list gives `LF_UI_PAINT_COLUMN_RULE` (10, C# `UiPaintKind.ColumnRule`) after the container's background
 and border (where Blink paints gap decorations, `paint/box_fragment_painter.cc`), with what scrolls inside it: one in
@@ -1454,13 +1515,31 @@ leaves its plane is laid out, drawn and asked as before.
 `baseline_flags` takes `LF_UI_BASELINE_SOURCE_FIRST` (8) or `LF_UI_BASELINE_SOURCE_LAST` (16): the line of an
 inline-level box its baseline is read from, whatever its overflow; neither, its display's own.
 
+## Document ABI 52: boxes painted from a whole device pixel (no member changes)
+
+`LF_UI_CONTAIN_SETTLES` (bit 10 of the style's `contain` word) marks a box that Chromium paints apart: paint containment
+(`contain: paint`, `content`, `strict`), `content-visibility` other than `visible`, `will-change` naming `transform`, `rotate`,
+`scale`, `perspective` or `transform-style` (not `translate`, nor `offset-path`). Its border box's corner is rounded to a
+device pixel, a half down and right, and the box with all that is in it is painted, clipped and hit from there; one in
+another rounds again, from where the first put it. The layout and the boxes read (`lf_ui_box`, `drawn_*` too) keep their
+fractions, as `getBoundingClientRect` does. `lf_ui_document_set_paint_scale(document, scale)` says how many device pixels a
+point covers (1 in a new document); the next paint and hit tests follow it. A document without such a box looks for none.
+
+## Document ABI 52: scrolling to the left and up
+
+`lf_ui_scroll` (C# `UiScroll`) gains `min_x` and `min_y` at its end (offsets 48 and 56; 64 bytes), 0 or less: how far
+the node scrolls left and up, on an axis whose content goes that way (`direction: rtl`, `vertical-rl`, a reversed flex
+container). An axis scrolls to one side only, so one of its two limits is 0. `lf_ui_document_set_scroll` clamps to them
+and ignores the ones it is given; a node's scroll size is its client size and the whole range.
+
 ## Document ABI 52: anchor positioning in layout (no member changes)
 
 `lf_ui_document_set_anchors(document, node, record, length)` (C# `RustUiDocument.SetAnchors`) gives a node its anchor
 record (CSS Anchor Positioning 1): the names it is an anchor by (`anchor-name`, interned by the host as numbers), its
 default anchor (`position-anchor`), its rules (an inset or a size read from an anchor's box: the compiler's
-`AnchorSpec`) and its fallbacks (`position-try-fallbacks` flips). The record format is in `lilyframe_ui.h`; at most 8
-names, 6 rules (one per property) and 16 fallbacks. It is read whole before anything is kept: one cut short, with an
+`AnchorSpec`) and its fallbacks (`position-try-fallbacks`: flips, and `@position-try` rules, each with the lengths,
+alignment, default anchor and rules it gives). The record format is in `lilyframe_ui.h`; at most 8 names, 8 rules (one per
+property), 16 fallbacks of both kinds and 8192 bytes. It is read whole before anything is kept: one cut short, with an
 unknown tag or a value out of range is `LF_UI_MALFORMED_OPERATION`, one past the bounds `LF_UI_INVALID_COUNT`, and the node
 keeps the record it had; a stale identifier is `LF_UI_STALE_ID`. An empty record takes it away; a removed node's record
 goes with it at the commit that removes it. The next batch, even of no operation, lays the document out again.
@@ -1469,16 +1548,59 @@ The layout reads the records where a containing block lays out its absolute boxe
 are the boxes laid out in that containing block (CSS Anchor Positioning 1 §2.4: an acceptable anchor is a descendant of
 the box's containing block), found by one walk the first time one of its absolute boxes reads them, sorted by name; of
 two by one name, the last in tree order. An inset is from the containing block's padding box (a grid area's in a grid),
-a size the anchor's border box's, taken as the `width` or `height` property would be; a rule whose anchor is not found
+a size the anchor's border box's, taken as the `width` or `height` property would be; what no rule says (several anchors, `min()`, a percentage, a margin, a
+minimum or a maximum size) is a formula (entry 8, terms in postfix order), which the host's own resolution does not read; a rule whose anchor is not found
 keeps the style's value (the declaration's fallback). With fallbacks, the box is laid out in its own rules, then in
 each flip of them, until its margin box stays in its inset-modified containing block; with none that fits, in its own.
 Absolute boxes placed earlier in the same containing block are anchors for the later ones (chains in one layout).
+A box whose default anchor is found in a scroll container's padding box, or in the root's, has all the in-flow content as
+its containing block (`Pass::scrollable_block`). With a `position-area` (entry 6), its containing block is that area: its
+percentages, margins and insets are of it, `normal` aligns it toward its anchor, and a box larger than its area is moved
+back inside the block the area is in.
+A box is laid out as if nothing had scrolled, then moved, in the axes its default anchor places it in, by the scroll
+containers around that anchor, below the containing block (which option fits is read from where it is seen); without a
+default anchor it stays. On the side a scroll container scrolls to, no box is moved back inside it. `set_scroll` on one that
+holds an anchor forgets the cached layouts as a changed record does, and the next `apply` places the boxes. The window's own
+scroll is the host's: a fixed box's record holds it (entry 7), and is sent again when it changes.
+
+`position-visibility` (entry 9; without it, the initial `anchors-visible`): the layout tells a box that does not show
+(`BoxRecord::unseen`), which keeps its place but is, with all it holds, neither drawn, hit nor in the accessibility tree;
+`lf_ui_document_read_scene` flags them `LF_UI_SCENE_UNSEEN`. As Chromium 152 (probed): a box shows wherever its anchor is
+when it only reads that anchor's size; the window, the containing block's own clip, `overflow: clip` and `clip-path` hide no
+anchor. `contain: paint` does in Chromium and does not here, and scroll bars are not taken off what a scroll container
+shows. `anchors-valid`, which Chromium does not have, is invalid. Whether a box overflows, for `no-overflow` as for its
+fallbacks, is read where the scroll left it: the edges its insets set went with its anchor, those of its `auto` insets
+stay the containing block's. Chromium keeps the last fallback that fitted, and here the first that fits is taken at each layout.
+
+**C# not compiled.** This change renamed one member of the C# interop: `UiSceneItem.Reserved` is `UiSceneItem.Flags`, in
+`src/LilyFrame.UI.Interop/UiSceneCommand.cs` (same offset 52, same type, 56 bytes in all; `UiSceneCommand.Reserved` is
+unchanged). It was written on a Mac without the NuGet packages: whoever builds the C# side checks it first. A C# host that
+hit-tests from the scene has to skip the items with this flag; none of it does yet.
+
+A try (entry 5) ends with a count of formulas, 0 for none: a record written before formulas, without that byte, is refused
+whole. The core reads no anchor for a box whose containing block is an inline box: the host places it itself, with its rules
+alone, not its formulas, and it always shows.
+
+`lf_ui_document_inline_containing_block(document, node, out)` gives that host the block: x, y, width and height, in
+`lf_ui_document_read_boxes`' coordinates, of the containing block an inline box is for the absolute boxes in it (CSS 2.1
+§10.1). A new call alone (absent from older libraries of ABI 52); the C# interop does not have it. It is the block the layout
+itself used (`Pass::inline_box_bounds`), kept when the inline box's record is made, in an era-scoped table beside
+`column_rows`, for a positioned box (or one a filter makes hold such boxes) that has an absolute box in it; from the second layout on nothing is
+kept for another. `out` is written for `LF_UI_OK` alone: a null or overlapping pointer is `LF_UI_INVALID_ARGUMENT`; a node that is no
+such block, on no line, or without such a box in it `LF_UI_INVALID_REFERENCE`; `LF_UI_WRONG_DOCUMENT` or `LF_UI_STALE_ID` as
+elsewhere; and `LF_UI_STALE_REVISION` while committed changes wait for their layout. In Chromium 152 (probed through an
+absolute child with all its insets 0, 40 cases, all equal here: over one, two and three lines; left to right, right to left,
+`vertical-rl` and both; with borders and padding and without), it goes from the first fragment's start padding edge to the
+last one's end; when the last one ends before the first one starts, it is 0 wide at the first one's start, never negative.
 
 The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
 `stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is
 placed by its containing block, an ancestor of every anchor it may read, so a containing block answered from the cache is
 one below which nothing an anchor reads changed (`an_anchored_box_follows_its_anchor_through_the_layout_cache`).
 
-A pass with writing modes (a node `vertical-*` or right to left) leaves the anchored boxes' insets to the style, as a page
-without records does: there the host's own resolution after layout stands. A document without records reads none: one
+The compiler, which does not know the containing block, takes its flow from the parent for the logical keywords (`start`,
+`block-end`, `inline`): they are wrong where the containing block is further up and has another writing mode or direction.
+A record is in physical terms, whatever the writing modes, but for its alignments and its centers (rules 6 and 7), which are
+`justify-self`'s and `align-self`'s: the pass turns it into those of the containing block (`Anchoring::framed`). The page's own
+block goes the root element's way (`Pass::principal`). A document without records reads none: one
 test per absolute box. Document ABIs 1 to 51 are refused.

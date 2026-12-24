@@ -1,7 +1,7 @@
   // ---- HTML elements: reflection, the interfaces by tag, forms, styles, dataset, focus, activation. ----
   // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
   /* global attributeSteps:writable, allowConstruct:writable, retargetedActive:writable, cloningHooked:writable */
-  /* global cloningSteps:writable */
+  /* global cloningSteps:writable, focusTakenOut:writable, focusDropped:writable */
 
   const STATE_CHECKED = 1 << 2, STATE_FOCUS = 1 << 3, STATE_HOVER = 1 << 4, STATE_ACTIVE = 1 << 5, STATE_DEFINED = 1 << 6;
   const STATE_TARGET = 1 << 7, STATE_INDETERMINATE = 1 << 8, STATE_FOCUS_VISIBLE = 1 << 9, STATE_CHECKED_DIRTY = 1 << 10;
@@ -42,7 +42,7 @@
           get() {
             const v = getA(this[ID], attr);
             if (v === null) return '';
-            try { return new URL(v, documentBaseURL(N.owner(this[ID]))).href; } catch { return v; }
+            return addressIn(N.owner(this[ID]), v) ?? v;
           },
           set(v) { setA(this[ID], attr, String(v)); },
         }; break;
@@ -886,7 +886,12 @@
 
   // ---- Focus. ----
 
-  let focused = 0;
+  // (`focusShadowed`: in a shadow tree.)
+  let focused = 0, focusShadowed = false;
+  const holdsFocus = (node) => focused !== 0 && (N.contains(node, focused) || (focusShadowed && hostIncludingInclusiveAncestor(node, focused)));
+  // Where Tab goes on from when nothing has the focus: what had it last, the text pressed, or the place of what was taken
+  // out (`gone`: `at` is what comes before it). Blink's sequential focus navigation starting point.
+  let focusStart = null;
   const FOCUSABLE = new Set(['button', 'input', 'select', 'textarea', 'iframe', 'object', 'embed', 'summary']);
   function focusableByDefault(id) {
     if (N.ns(id) !== 1) return false;
@@ -931,6 +936,8 @@
         if (inner) id = inner;
       }
       if (!isFocusable(id)) return;
+      // (What does not show takes no focus from a script; a press or Tab found it shown.)
+      if (!by && id !== focused && !canShow(id)) return;
     }
     if (id === focused) return;
     if (by) focusRing.pressed = by === 'press';
@@ -941,6 +948,7 @@
     if (old) {
       N.setState(old, STATE_FOCUS | STATE_FOCUS_VISIBLE, false);
       focused = 0;
+      focusStart = { at: wrap(old), gone: false };
       // (The host's focus goes too, its :focus and :focus-within with it: before the events, whose handlers may focus
       // something else. Nothing to say when another element of the host's takes it.)
       if (!id || numberIsNaN(N.hostId(id))) hostCall('blur', '');
@@ -950,16 +958,67 @@
     }
     if (id) {
       focused = id;
+      focusShadowed = shadowRoots.has(N.root(id));
       N.setState(id, STATE_FOCUS, true);
+      // (Where a press puts the caret, the window's field alone knows yet: at the end for the page.)
+      if (by === 'press' && isTextField(id)) selectionOf(id, true);
       const edited = isEdited(id), ring = by !== 'press' && (!focusRing.pressed || focusRing.keyed);
       if (edited || ring) N.setState(id, STATE_FOCUS_VISIBLE, true);
       const h = N.hostId(id);
       // (A field always shows it: for the host, `visible` is one that Tab reached, whose text it selects.)
       if (!numberIsNaN(h)) hostCall('focus', (edited ? by === 'tab' : ring) ? `${h} visible` : String(h));
+      // (Tab selects what an input holds; the caret of a text area, or of what a script focuses, is where it was.)
+      if (by !== 'press' && isTextField(id)) {
+        if (by === 'tab' && isHtml(id, 'input')) control(id).selection = [0, inputValue(id).length, 'none'];
+        const [start, end] = selectionOf(id);
+        hostSelection(id, start, end);
+      }
       fireFocus(id, 'focus', old);
       fireFocus(id, 'focusin', old);
       selectionFollowsFocus(id, by);
     }
+  }
+  // Whether what a script focuses shows: as Blink, which lays the page out for it (Element::focus). True where the host
+  // cannot say. (An area shows by its picture, a canvas' content by the canvas.)
+  function canShow(id) {
+    if (!layoutCacheOn || inDocument(id) !== N.main() || isHtml(id, 'area') || isRendered(id)) return true;
+    for (let n = flatParent(id); n; n = flatParent(n)) if (isHtml(n, 'canvas')) return isRendered(n);
+    return false;
+  }
+  // What has the focus and can keep it no more (disabled, inert, shown no more) loses it, as at the end of a rendering in
+  // Blink: what is typed next went on into it, hidden. (The host asks, the page laid out: 'unshown', 09-host.js.)
+  // `unseen`: it has a box all the same that the host does not show, under one whose contents are skipped maybe.
+  function keepFocus(unseen) {
+    if (focused && !(isFocusable(focused) && canShow(focused) && !(unseen && skipped(focused)))) focusElement(0);
+  }
+  function skipped(id) {
+    for (let n = flatParent(id); n && N.kind(n) === 1; n = flatParent(n)) if (getComputedStyle(wrap(n)).contentVisibility === 'hidden') return true;
+    return false;
+  }
+  focusTakenOut = (node, within) => {
+    if (!holdsFocus(node) || (within && node === focused)) return false;
+    // (The last before it in the page: Tab goes on from there.)
+    let before = within ? node : N.prev(node);
+    if (!within && !before) before = N.parent(node);
+    else if (!within) while (N.last(before)) before = N.last(before);
+    while (before && N.kind(before) !== 1) before = N.prev(before) || N.parent(before);
+    focusElement(0);
+    focusStart = before ? { at: wrap(before), gone: true } : null;
+    return true;
+  };
+  focusDropped = (node, within) => {
+    if (!holdsFocus(node) || (within && node === focused)) return;
+    N.setState(focused, STATE_FOCUS | STATE_FOCUS_VISIBLE, false);
+    focused = 0;
+    hostCall('blur', '');
+  };
+  const KEEPS_FOCUS = new Set(['disabled', 'inert', 'tabindex', 'href', 'type', 'contenteditable']);
+  {
+    const previous = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previous(e, local, ns, old, value);
+      if (focused && ns === null && KEEPS_FOCUS.has(local) && !isFocusable(focused)) queueTask(() => keepFocus());
+    };
   }
   // The text control the user types in and its value before the first edit (09-host.js's editText). Left, or its form sent
   // by Enter, it has its change event, as Blink's DispatchFormControlChangeEvent: not when its value is again what it
@@ -1506,6 +1565,15 @@
   let imageRequestCount = 0;
   const imageNaturals = new Map(); // img id -> [naturalWidth, naturalHeight]
   const imageStates = new Map(); // img id -> { url, rec, failed, waiters }
+  // An img's requests are its document's: made by the realm that holds it, which keeps their state, whichever realm's
+  // methods are used on the img (one made in an iframe, moved to the page, then given its src: it never loaded, the
+  // iframe's realm finding it in no document of its own). Found by the realm's wrapper maker (shared.realms), so that
+  // nothing more keeps a removed iframe's realm; this realm's own when the document's is gone or it is of no window.
+  const ownImages = { requests: imageRequests, naturals: imageNaturals, states: imageStates, update: updateOwnImage, choose: chooseOwnImage, leave: leaveOwnImage };
+  makeWrapper.images = ownImages;
+  const documentImages = (doc) => (shared.realmCount > 1 && shared.realms.get(doc)?.images) || ownImages;
+  const imagesOf = (id) => documentImages(N.owner(id));
+  const updateImageData = (id) => imagesOf(id).update(id);
   const imageResources = new Map(); // absolute URL -> its record (the list of available images: last used last)
   const MAX_IMAGE_RESOURCES = 256;
   const MAX_IMAGE_RESOURCE_BYTES = 64 * 1024 * 1024; // the bytes the records keep ('bytes'), at most
@@ -1658,8 +1726,8 @@
       return null;
     }
     // Another origin's, without 'net': the host's, when it fetches the web for the page (otherOriginImage).
-    let origin;
-    try { origin = new URL(href).origin; } catch { return null; }
+    const origin = originOfAddress(href);
+    if (origin === null) return null;
     if (origin !== ownOrigin()) return otherOriginImage(href, raw, crossOrigin);
     // A file of the site, an app's or a granted folder's: its size as it shows, the host's answer ("[w,h]", "[w,h,1]"
     // for an SVG, "0": no file, or no image).
@@ -1714,9 +1782,7 @@
   // once (imageRecordAt then asks it).
   function otherOriginImageLater(href, raw, crossOrigin, done) {
     if (!/^https?:/i.test(href) || imageResources.has(href)) return false;
-    let origin;
-    try { origin = new URL(href).origin; } catch { return false; }
-    if (origin === ownOrigin()) return false;
+    if ((originOfAddress(href) ?? ownOrigin()) === ownOrigin()) return false;
     // (`keep`: the host keeps the image's bytes, drawn by the address as written, and tells its size, `kept`: they never
     // come through the realm. One CORS let through that it does not keep comes as bytes; any other is broken.)
     const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin), raw: true, keep: raw };
@@ -1750,11 +1816,19 @@
     if (!m[2]) return percentDecodeBytes(m[3]);
     return m[3].includes('%') ? bytesToBinary(percentDecodeBytes(m[3])) : m[3];
   }
-  // The page's own origin: its address's. (Never its base URL's: a page whose <base> named another site had that site's
-  // images as its own, and read them back from a canvas.)
-  function ownOrigin() {
-    const url = documentURL(N.main());
-    try { return new URL(url === 'about:blank' || url === 'about:srcdoc' ? documentBaseURL(N.main()) : url).origin; } catch { return 'null'; }
+  // The page's own origin, as the host gave it: none ('null') where it says so (a sandbox without allow-same-origin, a
+  // data: page), its address's, or, for an about:blank or about:srcdoc page, that of the page that made it. Never its base
+  // URL's nor anything its markup says: a page whose <base> named another site had that site's images as its own, and read
+  // them back from a canvas; a srcdoc's still did.
+  let ownAddress = null, ownAddressOrigin = 'null';
+  const ofNoOrigin = () => opaqueOrigin || madeBy.opaque;
+  function ownOrigin() { return ofNoOrigin() ? 'null' : addressOrigin(); }
+  // (The same whatever the sandbox: what is around the page or serves it, never what it may read.)
+  function addressOrigin() {
+    const url = S.apply(S.mapGet, documents, [N.main()]).url;
+    if (isAbout(url)) return madeBy.origin ?? pageAncestors[0] ?? 'null';
+    if (url !== ownAddress) { ownAddressOrigin = originOfAddress(url); ownAddress = url; }
+    return ownAddressOrigin;
   }
   // The host's answer for a file's bytes: { source: its base64 (or its text's bytes), type, response: the answer's type
   // ('basic', 'cors', 'opaque'), url: the address it ended at (after redirects; null when the host does not say) }, null
@@ -1776,9 +1850,14 @@
     const source = body !== undefined ? body : typeof r.body64 === 'string' ? r.body64 : new TextEncoderImpl().encode(String(r.body ?? ''));
     return { source, given: body !== undefined, type, response: typeof r.type === 'string' ? r.type : 'basic', url: typeof r.url === 'string' ? r.url : null, kept: r.kept };
   }
-  // Whether `url` is of the page's origin (an address that is no URL is not).
-  function sameOriginAsPage(url) {
-    try { return new URL(url).origin === ownOrigin(); } catch { return false; }
+  // Whether the page may read what is at `url`, an absolute address: it is of its origin (a page of none has its data: and
+  // blob: addresses alone, and no realm loads another's blob:; to a file, every file is the host's own). An address that is
+  // no URL is not.
+  function readableByPage(url) {
+    const record = parseURL(url, null);
+    if (record === null) return false;
+    if (record.scheme === 'data:') return true;
+    return ofNoOrigin() ? record.scheme === 'blob:' : recordOrigin(record) === ownOrigin();
   }
   // An image's bytes when a canvas first draws it (src/dom/js/0864-canvas.js), as N.imageDecode takes them; null when
   // they are not to be had (the host let its copy go, or never kept one).
@@ -1803,7 +1882,7 @@
       case 'fetch': {
         const f = imageFetch(rec.url, { picture: true, ...otherOriginRequest(null) });
         if (!f) { if (shared.network) rec.tainted = true; return ownBytes(null); }
-        const foreign = f.response === 'opaque' || (f.url !== null && !sameOriginAsPage(f.url));
+        const foreign = f.response === 'opaque' || !readableByPage(f.url ?? rec.url);
         if (foreign) rec.tainted = true;
         if (f.response === 'opaque') return keptBytes(rec.url + '\nno-cors');
         return { __proto__: null, bytes: f.source, foreign };
@@ -1917,10 +1996,11 @@
   }
   // An img whose choice may be another one now (its sizes, its picture or a source of it changed): the image asked
   // again when it is; its density alone, when only that is.
-  function chooseImageAgain(id) {
+  const chooseImageAgain = (id) => imagesOf(id).choose(id);
+  function chooseOwnImage(id) {
     const state = imageStates.get(id);
     const [url, density] = chosenImage(id);
-    if ((state ? state.raw : '') !== url.trim()) return updateImageData(id);
+    if ((state ? state.raw : '') !== url.trim()) return updateOwnImage(id);
     if (!state || state.density === density) return;
     state.density = density;
     if (imageNaturals.has(id)) imageNaturals.set(id, naturalsOf(state.rec, density));
@@ -1951,21 +2031,25 @@
     imageStates.delete(id);
     if (before) for (const [, reject] of before.waiters) reject(decodeRefused());
   }
+  // It goes to another document: one on its way ends with no event.
+  function leaveOwnImage(id) {
+    imageRequests.delete(id);
+    forgetImage(id);
+  }
   const imagesIn = (root) => (isHtml(root, 'img') ? [root, ...N.elements(root, 1, 'img')] : N.elements(root, 1, 'img'));
   // A subtree (not its shadow trees) that came from another document, or is a copy: its images are asked for in this one,
   // and let go of in a document without a window (a template's contents), which asks for nothing; the pictures of its
-  // styles and svg images are asked for too. `brings`: which of them it has.
-  function picturesBrought(root, brings) {
+  // styles and svg images are asked for too. `brings`: which of them it has; `old`: the document it came from, 0 for a copy.
+  function picturesBrought(root, brings, old = 0) {
     if (brings & BRINGS_IMG) for (const img of imagesIn(root)) {
-      imageRequests.delete(img); // (one on its way ends with no event)
-      forgetImage(img);
+      if (old) documentImages(old).leave(img);
       updateImageData(img);
     }
     if (!(brings & BRINGS_PICTURE) || N.owner(root) !== N.main()) return;
     if (N.kind(root) === 1) { loadStyleImages(root); loadSvgImage(root); }
     for (const e of N.query(root, '[style*="url("], image', true)) { loadStyleImages(e); loadSvgImage(e); }
   }
-  function updateImageData(id) {
+  function updateOwnImage(id) {
     const doc = N.owner(id);
     if (doc !== N.main() && !isFrameDocument(doc)) return;
     const src = N.getAttr(id, 'src');
@@ -1983,8 +2067,7 @@
     // still loads and fires, its listeners kept with its wrapper.)
     const pin = liveWrapper(id);
     const raw = chosen.trim();
-    let href = '';
-    if (raw !== '') try { href = new URL(raw, documentBaseURL(doc)).href; } catch { href = ''; }
+    const href = raw === '' ? '' : addressIn(doc, raw) ?? '';
     const state = { url: href, raw, density, rec: undefined, failed: false, waiters: [] };
     imageStates.set(id, state);
     // A blob's bytes as the request starts (the URL may be revoked before its task runs: the image still loads).
@@ -1993,6 +2076,8 @@
     const settle = (rec) => {
       if (imageRequests.get(id) !== n) return;
       imageRequests.delete(id);
+      // (Moved out of an iframe's page that is gone, whose realm nobody told: asked for again by its new document's.)
+      if (N.owner(id) !== doc) return;
       state.rec = rec;
       state.failed = !rec && href !== '';
       if (rec && (rec.w || rec.h)) imageNaturals.set(id, naturalsOf(rec, state.density));
@@ -2000,8 +2085,7 @@
       const waiting = state.waiters;
       state.waiters = [];
       for (const [resolve, reject] of waiting) settleDecode(state, resolve, reject);
-      const target = pin || wrap(id);
-      if (target) fireEvent(target, new Event(rec ? 'load' : 'error'));
+      fireLoadOrError(id, rec ? 'load' : 'error', pin);
     };
     // Another origin's, answered later by the host (its record in a task of its own), this realm running meanwhile: a
     // page from the web's asked of its network first (an Electron app's main process, as a renderer's go through its
@@ -2081,8 +2165,8 @@
     if (N.kind(e) !== 1 || N.ns(e) !== 2 || localNameOf(e) !== 'image' || N.owner(e) !== N.main()) return;
     const raw = svgImageURL(e);
     if (raw === '' || svgImagesAsked.has(raw) || /^(?:data|blob):/i.test(raw)) return;
-    let href;
-    try { href = new URL(raw, documentBaseURL(N.main())).href; } catch { return; }
+    const href = addressIn(N.main(), raw);
+    if (href === null) return;
     svgImagesAsked.add(raw);
     const done = (rec) => queueTask(() => {
       if (!rec) return;
@@ -2126,16 +2210,16 @@
         const n = parseNonNegative(getA(id, p) ?? '');
         if (n !== null && n !== undefined) return n;
         if (!l && isConnected(id)) return Math.round(boxOf(id)[p]);
-        return imageNaturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;
+        return imagesOf(id).naturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;
       },
       set(v) { setA(this[ID], p, String(Number(v) >>> 0)); },
       enumerable: true, configurable: true,
     });
     Object.defineProperties(c.prototype, {
-      naturalWidth: { get() { return imageNaturals.get(this[ID])?.[0] ?? 0; }, configurable: true },
-      naturalHeight: { get() { return imageNaturals.get(this[ID])?.[1] ?? 0; }, configurable: true },
-      complete: { get() { return !imageRequests.has(this[ID]); }, configurable: true },
-      currentSrc: { get() { return imageStates.get(this[ID])?.url ?? ''; }, configurable: true },
+      naturalWidth: { get() { return imagesOf(this[ID]).naturals.get(this[ID])?.[0] ?? 0; }, configurable: true },
+      naturalHeight: { get() { return imagesOf(this[ID]).naturals.get(this[ID])?.[1] ?? 0; }, configurable: true },
+      complete: { get() { return !imagesOf(this[ID]).requests.has(this[ID]); }, configurable: true },
+      currentSrc: { get() { return imagesOf(this[ID]).states.get(this[ID])?.url ?? ''; }, configurable: true },
       x: { get() { return Math.round(boxOf(this[ID]).x); }, configurable: true },
       y: { get() { return Math.round(boxOf(this[ID]).y); }, configurable: true },
     });
@@ -2144,10 +2228,8 @@
     c.prototype.decode = function () {
       const id = this[ID];
       return new Promise((resolve, reject) => {
-        const doc = N.owner(id);
-        if (doc !== N.main() && !isFrameDocument(doc)) return reject(decodeRefused());
-        const state = imageStates.get(id);
-        if (state && imageRequests.has(id)) state.waiters.push([resolve, reject]);
+        const images = imagesOf(id), state = images.states.get(id);
+        if (state && images.requests.has(id)) state.waiters.push([resolve, reject]);
         else settleDecode(state, resolve, reject);
       });
     };
@@ -2282,7 +2364,7 @@
       hostOf: (id) => (inDocument(id) === mainDocument ? N.hostId(id) : 0),
       // Whether its document is a page's or a frame's: one without a window (a template's contents, a parser's) loads nothing.
       windowed: (id) => { const doc = N.owner(id); return doc === N.main() || isFrameDocument(doc); },
-      newObjectURL: () => 'blob:' + G.location.origin + '/' + systemUUID(),
+      newObjectURL: () => 'blob:' + ownOrigin() + '/' + systemUUID(),
       matches: (query) => matchMedia(query).matches,
       bytesOf: (base64) => base64ToBytes(base64),
       networkPage: () => networkPage, activated: () => hasBeenActive, activate: noteActivation,
@@ -2749,9 +2831,14 @@
       showPicker() {},
     });
   });
-  function selectionOf(id) {
-    const c = control(id);
-    if (!c.selection) { const len = (isHtml(id, 'textarea') ? textareaValue(id) : inputValue(id)).length; c.selection = [len, len, 'none']; }
+  // The controls the user types text in.
+  const isTextField = (id) => isElementId(id) && (isHtml(id, 'textarea') || (isHtml(id, 'input') && TEXT_INPUTS.has(inputType(id))));
+  // A text control's selection: [start, end, direction]. At its start until something moves it (`end`: at its end): only a
+  // value a script sets, or what is typed, takes the caret there.
+  function selectionOf(id, end = false) {
+    const c = control(id), length = (isHtml(id, 'textarea') ? textareaValue(id) : inputValue(id)).length;
+    if (!c.selection) c.selection = end ? [length, length, 'none'] : [0, 0, 'none'];
+    else if (c.selection[1] > length) c.selection = [Math.min(c.selection[0], length), length, c.selection[2]];
     return c.selection;
   }
   iface('HTMLButtonElement', 'button', (c) => {
@@ -2894,7 +2981,7 @@
       defaultValue: { get() { return N.string(this[ID], 4); }, set(v) { this.textContent = v; }, enumerable: true, configurable: true },
       value: {
         get() { return textareaValue(this[ID]); },
-        set(v) { const s = control(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; s.selection = null; hostProperty(this[ID], 'value', s.value); },
+        set(v) { const s = control(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; s.selection = [s.value.length, s.value.length, 'none']; hostProperty(this[ID], 'value', s.value); },
         enumerable: true, configurable: true,
       },
       textLength: { get() { return textareaValue(this[ID]).length; }, configurable: true },

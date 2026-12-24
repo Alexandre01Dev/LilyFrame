@@ -768,7 +768,7 @@ impl View {
                 continue;
             }
             let Some(state) = self.doc.scroll_state(n) else { continue };
-            if state.max_x <= 0.0 && state.max_y <= 0.0 {
+            if !state.moves(true) && !state.moves(false) {
                 continue;
             }
             let port = self.scrollports.get(&n).map_or(self.bounds, |p| p.0);
@@ -779,9 +779,9 @@ impl View {
                 self.options.behavior.wheel_delta(amount, if across { port.w } else { port.h } as f64) / self.pinch.scale() as f64
             };
             let (x, y) = if across {
-                ((state.x + delta).clamp(0.0, state.max_x), state.y)
+                ((state.x + delta).clamp(state.min_x, state.max_x), state.y)
             } else {
-                (state.x, (state.y + delta).clamp(0.0, state.max_y))
+                (state.x, (state.y + delta).clamp(state.min_y, state.max_y))
             };
             if x == state.x && y == state.y {
                 continue;
@@ -811,7 +811,7 @@ impl View {
             if !self.user_scrolls(n) {
                 continue;
             }
-            let Some(state) = self.doc.scroll_state(n).filter(|s| s.max_y > 0.0) else { continue };
+            let Some(state) = self.doc.scroll_state(n).filter(|s| s.moves(false)) else { continue };
             let b = &self.options.behavior;
             let page = self.scrollports.get(&n).map_or(self.bounds.h, |p| p.0.h) as f64 * b.page_fraction;
             let y = match key {
@@ -819,10 +819,10 @@ impl View {
                 UP => state.y - b.arrow_step,
                 PAGE_DOWN => state.y + page,
                 PAGE_UP => state.y - page,
-                HOME => 0.0,
+                HOME => state.min_y,
                 _ => state.max_y,
             }
-            .clamp(0.0, state.max_y);
+            .clamp(state.min_y, state.max_y);
             if y == state.y {
                 continue;
             }
@@ -851,7 +851,8 @@ impl View {
                 if let (Some((_, upright, sideways, _)), Some(now)) = (at, self.doc.scroll_state(n)) {
                     let g = if across { sideways } else { upright };
                     let room = if across { g.bar.w - g.up.w - g.down.w - g.thumb.w } else { g.bar.h - g.up.h - g.down.h - g.thumb.h };
-                    let max = if across { now.max_x } else { now.max_y };
+                    let (least, most) = now.range(across);
+                    let max = most - least;
                     let to = scroll + ((if across { p.0 } else { p.1 }) - from) as f64 * if room > 0.0 { max / room as f64 } else { 0.0 };
                     self.doc.scroll(n, if across { to } else { now.x }, if across { now.y } else { to });
                     if let Some(bars) = self.box_bars.get_mut(&n) {
@@ -1007,8 +1008,8 @@ impl View {
             }
             PointerKind::Move if self.hbar.dragging => {
                 let room = gx.bar.w - gx.up.w - gx.down.w - gx.thumb.w;
-                let max = self.max_scroll_x();
-                self.set_scroll_x(self.drag_start_scroll_x + (local.0 - self.drag_start_x) * if room > 0.0 { max / room } else { 0.0 });
+                let far = self.scroll_room_x();
+                self.set_scroll_x(self.drag_start_scroll_x + (local.0 - self.drag_start_x) * if room > 0.0 { far / room } else { 0.0 });
                 true
             }
             PointerKind::Up if e.button == 0 && (self.hbar.dragging || self.hbar.pressed_arrow != 0) => {
@@ -1035,9 +1036,9 @@ impl View {
             }
             PointerKind::Move if self.bar.dragging => {
                 let room = g.bar.h - g.up.h - g.down.h - g.thumb.h;
-                let max = self.max_scroll_y();
-                let to = (self.drag_start_scroll + (local.1 - self.drag_start_y) * if room > 0.0 { max / room } else { 0.0 })
-                    .clamp(0.0, max);
+                let far = self.scroll_room_y();
+                let to = (self.drag_start_scroll + (local.1 - self.drag_start_y) * if room > 0.0 { far / room } else { 0.0 })
+                    .clamp(self.min_scroll_y(), self.max_scroll_y());
                 self.set_scroll_y(to);
                 true
             }
@@ -1161,7 +1162,7 @@ impl View {
         let below = self.drag_point.1 - (self.bounds.y + self.bounds.h);
         if self.scrolls() && (above > 0.0 || below > 0.0) {
             let step = (above.max(below) / 2.0 + 2.0).min(40.0);
-            let to = (self.scroll_y + if below > 0.0 { step } else { -step }).clamp(0.0, self.max_scroll_y());
+            let to = (self.scroll_y + if below > 0.0 { step } else { -step }).clamp(self.min_scroll_y(), self.max_scroll_y());
             self.set_scroll_y(to);
             let y = self.drag_point.1.clamp(self.bounds.y, self.bounds.y + self.bounds.h - 1.0);
             let place = self.selection_at((self.drag_point.0, y)).map(|a| a.place);
@@ -1564,6 +1565,8 @@ impl View {
         if std::mem::take(&mut self.swallow_text) {
             return;
         }
+        // (A script may have moved the focus since the key: at the character's keypress.)
+        self.sync_typing();
         if self.editing.is_none() {
             self.sync_date_focus(false);
             if let Some(c) = char::from_u32(codepoint) {
@@ -1578,6 +1581,19 @@ impl View {
         {
             self.field_edited(n);
         }
+    }
+
+    /// The field typed in made the one that has the focus. (On a page compiled again and not laid out yet, the one that
+    /// will: `refocus`, which `adopt` found among the new nodes.)
+    fn sync_typing(&mut self) {
+        if let Some((n, _)) = self.refocus {
+            if self.editing.is_some() && self.editing != self.field_node_of(Some(n)) {
+                self.editing = None;
+            }
+            return;
+        }
+        self.sync_field_focus();
+        self.sync_date_focus(false);
     }
 
     /// A key, as GLFW reports it (key code, action, modifiers).
@@ -1614,8 +1630,7 @@ impl View {
         if self.date_picker_key(key, mods) || edits && !matches!(key, PAGE_UP | PAGE_DOWN) {
             return;
         }
-        self.sync_field_focus();
-        self.sync_date_focus(false);
+        self.sync_typing();
         if self.editing.is_some() && self.field_key(host, key, action, mods) {
             return;
         }
@@ -1636,7 +1651,8 @@ impl View {
         let shift = mods & MOD_SHIFT != 0;
         let command = mods & (MOD_CONTROL | MOD_SUPER) != 0;
         match key {
-            TAB => {
+            // (With Control, Option or Command, a shortcut that moves nothing, as in the page's own handling of it.)
+            TAB if mods & (MOD_CONTROL | MOD_ALT | MOD_SUPER) == 0 => {
                 self.keys_scroll_from = None;
                 self.doc.move_focus(shift);
                 self.sync_date_focus(shift);
@@ -1663,7 +1679,7 @@ impl View {
                     UP => -b.arrow_step,
                     PAGE_DOWN => page,
                     PAGE_UP => -page,
-                    HOME => -from,
+                    HOME => self.min_scroll_y() as f64 - from,
                     _ => self.max_scroll_y() as f64 - from,
                 };
                 self.scroll_by(delta, false);

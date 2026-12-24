@@ -4,7 +4,7 @@
 //! image icon and its alt. A lazy one stays a waiting image. The C# host's BrokenImageTests.
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::NodeId;
-use lilyframe_compiler::ui::{UiDisplay, UiLength, UiLengthUnit};
+use lilyframe_compiler::ui::{UiDisplay, UiLength, UiLengthUnit, UiVerticalAlign};
 use std::rc::Rc;
 
 fn page(body: &str, doctype: bool) -> CompiledPage {
@@ -60,6 +60,28 @@ fn an_img_nothing_was_asked_for_has_no_generated_text() {
         let p = page(&format!("<style>img::before {{ content: 'x' }}</style><img id=i {img}>"), true);
         assert_eq!(image(&p, "i").4, kids, "{img}");
     }
+}
+
+/// On a line it stands on the bottom of its content box (Chromium 152, WPT css-inline `alignment-baseline-horizontal-003`),
+/// where a picture that loads stands on that of its margin box; but not without an address, with an auto height, nor off the
+/// baseline.
+#[test]
+fn a_broken_image_of_both_sizes_stands_on_its_content_box() {
+    let stands = |css: &str| {
+        let p = page(&format!(r#"<img id="i" src="" style="{css}">"#), true);
+        let s = &p.tree[named(&p, "i")].style;
+        (s.vertical_align, s.vertical_align_value)
+    };
+    let sized = "width: 50px; height: 50px; margin-bottom: 30px";
+    assert_eq!(stands("width: 50px; height: 50px"), (UiVerticalAlign::Baseline, 0.0));
+    assert_eq!(stands(sized), (UiVerticalAlign::Length, -30.0));
+    assert_eq!(stands("width: 50px; height: 50px; margin-bottom: -30px"), (UiVerticalAlign::Length, 30.0));
+    assert_eq!(stands(&format!("{sized}; padding: 3px; border: 5px solid")), (UiVerticalAlign::Length, -38.0));
+    assert_eq!(stands(&format!("{sized}; vertical-align: top")), (UiVerticalAlign::Top, 0.0));
+    assert_eq!(stands(&format!("{sized}; height: auto")).0, UiVerticalAlign::Baseline);
+    assert_eq!(stands(&format!("{sized}; display: block")).0, UiVerticalAlign::Baseline);
+    let p = page(&format!(r#"<img id="i" style="{sized}">"#), true);
+    assert_eq!(p.tree[named(&p, "i")].style.vertical_align, UiVerticalAlign::Baseline);
 }
 
 #[test]

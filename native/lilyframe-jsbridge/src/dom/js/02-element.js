@@ -104,6 +104,7 @@
     const ids = nodes.map((n) => (idOf(n) !== undefined ? idOf(n) : N.createText(doc, 3, String(n))));
     if (ids.length === 1) return ids[0];
     const fragment = N.createFragment(doc);
+    for (const id of ids) leaveFirst(id);
     for (const id of ids) insertNode(id, fragment, 0, false);
     return fragment;
   }
@@ -226,7 +227,11 @@
       if (N.parent(id) === parent) replaceChildId(id, node, parent);
       else preInsert(node, parent, viable);
     }
-    remove() { if (N.parent(this[ID])) removeNode(this[ID]); }
+    remove() {
+      if (!N.parent(this[ID])) return;
+      leaveFirst(this[ID]);
+      removeNode(this[ID]);
+    }
   }
   class NonDocumentTypeChildNodeMixin {
     get previousElementSibling() { let c = N.prev(this[ID]); while (c && N.kind(c) !== 1) c = N.prev(c); return wrap(c); }
@@ -384,7 +389,7 @@
     get clientWidth() { const w = windowSize(this[ID], 0); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientWidth : boxOf(this[ID]).width); }
     get clientHeight() { const w = windowSize(this[ID], 1); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientHeight : boxOf(this[ID]).height); }
     get clientTop() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(l.border[1]) : 0; }
-    get clientLeft() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(l.border[0]) : 0; }
+    get clientLeft() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(clientStart(l)) : 0; }
     get scrollWidth() { const w = windowSize(this[ID], 2); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollWidth) : this.clientWidth; }
     get scrollHeight() { const w = windowSize(this[ID], 3); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollHeight) : this.clientHeight; }
     // Where a script or the user scrolled it last (the host answers and reports both); else where the layout has it.
@@ -497,11 +502,12 @@
     // How far it scrolls is the layout's: what the page changed is laid out first.
     forceLayout();
     const was = scrollState.get(id) || (() => { const l = layoutOf(id); return { left: l ? l.scrollX : 0, top: l ? l.scrollY : 0 }; })();
-    const s = { left: left === undefined ? was.left : Math.max(0, finite(left)), top: top === undefined ? was.top : Math.max(0, finite(top)) };
-    // The host scrolls the box and answers where it is (clamped to how far it scrolls).
+    const s = { left: left === undefined ? was.left : finite(left), top: top === undefined ? was.top : finite(top) };
+    // The host scrolls the box and answers where it is (clamped to how far it scrolls: below zero where its content goes
+    // on to the left or up, `direction: rtl`); without an answer, no such box is known.
     const h = N.hostId(id);
     const r = numberIsNaN(h) ? undefined : hostJson('scroll', JSON.stringify([h, s.left, s.top]));
-    if (Array.isArray(r)) [s.left, s.top] = r;
+    [s.left, s.top] = Array.isArray(r) ? r : [Math.max(0, s.left), Math.max(0, s.top)];
     boxScrolledTo(id, s.left, s.top, was, true);
   }
   // A box is at (left, top): its state, and a scroll event on it at the next frame when it moved (then scrollend: at
@@ -638,7 +644,7 @@
 
   // The CSSOM View's boxes, from the host's layout (the core's document ABI 26): null when the host does not answer
   // (an older one) or the element has no box. The host's answer: [x, y, width, height, flags (1 scrolls, 2 fixed,
-  // 4 inline), margin, border, padding (left, top, right, bottom each), client width and height, scroll width and
+  // 4 inline, 8 its vertical scrollbar on its left), margin, border, padding (left, top, right, bottom each), client width and height, scroll width and
   // height, scroll x and y, the offset parent's host id (-1 for none), offset x and y].
   // What the page changed given to the host and laid out before a question about its layout (a forced reflow; the host
   // module sets it).
@@ -684,13 +690,16 @@
     const d = r.length >= 30 ? r.slice(26, 30) : null;
     return d && d.every((v) => typeof v === 'number' && Number.isFinite(v)) && d[2] >= 0 && d[3] >= 0 ? d : r.slice(0, 4);
   }
+  // Where a box's client area starts from its left edge: past its left border, and past its vertical scrollbar where that
+  // is on its left (flag 8: a box that scrolls, `direction: rtl`).
+  function clientStart(l) { return l.flags & 8 ? l.width - l.border[2] - l.clientWidth : l.border[0]; }
   // A box's scrollport (its padding box less its scrollbars) where it is drawn, as [left, top, right, bottom], and the
   // scale it is drawn at ([x, y]): its drawn box inset by its borders, both scaled as it is (a translated box exactly, a
   // turned one by its bounds).
   function drawnPort(l) {
     const [x, y, w, h] = l.drawn;
     const sx = l.width > 0 ? w / l.width : 1, sy = l.height > 0 ? h / l.height : 1;
-    const left = x + l.border[0] * sx, top = y + l.border[1] * sy;
+    const left = x + clientStart(l) * sx, top = y + l.border[1] * sy;
     return { port: [left, top, left + l.clientWidth * sx, top + l.clientHeight * sy], scale: [sx, sy] };
   }
   function boxOf(id) {

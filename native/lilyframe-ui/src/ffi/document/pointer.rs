@@ -255,7 +255,7 @@ pub unsafe extern "C" fn lf_ui_document_cursor_at(
     }
 }
 
-/// `lf_ui_scroll`: a node and its scroll position: where to scroll it (`max_x`, `max_y` ignored), or where it is and
+/// `lf_ui_scroll`: a node and its scroll position: where to scroll it (its limits ignored), or where it is and
 /// how far it scrolls.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -265,9 +265,11 @@ pub struct RawScroll {
     pub y: f64,
     pub max_x: f64,
     pub max_y: f64,
+    pub min_x: f64,
+    pub min_y: f64,
 }
 
-const _: () = assert!(size_of::<RawScroll>() == 48);
+const _: () = assert!(size_of::<RawScroll>() == 64);
 
 fn raw_scroll(node: NodeId, state: Option<ScrollState>) -> RawScroll {
     match state {
@@ -277,6 +279,8 @@ fn raw_scroll(node: NodeId, state: Option<ScrollState>) -> RawScroll {
             y: state.y,
             max_x: state.max_x,
             max_y: state.max_y,
+            min_x: state.min_x,
+            min_y: state.min_y,
         },
         None => RawScroll::default(),
     }

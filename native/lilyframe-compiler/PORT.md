@@ -132,7 +132,7 @@ the page is laid out (`View::resolve_anchors`): each inset from the containing b
 positioned ancestor's, the viewport for a fixed box), each size the anchor's, and with fallbacks the first of the given
 rules and their flips (flip-block, flip-inline) that keeps the box inside its containing block; then lays the page out
 again. The anchor a name points to is the last element in tree order by that name, outside the anchored element.
-Limits: no position-area, no anchor-center, no @position-try rules, no flip-start; margins and the other insets are
+Limits: no position-area, no anchor-center, no flip-start; margins and the other insets are
 not flipped; anchor() elsewhere (margins, inset shorthands) is still dropped; a scrolled containing block is not
 accounted for; the anchors' order and acceptability (CSS Anchor 1 §3.2) are not checked.
 
@@ -211,7 +211,8 @@ reader `VERSION`, the C# `LilyBundle.Version`); the host still reads 6 to 14. Te
 - `safe` (`LF_UI_ALIGN_SAFE` 0x100 in `align_items`, `align_self`, `align_content`, `justify_content`), as Blink 158
   parses them (`css_parsing_utils.cc`: `ConsumeSelfPositionOverflowPosition`, `ConsumeContentDistributionOverflowPosition`;
   `validity::alignment_valid`): `safe` or `unsafe` only before a position (`safe` alone, before `stretch`, `normal`, a
-  distribution or `auto`, or `align-items: safe left`, is invalid and ignored); `unsafe` writes no bit. The place-*
+  distribution or `auto`, or `align-items: safe left`, is invalid and ignored); `unsafe` writes a bit
+  (0x200) on a block container's `align-content` only, where no word is `safe`. The place-*
   shorthands take each value whole (`place-content: safe center` is both). Or-ed in after the logical alignment.
 - Content baselines: `align-content: baseline` and `first baseline` are `LF_UI_ALIGN_CONTENT_BASELINE` (7);
   `align-content: last baseline` is INVALID in Blink 158 (`ConsumeFirstBaseline` takes `first` only) and every

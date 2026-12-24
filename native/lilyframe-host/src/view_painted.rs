@@ -22,7 +22,8 @@ pub(super) struct PaintedAt {
     parent: Option<f64>,
     /// What the transformations around it make of a length (`laid_out_size`).
     unit: (f32, f32),
-    turned: bool,
+    /// Whether a matrix is on them, and whether it does more than move them.
+    turned: [bool; 2],
 }
 
 /// Where a gradient's dither starts (its box on the page's pixels), and the tiles of the page's raster.
@@ -31,6 +32,8 @@ type DitheredAt = (i32, i32, i32, i32);
 /// One picture as it was drawn.
 pub(super) struct DrawnPicture {
     pub clip: Rect,
+    /// The box whose round corners cut it, and their radius: none for a picture that fills its box, its own corners round.
+    pub cut: Option<(Rect, f32)>,
     pub texture: u32,
     /// What the host tells whether it still has that texture by (`Host::image_stays`).
     pub stays: u64,
@@ -139,7 +142,7 @@ impl View {
                 scale,
                 parent: width,
                 unit: self.laid_out_size(n, 4096.0, 4096.0),
-                turned: list.has_matrix(),
+                turned: [list.has_matrix(), list.is_turned()],
             },
             dithered: (
                 round((border.x + placement.x) * density) as i32,
@@ -177,12 +180,17 @@ impl View {
             if d != 0.0 && (at - round(at)).abs() < 0.01 { round(at) / density } else { v + d }
         };
         for p in &kept.pictures {
-            list.push_clip(Rect::new(moved(p.clip.x, dx), moved(p.clip.y, dy), p.clip.w, p.clip.h));
+            let clip = Rect::new(moved(p.clip.x, dx), moved(p.clip.y, dy), p.clip.w, p.clip.h);
+            let layered = p.cut.map(|(area, r)| push_cut(list, Rect::new(moved(area.x, dx), moved(area.y, dy), area.w, area.h), r, place.at.scale));
+            list.push_clip(clip);
             for t in &p.tiles {
                 let tile = Rect::new(moved(t.x, dx), moved(t.y, dy), t.w, t.h);
-                draw_tile(list, p, tile, placement, density);
+                draw_tile(list, p, tile, clip, placement, density);
             }
             list.pop_clip();
+            if let Some(layered) = layered {
+                list.pop_rounded_clip(layered);
+            }
         }
         true
     }
@@ -200,8 +208,23 @@ impl View {
     }
 }
 
-/// A picture's rectangle: the whole of its texture, or a dithered gradient's bands.
-pub(super) fn draw_tile(list: &mut DrawList, p: &DrawnPicture, tile: Rect, placement: Placement, density: f32) {
+/// Clips what follows to a picture's box and its corners: whether they are round (`pop_rounded_clip`).
+pub(super) fn push_cut(list: &mut DrawList, area: Rect, radius: f32, scale: f32) -> bool {
+    let at = if list.has_matrix() { area } else { snap(area, scale) };
+    list.push_rounded_clip(at, [radius; 4], scale)
+}
+
+/// A picture's rectangle: the whole of its texture, or a dithered gradient's bands; turned, what of it is in `clip`, a
+/// clip being upright on screen.
+pub(super) fn draw_tile(list: &mut DrawList, p: &DrawnPicture, tile: Rect, clip: Rect, placement: Placement, density: f32) {
+    if p.band == 0 && list.is_turned() {
+        let seen = tile.intersect(&clip);
+        if !seen.is_empty() {
+            let uv = Rect::new((seen.x - tile.x) / tile.w, (seen.y - tile.y) / tile.h, seen.w / tile.w, seen.h / tile.h);
+            list.image(p.texture, seen, uv, 0xFFFF_FF00 | p.alpha);
+        }
+        return;
+    }
     if p.band > 0 {
         add_band(list, p.texture, tile, p.band, p.band_vertical, p.placed.then_some(placement), density, 0xFFFF_FF00 | p.alpha);
     } else {

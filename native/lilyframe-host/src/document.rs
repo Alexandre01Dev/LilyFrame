@@ -443,8 +443,10 @@ pub struct Document {
     text: Vec<u8>,
     revision: u64,
     built: bool,
-    /// The screen's pixels a CSS pixel its fonts' line metrics are rounded to (`set_screen_scale` when it was built).
+    /// The screen's pixels a CSS pixel its fonts' line metrics are rounded to (`screen` when it was built).
     screen_scale: f64,
+    /// The page's zoom (`set_zoom`).
+    zoom: f64,
     width: f64,
     height: f64,
     pub batches: u32,
@@ -488,6 +490,8 @@ pub struct Document {
     scrolled_since_read: bool,
     /// The band of the page the core paints (`set_paint_window`); None: all of it.
     paint_window: Option<(f64, f64)>,
+    /// The device pixels a CSS pixel covers, as the core was told (`set_paint_scale`).
+    paint_scale: f64,
     /// The scroll containers moved since the page's scripts last heard (`take_scrolled`): their scroll events.
     pub(crate) scrolled: Vec<usize>,
     /// The scroll containers away from their origin, by the core's identifier, and how far (the core's offsets as set,
@@ -510,14 +514,10 @@ pub struct Document {
     /// paints.
     restore: Option<(Vec<(usize, f64, f64)>, Option<(f64, f64)>)>,
     /// The anchor records the core holds (`sync_anchors`), by node; the numbers anchor names are sent as; and what they
-    /// were made for (the view's subtrees' version, `frames_sent`).
+    /// were made for (the view's subtrees' version, the window's scroll when one is a fixed box's).
     anchor_records: HashMap<NodeId, Vec<u8>>,
     anchor_names: HashMap<String, u32>,
-    anchors_for: Option<(u64, bool)>,
-    /// A style the core was given had a writing mode or a direction of its own: from then on the core leaves anchored
-    /// boxes to their styles (`flex::pass::anchor`, as it reads styles in frames for good), and the view resolves
-    /// them (`View::resolve_anchors`).
-    frames_sent: bool,
+    anchors_for: Option<(u64, Option<[f64; 2]>)>,
 }
 
 /// A document holding this many times fewer nodes than it once held, past `AFRESH_MIN` nodes, is made again from
@@ -610,6 +610,7 @@ impl Document {
             revision: 0,
             built: false,
             screen_scale: 1.0,
+            zoom: 1.0,
             width: -1.0,
             height: -1.0,
             batches: 0,
@@ -628,6 +629,7 @@ impl Document {
             inserts_ms: 0.0,
             scrolled_since_read: false,
             paint_window: None,
+            paint_scale: 1.0,
             scrolled: Vec::new(),
             offsets: Vec::new(),
             offsets_serial: 0,
@@ -645,7 +647,6 @@ impl Document {
             anchor_records: HashMap::new(),
             anchor_names: HashMap::new(),
             anchors_for: None,
-            frames_sent: false,
         })
     }
 
@@ -674,6 +675,8 @@ impl Document {
         fresh.naturals = std::mem::take(&mut self.naturals);
         fresh.natural_keys = std::mem::take(&mut self.natural_keys);
         fresh.restore = Some((offsets, self.paint_window));
+        fresh.set_paint_scale(self.paint_scale);
+        fresh.zoom = self.zoom;
         *self = fresh;
         Ok(())
     }
@@ -703,10 +706,11 @@ impl Document {
     }
 
     fn create_font(&mut self, key: &FontKey, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
+        let _zoomed = self.zoomed();
         let (face, size, marks) = (key.0.as_str(), f64::from_bits(key.1), key.2);
         // Measured at the font the browser makes for the size (platform_size), set at the size itself: the core scales
         // nothing.
-        let measured = platform_size(size);
+        let measured = platform_size(size, lilyframe_truetype::screen_scale());
         // A fallback run's font of an explicit line height (text_key: "face\u{1}element face"): its face's glyphs and
         // kerning, its element's line metrics (the C# MixedFontSource).
         let (glyph_face, metrics_face) = face.split_once('\u{1}').unwrap_or((face, face));
@@ -748,9 +752,9 @@ impl Document {
             (record.metrics, record.glyphs, Some(record.units))
         } else {
             let (ascent, descent, gap) = line_source.line_metrics(measured);
-            // (A few fonts say a negative gap, macOS's Tamil Sangam MN: the core takes none, and refused the whole page.)
+            // (A few fonts say a negative gap, macOS's Tamil Sangam MN: a line keeps a height, or the core refuses the page.)
             let metrics =
-                core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap.max(0.0), missing_advance: 0.0, x_height: line_source.x_height(measured), cap_height: line_source.cap_height(measured) };
+                core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap.max(-ascent - descent), missing_advance: 0.0, x_height: line_source.x_height(measured), cap_height: line_source.cap_height(measured) };
             // A stand-in of an emoji sequence takes its cluster's advance, a continuation none (clusters).
             let cluster_file = self.fonts.face_file(glyph_face).unwrap_or_default();
             let glyphs: Vec<core::GlyphAdvance> = characters
@@ -934,7 +938,6 @@ impl Document {
     fn style_of(&mut self, page: &Page, n: usize) -> Style {
         let node: &Node = &page.nodes[n];
         let mut style: Style = (*node.style).clone();
-        self.note_frame(&style);
         style.set_u32(752, node.cursor.keyword as u32 + 1);
         let image = if node.cursor.images.is_empty() { 0 } else { self.cursor_image_id(&node.cursor.clone()) };
         let node = &page.nodes[n];
@@ -1126,6 +1129,11 @@ impl Document {
         self.layout_owed
     }
 
+    /// Whether its boxes are those of the page as it is, whatever the window.
+    pub(crate) fn is_laid_out(&self) -> bool {
+        self.built && self.pending.is_empty() && !self.layout_owed
+    }
+
     /// Whether its boxes are those of the page as it is, in a window of this size. (What a script changed is applied at the
     /// end of its turn, and laid out by the next frame, which another script may come before: a timer, an animation frame, a
     /// message. It read a box added before it as 0 high, one changed as it was.)
@@ -1136,14 +1144,40 @@ impl Document {
     /// Whether its fonts were measured for a screen of another scale than the window's now (`set_screen_scale`): their
     /// lines are then other heights, and it is made afresh (`View::fit_screen`).
     pub(crate) fn for_another_screen(&self) -> bool {
-        self.built && self.screen_scale != lilyframe_truetype::screen_scale()
+        self.built && self.screen_scale != self.screen()
+    }
+
+    /// The screen's pixels a CSS pixel covered when its fonts were measured: they are drawn at the sizes they were measured at.
+    pub(crate) fn measured_screen(&self) -> f64 {
+        self.screen_scale
+    }
+
+    /// The page is zoomed so much (`View::set_zoom`), or is in an iframe of one that is: another zoom has it made afresh, as
+    /// another screen (`for_another_screen`).
+    pub(crate) fn set_zoom(&mut self, zoom: f64) {
+        self.zoom = zoom;
+    }
+
+    pub(crate) fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
+    /// While it is held, what is measured is measured for the page's zoom.
+    fn zoomed(&self) -> crate::Zoomed {
+        crate::Zoomed::new(self.zoom)
+    }
+
+    /// The screen's pixels a CSS pixel of the page covers, zoomed as it is: what its lines are rounded to.
+    pub(crate) fn screen(&self) -> f64 {
+        let _zoomed = self.zoomed();
+        lilyframe_truetype::screen_scale()
     }
 
     fn build(&mut self, page: &Page, width: f64, height: f64) -> Result<(), CoreError> {
         if self.fonts.archive.is_none() {
             self.fonts.archive = metrics::Archive::capture();
         }
-        self.screen_scale = lilyframe_truetype::screen_scale();
+        self.screen_scale = self.screen();
         let mut groups: HashMap<FontKey, Vec<usize>> = HashMap::new();
         for n in 0..page.nodes.len() {
             if page.nodes[n].text.is_some() {
@@ -1294,6 +1328,7 @@ impl Document {
     /// A batch; `reorders`: whether it may change the painting order, `moves`: whether it may move boxes (both false for
     /// one that only recolours; `reorders` false too for one that only turns transformations).
     fn apply_batch_moving(&mut self, ops: &[Op], ids: &mut [NodeId], reorders: bool, moves: bool) -> Result<(), (String, Option<u32>)> {
+        let _zoomed = self.zoomed();
         // The list read no longer stands: read again (and the colours given since forgotten) at the next paint. Every
         // batch, a rebase's too (the scripts' new nodes and those they took out): a recolouring before one left the list
         // taken for current, drawn as read before the batch (VS Code's title bar toolbars, inserted after a hover's
@@ -1606,35 +1641,23 @@ impl Document {
         Ok(())
     }
 
-    /// A style sent to the core (all of it or some of its fields): `frames_sent` once it has a direction (the word at
-    /// 636) or a writing mode (at 772) of its own.
-    fn note_frame(&mut self, style: &Style) {
-        self.frames_sent |= style.u32_at(636) != 0 || style.u32_at(772) != 0;
-    }
-
-    /// Whether the core reads styles in frames (a style it was given had a writing mode or a direction of its own): it
-    /// then leaves anchored boxes to their styles (`frames_sent`).
-    pub(crate) fn frames_sent(&self) -> bool {
-        self.frames_sent
-    }
-
-    /// Whether the anchor records were made for this version of the view's subtrees and this `frames_sent`.
-    pub(crate) fn anchors_current(&self, version: u64) -> bool {
-        self.anchors_for == Some((version, self.frames_sent))
+    /// Whether the anchor records were made for this version of the view's subtrees, the window scrolled so.
+    pub(crate) fn anchors_current(&self, version: u64, scroll: [f64; 2]) -> bool {
+        self.anchors_for.is_some_and(|(at, scrolled)| at == version && scrolled.is_none_or(|by| by == scroll))
     }
 
     /// Gives the core the anchor records of `nodes` (each a page node with an anchor spec, and whether the core places
     /// it: its rules and fallbacks sent, else only its names), made for `version` of the view's subtrees; those it held
-    /// for other nodes are taken away. What changed is sent, and laid out by the next `layout`. Returns whether a
+    /// for other nodes are taken away. `window`: those fixed in the window, in order, and how far it is scrolled. What changed is sent, and laid out by the next `layout`. Returns whether a
     /// record changed.
-    pub(crate) fn sync_anchors(&mut self, page: &Page, nodes: &[(usize, bool)], version: u64) -> bool {
-        self.anchors_for = Some((version, self.frames_sent));
-        let (mut records, used) = self.anchor_records_of(page, nodes);
+    pub(crate) fn sync_anchors(&mut self, page: &Page, nodes: &[(usize, bool)], window: (&[usize], [f64; 2]), version: u64) -> bool {
+        self.anchors_for = Some((version, (!window.0.is_empty()).then_some(window.1)));
+        let (mut records, used) = self.anchor_records_of(page, nodes, window);
         // The names no record uses forgotten once they are many (a script naming its anchors anew each frame): all
         // numbered again, every record made again with them (those whose bytes stay the same mean the same).
         if self.anchor_names.len() > 2 * used + 64 {
             self.anchor_names.clear();
-            records = self.anchor_records_of(page, nodes).0;
+            records = self.anchor_records_of(page, nodes, window).0;
         }
         let held = std::mem::take(&mut self.anchor_records);
         let mut changed = false;
@@ -1656,12 +1679,16 @@ impl Document {
     }
 
     /// The records of `nodes` (`sync_anchors`) by their core identifiers, and how many names they use.
-    fn anchor_records_of(&mut self, page: &Page, nodes: &[(usize, bool)]) -> (HashMap<NodeId, Vec<u8>>, usize) {
+    fn anchor_records_of(&mut self, page: &Page, nodes: &[(usize, bool)], (fixed, scroll): (&[usize], [f64; 2])) -> (HashMap<NodeId, Vec<u8>>, usize) {
         let mut records = HashMap::with_capacity(nodes.len());
         let mut used = std::collections::HashSet::new();
         for &(n, places) in nodes {
             let (Some(spec), Some(&id)) = (page.nodes[n].anchor.as_deref(), self.ids.get(n)) else { continue };
-            let record = self.anchor_record(spec, places, &mut used);
+            let mut record = self.anchor_record(spec, places, &mut used);
+            if scroll != [0.0; 2] && fixed.binary_search(&n).is_ok() {
+                record.push(7);
+                scroll.iter().for_each(|by| record.extend(by.to_le_bytes()));
+            }
             if !record.is_empty() && id != NodeId::default() {
                 records.insert(id, record);
             }
@@ -1670,7 +1697,7 @@ impl Document {
     }
 
     /// The core's record of an anchor spec (`lf_ui_document_set_anchors`): its names and, when `places`, its default
-    /// anchor, its rules (the first of each property, its numbers finite) and its fallbacks, within the core's bounds.
+    /// anchor, its rules (the first of each property, its numbers finite), its fallbacks and its tries, within the core's bounds.
     /// The numbers of the names it uses are noted in `used`.
     fn anchor_record(&mut self, spec: &lilyframe_compiler::anchor::AnchorSpec, places: bool, used: &mut std::collections::HashSet<u32>) -> Vec<u8> {
         let names = &mut self.anchor_names;
@@ -1688,6 +1715,9 @@ impl Document {
                 bytes.extend(intern(name).to_le_bytes());
             }
         }
+        if spec.visibility != 0 {
+            bytes.extend([9, spec.visibility & 7]);
+        }
         if !places {
             return bytes;
         }
@@ -1695,21 +1725,100 @@ impl Document {
             bytes.push(2);
             bytes.extend(intern(target).to_le_bytes());
         }
-        let mut seen = 0u8;
-        for rule in &spec.rules {
-            let valid = rule.property <= 7 && rule.along.is_finite() && rule.along.abs() <= 1000.0 && rule.offset.is_finite();
-            if !valid || seen & (1 << rule.property) != 0 {
-                continue;
+        // (The core's coordinate range, `LAYOUT_UNIT_MAX`.)
+        let pixels = |v: f64| v.clamp(-33_554_431.0, 33_554_431.0).to_le_bytes();
+        let mut numbers = HashMap::new();
+        for formula in spec.formulas.iter().chain(spec.tries.iter().flat_map(|tried| &tried.formulas)) {
+            for name in formula.names() {
+                numbers.insert(name, intern(name));
             }
-            seen |= 1 << rule.property;
-            bytes.extend([3, rule.property]);
-            bytes.extend(rule.name.as_deref().map_or(0, &mut intern).to_le_bytes());
-            bytes.extend(rule.along.to_le_bytes());
-            // (The core's coordinate range, `LAYOUT_UNIT_MAX`.)
-            bytes.extend(rule.offset.clamp(-33_554_431.0, 33_554_431.0).to_le_bytes());
         }
-        for &flips in spec.fallbacks.iter().filter(|&&flips| flips & !3 == 0).take(core::MAX_ANCHOR_FALLBACKS) {
-            bytes.extend([4, flips]);
+        // The rules it takes, the first of each property, each without its tag; and a default anchor's number.
+        let mut rules_of = |rules: &[lilyframe_compiler::anchor::AnchorRule], target: Option<&str>| {
+            let (mut seen, mut out) = (0u8, Vec::new());
+            for rule in rules {
+                let valid = rule.property <= 7 && rule.along.is_finite() && rule.along.abs() <= 1000.0 && rule.offset.is_finite();
+                if !valid || seen & (1 << rule.property) != 0 {
+                    continue;
+                }
+                seen |= 1 << rule.property;
+                let mut bytes = vec![rule.property];
+                bytes.extend(rule.name.as_deref().map_or(0, &mut intern).to_le_bytes());
+                bytes.extend(rule.along.to_le_bytes());
+                bytes.extend(pixels(rule.offset));
+                out.push(bytes);
+            }
+            (out, target.map_or(0, &mut intern))
+        };
+        // (Each without its tag.)
+        let formula_of = |formula: &lilyframe_compiler::anchor::AnchorFormula, numbers: &HashMap<&str, u32>| {
+            use lilyframe_compiler::anchor::AnchorTerm;
+            let mut out = vec![formula.property, formula.terms.len() as u8];
+            for term in &formula.terms {
+                match term {
+                    AnchorTerm::Length(px, percent) => {
+                        out.push(0);
+                        out.extend(pixels(*px));
+                        out.extend(percent.clamp(-1e6, 1e6).to_le_bytes());
+                    }
+                    AnchorTerm::Anchor { size, name, along, fallback } => {
+                        out.push(1 + u8::from(*size));
+                        out.extend(name.as_ref().map_or(0, |name| numbers[name.as_str()]).to_le_bytes());
+                        out.extend(along.clamp(-1000.0, 1000.0).to_le_bytes());
+                        out.push(*fallback);
+                    }
+                    AnchorTerm::Add => out.push(3),
+                    AnchorTerm::Subtract => out.push(4),
+                    AnchorTerm::Multiply(by) => {
+                        out.push(5);
+                        out.extend(pixels(*by));
+                    }
+                    AnchorTerm::Min => out.push(6),
+                    AnchorTerm::Max => out.push(7),
+                }
+            }
+            out
+        };
+        for rule in rules_of(&spec.rules, None).0 {
+            bytes.push(3);
+            bytes.extend(rule);
+        }
+        for formula in &spec.formulas {
+            bytes.push(8);
+            bytes.extend(formula_of(formula, &numbers));
+        }
+        let zone = |zone: lilyframe_compiler::anchor::AnchorZone| [zone.tracks[0], zone.tracks[1], zone.autos, zone.ways];
+        if let Some(own) = spec.zone {
+            bytes.push(6);
+            bytes.extend(zone(own));
+        }
+        let mut tries = spec.tries.iter();
+        for &flips in spec.fallbacks.iter().take(core::MAX_ANCHOR_FALLBACKS) {
+            let tried = if flips & lilyframe_compiler::anchor::TRY != 0 { tries.next() } else { None };
+            let flips = flips & !lilyframe_compiler::anchor::TRY;
+            let Some(tried) = tried else {
+                if flips & !3 == 0 {
+                    bytes.extend([4, flips]);
+                }
+                continue;
+            };
+            let (rules, target) = rules_of(&tried.rules, tried.target.as_deref());
+            bytes.extend([5, flips & 3]);
+            bytes.extend(target.to_le_bytes());
+            bytes.extend(tried.alignment);
+            bytes.push(tried.lengths.len() as u8);
+            for (property, length) in &tried.lengths {
+                bytes.extend([*property, length.is_some() as u8]);
+                if let Some([px, percent]) = length {
+                    bytes.extend(pixels(*px));
+                    bytes.extend(percent.clamp(-1e6, 1e6).to_le_bytes());
+                }
+            }
+            bytes.push(rules.len() as u8);
+            bytes.extend(rules.concat());
+            bytes.extend(zone(tried.zone.unwrap_or_default()));
+            bytes.push(tried.formulas.len() as u8);
+            tried.formulas.iter().for_each(|formula| bytes.extend(formula_of(formula, &numbers)));
         }
         bytes
     }
@@ -1763,7 +1872,6 @@ impl Document {
         } else {
             (*page.nodes[n].style).clone()
         };
-        self.note_frame(&style);
         if let Some(rgba) = p.rgba {
             style.set_rgba(rgba);
         }
@@ -1930,6 +2038,7 @@ impl Document {
             self.recoloured.clear();
         }
         self.filled = None;
+        let _zoomed = self.zoomed();
         let mut info = core::PaintInfo::default();
         let read = |doc: &mut Document, info: &mut core::PaintInfo| unsafe {
             // SAFETY: the buffers are live and sized as passed.
@@ -1996,6 +2105,23 @@ impl Document {
         self.paint_window
     }
 
+    /// The device pixels a CSS pixel covers: where the core paints, and hits, the boxes that settle on a whole one
+    /// (`Style::settles`). Another one has the list read again.
+    pub fn set_paint_scale(&mut self, scale: f64) {
+        if self.paint_scale == scale {
+            return;
+        }
+        // SAFETY: the document handle is live for the document's life.
+        if unsafe { core::lf_ui_document_set_paint_scale(self.doc, scale) } == core::OK {
+            self.paint_scale = scale;
+            self.scrolled_since_read = true;
+        }
+    }
+
+    pub fn paint_scale(&self) -> f64 {
+        self.paint_scale
+    }
+
     /// Has the core paint only the in-flow boxes with content in the band from `top` to `bottom` of the page (a long
     /// page's window and a margin), or all of it (None): the list is read again at the next `refresh_paint`.
     pub fn set_paint_window(&mut self, window: Option<(f64, f64)>) {
@@ -2016,7 +2142,7 @@ impl Document {
     /// laid out). Its state after; None for a node with no box. The C# `LilyDocument.Scroll`.
     pub fn scroll(&mut self, n: usize, x: f64, y: f64) -> Option<core::Scroll> {
         let id = *self.ids.get(n)?;
-        let entry = core::Scroll { node: id, x, y, max_x: 0.0, max_y: 0.0 };
+        let entry = core::Scroll { node: id, x, y, ..core::Scroll::default() };
         let mut state = core::Scroll::default();
         let mut out = core::PointerResult::default();
         // SAFETY: one entry and room for one state, as passed.
@@ -2030,6 +2156,8 @@ impl Document {
             self.scrolled.push(n);
         }
         self.set_offset(id, state.x, state.y);
+        // (The core lays out again what is anchored in it, and nothing when nothing is.)
+        self.layout_owed |= !self.anchor_records.is_empty();
         Some(state)
     }
 
@@ -2154,6 +2282,16 @@ impl Document {
         }
         let parent = if b.offset_parent.is_none() { None } else { self.node_of(b.offset_parent) };
         Some((b, parent))
+    }
+
+    /// The containing block an inline box is for the absolute boxes in it, from its first line's start to its last one's
+    /// end, where `read_box` has its box: x, y, width and height. None for a node that is no such block.
+    pub fn read_inline_containing_block(&self, n: usize) -> Option<(f64, f64, f64, f64)> {
+        let id = *self.ids.get(n)?;
+        let mut block = [0.0f64; 4];
+        // SAFETY: a live document, and four values to fill.
+        let status = unsafe { core::lf_ui_document_inline_containing_block(self.doc, id, block.as_mut_ptr()) };
+        (status == core::OK).then(|| block.into())
     }
 
     /// Where nodes' boxes are: `read_box`'s records with the flags, the border and drawn boxes, the border widths and
@@ -2312,6 +2450,7 @@ impl Document {
 
     /// One line of a text leaf's font, as the core lays it out.
     pub fn line_metrics(&mut self, t: &TextStyle) -> (f64, f64) {
+        let _zoomed = self.zoomed();
         match self.fonts.metrics(&t.face) {
             Some(f) => {
                 let (a, d, _) = f.line_metrics(t.font_size);
@@ -2331,7 +2470,8 @@ impl Document {
 
     /// How wide a glyph of the core's text (`core_text`) is in a face at a size.
     pub(crate) fn glyph_width(&mut self, face: &str, size: f64, code: u32) -> f64 {
-        let size = platform_size(size);
+        let _zoomed = self.zoomed();
+        let size = platform_size(size, lilyframe_truetype::screen_scale());
         let stands = self.fonts.face_file(face).and_then(|file| crate::clusters::advance(file, code, size));
         stands.or_else(|| self.fonts.metrics(face).and_then(|f| f.advance(code, size).or_else(|| f.box_advance(code, size)))).unwrap_or(0.0)
     }
@@ -2344,6 +2484,7 @@ impl Document {
     /// The height of one line, measured by the core.
     pub fn line_height(&mut self, t: &TextStyle) -> f64 {
         let Some(entry) = self.by_size.get(&Self::key_of(t)) else { return t.font_size * 1.15 };
+        let _zoomed = self.zoomed();
         let request = core::MeasureRequest::default();
         let mut size = core::Size::default();
         let style = text_style_raw(t);
@@ -2356,9 +2497,24 @@ impl Document {
 /// The size Chromium makes a font at for a CSS size, as the C# host's BrowserFontSource.PlatformSize: its font cache
 /// keys sizes in hundredths of a pixel, computed in single precision and truncated (FontCacheKey,
 /// kFontSizePrecisionMultiplier), and the font it lays out and draws with is that one. An h3's 18.72px is a font of
-/// 18.71 (18.72f * 100f is 1871.9999), 13.333px one of 13.33; 13.28px stays 13.28.
-pub fn platform_size(size: f64) -> f64 {
-    (((size as f32) * 100.0).floor() / 100.0) as f64
+/// 18.71 (18.72f * 100f is 1871.9999), 13.333px one of 13.33; 13.28px stays 13.28. The hundredths are of the screen's
+/// pixels, `screen` of them a CSS pixel (`Document::screen`): on a Retina screen or at a zoom of 200 %, 13.333px is a font
+/// of 26.66 of them, 13.33, and 10.358px one of 20.71, 10.355.
+pub fn platform_size(size: f64, screen: f64) -> f64 {
+    if screen == 1.0 {
+        return f64::from((size as f32 * 100.0).floor() / 100.0);
+    }
+    f64::from((size as f32 * screen as f32 * 100.0).floor() / 100.0) / screen
+}
+
+#[test]
+fn a_font_s_size_is_cut_in_hundredths_of_the_screen_s_pixels() {
+    let at = |size: f64, screen: f64| (platform_size(size, screen) * 1e4).round() / 1e4;
+    assert_eq!([18.72, 13.333, 13.28, 10.358, 16.0].map(|size| at(size, 1.0)), [18.71, 13.33, 13.28, 10.35, 16.0]);
+    // Chromium 152 at a device scale of 2: the font of each size, from the width of 880 letters of Arial set in it.
+    let asked = [18.72, 18.715, 18.71, 13.333, 13.33, 13.28, 10.358, 10.355, 10.35, 16.0, 14.4, 17.6];
+    let fonts = [18.715, 18.715, 18.705, 13.33, 13.33, 13.28, 10.355, 10.355, 10.35, 16.0, 14.4, 17.6];
+    assert_eq!(asked.map(|size| at(size, 2.0)), fonts);
 }
 
 #[test]
@@ -2473,7 +2629,7 @@ mod recolour_tests {
             let name = format!("--n{frame}");
             view.page.nodes[b].anchor.as_mut().unwrap().names = vec![name.clone()];
             view.page.nodes[t].anchor.as_mut().unwrap().target = Some(name);
-            view.doc.sync_anchors(&view.page, &[(b, true), (t, true)], u64::MAX - frame);
+            view.doc.sync_anchors(&view.page, &[(b, true), (t, true)], (&[], [0.0; 2]), u64::MAX - frame);
             most = most.max(view.doc.anchor_names.len());
         }
         assert_eq!(most, 2 + 64);

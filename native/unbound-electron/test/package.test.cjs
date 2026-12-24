@@ -13,6 +13,9 @@ const { platform, filesFor, packageNatives, missing, froglightPath, enginePath, 
 const ROOT = path.join(__dirname, '..');
 const MAKE = path.join(ROOT, 'tools', 'make-package.cjs');
 const RID = platform();
+// (Another system's, whichever this one is.)
+const OTHER = RID === 'win-x64' ? 'osx-arm64' : 'win-x64';
+const nodeName = (rid) => (rid.startsWith('win-') ? 'node.exe' : 'node');
 // Resolved, as a module's __dirname is (macOS's temporary folder is under the /var → /private/var link).
 const temp = (name) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `unbound-pkg-${name}-`)));
 /** The environment without the variables that name FrogLight, the engine and the bridge outright. */
@@ -60,13 +63,13 @@ test("a package's native folder is the one its manifest names for this platform,
 function fakeNatives(dir) {
   const names = filesFor(RID);
   const files = {};
-  for (const [kind, name] of Object.entries({ ...names, node: 'node' })) {
+  for (const [kind, name] of Object.entries({ ...names, node: nodeName(RID) })) {
     files[kind] = path.join(dir, `${kind}-${name}`);
     fs.writeFileSync(files[kind], `fake ${kind}`);
   }
-  const other = path.join(dir, 'win');
+  const other = path.join(dir, 'other');
   fs.mkdirSync(other);
-  for (const name of [...Object.values(filesFor('win-x64')), 'WebView2Loader.dll', 'node.exe']) fs.writeFileSync(path.join(other, name), 'fake');
+  for (const name of [...Object.values(filesFor(OTHER)), 'WebView2Loader.dll', nodeName(OTHER)]) fs.writeFileSync(path.join(other, name), 'fake');
   return { files, other };
 }
 
@@ -79,7 +82,7 @@ test('make-package: the runtime, the launchers outside bin/, a Node, a manifest 
   try {
     const { files, other } = fakeNatives(dir);
     const out = path.join(dir, 'unbound_electron');
-    const r = make(['--out', out, '--froglight', files.froglight, '--engine', files.engine, '--bridge', files.bridge, '--node', files.node, '--add', `win-x64=${other}`, '--no-bundle']);
+    const r = make(['--out', out, '--froglight', files.froglight, '--engine', files.engine, '--bridge', files.bridge, '--node', files.node, '--add', `${OTHER}=${other}`, '--no-bundle']);
     assert.equal(r.status, 0, r.stderr);
     const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
     // The runtime, and the launcher in cli/: frog leaves every folder named bin out of a package.
@@ -98,10 +101,10 @@ test('make-package: the runtime, the launchers outside bin/, a Node, a manifest 
     // This platform's files under the names FrogLight looks for, another platform's as given, extra files kept.
     const names = filesFor(RID);
     for (const name of Object.values(names)) assert.ok(fs.existsSync(path.join(out, 'native', RID, name)), name);
-    assert.ok(fs.existsSync(path.join(out, 'native', 'win-x64', 'WebView2Loader.dll')));
+    assert.ok(fs.existsSync(path.join(out, 'native', OTHER, 'WebView2Loader.dll')));
     // A Node for machines without one: the one named, as native/<platform>/node; another platform's as given.
-    assert.equal(fs.readFileSync(path.join(out, 'native', RID, 'node'), 'utf8'), 'fake node');
-    assert.ok(fs.existsSync(path.join(out, 'native', 'win-x64', 'node.exe')));
+    assert.equal(fs.readFileSync(path.join(out, 'native', RID, nodeName(RID)), 'utf8'), 'fake node');
+    assert.ok(fs.existsSync(path.join(out, 'native', OTHER, nodeName(OTHER))));
     assert.match(r.stdout, new RegExp(`${RID} \\(its own Node`));
     const manifest = fs.readFileSync(path.join(out, 'froglet.fletproj'), 'utf8');
     assert.match(manifest, /^name\s+unbound_electron$/m);
@@ -112,17 +115,17 @@ test('make-package: the runtime, the launchers outside bin/, a Node, a manifest 
       natives.sort(),
       [
         ['Engine', RID, `native/${RID}/${names.engine}`],
-        ['Engine', 'win-x64', 'native/win-x64/Engine.dll'],
+        ['Engine', OTHER, `native/${OTHER}/${filesFor(OTHER).engine}`],
         ['lilyframe_jsbridge', RID, `native/${RID}/${names.bridge}`],
-        ['lilyframe_jsbridge', 'win-x64', 'native/win-x64/lilyframe_jsbridge.dll'],
+        ['lilyframe_jsbridge', OTHER, `native/${OTHER}/${filesFor(OTHER).bridge}`],
       ].sort(),
     );
     assert.equal(packageNatives(out, RID), path.join(out, 'native', RID));
     // Made again in place: the folder is a package of its own making, replaced; without a Node of its own this time.
     const again = make(['--out', out, '--froglight', files.froglight, '--bridge', files.bridge, '--no-node', '--no-bundle']);
     assert.equal(again.status, 0, again.stderr);
-    assert.equal(fs.existsSync(path.join(out, 'native', 'win-x64')), false);
-    assert.equal(fs.existsSync(path.join(out, 'native', RID, 'node')), false);
+    assert.equal(fs.existsSync(path.join(out, 'native', OTHER)), false);
+    assert.equal(fs.existsSync(path.join(out, 'native', RID, nodeName(RID))), false);
     assert.match(again.stdout, /no Node of its own/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -157,9 +160,9 @@ test('a package with no build for this platform says so, naming the builds it ha
   try {
     const { other } = fakeNatives(dir);
     const out = path.join(dir, 'unbound_electron');
-    assert.equal(make(['--out', out, '--no-host', '--add', `win-x64=${other}`]).status, 0);
+    assert.equal(make(['--out', out, '--no-host', '--add', `${OTHER}=${other}`]).status, 0);
     assert.equal(packageNatives(out, 'linux-arm64'), null);
-    assert.match(missing(out, 'linux-arm64'), /^this unbound_electron package has no build for linux-arm64 \(only win-x64\)/);
+    assert.match(missing(out, 'linux-arm64'), new RegExp(`^this unbound_electron package has no build for linux-arm64 \\(only ${OTHER}\\)`));
     // Not installed (a checkout): the message says what to build.
     assert.match(missing(dir, 'linux-arm64'), /build native\/froglight --release/);
   } finally {

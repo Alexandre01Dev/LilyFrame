@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { plan, packagedManifest, build, EXCLUDED } = require('../tools/vscode-builtin-extensions.cjs');
+const { noLinks } = require('./helpers.cjs');
 
 function write(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -91,7 +92,7 @@ test("a product's package.json: main from /out/ to /dist/, no scripts or depende
   assert.equal(pkg.main, './client/out/node/main', 'the original untouched');
 });
 
-test("build: bundled into the app root (clones, node_modules linked), the sources untouched, a failure left a link", async () => {
+test("build: bundled into the app root (clones, node_modules linked), the sources untouched, a failure left a link", { skip: noLinks }, async () => {
   const { dir, vsc, root } = setUp();
   try {
     const before = snapshot(vsc);

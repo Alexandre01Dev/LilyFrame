@@ -21,6 +21,42 @@ the live browser (`fef0355d`, 2026-12-22). "Skipped" are tests of another system
 | Electron side | the browser's processes, sessions, cookies, network, permissions, in real windows | `node --test` in `native/unbound-electron` | 553 | 0 | 14 |
 | Browser, live | Unbound Browser itself (the new window, `b8a0ce2`), driven as a user would | `node --test tests/live` in unbound-web | 90 | 0 | 10 |
 
+The same suites on the engine of version 0.3.15 (`7d09b5a4`, 2026-12-23, evening), whole:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,031 | 0 | |
+| Compiler | 1,001 | 0 | |
+| Host | 1,216 | 0 | |
+| FrogLight | 232 | 0 | |
+| V8 bridge | 708 | 0 | |
+| QuickJS bridge | 695 | 0 | |
+| Electron side | 590 | 0 | 14 |
+| Browser, driven as a user would, with V8 and then with QuickJS | 42 and 42 | 0 | |
+
+(The browser's 42 are the checks of its new window alone; the 90 of the table above count the older ones too.)
+
+And on the engine that follows it (`0afa3114`, 2026-12-24, 01:05 to 01:31, the machine busy with other builds), each once:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,128 | 0 | |
+| Compiler | 1,073 | 0 | |
+| Host | 1,317 | 0 | |
+| FrogLight | 237 | 0 | |
+| HTML parser | 15 | 0 | |
+| V8 bridge (on `e5bc907e`, the same bridge) | 733 | 1 | |
+| QuickJS bridge (on `e5bc907e`, the same bridge) | 719 | 0 | |
+| Electron side | 621 | 2 | 14 |
+
+The V8 one that failed is the one named below; alone, it passed 3 times of 3. The two of the Electron side fail each time:
+
+- `apart`: the test still expected an old limit. A `srcdoc` document may now read the pixels of a picture of its own page's
+  site, as in Chromium 152. The test is brought up to date and passes with V8 and with QuickJS; its two others, on what
+  isolated documents and other sites must not read, had passed.
+- `address-names`: on macOS, a page at `/a:b/c:d/` or at `/a%5Cb` closes its window. Version 0.3.15 does so too: the test is
+  new, the fault is not. **Not mended yet.**
+
 Of the Electron side, the 38 tests of the views and of the page hosts were run again on `ab65f564` (one host test of that
 lot failed at first, a page that did not follow the user's wish for less motion: mended, and run again). The pictures of
 other sites as scripts see them, the page's fetches, its cache and its early requests (30 tests) were run on `7d5c550b`:
@@ -28,8 +64,11 @@ two of the four picture tests had been failing since `0c5955c7` (22 December), w
 the network brings them: such a picture was drawn, but told the page's scripts that it was 0 by 0. No installed version
 had it. It was found by running the same test on older commits, one after the other.
 
-Known: one V8 test fails now and then
-(`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests fail when the machine is busy.
+Known: one V8 test fails now and then on a busy machine
+(`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
+time in turn on two versions (2026-12-23, 192 runs of each): 15 failures on `7d09b5a4`, 21 on `57bdcfaa`; alone, none in 6.
+The iframe's realm is freed every time. What fails is a bound on the bytes left after it: 5.1 or 6.7 MB there, of 6.3 to 7.5
+with the iframe and 3.4 before it. What V8 still holds then was not looked for.
 
 Two copies of the repository must not share a `CARGO_TARGET_DIR` for the QuickJS suite: its C library is made by
 `build.rs` in a folder both use, and one copy was linked with the other's. (It failed to link; no result was wrong.)
@@ -70,9 +109,17 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | columns and their breaks, anchors, absolute boxes, right-to-left columns (`14be8ef3`; 334 won, 11 lost) | 29,166 | 94.6 % |
 | security and private pages, no change of layout (`55eb1441`) | 29,166 | 94.6 % |
 | line clamps, scroll snapping, initial letters, first lines, translated boxes in columns (`c232859f`) | 29,340 | 95.2 % |
+| lines of atomic inlines and of `nowrap`, `text-fit`, ruby, one HTML parser (`4c37df91`; 0.3.15 is the row before) | 29,510 | 95.7 % |
+| anchors read in `calc()`, their percentages and their scrolling, by a second Mac | 29,597 | 96.0 % |
+| flex and grid alignment, `sibling-index()`, scroll bars' room, by a Windows PC | 29,614 | 96.1 % |
+| CSS 2: list markers, `<details>`, tables, cascade layers, calculations; empty boxes at a line's end (59 won, 19 lost, of which 17 are mended in the last row) | 29,654 | 96.2 % |
+| nested columns with spanners and absolute boxes (`3ffe26ed`; 19 won, none lost) | 29,673 | 96.3 % |
+| namespaces in selectors, vertical captions, zoomed pages, font features (`eb4bb7dc`; 22 won, 3 lost) | 29,692 | 96.3 % |
+| keyword sizes against a maximum, baselines of flex and grid containers that scroll, absolute boxes past their columns (`470cea23`; 5 won, none lost) | 29,697 | 96.35 % |
+| what is on a line before a float, breaks at the edges of inline boxes, a closed `<details>`, times without their unit, fonts' sizes on a Retina screen (`0afa3114`; `css/CSS2/floats` 1 and `css/CSS2/floats-clear` 1 won, none lost) | 29,699 | 96.36 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
-row before: the last won 39 pages and lost none.
+row before: the last won 2 pages and lost none.
 
 Three things about the measure itself, found on the way and mended:
 
@@ -84,7 +131,8 @@ Three things about the measure itself, found on the way and mended:
 
 Pages counted as lost because Chromium 152, the reference, does not do what newer browsers do (Edge 159 was asked): 11 of
 `flow-start` and `flow-end`, 6 of `css-viewport/zoom/shape-outside-*`, 4 of `*-single-axis-scroll-container`, 2 of
-`intrinsic-percent-replaced`. We follow the newer ones and the share pays for it.
+`intrinsic-percent-replaced`, 1 of `css-sizing/replaced-percent-min-width-max-content`, and `border-spacing-014`, `-036`
+and `-047` of CSS 2. We follow the newer ones and the share pays for it: 27 pages.
 
 The runner shapes scripts that join or stack their letters (Arabic, Indic) as the browser itself does since the row of
 27,912: before, it compared pages of these scripts with letters laid one by one.
@@ -93,6 +141,20 @@ About 106 pages cannot pass as measured. In 29 of `motion`, Chromium's `getBound
 starts, while its drawing has it (checked on `offset-path-ray-011`: it says 60, 50 and draws at 360, 250, where we do).
 In 38 of them we follow the specification of `margin-trim`, as Safari does, and Chromium 152 does not have it. The list of
 pages is never shortened: the share is always over 30,822.
+
+**The runner does not compare what is painted.** A page whose box should be hidden and is not, or the reverse, passes: all
+the `position-visibility-*` pages of css-anchor-position passed before anything implemented the property. On 2026-12-23
+those 37 pages were compared apart, by `native/lilyframe-wpt/paint-compare.py`: Chromium 152 ran their scripts and gave its
+screenshot (800 x 600), and the engine's draw list for the same document, scrolled the same, was filled in pixel by pixel.
+The boxes' colours were the same on 37 pages of 37 (34 before two repairs this found). Not compared: text (made transparent
+in both), images, scroll bars, and the changes a script makes seen as they happen: the engine drew the document as the
+scripts left it.
+
+**Fallbacks while scrolling.** Chromium keeps the last `position-try-fallbacks` option that fitted until it no longer
+fits; we take the first that fits at each layout, so a box goes back to its own place sooner. Measured: a 300 x 200
+`position: relative` box holds a scroller of the same size with an anchor 40 px high, 300 px down, and a box 50 px high with
+`top: anchor(top); position-try-fallbacks: flip-block`. Unscrolled, both flip it, to 290. Scrolled by 150 once shown,
+Chromium keeps it flipped, at 140; ours is back at 150.
 
 ### Rules measured in Chromium, not written in a specification
 
@@ -105,6 +167,21 @@ compared box by box (`native/lilyframe-wpt`'s `page` command against Chromium 15
   holds it; a form has a margin under it; a text field's width includes its borders; `width: 20` is 20 pixels, but not
   `gap: 20`, `border-radius: 20` nor `border: 1 solid`; `color: 0f0` is a color, but not in `background`. A picture that
   did not load and was given one side is a square.
+- **Lines chosen together beside floats** (`text-wrap: balance` and `pretty`): the lines are chosen with the room of their
+  own place, as many being beside the floats as the block's own line height tells, when that room changes once (floats of
+  one width one under the other are one float; one that starts within the first line counts from its top). `balance`
+  keeps, for each word, the way there whose lines leave the least room (the sum of the squares), not the best of all
+  ways; a last line of one word costs more; more than six lines are left as they are. `pretty` waits, line by line, until
+  the room changes no more than once. Where the first word does not fit beside the float, `balance` takes the narrowest
+  width that gives as many lines. A picture in the text, a `vertical-align`, a larger font in the line, a
+  `shape-outside` or a float among the words leaves the lines full. Measured on 23 December 2026 with Chromium
+  152.0.7977.30: 82 written cases, 50 of them broken otherwise before and none now; random paragraphs of 5 to 26 words,
+  2,500 beside one float and 2,500 beside two, each laid out in the three styles: Chromium chose the lines of 2,773 of the
+  10,000 balanced or pretty ones, all otherwise than here before (looked at on the first 250 of each), 10 now. Not alike:
+  a float in the middle of a word, which goes down with it in Chromium.
+- **The font of a block's lines**: a block whose text is all in inline boxes has the text's face, made ones too (a weight
+  between two hundreds, a slant, a `font-size-adjust`). Without it each line of GitLab's quote, at weight 660, was 1 px
+  too high.
 - **Tables**: a row under `visibility: collapse` takes no spacing in its group, but every group keeps the one before it; a
   table whose borders collapse has no padding; a misplaced caption or column is wrapped in a table of its own.
 - **Absolute boxes** without insets shrink to the room from their static position to the edge they grow to, and to twice
@@ -120,6 +197,13 @@ compared box by box (`native/lilyframe-wpt`'s `page` command against Chromium 15
 - **A system font standing in** for letters a page's font lacks is tried on all the letters of that script still lacking
   before another is looked for. The letter it is chosen for is the first one that has a script: a kana after a rare
   bracket is drawn in the font it has alone, not in the bracket's.
+- **Lengths that are no number** (`1e39px`, a division by zero in a `calc()`): Chromium holds them to 33554432 px. Ours
+  holds a sum to 33554428 and refuses a declaration one of whose parts is written beyond what a number holds: its
+  property keeps its former value. Known, left as it is; the test tells both (`tests/abi41_43.rs`).
+- **Text set upright from top to bottom** (`writing-mode: vertical-rl`, ten Japanese letters at 16 px): not alike for fonts
+  that lack the letters. Chromium gives 160 px where the font asked for is Arial, `sans-serif` or Courier, and 155.656 for
+  `system-ui`; ours 163.203, the letters' width across. Times, `serif`, Hiragino Sans and Hiragino Mincho are alike. Not
+  mended yet.
 - **A clamped text** (`line-clamp`) counts the lines of the blocks in it, those in its inline boxes as well, and has its
   ellipsis when anything in the flow follows its last line, an empty block too, a float not.
 
@@ -138,7 +222,8 @@ it. Now the value is judged first (`css.refused`, answered by the compiler).
 - `@supports` and `CSS.supports` still say no to 1,930 pairs Chromium takes: long lists of fonts, some shorthands, old
   `-webkit-` names.
 
-Not followed yet: in quirks mode, Chromium matches classes and ids whatever their case (`.Foo` and `class=foo`); we do not.
+In quirks mode classes and ids match whatever their case (`.Foo` and `class=foo`), in style sheets and in scripts, as in
+Chromium (`any_case_names.html`: 28 elements, both modes).
 
 Known differences left on purpose, because they are faults of Chromium itself or of its version: a table's columns in a
 direction of their own (`table-progression`, 5 pages), an empty relative inline box counted twice, `justify-self: left` at
@@ -147,29 +232,427 @@ a right-to-left static position (Chromium 152 fails that test).
 ## Fidelity to Chromium on known sites
 
 `tests/fidelity` in unbound-web opens each address in our engine and in Chromium 152, same size, same language, and
-compares the two pictures (`ssim`, a likeness from 0 to 1) and the place of each word. 24 sites, version 0.3.10:
+compares the two pictures (`ssim`, a likeness from 0 to 1) and the place of each word. 28 sites on 23 December 2026,
+18:04 to 18:17, one page at a time, one run each, with the engine of version 0.3.15 (commit `ab7d54bc`; the one mend after
+it changes nothing drawn) on a MacBook Pro M1 Pro with macOS 27:
 
-| Site | First screen | Whole page | | Site | First screen | Whole page |
-|---|---|---|---|---|---|---|
-| vuejs.org | 1.000 | | | duckduckgo.com | 1.000 | 0.974 |
-| Hacker News | 1.000 | 0.976 | | wikipedia.org (short page) | 0.999 | 0.972 |
-| youtube.com | 0.998 | | | rust-lang.org | 0.996 | 0.996 |
-| nextjs.org | 0.995 | 0.993 | | curl.se | 0.995 | 0.977 |
-| github.com | 0.990 | 0.988 | | dreamnetwork.cloud | 0.988 | 0.950 |
-| apple.com | 0.983 | 0.987 | | nodejs.org | 0.982 | 0.977 |
-| example.com | 0.977 | | | google.com | 0.975 | |
-| getbootstrap.com | 0.973 | 0.972 | | tailwindcss.com | 0.971 | 0.919 |
-| archlinux.org | 0.969 | 0.960 | | stripe.com | 0.967 | 0.843 |
-| vercel.com | 0.966 | 0.966 | | sqlite.org | 0.959 | |
-| lemonde.fr | 0.956 | 0.564 | | python.org | 0.956 | 0.916 |
-| developer.mozilla.org | 0.939 | 0.928 | | gitlab.com | 0.916 | 0.887 |
+| Site | First screen | Whole page | Height, Chromium / ours |
+|---|---|---|---|
+| Hacker News | 1.000 | 1.000 | 1267 / 1267 |
+| react.dev | 1.000 | 0.975 | 8886 / 9096 |
+| vuejs.org | 1.000 | 1.000 | 2431 / 2431 |
+| wikipedia.org (short page) | 1.000 | 0.972 | 3114 / 3114 |
+| duckduckgo.com | 0.999 | 0.989 | 11242 / 11242 |
+| google.com | 0.998 |  |  |
+| svelte.dev | 0.998 | 0.979 | 3343 / 3344 |
+| youtube.com | 0.998 |  |  |
+| wikipedia.org | 0.997 | 0.964 | 34436 / 34437 |
+| rust-lang.org | 0.996 | 0.996 | 3490 / 3490 |
+| curl.se | 0.995 | 0.977 | 1901 / 1901 |
+| nextjs.org | 0.995 | 0.993 | 6242 / 6243 |
+| lobste.rs | 0.994 | 0.993 | 1783 / 1783 |
+| getbootstrap.com | 0.992 | 0.990 | 1025 / 1025 |
+| developer.mozilla.org | 0.992 | 0.966 | 5400 / 5401 |
+| github.com | 0.991 | 0.988 | 3599 / 3599 |
+| dreamnetwork.cloud | 0.989 | 0.963 | 5939 / 5939 |
+| nodejs.org | 0.982 | 0.977 | 977 / 978 |
+| example.com | 0.977 |  |  |
+| apple.com | 0.976 | 0.984 | 6080 / 6080 |
+| tailwindcss.com | 0.971 | 0.919 | 10272 / 10271 |
+| archlinux.org | 0.968 | 0.961 | 1695 / 1694 |
+| vercel.com | 0.966 | 0.972 | 5126 / 5670 |
+| stripe.com | 0.964 | 0.929 | 15150 / 14510 |
+| lemonde.fr | 0.963 | 0.954 | 11378 / 11390 |
+| sqlite.org | 0.958 |  |  |
+| python.org | 0.894 | 0.854 | 2867 / 2843 |
+| about.gitlab.com | 0.868 | 0.882 | 9540 / 9547 |
 
-- 22 of these 24 first screens are at 0.95 or more, and 13 of the 19 whole pages measured.
-- svelte.dev is not in the table: its whole page is at 0.981 and its first screen was not kept.
-- Le Monde's whole page is low because ours is 800 px too tall: everything under it is compared with something else.
-- Pages that change by the minute (news, advertisements, animations) lower a figure without a fault of ours.
+- 26 of these 28 first screens are at 0.95 or more, and 20 of the 24 whole pages measured. The others are single screens.
+- python.org shows another picture of its carousel at each load. Le Monde changes at each load too: pages that change by
+  the minute lower a figure without a fault of ours.
+- What was found under the low figures, and is mended after that version: a quote's lines 1 px too high and its text not
+  balanced beside its picture (GitLab), scripts that asked for `document.currentScript` in a promise (Tailwind's
+  animations). Still there: letters a font changes by their neighbours (Vercel's « AI », 3.5 px), what a box left for later
+  (`content-visibility: auto`) keeps as its height (Vercel's 5670 for 5126), a part of Stripe's page (14510 for 15150).
+- Where a page of a site was measured before with version 0.3.10: Stripe's whole page 0.843, Le
+  Monde's 0.564, GitLab's 0.887.
+- **A fault of versions 0.3.11 to 0.3.13**: files named by a style sheet of another folder were looked for in the wrong
+  place, so sites lost pictures, fonts and imported sheets (from 22 December, 23:20, commit `06c43213`, mended in
+  `429413ad`). The page tests above and the suites did not see it; this comparison did. First screens before and after the
+  mend: archlinux.org 0.567 and 0.968, tailwindcss.com 0.780 and 0.971, svelte.dev 0.910 and 0.998, nodejs.org 0.914 and
+  0.982, nextjs.org 0.924 and 0.995, getbootstrap.com 0.950 and 0.969. Since then it is run before each version.
 - stackoverflow.com, npmjs.com, bbc.com, reddit.com and chatgpt.com asked for a human check, or refused: not measured.
   The tests never try to pass such a check.
+
+## What a page does, beside Chromium 152
+
+Pages of our own, gone through by Chromium 152 (chrome-headless-shell 152.0.7977.30, a new profile each time) and by the
+engine, with a server on this machine that writes down what it is asked. They are the fixtures of the tests named, in
+`native/unbound-electron/test`, which hold what Chromium did.
+
+### The last events of a page
+
+`last-events.test.cjs`, three runs of Chromium, the same each time:
+
+- `beforeunload` comes when the page is asked to go, inside the click for a link; then `pagehide` (`persisted` false, the
+  page still visible), `visibilitychange` (hidden) and `unload`.
+- **The outermost document first**: the three of the window's page, then those of its first iframe, of the iframe in
+  that one, of its second iframe. The HTML standard's text says the innermost first. Chromium is followed.
+- The promises settled in one run before the next; no timer, frame or message does.
+- A handler that never ends is stopped, and the next page comes. (Here after 500 ms, the next page being loaded
+  meanwhile. Chromium's ran 11 s when the next page was of the same site, which waited 8 s for it, and its 20 s to the
+  end when it was of another, which came at once; two runs.) A `beforeunload` that asks to stay, without a gesture of
+  the user in the page, is not obeyed.
+
+Before (`51664ba5`), none of the four events came in either engine, whichever way the page was left.
+
+**A closed window is out of sight at once**, whatever its page does then. With a page that takes 600 ms over its last
+events, the window server's list read all the while (`fixtures/closed-at-once`, 6 windows of each kind in turn, load
+average about 40): it left the screen 31 to 140 ms after `close()`, and 798 to 1,119 ms before, after `closed` itself
+(603 to 610 ms, the same in both): AppKit's animation waited for the page.
+
+**What they cost the next page**: nothing that can be told from the machine's own noise. Two pages of a server of this
+machine, each a click away from the other; from the click to the next page's first script, by the machine's clock, window
+hidden; pages with no listener, with one for each of the four events, and with an `unload` that never ends. Medians, on a
+busy machine (load average 80 to 150), the versions one after the other in each turn:
+
+| | Clicks of each kind | No listener | Four listeners | An endless `unload` (20 clicks) |
+|---|---|---|---|---|
+| V8, without the events | 78 | 464 ms | 476 ms | 472 ms |
+| V8, with them | 78 | 600 ms | 618 ms | 593 ms |
+| QuickJS, without the events | 78 | 716 ms | 746 ms | 729 ms |
+| QuickJS, with them | 78 | 615 ms | 608 ms | 656 ms |
+| V8, without, a second time | 68 | 425 ms | 442 ms | |
+| V8, with them, a second time | 68 | 433 ms | 428 ms | |
+
+Only a line is to be read across: from one line to another the machine's load counts more than the version (V8's 136 ms
+of the first time are 8 ms the second). Within one run, a page with four listeners came from 48 ms sooner to 37 ms later
+than one without, where the events are sent and where they are not.
+
+### What a page still says as it is left
+
+`last-words.test.cjs`, three runs of Chromium: a beacon (`navigator.sendBeacon`), a `fetch` with `keepalive` and a plain
+one, to the page's own site and to another, asked in the script that leaves and in each of the four events, for 8 ways
+of leaving (a link to its own site and to another, the address bar, a reload, the window closed, and a link from a page
+of each of three referrer policies). The server's side of it, in every run:
+
+- every beacon and every `keepalive` arrives; a plain one sometimes, in Chromium, and never here;
+- the origin, the referrer and the cookies are those of the page that is left: its whole address for its own site and
+  its origin for another, or what its policy says; its `Lax` and `Strict` cookies for its own site alone;
+- 64 KiB of bodies under way for each document, both kinds together, an iframe having its own 64 KiB;
+- a server that never answers is let go 30.0 s after the page went, an answer that never ends 0.3 s after (one run).
+
+Before (one run with each engine), nothing asked in one of the four events arrived. Of what the script that leaves asks,
+V8's page sent some for one of the six ways that have such a script and nothing for the others, QuickJS's some or all for
+the six.
+
+### Which iframes load
+
+`frames-below.test.cjs`: 17 places in a page 21,000 pixels tall seen through a window of 400 by 300. Each iframe's page has a
+script, a picture, an iframe and a lazy one; what counts is all the server was asked for.
+
+| Where the iframe is | Before | Now |
+|---|---|---|
+| in view; lazy, in view; lazy, far below | as Chromium | as Chromium |
+| just below the window's edge: of its own site, of another, `srcdoc`, added by a script, lazy (5 places) | nothing, ever | as Chromium |
+| below, far below, above, beside, not shown; far below of another site, `srcdoc`, added by a script (8 places) | itself, nothing of the iframes in it | as Chromium |
+| lazy, not shown | loaded | as Chromium: not loaded |
+| **The same as Chromium** | **3 of 17** | **17 of 17** |
+
+"Before" is one run with V8, "now" one with each engine.
+
+### What is typed, and what has the focus
+
+`typed-focus.test.cjs`, 188 steps, two runs of Chromium, the same each time. Each step moves the focus or tries to, then
+types a letter: what `document.activeElement` is, the events in their order, the text selected, which field has the letter.
+
+- **Tab and Shift+Tab** from a text field to a text field, a password field, a button, a link, a list and a text area, and
+  back: `change` when the text was edited, then `blur`, `focusout`, `focus`, `focusin`; the text of a one-line field is
+  selected on arrival. A `keydown` that calls `preventDefault` keeps the focus.
+- A field removed, disabled or hidden (`display: none` on it or around it, `visibility`, `inert`, `content-visibility`, a
+  closed `details`, a dialog that closes) loses the focus, and what is typed next goes to no field. One of `opacity: 0` or
+  of no size keeps it, as does a field in a box that opens with an animation. Whether a field is hidden is asked by the
+  frame that follows a change, its layout just made: the field hears of it in 0 to 50 ms, and no layout is made for it.
+- **The page's focus and the window's are compared at each key.** Where they part, the key is dropped: written in no field,
+  and its text in no log or trace.
+
+| Steps as in Chromium | 0.3.10 | now |
+|---|---|---|
+| V8 | 37 of 188 | 174 of 188 |
+| QuickJS | 37 of 188 | 174 of 188 |
+
+**A fault of 0.3.10 and of the versions after it, until this**: Tab in a text field moved the window's focus and not the
+page's. The letters that followed went on into the field left, under a focus drawn on the next one: a password typed after
+Tab was written in clear in the field of the name. The key events of the system gave the same (15 steps in a hidden window,
+both engines: every letter in the first field; since, each in the field that has the focus, or in none).
+
+Not as Chromium, and written in the test as it is: Tab goes neither into an iframe's page nor out of it (6 steps); an
+iframe that has the focus hears `focus` and `blur` itself, where Chromium's windows do (2 steps); a number's and a check
+box's `selectionStart` is a number, not `null` (6 steps).
+
+What a removal costs, now that what has the focus is told first: nothing is looked for in the nodes removed (it is asked,
+once a removal, whether what has the focus is in them, up from it). Each time in milliseconds, the least of 7 on a busy
+machine: nothing has the focus / a field beside has it / one in what is removed has it (`what_a_removal_costs`, the
+bridge's tests).
+
+| Way, V8 then QuickJS | 10,000 nodes | 20,000 | 40,000 |
+|---|---|---|---|
+| `innerHTML = ''`, V8 | 2.7 / 2.3 / 2.3 | 4.6 / 4.2 / 5.3 | 11.2 / 10.4 / 8.9 |
+| `innerHTML = ''`, QuickJS | 16.9 / 20.2 / 17.1 | 62.3 / 56.3 / 40.1 | 85.9 / 89.1 / 67.9 (*) |
+| `remove()` of what holds them, V8 | 0.8 / 0.9 / 0.9 | 1.6 / 1.6 / 1.7 | 3.3 / 3.3 / 3.3 |
+| `remove()` of what holds them, QuickJS | 7.7 / 20.1 / 13.1 | 21.5 / 23.9 / 24.2 | 55.0 / 52.4 / 51.9 |
+| `remove()` one by one, V8 | 5.2 / 4.8 / 4.6 | 9.8 / 11.7 / 10.6 | 18.0 / 22.5 / 28.1 |
+| `remove()` one by one, QuickJS | 41.9 / 42.7 / 44.2 | 105.2 / 89.9 / 70.4 | 134.0 / 111.9 / 128.6 |
+| `textContent = ''`, V8 | 1.0 / 1.1 / 1.0 | 2.0 / 1.9 / 2.0 | 3.8 / 3.9 / 3.7 |
+| `textContent = ''`, QuickJS | 10.3 / 10.1 / 9.9 | 20.2 / 20.1 / 21.2 | 41.1 / 43.2 / 43.9 |
+
+(*) Measured again, alone: 98.4 / 155.3 / 184.0 the first time, with some 40 programs waiting for the 8 cores.
+
+### The time of a page's first scripts
+
+A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first
+frame: a timer of 400 ms set in `load` after 2.8 s of scripts came 16 ms later, where Chromium 152 gives 402. Tests:
+`a_pages_clock_goes_on_from_its_first_script_when_its_host_says_so` (bridge, both engines) and
+`first_scripts_clock.rs` (host). A capture on a virtual clock is as before.
+
+Four scripts of one page each work for 700 ms, then set a timer of 400 ms; what `performance.now()` saw of the work, and
+after how long the timer came (a hidden window, this machine under a load of about 40; Chromium 152: two runs alike):
+
+| Script | Chromium 152 | before | now, V8 | now, QuickJS |
+| --- | --- | --- | --- | --- |
+| the first, inline | 700 ms, 2106 ms | 0 ms, 2110 ms | 700 ms, 2122 ms | 700 ms, 2118 ms |
+| the second, inline | 700 ms, 1401 ms | 0 ms, 1410 ms | 700 ms, 1421 ms | 700 ms, 1418 ms |
+| a deferred one | 700 ms, 700 ms | 0 ms, 709 ms | 700 ms, 718 ms | 700 ms, 718 ms |
+| the `load` event | 700 ms, 401 ms | 0 ms, 9 ms | 700 ms, 409 ms | 700 ms, 416 ms |
+
+## One HTML parser, Chromium's tree
+
+Until December 2026 LilyFrame read HTML twice, with two parsers of its own: the compiler's, for the page, and the one of
+the page's scripts, for `innerHTML` and `document.write`. They did not agree with each other, nor either with Chromium.
+There is one now, the crate `lilyframe-html`: the HTML Standard's tokenizer and tree construction, which makes its nodes
+through whoever asks (`Sink`), so that the page and its scripts have the same tree.
+
+**How the page's tree and its scripts' are matched.** The page is parsed once, by the compiler. When a script needs the
+document, the host writes the compiler's tree down node for node, each with its number, and the bridge makes its own from
+that: nothing is matched by guessing, and no wrong element was ever changed. What a different tree cost was elsewhere:
+scripts ran on a tree Chromium does not have. Two faults of that hand-over were mended with it: `<svg>` and `<math>`
+elements reached the scripts without their namespace, and the doctype and its mode did not reach them at all.
+
+**Method.** The same bytes are given to Chromium 152.0.7977.30 (headless, `innerHTML`, `DOMParser` or a file), to the
+compiler's parser and to the bridge's; the three trees are written in the notation of html5lib's suite and compared as
+text. The pages are of three kinds: 909 written by hand, one rule each; random ones, made of the tags, attributes and
+broken markup that move nodes about; and html5lib's own suite (commit 9329e64). Where Chromium and the suite differ,
+Chromium wins, and the case is in a list with its reason (`tests/data/html5lib-exceptions.txt`); a listed case that
+agrees again fails the test.
+
+| Trees equal to Chromium's | the compiler's, before | the scripts', before | both, now |
+| --- | --- | --- | --- |
+| pages written by hand | 398 of 863 | 893 of 909 | 909 of 909 |
+| random pages | 1,151 of 4,422 | 4,939 of 5,000 | all of 205,000 |
+| html5lib's suite, scripting on and off | not run | not run | 1,782 of 1,792, the 10 others as Chromium has them |
+
+- The compiler's column has fewer cases: a page's parser has no fragments (`innerHTML` of a `<tr>`…).
+- In 55 of the 4,422 random pages the old compiler also had the wrong mode, quirks or standards.
+- 1,203 random cases and all the written ones are in the repository with Chromium's answer, and run with the crate's tests.
+- The first long random run found three fragments of 206,000 that differed (a `<noscript>` in a template's context):
+  mended, and among the cases kept.
+
+**Names in quirks mode.** In a page without a doctype `.Foo` matches `class=foo`. The compiler keeps such names in lower
+case next to the attribute, and lowers the selectors' once as it reads them, on those pages only; 28 elements whose
+colours tell which rule matched give Chromium's answer in both modes (`tests/any_case_names.rs`).
+
+**Speed and memory of a parse.** Nine saved pages, each parsed 30 times by a program that does nothing else (release
+build). Instructions of one parse (`/usr/bin/time -l`, the program's start taken off) and peak memory of a program that
+parses once: medians of 3 runs. Time: the best of them. Apple M1 Pro, 16 GB, macOS 27.0, rustc 1.98.1, 23 December 2026,
+with other programs running (load average 50 to 60), so the instructions are the figure to trust.
+
+| Page | Size | the compiler's parser: instructions | peak | time | the scripts' parser: instructions | peak | time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fr.wikipedia.org, France | 2,951 KB | 350.0 to 234.4 M (-33 %) | 20.1 to 19.8 MB | 20.95 to 12.31 ms | 915.3 to 261.2 M (-71 %) | 24.5 to 13.3 MB | 68.06 to 19.41 ms |
+| en.wikipedia.org, Frog | 1,294 KB | 136.2 to 87.9 M (-35 %) | 8.1 to 7.8 MB | 8.45 to 4.60 ms | 400.1 to 98.5 M (-75 %) | 10.6 to 5.9 MB | 30.85 to 7.81 ms |
+| github.com/react/react | 325 KB | 28.5 to 17.5 M (-38 %) | 1.8 to 1.7 MB | 1.84 to 1.01 ms | 100.8 to 18.9 M (-81 %) | 2.8 to 1.3 MB | 8.08 to 1.55 ms |
+| developer.mozilla.org | 121 KB | 11.8 to 7.3 M (-38 %) | 1.0 to 1.0 MB | 0.73 to 0.41 ms | 50.9 to 7.7 M (-85 %) | 1.4 to 0.7 MB | 3.87 to 0.55 ms |
+| lemonde.fr | 949 KB | 80.1 to 51.6 M (-36 %) | 5.2 to 5.3 MB | 4.77 to 2.64 ms | 209.9 to 48.8 M (-77 %) | 7.2 to 3.2 MB | 14.52 to 3.33 ms |
+| apple.com | 253 KB | 17.1 to 10.0 M (-42 %) | 1.3 to 1.3 MB | 1.01 to 0.54 ms | 85.6 to 9.7 M (-89 %) | 2.2 to 1.1 MB | 5.46 to 0.66 ms |
+| react.dev | 254 KB | 19.9 to 12.2 M (-39 %) | 1.4 to 1.4 MB | 1.24 to 0.65 ms | 52.0 to 12.9 M (-75 %) | 2.2 to 1.1 MB | 3.64 to 0.95 ms |
+| news.ycombinator.com | 32 KB | 6.4 to 4.6 M (-27 %) | 0.5 to 0.5 MB | 0.36 to 0.23 ms | 12.9 to 4.5 M (-65 %) | 0.6 to 0.3 MB | 0.91 to 0.28 ms |
+| youtube.com | 955 KB | 25.6 to 4.7 M (-82 %) | 1.1 to 1.2 MB | 1.11 to 0.25 ms | 476.5 to 4.9 M (-99 %) | 5.0 to 1.1 MB | 24.14 to 0.29 ms |
+
+No page got slower. The compiler's peak is the same within the runs' spread; the scripts' is about half. A first run was thrown
+away: both columns of the compiler gave the new parser's figures, its old program having been linked to it. The two are now
+built in folders of their own, and the measure stops if the old program has a function of the new parser's.
+
+**A page opened whole.** What a visitor gains is small, a parse being a small part of an opening. FrogLight and its bridge
+built twice from the same commit (`51664ba5`), with the old parsers and with the new; the saved pages opened without network
+nor window, 5 processes of each in turn, medians of each one's second to sixth opening:
+
+| Page | instructions to open | time to open |
+| --- | --- | --- |
+| fr.wikipedia.org, France | 2,881 to 2,787 M (-3 %) | 304.9 to 299.9 ms |
+| en.wikipedia.org, Frog | 1,169 to 1,127 M (-4 %) | 122.4 to 119.5 ms |
+| github.com/react/react | 200 to 190 M (-5 %) | 21.7 to 20.6 ms |
+| news.ycombinator.com | 76 to 74 M (-3 %) | 8.2 to 8.5 ms |
+
+The layout after it takes the same instructions, within 1 %. The times differ by less than they vary here (load average 26 to
+47): Hacker News' is higher by 0.3 ms with fewer instructions.
+
+**Hostile input.** The time is in proportion to the input: no tag's question walks the open elements, and the work that
+misnested formatting asks for without writing anything is counted (65,536 steps, then 4 for each byte read). Past that
+budget formatting elements are no longer made again: the text is all there, some of its bold or italic is not. Every page
+of the tests takes less than a quarter of the first 65,536 (`tests/bounds.rs`). No element is deeper than the
+513th from `<html>`, as in Chromium (its own dump of 510, 511, 512, 513 and 1,000 nested `<div>`).
+
+**What still differs from Chromium.**
+
+- Past 512 open elements, a table's row with no `<tbody>`, and misnested formatting, end up elsewhere.
+- Chromium cuts a text node every 65,536 characters as it parses; ours is one.
+- The option copied into `<selectedcontent>` is not.
+- The compiler has no processing instructions (scripts have them); the name of a doctype cut by the page's very end is lost.
+
+**A template's contents.** They belong to a document of their own, without a window, as the standard says: nothing in
+them runs or loads. Before, an `<img onerror>` that a script put into one, to look at it before trusting it, asked for its
+picture and ran. The tests hold what Chromium answered to the same scripts: eleven ways into a template, with the
+requests counted by a server, thirteen moves of nodes with their events, and a video's or an audio's states and events
+there (31 lines). In the page's own tree they are apart too: a sheet, an id or a picture written in a `<template>` was
+the page's until then. Twelve elements whose colours tell what the selectors found have Chromium's
+(`tests/template_contents.rs`).
+## A zoomed page, against Edge
+
+Measured on Windows on 2026-12-23, against Edge 159 with the page's own zoom (its profile's), in a window of 1,276 x 808
+pixels. FrogLight's page is drawn in a window, or in a view (a tab): seven pages of nine drawn both ways are the same to
+one level in 255 at 90, 110 and 150 %.
+
+Lines of text off by a pixel or more, in 50 blocks of ten fonts at five fractional places:
+
+| Zoom | 90 % | 100 % | 110 % | 125 % | 150 % | 200 % |
+|---|---|---|---|---|---|---|
+| Lines rounded to the screen alone (`1c6ecd77`) | 44 | 0 | 45 | 40 | 42 | 49 |
+| to the screen and the zoom (`16723ddc`) | 12 | 0 | 5 | 8 | 4 | 0 |
+| borders too (`20eec14f`) | 11 | 0 | 5 | 6 | 0 | 0 |
+| lengths in 64ths of a zoomed pixel | 5 | 0 | 5 | 5 | 0 | 0 |
+
+The five left are on the same rows as Edge's, which smooths them in gray (`will-change: transform`). Every box of the 50
+is where Edge has it.
+
+Drawn pixels that differ by more than 48 in 255 on a channel, in the test pages of the fidelity tool: before all of it, with
+the lines, with the borders and the fields, with the 64ths and what scripts add:
+
+| Page | 110 % | 125 % | 150 % |
+|---|---|---|---|
+| components | 55.6, 50.2, 50.2, 0.0 % | 53.9, 42.1, 42.1, 0.2 % | 42.5, 38.9, 38.9, 0.0 % |
+| layout | 3.4, 2.7, 0.4, 0.2 % | 7.5, 6.3, 1.0, 0.3 % | 19.3, 18.5, 0.4, 0.3 % |
+| legacy | 19.9, **23.1**, 23.0, 3.8 % | 36.1, 31.2, 27.0, 24.0 % | 44.2, 18.8, 16.4, 5.7 % |
+| tables | 27.6, 21.5, 1.0, 0.2 % | 30.3, 27.5, 18.0, 0.4 % | 37.5, 32.7, 0.7, 0.6 % |
+| forms | 48.8, 23.8, 19.5, 8.8 % | 40.9, **45.5**, 9.3, 8.5 % | 39.6, 28.4, 10.5, 10.3 % |
+
+- **forms at 125 %** was worse with the lines alone because of its borders and its fields' widths.
+- **legacy at 110 %** was worse because of its lengths: in 64ths of a CSS pixel, its boxes were up to 0.22 px too tall.
+- **legacy at 125 %** still has a line of text a row off where its boxes are Edge's to 0.03 px: not explained yet.
+- **Lines** (a border, an outline and its offset, a rule between columns) are whole pixels of the screen, rounded down and
+  never under one, on a screen of 125 or 150 % as at that zoom (`tests/line_widths.rs`). An underline's thickness is not.
+
+Left to do:
+
+- `visualViewport`'s size, rounded where Edge's is not, and `outerWidth`, the page's where Edge has the window's;
+- list markers, ruby and emphasis marks are now rounded at the zoom as the rest, but were not measured one by one;
+- a real screen of 125 or 150 %: only its rule was measured, in Edge. FrogLight was not run on one.
+
+Edge's rules for the two controls (`tests/control_sizes.rs`: ten fonts and sizes, six zooms, two screens; macOS's are not
+measured, and unchanged), in the screen's pixels, `s` of them a CSS
+pixel and the font at its size times `s`:
+
+- **a text area** is `ceil(A x cols)` wide and its scrollbar's room, `A` a field's average width (the `x`'s, or its rounded
+  value when greater); the room is 15 pixels at any zoom, 19 and 23 on a screen of 125 and 150 %, none with
+  `overflow: hidden`;
+- **a drop-down list**'s content is the font's rounded ascent and descent, without its line gap, and twice `floor(s)` more
+  (nothing at 90 %, 2 at 100 to 150 %, 4 at 200 %); without its appearance, no more than the ascent and descent. The room
+  beside its caption, 18, 20, 21, 25, 30 and 40 pixels at 90 to 200 %, is a fit of those six values, not a proven rule.
+
+Which texts Edge 159 smooths in gray on Windows (each case alone on a white page, a screen of 1; measured, **not followed
+yet**: only group opacity and filters are). A text is in subpixels unless it is in, or over, a layer of its own:
+
+- **always gray**: in a box with `opacity` below 1, a `filter`, a `mask`, a `mix-blend-mode`, a scale, `will-change:
+  transform`, or an animation of its transformation;
+- **gray but over an opaque background of the same layer** (round corners and a child's background count, one at 90 % does
+  not): `translateZ`, `backface-visibility: hidden`, `will-change: opacity`, `filter` or `top`, an animation of its opacity,
+  `backdrop-filter`, `position: fixed`, and `sticky` where the page scrolls;
+- **gray too**: a text painted over such a layer, where they meet, without an opaque background of its own;
+- **in subpixels**: a 2D translation, a turn of half a degree, `overflow: auto`, `perspective` or `preserve-3d` alone,
+  `clip-path`, `contain: paint`, rounded clips.
+
+macOS draws every text in gray: nothing is to change there.
+
+- **`border-spacing`**: Chromium 152 cuts it to whole pixels of the screen (`1cm` spaces cells 37 px apart), Edge 159 keeps
+  the fraction to 1/64 px (37.78). We follow Edge 159.
+- **Where a line of `white-space: nowrap` and atomic inlines breaks** (about 960 lines of our own laid out by both): in a
+  `nowrap` box there is no break between two atomic inlines, also when the box has no text; one in a `nowrap` parent gives
+  none after it, the end of a `nowrap` box in a wrapping parent does. The trailing space of a `nowrap` box joins what follows
+  it, with no break there, unless a space that wraps comes next. Between two texts, or a text and an atomic inline, the
+  wrapping of the one before decides, and then Unicode's line breaking (an atomic inline is U+FFFC there).
+- **Inline boxes with nothing in them** (or white space alone) that come after the break stay at the end of the line that
+  breaks, however wide their padding, after the text's end without the collapsed space; the narrowest width of a text counts
+  them with the piece before. One that holds only an absolute box is not empty: it goes to the next line with it.
+- **An absolute box in a line** is where the next thing would be: right after some content it stays on that line, right
+  after an empty box it is at the start of the next, unless the text that follows begins with an ideograph.
+- **`:first-line` with a smaller font** does not make the first line lower: the block's own strut keeps its font (16 px of
+  text, 10 px on its first line: 18 px high).
+- **Columns filled in turn, nested in others**: as high as what is in their flow, not as their absolute boxes; these are
+  broken in columns as high as the room left in the outer column.
+
+| Rows of our own that differ from Chromium 152 | rows | before (`c232859f`) | CSS 2 lot alone | now |
+|---|---|---|---|---|
+| `nowrap` and atomic inlines, third set | 210 | 134 | 22 | 22 |
+| fourth set | 121 | 38 | 9 | 2 |
+| fifth set | 390 | 232 | 72 | 42 |
+| sixth set | 108 | not run | 15 | 7 |
+| empty boxes at a line's end | 50 | not run | 5 | 0 |
+
+What is left there: after an atomic inline that wraps, a `nowrap` box that starts with a space (3 rows); `<wbr>` has a box of
+no width with us and none in Chromium; `<b> </b>` after a collapsed space has a rectangle of zeros there. The others were not
+looked at one by one.
+
+### Boxes on a Retina screen
+
+Chromium cuts lengths in 64ths of a pixel of the screen: on a Mac's screen, where a CSS pixel is two of them, in 128ths of a
+CSS pixel. Ours cut them in 64ths of a CSS pixel until `80227dc3`. One page of 123 boxes with widths, margins, paddings,
+gaps, borders and font sizes drawn at random with three decimals (blocks of text, flex and grid containers, tables, floats,
+absolute boxes), at scale 2, each box asked by a script (`getBoundingClientRect`) in the program itself and in Chromium
+152.0.7977.30, 2026-12-23:
+
+| | Boxes that differ by more than 0.001 px | by more than 0.1 px |
+|---|---|---|
+| Before (`ab7d54bc`) | 123 of 123 | 112 |
+| With it | 42 | 36 |
+| With the fonts' sizes too (`e1b4f67a`) | 36 | 34 |
+
+Of the 36, 34 are tables and what comes under them: the space between cells keeps its fraction of a pixel here, as in newer
+browsers (see "Web Platform Tests"), and Chromium 152 drops it. The 2 others are inline boxes over two lines, 0.007 px
+narrower. One page, one run of each.
+
+A font's size is cut too: Chromium keeps hundredths of a pixel of the screen, so 200ths of a CSS pixel there. Twelve sizes
+were asked in Chromium 152 at scale 2 through the width of 880 letters of Arial: 18.72 and 18.715 are drawn at 18.715,
+18.71 at 18.705, 13.333 and 13.33 at 13.33, 10.358 and 10.355 at 10.355; 13.28, 10.35, 14.4, 16 and 17.6 as they are. Ours
+kept hundredths of a CSS pixel, and pieces of text were up to 0.17 px off
+(`a_font_s_size_is_cut_in_hundredths_of_the_screen_s_pixels`).
+
+### Tests that proved nothing
+
+On 23 December 2026, 37 tests of the host's `css2_boxes.rs`, 2 of `outside_markers.rs` and 1 of `blocks_in_inline_boxes.rs`
+were found to compare two empty lists: they opened a page, never laid it out, and passed. They lay it out now and say so
+when a list is empty. Laid out, 22 of 35 tests of the first file failed. Each of its rows was then put beside
+Chromium 152: in some the expectation was wrong, in others the engine is. A test is now run once without its mend, and must
+fail, before it is taken.
+
+What is left of it, 2026-12-24: of the 765 small pages of that file, 18 are still laid out otherwise than in Chromium 152,
+and 1 of the 19 of `blocks_in_inline_boxes.rs`. They are named in the tests (`LEFT`) with Chromium's boxes: lines beside a
+column spanner in a trimmed box (2), floats in the middle of a line or before right-to-left text (2), an outside marker
+beside a float or a line of no height (2), a time field at twice its size (2), empty boxes beside blocks whose margins go
+through them (3), and one each for a smaller font on the first line, an absolute box after a word too long, a raised box, an
+empty box between two ideographs, `border: revert`, an inline `<details>` and `<wbr>`. A test fails when one of them comes
+right, until it is taken off the list.
+
+Two host tests failed for a reason of our own tool: it ran the programs of a suite in a folder without the library they
+load (`inspect_embedder`). And a test that needs an ideograph's font says that it was not checked when no engine is named.
 
 ## Equal to itself
 
@@ -195,15 +678,143 @@ It does not find what it does not nest: a review, by reading alone, found such a
 (`ba4e134e` to `55eb1441`, never in an installed version). They are in the test now, which hangs without the mend and takes
 13 s with it.
 
+Columns nested in columns are in it too, two columns 40 high filled in turn at each level: an outer container lays out
+again the nested ones its column ends cut, in rows. Before the mend, every box in columns that held columns passed the
+layout cache by: 20 levels with a float first were laid out 311,337 times, 10 with a flex row 3,071, 10 with a grid
+39,368. Now each layout of a container that nests columns keeps its own cache for those boxes, and only three levels
+lay out the ones they hold in rows (`MAX_BAND_LEVELS`): 40 levels cut at each one by a margin, 156 layouts for 43 boxes;
+with a float first, 89 for 83. What stays 2^k is a box that holds columns and is asked for two sizes: with
+`min-height: min-content`, 4, 8, 16 and 32 layouts for one to four levels, then 16 a level (608 for 40 levels, 42
+without columns).
+### Pages of tens of thousands of siblings
+
+A search among a box's siblings costs nothing on a page of the tests and hangs on one of 40,000 children. Eleven such pages
+are timed at each lot (`page` command of the WPT runner, which is not optimised: compare the columns, never quote them as
+the browser's speed). Processor time, seconds:
+
+| Page (40,000 children, but for the last lines) | before | `3ffe26ed` |
+|---|---|---|
+| absolute boxes in a split inline box, the first ones | 46.2 | 2.9 |
+| the same, the last ones | 166.1 | 2.9 |
+| floats in one inline box | 27.4 | 23.6, then 3.9 |
+| a list of 40,000 floating items | | 41.0, then 8.2 |
+| 20,000 lines beside a long column, a float in each | | 12.9, then 5.3 |
+| 20,000 floats, each cleared by a break | | 21.1, then 9.7 |
+| blocks and absolute boxes in inline boxes | | 6.0 |
+| split inline boxes in each other | | 6.6 |
+| empty inline boxes, between breaks, nested | | 2.3 to 3.1 |
+| 4,000 empty boxes, each followed by a space | 32.1 | 0.5 |
+
+Each line and each float read every float of its context. Blocks of 64 now say at once that none of theirs is beside it, or
+what room they leave together ("then"; the boxes are the same to the last).
+
+### The stack
+
+A program that takes the engine in may give it a thread of 2 MiB (FrogLight's own has 64). Every kind of box nested down to
+the deepest level (128) lays out in less, in a release build on an M1: 1,094 KiB for absolute boxes, 1,020 for inline
+blocks, 990 for writing modes in turn, 871 for grids, 782 for floats, 709 for multi-column containers in
+each other, 707 for blocks, 604 for tables, 545 for flex
+containers (`every_kind_of_box_at_the_deepest_level_lays_out_on_a_thread_s_stack`). A debug build takes more, up to 16 MiB:
+two tests had to be given a larger stack for it.
+
+## What an image a script adds costs
+
+**Method.** One test, `cost_of_rows_cloned_from_a_template` (`native/lilyframe-jsbridge/src/tests.rs`, ignored by the
+suites): 1,000 rows of 10 elements put in a page by a script, 20 rounds, the bridge alone, V8, release build. The figure is
+the instructions of one round (`/usr/bin/time -l`, the program's start taken off), the median of 3 to 5 runs. Apple M1 Pro,
+16 GB, macOS 27.0, rustc 1.98.1, 22 and 23 December 2026. Instructions are given rather than times because other programs
+were running (load average 17 to 102).
+
+**A correction that made rows dearer.** An image cloned out of a `<template>` was never asked for: Chromium asks for it and
+fires its `load` event. Since `702597b7` we do too.
+
+| 1,000 rows | before `702597b7` | after |
+|---|---|---|
+| cloned, no image | 391.1 M | 402.9 M (+3 %) |
+| cloned, an image each | 383.7 M | 663.8 M (**+73 %**) |
+| `innerHTML`, no image | 534.3 M | 538.7 M |
+| `innerHTML`, an image each | 762.3 M | 767.9 M |
+| `new Image()` | 350.5 M | 351.0 M |
+
+An earlier run of this measure gave 349.6 to 613.5 M for the cloned image (+75 %). In both the picture was missing.
+In a real window (FrogLight 0.3.10), 1,000 rows without an image take 14 ms before and after (best of the runs); with one
+each, 14 to 16 ms before and 22 to 25 ms after.
+
+**Where the instructions go**, for one image that is found, about 200,000 in all: the path its event follows 75,500; the
+`img` object made for the event 33,500; its address 31,200; its attributes and the choice of a source 13,900; the task
+12,600; the record and the end 9,000; the listeners 7,500; its state and number 7,100; the event object 5,600; finding and
+forgetting it 4,400.
+
+**Three cuts**, for every page: no `load` or `error` event is made when nobody can hear it; the document's `<base>` is looked
+for only when one came or went; an address is read without making a `URL` object. Four commits built the same way, medians of
+5 runs taken in turn; the runs of one figure are within 8 M of each other, 14 M for the link's `href`. The last column has
+the commits that followed too (a moved image asked for again, an iframe's origin).
+
+| 1,000 rows | `55eb1441` | two cuts, `1d201b12` | three, `fcee06cb` | all, `52683057` |
+|---|---|---|---|---|
+| cloned, an image each | 593.2 M | 474.2 M | 458.4 M | 461.8 M (-22 %) |
+| `innerHTML`, an image each | 697.9 M | 614.8 M | 599.3 M | 599.6 M (-14 %) |
+| `new Image()` | 343.2 M | 306.6 M | 297.6 M | 283.4 M (-17 %) |
+| a `<base href>`, an image each | 621.9 M | 478.4 M | 464.6 M | 468.2 M (-25 %) |
+| a `<base href>`, a link's `href` read after each | 467.7 M | 445.7 M | 449.1 M | 448.5 M (-4 %) |
+| an `onload` on each image | 666.6 M | 666.6 M | 656.2 M | 658.5 M (-1 %) |
+| a listener capturing `load` | 594.9 M | 596.2 M | 587.0 M | 587.7 M (-1 %) |
+| cloned, no image | 400.7 M | 402.1 M | 403.4 M | 403.4 M |
+
+The third cut takes 15,800 instructions off an image. It does nothing for the link's `href`: what it shows there is less than
+the runs differ by.
+
+The search for `<base>` grew with the page, which its cut ends. A `<base>` without `href`, an earlier run, the first two cuts
+only: 250 rows 220.5 to 142.1 M (-36 %), 1,000 rows 952.5 to 477.9 M (-50 %), 2,000 rows 2,579.3 to 905.8 M (-65 %).
+
+**What stays.** A row with an image costs 14 % more than one without; it cost 48 % more before the cuts. An `onload` on each
+image, or a listener that captures `load`, still pays for its events. These figures are the bridge's alone: no layout, no
+drawing.
+
+**What is checked.** Which events are heard, by whom and in which order (19 cases, `tests/load_listeners.js`), which `<base>`
+counts (12, `tests/base_element.js`), and what an image moved from a document to another asks for (13,
+`tests/moved_images.js`) are Chromium 152's own answers, kept beside the cases.
+
+**Where an image still differs from Chromium.** These moments are left out of the cases:
+
+- Read at once after its move to another document, an image that had loaded says 0 x 0 until it has loaded again.
+  Chromium keeps the old one until the next microtask.
+- `currentSrc` already names an image still on its way. Chromium's is empty until its size is known.
+- An image given its address inside a removed iframe, then put back in the page, fires `load`. Chromium loads it and
+  fires nothing.
+
 ## Safety
 
 These have tests that must fail if the protection goes:
 
 - A value read from an attribute by CSS (`attr()`) never becomes part of an address.
 - A page of the web cannot make the browser ask an address of the local network, even through a redirect.
+- A page's origin is never read from what its markup says: an `about:srcdoc` or `about:blank` iframe has that of the page
+  that made it, a sandboxed one has none. A `<base>` naming another site does not make that site's pictures readable
+  through a canvas (`tests/frame_origin.js`, `tests/sandbox_origin.js`: 17 pages, Chromium 152's answers).
 - A page process has only the network rights of the page it is given, and leaves when its browser does.
 - `flet://` pages never run native code, never reach files, the environment or other programs.
 - A script cannot read the clipboard without the user's own paste.
+- Markup a script puts in a `<template>`, or parses with `DOMParser`, neither runs nor loads anything.
+
+### Faults of safety found and mended
+
+Each is written down with the versions that had it, how it was proven and the test that holds it.
+
+- **An iframe that asked as the window's own page** (grave; versions 0.3.13 and 0.3.14, and `main` from 23 December, 11:34,
+  commit `810788db`, to the mend `7d09b5a4`; not 0.3.10, tried). When the page of an iframe was compiled again, which it
+  can bring about itself by changing its root or its body's background, it was no longer known who it was: what it asked
+  next went with the origin and the cookies of the page around it. Another site's iframe could so read that page's site as
+  its signed-in user. Found by reading the code the same day, proven on this machine with two servers of our own, mended
+  in 0.3.15. Tests: `test/frame-again.test.cjs` (fails with 0.3.14's engine, passes with 0.3.15's, both
+  JavaScript engines), and in the host `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`. So that it does
+  not come back in another form, `View::replace_page` now names each of a page's 211 fields: one added later does not
+  compile until it is said whether it goes on.
+- **A page that ended its own process** (V8 only, every version up to 0.3.15): it took an iframe out and changed its
+  body's background, asking for its layout after each. Its window alone was lost. Test: `test/frame-again.test.cjs` with the
+  fixture `frame-gone`.
+- **Collections shared by the windows of a page** (QuickJS, a fault of quickjs-ng 0.18.0): a page's `Map` lost its keys to an
+  iframe's methods. Of 27,780 checks, 13,284 were wrong before and none now (`vendor/quickjs-ng/LILYFRAME.md`).
 
 Not protected yet: a page's own Content-Security-Policy is not enforced, and page processes are not in a system sandbox.
 **This must be said wherever the browser is presented.**
@@ -213,4 +824,10 @@ Not protected yet: a page's own Content-Security-Policy is not enforced, and pag
 - Real macOS full screen, and the sound itself (that it is heard).
 - Dead keys and accents in rich editors, on a real keyboard.
 - Any site behind a login.
-- Windows and Linux: every figure here is from macOS.
+- Windows: what was measured there says so. Its suites are run on its own branch before each merge, not on each commit. A
+  part of its drawing is by Direct3D 11 and has no counterpart here.
+- Linux: nothing.
+- macOS before 26: the program is built for 26 and newer. It was run on two Macs only, one with macOS 27.0 and one with 26.1.
+  On the second (MacBook Air M2), the package made on 2026-12-23 at about 10:30 (before 0.3.13) ended the user's session when
+  YouTube was opened: the system's window server stopped in its own Metal code. Metal 4 is used from macOS 27 on only since, Metal 3 below; that this mends it has
+  not been confirmed on such a Mac.

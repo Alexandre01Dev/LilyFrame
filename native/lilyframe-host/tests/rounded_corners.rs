@@ -502,12 +502,12 @@ fn an_iframe_spends_half_of_its_pages_masks_at_most() {
     if !fonts() {
         return;
     }
-    // A frame of a hundred rounded boxes that clip what reaches their corners (each a mask), then the page's own such box
+    // A frame of more rounded boxes than its half, that clip what reaches their corners (each a mask, all in sight), then the page's own such box
     // drawn after it (positioned): the frame is lent half the masks left, the page's box keeps one (the verification's
     // weak point: a frame could spend all of its page's).
-    let cards: String = (0..100).map(|_| "<div><p></p></div>").collect();
+    let cards: String = (0..200).map(|_| "<div><p></p></div>").collect();
     let page = format!(
-        "<!doctype html><html><body style=\"margin: 0\"><iframe style=\"width: 300px; height: 200px; border: 0\" srcdoc=\"<style>body{{margin:0}}div{{display:inline-block;width:20px;height:20px;border-radius:6px;overflow:hidden}}p{{margin:0;width:20px;height:20px;background:#0a0}}</style>{cards}\"></iframe>\
+        "<!doctype html><html><body style=\"margin: 0\"><iframe style=\"width: 300px; height: 200px; border: 0\" srcdoc=\"<style>body{{margin:0}}body{{font-size:0}}div{{display:inline-block;width:14px;height:14px;border-radius:4px;overflow:hidden}}p{{margin:0;width:14px;height:14px;background:#0a0}}</style>{cards}\"></iframe>\
 <div style=\"position: absolute; left: 400px; top: 20px; width: 100px; height: 60px; border-radius: 12px; overflow: hidden\"><p style=\"margin: 0; width: 100px; height: 60px; background: #a00\"></p></div></body></html>"
     );
     let dir = std::env::temp_dir().join(format!("lilyframe-host-corners-iframe-{}", std::process::id()));
@@ -527,7 +527,7 @@ fn an_iframe_spends_half_of_its_pages_masks_at_most() {
         most = most.max(frame_masks);
         page_masked |= masks.iter().any(|&k| list.items[k - 1].rect == Rect::new(400.0, 20.0, 100.0, 60.0) && list.items[k - 1].rgba == 0xFFFF_FFFF);
     }
-    assert_eq!(most, lilyframe_host::draw::MAX_ROUNDED_MASKS as usize / 2, "the frame drew its half");
+    assert_eq!(most, (lilyframe_host::draw::MAX_SMALL_ROUNDED_MASKS + lilyframe_host::draw::MAX_ROUNDED_MASKS) as usize / 2, "the frame drew its half of the small ones, then of the others");
     assert!(page_masked, "the page's own rounded box still masked after the frame");
     let _ = std::fs::remove_dir_all(&dir);
 }

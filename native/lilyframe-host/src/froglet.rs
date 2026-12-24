@@ -433,7 +433,7 @@ fn is_network_page() -> bool {
 }
 
 /// A canonical path without Windows's `\\?\` prefix when it names a drive's path (`\\?\C:\a` is `C:\a`).
-fn plain(path: &Path) -> PathBuf {
+pub(crate) fn plain(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
@@ -717,8 +717,10 @@ fn parse_markup(markup: &str, nodes: &mut usize) -> Result<Vec<Frag>, String> {
             attribute_name(name)?;
             attribute_value(name, value)?;
         }
+        // (A template's contents, which the parser keeps apart from its children, are checked as they are: a frog's
+        // document has them under it, `in_template`.)
         let mut children = Vec::with_capacity(el.children.len());
-        for &c in &el.children {
+        for c in el.held() {
             children.push(frag(dom, c, depth + 1, nodes)?);
         }
         Ok(Frag::Element { tag: el.tag.clone(), attrs: el.attributes.clone(), children })
@@ -2970,8 +2972,6 @@ mod tests {
         "<iframe src=\"https://example.com\"></iframe>",
         "<iframe srcdoc=\"<script>alert(1)</script>\"></iframe>",
         "<div srcdoc=\"x\"></div>",
-        "<frameset><frame src=x></frameset>",
-        "<frame src=x>",
         "<object data=\"x.swf\"></object>",
         "<embed src=\"x.swf\">",
         "<applet code=x></applet>",
@@ -2984,6 +2984,7 @@ mod tests {
         "<style>body{background:url(https://example.com/x)}</style>",
         "<noscript><script>alert(1)</script></noscript>",
         "<template><script>alert(1)</script></template>",
+        "<template><template><p onclick=alert(1)>x</p></template></template>",
         "<table><tr><td><script>alert(1)</script></td></tr></table>",
         "<select><script>alert(1)</script></select>",
         "<title>x</title>",
@@ -2999,11 +3000,26 @@ mod tests {
 
     #[test]
     fn hostile_markup_is_refused_whole() {
+        let mut taken = Vec::new();
         for m in HOSTILE_MARKUP {
             for line in [format!("html\troot\t{m}"), format!("insert\troot\t\t{m}")] {
                 let batch = format!("text\tcount\t1\n{line}\nlog\tafter\n");
-                assert!(parse_effects(&batch).is_err(), "taken: {m:?} -> {:?}", parse_effects(&batch));
+                taken.extend(parse_effects(&batch).ok().map(|e| format!("{m:?} -> {e:?}")));
             }
+        }
+        assert!(taken.is_empty(), "taken:\n{}", taken.join("\n"));
+        // (What is harmless in a template is given with it.)
+        let e = parse_effects("html\troot\t<template><p>a</p></template>").unwrap();
+        let Effect::Html { nodes, .. } = &e[0] else { panic!() };
+        let p = Frag::Element { tag: "p".into(), attrs: vec![], children: vec![Frag::Text("a".into())] };
+        assert_eq!(nodes, &vec![Frag::Element { tag: "template".into(), attrs: vec![], children: vec![p] }]);
+        // (A frameset or a frame in a body is no element: the parser passes them over, as Chromium does, and what is taken
+        // has nothing of them.)
+        for m in ["<frameset><frame src=x></frameset>", "<frame src=x>", "<div>a</div><frameset><frame src=x></frameset><frame src=x>"] {
+            let e = parse_effects(&format!("html\troot\t{m}")).unwrap_or_else(|e| panic!("{m:?}: {e}"));
+            let Effect::Html { nodes, .. } = &e[0] else { panic!() };
+            let div = Frag::Element { tag: "div".into(), attrs: vec![], children: vec![Frag::Text("a".into())] };
+            assert_eq!(nodes, &if m.starts_with("<div>") { vec![div] } else { vec![] }, "{m:?}");
         }
         // The same markup made harmless (escaped as text) is taken, as text.
         for m in HOSTILE_MARKUP {

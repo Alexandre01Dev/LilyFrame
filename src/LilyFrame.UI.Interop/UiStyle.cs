@@ -200,12 +200,13 @@ public enum UiMarginTrim : uint
 public readonly record struct UiCursorHit(UiNodeId Node, UiCursor Cursor, uint Image);
 
 /// <summary>
-/// A node's scroll position (<c>lf_ui_scroll</c>, 48 bytes, document ABI 18): where to scroll it (<see cref="MaxX"/>
-/// and <see cref="MaxY"/> ignored), or where it is scrolled and how far it scrolls: its scrollable overflow past its
-/// scrollport, right and down (0 for a box that is not a scroll container).
+/// A node's scroll position (<c>lf_ui_scroll</c>, 64 bytes, document ABI 18): where to scroll it (its limits
+/// ignored), or where it is scrolled and how far it scrolls: its scrollable overflow past its
+/// scrollport, right and down (<see cref="MaxX"/>, <see cref="MaxY"/>), or left and up, negative, where its content goes
+/// that way (<see cref="MinX"/>, <see cref="MinY"/>, document ABI 52); 0 for a box that is not a scroll container.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public readonly record struct UiScroll(UiNodeId Node, double X, double Y, double MaxX = 0, double MaxY = 0);
+public readonly record struct UiScroll(UiNodeId Node, double X, double Y, double MaxX = 0, double MaxY = 0, double MinX = 0, double MinY = 0);
 
 /// <summary>What <see cref="UiBox"/> says of a node's box (<c>LF_UI_BOX_*</c>, document ABI 26).</summary>
 [Flags]
@@ -514,6 +515,10 @@ public enum UiAlignContent : uint
     LastBaseline = 8,
     /// <summary>CSS <c>safe</c> (document ABI 48, <c>LF_UI_ALIGN_SAFE</c>), or-ed into the value.</summary>
     Safe = 0x100,
+
+    /// <summary>CSS <c>unsafe</c> on a block container (document ABI 52, <c>LF_UI_ALIGN_UNSAFE</c>), or-ed into the value:
+    /// a content higher than it goes over its start.</summary>
+    Unsafe = 0x200,
 }
 
 /// <summary>CSS <c>float</c> (<c>LF_UI_FLOAT_*</c>, document ABI 21), patched with <see cref="UiStyleFields.Position"/>:

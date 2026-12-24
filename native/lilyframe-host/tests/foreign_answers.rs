@@ -210,10 +210,15 @@ const KINDS: &[(&str, &str, &str, &str)] = &[
     ("av", "page's script", "text/javascript", "/* QZ7@@ */ window.ran_av = 1;"),
     ("aw", "script json", "application/json", r#"{"mail":"QZ7@@"}"#),
     ("ax", "script text", "text/plain", "hello QZ7@@"),
+    ("bw", "script text in an iframe", "text/plain", "hello QZ7@@"),
     ("bl", "script that throws", "text/javascript", "throw 'QZ7@@';"),
+    ("bq", "script that leaves a promise rejected", "text/javascript", "(async () => { throw 'QZ7@@'; })();"),
+    ("bv", "script that fails later", "text/javascript", "setTimeout(() => null.QZ7@@);"),
+    ("bu", "script with crossorigin", "text/javascript", "/* QZ7@@ */ window.ran_bu = 1;"),
     ("ay", "module", "text/javascript", "/* QZ7@@ */ export const mail = 1; window.ran_ay = 1;"),
     ("az", "import()", "text/javascript", "/* QZ7@@ */ export const mail = 1;"),
     ("ba", "import() json", "application/json", r#"{"mail":"QZ7@@"}"#),
+    ("br", "script, then import() of it", "text/javascript", "/* QZ7@@ */ window.ran_br = 1;"),
     ("bb", "style sheet", "text/css", "/* QZ7@@ */ #sheet { width: 77px }"),
     ("bc", "@import", "text/css", "/* QZ7@@ */ #imported { width: 78px }"),
     ("bd", "font", "font/ttf", "QZ7@@"),
@@ -223,6 +228,8 @@ const KINDS: &[(&str, &str, &str, &str)] = &[
     ("bg", "beacon", "application/json", r#"{"mail":"QZ7@@"}"#),
     ("bh", "iframe", "text/html", "<!doctype html><title>QZ7@@</title><p>QZ7@@"),
     ("bi", "importScripts", "text/javascript", "/* QZ7@@ */ self.ran = 1;"),
+    ("bs", "importScripts of what throws", "text/javascript", "throw 'QZ7@@';"),
+    ("bt", "importScripts json", "application/json", r#"{"mail":"QZ7@@"}"#),
     ("bk", "worker's fetch no-cors", "application/json", r#"{"mail":"QZ7@@"}"#),
     ("bm", "srcset png", "image/png", "PNG"),
     ("bn", "img png decode()", "image/png", "PNG"),
@@ -284,6 +291,9 @@ const OWN: &[(&str, &str, &str, &str)] = &[
     ("oh", "own worker sent on within the origin", "text/javascript", "postMessage('ran QZ7@@');"),
     ("oi", "own iframe in a srcdoc's page", "text/html", "<!doctype html><title>QZ7@@</title><p>QZ7@@"),
     ("oj", "own worker's worker", "text/javascript", "postMessage('ran QZ7@@');"),
+    ("ok", "cors module", "text/javascript", "export const mail = 'ran QZ7@@';"),
+    ("ol", "cors script that throws", "text/javascript", "throw 'ran QZ7@@';"),
+    ("om", "own script that throws", "text/javascript", "throw 'ran QZ7@@';"),
 ];
 
 /// The ways a page has, with no built-in of the bridge's told anything, to have another site's answer taken for its own: its
@@ -309,6 +319,11 @@ async function sent() {
   facts.oe = has(await framed((f) => { f.srcdoc = '<p>QZ7oe'; }));
   facts.of = has(await framed((f) => { f.sandbox = 'allow-scripts allow-same-origin'; f.src = own + 'of.html'; }));
   facts.og = await inside(own + 'og.html'); facts.oh = await work(own + 'oh.js');
+  // (Its page runs in a world of its own here: what it was told comes by a message. A script its parent adds to it never runs.)
+  facts.bw = await new Promise((ok) => {
+    addEventListener('message', (e) => { if (/^bw /.test(e.data)) { W.look(e.data, 'a message of an iframe'); ok(e.data.slice(3)); } }); setTimeout(() => ok('silent'), 20000);
+    framed((f) => { f.style = 'position: fixed; top: 0'; f.srcdoc = `<script>const said = []; addEventListener('error', (e) => { if (e.message !== undefined) said.push(e.message + '|' + (e.error === null ? null : typeof e.error)); });<\/script><script src="${O}bw.txt"><\/script><script>parent.postMessage('bw load ' + said, '*');<\/script>`; });
+  });
   facts.oi = await nested(own + 'oi.html'); facts.oj = await worksWorker(own + 'oj.js');
   facts.ea = has(await framed((f) => { f.sandbox = 'allow-scripts'; f.src = own + 'ea.html'; }));
   facts.eb = has(await framed((f) => { f.sandbox = 'allow-scripts'; f.srcdoc = '<p>of its own'; }));
@@ -401,6 +416,7 @@ async function lies() {
 const PAGE: &str = r#"<!doctype html><html><head><title>start</title><script>WATCH
 const SOURCE = String(watch), W = watch(MODE), facts = { __proto__: null }, O = 'https://other.test/', errors = [];
 addEventListener('error', (e) => { if (e.message !== undefined) { W.look(e.message, 'an error event'); W.look(String(e.error && e.error.stack) + (e.error && e.error.message), 'an error event'); errors.push(`${e.message}|${e.filename}|${e.lineno}|${e.colno}|${e.error === null ? null : typeof e.error}`); } });
+addEventListener('unhandledrejection', (e) => { W.look(e.reason, 'a rejection not handled'); errors.push(`rejected ${e.reason}`); });
 </script>
 <link rel="icon" href="https://other.test/an.png"><link rel="stylesheet" href="https://other.test/bb.css" id="link">
 <style>@import url(https://other.test/bc.css); #back { width: 20px; height: 20px; background-image: url(https://other.test/ak.png); mask-image: url(https://other.test/al.png) }
@@ -421,7 +437,7 @@ const told = (id, e, more = () => '') => new Promise((ok) => {
 });
 const sized = (i) => () => ` ${i.naturalWidth}x${i.naturalHeight}`;
 const img = (id, name, set = (i, url) => { i.src = url; }) => { const i = new Image(), t = told(id, i, sized(i)); set(i, O + name); document.body.append(i); return t; };
-const script = (id, name, module) => { const s = document.createElement('script'), t = told(id, s, () => { const e = errors.splice(0).join(' & '); return (window['ran_' + id] ? ' ran' : '') + (e ? ' ' + e : ''); }); if (module) s.type = 'module'; s.src = O + name; document.body.append(s); return t; };
+const script = (id, name, module, cors, from = O) => { const s = document.createElement('script'), t = told(id, s, () => { const e = errors.splice(0).join(' & '); return (window['ran_' + id] ? ' ran' : '') + (e ? ' ' + e : ''); }); if (module) s.type = 'module'; if (cors) s.crossOrigin = cors; s.src = from + name; document.body.append(s); return t; };
 const response = async (r) => `${r.type} ${r.status} ${JSON.stringify(r.statusText)} ${r.ok} headers ${[...r.headers].length} url ${JSON.stringify(r.url)} ${r.redirected} length ${(await r.text()).length}`;
 (async () => {
   try {
@@ -435,7 +451,12 @@ const response = async (r) => `${r.type} ${r.status} ${JSON.stringify(r.statusTe
     { const a = new Audio(), t = new Promise((ok) => { a.onloadedmetadata = () => ok('metadata'); a.onerror = () => ok('error ' + a.error.code + ' ' + a.error.message); setTimeout(() => ok('silent'), 20000); }); a.preload = 'auto'; a.src = O + 'at.json'; facts.at = await t; W.look(facts.at, 'a MediaError'); }
     facts.av = window.ran_av ? 'ran' : 'not run'; errors.length = 0;
     for (const [id, name] of [['au', 'au.js'], ['aw', 'aw.json'], ['ax', 'ax.txt'], ['bl', 'bl.js']]) await script(id, name, false);
+    for (const id of ['bq', 'bv']) { await script(id, id + '.js', false); await wait(50); facts[id] += ` then ${errors.splice(0).join(' & ') || 'nothing'}`; }
+    await script('bu', 'bu.js', false, 'anonymous');
+    await script('ol', 'ol.js', false, 'anonymous', 'https://cors.test/'); await script('om', 'om.js', false, null, 'https://page.test/');
     await script('ay', 'ay.js', true);
+    await script('br', 'br.js', false); facts.br += ' ' + await import(O + 'br.js').then(() => 'imported', (e) => e.name);
+    facts.ok = await import('https://cors.test/ok.js').then((m) => m.mail, String);
     for (const [id, name] of [['az', 'az.js'], ['ba', 'ba.json']]) facts[id] = await import(O + name).then((m) => 'exports ' + Object.keys(m), (e) => { W.look(String(e.stack) + e.message, 'the rejection of import()'); return `${e.name}: ${e.message}`; });
     { const s = document.getElementById('link').sheet; let rules; try { rules = `rules ${s.cssRules.length}`; } catch (e) { rules = e.name; } facts.bb = `${rules} ${getComputedStyle(document.getElementById('sheet')).width}`; facts.bc = getComputedStyle(document.getElementById('imported')).width; }
     facts.bd = await new FontFace('F', `url(${O}bd.ttf)`).load().then(() => 'loaded', (e) => { W.look(e.message, 'the rejection of a font'); return e.name; });
@@ -447,10 +468,11 @@ const response = async (r) => `${r.type} ${r.status} ${JSON.stringify(r.statusTe
     { const source = `${SOURCE}
 const W = watch(MODE); const said = (r) => r.text().then((t) => r.type + ' ' + r.status + ' url ' + JSON.stringify(r.url) + ' length ' + t.length);
 (async () => { let bi; try { importScripts('${O}bi.js'); bi = self.ran ? 'ran' : 'not run'; } catch (e) { bi = e.name; }
-  const bk = await fetch('${O}bk.json', { mode: 'no-cors' }).then(said, String); await new Promise((ok) => setTimeout(ok, 20)); postMessage([bi, bk, W.end()]); })();`;
-      const w = new Worker(URL.createObjectURL(new Blob([source]))), begun = Date.now();
-      const [bi, bk, seen] = await new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.onerror = (e) => ok(['failed ' + e.message, 'failed', {}]); setTimeout(() => ok(['silent', 'silent', {}]), 60000); });
-      facts.worker = String(Date.now() - begun); facts.bi = bi; facts.bk = bk; window.workerSeen = seen; w.terminate(); }
+  const failing = (name) => { try { importScripts('${O}' + name); return 'imported'; } catch (e) { W.look(e, 'an error of importScripts'); return e && e.name || 'thrown ' + e; } }, bs = failing('bs.js'), bt = failing('bt.json');
+  const bk = await fetch('${O}bk.json', { mode: 'no-cors' }).then(said, String); await new Promise((ok) => setTimeout(ok, 20)); postMessage([bi, bk, W.end(), bs, bt]); })();`;
+      const w = new Worker(URL.createObjectURL(new Blob([source])));
+      const [bi, bk, seen, bs, bt] = await new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.onerror = (e) => ok(['failed ' + e.message, 'failed', {}]); setTimeout(() => ok(['silent', 'silent', {}]), 20000); });
+      facts.bi = bi; facts.bk = bk; facts.bs = bs; facts.bt = bt; window.workerSeen = seen; w.terminate(); }
     await sent();
     await pictures();
     await lies();
@@ -471,8 +493,15 @@ const W = watch(MODE); const said = (r) => r.text().then((t) => r.type + ' ' + r
 /// site's: an XMLHttpRequest that waits is sent, with no status, where Chromium throws a NetworkError; a style sheet of
 /// another origin has no `sheet`, where Chromium's has one whose rules are a SecurityError; a worker of another origin
 /// fires an error, where Chromium throws a SecurityError; there is no EventSource.)
+/// (`bq` rejects its promise by throwing: `Promise.reject` is the page's own to replace, and is then given what the script
+/// calls it with, in a browser too.)
 const TOLD: &[(&str, &str)] = &[
     ("aa", "load 8x8"), ("ab", "error 0x0"), ("ac", "error 0x0"), ("ad", "error 0x0"), ("ae", "load 5x4"), ("af", "load 8x8"), ("bn", "decoded 8x8"),
+    ("av", "ran"), ("au", "load ran"), ("ax", "load Script error.||0|0|null"), ("bw", "load Script error.|null"), ("bl", "load Script error.||0|0|null"), ("bq", "load then nothing"),
+    ("bv", "load then Script error.||0|0|null"), ("bu", "error"), ("br", "load ran TypeError"), ("ay", "error"),
+    ("az", "TypeError: Failed to fetch dynamically imported module: https://other.test/az.js"),
+    ("ba", "TypeError: Failed to fetch dynamically imported module: https://other.test/ba.json"),
+    ("bi", "ran"), ("bs", "NetworkError"), ("bt", "NetworkError"),
     ("bf", "opaque 0 \"\" false headers 0 url \"\" false length 0"), ("bk", "opaque 0 url \"\" length 0"),
     ("da", "null SecurityError SecurityError"), ("df", "null SecurityError SecurityError"), ("dv", "null SecurityError SecurityError"),
     ("db", "error"), ("dd", "error"), ("de", "error"), ("dx", "error"), ("dl", "imported"),
@@ -510,11 +539,24 @@ fn resource(url: &str) -> Option<(&'static str, &'static str, Vec<u8>)> {
 
 /// The main process, answering as unbound-electron's: a page's request of its own origin whole (`basic`), another's that
 /// asks CORS refused but for `cors.test`, one that asks nothing opaque, its bytes given for what is decoded here alone (an
-/// img's, a film's: `destination`); a file the page names (a script, a sheet, a picture of the page) by its path.
+/// img's, a film's: `destination`); a file the page names (a script, a sheet, a picture of the page) by its path, one
+/// asked with CORS (`cors`) from `cors.test` alone; an iframe's document by its file, for a frame of its own. What it
+/// refuses besides (orb.cjs: another site's JSON and HTML named as a script, a picture, a film) is given here: the page is
+/// told no more of it.
 fn main_process(mut main: UnixStream, dir: PathBuf, asked: Arc<Mutex<BTreeSet<String>>>) {
     std::thread::spawn(move || {
         assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
         write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+        let kept = |url: &str, cors: &str, bytes: &[u8]| {
+            let file = match url.strip_prefix("https://page.test/") {
+                Some(own) => dir.join(own),
+                None => dir.with_extension("others").join(cors).join(url.replacen("https://", "", 1)),
+            };
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, bytes).unwrap();
+            file
+        };
+        let mut frames = 0;
         while let Ok(Some((kind, body))) = read_frame(&mut main) {
             if kind != REQUEST || body.len() < 8 {
                 continue;
@@ -534,14 +576,21 @@ fn main_process(mut main: UnixStream, dir: PathBuf, asked: Arc<Mutex<BTreeSet<St
             let how = if text.contains(r#""t":"protocol-fetch""#) { format!("fetch {} {}", field("mode"), field("destination")) } else { field("t") };
             asked.lock().unwrap().insert(format!("{name} {}", how.trim()));
             if text.contains(r#""t":"protocol""#) {
+                let cors = field("module");
+                if !cors.is_empty() && url.starts_with("https://other.test/") {
+                    reply("{}");
+                    continue;
+                }
                 // (Kept where the mirror of its site has it, protocol.cjs's `spool`: a redirect's at the site it ended at.)
-                let file = match url.strip_prefix("https://page.test/") {
-                    Some(own) => dir.join(own),
-                    None => dir.with_extension("others").join(url.replacen("https://", "", 1)),
-                };
-                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-                std::fs::write(&file, &bytes).unwrap();
-                reply(&format!(r#"{{"path":{:?}}}"#, plain(&file)));
+                reply(&format!(r#"{{"path":{:?}}}"#, plain(&kept(&url, &cors, &bytes))));
+                continue;
+            }
+            // (An iframe's document, its own frame's: another site's too, which the page around it is never to have.)
+            if text.contains(r#""t":"frame-load""#) {
+                frames += 1;
+                let (file, site) = (kept(&url, "", &bytes), url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/"));
+                let root = if url.starts_with("https://page.test/") { dir.clone() } else { dir.with_extension("others").join(&site["https://".len()..]) };
+                reply(&format!(r#"{{"frame":{frames},"url":"{url}","file":{:?},"root":{:?},"base":"{site}","status":200}}"#, plain(&file), plain(&root)));
                 continue;
             }
             if !text.contains(r#""t":"protocol-fetch""#) {
@@ -651,12 +700,12 @@ fn another_sites_answers_reach_no_built_in_of_the_page() {
         let watched = ["own fetch [", "cors fetch [", "own worker ["].iter().any(|w| line.starts_with(w));
         assert!(!watched || !line.ends_with("seen by nothing"), "the page's own is seen: {line}");
     }
-    // (Printed only: what another site's script throws, which a browser tells as "Script error.".)
-    let other: Vec<&String> = other.into_iter().filter(|l| !["script text [", "script that throws ["].iter().any(|w| l.starts_with(w))).collect();
     let taken: Vec<&&String> = other.iter().filter(|l| ["QZ7", "drawn 201,99,37"].iter().any(|w| l.contains(w)) || (SENT.iter().chain(LIED).any(|k| l.starts_with(k.1)) && l.contains("]: -;"))).collect();
     let leaked: Vec<&&String> = other.iter().filter(|l| !l.ends_with("seen by nothing")).collect();
     assert!(taken.is_empty(), "{} of another site's answers were given to the page:\n{taken:#?}\nand seen by it:\n{leaked:#?}", taken.len());
     assert!(leaked.is_empty(), "{} of another site's answers were seen by the page:\n{leaked:#?}", leaked.len());
+    let json = lines.iter().find(|l| l.starts_with("script json [")).unwrap();
+    assert!(json.contains("]: load Script error.||0|0|null;"), "{json}");
     for &(id, told) in TOLD {
         let what = all().find(|k| k.0 == id).unwrap().1;
         let line = lines.iter().find(|l| l.starts_with(&format!("{what} ["))).unwrap();

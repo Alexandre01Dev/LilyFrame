@@ -10,6 +10,7 @@ const path = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
 const { ensureBundle, mainExecutable, bundleIdentifier, inBundle, startedFrom } = require('../lib/app-bundle.cjs');
 const { forkOptions } = require('../lib/js-flags.cjs');
+const { noLinks } = require('./helpers.cjs');
 
 const LAUNCHER = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
 
@@ -24,7 +25,7 @@ function app(dir, pkg) {
   return folder;
 }
 
-test('the bundle: a link to this Node in Contents/MacOS, an Info.plist naming the app, an identifier not the app’s own', () => {
+test('the bundle: a link to this Node in Contents/MacOS, an Info.plist naming the app, an identifier not the app’s own', { skip: noLinks }, () => {
   const dir = tempDir('unbound-bundle-');
   try {
     const folder = path.join(dir, 'bundles');
@@ -71,7 +72,7 @@ test('the identifier is made of CFBundleIdentifier’s alphabet; no bundle off m
     assert.equal(mainExecutable({ appPath, platform: 'darwin', env: { UNBOUND_ELECTRON_APP_BUNDLE: '0' }, folder }), null);
     assert.equal(mainExecutable({ appPath, platform: 'darwin', node: '/Applications/X.app/Contents/MacOS/X', env: {}, folder }), null);
     assert.equal(fs.existsSync(folder), false);
-    assert.equal(mainExecutable({ appPath, platform: 'darwin', env: {}, folder }), path.join(folder, 'unbound-electron.a.app', 'Contents', 'MacOS', 'a'));
+    if (!noLinks) assert.equal(mainExecutable({ appPath, platform: 'darwin', env: {}, folder }), path.join(folder, 'unbound-electron.a.app', 'Contents', 'MacOS', 'a'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -100,7 +101,7 @@ test('macOS: the main process is started again from its bundle, the app sees its
   }
 });
 
-test('what a process started from a bundle forks starts from it too: a utility process, a fork of its Node; nothing else', () => {
+test('what a process started from a bundle forks starts from it too: a utility process, a fork of its Node; nothing else', { skip: noLinks }, () => {
   const dir = tempDir('unbound-bundle-from-');
   try {
     const exe = ensureBundle({ appPath: app(dir, { name: 'from' }), folder: path.join(dir, 'bundles') }).executable;

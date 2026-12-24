@@ -31,19 +31,22 @@ pub(super) struct Scoped {
 }
 
 /// The selectors of a scope's start or end; None when they are invalid.
-fn list(text: &str) -> Option<SelectorList> {
+fn list(text: &str, any_case: bool) -> Option<SelectorList> {
     let mut list = selector::parse(text, false).ok()?;
     // (A pseudo-element is no element: it is no root, nor a limit.)
     list.selectors.retain(|s| s.pseudo_element().is_none());
+    if any_case {
+        list.selectors.iter_mut().for_each(selector::lower_names);
+    }
     Some(list)
 }
 
 impl Scope {
     /// The @scope rule with this prelude in `outer`, in a style sheet of `owner`; None when it is invalid.
-    pub(super) fn new(prelude: &str, owner: Option<ElementId>, outer: Option<Rc<Scope>>) -> Option<Scope> {
+    pub(super) fn new(prelude: &str, any_case: bool, owner: Option<ElementId>, outer: Option<Rc<Scope>>) -> Option<Scope> {
         use std::hash::{Hash, Hasher};
         let (start, end) = css_parser::scope_prelude(prelude)?;
-        let (start, end) = (start.map(|s| list(s).ok_or(())).transpose().ok()?, end.map(|e| list(e).ok_or(())).transpose().ok()?);
+        let (start, end) = (start.map(|s| list(s, any_case).ok_or(())).transpose().ok()?, end.map(|e| list(e, any_case).ok_or(())).transpose().ok()?);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (prelude, start.is_none().then_some(owner), outer.as_ref().map(|o| o.hash)).hash(&mut h);
         let mut lists: Vec<&SelectorList> = start.iter().chain(&end).collect();

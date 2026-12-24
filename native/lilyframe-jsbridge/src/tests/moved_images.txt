@@ -1,0 +1,13 @@
+made_in_a_frame_then_given_its_address: moved: true 0x0 none page | asked: false 0x0 on its way page | i loaded | later: true 2x2 good page | i loaded | again: true 3x2 other page | without: true 0x0 none page
+loaded_in_a_frame_then_moved: i loaded | there: true 2x2 good not the page | i loaded | moved: true 2x2 good page | i loaded | back: true 2x2 good not the page
+adopted_from_a_frame_out_of_the_tree: i loaded | adopted then asked: true 2x2 good page | j loaded | made there: true 2x2 good not the page | j loaded | adopted: true 2x2 good page
+made_in_the_page_moved_to_a_frame: i loaded | in the frame: true 2x2 good not the page | j loaded | asked, then moved: true 2x2 good not the page
+from_a_frame_to_another: i loaded | in the other: true 2x2 good not the page | i loaded | in the page: true 2x2 good page
+its_frame_gone: i loaded | asked after: true 2x2 good page | in a removed frame: true 0x0 none not the page
+by_the_other_windows_methods: i loaded | set by the frame: true 2x2 good page | j loaded | set by the page: true 2x2 good not the page | k loaded | written there, moved: true 2x2 good page
+decoded: decoded
+against_its_documents_base: there: framed/a.png | moved: page/a.png
+out_of_a_template: a loaded | adoptNode: true 2x2 good page | inside: true 0x0 none not the page | b loaded | appendChild: true 2x2 good page | c loaded | importNode: true 2x2 good page | cloned, inert: true 0x0 none not the page | d loaded | and put in: true 2x2 good page | e loaded | its contents put in: true 2x2 good page
+out_of_a_template_then_given_its_address: a loaded | adoptNode: true 2x2 good page | b loaded | appendChild: true 2x2 good page | given inside: true 0x0 none not the page | c loaded | then out: true 2x2 good page | d loaded | its parent adopted: true 2x2 good page
+out_of_a_document_without_a_window: parsed there: true 0x0 none not the page | parsed loaded | parsed appendChild: true 2x2 good page | parsed 2 loaded | parsed adoptNode: true 2x2 good page | made there: true 0x0 none not the page | made loaded | made appendChild: true 2x2 good page | made 2 loaded | made adoptNode: true 2x2 good page
+into_a_template: i loaded | in the page: true 2x2 good page | put in: true 0x0 none not the page | later: true 0x0 none not the page | given another: true 0x0 none not the page | i loaded | out: true 3x2 other page | on its way, put in: true 0x0 none not the page

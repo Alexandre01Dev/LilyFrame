@@ -59,7 +59,6 @@ const OWN: &[(&[&str], &str)] = &[
     (&["scroll-snap-align"], "none"),
     (&["scroll-snap-stop"], "normal"),
     (&["overflow-anchor"], "auto"),
-    (&["scrollbar-gutter"], "auto"),
     (&["background-blend-mode"], "normal"),
     (&["view-transition-name"], "none"),
     (&["shape-outside"], "none"),
@@ -287,7 +286,7 @@ impl Compilation {
             None => {
                 let at = own.iter().position(|d| !d.source.starts_with("the browser's defaults")).unwrap_or(own.len());
                 let mut ordered: Vec<Rc<Declaration>> = own.iter().map(|d| d.declaration.clone()).collect();
-                let hints = self.hints(element);
+                let hints = own.hinted(self.hints(element));
                 ordered.splice(at..at, hints.into_iter().map(Rc::new));
                 ordered
             }
@@ -413,6 +412,11 @@ impl Compilation {
             _ => "normal",
         }.into());
         put!("scrollbar-width", c.scrollbar_keyword.to_string());
+        put!("scrollbar-gutter", match c.scrollbar_gutter {
+            0 => "auto",
+            lot48::OVERFLOW_GUTTER_STABLE => "stable",
+            _ => "stable both-edges",
+        }.into());
 
         // Colours, backgrounds, borders.
         put!("color", css_color(c.color));
@@ -454,7 +458,7 @@ impl Compilation {
             (c.border_bottom, &c.border_style_bottom, c.border_color_bottom, ["border-bottom-width", "border-bottom-style", "border-bottom-color"]),
             (c.border_left, &c.border_style_left, c.border_color_left, ["border-left-width", "border-left-style", "border-left-color"]),
         ] {
-            put!(width_name, px(if matches!(style.as_str(), "none" | "hidden") { 0.0 } else { width }));
+            put!(width_name, px(if matches!(style.as_str(), "none" | "hidden") { 0.0 } else { super::build::line_width(width) }));
             put!(style_name, style.to_string());
             put!(color_name, color(rgba));
         }
@@ -470,9 +474,9 @@ impl Compilation {
             });
         }
         put!("outline-style", c.outline_style.to_string());
-        put!("outline-width", px(c.outline_width));
+        put!("outline-width", px(super::build::line_width(c.outline_width)));
         put!("outline-color", color(c.outline_color));
-        put!("outline-offset", px(c.outline_offset));
+        put!("outline-offset", px(super::build::line_offset(c.outline_offset)));
         put!("box-shadow", shadows(c.box_shadows.as_deref(), c.color, true));
         put!("object-fit", c.object_fit.to_string());
         put!("object-position", place(&c.object_position));
@@ -524,6 +528,7 @@ impl Compilation {
         put!("text-align-last", other("text-align-last", "auto"));
         put!("text-justify", other("text-justify", "auto"));
         put!("text-autospace", other("text-autospace", "no-autospace"));
+        put!("text-fit", other("text-fit", "none"));
         put!("text-indent", tidy(&other("text-indent", "0px"), c.color));
         put!("text-transform", other("text-transform", "none"));
         put!("text-decoration-line", {
@@ -684,7 +689,12 @@ impl Compilation {
         put!("column-width", if c.column_width == 0.0 { "auto".into() } else { px(c.column_width) });
         put!("table-layout", if UiTableLayout(s.table_layout.0 & 0xff) == UiTableLayout::Fixed { "fixed" } else { "auto" }.into());
         put!("border-collapse", if c.border_collapse { "collapse" } else { "separate" }.into());
-        put!("border-spacing", pair(px(c.border_spacing_x), px(c.border_spacing_y)));
+        // (In 64ths of the screen's pixels, as it is used: Edge 159 says 0.390625px for 0.4px.)
+        let unit = |v: f64| {
+            let screen = lilyframe_truetype::screen_scale();
+            f64::from(((v * screen) as f32 * 64.0).trunc()) / 64.0 / screen
+        };
+        put!("border-spacing", pair(px(unit(c.border_spacing_x)), px(unit(c.border_spacing_y))));
         put!("caption-side", if c.caption_bottom { "bottom" } else { "top" }.into());
 
         // Transforms, transitions, animations.
@@ -1303,10 +1313,11 @@ fn as_computed(property: &str, value: String, color: u32) -> String {
     }
     let degrees = |w: &str| crate::registered::angle(w).filter(|_| w != "0").map(|a| format!("{}deg", css_number(a)));
     match property {
-        "clip" | "clip-path" | "shape-outside" | "perspective" | "overflow-clip-margin" | "-webkit-text-stroke-width" | "column-rule-width"
+        "clip" | "clip-path" | "shape-outside" | "perspective" | "overflow-clip-margin" | "-webkit-text-stroke-width"
         | "grid-template-columns" | "grid-template-rows" | "grid-auto-columns" | "grid-auto-rows" => {
             each(&value, &|w| (w == "0").then(|| "0px".into()))
         }
+        "column-rule-width" => each(&value, &|w| crate::values::border_width(w).map(|v| px(super::build::line_width(v)))),
         name if name.starts_with("scroll-margin") || name.starts_with("scroll-padding") => each(&value, &|w| (w == "0").then(|| "0px".into())),
         "stroke-width" | "stroke-dashoffset" | "stroke-dasharray" => each(&value, &|w| number(w).map(px)),
         "rotate" => each(&value, &degrees),

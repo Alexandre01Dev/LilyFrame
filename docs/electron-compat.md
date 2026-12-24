@@ -871,6 +871,31 @@ main process is the page's network, as Chromium's network service is a renderer'
 - **Its navigations are the main process's**: the page going to another address of the web (`location.href`, a link,
   `location.reload()`) needs no gesture there, emits `will-navigate` (preventable) and loads the new page as
   `loadURL` does, the window's FrogLight started again on it.
+- **A page that is left has its last events**, in Chromium 152's order
+  ([measured](browser-tests.md#the-last-events-of-a-page)): `beforeunload` when it is asked to
+  go, before the next page is asked for and, when a script of its own leaves, before that script goes on; then, as it
+  ends, `pagehide` (`persisted` false), `visibilitychange` (`hidden`, unless it already was) and `unload`, each once, a
+  document's before its iframes' (the HTML standard's text says the innermost first). So for a link, `loadURL`, a reload,
+  and a window or a view that is closed, between `close` and `closed`; `destroy()` runs none, as in Electron.
+  - Their scripts have 500 ms together, the page's iframes included; a handler still running then is stopped. A process
+    that has not come through them after a second is ended without. The next page is being loaded meanwhile.
+  - A window that closes leaves the screen first, and a view whose page has its own process leaves its window: only
+    that process goes on, seen by nobody. A view's page that its window draws itself (`UNBOUND_ELECTRON_VIEWS=inprocess`,
+    or no process of its own to be had) has them on that window's thread: a handler that works for long holds the whole
+    window for as long, 500 ms at most.
+  - Nothing of the page runs after them but the promises they settle: no timer, no frame, no message.
+  - A page that listens to none of them is ended at once: its bridge tells the main process of the first listener
+    (`last-events`), and nothing is asked of a page that has none.
+- **A beacon and a `fetch` with `keepalive` outlive their page** (`navigator.sendBeacon`, `{ keepalive: true }`):
+  asked while it is left, they are sent, in its name and not in that of the page its window shows by then. Its origin,
+  its address and its Referrer-Policy make their `Origin` and `Referer`, its session has their cookies (`SameSite` as
+  from that page), CORS is as for any request of it. The bounds are Chromium 152's, measured:
+  - 64 KiB of bodies under way for each document, both kinds together (a beacon answers `false` past it, a `fetch`
+    fails), and 256 requests for a page, its iframes included;
+  - they are heard until the page has ended, then waited for 30 seconds; nobody reads their answers.
+  - `webRequest` listeners see them with `details.frame` null once the page is left.
+
+  Any other request of a page that was left is refused.
 - **Its iframes are subframes, as Electron has them** (`lib/electron/windows.cjs`; Electron's
   `electron_api_web_frame_main.cc`). The page asks the main process for an iframe's document (`frame-load`). The main
   process makes the frame: `frame-created`, a `WebFrameMain` with its url, origin, name, parent, top, routing id,
@@ -882,7 +907,11 @@ main process is the page's network, as Chromium's network service is a renderer'
   fetches and cookies are asked as that frame's: its own address is their initiator, and it gets its own origin's
   cookies. It stays that frame when its page is compiled again, and in the sandbox it was in: until 2026-12-23 the page
   compiled again asked as the window's own page, its cookies included (`test/frame-again.test.cjs`, and in the host
-  `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`).
+  `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`). `View::replace_page` names each field of the view it
+  replaces, so that one added later does not compile until it is said whether it goes on; what else it had left out: the
+  cap on MathML's glyphs a page shares with its iframes, the user's grant for their Froglet logic, the films pressed to
+  play, where an iframe is in the pages around it until its next turn, and the iframes gone in the same call of a script,
+  whose worlds V8 ended the process for (`a_page_compiled_again_keeps_its_grants_its_caps_and_its_place`).
   The jar stays one per profile, scoped by host and path (RFC 6265, as Chromium), never by port. A subframe
   has no preload, as in Electron without `nodeIntegrationInSubFrames`, and `executeJavaScript` in it is refused.
   The page navigating, or the iframe going, detaches it.
@@ -1140,10 +1169,11 @@ its assets are streams, and an API proxy answers `POST`s. unbound-electron serve
   `Cache-Control` (`lilyframe-compiler`'s `keep.rs`; what it does not say counts as `no-store`). So a script sent
   `no-store` leaves nothing there, nor an inline one, whatever their page's own answer. A font given as a `data:` URL is
   kept as the file that holds it is, a sheet or the document; one a script writes in the page is not.
-  Each entry is one site's (its scheme and registrable domain, `cacheSite`; an iframe's its own site's in its page's), as
-  the HTTP cache's: a page cannot tell, by how fast a script compiles or a font shows, what another site loaded. The price
-  is a copy of a shared library a site. The other libraries (`unbound-cef`, `unbound-webview2`, `unbound-tauri`) have no
-  list of the public suffixes: there a site is a whole host. What is made of the machine's own fonts is every page's.
+  Each entry is one site's (its scheme and registrable domain, `cacheSite`; an iframe's its own site's in its page's),
+  as the HTTP cache's: a page cannot tell, by how fast a script compiles or a font shows, what another site loaded. The
+  price is a copy of a shared library a site ([browser-benchmarks.md](browser-benchmarks.md), "What each site's own
+  files cost"). The other libraries (`unbound-cef`, `unbound-webview2`, `unbound-tauri`) have no list of the public
+  suffixes: there a site is a whole host. What is made of the machine's own fonts is every page's.
   A session that keeps nothing (in memory, `setHttpCache(null)` or `setRestFiles(false)`) neither writes nor reads them: its
   pages compile their scripts at each visit, read the big ones from a file without a name, and have their fonts decoded in
   the page's own folder.
@@ -1369,6 +1399,11 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 - **A navigation restarts the window's FrogLight.** A second `loadURL` or a `reload` starts a new process for the
   same window. In-page navigation is routed to the main process (`will-navigate`) only for a page from the web going to
   another address of the web; `window.open` is not, and `setWindowOpenHandler` decides nothing because nothing asks it.
+- **`beforeunload` cannot keep the user in a page.** The event runs, and what it answers (`preventDefault()`,
+  `returnValue`) is not obeyed: no question can be shown yet, and a page obeyed without one would hold its window.
+  `will-prevent-unload` is not emitted. An iframe taken out of a page that stays, or sent elsewhere in it, has no
+  last events, and one in a world of its own does not hear `visibilitychange` when its window is hidden.
+- **`console-message` is not emitted for a page**: what it writes on its console stays in its window's process.
 - **No back and forward list.** `navigationHistory` has Electron's methods over one entry, the page loaded now
   (Chromium's initial entry before any): `canGoBack` and `canGoForward` are false, `goBack`, `goForward`, `goToIndex`
   and `goToOffset` do nothing, `removeEntryAtIndex` never removes the active entry (as Chromium's), and `restore` loads

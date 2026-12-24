@@ -449,3 +449,38 @@ fn an_iframes_world_reaches_another_iframe_of_the_page() {
     let sent = asked(&w, "frame.side");
     assert!(sent.len() == 1 && sent[0].starts_with("5\n*\n"), "{sent:?}");
 }
+
+/// The page of an iframe's iframe: `top` is the page two out, not the one around, and is posted to by the way to it
+/// (`frame.far`); what comes from there has it as its source. The page two out answers by the way back, and the page between
+/// them hears nothing.
+#[test]
+fn an_iframes_iframe_and_the_top_page_reach_each_other() {
+    let w = World::new();
+    w.call("__lily_load", &FRAME.replace("\"frame\":true", "\"frame\":true,\"ancestors\":[\"null\",\"https://top.example\"]"));
+    w.call("__lily_run", "");
+    let around = "[top !== window, top !== parent, parent.parent === top, top.parent === top, top.top === top, parent.top === top, top.window === top].join()";
+    assert_eq!(w.eval(around), "true,true,true,true,true,true,true");
+    // The iframes of the top page: the one this page is in is `parent`; another is a window of its own.
+    assert_eq!(w.eval("[top.length, top[0] === parent, top.frames.ad === top[1], top[1] !== parent, top[1].parent === top, 'none' in parent].join()"), "2,true,true,true,true,false");
+    w.eval("top.postMessage({ n: 1 }, 'https://top.example')");
+    w.eval("top[1].postMessage(2, '*')");
+    let sent = asked(&w, "frame.far");
+    assert!(sent.len() == 2 && sent[0].starts_with("2\n\nhttps://top.example\n") && sent[1].starts_with("2\n9\n*\n"), "{sent:?}");
+    assert!(asked(&w, "frame.up").is_empty());
+
+    let page = World::new();
+    page.call("__lily_load", TOP);
+    page.call("__lily_run", "");
+    page.eval("var heard = [], f = document.getElementById('f'); addEventListener('message', (e) => { heard.push([e.data.n, e.origin, e.source === f.contentWindow, e.source.parent === f.contentWindow, e.source.top === window].join()); source = e.source; e.source.postMessage('back', e.origin); }); var source");
+    let message = sent[0].splitn(4, '\n').nth(3).unwrap();
+    page.call("__lily_far_message", &format!("0\n5,6\n4\nhttps://widget.example\n{message}"));
+    assert_eq!(page.eval("heard.join('|')"), "1,https://widget.example,false,true,true");
+    page.call("__lily_far_message", &format!("0\n5,6\n4\nhttps://widget.example\n{message}"));
+    assert_eq!(page.eval("var last = source; heard.length = 0; String(last === source)"), "true");
+    let back = asked(&page, "frame.far");
+    assert!(back.len() == 2 && back[0].starts_with("0\n5,6\nhttps://widget.example\n"), "{back:?}");
+
+    w.eval("addEventListener('message', (e) => { heard = [e.data, e.origin, e.source === top].join(); }); var heard");
+    w.call("__lily_far_message", &format!("2\n\n\nhttps://top.example\n{}", back[0].splitn(4, '\n').nth(3).unwrap()));
+    assert_eq!(w.eval("heard"), "back,https://top.example,true");
+}

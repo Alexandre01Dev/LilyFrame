@@ -43,14 +43,16 @@ fn parsed_depth(html: &str) -> usize {
 
 #[test]
 fn the_parser_nests_no_deeper_than_chromium() {
-    // Chromium's tree: html 1, body 2, then the divs, the 514th deep at most; those after it beside it.
+    // Chromium's tree: html 1, body 2, then the divs, down to the 513th; those after it beside it (Chromium 152's own dump
+    // of 510, 511, 512 and 513 divs, and of 1000 without a body tag: 512 deep, then 513 for all the others).
     let page = |n: usize| format!("<!DOCTYPE html><body>{}x{}", "<div>".repeat(n), "</div>".repeat(n));
     assert_eq!(parsed_depth(&page(100)), 102);
-    assert_eq!(parsed_depth(&page(512)), 514);
-    assert_eq!(parsed_depth(&page(513)), 514);
-    assert_eq!(parsed_depth(&page(100_000)), 514);
+    assert_eq!(parsed_depth(&page(510)), 512);
+    assert_eq!(parsed_depth(&page(511)), 513);
+    assert_eq!(parsed_depth(&page(512)), 513);
+    assert_eq!(parsed_depth(&page(100_000)), 513);
     // An implied html and body counted as Chromium has them.
-    assert_eq!(parsed_depth(&format!("{}x", "<div>".repeat(1000))), 514);
+    assert_eq!(parsed_depth(&format!("{}x", "<div>".repeat(1000))), 513);
     // The elements past the depth keep their order, beside the deepest one.
     let dom = lilyframe_compiler::html::parse(&format!("<!DOCTYPE html><body>{}<i>a</i><b>b</b>", "<div>".repeat(600)), false);
     let (i, b) = (find(&dom, "i").unwrap(), find(&dom, "b").unwrap());
@@ -171,11 +173,11 @@ fn each_bound_holds_just_under_it_and_stops_just_over_it() {
         assert!(red(max - 1));
         assert!(!red(max));
     });
-    // The parser: 511 and 512 nested divs as written, one more beside the deepest.
+    // The parser: 510 and 511 nested divs as written, one more beside the deepest.
     let page = |n: usize| format!("<!DOCTYPE html><body>{}x", "<div>".repeat(n));
+    assert_eq!(parsed_depth(&page(510)), 512);
     assert_eq!(parsed_depth(&page(511)), 513);
-    assert_eq!(parsed_depth(&page(512)), 514);
-    assert_eq!(parsed_depth(&page(513)), 514);
+    assert_eq!(parsed_depth(&page(512)), 513);
     // The build: an element 1,024 below the root is compiled, one 1,025 below is not.
     let too_deep = |below_top: usize| {
         let mut dom = lilyframe_compiler::html::parse("<!DOCTYPE html><body><div></div>", false);

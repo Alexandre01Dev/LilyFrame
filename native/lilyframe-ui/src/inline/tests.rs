@@ -38,6 +38,7 @@ const STYLE: TextStyle = TextStyle {
     kerning: crate::text::FontKerning::Auto,
     wrap: crate::text::TextWrap::NORMAL,
     bidi: crate::text::UnicodeBidi::Normal,
+    fit: crate::text::TextFit::NONE,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
     align_last: crate::text::TextAlignLast::Auto,
@@ -71,28 +72,40 @@ enum Node {
 
 struct Tree {
     nodes: Vec<(Node, Option<u32>)>,
+    /// Each node's first and last child and its next sibling, found without a walk: a test counts reads over a long run.
+    links: Vec<[Option<u32>; 3]>,
     aligns: Vec<VerticalAlign>,
     /// Inline boxes given the test font as their own.
     fonts: Vec<bool>,
     /// Every box takes nothing of its font on a line without a text of its own (`TextStyle::hollow`).
     hollow: bool,
+    /// How many times a node of it was looked at: its item, or the way to another.
+    read: std::cell::Cell<usize>,
 }
 
 impl Tree {
     fn new() -> Tree {
         Tree {
             nodes: vec![(Node::Container, None)],
+            links: vec![[None; 3]],
             aligns: vec![VerticalAlign::Baseline],
             fonts: vec![false],
             hollow: false,
+            read: std::cell::Cell::new(0),
         }
     }
 
     fn add(&mut self, parent: u32, node: Node) -> u32 {
         self.nodes.push((node, Some(parent)));
+        self.links.push([None; 3]);
         self.aligns.push(VerticalAlign::Baseline);
         self.fonts.push(false);
-        (self.nodes.len() - 1) as u32
+        let node = (self.nodes.len() - 1) as u32;
+        match self.links[parent as usize][1].replace(node) {
+            Some(before) => self.links[before as usize][2] = Some(node),
+            None => self.links[parent as usize][0] = Some(node),
+        }
+        node
     }
 
     fn aligned(&mut self, parent: u32, node: Node, align: VerticalAlign) -> u32 {
@@ -102,13 +115,13 @@ impl Tree {
     }
 
     fn children(&self, node: u32) -> impl Iterator<Item = u32> + '_ {
-        (0..self.nodes.len() as u32)
-            .filter(move |&child| self.nodes[child as usize].1 == Some(node))
+        std::iter::successors(self.links[node as usize][0], move |&child| self.links[child as usize][2])
     }
 }
 
 impl Source for Tree {
     fn item(&self, node: u32) -> Item<'_> {
+        self.read.set(self.read.get() + 1);
         match &self.nodes[node as usize].0 {
             Node::Text(text, style) => Item::Text {
                 font: font(),
@@ -164,15 +177,17 @@ impl Source for Tree {
     }
 
     fn first_child(&self, node: u32) -> Option<u32> {
+        self.read.set(self.read.get() + 1);
         self.children(node).next()
     }
 
     fn next_sibling(&self, node: u32) -> Option<u32> {
-        let parent = self.nodes[node as usize].1?;
-        self.children(parent).find(|&sibling| sibling > node)
+        self.read.set(self.read.get() + 1);
+        self.links[node as usize][2]
     }
 
     fn parent(&self, node: u32) -> Option<u32> {
+        self.read.set(self.read.get() + 1);
         self.nodes[node as usize].1
     }
 
@@ -206,6 +221,7 @@ fn lay_out_in(tree: &Tree, width: f64, em: Em) -> (Lines, Collect) {
             container: 0,
             first: tree.first_child(0).unwrap(),
             end: None,
+            fit: 1.0,
         },
         width,
         shape: None,
@@ -218,6 +234,7 @@ fn lay_out_in(tree: &Tree, width: f64, em: Em) -> (Lines, Collect) {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     let mut collect = Collect::default();
     let lines = breaker.lay_out(&mut collect);
@@ -265,6 +282,7 @@ fn lay_out(
             container: 0,
             first: tree.first_child(0).unwrap(),
             end: None,
+            fit: 1.0,
         },
         width,
         shape: None,
@@ -277,6 +295,7 @@ fn lay_out(
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     let mut collect = Collect::default();
     let lines = breaker.lay_out(&mut collect);
@@ -300,7 +319,7 @@ fn line_clamp_preserves_inline_boxes_and_icons() {
     tree.add(0, Node::Text("ef", STYLE));
     let breaker = Breaker {
         source: &tree,
-        run: Run { container: 0, first, end: None },
+        run: Run { container: 0, first, end: None, fit: 1.0 },
         width: 120.0,
         shape: None,
         strut: None,
@@ -312,6 +331,7 @@ fn line_clamp_preserves_inline_boxes_and_icons() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     for rtl in [false, true] {
         let breaker = Breaker { rtl, ..breaker };
@@ -388,6 +408,7 @@ fn words_of_runs_that_touch_are_one_word() {
             container: 0,
             first: un,
             end: None,
+            fit: 1.0,
         },
         width: 50.0,
         shape: None,
@@ -400,6 +421,7 @@ fn words_of_runs_that_touch_are_one_word() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     assert_eq!(breaker.widest_segment(), 96.0);
 }
@@ -435,6 +457,7 @@ fn cjk_text_breaks_between_runs_that_touch() {
             container: 0,
             first,
             end: None,
+            fit: 1.0,
         },
         width: 50.0,
         shape: None,
@@ -447,6 +470,7 @@ fn cjk_text_breaks_between_runs_that_touch() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     assert_eq!(breaker.widest_segment(), 16.0);
 }
@@ -759,6 +783,7 @@ fn inline_box_edges_take_room_glued_to_their_content() {
             container: 0,
             first: ab,
             end: None,
+            fit: 1.0,
         },
         width: 0.0,
         shape: None,
@@ -771,6 +796,7 @@ fn inline_box_edges_take_room_glued_to_their_content() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     assert_eq!(breaker.widest_segment(), 44.0);
 }
@@ -809,7 +835,7 @@ fn lines_of_an_old_page_are_as_high_as_what_they_hold() {
         let mut collect = Collect::default();
         let breaker = Breaker {
             source: &tree,
-            run: Run { container: 0, first: tree.first_child(0).unwrap(), end: None },
+            run: Run { container: 0, first: tree.first_child(0).unwrap(), end: None, fit: 1.0 },
             width: 100.0,
             shape: None,
             strut: Some(text::line_metrics(font(), &STYLE)),
@@ -821,6 +847,7 @@ fn lines_of_an_old_page_are_as_high_as_what_they_hold() {
             indent: 0.0,
             rtl: false,
             bidi: Default::default(),
+            fit: crate::text::TextFit::NONE,
         };
         breaker.lay_out(&mut collect).height
     };
@@ -877,6 +904,7 @@ fn end_edges_after_the_breaking_space_end_the_line() {
             container: 0,
             first,
             end: None,
+            fit: 1.0,
         },
         width: 0.0,
         shape: None,
@@ -889,6 +917,7 @@ fn end_edges_after_the_breaking_space_end_the_line() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     // "cd" and the end edge (26), the start edge and "ef" (36), not the edges and "ef" together (46).
     assert_eq!(breaker.widest_segment(), 36.0);
@@ -1256,6 +1285,7 @@ fn text_kerns_across_inline_boxes_that_take_no_room() {
         kerning: crate::text::FontKerning::None,
         wrap: crate::text::TextWrap::NORMAL,
         bidi: crate::text::UnicodeBidi::Normal,
+        fit: crate::text::TextFit::NONE,
         ..STYLE
     };
     for (first, second) in [(UNKERNED, STYLE), (STYLE, UNKERNED), (UNKERNED, UNKERNED)] {
@@ -1342,6 +1372,7 @@ fn text_indent_moves_the_first_line_in_and_word_spacing_widens_spaces() {
             container: 0,
             first: text,
             end: None,
+            fit: 1.0,
         },
         width,
         shape: None,
@@ -1354,6 +1385,7 @@ fn text_indent_moves_the_first_line_in_and_word_spacing_widens_spaces() {
         indent: 10.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     let mut collect = Collect::default();
     let lines = breaker(40.0).lay_out(&mut collect);
@@ -1520,6 +1552,26 @@ fn a_trailing_space_kerns_with_the_next_text_s_first_character() {
     assert_eq!(collect.words[1], word(a, "A", 8.0 - 0.25 + 4.0 - 0.5, 13.0));
 }
 
+/// The white space after a space collapses, and what it would kern with is not looked for: each of the spaces between empty
+/// boxes read on past all the boxes after it. The space that stays kerns with the text after them all.
+#[test]
+fn spaces_between_empty_boxes_do_not_read_on() {
+    let laid = |count: usize| {
+        let mut tree = Tree::new();
+        tree.add(0, Node::Kerned("a "));
+        for _ in 0..count {
+            tree.add(0, Node::Inline);
+            tree.add(0, Node::Kerned(" "));
+        }
+        let last = tree.add(0, Node::Kerned("A"));
+        let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!(collect.words[1], word(last, "A", 8.0 - 0.25 + 4.0 - 0.5, 13.0), "{count}");
+        tree.read.get()
+    };
+    let (few, many) = (laid(1_000), laid(4_000));
+    assert!(many < 5 * few && many < 60 * 4_000, "{few} looks, then {many}");
+}
+
 /// `text-align-last` (CSS Text 3 §6.3) places a run's last line: where `text-align` says, but a justified one at the
 /// start, unless it says otherwise; with `justify` the last line fills the width as the others.
 #[test]
@@ -1532,6 +1584,7 @@ fn the_last_line_goes_where_text_align_last_says() {
                 container: 0,
                 first: tree.first_child(0).unwrap(),
                 end: None,
+                fit: 1.0,
             },
             width: 40.0,
             shape: None,
@@ -1544,6 +1597,7 @@ fn the_last_line_goes_where_text_align_last_says() {
             indent: 0.0,
             rtl: false,
             bidi: Default::default(),
+            fit: crate::text::TextFit::NONE,
         };
         let mut collect = Collect::default();
         breaker.lay_out(&mut collect);
@@ -1597,6 +1651,7 @@ fn a_line_does_not_break_around_an_atomic_inline_in_a_parent_that_does_not_wrap(
             container: 0,
             first: tree.first_child(0).unwrap(),
             end: None,
+            fit: 1.0,
         },
         width: 30.0,
         shape: None,
@@ -1609,6 +1664,7 @@ fn a_line_does_not_break_around_an_atomic_inline_in_a_parent_that_does_not_wrap(
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     assert_eq!(breaker.widest_segment(), 76.0);
     // A span whose text wraps, in the nowrap block: the line breaks between the span's two boxes, not between the
@@ -1663,6 +1719,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
                 container: 0,
                 first: text,
                 end: None,
+                fit: 1.0,
             },
             width: 80.0,
             shape: None,
@@ -1675,6 +1732,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
             indent: 0.0,
             rtl: false,
             bidi: Default::default(),
+            fit: crate::text::TextFit::NONE,
         };
         let mut collect = Collect::default();
         let lines = breaker.lay_out(&mut collect);
@@ -1693,7 +1751,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
     let broken = |wrap_style: WrapStyle, width: f64| {
         let breaker = Breaker {
             source: &tree,
-            run: Run { container: 0, first, end: None },
+            run: Run { container: 0, first, end: None, fit: 1.0 },
             width,
             shape: None,
             strut: None,
@@ -1705,6 +1763,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
             indent: 0.0,
             rtl: false,
             bidi: Default::default(),
+            fit: crate::text::TextFit::NONE,
         };
         let mut collect = Collect::default();
         breaker.lay_out(&mut collect);
@@ -1727,7 +1786,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
     let short = tree.add(0, Node::Text("ab ab", STYLE));
     let breaker = Breaker {
         source: &tree,
-        run: Run { container: 0, first: short, end: None },
+        run: Run { container: 0, first: short, end: None, fit: 1.0 },
         width: 80.0,
         shape: None,
         strut: None,
@@ -1739,6 +1798,7 @@ fn balanced_and_pretty_lines_break_in_a_narrower_width() {
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     };
     assert_eq!(breaker.lay_out(&mut Collect::default()).widest, 36.0);
 }
@@ -1889,7 +1949,7 @@ fn balanced_lines_around_a_word_wider_than_the_line_are_laid_out() {
         let text = tree.add(0, Node::Text("ab ab ab abcdefghijkl ab", STYLE));
         let breaker = Breaker {
             source: &tree,
-            run: Run { container: 0, first: text, end: None },
+            run: Run { container: 0, first: text, end: None, fit: 1.0 },
             width: 60.0,
             shape: None,
             strut: None,
@@ -1901,6 +1961,7 @@ fn balanced_lines_around_a_word_wider_than_the_line_are_laid_out() {
             indent: 0.0,
             rtl: false,
             bidi: Default::default(),
+            fit: crate::text::TextFit::NONE,
         };
         let mut collect = Collect::default();
         let lines = breaker.lay_out(&mut collect);
@@ -1997,7 +2058,7 @@ impl Source for FirstLine<'_> {
 fn first_line_breaker<'a>(source: &'a FirstLine<'a>, width: f64) -> Breaker<'a, FirstLine<'a>> {
     Breaker {
         source,
-        run: Run { container: 0, first: source.tree.first_child(0).unwrap(), end: None },
+        run: Run { container: 0, first: source.tree.first_child(0).unwrap(), end: None, fit: 1.0 },
         width,
         shape: None,
         strut: Some(text::line_metrics(font(), &STYLE)),
@@ -2009,6 +2070,7 @@ fn first_line_breaker<'a>(source: &'a FirstLine<'a>, width: f64) -> Breaker<'a, 
         indent: 0.0,
         rtl: false,
         bidi: Default::default(),
+        fit: crate::text::TextFit::NONE,
     }
 }
 
@@ -2043,12 +2105,15 @@ fn a_first_line_of_its_own_style_ends_where_its_own_words_do() {
     assert_eq!(collect.words.iter().map(|w| w.0).collect::<Vec<_>>(), [first_there, first_there, first_there, second_there]);
     // Its widest piece that does not break: a word of the first line ("aa", 32), wider than those of the next.
     assert_eq!(first_line_breaker(&source, 0.0).widest_segment(), 32.0);
-    // The container's own line box counts on the first line too: 28 above the baseline, where that line's font has 26 above
-    // and 10 below.
-    let mut collect = Collect::default();
-    let own = LineMetrics { height: 30.0, baseline: 28.0 };
-    Breaker { strut: Some(own), ..first_line_breaker(&source, 75.0) }.lay_out(&mut collect);
-    assert_eq!(collect.lines, [(0.0, 38.0, 28.0), (38.0, 33.0, 66.0)]);
+    // The container's own line box is the first line's too when it is higher than that line's own, 36 high with its baseline
+    // at 26 (Chromium 152); the text in it counts as ever.
+    let lines_in = |own: LineMetrics| {
+        let mut collect = Collect::default();
+        Breaker { strut: Some(own), ..first_line_breaker(&source, 75.0) }.lay_out(&mut collect);
+        collect.lines
+    };
+    assert_eq!(lines_in(LineMetrics { height: 30.0, baseline: 28.0 }), [(0.0, 36.0, 26.0), (36.0, 33.0, 64.0)]);
+    assert_eq!(lines_in(LineMetrics { height: 40.0, baseline: 28.0 }), [(0.0, 40.0, 28.0), (40.0, 40.0, 68.0)]);
 }
 
 /// A word the first line cuts goes on in the text itself at the letter it was cut at; a break ends the first line, what is

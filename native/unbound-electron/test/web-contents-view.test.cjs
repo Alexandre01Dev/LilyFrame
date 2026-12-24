@@ -112,6 +112,8 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 
 const FAKE = path.join(__dirname, 'fixtures', 'fake-froglight.cjs');
+/** False where a script may be started as a program; else why not. */
+const noFake = process.platform === 'win32' && 'Windows starts no script as a program, and the stand-in for FrogLight is one';
 
 /**
  * `body` run in a main process whose windows are fake FrogLights, which write what they are told to a log: the body
@@ -172,7 +174,7 @@ const TWO_PAGES = `
   const view = (name) => new WebContentsView({ webPreferences: { preload: path.join(dir, 'preload-' + name + '.js') } });
 `;
 
-test('a view’s corners rounded (setBorderRadius): told with its place, once a change, and no more once square again', async () => {
+test('a view’s corners rounded (setBorderRadius): told with its place, once a change, and no more once square again', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const win = new BrowserWindow({ width: 800, height: 600, show: false });
     const a = view('a');
@@ -198,7 +200,7 @@ test('a view’s corners rounded (setBorderRadius): told with its place, once a 
   assert.deepEqual(out, { square: false, round: { x: 8, y: 8, width: 400, height: 500, radius: 12 }, again: 0, last: false, changed: true });
 });
 
-test('a view turned in depth, faded, moved in a while (setTransform, View.animate): told to its window once, flat again with null', async () => {
+test('a view turned in depth, faded, moved in a while (setTransform, View.animate): told to its window once, flat again with null', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const { View } = require('electron');
     const win = new BrowserWindow({ width: 800, height: 600, show: false });
@@ -232,7 +234,7 @@ test('a view turned in depth, faded, moved in a while (setTransform, View.animat
   });
 });
 
-test('a plain View that shows what a page shows (setMirror): told with the page it is of, no more with null', async () => {
+test('a plain View that shows what a page shows (setMirror): told with the page it is of, no more with null', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const { View } = require('electron');
     const win = new BrowserWindow({ width: 800, height: 600, show: false });
@@ -257,7 +259,7 @@ test('a plain View that shows what a page shows (setMirror): told with the page 
   assert.deepEqual(out, { none: 1, plain: true, light: 0.6, same: true, page: false, after: 1, refused: 'TypeError' });
 });
 
-test('the things of a page, one by one (take): each has a view of its own over the page, turned as it, until given back', async () => {
+test('the things of a page, one by one (take): each has a view of its own over the page, turned as it, until given back', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const win = new BrowserWindow({ width: 800, height: 600, show: false });
     const a = view('a');
@@ -304,7 +306,7 @@ test('the things of a page, one by one (take): each has a view of its own over t
   });
 });
 
-test('two WebContentsViews side by side: each page opened in the window’s FrogLight, laid out, with its own preload and IPC', async () => {
+test('two WebContentsViews side by side: each page opened in the window’s FrogLight, laid out, with its own preload and IPC', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const win = new BrowserWindow({ width: 800, height: 600, show: false });
     const a = view('a');
@@ -365,7 +367,7 @@ test('two WebContentsViews side by side: each page opened in the window’s Frog
   assert.equal(out.focused, out.winId, 'a view’s page focused is its webContents’ focus, not a window of its own');
 });
 
-test('views laid out as the tree paints: nested bounds, clips, hidden parents, removed views; a view loaded before it is in a window moves there', async () => {
+test('views laid out as the tree paints: nested bounds, clips, hidden parents, removed views; a view loaded before it is in a window moves there', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const { View } = require('electron');
     const win = new BrowserWindow({ width: 800, height: 600, show: false });
@@ -423,7 +425,7 @@ test('views laid out as the tree paints: nested bounds, clips, hidden parents, r
   assert.deepEqual(out.drops, [], 'its page stays in the window’s FrogLight, hidden (shown again without a reload)');
 });
 
-test('a window resized lays its views out again: its root view fills it', async () => {
+test('a window resized lays its views out again: its root view fills it', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const win = new BrowserWindow({ width: 800, height: 600, show: false });
     const a = view('a');
@@ -444,7 +446,7 @@ test('a window resized lays its views out again: its root view fills it', async 
   assert.equal(out.rootChanged, 1);
 });
 
-test('two windows loading in the same turn both connect (the link’s server listening before either is started)', async () => {
+test('two windows loading in the same turn both connect (the link’s server listening before either is started)', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const one = new BrowserWindow({ width: 300, height: 200, show: false });
     const two = new BrowserWindow({ width: 300, height: 200, show: false });
@@ -459,7 +461,7 @@ test('two windows loading in the same turn both connect (the link’s server lis
 // A page's navigator.userAgent is its webContents' user agent in Electron (a Chromium renderer takes its frame's at
 // commit): the window is told it in INIT, for its own page and for each view's page, each its own (the one set on it,
 // else its session's).
-test('each page is told its own webContents’ user agent: the one set on it, else its session’s', async () => {
+test('each page is told its own webContents’ user agent: the one set on it, else its session’s', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const { session } = require('electron');
     session.defaultSession.setUserAgent('Session/2.0 (shared)');
@@ -482,7 +484,7 @@ test('each page is told its own webContents’ user agent: the one set on it, el
 // ---- A view's page in a page host of its own, for its contents' whole life, its frames shown by its view's window
 // (macOS: FrogLight's view_out.rs and view_surface.rs) ----
 
-const remoteOnly = process.platform !== 'darwin' && 'page hosts shown by their windows are macOS only';
+const remoteOnly = noFake || process.platform !== 'darwin' && 'page hosts shown by their windows are macOS only';
 
 test('a view’s page runs in a page host of its own for its contents’ whole life: put in a window, moved to another, its window navigating', { skip: remoteOnly }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
@@ -671,7 +673,7 @@ test('webContents.focus() of a view whose page runs in a page host: its window g
   assert.equal(out.hostFocus, false, 'not its page host’s own window, which is never shown');
 });
 
-test('a plain View’s background is laid out with the views’ pages, in the paint order', async () => {
+test('a plain View’s background is laid out with the views’ pages, in the paint order', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const { View } = require('electron');
     const win = new BrowserWindow({ width: 600, height: 400, show: false });
@@ -696,7 +698,7 @@ test('a plain View’s background is laid out with the views’ pages, in the pa
   ], 'the page, then the panel over it; a View with no colour draws nothing');
 });
 
-test('the zoom keys zooming a page zoom the session’s pages of the same origin with it, as Chromium’s per-host zoom', async () => {
+test('the zoom keys zooming a page zoom the session’s pages of the same origin with it, as Chromium’s per-host zoom', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const win = new BrowserWindow({ width: 600, height: 400, show: false });
     const [a, b, c] = [view('a'), view('b'), view('c')];
@@ -709,7 +711,7 @@ test('the zoom keys zooming a page zoom the session’s pages of the same origin
   assert.deepEqual(out.levels, [2, 2, 0], 'the page zoomed, the other of its address with it, not the third');
 });
 
-test('a pinch magnifies a page only once setVisualZoomLevelLimits allows it, as Electron (whose visual zoom is off)', async () => {
+test('a pinch magnifies a page only once setVisualZoomLevelLimits allows it, as Electron (whose visual zoom is off)', { skip: noFake }, async () => {
   const out = await withFakeFrogLight(`${TWO_PAGES}
     const win = new BrowserWindow({ width: 600, height: 400, show: false });
     await win.loadFile(path.join(dir, 'a.html'));

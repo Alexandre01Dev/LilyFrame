@@ -4,7 +4,7 @@
 
 use super::{Declaration, MAX_NESTING, Rule, Stylesheet};
 
-const MAGIC: &[u8] = b"LFCSS\x02";
+const MAGIC: &[u8] = b"LFCSS\x03";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 // Across the entire tree. Charge a list before allocating it, including the siblings of each open block.
 const MAX_ITEMS: usize = 512 * 1024;
@@ -15,6 +15,7 @@ const AT: u8 = 2;
 const FONT_FACE: u8 = 3;
 const COUNTER_STYLE: u8 = 4;
 const PROPERTY: u8 = 5;
+const POSITION_TRY: u8 = 6;
 
 /// Empty bytes mean the sheet exceeds the cache limits. Even a sheet with no rules has a header.
 pub fn encode(sheet: &Stylesheet) -> Vec<u8> {
@@ -89,11 +90,13 @@ impl Writer {
                     self.put(&[FONT_FACE])?;
                     self.declarations(declarations)?;
                 }
-                Rule::CounterStyle { name, descriptors } | Rule::Property { name, descriptors } => {
-                    self.put(&[if matches!(rule, Rule::CounterStyle { .. }) {
-                        COUNTER_STYLE
-                    } else {
-                        PROPERTY
+                Rule::CounterStyle { name, descriptors }
+                | Rule::Property { name, descriptors }
+                | Rule::PositionTry { name, declarations: descriptors } => {
+                    self.put(&[match rule {
+                        Rule::CounterStyle { .. } => COUNTER_STYLE,
+                        Rule::Property { .. } => PROPERTY,
+                        _ => POSITION_TRY,
                     }])?;
                     self.string(name)?;
                     self.declarations(descriptors)?;
@@ -195,6 +198,10 @@ impl Reader<'_> {
                 COUNTER_STYLE => Rule::CounterStyle {
                     name: self.string()?,
                     descriptors: self.declarations()?,
+                },
+                POSITION_TRY => Rule::PositionTry {
+                    name: self.string()?,
+                    declarations: self.declarations()?,
                 },
                 PROPERTY => Rule::Property {
                     name: self.string()?,

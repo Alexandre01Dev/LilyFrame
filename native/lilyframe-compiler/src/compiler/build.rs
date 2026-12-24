@@ -24,15 +24,16 @@ pub(super) fn paints_canvas(rgba: u32, background: Option<&Image>) -> bool {
 }
 
 /// The viewport's overflow, of the element's it comes from (CSS Overflow 3 §3.3): visible on the viewport is auto, clip
-/// is hidden, on each axis (document ABI 48: overflow-y in the word's bits 8 to 11).
-pub(super) fn viewport_overflow(from: UiOverflow) -> UiOverflow {
+/// is hidden, on each axis (document ABI 48: overflow-y in the word's bits 8 to 11). Its `scrollbar-gutter` is `html`'s,
+/// the root element's, never the body's (CSS Overflow 3 §3.3; WPT css-overflow `scrollbar-gutter-propagation-001`).
+pub(super) fn viewport_overflow(from: UiOverflow, html: UiOverflow) -> UiOverflow {
     let viewport = |axis: UiOverflow| match axis {
         UiOverflow::Visible => UiOverflow::Auto,
         UiOverflow::Clip => UiOverflow::Hidden,
         other => other,
     };
     let (x, y) = lot48::overflow_axes(from);
-    lot48::overflow_word(viewport(x), viewport(y))
+    UiOverflow(lot48::overflow_word(viewport(x), viewport(y)).0 | html.0 & (lot48::OVERFLOW_GUTTER_STABLE | lot48::OVERFLOW_GUTTER_BOTH_EDGES))
 }
 
 impl Compilation {
@@ -61,10 +62,10 @@ impl Compilation {
             elements.iter().find(|e| e.node == b).is_none_or(|e| self.body_propagates(elements[0].element, e.element))
         });
         let from = match body {
-            Some(b) if self.tree[html].style.overflow == UiOverflow::Visible => b,
+            Some(b) if lot48::overflow_visible(self.tree[html].style.overflow) => b,
             _ => html,
         };
-        let overflow = viewport_overflow(self.tree[from].style.overflow);
+        let overflow = viewport_overflow(self.tree[from].style.overflow, self.tree[html].style.overflow);
         self.tree[from].style.overflow = UiOverflow::Visible;
         self.moved_to_viewport.insert(from, (true, false));
         // The canvas: the root's background, or the body's when the root's is none (a transparent colour and no image;
@@ -117,6 +118,8 @@ impl Compilation {
                 let lined = open.lined.then_some(open.element_at);
                 for k in 0..open.children_ids.len() {
                     if self.enter_child(&mut open, &mut around, k) {
+                        // (What its texts before this child asked for is its own, not the child's.)
+                        self.note_coming(element);
                         let hidden = open.inside || around.unrendered;
                         let built = self.build(open.children_ids[k], &open.c, false, hidden, elements);
                         self.leave_child(&mut open, &mut around, built);
@@ -137,6 +140,18 @@ impl Compilation {
             *self.lines.get_mut() = None;
         }
         node
+    }
+
+    /// An element built again by itself, not among its parent's children: what a <details> that is not open holds, but its
+    /// summary, is not rendered (`leave_child`).
+    pub(super) fn build_alone(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool) -> NodeId {
+        let closed = |parent: ElementId| self.dom[parent].tag == "details" && !self.dom[parent].has_attr("open");
+        let unrendered = self.dom[element].parent.is_some_and(closed) && self.in_details_content(element);
+        let built = self.build(element, parent, is_root, hidden, &mut Vec::new());
+        if unrendered {
+            self.tree[built].style.display = UiDisplay::None;
+        }
+        built
     }
 
     /// Notes the pictures to come asked since the last call as `element`'s (`Compilation::coming`).
@@ -311,6 +326,19 @@ impl Compilation {
         None
     }
 
+    /// Whether what an element holds is in an inline box: its own (`node`), or the one a `display: contents` element is in,
+    /// through others of that kind (Edge 159, WPT css-display `display-contents-whitespace-inside-inline`: a space alone
+    /// in one between two letters of a span is a space of its line).
+    fn in_inline_box(&self, element: ElementId, node: NodeId) -> bool {
+        let (mut at, mut display) = (element, self.tree[node].style.display);
+        while display == UiDisplay::Contents {
+            let Some(parent) = self.dom[at].parent else { return false };
+            let Some(holder) = self.built.get(&parent) else { return false };
+            (at, display) = (parent, self.tree[self.built_node(holder)].style.display);
+        }
+        display == UiDisplay::Inline
+    }
+
     /// A text child of the element being built (`build`): a run in its lines, or nothing.
     #[inline(never)]
     fn text_child(&mut self, open: &mut Open, k: usize, child: ElementId) {
@@ -418,6 +446,14 @@ impl Compilation {
         } else {
             self.finish(&mut c, parent, is_root, &tag, &mut own, best_effort)
         };
+        match super::finish::holds(&c, Some(element) == self.root_element) {
+            (true, fixed) => {
+                self.holders.insert(element, fixed);
+            }
+            _ => {
+                self.holders.remove(&element);
+            }
+        }
         if c.ruby != 0 && style.display == UiDisplay::Inline {
             self.annotation_line(&mut c);
         }
@@ -584,10 +620,26 @@ impl Compilation {
         // Where a form control finds its baseline in its line (document ABI 45), as Blink's user agent style sets it,
         // beside its `baseline-source`.
         style.baseline_flags.0 |= super::finish::baseline_flags_of(&self.dom, element, &c).0;
+        // A text area's last line is its value's, one while it is empty, not its placeholder's (Chromium 152, WPT css-inline
+        // `baseline-source-last-textarea-001`).
+        if style.baseline_flags.0 & UiBaselineFlags::SourceLast.0 != 0
+            && field.as_ref().is_some_and(|field| field.kind == FieldKind::TextArea && field.shows_placeholder())
+        {
+            style.baseline_flags.0 ^= UiBaselineFlags::SourceLast.0 | UiBaselineFlags::SourceFirst.0;
+        }
         // `position-area`: its insets and self-alignment in the area of its containing block its anchor cuts out.
-        let anchor = super::finish::position_area(&c, &mut style);
+        let tried = self.position_tries(element, &c, parent, &style);
+        let around = if c.anchor.is_some() { self.flow_around(element, c.is_fixed) } else { Default::default() };
+        let mut anchor = super::finish::position_area(&c, around, &mut style);
+        if let Some(anchor) = &mut anchor {
+            super::finish::position_fallbacks(std::rc::Rc::make_mut(anchor), around, &style, tried);
+        }
         if top_layer != 0 {
             super::finish::layered_insets(&mut style, anchor.as_deref());
+        }
+        // (An anchor out of sight hides the boxes anchored to it.)
+        if let Some(anchor) = anchor.as_mut().filter(|anchor| !anchor.names.is_empty() && !c.visible) {
+            std::rc::Rc::make_mut(anchor).visibility |= 4;
         }
         let mut node = Node::new(style);
         node.top_layer = top_layer;
@@ -605,7 +657,12 @@ impl Compilation {
                 // font. Descendant text still selects its own exact optical size.
                 let face = self.options.font_faces.as_ref().and_then(|faces| {
                     let face = self.weighted_face_of(&c);
-                    (!self.options.best_effort || faces.contains(&face)).then_some(face)
+                    let face = self.size_adjusted(&face, &c, &face).unwrap_or(face);
+                    // (A face made of one there is, a weight between two hundreds or a slant: known by the one it is
+                    // made of, as `leaf_face`'s. Without a font its lines had only their inline boxes' metrics: GitLab's
+                    // quote, at 660, had each line 1 px too high.)
+                    let there = |faces: &HashSet<String>| faces.contains(&face) || faces.contains(&crate::var_instance::base_face(&face));
+                    (!self.options.best_effort || there(faces)).then_some(face)
                 });
                 Some(TextStyle { emphasis: self.emphasis_of(&c), ..Self::strut_with_face(&c, face) }.into())
             } else {
@@ -637,7 +694,7 @@ impl Compilation {
             node.filter = if none { None } else { filter_of(&c) };
             // Its lines ellipsized where they pass its content edge: a block container that clips its overflow sideways.
             node.text_overflow = c.text_overflow_ellipsis
-                && node.style.overflow != UiOverflow::Visible
+                && !lot48::overflow_visible(node.style.overflow)
                 && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
             node.clip_path = if none { None } else { c.clip_path.as_deref().or_else(|| c.positioned_clip()).cloned().map(Box::new) };
             node.border_shape = if none { None } else { border_shape_of(&c, &mut node).or_else(|| corner_shape_of(&c, &mut node)) };
@@ -707,7 +764,7 @@ impl Compilation {
         let children_ids = self.dom[element].children.clone();
         let text_of_child = |dom: &crate::html::Dom, ch: ElementId| dom[ch].text.clone().unwrap_or_default();
         // (White space alone in an inline box is a space of the line around it: `a<span> </span>b`.)
-        let kept = preserves || self.tree[node].style.display == UiDisplay::Inline;
+        let kept = preserves || self.in_inline_box(element, node);
         let has_text = children_ids.iter().any(|&ch| {
             self.dom[ch].is_text() && {
                 let t = text_of_child(&self.dom, ch);
@@ -718,10 +775,11 @@ impl Compilation {
         // Text beside elements: runs in the element's lines, or flex items in a flex container.
         let d = self.tree[node].style.display;
         let laid_out = if d == UiDisplay::Contents { parent.style.display } else { d };
+        // (What a <details> holds is in a block of its own: `details_content`.)
         let flows = matches!(
             laid_out,
             UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption | UiDisplay::Contents
-        );
+        ) || tag == "details" && is_container(laid_out);
         // Text in a table, a row or a row group flows in the lines of the anonymous cell around it (CSS 2.1 §17.2.1): its
         // spaces kept at its ends, and white space beside it with it ("Cell 1 <script/> Cell 2" is "Cell 1 Cell 2", as in
         // Edge).
@@ -768,6 +826,8 @@ impl Compilation {
             };
         let lined = !bare && self.styles_first_line(element, self.tree[node].style.display);
         self.first_lines.depth += usize::from(lined);
+        // (Its marker, placed once what it holds is built, shows the counters as they are before that.)
+        let marker_counters = (list_item && !self.counters.is_empty() && self.marker_counts(element)).then(|| self.counters.clone());
         let before = if bare { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
         let after = if bare { None } else { self.generated(element, "after", &c, &mut own, &mut paint) };
         let after_counters = self.pending_after.take();
@@ -823,7 +883,9 @@ impl Compilation {
             let fits = c.field_sizing && !self.tree[node].children.is_empty();
             let rows = list_box_rows(&self.dom, element) as f64;
             let style = &mut self.tree[node].style;
-            let gutter = if lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
+            // (Its scrollbar's room is the core's to add to its intrinsic width, Edge 159, probed; a vertical one's is in the
+            // height written for it.)
+            let gutter = if is_turned(style) && lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
             intrinsic_size(style, if contained.has(UiContain::InlineSize) { 0.0 } else { width } + gutter, (!fits).then_some(rows * row));
             return Err(Opened::Done(node));
         }
@@ -874,7 +936,9 @@ impl Compilation {
         if let Some(Some(alt)) = &fallback {
             self.alt_text_boxes(alt, &c, &mut children);
         }
-        if has_text && !has_elements && !(inside && self.options.sparse_hidden) {
+        // (A closed <details> shows none of its own: `start_children`.)
+        let shows_text = has_text && !has_elements && !(tag == "details" && !self.dom[element].has_attr("open"));
+        if shows_text && !(inside && self.options.sparse_hidden) {
             // In a table, a row or a row group, the texts of white space alone before the first other one make no box
             // (table_white_space).
             let first = if in_table {
@@ -889,7 +953,7 @@ impl Compilation {
                 children.push(self.text_leaf(&t, &c));
             }
         }
-        Ok(Box::new(Open { element, c, children_ids, children, inside, hidden, runs, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, lined, node, ordinal, own, throwaway_own }))
+        Ok(Box::new(Open { element, c, children_ids, children, inside, hidden, runs, flows, in_table, preserves, tag, after, after_counters, marker_counters, element_at, list_item, lined, node, ordinal, own, throwaway_own }))
     }
 
     /// A drop-down list's box: its chosen option's text on one line; its options are elements without a box.
@@ -987,10 +1051,10 @@ impl Compilation {
     /// A date input's field around its text `leaf`: 1 px around its text, its focus highlight's box (Edge's shadow tree),
     /// the line 1 px above and below.
     fn date_field_box(&mut self, leaf: NodeId, shown: &Computed) -> NodeId {
-        let px = UiLength::Points;
+        let around = UiLength::Points(shown.zoom as f64);
         let mut field = Node::new(UiStyle {
             display: UiDisplay::InlineBlock,
-            padding: UiEdgeLengths::new(px(1.0), px(1.0), px(1.0), px(1.0)),
+            padding: UiEdgeLengths::new(around, around, around, around),
             writing_mode: super::finish::writing_mode_of(&shown.writing_mode),
             ..UiStyle::initial()
         });
@@ -1001,19 +1065,20 @@ impl Compilation {
         field
     }
 
-    /// A date input's picker indicator (Edge 158's shadow tree, at 10, 13.33, 20 and 26.67 px): a calendar's content box
-    /// 1em, a clock's 1.2em and 8 px from the fields, both 2 px of padding; its Fluent icon drawn in a square of whole
-    /// pixels at its content box's corner, floor(1em) for a calendar, round(1.2em) for a clock; none when disabled.
-    fn picker_indicator(&mut self, clock: bool, em: f64, disabled: bool, dark: bool, mode: UiWritingMode) -> NodeId {
+    /// A date input's picker indicator (Chromium 152, from 8 to 60 px): a calendar's content box 1em, a clock's 1.05em and
+    /// 2 px and 8 px from the fields, both 2 px of padding, all zoomed; its Fluent icon drawn in a square of whole pixels at
+    /// its content box's corner, a calendar's rounded down, a clock's rounded; none when disabled.
+    fn picker_indicator(&mut self, clock: bool, c: &Computed, disabled: bool, dark: bool) -> NodeId {
         let px = UiLength::Points;
-        let (size, gap) = (if clock { 1.2 * em } else { em }, if clock { 8.0 } else { 0.0 });
-        let square = if clock { (1.2 * em + 0.5).floor() } else { em.floor() };
+        let (em, zoom, mode) = (c.font_size, c.zoom as f64, super::finish::writing_mode_of(&c.writing_mode));
+        let (size, gap, around) = (if clock { 1.05 * em + 2.0 * zoom } else { em }, if clock { 8.0 * zoom } else { 0.0 }, px(2.0 * zoom));
+        let square = if clock { (size + 0.5).floor() } else { em.floor() };
         let mut indicator = Node::new(UiStyle {
             display: UiDisplay::Block,
             shrink: 0.0,
             width: px(size),
             height: px(size),
-            padding: UiEdgeLengths::new(px(2.0), px(2.0), px(2.0), px(2.0)),
+            padding: UiEdgeLengths::new(around, around, around, around),
             margin: match mode {
                 UiWritingMode::HorizontalTb => UiEdgeLengths::new(px(gap), px(0.0), px(0.0), px(0.0)),
                 UiWritingMode::SidewaysLr => UiEdgeLengths::new(px(0.0), px(0.0), px(0.0), px(gap)),
@@ -1113,7 +1178,7 @@ impl Compilation {
         if disabled && self.native_field_look(c) {
             self.tree[node].style.rgba = if self.used_dark(c) { 0x3B3B3BFF } else { 0xF8F8F8FF };
         }
-        let indicator = self.picker_indicator(date_type == "time", em, disabled, self.used_dark(c), super::finish::writing_mode_of(&c.writing_mode));
+        let indicator = self.picker_indicator(date_type == "time", c, disabled, self.used_dark(c));
         self.tree.add(node, &[edit, indicator]);
         // Its fields as Chromium edits them, and its value as they make it.
         let mut date = crate::dates::DateInput {
@@ -1205,7 +1270,7 @@ impl Compilation {
     /// The element's own work once its children are built (see `build`).
     #[inline(never)]
     fn build_close(&mut self, open: Box<Open>, elements: &mut Vec<CompiledElement>) -> NodeId {
-        let Open { element, c, children_ids, mut children, inside, hidden, runs: _, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, lined, node, ordinal, mut own, throwaway_own: _ } = *open;
+        let Open { element, c, children_ids, mut children, inside, hidden, runs: _, flows, in_table, preserves, tag, after, after_counters, marker_counters, element_at, list_item, lined, node, ordinal, mut own, throwaway_own: _ } = *open;
         if lined {
             self.first_lined.insert(element);
         } else if !self.first_lined.is_empty() {
@@ -1234,8 +1299,11 @@ impl Compilation {
             self.join_texts(&children, false);
         }
         if !preserves {
-            let inline = self.tree[node].style.display == UiDisplay::Inline;
+            let inline = self.in_inline_box(element, node);
             drop_blank_between_blocks(&self.tree, &mut children, inline);
+        }
+        if !inside && tag == "details" {
+            self.details_content(element, node, &c, &mut children);
         }
         // An editing host with nothing in it is as high as a line of its text, where the caret goes (Blink's
         // `LayoutBlockFlow::HasLineIfEmpty`; Chromium 152, WPT css-ui `caret-shape-block-empty-001`).
@@ -1276,7 +1344,11 @@ impl Compilation {
             self.unsupported.extend(reasons);
         }
         if list_item {
+            let after = marker_counters.map(|own| std::mem::replace(&mut self.counters, own));
             self.list_item_marker(element, node, &c, ordinal, &mut children, &mut elements[element_at]);
+            if let Some(after) = after {
+                self.counters = after;
+            }
         }
         self.tree.add(node, &children);
         node
@@ -1297,6 +1369,85 @@ impl Compilation {
         }
         self.generated_marker(late_node, element, "after", &late_style, own);
         self.unsupported.extend(own.iter().cloned());
+    }
+
+    /// HTML rendering, the details element: its first summary child, one of its own when it has none, then what else it holds
+    /// in a block of its own. That block is made where it changes something: in a flex or a grid container it is one item,
+    /// past a summary that is on a line it is under it, and closed it is empty but there, the margin under the summary over
+    /// it (Chromium 152, probed: `summary { margin-bottom: 10px }` makes a closed <details> 10 px higher).
+    #[inline(never)]
+    fn details_content(&mut self, element: ElementId, node: NodeId, c: &Computed, children: &mut Vec<NodeId>) {
+        let display = self.tree[node].style.display;
+        let open = self.dom[element].has_attr("open");
+        let named = |c: &Self, n: Option<&NodeId>, name: &str| n.is_some_and(|&n| c.tree[n].tag.is_none() && c.tree[n].name.as_deref() == Some(name));
+        let start = usize::from(named(self, children.first(), "::before"));
+        let mut end = children.len() - usize::from(named(self, children.last(), "::after"));
+        match children.iter().position(|&n| self.tree[self.built_node(n)].tag.as_deref() == Some("summary")) {
+            Some(at) => children[start..=at].rotate_right(1),
+            // (A line that says "Details" after its symbol, whatever `list-style` says.)
+            None => {
+                let summary = self.block_in(node, c, UiDisplay::Block, "#default-summary");
+                let c = Computed { selectable: false, ..c.clone() };
+                let marker = self.disclosure_marker(open, &c, true, c.direction == "rtl");
+                self.turn_marker(marker, &c, true);
+                let text = self.text_leaf("Details", &c);
+                self.tree.add(summary, &[marker, text]);
+                children.insert(start, summary);
+                end += 1;
+            }
+        }
+        // (Its `::after` is under that block too.)
+        let on_line = |n: Option<&NodeId>| n.is_some_and(|&n| super::pseudo::on_line(&self.tree[n]) && super::pseudo::in_line_flow(&self.tree[n]));
+        // (The first line of that block is indented.)
+        let indented = !matches!(self.tree[node].style.text_indent, UiLength::Auto | UiLength::Zero) && on_line(children.get(start + 1));
+        let on_line = on_line(children.get(start)) || on_line(children.get(end));
+        let holds = is_container(display) || display == UiDisplay::Inline || on_line || indented;
+        if !holds && open || !(holds || matches!(display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::InlineBlock)) {
+            return;
+        }
+        let content = self.block_in(node, c, if open { UiDisplay::Block } else { UiDisplay::FlowRoot }, "#details-content");
+        if holds {
+            let held: Vec<NodeId> = children.splice(start + 1..end, [content]).collect();
+            self.tree.add(content, &held);
+        } else {
+            children.insert(end, content);
+        }
+    }
+
+    /// An anonymous block of lines, or a flow root of them, for the element `node` of these values.
+    fn block_in(&mut self, node: NodeId, c: &Computed, display: UiDisplay, name: &str) -> NodeId {
+        let s = &self.tree[node].style;
+        let mut block = Node::new(UiStyle {
+            display,
+            writing_mode: s.writing_mode,
+            text_direction: s.text_direction,
+            text_align: text_align_of(c),
+            text_indent: s.text_indent,
+            white_space: s.white_space,
+            text_flags: super::finish::anonymous_text_flags(s),
+            ..anonymous_style()
+        });
+        block.name = Some(shared_name(name));
+        self.own_line(&mut block, c);
+        self.tree.add_node(block)
+    }
+
+    /// Whether an element is in the block of what a <details> holds: a child of it, not its summary.
+    pub(super) fn in_details_content(&mut self, element: ElementId) -> bool {
+        let Some(details) = self.dom[element].parent.filter(|&parent| self.dom[parent].tag == "details") else {
+            return false;
+        };
+        if self.dom[element].tag != "summary" {
+            return true;
+        }
+        // (Its first one looked for once in a pass, however many it holds.)
+        let dom = &self.dom;
+        let find = || dom.elements(details).find(|&child| dom[child].tag == "summary");
+        let first = match self.matched.as_mut() {
+            Some(matched) => *matched.summaries.entry(details).or_insert_with(find),
+            None => find(),
+        };
+        first != Some(element)
     }
 
     /// HTML rendering, the fieldset and legend elements. The legend reserves
@@ -1377,6 +1528,7 @@ impl Compilation {
             text_align: s.text_align,
             text_indent: s.text_indent,
             white_space: s.white_space,
+            text_flags: super::finish::anonymous_text_flags(s),
             direction: s.direction,
             align_items: s.align_items,
             align_content: s.align_content,
@@ -1452,9 +1604,11 @@ impl Compilation {
         // auto margins). YouTube's player: icons of 40 px on a line of 64, in buttons of 40.
         s.justify_content = UiJustifyContent(UiJustifyContent::Center.0 | UiAlign::Safe.0);
         s.align_items = UiAlign::Stretch;
-        let writing_mode = s.writing_mode;
-        let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: text_align_of(c), shrink: 0.0, writing_mode, ..anonymous_style() });
+        let (writing_mode, text_flags) = (s.writing_mode, super::finish::anonymous_text_flags(s));
+        let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: text_align_of(c), text_flags, shrink: 0.0, writing_mode, ..anonymous_style() });
         content.style.contain |= UiContain::Anonymous;
+        // (Its lines are trimmed there: Chromium 152, WPT css-inline `text-box-trim-on-button`.)
+        content.style.margin_trim.0 |= u32::from(c.text_box) << 8;
         content.name = Some(shared_name("#button-content"));
         self.own_line(&mut content, c);
         // An empty button has no line box: Blink's HTMLButtonElement::AdjustStyle puts its baseline at the bottom of
@@ -1568,22 +1722,23 @@ impl Compilation {
         // A size of 0 is sent as it is (document ABI 40): no advance but the letter and word spacing, lines of no
         // height when normal or a number. Its font is the face's 1 px one (the host's document keys it so).
         let (lines, decoration_style) = decoration_of(c);
+        let [underline, overline, line_through] = c.text_lines();
         let ts = TextStyle {
             font_size: size,
             rgba: color,
             line_height,
             letter_spacing: c.letter_spacing() + tracking,
             face,
-            underline: c.underline_own || c.underline_inherited,
-            overline: c.overline_own || c.overline_inherited,
-            line_through: c.line_through_own || c.line_through_inherited,
+            underline,
+            overline,
+            line_through,
             unsmoothed: unsmoothed(c),
             unligated: unligated(c) || self.unligated_by_rule(c),
             decoration_rgba: if lines == color { 0 } else { lines },
             shadow: text_shadow_of(c),
             decoration_style,
-            underline_offset: if c.underline_own || c.underline_inherited { underline_offset_of(c) } else { None },
-            decoration_thickness: if c.underline_own || c.underline_inherited || c.overline_own || c.overline_inherited || c.line_through_own || c.line_through_inherited { decoration_thickness_of(c) } else { None },
+            underline_offset: if underline { underline_offset_of(c) } else { None },
+            decoration_thickness: if underline || overline || line_through { decoration_thickness_of(c) } else { None },
             emphasis: self.emphasis_of(c),
         };
         let make = |part: &str, part_face: Option<String>, small: bool| -> Node {
@@ -1779,6 +1934,26 @@ impl Compilation {
         Some(face)
     }
 
+    /// Whether the page is compiled for a system (`Platform::platforms`).
+    pub(crate) fn is_on(&self, system: &str) -> bool {
+        self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == system))
+    }
+
+    /// What a drop-down list keeps before its caption, after it (its arrow) and over and under it, at a CSS zoom of `zoom`:
+    /// 4, 16 and 1 px, in whole pixels of the screen. What goes over and under is cut to them: nothing at 90 %, a pixel from
+    /// 100 to 150 %, two at 200 % (Edge 159, ten fonts and sizes). Before and after, both were measured together: 18, 20, 21,
+    /// 25, 30 and 40 pixels at 90, 100, 110, 125, 150 and 200 %; the one rounded and the other cut is a fit of those six
+    /// values, not a rule read or proven. macOS's were not measured, and stay as they were.
+    pub(crate) fn menu_room(&self, zoom: f64) -> (f64, f64, f64) {
+        let (before, after, over) = (4.0 * zoom, 16.0 * zoom, zoom);
+        if self.is_on("macos") {
+            return (before, after, over);
+        }
+        let scale = lilyframe_truetype::screen_scale();
+        let cut = |v: f64| (v * scale + 1e-5).floor() / scale;
+        ((before * scale).round() / scale, cut(after), cut(over))
+    }
+
     /// A field's average character width and the room it keeps for one wide character, as Blink takes them on macOS
     /// (`LayoutTextControl::GetAvgCharWidth`, `SimpleFontData::PlatformInit`): the advance of the face's `x`, rounded
     /// when that rounds it up (`max(x, roundf(x))`, as measured), and its rounded ascent. A family Blink does not trust
@@ -1789,7 +1964,7 @@ impl Compilation {
     /// columns, every width exact (`ceil(A × size + M − A)`, a text area `ceil(A × cols) + 16`). Not
     /// `system-ui`: San Francisco's widths change with its size in a way the face's file does not tell.
     fn mac_field_char_widths(&self, c: &Computed) -> Option<(f64, f64)> {
-        if !self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == "macos")) {
+        if !self.is_on("macos") {
             return None;
         }
         let measure = self.options.text_width.as_ref()?;
@@ -1811,13 +1986,14 @@ impl Compilation {
     /// layout_text_control.cc), and the width of the box every glyph of the face fits in (head's xMax - xMin), rounded
     /// (simple_font_data.cc). The field is `ceil(A × (size - 1) + M)` wide: measured in Edge 158 on Windows 11, 9 families
     /// (Segoe UI, Arial, Times New Roman, Georgia, Verdana, Tahoma, Consolas, Courier New, Calibri) at 10 to 20 px, sizes
-    /// 1, 10 and 30, all 162 exact. None on another platform, or when the face cannot be measured.
-    fn windows_field_char_widths(&self, c: &Computed) -> Option<(f64, f64)> {
-        if !self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == "windows")) {
+    /// 1, 10 and 30, all 162 exact. None on another platform, or when the face cannot be measured. In the screen's pixels,
+    /// `scale` a CSS pixel, as the page is zoomed (Edge 159 at 90, 110, 125, 150 and 200 %).
+    fn windows_field_char_widths(&self, c: &Computed, scale: f64) -> Option<(f64, f64)> {
+        if !self.is_on("windows") {
             return None;
         }
         let measure = self.options.text_width.as_ref()?;
-        let (face, size) = (self.face_of(c), c.font_size);
+        let (face, size) = (self.face_of(c), c.font_size * scale);
         let x = measure(&face, size, "x")?;
         let widest = crate::site::font_box_width(&face, size)?;
         (x > 0.0 && widest > 0.0).then(|| (x.max(x.round()), widest.round()))
@@ -1836,14 +2012,25 @@ impl Compilation {
         // A number field of a known range is as wide as its longest number, its two buttons beside it.
         let digits = if area { None } else { number_field_digits(e) };
         let size = digits.filter(|&n| n > 0).unwrap_or_else(|| number("size", 20));
-        let windows = if area { None } else { self.windows_field_char_widths(c) };
+        let scale = lilyframe_truetype::screen_scale();
+        let windows = self.windows_field_char_widths(c, scale);
+        // (A zoom is a single's, a hair over 1.1: 121 pixels are not 122.)
+        let up = |v: f64| (v - 1e-4).ceil();
         // Its scrollbar's room, but where it cannot have one (Blink's TextAreaIntrinsicInlineSize).
         let bars = lot48::overflow_axes(s.overflow).1;
         let bar = |width: f64| if matches!(bars, UiOverflow::Hidden | UiOverflow::Clip) || c.scrollbar_keyword == "none" { 0.0 } else { width };
         let content = match self.mac_field_char_widths(c) {
+            // A text area's: `cols` average characters, the whole rounded up, and the room of the system's bar, whatever bar the
+            // page is drawn with: its pixels are the screen's, whatever the page's zoom (Edge 159: 15 at 90 to 200 %, 19 and 23
+            // on a screen of 125 and 150 %; 10 for a thin one).
+            _ if area && let Some((average, _)) = windows => {
+                let system = if c.scrollbar_keyword == "thin" { WINDOWS_THIN_SCROLLBAR } else { WINDOWS_SCROLLBAR };
+                let room = (system * crate::device::get().pixel_ratio).round() / scale;
+                up(average * number("cols", 20) as f64) / scale + bar(room)
+            }
             _ if windows.is_some() => {
                 let (average, widest) = windows.unwrap_or_default();
-                (average * (size - 1) as f64 + widest).ceil()
+                up(average * (size - 1) as f64 + widest) / scale
             }
             // Blink's: `cols` average characters and its scrollbar's room for a text area, `size` average characters and
             // room for one wide character for a field, the whole rounded up (measured in Brave on macOS).
@@ -1851,15 +2038,15 @@ impl Compilation {
             Some((average, widest)) if widest > average => (average * size as f64 + widest - average).ceil(),
             Some((average, _)) => (average * size as f64).ceil(),
             // Elsewhere (and a face that cannot be measured), the fixed proportions of a 13.333 px Arial field.
-            None if area => (number("cols", 20) as f64 * font_size * 0.55).ceil() + bar(self.options.scrollbar_width),
+            None if area => (number("cols", 20) as f64 * font_size * 0.55 * scale).ceil() / scale + bar(self.options.scrollbar_width),
             None => (round(font_size * 0.525) * size as f64).ceil() + round(font_size * 2.7) - round(font_size * 0.525),
         } + if digits.is_some() { (SPIN_BUTTON_WIDTH * c.zoom as f64).ceil() } else { 0.0 };
         let line = match c.line_height_kind {
-            LineHeightKind::Number => c.line_height * font_size,
-            LineHeightKind::Length => c.line_height,
-            // Its font's own line, as its text is set (macOS's Menlo at 13.333 px: 15, and 15.5 on a Retina screen).
-            LineHeightKind::Normal if cfg!(target_os = "macos") => self.list_line_height(c),
-            LineHeightKind::Normal => round(font_size * 1.125),
+            LineHeightKind::Number if area => c.line_height * font_size,
+            LineHeightKind::Length if area => c.line_height,
+            // Its font's own line, as its text is set (macOS's Menlo at 13.333 px: 15, and 15.5 on a Retina screen; Edge 159
+            // on Windows: Segoe UI at 15 px, 20, Consolas at 20 px, 23).
+            _ => field_line(c).unwrap_or_else(|| self.list_line_height(c)),
         };
         // (A field is as high as its text, but where it is size-contained.)
         let height = if area {
@@ -2038,23 +2225,15 @@ impl Compilation {
         }
     }
 
-    /// The page's own policy for what its requests say of it: its last `<meta name=referrer>` that says one, the words
-    /// older pages use for some included (HTML's standard metadata names; `Iframe::referrer_policy`).
+    /// The page's own policy for what its requests say of it: its last `<meta name=referrer>` that says one
+    /// (`Iframe::referrer_policy`).
     fn meta_referrer_policy(&self) -> u8 {
         let said = |id: ElementId| {
             let e = &self.dom[id];
             if e.tag != "meta" || !e.attr("name").is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer")) {
                 return None;
             }
-            let content = e.attr("content")?.trim().to_ascii_lowercase();
-            let content = match content.as_str() {
-                "never" => "no-referrer",
-                "default" => "strict-origin-when-cross-origin",
-                "always" => "unsafe-url",
-                "origin-when-crossorigin" => "origin-when-cross-origin",
-                other => other,
-            };
-            Some(crate::node::referrer_policy(content)).filter(|&p| p != 0)
+            Some(crate::node::meta_referrer_policy(e.attr("content")?)).filter(|&p| p != 0)
         };
         self.dom.descendants_and_self(crate::html::DOCUMENT).into_iter().filter_map(said).last().unwrap_or(0)
     }
@@ -2160,7 +2339,7 @@ pub fn points(length: UiLength) -> f64 {
 
 /// `text_align` as the core reads it: `text-align` in the low byte, `text-align-last` in bits 8 to 11 (document ABI 48,
 /// `LF_UI_TEXT_ALIGN_LAST_*`: 0 auto, 1 start, 2 end, 3 center, 4 justify; left and right in the element's direction),
-/// `text-justify` in bits 12 to 15 (`LF_UI_TEXT_JUSTIFY_*`).
+/// `text-justify` in bits 12 to 15 (`LF_UI_TEXT_JUSTIFY_*`), how far `text-fit` goes above them.
 pub fn text_align_of(c: &Computed) -> UiTextAlign {
     let rtl = c.direction == "rtl";
     let last: u32 = match c.text_other.get("text-align-last").map(String::as_str) {
@@ -2178,7 +2357,13 @@ pub fn text_align_of(c: &Computed) -> UiTextAlign {
         Some("inter-character" | "distribute") => 3,
         _ => 0,
     };
-    UiTextAlign(align_of(&c.text_align, &c.direction).0 | last << lot48::TEXT_ALIGN_LAST_SHIFT | justify << lot48::TEXT_JUSTIFY_SHIFT)
+    let limit = text_fit_of(c).map_or(0, |fit| fit.1);
+    UiTextAlign(
+        align_of(&c.text_align, &c.direction).0
+            | last << lot48::TEXT_ALIGN_LAST_SHIFT
+            | justify << lot48::TEXT_JUSTIFY_SHIFT
+            | limit << lot48::TEXT_FIT_LIMIT_SHIFT,
+    )
 }
 
 /// The core aligns start and end in the line's direction (document ABI 27): left and right are physical.
@@ -2544,6 +2729,8 @@ pub(super) struct Open {
     pub tag: String,
     pub after: Option<NodeId>,
     pub after_counters: Option<(NodeId, Computed, Option<String>)>,
+    /// The counters its `::marker`'s content reads.
+    pub marker_counters: Option<Vec<super::pseudo::Counter>>,
     pub element_at: usize,
     pub list_item: bool,
     /// Whether its first line has a style (`first_line.rs`).
@@ -2618,6 +2805,17 @@ fn edits(dom: &crate::html::Dom, mut element: Option<ElementId>) -> bool {
     false
 }
 
+/// The line height a single-line field declares, in pixels; None for its font's own, which it has where it declares one no
+/// higher than its font, in whole pixels (Chromium 152, `InnerEditorElement`; HTML §15.5.4: no lower than normal).
+pub(super) fn field_line(c: &Computed) -> Option<f64> {
+    let line = match c.line_height_kind {
+        LineHeightKind::Number => c.line_height * c.font_size,
+        LineHeightKind::Length => c.line_height,
+        LineHeightKind::Normal => return None,
+    };
+    (line.trunc() > c.font_size).then_some(line)
+}
+
 /// A text's line height as a multiple of its font size (0 for normal); a length on a text of size 0, as it is: its lines
 /// are that high (Chromium 152; its `line_height_unit` says a length). Its lines are no higher than the longest length.
 fn line_height_ratio(c: &Computed) -> f64 {
@@ -2642,7 +2840,7 @@ pub(super) fn text_transformed(text: &str, c: &Computed, before: impl FnOnce() -
 }
 
 /// The core's white-space of a computed one.
-fn ui_white_space(white_space: &str) -> UiWhiteSpace {
+pub(super) fn ui_white_space(white_space: &str) -> UiWhiteSpace {
     match white_space {
         "nowrap" => UiWhiteSpace::NoWrap,
         "pre" => UiWhiteSpace::Pre,
@@ -2656,9 +2854,8 @@ fn ui_white_space(white_space: &str) -> UiWhiteSpace {
 /// A text's decoration lines: their colour (its element's own lines', else those its ancestors give it; 0 when there
 /// are none) and their style the same way (solid when none is named: 0; 1 double, 2 dotted, 3 dashed, 4 wavy).
 fn decoration_of(c: &Computed) -> (u32, u8) {
-    let own_lines = c.underline_own || c.overline_own || c.line_through_own;
-    let any_lines = own_lines || c.underline_inherited || c.overline_inherited || c.line_through_inherited;
-    if !any_lines {
+    let own_lines = c.own_lines() != [false; 3];
+    if c.text_lines() == [false; 3] {
         return (0, 0);
     }
     let lines = fade(if own_lines { c.decoration_color.unwrap_or(c.color) } else { c.decoration_inherited_rgba }, if c.shows_contents() { c.group_opacity() } else { 0.0 });
@@ -2985,6 +3182,7 @@ fn anonymous_part(tree: &Tree, node: NodeId, display: UiDisplay, name: &str) -> 
         text_align: s.text_align,
         text_indent: s.text_indent,
         white_space: s.white_space,
+        text_flags: super::finish::anonymous_text_flags(s),
         border_collapse: s.border_collapse,
         border_spacing_x: s.border_spacing_x,
         border_spacing_y: s.border_spacing_y,
@@ -2994,6 +3192,11 @@ fn anonymous_part(tree: &Tree, node: NodeId, display: UiDisplay, name: &str) -> 
     (part.strut, part.style.line_height_unit) = (around.strut.clone(), s.line_height_unit);
     part.name = Some(shared_name(name));
     part
+}
+
+/// An absolute or a fixed box: a block, whatever part of a table it asks to be (CSS 2.1 §9.7).
+fn out_of_flow(tree: &Tree, n: NodeId) -> bool {
+    tree[n].text.is_none() && matches!(tree[n].style.position, UiPosition::Absolute | UiPosition::Fixed)
 }
 
 /// A box shown as a part of a table: a row, a row group, a cell, a caption, a column or a column group.
@@ -3016,13 +3219,13 @@ fn is_table_part(tree: &Tree, n: NodeId) -> bool {
 /// anonymous row when it is their last box, else to a new one; Edge 158 measured): a cell, or anything that is no part of
 /// a table (a text, a block, a float, an image), goes into the anonymous row open before it, else opens one; what `ends`
 /// it stands beside it: a row, and in a table a row group, a caption or a column. The core gives a row's content outside cells its anonymous cells. Hidden
-/// and absolute boxes open no row: between two that go into a row they go into it too, after the last one they stay
-/// outside it (an absolute box in an anonymous cell would take the cell's place as its own). A figure's image beside its
+/// boxes open no row: between two that go into a row they go into it too, after the last one they stay outside it. An
+/// absolute box is content like another (Edge 159, probed: alone between rows, it adds a row 0 high and its spacing). A figure's image beside its
 /// `display: table-caption` (Wikipedia's thumbnails): an anonymous row, not a box the table leaves out.
 fn anonymous_rows(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>, ends: &dyn Fn(&Tree, NodeId) -> bool) {
     let mut out: Vec<NodeId> = Vec::with_capacity(children.len());
     let mut row: Vec<NodeId> = Vec::new();
-    // Hidden and absolute boxes met while a row is open.
+    // Hidden boxes met while a row is open.
     let mut hidden: Vec<NodeId> = Vec::new();
     let close = |tree: &mut Tree, out: &mut Vec<NodeId>, row: &mut Vec<NodeId>, hidden: &mut Vec<NodeId>| {
         if !row.is_empty() {
@@ -3037,9 +3240,7 @@ fn anonymous_rows(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>, end
     };
     for &n in children.iter() {
         let node = &tree[n];
-        if node.text.is_none()
-            && (makes_no_box(tree, n) || matches!(node.style.position, UiPosition::Absolute | UiPosition::Fixed))
-        {
+        if node.text.is_none() && makes_no_box(tree, n) {
             if row.is_empty() {
                 out.push(n);
             } else {
@@ -3047,7 +3248,7 @@ fn anonymous_rows(tree: &mut Tree, node: NodeId, children: &mut Vec<NodeId>, end
             }
             continue;
         }
-        if ends(tree, n) {
+        if ends(tree, n) && !out_of_flow(tree, n) {
             close(tree, &mut out, &mut row, &mut hidden);
             out.push(n);
         } else {
@@ -3125,7 +3326,7 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
     // Its offset and width within the core's coordinates (LF_UI_MAX_COORDINATE; security audit E1 of the hosts at
     // ABI 41/43: an offset of 1e8 px drew a ring of 400 million dots). The C# `OutlineOf` does the same.
     const MAX_COORDINATE: f64 = 1e9;
-    let mut offset = c.outline_offset.clamp(-MAX_COORDINATE, MAX_COORDINATE);
+    let mut offset = line_offset(c.outline_offset.clamp(-MAX_COORDINATE, MAX_COORDINATE));
     if auto {
         let bordered = style.border.top > 0.0 || style.border.right > 0.0 || style.border.bottom > 0.0 || style.border.left > 0.0;
         offset -= 1.0 + if bordered { 1.0 } else { 0.0 };
@@ -3143,9 +3344,22 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
 
 /// A line's width as Blink keeps it (StyleBuilderConverter's ClampLineWidth, core/css/resolver/style_builder_converter.cc
 /// @158.0.8127.100; read, not copied): under a pixel but above none, a pixel; otherwise whole pixels, rounded down
-/// (security audit N2: an outline 1e-30 px wide was dotted at that pitch). The C# `LineWidth`.
+/// (security audit N2: an outline 1e-30 px wide was dotted at that pitch). The C# `LineWidth`. The pixels are the screen's,
+/// the page zoomed as it is: a border, an outline and a column's rule of 1, 1.5, 1.7, 2 and 3 px are of 0.8, 0.8, 1.6, 1.6
+/// and 2.4 px in Edge 159 at 125 %, a screen's scale or a page's zoom, and of 1.11, 1.11, 1.11, 1.11 and 2.22 px at 90 %
+/// (tests/line_widths.rs). An underline's thickness is not one: it keeps its own.
 pub(crate) fn line_width(width: f64) -> f64 {
-    if width > 0.0 && width < 1.0 { 1.0 } else { width.floor() }
+    if !(width > 0.0) {
+        return 0.0;
+    }
+    let scale = lilyframe_truetype::screen_scale();
+    // (A zoom is a single's: 1.2 a hair under it.)
+    (width * scale + 1e-5).floor().max(1.0) / scale
+}
+
+/// An outline's offset, whole pixels as a line's width is, towards the box from either side (measured as it is).
+pub(crate) fn line_offset(offset: f64) -> f64 {
+    line_width(offset.abs()).copysign(offset)
 }
 
 /// A date or time input's type (date, time, datetime-local, month, week); None for anything else.
@@ -3315,10 +3529,9 @@ impl Compilation {
                 continue;
             }
             let Some(rules) = self.cascade.keyframes.get(name).cloned() else { continue };
+            // (One of no duration has its start until its delay is over and its end from then on, as its fill keeps them:
+            // `animation-duration: 0s` under reduced motion leaves what fades in shown.)
             let timing = lists.timing(i);
-            if timing.duration <= 0.0 {
-                continue;
-            }
             let mut by_offset = keyframes_by_offset(&rules);
             // Keyframes of registered custom properties alone: each interval sampled, as their values interpolate
             // (`registered_frames`).
@@ -3949,6 +4162,11 @@ fn text_shadow_of(c: &Computed) -> Option<crate::filter::NodeFilter> {
     (!ops.is_empty()).then(|| crate::filter::NodeFilter::new(ops))
 }
 
+/// Whether what a box of this display holds are items.
+pub(super) fn is_container(display: UiDisplay) -> bool {
+    matches!(display, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid)
+}
+
 /// An anonymous box's style: the initial one, not positioned, so what is absolute in it refers to the box it is made for
 /// (or one around it), as the core's own anonymous boxes (a badge in a `position: relative` button).
 pub(super) fn anonymous_style() -> UiStyle {
@@ -4032,7 +4250,41 @@ pub(crate) fn text_wrap_of(c: &Computed) -> UiTextFlags {
         Some("upright") => 1,
         _ => 3,
     };
-    UiTextFlags(overflow | word_break | style | orientation << 16 | autospace << 7 | line_break << 21 | tab_size_of(c).unwrap_or(0) << 24)
+    let fit = text_fit_of(c).map_or(0, |fit| fit.0.0);
+    UiTextFlags(overflow | word_break | style | orientation << 16 | autospace << 7 | line_break << 21 | tab_size_of(c).unwrap_or(0) << 24 | fit)
+}
+
+/// The element's `text-fit` (CSS Text 5), None where it scales nothing: its text flags, with which of its spacings follow the
+/// size of its text, and how far it goes in thousandths of it (0: no limit).
+pub(crate) fn text_fit_of(c: &Computed) -> Option<(UiTextFlags, u32)> {
+    let parts = crate::values::length_parts(c.text_other.get("text-fit")?);
+    let mut flags = match *parts.first()? {
+        "grow" => UiTextFlags::FitGrow.0,
+        "shrink" => UiTextFlags::FitShrink.0,
+        _ => return None,
+    };
+    let mut limit = 0;
+    for part in &parts[1..] {
+        match *part {
+            "per-line" => flags |= UiTextFlags::FitPerLine.0,
+            "per-line-all" => flags |= UiTextFlags::FitPerLineAll.0,
+            "consistent" => {}
+            share => {
+                let percent = share.strip_suffix('%').and_then(|share| share.parse::<f64>().ok());
+                let percent = percent.or_else(|| crate::values::pixels_and_percent(share).map(|(_, percent)| percent))?;
+                // (0 % is a limit: the least there is.)
+                limit = (percent * 10.0).round().clamp(1.0, 65535.0) as u32;
+            }
+        }
+    }
+    // (The room a font adds between its own letters follows its size.)
+    if c.letter_spacing == 0.0 {
+        flags |= UiTextFlags::LetterPercent.0;
+    }
+    if c.text_other.get("word-spacing").is_none_or(|spacing| spacing.ends_with('%')) {
+        flags |= UiTextFlags::WordPercent.0;
+    }
+    Some((UiTextFlags(flags), limit))
 }
 
 /// Whether the element's text is in Chinese, Japanese or Korean, as its `lang` says.
@@ -4089,11 +4341,14 @@ pub(crate) fn decoration_thickness_of(c: &Computed) -> Option<f64> {
 }
 
 /// The element's `text-indent` (document ABI 38): points or a percentage of its width, any sign, `UiLength::Auto` for
-/// none; None for a value the core cannot take (a calc() of both, a keyword). The C# `TextIndentOf`.
+/// none, or both added; None for a value the core cannot take (a bound of both, a keyword). The C# `TextIndentOf`.
 pub(crate) fn text_indent_of(c: &Computed) -> Option<UiLength> {
     match c.text_other.get("text-indent") {
         None => Some(UiLength::Auto),
-        Some(value) => crate::values::length(value, false),
+        Some(value) => crate::values::length(value, false).or_else(|| {
+            crate::values::pixels_and_percent(value)?;
+            crate::values::calc_length(value)
+        }),
     }
 }
 
@@ -4111,6 +4366,10 @@ const INVALID_AVERAGE_WIDTH_FAMILIES: [&str; 34] = [
 /// The room a text area keeps for its scrollbar in its intrinsic width on macOS: 16, though overlay scrollbars take
 /// none (Brave, Chromium 158: a 20-column text area of 8 px characters is 176 wide, its client width as much).
 const MAC_TEXT_AREA_SCROLLBAR: f64 = 16.0;
+
+/// Windows' own scrollbar and a thin one, which a text area keeps room for (`size_field`).
+const WINDOWS_SCROLLBAR: f64 = 15.0;
+const WINDOWS_THIN_SCROLLBAR: f64 = 10.0;
 
 /// An element's border-shape as drawn (`clip_path::BorderShape`): its shape, stroked by its first side that has a style
 /// (top, left, bottom, right: CSS Borders 4 §7.6's block-start, inline-start, block-end, inline-end in horizontal-tb,

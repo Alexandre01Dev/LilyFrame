@@ -138,6 +138,30 @@ V8's own memory on a YouTube film's page after three scrolls of the wheel, two r
 The page's own objects are what fills the heap, in both: nothing was left to win in V8's settings. Quote: **no** (two
 runs).
 
+When macOS says it is short of memory (the first level, "warn"; forced here, twice, a tenth of a second apart), a page
+on screen used to give its scripts' garbage back at once, all in one stop. It now does so in small steps, and the
+graphics stores give back the pictures that are not on screen. 2026-12-23, four rounds in turn in one build, median
+[range]; the page's process, dirty + swapped by `vmmap -summary`, before the warning and 5 seconds after, MB; the
+longest time its scripts were stopped, ms:
+
+| Page | | Before | After | Longest stop |
+|---|---|---|---|---|
+| An animation by script (local) | as before | 240 [231 to 245] | 158 [156 to 167] | 113 [94 to 133] |
+| | in steps | 230 [230 to 232] | 157 [156 to 171] | **2.2** [2.0 to 2.2] |
+| A YouTube film's page (online) | as before | 595 [511 to 661] | 510 [478 to 577] | 274 [248 to 321] |
+| | in steps | 584 [569 to 594] | 496 [476 to 526] | **25** [14 to 37] |
+| | in steps, pictures too | 644 [489 to 678] | 548 [469 to 550] | **20** [15 to 25] |
+| 130 pictures, scrolled down (local) | in steps | 233 [229 to 235] | 210 [202 to 217] | 0 |
+| | in steps, pictures too | 234 [230 to 240] | **153** [140 to 160] | 1.1 [1.0 to 3.0] |
+
+The same memory comes back, without the stop. Scrolled back up at once, the page of pictures decodes two of them again,
+6 to 14 ms each away from the page. On YouTube the pictures' part is within the spread: nothing is claimed for it there.
+
+A page that always moves is asked for its garbage without any warning, every 45 seconds at most, and now only when there
+is enough. No difference was seen: under an animation by CSS, with 194 MB of its scripts' objects held, the longest stop
+after the first ten seconds was 2.6, 2.6 and 3.3 ms when asked every time, 9.2, 2.5 and 3.3 ms with the rule.
+Quote: **with its date**.
+
 Against other browsers, on the same machine but on other days and with other builds of ours, before the table of
 2026-12-23 above, which replaces it:
 
@@ -442,6 +466,30 @@ same pages opened without their style sheets, as the table of saved pages above.
 on the pages as they are, at their top and 2,400 px lower: the same but for the page's scroll bar, which is fading when
 the picture is taken and differs as much between two runs of one build (99.8 % of the pixels at least).
 
+## From one lot to the next: 55eb1441 and ab7d54bc
+
+Between the two are about three hundred commits, most of them for the layout's fidelity: the question was what they cost.
+Saved pages without the network, both builds in turn, two rounds, 2026-12-23, 17:58. Before, then after:
+
+| Page | Opened, ms | Laid out, ms | Opened, M instructions | Laid out, M instructions |
+|---|---|---|---|---|
+| Wikipedia, Frog, first visit | 253.4, 229.4 | 137.7, 131.9 | 2,024, 2,016 | 1,730, 1,732 |
+| the same, second visit | 160.2, 165.2 | 97.5, 97.0 | 1,508, 1,519 | 1,153, 1,161 |
+| react.dev, first | 68.0, 60.1 | 25.4, 24.5 | 449, 452 | 402, 383 |
+| the same, second | 37.9, 39.7 | 21.1, 20.9 | 1,187, 1,157 | 785, 711 |
+| github.com/facebook/react, first | 88.7, 80.9 | 32.1, 29.8 | 2,809, 2,850 | 951, 762 |
+| the same, second | 77.9, 75.8 | 24.8, 23.1 | 1,129, **1,302** | 310, 268 |
+| news.ycombinator.com, first | 12.6, 11.9 | 14.2, 13.7 | 91, 90 | 196, 196 |
+| www.apple.com, first | 56.3, 54.5 | 13.2, 12.8 | 575, 580 | |
+| developer.mozilla.org, first | 43.5, 33.7 | 28.8, 28.1 | 296, 290 | 332, 328 |
+| youtube.com, home, first | 73.3, 75.3 | | | |
+| Wikipedia, France, first | 565.3, 506.1 | 295.9, 297.9 | 4,366, 4,404 | |
+| www.lemonde.fr, first | 128.0, 107.3 | | | |
+
+Laying out costs no more than before, and a fifth less on GitHub. GitHub's second visit takes 15 % more instructions to
+open: not explained. Quote: **no**. Two rounds, on a machine in use (load average 124 at times): the instructions can be
+compared, the times cannot.
+
 ## Laying out text
 
 **A slowdown caught before it was pushed.** The layout batch that brought the WPT to 91.9 % (`2c40a130`) made laying out
@@ -575,6 +623,58 @@ stops and the processor, **no** for the memory (5 % of one page).
 A tab behind another gives back its whole surface (`83a30c5d`, 2026-12-22): 15 MB, then 0, for react.dev. Quote: **with
 its date** (one page).
 
+## What each site's own files cost
+
+Each site has its own entries in the caches of compiled scripts and decoded fonts, and in the HTTP cache an iframe of
+another site has its own as well ([electron-compat.md](electron-compat.md), "The caches all pages share" and "The HTTP
+cache"), so that none can time what another loaded. The price of the first: three sites (a local server under three
+names) that use the same script of 3 MB, one after the other, 2026-12-23, commit `aa612cd1`, four rounds in turn in one
+build (a switch of the measure puts all of them under one site), the time until the page has loaded, ms, median [range]:
+
+| | One entry for all | One a site |
+|---|---|---|
+| The second site's first visit | 238 [227 to 364] | 285 [272 to 317] |
+| The third site's | 236 [228 to 646] | 284 [277 to 312] |
+| The second site's second visit | 232 [224 to 276] | 232 [230 to 240] |
+| On the disk, after the three | 5.5 MB | 15.1 MB |
+
+So a site pays about 47 ms once, and 4.8 MB, for a library as large as that, though another site has it already (the
+ranges overlap: the first round of the shared one was slow). That is the price of keeping one site from timing another's
+scripts, and it stays. Fonts: no difference seen.
+
+The price of the second is a file asked again by an iframe of another site than its page's. Four pages of the web,
+visited once each on the same day: YouTube's home, a film's page there, lemonde.fr and 20minutes.fr made 35, 308, 492 and
+288 requests to the HTTP cache (repeats included), and no file was kept for two sites. A limit of that count: the consent
+these sites ask for was not given, and most of their iframes come after it. Nor does it see a file asked for twice by one
+page: a test of 2026-12-24 (a page on one server of this Mac, its pictures on another) finds that an `<img>` of another
+origin is, once to draw it and once to tell the page's scripts its size, where Chromium asks once. Not mended yet.
+
+## Pictures and fonts that come after the page
+
+A page is laid out before its pictures and fonts are there, and changed in place when they come. The work of bringing them
+all in, in millions of instructions (median of 3; saved copies of the pages, their files answered from this Mac's disk; no
+window; 2026-12-24, on `b94d6126`), before and after `17cac8ca` and `324c5bc1`: the rules of the elements concerned are no
+longer matched again, and the folder of the site is looked at once for a change, not once for each element.
+
+| | Before | After |
+|---|---|---|
+| Pictures of a Wikipedia article (Frog) | 535 | 169 |
+| Pictures of a longer one (France) | 766 | 293 |
+| Fonts of react.dev | 248 | 230 |
+| Fonts of developer.mozilla.org | 294 | 262 |
+| Fonts of lemonde.fr | 483 | 439 |
+| 40,000 elements with one background that is missing | 33,271 | 10,214 |
+| 40,000 `<img>` of one missing file | 33,550 | 10,478 |
+
+**What it costs**: a name that was missing is looked at each time it is asked for, so that a link made since cannot lead
+out of the site's folder. The first build of the last two pages takes 8 % and 15 % more for it (4,118 to 4,461 and 13,584
+to 15,638), that of a saved apple.com 3 % (1,737 to 1,791), eight others 0.3 % at most. It stays. The fonts of apple.com and
+of YouTube are left out: that measure did not say which of their files it had found.
+
+A long page's top, shown while the rest is compiled, goes on until 750 nodes after its first paragraph (`e26f7f1e`): the
+menus of a long Wikipedia article hold as many nodes as the top did, with nothing to see. Of ten long pages looked at, one
+had another top.
+
 ## Scripts, WebGL, films, network
 
 | What | Ours | Others | When | Quote |
@@ -602,6 +702,22 @@ page and from its frames of the same origin, which made each call look its windo
 | `fillRect`, a frame's own canvas | 3,128 | 3,682 | 3,353 |
 
 Quote: **no**. A frame's own canvas is still slower than before on that small engine; the browser runs V8, not measured here.
+
+## Kept compiled pages on Windows (2026-12-23)
+
+What `session.setCompileCache` gives a page there. A window's own page is kept already; a view's, drawn in its window's
+FrogLight (Unbound Browser's tabs), is not, and this says what keeping it would be worth. A GMKtec K12 (Ryzen 7 H 255) in a
+Proxmox virtual machine, 16 GB, Windows 11; win/port 68757e42; pages made for it, of articles and rules, no script; one load
+that keeps, then five that read. "Compiled" is the `compiled` event's own time, "loaded" is `loadURL`'s.
+
+| Page | Compiled, nothing kept | Compiled, kept | Loaded, nothing kept | Loaded, kept | On the disk |
+|---|---|---|---|---|---|
+| 24 KB, 200 rules | 12.2 ms | 4.7 to 7 ms | 430 ms (FrogLight's start in it) | 175 to 197 ms | 24 KB |
+| 310 KB, 2,500 rules | 52.7 ms | 41.5 to 49.6 ms | 278 ms | 279 to 288 ms | 161 KB |
+| 1,074 KB, 6,000 rules | 212.6 ms | 180.3 to 330.9 ms | 686 ms | 660 to 897 ms | 478 KB |
+
+Quote: **no**. One run, not in turn, on a machine in use, its load not looked at; the first picture kept (`pictures`) was not
+measured. The gain is within the noise of a load: keeping a view's page compiled on Windows is not worth its code for now.
 
 ## Rules for a new figure
 

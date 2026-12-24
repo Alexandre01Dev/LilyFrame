@@ -19,6 +19,7 @@ p:hover { color: red }
 .a + .b { margin-left: 10px }
 .a ~ .c { border: 2px solid green }
 .hide { display: none }
+.line { display: inline-block }
 [data-on] > i { font-weight: bold }
 .pre::before { content: '> ' }
 li:first-child { color: green }
@@ -108,6 +109,76 @@ fn fieldset_keeps_the_rendered_legend_when_its_content_or_style_changes() {
         dom.add(group, field);
         parents(&[group])
     });
+}
+
+#[test]
+fn what_a_details_holds_stays_under_its_summary() {
+    for summary in ["", "<summary id=s>Title</summary>", "text<p>before</p><summary id=s>Title</summary>"] {
+        for (class, open) in [("", ""), ("", " open"), ("row", ""), ("row", " open"), ("pre", " open")] {
+            let markup = format!("<details id=d class='{class}'{open}>{summary}<p id=p class=x>one</p> two <i>three</i></details><p>after</p>");
+            same(&markup, |dom| attributes(&[set(dom, "d", "open", if open.is_empty() { Some("") } else { None })]));
+            same(&markup, |dom| attributes(&[set(dom, "d", "class", Some(if class == "row" { "x" } else { "row" }))]));
+            same(&markup, |dom| attributes(&[set(dom, "p", "class", Some("hide"))]));
+            same(&markup, |dom| {
+                let d = id(dom, "d");
+                let added = element(dom, "summary", &[("id", "t")], Some("Added"));
+                dom.add(d, added);
+                parents(&[d])
+            });
+            if !summary.is_empty() {
+                same(&markup, |dom| attributes(&[set(dom, "s", "class", Some("hide"))]));
+                same(&markup, |dom| attributes(&[set(dom, "s", "class", Some("line"))]));
+                same(&markup, |dom| {
+                    let (d, s) = (id(dom, "d"), id(dom, "s"));
+                    dom.detach(s);
+                    parents(&[d])
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_flex_details_holds_no_items_but_its_summary() {
+    // (The same declarations under parents of the same values: an item there, not here.)
+    let item = |held: &str| format!("<{held} class=row style='unicode-bidi:isolate' open><summary>s</summary><i>a</i></{}>", held.split(' ').next().unwrap());
+    let page = page_of(&format!("{}{}{}", item("div id=a"), item("details id=b"), item("div id=c")));
+    let display = |name: &str| {
+        let holder = &page.dom[id(&page.dom, name)];
+        let held = *holder.children.last().unwrap();
+        page.tree[page.element_nodes().unwrap().of(held)].style.display
+    };
+    use lilyframe_compiler::ui::UiDisplay;
+    assert_eq!([display("a"), display("b"), display("c")], [UiDisplay::Block, UiDisplay::Inline, UiDisplay::Block]);
+}
+
+#[test]
+fn an_input_button_has_its_line_height_while_the_page_draws_it() {
+    let markup = "<style>input { line-height: 40px } .own { background: red } .edge { border: 1px solid }</style><p><input id=a type=submit value=ab> <input id=b class=own type=button value=ab></p>";
+    for (id, class) in [("a", "own"), ("a", "edge"), ("b", ""), ("b", "edge")] {
+        same(markup, |dom| attributes(&[set(dom, id, "class", Some(class))]));
+    }
+}
+
+#[test]
+fn a_reverted_attribute_comes_back_with_its_class() {
+    let markup = "<style>.r { width: revert }</style><table id=a width=90><td>a</table><table id=b width=90 class=r><td>a</table>";
+    same(markup, |dom| attributes(&[set(dom, "a", "class", Some("r")), set(dom, "b", "class", None)]));
+}
+
+#[test]
+fn a_marker_counts_what_comes_before_its_item_only() {
+    let markup = "<style>li::marker { content: counters(list-item, '.') ' ' counter(n) } i { counter-increment: n }</style><ol id=o><li>x <i id=i>a</i><ol id=n><li id=l>x</li></ol></li><li>y</li></ol>";
+    same(markup, |dom| attributes(&[set(dom, "i", "class", Some("hide"))]));
+    for list in ["o", "n"] {
+        same(markup, |dom| {
+            let list = id(dom, list);
+            let added = element(dom, "li", &[], Some("z"));
+            dom.add(list, added);
+            parents(&[list])
+        });
+    }
+    same(markup, |dom| attributes(&[set(dom, "l", "class", Some("line"))]));
 }
 
 #[test]
@@ -923,6 +994,10 @@ fn an_overflow_of_the_html_element_or_the_body_reaches_the_viewport_in_place() {
         ("h", Some("overflow: hidden; background: #123")),
         ("h", Some("background: #123")),
         ("b", Some("overflow: hidden scroll")),
+        // The html element's gutter, never the body's.
+        ("h", Some("scrollbar-gutter: stable")),
+        ("b", Some("overflow: hidden; scrollbar-gutter: stable both-edges")),
+        ("h", Some("scrollbar-gutter: stable both-edges; overflow: auto")),
         ("b", None),
         ("h", None),
     ];
