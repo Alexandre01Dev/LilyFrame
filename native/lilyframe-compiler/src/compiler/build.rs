@@ -1556,7 +1556,14 @@ impl Compilation {
         body.strut = self.tree[node].strut.clone();
         body.style.line_height_unit = self.tree[node].style.line_height_unit;
         body.grid = self.tree[node].grid.take();
-        body.multicol = self.tree[node].multicol.take();
+        // Its columns are its content's; where it breaks, what it spans and what its fragments repeat are its own (Chromium
+        // 152, probed; WPT css-break `box-decoration-break-clone-024`).
+        if let Some(both) = self.tree[node].multicol.take() {
+            let own = UiMulticol { flags: both.flags & multicol_flags::CHILD, ..UiMulticol::default() };
+            let columns = UiMulticol { flags: both.flags & !multicol_flags::CHILD, ..*both };
+            let some = |multicol: UiMulticol| (multicol != UiMulticol::default()).then(|| Box::new(multicol));
+            (self.tree[node].multicol, body.multicol) = (some(own), some(columns));
+        }
         let s = &mut self.tree[node].style;
         if s.display == UiDisplay::InlineBlock {
             super::finish::on_last_line(s);
