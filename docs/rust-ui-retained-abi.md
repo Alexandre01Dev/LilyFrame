@@ -1681,7 +1681,10 @@ a press there is not on it. `UiDocument::hit_test`, and all that searches as it 
 rectangle (`retained/lines.rs`). Nothing is kept at a layout for it: the painter's own walk of a container's lines
 (`FragmentPainter`, `RunPainter`) says instead of drawing where each box is, once for the container a point falls in, and the
 last eight containers asked for are kept (16,384 boxes in all, the last one's however many) until the scene changes. A box no
-higher than one line of its font and edges is on one line and asks nothing.
+higher than one line of its font and edges is on one line and asks nothing. A search asks for the lines of so many paragraphs
+at most: once it left 256 boxes whose rectangle holds the point and whose lines do not, the next box is where its rectangle is,
+and has the press (paragraphs laid over one another alone get there: 128 of them, each with a link and its text). The host's own
+searches ask of 256 boxes, and go by the rectangles past them too.
 
 `lf_ui_document_is_at(document, node, x, y, out)` says so of one node: 1 when its box is at the point as laid out (its
 rounded corners aside), 0 otherwise; for a host that looks for the point itself, as `lilyframe-host` does in a page scrolled
@@ -1693,6 +1696,21 @@ Measured on 2026-12-24 against Chromium 152: 37 pages, `elementFromPoint` at 3,8
 3), and the same pages scrolled under a fixed box. On the 34 of them without columns (131,580 points) the element told
 was another one than Chromium's at 6,563 points before, at 49 now; scrolled, at 6,606 before and at 101 now, 52 of these on two
 pages whose box starts above the page, which the scrolled page draws and the other cuts.
+The first press in a paragraph costs what a paint of it does, and the next ones a walk of its children. Counted on 2026-12-24 in
+one paragraph of so many links, each on two lines: millions of instructions of a press through the host, not optimised (200 px
+wide, Arial; `ri_instructions`, which other work on the machine does not change):
+
+| links | first press | next press |
+|---|---|---|
+| 1,000 | 540 | 5.9 |
+| 10,000 | 5,455 | 58 |
+| 20,000 | 10,984 | 117 |
+| 40,000 | 22,051 | 233 |
+
+Optimised, in the core alone (40 px wide, its tests' measurer), the first press took 4.5 ms among 1,000 links and 178 ms among
+40,000, the next 0.02 and 0.78 ms, a paint 4.8 and 199 ms: one run, on a machine whose other work held up the two sizes between
+(197 ms and 523 ms for the first press among 10,000 and 20,000).
+
 Known differences: Chromium's point is a rectangle of 1 px by 1, so that a box that starts at 87.906 is hit at 87, and here
 its edges are exact; a text under `display: contents` ends before its trailing space.
 

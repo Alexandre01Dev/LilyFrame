@@ -68,25 +68,32 @@ fn the_lines_of_a_paragraph_are_set_once_for_many_points() {
     assert_eq!(set(&document), 1, "another layout");
 }
 
-/// A thousand paragraphs over one another, each with a box on two lines: a press between those lines asks for the lines of some
-/// of them, not of them all.
+/// Paragraphs over one another, each with a box and its text on two lines, and a press between those lines: it is on none of
+/// them, and what is under them has it. A search leaves 256 such boxes so (two a paragraph), and asks for the lines of no more
+/// paragraphs: the next one whose rectangle holds the point has the press.
 #[test]
 fn a_press_asks_for_the_lines_of_so_many_paragraphs() {
-    let (mut document, font) = document();
-    let mut text = String::new();
-    let mut flat = block(64.0, font);
-    flat.layout.height = Length::Points(0.0);
-    let mut operations = vec![insert(None, block(64.0, font))];
-    for at in 0..1000 {
-        operations.push(insert(Some(0), flat.clone()));
-        operations.push(insert(Some(1 + 3 * at), inline_box(font)));
-        operations.push(insert(Some(2 + 3 * at), inline_level(text_leaf(Style::default(), font, &mut text, "ab cd ef gh ij"))));
-    }
-    apply(&mut document, &operations, &text);
-    LINES_TOLD.with(|told| told.set(0));
-    assert!(document.hit_test(4.0, 18.0).is_some());
-    let told = LINES_TOLD.with(std::cell::Cell::get);
-    assert!((1..=256).contains(&told), "{told}");
+    let press = |paragraphs: usize| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut flat = block(64.0, font);
+        flat.layout.height = Length::Points(0.0);
+        let mut under = block(64.0, font);
+        under.layout.height = Length::Points(100.0);
+        let mut operations = vec![insert(None, under)];
+        for at in 0..paragraphs {
+            operations.push(insert(Some(0), flat.clone()));
+            operations.push(insert(Some(1 + 3 * at), inline_box(font)));
+            operations.push(insert(Some(2 + 3 * at), inline_level(text_leaf(Style::default(), font, &mut text, "ab cd ef gh ij"))));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        LINES_TOLD.with(|told| told.set(0));
+        let hit = document.hit_test(4.0, 18.0).and_then(|hit| ids.iter().position(|&id| id == hit));
+        (hit, LINES_TOLD.with(std::cell::Cell::get))
+    };
+    assert_eq!(press(128), (Some(0), 128));
+    // The text in the 129th paragraph from the last.
+    assert_eq!(press(1000), (Some(1 + 3 * 871 + 2), 128));
 }
 
 /// A box raised by its `vertical-align` is raised on each of its lines: its background is around its own text on all of
