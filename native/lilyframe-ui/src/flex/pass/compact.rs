@@ -543,7 +543,7 @@ impl Workspace {
             grid_templates, grid_repeats, grid_tracks, grid_ranges, grid_items, grid_names, grid_areas, grid_cells, grid_order,
             grid_subgrids, grid_subgrid_lines, grid_carried, grid_carried_scratch,
             float_children, float_anchors, run_statics, nested_floats, line_blocks, clamped_blocks, pending_runs, spare_measures,
-            inline_extents: _, inline_rects: _, inline_slot: _, grid_area_scratch: _, exclusions: _, shapes: _, static_xs: _, static_columns: _, bands: _, split_bounds: _,
+            inline_extents: _, inline_rects: _, inline_slot: _, grid_area_scratch: _, exclusions: _, shapes: _, static_xs: _, static_columns: _, run_absolute_origins: _, bands: _, split_bounds: _,
             anchor_boxes: _, anchor_scopes: _, anchor_placed: _, anchor_walk: _, anchor_scrolled: _, anchor_maps: _, anchor_trying: _,
             run_lines: _, run_baselines: _, run_places: _, run_clamp: _, run_block_margins: _, run_through: _, run_block_clear: _, run_end_blocks: _,
             balance_costs: _, balance_breaks: _, balance_sums: _, runs_left: _, compaction: _, band_nodes: _, band_outers: _,

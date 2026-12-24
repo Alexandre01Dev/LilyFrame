@@ -18652,6 +18652,85 @@ fn atomic_inlines_move_with_their_lines_between_columns() {
     assert_eq!(rects[6], (second.0 + 156.0, second.1, 80.0, 20.0), "the fourth below it");
 }
 
+/// An absolute box whose containing block is an inline box is broken between the columns on its own, from where its
+/// containing block puts it, as Chromium 152 breaks it (probed 2026-12-24, the cases below; WPT css-break
+/// `out-of-flow-in-multicolumn-048`, `-056`): in two columns 50 wide and 100 high, no gap, filled in turn, after a
+/// block 200 high, a relative span alone with an absolute box 50 by 200 at `top: -200`: the box in both columns; in a
+/// block 50 wide, after a block 100 high, a relative span of five inline-blocks 50 by 20 (`vertical-align: top`; at the
+/// baseline the span starts 20 lower, the box going on in a third column) and an absolute box 25 by 200 at
+/// `top: -100`: in both, 75 wide; a block of such a span alone, ten inline-blocks, the box 150 high at `bottom: 0`:
+/// the same; the box in a static span, after one inline-block, at `top: 10`: the same. Rects: the absolute box's.
+#[test]
+fn an_absolute_box_of_an_inline_box_is_broken_between_columns() {
+    use crate::flex::{Multicol, Position, VerticalAlign, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = static_block(100.0, 100.0);
+    columns.layout.column_gap = Length::Points(0.0);
+    columns.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut inline_block = sized(50.0, 20.0);
+    inline_block.layout.display = Display::FlowRoot;
+    inline_block.layout.inline = true;
+    inline_block.layout.position = Position::Static;
+    inline_block.layout.vertical_align = VerticalAlign::Top;
+    let span = |position: Position| {
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        span.layout.position = position;
+        span
+    };
+    let absolute = |width: f64, height: f64, top: Length, bottom: Length| {
+        let mut absolute = sized(width, height);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        (absolute.layout.inset.top, absolute.layout.inset.bottom) = (top, bottom);
+        absolute
+    };
+    let (auto, at) = (Length::Auto, Length::Points);
+    let mut block = column_block(None);
+    block.layout.width = Length::Points(50.0);
+    // (The absolute box's parent and where the span goes, what goes before the span, how many inline-blocks it holds
+    // and before the absolute box, and a static span around those.)
+    let lay_out = |above: Option<f64>, in_block: bool, (count, before): (usize, usize), nested: bool, own: Style| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), columns.clone())];
+        let holder = if in_block {
+            operations.push(insert(Some(1), block.clone()));
+            operations.len() - 1
+        } else {
+            1
+        };
+        if let Some(above) = above {
+            operations.push(insert(Some(holder), column_block(Some(above))));
+        }
+        operations.push(insert(Some(holder), span(Position::Relative)));
+        let outer = operations.len() - 1;
+        for _ in 0..before {
+            operations.push(insert(Some(outer), inline_block.clone()));
+        }
+        let inner = if nested {
+            operations.push(insert(Some(outer), span(Position::Static)));
+            operations.len() - 1
+        } else {
+            outer
+        };
+        for _ in before..count {
+            operations.push(insert(Some(inner), inline_block.clone()));
+        }
+        operations.push(insert(Some(inner), own));
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[operations.len() - 1]
+    };
+    let rect = lay_out(Some(200.0), false, (0, 0), false, absolute(50.0, 200.0, at(-200.0), auto));
+    assert_eq!(rect, (0.0, 0.0, 100.0, 100.0), "a span alone after a block");
+    let rect = lay_out(Some(100.0), true, (5, 0), false, absolute(25.0, 200.0, at(-100.0), auto));
+    assert_eq!(rect, (0.0, 0.0, 75.0, 100.0), "a span of lines after a block");
+    let rect = lay_out(None, true, (10, 0), false, absolute(25.0, 150.0, auto, at(0.0)));
+    assert_eq!(rect, (0.0, 0.0, 75.0, 100.0), "a block of the span's lines");
+    let rect = lay_out(None, true, (9, 1), true, absolute(25.0, 150.0, at(10.0), auto));
+    assert_eq!(rect, (0.0, 0.0, 75.0, 100.0), "in a static span in it");
+}
+
 /// Lines in an inline box, or beside an absolute box an ancestor lays out or the inline box does, are broken between
 /// columns as any, the atomic inlines and the absolute box moved with their lines, as Chromium 152 breaks them (probed
 /// 2026-12-23; WPT css-anchor-position `anchor-position-inline-004`, css-break

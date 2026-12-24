@@ -55,6 +55,44 @@ fn a_split_boxs_absolute_boxes_look_for_their_containing_block_once() {
     }
 }
 
+/// In columns, an inline box cut between two of them breaks each of its absolute boxes on its own from where its
+/// containing block put it (`multicol::Pass::run_absolutes`), not looking for that block again for each (Chromium 152,
+/// probed 2026-12-24: in two columns 50 wide and 100 high, no gap, filled in turn, after a block 80 high, a relative
+/// span of two inline-blocks 50 by 20 at the top of their lines and absolute boxes 25 by 60 at `top: -20`: each in both
+/// columns, 75 wide).
+#[test]
+fn an_inline_boxs_absolute_boxes_in_columns_look_for_their_containing_block_once() {
+    use crate::flex::{Multicol, VerticalAlign, multicol_flags};
+    let page = |count: usize| {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut columns = static_block(100.0, 100.0);
+        columns.layout.column_gap = Length::Points(0.0);
+        columns.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut span = inline_level(Style::default());
+        (span.layout.display, span.layout.position) = (Display::Block, Position::Relative);
+        let mut inline_block = static_block(50.0, 20.0);
+        (inline_block.layout.display, inline_block.layout.inline) = (Display::FlowRoot, true);
+        inline_block.layout.vertical_align = VerticalAlign::Top;
+        let mut absolute = static_block(25.0, 60.0);
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inset.top = Length::Points(-20.0);
+        let mut operations = vec![insert(None, root), insert(Some(0), columns), insert(Some(1), static_block(50.0, 80.0)), insert(Some(1), span)];
+        operations.extend([insert(Some(3), inline_block.clone()), insert(Some(3), inline_block)]);
+        operations.extend((0..count).map(|_| insert(Some(3), absolute.clone())));
+        LOOKS.with(|looks| looks.set(0));
+        let ids = apply(&mut document, &operations, "");
+        let looks = LOOKS.with(|looks| looks.get());
+        (rects_of(&document, &ids)[6..].to_vec(), looks)
+    };
+    let (one, _) = page(1);
+    assert_eq!(one, [(0.0, 0.0, 75.0, 100.0)]);
+    let (many, looks) = page(MANY);
+    assert!(many.iter().all(|&rect| rect == one[0]), "{:?}", many.iter().find(|&&rect| rect != one[0]));
+    assert!(looks <= 64, "{looks} looks for {MANY} boxes");
+}
+
 /// Blocks without height leave the box where it was before them: its end is looked for past all of them, once each.
 #[test]
 fn a_box_split_by_empty_blocks_goes_over_each_once() {
