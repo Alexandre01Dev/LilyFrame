@@ -1027,7 +1027,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 Some(grid),
             )?;
         }
-        let rows = self.keep_grid_rows(&frame, content_top, child_count);
+        let contained = self.contains_absolutes(node, &style).then(|| GridBlock {
+            frame,
+            padding,
+            padding_box: [
+                (used_width - style.border.horizontal() - gutter_width).max(0.0),
+                (used_height - style.border.vertical() - gutter_height).max(0.0),
+            ],
+        });
+        let rows = self.keep_grid_rows(&frame, content_top, (child_base, child_count), contained.as_ref());
         self.end_grid_frame(&frame);
         let record = self.new_box(
             node,
@@ -1062,7 +1070,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// Keeps the rows of a grid laid out inside columns, its items' areas from its border box's top (`multicol::RowArea`),
     /// for the columns to break it by them. Where they are kept; none outside columns or when there is no room for them
     /// (the columns then go by its items alone).
-    fn keep_grid_rows(&mut self, frame: &GridFrame<'s>, content_top: f64, child_count: usize) -> Option<usize> {
+    /// With `contained`, the areas of the absolute children it contains too, as their lines name them,
+    /// for them to follow what the columns make of the rows (`Pass::absolute_in_broken`).
+    fn keep_grid_rows(&mut self, frame: &GridFrame<'s>, content_top: f64, (child_base, child_count): (usize, usize), contained: Option<&GridBlock<'s>>) -> Option<usize> {
         if self.columns_depth == 0 || child_count == 0 || self.ws.row_areas.try_reserve(child_count).is_err() || self.ws.grid_rows.try_reserve(1).is_err() {
             return None;
         }
@@ -1088,9 +1098,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
             self.ws.row_areas[start + entry.index as usize] = area;
         }
+        if let Some(grid) = contained {
+            let border = self.style(frame.node).border;
+            for index in 0..child_count {
+                let child = self.ws.children[child_base + index];
+                if self.own_style(child).position != Position::Absolute || self.own_style(child).display == Display::None {
+                    continue;
+                }
+                let area = self.absolute_area(grid, child);
+                self.keep_contained_area(child, area, (border.left, border.top));
+            }
+        }
         let empty = self.keep_empty_rows(frame, content_top);
         self.ws.grid_rows.push(super::multicol::GridRows { children: NONE, start: first, count, empty });
         Some(self.ws.grid_rows.len() - 1)
+    }
+
+    /// Keeps the area `area` (across and down, each its start and its size) that the lines of `child` name in the grid that
+    /// contains it, whose padding box starts at `origin` in its border box (`Workspace::contained_areas`): inside columns only.
+    /// None when there is no room for it (it then stays as it is laid out).
+    pub(super) fn keep_contained_area(&mut self, child: u32, [(x, width), (y, height)]: [(f64, f64); 2], (left, top): (f64, f64)) {
+        if self.columns_depth > 0 && self.ws.contained_areas.try_reserve(1).is_ok() {
+            self.ws.contained_areas.insert(child, [[left + x, width], [top + y, top + y + height]]);
+        }
     }
 
     /// Keeps the rows of a grid that no item is in, from the top, after its items' (`keep_grid_rows`): how many. Rows with

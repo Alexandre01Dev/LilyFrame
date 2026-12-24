@@ -659,3 +659,48 @@ fn an_absolute_box_is_laid_out_in_its_broken_block() {
         ],
     );
 }
+
+/// So is one in the rows of a grid its lines name: from where the first starts to where the last ends in the grid's fragments. A
+/// row that goes on in the next column starts where it did and ends there. With no inset it is
+/// after what is before it, wherever that went (Edge 159; not compared with Chromium 152).
+#[test]
+fn an_absolute_box_follows_the_rows_its_lines_name() {
+    check(
+        "absolute-in-rows",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;contain:size} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><div style="display:grid;position:relative;grid-template-rows:50px 80px"><b style="grid-row:2;height:60px;break-before:column"></b><i id=a style="grid-row:2;top:5px;height:30px"></i></div></section>"#,
+                &[[0.0, 55.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><div style="display:grid;position:relative;grid-template-rows:50px 80px;align-items:end"><b style="grid-row:2;height:60px;break-before:column"></b><i id=a style="grid-row:2;height:30px"></i></div></section>"#,
+                &[[110.0, 50.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><div style="display:grid;position:relative;grid-template-rows:50px auto"><div style="grid-row:2"><b style="height:40px"></b><b style="height:40px"></b></div><i id=a style="grid-row:2;height:30px;bottom:0"></i></div></section>"#,
+                &[[110.0, 10.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><div style="display:grid;position:relative;grid-template-rows:50px auto 50px"><div style="grid-row:2"><b style="height:40px"></b><b style="height:40px"></b></div><i id=a style="grid-row:3;top:0;bottom:0"></i></div></section>"#,
+                &[[110.0, 40.0, 20.0, 50.0]],
+            ),
+            (
+                r#"<section><div style="display:grid;position:relative;grid-template-rows:50px auto 50px"><div style="grid-row:2"><b style="height:40px"></b><b style="height:40px"></b><i id=a style="grid-row:3;top:0;bottom:0"></i></div></div></section>"#,
+                &[[110.0, 40.0, 20.0, 50.0]],
+            ),
+            (
+                r#"<section><div style="display:grid;position:relative;grid-template-rows:50px auto 50px"><div style="grid-row:2"><b style="height:40px"></b><b style="height:40px"></b><i id=a style="grid-row:3;height:30px"></i></div></div></section>"#,
+                &[[110.0, 40.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><div style="display:grid;position:relative;"><div><b style="height:40px"></b><b style="height:40px"></b><b style="height:40px"></b></div><i id=a style="bottom:-20px;height:30px"></i></div></section>"#,
+                &[[110.0, 30.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><div style="position:relative;display:flex"><div><b style="height:70px"></b><b style="height:40px"></b><i id=a style="height:30px"></i></div></div></section>"#,
+                &[[110.0, 40.0, 20.0, 30.0]],
+            ),
+        ],
+    );
+}
