@@ -1,6 +1,7 @@
 // strips.js: the 150 pictures of the film as ten strips of fifteen. First they lie on the cloth and light up one by one, as each is really encoded;
 // then they leave it, one strip after the other, and go down into the cassette.
-import { VIEW, axes } from '../night/night.js'
+import { VIEW } from '../night/night.js'
+import { axes } from '../night/sums.js'
 export const ROWS = 10, COLS = 15, FLIGHT = 1.55, APART = .15 // seconds: one strip, from the cloth to the cassette; between two of them
 
 const STRIP = `

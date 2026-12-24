@@ -20,12 +20,22 @@ const BASE = '<!doctype html><meta charset="utf-8"><style>html{height:100%}body{
 // the reflection is the same page, upside down: it gets the same clicks
 const LINK = `<script>addEventListener('click',e=>{const a=[...document.querySelectorAll('*')].indexOf(e.target);if(e.isTrusted)parent.postMessage({click:a},'*')});addEventListener('message',e=>{if(e.source===parent&&e.data&&e.data.click>=0){const n=document.querySelectorAll('*')[e.data.click];n&&n.click&&n.click()}})<\/script>`
 
+// The page as it is before anyone changes it is drawn here, without an iframe: it is ours, and an iframe that keeps strangers' code apart costs a whole process.
+const drawn = (host, text) => { const s = host.shadowRoot ?? host.attachShadow({ mode: 'open' }); s.innerHTML = '<div class="html" style="all:initial;display:block;height:100%">' + (BASE.replace(/^.*?(?=<style>)/, '').replace('height:100%}body{', 'height:100%}body{height:100%;') + text).replace(/(<style>)([^]*?)(<\/style>)/g, (_, x, css, y) => x + css.replace(/\bhtml\b/g, '.html').replace(/\bbody\b/g, '.body') + y).replace(/(<\/style>\s*)(?=<h1)/, '$1<div class="body">') + '</div></div>'; return s }
+
 export function start(root, { lang = 'en' } = {}) {
   const t = T[lang] ?? T.en, FIRST = first(t); root.classList.add('start')
   root.innerHTML = `<div class="grid"><div><h2>${t.title}</h2><p class="lead">${t.text}</p><div class="file"><header>${t.file}<button type="button" class="back">${t.back}</button></header><div class="field"><pre class="colours" aria-hidden="true"></pre><textarea spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="${t.about}"></textarea></div></div><p class="links"><a class="first" href="#">${t.learn}</a><a href="#">${t.reference}</a></p></div>
-  <div class="afloat"><iframe class="page" title="${t.file}" sandbox="allow-scripts"></iframe><iframe class="mirror" title="" aria-hidden="true" tabindex="-1" sandbox="allow-scripts"></iframe></div></div>`
-  const $ = s => root.querySelector(s), text = $('textarea'), paint = $('.colours'), frames = [...root.querySelectorAll('iframe')], back = $('.back'); let wait = 0
-  const show = () => { for (const f of frames) f.srcdoc = BASE + LINK + text.value; back.disabled = text.value === FIRST }, roll = () => { paint.scrollTop = text.scrollTop; paint.scrollLeft = text.scrollLeft }, write = () => { paint.innerHTML = colour(text.value); roll() }
-  addEventListener('message', e => { if (e.source === frames[0].contentWindow && e.data && Number.isInteger(e.data.click)) frames[1].contentWindow.postMessage({ click: e.data.click }, '*') })
+  <div class="afloat"><div class="page" role="group" aria-label="${t.file}"></div><div class="mirror" aria-hidden="true" inert></div></div></div>`
+  const $ = s => root.querySelector(s), text = $('textarea'), paint = $('.colours'), back = $('.back'), float = $('.afloat'), ours = [$('.page'), $('.mirror')]; let wait = 0, frames = null
+  const calm = () => { frames?.forEach(f => f.remove()); frames = null; const [page, mirror] = ours.map(e => drawn(e, FIRST)); float.append(...ours); page.querySelector('button').addEventListener('click', e => { mirror.querySelector('button').textContent = e.target.textContent }) }
+  /** The visitor's own page: in two frames kept apart from the site. What was there stays until they are ready. */
+  const show = () => {
+    back.disabled = text.value === FIRST; if (back.disabled) return calm(); const page = BASE + LINK + text.value; if (frames) return frames.forEach(f => { f.srcdoc = page })
+    frames = ['page', 'mirror'].map((name, i) => Object.assign(document.createElement('iframe'), { className: name + ' waits', title: i ? '' : t.file, srcdoc: page })); frames.forEach((f, i) => { f.setAttribute('sandbox', 'allow-scripts'); if (i) { f.ariaHidden = 'true'; f.tabIndex = -1 } f.addEventListener('load', () => { f.classList.remove('waits'); if (f.isConnected) ours[i].remove() }, { once: true }) }); float.append(...frames)
+  }
+  const roll = () => { paint.scrollTop = text.scrollTop; paint.scrollLeft = text.scrollLeft }, write = () => { paint.innerHTML = colour(text.value); roll() }
+  addEventListener('message', e => { if (frames && e.source === frames[0].contentWindow && e.data && Number.isInteger(e.data.click)) frames[1].contentWindow.postMessage({ click: e.data.click }, '*') })
   text.value = FIRST; write(); show(); text.addEventListener('input', () => { write(); clearTimeout(wait); wait = setTimeout(show, 220) }); text.addEventListener('scroll', roll); back.addEventListener('click', () => { text.value = FIRST; write(); show(); text.focus() })
+  return {}
 }

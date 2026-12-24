@@ -7,6 +7,7 @@
 //   n.picture(source)                      what the lit rectangle shows (a canvas), when it has changed
 //   n.draw({ time, lights, … })
 //   n.place([x, y, z])                     where a point of the world is, in pixels of the page
+import { axes, dot, look, square } from './sums.js'
 const HEAD = `#version 300 es
 precision highp float;precision highp int;precision highp sampler2D;
 `
