@@ -7,6 +7,17 @@
 //! frog when it changed (`watch`); `bound` keeps what it shares with the application, as `describe` says it is typed; `logic`
 //! and `script` run Froglet.
 
+// As std's, but a line to a stream nobody reads any more is dropped: std's stop the program there, and the browser that
+// started this one may have ended (its pipe is then closed).
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        let line = ::std::format!($($arg)*) + "\n";
+        let _ = ::std::io::Write::write_all(&mut ::std::io::stderr(), line.as_bytes());
+    }};
+}
+
 pub mod abi;
 mod bound;
 mod describe;

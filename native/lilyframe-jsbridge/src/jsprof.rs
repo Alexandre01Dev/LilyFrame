@@ -124,5 +124,5 @@ pub fn report(profile: &Profile, what: &str) {
     for (name, n) in total.iter().take(60) {
         out.push_str(&format!("  {:>6.1}%  {name}\n", pct(**n)));
     }
-    eprint!("{out}");
+    eprintln!("{}", out.trim_end());
 }

@@ -386,6 +386,32 @@ unsafe extern "C" fn near_heap_limit(data: *mut c_void, current: usize, _initial
     current.saturating_add(current.max(1 << 30))
 }
 
+/// A world without a limit of its own (a page of the browser) comes near V8's, 1.4 GB on a 64-bit computer: Chromium gives
+/// a page half the computer's memory, 4 GB at most. It gets as much here, and only here, so that a page that needs less has
+/// its garbage collected as often as before. Past it V8 ends the process, as in Chromium.
+unsafe extern "C" fn near_default_heap_limit(_: *mut c_void, current: usize, _initial: usize) -> usize {
+    current.max(v8::CreateParams::default().heap_limits_from_system_memory(physical_memory(), 0).max_old_generation_size_in_bytes())
+}
+
+/// The computer's memory in bytes, 0 when unknown (the least Chromium gives is then 256 MB: the limit stays V8's).
+#[cfg(unix)]
+fn physical_memory() -> u64 {
+    // SAFETY: two readings of the system's own figures; -1 where it has none.
+    let (pages, page) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    u64::try_from(pages).unwrap_or(0).saturating_mul(u64::try_from(page).unwrap_or(0))
+}
+
+#[cfg(windows)]
+fn physical_memory() -> u64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetPhysicallyInstalledSystemMemory(kilobytes: *mut u64) -> i32;
+    }
+    let mut kilobytes = 0u64;
+    // SAFETY: a writable number.
+    if unsafe { GetPhysicallyInstalledSystemMemory(&mut kilobytes) } != 0 { kilobytes.saturating_mul(1024) } else { 0 }
+}
+
 /// The ArrayBuffers of a world with a memory limit, counted in its family's (memory.rs: its page's world and workers,
 /// against one limit): an allocation that would pass it is refused (V8 collects garbage and tries again, then throws a
 /// RangeError).
@@ -3415,6 +3441,8 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         if memory_limit > 0 {
             isolate.add_near_heap_limit_callback(near_heap_limit, w as *mut c_void);
             world.watchdog.watch_memory(w);
+        } else {
+            isolate.add_near_heap_limit_callback(near_default_heap_limit, std::ptr::null_mut());
         }
         v8::scope!(let hs, isolate);
         let context = v8::Context::new(hs, Default::default());
