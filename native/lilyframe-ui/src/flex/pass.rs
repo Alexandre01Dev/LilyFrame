@@ -4982,8 +4982,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     ) -> Result<u32, PassError> {
         crate::breaks::step();
         let placed = self.ws.records[record as usize];
-        let style = self.style(placed.node);
-        if style.position == Position::Relative {
+        if self.own_style(placed.node).position == Position::Relative {
+            let style = self.style(placed.node);
             x += style
                 .inset
                 .left
@@ -9691,15 +9691,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
-            let style = self.style(child);
-            let style = &*style;
-            let fixed = style.position == Position::Fixed;
-            if !style.position.out_of_flow()
-                || style.display == Display::None
-                || (fixed_only && !fixed)
-            {
+            let own = self.own_style(child);
+            let fixed = own.position == Position::Fixed;
+            if !own.position.out_of_flow() || own.display == Display::None || (fixed_only && !fixed) {
                 continue;
             }
+            let style = self.style(child);
+            let style = &*style;
             // In a multi-column container: the column its static position is in, its left from the content box's,
             // its width (`multicol::OwnStatic`).
             let column = statics

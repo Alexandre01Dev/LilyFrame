@@ -641,6 +641,30 @@ to a comment), 20 added at a time.
 The price: the 40,000 blocks' lists reach 4.6 MB more before they are compacted, and the small table's turns cost 6 % more
 together, compacted oftener. Quote: **with its method**, as a measure of the layout, not of a page in the browser.
 
+### What a new box costs (2026-12-24)
+
+How narrow and how wide a text may be was found by laying its lines out as if they were kept. Now they are only measured, and the
+plain words of the narrowest width are read once, without a copy of where the reading stands for each. Two smaller things: a walk
+that looks for a box's positioned children no longer works out the whole style of the others, and a margin of 0 is not rounded.
+
+The same method and pages as above, before being the build with the section above, one run.
+
+| | Before | After |
+|---|---|---|
+| 20 more comments, 40 there | 31.8 M | **24.1 M** |
+| 100 | 34.7 M | **27.0 M** |
+| 200 | 32.2 M | **24.3 M** |
+| 400 | 32.7 M | **24.9 M** |
+| 1,000 | 34.6 M | **26.7 M** |
+| 2,000 | 38.1 M | **29.9 M** |
+| A table of 6,000 rows made by pieces | 2,763 M | 2,482 M |
+| Then one thing changed, 60 turns | 9,963 M | 9,977 M |
+| 40,000 blocks made by pieces | 4,736 M | 4,528 M |
+| Then one thing changed, 30 turns | 4,581 M | 4,298 M |
+
+The boxes computed are the same (363 for 20 comments), and so is what the lists hold. Quote: **with its method**, as a measure of
+the layout, not of a page in the browser.
+
 ### A grid of tens of thousands of items (2026-12-24)
 
 Placing the items of a CSS grid, and giving its tracks their sizes, went through all the items or all the tracks again for each

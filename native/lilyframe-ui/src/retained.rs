@@ -1570,7 +1570,11 @@ impl Boxes<'_> {
     }
 
     pub(crate) fn next_sibling(&self, node: u32) -> Option<u32> {
-        self.from(self.after(node))
+        // (Most often its own next sibling, which has a box.)
+        match self.node(node)?.next_sibling {
+            Some(next) if !self.contents(next) => Some(next),
+            _ => self.from(self.after(node)),
+        }
     }
 
     /// The box after `node`'s subtree in a walk of `root`'s: its next sibling, or its nearest ancestor's below `root`;
