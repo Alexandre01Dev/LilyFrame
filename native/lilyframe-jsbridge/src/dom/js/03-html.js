@@ -2519,7 +2519,7 @@
   });
   iface('HTMLMapElement', 'map', (c) => {
     reflect(c, 'name');
-    Object.defineProperty(c.prototype, 'areas', { get() { const id = this[ID]; return cachedCollection(id, '\u0004areas', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'area'))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'areas', { get() { const id = this[ID]; return cachedCollection(id, '\u0004areas', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'area'), elementsMoved)); }, configurable: true });
   });
   iface('HTMLAreaElement', 'area', (c) => { reflect(c, 'alt coords shape noHref:b:nohref'); anchor(c); });
   // (The canvas element, its 2D context, ImageData, OffscreenCanvas and ImageBitmap: 0864-canvas.js.)
@@ -2590,9 +2590,63 @@
     c.supports = (type) => type === 'classic' || type === 'module' || type === 'importmap';
   });
   const parserInserted = new Set();
+  // The last row among a table section's children, or 0.
+  const lastRowIn = (section) => {
+    let x = N.last(section);
+    while (x && !isHtml(x, 'tr')) x = N.prev(x);
+    return x;
+  };
+  // The row a new one goes before at `index` of `rows` (0: after the last), and the row there is at `index` (-1: the last).
+  // The rows past the index are not gone through: a table is often made, or emptied, row by row.
+  const rowFor = (rows, index) => {
+    if (index < -1 || (index > 0 && !rows[index - 1])) throw fail('IndexSizeError', 'The index is out of range.');
+    return index === -1 ? 0 : idOf(rows[index]) ?? 0;
+  };
+  const rowAt = (rows, index, last) => {
+    if (index === -1) return last();
+    const row = index < 0 ? undefined : idOf(rows[index]);
+    if (!row) throw fail('IndexSizeError', 'The index is out of range.');
+    return row;
+  };
   iface('HTMLTableElement', 'table', (c) => {
     reflect(c, 'align border frame rules summary width bgColor:s:bgcolor cellPadding:s:cellpadding cellSpacing:s:cellspacing');
     const child = (id, local) => childIds(id).find((x) => isHtml(x, local)) || 0;
+    // What holds a table's rows, in its `rows`' order: its heads, its own rows and its bodies, its feet.
+    const rowHolders = (id) => {
+      const heads = [], own = [], feet = [];
+      for (let x = N.first(id); x; x = N.next(x)) {
+        if (isHtml(x, 'tr') || isHtml(x, 'tbody')) own.push(x);
+        else if (isHtml(x, 'thead')) heads.push(x);
+        else if (isHtml(x, 'tfoot')) feet.push(x);
+      }
+      return heads.concat(own, feet);
+    };
+    // (A live list's walk: as far as it is read.)
+    const rowWalk = (id) => {
+      const holders = rowHolders(id);
+      let at = 0, section = null;
+      return (out, last) => {
+        while (out.length <= last) {
+          if (section !== null) {
+            if (section(out, last)) section = null;
+          } else if (at < holders.length) {
+            const holder = holders[at++];
+            if (isHtml(holder, 'tr')) out.push(holder);
+            else section = childWalk(holder, (x) => isHtml(x, 'tr'))();
+          } else return true;
+        }
+        return false;
+      };
+    };
+    // A table's last row, or 0, without going through the others.
+    const lastRow = (id) => {
+      const holders = rowHolders(id);
+      for (let at = holders.length - 1; at >= 0; at--) {
+        const row = isHtml(holders[at], 'tr') ? holders[at] : lastRowIn(holders[at]);
+        if (row) return row;
+      }
+      return 0;
+    };
     Object.defineProperties(c.prototype, {
       caption: {
         get() { return wrap(child(this[ID], 'caption')); },
@@ -2619,19 +2673,11 @@
         },
         configurable: true,
       },
-      tBodies: { get() { const id = this[ID]; return cachedCollection(id, '\u0004tbodies', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tbody')))); }, configurable: true },
+      tBodies: { get() { const id = this[ID]; return cachedCollection(id, '\u0004tbodies', () => liveList(HTMLCollection.prototype, childWalk(id, (x) => isHtml(x, 'tbody')), elementsMoved)); }, configurable: true },
       rows: {
         get() {
           const id = this[ID];
-          return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, () => {
-            const kids = childIds(id);
-            const rowsOf = (s) => childIds(s).filter((x) => isHtml(x, 'tr'));
-            const out = [];
-            for (const s of kids.filter((x) => isHtml(x, 'thead'))) out.push(...rowsOf(s));
-            for (const x of kids) if (isHtml(x, 'tr')) out.push(x); else if (isHtml(x, 'tbody')) out.push(...rowsOf(x));
-            for (const s of kids.filter((x) => isHtml(x, 'tfoot'))) out.push(...rowsOf(s));
-            return out;
-          }));
+          return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, () => rowWalk(id), elementsMoved));
         },
         configurable: true,
       },
@@ -2651,57 +2697,43 @@
         return wrap(x);
       },
       insertRow(index = -1) {
-        const rows = this.rows;
-        index = toLong(index);
-        if (index < -1 || index > rows.length) throw fail('IndexSizeError', 'The index is out of range.');
-        const tr = make(this[ID], 'tr');
-        if (rows.length === 0) {
+        const at = rowFor(this.rows, toLong(index));
+        const tr = make(this[ID], 'tr'), last = at ? 0 : lastRow(this[ID]);
+        if (at) preInsert(tr, N.parent(at), at);
+        else if (last) preInsert(tr, N.parent(last), 0);
+        else {
           const bodies = childIds(this[ID]).filter((y) => isHtml(y, 'tbody'));
           if (bodies.length) preInsert(tr, bodies[bodies.length - 1], 0);
           else { const tb = make(this[ID], 'tbody'); N.insert(tb, tr, 0); preInsert(tb, this[ID], 0); }
-        } else if (index === -1 || index === rows.length) {
-          const last = idOf(rows[rows.length - 1]);
-          preInsert(tr, N.parent(last), 0);
-        } else {
-          const at = idOf(rows[index]);
-          preInsert(tr, N.parent(at), at);
         }
         return wrap(tr);
       },
       deleteRow(index) {
-        const rows = this.rows;
-        index = toLong(index);
-        if (index === -1) { if (rows.length) removeNode(idOf(rows[rows.length - 1])); return; }
-        if (index < 0 || index >= rows.length) throw fail('IndexSizeError', 'The index is out of range.');
-        removeNode(idOf(rows[index]));
+        const row = rowAt(this.rows, toLong(index), () => lastRow(this[ID]));
+        if (row) removeNode(row);
       },
     });
   });
   iface('HTMLTableCaptionElement', 'caption', (c) => reflect(c, 'align'));
   iface('HTMLTableColElement', 'col colgroup', (c) => reflect(c, 'span:p align ch:s:char chOff:s:charoff vAlign:s:valign width'));
   const sectionRows = (c) => {
-    Object.defineProperty(c.prototype, 'rows', { get() { const id = this[ID]; return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'tr')))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'rows', { get() { const id = this[ID]; return cachedCollection(id, '\u0004rows', () => liveList(HTMLCollection.prototype, childWalk(id, (x) => isHtml(x, 'tr')), elementsMoved)); }, configurable: true });
     c.prototype.insertRow = function (index = -1) {
-      const rows = this.rows;
-      index = toLong(index);
-      if (index < -1 || index > rows.length) throw fail('IndexSizeError', 'The index is out of range.');
+      const at = rowFor(this.rows, toLong(index));
       const tr = N.createElement(N.owner(this[ID]), HTML_NS, 'tr');
-      preInsert(tr, this[ID], index === -1 || index === rows.length ? 0 : idOf(rows[index]));
+      preInsert(tr, this[ID], at);
       return wrap(tr);
     };
     c.prototype.deleteRow = function (index) {
-      const rows = this.rows;
-      index = toLong(index);
-      if (index === -1) { if (rows.length) removeNode(idOf(rows[rows.length - 1])); return; }
-      if (index < 0 || index >= rows.length) throw fail('IndexSizeError', 'The index is out of range.');
-      removeNode(idOf(rows[index]));
+      const row = rowAt(this.rows, toLong(index), () => lastRowIn(this[ID]));
+      if (row) removeNode(row);
     };
   };
   iface('HTMLTableSectionElement', 'thead tbody tfoot', (c) => { reflect(c, 'align ch:s:char chOff:s:charoff vAlign:s:valign'); sectionRows(c); });
   iface('HTMLTableRowElement', 'tr', (c) => {
     reflect(c, 'align ch:s:char chOff:s:charoff vAlign:s:valign bgColor:s:bgcolor');
     Object.defineProperties(c.prototype, {
-      cells: { get() { const id = this[ID]; return cachedCollection(id, '\u0004cells', () => liveList(HTMLCollection.prototype, () => childIds(id).filter((x) => isHtml(x, 'td') || isHtml(x, 'th')))); }, configurable: true },
+      cells: { get() { const id = this[ID]; return cachedCollection(id, '\u0004cells', () => liveList(HTMLCollection.prototype, childWalk(id, (x) => isHtml(x, 'td') || isHtml(x, 'th')), elementsMoved)); }, configurable: true },
       rowIndex: {
         get() {
           let table = N.parent(this[ID]);
@@ -2985,7 +3017,7 @@
         get() {
           const id = this[ID];
           return cachedCollection(id, '\u0004options', () => {
-            const l = liveList(HTMLOptionsCollection.prototype, () => optionsOf(id));
+            const l = liveList(HTMLOptionsCollection.prototype, () => optionsOf(id), elementsMoved);
             optionsOwner.set(l, id);
             return l;
           });
@@ -3046,7 +3078,7 @@
     });
   });
   iface('HTMLDataListElement', 'datalist', (c) => {
-    Object.defineProperty(c.prototype, 'options', { get() { const id = this[ID]; return cachedCollection(id, '\u0004options', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'option'))); }, configurable: true });
+    Object.defineProperty(c.prototype, 'options', { get() { const id = this[ID]; return cachedCollection(id, '\u0004options', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'option'), elementsMoved)); }, configurable: true });
   });
   iface('HTMLOptGroupElement', 'optgroup', (c) => reflect(c, 'disabled:b label'));
   const HTMLOptionElement = iface('HTMLOptionElement', 'option', (c) => {
