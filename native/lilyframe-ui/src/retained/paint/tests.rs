@@ -21375,6 +21375,44 @@ fn nested_columns_whose_lines_a_break_would_leave_too_few_of_go_to_the_next_oute
     assert_eq!(lay_out(true), [(0.0, 70.0, 200.0, 30.0), (0.0, 70.0, 200.0, 30.0)], "avoiding a break before them");
 }
 
+/// Columns nested in another container's whose content is one run of lines (their own, `share_own_lines`) go on in
+/// rows in the outer columns, as their blocks do, as Chromium 152 lays them out (probed 2026-12-24, the cases below; WPT
+/// css-multicol `multicol-breaking-002`): in two columns 200 wide, 100 high, filled in turn, two
+/// of their own 100 wide, balanced, around twelve lines 20 high, a word 80 wide each: five lines a column in the first
+/// row, the last two in the first column of the second (orphans and widows 2); 30 below a block, three lines a column
+/// in the first row's 70, then three and three; 300 high, five lines three and two in the first row, fourteen five and
+/// five, then two and two (the row their content ends in balanced). Lines' lefts and tops from the nested columns' top
+/// (their first fragment's; the outer container's left); the nested columns' rect from the outer container's origin.
+#[test]
+fn nested_columns_of_their_own_lines_go_on_in_rows() {
+    let lay_out = |above: f64, height: Option<f64>, lines: usize| {
+        let (mut page, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let (block, leaf) = column_paragraph(font, &mut text, lines);
+        let mut inner = nest_columns(200.0, height, false);
+        inner.strut = block.strut;
+        let mut operations = vec![insert(None, root), insert(Some(0), nest_columns(400.0, Some(100.0), true))];
+        if above > 0.0 {
+            operations.push(insert(Some(1), static_block(200.0, above)));
+        }
+        let at = operations.len();
+        operations.extend([insert(Some(1), inner), insert(Some(at), leaf)]);
+        let ids = apply(&mut page, &operations, &text);
+        (drawn_lines(&page, ids[at + 1]), rects_of(&page, &ids)[at])
+    };
+    let column = |x: f64, tops: &[f64]| tops.iter().map(move |&y| (x, y)).collect::<Vec<_>>();
+    let full = [0.0, 20.0, 40.0, 60.0, 80.0];
+    let rows = [column(0.0, &full), column(100.0, &full), column(200.0, &[0.0, 20.0])].concat();
+    assert_eq!(lay_out(0.0, None, 12), (rows, (0.0, 0.0, 400.0, 100.0)), "at the outer columns' top");
+    let rows = [column(0.0, &[0.0, 20.0, 40.0]), column(100.0, &[0.0, 20.0, 40.0]), column(200.0, &[-30.0, -10.0, 10.0]), column(300.0, &[-30.0, -10.0, 10.0])].concat();
+    assert_eq!(lay_out(30.0, None, 12), (rows, (0.0, 0.0, 400.0, 100.0)), "30 below a block");
+    assert_eq!(lay_out(0.0, Some(300.0), 5).0, [column(0.0, &[0.0, 20.0, 40.0]), column(100.0, &[0.0, 20.0])].concat(), "300 high");
+    let rows = [column(0.0, &full), column(100.0, &full), column(200.0, &[0.0, 20.0]), column(300.0, &[0.0, 20.0])].concat();
+    assert_eq!(lay_out(0.0, Some(300.0), 14).0, rows, "300 high, in its second row");
+}
+
 /// Balanced columns of a definite height nested in another container's, in rows that go on in the outer columns,
 /// balance the row their content ends in, within that row's height, as Chromium 152 lays them out (probed 2026-12-24,
 /// the cases below; WPT css-multicol `multicol-breaking-000`, `-001`): in two columns 200

@@ -1695,11 +1695,12 @@ fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f6
 }
 
 /// Where a container's own lines move, each to its column (`placement`, a line's column first), from where the first
-/// column has it: a shift where the column changes, `shift` giving a column's offset across.
+/// column has it: a shift where the column changes, `shift` giving a column's offset across and `lift` how far below
+/// the first row its row is (`Placed::lift`).
 fn line_shifts(
     placement: &[(u32, u32)],
     tops: &[Tops],
-    shift: &impl Fn(u32) -> f64,
+    (shift, lift): (&impl Fn(u32) -> f64, &impl Fn(u32) -> f64),
 ) -> Result<Vec<LineShift>, std::collections::TryReserveError> {
     let mut shifts: Vec<LineShift> = Vec::new();
     let mut previous = 0u32;
@@ -1709,7 +1710,7 @@ fn line_shifts(
             shifts.push(LineShift {
                 from: line as u32,
                 dx: shift(column) - shift(0),
-                dy: -top_of(tops, column),
+                dy: lift(column) - top_of(tops, column),
             });
             previous = column;
         }
@@ -2140,8 +2141,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// `block_layout_algorithm.cc` @158.0.8127.100). A piece a line when `breaks` (`run_breaks_between_lines`), else
     /// the run whole; filled and balanced as blocks' pieces are (`share_row`: the same passes and bounds), `orphans`
     /// and `widows` kept. `trims`: what `text-box-trim` takes over and under each line, none on a container that has none; `own`
-    /// its own (`trim_costs`), `ends` what its first and last lines have. Returns the columns' height, how many hold content,
-    /// and what the painter breaks and moves the lines with (`OwnLines`).
+    /// its own (`trim_costs`), `ends` what its first and last lines have; `head` its block-start border and padding.
+    /// Nested in columns that its end cut, in rows that go on in them (`Band`), as its blocks would be. Returns the
+    /// columns' height (its rows' extent), how many hold content, and what the painter breaks and moves the lines with
+    /// (`OwnLines`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn share_own_lines(
         &mut self,
@@ -2151,7 +2154,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         columns: Columns,
         (lines, trims, [own, ends]): (&[[f64; 2]], &[[f64; 2]], [u8; 2]),
         breaks: bool,
-        definite: Option<f64>,
+        (definite, head): (Option<f64>, f64),
         maximum: Option<f64>,
     ) -> Result<(f64, u16, OwnLines), PassError> {
         let failed = |pass: &Self| pass.fail(node, FlexError::AllocationFailed);
@@ -2205,6 +2208,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         placement.try_reserve(items.len()).map_err(|_| failed(self))?;
         placement.resize(items.len(), (0u32, 0u32));
         let mut tops: Vec<Tops> = Vec::new();
+        let pitch = columns.width + columns.gap;
+        let bottom = lines.last().map_or(0.0, |last| last[0] + last[1]);
+        // In rows that go on in the columns around (`share_banded`, as `share_columns` shares its blocks there; Chromium
+        // 152, WPT css-multicol `multicol-breaking-000`: its lines balanced in its first row, its height 300 in three
+        // outer columns 100 high, the second and third empty), each row's columns to the right of the one before.
+        if let Some(at) = self.ws.band_of_node(node, None).filter(|_| self.bands_in_columns(node)) {
+            let band = self.ws.bands[at];
+            let count = columns.count.max(1);
+            let lists = (&mut items[..], &mut placement[..], &mut tops, &mut [][..]);
+            let (rows, last, filled, room, _) =
+                self.share_banded(node, lists, count, band, head, definite, (!multicol.fills_sequentially(), &mut []))?;
+            let band = Band { rows, last, room, pushed: band.pushed || room > band.room + 1e-9, ..band };
+            self.ws.bands[at] = band;
+            let shift = |column: u32| f64::from(column % count) * pitch + f64::from(column / count) * band.pitch;
+            let lift = |column: u32| if column >= count { band.room - band.height } else { 0.0 };
+            let shifts =
+                if items.len() == lines.len() { line_shifts(&placement, &tops, (&shift, &lift)).map_err(|_| failed(self))? } else { Vec::new() };
+            let extent = if rows == 1 { last } else { band.room + f64::from(rows - 2) * band.height + last };
+            let filled = u16::try_from(filled).unwrap_or(u16::MAX);
+            return Ok((extent, filled, OwnLines { frame: [shift(0), 0.0, columns.width, bottom.max(0.0)], shifts }));
+        }
         let limit = definite.or(maximum).map(|limit| limit.max(0.0));
         // `column-fill: auto` fills the columns one after the other: in a definite height, that high; in an automatic
         // one, as high as the lines (within the maximum), all of them in the first column, as Blink's `LayoutLine`
@@ -2220,16 +2244,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let lists = (&mut items[..], &mut placement[..], &mut tops);
         let (plan, filled) = self.share_row(node, lists, 0..end, columns.count, (0.0, 0.0, limit), sequential, (Flows::default(), None, &mut []))?;
         let height = sequential.unwrap_or(plan.height);
-        let pitch = columns.width + columns.gap;
         // In the container's frame, from its inline start (a right-to-left or vertical frame's turned onto the page
         // as every record is, and for the painter where made: `painted`).
         let shift = |column: u32| f64::from(column) * pitch;
         let shifts = if items.len() == lines.len() {
-            line_shifts(&placement, &tops, &shift).map_err(|_| failed(self))?
+            line_shifts(&placement, &tops, (&shift, &|_| 0.0)).map_err(|_| failed(self))?
         } else {
             Vec::new()
         };
-        let bottom = lines.last().map_or(0.0, |last| last[0] + last[1]);
         Ok((height, filled, OwnLines { frame: [shift(0), 0.0, columns.width, bottom.max(0.0)], shifts }))
     }
 
