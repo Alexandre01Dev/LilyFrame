@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use lilyframe_compiler::motion::{
     field as afield, interpolable, interpolate_transform, kind, length, length_field, length_property, lengths_of, mix, mix_font_size,
-    mix_length, mix_tracks, Animation, Direction, Discrete, Easing, Fill, Keyframe, ScriptEffect, ScriptKeyframe, ScriptTiming,
+    mix_length, mix_tracks, Animation, Direction, Discrete, Easing, Fill, Keyframe, KeyframeFont, ScriptEffect, ScriptKeyframe, ScriptTiming,
     TransitionSpec,
 };
 use lilyframe_compiler::compiler::transform::{Factors, TransformSource};
@@ -1336,6 +1336,14 @@ struct Held {
     own_factors: Option<Box<Factors>>,
     written_factors: Option<Box<Factors>>,
     now_factors: Option<Box<Factors>>,
+    // What animations gave it this frame (`lilyframe_compiler::motion::given`), for one over them that starts from it or
+    // ends at it (`beneath`): in `now`, its text's colour and font too for an element; its opacity and visibility; the
+    // animation that gave its transformation, where it was, and its functions when it was itself over another.
+    given: u64,
+    opacity: f64,
+    visibility: u8,
+    transformed: Option<(Rc<Animation>, f64, bool)>,
+    functions: Option<TransformSource>,
 }
 
 /// What an advance gathers: the nodes written to this frame (in order), the opacity of each element whose opacity an
@@ -1465,6 +1473,7 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
     let h = held.entry(n).or_default();
     if frame.touched.insert(n) {
         frame.order.push(n);
+        (h.given, h.transformed, h.functions) = (0, None, None);
         let node = &page.nodes[n];
         let text = if node.text.is_some() { node.text_style.rgba } else { 0 };
         let current = Values::of(&node.style, text);
@@ -1524,32 +1533,47 @@ fn declare(declared: &mut HashMap<usize, Vec<(String, String)>>, node: usize, di
     }
 }
 
-/// An animation's values at a keyframe written to its node's held values (None: none, its node's own).
-fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: &Playing, at: Option<&Keyframe>) {
-    let a = &p.animation;
-    // What it drives while it has an effect (`Animations::driven`): no transition of it is drawn.
-    if at.is_some() {
-        let mut bits = 0;
-        for (f, k) in [(afield::RGBA, RGBA), (afield::BORDER_RGBA, BORDER), (afield::TRANSFORM, TRANSFORM), (afield::OPACITY, OPACITY), (afield::VISIBILITY, VISIBILITY), (afield::SHADOW, SHADOW)] {
-            if a.fields & f != 0 {
-                bits |= mask_bit(k);
-            }
-        }
-        for &k in a.lengths.iter().flatten() {
-            bits |= mask_bit(k);
-        }
-        *frame.driven.entry(p.node).or_default() |= bits;
-        for (field, font, leaf) in [
-            (afield::TEXT_RGBA, false, mask_bit(TEXT)),
-            (afield::TEXT, true, mask_bit(FONT_SIZE) | mask_bit(LETTER_SPACING) | mask_bit(LINE_HEIGHT)),
-        ] {
-            if a.fields & field != 0 {
-                for (_, c) in children_after(page, p.node).filter(|&at| takes_look(held, page, at, font)) {
-                    *frame.driven.entry(c).or_default() |= leaf;
-                }
-            }
-        }
+/// What the animations before one made of its node this frame, as a keyframe of it.
+fn beneath(h: &Held) -> Keyframe {
+    let functions = || h.transformed.as_ref().and_then(|(a, progress, before)| a.transform_over(*progress, *before, None));
+    let [size, line_height, letter_spacing] = h.now.font;
+    Keyframe {
+        offset: 0.0,
+        rgba: h.now.rgba,
+        border_rgba: h.now.border_rgba,
+        text_rgba: h.now.text_rgba,
+        transform: ui(&h.now.transform),
+        opacity: h.opacity,
+        easing: Easing::linear(),
+        lengths: h.lengths.then(|| h.now.lengths.to_vec()),
+        font: Some(KeyframeFont { size, line_height, letter_spacing }),
+        transform_source: h.functions.clone().or_else(functions).map(Box::new),
+        visibility: h.visibility,
+        shadows: Some(h.now_shadows.as_deref().cloned().unwrap_or_default()),
     }
+}
+
+/// An animation's values where it is (its progress and its before flag; None: it has no effect, its node's own or those
+/// before it) written to its node's held values.
+fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: &Playing, at: Option<(f64, bool)>) {
+    let a = &p.animation;
+    let h = hold(held, frame, page, p.node);
+    let at = at.map(|(progress, before)| {
+        // (Alone on its element, or giving all that those before it move: its own values.)
+        let moved = if h.given == 0 { 0 } else { h.given & a.neutral() };
+        let under = (moved != 0).then(|| beneath(h));
+        let under = under.as_ref().map(|values| (values, moved));
+        if a.fields & afield::TRANSFORM != 0 {
+            (h.transformed, h.functions) = if moved & u64::from(afield::TRANSFORM) != 0 {
+                (None, a.transform_over(progress, before, under))
+            } else {
+                (Some((a.clone(), progress, before)), None)
+            };
+        }
+        h.given |= a.moves();
+        a.at_over(progress, before, under)
+    });
+    let at = at.as_ref();
     // An animation of visibility: its colours are a visible element's, faded out where it is not visible (as its
     // compilation draws the element, `Frame::visibilities`).
     let names_visibility = a.fields & afield::VISIBILITY != 0;
@@ -1560,8 +1584,8 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
             Some(e) => e.1 = visibility.or(e.1),
             None => frame.visibilities.push((p.node, visibility)),
         }
+        h.visibility = visibility.unwrap_or(h.visibility);
     }
-    let h = hold(held, frame, page, p.node);
     if let Some(k) = at {
         if a.fields & afield::RGBA != 0 {
             h.now.rgba = shown(k.rgba, k);
@@ -1601,6 +1625,41 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
             }
         }
     }
+    // (Its text's colour and font on the element itself: what an animation over this one finds, `beneath`.)
+    if let Some(k) = at {
+        if a.fields & afield::TEXT_RGBA != 0 {
+            h.now.text_rgba = shown(k.text_rgba, k);
+        }
+        if let Some(f) = k.font.filter(|_| a.fields & afield::TEXT != 0) {
+            h.now.font = [f.size, f.line_height, f.letter_spacing];
+        }
+        if a.fields & afield::OPACITY != 0 {
+            h.opacity = k.opacity;
+        }
+    }
+    // What it drives while it has an effect (`Animations::driven`): no transition of it is drawn.
+    if at.is_some() {
+        let mut bits = 0;
+        for (f, k) in [(afield::RGBA, RGBA), (afield::BORDER_RGBA, BORDER), (afield::TRANSFORM, TRANSFORM), (afield::OPACITY, OPACITY), (afield::VISIBILITY, VISIBILITY), (afield::SHADOW, SHADOW)] {
+            if a.fields & f != 0 {
+                bits |= mask_bit(k);
+            }
+        }
+        for &k in a.lengths.iter().flatten() {
+            bits |= mask_bit(k);
+        }
+        *frame.driven.entry(p.node).or_default() |= bits;
+        for (field, font, leaf) in [
+            (afield::TEXT_RGBA, false, mask_bit(TEXT)),
+            (afield::TEXT, true, mask_bit(FONT_SIZE) | mask_bit(LETTER_SPACING) | mask_bit(LINE_HEIGHT)),
+        ] {
+            if a.fields & field != 0 {
+                for (_, c) in children_after(page, p.node).filter(|&at| takes_look(held, page, at, font)) {
+                    *frame.driven.entry(c).or_default() |= leaf;
+                }
+            }
+        }
+    }
     if a.fields & afield::TEXT_RGBA != 0 {
         for (before, c) in children_after(page, p.node) {
             if !takes_look(held, page, (before, c), false) {
@@ -1631,14 +1690,13 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
             h.strut = f;
         }
     }
-    // Its group opacity: at the opacity of this moment, or at its own once the animation has no effect (a later
-    // animation's over an earlier one's).
+    // Its group opacity: at the opacity of this moment (a later animation's over an earlier one's), or at its own when no
+    // animation of it has an effect.
     if a.fields & afield::OPACITY != 0 {
-        let own = page.nodes[p.node].motion.as_ref().and_then(|m| m.animated_opacity).unwrap_or(1.0);
-        let opacity = at.map_or(own, |k| k.opacity);
+        let own = || page.nodes[p.node].motion.as_ref().and_then(|m| m.animated_opacity).unwrap_or(1.0);
         match frame.opacities.iter_mut().find(|e| e.0 == p.node) {
-            Some(e) => e.1 = opacity,
-            None => frame.opacities.push((p.node, opacity)),
+            Some(e) => e.1 = at.map_or(e.1, |k| k.opacity),
+            None => frame.opacities.push((p.node, at.map_or_else(own, |k| k.opacity))),
         }
     }
 }
@@ -2147,8 +2205,9 @@ impl Animations {
         }
         // The ended ones that keep their end, under the running ones (as CSS keeps their effect).
         for p in self.filled.iter_mut() {
-            if let Some(end) = p.animation.values_at(p.time(now), true) {
-                write_at(&mut self.held, &mut frame, page, p, Some(&end));
+            let end = p.animation.sample(p.time(now), true);
+            if let Some(progress) = end.progress {
+                write_at(&mut self.held, &mut frame, page, p, Some((progress, end.before)));
             }
             p.dirty = false;
         }
@@ -2160,8 +2219,8 @@ impl Animations {
             if p.rate > 0.0 && (p.frozen.is_none() || p.scripted) {
                 Self::report(&mut self.events, p, time);
             }
-            let at = p.animation.values_at(time, p.rate >= 0.0);
-            write_at(&mut self.held, &mut frame, page, p, at.as_ref());
+            let at = p.animation.sample(time, p.rate >= 0.0);
+            write_at(&mut self.held, &mut frame, page, p, at.progress.map(|progress| (progress, at.before)));
             p.dirty = false;
             if p.frozen.is_none() && p.rate > 0.0 && ended(&p.animation, time) {
                 finished.push(p.id);
@@ -2176,8 +2235,8 @@ impl Animations {
             }
             let Some(local) = s.clock.local(now) else { continue };
             for part in &s.parts {
-                let at = part.animation.values_at(local, s.clock.rate >= 0.0);
-                write_at(&mut self.held, &mut frame, page, part, at.as_ref());
+                let at = part.animation.sample(local, s.clock.rate >= 0.0);
+                write_at(&mut self.held, &mut frame, page, part, at.progress.map(|progress| (progress, at.before)));
             }
         }
         // The discrete properties of both: the declarations each gives its element at this moment (a later animation's
@@ -2360,6 +2419,7 @@ mod tests {
             end_delay: 0.0,
             easing: Easing::linear(),
             discrete: Vec::new(),
+            gaps: Vec::new(),
         }
     }
 
