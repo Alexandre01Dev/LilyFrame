@@ -342,6 +342,8 @@ impl UiMulticol {
     pub const MAX_COUNT: u32 = 65535;
     /// The largest column or rule width the core takes, in points.
     pub const MAX_WIDTH: f64 = 1e9;
+    /// A `column-height` of 0, which the record cannot tell from `auto`: less than any height a layout reads (1/64 px).
+    pub const LEAST_HEIGHT: f64 = 1.0 / 1024.0;
     /// A container: a count, a width or a height.
     pub fn is_container(&self) -> bool {
         self.column_count > 0 || self.column_width > 0.0 || self.column_height > 0.0

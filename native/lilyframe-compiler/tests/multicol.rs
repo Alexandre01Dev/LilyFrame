@@ -292,3 +292,16 @@ fn a_rules_width_is_rounded_as_a_line_width() {
     assert_eq!(multicol(&p, "b").rule_width, 1.0);
     assert_eq!(multicol(&p, "c").rule_width, 2.0);
 }
+
+/// A `column-height` of 0 is a height, not `auto` (Edge 159; WPT css-multicol `column-height-021`): the least the record tells
+/// from none, in `columns` too, inherited too.
+#[test]
+fn a_column_height_of_zero_is_no_auto() {
+    let p = compile(
+        "<!DOCTYPE html><div id=a style='columns: 2 / 0'><p id=b style='column-height: inherit'></p></div><div id=c style='column-height: 0px'></div><div id=d style='columns: 2 / auto'></div>",
+        CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() },
+    );
+    let height = |name: &str| p.tree.nodes.iter().find(|n| n.name.as_deref() == Some(name)).unwrap().multicol.as_deref().map(|m| m.column_height);
+    let least = Some(1.0 / 1024.0);
+    assert_eq!([height("a"), height("b"), height("c"), height("d")], [least, least, least, Some(0.0)]);
+}
