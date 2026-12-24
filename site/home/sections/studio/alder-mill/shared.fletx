@@ -1,0 +1,19 @@
+include std.dom;
+include "site.moss" as s;
+
+/// The line at the top of each page.
+export fun Top(): Node {
+    return <header class={s.top}>
+        <a class={s.brand} href="home.html">Alder Mill</a>
+        <nav class={s.menu} aria-label="Pages">
+            <a href="home.html">Bread</a>
+            <a href="flour.html">Flour</a>
+            <a href="visit.html">Visit</a>
+        </nav>
+    </header>;
+}
+
+/// The address, at the bottom of each page.
+export fun Foot(): Node {
+    return <footer class={s.foot}>Mill Lane 4, open Wednesday to Saturday, 8:00 to 13:00</footer>;
+}

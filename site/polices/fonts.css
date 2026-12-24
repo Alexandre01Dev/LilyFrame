@@ -1,0 +1,55 @@
+/* The page's fonts, local: its three voices (public/kassina/ade/look.css). Newsreader for the words of the spec, Fira Sans for the
+   tool and the people, JetBrains Mono for the machine. Two weights, 400 and 500. SIL Open Font License, their texts beside.
+   Newsreader's letters are small for their size: `size-adjust` draws them at 107 %, so that one scale serves the three. */
+@font-face {
+  font-family: "Fira Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("FiraSans-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: block;
+  src: url("FiraSans-Medium.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Fira Sans";
+  font-style: italic;
+  font-weight: 400;
+  font-display: block;
+  src: url("FiraSans-Italic.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  size-adjust: 107%;
+  src: url("Newsreader-latin-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 500;
+  font-display: block;
+  size-adjust: 107%;
+  src: url("Newsreader-latin-Medium.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Newsreader";
+  font-style: italic;
+  font-weight: 400;
+  font-display: block;
+  size-adjust: 107%;
+  src: url("Newsreader-latin-Italic.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("JetBrainsMono-latin-Regular.woff2") format("woff2");
+}

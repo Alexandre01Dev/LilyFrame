@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"><title>À quai</title>
+<link rel="stylesheet" href="../fonts.css"><link rel="stylesheet" href="../boats.css">
+<script src="../flags.js"></script>
+</head>
+<body>
+<header><h1>À quai ce soir</h1><p id="total"></p></header>
+<form>
+  <label for="find">Chercher</label>
+  <input id="find" autocomplete="off" placeholder="un nom, un bois">
+</form>
+<ul></ul>
+<p id="none" hidden></p>
+<script>
+const BOATS = [
+  ['Heron', 'yawl, chêne', 11], ['Kestrel', 'sloop, mélèze', 8], ['Avocet', 'cotre, chêne', 12], ['Petrel', 'ketch, acier', 14],
+  ['Dunlin', 'youyou, cèdre', 4], ['Plover', 'chalutier, chêne', 10], ['Curlew', 'sloop, pin', 9],
+]
+const find = document.querySelector('#find'), total = document.querySelector('#total'), none = document.querySelector('#none')
+let later = 0
+
+function show() {
+  const word = find.value.trim().toLowerCase(), found = BOATS.filter(boat => boat.join(' ').toLowerCase().includes(word))
+  document.querySelector('ul').innerHTML = found.map(([name, what, metres]) => `<li>${flags(name)}<b>${name}</b><span>${what}</span><i>${metres} m</i></li>`).join('')
+  total.textContent = found.length + (found.length > 1 ? ' bateaux' : ' bateau')
+  none.textContent = 'Rien pour ' + find.value + '.'
+  none.hidden = found.length > 0
+}
+document.querySelector('form').addEventListener('submit', event => event.preventDefault())
+find.addEventListener('input', () => { clearTimeout(later); later = setTimeout(show, 250) })
+show()
+</script>
+</body>
+</html>

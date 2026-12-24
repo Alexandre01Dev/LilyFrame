@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Acts</title>
+<style>
+body{margin:20px;font:16px/1.5 sans-serif}button:hover{color:red}#far{margin-top:900px}
+</style></head>
+<body>
+<h1>Acts</h1>
+<form id="form">
+<label for="a">First</label> <input id="a" placeholder="Type here">
+<label for="b">Second</label> <input id="b" value="old words">
+<label for="c">Notes</label> <textarea id="c" placeholder="Many lines">kept</textarea>
+<input id="d" type="checkbox"> <input id="e" type="checkbox" checked>
+<select id="s"><option>North</option><option>South</option></select>
+<button id="go">Send</button>
+<button id="plain" type="button">Plain</button>
+<button id="off" type="button" disabled>Off</button>
+</form>
+<p id="log">nothing</p>
+<p id="keys">none</p>
+<p id="late">early</p>
+<p id="hov">out</p>
+<p id="dbl">0</p>
+<ul id="list"><li>one</li><li>two</li></ul>
+<button id="far" type="button">Far away</button>
+<script>
+const $ = s => document.querySelector(s), log = t => { $('#log').textContent = t }
+$('#form').addEventListener('submit', e => { e.preventDefault(); log('sent ' + $('#a').value + '/' + $('#b').value) })
+$('#plain').addEventListener('click', () => log('plain'))
+$('#off').addEventListener('click', () => log('off'))
+$('#a').addEventListener('keydown', e => { $('#keys').textContent = 'down ' + e.key })
+$('#a').addEventListener('input', () => { log('input ' + $('#a').value) })
+$('#a').addEventListener('focus', () => { $('#keys').textContent = 'focus' })
+$('#a').addEventListener('blur', () => { $('#keys').textContent = 'blur' })
+$('#d').addEventListener('change', () => log('d ' + $('#d').checked))
+$('#plain').addEventListener('mouseenter', () => { $('#hov').textContent = 'in' })
+$('#plain').addEventListener('dblclick', () => { $('#dbl').textContent = 'twice' })
+$('#far').addEventListener('click', () => log('far'))
+$('#plain').addEventListener('click', () => { setTimeout(() => { $('#late').textContent = 'late' }, 800); $('#list').innerHTML = '<li>three</li><li>four</li><li>five</li>' })
+</script>
+</body>
+</html>

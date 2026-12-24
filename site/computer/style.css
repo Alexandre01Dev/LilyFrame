@@ -1,0 +1,33 @@
+/* The page around the machine: a few words on the dark side of the water. The machine stands in `.machine`; computer.js fits it there. */
+:root{--night:#07161B;--light:#EFF7F2;--soft:#A9C6C3;--margin:clamp(20px,3.6vw,72px);--column:clamp(270px,18.8vw,380px)}
+body{background:var(--night);color:var(--light);font:400 18px/1.5 Fira,sans-serif;overflow-x:hidden}
+.pond{position:relative;height:calc(100svh + min(44svh,460px));min-height:900px;overflow:hidden;background:linear-gradient(#07171D,#0A232B 14%,#12363F 20%,#0A232B 44%,var(--night))}
+.pond>*{position:absolute}
+#screen{background:#0B1013;z-index:0}#page{display:block;width:100%;height:100%;border:0}
+#night{inset:0;width:100%;height:100%;z-index:1;pointer-events:none;opacity:0;transition:opacity .9s}.ready #night{opacity:1}
+.flat #screen{border-radius:12px;overflow:hidden;box-shadow:0 30px 80px #000A}
+.machine{z-index:-1;top:20px;right:8px;left:calc(var(--margin) + var(--column) + 22px);height:calc(100svh - 40px);min-height:520px}
+header{z-index:2;left:var(--margin);top:0;height:76px;width:var(--column);display:flex;align-items:center;justify-content:space-between}
+.logo{display:flex;align-items:center;gap:10px;font-weight:500;font-size:22px;letter-spacing:-.02em}
+.other{color:var(--soft);padding:8px 0}.other:hover{color:var(--light)}
+.words{z-index:2;left:var(--margin);top:calc(50svh - 40px);width:var(--column);transform:translateY(-50%)}
+h1{font-weight:500;font-size:calc(var(--column)*.274);line-height:.94;letter-spacing:-.05em;margin-left:-.05em}
+.sentence{margin-top:22px;font-size:clamp(19px,1.32vw,24px);line-height:1.45;color:#D5E6E2;text-wrap:pretty}
+.state{margin-top:12px;color:var(--soft)}
+.under{z-index:2;left:var(--margin);bottom:clamp(40px,12svh,120px);width:calc(var(--column) + 24px)}.note{color:var(--soft)}
+a:focus-visible{outline:3px solid #FFCF5C;outline-offset:3px;border-radius:8px}
+
+/* A window that is not so wide, or a phone held sideways: the words go under the machine, on the water. */
+@media (max-aspect-ratio:3/2),(max-height:540px){
+  .pond{--high:min(100svh - 76px,86vw);height:auto;min-height:0;display:flow-root;padding-top:calc(70px + var(--high))}
+  header{left:var(--margin);right:var(--margin);width:auto}.machine{left:0;right:0;top:66px;height:var(--high);min-height:0}
+  .words,.under{position:relative;left:auto;top:auto;bottom:auto;transform:none;margin:44px var(--margin) 0;width:min(560px,86%)}.under{margin:18px var(--margin) 120px}h1{font-size:74px}
+  .pond::after{content:'';position:absolute;z-index:1;inset:calc(24px + var(--high)) 0 0;background:linear-gradient(#07161B00,#07161BB3 90px)}.state,.note{color:#BBD3D0} /* (the words lie on the reflection of the screen: it stays, a little darker, and they are read even when the page is white) */
+}
+@media (max-height:540px) and (min-aspect-ratio:3/2){.pond{--high:90vw}} /* (one sees the screen whole, and the keyboard below) */
+@media (max-aspect-ratio:9/10){
+  .pond{--high:min(100svh - 180px,170vw)}header{height:60px}.machine{top:58px}
+  .words{margin-top:26px}h1{font-size:clamp(56px,17vw,96px)}.sentence{margin-top:14px;font-size:18px}
+  .pond::after{inset:calc(6px + var(--high)) 0 0}
+}
+@media (prefers-reduced-motion:reduce){#night{transition:none}}

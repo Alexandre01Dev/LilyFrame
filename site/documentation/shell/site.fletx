@@ -1,0 +1,151 @@
+// What a page is written with. A page is a .fletx file under content/<language>/ that exports App() and returns
+// <Page>…</Page>. tools/build.mjs compiles it, runs it once and writes what it draws into the page's HTML: nothing of this
+// file runs in a reader's browser. What surrounds the text (the bar, the menu of the pages, the title, the foot) is in
+// frame.fletx, and the blocks of code are in bloc.fletx: this file only says where they go. HOW-TO-WRITE.md shows each
+// component with an example.
+//
+// There is no text here. The words that a component adds to a page are texts of the interface, one file for each language
+// in locales/: <Words id="care.label"/> says which.
+include std.dom;
+
+// A text of locales/, in the language of the page's own words. name takes the place of {name} in it. The build puts the text
+// there, and stops when it has no such key.
+export fun Words(id: String, name: String? = null): Node {
+    return <span data-words={id} data-name={name}></span>;
+}
+
+// The address of another page of the site: "page:" and its id. The build writes the way from one page to the other in its
+// place, once it has checked that the page is there, and the section too when a "#section" follows.
+export fun href(page: String): String {
+    return "page:" + page;
+}
+
+// A whole page. The title, the pages before and after come from coverage/pages.tsv: frame.fletx shows them. scripts names the
+// folder of the site that holds the scripts and the style of its pieces, for the few pages that have some.
+export fun Page(children: List<Node>, scripts: String? = null): Node {
+    return <div class="text" data-page="text" data-scripts={scripts}>{children}</div>;
+}
+
+// The first lines of a page: what one gets, in a sentence or two, a little larger than the others.
+export fun Lead(children: List<Node>): Node {
+    return <p class="lead" data-dropcap="">{children}</p>;
+}
+
+// A link to another page. When that page is planned but not written yet, the build shows the words without the link.
+export fun Xref(page: String, children: List<Node>): Node {
+    return <a href={href(page)}>{children}</a>;
+}
+
+// ---- Code
+
+// An application of a lesson: the folder examples/<id>/, whose example.json says which of its folders the page shows, which
+// lesson it comes after (what is new is lit, the rest folded), what one types to run it and what its window shows. When it is there
+// in Froglet and in HTML, the block has the two tabs. The reader can change what no compiler has to read, and the window follows.
+export fun Example(id: String): Node {
+    return <figure data-example={id}></figure>;
+}
+
+// The window of an application alone, without its code: what one is going to make.
+export fun Window(id: String): Node {
+    return <figure data-example={id + "#window"}></figure>;
+}
+
+// "What you have now": all the files of the same application, to be read, copied one by one, or taken away together.
+export fun Folder(id: String): Node {
+    return <figure data-example={id + "#folder"}></figure>;
+}
+
+// What concerns one tab only: a command, some lines, a sentence. It is there when the reader has that tab open. The text of a page
+// speaks of Froglet: one sentence at most says what differs in the other.
+export fun InFroglet(children: List<Node>): Node { return <div data-only="froglet">{children}</div>; }
+
+export fun InHtml(children: List<Node>): Node { return <div data-only="html">{children}</div>; }
+
+// Code that is shown: its text is a string. file gives it a name in its head, and its language with it; else the text says it.
+// from is the number of its first line, when lines have numbers; mark lights some, "3-5,9"; fold shows that many lines, the
+// others one click away.
+export fun Code(text: String, file: String? = null, from: Int? = null, mark: String? = null, fold: Int? = null, type: String? = null): Node {
+    var says = "";
+    if (from != null) { says = says + " from=" + str(from); }
+    if (mark != null) { says = says + " mark=" + mark; }
+    if (fold != null) { says = says + " fold=" + str(fold); }
+    const name: String = file ?? "";
+    if (name == "" && says == "" && type == null) { return <figure data-code={text}></figure>; }
+    const kind: String = type ?? ending(name);
+    return <figure data-code={"~~~" + kind + (if (name != "") " " + name else "") + says + "\n" + text}></figure>;
+}
+
+fun ending(name: String): String {
+    var at = name.length - 1;
+    while (at >= 0 && name.substring(at, 1) != ".") { at = at - 1; }
+    return if (at < 0) "txt" else name.substring(at + 1, name.length - at - 1);
+}
+
+// Some lines of a file of an example, as it was run: <Excerpt id="guides/network" file="notes.js" lines="3-12" mark="5"/>. The
+// page then always shows what is in the file. Without lines, the whole file.
+export fun Excerpt(id: String, file: String, lines: String? = null, mark: String? = null, fold: Int? = null): Node {
+    return <figure data-example={id + "#lines " + file + (if (lines != null) " " + lines else "") + (if (mark != null) " mark=" + mark else "") + (if (fold != null) " fold=" + str(fold) else "")}></figure>;
+}
+
+// A change to a file: each line of the text starts with a blank, "-" for a line that goes, or "+" for one that comes.
+export fun Change(file: String, text: String): Node {
+    return <figure data-code={"~~~diff " + file + "\n" + text}></figure>;
+}
+
+// A command and its answer, in one block: "froglight --site notes", without the $. Each line is a command; one that ends with "\\"
+// goes on in the next. on says where it runs, when it does not run everywhere: on="Windows, macOS". The answer is a string, or
+// the file that keeps it: output="learn/12-inside/output/watch.txt".
+export fun Run(command: String, answer: String? = null, output: String? = null, on: String? = null): Node {
+    const typed = (if (on != null) "# " + on + "\n" else "") + "$ " + command.replace("\n", "\n$ ");
+    if (output != null) { return <figure data-example={output + "#answer\n" + typed}></figure>; }
+    return <figure data-code={"~~~sh\n" + typed + (if (answer != null) "\n" + answer else "")}></figure>;
+}
+
+// A question to the inspector, a tool and its arguments, and what it answers.
+export fun Ask(question: String, answer: String? = null): Node {
+    return <figure data-code={"~~~ask\n$ " + question + (if (answer != null) "\n" + answer else "")}></figure>;
+}
+
+// ---- In the text
+
+// What a person says or asks, in the hand of a person.
+export fun Said(children: List<Node>): Node { return <p class="said">{children}</p>; }
+
+// To keep in mind: what everybody stumbles on, where one meets it. One or two on a page.
+export fun Care(children: List<Node>): Node { return <p class="care">{children}</p>; }
+
+// A small line of its own, in the soft colour.
+export fun Aside(children: List<Node>): Node { return <p class="run-note">{children}</p>; }
+
+// Something that does not exist yet, in a sentence: "Not there yet.", or other words. It never stands alone: say what to do
+// instead.
+export fun Yet(children: List<Node>? = null): Node {
+    return <span class="yet"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/></svg>{if (children != null) <span>{children}</span> else <Words id="yet.label"/>}</span>;
+}
+
+// ---- Pictures
+
+// A picture of a page, drawn by LilyFrame: src is its way from the folder of the site, "examples/guides/dark/output/night.png".
+// alt says what one sees; the children are its caption. spot shows where to look: the left, the top, the width and the height of
+// a frame on the picture, ["37%", "26%", "22%", "9%"]. The water under the picture takes its light.
+export fun Shot(src: String, alt: String, spot: List<String>? = null, children: List<Node>? = null): Node {
+    return <div class="shot" role="figure" aria-label={alt}>
+        <span class="on"><img src={"picture:" + src} alt={alt} loading="lazy"/>{if (spot != null) <span class="spot" style={{"left": spot[0], "top": spot[1], "width": spot[2], "height": spot[3]}}></span>}</span>
+        <span class="water" aria-hidden="true"><img src={"picture:" + src} alt="" loading="lazy"/></span>
+        {if (children != null) <p class="caption">{children}</p>}
+    </div>;
+}
+
+// Two pictures side by side.
+export fun Pair(children: List<Node>): Node { return <div class="pair">{children}</div>; }
+
+// ---- The course
+
+// The lessons, part by part, each with the question it answers: frame.fletx draws them, from coverage/parts.tsv.
+export fun Lessons(): Node { return <div data-fill="drawBookContents"></div>; }
+
+// That LilyFrame cannot be had yet; from the day of the release on, how to get it (tools/settings.json, release).
+export fun Install(): Node { return <div data-fill="drawInstall"></div>; }
+
+// The search, in the page itself.
+export fun SearchHere(): Node { return <div data-fill="drawSearch"></div>; }

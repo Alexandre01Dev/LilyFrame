@@ -1,0 +1,30 @@
+include std.dom;
+import site.{Page, Lead, Window, Aside, Install, Lessons};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            In these lessons you make a small notebook. You write it in Froglet, with the tags of HTML and your own CSS.
+            It has a window of its own, and it opens and saves real files.
+        </Lead>
+        <Window id="learn/01-window"/>
+        <Aside>Here your browser draws the page. In LilyFrame it opens in a window of its own.</Aside>
+        <p>
+            This is the notebook after the first lesson. It gets an icon, buttons and a menu as you go on.
+        </p>
+
+        <h2>What you need</h2>
+        <p>
+            Some HTML and CSS, a text editor and a terminal. Froglet is explained as it comes. A second tab shows the
+            same window, made with HTML and JavaScript.
+        </p>
+        <Install/>
+        <p>
+            You can read the lessons all the same, and change their code: the window beside it follows.
+        </p>
+
+        <h2>The lessons</h2>
+        <p>Each one takes five to eight minutes and answers one question. They follow each other.</p>
+        <Lessons/>
+    </Page>;
+}

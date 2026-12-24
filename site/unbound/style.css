@@ -1,0 +1,53 @@
+/* La page autour, puis les calques du navigateur (navigateur.js). Le reste de la page est à dessiner ailleurs. */
+html{color-scheme:dark;background:#0C1117;color:#E9EEF2;font-family:Fira,system-ui,sans-serif}
+body{min-height:100vh;overflow-x:hidden}
+main{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(18px,3.2vh,34px);padding:clamp(20px,4vh,44px) 0}
+header{text-align:center;padding:0 20px}
+.nom{display:flex;align-items:center;justify-content:center;gap:clamp(9px,1.1vw,15px);margin:0 -8px} /* (Les capitales de Fira ont leur milieu au milieu d'une ligne haute d'une lettre : l'insigne s'y centre. L'insigne garde sa taille ; sur un petit téléphone c'est le titre qui cède.) */
+h1{font:500 clamp(22px,min(12.7vw - 17.5px,3.6vw + 16px),58px)/1 Fira,sans-serif;letter-spacing:-.022em;white-space:nowrap}
+html:lang(fr) header [lang=en],html:lang(en) header [lang=fr],[data-seul] header{display:none}
+header p{margin-top:12px;color:#9BA9B4;font-size:clamp(15px,1.25vw,18px);line-height:1.5;text-wrap:balance}
+
+.poste{position:relative;width:min(1240px,94vw);height:78vh;min-height:460px;--cadre:#1d1f24}
+.poste iframe{border:0;display:block}
+.corps{position:absolute;inset:0;isolation:isolate;border-radius:12px;overflow:hidden;background:var(--cadre);opacity:0;transition:opacity .3s}
+.corps::after{content:'';position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgb(255 255 255/.09);pointer-events:none;z-index:9}
+.prete .corps{opacity:1}
+.poste:not(.prete)::before{content:'';position:absolute;inset:0;border-radius:12px;background:#12171E;box-shadow:inset 0 0 0 1px rgb(255 255 255/.06)} /* (Sa place, le temps qu'il arrive.) */
+.poste:not(.penche) .corps{box-shadow:0 40px 90px -30px rgb(0 0 0/.75),0 8px 26px rgb(0 0 0/.4)}
+.fenetre,.pages{position:absolute;inset:0;width:100%;height:100%}
+.pages{pointer-events:none;overflow:hidden;isolation:isolate}
+.page{position:absolute;overflow:hidden;visibility:hidden;transform-origin:50% 50%}
+.page.vue{visibility:visible;pointer-events:auto}
+.page iframe{transform-origin:0 0}
+.dessus{position:absolute;visibility:hidden;z-index:5}
+.dessus.vue{visibility:visible}
+
+/* Before leaving for the rest of the web (outside.js): the question, then the line under the page. */
+.leaving{position:absolute;inset:0;z-index:3;display:grid;place-items:center;padding:18px;background:rgb(9 13 17/.62);-webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px);color:#EDF2F4;font:400 16px/1.5 Fira,system-ui,sans-serif;animation:leaving-in .22s ease-out}
+.leaving>div{width:min(100%,430px);max-height:100%;overflow:auto;padding:26px 26px 20px;border-radius:18px;background:#1C2329;box-shadow:0 0 0 1px rgb(255 255 255/.09),0 30px 70px -20px rgb(0 0 0/.8);outline:0;animation:leaving-up .28s cubic-bezier(.2,.8,.3,1)}
+.leaving h2{font-weight:500;font-size:23px;line-height:1.2;letter-spacing:-.015em;overflow-wrap:anywhere}.leaving p{margin-top:10px;color:#B9C5CB;text-wrap:pretty}
+.leaving div div{display:flex;gap:10px;margin-top:20px}.leaving button{flex:1;height:46px;border:0;border-radius:12px;background:#2C363E;color:#EDF2F4;font:500 16.5px/1 Fira,sans-serif;cursor:pointer}.leaving button:hover{background:#36424B}.leaving .go{background:#F78BB6;color:#1A0F16}.leaving .go:hover{background:#FF9FC5}
+.leaving a{display:block;width:fit-content;margin:14px auto 0;padding:4px 6px;color:#B9C5CB;font-size:15.5px;text-decoration:underline;text-decoration-color:#B9C5CB66;text-underline-offset:4px}.leaving a:hover{color:#EDF2F4}
+.leaving :is(button,a):focus-visible,.outside a:focus-visible{outline:3px solid #FFCF5C;outline-offset:2px;border-radius:12px}
+@keyframes leaving-in{from{opacity:0}}@keyframes leaving-up{from{transform:translateY(14px) scale(.98)}}
+.outside{position:absolute;left:0;right:0;bottom:0;height:44px;margin:0;padding:0 16px;display:flex;align-items:center;justify-content:space-between;gap:16px;background:#1C2329;color:#B9C5CB;font:400 14.5px/1.2 Fira,system-ui,sans-serif}.outside span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.outside a{flex:none;color:#EDF2F4;text-underline-offset:4px;text-decoration-color:#EDF2F466}
+@media (max-width:560px){.outside span{white-space:normal;font-size:12.5px;max-height:2.5em}.outside a{font-size:13.5px}.leaving>div{padding:20px 18px 14px}.leaving h2{font-size:20px}.leaving p{font-size:15px;line-height:1.42}}
+@media (prefers-reduced-motion:reduce){.leaving,.leaving>div{animation:none}}
+
+/* Toutes les pages : ce qu'on y presse est à la fenêtre, dessous, qui a dessiné leurs cartes. */
+.cartes .page.vue{pointer-events:none}
+
+/* Le relief : tout penche ; la barre du navigateur, devant, reste à plat et entend le pointeur. */
+.tranche{position:absolute;inset:0;border-radius:12px;background:color-mix(in srgb,var(--cadre),#A9B6CC 26%);pointer-events:none}
+.tranche.verre{background:#8CBED0}
+.penche .corps{pointer-events:none;will-change:transform}
+.penche .corps::after{box-shadow:inset 0 0 0 1px rgb(255 255 255/.22)}
+.devant{position:absolute;inset:0;width:100%;height:100%;visibility:hidden;z-index:12}
+.penche .devant{visibility:visible}
+
+/* Il prend toute la page : un double-clic sur sa barre, ou une autre page qui le tient (embed.js). */
+.poste.plein,[data-seul] .poste{position:fixed;inset:0;width:100vw;height:100dvh;min-height:0;z-index:50}
+.plein .corps,.plein .tranche,[data-seul] :is(.corps,.tranche,.poste::before){border-radius:0}
+@media (max-width:640px){.poste{width:100vw}.corps,.tranche,.poste::before{border-radius:0!important}}
+@media (prefers-reduced-motion:reduce){.corps{transition:none}}

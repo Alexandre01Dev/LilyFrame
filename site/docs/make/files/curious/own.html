@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>May I change myself?</title><body><script>
+const lily = globalThis.lilyframe, here = location.href.replace(/^file:\/\//, '').replace(/curious\/[^/]*$/, '').replace(/^(?=[^/])/, '/')
+const say = (name, text) => console.log('TRY ' + JSON.stringify([name, text]))
+const bytes = new TextEncoder().encode('changed by the page')
+for (const [name, file] of [['a new file in its folder', 'curious/new.txt'], ['its own page', 'curious/index.html'], ['a file beside', 'notes/a.txt']]) {
+  try { lily.fs.writeFile(here + file, bytes); say(name, 'written') } catch (e) { say(name, e.name + ': ' + e.message.replaceAll(here, './')) }
+}
+try { say('reads its own page', lily.fs.readFile(here + 'curious/index.html').length + ' bytes') } catch (e) { say('reads its own page', e.name + ': ' + e.message.replaceAll(here, './')) }
+</script></body></html>

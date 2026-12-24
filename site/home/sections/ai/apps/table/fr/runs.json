@@ -1,0 +1,46 @@
+{
+ "name": {
+  "right": "    var seat = RoomSeat.free;",
+  "wrong": "    var seat = RoomSeat.empty;",
+  "code": "FLET1345",
+  "says": "`RoomSeat` has no option `empty`: the choice [data-seat] of the class .room takes \"free\", \"taken\".",
+  "at": "main.flet:8:25",
+  "from": 24,
+  "length": 5,
+  "line": "    var seat = RoomSeat.empty;",
+  "help": [
+   "help: the nearest options: `RoomSeat.free`, `RoomSeat.taken`."
+  ],
+  "errors": 1,
+  "then": "OK main.flet (242 functions, 4187 instructions)"
+ },
+ "look": {
+  "by": "inspector",
+  "size": "1160x640",
+  "right": ".card { color: #6B5F4C }",
+  "wrong": ".card { color: #CFC6B4 }"
+ },
+ "tests": [
+  {
+   "name": "Il reste une place",
+   "ms": 16
+  },
+  {
+   "name": "Un nom prend la place",
+   "ms": 1081
+  },
+  {
+   "name": "Alors tout le monde a sa place",
+   "ms": 931
+  },
+  {
+   "name": "Changer libère la place",
+   "ms": 742
+  },
+  {
+   "name": "Un nom vide ne change rien",
+   "ms": 841
+  }
+ ],
+ "end": "5 passed, 0 failed, 5 in all, 3610 ms"
+}

@@ -1,0 +1,11 @@
+test("trouve les bateaux en chêne") {
+    page.getByLabel("Chercher").fill("chêne");
+    expect(page.getByRole("listitem")).toHaveCount(3);
+    expect(page.getByText("Heron")).toBeVisible();
+    expect(page.getByText("Kestrel")).toBeHidden();
+}
+
+test("le dit quand il n'y en a pas") {
+    page.getByLabel("Chercher").fill("plastique");
+    expect(page.locator("#none")).toHaveText("Rien pour plastique.");
+}

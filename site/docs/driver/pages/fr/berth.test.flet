@@ -1,0 +1,13 @@
+test("refuse un bateau trop long") {
+    page.getByLabel("Bateau").fill("Petrel");
+    page.getByLabel("Longueur").fill("14");
+    page.getByRole("button", { name: "Réserver" }).click();
+    expect(page.locator("#answer")).toHaveText("12 mètres au plus.");
+}
+
+test("accepte un bateau de 9 mètres") {
+    page.getByLabel("Bateau").fill("Heron");
+    page.getByLabel("Longueur").fill("9");
+    page.getByRole("button", { name: "Réserver" }).click();
+    expect(page.locator("#answer")).toHaveText("Heron a la place 12.");
+}
