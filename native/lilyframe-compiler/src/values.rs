@@ -78,8 +78,6 @@ pub fn logical_to_physical(property: &str) -> &str {
         // Logical overflow (CSS Overflow 4 §2.2).
         "overflow-inline" => "overflow-x",
         "overflow-block" => "overflow-y",
-        // Chromium's alias of the decoration shorthand.
-        "-webkit-text-decoration" => "text-decoration",
         "-webkit-text-emphasis" => "text-emphasis",
         "-webkit-hyphenate-character" => "hyphenate-character",
         "-webkit-text-emphasis-style" => "text-emphasis-style",
@@ -156,7 +154,6 @@ pub fn logical_to_physical(property: &str) -> &str {
         "-webkit-align-items" => "align-items",
         "-webkit-align-self" => "align-self",
         "-webkit-align-content" => "align-content",
-        "-webkit-aspect-ratio" => "aspect-ratio",
         "-webkit-user-select" => "user-select",
         _ => property,
     }

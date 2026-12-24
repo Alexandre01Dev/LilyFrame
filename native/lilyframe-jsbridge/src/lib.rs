@@ -83,6 +83,9 @@ macro_rules! dom_source {
             include_str!("dom/js/01-core.js"),
             $($intl)*
             include_str!("dom/js/02-element.js"),
+            "const OLD_NAMES = `",
+            include_str!("../../lilyframe-compiler/src/old_names.txt"),
+            "`;\n",
             include_str!("dom/js/03-html.js"),
             include_str!("dom/js/04-document.js"),
             include_str!("dom/js/05-events.js"),

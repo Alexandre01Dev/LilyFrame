@@ -47,6 +47,7 @@ pub mod motion;
 pub mod motion_preference;
 pub mod node;
 pub mod number;
+pub mod old_names;
 pub mod picker;
 pub mod prepared;
 pub mod quirks;

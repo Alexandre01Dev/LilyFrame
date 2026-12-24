@@ -58,6 +58,8 @@ mod module_graph;
 mod intl;
 /// `document.currentScript` and what a script promised, as it is run (dom/js/09-host.js).
 mod current_script;
+/// Properties by their old names in an element's style (dom/js/03-html.js).
+mod old_names;
 #[cfg(test)]
 mod until_found;
 

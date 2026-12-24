@@ -371,6 +371,7 @@
     if (p.startsWith('-') || p.startsWith('animation') || p.startsWith('transition') || NOT_ANIMATABLE.has(p)) continue;
     KEYFRAME_PROPERTIES.set(p === 'float' ? 'cssFloat' : p === 'offset' ? 'cssOffset' : camel(p), p);
   }
+  for (const [old, { name }] of RENAMED) if (!old.startsWith('-')) KEYFRAME_PROPERTIES.set(camel(old), name); // (`gridGap`)
   const propertyIdl = (css) => (css.startsWith('--') ? css : css === 'float' ? 'cssFloat' : css === 'offset' ? 'cssOffset' : camel(css));
   const isIterable = (v) => isObject(v) && v[Symbol.iterator] !== undefined && v[Symbol.iterator] !== null;
   function iterateWith(object, method, fn) {

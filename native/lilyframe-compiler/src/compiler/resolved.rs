@@ -59,7 +59,7 @@ const OWN: &[(&[&str], &str)] = &[
     (&["touch-action"], "auto"),
     (&["scroll-behavior"], "auto"),
     (&["filter"], "none"),
-    (&["backdrop-filter", "-webkit-backdrop-filter"], "none"),
+    (&["backdrop-filter"], "none"),
     (&["clip-path"], "none"),
     (&["grid-template-columns"], "none"),
     (&["grid-template-rows"], "none"),
