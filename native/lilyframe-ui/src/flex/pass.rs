@@ -3794,8 +3794,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // The room before its content: `both-edges`, as much as after it; and in a vertical writing mode, the bars being at
         // the box's right and bottom whatever it is, that of one at the start of its lines or of its blocks (Edge 159,
-        // probed: an `overflow: scroll` `vertical-rl` box's first line is left of its bar).
-        let start = |reversed: bool, gutter: f64| self.frame.is_vertical() && reversed && gutter > 0.0;
+        // probed: an `overflow: scroll` `vertical-rl` box's first line is left of its bar), as a window's is.
+        let at_end = self.frame.is_vertical() || style.scrollbar_gutter.on_right;
+        let start = |reversed: bool, gutter: f64| at_end && reversed && gutter > 0.0;
         let across = if kept > scrollbar || start(self.frame.inline_reversed(), gutters.0) { scrollbar } else { 0.0 };
         let down = if start(self.frame.block_reversed(), gutters.1) { scrollbar } else { 0.0 };
         let record = if (across, down) == (0.0, 0.0) { record } else { self.shifted_whole(record, across, down)? };

@@ -856,13 +856,15 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * The second axis is decoded and kept; the layout reads overflow-x for both until its per-axis layout lands. */
 #define LF_UI_OVERFLOW_Y_SHIFT 8u
 /* Document ABI 50, overflow's bits 12 to 31: scrollbar-gutter (STABLE, BOTH_EDGES with STABLE only), overflow-clip-margin's
- * box (bits 14 and 15: padding-box, content-box, border-box; 3 is malformed) and length in 64ths of a pixel (bits 16
- * to 31; a compiler clamps a longer one). The layout reads scrollbar-gutter; the margin is decoded and kept. */
+ * box (bits 14 and 15: padding-box, content-box, border-box) and length in 64ths of a pixel (bits 16 to 31; a compiler
+ * clamps a longer one). The layout reads scrollbar-gutter; the margin is decoded and kept. BAR_ON_RIGHT, in place of a
+ * box and with no length: the vertical scrollbar is on the right even where the lines run right to left (a window's). */
 #define LF_UI_OVERFLOW_GUTTER_STABLE (1u << 12)
 #define LF_UI_OVERFLOW_GUTTER_BOTH_EDGES (1u << 13)
 #define LF_UI_OVERFLOW_CLIP_MARGIN_CONTENT_BOX (1u << 14)
 #define LF_UI_OVERFLOW_CLIP_MARGIN_BORDER_BOX (2u << 14)
 #define LF_UI_OVERFLOW_CLIP_MARGIN_SHIFT 16u
+#define LF_UI_OVERFLOW_BAR_ON_RIGHT (3u << 14)
 #define LF_UI_BOX_SIZING_CONTENT_BOX 0u
 #define LF_UI_BOX_SIZING_BORDER_BOX 1u
 #define LF_UI_LENGTH_AUTO 0u

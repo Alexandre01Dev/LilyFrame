@@ -54,7 +54,7 @@ use std::cell::RefCell;
 use crate::computed::{CompiledScrollbar, Computed};
 use crate::html::{self, Dom, ElementId, DOCUMENT};
 use crate::node::{NodeId, Tree};
-use crate::ui::UiOverflow;
+use crate::ui::{lot48, UiOverflow, UiTextDirection, UiWritingMode};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -242,6 +242,10 @@ pub struct CompiledElement {
 #[derive(Clone, Debug, Default)]
 pub struct CompiledViewport {
     pub overflow: UiOverflow,
+    /// The principal writing mode and direction (CSS Writing Modes 3 §8), which the window takes from its page: a page
+    /// written from right to left starts at the window's right, whatever its width, and so do the boxes fixed in it.
+    pub writing_mode: UiWritingMode,
+    pub text_direction: UiTextDirection,
     pub scrollbar_width: f64,
     pub canvas_rgba: u32,
     pub scrollbar: Option<CompiledScrollbar>,
@@ -260,6 +264,12 @@ pub struct CompiledViewport {
 }
 
 impl CompiledViewport {
+    /// The viewport's node's overflow: the window's, its scrollbar on the right though its lines run right to left.
+    pub fn shown_overflow(&self) -> UiOverflow {
+        let to_the_left = self.text_direction == UiTextDirection::Rtl && self.writing_mode == UiWritingMode::HorizontalTb;
+        if to_the_left { UiOverflow(self.overflow.0 | lot48::OVERFLOW_BAR_ON_RIGHT) } else { self.overflow }
+    }
+
     /// The colour the viewport's node paints: the page's canvas; else the host's, Canvas's dark colour for a window's page
     /// of a dark used scheme (as Chromium's).
     pub fn shown_canvas(&self) -> u32 {
@@ -532,7 +542,7 @@ pub struct Compilation {
     pub(crate) moved_to_viewport: HashMap<NodeId, (bool, bool)>,
     /// What the viewport was made from: the html element's and the body's overflow and background before it took them,
     /// their colour as the last change of the DOM left it (`structure.rs`, `keep_viewport_inputs`).
-    pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>)>,
+    pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>, (UiWritingMode, UiTextDirection))>,
     /// The viewport's overflow and the canvas's colour a restyle took again (`Compilation::take_viewport_again`), for the
     /// page to put on its viewport (`CompiledPage::viewport_restyled`).
     pub(crate) viewport_taken: (Option<crate::ui::UiOverflow>, Option<u32>),
@@ -1042,18 +1052,6 @@ impl Compilation {
             let body = self.dom.elements(root).find(|&e| self.dom[e].tag == "body");
             let of = |e: Option<ElementId>| e.and_then(|e| self.computed.get(&e)).and_then(|v| v.scrollbar.clone());
             let scrollbar = of(Some(root)).or_else(|| of(body));
-            // The principal writing mode (CSS Writing Modes 3 §8): the root's used writing mode is the body's.
-            if body.is_some_and(|body| self.body_propagates(root, body)) {
-                let body_node = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(node)).map(|e| e.node);
-                if let Some(body_node) = body_node {
-                    // And its direction (the principal writing mode is both).
-                    let (mode, direction) = (self.tree[body_node].style.writing_mode, self.tree[body_node].style.text_direction);
-                    if mode != self.tree[node].style.writing_mode || direction != self.tree[node].style.text_direction {
-                        self.tree[node].style.writing_mode = mode;
-                        self.tree[node].style.text_direction = direction;
-                    }
-                }
-            }
             viewport = Some(self.viewport(&elements, scrollbar));
         }
         let cascade_unsupported: Vec<String> = self.cascade.unsupported.iter().cloned().collect();

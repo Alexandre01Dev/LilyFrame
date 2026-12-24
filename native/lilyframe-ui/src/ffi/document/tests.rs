@@ -2834,7 +2834,7 @@ fn overflow_takes_a_second_axis_and_table_tracks_a_collapsed_flag() {
     }
     // 25 pairs less visible beside the three scrolling values, either way round.
     assert_eq!(accepted_pairs, 19);
-    for malformed in [6 << 8, 1 | 7 << 8, 1 << 13, 5, 1 | 3 << 14] {
+    for malformed in [6 << 8, 1 | 7 << 8, 1 << 13, 5, 1 | 7 << 14] {
         assert!(
             decode_style(&RawStyle { overflow: malformed, ..base }, FIELD_ALL, semantic_fields::ALL).is_none(),
             "{malformed:#x}"
@@ -2968,10 +2968,16 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
     let decode = |raw: &RawStyle| decode_style(raw, FIELD_ALL, semantic_fields::ALL);
     // scrollbar-gutter: stable (bit 12), both-edges (bit 13, with stable only).
     let stable = decode(&RawStyle { overflow: 2 | 1 << 12, ..base }).unwrap();
-    assert_eq!(stable.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: false });
+    assert_eq!(stable.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: false, on_right: false });
     let both = decode(&RawStyle { overflow: 3 << 12, ..base }).unwrap();
-    assert_eq!(both.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: true });
+    assert_eq!(both.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: true, on_right: false });
     assert_eq!(raw_style(&both).overflow, 3 << 12);
+    // A window's bar, on its right (3 in bits 14 and 15), beside a kept gutter or not; with a length, malformed.
+    for word in [3 | 3 << 14, 3 | 1 << 12 | 3 << 14] {
+        let window = decode(&RawStyle { overflow: word, ..base }).unwrap();
+        assert!(window.layout.scrollbar_gutter.on_right && raw_style(&window).overflow == word);
+    }
+    assert!(decode(&RawStyle { overflow: 3 | 3 << 14 | 1 << 16, ..base }).is_none());
     // overflow-clip-margin: content-box 20px (1 280 64ths); border-box, the longest length.
     let word = 4 | 1 << 14 | 1_280 << 16;
     let clip = decode(&RawStyle { overflow: word, ..base }).unwrap();

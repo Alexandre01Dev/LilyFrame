@@ -3174,9 +3174,11 @@ fn position(value: u32) -> Option<Position> {
 /// The overflow word's axes (bits 0 to 11); the bits above are `overflow_extras`.
 const OVERFLOW_AXES: u32 = 0xfff;
 /// Lot 48: `scrollbar-gutter: stable` (bit 12) and `both-edges` (bit 13, with 12 only); `overflow-clip-margin`'s box
-/// (bits 14 and 15: padding, content, border; 3 is malformed) and length in 64ths of a pixel (bits 16 to 31).
+/// (bits 14 and 15: padding, content, border) and length in 64ths of a pixel (bits 16 to 31). 3 in bits 14 and 15 is no
+/// box, and goes with no length: a window's scrollbar, on its right whatever its direction (`ScrollbarGutter::on_right`).
 const OVERFLOW_GUTTER_STABLE: u32 = 1 << 12;
 const OVERFLOW_GUTTER_BOTH_EDGES: u32 = 1 << 13;
+const OVERFLOW_BAR_ON_RIGHT: u32 = 3 << 14;
 const CLIP_MARGIN_EDGES: [ClipMarginEdge; 3] =
     [ClipMarginEdge::PaddingBox, ClipMarginEdge::ContentBox, ClipMarginEdge::BorderBox];
 
@@ -3184,9 +3186,13 @@ fn overflow_extras(word: u32) -> Option<(ScrollbarGutter, OverflowClipMargin)> {
     let gutter = ScrollbarGutter {
         stable: word & OVERFLOW_GUTTER_STABLE != 0,
         both_edges: word & OVERFLOW_GUTTER_BOTH_EDGES != 0,
+        on_right: word & OVERFLOW_BAR_ON_RIGHT == OVERFLOW_BAR_ON_RIGHT,
     };
     if gutter.both_edges && !gutter.stable {
         return None;
+    }
+    if gutter.on_right {
+        return (word >> 16 == 0).then_some((gutter, OverflowClipMargin::default()));
     }
     let margin = OverflowClipMargin {
         edge: *CLIP_MARGIN_EDGES.get(((word >> 14) & 0b11) as usize)?,
@@ -3199,7 +3205,7 @@ fn overflow_extras_word(gutter: ScrollbarGutter, margin: OverflowClipMargin) -> 
     let edge = CLIP_MARGIN_EDGES.iter().position(|edge| *edge == margin.edge).unwrap_or(0) as u32;
     (if gutter.stable { OVERFLOW_GUTTER_STABLE } else { 0 })
         | (if gutter.both_edges { OVERFLOW_GUTTER_BOTH_EDGES } else { 0 })
-        | edge << 14
+        | (if gutter.on_right { OVERFLOW_BAR_ON_RIGHT } else { edge << 14 })
         | u32::from(margin.length_64ths) << 16
 }
 

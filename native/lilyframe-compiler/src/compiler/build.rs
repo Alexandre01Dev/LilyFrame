@@ -56,11 +56,19 @@ impl Compilation {
         let html = elements[0].node;
         let body = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(html)).map(|e| e.node);
         for n in std::iter::once(html).chain(body) {
-            self.viewport_inputs.insert(n, (self.tree[n].style.overflow, self.tree[n].style.rgba, self.tree[n].background.clone()));
+            let style = &self.tree[n].style;
+            let flow = (style.writing_mode, style.text_direction);
+            self.viewport_inputs.insert(n, (style.overflow, style.rgba, self.tree[n].background.clone(), flow));
         }
         let body = body.filter(|&b| {
             elements.iter().find(|e| e.node == b).is_none_or(|e| self.body_propagates(elements[0].element, e.element))
         });
+        // The principal writing mode and direction (CSS Writing Modes 3 §8): the body's, which the root element uses too.
+        let (writing_mode, text_direction) = self.viewport_inputs[&body.unwrap_or(html)].3;
+        if (writing_mode, text_direction) != self.viewport_inputs[&html].3 {
+            self.tree[html].style.writing_mode = writing_mode;
+            self.tree[html].style.text_direction = text_direction;
+        }
         let from = match body {
             Some(b) if lot48::overflow_visible(self.tree[html].style.overflow) => b,
             _ => html,
@@ -93,6 +101,8 @@ impl Compilation {
         }
         CompiledViewport {
             overflow,
+            writing_mode,
+            text_direction,
             scrollbar_width: self.tree[html].style.scrollbar_width,
             canvas_rgba: canvas,
             scrollbar,

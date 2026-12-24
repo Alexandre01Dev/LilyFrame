@@ -442,6 +442,31 @@ before the last tab.
 
 The one left: with `white-space: break-spaces`, a tab past its line's start is as wide as one at it. **Not mended yet.**
 
+### A page written from right to left, in its window
+
+The window has the writing mode and the direction of its page (CSS Writing Modes 3, "the principal writing mode"): the body's,
+or the html element's where the body gives the window nothing. So a page of `dir=rtl` narrower or wider than its window is set
+against its right side, and a box fixed or placed in it stands there too: with `left`, `right` and `width` all given it is `left`
+that gives way, and a box with neither stands at the right. Ours gave the direction to the page and not to the window: the text
+was right, and every such box was at the left.
+
+- Method: 17 pages of roots and of fixed and absolute boxes (right to left, vertical, both; html and body of different
+  directions; html narrower and wider than the window, with margins, with `contain`), laid out by Chromium 152 and by the
+  engine, each element's rectangle compared to within 0.02 px. MacBook Pro M1 Pro, macOS 27.0, window 1000 px wide, no bars,
+  scale 1, 2026-12-24. One run: layout has no noise.
+- Boxes that differ: none (up to 8 of the 12 of a page before).
+- The window's own vertical bar stays on its right, though a box that scrolls and runs from right to left has its bar on its left
+  (`LF_UI_OVERFLOW_BAR_ON_RIGHT`). Headless Chromium shows no classic bars: this follows its source and what Edge 159 showed on
+  Windows, and has not been compared box by box.
+- A change of the direction or of the writing mode of the html element or the body by a script or a width compiles the page
+  again; any other change of the two is still made in place.
+- Different, and known: an iframe whose page runs from right to left has its classic bar on its left in Chromium, on its right
+  here.
+- WPT: four pages of css-anchor-position (`position-area-overflow-icb-*`) pass with it, none of the 30,822 is lost.
+- Tests: `right_to_left_windows.rs` of the host (ten pages, Chromium's boxes), `window_direction.rs` of the compiler,
+  `a_right_to_left_window_keeps_its_bar_on_its_right` of the core. The host's `window_scrolls_back.rs` and `rtl_box_bars.rs`,
+  which were skipped but on Windows, hold no text: they now run on every machine.
+
 ### Letters that kern across an inline box's edge
 
 `P<span>A</span>`: the two letters are nearer to one another than their widths say, and the `span` starts somewhere between

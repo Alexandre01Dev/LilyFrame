@@ -3712,7 +3712,9 @@ pub fn viewport_root_in(page: &mut CompiledPage, canvas: u32, no_scrolling: bool
     let viewport = page.viewport.clone().unwrap_or_else(|| crate::compiler::CompiledViewport { host_canvas: canvas, ..Default::default() });
     let mut node = crate::node::Node::new(UiStyle {
         display: UiDisplay::Block,
-        overflow: if no_scrolling { UiOverflow::Hidden } else { viewport.overflow },
+        overflow: if no_scrolling { UiOverflow::Hidden } else { viewport.shown_overflow() },
+        writing_mode: viewport.writing_mode,
+        text_direction: viewport.text_direction,
         scrollbar_width: if no_scrolling { 0.0 } else { viewport.scrollbar_width },
         rgba: viewport.shown_canvas(),
         ..UiStyle::initial()

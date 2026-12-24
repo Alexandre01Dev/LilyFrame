@@ -6659,7 +6659,7 @@ fn overflow_patches_carry_the_scrollbar_width() {
     // And the room `scrollbar-gutter` keeps, given then taken back.
     scrolling.layout.overflow = Overflow::Auto;
     for (both_edges, width) in [(true, 70.0), (false, 85.0)] {
-        scrolling.layout.scrollbar_gutter = crate::flex::ScrollbarGutter { stable: true, both_edges };
+        scrolling.layout.scrollbar_gutter = crate::flex::ScrollbarGutter { stable: true, both_edges, on_right: false };
         apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
         assert_eq!(rects_of(&document, &ids[1..])[0].2, width);
     }
@@ -28340,7 +28340,7 @@ fn a_patch_of_every_field_carries_all_that_goes_with_them() {
     (layout.justify_content_safe, layout.justify_self_unsafe) = (true, true);
     (layout.wrap, layout.flex_line_count) = (FlexWrap::Wrap, 3);
     (layout.overflow, layout.scrollbar_width) = (Overflow::Auto, 15.0);
-    layout.scrollbar_gutter = ScrollbarGutter { stable: true, both_edges: true };
+    layout.scrollbar_gutter = ScrollbarGutter { stable: true, both_edges: true, on_right: false };
     for style in [full, plain] {
         apply(&mut document, &[patch(ids[1], fields::ALL, style)], "");
         assert_eq!(document.style_of(ids[1]).unwrap().layout, style.layout);
