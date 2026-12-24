@@ -346,6 +346,7 @@ impl UiDocument {
             around: Around::default(),
             layers: self.z_indexed > 0,
             settling: self.settling > 0,
+            columns: self.multicols > 0,
             origin: (x, y),
             root_clipped: false,
             beside: std::cell::Cell::new(0),
@@ -748,6 +749,8 @@ struct Hit<'d> {
     layers: bool,
     /// It holds boxes painted from a whole device pixel.
     settling: bool,
+    /// It holds columns: only there is a box drawn in parts.
+    columns: bool,
     /// The point, and whether the root's clip cuts it off (for fixed boxes).
     origin: Point,
     root_clipped: bool,
@@ -897,7 +900,7 @@ impl Hit<'_> {
             }
             _ => spot,
         };
-        let spot = self.in_its_part(slot, spot)?;
+        let spot = if spot.part == WHOLE { spot } else { self.in_its_part(slot, spot)? };
         // On a plane of its own, the point goes back to it. One of a 3D rendering context is looked at with the others of
         // its context, by the box the context starts with (`planes`), which keeps the point as it is.
         let plane = self.space.and_then(|space| Some((space, space.plane(slot)?)));
@@ -923,7 +926,7 @@ impl Hit<'_> {
             spot
         };
         // (Drawn in parts: the point goes back through each of them, `in_parts`.)
-        if self.document.apart(slot).is_some() {
+        if self.columns && self.document.apart(slot).is_some() {
             return (node.fixed_inside || !spot.clipped && !self.reached(slot, spot).is_empty()).then_some(spot);
         }
         // A transformed box (document ABI 37) is drawn through its transformation: the point goes back through it, into
@@ -952,7 +955,11 @@ impl Hit<'_> {
         rect.is_none_or(|rect| part.holds(rect)).then_some(Spot { part: WHOLE, ..spot })
     }
 
+    #[inline]
     fn part(&self, part: u32) -> Option<Part> {
+        if part == WHOLE {
+            return None;
+        }
         self.parts.borrow().get(part as usize).copied()
     }
 
@@ -1176,7 +1183,7 @@ impl Hit<'_> {
     fn context(&self, slot: u32, depth: usize, spot: Spot) -> Option<u32> {
         match self.space {
             Some(space) if space.plane(slot).is_some_and(|seen| seen.starts()) => self.planes(space, slot, depth, spot),
-            _ if self.document.apart(slot).is_some() => self.in_parts(slot, depth, spot),
+            _ if self.columns && self.document.apart(slot).is_some() => self.in_parts(slot, depth, spot),
             _ => self.content(slot, depth, spot),
         }
     }

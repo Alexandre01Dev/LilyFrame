@@ -1599,7 +1599,10 @@ high, each from its own top left corner. So here (`UiDocument::parts_of`): the p
 fragment, its *part*, and draws what is laid out in it (a box in it that is broken too gives the fragment it has there, any other
 is in the part its middle is in; `overflow: clip` clips to the fragment). A translation alone moves all of it at once, as before.
 - **Presses**: a point goes back through each part, the last drawn first, to a place in its fragment, or beside it where no other
-  fragment is (`UiDocument::part_at`; the host's own search, by z-index, reads `lf_ui_document_read_parts`).
+  fragment is (`UiDocument::part_at`; the host's own search, by z-index, reads `lf_ui_document_read_parts`). A box in parts takes
+  a point back once a search, for 64 places at most, however many such boxes are one in the other: 20 searches of 120 of them look
+  at 146,620 fragments, not 6,330,155, of 40 at 16,212, not 267,295. The core is asked which fragment holds a point
+  (`lf_ui_document_is_at`) of boxes in columns alone, none on a page without columns.
 - **What is bounded**: 64 parts a box, and 4,194,304 nodes and bytes of text gone through again a paint; past either a box is drawn
   once, all its fragments through the transformation about the whole of it.
 - **What scripts are told** (`drawn_x` and the rest): what is around the fragments as they are drawn, and each of them in the
@@ -1654,6 +1657,27 @@ then finding what is under a hundred points.
 | the same, 40,000 | 12.85, 17.53 | 2.779, 12.147 | 2.56, 12.15 |
 
 What a box is drawn in takes its nodes again for each part: about four times for four columns, never more than the bounds above.
+
+What an ordinary page pays, in millions of instructions of the whole process (`cards_measured` in `lilyframe-host`'s
+`transforms_in_columns`, an optimized build, one test at a time, the second of its two runs, 2026-12-24), of version `935cb9db`
+and with this step: 200 cards of a heading, a line or two and a link, in three columns but for the first page, whose ends are in
+cards 66 and 133.
+
+| 200 cards | first frame | a hundred points | a hundred moves |
+|---|---|---|---|
+| no columns | 52.7, 55.2 | 15.3, 15.2 | 29.8, 29.7 |
+| in columns | 62.2, 63.7 | 16.0, 16.4 | 30.9, 31.8 |
+| one moved (`translateY`) | 62.0, 62.8 | 19.0, 18.7 | 35.8, 36.5 |
+| one turned (2 degrees), in one column | 62.0, 62.7 | 19.0, 18.7 | 36.0, 36.7 |
+| one turned, cut between two | 62.1, 63.0 | 17.0, 19.9 | 36.7, 38.2 |
+| all moved | 61.2, 62.1 | 60.2, 69.0 | 122.4, 140.3 |
+| all turned | 61.4, 62.7 | 58.4, 71.6 | 123.9, 144.5 |
+
+So one turned card in columns costs such a page nothing it can count when it is whole, and about 29,000 instructions a point when
+it is cut. Opening it takes the same (169 without columns, 187 to 190 with), but with all the cards turned (180, 190), and so does
+the next frame (2.8; 5.6 to 6.2). The first frame counts 1 to 5 % more on all of them, the one without columns too, where nothing
+of this step is asked: not explained yet. A point among 40,000 absolute boxes over one another: 52.4, 52.1 without columns; 52.4,
+52.6 with columns elsewhere in the page; 52.6, 63.3 in columns, the core asked once for each of them.
 
 ## Document ABI 46: the box where it is drawn
 
