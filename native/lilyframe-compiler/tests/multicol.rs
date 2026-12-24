@@ -83,6 +83,11 @@ fn column_gap_normal_is_1em_in_a_container_only() {
     assert_eq!(node(&p, "d").style.column_gap, node(&p, "d2").style.column_gap);
     assert_eq!(node(&p, "e").style.column_gap, UiLength::Points(6.0));
     assert_eq!(node(&p, "f").style.column_gap, UiLength::Auto);
+    // `row-gap`, between the rows of its columns, as well (Edge 159, probed: 224 cases; not compared with Chromium 152).
+    let rows = |id: &str| node(&p, id).style.row_gap;
+    assert_eq!([rows("a"), rows("b"), rows("c")], [20.0, 16.0, 8.0].map(UiLength::Points));
+    assert_eq!(rows("e"), UiLength::Points(4.0));
+    assert_eq!((rows("d"), rows("f")), (rows("d2"), UiLength::Auto));
 }
 
 #[test]

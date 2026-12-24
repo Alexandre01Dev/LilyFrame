@@ -1,7 +1,7 @@
 //! A window whose page goes on to the left of where it starts, or above it (an `html` or a `body` of `direction: rtl`, of a
 //! vertical writing mode): it scrolls there, from a negative offset to 0, as Edge 159's (measured, in a window of 800 x 600
 //! with classic bars). It could not be scrolled at all: what is there was out of reach. An ordinary page scrolls as before.
-//! Laid out by the real core; needs Windows' fonts (skipped elsewhere).
+//! Laid out by the real core; no text, so no machine's fonts.
 
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::scroll::ScrollBehavior;
@@ -21,10 +21,7 @@ fn draw(view: &mut View) -> DrawList {
     list
 }
 
-fn opened(name: &str, page: &str) -> Option<lilyframe_host::Opened> {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
-        return None;
-    }
+fn opened(name: &str, page: &str) -> lilyframe_host::Opened {
     let dir = std::env::temp_dir().join(format!("lilyframe-host-scrolls-back-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("index.html"), page).unwrap();
@@ -35,7 +32,7 @@ fn opened(name: &str, page: &str) -> Option<lilyframe_host::Opened> {
     opened.view.frame_site = Some(lilyframe_host::frames::FrameSite { root: ".".into(), directory: ".".into() });
     draw(&mut opened.view);
     let _ = std::fs::remove_dir_all(&dir);
-    Some(opened)
+    opened
 }
 
 /// A page 2000 x 1500, a red box 500 left of the window's left edge, one fixed in it and one that sticks to its top.
@@ -78,7 +75,7 @@ fn the_window_scrolls_to_where_its_page_goes() {
         ("html vertical-rl", "style=\"writing-mode: vertical-rl\"", "", (-1215.0, 0.0), (-1215.0, 0.0), (0.0, 915.0)),
         ("html vertical-lr rtl", "style=\"writing-mode: vertical-lr; direction: rtl\"", "", (0.0, -915.0), (0.0, -915.0), (1215.0, 0.0)),
     ] {
-        let Some(mut opened) = opened(&name.replace(' ', "-"), &page(html, body)) else { return };
+        let mut opened = opened(&name.replace(' ', "-"), &page(html, body));
         let view = &mut opened.view;
         assert_eq!((view.scroll_x(), view.scroll_y()), (0.0, 0.0), "{name}: at rest");
         assert_eq!(place(view, "wide"), wide, "{name}");
@@ -89,13 +86,13 @@ fn the_window_scrolls_to_where_its_page_goes() {
         assert_eq!(place(view, "fix"), (10.0, 20.0), "{name}: what is fixed stays");
     }
     // A flex container's order is not the page's way.
-    let Some(mut opened) = opened("row-reverse", &page("", "style=\"display: flex; flex-direction: row-reverse\"")) else { return };
+    let mut opened = opened("row-reverse", &page("", "style=\"display: flex; flex-direction: row-reverse\""));
     assert_eq!(scroll_to(&mut opened.view, -300.0, -300.0), (0.0, 0.0));
 }
 
 #[test]
 fn what_is_left_of_the_window_is_drawn_and_pressed_once_scrolled_to() {
-    let Some(mut opened) = opened("red", &page("dir=rtl", "")) else { return };
+    let mut opened = opened("red", &page("dir=rtl", ""));
     let view = &mut opened.view;
     assert_eq!(scroll_to(view, -600.0, 0.0), (-600.0, 0.0));
     let red = draw(view).items.iter().find(|i| i.rgba == RED).expect("the red box is drawn").rect;
@@ -106,7 +103,7 @@ fn what_is_left_of_the_window_is_drawn_and_pressed_once_scrolled_to() {
 
 #[test]
 fn the_wheel_the_keys_and_the_bars_go_the_way_they_do_on_any_page() {
-    let Some(mut opened) = opened("keys", &page("dir=rtl", "")) else { return };
+    let mut opened = opened("keys", &page("dir=rtl", ""));
     let view = &mut opened.view;
     // The wheel sideways: left to what is there, right back to 0.
     view.wheel_sideways(-1.0);
@@ -141,7 +138,7 @@ fn the_wheel_the_keys_and_the_bars_go_the_way_they_do_on_any_page() {
 
 #[test]
 fn a_page_that_starts_at_the_bottom_scrolls_up_from_there() {
-    let Some(mut opened) = opened("up", &page("style=\"writing-mode: vertical-lr; direction: rtl\"", "")) else { return };
+    let mut opened = opened("up", &page("style=\"writing-mode: vertical-lr; direction: rtl\"", ""));
     let view = &mut opened.view;
     view.key(&mut FakeHost, keys::HOME, keys::PRESS, 0);
     draw(view);
@@ -157,7 +154,7 @@ fn a_page_that_starts_at_the_bottom_scrolls_up_from_there() {
 #[test]
 fn what_sticks_to_the_top_stays_there() {
     let html = "<!doctype html><html dir=rtl><head><style>body { margin: 0 }</style></head><body><div id=stick style=\"position: sticky; top: 5px; width: 25px; height: 25px\"></div><div style=\"width: 2000px; height: 1500px\"></div></body></html>";
-    let Some(mut opened) = opened("stick", html) else { return };
+    let mut opened = opened("stick", html);
     let view = &mut opened.view;
     let (x, _) = place(view, "stick");
     scroll_to(view, -300.0, 400.0);
@@ -172,7 +169,7 @@ fn a_page_scrolled_sideways_is_pressed_where_it_is_drawn() {
     let fixed = "<div style=\"position: fixed; right: 0; top: 0; width: 5px; height: 5px\"></div>";
     for (name, body) in [("plain", boxes.to_string()), ("fixed", format!("{boxes}{fixed}"))] {
         let html = format!("<!doctype html><html><body style=\"margin: 0\">{body}</body></html>");
-        let Some(mut opened) = opened(&format!("press-{name}"), &html) else { return };
+        let mut opened = opened(&format!("press-{name}"), &html);
         let view = &mut opened.view;
         assert_eq!(scroll_to(view, 900.0, 60.0), (900.0, 60.0));
         assert_eq!(view.node_at(110.0, 50.0), Some(node(view, "a")), "{name}");
@@ -185,7 +182,7 @@ fn a_page_scrolled_sideways_is_pressed_where_it_is_drawn() {
 fn an_iframes_page_scrolls_back_too() {
     let inner = "&lt;!doctype html&gt;&lt;html dir=rtl&gt;&lt;body style='margin: 0'&gt;&lt;div style='width: 900px; height: 50px'&gt;&lt;/div&gt;&lt;div style='position: absolute; left: -100px; top: 60px; width: 40px; height: 30px; background: red'&gt;&lt;/div&gt;";
     let html = format!("<!doctype html><html><body style=\"margin: 0\"><iframe style=\"width: 300px; height: 200px; border: 0\" srcdoc=\"{inner}\"></iframe></body></html>");
-    let Some(mut opened) = opened("iframe", &html) else { return };
+    let mut opened = opened("iframe", &html);
     let view = &mut opened.view;
     let red = |view: &mut View| draw(view).items.iter().filter(|i| i.rgba == RED && i.rect.w == 40.0).map(|i| i.rect.x).next();
     draw(view);
@@ -204,7 +201,7 @@ fn an_iframes_page_scrolls_back_too() {
 #[test]
 fn a_page_compiled_again_stays_where_it_was() {
     for (name, html, x) in [("rtl", "dir=rtl", -400.0), ("ordinary", "", 400.0)] {
-        let (Some(mut first), Some(second)) = (opened(&format!("again-{name}"), &page(html, "")), opened(&format!("again2-{name}"), &page(html, ""))) else { return };
+        let (mut first, second) = (opened(&format!("again-{name}"), &page(html, "")), opened(&format!("again2-{name}"), &page(html, "")));
         assert_eq!(scroll_to(&mut first.view, x, 300.0), (x, 300.0));
         first.view.replace_page(second.view.page, &[]).unwrap();
         draw(&mut first.view);

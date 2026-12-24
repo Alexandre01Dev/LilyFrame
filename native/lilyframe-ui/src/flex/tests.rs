@@ -7620,8 +7620,8 @@ fn deep_nested_rows_that_fit_their_content_are_not_laid_out_exponentially() {
 #[test]
 fn a_stable_gutter_keeps_a_scrollbars_room() {
     let block = Style { display: Display::Block, ..Style::default() };
-    let (none, stable) = (ScrollbarGutter::default(), ScrollbarGutter { stable: true, both_edges: false });
-    let both = ScrollbarGutter { stable: true, both_edges: true };
+    let (none, stable) = (ScrollbarGutter::default(), ScrollbarGutter { stable: true, both_edges: false, on_right: false });
+    let both = ScrollbarGutter { stable: true, both_edges: true, on_right: false };
     for (overflow, gutter, tall, expected) in [
         (Overflow::Auto, none, 10.0, (0.0, 100.0)),
         (Overflow::Auto, stable, 10.0, (0.0, 85.0)),
@@ -7650,6 +7650,35 @@ fn a_stable_gutter_keeps_a_scrollbars_room() {
         }
         if overflow != Overflow::Scroll {
             assert_eq!(bounds(&layout, fitted).width, 120.0 - expected.1, "{overflow:?} {gutter:?}");
+        }
+    }
+}
+
+/// A box whose lines run right to left has its vertical bar on its left, a window (`on_right`) on its right, whatever holds
+/// the bar's room: the bar itself, a stable gutter, one at both edges (Chromium 152's window; Edge 159's boxes, probed).
+#[test]
+fn a_right_to_left_window_keeps_its_bar_on_its_right() {
+    let block = Style { display: Display::Block, text_direction: Direction::Rtl, ..Style::default() };
+    let zero = Length::Points(0.0);
+    for (overflow, stable, both_edges, tall, boxes, window) in [
+        (Overflow::Auto, false, false, 10.0, (0.0, 100.0), (0.0, 100.0)),
+        (Overflow::Auto, false, false, 200.0, (15.0, 85.0), (0.0, 85.0)),
+        (Overflow::Scroll, false, false, 10.0, (15.0, 85.0), (0.0, 85.0)),
+        (Overflow::Auto, true, false, 10.0, (15.0, 85.0), (0.0, 85.0)),
+        (Overflow::Auto, true, true, 200.0, (15.0, 70.0), (15.0, 70.0)),
+    ] {
+        for (on_right, expected) in [(false, boxes), (true, window)] {
+            let scrollbar_gutter = ScrollbarGutter { stable, both_edges, on_right };
+            let mut tree = FlexTree::new(Style { width: p(100.0), height: p(60.0), overflow, scrollbar_width: 15.0, scrollbar_gutter, position: Position::Relative, ..block });
+            let content = tree.add(NodeId::ROOT, Style { height: p(tall), ..block }).unwrap();
+            let narrow = tree.add(NodeId::ROOT, Style { width: p(20.0), height: zero, ..block }).unwrap();
+            let inset = EdgeLengths { left: zero, right: zero, top: zero, bottom: Length::Auto };
+            let absolute = tree.add(NodeId::ROOT, Style { position: Position::Absolute, inset, height: p(5.0), ..block }).unwrap();
+            let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+            let at = |node| (bounds(&layout, node).x, bounds(&layout, node).width);
+            let told = format!("{overflow:?} stable {stable} both {both_edges} {tall} {on_right}");
+            assert_eq!([at(content), at(absolute)], [expected; 2], "{told}");
+            assert_eq!(at(narrow), (expected.0 + expected.1 - 20.0, 20.0), "{told}: it starts at the right");
         }
     }
 }

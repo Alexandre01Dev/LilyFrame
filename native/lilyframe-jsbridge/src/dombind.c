@@ -66,6 +66,7 @@ void lfdom_set_recording(DomWorld *w, uint32_t on);
 const char *lfdom_take_records(DomWorld *w, size_t *length);
 double lfdom_version(DomWorld *w);
 double lfdom_moved(DomWorld *w, uint32_t elements);
+uint32_t lfdom_field_name(DomWorld *w, const char *name, size_t n);
 const char *lfdom_user_agent(DomWorld *w, size_t *length);
 uint32_t lfdom_hold(DomWorld *w, uint32_t id);
 void lfdom_unhold(DomWorld *w, uint32_t id);
@@ -477,6 +478,17 @@ FN(take_records)
 }
 
 FN(version) { (void)this_val; (void)argc; (void)argv; return JS_NewFloat64(ctx, lfdom_version(W)); }
+FN(field_name)
+{
+    (void)this_val;
+    str name;
+    if (sarg(ctx, argc, argv, 0, &name))
+        return JS_EXCEPTION;
+    uint32_t r = lfdom_field_name(W, name.p, name.n);
+    sfree(ctx, &name);
+    return JS_NewBool(ctx, r);
+}
+
 FN(moved) { (void)this_val; return JS_NewFloat64(ctx, lfdom_moved(W, u(ctx, argc, argv, 0))); }
 
 /* The user's own user agent (LILYFRAME_USER_AGENT), or undefined: lfdom_user_agent. */
@@ -1389,6 +1401,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),
     JS_CFUNC_DEF("version", 0, js_version),
     JS_CFUNC_DEF("moved", 1, js_moved),
+    JS_CFUNC_DEF("fieldName", 1, js_field_name),
     JS_CFUNC_DEF("userAgent", 0, js_user_agent),
     JS_CFUNC_DEF("elements", 3, js_elements),
     JS_CFUNC_DEF("idb", 2, js_idb),

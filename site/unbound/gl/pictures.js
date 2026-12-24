@@ -1,6 +1,8 @@
 // What the engine leaves to the browser: a picture's pixels, and the characters no font here has outlines for (emoji).
 
 export const SYSTEM = 'system-ui, sans-serif', EMOJI = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", ' + SYSTEM;
+/** The colour of a letter that is no emoji and came too late for borrowed.js: it reads on a light ground as on a dark one. */
+const LATE = '#767676';
 let pen;
 
 /** A text drawn at `size` pixels: its pixels, then its width, height, left, top (from the baseline, up) and advance. */
@@ -14,7 +16,7 @@ export function glyph(text, size, family = EMOJI, weight = 400) {
   if (pen.canvas.width < width) pen.canvas.width = width;
   if (pen.canvas.height < height) pen.canvas.height = height;
   pen.clearRect(0, 0, width, height);
-  pen.font = font;                                          // (a canvas made larger forgets it)
+  Object.assign(pen, { font, fillStyle: LATE });            // (a canvas made larger forgets them)
   pen.fillText(text, -left, top);
   return { pixels: pen.getImageData(0, 0, width, height).data, measures: [width, height, left, top, m.width] };
 }

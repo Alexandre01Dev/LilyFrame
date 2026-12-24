@@ -810,8 +810,11 @@ main process is the page's network, as Chromium's network service is a renderer'
   `send`; test `request-headers`):
   - Fetch Metadata (`services/network/sec_header_helpers.cc`), only to a potentially trustworthy address (https,
     loopback, `localhost`): `Sec-Fetch-Mode` `navigate` and `Sec-Fetch-Dest` `document` (`iframe` for a subframe) for a
-    navigation; `no-cors` with `script`, `style` or `image` for those files; `cors` and `font` for a font; `cors` (or
-    the page's mode) and `empty` for a page's fetch and XHR. `Sec-Fetch-Site` is `none` for the app's own `loadURL`,
+    navigation; `no-cors` with `script`, `style`, `image`, `video` or `audio` for those files; `cors` and `font` for a
+    font; `same-origin` and `worker` for a worker's script; `cors` (or the page's mode) and `empty` for a page's fetch and
+    XHR. A file is of the kind of what asks for it, never of the ending of its address (`site::AskedAs` in the compiler,
+    `typeAsked` in `windows.cjs`, which gives `webRequest` its `resourceType` too; test `request-kinds`).
+    `Sec-Fetch-Site` is `none` for the app's own `loadURL`,
     and otherwise the furthest of `same-origin`, `same-site`, `cross-site` between the initiator and every address of
     the redirect chain. Two addresses are same-site when they have the same scheme and the same registrable domain, or
     the same host (`SameDomainOrHost`, `INCLUDE_PRIVATE_REGISTRIES`): the public suffix list, vendored unchanged in
@@ -950,11 +953,11 @@ events and the network are the Electron layer's.
   session as a `subFrame` request, and its requests and cookies asked as that frame's, through the main process.
 
 **An iframe goes elsewhere** (sign-in, payment and film embeds do it all the time; until 2026-12-23 such an iframe stayed
-where it was, but for its `src` written by the page around it). `test/frame-goes.test.cjs` plays 84 cases on localhost and
-compares, for each, what the server was asked and what each page said with what Chromium 152 did: 71 are the same in V8 and
-in QuickJS (7 of the 79 there were at first, before), and the 13 others are written in the test, each with why (nine count the
+where it was, but for its `src` written by the page around it). `test/frame-goes.test.cjs` plays 90 cases on localhost and
+compares, for each, what the server was asked and what each page said with what Chromium 152 did: 75 are the same in V8 and
+in QuickJS (7 of the 79 there were at first, before), and the 15 others are written in the test, each with why (nine count the
 window's own history from each page it opens; the others are a request asked for once the script that asks has ended, a form
-not sent again, and a document written by a `javascript:` address).
+not sent again, and what a `javascript:` address writes, which is not shown).
 - **The ways**: the iframe's own `location` (`href`, `assign`, `replace`, `reload`, `hash`), a link or a form of it (its
   own `target`, `_self`, `_parent`, `_top`, a name), `<meta refresh>`, `history`; from around it, `src` and `srcdoc`
   written, `contentWindow.location`, a link or a form with its name.
@@ -980,6 +983,10 @@ not sent again, and a document written by a `javascript:` address).
   `load`; a page is shown once in itself, and a window has 1,000 iframes at most (docs/browser-tests.md has both).
 - **History**: an iframe's documents are entries of the window's one history (`goes::Joint`), 50 of them at most:
   `history.length` counts them, `back`, `forward` and `go` of any of its pages go through them.
+  Their addresses take 8 MB at most: past it, the steps the furthest behind are let go of (a page that gives `pushState`
+  addresses of 2 MB keeps four of them, Chromium 50). One over 2 MB is the page's to read, and is not kept: the step is at the
+  address before it. An iframe sent to an address over 2 MB shows an empty page, as in Chromium (`about:blank#blocked`), a
+  `data:` one in its `src` apart, which is shown. What the history holds of an iframe goes with it.
 - **A form is sent once.** Going back to a page that one brought (`POST`) shows an empty page and asks for nothing, as
   Chromium (`ERR_CACHE_MISS`), and that page's own `location.reload()` leaves it as it is. Chromium sends the form again for
   the latter, without a question: a known difference, kept until the browser can ask whether to send it again. What a form
@@ -990,8 +997,10 @@ not sent again, and a document written by a `javascript:` address).
   script may run has no world here, so that its links and forms do nothing (its `<meta refresh>` works); a link of an iframe
   to a new window opens none; a `blob:` address is not followed; the browser's own pages for what cannot be
   loaded are empty; a `<meta refresh>` a script puts in goes nowhere; a `srcdoc` resolves its addresses by its page's, not by
-  the `<base>` of the page around; `window.name` written in an iframe is not seen from around it; the page around is told of
-  no new document by a `javascript:` address that writes one.
+  the `<base>` of the page around; `window.name` written in an iframe is not seen from around it; what is written in a
+  document is not shown once it is read (`document.write`, the text a `javascript:` address gives), nor in an empty iframe's
+  (`f.contentDocument.open()`, `write`, `close`): Chromium shows it, here the page before it stays. There are no Trusted Types
+  here: a policy's `require-trusted-types-for` keeps neither such an address nor `innerHTML` from anything.
 
 - **No site isolation.** Chromium puts a frame of another site in a renderer process of its own. Here the frame is a
   world in its page's process: its page's FrogLight, its page host for a view, its window's in the fallback. Its
@@ -1020,8 +1029,7 @@ What is not done, and what differs from Chromium:
     `upgrade-insecure-requests`. The engine does not honour it, so the header is not sent;
   - `Sec-Fetch-User`: sent for what an iframe or a page within one sends elsewhere by a click or a key; a page's own
     navigations do not say it yet;
-  - a file whose type the page does not say (`other`: a manifest, a worker, media) gets no Fetch Metadata rather than a
-    wrong one; `Sec-Fetch-Storage-Access` is never sent;
+  - a file nobody says the use of (`other`) gets no Fetch Metadata rather than a wrong one; `Sec-Fetch-Storage-Access` is never sent;
   - header order is ours (Host, Connection, Content-Length, the cache's, then the request's), not necessarily
     Chromium's.
 - **Another origin's iframe** runs in its page's process (no site isolation, above).

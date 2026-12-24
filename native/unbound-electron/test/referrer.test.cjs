@@ -6,30 +6,21 @@
 // FrogLight, the engine or the JS bridge is not built. Only a local server is used.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { appReport, built } = require('./helpers.cjs');
 const { referrerFor, referrerPolicyOf } = require('../lib/electron/network.cjs');
 
 test('each referrer policy says what the standard has it say', () => {
-  const page = 'https://user:key@a.test/dir/page?q=1#part';
-  const whole = 'https://a.test/dir/page?q=1';
-  const to = { same: 'https://a.test/x', cross: 'https://b.test/x', lower: 'http://b.test/x' };
-  const table = {
-    '': [whole, 'https://a.test/', null],
-    'strict-origin-when-cross-origin': [whole, 'https://a.test/', null],
-    'no-referrer': [null, null, null],
-    'no-referrer-when-downgrade': [whole, whole, null],
-    'same-origin': [whole, null, null],
-    origin: ['https://a.test/', 'https://a.test/', 'https://a.test/'],
-    'strict-origin': ['https://a.test/', 'https://a.test/', null],
-    'origin-when-cross-origin': [whole, 'https://a.test/', 'https://a.test/'],
-    'unsafe-url': [whole, whole, whole],
-  };
-  for (const [policy, expected] of Object.entries(table)) {
-    assert.deepEqual(Object.values(to).map((url) => referrerFor(page, url, policy)), expected, policy || 'none given');
+  // (The bridge's network has the same rule, tested with the same lines: net/cors.rs.)
+  const lines = fs.readFileSync(path.join(__dirname, 'fixtures', 'referrer-policies', 'rule.txt'), 'utf8').trimEnd().split('\n').filter((l) => !l.startsWith('#'));
+  assert.equal(lines.length, 34);
+  for (const line of lines) {
+    const [policy, page, to, said] = line.split(' ');
+    assert.equal(referrerFor(page, to, policy === '-' ? '' : policy) ?? '-', said, line);
   }
-  // (A long address is its origin's alone, and what is not a page of the web says nothing.)
-  assert.equal(referrerFor(`https://a.test/${'x'.repeat(5000)}`, to.same, 'unsafe-url'), 'https://a.test/');
-  assert.equal(referrerFor('file:///etc/hosts', to.cross, 'unsafe-url'), null);
+  // (A long address is its origin's alone.)
+  assert.equal(referrerFor(`https://a.test/${'x'.repeat(5000)}`, 'https://a.test/x', 'unsafe-url'), 'https://a.test/');
   assert.equal(referrerPolicyOf({ 'Referrer-Policy': 'no-referrer, Same-Origin, whatever' }), 'same-origin');
   assert.equal(referrerPolicyOf({ 'referrer-policy': 'whatever' }), '');
   assert.equal(referrerPolicyOf(undefined), '');

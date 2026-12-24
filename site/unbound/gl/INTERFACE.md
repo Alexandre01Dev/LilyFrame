@@ -148,7 +148,7 @@ by `start`, so that a page's script runs as in a page. worker.js therefore keeps
 
 **The visitor** (visitor.js calls `world.event`; `true`: the program refused it, or did it itself)
 - A press: `pointerdown`, then the engine's `pointer(1)`, or `taken(1)` when it was refused (no focus, no selection); on release `pointerup`,
-  `click` (the nearest element around the press and the release; none when what was pressed left its place meanwhile), then `taken(0)`. The world does
+  `click` (the nearest element around the press and the release; none when what was pressed left its place, or was moved), then `taken(0)`. The world does
   what a click does (a link, a form, a box, a label, a `<details>`), by `navigate`, `submit`, records and `focus`: the engine never does it too.
 - A `keydown` that answers `true`: neither the key nor the text that follows it goes to the engine. Enter and Space on what they press are the world's.
 - `keys` `{ on }`: the document gets the keyboard, or loses it. The world tells its window, then its field, `focus` and `blur` from it. While it has not
@@ -158,7 +158,8 @@ by `start`, so that a page's script runs as in a page. worker.js therefore keeps
 - `input` and `change` come from the engine (a field typed in, a slider); a field's `change` is made by the world, when the keys leave
   it or at Enter, if the value is another one than before the visitor's first edit.
 - The list of a `<select>` is made of elements of the page, over everything (choices.js, after LilyFrame's own script); while it is open the pointer and the keys are its own.
-- Tab is the engine's, but when nobody has the keys: the world goes on from what had them last, was pressed, or was reached by a link.
+- Tab is the world's: from what has the keys, or had them last, was pressed, or was reached by a link; once in a group of radio buttons, never in a part that is `inert` nor out of a
+  modal dialog, and after the last place the first again.
 - The fragment of an address, at the start and later, is the world's: it brings the element in sight, with `scroll-margin` and `scroll-padding`.
 
 **What the world tells the engine**: a record for each change, given together by `flush()`; a question first applies what waits. A file of the page's own

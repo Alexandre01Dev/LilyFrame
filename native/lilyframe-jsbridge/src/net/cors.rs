@@ -25,11 +25,18 @@ pub struct Crossing {
     /// Whether a hop was another origin's: every answer is checked from there on.
     pub crossed: bool,
     last: Option<String>,
+    /// What it says of where it comes from: the page's address, or what the hop before let be said of it. None: nothing.
+    from: Option<String>,
+    /// How much of it goes on: the page's policy, or that of the answer that sent the request on.
+    policy: String,
 }
 
 impl Crossing {
-    pub fn new(page: String) -> Crossing {
-        Crossing { origin: page.clone(), page, crossed: false, last: None }
+    /// `from`: the page's address, or the one its script says instead, of its own origin alone; `policy`: the host's word for
+    /// the request (its own, its page's, its page's answer's).
+    pub fn new(page: String, from: &str, policy: &str) -> Crossing {
+        let from = plain(from).filter(|u| page != "null" && u.origin() == page).map(|_| from.to_string());
+        Crossing { origin: page.clone(), page, crossed: false, last: None, from, policy: policy.to_string() }
     }
 
     /// The request goes to `url` now.
@@ -40,15 +47,22 @@ impl Crossing {
         }
         self.crossed |= self.page == "null" || to != self.page;
         self.last = Some(to);
+        // (What was said is what the next hop goes on saying, or less, as in Chromium: never the page's address again.)
+        self.from = self.from.take().and_then(|from| referrer(&from, url, &self.policy));
     }
 
-    /// The headers the browser itself puts on a hop: its origin, and the page's as its referrer
-    /// (strict-origin-when-cross-origin; an https page reaches no http address, `Policy::check`).
+    /// The request is sent on by `head`, whose Referrer-Policy holds from there on.
+    pub fn sent_on(&mut self, head: &Head) {
+        let words = joined(head, "referrer-policy").to_ascii_lowercase();
+        if let Some(policy) = words.split(',').map(str::trim).rfind(|word| POLICIES.contains(word)) {
+            self.policy = policy.to_string();
+        }
+    }
+
+    /// The headers the browser itself puts on a hop: its origin, and what it says of the page (`Referer`).
     pub fn headers(&self) -> Vec<(String, String)> {
         let mut out = vec![("Origin".to_string(), self.origin.clone())];
-        if self.page != "null" {
-            out.push(("Referer".into(), format!("{}/", self.page)));
-        }
+        out.extend(self.from.iter().map(|from| ("Referer".to_string(), from.clone())));
         out
     }
 
@@ -91,6 +105,37 @@ impl Crossing {
         };
         Ok(Duration::from_secs(age.min(LONGEST_AGE)))
     }
+}
+
+const POLICIES: [&str; 8] =
+    ["no-referrer", "no-referrer-when-downgrade", "same-origin", "origin", "strict-origin", "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url"];
+
+/// Chromium's longest Referer: the page's origin alone in place of a longer one.
+const LONGEST_REFERRER: usize = 4096;
+
+/// A page's address as it may be said: http(s), without its user's name and its fragment.
+fn plain(address: &str) -> Option<Url> {
+    let (scheme, rest) = address.split_once("://")?;
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let tail = tail.split_once('#').map_or(tail, |(before, _)| before);
+    Url::parse(&format!("{scheme}://{host}{tail}")).ok().filter(|u| matches!(u.scheme.as_str(), "http" | "https"))
+}
+
+/// The Referer of a request of `to` from a page at `from` (Referrer Policy, "determine request's referrer"), None for none.
+/// `policy`: strict-origin-when-cross-origin, a browser's own, unless it is one. The rule of the main process's requests
+/// (unbound-electron's network.cjs, `referrerFor`), tested with the same lines.
+fn referrer(from: &str, to: &Url, policy: &str) -> Option<String> {
+    let page = plain(from)?;
+    let same = page.origin() == to.origin();
+    // (From a secure page to an insecure address: nothing, but by the policies that say so.)
+    let lower = page.scheme == "https" && to.scheme == "http";
+    if policy == "no-referrer" || (policy == "same-origin" && !same) || (lower && !matches!(policy, "origin" | "origin-when-cross-origin" | "unsafe-url")) {
+        return None;
+    }
+    let whole = matches!(policy, "unsafe-url" | "no-referrer-when-downgrade") || (same && !matches!(policy, "origin" | "strict-origin"));
+    let href = page.href();
+    Some(if whole && href.chars().count() <= LONGEST_REFERRER { href } else { format!("{}/", page.origin()) })
 }
 
 /// A header's values, one after the other as one list (a server may send the header twice).
@@ -197,7 +242,7 @@ mod tests {
 
     #[test]
     fn an_answer_is_read_only_where_it_names_the_page_or_everyone() {
-        let mut c = Crossing::new("https://page.test".into());
+        let mut c = Crossing::new("https://page.test".into(), "https://page.test/a", "");
         let u = url("https://api.test/x");
         c.hop(&u);
         assert!(c.crossed);
@@ -213,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_redirection_from_another_origin_to_a_third_one_is_from_nowhere() {
-        let mut c = Crossing::new("https://page.test".into());
+        let mut c = Crossing::new("https://page.test".into(), "https://page.test/a", "");
         c.hop(&url("https://page.test/a"));
         assert!(!c.crossed);
         c.hop(&url("https://api.test/a"));
@@ -224,9 +269,49 @@ mod tests {
         assert_eq!((c.crossed, c.origin.as_str()), (true, "null"), "the page's own address, reached through another's");
         assert_eq!(c.headers()[0].1, "null");
         // An opaque page's every address is another origin's.
-        let mut c = Crossing::new("null".into());
+        let mut c = Crossing::new("null".into(), "https://page.test/a", "unsafe-url");
         c.hop(&url("https://api.test/a"));
         assert!(c.crossed && c.headers() == [("Origin".to_string(), "null".to_string())]);
+    }
+
+    #[test]
+    fn a_policy_says_what_the_main_processs_does() {
+        let mut lines = 0;
+        for line in include_str!("../../../unbound-electron/test/fixtures/referrer-policies/rule.txt").lines().filter(|l| !l.starts_with('#')) {
+            let [policy, from, to, said] = line.split(' ').collect::<Vec<_>>()[..] else { panic!("{line}") };
+            assert_eq!(referrer(from, &url(to), policy).as_deref().unwrap_or("-"), said, "{line}");
+            lines += 1;
+        }
+        assert_eq!(lines, 34);
+        // (A long address is its origin's alone.)
+        assert_eq!(referrer(&format!("https://a.test/{}", "x".repeat(5000)), &url("https://a.test/x"), "unsafe-url").as_deref(), Some("https://a.test/"));
+    }
+
+    #[test]
+    fn a_request_sent_on_says_what_it_said_or_less() {
+        let said = |c: &Crossing| c.headers().into_iter().find(|(k, _)| k == "Referer").map(|(_, v)| v);
+        let page = "https://page.test/secret?q=1";
+        let mut c = Crossing::new("https://page.test".into(), page, "unsafe-url");
+        c.hop(&url("https://api.test/a"));
+        assert_eq!(said(&c).as_deref(), Some(page));
+        c.sent_on(&head(302, &[("referrer-policy", "unsafe-url, Origin, whatever")]));
+        c.hop(&url("https://api.test/b"));
+        assert_eq!(said(&c).as_deref(), Some("https://page.test/"));
+        // (An answer that lets more be said has no more to say.)
+        c.sent_on(&head(302, &[("referrer-policy", "unsafe-url")]));
+        c.hop(&url("https://api.test/c"));
+        assert_eq!(said(&c).as_deref(), Some("https://page.test/"));
+        c.sent_on(&head(302, &[("referrer-policy", "no-referrer")]));
+        c.hop(&url("https://api.test/d"));
+        c.sent_on(&head(302, &[("referrer-policy", "unsafe-url")]));
+        c.hop(&url("https://page.test/back"));
+        assert_eq!(said(&c), None);
+        // An address of another origin than the page's is not one it may say it comes from.
+        for (page, from) in [("https://page.test", "https://bank.test/"), ("https://page.test", "http://page.test/"), ("https://page.test", ""), ("null", page)] {
+            let mut c = Crossing::new(page.into(), from, "unsafe-url");
+            c.hop(&url("https://api.test/a"));
+            assert_eq!(said(&c), None, "{page} {from}");
+        }
     }
 
     #[test]
@@ -249,7 +334,7 @@ mod tests {
 
     #[test]
     fn a_preflight_lets_through_what_it_names() {
-        let mut c = Crossing::new("https://page.test".into());
+        let mut c = Crossing::new("https://page.test".into(), "https://page.test/a", "");
         let u = url("https://api.test/x");
         c.hop(&u);
         let ask = |status: u16, headers: &[(&str, &str)], method: &str, names: &[&str]| {

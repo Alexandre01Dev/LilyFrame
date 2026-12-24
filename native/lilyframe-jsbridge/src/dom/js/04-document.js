@@ -45,6 +45,15 @@
     for (let c = N.first(parent); c; c = N.next(c)) if (isHtml(c, local)) return c;
     return 0;
   };
+  function titleOf(doc) {
+    const root = documentElementOf(doc);
+    if (root && N.ns(root) === 2 && localNameOf(root) === 'svg') {
+      const t = childIds(root).find((c) => N.ns(c) === 2 && localNameOf(c) === 'title');
+      return t ? N.string(t, 4) : '';
+    }
+    const t = N.elements(doc, 1, 'title').find((e) => N.ns(e) === 1);
+    return t ? N.string(t, 4).replace(/[\t\n\f\r ]+/g, ' ').trim() : '';
+  }
   function bodyOf(doc) {
     const html = documentElementOf(doc);
     if (!html || !isHtml(html, 'html')) return 0;
@@ -356,15 +365,7 @@
       return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
     }
     get readyState() { return this[ID] === N.main() ? readyState : 'complete'; }
-    get title() {
-      const root = documentElementOf(this[ID]);
-      if (root && N.ns(root) === 2 && localNameOf(root) === 'svg') {
-        const t = childIds(root).find((c) => N.ns(c) === 2 && localNameOf(c) === 'title');
-        return t ? N.string(t, 4) : '';
-      }
-      const t = N.elements(this[ID], 1, 'title').find((e) => N.ns(e) === 1);
-      return t ? N.string(t, 4).replace(/[\t\n\f\r ]+/g, ' ').trim() : '';
-    }
+    get title() { return titleOf(this[ID]); }
     set title(v) {
       const doc = this[ID];
       const root = documentElementOf(doc);
@@ -572,8 +573,6 @@
       const doc = newDocument('xml', type, url, true);
       documents.get(doc).flavor = 'plain';
       parseXml(doc, string);
-      // XML scripting support disabled: its scripts never run, wherever they go.
-      for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
       return wrap(doc);
     }
   }
@@ -700,6 +699,9 @@
       N.insert(pe, N.createText(doc, 3, 'XML Parsing Error: ' + e.message), 0);
       N.insert(doc, pe, 0);
     }
+    // XML scripting support disabled: its scripts never run, wherever they go, those whose name has a prefix (`svg:script`)
+    // among them.
+    for (const e of N.elements(doc, 0, '')) if (isScriptElement(e)) alreadyStarted.add(e);
   }
 
   // The XML serialization algorithm (namespaces kept well-formed: prefixes recorded, generated when missing).

@@ -24,24 +24,24 @@
  "tests": [
   {
    "name": "Il attend à huit minutes",
-   "ms": 4
+   "ms": 3
   },
   {
    "name": "Lancer : la pâte et la sauce",
-   "ms": 271
+   "ms": 1555
   },
   {
    "name": "À trois minutes, le fromage",
-   "ms": 664
+   "ms": 699
   },
   {
    "name": "À une minute, le basilic",
-   "ms": 1106
+   "ms": 2082
   },
   {
    "name": "À zéro, à table",
-   "ms": 6277
+   "ms": 8636
   }
  ],
- "end": "5 passed, 0 failed, 5 in all, 8322 ms"
+ "end": "5 passed, 0 failed, 5 in all, 13044 ms"
 }

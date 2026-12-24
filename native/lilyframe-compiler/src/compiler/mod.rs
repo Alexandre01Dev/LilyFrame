@@ -8,6 +8,7 @@ pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod combine;
 mod compute;
+pub use compute::svg_values;
 mod containers;
 #[doc(hidden)]
 pub use compute::{matched_hits, set_matched_cache};
@@ -54,7 +55,8 @@ use std::cell::RefCell;
 use crate::computed::{CompiledScrollbar, Computed};
 use crate::html::{self, Dom, ElementId, DOCUMENT};
 use crate::node::{NodeId, Tree};
-use crate::ui::UiOverflow;
+use crate::site::AskedAs;
+use crate::ui::{lot48, UiOverflow, UiTextDirection, UiWritingMode};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -242,6 +244,10 @@ pub struct CompiledElement {
 #[derive(Clone, Debug, Default)]
 pub struct CompiledViewport {
     pub overflow: UiOverflow,
+    /// The principal writing mode and direction (CSS Writing Modes 3 §8), which the window takes from its page: a page
+    /// written from right to left starts at the window's right, whatever its width, and so do the boxes fixed in it.
+    pub writing_mode: UiWritingMode,
+    pub text_direction: UiTextDirection,
     pub scrollbar_width: f64,
     pub canvas_rgba: u32,
     pub scrollbar: Option<CompiledScrollbar>,
@@ -260,6 +266,12 @@ pub struct CompiledViewport {
 }
 
 impl CompiledViewport {
+    /// The viewport's node's overflow: the window's, its scrollbar on the right though its lines run right to left.
+    pub fn shown_overflow(&self) -> UiOverflow {
+        let to_the_left = self.text_direction == UiTextDirection::Rtl && self.writing_mode == UiWritingMode::HorizontalTb;
+        if to_the_left { UiOverflow(self.overflow.0 | lot48::OVERFLOW_BAR_ON_RIGHT) } else { self.overflow }
+    }
+
     /// The colour the viewport's node paints: the page's canvas; else the host's, Canvas's dark colour for a window's page
     /// of a dark used scheme (as Chromium's).
     pub fn shown_canvas(&self) -> u32 {
@@ -520,6 +532,8 @@ pub struct Compilation {
     /// The document is in quirks mode; its lines are as high as what they hold (`html::has_line_quirk`).
     pub(crate) quirks: bool,
     pub(crate) line_quirk: bool,
+    /// What the page's requests say of it, by the place of the element that asks.
+    pub(crate) referrer: PageReferrer,
     /// The body's colour, which the tables of a page in quirks mode take (`quirks::BODY_COLOR`), whether one took it, and
     /// whether it changed after: the page is then compiled again.
     pub(super) body_color: Option<(u32, bool)>,
@@ -532,7 +546,7 @@ pub struct Compilation {
     pub(crate) moved_to_viewport: HashMap<NodeId, (bool, bool)>,
     /// What the viewport was made from: the html element's and the body's overflow and background before it took them,
     /// their colour as the last change of the DOM left it (`structure.rs`, `keep_viewport_inputs`).
-    pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>)>,
+    pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>, (UiWritingMode, UiTextDirection))>,
     /// The viewport's overflow and the canvas's colour a restyle took again (`Compilation::take_viewport_again`), for the
     /// page to put on its viewport (`CompiledPage::viewport_restyled`).
     pub(crate) viewport_taken: (Option<crate::ui::UiOverflow>, Option<u32>),
@@ -806,7 +820,11 @@ impl Compilation {
         }
         let mut linked_sheets = HashMap::new();
         let mut shadow_sheets = Vec::new();
-        files_ahead(&options, &dom, &linked_sheets, options.scripting);
+        // (Its scripts, once they run, say it themselves: what they put in the page is asked for as it says then.)
+        let opened = options.cascade_seed.as_ref().is_none_or(|seed| seed.borrow().is_new());
+        let referrer = if opened { PageReferrer::of(&dom) } else { PageReferrer::default() };
+        referrer.last().into_iter().for_each(crate::site::page_says);
+        files_ahead(&options, &dom, &linked_sheets, options.scripting, &referrer);
         let started = std::time::Instant::now();
         let (inputs, unsupported, trees) = sheet_inputs(&options, &dom, &mut linked_sheets, None, &mut shadow_sheets);
         let read = started.elapsed();
@@ -827,6 +845,7 @@ impl Compilation {
         let quirks = in_quirks_mode(&options, &dom);
         let line_quirk = quirks || options.standards_mode.is_none() && !options.xhtml && html::has_line_quirk(&dom);
         Compilation {
+            referrer,
             quirks,
             line_quirk,
             viewport_width: options.viewport_width,
@@ -1042,18 +1061,6 @@ impl Compilation {
             let body = self.dom.elements(root).find(|&e| self.dom[e].tag == "body");
             let of = |e: Option<ElementId>| e.and_then(|e| self.computed.get(&e)).and_then(|v| v.scrollbar.clone());
             let scrollbar = of(Some(root)).or_else(|| of(body));
-            // The principal writing mode (CSS Writing Modes 3 §8): the root's used writing mode is the body's.
-            if body.is_some_and(|body| self.body_propagates(root, body)) {
-                let body_node = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(node)).map(|e| e.node);
-                if let Some(body_node) = body_node {
-                    // And its direction (the principal writing mode is both).
-                    let (mode, direction) = (self.tree[body_node].style.writing_mode, self.tree[body_node].style.text_direction);
-                    if mode != self.tree[node].style.writing_mode || direction != self.tree[node].style.text_direction {
-                        self.tree[node].style.writing_mode = mode;
-                        self.tree[node].style.text_direction = direction;
-                    }
-                }
-            }
             viewport = Some(self.viewport(&elements, scrollbar));
         }
         let cascade_unsupported: Vec<String> = self.cascade.unsupported.iter().cloned().collect();
@@ -1098,29 +1105,87 @@ fn font_preload(e: &crate::html::Element) -> bool {
         && e.attr("rel").is_some_and(|r| r.split_ascii_whitespace().any(|r| r.eq_ignore_ascii_case("preload")))
 }
 
-pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<String, Rc<str>>, scripts: bool) {
+/// The policies a page's `<meta name=referrer>`s say of it as it is opened, each with its element: what each lets a request
+/// say holds from where it is, to the next that says one (Chromium 152: what is before it is asked for by the one before).
+/// Nothing for a page without any, and for one its scripts have changed: what they put in is asked for as the page says then
+/// (`electron::set_page_policy`).
+#[derive(Default)]
+pub(crate) struct PageReferrer {
+    said: Vec<(ElementId, u8)>,
+    /// The first element that is not of the page as it was opened.
+    end: ElementId,
+}
+
+impl PageReferrer {
+    fn of(dom: &Dom) -> PageReferrer {
+        let said = |id: ElementId| {
+            let e = &dom[id];
+            (e.tag == "meta" && e.tree == 0 && e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case("referrer")))
+                .then(|| (id, crate::node::meta_referrer_policy(e.attr("content").unwrap_or_default())))
+                .filter(|said| said.1 != 0)
+        };
+        if !crate::site::asks_ahead() {
+            return PageReferrer::default();
+        }
+        // (In the order they were read, which is their numbers': one a table does not take is put before it, and holds after
+        // those of its cells before.)
+        let mut said: Vec<(ElementId, u8)> = dom.descendants_and_self(DOCUMENT).into_iter().filter_map(said).collect();
+        said.sort_unstable();
+        PageReferrer { said, end: dom.nodes.len() }
+    }
+
+    /// The last one, the page's once it is read.
+    fn last(&self) -> Option<u8> {
+        self.said.last().map(|said| said.1)
+    }
+
+    /// What a request of `element`'s says for itself (`site::saying`): its `referrerpolicy`, else the page's where it is; None
+    /// for what the page says as it is asked.
+    pub(crate) fn of_element(&self, dom: &Dom, element: ElementId) -> Option<u8> {
+        let e = &dom[element];
+        let own = e.attr("referrerpolicy").map_or(0, |word| match &*e.tag {
+            // (The words of older pages, in these two alone.)
+            "img" | "iframe" => crate::node::meta_referrer_policy(word),
+            _ => crate::node::referrer_policy(word),
+        });
+        if own != 0 {
+            return Some(own);
+        }
+        if self.said.is_empty() || element >= self.end {
+            return None;
+        }
+        let before = self.said.partition_point(|said| said.0 < element);
+        Some(before.checked_sub(1).map_or(crate::node::ANSWERS_POLICY, |at| self.said[at].1))
+    }
+}
+
+pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<String, Rc<str>>, scripts: bool, referrer: &PageReferrer) {
     let Some((root, directory)) = options.site.as_ref().filter(|_| crate::site::asks_ahead()) else { return };
-    let mut later: Vec<(&str, &str)> = Vec::new();
+    // (With the mark of a script's name; None for a font.)
+    let mut later: Vec<(ElementId, &str, Option<&str>)> = Vec::new();
     for element in dom.descendants_and_self(DOCUMENT) {
         let e = &dom[element];
         if let Some(href) = sheet_link(e) {
             if !linked.contains_key(href) {
-                crate::site::resolve_ahead(root, directory, href);
+                crate::site::saying(referrer.of_element(dom, element), || crate::site::resolve_ahead(root, directory, href, AskedAs::Style));
             }
         } else if e.tag == "link" && font_preload(e) {
             // (The fonts the page says it is about to draw with.)
-            later.extend(e.attr("href").map(|href| (href, "")));
+            later.extend(e.attr("href").map(|href| (element, href, None)));
         } else if scripts && e.tag == "script" && e.tree == 0 && e.attr("nomodule").is_none() {
             let ty = e.attr("type").map_or(String::new(), |t| t.trim().lower_invariant());
             if matches!(ty.as_str(), "" | "text/javascript" | "application/javascript" | "module") {
                 let cookies = e.attr("crossorigin").is_some_and(|c| c.trim().eq_ignore_ascii_case("use-credentials"));
                 let mark = if ty != "module" && e.attr("crossorigin").is_none() { "" } else if cookies { "module+\n" } else { "module\n" };
-                later.extend(e.attr("src").map(|src| (src, mark)));
+                later.extend(e.attr("src").map(|src| (element, src, Some(mark))));
             }
         }
     }
-    for (src, mark) in later {
-        crate::site::script_ahead(root, directory, src, mark);
+    for (element, src, mark) in later {
+        crate::site::saying(referrer.of_element(dom, element), || match mark {
+            Some(mark) => crate::site::script_ahead(root, directory, src, mark),
+            None => crate::site::resolve_ahead(root, directory, src, AskedAs::Font),
+        });
     }
 }
 
@@ -1318,7 +1383,7 @@ impl RuleFont {
         self.asked.call_once(|| {
             for address in sources.first().into_iter().filter(|_| !self.ahead.is_empty()).chain(&self.ahead) {
                 if !address.starts_with("local(") {
-                    crate::site::resolve_ahead(&self.root, &self.directory, address);
+                    crate::site::resolve_ahead(&self.root, &self.directory, address, AskedAs::Font);
                 }
             }
         });

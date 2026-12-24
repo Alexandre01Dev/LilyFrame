@@ -8,14 +8,14 @@
 #   PAGE=<folder> zsh build.sh …          with another compiler for the pages; PAGE= for none: the code in Froglet is then only read
 #
 # One build at a time: a second one waits for the first, fifteen minutes at most. The options are those of tools/build.mjs (its
-# first lines list them).
-W=$HOME/build/lilyframe-site/.work
+# first lines list them). It builds the folder that it stands in: a copy of this folder makes a site beside that copy.
+S=${0:A:h}
 export PATH=/opt/homebrew/bin:$PATH
 export CC=$HOME/build/macos-shims/clang FROG_REPO_ROOT=$HOME/build/froglet-current
-mkdir -p $W/site/.cache
-/usr/bin/lockf -s -k -t 0 $W/site/.cache/building true || echo "Another build is running: this one waits for it."
-exec /usr/bin/lockf -k -t 900 $W/site/.cache/building nice -n 5 \
-    node $W/site/tools/build.mjs --frog "${FROG:-$HOME/build/site-frog-3/frog}" \
+mkdir -p $S/.cache
+/usr/bin/lockf -s -k -t 0 $S/.cache/building true || echo "Another build is running: this one waits for it."
+exec /usr/bin/lockf -k -t 900 $S/.cache/building nice -n 5 \
+    node $S/tools/build.mjs --frog "${FROG:-$HOME/build/site-frog-3/frog}" \
     --page "${PAGE-$HOME/build/froglet-site/.work/page-compiler/dist}" \
     --ribbit $HOME/dev/alexandre/ribbit --lilyframe $HOME/dev/alexandre/lilyframe \
-    --out "${OUT:-$W/maquettes/site}" "$@"
+    --out "${OUT:-${S:h}/maquettes/site}" "$@"

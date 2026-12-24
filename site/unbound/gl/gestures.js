@@ -2,7 +2,7 @@
 // no listener refuses them. `hear` answers true when the engine must do nothing more (INTERFACE.md, 6).
 import * as kinds from './events.js';
 import { Element } from './dom.js';
-import { isOff } from './elements.js';
+import { isOff, stops } from './elements.js';
 import { Choices } from './choices.js';
 
 const { PointerEvent, MouseEvent, WheelEvent, KeyboardEvent, InputEvent, CompositionEvent, Event, TransitionEvent, AnimationEvent } = kinds;
@@ -139,17 +139,18 @@ export class Gestures {
     this.doc.$focus(next);
     return this.press(next);
   }
-  /** Tab is the engine's, but when nobody has the keys (it goes on from what last had them, was pressed, or was reached by a link) and when a
-   *  part of the page is out of reach: the engine would go there. */
+  /** Tab: the next place where the keys can go, from the one that has them, or had them last, was pressed, or was reached by a link. After the
+   *  last one, the first again; in a modal dialog, never out of it. */
   goesOn(back) {
     const { doc, doc: { $focused, $dialog } } = this, from = $focused || doc.$from, all = [];
-    if ($focused ? !$dialog && !doc.querySelector('[inert]') : !from?.isConnected) return false;
-    doc.$walk($dialog || doc, one => { if (one === from || one.tabIndex >= 0 && !isOff(one) && !doc.$inert(one)) all.push(one); });
+    doc.$walk($dialog || doc, one => { if (one === from || one.nodeType === 1 && stops(one, $focused) && !doc.$inert(one)) all.push(one); });
     if (back) all.reverse();
     const at = all.indexOf(from), shown = one => one !== from && one.checkVisibility() && doc.$ask(`style ${one.$n} visibility`) === 'visible';
     const next = all.slice(at + 1).find(shown) || all.slice(0, at + 1).find(shown);
-    if (next) doc.$focus(next, { ring: true });
-    return !!(next || $dialog);
+    if (!next) return !!$dialog;
+    doc.$focus(next, { ring: true });
+    if (next.localName === 'input' && next.$keepsValue) next.$select(0, next.value.length);
+    return true;
   }
   /** (The engine, which would let go of the keys, hears of it only for what it opens itself.) */
   escape() {

@@ -1,0 +1,55 @@
+inline: svg, true, cdata, true
+files: f.js?href, load, after, f.js?xlink, f.js?a
+src: its text
+a missing file: error, after
+words of HTML: f.js?defer, nomodule, language
+async: after
+another origin, and how it is asked: f.js?other, f.js?cross
+types: type
+modules, before the end: nothing
+one that throws, one that is no script: window Error, window SyntaxError, next
+in a foreignObject, in a math: html
+in a template: nothing
+written: written, writer
+one that writes another: written, writer, next
+HTML's, a missing file: error, after
+HTML's, an empty address: after
+modules, after the end: module, , f.js?module, f.js?named, page
+late: error of nothing,late.js
+put in: inline, script, put
+put in the body: inline
+its text given after: inline, given
+put in again: inline
+a file: put, f.js?put, load
+a file by xlink: f.js?putx, load
+href given after: f.js?given, load
+xlink:href given after: f.js?givenx, load
+href.baseVal given after: f.js?baseVal, load
+src given: nothing
+href changed at once: f.js?one, load
+HTML's src changed at once: f.js?hone
+HTML's src taken away at once: f.js?haway
+put in and taken out at once: f.js?out, load
+a missing file: error
+an empty href: error
+one that throws: window Error
+one that is no script: window SyntaxError
+a data: one: data, load
+a blob: one, revoked at once: blob, load
+a module: put, module
+two modules of a file: f.js?twice, load, load
+its onload: f.js?onload, load, onload
+a copy of one that ran: nothing
+a copy of a new one: copy
+a copy out of a template: of a template
+innerHTML: nothing
+outerHTML: nothing
+insertAdjacentHTML: nothing
+setHTMLUnsafe: nothing
+a fragment made by a range: html
+of a DOMParser: nothing
+of a DOMParser, XML: nothing
+of a prefix: prefixed
+of another name: nothing
+document.scripts: true
+its interface: SVGScriptElement, a, x, false, false, <script async="" type="b"></script>, true, <script xlink:href="z" async=""></script>

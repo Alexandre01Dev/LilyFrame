@@ -1108,10 +1108,6 @@ impl Host for Bridge<'_> {
         self.images.svg_overflow(address, width, height)
     }
 
-    fn svg_without_view_box(&self, address: &str) -> bool {
-        self.images.svg_without_view_box(address)
-    }
-
     fn clipboard_set(&mut self, text: &str) {
         clipboard_set(self.host, text);
     }

@@ -1,7 +1,0 @@
-<!doctype html><meta charset="utf-8"><title>try</title>
-<style>body{margin:0;background:#07161B;display:flex;flex-wrap:wrap;gap:20px;padding:20px}iframe{border:0;border-radius:4px;background:#fff}</style>
-<script type="module">
-// one page, drawn with several sets of values: ?app=snake&w=701&h=493#--a:x;--b:y|--a:z    after a tilde, what to do in it
-const q = new URLSearchParams(location.search), sets = decodeURIComponent(location.hash.slice(1)).split('|')
-for (const all of sets) { const [set, act, size, app] = all.split('~'), f = document.createElement('iframe'), [w, h] = (size || `${q.get('w') ?? 701}x${q.get('h') ?? 493}`).split('x'); f.width = w; f.height = h; f.src = `apps/${app ?? q.get('app')}/${q.get('lang') ?? 'fr'}/index.html`; f.onload = () => { const s = f.contentDocument.createElement('style'); s.textContent = set.includes('{') ? set : `main{${set}}`; f.contentDocument.head.append(s); if (act) setTimeout(() => new Function('d', 'w', act)(f.contentDocument, f.contentWindow), 300) }; document.body.append(f) }
-</script>

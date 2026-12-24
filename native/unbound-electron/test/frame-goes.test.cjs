@@ -32,7 +32,9 @@ const OURS = {
   'sandboxed: the page around, allowed': counted,
   'sandboxed: the page around, allowed, no origin': counted,
   'sandboxed: the page around, by the user, clicked': counted,
-  // (The iframe shows what was written. The page around it is told of no other document, and reads the first one's.)
+  // (What such an address gives is not shown: `document.write` does nothing once a page is read. The first page stays.)
+  'javascript: that writes, by its own link': ({ asked, said }) => ({ asked, said: said.slice(0, 1) }),
+  'javascript: that writes, by its own link, of another site': ({ asked, said }) => ({ asked, said: said.slice(0, 1) }),
   'javascript: that writes': ({ asked, said }) => ({
     asked,
     said: [said[0], "top: text a link\n  \n    const END = '/end?c=' + c;\n    addEventListener('load', () => setTimeout(() => {  }, 60));"],

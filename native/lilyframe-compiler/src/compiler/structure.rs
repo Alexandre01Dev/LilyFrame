@@ -209,7 +209,7 @@ impl Compilation {
     /// sheets changed.
     fn reload_sheets(&mut self) -> (Invalidation, Vec<ElementId>) {
         let t0 = std::time::Instant::now();
-        super::files_ahead(&self.options, &self.dom, &self.linked_sheets, false);
+        super::files_ahead(&self.options, &self.dom, &self.linked_sheets, false, &self.referrer);
         self.coming_sheets.clear();
         let (inputs, unsupported, trees) =
             super::sheet_inputs(&self.options, &self.dom, &mut self.linked_sheets, Some(&mut self.coming_sheets), &mut self.shadow_sheets);
@@ -1594,7 +1594,10 @@ impl Compilation {
     /// compiled the page again, some 58 ms. And most sites stop the page from scrolling under a menu or a dialog by the
     /// body's `overflow: hidden`: Le Monde's page was compiled whole twice as it loaded, 100 ms each.)
     fn keep_viewport_inputs(&mut self, old: NodeId, content: &mut Node, st: &mut Reconcile) -> Result<(), &'static str> {
-        let Some((overflow, rgba, background)) = self.viewport_inputs.get_mut(&old) else { return Ok(()) };
+        let Some((overflow, rgba, background, flow)) = self.viewport_inputs.get_mut(&old) else { return Ok(()) };
+        if (content.style.writing_mode, content.style.text_direction) != *flow {
+            return Err("the html element's or the body's writing mode or direction (the viewport's)");
+        }
         if content.background != *background {
             return Err("the html element's or the body's background images (the viewport's)");
         }
@@ -1605,6 +1608,13 @@ impl Compilation {
         if content.style.rgba != *rgba {
             *rgba = content.style.rgba;
             st.canvas_colour = true;
+        }
+        // (The html element uses the body's: `viewport`.)
+        let used = &self.tree[old].style;
+        if (used.writing_mode, used.text_direction) != *flow {
+            let mut style = *content.style;
+            (style.writing_mode, style.text_direction) = (used.writing_mode, used.text_direction);
+            content.style = style.into();
         }
         if let Some(&(overflow_moved, canvas_moved)) = self.moved_to_viewport.get(&old) {
             let mut style = *content.style;
@@ -2001,7 +2011,7 @@ impl CompiledPage {
     fn viewport_scrolls(&mut self, overflow: UiOverflow, r: &mut Restructured) {
         let Some(v) = self.viewport.as_mut() else { return };
         v.overflow = overflow;
-        let never = v.no_scrolling;
+        let (overflow, never) = (v.shown_overflow(), v.no_scrolling);
         let top = self.root.and_then(|n| self.tree[n].parent).filter(|&p| self.tree[p].name.as_deref() == Some("#viewport"));
         if let Some(top) = top.filter(|&t| !never && self.tree[t].style.overflow != overflow) {
             self.tree[top].style.overflow = overflow;

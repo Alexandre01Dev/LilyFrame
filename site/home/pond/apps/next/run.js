@@ -90,7 +90,7 @@ export default {
     const place = () => at === 3 ? look : d, along = v => { if (at === 3) look = clamp(v, -hour(d), 23.98 - hour(d)); else go(v) }
     const turn = v => { at = clamp(v, 0, 4); slide = 0; trip = null; speed = 0; if (pages.some((n, i) => i !== at && n.contains(document.activeElement))) pull.focus({ preventScroll: true }); pages.forEach((n, i) => { n.inert = i !== at }); dots.forEach((n, i) => n.classList.toggle('on', i === at)); more.ariaLabel = `${t.next}, ${t.pages[(at + 1) % 5]}`; wake() }
     /** Runs to the next moment that counts: the top, the foot of a hill, the alert, the finish; then back to where one was. On the page of the sun, to its next one. */
-    const next = () => { const r = ROUTES[other], h = hour(d), list = at === 3 ? SUN.map(v => v - h) : [...(at === 4 ? [] : r.turns), ...(on && level < r.long ? [level] : []), r.long].sort((a, b) => a - b), from = place(), to = list.find(v => v > from + .012) ?? (at === 3 ? 0 : HERE); speed = 0; trip = { from, to, t: 0, s: at === 3 ? 1.4 : clamp(.8 + abs(to - from) * .8, 0, 2.6) }; wake() }
+    const next = () => { const r = ROUTES[other], h = hour(d), list = at === 3 ? SUN.map(v => v - h) : [...(at === 4 ? [] : r.turns), ...(on && level < r.long ? [level] : []), r.long].sort((a, b) => a - b), from = place(), to = list.find(v => v > from + .03) ?? (at === 3 ? 0 : HERE); speed = 0; trip = { from, to, t: 0, s: at === 3 ? 1.4 : clamp(.8 + abs(to - from) * .8, 0, 2.6) }; wake() }
     const plant = v => { level = clamp(round(v * 2) / 2, .5, 8); wake() }
 
     // ---- the hand: sideways the route, up and down the pages, and the alert by itself

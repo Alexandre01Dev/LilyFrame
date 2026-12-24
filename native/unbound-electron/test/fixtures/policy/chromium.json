@@ -1,0 +1,9 @@
+{
+ "nothing said of it": [],
+ "its own": ["connect-src 24", "connect-src 25", "connect-src 26", "connect-src 27", "font-src 4", "frame-src elsewhere", "img-src 17", "img-src 18", "img-src 19", "img-src 20", "img-src 21", "img-src 22", "img-src 34", "img-src 6", "media-src 31", "script-src-elem 11", "script-src-elem 12", "script-src-elem 13", "script-src-elem 14", "script-src-elem 15", "script-src-elem 9", "style-src-elem 2", "style-src-elem 33", "style-src-elem 7"],
+ "pictures, by a path": ["img-src 20", "img-src 21", "img-src 22", "img-src 34", "img-src 6"],
+ "one kind each": ["frame-src elsewhere", "script-src-elem 11", "script-src-elem 12", "script-src-elem 13", "script-src-elem 14", "script-src-elem 15", "script-src-elem 9", "style-src-elem 2", "style-src-elem 33", "style-src-elem 7"],
+ "none, but": ["connect-src 23", "connect-src 24", "connect-src 25", "connect-src 26", "connect-src 27", "font-src 3", "font-src 4", "frame-src 28", "frame-src 30", "frame-src elsewhere", "img-src 16", "img-src 17", "img-src 18", "img-src 19", "img-src 20", "img-src 21", "img-src 22", "img-src 34", "img-src 5", "img-src 6", "media-src 31", "media-src 32"],
+ "by their fallback": ["connect-src 23", "connect-src 25", "frame-src 28", "frame-src 30", "frame-src elsewhere", "media-src 31", "worker-src 35"],
+ "two policies": ["img-src 16", "img-src 17", "img-src 18", "img-src 19", "img-src 20", "img-src 21", "img-src 22", "img-src 34", "img-src 5", "img-src 6"]
+}

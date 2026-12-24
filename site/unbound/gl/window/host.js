@@ -1,4 +1,4 @@
-// The smallest browser around the real window: its core (noyau/main.js), and tabs. The comparison (.work/engine-web/compare/) runs it as it is,
+// The smallest browser around the real window: its core (noyau/main.js), and tabs. The comparison (.work/engine-web/compare-next/) runs it as it is,
 // beside the engine's documents and beside Chrome's; show.js gives its tabs real pages.
 export const SIZE = { width: 1180, height: 760 };
 export const START = [['https://froglet.run/', 'Froglet'], ['https://froglet.run/book', 'The book'], ['https://lilyframe.dev/', 'LilyFrame']];

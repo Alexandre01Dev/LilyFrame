@@ -8,7 +8,8 @@
 body { margin: 20px; width: 640px; font: 16px/24px Inter, sans-serif; color: #12302c; background: #f4f8f5; }
 #said { height: 24px; overflow: hidden; margin: 0; }
 .row { display: flex; gap: 8px; margin: 12px 0; }
-button, input { box-sizing: border-box; width: 120px; height: 40px; font: inherit; }
+button, #text, #name { box-sizing: border-box; width: 120px; height: 40px; font: inherit; }
+p[contenteditable] { width: 120px; margin: 0; }
 dialog { width: 400px; }
 </style>
 </head>
@@ -17,6 +18,9 @@ dialog { width: 400px; }
 <div class="row"><button id="one">One</button><span inert><button>Never</button><a href="#never">Never</a></span><button id="two">Two</button><span id="host"></span><button id="three">Three</button></div>
 <div class="row"><button id="hides">Hides</button><button id="after">After</button><button id="off">Off</button><button id="next">Next</button></div>
 <div class="row"><span id="part"><button id="inert">Inert</button></span><button id="last">Last</button><button id="ask">Ask</button></div>
+<form class="row" id="ways"><button type="button" id="before">Before</button>
+  <label><input type="radio" name="way" value="a"> A</label><label><input type="radio" name="way" value="b" checked> B</label><label><input type="radio" name="way" value="c"> C</label>
+  <label><input type="radio" name="side" value="d"> D</label><label><input type="radio" name="side" value="e"> E</label><input id="text" value="some words"><p contenteditable>Written here</p></form>
 <dialog id="box"><button id="yes">Yes</button> <input id="name"> <button id="more">More</button></dialog>
 <dialog id="over"><button id="fine">Fine</button></dialog>
 <script type="module">

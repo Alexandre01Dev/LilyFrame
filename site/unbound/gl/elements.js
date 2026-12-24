@@ -25,6 +25,13 @@ function absolute(element, address) {
 const FIELDS = /^(input|textarea|select|button)$/, BOX = /^(checkbox|radio)$/;
 /** A field that is off, itself or by its group: nothing is heard from it. */
 export const isOff = element => FIELDS.test(element.localName) && element.matches(':disabled');
+/** Whether Tab stops there: in a group of radio buttons once, at the one that is checked or where it comes in. */
+export function stops(element, focused) {
+  if (isOff(element) || element.tabIndex < 0 && (element.hasAttribute('tabindex') || !element.hasAttribute('contenteditable') || !element.isContentEditable)) return false;
+  if (element.localName !== 'input' || element.type !== 'radio') return true;
+  const group = element.$group, checked = group.find(one => one.checked);
+  return !group.includes(focused) && (!checked || checked === element);
+}
 
 says(Element, { texts: 'role ariaLabel:aria-label ariaExpanded:aria-expanded ariaPressed:aria-pressed ariaSelected:aria-selected ariaHidden:aria-hidden ariaCurrent:aria-current ariaChecked:aria-checked ariaDisabled:aria-disabled ariaLive:aria-live ariaBusy:aria-busy' });
 Object.defineProperties(Element.prototype, Object.getOwnPropertyDescriptors({

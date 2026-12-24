@@ -21,6 +21,14 @@ class Browser extends Host {
     canvas.addEventListener('pointerdown', ({ clientX, clientY }) => this.pressed(this.surface.at(clientX, clientY)), true);
   }
   now() { return Date.now(); }
+  /** It opens on a page, as a browser does with its last tabs: the page has the keys, not the address. (Else a first quick press on `…` would
+   *  only show its menu for the time the address takes to notice that it lost them.) */
+  begin(...given) {
+    this.begins = true;
+    super.begin(...given);
+    this.begins = false;
+    this.surface.input.give(this.front?.page || this.windows.main.page);
+  }
 
   // ---- Its documents ----
   /** `rank`: 0 the frame, 1 the pages, 2 what floats. */
@@ -37,6 +45,7 @@ class Browser extends Host {
   }
   gives(name, channel, text) {
     const { page } = this.windows[name] || {};
+    if (channel === 'focus' && this.begins) return;
     page?.send({ channel, text });
     if (channel === 'focus') this.surface.input.give(page);
   }

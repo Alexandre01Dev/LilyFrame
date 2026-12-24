@@ -1,7 +1,7 @@
 //! A box that scrolls and whose lines go right to left has its vertical bar on its left, as Edge's on Windows (Edge 159,
 //! measured: a box of 100 x 60 with 3 of padding and 2 of border, its content 200 x 200: `clientLeft` 17, `scrollLeft` from
 //! -115 to 0); a vertical writing mode's is on the right whatever its direction. It was drawn on the right, over the start
-//! of its lines, and its content stopped 15 px short. Laid out by the real core; needs Windows' fonts (skipped elsewhere).
+//! of its lines, and its content stopped 15 px short. Laid out by the real core; no text, so no machine's fonts.
 
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::scroll::ScrollBehavior;
@@ -21,9 +21,6 @@ fn draw(view: &mut View) -> DrawList {
 
 #[test]
 fn a_right_to_left_box_has_its_vertical_bar_on_its_left() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
-        return;
-    }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-rtl-bars-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for (style, left, (least_x, most_x), (least_y, most_y)) in [

@@ -560,8 +560,6 @@ pub struct ImageStore {
     sized_svgs: RefCell<AddressSet>,
     /// What an inline svg whose overflow is visible draws past its box, by address, at each size asked (`svg_overflow`).
     svg_overflows: RefCell<SharedMap<Vec<((u32, u32), Option<[f64; 4]>)>>>,
-    /// Whether an SVG image has no view box, by address (`svg_without_view_box`).
-    svg_plain: RefCell<SharedMap<bool>>,
     /// The folder an SVG image named by its address is read from (`set_root`: the site's, or the bundle's): none, no
     /// file is read.
     root: Option<String>,
@@ -843,7 +841,6 @@ impl ImageStore {
             svg_files: RefCell::new(AddressMap::default()),
             sized_svgs: RefCell::new(AddressSet::default()),
             svg_overflows: RefCell::new(SharedMap::default()),
-            svg_plain: RefCell::new(SharedMap::default()),
             root: None,
             rendering: AddressMap::default(),
             settling: AddressMap::default(),
@@ -1036,22 +1033,6 @@ impl ImageStore {
         self.svg_files.borrow_mut().clear();
         self.sized_svgs.borrow_mut().clear();
         self.svg_overflows.borrow_mut().clear();
-        self.svg_plain.borrow_mut().clear();
-    }
-
-    /// Whether the svg at `address` has no view box (a user unit a CSS pixel of the box it fills: an area of it can be
-    /// drawn alone, `render_area`). Kept by address.
-    pub fn svg_without_view_box(&self, address: &str) -> bool {
-        if let Some(&known) = self.svg_plain.borrow().get(address) {
-            return known;
-        }
-        let plain = self.svg_of(address).is_some_and(|(text, _)| crate::svg::has_no_view_box(&text));
-        let mut all = self.svg_plain.borrow_mut();
-        if all.len() >= 4096 {
-            all.clear();
-        }
-        all.insert(self.shared(address), plain);
-        plain
     }
 
     /// The address as `svg_texts` has it, for another map to keep.
@@ -1068,7 +1049,15 @@ impl ImageStore {
             return known.1;
         }
         let (text, _) = self.svg_of(address)?;
-        let area = crate::svg::overflow_area(&text, f64::from(width), f64::from(height));
+        let at = |text: &str| crate::svg::overflow_area(text, f64::from(width), f64::from(height));
+        // (One whose parts move: what they reach in all their moments, the same area at each.)
+        let area = if crate::svg_motion::is_moving(&text) {
+            crate::svg_motion::moments(&text).into_iter().filter_map(|moment| at(&crate::svg_motion::at(&text, moment).0)).reduce(|a, b| {
+                [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+            })
+        } else {
+            at(&text)
+        };
         let mut all = self.svg_overflows.borrow_mut();
         // (Bounded: a page resized live asks for a size at each frame.)
         if all.len() >= 1024 {

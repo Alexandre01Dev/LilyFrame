@@ -1,0 +1,67 @@
+<!doctype html><body><!-- Scripts in an svg, as the page is read then put in by a script (tests.rs, `an_svgs_scripts_run_as_htmls`): one line for each
+step; Chromium 152's are in svg_scripts.txt. `f.js?x` says its name in `ran`, `late.js` in `late`; OTHER is another origin. -->
+<script>globalThis.ran = []; globalThis.late = []; globalThis.lines = [];
+addEventListener('error', (e) => { ran.push('window ' + (e.error?.name ?? e.target.localName)); e.preventDefault(); });
+globalThis.taken = (what) => { lines.push(what + ': ' + (ran.join(', ') || 'nothing')); ran.length = 0; };</script>
+<svg xmlns:xlink="http://www.w3.org/1999/xlink">
+<script>ran.push(document.currentScript.namespaceURI.slice(-3), document.currentScript.ownerSVGElement !== null)</script><script><![CDATA[ran.push('cdata')]]></script><script>ran.push(1 &lt; 2)</script></svg><script>taken('inline')</script>
+<svg><script href="f.js?href" onload="ran.push('load')"></script><script>ran.push('after')</script><script xlink:href="f.js?xlink"></script><script href=" f.js?a " xlink:href="f.js?b"></script></svg><script>taken('files')</script>
+<svg><script src="f.js?src">ran.push('its text')</script></svg><script>taken('src')</script>
+<svg><script href="gone.js" onerror="ran.push('error')"></script><script>ran.push('after')</script></svg><script>taken('a missing file')</script>
+<svg><script href="f.js?defer" defer></script><script nomodule>ran.push('nomodule')</script><script language="vbscript">ran.push('language')</script></svg><script>taken('words of HTML')</script>
+<svg><script href="late.js" async></script><script>ran.push('after')</script></svg><script>taken('async')</script>
+<svg><script href="OTHER/f.js?other"></script><script href="f.js?cross" crossorigin referrerpolicy="no-referrer"></script></svg><script>taken('another origin, and how it is asked')</script>
+<svg><script type="text/plain">ran.push('plain')</script><script type="application/javascript">ran.push('type')</script><script/><g/></svg><script>taken('types')</script>
+<svg><script type="module">ran.push('module', document.currentScript)</script><script type="module" href="f.js?module"></script><script type="importmap">{"imports":{"named":"./f.js?named"}}</script></svg><script type="module">await import('named'); ran.push('page')</script><script>taken('modules, before the end')</script>
+<svg><script>throw new Error('thrown')</script><script>ran.push(</script><script>ran.push('next')</script></svg><script>taken('one that throws, one that is no script')</script>
+<svg><foreignObject><script>ran.push(document.currentScript.namespaceURI.slice(-4))</script></foreignObject></svg><math><script>ran.push('math')</script></math><script>taken('in a foreignObject, in a math')</script>
+<template><svg><script>ran.push('of a template')</script></svg></template><script>taken('in a template')</script>
+<script>document.write('<svg><script>ran.push("written")<\/script></svg>'); ran.push('writer')</script><script>taken('written')</script>
+<svg><script>document.write('&lt;script>ran.push("written")&lt;/script>'); ran.push('writer')</script><script>ran.push('next')</script></svg><script>taken('one that writes another')</script>
+<script src="gone.js?html" onerror="ran.push('error')"></script><script>ran.push('after')</script><script>taken("HTML's, a missing file")</script>
+<script src="" onerror="late.push('error of nothing')"></script><script>ran.push('after')</script><script>taken("HTML's, an empty address")</script>
+<script>globalThis.steps = async () => {
+ taken('modules, after the end'); lines.push('late: ' + late.sort());
+ const NS = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink', END = '</scr' + 'ipt>', wait = () => new Promise((r) => setTimeout(r, 60));
+ const made = (words = {}, text) => { const e = document.createElementNS(NS, 'script'); for (const [k, v] of Object.entries(words)) if (k === 'xlink') e.setAttributeNS(XLINK, 'xlink:href', v); else e.setAttribute(k, v); if (text) e.textContent = text; for (const k of ['load', 'error']) e.addEventListener(k, () => ran.push(k)); return e; };
+ const svg = document.createElementNS(NS, 'svg'); document.body.append(svg);
+ const step = async (what, act) => { ran.length = 0; await act(); await wait(); taken(what); };
+ await step('put in', () => { svg.append(made({}, "ran.push('inline', document.currentScript.localName)")); ran.push('put'); });
+ await step('put in the body', () => document.body.append(made({}, "ran.push('inline')")));
+ await step('its text given after', () => { const e = made(); svg.append(e); e.append("ran.push('inline')"); ran.push('given'); });
+ await step('put in again', () => { const e = made({}, "ran.push('inline')"); svg.append(e); e.remove(); svg.append(e); });
+ await step('a file', () => { svg.append(made({ href: 'f.js?put' })); ran.push('put'); });
+ await step('a file by xlink', () => svg.append(made({ xlink: 'f.js?putx' })));
+ await step('href given after', () => { const e = made(); svg.append(e); e.setAttribute('href', 'f.js?given'); });
+ await step('xlink:href given after', () => { const e = made(); svg.append(e); e.setAttributeNS(XLINK, 'href', 'f.js?givenx'); });
+ await step('href.baseVal given after', () => { const e = made(); svg.append(e); e.href.baseVal = 'f.js?baseVal'; });
+ await step('src given', () => { const e = made(); svg.append(e); e.setAttribute('src', 'f.js?srcput'); });
+ await step('href changed at once', () => { const e = made({ href: 'f.js?one' }); svg.append(e); e.setAttribute('href', 'f.js?two'); });
+ await step("HTML's src changed at once", () => { const s = document.createElement('script'); s.src = 'f.js?hone'; document.body.append(s); s.src = 'f.js?htwo'; });
+ await step("HTML's src taken away at once", () => { const s = document.createElement('script'); s.src = 'f.js?haway'; s.text = "ran.push('text')"; document.body.append(s); s.removeAttribute('src'); });
+ await step('put in and taken out at once', () => { const e = made({ href: 'f.js?out' }); svg.append(e); e.remove(); });
+ await step('a missing file', () => svg.append(made({ href: 'gone.js?put' })));
+ await step('an empty href', () => svg.append(made({ href: '' }, "ran.push('inline')")));
+ await step('one that throws', () => svg.append(made({}, "throw new Error('thrown')")));
+ await step('one that is no script', () => svg.append(made({}, 'ran.push(')));
+ await step('a data: one', () => svg.append(made({ href: "data:text/javascript,ran.push('data')" })));
+ await step('a blob: one, revoked at once', () => { const blob = URL.createObjectURL(new Blob(["ran.push('blob')"], { type: 'text/javascript' })); svg.append(made({ href: blob })); URL.revokeObjectURL(blob); });
+ await step('a module', () => { svg.append(made({ type: 'module' }, "ran.push('module')")); ran.push('put'); });
+ await step('two modules of a file', () => svg.append(made({ type: 'module', href: 'f.js?twice' }), made({ type: 'module', href: 'f.js?twice' })));
+ await step('its onload', () => { const e = made({ href: 'f.js?onload' }); e.setAttribute('onload', "ran.push('onload')"); svg.append(e); });
+ await step('a copy of one that ran', () => svg.append(document.querySelector('svg script').cloneNode(true)));
+ await step('a copy of a new one', () => svg.append(made({}, "ran.push('copy')").cloneNode(true)));
+ await step('a copy out of a template', () => svg.append(document.querySelector('template').content.cloneNode(true)));
+ await step('innerHTML', () => { const d = document.createElement('div'); d.innerHTML = "<svg><script>ran.push('inner')" + END + '</svg>'; document.body.append(d); });
+ await step('outerHTML', () => { const d = document.createElement('div'); document.body.append(d); d.outerHTML = "<svg><script>ran.push('outer')" + END + '</svg>'; });
+ await step('insertAdjacentHTML', () => svg.insertAdjacentHTML('beforeend', "<script>ran.push('adjacent')" + END));
+ await step('setHTMLUnsafe', () => { const d = document.createElement('div'); document.body.append(d); d.setHTMLUnsafe("<svg><script>ran.push('unsafe')" + END + '</svg>'); });
+ await step('a fragment made by a range', () => { const r = document.createRange(); r.selectNode(document.body); document.body.append(r.createContextualFragment("<svg><script>ran.push('range')" + END + '</svg><script>ran.push(\'html\')' + END)); });
+ await step('of a DOMParser', () => svg.append(new DOMParser().parseFromString("<svg><script>ran.push('parsed')" + END + '</svg>', 'text/html').querySelector('script')));
+ await step('of a DOMParser, XML', () => { for (const [at, name] of [["xmlns='" + NS + "'", 'script'], ["xmlns:s='" + NS + "'", 's:script'], ["xmlns:h='http://www.w3.org/1999/xhtml'", 'h:script']]) svg.append(new DOMParser().parseFromString('<' + name + ' ' + at + ">ran.push('" + name + "')</" + name + '>', 'application/xml').documentElement); });
+ await step('of a prefix', () => { const e = document.createElementNS(NS, 's:script'); e.textContent = "ran.push('prefixed')"; svg.append(e); });
+ await step('of another name', () => { const e = document.createElementNS(NS, 'SCRIPT'); e.textContent = "ran.push('capitals')"; svg.append(e); });
+ await step('document.scripts', () => { ran.push([...document.scripts].every((s) => s instanceof HTMLScriptElement)); });
+ await step('its interface', () => { const e = made({ type: 'a', href: 'x' }), x = made({ xlink: 'y', async: '' }), n = made(); x.href.baseVal = 'z'; n.async = true; n.type = 'b'; ran.push(e.constructor.name, e.type, e.href.baseVal, e.async, 'src' in e, n.outerHTML, x.async, x.outerHTML.replace(/ xmlns:xlink="[^"]*"/, '')); });
+ return lines.join('\n');
+};</script>
