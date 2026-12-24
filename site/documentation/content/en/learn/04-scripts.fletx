@@ -1,0 +1,67 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Folder, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Keep your HTML and your CSS as they are. A file in Froglet includes the page, finds its elements by
+            their <code>id</code>, and gives them something to do.
+        </Lead>
+        <Example id="learn/04-scripts"/>
+        <p>Write in the field of the window: the words are counted as you type.</p>
+
+        <h2>The page does not know about Froglet</h2>
+        <p>
+            Here <code>index.html</code> is the page that a browser opens, and nothing in it speaks of Froglet. Two
+            elements have an <code>id</code>, because the program needs them. The program is
+            in <code>main.flet</code>:
+        </p>
+        <ul>
+            <li><code>include "index.html" as page;</code> reads the page. Each <code>id</code> becomes a member: the
+                field is <code>page.text</code> and the line of the words <code>page.count</code>. A dash goes
+                away: <code>main-title</code> is written <code>page.mainTitle</code>.</li>
+            <li><code>page.text.onInput(…)</code> gives the function that runs at each letter.</li>
+            <li><code>page.text.value()</code> is what the field holds, and <code>page.count.setText(…)</code> writes in the
+                line.</li>
+        </ul>
+        <p>
+            <code>wordsIn</code> is plain Froglet: it walks the text one letter at a time, and counts each letter that
+            comes after a blank. In a string, <code>{"\${words}"}</code> puts a value.
+        </p>
+        <Shot src="examples/learn/04-scripts/output/typed.png" alt="The notebook holds “Buy five lily pads”, and the line on the right says 4 words"/>
+
+        <h2>Or take one piece of it</h2>
+        <p>
+            You do not have to choose between a page of yours and a screen in Froglet. A small HTML file with one element at
+            its root becomes a tag of a <code>.fletx</code> screen:
+        </p>
+        <Excerpt id="learn/04-piece" file="reminder.html"/>
+        <Excerpt id="learn/04-piece" file="notes.fletx" lines="1-14" mark="3,11"/>
+        <p>
+            Each <code>slot</code> with a name is a value that the screen gives. What stands in the slot is shown when the
+            screen gives none.
+        </p>
+
+        <h2>When something is wrong</h2>
+        <p>
+            <strong>An id has the wrong name.</strong> frog knows the ids of the page, and says it before anything runs:
+        </p>
+        <Run command="frog build --target web notes -o out" output="learn/04-scripts/output/wrong-id.txt"/>
+        <p>
+            <strong>Braces are shown as they are.</strong> An HTML file has no program in it: <code>{"{"}words{"}"}</code> written
+            there is text. Only a <code>.fletx</code> file reads what stands between braces.
+        </p>
+        <p>
+            <strong>A message box never comes.</strong> <code>alert()</code> writes its words in the terminal and shows
+            nothing. Write in an element of the page, or use <code>&lt;dialog&gt;</code>.
+        </p>
+
+        <h2>What you have now</h2>
+        <p>
+            A page of yours that answers. The next lessons go on with the screen
+            of <Xref page="learn/03-layout">lesson 3</Xref>, <code>notes.fletx</code>. What they show works in a page like
+            this one too.
+        </p>
+        <Folder id="learn/04-scripts"/>
+    </Page>;
+}

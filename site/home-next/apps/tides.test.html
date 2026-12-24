@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tides, alone</title>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="tides.css">
+<style>
+body{min-height:100vh;display:grid;place-items:center;background:#07161B;overflow-x:hidden}
+.app{position:absolute;overflow:hidden}
+.place{position:relative}
+.pond{display:block;overflow:hidden;background:linear-gradient(#07171D,#0C2A32 60%,#12363F)}.pond canvas.water{position:absolute;left:0;width:100%}.pond .place{position:absolute;transform-origin:50% 100%}
+</style>
+<body>
+<script type="module">
+// The window alone, at scale 1. ?lang=fr for French, ?at=16:10 for another hour, ?pond to see it stand on the pond, a little turned, ?day=07:20,12:00 for several hours side by side.
+import { app, strings } from './tides.js'
+const q = new URLSearchParams(location.search), lang = q.get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang
+const place = document.createElement('div'), e = document.createElement('section'); place.className = 'place'; e.className = `app ${app.id}`; place.style.cssText = e.style.cssText = `width:${app.width}px;height:${app.height}px`; e.setAttribute('aria-label', app.name[lang])
+e.innerHTML = app.html(strings[lang]); place.append(e); document.body.append(place); window.changes = 0; window.stale = true; window.tides = app.mount(e, () => { window.changes++; window.stale = true }, strings[lang])
+if (q.has('at')) { const [h, m = 0] = q.get('at').split(':').map(Number); window.tides.set(h + m / 60) }
+document.addEventListener('visibilitychange', () => document.hidden ? window.tides.pause() : window.tides.resume())
+if (q.has('day')) { // the same window at several hours
+  document.body.style.cssText = 'display:flex;flex-wrap:wrap;gap:12px;padding:12px;place-content:start'; place.remove(); for (const at of q.get('day').split(',')) { const [h, m = 0] = at.split(':').map(Number), p = place.cloneNode(true), b = p.firstElementChild; b.innerHTML = app.html(strings[lang]); document.body.append(p); const w = app.mount(b, () => {}, strings[lang]); w.pause(); w.jump(h + m / 60) }
+}
+if (q.has('pond')) { // the water of the first page, with this window alone in it
+  const { eau, empreinte } = await import('../../accueil/eau.js'), c = document.createElement('canvas'), pic = document.createElement('canvas'), shore = innerHeight * .62, k = +q.get('pond') || .8, x = innerWidth * .62; c.className = 'water'; c.style.top = shore + 'px'; c.style.height = innerHeight - shore + 'px'; document.body.className = 'pond'; document.body.prepend(c)
+  place.style.left = x - 190 + 'px'; place.style.top = shore - 620 + 14 + 'px'; place.style.transform = `perspective(1400px) rotateY(-9deg) scale(${k})`; const E = eau(c); E.taille(innerWidth, innerHeight - shore); let t = 40, was = 0
+  const turn = w => { requestAnimationFrame(turn); t += .016; if (window.stale && w - was > 60) { window.stale = false; was = w; const tr = place.style.transform; place.style.transform = `scale(${k})`; empreinte(e, pic, k * E.q * 1.25); place.style.transform = tr } const X = E.x, r = e.getBoundingClientRect(); X.setTransform(1, 0, 0, 1, 0, 0); X.clearRect(0, 0, X.canvas.width, X.canvas.height); X.setTransform(E.q, 0, 0, -E.q, r.left * E.q, (r.height + 14) * E.q); X.drawImage(pic, 0, 0, r.width, r.height); E.dessine(t) }; requestAnimationFrame(turn)
+}
+</script>
+</body>
+</html>

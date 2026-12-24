@@ -10,7 +10,9 @@ application gets a finished picture and shows it where it likes; it passes on th
 - The adapters: [`bindings/`](../bindings), one folder each, with a README and examples, all over the pages of
   [`bindings/examples`](../bindings/examples).
 
-`bash bindings/build.sh` builds the library and puts it in `bindings/lib/`.
+`bash bindings/build.sh` builds the library and puts it in `bindings/lib/`. `bash bindings/web.sh` adds the folder `web`, which
+shows pages of the web: on a Mac with Apple silicon, with FrogEngine's `Engine.dylib` (`$FROG_ENGINE`, else FrogEngine-CPP's own
+build).
 
 ## A page bound to a program
 
@@ -54,8 +56,9 @@ A call that never ends is ended after 100,000,000 turns of its loops (6 to 13 s 
 with the file and the line; the next call is answered. (`$FLETVM_STEPS` and `$FLETVM_MEMORY` set other bounds, 0 none. Pages built
 with `--release` are native code and have none.)
 
-**What ships.** `frog embed --release ui` builds the pages of a folder ahead. The shipped program holds that folder,
-`lilyframe_embed`, and `lilyframe_jsbridge` when a page has JavaScript: no compiler. A program without Froglet needs none of this.
+**What ships.** `frog embed --release ui/hud.fletx` builds a page ahead (a folder's name does when it holds one `.fletx` alone). The
+shipped program holds the page's folder, `lilyframe_embed`, `lilyframe_jsbridge` when a page has JavaScript or it opens an address,
+and the folder `web` in the second case: no compiler. A program without Froglet needs none of this.
 
 ## Languages, toolkits and engines
 
@@ -68,12 +71,15 @@ with `--release` are native code and have none.)
 | C# | Run on macOS | [`bindings/csharp`](../bindings/csharp): two source files, .NET Standard 2.0 and later | |
 | Avalonia 11.2 | Run on macOS | [`bindings/avalonia`](../bindings/avalonia): a control, bound to a view model | The whole control is drawn again at each picture |
 | Godot 4.8 | Run on macOS, .NET edition | [`bindings/godot`](../bindings/godot): a node, for C# and GDScript | Not the edition without .NET; no exported game tried |
-| Unity 2021.3 and later | **Not run in Unity**: compiled against a player's assemblies, its logic run on stand-ins | [`bindings/unity`](../bindings/unity): a package, for a Canvas or a mesh | |
-| Unreal Engine 5.3 and later | **Not run in Unreal**, nor compiled by it: its logic run on stand-in headers | [`bindings/unreal`](../bindings/unreal): a plugin, for the viewport, UMG and a screen in the world | |
+| Unity 2021.3 and later | **Not run in Unity**: compiled against a player's assemblies, its logic run on stand-ins (`bash bindings/unity/check.sh`) | [`bindings/unity`](../bindings/unity): a package, for a Canvas or a mesh | |
+| Unreal Engine 5.3 and later | **Not run in Unreal**, nor compiled by it: its logic run on [stand-in headers](../bindings/unreal/check/stand-ins) (`bash bindings/unreal/check.sh`) | [`bindings/unreal`](../bindings/unreal): a plugin, for the viewport, UMG and a screen in the world | |
 | Java | Run on macOS | [`bindings/java`](../bindings/java), and a Swing component | |
 | Node, Deno | Run on macOS | [`bindings/node`](../bindings/node) | Node's own FFI is still an option to turn on |
 | Swift | Run on macOS | [`bindings/swift`](../bindings/swift): SwiftUI and AppKit | |
 | Froglet | Run on macOS | [`bindings/froglet`](../bindings/froglet): the package `lilyframe.embed` | No callback: the program calls `update` |
+
+Each opens [a page of the web](#a-page-of-the-web) by the call that opens a page of the program's own, and
+[binds a site](#a-site-bound-to-the-application) with one more: `allow`, in the words of each language.
 
 **Windows and Linux: nothing was compiled nor run there yet**, the library included. `bash bindings/run.sh` lists the examples and
 starts one. In each folder, "What was run" and "Limits" say the rest.
@@ -97,13 +103,198 @@ system's clipboard: the application gives the text when the user asks to paste. 
 after 1.5 s; a page that floods its application with messages or console lines loses the oldest. A fault inside the library
 ends that view alone (`LFE_EVENT_DEAD`).
 
+## A page of the web
+
+The call that opens a page of the application's own opens an address too, and an own page and an address may follow each other in
+one view:
+
+```python
+page = lilyframe.Page.open("https://example.com", 900, 600)   # C: lfe_view_open(view, "https://example.com")
+```
+
+The picture, the mouse, the keys, the size and the threads are as for any page: an application that shows an own page shows a site
+without another line, but for one: `LFE_EVENT_ADDRESS` says whose page is in the picture, and that is to be shown to the user. Its
+text is empty once a page of the application's own took the site's place.
+[`bindings/python/examples/site.py`](../bindings/python/examples/site.py) is a window with an address bar.
+
+**How.** The page runs in a process of its own, `froglight`, LilyFrame's browser program, one for each view; the application starts
+it, ends it, and gets its finished pictures in shared memory. The folder `web` beside the library holds it (26 MB), or the one
+`lfe_library_options.page_host` names; `lfe_machine.web` says whether this machine shows pages of the web, and `lfe_view_open`
+says what is missing (`LFE_UNSUPPORTED`). The last picture stays until the first one of the page that was asked for. When the
+process ends by itself, or is killed, the last picture stays, `LFE_EVENT_LOAD_FAILED` says so, and the view opens another page.
+
+**A wall, both ways.** The process of the page has no network, no cookies and none of the user's files: macOS keeps it from
+all that (its sandbox). It asks the library, which decides by the origin the library itself fetched, never by what the page says of
+itself.
+
+| | For a page of the web |
+|---|---|
+| The application's functions, values, messages and styles | None reaches it, and none of its own reach the application: one console line says so. A site that `lfe_view_allow` names has what is named with it ([below](#a-site-bound-to-the-application)) |
+| The user's files, the clipboard | None. The application gives the text of a paste; a copy is told (`LFE_EVENT_CLIPBOARD`) within a second of a key or a click |
+| This machine and the local network | Refused, by name and by the address reached, unless the application itself opened that very origin (`http://localhost:5173`) |
+| `http` asked for by an `https` page | Refused, and so is what a server does not share with other origins (CORS) |
+| A bad certificate | The page is not shown, and there is no way around it |
+| Cookies and storage | In memory, for this view alone, gone with it; never the user's browser's |
+| New windows, a file to keep | Not opened: after a click of the user's, `LFE_EVENT_OPEN` tells the address. (A `mailto:` link does nothing yet) |
+| A page that goes from page to page before anyone sees it | Stopped after ten |
+| Too much (memory of answers, messages, storage, processes) | Each has a limit; past some, the process is ended and `LFE_EVENT_LOAD_FAILED` says which |
+
+`LFE_VIEW_NO_SCRIPTS` and `LFE_GRANT_NATIVE_LOGIC` do not go with an address: `lfe_view_open` refuses. The other grants change
+nothing for a site.
+
+**Limits.**
+
+- macOS on Apple's processors only. Elsewhere `LFE_UNSUPPORTED`.
+- It is LilyFrame's engine, not Chrome's: a site may look or work otherwise than in a browser. A site whose own script fails in
+  `froglight` fails here (the search of DuckDuckGo did).
+- Requests say `LilyFrame/1.0` in the browser's name and the languages of the user's system: a server sees both, and some refuse a
+  browser they do not know. The application cannot change either yet.
+- What goes wrong in the engine and is put right by the library, by a script before the page's (`src/js/mend.js`; the same in the
+  application's own pages): a click on a link that a text of several lines goes on after, or on a picture a text flows around, went
+  to the paragraph; Tab did not leave a text field. Not put right: `:hover` on such a link, and a click there in an iframe of a
+  site, or in a text of more than 20,000 letters. A script of the page sees these clicks with `isTrusted` false. In an own page
+  whose logic is Froglet, or in a view with `LFE_VIEW_NO_SCRIPTS`, no script runs, and those links are dead: put them last in
+  their text, or in a block of their own (`display: inline-block` does not help).
+- No automatic hyphens on a site (`froglight` draws a dash at each place a word could be cut, over the letters), and where a site
+  writes such places itself (`&shy;`), the dashes are seen. Arabic vowel signs stand beside their letter.
+- The engine writes the fonts it makes of a variable one in the page's temporary folder: 256 MB at most, then the page is ended and
+  `LFE_EVENT_LOAD_FAILED` says so. A page that moves a weight for half a minute gets there.
+- A script of a site that never ends is cut after 30 seconds. Until then the page does not answer, and nothing says so.
+- `<meta http-equiv=refresh>` is followed; the `Refresh` header is not.
+- A server that sends the headers of an answer without end is given up after about four seconds. macOS holds all that the
+  application asks of the network meanwhile (`NSURLSession`), not this view alone, and keeps those headers in the application's memory.
+- An application that holds a picture until it has the next (`lfe_view_acquire`) keeps one picture more in memory for each size in use.
+- No WebSocket, download, file field, `confirm` or `prompt` (the answer is no), camera, place, notification or full screen.
+- Back, forward, again and stop are the application's buttons (`page.go(Go.BACK)`, `lfe_view_go`); the value of `LFE_EVENT_ADDRESS`
+  says which have a use. Pressed three times at once, back is three pages back. The view keeps the last 64 addresses, not the
+  pages: each is fetched again, scrolled to its top, and what a form was answered without the form.
+- The engine heeds neither Content-Security-Policy nor `integrity`: what a site forbids to scripts put into it is not forbidden here.
+- A page pushed past its end by the wheel comes back by itself, as in a browser: pictures follow one another for a third of a second.
+- An application that is killed leaves nothing running; its small folder in the temporary folder goes at the next start.
+
+### A site bound to the application
+
+Opening an address binds nothing. The application names a site, and what it gives it; from then on the pages of that site have the
+`lilyframe` object of an own page, for those names alone:
+
+```python
+page = lilyframe.Page(1280, 800)
+page.allow("https://docs.example.com", values=["theme"], open_sample=lambda name: editor.open(SAMPLES[name]))
+page.show("https://docs.example.com/start")
+page.set("theme", "dark")
+title = page.run("document.title")        # a script of the application's; it needs no allow
+page.disallow("https://docs.example.com") # all is taken back
+```
+
+```c
+lfe_view_define(view, "open_sample", open_sample, editor);
+lfe_view_allow(view, "https://docs.example.com", "open_sample", "theme");
+lfe_view_open(view, "https://docs.example.com/start");
+```
+
+```js
+// In the site. In a browser, and where nothing is given, there is no `lilyframe`, and this does nothing.
+button.onclick = () => globalThis.lilyframe?.app.open_sample('Ball');
+globalThis.lilyframe?.watch('theme', (theme) => { document.body.className = theme; });
+globalThis.lilyframe?.provide({ search: (words) => find(words) });     // for page.call("search", "ball")
+```
+
+[`bindings/site/shop.html`](../bindings/site/shop.html) is a small shop whose purse and prices are the program's;
+`bash bindings/run.sh python bound` shows it in a window ([its 52 lines](../bindings/python/examples/bound.py)), and so for the other
+languages.
+
+**Allow a site before you open it.** Its scripts look for `lilyframe` as they start: a page that was there already gets it too late
+for them.
+
+**Who has it.** A site is an origin: `https`, a name, a port; `http` for `localhost`, `127.0.0.1` and `[::1]` only.
+`https://*.example.com` is every site under that one, not that one. The library compares it with the address it fetched the page
+from, after its redirects, for each page anew: a link to another site leads to a page that has nothing, a link back to one that has
+it again. Never bound, whatever its address: a frame inside the page, a document that is no HTML, one its server shuts in a sandbox
+(`Content-Security-Policy: sandbox`, unless it leaves it both its scripts and its origin), one that came by `http` from another
+machine at any step.
+
+**What to be careful of.**
+
+- Any script the site loads speaks for it, those of others it takes in (counters, advertisements) too. Give it small functions, one
+  thing each, and check what they are given as any text of the web's: a sample's name that is looked up, not a path that is opened.
+- What it sends, answers or writes in a value is as true as the site wants. A value it writes is told, and read by `page.get`, while
+  its page is there; it never takes the place of the application's own, which the site's next page is given. What counts (a price, a
+  balance) stays in a variable of the application's. (Opening an address or a page forgets the values: set them after it.)
+- Any site the user comes to can lead the view to one that is allowed, by an address of its choice, as in a browser: what an address
+  of yours does by itself, it does for them.
+- `https://*.example.com` gives it to whoever can have a name there. The library knows no list of the endings that are everyone's:
+  `https://*.co.uk` is taken as it is written.
+- When a function of the application's fails, a page of its own is told why. A site is told only "price failed": why may name a file or
+  a person, and comes to the application as a console line (`LFE_EVENT_CONSOLE`, value 2).
+- A script given to `lfe_view_run` can be read by the page it runs in: nothing secret in it. Name the site it is for: in a page of
+  another it is not run.
+- What the application says goes to the page whose address it knows: the last `LFE_EVENT_ADDRESS` it took, or the one it just opened.
+  When the user has gone elsewhere since, a call fails ("the page was replaced") and a message is dropped, with a console line. An
+  answer goes to the page that asked, or nowhere.
+- When the page just asked for does not come, `LFE_EVENT_LOAD_FAILED` says so, and then the address of the one still there if the
+  application had not taken it. That page goes on: it has the values set meanwhile, and what is said from then on; what was called
+  or posted for the one that did not come is lost, and so is what the page there posted meanwhile. (An own page that stays loses
+  nothing: what was said to it meanwhile is for it, and what it says meanwhile comes after that event.) Of several pages asked for in
+  a row, only the last one is told of, and the one that stays when that one does not come.
+
+**When it ends.** Once `lfe_view_allow` returns, what it takes back is over: no function of it runs or is called, and its events
+that nobody took are gone. The same goes for all of a site once another page is asked for, also when its process ended before. So
+these two, and `lfe_view_define`, wait for the end of a function that runs on another thread: hold no lock it wants while you call
+them. From inside a function that another page calls, or a `wake`, nothing can be waited for: `lfe_view_allow` and
+`lfe_view_define` say `LFE_BUSY`, and what the function uses stays until another try says `LFE_OK`.
+
+**What differs from an own page.** `data-call` and `data-value` are not read, and the page's global functions are not called: only
+what it gives to `lilyframe.provide`. The console names each value the application sets and does not give.
+
+**How much.** 256 sites, 1024 names each. Of what a page says, 1024 messages or 8 MB wait at most: then its `postMessage` throws, and
+its calls fail. They are read on a thread of the library's: a turn of the application's takes 256 that are read, or 10 ms of them,
+and leaves the rest for the next. 1024 of its calls wait for an answer, and one whose event finds no room fails. Its values have
+8 MB together. What it nests past 128 levels is not taken: a call fails, a message or a value is a console line.
+A page that does not take what it is sent holds nobody: while 1024 answers wait for it, or 8 MB of them, it is not heard; past 4096
+words of the application's to it, more are `LFE_TOO_MANY`; another page, a step, a size and input go through all the same.
+
+### What was measured and run
+
+**Figures.** On 2026-12-24, on a Mac (Apple silicon, 16 GB, macOS 27) that other work kept very busy: read them as upper bounds. A
+page of 900 bytes (a health bar and two items, a script that changes the bar at a click) served on 127.0.0.1, 300 by 260, scale 2,
+in a view the application runs. "First picture" goes from `lfe_view_create` to the pixels in the application's memory; "a change",
+from a click to the new pixels, the median of 100; the memory is what the system counts as each process's own, one second after.
+
+| | First picture | A change | The application | `froglight` |
+|---|---|---|---|---|
+| As a page of the web, at a load of 52 to 80 (9 views) | 0.7 to 2.1 s | 3.7 to 5.8 ms | 8.5 to 11.3 MB | 15 to 28 MB |
+| The same at a load of 100 to 160 (15 views) | 1.0 to 3.6 s | 4.7 to 7.8 ms | 8.4 to 11.2 MB | 13 to 27 MB |
+| The same file as a page of the application's own, at a load of 52 to 80 (9 views) | 0.24 to 0.31 s, then 0.03 s | 0.8 to 1.2 ms | 27 to 32 MB | |
+
+A site bound to the application (a page of 40 bytes, from Python, at a load of 71 to 95, 10 views): a call of its function there and
+back takes 7.6 to 7.8 ms (medians of 100, one after the other), one of the application's by the site 7.1 to 8.0 ms. At a load of 57 to
+94 it was loaded after 0.9 to 1.3 s, the same page not bound after 0.9 to 1.4 s (5 views each). A message of 6.4 MB, 800,000 small
+objects, takes less than 1 ms of the turn that hears it: it is read on another thread.
+
+Each document is a new process: that is most of its first picture. The process alone, started twice when this Mac was quieter (a load
+of 4), had its first picture after 0.6 s. A page that moves gets 60 pictures a second. An application that opens no address starts
+nothing, and pays nothing: the bag in Froglet of the table below holds 9.4 to 9.8 MB, 9.4 to 9.7 before (12 runs each), and
+a change takes as long.
+
+**What was run.** `native/lilyframe-embed/tests/web.c`, 31 parts, 14,112 checks, none failed (some count what comes
+while they wait: the number changes): two small servers on 127.0.0.1, which are two origins, no window.
+Eleven parts are on what a site has of the application. A page and a site that change size 400 times held 40 and 60 MB after, 29 and
+30 once closed (816 and 879 before pictures had their memory from the system itself). `froglight` was the one built from this tree;
+the table above was taken with an earlier build of it.
+
+Six sites of the internet were opened through the library on 2026-12-24, at 1000 by 700, scale 2, with another browser's name than the
+library's own and nobody signed in: example.com, Wikipedia (two articles), MDN, docs.python.org, BBC News and DuckDuckGo. Their first
+picture came after 0.8 to 2.9 s; what was wrong with them is in the limits above, or is mended since.
+**Not run:** a site with the browser's name the library gives; a proxy; the windows of the examples; Intel Macs; a Mac without Homebrew.
+
 ## In your own engine
 
 Nothing is assumed of the engine. The calls, in order:
 
 1. `lfe_abi_version`: the library is the header's.
 2. `lfe_view_create`: a size in CSS pixels, a scale, `LFE_VIEW_TRANSPARENT` for a page over a scene.
-3. `lfe_view_load_folder` (or `_file`, `_html`).
+3. `lfe_view_open`: a page's path, or an address. (`lfe_view_load_folder`, `_file`, `_html`: a page of HTML that is not bound by
+   names.)
 4. `lfe_view_pointer`, `_wheel`, `_key`, `_text`: the input, when it is the page's. `lfe_view_alpha_at` says whether the page
    has something under the pointer: where it answers 0, the click is the scene's.
 5. `lfe_view_update`: the page's turn, once a frame, always from the same thread. It costs microseconds when nothing changed.
@@ -236,7 +427,7 @@ cc -std=c11 -I native/lilyframe-embed/include own_engine.c -L bindings/lib -llil
 ### Threads and frames
 
 - A page that the application runs lives on the thread of its first `lfe_view_update`: another thread gets
-  `LFE_WRONG_THREAD`. Every other function takes any thread and returns at once.
+  `LFE_WRONG_THREAD`. Every other function takes any thread and returns at once; those that take a function back wait for its end.
 - A game whose frame must never wait takes `LFE_VIEW_THREADED`: the page runs at its own pace, and the last whole picture is
   given.
 - `wake` tells that something is there. Set a flag or post to your loop from it, nothing more: an update, a wait or a destroy
@@ -272,9 +463,10 @@ stays in Rust, as the engine it drives.
 
 ## Tests and measures
 
-`cargo test --release` in `native/lilyframe-embed` runs the tests of the drawing and of the glyphs, then two C programs:
-`tests/interface.c`, which uses the interface and misuses it, and the listing above. On 2026-12-23, on the Mac named below: 96
-tests, and 869 checks of the C interface with the release library, none failed.
+`cargo test --release` in `native/lilyframe-embed` runs the tests of the drawing, of the glyphs and of what a page of the web may do, then three C programs: `tests/interface.c`,
+which uses the interface and misuses it, `tests/web.c` where `bindings/web.sh` was run ([above](#what-was-measured-and-run)), and
+the listing above. On 2026-12-24, on the Mac named below: 201 tests, and some 3,600 checks of the C interface with the release library,
+none failed.
 
 The measures below are of 2026-12-23, on a Mac (Apple silicon, 16 GB, macOS 27) that other work kept partly busy (a load of 12 to
 17). The memory is what the system counts as the process's own: what it wrote, compressed and swapped pages included.

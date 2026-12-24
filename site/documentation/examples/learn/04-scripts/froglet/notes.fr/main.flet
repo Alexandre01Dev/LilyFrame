@@ -1,0 +1,22 @@
+include std.dom;
+include "index.html" as page;
+
+/// Combien de mots a un texte : un mot commence après un blanc.
+fun wordsIn(text: String): Int {
+    var words = 0;
+    var before = " ";
+    for (at in 0..text.length) {
+        const letter = text.substring(at, 1);
+        if (before.trim() == "" && letter.trim() != "") {
+            words += 1;
+        }
+        before = letter;
+    }
+    return words;
+}
+
+page.text.onInput(fun(e: Event) {
+    const words = wordsIn(page.text.value());
+    const unit = if (words < 2) "mot" else "mots";
+    page.count.setText("${words} ${unit}");
+});

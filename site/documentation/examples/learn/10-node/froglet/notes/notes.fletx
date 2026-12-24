@@ -1,0 +1,17 @@
+include std.dom;
+
+export fun App(): Node {
+    state said = "Waiting for Node…";
+    var text = "";
+
+    // What Node answers comes as a message of the window.
+    window.addEventListener("message", fun(e: Event) { said = e.data; });
+
+    return <main>
+        <h1>The fingerprint of a note</h1>
+        <textarea aria-label="Your note" placeholder="Write here"
+            onInput={fun(e: Event) { text = e.target.value; }}></textarea>
+        <button onClick={fun(e: Event) { send("node", text); }}>Ask Node</button>
+        <output>{said}</output>
+    </main>;
+}

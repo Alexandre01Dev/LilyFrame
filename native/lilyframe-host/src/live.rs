@@ -319,16 +319,24 @@ impl LiveStates {
         self.restyled(before, patched)
     }
 
-    /// The declarations the host's animations give an element (`node`, its node's place) now
-    /// (`CompiledPage::animate_declarations`).
-    pub fn animate_declarations(&mut self, node: usize, declarations: &[(String, String)]) -> Restyled {
+    /// The declarations the host's animations give elements now (`CompiledPage::animate_declarations`), and those their
+    /// transitions do, over all of their own.
+    pub fn animate_declarations(&mut self, moments: Vec<Moment>) -> Restyled {
         if self.resume().is_err() {
             return Restyled::Tree(TreeChange::default());
         }
-        let Some(&id) = self.at.nodes.get(node) else { return Restyled::Records(Vec::new()) };
+        let of = |m: Moment| Some(lilyframe_compiler::compiler::Moment { node: *self.at.nodes.get(m.node)?, animations: m.animations, transitions: m.transitions });
+        let moments: Vec<_> = moments.into_iter().filter_map(of).collect();
         let before = self.page.restructured();
-        let (_, patched) = self.page.animate_declarations(id, declarations);
+        let (_, patched) = self.page.animate_declarations(moments);
         self.restyled(before, patched)
+    }
+
+    /// What the page's changes gave the properties a transition moves by declarations
+    /// (`CompiledPage::take_changes`): by node (its place), the property, its value before and after.
+    pub fn take_changes(&mut self) -> Vec<(usize, String, String, String)> {
+        let taken = self.page.take_changes();
+        taken.into_iter().filter_map(|c| Some((self.at.place(c.node)?, c.property, c.before, c.after))).collect()
     }
 
     /// A script's keyframes compiled for an element (`node`, its node's place) as its `@keyframes` would be
@@ -1423,6 +1431,15 @@ pub fn splice_all<T>(items: &mut Vec<T>, splices: &[Splice], fresh: impl IntoIte
     }
     out.extend(old.map(|(_, x)| x));
     *items = out;
+}
+
+/// What the animations and the transitions of an element give it at a moment (`Page::animate_declarations`): its node, by
+/// its place, then each a property and its value, none for none any more.
+#[derive(Debug, Clone, Default)]
+pub struct Moment {
+    pub node: usize,
+    pub animations: Vec<(String, String)>,
+    pub transitions: Vec<(String, String)>,
 }
 
 /// What compiling scripts' changes into a page's tree, or a restyle that restructured it, did in the page's places

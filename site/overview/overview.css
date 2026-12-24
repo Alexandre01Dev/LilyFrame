@@ -1,0 +1,31 @@
+/* A page for the owner alone: every page of both sites, with a picture, and where it stands. */
+:root{--ground:#07161B;--ink:#EFF7F2;--soft:#A9C6C3;--line:#1B3A41;--pink:#F78BB6;--yellow:#FFCF5C}
+*{box-sizing:border-box}
+html{background:var(--ground);scroll-behavior:smooth}
+body{margin:0;padding:clamp(28px,6vw,72px) clamp(18px,5vw,64px) 80px;color:var(--ink);font:400 18px/1.5 "Fira Sans",sans-serif;-webkit-text-size-adjust:100%}
+header,main{max-width:1180px;margin:0 auto}
+h1{margin:0;text-wrap:balance;font-weight:500;font-size:clamp(30px,4.6vw,50px);line-height:1.08;letter-spacing:-.03em}
+header p{max-width:40em;text-wrap:pretty;margin:14px 0 0;color:var(--soft)}
+section{padding-top:clamp(44px,7vw,76px)}
+h2{margin:0 0 20px;font-weight:500;font-size:clamp(23px,2.6vw,30px);letter-spacing:-.02em}
+.pages{display:grid;grid-template-columns:repeat(6,1fr);gap:34px 24px;margin:0;padding:0;list-style:none}
+.pages li{grid-column:span 2;min-width:0}
+.pages li.large{grid-column:span 3}
+.shot{display:block;overflow:hidden;border-radius:10px;background:#0D242B;aspect-ratio:16/10}
+.shot img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 0;transition:transform .35s cubic-bezier(.2,.7,.2,1)}
+.shot:hover img{transform:scale(1.025)}
+a{color:inherit}
+a:focus-visible{outline:3px solid var(--yellow);outline-offset:3px;border-radius:10px}
+h3{margin:14px 0 0;font-weight:500;font-size:20px;line-height:1.25;letter-spacing:-.01em}
+h3 a{text-decoration:none}h3 a:hover{color:var(--pink)}
+.what{margin:4px 0 0;color:var(--soft);font-size:16.5px}
+.more{display:flex;flex-wrap:wrap;gap:4px 18px;margin:7px 0 0;font-size:16.5px}
+.more a{color:var(--pink);text-underline-offset:3px;text-decoration-thickness:1px;padding:5px 0}
+.now{display:grid;grid-template-columns:repeat(2,1fr);gap:0 48px;margin:0;padding:0;list-style:none}
+.now li{padding:16px 0;border-top:1px solid var(--line)}
+.now b{display:block;font-weight:500}
+.now span{color:var(--soft);font-size:16.5px}
+.gone{opacity:.45;pointer-events:none}
+@media(max-width:900px){.pages li,.pages li.large{grid-column:span 3}}
+@media(max-width:600px){.pages{grid-template-columns:1fr}.pages li,.pages li.large{grid-column:auto}.now{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.shot img{transition:none}.shot:hover img{transform:none}}

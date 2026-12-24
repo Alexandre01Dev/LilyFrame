@@ -7,18 +7,18 @@ export const strings = {
     title: 'Your AI assistant already knows how to write this.', ai: 'AI', quotes: ['“', '”'],
     why: 'LilyFrame’s pages are HTML and CSS, and it knows both. Froglet is new to it, so the compiler guides it. Pick a request.',
     asks: {
-      timer: ['A timer for Saturday’s pizza.', 'Eight minutes, and it says when the cheese goes on. I want to read it from the sofa.'],
-      table: ['Saturday’s table.', 'Who sits where, who brings what, and the seat that is left.'],
+      timer: ['A timer for my lily pad delivery.', 'Eight minutes, and it says where the pad is. I want to read it from across the pond.'],
+      table: ['One pad for five.', 'Who sits where, and one more slice when somebody sits down.'],
       snake: ['A Snake.'],
     },
-    group: 'Requests', window: 'The application', making: 'The making, line by line', chapters: { page: 'Page', style: 'Style', logic: 'Logic', name: 'Wrong name', look: 'Visible fault', tests: 'Tests' },
+    you: 'You', group: 'Requests', window: 'The application', making: 'The making, line by line', chapters: { page: 'Page', style: 'Style', logic: 'Logic', name: 'Wrong name', look: 'Visible fault', tests: 'Tests' },
     rails: {
       near: 'A name that does not exist is refused, and the nearest one is given.', known: 'A name that does not exist is refused, and the ones that do are given.',
       picture: 'It can look at the page it made.', inspector: 'It can use your inspector, on your computer only, and you see what it selects.',
       tests: 'Its tests open the page and press the buttons, as you would.',
     },
-    faults: { timer: ['On a phone, the digits run off the screen.', 'Now they fit.'], table: ['What each one brings is too pale to read.', 'Now it can be read.'], snake: ['A black shape is stuck to the snake.', 'Now there is only the snake.'] },
-    yours: { timer: 'Your turn. Press 3:00: the cheese goes on.', table: 'Your turn. One chair is free: write your name.', snake: 'Your turn. Touch the game, then steer with the arrows or a finger.' },
+    faults: { timer: ['On a phone, the digits run off the screen.', 'Now they fit.'], table: ['The names are too pale to read.', 'Now they can be read.'], snake: ['A black shape is stuck to the snake.', 'Now there is only the snake.'] },
+    yours: { timer: 'Your turn. Press 3:00: it gets cut in five.', table: 'Your turn. One seat is free: write your name, and the pad is cut again.', snake: 'Your turn. Touch the game, then steer with the arrows or a finger.' },
     lines: 'lines', line: 'line', of: 'of', passed: 'tests passed', pause: 'Pause', play: 'Go on', skip: 'Try it now', again: 'Watch again', before: 'before', after: 'after',
     note: 'These three applications were written beforehand by an AI assistant, and your browser plays them back here. The tools’ answers are their own words, from runs of 24 December 2026. The mistakes were put in on purpose.',
   },
@@ -26,18 +26,18 @@ export const strings = {
     title: 'Votre assistant IA sait déjà écrire ça.', ai: 'IA', quotes: ['« ', ' »'],
     why: 'Les pages de LilyFrame sont en HTML et en CSS, qu’il connaît. Froglet est nouveau pour lui : le compilateur le guide. Choisissez une demande.',
     asks: {
-      timer: ['Un minuteur pour la pizza de samedi.', 'Huit minutes, et il dit quand mettre le fromage. Il doit se lire depuis le canapé.'],
-      table: ['La table de samedi.', 'Qui est assis où, qui apporte quoi, et la place qui reste.'],
+      timer: ['Un minuteur pour ma livraison de nénuphar.', 'Huit minutes, et il dit où elle en est. Il doit se lire depuis l’autre bout de l’étang.'],
+      table: ['Un nénuphar pour cinq.', 'Qui est assis où, et une part de plus quand quelqu’un s’assied.'],
       snake: ['Un Snake.'],
     },
-    group: 'Demandes', window: 'L’application', making: 'La fabrication, ligne par ligne', chapters: { page: 'Page', style: 'Style', logic: 'Logique', name: 'Nom faux', look: 'Défaut visible', tests: 'Tests' },
+    you: 'Vous', group: 'Demandes', window: 'L’application', making: 'La fabrication, ligne par ligne', chapters: { page: 'Page', style: 'Style', logic: 'Logique', name: 'Nom faux', look: 'Défaut visible', tests: 'Tests' },
     rails: {
       near: 'Un nom qui n’existe pas est refusé, et le plus proche est proposé.', known: 'Un nom qui n’existe pas est refusé, et ceux qui existent sont donnés.',
       picture: 'Il peut regarder la page qu’il a faite.', inspector: 'Il peut se servir de votre inspecteur, sur votre machine seulement, et vous voyez ce qu’il sélectionne.',
       tests: 'Ses tests ouvrent la page et appuient sur les boutons, comme vous le feriez.',
     },
-    faults: { timer: ['Sur un téléphone, les chiffres sortent de l’écran.', 'Maintenant, ils y tiennent.'], table: ['Ce que chacun apporte est écrit trop pâle.', 'Maintenant, ça se lit.'], snake: ['Une tache noire colle au serpent.', 'Maintenant, il n’y a plus que le serpent.'] },
-    yours: { timer: 'À vous. Appuyez sur 3:00 : on met le fromage.', table: 'À vous. Il reste une chaise : écrivez votre nom.', snake: 'À vous. Touchez le jeu, puis dirigez avec les flèches ou le doigt.' },
+    faults: { timer: ['Sur un téléphone, les chiffres sortent de l’écran.', 'Maintenant, ils y tiennent.'], table: ['Les noms sont écrits trop pâles.', 'Maintenant, ils se lisent.'], snake: ['Une tache noire colle au serpent.', 'Maintenant, il n’y a plus que le serpent.'] },
+    yours: { timer: 'À vous. Appuyez sur 3:00 : on le coupe en cinq.', table: 'À vous. Il reste une place : écrivez votre nom, et on recoupe le nénuphar.', snake: 'À vous. Touchez le jeu, puis dirigez avec les flèches ou le doigt.' },
     lines: 'lignes', line: 'ligne', of: 'sur', passed: 'tests réussis', pause: 'Pause', play: 'Reprendre', skip: 'L’essayer', again: 'Revoir', before: 'avant', after: 'après',
     note: 'Ces trois applications ont été écrites à l’avance par un assistant IA, et votre navigateur les rejoue ici. Les réponses des outils sont leurs propres mots, relevés le 24 décembre 2026. Les fautes ont été mises exprès.',
   },
@@ -66,14 +66,14 @@ const NAME = { command: 750, refused: 1300, help: 2300, mend: 4000, mended: 4700
 const SEEN = { first: 700, fault: 1200, line: 2200, mend: 2900, mended: 3700, second: 4000 }    // a picture; its fault; the line corrected; a second picture
 const RAIL = { timer: 'near', table: 'known', snake: 'near' }, FOUND = { timer: '#time', table: '.table', snake: '.snake' }
 const LOOK = {
-  timer: { narrow: true, mark: '#time', words: 'picture', shape: 'tall', ratio: '390/600' }, table: { mark: 'li:nth-child(3) .card', words: 'inspector', shape: 'inspector', said: ['1.69 : 1', '6.24 : 1'] },
+  timer: { narrow: true, mark: '#time', words: 'picture', shape: 'tall', ratio: '390/600' }, table: { mark: 'li:nth-child(4) .card', words: 'inspector', shape: 'inspector', said: ['1.69 : 1', '12.38 : 1'] },
   snake: { mark: '.snake', words: 'picture', shape: 'wide', ratio: '700/500' },
 }
-const LIGHT = { timer: { ready: '#DFE8EA', sauce: '#D9341F', cheese: '#FFC81E', basil: '#5CC582', ten: '#5CC582', table: '#D9341F' }, table: '#2C7A64', snake: '#FFC58F' }
+const LIGHT = { timer: { ready: '#DFE8EA', picked: '#F78BB6', cut: '#FFC81E', sent: '#5CC582', ten: '#5CC582', here: '#F78BB6' }, table: '#2C7A64', snake: '#FFC58F' }
 // each test: how long it lasts, what it does. `fast` is the page's own clock: the timer's last test runs quicker, as it does in the tool; the snake goes a little slower than for a player, so that one has the time to read
 const ACTS = {
   timer: [[600, a => a.at('#time')], [1300, a => a.press('#start')], [1300, a => a.press('#three')], [1300, a => a.press('#one')], [2000, a => { a.fast(8); a.press('#ten') }]],
-  table: [[600, a => a.at('#left')], [1300, a => a.type('#name', 'Ada', '#go')], [1000, a => a.at('#left')], [900, a => a.press('#go')], [800, a => a.press('#go')]],
+  table: [[600, a => a.at('#left')], [1300, a => a.type('#name', a.you, '#go')], [1000, a => a.at('#left')], [900, a => a.press('#go')], [800, a => a.press('#go')]],
   snake: [[600, a => a.at('#say')], [550, a => { a.fast(.7); a.key('ArrowRight') }], [450, a => a.at('#apple')], [450, a => a.key('ArrowLeft')], [1900, a => a.key('ArrowDown')]],
 }, HINT = { timer: '#three', table: '#name', snake: '.snake' }
 const starts = app => { let at = 350; return ACTS[app].map(([ms]) => (at += ms) - ms) }
@@ -151,7 +151,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
       ready = new Promise(ok => { real.onload = () => { if (mine !== run) return; doc = real.contentDocument; own = timers(real.contentWindow, given ? () => performance.now() : () => past, arm, given); ok() }; show(real, f.at('index.html')) })
     }
     const hand = {
-      at: s => point(s), fast: n => { speed = n }, key(k) { point('#head'); doc.dispatchEvent(new real.contentWindow.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })) },
+      you: t.you, at: s => point(s), fast: n => { speed = n }, key(k) { point('#head'); doc.dispatchEvent(new real.contentWindow.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })) },
       press(s) { const e = doc.querySelector(s); point(e); mark.classList.remove('press'); if (!rush) { void mark.offsetWidth; mark.classList.add('press') } e.click() },
       type(s, text, then) {
         const e = doc.querySelector(s), win = real.contentWindow, write = n => { e.value = text.slice(0, n); e.dispatchEvent(new win.Event('input', { bubbles: true })) }; point(e)
@@ -279,7 +279,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
   function tick(time) {
     frame = 0; const gone = time - (last || time), dt = Math.min(50, gone); last = time
     if (playing && story) { now = Math.min(story.length, now + dt); draw(); if (now >= story.length) finish() }
-    follow(gone); if (hint && time > hint) { hint = 0; point(null) } if (busy() || (awake() && time < settle)) frame = requestAnimationFrame(tick); else last = 0
+    follow(gone); if (hint && time > hint) { hint = 0; point(null) } if (busy() || (awake() && time < settle)) frame ||= requestAnimationFrame(tick); else if (!frame) last = 0 // point() may have asked for the next picture already: asked twice, they double at every picture
   }
   const awake = () => seen && !held && !document.hidden, busy = () => awake() && playing, wake = () => { if (!frame && awake()) frame = requestAnimationFrame(tick) }
   /** Once the application is the visitor's, its own clock is the real one: it wakes for its next beat only, and only while it is seen. */

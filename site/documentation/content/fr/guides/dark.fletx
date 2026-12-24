@@ -1,0 +1,53 @@
+// from: 9b790f2a
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Pair, Shot, InFroglet, InHtml, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Donnez à chaque couleur ses deux valeurs, une pour le jour et une pour la nuit. La page suit alors l’ordinateur, et une propriété laisse la personne décider.</Lead>
+        <Example id="guides/dark"/>
+        <Pair>
+            <Shot src="examples/guides/dark/output/froglet.fr.png" alt="La page le jour : vert pâle, texte foncé"/>
+            <Shot src="examples/guides/dark/output/froglet.dark.fr.png" alt="La même page la nuit : vert foncé, texte pâle, et la liste des choix est sombre aussi"/>
+        </Pair>
+
+        <h2>Suivre le système</h2>
+        <p>Deux choses dans le style suffisent :</p>
+        <ul>
+            <li><code>color-scheme: light dark</code> dit que la page connaît les deux. Les champs, les listes et les barres de défilement changent avec.</li>
+            <li><code>light-dark(#ffffff, #172b23)</code> donne une couleur deux fois : le jour, puis la nuit.</li>
+        </ul>
+        <p>Quand l’ordinateur change le soir, la fenêtre change aussi, sans redémarrer.</p>
+
+        <h2>Laisser choisir</h2>
+        <p>
+            Un choix ne demande pas une deuxième série de couleurs. Il dit seulement quelle moitié compte :
+        </p>
+        <Excerpt id="guides/dark" file="notes.css" lines="14-15"/>
+        <InFroglet><p>
+            Dans l’écran, <code>state look</code> tient le mot, et <code>{"data-look={look}"}</code> le met sur la page. Pour le retrouver demain, gardez-le
+            comme dans la <Xref page="learn/08-keep">leçon 8</Xref>.
+        </p></InFroglet>
+        <InHtml><p>
+            Le script écrit le mot dans <code>data-look</code>. Pour le retrouver demain, gardez-le comme dans la <Xref page="learn/08-keep">leçon 8</Xref>.
+        </p></InHtml>
+        <Care>
+            <code>@media (prefers-color-scheme: dark)</code> marche aussi, mais n’écoute que le système : le choix de la personne n’y change rien.
+            Avec <code>light-dark()</code>, les deux sont d’accord.
+        </Care>
+
+        <h2>En MOSS</h2>
+        <p>
+            MOSS, le langage de style de Froglet, nomme les couleurs une fois, avec une deuxième liste pour la nuit. Le reste de la feuille ne se sert que
+            des noms :
+        </p>
+        <Excerpt id="learn/13-froglet" file="tasks.moss" lines="1-2"/>
+
+        <h2>Voir les deux sans changer votre ordinateur</h2>
+        <InFroglet><Run command={"froglight --site out --color-scheme light\nfroglight --site out --color-scheme dark"}/></InFroglet>
+        <InHtml><Run command={"froglight --site notes --color-scheme light\nfroglight --site notes --color-scheme dark"}/></InHtml>
+        <p>
+            Cherchez ce qui reste : un dessin noir sur un fond sombre, une ombre que plus personne ne voit, un gris qui n’était lisible que le jour.
+        </p>
+    </Page>;
+}

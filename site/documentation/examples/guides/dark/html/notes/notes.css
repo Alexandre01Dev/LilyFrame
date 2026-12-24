@@ -1,0 +1,24 @@
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }
+main {
+  color-scheme: light dark;
+  display: grid;
+  gap: 14px;
+  justify-items: start;
+  align-content: start;
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: 24px;
+  background: light-dark(#dff3e4, #0f2019);
+  color: light-dark(#1b2130, #e3efe8);
+}
+main[data-look="light"] { color-scheme: light; }
+main[data-look="dark"] { color-scheme: dark; }
+h1 { margin: 0; font-size: 20px; }
+p { margin: 0; }
+.card {
+  padding: 14px 16px;
+  border: 1px solid light-dark(#b9d3c2, #2f4a3e);
+  border-radius: 8px;
+  background: light-dark(#ffffff, #172b23);
+}
+select { padding: 4px 8px; font: inherit; }

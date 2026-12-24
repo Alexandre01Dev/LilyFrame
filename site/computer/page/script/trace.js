@@ -1,7 +1,7 @@
 // What a script does to its page, told as it does it, with the line that does it. The script is not touched: the page's own functions
 // are wrapped before it runs, and each call reads its line in the stack. The same for a frame's window and for the engine's worker.
 /** A line of the script in a stack: by the name it was given, or as Firefox calls a script put in a page or read by eval. */
-export const LINE = /(?:pizza\.js|> (?:injectedScript|eval)):(\d+)/
+export const LINE = /(?:order\.js|> (?:injectedScript|eval)):(\d+)/
 const CHANGES = 'setAttribute removeAttribute toggleAttribute append prepend before after remove replaceWith replaceChildren insertAdjacentHTML insertAdjacentElement insertAdjacentText innerHTML outerHTML className id animate textContent nodeValue appendChild insertBefore removeChild replaceChild innerText hidden title disabled'
 
 /** `tell({ line, what, element, type })` at each call; `what`: 'listen', 'change' or 'outside' (the network, the storage). Answers

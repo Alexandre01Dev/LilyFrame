@@ -163,7 +163,7 @@ fn css_events_of_a_frame_reach_their_elements_when_a_handler_changes_the_page() 
         on_first_event: Some(format!(r#"[{{"o":"remove","p":{u},"i":{a}}},{{"o":"remove","p":{u},"i":{b}}}]"#)),
     };
     let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
-    let event = |target: usize| lilyframe_host::motion::CssEvent { target, kind: "transitionend", name: "opacity".into(), elapsed: 0.2 };
+    let event = |target: usize| lilyframe_host::motion::CssEvent::of(target, "transitionend", "opacity", 0.2);
     // Two transitions ending in the same frame; the first one's handler takes #a and #b out, which moves gamma's node.
     scripts.css_events(&mut world, &mut opened.view, &[event(alpha), event(gamma)]);
     assert_eq!(scripts.structures_in_place, 1, "the handler's removals compiled in place");
@@ -190,7 +190,7 @@ fn an_event_of_a_generated_box_says_which() {
     let boxes = [node("::before"), node("::after"), node("::before") - 1];
     let mut world = EventWorld { batches: vec!["[]".into()], events: Vec::new(), on_first_event: None };
     let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
-    let events = boxes.map(|target| lilyframe_host::motion::CssEvent { target, kind: "animationend", name: "spin".into(), elapsed: 0.2 });
+    let events = boxes.map(|target| lilyframe_host::motion::CssEvent::of(target, "animationend", "spin", 0.2));
     scripts.css_events(&mut world, &mut opened.view, &events);
     let told: Vec<(i64, String)> = world
         .events

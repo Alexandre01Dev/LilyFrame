@@ -1,0 +1,25 @@
+test("[[It waits at eight minutes|Il attend à huit minutes]]") {
+    expect(page.locator("#time")).toHaveText("8:00");
+    expect(page.locator("#what")).toHaveText("[[One lily pad|Un nénuphar]]");
+}
+
+test("[[Order: it is picked|Commander : on le cueille]]") {
+    page.getByRole("button", { name: "[[Order|Commander]]" }).click();
+    expect(page.locator("#what")).toHaveText("[[Picking it|On le cueille]]");
+}
+
+test("[[At three minutes, it is cut|À trois minutes, on le coupe]]") {
+    page.getByRole("button", { name: "3:00" }).click();
+    expect(page.locator("#what")).toHaveText("[[Cutting it in five|On le coupe en cinq]]");
+}
+
+test("[[At one minute, it is on its way|À une minute, il est en route]]") {
+    page.getByRole("button", { name: "1:00" }).click();
+    expect(page.locator("#what")).toHaveText("[[On its way|Il est en route]]");
+}
+
+test("[[At zero, it is here|À zéro, il est là]]") {
+    page.getByRole("button", { name: "0:10" }).click();
+    page.waitForTimeout(11000);
+    expect(page.locator("#what")).toHaveText("[[It’s here!|Il est là !]]");
+}

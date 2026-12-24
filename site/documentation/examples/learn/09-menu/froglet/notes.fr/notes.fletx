@@ -1,0 +1,76 @@
+include std.dom;
+include files as files;
+include "notes.css" as css;
+
+record Note { name: String, text: String }
+
+export fun App(): Node {
+    state names: List<String> = files.names();
+    state note = Note(name: "note.txt", text: files.draft());
+    state menu = false;
+    var written = note;  // La note telle qu’elle est tapée.
+    var timer = 0;
+
+    /// Garde le texte quand rien n’a été tapé depuis une demi-seconde.
+    fun typed(now: Note): Void {
+        written = now;
+        clearTimeout(timer);
+        timer = setTimeout(fun() { files.keep(written.text); }, 500);
+    }
+
+    fun show(next: Note): Void {
+        note = next;
+        written = next;
+        menu = false;
+    }
+
+    fun fresh(): Void {
+        show(Note(name: "note-" + str(names.length + 1) + ".txt", text: ""));
+    }
+
+    fun save(): Void {
+        files.write(written.name, written.text);
+        names = files.names();
+        menu = false;
+    }
+
+    const key = if (document.documentElement.getAttribute("data-platform") == "macos") "⌘" else "Ctrl";
+    window.addEventListener("keydown", fun(e: Event) {
+        if (!e.metaKey && !e.ctrlKey) { return; }
+        if (e.key == "n") { e.preventDefault(); fresh(); }
+        if (e.key == "s") { e.preventDefault(); save(); }
+    });
+
+    return <div>
+        <header class={css.bar}>
+            <h1>Carnet</h1>
+            <button aria-expanded={menu} onClick={fun(e: Event) { menu = !menu; }}>Note</button>
+            {if (menu) <div class={css.menu}>
+                <button onClick={fun(e: Event) { fresh(); }}>Nouvelle <kbd>{key} N</kbd></button>
+                <button onClick={fun(e: Event) { save(); }}>Enregistrer <kbd>{key} S</kbd></button>
+            </div>}
+        </header>
+        <main class={css.notes}>
+            <div class={css.sheet}>
+                {Editor(note, typed)}
+                <aside>
+                    <h2>Vos notes</h2>
+                    {for (name in names) key(name)
+                        <button onClick={fun(e: Event) { show(Note(name: name, text: files.read(name))); }}>{name}</button>}
+                </aside>
+            </div>
+        </main>
+    </div>;
+}
+
+/// La note dans ses champs.
+fun Editor(note: Note, onWrite: fun(Note): Void): Node {
+    var name = note.name;
+    var text = note.text;
+    return <section>
+        <input class={css.name} aria-label="Nom" value={name}
+            onInput={fun(e: Event) { name = e.target.value; onWrite(Note(name: name, text: text)); }}/>
+        <textarea class={css.text} aria-label="Votre note"
+            onInput={fun(e: Event) { text = e.target.value; onWrite(Note(name: name, text: text)); }}>{text}</textarea>
+    </section>;
+}

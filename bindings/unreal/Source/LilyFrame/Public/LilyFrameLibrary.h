@@ -15,6 +15,9 @@ namespace LilyFrame
 	 */
 	LILYFRAME_API void SetFrogFile(const FString& File);
 
+	/** The folder of the program that shows pages of the web. Before the first page. Without it, `web` beside the native library. */
+	LILYFRAME_API void SetPageHostFolder(const FString& Folder);
+
 	/**
 	 * The native library, loaded the first time it is asked for: from SetLibraryFile's path, $LILYFRAME_EMBED, the plugin's
 	 * Binaries/ThirdParty/LilyFrame, or ../lib beside the plugin. Null when none has it, and OutError tells what was tried.

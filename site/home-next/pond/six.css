@@ -1,0 +1,3 @@
+/* The six applications of the pond. One frank colour each, one thing to see. .small in the row, .device on the screen of its device. */
+.six{font-family:Fira,sans-serif;user-select:none;-webkit-user-select:none;overflow:hidden}.six ol{margin:0;padding:0;list-style:none}.six :is(b,strong,h2,dt){font-weight:500}.six :is(em,i){font-style:normal}.six u{text-decoration:none}.six :is(p,dl,dd,h2){margin:0}.six svg{display:block}.six .face{width:100%;height:100%}
+.six :focus-visible{outline:3px solid #fff;outline-offset:2px}.six .nour{background:#5B49E6}.six .basile{background:#0FAF9F}.six .ines{background:#FFC42B}.six .you{background:#FF5C50}

@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>perf, alone</title><body style="background:#07161B;color:#fff;margin:0"><div id="a" style="height:120vh"></div><div id="b" style="height:120vh"></div>
+<script type="module">
+import { perf } from './perf.js'
+window.log = []; perf.on(l => log.push(l + ': ' + perf.why)); window.perf = perf
+for (const id of ['a', 'b']) { let n = 0; window[id + 'Scene'] = perf.scene(document.getElementById(id), { load() { log.push(id + ' made') }, draw(past) { n++; window[id + 'n'] = n; return 'idle' }, free() { log.push(id + ' freed') } }) }
+</script>

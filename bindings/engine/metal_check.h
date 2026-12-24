@@ -3,6 +3,8 @@
  * are NSEvents given to the stage's own methods, frames are made by drawIn:page:. Included by metal.mm. In the environment,
  * NO_FROG=1: the page in Froglet is not checked, only the input of menu.html.
  */
+#include "../c/check_site.h"
+
 static int failures;
 
 @implementation Stage (Check)
@@ -299,6 +301,49 @@ static int failures;
     [self expect:_picture.number > before that:@"the wheel scrolls the page"];
 }
 
+/* A page of the web in the hud's place, as --page opens one: this program's own server has it. Then a page of the program's in
+ * the same view. */
+- (void)checkSite:(NSString *)pages capture:(NSString *)capture {
+    NSString *address = @(site_open());
+    lfe_machine machine = {};
+    machine.size = sizeof machine;
+    LFE(machine_info(&machine));
+    if (![self openPage:address in:pages]) {
+        char why[1024];
+        lfe.last_error(why, sizeof why, nullptr);
+        [self expect:!machine.web that:@"only a library without pages of the web refuses one"];
+        printf("        a page of the web: not checked, %s\n", why);
+        [self end];
+        return;
+    }
+    [self screenOf:NSMakeSize(960, 600) scale:1];
+    [self expect:lfe.view_wait(_page, LFE_WAIT_LOADED, 60000) == LFE_OK && machine.web that:@"a page of the web is there"];
+    [self settle];
+    [self expect:[self.window.title isEqual:[@"http" stringByAppendingString:[address substringFromIndex:4]]]
+            that:@"the window has its address"];
+    [self expect:[self colourAtX:300 y:300 is:0xc80000] that:@"its colour"];
+    const std::vector<uint8_t> frame = [self checkDrawing];
+    if (capture) {
+        NSString *file = [capture.stringByDeletingPathExtension stringByAppendingString:@"-site.png"];
+        [self expect:[self save:frame to:file] that:file];
+    }
+    [self clickX:300 y:300];
+    [self expect:[self colourAtX:300 y:300 is:0x00c800] that:@"it answers a click"];
+    for (int i = 0; i < 1000 && !site_was_asked("/clicked"); i++) usleep(10000);
+    [self expect:site_was_asked("/clicked") && !site_was_asked("/given") that:@"nothing of the program's is there for it"];
+
+    int64_t volume = 0;
+    LFE(view_open(_page, [pages stringByAppendingPathComponent:@"menu.html"].fileSystemRepresentation));
+    [self settle];
+    LFE(view_get_int(_page, "volume", &volume));
+    [self expect:volume == 50 && ![self colourAtX:300 y:300 is:0x00c800] that:@"a page of the program's after it"];
+    [self expect:[self.window.title isEqual:TITLE] that:@"and the window has its own title again"];
+    LFE(view_open(_page, "http://127.0.0.1:1/"));
+    [self expect:lfe.view_wait(_page, LFE_WAIT_LOADED, 60000) == LFE_LOAD_FAILED that:@"an address that cannot be shown is told"];
+    [self listen];
+    [self end];
+}
+
 - (int)check:(NSString *)pages capture:(NSString *)capture {
     [self screenOf:NSMakeSize(960, 600) scale:1];
     if (getenv("NO_FROG")) printf("        hud.fletx: not checked, no frog here ($LILYFRAME_FROG, or on the PATH)\n");
@@ -313,6 +358,7 @@ static int failures;
     [self expect:lfe.view_destroy(gone) == LFE_INVALID_VIEW that:@"to destroy a view again is an error"];
     [self expect:lfe.view_focus(gone, 1) == LFE_INVALID_VIEW that:@"and so is any call after"];
     [self drawn:YES];
+    [self checkSite:pages capture:capture];
     printf("%d failed\n", failures);
     return failures != 0;
 }

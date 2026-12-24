@@ -185,6 +185,9 @@ Everything else goes through the structures of function pointers these return an
      `onActiveChange`. `execute_java_script`'s code is run by the preload too. What is sent before the page is
      linked waits for it (before a browser has a FrogLight, for its first, 64 messages at most).
 
+The app is not told of a page that failed (`CefRequestHandler::OnRenderProcessTerminated`): its FrogLight goes on, showing
+that the page has stopped working ([froglight](froglight.md#a-page-that-fails)), until the app loads another.
+
 ## OBS against it
 
 Checked on 12 December 2026 with a portable copy of OBS 31.1.2 (`H:\lf-build\obs-unbound`, `portable_mode.txt`; the

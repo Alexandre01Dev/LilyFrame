@@ -1,0 +1,52 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Code, Shot, InFroglet, InHtml, Yet, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Write one page. Let it count its columns by itself, give fingers more room than a mouse, and check it in the size of a phone, on your computer.</Lead>
+        <Example id="guides/every-screen"/>
+
+        <h2>See it as on a phone</h2>
+        <InFroglet><Run command="froglight --site out --device mobile --size 390x480"/></InFroglet>
+        <InHtml><Run command="froglight --site pond --device mobile --size 390x480"/></InHtml>
+        <Shot src="examples/guides/every-screen/output/phone.png" alt="In a window 390 pixels wide: one lily pad a line, larger buttons, and the bar at the bottom says: Yours: In the shade"/>
+        <p>
+            <code>--device mobile</code> tells the page that it is held in the hand, and <code>--size</code> gives it the screen. Both are needed: one
+            does not go with the other. <code>--device tablet</code> exists too.
+        </p>
+
+        <h2>Three habits</h2>
+        <p><strong>Columns that count themselves.</strong> No list of screen sizes to keep up to date:</p>
+        <Excerpt id="guides/every-screen" file="pond.css" lines="9-15" mark="11"/>
+        <p>Each lily pad asks for 210 pixels. As many as fit stand on a line: four, three, or one.</p>
+        <p><strong>More room for a finger.</strong> The question to ask is what points, not how wide the screen is:</p>
+        <Excerpt id="guides/every-screen" file="pond.css" lines="33-36"/>
+        <p>
+            A finger does not hover either: what only appears under the mouse, with <code>:hover</code>, does not exist for it.
+        </p>
+        <p>
+            <strong>The edges of the screen.</strong> A phone has a round corner, a camera, a bar at the bottom. With <code>viewport-fit=cover</code> in
+            the page, <code>env(safe-area-inset-bottom)</code> gives the height to leave free. On a computer it is 0, and the same line serves for both.
+        </p>
+
+        <h2>When one device really differs</h2>
+        <p>LilyFrame writes two words on the page before anything is drawn, and your style can read them:</p>
+        <Code file="pond.css" text={"[data-form-factor=\"mobile\"] h1 { text-align: center; }\n[data-platform=\"macos\"] .keys { display: none; }"}/>
+        <p>
+            <code>data-form-factor</code> is <code>desktop</code>, <code>tablet</code> or <code>mobile</code>. <code>data-platform</code> is the name of the
+            system, or <code>web</code>. Keep them for what a width cannot say.
+        </p>
+
+        <h2>A page that is too big to change</h2>
+        <p>
+            Some pages will never fit: a large table, a drawing board. Give them the width of a computer, and the phone shows the whole, smaller, to be
+            magnified with two fingers:
+        </p>
+        <Code file="index.html" text={"<meta name=\"viewport\" content=\"width=1000\">"}/>
+
+        <h2>On a real phone</h2>
+        <p>
+            <Yet/> The same folder will open on iPhone, iPad and Android, without a second version of the page. What you check here is what it will have to do there.
+        </p>
+    </Page>;
+}

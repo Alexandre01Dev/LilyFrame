@@ -14,7 +14,7 @@ const WORDS = {
     state: ['still missing', 'home'], quote: (words) => `“${words}”`,
     call: (name) => `Call ${name}`, find: { nour: 'Find her lamp', basile: 'Find his lamp', ines: 'Find her lamp', theo: 'Find his lamp', mint: 'Find her lamp' },
     until: 'Under water in', under: 'Under water', dry: 'The water can rise now',
-    word: { none: 'Light a lamp, and one of them comes home.', nour: 'Nour is back. I kept her some pizza.', basile: 'Basile is back. He wants to play us something.', ines: 'Inès is back. Oranges for everyone, all week.', theo: 'Théo is back. His lily pad went on without him.', mint: 'Mint is back. She has all my towels.', all: 'They are all here. I am going to bed.', high: 'The water is very high. Stay on the boards.' },
+    word: { none: 'Light a lamp, and one of them comes home.', nour: 'Nour is back. I kept her a slice of lily pad.', basile: 'Basile is back. He wants to play us something.', ines: 'Inès is back. Oranges for everyone, all week.', theo: 'Théo is back. His lily pad went on without him.', mint: 'Mint is back. She has all my towels.', all: 'They are all here. I am going to bed.', high: 'The water is very high. Stay on the boards.' },
   },
   fr: {
     title: 'Le marais', map: 'Carte du marais. Faites-la glisser pour la tourner.',
@@ -24,7 +24,7 @@ const WORDS = {
     state: ['toujours dehors', 'au chaud'], quote: (words) => `« ${words} »`,
     call: (name) => `Appeler ${name}`, find: { nour: 'Voir sa lampe', basile: 'Voir sa lampe', ines: 'Voir sa lampe', theo: 'Voir sa lampe', mint: 'Voir sa lampe' },
     until: 'Inondé dans', under: 'Inondé', dry: 'L’eau peut monter',
-    word: { none: 'Allumez une lampe, et l’un d’eux rentrera.', nour: 'Nour est rentrée. Je lui ai gardé de la pizza.', basile: 'Basile est rentré. Il veut nous jouer un morceau.', ines: 'Inès est rentrée. Des oranges pour tous.', theo: 'Théo est rentré. Son nénuphar, non.', mint: 'Mint est rentrée. Elle a toutes mes serviettes.', all: 'Ils sont tous là. Je vais me coucher.', high: 'L’eau est très haute. Restez sur les planches.' },
+    word: { none: 'Allumez une lampe, et l’un d’eux rentrera.', nour: 'Nour est rentrée. Je lui ai gardé une part de nénuphar.', basile: 'Basile est rentré. Il veut nous jouer un morceau.', ines: 'Inès est rentrée. Des oranges pour tous.', theo: 'Théo est rentré. Son nénuphar, non.', mint: 'Mint est rentrée. Elle a toutes mes serviettes.', all: 'Ils sont tous là. Je vais me coucher.', high: 'L’eau est très haute. Restez sur les planches.' },
   },
 }[lang];
 

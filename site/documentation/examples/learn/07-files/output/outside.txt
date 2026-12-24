@@ -1,0 +1,1 @@
+console.error: FLET3006: 'saved/../elsewhere.txt' is outside the folders granted to write (notes/saved); add 'capability fs "<folder>"' to project.pad.

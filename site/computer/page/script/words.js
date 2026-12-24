@@ -1,30 +1,30 @@
 // The words of "Your JavaScript, as it is", and the script one reads there: the same lines in both languages, but for what they say.
-const lines = (ready) => `const pizza = document.querySelector('.pizza')
-const bowls = document.querySelectorAll('.bowl')
-const oven = document.querySelector('.oven')
+const lines = (ready) => `const pad = document.querySelector('.pad')
+const picks = document.querySelectorAll('.pick')
+const order = document.querySelector('.order')
 
-for (const bowl of bowls) {
-  bowl.addEventListener('click', () => {
-    bowl.classList.toggle('empty')
-    pizza.classList.toggle(bowl.value)
+for (const pick of picks) {
+  pick.addEventListener('click', () => {
+    pick.classList.toggle('chosen')
+    pad.classList.toggle(pick.value)
   })
 }
 
-oven.addEventListener('click', async () => {
-  const answer = await fetch('oven.json')
+order.addEventListener('click', async () => {
+  const answer = await fetch('pond.json')
   const { minutes } = await answer.json()
-  pizza.classList.add('baked')
-  oven.textContent = \`${ready}\`
+  pad.classList.add('delivered')
+  order.textContent = \`${ready}\`
 })`
 
 export const strings = {
   en: {
     title: 'Your JavaScript, as it is.',
     lead: 'Your site or your application already has its scripts. Unbound runs them with V8 and connects them to LilyFrame, which draws the page.',
-    press: 'Press a topping.', change: 'Change a line.',
-    code: lines('Ready in ${minutes} min'),
-    editor: 'The script pizza.js. You can change it.', page: 'The page pizza.html, running',
-    yours: 'These lines are yours: change one, the page follows.', back: 'Put them back', attempt: 'Try <code>burnt</code>',
+    press: 'Order a lily pad.', change: 'Change a line.',
+    code: lines('Delivered in ${minutes} min'),
+    editor: 'The script order.js. You can change it.', page: 'The page order.html, running',
+    yours: 'These lines are yours: change one, the page follows.', back: 'Put them back', attempt: 'Try <code>sunk</code>',
     v8: ['V8', 'runs your lines', 'Here, your browser’s JavaScript engine.'],
     lily: ['LilyFrame', 'draws the page', { engine: 'Here too, in WebGL.', frame: 'Here, your browser draws it.' }],
     behind: 'Your scripts find what they expect: the page, the network, storage and, in a desktop application, Node and Electron’s own interface.',
@@ -35,10 +35,10 @@ export const strings = {
   fr: {
     title: 'Votre JavaScript, tel quel.',
     lead: 'Votre site ou votre application a déjà ses scripts. Unbound les exécute avec V8 et les relie à LilyFrame, qui dessine la page.',
-    press: 'Appuyez sur une garniture.', change: 'Changez une ligne.',
-    code: lines('Prête dans ${minutes} min'),
-    editor: 'Le script pizza.js. Vous pouvez le changer.', page: 'La page pizza.html, en marche',
-    yours: 'Ces lignes sont à vous\u00a0: changez-en une, la page suit.', back: 'Les remettre', attempt: 'Essayez <code>burnt</code>',
+    press: 'Commandez un nénuphar.', change: 'Changez une ligne.',
+    code: lines('Livré en ${minutes} min'),
+    editor: 'Le script order.js. Vous pouvez le changer.', page: 'La page order.html, en marche',
+    yours: 'Ces lignes sont à vous\u00a0: changez-en une, la page suit.', back: 'Les remettre', attempt: 'Essayez <code>sunk</code>',
     v8: ['V8', 'exécute vos lignes', 'Ici, le moteur JavaScript de votre navigateur.'],
     lily: ['LilyFrame', 'dessine la page', { engine: 'Ici aussi, en WebGL.', frame: 'Ici, votre navigateur la dessine.' }],
     behind: 'Vos scripts retrouvent ce qu’ils attendent\u00a0: la page, le réseau, le stockage et, dans une application de bureau, Node et l’interface d’Electron.',

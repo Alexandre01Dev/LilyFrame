@@ -1,8 +1,7 @@
-/* What the site adds to the built page (with `aria-pressed` on the buttons, by froglet.js), and nothing else: the face its sheet names, the hand of a web page, a ring for the keyboard, one line for a long name, grooves that follow their band while it widens. */
-@font-face{font-family:Fira;src:url(../../../../../polices/FiraSans-Regular.woff2);font-weight:400}
-@font-face{font-family:Fira;src:url(../../../../../polices/FiraSans-Medium.woff2);font-weight:500 700}
-html{-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}button{white-space:nowrap}button i{transition:width 700ms,height 700ms}
-button{cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}button:focus{outline:none}button:focus-visible b{outline:3px solid;outline-offset:7px;border-radius:2px}
-/* while the program starts again after a change of the code, its new page waits out of sight; only its light turns already */
-.swap *:not(main>i+i),.swap *::before,.swap *::after{transition:none!important}.swap main~main{clip-path:inset(50%)}
+/* What the site adds to the built page (with the names of the pads, by froglet.js), and nothing else: the hand of a web page, a ring for the keyboard, a frog that crosses the water without the water being drawn again, and pads that go to their new place when a number changes. */
+html{-webkit-text-size-adjust:100%}main{position:relative;height:100vh;overflow:hidden}main>img:last-child{will-change:transform}
+button{cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}button:focus{outline:none}button:focus-visible{outline:3px solid #FFCF5C;outline-offset:3px;border-radius:50%}
+/* while the program starts again after a change of the code, its new page waits out of sight */
+.swap *{transition:none!important}.swap main~main{position:absolute;inset:0;visibility:hidden}
+.grow button{transition:left .5s cubic-bezier(.3,.9,.3,1),top .5s cubic-bezier(.3,.9,.3,1),width .5s cubic-bezier(.3,.9,.3,1),height .5s cubic-bezier(.3,.9,.3,1)}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}

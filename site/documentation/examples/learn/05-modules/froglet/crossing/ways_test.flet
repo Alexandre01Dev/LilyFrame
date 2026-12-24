@@ -1,0 +1,9 @@
+import ways.{ways};
+
+fun testThreePads() {
+    assert(ways(3) == 3);
+}
+
+fun testFivePads() {
+    assert(ways(5) == 8);
+}

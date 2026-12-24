@@ -343,11 +343,15 @@ pub fn parse(data: &str, fragment: Option<&str>, scripting: bool) -> (Tree, Stri
 
 /// The same tree's text, the source given `size` characters at a time.
 pub fn stream(data: &str, fragment: &str, scripting: bool, size: usize) -> String {
+    let characters: Vec<char> = data.chars().collect();
+    stream_chunks(characters.chunks(size).map(|chunk| chunk.iter().collect()), fragment, scripting)
+}
+
+pub fn stream_chunks(chunks: impl Iterator<Item = String>, fragment: &str, scripting: bool) -> String {
     let (mut tree, root, at) = given(fragment);
     let mut stream = Stream::open(root, &at, Mode::NoQuirks, scripting);
-    let characters: Vec<char> = data.chars().collect();
-    for chunk in characters.chunks(size) {
-        tree = stream.write(tree, &chunk.iter().collect::<String>(), false).0;
+    for chunk in chunks {
+        tree = stream.write(tree, &chunk, false).0;
     }
     let (tree, streamed) = stream.write(tree, "", true);
     assert_eq!(streamed, Streamed::Done);

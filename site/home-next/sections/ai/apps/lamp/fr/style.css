@@ -1,0 +1,67 @@
+@font-face { font-family: Fira; src: url(../../fonts/Fira.woff2) }
+@font-face { font-family: Fira; font-weight: 500;
+  src: url(../../fonts/Fira-Medium.woff2) }
+
+/* Place: the lamp, and beside it the word, one letter a line */
+body { margin: 0 }
+.lamp { box-sizing: border-box; min-height: 100vh; padding: 6vw }
+.lamp { position: relative; display: grid; gap: 14px 7vw }
+.lamp { grid-template: 1fr auto / 58fr 42fr }
+.glass { aspect-ratio: 1; border: 14px solid }
+.glass { grid-area: 1 / 1 / 3 / 2; align-self: center }
+.glass { justify-self: center; width: min(100%, 100vh - 12vw) }
+.glass { position: relative; display: grid; overflow: hidden }
+.glass { box-sizing: border-box; border-radius: 50% }
+.line { grid-area: 1 / 2; position: relative }
+.line { display: grid; align-content: start; gap: .15em }
+.line { margin: 0; padding: 0 }
+.line li { display: flex; align-items: center; gap: .32em }
+.line b { width: 1em }
+.line i, .line u { width: .32em; height: .32em; overflow: hidden }
+.line u { width: .96em }
+.ask { grid-area: 2 / 2; position: relative }
+.ask { display: grid; grid-template-columns: 1fr auto; gap: 0 14px }
+.ask label { grid-column: 1 / 3 }
+.ask input { min-width: 0; padding: 4px 0; border: 0 }
+.ask button { min-width: 92px; border: 0; border-radius: 4px }
+
+/* Letters */
+.lamp { font: 17px/1.3 Fira, sans-serif }
+.line { font: 500 min(34px, 5.2vh)/1.1 Fira, sans-serif }
+.ask input { font: 500 26px/1.2 Fira, sans-serif }
+.ask input { text-transform: uppercase; letter-spacing: .05em }
+.ask button { font: 500 18px Fira, sans-serif }
+
+/* Colours: red paint, black iron, a flame */
+.lamp { background: #A5301F; color: #FFE9CF }
+.glass { border-color: #240D08 }
+.glass { background: radial-gradient(#FFFDF2 30%, #FFE290, #FFC24D) }
+.glass i { background: linear-gradient(#4A251B 3px, #240D08 3px) }
+.line i, .line u { background: #FFE9CF; color: transparent }
+.line i, .line u { opacity: .4 }
+.line .sent { background: #FFD25E; opacity: 1 }
+.line li:has(.sent) b { color: #FFD25E }
+.ask input { background: none; color: #FFE9CF }
+.ask input { border-bottom: 2px solid #FFE9CF }
+.ask input::placeholder { color: #E0937C }
+.ask input:focus { outline: 0; border-color: #FFD25E }
+.ask button { background: #FFE9CF; color: #3A120A }
+
+/* Lit: the slats turn, and the light falls on the paint */
+.glass i { transition: scale .08s }
+.lamp[data-light="lit"] .glass i { scale: 1 .09 }
+.lamp::before { content: ""; position: absolute; inset: 0 }
+.lamp::before { background: radial-gradient(circle at 30% 50%,
+  #FF9A38, #FF9A3800 66%) }
+.lamp::before { transition: opacity .12s }
+.lamp[data-light="dark"]::before { opacity: 0 }
+
+/* A phone: the lamp above, the word in two columns */
+@media (max-width: 460px) {
+  .lamp { grid-template: auto 1fr auto / 1fr }
+  .glass { grid-area: 1 / 1; width: 40vw }
+  .line { grid-area: 2 / 1; grid-template-rows: repeat(5, auto) }
+  .line { grid-auto-flow: column; justify-content: space-between }
+  .ask { grid-area: 3 / 1 }
+  .lamp::before { background: radial-gradient(circle at 50% 26vw,
+    #FF9A38, #FF9A3800 80%) } }

@@ -913,3 +913,213 @@ fn an_absolute_box_is_as_far_down_a_broken_flex_container_as_before() {
         ],
     );
 }
+
+/// A multi-column container in an item of a flex container or a grid that outer columns break goes on in them in rows, as one in a
+/// block does. An item stretched, or in a column, is as high as unbroken all the same; one that is not is as high as its rows
+/// (Edge 159; not compared with Chromium 152).
+#[test]
+fn nested_columns_go_on_in_rows_through_flex_and_grid_items() {
+    check(
+        "nested-in-items",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex"><b id=b style="columns:2;column-gap:4px;column-fill:auto;width:84px;height:auto;"><b id=c style="height:150px"></b></b></div><p id=e></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 194.0, 100.0], [0.0, 0.0, 84.0, 100.0], [110.0, 50.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex"><b id=b style="columns:2;column-gap:4px;column-fill:auto;width:84px;height:auto;"><b id=c style="height:250px"></b></b></div><p id=e></p></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 304.0, 100.0], [0.0, 0.0, 150.0, 100.0], [220.0, 50.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex;align-items:start"><b id=b style="columns:2;column-gap:4px;column-fill:auto;width:84px;height:auto;"><b id=c style="height:250px"></b></b></div><p id=e></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 194.0, 100.0], [0.0, 0.0, 150.0, 100.0], [110.0, 50.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:40px"></p><div id=a style="display:flex"><b id=b style="columns:2;column-gap:4px;column-fill:auto;width:84px;height:auto;"><b id=c style="height:150px"></b></b></div><p id=e></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 194.0, 100.0], [0.0, 0.0, 150.0, 100.0], [110.0, 90.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex;flex-direction:column"><b id=b style="columns:2;column-gap:4px;column-fill:auto;width:84px;height:auto;"><b id=c style="height:250px"></b></b></div><p id=e></p></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 304.0, 100.0], [0.0, 0.0, 150.0, 100.0], [220.0, 50.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:grid"><b id=b style="columns:2;column-gap:4px;column-fill:auto;width:84px;height:auto;"><b id=c style="height:150px"></b></b></div><p id=e></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 194.0, 100.0], [0.0, 0.0, 84.0, 100.0], [110.0, 50.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:40px"></p><div id=a style="display:grid"><b id=b style="columns:2;column-gap:4px;column-fill:auto;width:84px;height:auto;"><b id=c style="height:250px"></b></b></div><p id=e></p></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 304.0, 100.0], [0.0, 0.0, 194.0, 100.0], [220.0, 90.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex"><div><b id=b style="columns:2;column-gap:4px;column-fill:auto;width:84px;height:auto;"><b id=c style="height:150px"></b></b></div></div><p id=e></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 84.0, 100.0], [0.0, 0.0, 84.0, 100.0], [110.0, 50.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex;flex-wrap:wrap;width:100px"><b id=d style="width:90px;height:20px"></b><b id=b style="columns:2;column-gap:4px;column-fill:auto;width:84px;height:auto;"><b id=c style="height:150px"></b></b></div><p id=e></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 90.0, 20.0], [0.0, 0.0, 194.0, 100.0], [0.0, 20.0, 84.0, 80.0], [110.0, 70.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex;align-items:start"><b id=b style="columns:2;column-gap:4px;column-fill:auto;width:84px;height:auto;"><div id=c style="height:150px"></div></b><b id=d style="height:80px;width:9px"></b></div><p id=e></p></section>"#,
+                &[[0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 84.0, 100.0], [0.0, 0.0, 84.0, 100.0], [84.0, 0.0, 9.0, 80.0], [110.0, 0.0, 100.0, 5.0]],
+            ),
+        ],
+    );
+}
+
+/// Balanced columns are made taller until no break is where one is to be avoided, before a block or a flex line, by what the blocks
+/// cut or pushed on lack; not for a grid's row that starts where a column ends (Edge 159; not compared with Chromium 152).
+#[test]
+fn balanced_columns_are_as_high_as_breaks_to_avoid_need() {
+    check(
+        "balanced-avoiding",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;width:50px} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style=""><b id=b style="height:25px;"></b><b id=c style="height:50px;"></b><b id=d style="height:25px;break-before:avoid"></b><b id=e style="height:50px;"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 50.0, 25.0], [0.0, 25.0, 50.0, 50.0], [0.0, 75.0, 50.0, 25.0], [110.0, 0.0, 50.0, 50.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style=""><b id=b style="height:25px;"></b><b id=c style="height:50px;break-before:avoid"></b><b id=d style="height:25px;break-before:avoid"></b><b id=e style="height:50px;break-before:avoid"></b></div></section>"#,
+                &[[0.0, 0.0, 100.0, 150.0], [0.0, 0.0, 50.0, 25.0], [0.0, 25.0, 50.0, 50.0], [0.0, 75.0, 50.0, 25.0], [0.0, 100.0, 50.0, 50.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style=""><b id=b style="height:60px;"></b><b id=c style="height:20px;"></b><b id=d style="height:20px;break-before:avoid"></b><b id=e style="height:60px;break-before:avoid"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 50.0, 60.0], [110.0, 0.0, 50.0, 20.0], [110.0, 20.0, 50.0, 20.0], [110.0, 40.0, 50.0, 60.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;columns:3"><div id=a style=""><b id=b style="height:25px;"></b><b id=c style="height:50px;"></b><b id=d style="height:25px;break-before:avoid"></b><b id=e style="height:50px;break-before:avoid"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 50.0, 25.0], [73.328, 0.0, 50.0, 50.0], [73.328, 50.0, 50.0, 25.0], [73.328, 0.0, 123.344, 100.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style="display:flex;flex-wrap:wrap;width:50px"><b id=b style="height:25px;"></b><b id=c style="height:50px;"></b><b id=d style="height:25px;break-before:avoid"></b><b id=e style="height:50px;"></b></div></section>"#,
+                &[[0.0, 0.0, 160.0, 100.0], [0.0, 0.0, 50.0, 25.0], [0.0, 25.0, 50.0, 50.0], [0.0, 75.0, 50.0, 25.0], [110.0, 0.0, 50.0, 50.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style="display:flex;flex-wrap:wrap;width:50px"><b id=b style="height:40px;"></b><b id=c style="height:40px;break-before:avoid"></b><b id=d style="height:40px;break-before:avoid"></b><b id=e style="height:40px;"></b></div></section>"#,
+                &[[0.0, 0.0, 160.0, 120.0], [0.0, 0.0, 50.0, 40.0], [0.0, 40.0, 50.0, 40.0], [0.0, 80.0, 50.0, 40.0], [110.0, 0.0, 50.0, 40.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style="display:grid"><b id=b style="height:25px;"></b><b id=c style="height:50px;"></b><b id=d style="height:25px;break-before:avoid"></b><b id=e style="height:50px;"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 75.0], [0.0, 0.0, 50.0, 25.0], [0.0, 25.0, 50.0, 50.0], [110.0, 0.0, 50.0, 25.0], [110.0, 25.0, 50.0, 50.0]],
+            ),
+        ],
+    );
+}
+
+/// A row that a break moves to the next column's top, out of the gap above it, starts higher by that gap; when an item goes on across
+/// the gap, the row ends where it did all the same, its stretched items as much higher, and the rows below stay where they were
+/// (Edge 159; not compared with Chromium 152).
+#[test]
+fn a_row_an_item_spans_the_gap_above_ends_where_it_did() {
+    check(
+        "spanned-gap",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;width:20px} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px"><b id=b style="grid-column:1;grid-row:1/-1;"></b><b id=c style="grid-column:2;grid-row:2;"></b><b id=d style="grid-column:2;grid-row:3;"></b><b id=e style="grid-column:2;grid-row:4;"></b></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 240.0, 100.0], [20.0, 60.0, 20.0, 40.0], [130.0, 0.0, 20.0, 60.0], [130.0, 0.0, 130.0, 100.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px"><b id=b style="grid-column:1;grid-row:2/4;"></b><b id=d style="grid-column:2;grid-row:3;"></b><b id=e style="grid-column:2;grid-row:4;"></b></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 130.0, 100.0], [130.0, 0.0, 20.0, 60.0], [130.0, 0.0, 130.0, 100.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px"><b id=b style="grid-column:1;grid-row:1/3;"></b><b id=d style="grid-column:2;grid-row:3;"></b><b id=e style="grid-column:2;grid-row:4;"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 100.0], [130.0, 0.0, 20.0, 40.0], [130.0, 60.0, 20.0, 40.0]],
+            ),
+            (
+                r#"<section><p style="height:15px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:80px 40px 50px"><b id=b style="grid-column:1;grid-row:1/-1;"></b><b id=d style="grid-column:2;grid-row:2;"></b><b id=e style="grid-column:2;grid-row:3;"></b></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 240.0, 100.0], [130.0, 0.0, 20.0, 55.0], [130.0, 0.0, 130.0, 100.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px;align-items:start"><b id=b style="grid-column:1;grid-row:1/-1;"></b><b id=d style="grid-column:2;grid-row:3;height:20px"></b><b id=e style="grid-column:2;grid-row:4;height:20px"></b></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 20.0, 0.0], [130.0, 0.0, 20.0, 20.0], [130.0, 80.0, 20.0, 20.0]],
+            ),
+        ],
+    );
+}
+
+/// The rows with no item above a grid's first one are pieces each, as those between two items are: a break takes the gap it is in
+/// (Edge 159; not compared with Chromium 152).
+#[test]
+fn the_gaps_of_empty_rows_above_a_grid_s_first_item_are_cut() {
+    check(
+        "empty-rows-above",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;width:20px} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px"><b id=b style="grid-column:2;grid-row:4;"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [130.0, 60.0, 20.0, 40.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px"><b id=b style="grid-column:2;grid-row:3;"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [130.0, 0.0, 20.0, 40.0]],
+            ),
+            (
+                r#"<section><p style="height:15px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:20px 20px 20px 20px 20px 20px"><b id=b style="grid-column:2;grid-row:4;"></b><b id=c style="grid-column:2;grid-row:6;"></b></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [130.0, 35.0, 20.0, 20.0], [240.0, 0.0, 20.0, 20.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px;padding-top:5px"><b id=b style="grid-column:2;grid-row:3;"></b></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [130.0, 25.0, 20.0, 40.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:90px 90px 90px"><b id=b style="grid-column:2;grid-row:3;"></b></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [240.0, 0.0, 20.0, 90.0]],
+            ),
+        ],
+    );
+}
+
+/// A subgrid in the rows of a grid that breaks take gaps from ends with the last of its rows, not as high as it was laid out
+/// (Edge 159; not compared with Chromium 152).
+#[test]
+fn a_subgrid_ends_with_the_last_of_its_rows() {
+    check(
+        "subgrid-end",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;width:20px} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:90px 90px 90px"><div id=b class=g style="grid-column:1/-1;grid-row:1/-1;grid-template-columns:subgrid;grid-template-rows:subgrid;"><b id=c style="grid-column:2;grid-row:1;"></b><b id=d style="grid-column:2;grid-row:2;"></b><b id=e style="grid-column:2;grid-row:3;"></b></div></div></section>"#,
+                &[[0.0, 0.0, 430.0, 100.0], [0.0, 0.0, 260.0, 100.0], [20.0, 0.0, 20.0, 90.0], [130.0, 0.0, 20.0, 90.0], [240.0, 0.0, 20.0, 90.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px"><div id=b class=g style="grid-column:1/-1;grid-row:1/-1;grid-template-columns:subgrid;grid-template-rows:subgrid;"><b id=c style="grid-column:2;grid-row:2;"></b></div></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 150.0, 100.0], [20.0, 60.0, 20.0, 40.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px"><div id=b class=g style="grid-column:1/-1;grid-row:1/-1;grid-template-columns:subgrid;grid-template-rows:subgrid;padding-top:5px"><b id=c style="grid-column:2;grid-row:3;"></b></div></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 150.0, 100.0], [130.0, 0.0, 20.0, 40.0]],
+            ),
+        ],
+    );
+}
+
+/// A flex line at the very end of a balanced column lacks what its highest item does, not its first one: 5 beside 25 to be kept with
+/// the line above it make the columns 25 taller (Edge 159; not compared with Chromium 152).
+#[test]
+fn a_flex_line_at_a_column_s_end_lacks_its_highest_item() {
+    check(
+        "line-at-the-end",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;width:40px} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px"><div id=a style="display:flex;flex-wrap:wrap;width:85px"><b style="height:5px"></b><b id=k style="height:25px;"></b><b style="height:5px"></b><b id=l style="height:50px;"></b><b style="height:5px"></b><b id=m style="height:25px;break-before:avoid"></b><b style="height:5px"></b><b id=n style="height:50px;"></b></div></section>"#,
+                &[[0.0, 0.0, 195.0, 100.0], [40.0, 0.0, 40.0, 25.0], [40.0, 25.0, 40.0, 50.0], [40.0, 75.0, 40.0, 25.0], [150.0, 0.0, 40.0, 50.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px"><div id=a style="display:flex;flex-wrap:wrap;width:85px"><b style="height:5px"></b><b id=k style="height:25px;"></b><b style="height:5px"></b><b id=l style="height:50px;break-before:avoid"></b><b style="height:5px"></b><b id=m style="height:25px;break-before:avoid"></b><b style="height:5px"></b><b id=n style="height:50px;break-before:avoid"></b></div></section>"#,
+                &[[0.0, 0.0, 85.0, 150.0], [40.0, 0.0, 40.0, 25.0], [40.0, 25.0, 40.0, 50.0], [40.0, 75.0, 40.0, 25.0], [40.0, 100.0, 40.0, 50.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px"><div id=a style="display:flex;flex-wrap:wrap;width:85px"><b style="height:5px"></b><b id=k style="height:40px;"></b><b style="height:5px"></b><b id=l style="height:40px;"></b><b style="height:5px"></b><b id=m style="height:40px;break-before:avoid"></b><b style="height:5px"></b><b id=n style="height:40px;"></b></div></section>"#,
+                &[[0.0, 0.0, 195.0, 120.0], [40.0, 0.0, 40.0, 40.0], [40.0, 40.0, 40.0, 40.0], [40.0, 80.0, 40.0, 40.0], [150.0, 0.0, 40.0, 40.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px"><div id=a style="display:flex;flex-wrap:wrap;width:85px"><b style="height:5px"></b><b id=k style="height:60px;"></b><b style="height:5px"></b><b id=l style="height:20px;"></b><b style="height:5px"></b><b id=m style="height:20px;break-before:avoid"></b><b style="height:5px"></b><b id=n style="height:60px;"></b></div></section>"#,
+                &[[0.0, 0.0, 195.0, 100.0], [40.0, 0.0, 40.0, 60.0], [40.0, 60.0, 40.0, 20.0], [40.0, 80.0, 40.0, 20.0], [150.0, 0.0, 40.0, 60.0]],
+            ),
+        ],
+    );
+}

@@ -1,0 +1,71 @@
+// from: 99b1d5b3
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Folder, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une adresse par écran : les liens marchent, le retour en arrière marche, et vous ouvrez l’application où vous voulez.</Lead>
+        <Example id="learn/14-screens"/>
+        <p>
+            Lily a partagé ses nénuphars. Appuyez sur <em>Sous le saule</em>, prenez-le pour Mint, puis revenez : la liste le sait.
+        </p>
+
+        <h2>L’adresse choisit l’écran</h2>
+        <p>
+            Ce qui suit <code>#</code> dans une adresse reste dans la page. <code>{"<a href=\"#/pads/2\">"}</code> la change sans rien
+            charger, et la fenêtre le dit avec <code>hashchange</code>. L’état <code>address</code> la garde, et un seul <code>if</code> choisit
+            entre deux composants.
+        </p>
+        <p>
+            Vous n’avez pas écrit de bouton de retour. Chaque adresse visitée est une étape, et la souris, le clavier ou un geste
+            reviennent en arrière.
+        </p>
+
+        <h2>Ce que les écrans partagent</h2>
+        <Excerpt id="learn/14-screens" file="pads.fletx"/>
+        <p>
+            Un <code>state</code> appartient à un écran et part avec lui. Ce dont deux écrans ont besoin va dans
+            un <code>store</code>, dans un fichier à part. <code>pads()</code> le lit, <code>setPads(…)</code> le change, et tous les écrans qui
+            le lisent suivent.
+        </p>
+
+        <h2>Le lire à chaque fois, pas une seule</h2>
+        <p>
+            La fonction d’un composant ne s’exécute qu’une fois. Si <code>OnePad</code> gardait le nom de la grenouille dans
+            un <code>const</code>, l’écran dirait encore que personne n’est là après le clic. Avec <code>derived</code>, il suit
+            le <code>store</code> :
+        </p>
+        <Shot src="examples/learn/14-screens/output/taken.fr.png" alt="L’écran « Sous le saule » dit « Mint est dessus. » et le bouton a disparu"/>
+        <p>
+            <code>find(id)?.frog ?? ""</code> sert pour le nénuphar qui n’existe pas : <code>?.</code> s’arrête là, et <code>??</code> donne un
+            texte vide à la place.
+        </p>
+
+        <h2>L’ouvrir sur un écran</h2>
+        <Run command="froglight --site out --page &quot;pond.html#/pads/2&quot; --size 480x360"/>
+        <p>Pratique quand vous travaillez sur cet écran, et que vous l’enregistrez dix fois.</p>
+
+        <h2>Quand quelque chose ne va pas</h2>
+        <p>
+            <strong>Le lien ne change rien.</strong> L’adresse doit commencer par <code>#</code>. Sinon, c’est une autre page.
+        </p>
+        <p>
+            <strong>Une adresse ne mène nulle part.</strong> Quelqu’un tape le numéro 9, ou garde un vieux lien. Ayez toujours une phrase pour
+            cela, et un retour, comme ici.
+        </p>
+
+        <h2>Quand il y a dix écrans</h2>
+        <p>
+            LilyFrame a un paquet pour cela, <code>lily.router</code> : une table d’adresses,
+            comme <code>/pads/{"{"}id:int{"}"}</code>, et une règle consultée avant chaque écran, pour les pages qui demandent un nom et un mot
+            de passe. Deux ou trois écrans n’en ont pas besoin.
+        </p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>
+            Le chemin entier : une fenêtre, un écran, des fichiers, un menu, un fichier à donner, et une application à plusieurs pièces. À
+            partir d’ici, choisissez : <Xref page="guides/index">les guides</Xref> répondent chacun à une question.
+        </p>
+        <Folder id="learn/14-screens"/>
+    </Page>;
+}

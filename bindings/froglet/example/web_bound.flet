@@ -1,0 +1,165 @@
+// The check of a site bound to the program, given two addresses of shop.flet's: ../check.sh runs it.
+import lilyframe.embed.{View, PageEvent, Go};
+include std.cli as cli;
+
+extern "c" {
+    fun getenv(name: String): String?
+    fun usleep(microseconds: UInt32): Int32
+}
+
+var right = 0;
+List<String> lines = []; // what the page said, a line each
+
+fun check(isRight: Bool, what: String) {
+    if (isRight) { right = right + 1; } else { print("wrong: ${what}"); }
+}
+
+/// Takes what there is, once, and answers the site's calls.
+fun take(view: View): List<String> {
+    List<String> taken = [];
+    for (said in view.events()) {
+        match (said) {
+            PageEvent.Message(json) => taken.add("message ${json}"),
+            PageEvent.Value(name, json) => taken.add("value ${name} ${json}"),
+            PageEvent.Console(level, line) => taken.add("console ${level} ${line}"),
+            PageEvent.Address(where) => taken.add("address ${where}"),
+            PageEvent.LoadFailed(reason) => taken.add("failed ${reason}"),
+            PageEvent.Call(name, arguments, ask) => {
+                taken.add("call ${name} ${arguments}");
+                if (name == "fail") { view.fail(ask, "/a/file"); } else { view.answer(ask, "{\"left\":3}"); }
+            },
+            _ => {}
+        }
+    }
+    for (line in taken) { lines.add(line); }
+    return taken;
+}
+
+/// The page's turns. (Once a page did not come, each `settle` says so until another is asked for, though the one there stays.)
+fun turn(view: View) {
+    try { view.settle(20); } catch (e: Error) { return; }
+}
+
+/// Whether the page says this in a few seconds.
+fun says(view: View, part: String): Bool {
+    for (i in 0..3000) {
+        turn(view);
+        for (line in take(view)) { if (line.contains(part)) { return true; } }
+        usleep(10000);
+    }
+    print("in place of ${part}: ${lines.join(" | ")}");
+    return false;
+}
+
+/// Why a script, or a call when there is none, fails; "": it does not.
+fun refusal(view: View, script: String, origin: String? = null): String {
+    try {
+        if (script == "") { view.call("twice", "[1]"); } else { view.run(script, origin); }
+    } catch (e: Error) {
+        return e.message;
+    }
+    return "";
+}
+
+/// Why an address is not shown; "": it is.
+fun unshown(view: View, address: String): String {
+    try { view.open(address); } catch (e: Error) { return e.message; }
+    return "";
+}
+
+/// Why a site is not given this; "": it is.
+fun kept(view: View, site: String, functions: List<String>, values: List<String>): String {
+    try { view.allow(site, functions, values); } catch (e: Error) { return e.message; }
+    return "";
+}
+
+/// Why an answer is refused; "": it is not.
+fun answered(view: View, ask: Int, json: String): String {
+    try { view.answer(ask, json); } catch (e: Error) { return e.message; }
+    return "";
+}
+
+/// A call of the site's, which waits for its answer.
+fun asked(view: View): Int {
+    view.run("lilyframe.app.buy().catch(() => 0); 0");
+    for (i in 0..3000) {
+        turn(view);
+        for (said in view.events()) {
+            match (said) {
+                PageEvent.Call(name, arguments, ask) => { return ask; },
+                _ => {}
+            }
+        }
+        usleep(10000);
+    }
+    return 0;
+}
+
+String mine = cli.args()[0];
+String other = cli.args()[1];
+
+using var view = View(480, 400) {
+    view.allow(mine, ["buy", "fail"], ["gold"]);
+    view.open("${mine}/bound");
+    view.setInt("gold", 40);
+    view.setInt("secret", 1);
+    check(view.call("twice", "[21]") == "42", "a function the site gives");
+    view.click(50.0, 50.0);
+    check(says(view, "message {\"left\":3}") && lines.join("|").contains("call buy [\"Sword\",2]"), "the site calls the program");
+    view.post("[\"a\",1]");
+    check(says(view, "message {\"echo\":[\"a\",1]}"), "a message, there and back");
+    String seen = view.run("[lilyframe.values.gold, 'secret' in lilyframe.values, location.pathname]", mine);
+    check(seen == "[40,false,\"/bound\"]", "the values that are named, and no other: ${seen}");
+    view.run("lilyframe.values.gold = 7; 0");
+    check(says(view, "value gold 7") && view.get("gold") == "7", "a value the site writes");
+    check(refusal(view, "lilyframe.app.own()").contains("own"), "a function that is not named");
+    view.run("lilyframe.app.fail().catch((e) => lilyframe.postMessage(e.message)); 0");
+    check(says(view, "message \"fail failed\""), "a site is told that it failed, and no more");
+    check(lines.join("|").contains("/a/file") || says(view, "/a/file"), "the program is told why");
+    check(refusal(view, "1", other).contains("not run"), "a script for another site");
+    check(!view.canGoBack && !view.go(Go.Back), "nowhere to go back to");
+
+    // The user follows a link: what the program says before it has taken where to is not for that page.
+    view.run("lilyframe.postMessage('before'); 0");
+    view.click(50.0, 250.0);
+    String why = "";
+    for (i in 0..3000) {
+        view.settle(20);
+        why = refusal(view, "");
+        if (why != "") { break; }
+        usleep(10000);
+    }
+    check(why.contains("replaced"), "a call for the page that was there: ${why}");
+    view.settle();
+    List<String> before = take(view);
+    check(before.join("|").contains("\"before\"") && !before.join("|").contains("address"), "a list ends before another address: ${before.join(" | ")}");
+    List<String> after = take(view);
+    check(after.length > 0 && after[0] == "address ${other}/bound", "the next one begins with it: ${after.join(" | ")}");
+    check(view.address == "${other}/bound" && view.canGoBack && !view.canGoForward, "whose page it is, and a way back");
+    check(refusal(view, "1", mine).contains("not run"), "a script for the site that was there");
+    check(view.run("typeof lilyframe", other) == "\"undefined\"", "the other site has nothing");
+    check(view.go(Go.Back) && says(view, "address ${mine}/bound") && view.canGoForward, "back");
+    check(view.call("twice", "[4]") == "8", "and bound again");
+
+    // Another address that does not come: the site stays, and is spoken to once the program has been told.
+    check(unshown(view, "http://127.0.0.1:1/").contains("127.0.0.1"), "why an address is not shown");
+    check(refusal(view, "") != "", "a call before the program was told whose page it is");
+    check(says(view, "failed ") && view.call("twice", "[5]") == "10", "the site that stays is called again");
+
+    // (A name with a space in it would be two, and the site would have what is meant for the program's own pages.)
+    check(kept(view, mine, ["buy own"], []).contains("buy own"), "a function's name that would be two");
+    check(kept(view, mine, [], ["gold secret"]).contains("gold secret"), "a value's name that would be two");
+    check(answered(view, asked(view), "no JSON").contains("not JSON"), "an answer that is no JSON");
+    Int left = asked(view);
+    check(left > 0 && view.go(Go.Reload) && says(view, "address ${mine}/bound"), "loaded again");
+    why = answered(view, left, "1");
+    check(why == "", "the answer to a page that left is no error: ${why}");
+
+    view.run("lilyframe.postMessage('late'); 0");
+    view.disallow(mine);
+    check(!take(view).join("|").contains("late"), "a site that has nothing any more is not heard");
+    check(refusal(view, "") != "", "nor called");
+    view.open("${getenv("PWD") ?? ""}/../../page/index.html");
+    check(says(view, "address ") && view.address == "" && !view.canGoBack, "a page of the program's after it");
+    print("bound, right: ${right}");
+}

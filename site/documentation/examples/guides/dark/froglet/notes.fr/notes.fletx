@@ -1,0 +1,15 @@
+include std.dom;
+
+export fun App(): Node {
+    state look = "system";
+
+    return <main data-look={look}>
+        <h1>L’étang, jour et nuit</h1>
+        <p class="card">Lily a commandé cinq nénuphars. Un pour vous.</p>
+        <select aria-label="Aspect" onChange={fun(e: Event) { look = e.target.value; }}>
+            <option value="system">Comme le système</option>
+            <option value="light">Clair</option>
+            <option value="dark">Sombre</option>
+        </select>
+    </main>;
+}

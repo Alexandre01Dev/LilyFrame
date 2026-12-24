@@ -1,0 +1,1 @@
+console.error: Error: zlib.gzipSync is not supported by LilyFrame's node runtime

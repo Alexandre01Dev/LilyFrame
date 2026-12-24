@@ -1,6 +1,10 @@
 // Uses and misuses lilyframe.hpp: check <bindings/page> [<a copy of bindings/examples, where Froglet's pages are built>].
+// $PAGE_HOST: the folder given for pages of the web; else none is given.
+// check --site <an example's program> <picture.bmp> [<page.html>]: runs it with the address of a page of this one's own server.
 // Compiled and run by check.sh.
 #include "lilyframe.hpp"
+
+#include "check_site.h"
 
 #include <atomic>
 #include <cstdlib>
@@ -570,9 +574,256 @@ static void errors(std::string_view site) {
     CHECK(lfe_view_destroy(left) == LFE_OK);
 }
 
+/// A page of the web, from this program's own server, then one of the program's in the same view.
+static void web(const std::filesystem::path &site) {
+    const std::string address = site_open(), shown = "http" + address.substr(4);
+    lfe_machine machine{};
+    machine.size = sizeof machine;
+    CHECK(lfe_machine_info(&machine) == LFE_OK);
+    Page page({480, 400});
+    try {
+        page.show(address);
+    } catch (const Error &error) {
+        CHECK(machine.web == 0 && *error.what() != 0);
+        std::cout << "a page of the web: not checked, " << error.what() << "\n";
+        return;
+    }
+    std::cout << "a page of the web\n";
+    CHECK(machine.web == 1);
+    std::string at, title, why, said;
+    Handlers on;
+    on.address = [&](std::string_view text) { at = text; };
+    on.loaded = [&](std::string_view text) { title = text; };
+    on.load_failed = [&](std::string_view text) { why = text; };
+    on.console = [&](std::string_view line, int) { said += line; };
+    page.wait(60s, LFE_WAIT_LOADED);
+    page.dispatch(on);
+    CHECK(at == shown && title == "Shop");
+    Picture picture;
+    page.refresh(picture);
+    CHECK(colour(picture, 150, 100) == 0xc80000);
+    click(page, 150, 100);
+    CHECK(until(page, false, [&] { return page.refresh(picture) && colour(picture, 150, 100) == 0x00c800; }));
+
+    // Nothing of the program's reaches it.
+    CHECK(until(page, false, [] { return site_was_asked("/clicked"); }) && !site_was_asked("/given"));
+    page.set("secret", 1);
+    CHECK(until(page, false, [&] { page.dispatch(on); return said.find("nothing of the application's") != said.npos; }));
+    NAMED(page.call("heal", 1), "a page of the web");
+
+    page.show(site / "index.html");
+    page.wait(60s);
+    page.refresh(picture);
+    CHECK(shows_button(picture));
+
+    page.show("http://127.0.0.1:1/");
+    NAMED(page.wait(60s, LFE_WAIT_LOADED), "127.0.0.1:1");
+    page.dispatch(on);
+    CHECK(why.find("127.0.0.1:1") != why.npos);
+}
+
+/// A site that is given something, and another: two servers of this program's own.
+static void bound_site(bool threaded) {
+    const std::string first = "http" + std::string(site_open()).substr(4), second = "http" + std::string(site_open()).substr(4);
+    const std::string site = first.substr(0, first.find("/shop")), other = second.substr(0, second.find("/shop"));
+    Options options{300, 200};
+    options.threaded = threaded;
+    Page page(options);
+    try {
+        page.allow(site, {"buy", "absent"}, {"gold"});
+    } catch (const Error &error) {
+        std::cout << "a site bound to the program: not checked, " << error.what() << "\n";
+        return;
+    }
+    std::cout << "a site bound to the program" << (threaded ? ", on a thread of the library's\n" : "\n");
+    REFUSED(LFE_INVALID_ARGUMENT, page.allow("docs.example.com"));
+    NAMED(page.allow(site, {"buy sell"}), "\"buy sell\" is not a name");
+    REFUSED(LFE_INVALID_ARGUMENT, page.allow(site, {}, {""}));
+
+    int bought = 0, gold = 0;
+    std::string at = "nothing", said, console;
+    Handlers on;
+    on.address = [&](std::string_view address) { at = address; };
+    on.message = [&](std::string_view json) { said += json; };
+    on.console = [&](std::string_view line, int level) { if (level == 2) console += line; };
+    on.call = [&](const Event &call) { lfe_view_answer(page.id(), static_cast<std::uint32_t>(call.value), "3", 1, nullptr); };
+    page.on_change("gold", [&](int now) { gold = now; });
+    page.define("buy", [&](std::string item) {
+        if (item != "Potion") throw std::runtime_error("no " + item + " in /secret/stock");
+        bought++;
+        return "Sold: " + item;
+    });
+    page.define("sell", [&] { bought--; });
+    page.show(first);
+    page.set("gold", 100);
+    page.wait(60s, LFE_WAIT_LOADED);
+    page.dispatch(on);
+    CHECK(at == first && !page.can_go_back() && !page.can_go_forward() && !page.go(Go::back));
+    // Turns, a minute at most, that give what the page says to `on`.
+    const auto comes = [&](auto right) {
+        for (int i = 0; i < 6000; i++) {
+            if (!threaded) page.update();
+            page.dispatch(on);
+            if (right()) return true;
+            std::this_thread::sleep_for(10ms);
+        }
+        return false;
+    };
+    CHECK(comes([] { return site_was_asked("/given"); }));
+    const auto now = [&](std::string_view script) { return page.run_json(script, site, 60s); };
+
+    // Functions both ways, a value, a message.
+    CHECK(page.run<std::string>("lilyframe.app.buy('Potion')", site) == "Sold: Potion" && bought == 1);
+    CHECK(now("lilyframe.app.buy('Sword').catch((e) => e.message)") == "\"buy failed\"");
+    CHECK(comes([&] { return console.find("buy: no Sword in /secret/stock") != console.npos; }));
+    CHECK(now("lilyframe.app.sell().catch(() => 'refused')") == "\"refused\"" && bought == 1);
+    now("lilyframe.app.absent().then(lilyframe.postMessage); 0");
+    CHECK(comes([&] { return said == "3"; }));
+    CHECK(now("lilyframe.values.gold") == "100");
+    now("lilyframe.values.gold = 88");
+    CHECK(comes([&] { return gold == 88; }) && page.get<int>("gold") == 88);
+    now("lilyframe.onmessage = (m) => lilyframe.postMessage({heard: m}); lilyframe.provide({discount: (n) => n + 1}); 0");
+    page.post("[1]");
+    CHECK(comes([&] { return said == "3{\"heard\":[1]}"; }));
+    CHECK(page.call<int>("discount", 25) == 26);
+    page.run("document.title");
+    REFUSED(LFE_NOTHING, page.run("1", other));
+    REFUSED(LFE_CALL_FAILED, page.run("nothing.there"));
+
+    // It asks for something, and is left before the answer is there.
+    std::optional<Answer<int>> late;
+    std::atomic<bool> asked{false};
+    page.define("ask", [&](Answer<int> answer) { late = answer; asked = true; });
+    page.allow(site, {"buy", "absent", "ask"}, {"gold"});
+    now("lilyframe.app.ask(); 0");
+    CHECK(comes([&] { return asked.load(); }));
+
+    // The user goes to the other site, which has functions too. Until the program takes its address, nothing it says goes there.
+    page.allow(other, {"buy"});
+    now("document.body.innerHTML = `<a href='" + second + "' style='position:absolute;inset:0'>there</a>`; 0");
+    click(page, 50, 50);
+    const auto turn = [](Page &page) {
+        // (LFE_LOAD_FAILED for as long as the page asked for last is one that did not come.)
+        try { page.wait(50ms); } catch (const Error &error) { if (error.status() != LFE_TIMEOUT && error.status() != LFE_LOAD_FAILED) throw; }
+    };
+    const auto is_there = [&] {
+        try { return page.run<int>("1", other) == 1; } catch (const Error &) { return false; }
+    };
+    for (int i = 0; i < 1200 && !is_there(); i++) turn(page);
+    page.wait(60s, LFE_WAIT_LOADED);  // (It takes what the page said, but not the address.)
+    NAMED(page.call("discount", 1), "has not taken the event that says by which one");
+    CHECK(at == first && !page.can_go_back());
+    CHECK(comes([&] { return at == second; }) && page.can_go_back() && !page.can_go_forward());
+    CHECK(page.run<std::string>("typeof lilyframe.app.buy", other) == "function");
+    (*late)(1);  // To nobody: no error.
+    page.disallow(other);
+    CHECK(page.go(Go::reload) && comes([&] { return page.run<std::string>("typeof lilyframe") == "undefined"; }));
+    NAMED(page.call("discount", 1), "a page of the web");
+
+    // Back.
+    CHECK(page.go(Go::back) && comes([&] { return at == first; }) && page.can_go_forward() && !page.can_go_back());
+    CHECK(now("lilyframe.app.buy('Potion')") == "\"Sold: Potion\"" && bought == 2);
+    // Another address does not come, and this page stays. Until the program is told so, nothing it says goes here.
+    now("lilyframe.provide({discount: (n) => n + 1}); 0");
+    page.show("http://127.0.0.1:1/");
+    REFUSED(LFE_LOAD_FAILED, page.wait(60s, LFE_WAIT_LOADED));
+    if (!threaded) page.update();
+    REFUSED(LFE_CALL_FAILED, page.call("discount", 1));
+    bool failed = false;
+    on.load_failed = [&](std::string_view) { failed = true; };
+    CHECK(comes([&] { return failed; }) && page.call<int>("discount", 1) == 2);
+
+    // All is taken back, and an own page comes.
+    now("lilyframe.postMessage('late'); 0");
+    page.disallow(site);
+    CHECK(now("lilyframe.app.buy('Potion').catch(() => 'refused')") == "\"refused\"" && bought == 2);
+    page.show_sources({{"own.html", "<title>Own</title>"}});
+    page.set("gold", 5);
+    std::string own;
+    on.loaded = [&](std::string_view title) { own = at + std::string(title); };
+    CHECK(comes([&] { return !own.empty(); }) && own == "Own" && !page.can_go_forward() && said.find("late") == said.npos);
+    REFUSED(LFE_NOTHING, page.run("1"));
+
+    // A program that does not ask for the events speaks to the page that stays at once; when it does, it is told that the other
+    // did not come, whenever that one was asked for.
+    for (const milliseconds after : {60000ms, 50ms, 200ms, 400ms, 800ms}) {
+        Page quiet(options);
+        quiet.allow(site);
+        quiet.show(first);
+        const auto end = std::chrono::steady_clock::now() + after;
+        if (after > 1s) quiet.wait(60s, LFE_WAIT_LOADED);
+        while (after < 1s && std::chrono::steady_clock::now() < end) turn(quiet);
+        if (after > 1s) quiet.run("lilyframe.provide({discount: (n) => n + 1}); 0");
+        quiet.show("http://127.0.0.1:1/");
+        REFUSED(LFE_LOAD_FAILED, quiet.wait(60s, LFE_WAIT_LOADED));
+        if (after > 1s) CHECK(quiet.call<int>("discount", 1) == 2);
+        for (int i = 0; i < 4; i++) turn(quiet);
+        int failures = 0;
+        on = {};
+        on.load_failed = [&](std::string_view) { failures++; };
+        quiet.dispatch(on);
+        CHECK(failures == 1);
+    }
+
+    // A program that does not ask for the events yet is told of the values all the same.
+    const std::string call = "absent=[1]", message = "\"hello\"";
+    const std::map<std::string, std::string> tells{
+        {"the user leaves", second}, {"all is taken back", first}, {"one is taken back", first + message},
+        {"another's is", first + message + call}, {"an own page", first}, {"no page", first}};
+    for (const auto &[then, all] : tells) {
+        const bool leaves = then == "the user leaves";
+        Page quiet(options);
+        quiet.allow(site, {"absent"}, {"gold"});
+        gold = 0;
+        quiet.on_change("gold", [&](int now) { gold = now; });
+        quiet.show(first);
+        quiet.wait(60s, LFE_WAIT_LOADED);
+        quiet.run("lilyframe.postMessage('hello'); lilyframe.app.absent(1).catch(() => { document.title = 'refused' }); "
+                  "lilyframe.values.gold = 7");
+        for (int i = 0; i < 1200 && gold != 7; i++) turn(quiet);
+        CHECK(gold == 7);
+        // Then it does. What it hears is not of a page that is gone, nor of a site that has nothing any more.
+        if (leaves) {
+            quiet.run("setTimeout(() => { location.href = '" + second + "' }, 0); 0");
+            const auto is_gone = [&] {
+                try { return quiet.run<std::string>("location.href") == second; } catch (const Error &) { return false; }
+            };
+            for (int i = 0; i < 1200 && !is_gone(); i++) turn(quiet);
+        } else if (then == "an own page") {
+            quiet.show_sources({{"own.html", ""}});
+        } else if (then == "no page") {
+            quiet.show("http://127.0.0.1:1/");
+        } else if (then == "one is taken back") {
+            quiet.allow(site, {}, {"gold"});
+        } else {
+            quiet.disallow(then == "another's is" ? other : site);
+        }
+        std::string heard;
+        on = {};
+        on.address = [&](std::string_view address) { heard += address; };
+        on.message = [&](std::string_view json) { heard += json; };
+        on.call = [&](const Event &event) { heard += event.text; };
+        quiet.dispatch(on);
+        CHECK(heard == all);
+        if (then != "all is taken back" && then != "one is taken back") continue;
+        const auto title = [&] { return quiet.run<std::string>("document.title"); };
+        for (int i = 0; i < 1200 && title() != "refused"; i++) turn(quiet);
+        CHECK(title() == "refused");
+    }
+}
+
+static std::string page_of_file;
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
-    init({});
+    if (argc >= 4 && std::string_view(argv[1]) == "--site") {
+        if (argc > 4) site_page = (page_of_file = read_file(argv[4])).c_str();
+        const std::string command = "'" + std::string(argv[2]) + "' '" + site_open() + "' '" + argv[3] + "'";
+        return std::system(command.c_str()) != 0;
+    }
+    Setup setup;
+    if (const char *folder = std::getenv("PAGE_HOST")) setup.page_host = folder;
+    init(setup);
     page_used(argv[1], false);
     page_used(argv[1], true);
     errors(argv[1]);
@@ -580,6 +831,9 @@ int main(int argc, char **argv) {
     bound_page(false);
     bound_page(true);
     busy_page();
+    web(argv[1]);
+    bound_site(false);
+    bound_site(true);
     if (argc > 2) {
         froglet_page(argv[2]);
         froglet_script(argv[2]);

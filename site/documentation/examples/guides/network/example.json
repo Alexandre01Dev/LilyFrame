@@ -1,0 +1,16 @@
+{
+    "id": "guides/network",
+    "folder": "notes",
+    "order": [
+        "notes.fletx",
+        "network.js",
+        "index.html",
+        "notes.css",
+        "notes.js"
+    ],
+    "run": {
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --net https://*.wikipedia.org --size 620x300",
+        "html": "froglight --site notes --net https://*.wikipedia.org --size 620x300",
+        "on": "macOS, Windows"
+    }
+}

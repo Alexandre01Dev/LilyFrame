@@ -25,6 +25,7 @@ pub mod canvas2d;
 /// What the V8 bridge checks and changes in a WebAssembly module before compiling it (its size, its memories' maximum).
 pub mod wasm;
 mod json;
+mod panics;
 pub mod latin1;
 /// The memory a page's world and its workers share, and a site's grant of more (`capability scripts memory=…`).
 pub mod memory;
@@ -83,6 +84,9 @@ macro_rules! dom_source {
             include_str!("dom/js/01-core.js"),
             $($intl)*
             include_str!("dom/js/02-element.js"),
+            "const OLD_NAMES = `",
+            include_str!("../../lilyframe-compiler/src/old_names.txt"),
+            "`;\n",
             include_str!("dom/js/03-html.js"),
             include_str!("dom/js/04-document.js"),
             include_str!("dom/js/05-events.js"),

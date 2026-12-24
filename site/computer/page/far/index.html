@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Unbound Browser, alone</title>
+<link rel="stylesheet" href="../../../commun.css"><style>:root{--marge:max(clamp(18px,4vw,60px),calc(50% - 780px))}body{background:#07161B}</style>
+<section id="browser"></section>
+<script type="module">
+import { far } from './far.js'
+const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang
+const section = document.getElementById('browser'), scene = globalThis.scene = far(section, { lang })
+new IntersectionObserver(([e]) => e.isIntersecting ? scene.resume() : scene.pause()).observe(section)
+</script>
+</html>

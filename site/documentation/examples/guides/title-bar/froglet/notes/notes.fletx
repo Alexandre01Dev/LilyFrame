@@ -1,0 +1,19 @@
+include std.dom;
+
+const notes = ["Five lily pads to order", "Reeds near the gate", "The pump makes a noise"];
+
+export fun App(): Node {
+    state word = "";
+    derived found = notes.filter(fun(note: String): Bool {
+        return note.toLower().contains(word.toLower());
+    });
+
+    return <div>
+        <header>
+            <h1>Pond notes</h1>
+            <input type="search" placeholder="Find a note"
+                onInput={fun(e: Event) { word = e.target.value; }}/>
+        </header>
+        <ul>{found.map(fun(note: String): Node => <li>{note}</li>)}</ul>
+    </div>;
+}

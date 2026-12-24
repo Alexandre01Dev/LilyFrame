@@ -1,0 +1,41 @@
+{"event":"pass","name":"finds the boats built in oak"}
+{"event":"pass","name":"says when there is none"}
+{"event":"fail","name":"2 without line 2","line":16,"message":"expect(getByRole(\"listitem\")).toHaveCount() : obtenu 7 elements"}
+{"event":"pass","name":"3 without line 3"}
+{"event":"pass","name":"4 without line 4"}
+{"event":"pass","name":"5 without line 5"}
+{"event":"pass","name":"6 Find cut"}
+{"event":"pass","name":"7 Find small"}
+{"event":"pass","name":"8 Find nothing"}
+{"event":"pass","name":"9 oak cut"}
+{"event":"pass","name":"10 oak small"}
+{"event":"fail","name":"11 oak nothing","line":79,"message":"expect(getByRole(\"listitem\")).toHaveCount() : obtenu 7 elements"}
+{"event":"fail","name":"12 listitem cut","line":86,"message":"expect(getByRole(\"listite\")).toHaveCount() : obtenu 0 elements"}
+{"event":"pass","name":"13 listitem small"}
+{"event":"fail","name":"14 listitem nothing","line":100,"message":"expect(getByRole(\"\")).toHaveCount() : obtenu 37 elements"}
+{"event":"fail","name":"15 4","line":107,"message":"expect(getByRole(\"listitem\")).toHaveCount() : obtenu 3 elements"}
+{"event":"pass","name":"16 Heron cut"}
+{"event":"pass","name":"17 Heron small"}
+{"event":"pass","name":"18 Heron nothing"}
+{"event":"pass","name":"19 Kestrel cut"}
+{"event":"pass","name":"20 Kestrel small"}
+{"event":"fail","name":"21 Kestrel nothing","line":151,"message":"expect(getByText(\"\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"22 toBeVisible()","line":158,"message":"expect(getByText(\"Kestrel\")).toBeVisible() : obtenu no element"}
+{"event":"fail","name":"23 toBeAttached()","line":165,"message":"expect(getByText(\"Kestrel\")).toBeAttached() : obtenu 0 elements"}
+{"event":"fail","name":"24 without line 9","line":170,"message":"expect(locator(\"#none\")).toHaveText(\"Nothing for plastic.\") : obtenu \"\""}
+{"event":"pass","name":"25 without line 10"}
+{"event":"pass","name":"26 Find cut"}
+{"event":"pass","name":"27 Find small"}
+{"event":"pass","name":"28 Find nothing"}
+{"event":"fail","name":"29 plastic cut","line":195,"message":"expect(locator(\"#none\")).toHaveText(\"Nothing for plastic.\") : obtenu \"Nothing for plasti.\""}
+{"event":"pass","name":"30 plastic small"}
+{"event":"fail","name":"31 plastic nothing","line":205,"message":"expect(locator(\"#none\")).toHaveText(\"Nothing for plastic.\") : obtenu \"\""}
+{"event":"fail","name":"32 #none cut","line":210,"message":"expect(locator(\"#non\")).toHaveText(\"Nothing for plastic.\") : obtenu locator(\"#non\"): no element"}
+{"event":"pass","name":"33 #none small"}
+{"event":"fail","name":"34 #none nothing","line":220,"message":"expect(locator(\"\")).toHaveText(\"Nothing for plastic.\") : obtenu locator(\"\"): no element"}
+{"event":"fail","name":"35 Nothing for plastic. cut","line":225,"message":"expect(locator(\"#none\")).toHaveText(\"Nothing for plastic\") : obtenu \"Nothing for plastic.\""}
+{"event":"fail","name":"36 Nothing for plastic. small","line":230,"message":"expect(locator(\"#none\")).toHaveText(\"nothing for plastic.\") : obtenu \"Nothing for plastic.\""}
+{"event":"pass","name":"37 Nothing for plastic. nothing"}
+{"event":"pass","name":"38 not.toHaveText"}
+{"event":"pass","name":"39 toContainText"}
+{"event":"fail","name":"40 toHaveValue","line":250,"message":"expect(locator(\"#none\")).toHaveValue(\"Nothing for plastic.\") : obtenu \"\""}

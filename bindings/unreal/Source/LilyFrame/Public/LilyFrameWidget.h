@@ -27,6 +27,25 @@ enum class ELilyFrameGrants : uint8
 	NativeLogic = 8
 };
 
+/** A site of the web, and what its pages have of the game's. Any other site has nothing. */
+USTRUCT(BlueprintType)
+struct FLilyFrameSite
+{
+	GENERATED_BODY()
+
+	/** "https://docs.example.com". With "*." before a name, all that is under it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "LilyFrame")
+	FString Origin;
+
+	/** The functions its pages may call: On Call tells them. Any script the site loads speaks for it: check what they are given. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "LilyFrame")
+	TArray<FString> Functions;
+
+	/** The values its pages are given, and may write. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "LilyFrame")
+	TArray<FString> Values;
+};
+
 /**
  * A page in UMG, in Froglet or in HTML, for the designer and for Blueprints; C++ has all of it in GetPage. It loads as it is first
  * used or shown, and ends with this object: hidden, or built again by UMG, it keeps its values.
@@ -37,7 +56,7 @@ class LILYFRAME_API ULilyFrameWidget : public UWidget
 	GENERATED_BODY()
 
 public:
-	/** A .fletx, an .html or a folder: relative to the project's Content folder, or absolute. */
+	/** A .fletx, an .html or a folder: relative to the project's Content folder, or absolute. Or an address, https://example.com. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "LilyFrame")
 	FString Source;
 
@@ -51,6 +70,10 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "LilyFrame")
 	TArray<FString> Functions;
+
+	/** For a page of the web: the sites that have something of the game's from the start. Allow and Disallow are for later. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "LilyFrame", meta = (TitleProperty = "Origin"))
+	TArray<FLilyFrameSite> Sites;
 
 	/** What the page does not paint shows what is behind it, and lets the mouse through. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "LilyFrame")
@@ -68,6 +91,16 @@ public:
 		meta = (Bitmask, BitmaskEnum = "/Script/LilyFrame.ELilyFrameGrants"))
 	int32 Grants = 0;
 
+	/** The address of the page of the web in the picture, for the user to see whose it is; empty for a page of the game's own. */
+	UPROPERTY(BlueprintReadOnly, Transient, Category = "LilyFrame")
+	FString Address;
+
+	/** Whether Go Back and Go Forward lead somewhere, for the buttons that call them. */
+	UPROPERTY(BlueprintReadOnly, Transient, Category = "LilyFrame")
+	bool bCanGoBack = false;
+	UPROPERTY(BlueprintReadOnly, Transient, Category = "LilyFrame")
+	bool bCanGoForward = false;
+
 	/** The page changed one of its values. */
 	UPROPERTY(BlueprintAssignable, Category = "LilyFrame")
 	FLilyFrameValueEvent OnValueChanged;
@@ -76,7 +109,7 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "LilyFrame")
 	FLilyFrameCallEvent OnCall;
 
-	/** The answer to Call, by the number it gave, or why there is none. */
+	/** The answer to Call or Run, by the number it gave, or why there is none. */
 	UPROPERTY(BlueprintAssignable, Category = "LilyFrame")
 	FLilyFrameReturnEvent OnReturn;
 
@@ -95,6 +128,10 @@ public:
 	/** A web or mail address the user asked to open: nothing opens it but the game. */
 	UPROPERTY(BlueprintAssignable, Category = "LilyFrame")
 	FLilyFrameTextEvent OnOpenRequested;
+
+	/** Address, Can Go Back or Can Go Forward has changed. */
+	UPROPERTY(BlueprintAssignable, Category = "LilyFrame")
+	FLilyFrameTextEvent OnAddress;
 
 	/** Why there is no page. */
 	UPROPERTY(BlueprintAssignable, Category = "LilyFrame")
@@ -139,6 +176,26 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "LilyFrame")
 	bool AnswerError(int32 Ask, const FString& Why);
 
+	/** Binds a site to the game, as Sites does: the last call for one counts. False when it is refused: the log says why. */
+	UFUNCTION(BlueprintCallable, Category = "LilyFrame", meta = (AutoCreateRefTerm = "InFunctions, Values"))
+	bool Allow(const FString& Origin, const TArray<FString>& InFunctions, const TArray<FString>& Values);
+	/** Takes all of it back: nothing of the site comes any more. */
+	UFUNCTION(BlueprintCallable, Category = "LilyFrame")
+	bool Disallow(const FString& Origin);
+	/** Runs a script in the page of the web there: On Return has its last value. With an Origin, in a page of that site alone. */
+	UFUNCTION(BlueprintCallable, Category = "LilyFrame")
+	int32 Run(const FString& Script, const FString& Origin);
+	/** For pages of the web. False when there is nowhere to go. */
+	UFUNCTION(BlueprintCallable, Category = "LilyFrame")
+	bool GoBack();
+	UFUNCTION(BlueprintCallable, Category = "LilyFrame")
+	bool GoForward();
+	UFUNCTION(BlueprintCallable, Category = "LilyFrame")
+	bool Reload();
+	/** The page on its way is given up, and the one there stays. */
+	UFUNCTION(BlueprintCallable, Category = "LilyFrame")
+	bool Stop();
+
 	/** A MOSS token ("color.accent") or a CSS custom property ("--accent"); an empty value gives it back its own. */
 	UFUNCTION(BlueprintCallable, Category = "LilyFrame")
 	bool SetStyle(const FString& Name, const FString& Value);
@@ -175,5 +232,7 @@ private:
 	/** The call On Call is telling, when the page waits for its answer. */
 	const FLilyFrameAnswer* Waited = nullptr;
 	int32 LastCall = 0;
+	/** What tells On Return the answer to the next number. */
+	TFunction<void(const FString& Json, const FString& Error)> Return();
 	bool bPageVisible = true;
 };

@@ -1,0 +1,14 @@
+include std.dom;
+include "notes.css" as css;
+include "reminder.html" as Reminder;
+
+export fun App(): Node {
+    return <main class={css.notes}>
+        <h1>Pond notes</h1>
+        <div class={css.sheet}>
+            <textarea class={css.text} aria-label="Your note"
+                placeholder="Write here"></textarea>
+            <Reminder text="Lily ordered five lily pads. One is yours."/>
+        </div>
+    </main>;
+}

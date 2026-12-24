@@ -1,0 +1,69 @@
+// from: d33d2830
+include std.dom;
+import site.{Page, Lead, Run, Example, InFroglet, InHtml, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Ouvrez les fenêtres du système. Ce que la personne y choisit, votre page peut le lire et l’écrire, et rien d’autre.</Lead>
+        <Example id="guides/open-save"/>
+        <InFroglet>
+            <p>
+                Froglet n’a pas encore de nom pour ces fenêtres : un petit script les ouvre, <code>system.js</code>. L’écran
+                dit <code>send("save", text)</code>, et la réponse revient comme un message de la fenêtre. Copiez le script tel quel.
+            </p>
+            <p>
+                Si votre application écrit toujours dans le même dossier, vous n’en avez pas besoin : <code>std.fs</code> le fait en
+                Froglet, comme dans la <Xref page="learn/07-files">leçon 7</Xref>.
+            </p>
+        </InFroglet>
+        <InHtml><p>
+            Lisez <code>window.lilyframe</code> une seule fois, dans l’événement <code>load</code>, et gardez ce qu’il vous faut : la
+            deuxième fois, il vaut <code>undefined</code>.
+        </p></InHtml>
+
+        <h2>Ce qu’une fenêtre demande, et ce qu’elle répond</h2>
+        <table>
+            <thead><tr><th>Appel</th><th>Vous pouvez donner</th><th>Vous recevez</th></tr></thead>
+            <tbody>
+                <tr><td><code>dialog.showOpenDialog(…)</code></td><td><code>properties</code>, <code>title</code>, <code>message</code>, <code>buttonLabel</code>, <code>defaultPath</code></td><td><code>canceled</code>, <code>filePaths</code></td></tr>
+                <tr><td><code>dialog.showSaveDialog(…)</code></td><td><code>title</code>, <code>message</code>, <code>buttonLabel</code>, <code>defaultPath</code></td><td><code>canceled</code>, <code>filePath</code></td></tr>
+            </tbody>
+        </table>
+        <p>
+            <code>properties</code> est une liste : <code>openFile</code> ou <code>openDirectory</code>, et <code>multiSelections</code> pour en choisir
+            plusieurs. Regardez toujours <code>canceled</code> d’abord : on change d’avis.
+        </p>
+
+        <h2>Lire et écrire</h2>
+        <p>
+            La fenêtre donne un chemin. <code>fs</code> fait le reste, tout de suite, sans
+            promesse : <code>readFile</code>, <code>writeFile</code>, <code>readdir</code>, <code>mkdir</code>, <code>rename</code>, <code>copy</code>, <code>delete</code>, <code>stat</code>.
+            Les fichiers sont des octets, d’où <code>TextDecoder</code> et <code>TextEncoder</code>.
+        </p>
+        <p>
+            <code>shell.showItemInFolder(path)</code> montre un fichier dans le Finder ou l’Explorateur.
+        </p>
+
+        <h2>Ce que la personne a donné</h2>
+        <p>
+            Un fichier choisi reste ouvert à l’application tant que la fenêtre vit, et à son prochain démarrage aussi. Un dossier choisi donne
+            tout ce qu’il contient.
+        </p>
+        <Care>
+            <code>fs</code> n’existe que si l’application démarre avec un dossier : <code>--grant "fs=…"</code>, et ce dossier doit
+            exister. Choisissez-en un petit. Les fenêtres ajoutent le reste, un choix à la fois.
+        </Care>
+
+        <h2>Quand rien ne s’ouvre</h2>
+        <ul>
+            <li>Une fenêtre vient d’un clic ou d’une touche. Au démarrage, ou dans un minuteur, la réponse est une erreur, <code>NotAllowedError</code>.</li>
+            <li>Un clic ouvre une fenêtre. Pour une deuxième, attendez un deuxième clic.</li>
+            <li>Il manque <code>--app</code> ou la permission : <code>window.lilyframe</code> n’a pas de <code>fs</code>, et le texte ne vient jamais.</li>
+        </ul>
+
+        <h2>L’essayer sans les mains</h2>
+        <p>Pour un essai, une variable répond à la place de la personne :</p>
+        <InFroglet><Run command="LILYFRAME_DIALOG_ANSWER=$HOME/Desktop/lily.txt froglight --site out --app --grant &quot;fs=$HOME/PondNotes&quot;"/></InFroglet>
+        <InHtml><Run command="LILYFRAME_DIALOG_ANSWER=$HOME/Desktop/lily.txt froglight --site notes --app --grant &quot;fs=$HOME/PondNotes&quot;"/></InHtml>
+    </Page>;
+}

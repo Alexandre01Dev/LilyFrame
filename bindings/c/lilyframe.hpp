@@ -29,6 +29,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -45,12 +46,16 @@ using std::chrono::milliseconds;
 
 namespace detail {
 
-/// Throws what failed. False for LFE_NOTHING, which is no failure.
-inline bool check(std::uint32_t status) {
-    if (status == LFE_OK || status == LFE_NOTHING) return status == LFE_OK;
+[[noreturn]] inline void fail(std::uint32_t status) {
     char sentence[1024] = "";
     lfe_last_error(sentence, sizeof sentence, nullptr);
     throw Error(status, sentence);
+}
+
+/// Throws what failed. False for LFE_NOTHING, which is no failure.
+inline bool check(std::uint32_t status) {
+    if (status != LFE_OK && status != LFE_NOTHING) fail(status);
+    return status == LFE_OK;
 }
 
 inline std::uint32_t length(std::string_view text) {
@@ -68,10 +73,17 @@ inline std::string terminated(std::string_view text) {
     return std::string(text);
 }
 
-/// An absolute path in UTF-8, as the library takes them. (u8string is of another type since C++20.)
-inline std::string absolute(const std::filesystem::path &path) {
-    const auto text = std::filesystem::absolute(path).u8string();
-    return terminated({reinterpret_cast<const char *>(text.data()), text.size()});
+/// What a page is opened by, in UTF-8: an address of the web as it is, a path made absolute.
+inline std::string place(const std::filesystem::path &path) {
+    const auto utf8 = [](const std::filesystem::path &given) {
+        const auto text = given.u8string();  // (Of another type since C++20.)
+        return terminated({reinterpret_cast<const char *>(text.data()), text.size()});
+    };
+    std::string given = utf8(path), start = given.substr(0, 8);
+    for (char &letter : start) {
+        if (letter >= 'A' && letter <= 'Z') letter = static_cast<char>(letter - 'A' + 'a');
+    }
+    return start.rfind("http://", 0) == 0 || start == "https://" ? given : utf8(std::filesystem::absolute(path));
 }
 
 /// Puts in `text` what the library writes by call(buffer, capacity, &length); its status, never LFE_BUFFER_TOO_SMALL.
@@ -131,7 +143,16 @@ public:
     }
     void answer(std::string_view json, const char *error = nullptr) {
         const std::uint32_t status = lfe_view_answer(view_, number_, json.data(), length(json), error);
-        // (The page may have ended meanwhile: nobody waits any more.)
+        if (status == LFE_INVALID_ARGUMENT && !answered_.exchange(true)) {
+            try {
+                fail(status);
+            } catch (const Error &wrong) {
+                // (The answer is wrong when the page takes this one. Else it has left, and nobody waits any more.)
+                if (lfe_view_answer(view_, number_, nullptr, 0, wrong.what()) == LFE_OK) throw;
+                return;
+            }
+        }
+        // (The view may have ended meanwhile.)
         if (status != LFE_INVALID_VIEW) check(status);
         answered_ = true;
     }
@@ -173,6 +194,7 @@ struct Setup {
     std::optional<std::string> frog;             // Froglet's compiler; "": none, which is right for a program that is shipped
     std::optional<std::string> scripts_library;  // liblilyframe_jsbridge
     std::optional<std::string> data_folder;      // of the pages granted LFE_GRANT_STORAGE
+    std::optional<std::string> page_host;        // the folder of the program that shows pages of the web; else `web`, beside the library
 };
 
 inline void init(const Setup &setup) {
@@ -182,6 +204,7 @@ inline void init(const Setup &setup) {
     options.frog = given(setup.frog);
     options.scripts_library = given(setup.scripts_library);
     options.data_folder = given(setup.data_folder);
+    options.page_host = given(setup.page_host);
     detail::check(lfe_init(LFE_ABI_VERSION, &options));
 }
 
@@ -211,6 +234,8 @@ struct Handlers {
     std::function<void(std::string_view why)> load_failed, dead;
     std::function<void(std::string_view name)> cursor;
     std::function<void(std::string_view address)> navigate, open;
+    std::function<void(std::string_view address)> address;  // of the page of the web in the picture, for the user to see; "": one of
+                                                            // the program's own. What the program says now goes to that page
     std::function<void(std::string_view text)> clipboard;
     std::function<void(const Event &place)> caret;
     std::function<void(std::string_view line, int level)> console;
@@ -230,6 +255,7 @@ struct Handlers {
             case LFE_EVENT_CURSOR: return tell(cursor, event.text);
             case LFE_EVENT_NAVIGATE: return tell(navigate, event.text);
             case LFE_EVENT_OPEN: return tell(open, event.text);
+            case LFE_EVENT_ADDRESS: return tell(address, event.text);
             case LFE_EVENT_CLIPBOARD: return tell(clipboard, event.text);
             case LFE_EVENT_CARET: return tell(caret, event);
             case LFE_EVENT_CONSOLE: return tell(console, event.text, event.value);
@@ -274,6 +300,9 @@ public:
 private:
     lfe_frame frame_;
 };
+
+/// Where Page::go goes.
+enum class Go : std::uint32_t { back = LFE_GO_BACK, forward = LFE_GO_FORWARD, reload = LFE_GO_RELOAD, stop = LFE_GO_STOP };
 
 /// A key's number by its name on the web ("KeyA", "Enter") or by the character on it; 0 for none.
 inline std::uint32_t key_from_name(std::string_view name) { return lfe_key_from_name(detail::terminated(name).c_str()); }
@@ -440,9 +469,17 @@ public:
     void clipboard(std::string_view text) { detail::check(lfe_view_clipboard(view_, text.data(), detail::length(text))); }
 
 protected:
-    static std::uint32_t take(lfe_view view, Event &event) {
+    /// stays: the kind of event that is not to be taken; 0: none.
+    static std::uint32_t take(lfe_view view, Event &event, std::uint32_t stays = 0) {
         lfe_event e{};
         e.size = sizeof e;
+        if (stays != 0) {
+            // (Without room for its text an event is seen, and stays. One that has no text is taken.)
+            const std::uint32_t seen = lfe_view_poll(view, &e, nullptr, 0);
+            if (seen == LFE_OK) event = {e.kind, e.value, e.x, e.y, e.width, e.height, {}};
+            if (seen != LFE_BUFFER_TOO_SMALL) return seen;
+            if (e.kind == stays) return LFE_NOTHING;
+        }
         const std::uint32_t status = detail::receive(event.text, [&](char *text, std::uint32_t capacity, std::uint32_t *length) {
             const std::uint32_t taken = lfe_view_poll(view, &e, text, capacity);
             *length = e.text_length;
@@ -459,9 +496,9 @@ private:
     std::unique_ptr<detail::Callbacks> callbacks_;
 };
 
-/// A page of the program's own, bound to it by the names of its values, functions and styles. A wrong name or type throws an
-/// Error at the call. set, get, send and define may be called from any thread; the others from the one that runs the page
-/// (or, when it is threaded, from one).
+/// A page of the program's own, bound to it by the names of its values, functions and styles, or a page of the web, which has
+/// what allow() gives its site. A wrong name or type throws an Error at the call. set, get, send and define may be called from
+/// any thread; the others from the one that runs the page (or, when it is threaded, from one).
 class Page : public View {
 public:
     /// Files given as texts, the page first: {{"hud.fletx", "..."}, {"hud.moss", "..."}}.
@@ -473,7 +510,8 @@ public:
     }
 
     /// The page of a file (.fletx, .html) or of a folder, loaded: built first when it is Froglet's and it changed. The Error
-    /// of one that has a mistake says its file, its line and its column.
+    /// of one that has a mistake says its file, its line and its column. Or a page of the web, "https://example.com", which has
+    /// nothing of the program's but by allow(): Handlers::address says whose it is, and the Error why it cannot be shown.
     static Page open(const std::filesystem::path &path, const Options &options = {}, milliseconds time = std::chrono::minutes(1)) {
         Page page(options);
         page.show(path);
@@ -488,11 +526,15 @@ public:
     }
 
     /// Another page in this one's place, at its next turns. Functions and listeners stay.
-    void show(const std::filesystem::path &path) { detail::check(lfe_view_open(id(), detail::absolute(path).c_str())); }
+    void show(const std::filesystem::path &path) {
+        detail::check(lfe_view_open(id(), detail::place(path).c_str()));
+        forget_site();
+    }
     void show_sources(const Sources &sources) {
         std::vector<lfe_source> given;
         for (const auto &[name, text] : sources) given.push_back({name.c_str(), text.data(), detail::length(text), 0});
         detail::check(lfe_view_open_sources(id(), given.data(), static_cast<std::uint32_t>(given.size())));
+        forget_site();
     }
 
     // Values.
@@ -500,7 +542,8 @@ public:
     template <class T> void set(std::string_view name, const T &value) { set_json(name, json::stringify(value)); }
     /// The last one, the program's or the page's.
     template <class T> T get(std::string_view name) const { return json::Value::parse(get_json(name)).as<T>(); }
-    /// Calls listener(value) when the page changes the value: from update, wait, poll or dispatch.
+    /// Calls listener(value) when the page changes the value: from update, wait, poll or dispatch. (For a page of the web, a
+    /// program that uses poll or dispatch is told from there alone: it calls one of them at each turn.)
     template <class F> void on_change(std::string_view name, F listener) { listen(name, std::function(std::move(listener))); }
 
     // Functions.
@@ -528,6 +571,51 @@ public:
     void set_style(std::string_view name, std::string_view value) {
         detail::check(lfe_view_style(id(), detail::terminated(name).c_str(), detail::terminated(value).c_str()));
     }
+
+    // Pages of the web.
+
+    /// Binds a site, "https://docs.example.com" or "https://*.example.com": its pages have the `lilyframe` object of an own page
+    /// for these functions (given by define) and these values (given by set), and for messages and styles; any other site has
+    /// nothing. The last call for a site counts. Any script the site loads speaks for it: give it small functions, and check what
+    /// they are given. What it writes in a value is read by get while its page is there: what counts stays in the program.
+    /// What the program says goes to the page of the address it was told last. One that never asks, by poll or dispatch, speaks to
+    /// whatever page is there.
+    void allow(std::string_view origin, std::initializer_list<std::string_view> functions = {},
+               std::initializer_list<std::string_view> values = {}) {
+        const auto names = [](std::initializer_list<std::string_view> given) {
+            std::string all;
+            for (const std::string_view name : given) {
+                // (The library would take "delete all" for two.)
+                if (name.empty() || name.find_first_of(" \t\n\f\r") != name.npos) {
+                    throw Error(LFE_INVALID_ARGUMENT, "\"" + std::string(name) + "\" is not a name: one text for each");
+                }
+                all.append(all.empty() ? "" : " ").append(detail::terminated(name));
+            }
+            return all;
+        };
+        const std::string site = detail::terminated(origin), called = names(functions), given = names(values);
+        detail::check(lfe_view_allow(id(), site.c_str(), called.c_str(), given.c_str()));
+        if (kept_of(site)) forget_site(&called, &given);
+    }
+    /// Takes all of it back: once this returns, no function runs for the site, and nothing of it comes any more. (Hold no lock that
+    /// a function of a threaded page wants.)
+    void disallow(std::string_view origin) {
+        const std::string site = detail::terminated(origin);
+        detail::check(lfe_view_allow(id(), site.c_str(), nullptr, nullptr));
+        if (kept_of(site)) forget_site();
+    }
+    /// Runs a script in the page of the web there, and waits for its last value, awaited: run<std::string>("document.title"). It
+    /// needs no allow(). With an origin it runs in no other site's page: LFE_NOTHING is thrown. The page can read the script.
+    template <class R = void> R run(std::string_view script, std::string_view origin = {}) {
+        const std::string answer = run_json(script, origin);
+        if constexpr (!std::is_void_v<R>) return json::Value::parse(answer).as<R>();
+    }
+    /// go(Go::back). False: there is nowhere to go.
+    bool go(Go where) { return detail::check(lfe_view_go(id(), static_cast<std::uint32_t>(where))); }
+    /// Whether go(Go::back) and go(Go::forward) lead somewhere: they change with the address, before Handlers::address is called.
+    bool can_go_back() const { return heard_ && heard_->back; }
+    bool can_go_forward() const { return heard_ && heard_->forward; }
+
     /// What a Froglet page shares: its values, functions and styles, with their types. Null for another page.
     json::Value describe() const {
         std::string text;
@@ -561,15 +649,19 @@ public:
         const std::string name = detail::terminated(function);
         std::uint32_t number = 0;
         detail::check(lfe_view_call(id(), name.c_str(), arguments.data(), detail::length(arguments), &number));
-        std::string answer;
-        detail::check(detail::receive(answer, [&](char *to, std::uint32_t capacity, std::uint32_t *length) {
-            return lfe_view_result(id(), number, detail::count(time), to, capacity, length);
-        }));
-        return answer;
+        return result(number, time);
     }
     void send_json(std::string_view function, std::string_view arguments) {
         const std::string name = detail::terminated(function);
         detail::check(lfe_view_call(id(), name.c_str(), arguments.data(), detail::length(arguments), nullptr));
+    }
+    std::string run_json(std::string_view script, std::string_view origin = {}, milliseconds time = std::chrono::seconds(10)) {
+        const std::string site = detail::terminated(origin);
+        std::uint32_t number = 0;
+        const std::uint32_t status =
+            lfe_view_run(id(), site.empty() ? nullptr : site.c_str(), script.data(), detail::length(script), &number);
+        if (status != LFE_OK) detail::fail(status);
+        return result(number, time);
     }
     /// The function gets a JSON array and gives JSON. An empty one takes it back.
     void define_json(std::string_view name, std::function<std::string(std::string_view arguments)> function) {
@@ -588,33 +680,85 @@ public:
         return seconds;
     }
     void wait(milliseconds time = std::chrono::seconds(10), std::uint32_t what = LFE_WAIT_IDLE) {
-        View::wait(time, what);
+        try {
+            View::wait(time, what);
+        } catch (const Error &) {
+            hear();  // (The page before stays, and is spoken to again.)
+            throw;
+        }
         hear();
     }
     std::optional<Event> poll() {
-        hear();
-        if (heard_->events.empty()) return std::nullopt;
-        std::optional<Event> event(std::move(heard_->events.front()));
-        heard_->events.pop_front();
-        return event;
+        reads();
+        Event event;
+        return detail::check(next(id(), heard_, event)) ? std::optional(std::move(event)) : std::nullopt;
     }
     void dispatch(const Handlers &on = {}) {
+        reads();
+        const lfe_view view = id();
         const std::shared_ptr<Heard> heard = heard_;  // (A handler may destroy the page.)
-        hear();
-        while (!heard->events.empty()) {
-            const Event event = std::move(heard->events.front());
-            heard->events.pop_front();
+        Event event;
+        std::uint32_t status = next(view, heard, event);
+        detail::check(status);
+        for (int left = 4096; status == LFE_OK; status = next(view, heard, event)) {
             on(event);
+            if (--left == 0) return;
         }
     }
 
 private:
     struct Heard {
-        std::deque<Event> events;  // for poll and dispatch
+        std::deque<Event> events;  // that update and wait took, for poll and dispatch
         std::map<std::string, std::vector<std::function<void(std::string_view)>>, std::less<>> listeners;
+        bool reads = false;  // the program uses poll or dispatch
+        std::string site;    // "https://example.com", of the address taken last; "": a page of the program's own
+        bool back = false, forward = false;
         bool watch = false;
         bool mistaken = false;  // a build failed, and its mistakes were told
+
+        /// kinds: a bit for each.
+        void forget(std::uint32_t kinds) {
+            const auto gone = [kinds](const Event &event) { return event.kind < 32 && (kinds >> event.kind & 1) != 0; };
+            events.erase(std::remove_if(events.begin(), events.end(), gone), events.end());
+        }
     };
+
+    void reads() {
+        if (heard_) heard_->reads = true;
+    }
+
+    /// Whether update and wait took events, of a site that this origin names. (The library knows each spelling of it.)
+    bool kept_of(const std::string &origin) const {
+        return heard_ && !heard_->events.empty() && !heard_->site.empty() &&
+               (origin == heard_->site || lfe_view_run(id(), origin.c_str(), "", 0, nullptr) != LFE_NOTHING);
+    }
+
+    /// The library has forgotten what the site there is not given any more, and so do these events. A call among them is refused.
+    /// The names it has now, with a space between; null: nothing, and no message either.
+    void forget_site(const std::string *functions = nullptr, const std::string *values = nullptr) {
+        if (!heard_ || heard_->site.empty()) return;
+        const auto gone = [&](const Event &event) {
+            if (event.kind == LFE_EVENT_MESSAGE) return functions == nullptr;
+            if (event.kind != LFE_EVENT_VALUE && event.kind != LFE_EVENT_CALL) return false;
+            const std::string *given = event.kind == LFE_EVENT_CALL ? functions : values;
+            const std::string name = " " + event.text.substr(0, event.text.find('=')) + " ";
+            if (given != nullptr && (" " + *given + " ").find(name) != name.npos) return false;
+            if (event.kind == LFE_EVENT_CALL && event.value != 0) {
+                lfe_view_answer(id(), static_cast<std::uint32_t>(event.value), nullptr, 0, "it is not given to this site any more");
+            }
+            return true;
+        };
+        std::deque<Event> &events = heard_->events;
+        events.erase(std::remove_if(events.begin(), events.end(), gone), events.end());
+    }
+
+    std::string result(std::uint32_t call, milliseconds time) {
+        std::string answer;
+        detail::check(detail::receive(answer, [&](char *to, std::uint32_t capacity, std::uint32_t *length) {
+            return lfe_view_result(id(), call, detail::count(time), to, capacity, length);
+        }));
+        return answer;
+    }
 
     void give(std::string_view name, detail::Callbacks::Function function) {
         const std::string named = detail::terminated(name);
@@ -680,26 +824,60 @@ private:
         });
     }
 
-    /// Takes what the page said, and tells the listeners. One may throw (the rest waits for the next time), or destroy the page.
+    /// The oldest event: one that was kept, else the next that the page said.
+    static std::uint32_t next(lfe_view view, const std::shared_ptr<Heard> &heard, Event &event) {
+        while (view == 0 || heard->events.empty()) {  // (A listener may take it first.)
+            const std::uint32_t status = keep(view, heard, 0);
+            if (status != LFE_OK) return status;
+        }
+        event = std::move(heard->events.front());
+        heard->events.pop_front();
+        return LFE_OK;
+    }
+
+    /// For update and wait: the listeners are told, and the events kept for poll and dispatch. What the program says goes to the
+    /// page of the last address taken: so one that reads its events takes itself each address, and all that comes while a site is
+    /// there, one at a time.
     void hear() {
         const lfe_view view = id();
         const std::shared_ptr<Heard> heard = heard_;
         for (int taken = 0; taken < 4096; taken++) {  // (No page keeps the program here.)
-            Event event;
-            const std::uint32_t status = take(view, event);
+            if (heard->reads && !heard->site.empty()) return;
+            const std::uint32_t status = keep(view, heard, heard->reads ? LFE_EVENT_ADDRESS : 0);
             if (taken == 0) detail::check(status);
             if (status != LFE_OK) return;
-            if (heard->watch) told(event, *heard);
-            if (heard->events.size() >= 4096) heard->events.pop_front();  // (Nobody reads them.)
-            heard->events.push_back(event);
-            if (event.kind != LFE_EVENT_VALUE) continue;
-            const std::string_view said = event.text;
-            const std::size_t name = said.find('=');
-            const auto found = heard->listeners.find(said.substr(0, name));
-            if (name == said.npos || found == heard->listeners.end()) continue;
-            const auto listeners = found->second;  // (One may add another.)
-            for (const auto &listener : listeners) listener(said.substr(name + 1));
         }
+    }
+
+    /// Takes one event, keeps it and tells its listeners. One may throw (the rest waits for the next time), or destroy the page.
+    /// stays: the kind of event that is not to be taken; 0: none.
+    static std::uint32_t keep(lfe_view view, const std::shared_ptr<Heard> &heard, std::uint32_t stays) {
+        Event event;
+        const std::uint32_t status = take(view, event, stays);
+        if (status != LFE_OK) return status;
+        std::deque<Event> &events = heard->events;
+        if (heard->watch) told(event, *heard);
+        if (event.kind == LFE_EVENT_ADDRESS) {
+            heard->back = (event.value & 1) != 0;
+            heard->forward = (event.value & 2) != 0;
+            const std::string site = event.text.substr(0, event.text.find_first_of("/?#", event.text.find("://") + 3));
+            if (std::exchange(heard->site, site) != site) {
+                // (Nobody has read what was told of the page before it, and an answer would go to this one. That another did not
+                // come is not of that page, and stays to be read.)
+                heard->forget(1u << LFE_EVENT_ADDRESS | 1u << LFE_EVENT_LOADED | 1u << LFE_EVENT_TITLE | 1u << LFE_EVENT_MESSAGE |
+                              1u << LFE_EVENT_VALUE | 1u << LFE_EVENT_CALL);
+            }
+        }
+        if (events.size() >= 4096) events.pop_front();  // (Nobody reads them.)
+        events.push_back(event);
+        if (event.kind != LFE_EVENT_VALUE) return status;
+        const std::string_view said = event.text;
+        const std::size_t name = said.find('=');
+        const auto found = heard->listeners.find(said.substr(0, name));
+        if (name == said.npos || found == heard->listeners.end()) return status;
+        const auto listeners = found->second;  // (One may add another.)
+        for (const auto &listener : listeners) listener(said.substr(name + 1));
+        return status;
     }
 
     /// A mistake, for the developer: written as a C++ compiler writes its own.
@@ -716,7 +894,8 @@ private:
             heard.mistaken = heard.mistaken || event.value == 2;
         } else if (event.kind == LFE_EVENT_LOADED) {
             heard.mistaken = false;
-        } else if (event.kind == LFE_EVENT_LOAD_FAILED ? !heard.mistaken : event.kind == LFE_EVENT_CONSOLE && event.value == 2) {
+        } else if (event.kind == LFE_EVENT_LOAD_FAILED ? !std::exchange(heard.mistaken, false)
+                                                       : event.kind == LFE_EVENT_CONSOLE && event.value == 2) {
             std::fprintf(stderr, "%s\n", event.text.c_str());
         }
     }

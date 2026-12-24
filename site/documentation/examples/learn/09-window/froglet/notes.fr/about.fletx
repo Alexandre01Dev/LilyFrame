@@ -1,0 +1,8 @@
+include std.dom;
+
+export fun App(): Node {
+    return <main>
+        <h1>À propos</h1>
+        <p>Écrit par une grenouille, pour des grenouilles.</p>
+    </main>;
+}

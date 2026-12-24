@@ -1,0 +1,60 @@
+include std.dom;
+import site.{Page, Lead, Run, InFroglet, InHtml, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Two things make an application: yours, in one file, and FrogLight, which opens it. Give both in one folder, and nobody has anything to install.</Lead>
+
+        <h2>Your part: one file</h2>
+        <InFroglet><Run command="froglight --site notes --page notes.html --app --size 720x480 --build notes.lfb"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --size 720x480 --build notes.lfb"/></InHtml>
+        <p>
+            <Xref page="learn/11-one-file">Lesson 11</Xref> makes this file step by step, and says what is in it. What is not in it: FrogLight, and the
+            permissions.
+        </p>
+
+        <h2>The other part: FrogLight and a way in</h2>
+        <p>
+            Nobody will type a command. What you give must open with a double-click, and pass the options in the place of the person: which file, and which
+            permissions. Each system has its form for that:
+        </p>
+        <table>
+            <thead><tr><th>System</th><th>What you send</th></tr></thead>
+            <tbody>
+                <tr><td><Xref page="platforms/macos">macOS</Xref></td><td>an application, <code>Pond notes.app</code>, with everything inside</td></tr>
+                <tr><td><Xref page="platforms/windows">Windows</Xref></td><td>a folder, compressed, with everything beside</td></tr>
+                <tr><td><Xref page="platforms/web">The web</Xref></td><td>an address: no FrogLight there, the browser does it</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Before you send it</h2>
+        <ol>
+            <li>
+                <strong>Put your project away.</strong> Move its folder somewhere else, then open what you are going to send. If a picture is missing or a file
+                is not found, it was still reading your folder.
+            </li>
+            <li>
+                <strong>Open it from another place</strong>, the desktop or a USB key. An address that starts at your own home does not exist at somebody else’s.
+            </li>
+            <li>
+                <strong>Read the permissions again.</strong> They are in the launcher now, and the person will not see them. Give the smallest that works, as
+                in <Xref page="guides/permissions">Permissions</Xref>.
+            </li>
+            <li>
+                <strong>Say a version.</strong> The day somebody writes to you about a fault, the first question will be which one they have.
+            </li>
+        </ol>
+        <InFroglet><Care>
+            A program built with <code>--lib</code> is for one system and one kind of processor. Build it on a machine of the same kind as the one that will
+            open it: see <Xref page="platforms/from-here">Build for another system</Xref>.
+        </Care></InFroglet>
+        <InHtml><Care>
+            Your scripts are in the file as you wrote them. Do not put a password or a key in it: whoever has the file can read it.
+        </Care></InHtml>
+
+        <h2>To change it later</h2>
+        <p>
+            Only <code>notes.lfb</code> changes. Send the new file alone: it takes the place of the old one, and the rest stays.
+        </p>
+    </Page>;
+}

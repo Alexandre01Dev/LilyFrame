@@ -24,24 +24,24 @@
  "tests": [
   {
    "name": "Il attend à huit minutes",
-   "ms": 3
+   "ms": 61
   },
   {
-   "name": "Lancer : la pâte et la sauce",
-   "ms": 1555
+   "name": "Commander : on le cueille",
+   "ms": 469
   },
   {
-   "name": "À trois minutes, le fromage",
-   "ms": 699
+   "name": "À trois minutes, on le coupe",
+   "ms": 145
   },
   {
-   "name": "À une minute, le basilic",
-   "ms": 2082
+   "name": "À une minute, il est en route",
+   "ms": 530
   },
   {
-   "name": "À zéro, à table",
-   "ms": 8636
+   "name": "À zéro, il est là",
+   "ms": 10913
   }
  ],
- "end": "5 passed, 0 failed, 5 in all, 13044 ms"
+ "end": "5 passed, 0 failed, 5 in all, 12119 ms"
 }

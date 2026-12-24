@@ -1,13 +1,16 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 using Godot;
 using LilyFrame.Embed;
 
 namespace LilyFrame;
 
 /// <summary>
-/// A Control that shows a page in Froglet or HTML, bound to the game, at its own size. The page opens when the node
+/// A Control that shows a page in Froglet or HTML, bound to the game, at its own size; or a page of the web, by its
+/// address, which has nothing of the game's but what <see cref="Allow"/> gives its site. The page opens when the node
 /// first enters the tree, before the _Ready of its parents, is hidden while the node is out of it, and ends with the
 /// node.
 /// </summary>
@@ -22,6 +25,8 @@ public partial class LilyFrameView : Control
     /// <summary>A page that talks without end waits for the next frame.</summary>
     private const int MAX_EVENTS = 256;
     private const int MAX_LINE = 1000;
+    /// <summary>A site may give a function any number.</summary>
+    private const int MAX_ARGUMENTS = 32;
 
     /// <summary>What Godot multiplies a trackpad's points by on macOS, for InputEventPanGesture.</summary>
     private const float PAN = 0.03f;
@@ -44,6 +49,11 @@ public partial class LilyFrameView : Control
     [Signal]
     public delegate void FailedEventHandler(string why);
 
+    /// <summary>The picture is of another address: show it to the user, who sees by it whose page this is. "": the page
+    /// is the game's own. Told too when only <see cref="CanGoBack"/> or <see cref="CanGoForward"/> changed.</summary>
+    [Signal]
+    public delegate void AddressChangedEventHandler(string address);
+
     /// <summary>The JSON that the page gave to lilyframe.postMessage.</summary>
     [Signal]
     public delegate void MessageEventHandler(string json);
@@ -61,8 +71,8 @@ public partial class LilyFrameView : Control
     [Signal]
     public delegate void CalledEventHandler(string function, Godot.Collections.Array arguments, int ask);
 
-    /// <summary>The page: a .fletx or .html file, or a folder. <see cref="LilyFrameFiles.PathOf"/> says where.
-    /// </summary>
+    /// <summary>The page: a .fletx or .html file, or a folder, where <see cref="LilyFrameFiles.PathOf"/> says; or an
+    /// address, https://example.com.</summary>
     [Export(PropertyHint.File, "*.fletx,*.html,*.flet")]
     public string File { get; set; } = "";
 
@@ -104,11 +114,33 @@ public partial class LilyFrameView : Control
     /// <summary>The page itself: its values, functions and styles. Null until the node has been in the tree.</summary>
     public Page? Page { get; private set; }
 
+    /// <summary>The address of the page of the web in the picture; "" for a page of the game's own.</summary>
+    public string Address => Page?.Address ?? "";
+
+    /// <summary>Whether <see cref="GoBack"/> has a use, for the user's button: <see cref="SignalName.AddressChanged"/>
+    /// tells when it changes.</summary>
+    public bool CanGoBack => Page?.CanGoBack ?? false;
+
+    /// <summary>The same of <see cref="GoForward"/>.</summary>
+    public bool CanGoForward => Page?.CanGoForward ?? false;
+
     /// <summary>Shows another page, now or when the node enters the tree.</summary>
+    /// <param name="file">As for <see cref="File"/>.</param>
+    /// <exception cref="EmbedException">Why it cannot be shown, which <see cref="SignalName.Failed"/> tells too.
+    /// </exception>
     public void Open(string file)
     {
         File = file;
-        Page?.Show(LilyFrameFiles.PathOf(file));
+        try
+        {
+            Page?.Show(LilyFrameFiles.PathOf(file));
+        }
+        catch (EmbedException e)
+        {
+            // (GDScript has no exceptions: a script hears of it by the signal.)
+            EmitSignal(SignalName.Failed, e.Message);
+            throw;
+        }
     }
 
     // ---- The page's values and functions, with Godot's values, for GDScript. ----
@@ -122,6 +154,11 @@ public partial class LilyFrameView : Control
     public Variant CallFunction(string function, Godot.Collections.Array arguments) =>
         LilyFrameVariants.FromJson(Opened.CallJson(function, LilyFrameVariants.ToJson(arguments)));
 
+    /// <summary>The same while the game goes on: `await $Page.CallFunctionAsync("discount", [25])`. A failure is null,
+    /// and an error in the Debugger. When the page ends first, nothing after the `await` runs.</summary>
+    public Signal CallFunctionAsync(string function, Godot.Collections.Array arguments) =>
+        Later(Opened.CallJsonAsync(function, LilyFrameVariants.ToJson(arguments)));
+
     /// <summary>Calls a function of the page's without waiting.</summary>
     public void Send(string function, Godot.Collections.Array arguments) =>
         Opened.SendJson(function, LilyFrameVariants.ToJson(arguments));
@@ -130,7 +167,8 @@ public partial class LilyFrameView : Control
     /// JavaScript.</summary>
     /// <param name="name">Its name in the page.</param>
     /// <param name="function">A Callable: a method, or a lambda. It takes what the page gives it, and returns at
-    /// once.</param>
+    /// once. Arguments that do not fit it are an error for the page. One that GDScript stops at an error answers null,
+    /// or what is empty of the type it returns.</param>
     public void Define(string name, Variant function)
     {
         // (Taken as a Callable, C#'s own type for it, a lambda of GDScript's would be lost.)
@@ -138,14 +176,21 @@ public partial class LilyFrameView : Control
         {
             throw new ArgumentException($"{name} is to be a Callable, not {function.VariantType}");
         }
-        var call = new Expression();
-        call.Parse("function.callv(arguments)", ["function", "arguments"]);
         Opened.DefineJson(name, json =>
         {
-            Variant answer = call.Execute([function, LilyFrameVariants.FromJson(json)]);
-            return call.HasExecuteFailed()
-                ? throw new InvalidOperationException($"{name} cannot be called: {call.GetErrorText()}")
-                : LilyFrameVariants.ToJson(answer);
+            Godot.Collections.Array given = LilyFrameVariants.FromJson(json).AsGodotArray();
+            if (given.Count > MAX_ARGUMENTS)
+            {
+                throw Wrong();
+            }
+            // (One by one: callv would say nothing of those that do not fit.)
+            IEnumerable<string> each = Enumerable.Range(0, given.Count).Select(i => $"given[{i}]");
+            var call = new Expression();
+            call.Parse($"function.call({string.Join(", ", each)})", ["function", "given"]);
+            Variant answer = call.Execute([function, given], showError: false);
+            return call.HasExecuteFailed() ? throw Wrong() : LilyFrameVariants.ToJson(answer);
+
+            Exception Wrong() => new ArgumentException($"{name} cannot be called with {Line(json)}");
         });
     }
 
@@ -163,6 +208,82 @@ public partial class LilyFrameView : Control
 
     /// <summary>Gives the page a message, JSON, for its lilyframe.onmessage.</summary>
     public void Post(string json) => Opened.Post(json);
+
+    // ---- A page of the web. ----
+
+    /// <summary>Gives a site these functions, by the names <see cref="Define"/> gave them, these values, by those of
+    /// <see cref="SetValue"/>, and messages: its pages have the lilyframe object of a page of the game's, for them alone.
+    /// The last call for a site counts. Any script the site loads speaks for it: check what the functions are given.
+    /// </summary>
+    /// <remarks>Call it before <see cref="Open"/>: the scripts of a page that is there ran without it.</remarks>
+    /// <param name="origin">"https://docs.example.com", or "https://*.example.com" for all that is under it.</param>
+    /// <param name="functions">None: [].</param>
+    /// <param name="values">None: [].</param>
+    public void Allow(string origin, string[] functions, string[] values) => Opened.Allow(origin, functions, values);
+
+    // (GDScript does not see C#'s optional parameters.)
+
+    public void Allow(string origin, string[] functions) => Opened.Allow(origin, functions);
+
+    public void Allow(string origin) => Opened.Allow(origin);
+
+    /// <summary>Takes back all that <see cref="Allow"/> gave.</summary>
+    public void Disallow(string origin) => Opened.Disallow(origin);
+
+    /// <summary>Runs JavaScript in the page of the web there, and waits for its last value.</summary>
+    /// <param name="script">"document.title". No <see cref="Allow"/> is needed.</param>
+    /// <param name="origin">The site it is for: it is an error when the page there is another's. "": any.</param>
+    public Variant Run(string script, string origin) =>
+        LilyFrameVariants.FromJson(Opened.RunJson(script, origin == "" ? null : origin));
+
+    public Variant Run(string script) => Run(script, "");
+
+    /// <summary>The same while the game goes on, as <see cref="CallFunctionAsync"/>: a site may be slow, and
+    /// <see cref="Run(string, string)"/> holds the game for as long, 10 seconds at most.</summary>
+    public Signal RunAsync(string script, string origin) =>
+        Later(Opened.RunJsonAsync(script, origin == "" ? null : origin));
+
+    public Signal RunAsync(string script) => RunAsync(script, "");
+
+    /// <summary>To the page of the web before this one. False: there is none.</summary>
+    public bool GoBack() => Opened.Go(Step.Back);
+
+    public bool GoForward() => Opened.Go(Step.Forward);
+
+    public bool Reload() => Opened.Go(Step.Reload);
+
+    /// <summary>Gives up the page on its way: the one there stays.</summary>
+    public bool Stop() => Opened.Go(Step.Stop);
+
+    /// <summary>A signal that gives an answer once it is there, for GDScript's `await`.</summary>
+    private static Signal Later(Task<string> answer)
+    {
+        const string DONE = "done";
+        // (The answer keeps it: a Signal does not.)
+        var told = new RefCounted();
+        told.AddUserSignal(DONE);
+        Tell();
+        return new Signal(told, DONE);
+
+        async void Tell()
+        {
+            Variant value = default;
+            try
+            {
+                value = LilyFrameVariants.FromJson(await answer);
+            }
+            catch (OperationCanceledException)
+            {
+                // The page has ended.
+                return;
+            }
+            catch (EmbedException e)
+            {
+                GD.PushError($"LilyFrame: {Line(e.Message)}");
+            }
+            told.EmitSignal(DONE, value);
+        }
+    }
 
     private Page Opened => Page ?? throw new InvalidOperationException("a page opens when its node enters the tree");
 
@@ -211,6 +332,8 @@ public partial class LilyFrameView : Control
         });
         Page.ValueChanged += (name, json) =>
             EmitSignal(SignalName.ValueChanged, name, LilyFrameVariants.FromJson(json));
+        // From here on what a site says waits for _Process, also when a script's _Ready calls it before the first one.
+        Page.Poll(out _);
         Page.SetFocused(false);
         if (File == "")
         {
@@ -323,6 +446,9 @@ public partial class LilyFrameView : Control
         bool reported = Watch && OS.HasFeature("editor");
         switch (said.Kind)
         {
+            case EventKind.Address:
+                EmitSignal(SignalName.AddressChanged, said.Text);
+                break;
             case EventKind.Loaded:
                 EmitSignal(SignalName.Loaded, said.Text);
                 break;
@@ -373,8 +499,13 @@ public partial class LilyFrameView : Control
     {
         GD.PushError($"LilyFrame: the page has ended: {Line(why)}");
         SetInputMethod(false);
+        bool web = Address != "";
         Close();
         QueueRedraw();
+        if (web)
+        {
+            EmitSignal(SignalName.AddressChanged, "");
+        }
         EmitSignal(SignalName.Failed, why);
     }
 
@@ -443,7 +574,16 @@ public partial class LilyFrameView : Control
                 Page?.SetVisible(IsVisibleInTree());
                 break;
             case NotificationPredelete:
-                Close();
+                try
+                {
+                    Close();
+                }
+                catch (EmbedException e) when (e.Status == Status.Busy)
+                {
+                    // (Freed by a function that the page is calling: it is once that is over.)
+                    CancelFree();
+                    QueueFree();
+                }
                 break;
             case NotificationOsImeUpdate when HasFocus():
                 Vector2I selected = DisplayServer.ImeGetSelection();

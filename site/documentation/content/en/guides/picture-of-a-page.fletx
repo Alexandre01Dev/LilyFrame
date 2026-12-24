@@ -1,0 +1,52 @@
+include std.dom;
+import site.{Page, Lead, Run, Pair, Shot, InFroglet, InHtml, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>One command opens the page out of sight, draws it, writes the picture and quits. Another says what changed between two pictures.</Lead>
+        <InFroglet><Run command="froglight --site out --size 390x480 --capture pond.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site pond --size 390x480 --capture pond.bmp"/></InHtml>
+        <p>
+            No window appears, and yours keeps the focus. The page here is the one of <Xref page="guides/every-screen">Telephones and small screens</Xref>.
+        </p>
+        <p>
+            The picture is a <code>.bmp</code>, whatever name you give it. On macOS, <code>sips -s format png pond.bmp --out pond.png</code> makes a PNG
+            of it. On a sharp screen, it has twice as many pixels as the size that you asked for.
+        </p>
+
+        <h2>After a click</h2>
+        <p>
+            Actions are played in the order in which you write them, and <code>--shot</code> takes a picture on the way:
+        </p>
+        <InFroglet><Run command={"froglight --site out --size 390x480 --device mobile --hidden --exit-after 3 \\\n  --shot 1-before.bmp --click 318,187 --wait 300 --shot 2-after.bmp"} answer={"shot: 1-before.bmp\nclick: no field focused\nshot: 2-after.bmp"}/></InFroglet>
+        <InHtml><Run command={"froglight --site pond --size 390x480 --device mobile --hidden --exit-after 3 \\\n  --shot 1-before.bmp --click 318,187 --wait 300 --shot 2-after.bmp"} answer={"shot: 1-before.bmp\nclick: no field focused\nshot: 2-after.bmp"}/></InHtml>
+        <Pair>
+            <Shot src="examples/guides/every-screen/output/1-before.png" alt="Before the click: None is yours yet."/>
+            <Shot src="examples/guides/every-screen/output/2-after.png" alt="After it: Yours: In the shade"/>
+        </Pair>
+        <p>
+            A point is counted in pixels from the top left corner. The second line only says that the click was not in a field. Besides the click, there
+            is the keyboard, the wheel, the mouse that passes over: <code>--type-text</code>, <code>--key</code>, <code>--wheel-at</code>, <code>--hover</code>.
+        </p>
+
+        <h2>What has changed?</h2>
+        <p>
+            Keep a picture that you like. The day you touch the style, take another one and compare:
+        </p>
+        <Run command="froglight --diff 1-before.bmp 2-after.bmp --diff-out what-changed.bmp" answer="diff 1-before.bmp | 2-after.bmp: 780x960 compared, identical 97.85 %, within 8 97.91 %, mean |d| 0.746"/>
+        <Shot src="examples/guides/every-screen/output/what-changed.png" alt="The page in grey. The second button is in yellow and the sentence at the bottom in red: that is what changed"/>
+        <p>
+            <em>identical</em> is the share of the dots that did not move. <em>within 8</em> forgives the smallest differences of colour. In the picture, what is
+            the same is grey, and what differs is in colour.
+        </p>
+        <Care>
+            Two pictures of the same page are equal, dot by dot, on the same computer. On another system, letters are not drawn in quite the same way: keep
+            one set of pictures for each.
+        </Care>
+
+        <h2>The whole page, not only the window</h2>
+        <p>The picture has the size of the window, and a window is never taller than the screen. For a long page, take several, each a little lower:</p>
+        <InFroglet><Run command={"froglight --site out --size 720x600 --capture top.bmp\nfroglight --site out --size 720x600 --scroll 600 --capture next.bmp"}/></InFroglet>
+        <InHtml><Run command={"froglight --site pond --size 720x600 --capture top.bmp\nfroglight --site pond --size 720x600 --scroll 600 --capture next.bmp"}/></InHtml>
+    </Page>;
+}

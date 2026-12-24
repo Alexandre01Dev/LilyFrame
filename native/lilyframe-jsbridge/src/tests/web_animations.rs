@@ -410,6 +410,20 @@ const CSS_LIST: &str = r#"[
  {"u":"t5","k":"t","i":5,"n":"width","x":0,"g":1,"t":{"d":400,"de":0,"n":1,"di":"normal","fi":"backwards"},"s":{"st":1,"h":null,"r":1},"c":0}
 ]"#;
 
+/// The animations of an element's `::before` and `::after` are of its subtree, after its own (Chromium 152).
+#[test]
+fn the_animations_of_pseudo_elements_are_after_their_elements_own() {
+    let mut w = page();
+    let of = |uid: &str, pseudo: &str| format!(
+        r#"{{"u":"{uid}","k":"a","i":7,"p":"{pseudo}","n":"spin","x":0,"g":0,"t":{{"d":1000,"de":0,"n":1,"di":"normal","fi":"none"}},"s":{{"st":1,"h":null,"r":1}},"c":0}}"#
+    );
+    w.host.anim_list = Some(format!("[{},{},{}]", of("a1", "::after"), of("a2", "::before"), of("a3", "")));
+    let of = "(list) => list.map((a) => a.effect.target.id + ' ' + a.effect.pseudoElement).join()";
+    assert_eq!(w.eval(&format!("({of})(document.getAnimations())")), "outer null,outer ::before,outer ::after");
+    assert_eq!(w.eval(&format!("({of})(document.getElementById('outer').getAnimations())")), "outer null");
+    assert_eq!(w.eval(&format!("({of})(document.getElementById('outer').getAnimations({{subtree: true}}))")), "outer null,outer ::before,outer ::after");
+}
+
 #[test]
 fn get_animations_orders_transitions_css_animations_then_scripts() {
     let mut w = page();

@@ -1,0 +1,57 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, InHtml, Shot, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>One line in the manifest takes the system’s bar away. The top of the window is yours: put a title there, a search field, whatever is used most.</Lead>
+        <Example id="guides/title-bar"/>
+        <Shot src="examples/guides/title-bar/output/searched.png" alt="The window: Pond notes and a search field share the bar at the top. The word pump leaves one note out of three."/>
+
+        <h2>Two lines to begin</h2>
+        <ul>
+            <li>In <code>manifest.json</code>, <code>"display_override": ["window-controls-overlay"]</code>. The application must start with <code>--app</code>.</li>
+            <li>In the style of your bar, <code>app-region: drag</code>. That part now moves the window, and a double click there does what the
+                person has chosen in the system.</li>
+        </ul>
+
+        <h2>Leave room for the buttons</h2>
+        <p>
+            The three buttons stay, over your page: on the left on macOS, on the right on Windows. The browser standard gives the free part in four
+            values, and LilyFrame fills them:
+        </p>
+        <Excerpt id="guides/title-bar" file="notes.css" lines="8-18" mark="14-16"/>
+        <p>
+            <code>titlebar-area-x</code> is where the free part starts, <code>titlebar-area-width</code> how wide it is. What is left on the right is
+            for the buttons of Windows. Written like this, the bar is right on both, and in a browser too, where the second value of
+            each <code>env()</code> is used.
+        </p>
+        <p>
+            On macOS, the bar can be as tall as you like: the buttons place themselves in the middle of the tallest part that has <code>app-region: drag</code>.
+            Here, 44 pixels.
+        </p>
+
+        <h2>Something to click in the bar</h2>
+        <p>
+            The bar takes every click to move the window. A field or a button in it needs <code>app-region: no-drag</code>. Leave some empty
+            bar beside it, or there will be nothing left to hold the window by.
+        </p>
+
+        <h2>The colour behind the buttons</h2>
+        <p>
+            On Windows, LilyFrame draws the three buttons itself, on the colour <code>theme_color</code> of the manifest. If the bar changes at night, say
+            it in the page, which wins over the manifest:
+        </p>
+        <Code file="index.html" text={"<meta name=\"theme-color\" content=\"#c9e8d2\" media=\"(prefers-color-scheme: light)\">\n<meta name=\"theme-color\" content=\"#16301f\" media=\"(prefers-color-scheme: dark)\">"}/>
+        <p>On macOS, the buttons are the system’s own, and need nothing.</p>
+
+        <h2>When it does not work</h2>
+        <ul>
+            <li>The system’s bar is still there: <code>--app</code> is missing, or the link to the manifest.</li>
+            <li>The title goes under the buttons: the bar has no <code>env(titlebar-area-x)</code>.</li>
+            <li>From a <code>.lfb</code> file, the bar is the system’s for now, whatever the manifest says. Your bar is drawn under it.</li>
+        </ul>
+        <InHtml><p>
+            A script can ask too: <code>navigator.windowControlsOverlay.visible</code>, and its event <code>geometrychange</code> when the window changes.
+        </p></InHtml>
+    </Page>;
+}

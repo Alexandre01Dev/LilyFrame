@@ -95,9 +95,12 @@ fun Side(name: String, chosen: String): Node {
     return <button type="button" data-do="written" value={name} aria-pressed={if (name == chosen) "true" else "false"}><Say id={"written." + name}/></button>;
 }
 
-fun Sides(chosen: String): Node {
-    return <div class="sides" role="group" data-label="written.choose"><Side name="froglet" chosen={chosen}/><Side name="html" chosen={chosen}/></div>;
+// ribbit says that the files can be changed: the whole of Ribbit opens over the page.
+fun Sides(chosen: String, ribbit: Bool = false): Node {
+    return <div class="sides"><div role="group" data-label="written.choose"><Side name="froglet" chosen={chosen}/><Side name="html" chosen={chosen}/></div>{if (ribbit) <Ribbit/>}</div>;
 }
+
+fun Ribbit(): Node { return <button class="copy" type="button" data-do="ribbit"><Say id="code.ribbit"/></button>; }
 
 // What one types to get the window: the last lines of the block, after its files.
 fun Does(commands: List<String>, where: String): Node {
@@ -131,12 +134,16 @@ fun Files(block: Block): Node {
     const many = block.files.length > 1;
     const folder: String = block.folder ?? "";
     const run: List<String> = block.run ?? List<String>();
+    // Ribbit is there for a lesson whose window follows its files.
+    var changes = false;
+    for (file in block.files) { changes = changes || (block.window != null && !(file.fixed ?? false)); }
     return <figure class="block files">
-        {if (block.written != null) <Sides chosen={block.written ?? ""}/>}
+        {if (block.written != null) <Sides chosen={block.written ?? ""} ribbit={changes}/>}
         <div class="head">
             <span class="where">{folder + "/"}</span>
             <div class="tabs" role={if (many) "tablist" else null}>{for (file in block.files) key(file.name) <Tab file={file} front={file.name == front} many={many}/>}</div>
             <button class="copy" type="button" data-do="reset" hidden=""><Say id="code.reset"/></button>
+            {if (changes && block.written == null) <Ribbit/>}
             <Copy/>
         </div>
         {for (file in block.files) key(file.name) <Pane file={file} shown={file.name == front} many={many}/>}

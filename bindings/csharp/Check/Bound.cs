@@ -35,6 +35,7 @@ static class Bound
         Written();
         Html(threaded: false);
         Html(threaded: true);
+        Talks();
         Converted();
         Kept();
         Garbage();
@@ -50,8 +51,10 @@ static class Bound
         Saved(examples);
     }
 
-    private static string? Frog() => Environment.GetEnvironmentVariable("LILYFRAME_FROG")
-        ?? (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+    // (An empty $LILYFRAME_FROG says that there is none.)
+    private static string? Frog() => Environment.GetEnvironmentVariable("LILYFRAME_FROG") is { } told
+        ? told == "" ? null : told
+        : (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
             .Select(folder => Path.Combine(folder, OperatingSystem.IsWindows() ? "frog.exe" : "frog"))
             .FirstOrDefault(File.Exists);
 
@@ -60,7 +63,7 @@ static class Bound
     public static void Layout()
     {
         Laid("LibraryOptions", 64, ("Size", 0), ("Flags", 4), ("ScriptsLibrary", 8), ("DataFolder", 16), ("Frog", 24),
-            ("Reserved0", 32));
+            ("PageHost", 32), ("Reserved0", 40));
         Laid("ViewOptions", 88, ("Size", 0), ("Flags", 4), ("Width", 8), ("Scale", 16), ("Format", 20), ("Grants", 24),
             ("ColorScheme", 28), ("MaxFps", 32), ("DrawThreads", 36), ("Wake", 40), ("Context", 48), ("Reserved0", 56));
         Laid("Source", 24, ("Name", 0), ("Text", 8), ("Length", 16), ("Reserved", 20));
@@ -69,6 +72,7 @@ static class Bound
         Laid("Event", 32, ("Size", 0), ("Kind", 4), ("Value", 8), ("X", 12), ("TextLength", 28));
         Is(Marshal.SizeOf<Frame>() == 208 && Marshal.SizeOf<Machine>() == 40 && Marshal.SizeOf<PixelRect>() == 16,
             "the public structures' sizes");
+        Is(Marshal.OffsetOf<Machine>("_web") == 36, "whether pages of the web are shown");
         Is(Marshal.OffsetOf<Frame>("_dirty0") == 56 && Marshal.OffsetOf<Frame>("_token") == 200, "a frame's places");
     }
 
@@ -219,8 +223,13 @@ static class Bound
         page.AnswerError(call.Value, "closed");
         Is(Answered(page, asked) is { } said && said.Contains("closed"), "and its answer, an error");
         asked = page.CallJsonAsync("cost", "[\"Axe\"]");
-        page.AnswerJson(Hear(page, EventKind.Call).Value, "{\"gold\":7}");
-        Is(Answered(page, asked) == "7", "or a value");
+        int ask = Hear(page, EventKind.Call).Value;
+        Is(page.AnswerJson(ask, "{\"gold\":7}") && Answered(page, asked) == "7", "or a value");
+        Is(!page.AnswerJson(ask, "1") && !page.AnswerError(ask, "late"), "which nobody waits for twice");
+        asked = page.CallAsync<string>("told", "Axe");
+        ask = Hear(page, EventKind.Call).Value;
+        Fails(Status.InvalidArgument, () => page.AnswerJson(ask, "{"));
+        Is(Answered(page, asked)?.Contains("not JSON") == true, "one that is not JSON is an error on both sides");
 
         var used = new List<string>();
         page.Define("use", used.Add);
@@ -262,6 +271,49 @@ static class Bound
         Is(open.IsCanceled, "a call whose page ended is cancelled");
         Fails(Status.InvalidView, () => page.Set("health", 1));
         Fails(Status.InvalidView, () => page.Poll(out _));
+    }
+
+    /// <summary>A page that says more than the application hears.</summary>
+    private static void Talks()
+    {
+        const int MOST = 4096;
+        using (var page = new Page(new ViewOptions { Threaded = true }))
+        {
+            page.LoadHtml("""
+                <script>
+                const next = new MessageChannel();
+                next.port1.onmessage = () => {
+                    try { for (let i = 0; i < 200; i++) lilyframe.postMessage(i); } catch { }
+                    next.port2.postMessage(0);
+                };
+                next.port2.postMessage(0);
+                </script>
+                """);
+            page.WaitLoaded(PATIENCE);
+            int heard = 0;
+            page.Poll(_ =>
+            {
+                Thread.SpinWait(2000);
+                if (heard++ == 2 * MOST)
+                {
+                    page.Dispose();
+                }
+            });
+            Is(heard <= MOST, $"a page that never stops does not hold who listens: {heard}");
+        }
+        using (Page page = Page.FromSources(new ViewOptions(), ("long.html",
+            "<script>lilyframe.provide({ say(n) { lilyframe.postMessage(n + 'x'.repeat(1e6)); } })</script>")))
+        {
+            const int SAID = 40;
+            for (int i = 1; i <= SAID; i++)
+            {
+                page.Call("say", i);
+            }
+            var kept = new List<string>();
+            page.Poll(said => kept.Add(said.Kind == EventKind.Message ? said.Text[..3] : ""));
+            kept.RemoveAll(said => said == "");
+            Is(kept.Count is > 8 and <= 16 && kept[^1] == $"\"{SAID}", $"to one that does not poll, the last is kept: {kept.Count}");
+        }
     }
 
     private static readonly Dictionary<string, int> Prices = new() { ["Sword"] = 250, ["Potion"] = 12 };

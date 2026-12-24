@@ -86,6 +86,176 @@ pub fn fewer(mut rects: Vec<Rect>, most: usize) -> Vec<Rect> {
     kept
 }
 
+/// The pixels of a picture. A large one's memory is asked of the system itself, and goes back when it is dropped: macOS's
+/// allocator keeps the blocks it is given back, and a window whose edge is dragged is a picture of a new size at each step
+/// (600 sizes left 900 MB in a program that had closed its view).
+pub struct Pixels(Memory);
+
+enum Memory {
+    Own(Vec<u32>),
+    /// Where it starts, and how many pixels: never none.
+    #[cfg(target_os = "macos")]
+    Mapped(std::ptr::NonNull<u32>, usize),
+}
+
+// SAFETY: memory of its own, read and written through a reference to it, like a `Vec`'s.
+unsafe impl Send for Pixels {}
+// SAFETY: as above.
+unsafe impl Sync for Pixels {}
+
+impl Pixels {
+    /// `count` pixels of one value.
+    pub fn new(count: usize, value: u32) -> Pixels {
+        #[cfg(target_os = "macos")]
+        if let Some((at, used)) = mapped::take(count) {
+            let mut pixels = Pixels(Memory::Mapped(at, count));
+            // (New memory is zeros already, and takes no room until it is written.)
+            if used || value != 0 {
+                pixels.fill(value);
+            }
+            return pixels;
+        }
+        Pixels(Memory::Own(vec![value; count]))
+    }
+
+    /// `count` pixels to write, every one: what they are until then is of no use, perhaps an earlier picture's.
+    pub fn room(count: usize) -> Pixels {
+        #[cfg(target_os = "macos")]
+        if let Some((at, _)) = mapped::take(count) {
+            return Pixels(Memory::Mapped(at, count));
+        }
+        Pixels(Memory::Own(vec![0; count]))
+    }
+}
+
+impl Drop for Pixels {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Memory::Mapped(at, count) = self.0 {
+            // SAFETY: what `take` gave, given back once; nothing refers to it any more.
+            unsafe { mapped::give_back(at, count) };
+        }
+    }
+}
+
+/// The memory of large pictures, from the system. An application that holds each picture until it has the next makes the page
+/// draw in a copy each time: one picture more is kept of a size that is in use, or each of those copies would wait for new
+/// memory (some 4 ms for 3200 by 2000 pixels). With the last picture of its size, it goes too.
+#[cfg(target_os = "macos")]
+mod mapped {
+    use std::ffi::{c_int, c_void};
+    use std::ptr::{NonNull, null_mut};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    unsafe extern "C" {
+        fn mmap(at: *mut c_void, length: usize, protection: c_int, flags: c_int, file: c_int, offset: i64) -> *mut c_void;
+        fn munmap(at: *mut c_void, length: usize) -> c_int;
+    }
+
+    const READ_WRITE: c_int = 3;
+    const PRIVATE_ANONYMOUS: c_int = 0x1002;
+    /// Fewer pixels than this (128 KB) are the allocator's.
+    pub const LEAST: usize = 32 << 10;
+
+    struct Size {
+        count: usize,
+        /// The pictures there are of this size: at least one.
+        used: usize,
+        spare: Option<NonNull<u32>>,
+    }
+
+    // SAFETY: a spare is memory of nobody's, of no thread.
+    unsafe impl Send for Size {}
+
+    static SIZES: Mutex<Vec<Size>> = Mutex::new(Vec::new());
+
+    fn sizes() -> MutexGuard<'static, Vec<Size>> {
+        SIZES.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Room for `count` pixels, and whether it was used before (it is zeros if not). None: few enough for the allocator, or
+    /// the system gives none (the allocator then says so its way).
+    pub fn take(count: usize) -> Option<(NonNull<u32>, bool)> {
+        let bytes = count.checked_mul(4).filter(|_| count >= LEAST)?;
+        if let Some(size) = sizes().iter_mut().find(|s| s.count == count)
+            && let Some(spare) = size.spare.take()
+        {
+            size.used += 1;
+            return Some((spare, true));
+        }
+        // SAFETY: new memory, of nobody's; what it answers is looked at.
+        let at = unsafe { mmap(null_mut(), bytes, READ_WRITE, PRIVATE_ANONYMOUS, -1, 0) };
+        // (MAP_FAILED is -1.)
+        let at = NonNull::new(at).filter(|at| at.as_ptr().addr() != usize::MAX)?.cast();
+        let mut sizes = sizes();
+        match sizes.iter_mut().find(|s| s.count == count) {
+            Some(size) => size.used += 1,
+            None => sizes.push(Size { count, used: 1, spare: None }),
+        }
+        Some((at, false))
+    }
+
+    /// # Safety
+    /// `at` is what `take(count)` gave, given back once, and nothing refers to it any more.
+    pub unsafe fn give_back(at: NonNull<u32>, count: usize) {
+        let mut gone = [Some(at), None];
+        {
+            let mut sizes = sizes();
+            if let Some(i) = sizes.iter().position(|s| s.count == count) {
+                sizes[i].used -= 1;
+                if sizes[i].used == 0 {
+                    gone[1] = sizes.swap_remove(i).spare;
+                } else if sizes[i].spare.is_none() {
+                    (sizes[i].spare, gone[0]) = (Some(at), None);
+                }
+            }
+        }
+        // (Out of the lock: it takes time.)
+        for at in gone.into_iter().flatten() {
+            // SAFETY: whole mappings of this many bytes, that nobody has any more.
+            unsafe { munmap(at.as_ptr().cast(), count * 4) };
+        }
+    }
+}
+
+impl std::ops::Deref for Pixels {
+    type Target = [u32];
+
+    fn deref(&self) -> &[u32] {
+        match &self.0 {
+            Memory::Own(pixels) => pixels,
+            // SAFETY: `count` pixels are there, set, for as long as this is.
+            #[cfg(target_os = "macos")]
+            Memory::Mapped(at, count) => unsafe { std::slice::from_raw_parts(at.as_ptr(), *count) },
+        }
+    }
+}
+
+impl std::ops::DerefMut for Pixels {
+    fn deref_mut(&mut self) -> &mut [u32] {
+        match &mut self.0 {
+            Memory::Own(pixels) => pixels,
+            // SAFETY: as above, and nobody else has them.
+            #[cfg(target_os = "macos")]
+            Memory::Mapped(at, count) => unsafe { std::slice::from_raw_parts_mut(at.as_ptr(), *count) },
+        }
+    }
+}
+
+impl Default for Pixels {
+    fn default() -> Pixels {
+        Pixels(Memory::Own(Vec::new()))
+    }
+}
+
+impl Clone for Pixels {
+    fn clone(&self) -> Pixels {
+        let mut copy = Pixels::room(self.len());
+        copy.copy_from_slice(self);
+        copy
+    }
+}
+
 /// How a picture's bytes are laid out, as the header's LFE_FORMAT_*.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -112,7 +282,7 @@ pub struct Gallery {
     /// The front picture's number; 0 before the first.
     number: u64,
     /// Its pixels, their bytes in the format's order.
-    front: Arc<Vec<u32>>,
+    front: Arc<Pixels>,
     /// The page draws in the front picture, which is not here.
     lent: bool,
     /// What each of the last pictures changed, the oldest first.
@@ -131,7 +301,7 @@ impl Gallery {
             height: 0,
             scale: 1.0,
             number: 0,
-            front: Arc::new(Vec::new()),
+            front: Arc::default(),
             lent: false,
             history: VecDeque::new(),
             told_from: u64::MAX,
@@ -153,7 +323,7 @@ impl Gallery {
         let dirty: &[Rect] = match self.count((width, height), scale, dirty) {
             Change::Nothing => return,
             Change::Whole => {
-                self.front = Arc::new(vec![0; pixels]);
+                self.front = Arc::new(Pixels::room(pixels));
                 &whole
             }
             Change::Parts => dirty,
@@ -197,7 +367,7 @@ impl Gallery {
     /// The front picture is let go: the canvas it is, if it is one, is the page's alone to draw in. Nobody reads a picture
     /// until `take_back` or `lose` (`Shared::pictures` waits).
     pub fn lend(&mut self) {
-        self.front = Arc::new(Vec::new());
+        self.front = Arc::default();
         self.lent = true;
     }
 
@@ -206,7 +376,7 @@ impl Gallery {
     }
 
     /// The canvas lent is the front picture again, as `publish` says it: `dirty` is where it changed.
-    pub fn take_back(&mut self, canvas: Arc<Vec<u32>>, size: (u32, u32), scale: f32, dirty: &[Rect]) {
+    pub fn take_back(&mut self, canvas: Arc<Pixels>, size: (u32, u32), scale: f32, dirty: &[Rect]) {
         assert!(self.takes_canvas() && self.lent, "a canvas that was not lent");
         if !dirty.is_empty() {
             self.count(size, scale, dirty);
@@ -239,7 +409,7 @@ impl Gallery {
         Some(Told { number: self.number, width: self.width, height: self.height, scale: self.scale, dirty })
     }
 
-    pub fn front(&self) -> &Arc<Vec<u32>> {
+    pub fn front(&self) -> &Arc<Pixels> {
         &self.front
     }
 
@@ -319,7 +489,7 @@ pub unsafe fn copy_rects(from: &[u8], (width, height): (u32, u32), to: *mut u8, 
 /// Kept only to keep it: a picture's bytes, or its surface, alive and unchanged.
 #[allow(dead_code)]
 pub enum Held {
-    Pixels(Arc<Vec<u32>>),
+    Pixels(Arc<Pixels>),
     #[cfg(target_os = "macos")]
     Surface(Arc<crate::surface::Slot>),
 }
@@ -396,7 +566,7 @@ mod tests {
     #[cfg(target_endian = "little")]
     fn a_page_draws_in_the_front_picture_itself() {
         let mut g = Gallery::new(Format::Bgra);
-        let mut canvas = Arc::new(vec![0xFF10_2030u32; 4]);
+        let mut canvas = Arc::new(Pixels::new(4, 0xFF10_2030));
         g.lend();
         g.take_back(canvas.clone(), (2, 2), 1.0, &[Rect::whole(2, 2)]);
         assert_eq!((g.number(), &bytes(g.front())[..4]), (1, &[0x30, 0x20, 0x10, 0xFF][..]));
@@ -418,15 +588,69 @@ mod tests {
         assert_eq!((held[0], g.front()[0], held.as_ptr()), (0xFF10_2030, 7, at));
         // Another size; then a canvas that is not the picture's, and one that never comes back.
         g.lend();
-        g.take_back(Arc::new(vec![1; 6]), (3, 2), 1.0, &[Rect::whole(3, 2)]);
+        g.take_back(Arc::new(Pixels::new(6, 1)), (3, 2), 1.0, &[Rect::whole(3, 2)]);
         assert_eq!(g.told(3).expect("resized").dirty, vec![Rect::whole(3, 2)]);
         g.lend();
-        g.take_back(Arc::new(Vec::new()), (3, 2), 1.0, &[]);
+        g.take_back(Arc::default(), (3, 2), 1.0, &[]);
         assert_eq!((g.told(0), g.alpha_at(0.0, 0.0)), (None, 0));
         g.lend();
         g.lose();
         assert_eq!((g.told(0), g.is_lent()), (None, false));
         assert!(!Gallery::new(Format::Rgba).takes_canvas());
+    }
+
+    #[test]
+    fn the_memory_of_a_picture_is_its_own() {
+        assert!(Pixels::default().is_empty() && Pixels::new(0, 7).is_empty());
+        for count in [1, (32 << 10) - 1, 32 << 10, 1_000_001] {
+            let mut one = Pixels::new(count, 0xFF10_2030);
+            assert!(one.len() == count && one.iter().all(|p| *p == 0xFF10_2030));
+            let two = one.clone();
+            one[count - 1] = 5;
+            assert_eq!((one[count - 1], two[count - 1], two.len()), (5, 0xFF10_2030, count));
+            // (Also in memory that was a picture's.)
+            drop(one);
+            assert!(Pixels::new(count, 0).iter().all(|p| *p == 0));
+            assert_eq!(Pixels::room(count).len(), count);
+        }
+    }
+
+    /// What is dropped is not the program's any more: no address of it is mapped.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_picture_that_goes_gives_its_memory_back() {
+        unsafe extern "C" {
+            fn mach_vm_region_recurse(
+                task: u32,
+                at: *mut u64,
+                size: *mut u64,
+                depth: *mut u32,
+                info: *mut u32,
+                n: *mut u32,
+            ) -> i32;
+            static mach_task_self_: u32;
+        }
+        // (Large enough that no other test puts something as large in its place meanwhile.)
+        let picture = Pixels::room(100 << 20);
+        // One more of its size is kept for the next to use, no more, and goes with the last.
+        let (second, third) = (Pixels::room(100 << 20), Pixels::room(100 << 20));
+        let (at, last) = (second.as_ptr(), third.as_ptr());
+        drop(second);
+        drop(third);
+        let again = Pixels::room(100 << 20);
+        assert!(again.as_ptr() == at && again.as_ptr() != last);
+        drop(again);
+        let place = picture.as_ptr().addr() as u64 + (200 << 20);
+        let there = || {
+            let (mut at, mut size, mut depth, mut info, mut n) = (place, 0u64, 0u32, [0u32; 19], 19u32);
+            // SAFETY: every pointer is to a variable here; `n` is the room in `info`, in numbers of 32 bits.
+            let said =
+                unsafe { mach_vm_region_recurse(mach_task_self_, &mut at, &mut size, &mut depth, info.as_mut_ptr(), &mut n) };
+            said == 0 && at <= place && size >= 100 << 20
+        };
+        assert!(there());
+        drop(picture);
+        assert!(!there());
     }
 
     #[test]

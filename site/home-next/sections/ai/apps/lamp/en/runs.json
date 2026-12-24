@@ -1,0 +1,46 @@
+{
+ "name": {
+  "right": "    shine(LampLight.lit);",
+  "wrong": "    shine(LampLight.bright);",
+  "code": "FLET1345",
+  "says": "`LampLight` has no option `bright`: the choice [data-light] of the class .lamp takes \"lit\", \"dark\".",
+  "at": "main.flet:64:21",
+  "from": 20,
+  "length": 6,
+  "line": "    shine(LampLight.bright);",
+  "help": [
+   "help: the nearest options: `LampLight.lit`, `LampLight.dark`."
+  ],
+  "errors": 1,
+  "then": "OK main.flet (248 functions, 4410 instructions)"
+ },
+ "look": {
+  "by": "picture",
+  "size": "700x580",
+  "right": ".glass { aspect-ratio: 1; border: 14px solid }",
+  "wrong": ".glass { height: 40vh; border: 14px solid }"
+ },
+ "tests": [
+  {
+   "name": "Five letters, five lines",
+   "ms": 2
+  },
+  {
+   "name": "S is three short flashes",
+   "ms": 1023
+  },
+  {
+   "name": "Send starts with the first letter",
+   "ms": 1070
+  },
+  {
+   "name": "Stop interrupts the word",
+   "ms": 716
+  },
+  {
+   "name": "The word is sent to its end",
+   "ms": 1281
+  }
+ ],
+ "end": "5 passed, 0 failed, 5 in all, 4092 ms"
+}

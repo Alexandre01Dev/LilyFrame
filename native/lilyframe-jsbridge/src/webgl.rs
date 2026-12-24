@@ -76,7 +76,8 @@ pub unsafe extern "C" fn lfwebgl_call(w: *mut DomWorld, args: *const CArg, n: us
                 _ => Arg::None,
             });
         }
-        let r = world.pages.call(&list);
+        let mut r = lilyframe_webgl::Ret::Undefined;
+        crate::panics::kept("lfwebgl_call", || r = world.pages.call(&list), || {});
         list.clear();
         world.args = list;
         world.out.clear();

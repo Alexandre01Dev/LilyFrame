@@ -25,8 +25,9 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
   top.addEventListener('click', (e) => e.target.closest('.panel a') && open(false))
   addEventListener('pointerdown', (e) => top.contains(e.target) || open(false))
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && top.classList.contains('open')) { open(false); menu.focus() } })
-  const follow = () => top.classList.toggle('follows', scrollY > 24)
-  addEventListener('scroll', follow, { passive: true }); follow()
+  // (a mark at the top of the page says when it has left the window: nothing is asked at each scroll)
+  const mark = Object.assign(document.createElement('i'), { ariaHidden: 'true' }); mark.style.cssText = 'position:absolute;top:0;left:0;width:1px;height:24px;pointer-events:none'; document.body.prepend(mark)
+  new IntersectionObserver((seen) => top.classList.toggle('follows', !seen.at(-1).isIntersecting)).observe(mark)
 
   const f = t.foot, to = { [f.around[1][0]]: `${start}#studio`, [f.around[1][1]]: `?lang=${lang}`, [f.around[1][2]]: `/${lang}/index.html`, [f.project[1][3]]: `/${lang}/ai.html` }
   const list = ([title, items]) => `<div><h3>${title}</h3><ul>${items.map((name) => `<li><a href="${to[name] ?? '#'}">${name}</a></li>`).join('')}</ul></div>`

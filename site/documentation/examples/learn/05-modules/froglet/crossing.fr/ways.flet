@@ -1,0 +1,6 @@
+/// Par combien de chemins une grenouille traverse `pads` nénuphars,
+/// quand elle en saute un ou deux à la fois.
+export fun ways(pads: Int): Int {
+    if (pads < 2) { return 1; }
+    return ways(pads - 1) + ways(pads - 2);
+}

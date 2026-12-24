@@ -3,7 +3,7 @@
 mod support;
 use lilyframe_html::parse_document;
 use std::time::{Duration, Instant};
-use support::{Case, Random, Tree, html5lib, parse, read, stream, text_of};
+use support::{Case, Random, Tree, html5lib, parse, read, stream, stream_chunks, text_of};
 
 fn corpora() -> Vec<Case> {
     let mut cases = read(include_str!("data/chromium.dat"), true);
@@ -136,6 +136,19 @@ fn a_stream_makes_the_same_tree_whatever_its_chunks() {
         for size in [1, 3, 7] {
             assert_eq!(stream(&source, &context, true, size), whole, "{source:?} in {context} by {size}");
         }
+    }
+}
+
+/// A numeric reference of many zeros is read once, a character at a time, whatever came before it in its first chunk. (After
+/// a first chunk with 1,000 of them, 300,000 more took 79 s in release.)
+#[test]
+fn a_long_reference_is_not_read_again_at_each_character() {
+    for before in ["", "x", "a longer text"] {
+        let start = Instant::now();
+        let first = format!("{before}&#{}", "0".repeat(1000));
+        let chunks = std::iter::once(first).chain((0..300_000).map(|_| "0".to_owned())).chain(["65;".to_owned()]);
+        assert_eq!(stream_chunks(chunks, "div", true).trim(), format!("| \"{before}A\""));
+        assert!(start.elapsed() < Duration::from_secs(10), "after {before:?}: {:?}", start.elapsed());
     }
 }
 

@@ -129,7 +129,9 @@ impl Faces {
                 sequence.first
             }
         };
-        if default_ignorable(codepoint) {
+        // (A soft hyphen is in the text wherever a word may be cut, and has no width there: where it is cut, the page engine
+        // draws a hyphen of its own. The list leaves it out, and Helvetica, Arial and others have a dash for it.)
+        if default_ignorable(codepoint) || codepoint == 0xAD {
             return Some(Mask::empty(kind));
         }
         match self.open(face)? {

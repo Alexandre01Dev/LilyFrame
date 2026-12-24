@@ -114,7 +114,7 @@
     'grid-column grid-column-end grid-column-start grid-row grid-row-end grid-row-start grid-template grid-template-areas ' +
     'grid-template-columns grid-template-rows height hyphenate-character hyphenate-limit-chars hyphens image-orientation image-rendering inline-size inset ' +
     'inset-block inset-block-end inset-block-start inset-inline inset-inline-end inset-inline-start isolation justify-content ' +
-    'justify-items justify-self left letter-spacing lighting-color line-break line-clamp line-height list-style list-style-image ' +
+    'justify-items justify-self left letter-spacing lighting-color line-break line-height list-style list-style-image ' +
     'list-style-position list-style-type margin margin-block margin-block-end margin-block-start margin-bottom margin-inline ' +
     'margin-inline-end margin-inline-start margin-left margin-right margin-top marker marker-end marker-mid marker-start mask mask-clip ' +
     'mask-composite mask-image mask-mode mask-origin mask-position mask-repeat mask-size mask-type math-depth math-style max-block-size ' +
@@ -123,7 +123,7 @@
     'outline-width overflow overflow-anchor overflow-clip-margin overflow-wrap overflow-x overflow-y overscroll-behavior ' +
     'overscroll-behavior-block overscroll-behavior-inline overscroll-behavior-x overscroll-behavior-y padding padding-block ' +
     'padding-block-end padding-block-start padding-bottom padding-inline padding-inline-end padding-inline-start padding-left ' +
-    'padding-right padding-top page-break-after page-break-before page-break-inside paint-order perspective perspective-origin ' +
+    'padding-right padding-top paint-order perspective perspective-origin ' +
     'place-content place-items place-self pointer-events position print-color-adjust quotes r resize right rotate row-gap ' +
     'ruby-position rx ry scale scroll-behavior scroll-margin scroll-margin-block scroll-margin-bottom scroll-margin-inline ' +
     'scroll-margin-left scroll-margin-right scroll-margin-top scroll-padding scroll-padding-block scroll-padding-bottom ' +
@@ -136,11 +136,11 @@
     'text-shadow text-size-adjust text-transform text-underline-offset text-underline-position text-wrap top touch-action transform ' +
     'transform-box transform-origin transform-style transition transition-behavior transition-delay transition-duration ' +
     'transition-property transition-timing-function translate unicode-bidi user-select vector-effect vertical-align ' +
-    'view-transition-name visibility white-space white-space-collapse widows width will-change word-break word-spacing word-wrap ' +
-    'writing-mode x y z-index zoom -webkit-appearance -webkit-backdrop-filter -webkit-box-orient -webkit-box-shadow ' +
-    '-webkit-font-smoothing -webkit-line-clamp -webkit-mask -webkit-mask-image -webkit-overflow-scrolling -webkit-tap-highlight-color ' +
-    '-webkit-text-fill-color -webkit-text-size-adjust -webkit-text-stroke -webkit-transform -webkit-transition -webkit-user-select ' +
-    '-webkit-box-align -webkit-box-pack -webkit-box-flex -webkit-animation -webkit-user-drag').split(' ');
+    'view-transition-name visibility white-space white-space-collapse widows width will-change word-break word-spacing ' +
+    'writing-mode x y z-index zoom -webkit-box-orient ' +
+    '-webkit-font-smoothing -webkit-line-clamp -webkit-tap-highlight-color ' +
+    '-webkit-text-fill-color -webkit-text-stroke -webkit-text-stroke-width -webkit-text-stroke-color ' +
+    '-webkit-box-align -webkit-box-pack -webkit-box-flex -webkit-user-drag').split(' ');
   const CSS_KNOWN = new Set(CSS_PROPERTIES);
   const camel = (p) => p.replace(/^-webkit-/, 'webkit-').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const dashed = (p) => (p.startsWith('--') ? p : p.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()).replace(/^webkit-/, '-webkit-'));
@@ -183,6 +183,31 @@
     return quote || open ? value + (quote ? String.fromCharCode(quote) : '') + open : value;
   }
 
+  // Properties by their old names (`-webkit-box-shadow`, `grid-gap`, `page-break-after`): another name of the property,
+  // which is what is kept, listed and written; what each reads otherwise in its value is said in the compiler's
+  // old_names.rs, whose table this is (OLD_NAMES).
+  const RENAMED = new Map(OLD_NAMES.trim().split('\n').map((line) => { const [old, name, rule] = line.split(' '); return [old, { name, rule }]; }));
+  const standardName = (name) => RENAMED.get(name)?.name ?? name;
+  const propertyName = (property) => (property.startsWith('--') ? property : standardName(property.toLowerCase()));
+  function renamedValue(old, value) {
+    const rule = RENAMED.get(old)?.rule;
+    if (!rule || /^(?:inherit|initial|unset|revert|revert-layer)$/i.test(value) || value.includes('var(')) return value;
+    const each = (change) => splitValue(value, ',').map((part) => change(part.trim())).join(', ');
+    const parts = (text) => splitValue(text, ' ').map((part) => part.trim()).filter(Boolean);
+    const word = value.toLowerCase();
+    switch (rule) {
+      case 'twice': return each((part) => (parts(part).length === 1 && /^(?:[-+.\d]|calc\()/i.test(part) ? `${part} ${part}` : part));
+      case 'slash': return !value.includes('/') && parts(value).length === 2 ? parts(value).join(' / ') : value;
+      case 'box': return each((part) => (/^(?:content|padding|border)$/i.test(part) ? `${part}-box` : part));
+      case 'pixels': return /^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(value) ? `${value}px` : value;
+      case 'turned': return word === 'sideways-right' ? 'sideways' : word === 'vertical-right' ? 'mixed' : value;
+      default: // page, column, avoid
+        if (word === 'auto' || word === 'avoid') return value;
+        if (rule !== 'avoid' && word === 'always') return rule;
+        return rule === 'page' && (word === 'left' || word === 'right') ? value : null;
+    }
+  }
+
   // Declarations of a style attribute: [[name, value, important]], tolerant to errors like CSS's parser.
   function parseDeclarations(text) {
     const out = [];
@@ -216,6 +241,11 @@
         value = value.slice(0, m.index).trim();
       }
       if (value === '' && !name.startsWith('--')) continue;
+      if (RENAMED.has(name)) {
+        value = renamedValue(name, value);
+        name = standardName(name);
+        if (value === null) continue;
+      }
       if (!name.startsWith('--') && !CSS_KNOWN.has(name) && !/^-(webkit|moz|ms|o)-/.test(name)) continue;
       value = endedValue(value);
       if (refusedValue(name, value)) continue;
@@ -240,8 +270,7 @@
     get length() { return declarations(this).length; }
     item(index) { const d = declarations(this)[index >>> 0]; return d ? d[0] : ''; }
     getPropertyValue(property) {
-      property = String(property);
-      const name = property.startsWith('--') ? property : property.toLowerCase();
+      const name = propertyName(String(property));
       const { value } = styleState.get(this);
       if (value) return value(name);
       const d = declarations(this).find((x) => x[0] === name);
@@ -249,8 +278,7 @@
     }
     getPropertyPriority(property) {
       if (styleState.get(this).readOnly) return '';
-      property = String(property);
-      const name = property.startsWith('--') ? property : property.toLowerCase();
+      const name = propertyName(String(property));
       const d = declarations(this).find((x) => x[0] === name);
       return d && d[2] ? 'important' : '';
     }
@@ -259,13 +287,15 @@
       if (s.readOnly) throw fail('NoModificationAllowedError', 'The declaration is read-only.');
       property = String(property);
       const custom = property.startsWith('--');
-      const name = custom ? property : property.toLowerCase();
+      const old = custom ? '' : property.toLowerCase();
+      const name = custom ? property : standardName(old);
       if (!custom && !CSS_KNOWN.has(name) && !/^-(webkit|moz|ms|o)-/.test(name)) return;
       value = value === null || value === undefined ? '' : String(value).trim();
       if (value === '') return void this.removeProperty(property);
       priority = String(priority);
       if (priority !== '' && priority.toLowerCase() !== 'important') return;
-      let norm = normalizeValue(name, value);
+      if (old !== name && !custom) value = renamedValue(old, value);
+      let norm = value === null ? null : normalizeValue(name, value);
       if (norm === null) return;
       norm = endedValue(norm);
       if (refusedValue(name, norm)) return;
@@ -288,8 +318,7 @@
     removeProperty(property) {
       const s = styleState.get(this);
       if (s.readOnly) throw fail('NoModificationAllowedError', 'The declaration is read-only.');
-      property = String(property);
-      const name = property.startsWith('--') ? property : property.toLowerCase();
+      const name = propertyName(String(property));
       const decls = declarations(this);
       const k = decls.findIndex((x) => x[0] === name);
       if (k < 0) return '';
@@ -334,6 +363,10 @@
     CSS_NAMES.set(camel(p), p);
     if (p.startsWith('-webkit-')) CSS_NAMES.set('W' + camel(p).slice(1), p);
     if (p.includes('-')) CSS_NAMES.set(p, p);
+  }
+  for (const [old, { name }] of RENAMED) {
+    const script = old.startsWith('-epub-') ? old.slice(1).replace(/-([a-z])/g, (_, c) => c.toUpperCase()) : camel(old);
+    for (const written of [old, script, old.startsWith('-') ? script[0].toUpperCase() + script.slice(1) : script]) CSS_NAMES.set(written, name);
   }
   const INDEX = /^(0|[1-9]\d*)$/;
   const styleHandler = {
@@ -432,12 +465,6 @@
       LOGICAL.set(`border-${block}-${inline}-radius`, [`border-${y}-${x}-radius`, `border-${y}-${mirror}-radius`]);
     }
   }
-  const ALIASES = new Map([['word-wrap', 'overflow-wrap'], ['grid-gap', 'gap'], ['grid-row-gap', 'row-gap'], ['grid-column-gap', 'column-gap'],
-    ['page-break-before', 'break-before'], ['page-break-after', 'break-after'], ['page-break-inside', 'break-inside'], ['line-clamp', '-webkit-line-clamp']]);
-  // (Their own properties, and the two Chromium has no such alias of.)
-  const PREFIXED = new Set(['-webkit-text-fill-color', '-webkit-line-clamp', '-webkit-font-smoothing', '-webkit-tap-highlight-color', '-webkit-backdrop-filter',
-    '-webkit-hyphens', '-webkit-text-stroke', '-webkit-text-stroke-width', '-webkit-text-stroke-color', '-webkit-box-orient', '-webkit-box-align',
-    '-webkit-box-pack', '-webkit-box-flex', '-webkit-overflow-scrolling', '-webkit-user-drag']);
   // A value taken apart at its spaces, or its commas, outside parentheses and strings.
   function splitValue(text, at) {
     const out = [];
@@ -548,8 +575,6 @@
     if (write) return write;
     const logical = LOGICAL.get(name);
     if (logical) return (v) => v(logical[v('direction') === 'rtl' ? 1 : 0]);
-    const alias = ALIASES.get(name) ?? (name.startsWith('-webkit-') && !PREFIXED.has(name) ? name.slice(8) : undefined);
-    return alias && ((v) => v(alias));
   }
   // The addresses in a value against the page's own, as the browser has them.
   const withAddresses = (value, id) => (value.includes('url("') ? value.replace(/url\("((?:[^"\\]|\\.)*)"\)/g, (whole, address) => {

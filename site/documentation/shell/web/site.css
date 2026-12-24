@@ -175,6 +175,7 @@ pre code { display: block; width: max-content; min-width: 100%; font: inherit; }
 :is(.runs, .asks) > pre.body { white-space: pre-wrap; overflow-wrap: break-word; }
 :is(.runs, .asks) > pre.body code { width: auto; }
 :is(.runs, .asks) > pre.body .l { padding-left: calc(var(--out) + var(--in, 2) * 1ch); text-indent: calc(var(--in, 2) * -1ch); }
+:is(.runs, .asks) > pre.body .l.wide { padding-left: var(--out); text-indent: 0; white-space: pre; }
 .numbered .l { position: relative; padding-left: 58px; }
 .numbered .l::before { content: attr(data-n); position: absolute; left: 0; width: 38px; text-align: right; color: var(--lf-number); -webkit-user-select: none; user-select: none; }
 .l.marked { background: var(--lf-marked); box-shadow: inset 2px 0 0 var(--lf-lampLight); }
@@ -214,9 +215,10 @@ pre code { display: block; width: max-content; min-width: 100%; font: inherit; }
 
 .files .head { gap: 10px; }
 /* The two sides of an application, on the top edge of its block: the open one is a leaf of the block itself. */
-.sides { display: flex; gap: 4px; min-height: 36px; padding: 0 0 0 calc(var(--out) - 14px); background: var(--lf-ground); }
-.sides button { padding: 0 14px; border-radius: 9px 9px 0 0; color: var(--lf-soft); font: 16px/36px var(--lf-textFont); }
-.sides button:hover { color: var(--lf-ink); }
+.sides { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 0 0 0 calc(var(--out) - 14px); background: var(--lf-ground); }
+.sides > div { display: flex; gap: 4px; }
+.sides > div button { padding: 0 14px; border-radius: 9px 9px 0 0; color: var(--lf-soft); font: 16px/36px var(--lf-textFont); }
+.sides > div button:hover { color: var(--lf-ink); }
 .sides [aria-pressed="true"] { background: var(--lf-lit); color: var(--lf-ink); font-weight: 500; }
 .sides button:focus-visible { outline-offset: -4px; }
 :root:not([data-js]) .sides [aria-pressed="false"] { display: none; }
@@ -246,18 +248,13 @@ pre code { display: block; width: max-content; min-width: 100%; font: inherit; }
 :root:not([data-js]) .folds .same { display: block; }
 .folds .gap::after { content: "⋯"; position: absolute; left: 21px; top: -13px; color: var(--lf-number); line-height: 20px; }
 .folds .gap { margin-top: 18px; }
-/* The reader's hand: a field over the colours, whose letters are not drawn and whose caret is (shell/parts/edit.js). */
-.hand { display: grid; }
-.hand > * { grid-area: 1 / 1; }
-/* The margin of a scroll is that of the block: a finger on a long line would push the numbers out of sight. */
-.hand textarea { position: relative; z-index: 1; width: 100%; height: 100%; min-width: 0; margin: 0; scroll-margin: 14px var(--out); padding: 0 0 0 38px; overflow: hidden; border: 0; outline: 0; resize: none; background: none; color: transparent; caret-color: var(--lf-ink); font: inherit; font-variant-ligatures: none; white-space: pre; tab-size: 2; }
-.hand textarea::selection { background: var(--lf-veilMore); color: transparent; }
-.hand textarea:focus-visible { outline: 0; border-radius: 0; }
-.pane:has(textarea:focus-visible) { outline: 2px solid var(--lf-water); outline-offset: -2px; border-radius: 0 0 10px 10px; }
-/* A telephone enlarges the whole page for a field of small letters: these are 16 px, drawn at the size of the others. */
-@media (pointer: coarse) {
-    .hand textarea { width: calc(100% * 16 / 14.5); height: calc(100% * 16 / 14.5); padding-left: calc(38px * 16 / 14.5); font-size: 16px; line-height: calc(var(--row) * 16 / 14.5); transform: scale(calc(14.5 / 16)); transform-origin: 0 0; }
-}
+/* The reader's hand: a click on the lines, and Ribbit's editor takes their place (shell/parts/edit.js, ribbit.js). */
+.hand { cursor: text; }
+.ribbit { display: none; height: calc(var(--lines, 1) * var(--row) + 30px); max-height: 620px; padding: 14px 0 0; background: linear-gradient(var(--lf-glow), var(--lf-glowEnd) 46px) var(--lf-deep); box-shadow: inset 0 1px 0 var(--lf-line); }
+.ribbit iframe { display: block; width: 100%; height: 100%; border: 0; color-scheme: normal; }
+.files[data-editing] > .pane { display: none; }
+.files[data-editing] > .ribbit { display: block; }
+.files[aria-busy="true"] .hand { cursor: progress; }
 
 /* A choice between two or three things, and a range. The pieces of the part "AI" have the same. */
 .choice { display: inline-flex; padding: 3px; border-radius: 9px; background: var(--lf-veil); }
@@ -432,6 +429,8 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
     .contents-here a:hover { color: var(--lf-ink); }
 }
 @media (max-width: 1240px) { .search span, .search kbd { display: none; } }
+/* Two sites beside this one: they are at the foot of the page too. */
+@media (min-width: 1021px) and (max-width: 1240px) { .site-bar .beside { display: none; } .site-bar .beside + * { margin-left: auto; } }
 
 /* ---- The menus fold under the bar */
 
@@ -451,7 +450,8 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
     /* The search stands on the line under the bar, at its end. */
     .site-bar .search { position: absolute; right: calc(var(--margin) - 11px); top: 100%; justify-content: center; width: 44px; height: 46px; margin: 0; padding: 0; background: none; color: var(--lf-soft); }
     .side { position: fixed; z-index: 10; left: 0; right: 0; top: var(--bar); max-height: none; margin: 0; padding: 0; overflow: visible; font-size: 17px; }
-    .side > button { display: flex; align-items: center; width: 100%; height: 46px; padding: 0 calc(var(--margin) + 40px) 0 var(--margin); overflow: hidden; background: var(--lf-panel); box-shadow: 0 1px 0 var(--lf-under); color: var(--lf-ink); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+    .side > button { display: flex; align-items: center; width: 100%; height: 46px; padding: 0 calc(var(--margin) + 40px) 0 var(--margin); background: var(--lf-panel); box-shadow: 0 1px 0 var(--lf-under); color: var(--lf-ink); text-align: left; white-space: nowrap; }
+    .side > button b { overflow: hidden; font-weight: 400; text-overflow: ellipsis; }
     .side > button span { margin-right: 12px; color: var(--lf-soft); }
     .side > button:focus-visible { outline-offset: -3px; }
     .side nav { display: none; max-height: calc(100vh - var(--bar) - 46px); max-height: calc(100dvh - var(--bar) - 46px); padding: 10px var(--margin) 28px calc(var(--margin) + 24px); overflow: auto; background: var(--lf-panel); box-shadow: 0 30px 50px var(--lf-shade); }
@@ -479,7 +479,6 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
     .files .body { max-height: 70vh; }
     .numbered .l { padding-left: 46px; }
     .numbered .l::before { width: 30px; }
-    .hand textarea { padding-left: 28px; }
     .folds .gap::after { left: 14px; }
     .lesson-line { grid-template-columns: 30px minmax(0, 1fr); }
     .lesson-line .asks-what { grid-column: 2; }
@@ -498,8 +497,10 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
     :is(.runs > .head, .does) > .where { grid-row: 2; grid-column: 1; padding-left: 20px; }
     /* Three files have room side by side without the name of their folder, which the text and the commands say. */
     .files > .head > .where { display: none; }
+    .sides { padding-left: 6px; }
+    .sides > div button { padding: 0 11px; }
+    .sides > .copy { padding: 0 11px 0 0; font-size: 14.5px; }
 }
-@media (max-width: 760px) and (pointer: coarse) { .hand textarea { padding-left: calc(28px * 16 / 14.5); } }
 @media (max-width: 620px) {
     .site-bar { gap: 12px; }
     .logo { font-size: 20px; }

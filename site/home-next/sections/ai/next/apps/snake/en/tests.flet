@@ -1,0 +1,28 @@
+test("It waits until somebody plays") {
+    page.waitForTimeout(500);
+    expect(page.locator("#say")).toHaveText("Arrow keys, or a finger");
+}
+
+test("An arrow sets it going") {
+    page.keyboard.press("ArrowRight");
+    page.waitForTimeout(200);
+    expect(page.locator("#say")).toHaveText("");
+}
+
+test("An apple makes it longer") {
+    page.keyboard.press("ArrowRight");
+    page.waitForTimeout(700);
+    expect(page.locator("#score")).toHaveText("1");
+}
+
+test("It never turns back on itself") {
+    page.keyboard.press("ArrowLeft");
+    page.waitForTimeout(700);
+    expect(page.locator("#score")).toHaveText("1");
+}
+
+test("The wall ends the game") {
+    page.keyboard.press("ArrowDown");
+    page.waitForTimeout(1200);
+    expect(page.locator("#say")).toContainText("Lost");
+}

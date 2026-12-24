@@ -28,7 +28,7 @@ A wrong name or type is refused at the call, and the log says why: `the page has
 a health and an inventory, is [`Examples/HudExample.cpp`](Examples/HudExample.cpp).
 
 The game's functions run on the game thread, between two frames, whatever thread runs the page. `DefineAsync` is for one that answers
-later or fails: `Answer.Give(...)`, `Answer.Fail(TEXT("the shop is closed"))`. A function is called until `Undefine`, or the page's
+later or fails: `Answer.Give(...)`, `Answer.Fail(TEXT("the shop is closed"))` (a site hears only that it failed). A function is called until `Undefine`, or the page's
 end: call `Hud->Close()` in `EndPlay` when it holds `this`.
 
 **In Blueprints**: put a *LilyFrame Page* in a Widget Blueprint, tick *Is Variable* and set *Source* to `Hud/hud.fletx`. Its nodes are
@@ -48,6 +48,41 @@ lilyframe.app.price("Sword")` in its scripts, or `data-value="health"` and `data
 ([`Examples/MenuExample.cpp`](Examples/MenuExample.cpp)). Its arguments are what its script gives: check their number and types. A page
 that is not the game's own opens with `OpenFolder`: it runs no Froglet, and `Post` and `OnMessage` carry JSON both ways
 ([`Examples/PageExample.cpp`](Examples/PageExample.cpp)).
+
+**A page of the web** opens with the same call, by its address, and *Source* takes one too:
+
+```cpp
+TSharedRef<FLilyFramePage> Site = FLilyFramePage::Open(TEXT("https://example.com"));
+Site->OnAddress.AddLambda([Bar](const FString& Address)    // whose page it is, for the player to see; also Site->GetAddress()
+{
+	Bar->SetText(FText::FromString(Address));
+});
+```
+
+In Blueprints it is *Address*, and the event *On Address*; both are empty for a page of the game's own. A page of the web has nothing
+of the game's until the game binds its site:
+
+```cpp
+const FString Shop = TEXT("https://shop.example.com");
+TSharedRef<FLilyFramePage> Site = FLilyFramePage::Open(Shop);
+Site->Define(TEXT("buy"), [this](const TArray<TSharedPtr<FJsonValue>>& Arguments)      // in its scripts: await lilyframe.app.buy("Potion")
+{
+	return LilyFrame::Value(Bag->Buy(Arguments));                                      // what the site gives is to be checked
+});
+Site->SetInt(TEXT("gold"), 100);                                                       // lilyframe.values.gold
+Site->Allow(Shop, { TEXT("buy") }, { TEXT("gold") });                                  // for its pages, and for no other site's
+Site->Call(TEXT("discount"), LilyFrame::List(25));                                     // its lilyframe.provide({discount})
+Site->Run(TEXT("document.title"), Shop, [](const TSharedPtr<FJsonValue>& Title, const FString& Error) {}); // a script in its page
+if (Site->CanGoBack()) Site->GoBack();
+```
+
+In a Widget Blueprint the site is one of *Sites*, with the names of its *Functions* and *Values*; *On Call* tells what it calls. The
+nodes *Allow*, *Disallow*, *Run*, *Go Back*, *Go Forward*, *Reload* and *Stop* do the rest; *Can Go Back* and *Can Go Forward*, which
+change with *Address*, are for the *Is Enabled* of two buttons.
+
+Any script the site loads speaks for it: give it small functions, and check what they are given. A value it writes is as true as the
+site wants: what counts stays in the game. What cannot be shown is told by *On Load Failed*, with the reason. On a Mac with Apple
+silicon only: the folder `web` is beside the native library there, or where `LilyFrame::SetPageHostFolder` says.
 
 **Input**: the widget gives the page the mouse, the wheel, the keys, the text, the input method and the clipboard. Where a transparent
 page has painted nothing, the mouse is the game's. **Pixels**: the picture is a `UTexture2D`, sent only where it changed; a CSS pixel is
@@ -71,7 +106,8 @@ set the game mode's *HUD Class* to `HudExample` or `PageExample`; put a `RulesEx
 
 1. `frog embed --release Content/Hud` builds the pages of a folder.
 2. Name the folder in *Project Settings > Packaging > Additional Non-Asset Directories To Copy*.
-3. `LilyFrame.Build.cs` adds the libraries of the platform: `lilyframe_embed` is the page; `lilyframe_jsbridge` its JavaScript;
+3. `LilyFrame.Build.cs` adds the libraries of the platform: `lilyframe_embed` is the page; `lilyframe_jsbridge` its JavaScript; the
+   folder `web`, which `pack.sh` takes when `bindings/lib` has it, is for pages of the web, and two of its files must be executable;
    `fletvm_dom` runs a Froglet page that was not built with `--release`, and may be left out of the plugin otherwise. For another
    platform than the one `pack.sh` ran on, put its libraries in `Binaries/ThirdParty/LilyFrame/Win64`, `Mac` or `Linux`.
 
@@ -79,9 +115,18 @@ set the game mode's *HUD Class* to `HudExample` or `PageExample`; put a `RulesEx
 
     bash bindings/unreal/check.sh
 
-builds `check/check.cpp` with a C++20 compiler and runs the part of the plugin that has nothing of Unreal's (`LilyFrameView.h`,
-`LilyFrameKeys.h`) with the real library, without a window: `bindings/page`, a bound HTML page and the shared menu, then, when there is a
-`frog`, the hud, the rules, the named mistakes and a style that is saved. Its pictures are in `bindings/out/unreal`. 0: all is well.
+needs a C++20 compiler and no Unreal, and opens no window. 0: all is well. It has two parts, both with the real library and pages:
+
+- `check/check.cpp` runs what has nothing of Unreal's (`LilyFrameView.h`, `LilyFrameKeys.h`): `bindings/page`, a bound HTML page, the
+  shared menu, pages of the web from its own servers on 127.0.0.1 where the library shows them, and with a `frog` the hud, the rules,
+  the named mistakes and a style that is saved.
+- `check/plugin.cpp` runs the rest and the four examples: Slate, UMG, the events and nodes for Blueprints, a site bound to the game.
+  It does so **on stand-ins for Unreal's headers** ([`check/stand-ins`](check/stand-ins/CoreMinimal.h)), written for this check from memory
+  and the documentation. They are enough to compile the plugin and to run its own logic, and no proof that Unreal does the same. The
+  code for the other systems, and the C++ above, is compiled on them and not run.
+
+The address and undefined behaviour sanitizers watch both where the compiler has them. The pictures are in `bindings/out/unreal`.
+`check.sh <folder>` checks a plugin that `pack.sh` made, with its own library.
 
 ## How it works
 
@@ -96,30 +141,31 @@ builds `check/check.cpp` with a C++20 compiler and runs the part of the plugin t
 
 ## What was run
 
-On 2026-12-23, on a Mac (Apple M1 Pro, macOS 27, Apple clang 21), with the library's release build and Froglet's compiler written in
+On 2026-12-24, on a Mac (Apple M1 Pro, macOS 27, Apple clang 21), with the library's release build and Froglet's compiler written in
 Froglet:
 
-- `check.sh`: passes, with the pages in Froglet. Once more with the thread sanitizer, which found nothing in `LilyFrameView.h`.
-- Every file of `Source/LilyFrame` and of `Examples`, and the C++ above, compiled with `-std=c++20 -Wall -Wextra -Wshadow` against
-  stand-ins for Unreal's headers written from memory: for macOS, and without linking for Windows and Linux. The stand-ins are not in
-  the repository.
-- The plugin and the four examples run on these stand-ins with the real library, from this folder and from the one `pack.sh` makes, under
-  the address and undefined behaviour sanitizers, and their pictures were looked at: a check of the plugin's logic, not of Unreal's.
-- The same as a packaged game would be (`WITH_EDITOR` 0, no compiler), with a page and a script built before.
-- `pack.sh`, with the macOS libraries.
+- `check.sh`, both parts, with the pages of the web; once more without a `frog`. The second part's pictures were looked at.
+- `pack.sh`, with the macOS libraries and the folder `web`, and `check.sh` on the plugin it made.
+- Both programs with the thread sanitizer, which found nothing.
 
-Not run: anything in Unreal, UnrealBuildTool with `LilyFrame.Build.cs`, the Header Tool, a Blueprint, a packaged game, the 3D widget, a
-system's input method, a page built with `--release`, any of it on Windows or Linux.
+On 2026-12-23, the plugin on the stand-ins as in a packaged game (`WITH_EDITOR` 0, no compiler), with a page and a script built before.
+
+Not run: a site of the internet, anything in Unreal, UnrealBuildTool with `LilyFrame.Build.cs`, the Header Tool, a Blueprint, a
+packaged game, the 3D widget, a system's input method, a page built with `--release`, any of it on Windows or Linux, or with another
+compiler.
 
 Written from memory, to be looked at first if the engine's compiler or a run disagrees:
 
 - the Json module: `TJsonWriterFactory`, `TJsonReaderFactory` and `FJsonSerializer` with an array of `FJsonValue`, `TryGetObject`,
   `TryGetStringField`, `TryGetNumberField` with an `int32`;
 - `AddWeakLambda` and `AddSP` on multicast delegates, `Clear` while one is told, `TGuardValue` on a pointer, `AsShared` in the page's wake;
+- a `UPROPERTY` that is `BlueprintReadOnly` and `Transient`, a `USTRUCT` in a `TArray` with `TitleProperty`, and `AutoCreateRefTerm` with
+  two names;
 - an `int64` and a `double` in a `UFUNCTION`, a default value for a `const FString&`, `BeginDestroy` as the end of a widget's page, and
   `ReleaseSlateResources` as what UMG calls when a widget is taken out;
 - `WidgetTree->ConstructWidget` and `RootWidget` in `NativeOnInitialized`, `UCLASS(Config = GameUserSettings)` with `SaveConfig`,
   `FApp::SetVolumeMultiplier`, in the menu's example;
+- whether a packaged game keeps the files of the folder `web` executable, and its signature takes them;
 - whether *Additional Non-Asset Directories To Copy* also takes a folder whose name starts with a dot: Froglet's build is in `.lily`;
 - `FGeometry::ToPaintGeometry(FVector2f, FSlateLayoutTransform)`, and the conversions of `UE::Slate::FDeprecateVector2DResult`;
 - `FSlateImageBrush(UObject*, FVector2D)`, `TStrongObjectPtr`'s `operator bool`, `FString(int32, const TCHAR*)`;

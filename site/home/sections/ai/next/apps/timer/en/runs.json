@@ -24,24 +24,24 @@
  "tests": [
   {
    "name": "It waits at eight minutes",
-   "ms": 41
+   "ms": 98
   },
   {
-   "name": "Start: dough and sauce",
-   "ms": 825
+   "name": "Order: it is picked",
+   "ms": 604
   },
   {
-   "name": "At three minutes, the cheese",
-   "ms": 909
+   "name": "At three minutes, it is cut",
+   "ms": 330
   },
   {
-   "name": "At one minute, the basil",
-   "ms": 1476
+   "name": "At one minute, it is on its way",
+   "ms": 216
   },
   {
-   "name": "At zero, dinner",
-   "ms": 39709
+   "name": "At zero, it is here",
+   "ms": 14738
   }
  ],
- "end": "5 passed, 0 failed, 5 in all, 42982 ms"
+ "end": "5 passed, 0 failed, 5 in all, 15988 ms"
 }

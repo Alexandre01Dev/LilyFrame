@@ -48,6 +48,9 @@ public class View implements AutoCloseable {
 
     public enum Key { UP, DOWN, REPEAT }
 
+    /** The user's buttons for pages of the web; STOP gives up the page on its way. */
+    public enum Go { BACK, FORWARD, RELOAD, STOP }
+
     /** LOADED: the page is there and drawn once. IDLE: also, all input is answered and nothing is about to change it. */
     public enum Until { LOADED, IDLE }
 
@@ -152,6 +155,8 @@ public class View implements AutoCloseable {
     final Arena arena = Arena.ofShared();
     final long number;
     private volatile boolean closed;
+    /** The last ADDRESS taken. */
+    private volatile Event place = new Event(Event.Kind.ADDRESS, "", 0, 0, 0, 0, 0);
 
     public View(Options options) {
         executor = options.executor;
@@ -215,23 +220,57 @@ public class View implements AutoCloseable {
         return closed;
     }
 
-    /** Shows a page of a site: it reads that folder and nothing else. {@link #await}, or an event, tells how it went. */
+    /**
+     * The address of the page of the web in the picture, as the events polled so far say it; "" for a page of the program's own.
+     * Show it to the user: it is whose page they see, whatever the page says of itself.
+     */
+    public String address() {
+        return place.text();
+    }
+
+    /** Whether {@link #go} has a page to go back to, as the events polled so far say it. */
+    public boolean canGoBack() {
+        return (place.value() & 1) != 0;
+    }
+
+    public boolean canGoForward() {
+        return (place.value() & 2) != 0;
+    }
+
+    /** Back, forward, again, or stop, for pages of the web; false: there is nowhere to go. An event tells how it went. */
+    public boolean go(Go where) {
+        int status = library.status(Function.GO, number, where.ordinal() + 1);
+        if (status != Status.OK.ordinal() && status != Status.NOTHING.ordinal()) throw library.failure(status);
+        return status == Status.OK.ordinal();
+    }
+
+    /** Asks for another page. */
+    void ask(Runnable open) {
+        open.run();
+    }
+
+    /** Shows a page of a site: it reads that folder and nothing else. {@link #await}, or an event, tells how the last one asked for went. */
     public void load(Path folder, String page) {
-        try (Arena call = Arena.ofConfined()) {
-            library.call(Function.LOAD_FOLDER, number, LilyFrame.name(call, folder.toAbsolutePath().toString()), LilyFrame.name(call, page));
-        }
+        String site = folder.toAbsolutePath().toString();
+        ask(() -> {
+            try (Arena call = Arena.ofConfined()) {
+                library.call(Function.LOAD_FOLDER, number, LilyFrame.name(call, site), LilyFrame.name(call, page));
+            }
+        });
     }
 
     /** Shows an HTML file, whose folder is its site. */
     public void load(Path file) {
-        try (Arena call = Arena.ofConfined()) {
-            library.call(Function.LOAD_FILE, number, LilyFrame.name(call, file.toAbsolutePath().toString()));
-        }
+        ask(() -> {
+            try (Arena call = Arena.ofConfined()) {
+                library.call(Function.LOAD_FILE, number, LilyFrame.name(call, file.toAbsolutePath().toString()));
+            }
+        });
     }
 
     /** Shows a page given as text; it has no folder. */
     public void loadHtml(String html) {
-        text(Function.LOAD_HTML, html);
+        ask(() -> text(Function.LOAD_HTML, html));
     }
 
     /** The page's turn, now. In how many seconds it wants the next: 0 at once, below 0 when only input or a wake changes it. */
@@ -293,25 +332,36 @@ public class View implements AutoCloseable {
 
     /** The oldest thing the page said, or null when there is none. */
     public Event poll() {
+        return next(false);
+    }
+
+    /** The oldest event; null also, when {@code here}, where it is the address of another page, which stays there. */
+    final Event next(boolean here) {
         try (Arena call = Arena.ofConfined()) {
             MemorySegment event = call.allocate(32, 4);
             event.set(JAVA_INT, 0, 32);
             MemorySegment text = call.allocate(4096);
-            for (;;) {
-                int status = library.status(Function.POLL, number, event, text, (int) text.byteSize());
+            // (Without room for its text, an event is seen and stays.)
+            for (boolean seen = !here;;) {
+                int status = library.status(Function.POLL, number, event, text, seen ? (int) text.byteSize() : 0);
                 if (status == Status.NOTHING.ordinal()) return null;
+                int kind = event.get(JAVA_INT, 4);
                 long length = Integer.toUnsignedLong(event.get(JAVA_INT, 28));
                 if (status == Status.BUFFER_TOO_SMALL.ordinal()) {
-                    text = call.allocate(length + 1);
+                    if (!seen && kind == Event.Kind.ADDRESS.ordinal() + 1) return null;
+                    if (length >= text.byteSize()) text = call.allocate(length + 1);
+                    seen = true;
                     continue;
                 }
                 if (status != Status.OK.ordinal()) throw library.failure(status);
-                int kind = event.get(JAVA_INT, 4);
+                seen = !here;
                 // (A later library may say more than this binding knows.)
                 if (kind < 1 || kind > Event.Kind.values().length) continue;
-                return new Event(Event.Kind.values()[kind - 1],
+                Event said = new Event(Event.Kind.values()[kind - 1],
                     new String(text.asSlice(0, length).toArray(JAVA_BYTE), StandardCharsets.UTF_8), event.get(JAVA_INT, 8),
                     event.get(JAVA_FLOAT, 12), event.get(JAVA_FLOAT, 16), event.get(JAVA_FLOAT, 20), event.get(JAVA_FLOAT, 24));
+                if (said.kind() == Event.Kind.ADDRESS) place = said;
+                return said;
             }
         }
     }

@@ -1,0 +1,22 @@
+// from: 6f55b746
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un guide répond à une question. Ouvrez celui de la vôtre : il n’y a pas d’ordre.</Lead>
+        <ul>
+            <li><Xref page="guides/open-save">Ouvrir et enregistrer des fichiers</Xref>. Ouvrir les fenêtres du système, lire ce qui a été choisi, le réécrire.</li>
+            <li><Xref page="guides/title-bar">Dessiner la barre de titre</Xref>. Enlever la barre du système et mettre un champ de recherche à sa place.</li>
+            <li><Xref page="guides/network">Utiliser le réseau</Xref>. Atteindre une adresse, et lire le message quand elle est refusée.</li>
+            <li><Xref page="guides/permissions">Les permissions</Xref>. Ce que donne chaque nom, et ce qui s’en passe.</li>
+            <li><Xref page="guides/frameworks">Avec votre framework</Xref>. Apporter un projet en React ou en Vue, tel qu’il est.</li>
+            <li><Xref page="guides/dark">Clair et sombre</Xref>. Deux valeurs par couleur, et un choix pour la personne.</li>
+            <li><Xref page="guides/every-screen">Téléphones et petits écrans</Xref>. La taille d’un téléphone, un doigt au lieu d’une souris.</li>
+            <li><Xref page="guides/memory">Trouver ce qui prend la mémoire</Xref>. Mesurer, changer une chose, mesurer encore.</li>
+            <li><Xref page="guides/picture-of-a-page">Prendre une page en photo</Xref>. Photographier une page, et comparer deux images.</li>
+            <li><Xref page="guides/package">Donner votre application</Xref>. Quoi envoyer, et que vérifier avant.</li>
+        </ul>
+        <p>Ils supposent que vous savez ouvrir une page, comme dans la <Xref page="learn/01-window">leçon 1</Xref>. Le reste est dit là où il faut.</p>
+    </Page>;
+}

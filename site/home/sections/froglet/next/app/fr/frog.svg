@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-95 -131 823 972" class="froglet-debout anime" role="img" aria-label="Froglet : debout">
+  <title>Froglet : debout</title>
+  <!-- Le dessin est celui de froglet-identite/mascotte/01-debout.svg. Ici : le vert des fonds foncés, une ombre foncée, le clin d’œil, et le même cadre que jump.svg. -->
+  <!-- La mascotte de Froglet : debout. Chaque membre est un groupe qui tourne autour de son articulation (transform-origin). -->
+
+  <!-- LES COULEURS. On change un code ici, tout le dessin suit.
+       ombre        l'ombre au sol
+       grenouille   la grenouille
+       iris         le jaune de l'œil
+       pupille      le carré de l'œil, les traits foncés
+       reflet       le petit point de lumière
+       (Ne rien écrire entre les accolades en dehors des couleurs : macOS afficherait du noir.) -->
+  <style>
+    :root, .froglet-debout { --ombre: #0C3B3080; --grenouille: #97D44E; --iris: #FFD25A; --pupille: #173D2B; --reflet: #FFFFFF }
+    .ombre { fill: var(--ombre) }
+    .grenouille { fill: var(--grenouille) }
+    .iris { fill: var(--iris) }
+    .pupille { fill: var(--pupille) }
+    .reflet { fill: var(--reflet) }
+    .trait-pupille { fill: none; stroke: var(--pupille); stroke-linecap: round; stroke-linejoin: round }
+  </style>
+
+  <!-- L'ANIMATION. Elle dort. Pour la lancer : ajouter le mot anime à la classe du dessin (class="froglet-debout anime"). -->
+  <style>
+    .froglet-debout.anime #paupiere { animation: debout-cligne 5.2s infinite }
+    @keyframes debout-cligne { 0%, 93%, 98%, 100% { opacity: 0 } 94%, 97% { opacity: 1 } }
+    .froglet-debout.anime #regard { animation: debout-regarde 7s ease-in-out infinite }
+    @keyframes debout-regarde { 0%, 28%, 62%, 100% { transform: none } 34%, 56% { transform: translateX(-17px) } }
+    @media (prefers-reduced-motion: reduce) { .froglet-debout.anime * { animation: none !important } }
+  </style>
+
+  <path id="ombre" class="ombre" style="transform-origin: 128px 788px" d="
+    M216,788 C216,795.2 176.6,801 128,801 C79.4,801 40,795.2 40,788 C40,780.8 79.4,775 128,775
+    C176.6,775 216,780.8 216,788 Z
+  "/>
+
+  <g id="personnage">
+    <!-- la jambe du F : une seule patte, pas de pied -->
+    <path id="corps" class="grenouille" d="
+      M177.3,428.4 C170.3,547.1 167.2,646.7 148.6,757.5 C146.4,770.6 135,780.2 121.6,780
+      C108.3,779.8 97.1,770 95.3,756.8 C72.9,597.4 78.2,440.2 102.3,292 C106.3,252 192,252 192,302 L177.3,428.4 Z
+    "/>
+    <!-- tourne autour du cou -->
+    <g id="tete" style="transform-origin: 151px 292px">
+      <path class="grenouille" d="
+        M102.3,292 C111.4,236.1 123.2,181.5 137.1,128.5 C143.9,102.7 166.9,84.5 193.6,83.8 L568.4,74
+        C577.7,73.8 586.2,79.4 589.5,88.1 C592.9,96.8 590.4,106.7 583.3,112.7 C512,172 343.7,238.9 215.4,283.7
+        C189.4,292.7 178,302 170,324 C152,350 106.3,336 102.3,292 Z
+      "/>
+      <g id="oeil">
+        <g id="oeil-ouvert">
+          <circle id="iris" class="iris" cx="282" cy="104" r="62"/>
+          <g id="regard">
+            <rect id="pupille" class="pupille" x="272" y="78" width="54" height="54" rx="9"/>
+            <circle id="reflet" class="reflet" cx="312" cy="92" r="8.8"/>
+          </g>
+        </g>
+        <g id="paupiere" opacity="0">
+          <circle class="grenouille" cx="282" cy="104" r="63.5"/>
+          <path id="cils" class="trait-pupille" stroke-width="11.5" d="M249,101 C263,129 301,129 316,101"/>
+        </g>
+      </g>
+    </g>
+    <!-- tourne autour de l'épaule -->
+    <g id="bras-avant" style="transform-origin: 170px 366px">
+      <path class="grenouille" d="
+        M215.4,283.7 C209.2,285.9 205.1,291.9 205.4,298.5 C205.7,305.1 210.3,310.8 216.7,312.4
+        C293.2,331.8 362.8,358.6 439.1,379 C452.3,381.8 460.8,394.9 458,408.1 C455.2,421.3 442.1,429.8 428.9,427
+        C358.6,418.3 292.5,408.2 223.1,393.5 C212.3,391.2 201,393.8 192.2,400.5
+        C183.4,407.2 178,417.4 177.3,428.4 C143.3,420.4 138,334 170,306 C184,294 195.4,290.7 215.4,283.7 Z
+      "/>
+    </g>
+  </g>
+</svg>

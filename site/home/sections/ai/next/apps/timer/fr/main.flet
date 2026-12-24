@@ -2,16 +2,16 @@ include std.dom;
 include "index.html" as page;
 include "style.css" as css;
 
-var left = 480;     // seconds before dinner
+var left = 480;     // seconds before it is here
 var ticking = 0;    // the clock that runs, 0 when it waits
 
 fun step(): BoardStep {
     return if (ticking == 0) BoardStep.ready
-        else if (left > 180) BoardStep.sauce
-        else if (left > 60) BoardStep.cheese
-        else if (left > 10) BoardStep.basil
+        else if (left > 180) BoardStep.picked
+        else if (left > 60) BoardStep.cut
+        else if (left > 10) BoardStep.sent
         else if (left > 0) BoardStep.ten
-        else BoardStep.table;
+        else BoardStep.here;
 }
 
 fun clock(s: Int): String {
@@ -25,20 +25,20 @@ fun show(): Void {
     const text = if (now == BoardStep.ten) "${s}" else clock(s);
     page.time.setText(text);
     page.what.setText(match (now) {
-        .ready => "Le four est chaud",
-        .sauce => "La pâte et la sauce",
-        .cheese => "Le fromage",
-        .table => "À table !",
-        _ => "Le basilic"
+        .ready => "Un nénuphar",
+        .picked => "On le cueille",
+        .cut => "On le coupe en cinq",
+        .here => "Il est là !",
+        _ => "Il est en route"
     });
     page.next.setText(match (now) {
-        .ready => "À table à 19 h 30",
-        .sauce => "Le fromage dans ${clock(left - 180)}",
-        .cheese => "Le basilic dans ${clock(left - 60)}",
-        .table => "Elle refroidit",
+        .ready => "Livré en huit minutes",
+        .picked => "Coupé dans ${clock(left - 180)}",
+        .cut => "En route dans ${clock(left - 60)}",
+        .here => "Il commence à sécher",
         _ => "Appelez tout le monde"
     });
-    page.start.setText(if (ticking == 0) "Lancer" else "Remettre");
+    page.start.setText(if (ticking == 0) "Commander" else "Annuler");
 }
 
 fun tick(): Void { left -= 1; show(); }

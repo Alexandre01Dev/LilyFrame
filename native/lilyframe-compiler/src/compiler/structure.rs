@@ -138,6 +138,31 @@ pub struct Restructured {
     pub overflow: Option<UiOverflow>,
 }
 
+/// Where the numbers of the longest rising sequence in `numbers` are (no number is there twice), in order.
+fn longest_rising(numbers: &[usize]) -> Vec<usize> {
+    // Of the sequences of each length, the one that ends lowest: where its last is; and what is before each in its own.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before = vec![usize::MAX; numbers.len()];
+    for (i, &n) in numbers.iter().enumerate() {
+        let length = ends.partition_point(|&end| numbers[end] < n);
+        if length > 0 {
+            before[i] = ends[length - 1];
+        }
+        match ends.get_mut(length) {
+            Some(end) => *end = i,
+            None => ends.push(i),
+        }
+    }
+    let mut found = Vec::with_capacity(ends.len());
+    let mut at = ends.last().copied();
+    while let Some(i) = at {
+        found.push(i);
+        at = Some(before[i]).filter(|&b| b != usize::MAX);
+    }
+    found.reverse();
+    found
+}
+
 /// One reconciliation's bookkeeping.
 #[derive(Default)]
 struct Reconcile {
@@ -331,6 +356,8 @@ impl Compilation {
         if !self.in_document(root) || !self.node_of.contains_key(&root) {
             return Err("the root element replaced");
         }
+        self.moved.clear();
+        self.placed_anew.clear();
         let started = std::time::Instant::now();
         let (sheets, hosts) = changes.sheets.then(|| self.reload_sheets()).unzip();
         let reloaded = std::time::Instant::now();
@@ -417,7 +444,7 @@ impl Compilation {
                         keeps_rules.insert(p);
                     }
                 }
-                // (Its children reordered: everything under it, and its next siblings', as before.)
+                // (No node of its own: everything under it, and its next siblings'.)
                 None => {
                     let all = std::iter::once(p).chain(self.dom.next_elements(p)).flat_map(|x| self.dom.descendants_and_self(x));
                     add_reached(&mut region, &mut reached, all);
@@ -884,9 +911,11 @@ impl Compilation {
     /// must be built; and of its children and next siblings that stay, those a positional rule or a sibling combinator
     /// may now match otherwise (`Cascade::positional_reach`), with what is under them when the rule goes on past them.
     /// Its other children keep their nodes as they are: their ancestors, and so what they match and inherit, did not
-    /// change (the element's own values, restyled, reach them through `Compilation::kept` when they changed). None when
-    /// the children that stay are in another order than their nodes (a move within the element): the caller restyles
-    /// everything under it.
+    /// change (the element's own values, restyled, reach them through `Compilation::kept` when they changed). Of children
+    /// in another order than their nodes (moved within the element, or new ones in the places of those taken out,
+    /// `CompiledPage::forget_elements`), as many as are in the same one stay, and the others are as moved in. (All that is
+    /// under the element was built again: a table of 6,000 rows, for the 200 taken out at its start and put back at its
+    /// end.)
     ///
     /// `siblings_walked`: the next siblings already looked at for another element whose children changed (what they
     /// reach is the same from any of their previous siblings): the walk ends at the first of them. 5,908 rows of a list
@@ -896,13 +925,16 @@ impl Compilation {
         let before = self.drawn_children(node);
         let drawn: Vec<ElementId> = before.iter().copied().filter(|&c| self.dom[c].parent == Some(p)).collect();
         let children: Vec<ElementId> = self.dom[p].children.iter().copied().filter(|&c| !self.dom[c].is_text()).collect();
-        let staying: HashSet<ElementId> = drawn.iter().copied().collect();
+        let mut staying: HashSet<ElementId> = drawn.iter().copied().collect();
         let in_order: Vec<ElementId> = children.iter().copied().filter(|c| staying.contains(c)).collect();
         if in_order != drawn {
+            let place: HashMap<ElementId, usize> = drawn.iter().enumerate().map(|(i, &c)| (c, i)).collect();
+            let places: Vec<usize> = in_order.iter().map(|c| place[c]).collect();
+            staying = longest_rising(&places).into_iter().map(|i| in_order[i]).collect();
+            self.moved.extend(in_order.iter().filter(|c| !staying.contains(c)));
             if std::env::var_os("LF_TRACE_REGION").is_some() {
-                eprintln!("trace: children of <{} class={:?}> in another order than their nodes: {} drawn, {} in the DOM", self.dom[p].tag, self.dom[p].attr("class"), drawn.len(), in_order.len());
+                eprintln!("trace: children of <{} class={:?}> in another order than their nodes: {} of {} stay", self.dom[p].tag, self.dom[p].attr("class"), staying.len(), drawn.len());
             }
-            return None;
         }
         let positional = self.cascade.positional_reach();
         // The rules scoped by an ancestor (`Positional::scoped`) that one of the ancestors of the element's children
@@ -952,8 +984,9 @@ impl Compilation {
         let mut out = vec![p];
         // (What makes no node has nothing kept to forget: `take_out`, `with_resolved`.)
         let sparse = self.options.sparse_hidden && self.not_rendered(p, node);
+        let mut placed_anew: Vec<ElementId> = Vec::new();
         for (i, &c) in children.iter().enumerate() {
-            if sparse && !staying.contains(&c) {
+            if sparse && !staying.contains(&c) && !self.moved.contains(&c) {
                 continue;
             }
             let (subtree, itself) = reach(&self.dom[c], Some(&self.dom[p]), &for_children, turned(i, c));
@@ -962,7 +995,11 @@ impl Compilation {
                 self.trace_positional(c, p, turned(i, c), &positional);
             }
             if !staying.contains(&c) || subtree {
+                let under = out.len();
                 out.extend(self.dom.descendants_and_self(c));
+                if !staying.contains(&c) {
+                    placed_anew.extend(out[under..].iter().copied().filter(|e| self.node_of.contains_key(e)));
+                }
             } else if itself || turned(i, c) != 0 && self.sibling_readers.contains(&c) {
                 out.push(c);
             }
@@ -987,6 +1024,10 @@ impl Compilation {
             let new = self.dom[p].children.iter().filter(|&&c| !self.dom[c].is_text() && !staying.contains(&c)).count();
             eprintln!("trace: children of <{} class={:?}> changed: {} staying, {new} new or moved in, {} restyled", self.dom[p].tag, self.dom[p].attr("class"), staying.len(), out.len());
         }
+        for &e in &placed_anew {
+            self.forget_moments(e);
+        }
+        self.placed_anew.extend(placed_anew);
         Some(out)
     }
 
@@ -1189,6 +1230,8 @@ impl Compilation {
         let held = self.start_matched();
         let out = self.rebuild_reconciling_uncached(restyled);
         self.end_matched(held, "restyle");
+        self.moved = HashSet::new();
+        self.placed_anew = HashSet::new();
         out
     }
 
@@ -1741,7 +1784,9 @@ impl Compilation {
         let mut i = 0;
         let mut between: Vec<NodeId> = Vec::new();
         for &f in fresh {
-            match self.key_of_fresh(f).and_then(|e| place.get(&e).copied()).filter(|&j| j >= i && self.same_layer(old[j], f)) {
+            // (One moved among the others has no part in it: paired with its old node, those between would have none.)
+            let kept = self.key_of_fresh(f).filter(|e| !self.moved.contains(e));
+            match kept.and_then(|e| place.get(&e).copied()).filter(|&j| j >= i && self.same_layer(old[j], f)) {
                 Some(j) => {
                     self.match_between(&old[i..j], &between, &mut out, st);
                     between.clear();
@@ -2146,6 +2191,7 @@ impl Compilation {
                 self.element_of.remove(&n);
             }
             self.computed.remove(&e);
+            self.forget_moments(e);
             self.own_fonts.remove(&e);
             self.pseudo_of.remove(&e);
             self.hidden_elements.remove(&e);

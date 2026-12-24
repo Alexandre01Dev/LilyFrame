@@ -12,14 +12,14 @@ export const strings = {
     agent: {
       title: 'A browser an agent can drive',
       lead: 'LilyFrame’s tests already drive a page with these lines. Soon an agent will drive Unbound Browser with them. Take over whenever you like: it goes on from there.',
-      ask: ['Find a game for ', ', and book it for ', '.'], numbers: { 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six', 7: 'seven', 8: 'eight' }, days: ['Friday', 'Saturday', 'Sunday'], number: 'How many players', day: 'Which day',
+      ask: ['Find a game for ', ', and book it for ', '.'], numbers: { 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six', 7: 'seven', 8: 'eight' }, days: ['Tuesday', 'Wednesday', 'Thursday'], number: 'How many players', day: 'Which day',
       small: 'Here a small program plays the agent.', start: 'Start', stop: 'Stop', resume: 'Resume', again: 'Again', next: 'Next step',
       yours: 'The page is yours.', done: 'Done.', none: (n, day) => `No game for ${n} is free on ${day}.`, lost: name => `“${name}” is no longer on the page. It looks again.`, stuck: 'It does not find its way here.',
       says: { read: 'It reads the page.', fill: v => `It types “${v}”.`, open: name => `It opens “${name}”.`, tick: name => `It ticks “${name}”.`, press: name => `It presses “${name}”.`, leave: why => why ? `“${why}”: it goes back.` : 'It goes back.', check: 'It checks what the page says.' },
       tree: 'The page as it reads it', change: 'Change a name: it looks for it again.', steps: 'What it does', rename: name => `Rename “${name}”`, more: n => `and ${n} more`, label: 'AI', window: 'Unbound Browser, on the game shelf',
       back: 'Back', forward: 'Forward', reload: 'Reload', address: 'shelf.example', tab: 'The game shelf',
       // what the small program looks for in a page
-      page: { search: /search/i, players: /players/i, book: /^book/i, back: /back/i, fits: /(\d+)(?: to (\d+))? players/, query: n => `${n} players`, days: ['Friday 25', 'Saturday 26', 'Sunday 27'], booked: day => `Booked for ${day}`, table: 'at the table' },
+      page: { search: /search/i, players: /players/i, book: /^book/i, back: /back/i, fits: /(\d+)(?: to (\d+))? players/, query: n => `${n} players`, days: ['Tuesday 29', 'Wednesday 30', 'Thursday 31'], booked: day => `Booked for ${day}`, table: 'at the table' },
     },
   },
   fr: {
@@ -34,13 +34,13 @@ export const strings = {
     agent: {
       title: 'Un navigateur qu’un agent peut piloter',
       lead: 'Les tests de LilyFrame pilotent déjà une page avec ces lignes. Bientôt, un agent pilotera Unbound Browser avec elles. Prenez la main quand vous voulez\u00a0: il repart de là.',
-      ask: ['Trouve un jeu pour ', ', et réserve-le pour ', '.'], numbers: { 2: 'deux', 3: 'trois', 4: 'quatre', 5: 'cinq', 6: 'six', 7: 'sept', 8: 'huit' }, days: ['vendredi', 'samedi', 'dimanche'], number: 'Combien de joueurs', day: 'Quel jour',
+      ask: ['Trouve un jeu pour ', ', et réserve-le pour ', '.'], numbers: { 2: 'deux', 3: 'trois', 4: 'quatre', 5: 'cinq', 6: 'six', 7: 'sept', 8: 'huit' }, days: ['mardi', 'mercredi', 'jeudi'], number: 'Combien de joueurs', day: 'Quel jour',
       small: 'Ici, un petit programme joue l’agent.', start: 'Commencer', stop: 'Arrêter', resume: 'Reprendre', again: 'Recommencer', next: 'Étape suivante',
       yours: 'La page est à vous.', done: 'C’est fait.', none: (n, day) => `Aucun jeu pour ${n} n’est libre ${day}.`, lost: name => `«\u00a0${name}\u00a0» n’est plus dans la page. Il cherche à nouveau.`, stuck: 'Il ne trouve pas son chemin ici.',
       says: { read: 'Il lit la page.', fill: v => `Il écrit «\u00a0${v}\u00a0».`, open: name => `Il ouvre «\u00a0${name}\u00a0».`, tick: name => `Il coche «\u00a0${name}\u00a0».`, press: name => `Il appuie sur «\u00a0${name}\u00a0».`, leave: why => why ? `«\u00a0${why}\u00a0»\u00a0: il revient.` : 'Il revient.', check: 'Il vérifie ce que dit la page.' },
       tree: 'La page, comme il la lit', change: 'Changez un nom\u00a0: il le cherche à nouveau.', steps: 'Ce qu’il fait', rename: name => `Renommer «\u00a0${name}\u00a0»`, more: n => n === 1 ? 'et un autre' : `et ${n} autres`, label: 'IA', window: 'Unbound Browser, sur l’étagère à jeux',
       back: 'Précédent', forward: 'Suivant', reload: 'Recharger', address: 'etagere.example', tab: 'L’étagère à jeux',
-      page: { search: /chercher/i, players: /joueurs/i, book: /^réserver/i, back: /revenir/i, fits: /(\d+)(?: à (\d+))? joueurs/, query: n => `${n} joueurs`, days: ['Vendredi 25', 'Samedi 26', 'Dimanche 27'], booked: day => `Réservé pour ${day}`, table: 'à table' },
+      page: { search: /chercher/i, players: /joueurs/i, book: /^réserver/i, back: /revenir/i, fits: /(\d+)(?: à (\d+))? joueurs/, query: n => `${n} joueurs`, days: ['Mardi 29', 'Mercredi 30', 'Jeudi 31'], booked: day => `Réservé pour ${day}`, table: 'à table' },
     },
   },
 }

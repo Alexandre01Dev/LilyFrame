@@ -2,7 +2,7 @@ include std.dom;
 include "index.html" as page;
 include "style.css" as css;
 
-var guest = "";    // who takes the fifth chair, "" while it is free
+var guest = "";    // who takes the fifth seat, "" while it is free
 
 fun show(): Void {
     var seat = RoomSeat.free;

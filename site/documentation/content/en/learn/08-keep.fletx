@@ -1,0 +1,81 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Folder, InFroglet, InHtml, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Write, close the window, open it again: the text is back. The application keeps a draft, without a word.</Lead>
+        <Example id="learn/08-keep"/>
+        <p>
+            Build it, write a line and count to one. Then quit the application with its button, and start it with the
+            second command. In the window of this page nothing is kept: your browser has no folder for it.
+        </p>
+        <Shot src="examples/learn/08-keep/output/froglet.png" alt="Pond notes just opened: the field already holds “Bread and coffee.”">
+            The second start. Nobody has typed anything yet.
+        </Shot>
+
+        <h2>Half a second of calm</h2>
+        <InFroglet><p>
+            <code>typed</code> is called at each letter. It does not write at once: it asks <code>setTimeout</code> to do it in half a
+            second, and <code>clearTimeout</code> takes back what the letter before had asked. So the file is written once,
+            when you stop to think.
+        </p></InFroglet>
+        <InHtml><p>
+            The listener is called at each letter. It does not write at once: it asks <code>setTimeout</code> to do it in half a
+            second, and <code>clearTimeout</code> takes back what the letter before had asked. So the file is written once,
+            when you stop to think.
+        </p></InHtml>
+
+        <h2>The first start</h2>
+        <InFroglet>
+            <Excerpt id="learn/08-keep" file="files.flet"/>
+            <p>
+                The first time, there is no draft: <code>fs.exists</code> asks before reading. The name starts with a dot,
+                and <code>names</code> leaves such files out, so the draft is not among your notes.
+            </p>
+        </InFroglet>
+        <InHtml><p>
+            The first time, there is no draft and <code>readFile</code> throws an error: <code>catch</code> takes it, and the field
+            stays empty. The name starts with a dot, and <code>list</code> leaves such files out, so the draft is not among
+            your notes.
+        </p></InHtml>
+
+        <h2>The draft is a copy</h2>
+        <p>
+            Open <em>lily.txt</em> and add a word: <code>lily.txt</code> does not change until you press <em>Save</em>. The
+            draft has the word. At the next start you find it under the name <code>note.txt</code>, since the draft keeps the text and
+            not the name.
+        </p>
+
+        <h2>If you come from the web</h2>
+        <p>
+            You are thinking of <code>localStorage</code>. A page can use it in FrogLight, but it lasts as long as the window: at the next
+            start, it is empty. A file is the way to keep something.
+        </p>
+
+        <h2>While you work</h2>
+        <p>
+            You can add <code>--watch</code> to the second command, as in <Xref page="learn/02-change">lesson 2</Xref>. A new
+            style comes up in the open window.
+        </p>
+        <InFroglet><p>
+            A new screen does not: this program is loaded once, and the terminal then says <code>needsRestart</code>. Quit and
+            start again. The text comes back by itself, and that is why this lesson comes early.
+        </p></InFroglet>
+        <InHtml><p>A new script starts the page again, and the text comes back by itself.</p></InHtml>
+
+        <h2>When the text does not come back</h2>
+        <p>
+            <strong>You were faster than the draft.</strong> What you type in the last half second before you quit is not
+            written. Shorten the 500 if that is too much.
+        </p>
+        <p>
+            <strong>The folder is not where you think.</strong> Look for the file:
+        </p>
+        <InFroglet><Run command="ls -a notes/saved" output="learn/08-keep/output/saved.txt"/></InFroglet>
+        <InHtml><Run command="ls -a &quot;$HOME/PondNotes&quot;" output="learn/08-keep/output/saved.txt"/></InHtml>
+
+        <h2>What you have now</h2>
+        <p>Notes that forgive a window closed too soon. Next, <Xref page="learn/09-menu">a menu and a second window</Xref>.</p>
+        <Folder id="learn/08-keep"/>
+    </Page>;
+}

@@ -1,5 +1,5 @@
 {
   "name": { "right": "    var seat = RoomSeat.free;", "wrong": "    var seat = RoomSeat.empty;" },
-  "look": { "by": "inspector", "size": "1160x640", "select": "li:nth-child(3) .card", "tab": "1054,345", "crop": [700, 0, 460, 520], "right": ".card { color: #6B5F4C }", "wrong": ".card { color: #CFC6B4 }" },
+  "look": { "by": "inspector", "size": "1160x640", "select": "li:nth-child(4) .card", "tab": "1054,345", "crop": [700, 0, 460, 520], "right": ".card { color: #1B3A31 }", "wrong": ".card { color: #CFC6B4 }" },
   "window": "700x580"
 }

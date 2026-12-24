@@ -358,6 +358,15 @@ fn namespace_of(dom: &Dom, element: ElementId) -> &str {
     XHTML_NAMESPACE
 }
 
+/// Nothing is matched on this thread, whatever a panic stopped (`crate::after_panic`). (A pass puts its own back.)
+pub(crate) fn start_afresh() {
+    set_state(MatchState::default());
+    TREE.set(ANY_TREE);
+    SCOPE.set(None);
+    HAS_ANCHOR.set(None);
+    IN_SUBJECT.set(true);
+}
+
 /// Parses a selector list. `Err(Invalid)` when the browser would drop the rule; `Err(Unsupported)` when it is valid
 /// but the compiler cannot represent it (namespaces, nesting).
 #[derive(Clone, Debug, PartialEq)]
@@ -2714,6 +2723,19 @@ pub fn split_top_level(text: &str, separator: u8) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A panic in the middle of a match leaves nothing of it to the next page's (`crate::after_panic`).
+    #[test]
+    fn a_match_a_panic_stopped_leaves_nothing_behind() {
+        let kept = || (state(), TREE.get(), SCOPE.get(), HAS_ANCHOR.get(), IN_SUBJECT.get());
+        let before = kept();
+        let hovered = MatchState { any_state: true, ..MatchState::default() };
+        SCOPE.set(Some(1));
+        let stopped = std::panic::catch_unwind(|| with_state(hovered, || in_tree(3, || around_subject(|| panic!("stopped")))));
+        assert!(stopped.is_err() && kept() != before);
+        crate::after_panic();
+        assert_eq!(kept(), before);
+    }
     use crate::html::{parse as parse_html, DOCUMENT};
 
     /// The ancestor filter has every key of every ancestor (no false negative: a rule it passes over cannot match),

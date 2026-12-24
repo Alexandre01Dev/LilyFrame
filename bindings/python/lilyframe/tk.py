@@ -129,7 +129,7 @@ class Page(tkinter.Canvas):
         self._last = 0.0
         self._down: "set[str]" = set()
         self._marked: Optional[str] = None
-        self._image = tkinter.PhotoImage(master=self)
+        self._image: Any = tkinter.PhotoImage(master=self)
         self.create_image(0, 0, image=self._image, anchor="nw")
         self.view = BoundPage(self._css(width), self._css(height), scale, wake=self._wake, **options)
         self.view.focus(False)
@@ -272,6 +272,8 @@ class Page(tkinter.Canvas):
             self._layer.close()
             self._layer = None
         self.view.close()
+        # (Tk's own thread frees its things: the garbage collector may find them on another, and Tk would end the program.)
+        self._image = self._on_event = None
 
     def _pointer(self, kind: Pointer, event: "tkinter.Event[Any]", button: Button = Button.LEFT) -> None:
         self.view.pointer(kind, event.x / self._scale, event.y / self._scale, button, _mods(event.state))

@@ -1410,8 +1410,8 @@ of a definite height and filled in turn, that the end of an outer column cuts go
 the next outer columns: in outer columns 100 high, one 50 down has a first row 50 high, then one 100 high in the next
 outer column, its last row what is left (filled in turn), balanced, or what its own definite height leaves; what
 follows it goes after its last row. One whose first piece does not fit the room left goes to the next outer column
-whole (the outer columns break before it, its first row a column high but for its block-start border and padding); one
-of a definite height within the room is one row that high. The outer container lays its content out twice: the first
+whole (its first row, a column high but for its block-start border and padding, breaks for want of room as any other
+piece does); one of a definite height within the room is one row that high. The outer container lays its content out twice: the first
 time the nested one is cut where it reaches a column's end, which gives its first row's room; the second time it is
 laid out in those rows, which the outer columns move each as a piece. Inside another container's first layout, a
 nested one leaves its second to that container's second: a container k levels down is laid out k + 1 times, not 2^k.
@@ -1500,6 +1500,19 @@ holds the rows):
   table's cell. When both are higher than a column, a child kept whole is alone in the column after its box's edges. The
   edges of a grid container and of a flex container in columns are apart from what follows them: a column may end after them,
   the first row or item in the next one, and a grid's are cut there (30 of it 80 down end 10 into the next column).
+- **What is at the column's top stays there**: a break before it would leave it no more room, and none is made for lack of it,
+  whether it is right at the top, under what takes no height, or under the edges each column repeats (`clone` ones, a table's
+  header). A forced break before it still counts, and a break to avoid after it may still go back before it.
+- **Flex items and grid rows**: each item of a flex line is broken by itself from where it starts. One at the line's start that
+  does not fit, or only its bottom margin does not, takes the whole line along, the others as far below its start as before; one
+  that its alignment or its margin puts lower goes on alone, at the next column's top, and only its bottom margin takes the line.
+  So does one that holds columns, by its first row (90 cases probed on 2026-12-24: 79 right, 64 while that row asked for a break).
+  In a grid such an item takes its row along, unless it may be cut and starts right at the column's end. The room that
+  `align-content` leaves above a container's first line goes on with the container when that line does not fit under it; it is
+  cut only at a column's top, where each item of the line goes on by itself. The items of a flex container in columns are one
+  under another, in each of its lines: past a break one keeps its top margin, and between the only two of a line the room
+  `space-between` gives them, but neither `row-gap` nor any other free room. When the first fits but for its bottom margin, the
+  container goes on with it; when it does not fit itself, it goes on alone and the container stays.
 - **Empty boxes**: the borders and padding of a box with no content are never cut. With no height between them those at its two
   ends are one piece (70 down columns 100 high, `padding: 30px 0` is whole in the second), unless no column holds both: the first
   then start a column and the last the next. Under a height of its own the last go on without it, and the box, with the blocks it
@@ -1535,9 +1548,13 @@ Known differences from Chromium 152:
   padding in the next (at 90, we say 100); under a higher content, that padding is over what goes on there (`height: 20px;
   padding-bottom: 60px` around 120: what follows is at 50, we say 60);
 - a float's block-end padding that does not fit takes the float to the next column, we leave it over the end of its own;
-- an item that an alignment puts below the start of its flex line or grid row, and that does not fit there: Chromium 152 leaves
-  its container in the column and takes the item alone to the next one, we often take the container with it (25 of 66 cases
-  probed, wrong before too);
+- a grid row at the column's top one of whose items starts past the column's end: Chromium 152 leaves an item kept whole there,
+  over the end, and starts the next column with one that may be cut, we put both where their offsets take them (34 of 105 cases
+  probed);
+- what stays at the column's top and does not fit there with its bottom margin, or with the room its row leaves below it: the
+  column is as high as both in Chromium 152 (105 of 100), what follows 5 higher than ours in the next one;
+- a forced break before a flex container's first line, under the room `align-content` leaves above it, when only an empty box is
+  before the container: Chromium 152 starts the container in the next column, we leave it;
 - a box whose fragment holds something kept whole that is higher than the column is as high as that there (a fieldset
   whose legend is 120 high in columns 100 high: 120, we say 100; WPT css-break `table/monolithic-overflow-005`, `-006`);
 - a row group with a height of its own ends in the column where that height does, its rows going on without it
@@ -1591,6 +1608,25 @@ their own, `clone`, in blocks, flex containers, grids and cells), 84 not as in C
 change: those named above. Time as above, before and after, for 10,000 and 40,000 of them in columns: with a height and a border
 0.76, 0.75 and 2.89, 2.89; with block-end padding 0.76, 0.79 and 3.02, 2.95; in one block 0.77, 0.78 and 3.07, 3.13; beside one
 another 0.79, 0.92 and 3.23, 3.31.
+
+Flex items and grid rows, probed on 2026-12-24 in columns 100 high, 0 to 90 down the first: 613 cases (items aligned in their line,
+in their row or by their margins, `align-content` and `justify-content`, `order`, wrapped and reversed lines, column containers,
+forced breaks), 229 not as in Chromium 152 before (`ca776c54`), 46 with this change: those named above. Counted with
+`lilyframe-wpt` on 2,602 of the 30,822 pages (those of css-break and css-multicol that failed or could change, and 2,043 that
+passed): css-break `flexbox/multi-line-column-flex-fragmentation-038` passes, none less. Time as above, before (`ca776c54`) and
+after:
+
+| page, in columns 100 px high | 10,000 | 40,000 |
+|---|---|---|
+| lines of a wrapping flex container, one of two items lower | 1.60, 1.68 | 6.33, 6.23 |
+| items of one flex line, some lower | 1.52, 1.55 | 5.85, 6.41 |
+| the lines of a `wrap-reverse` one | 1.61, 1.40 | 5.94, 5.98 |
+| flex containers, one of two items lower | 2.12, 2.50 | 9.25, 9.75 |
+| lines of one flex container in columns | 1.55, 1.65 | 6.59, 6.56 |
+| the same, `column-reverse` | 1.61, 1.61 | 6.37, 6.38 |
+| flex containers with room above their first line | 2.25, 2.44 | 9.68, 9.50 |
+| rows of a grid, one of two items lower | 1.68, 1.73 | 6.85, 6.84 |
+| lines that hold another flex container | 3.11, 3.32 | 13.09, 13.63 |
 
 **Step 2f: transformed boxes in columns** (no change to the document ABI; `retained/parts.rs`). The columns break a transformed
 box as any other, and Chromium 152 draws each fragment, with what is in it, through the transformation about that fragment's own
@@ -1676,8 +1712,12 @@ cards 66 and 133.
 So one turned card in columns costs such a page nothing it can count when it is whole, and about 29,000 instructions a point when
 it is cut. Opening it takes the same (169 without columns, 187 to 190 with), but with all the cards turned (180, 190), and so does
 the next frame (2.8; 5.6 to 6.2). The first frame counts 1 to 5 % more on all of them, the one without columns too, where nothing
-of this step is asked: not explained yet. A point among 40,000 absolute boxes over one another: 52.4, 52.1 without columns; 52.4,
-52.6 with columns elsewhere in the page; 52.6, 63.3 in columns, the core asked once for each of them.
+of this step is asked. Counted without columns after each of the step's three commits, two runs each: 52.7 and 52.8 before; 53.3
+and 53.8 with the parts (`1f6ad73b9`); 53.8 and 54.1 with the empty boxes' edges (`4513bf35c`), which change the columns' code
+alone but for a test when a transformation comes or goes; 54.7 to 55.2 with the presses that ask once (`91e39a11`), which a first
+frame does not run. More than half of it comes with code that this page never runs: the compiler's choices around it, left as they
+are. A point among 40,000 absolute boxes over one another: 52.4, 52.1 without columns; 52.4, 52.6 with columns elsewhere in the
+page; 52.6, 63.3 in columns, the core asked once for each of them.
 
 ## Document ABI 46: the box where it is drawn
 

@@ -1,0 +1,22 @@
+include std.dom;
+include "index.html" as page;
+
+/// How many words a text has: a word starts after a blank.
+fun wordsIn(text: String): Int {
+    var words = 0;
+    var before = " ";
+    for (at in 0..text.length) {
+        const letter = text.substring(at, 1);
+        if (before.trim() == "" && letter.trim() != "") {
+            words += 1;
+        }
+        before = letter;
+    }
+    return words;
+}
+
+page.text.onInput(fun(e: Event) {
+    const words = wordsIn(page.text.value());
+    const unit = if (words == 1) "word" else "words";
+    page.count.setText("${words} ${unit}");
+});

@@ -1,0 +1,56 @@
+filter	#c{transition: all 10s linear;} #c:hover{filter:blur(10px) brightness(.5)}				filter	filter	blur(0px) brightness(1)	blur(3px) brightness(0.85)
+filter two	#c{transition: all 10s linear;filter:blur(2px)} #c:hover{filter:blur(10px)}				filter	filter	blur(2px)	blur(4.4px)
+filter var	#c{transition: all 10s linear;--b:2px;filter:blur(var(--b))} #c:hover{--b:12px}				filter	filter	blur(2px)	blur(5px)
+filter var again	#c{transition: all 10s linear;--b:2px;filter:blur(var(--b))} #c:hover{--b:12px;filter:blur(var(--b))}				filter	filter	blur(2px)	blur(5px)
+filter em	#c{transition: all 10s linear;font-size:10px;filter:blur(1em)} #c:hover{font-size:20px}				filter	filter font-size	blur(10px)	blur(13px)
+clip-path	#c{transition: all 10s linear;clip-path:inset(0)} #c:hover{clip-path:inset(20% 10px)}				clip-path	clip-path	inset(0% 0px)	inset(6% 3px)
+clip-path none	#c{transition: all 10s linear;} #c:hover{clip-path:circle(40%)}				clip-path		circle(40%)	circle(40%)
+background-position	#c{transition: all 10s linear;background:linear-gradient(red,blue);background-position:0 0} #c:hover{background-position:50% 20px}				background-position	background-position-x background-position-y	0% 0px	15% 6px
+background-size	#c{transition: all 10s linear;background:linear-gradient(red,blue) 0 0/100px 100%} #c:hover{background-size:300px 50%}				background-size	background-size	100px 100%	160px 85%
+flex-grow	#c{display:flex}#c{} #c i{transition: all 10s linear;flex:1} #c:hover i{flex:3 1 40px}	<i>x</i>	i		flex-grow	flex-basis flex-grow	1	1.6
+flex-grow	#c{display:flex}#c{} #c i{transition: all 10s linear;flex:1} #c:hover i{flex:3 1 40px}	<i>x</i>	i		flex-basis	flex-basis flex-grow	0%	calc(0% + 12px)
+flex named	#c{display:flex} #c i{transition:flex 10s linear;flex:1} #c:hover i{flex:3 1 40px}	<i>x</i>	i		flex-grow	flex-basis flex-grow	1	1.6
+flex named	#c{display:flex} #c i{transition:flex 10s linear;flex:1} #c:hover i{flex:3 1 40px}	<i>x</i>	i		flex-basis	flex-basis flex-grow	0%	calc(0% + 12px)
+font-weight	#c{transition: all 10s linear;font-weight:400} #c:hover{font-weight:700}				font-weight	font-weight	400	490
+font	#c{transition:font-weight 10s linear;font:400 14px Arial} #c:hover{font:700 14px Arial}				font-weight	font-weight	400	490
+font-weight inherited	#c{font-weight:400} #c:hover{font-weight:700} #c i{transition: all 10s linear;}	<i>x</i>	i		font-weight	font-weight	400	490
+fill	#c svg{transition: all 10s linear;fill:rgb(0,0,0)} #c:hover svg{fill:rgb(200,100,50)}	<svg width=9 height=9><rect width=9 height=9 /></svg>	svg		fill	fill	rgb(0, 0, 0)	rgb(60, 30, 15)
+fill inherited	#c{fill:rgb(0,0,0)} #c:hover{fill:rgb(200,100,50)} #c svg{transition:fill 10s linear}	<svg width=9 height=9><rect width=9 height=9 /></svg>	svg		fill	fill	rgb(0, 0, 0)	rgb(60, 30, 15)
+fill attribute	#c svg{transition:fill 10s linear} #c:hover svg{fill:rgb(200,100,50)}	<svg width=9 height=9 fill="#646464"><rect width=9 height=9 /></svg>	svg		fill	fill	rgb(100, 100, 100)	rgb(130, 100, 85)
+fill currentColor	#c{color:rgb(0,0,0)} #c:hover{color:rgb(200,100,50)} #c svg{transition:fill 10s linear;fill:currentColor}	<svg width=9 height=9><rect width=9 height=9 /></svg>	svg		fill		rgb(200, 100, 50)	rgb(200, 100, 50)
+stroke	#c svg{transition: all 10s linear;stroke-width:2px;stroke-dashoffset:100} #c:hover svg{stroke-width:12px;stroke-dashoffset:0}	<svg width=9 height=9><rect width=9 height=9 /></svg>	svg		stroke-width	stroke-dashoffset stroke-width	2px	5px
+stroke	#c svg{transition: all 10s linear;stroke-width:2px;stroke-dashoffset:100} #c:hover svg{stroke-width:12px;stroke-dashoffset:0}	<svg width=9 height=9><rect width=9 height=9 /></svg>	svg		stroke-dashoffset	stroke-dashoffset stroke-width	100px	70px
+text-shadow	#c{transition: all 10s linear;} #c:hover{text-shadow:10px 20px 5px rgb(100,0,0)}				text-shadow	text-shadow	rgba(0, 0, 0, 0) 0px 0px 0px	rgba(100, 0, 0, 0.3) 3px 6px 1.5px
+radius to percent	#c{transition: all 10s linear;width:200px;height:100px;border-radius:10px} #c:hover{border-radius:50%}				border-top-left-radius	border-bottom-left-radius border-bottom-right-radius border-top-left-radius border-top-right-radius	calc(0% + 10px)	calc(15% + 7px)
+radius percents	#c{transition: all 10s linear;width:200px;height:100px;border-radius:10%} #c:hover{border-radius:50%}				border-top-left-radius	border-bottom-left-radius border-bottom-right-radius border-top-left-radius border-top-right-radius	10%	22%
+radius pixels	#c{transition: all 10s linear;width:200px;height:100px;border-radius:10px} #c:hover{border-radius:30px}				border-top-left-radius	border-bottom-left-radius border-bottom-right-radius border-top-left-radius border-top-right-radius	10px	16px
+word-spacing	#c{transition: all 10s linear;} #c:hover{word-spacing:10px;text-indent:20px}				word-spacing	text-indent word-spacing	0px	3px
+word-spacing	#c{transition: all 10s linear;} #c:hover{word-spacing:10px;text-indent:20px}				text-indent	text-indent word-spacing	0px	6px
+transition of after	#c{filter:blur(2px)} #c:hover{transition:filter 10s linear;filter:blur(12px)}				filter	filter	blur(2px)	blur(5px)
+not named	#c{transition:opacity 10s linear} #c:hover{filter:blur(12px)}				filter		blur(12px)	blur(12px)
+prefixed	#c{transition:-webkit-filter 10s linear;-webkit-filter:blur(2px)} #c:hover{-webkit-filter:blur(12px)}				filter	filter	blur(2px)	blur(5px)
+before	#c::before{content:'a';display:block;transition: all 10s linear;filter:blur(2px)} #c:hover::before{filter:blur(12px)}			::before	filter	filter	blur(2px)	blur(5px)
+before var	#c{--b:2px} #c::before{content:'a';display:block;transition:filter 10s linear;filter:blur(var(--b))} #c:hover{--b:12px}			::before	filter	filter	blur(2px)	blur(5px)
+after new	#c:hover::after{content:'a';display:block;transition: all 10s linear;filter:blur(12px)}			::after	filter		blur(12px)	blur(12px)
+z-index	#c{transition: all 10s linear;position:relative;z-index:1;order:1} #c:hover{z-index:11;order:11}				z-index	order z-index	1	4
+z-index	#c{transition: all 10s linear;position:relative;z-index:1;order:1} #c:hover{z-index:11;order:11}				order	order z-index	1	4
+z-index auto	#c{transition: all 10s linear;position:relative} #c:hover{z-index:11}				z-index		11	11
+shown	#c{transition: all 10s linear;display:none;filter:blur(2px)} #c:hover{display:block;filter:blur(12px)}				filter		blur(12px)	blur(12px)
+important	#c{transition: all 10s linear;filter:blur(2px)!important} #c:hover{filter:blur(12px)!important}				filter	filter	blur(2px)	blur(5px)
+outline	#c{transition: all 10s linear;outline:2px solid red;outline-offset:0} #c:hover{outline:12px solid red;outline-offset:10px}				outline-width	outline-offset outline-width	2px	5px
+outline	#c{transition: all 10s linear;outline:2px solid red;outline-offset:0} #c:hover{outline:12px solid red;outline-offset:10px}				outline-offset	outline-offset outline-width	0px	3px
+object-position	#c{transition: all 10s linear;object-position:0 0;aspect-ratio:1/1;perspective:100px} #c:hover{object-position:100% 50%;aspect-ratio:4/1;perspective:200px}				object-position	aspect-ratio object-position perspective	0% 0%	30% 15%
+object-position	#c{transition: all 10s linear;object-position:0 0;aspect-ratio:1/1;perspective:100px} #c:hover{object-position:100% 50%;aspect-ratio:4/1;perspective:200px}				perspective	aspect-ratio object-position perspective	100px	130px
+decoration of color	#c{transition:color 10s linear,text-decoration-color 10s linear;color:rgb(0,0,0);text-decoration:underline} #c:hover{color:rgb(200,100,50)}				text-decoration-color	color	rgb(0, 0, 0)	rgb(60, 30, 15)
+dasharray	#c svg{transition: all 10s linear;stroke-dasharray:10 20} #c:hover svg{stroke-dasharray:20 40}	<svg width=9 height=9><rect width=9 height=9 /></svg>	svg		stroke-dasharray	stroke-dasharray	10px, 20px	13px, 26px
+word-spacing inherited	#c:hover{word-spacing:10px} #c i{transition: all 10s linear;}	<i>x</i>	i		word-spacing	word-spacing	0px	3px
+text-shadow inherited	#c:hover{text-shadow:10px 20px 5px rgb(100,0,0)} #c i{transition: all 10s linear;}	<i>x</i>	i		text-shadow	text-shadow	rgba(0, 0, 0, 0) 0px 0px 0px	rgba(100, 0, 0, 0.3) 3px 6px 1.5px
+easing past	#c{transition:filter 10s cubic-bezier(.5,-1,.5,2);filter:blur(2px)} #c:hover{filter:blur(12px)}				filter	filter	blur(2px)	blur(0.800801px)
+delay	#c{transition:filter 10s linear 5s;filter:blur(2px)} #c:hover{filter:blur(12px)}				filter	filter	blur(2px)	blur(2px)
+delay before	#c{transition:filter 10s linear -2s;filter:blur(2px)} #c:hover{filter:blur(12px)}				filter	filter	blur(4px)	blur(7px)
+columns	#c{transition: all 10s linear;column-count:2;column-width:10px;column-rule:2px solid rgb(0,0,0)} #c:hover{column-width:110px;column-rule:12px solid rgb(200,100,50)}				column-width	column-rule-color column-rule-width column-width	10px	40px
+columns	#c{transition: all 10s linear;column-count:2;column-width:10px;column-rule:2px solid rgb(0,0,0)} #c:hover{column-width:110px;column-rule:12px solid rgb(200,100,50)}				column-rule-width	column-rule-color column-rule-width column-width	2px	5px
+columns	#c{transition: all 10s linear;column-count:2;column-width:10px;column-rule:2px solid rgb(0,0,0)} #c:hover{column-width:110px;column-rule:12px solid rgb(200,100,50)}				column-rule-color	column-rule-color column-rule-width column-width	rgb(0, 0, 0)	rgb(60, 30, 15)
+border-spacing	#c{transition: all 10s linear;display:table;border-spacing:2px} #c:hover{border-spacing:12px 22px}				border-spacing	-webkit-border-horizontal-spacing -webkit-border-vertical-spacing	2px	5px 8px
+mask	#c{transition: all 10s linear;mask:linear-gradient(red,blue) 0 0/10px 10px} #c:hover{mask-position:10px 20px;mask-size:30px 30px}				mask-position	-webkit-mask-position-x -webkit-mask-position-y mask-size	0px 0px	3px 6px
+mask	#c{transition: all 10s linear;mask:linear-gradient(red,blue) 0 0/10px 10px} #c:hover{mask-position:10px 20px;mask-size:30px 30px}				mask-size	-webkit-mask-position-x -webkit-mask-position-y mask-size	10px 10px	16px 16px

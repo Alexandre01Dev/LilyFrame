@@ -196,7 +196,7 @@ fun Pages(page: PageData): Node {
     if (entry == null) { return <div class="side"></div>; }
     const parts: List<Part> = entry.parts;
     return <div class="side">
-        <button type="button" aria-expanded="false" aria-controls="pages" data-pages-open=""><span>{parts[0].title}</span>{page.title}</button>
+        <button type="button" aria-expanded="false" aria-controls="pages" data-pages-open=""><span>{parts[0].title}</span><b>{page.title}</b></button>
         <nav id="pages" aria-label={t.pagesLabel()}>
             {for (part in parts) key(part.id) <div>
                 <h2>{part.title}</h2>

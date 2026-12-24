@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LilyFrame Studio, the section alone</title>
+<link rel="stylesheet" href="../../../../commun.css"><link rel="stylesheet" href="../../../code.css"><link rel="stylesheet" href="studio.css">
+<style>
+@font-face{font-family:Inter;src:url(../../../../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
+body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif;overflow-x:hidden}
+</style>
+<section id="studio"></section>
+<script type="module">
+// The section alone. ?lang=fr for French, ?calm for the still version; window.scene is there for the tests.
+import { studio } from './studio.js'
+const q = new URLSearchParams(location.search), lang = q.get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang
+window.scene = studio(document.querySelector('#studio'), { lang, ...(q.has('calm') ? { calm: true } : {}) })
+</script>
+</html>

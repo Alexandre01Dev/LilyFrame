@@ -1,0 +1,79 @@
+// The check of a page of the web, given its address: ../check.sh runs it with shop.flet's.
+import lilyframe.embed.{View, Picture, PageEvent};
+include std.cli as cli;
+
+extern "c" {
+    fun getenv(name: String): String?
+}
+
+var right = 0;
+
+fun check(isRight: Bool, what: String) {
+    if (isRight) { right = right + 1; } else { print("wrong: ${what}"); }
+}
+
+/// The colour at a point of the page, once it is still: R, G, B.
+fun colour(view: View, x: Int, y: Int): String {
+    view.settle();
+    Picture picture = Picture();
+    view.pixels(picture);
+    Int pixel = picture.pixels[y * picture.width + x];
+    return "${pixel % 256} ${pixel / 256 % 256} ${pixel / 65536 % 256}";
+}
+
+/// Why an address is not shown.
+fun refusal(view: View, address: String): String {
+    try {
+        view.open(address);
+    } catch (e: Error) {
+        return e.message;
+    }
+    return "";
+}
+
+String address = cli.args()[0];
+String shown = "http${address.substring(4)}"; // (it is given with HTTP in capitals)
+
+using var view = View(480, 400) {
+    String why = refusal(view, address);
+    if (why != "") {
+        check(why.contains("pages of the web"), why);
+        print("a page of the web: not checked further, ${why}");
+    } else {
+        for (said in view.events()) {
+            match (said) {
+                PageEvent.Address(where) => check(where == shown, "its address: ${where}"),
+                PageEvent.Loaded(title) => check(title == "Shop", "its title: ${title}"),
+                _ => {}
+            }
+        }
+        check(colour(view, 150, 100) == "200 0 0", "its colour");
+        view.setInt("secret", 1);
+        view.click(150.0, 100.0);
+        for (i in 0..1000) {
+            if (colour(view, 150, 100) == "0 200 0") { break; }
+        }
+        check(colour(view, 150, 100) == "0 200 0", "its answer to a click");
+        for (said in view.events()) {
+            match (said) {
+                PageEvent.Console(level, line) => check(line.contains("nothing of the application's"), "a console line: ${line}"),
+                _ => {}
+            }
+        }
+        view.open("${getenv("PWD") ?? ""}/../../page/index.html");
+        check(colour(view, 57, 141) == "47 111 222", "a page of the program's after it");
+        view.events();
+        String nobody = refusal(view, "http://127.0.0.1:1/");
+        check(nobody.contains("127.0.0.1"), "why an address where nobody answers is not shown: ${nobody}");
+        var isTold = false;
+        for (said in view.events()) {
+            match (said) {
+                PageEvent.LoadFailed(reason) => { isTold = true; },
+                _ => {}
+            }
+        }
+        check(isTold, "the failure is not an event");
+        check(refusal(view, "example.com") != "", "neither a path nor an address");
+        print("right: ${right}");
+    }
+}

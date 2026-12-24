@@ -34,6 +34,8 @@ Transparent();
 Neighbours();
 Errors();
 Bound.Run(examples, pictures);
+Web.Run(page, pictures);
+BoundSite.Run(Path.Combine(page, "../site/shop.html"), pictures);
 return Result();
 
 // ---- The page of the bindings, as its reader uses it. ----

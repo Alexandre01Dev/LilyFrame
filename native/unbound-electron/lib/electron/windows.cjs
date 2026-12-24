@@ -250,6 +250,7 @@ class WebContents extends EventEmitter {
     this._title = '';
     this._loading = false;
     this._destroyed = false;
+    this._crashed = false; // its page failed (`_rendererGone`), and none was loaded since
     this._zoomLevel = typeof this._prefs.zoomFactor === 'number' && this._prefs.zoomFactor > 0 ? Math.log(this._prefs.zoomFactor) / Math.log(1.2) : 0;
     // The pinch's magnification (Chromium's visual zoom): off in Electron until setVisualZoomLevelLimits allows it.
     this._visualZoom = false;
@@ -384,6 +385,7 @@ class WebContents extends EventEmitter {
   }
   executeJavaScript(code) {
     if (this._destroyed) return Promise.reject(new Error('unbound-electron: the WebContents was destroyed'));
+    if (this._crashed) return Promise.reject(new Error('unbound-electron: the page failed'));
     return new Promise((resolve, reject) => {
       const id = this._nextExec++;
       this._execs.set(id, { resolve, reject });
@@ -463,7 +465,7 @@ class WebContents extends EventEmitter {
     return this._destroyed;
   }
   isCrashed() {
-    return false;
+    return this._crashed;
   }
   isFocused() {
     return this._win.isFocused();
@@ -894,6 +896,29 @@ class WebContents extends EventEmitter {
     if (!done && this.ipc.listenerCount(msg.ch) === 0 && ipcMain.listenerCount(msg.ch) === 0) {
       finish(JSON.stringify({ v: codec.encode(undefined) }));
     }
+  }
+  /**
+   * Its page failed and its window goes on (FrogLight shows a page that says so): as Electron's of a renderer that is
+   * gone. What was asked of the page fails, and an app's reload() or loadURL() starts another.
+   */
+  _rendererGone(details) {
+    if (this._destroyed || this._crashed) return;
+    this._crashed = true;
+    const loading = this._loading;
+    this._loading = false;
+    if (this._nodePreload) this._nodePreload.dispose();
+    this._nodePreload = null;
+    for (const p of this._execs.values()) p.reject(new Error('unbound-electron: the page failed'));
+    this._execs.clear();
+    this._dropSubframes();
+    this._tellRendererGone(details);
+    if (loading) emitNative(this, 'did-stop-loading');
+  }
+  /** `render-process-gone`, the app's (Electron's own listener, the contents' first) then the contents'. */
+  _tellRendererGone(details) {
+    const e = cancelable();
+    emitNative(lazy.app, 'render-process-gone', e, this, details);
+    emitNative(this, 'render-process-gone', e, details);
   }
   _gone() {
     if (this._destroyed) return;
@@ -1396,7 +1421,7 @@ class BrowserWindow extends EventEmitter {
       }
       // The window's process ended without being asked to: as Electron's renderer gone, and the window with it.
       if (code !== 0) {
-        this.webContents.emit('render-process-gone', cancelable(), { reason: signal ? 'killed' : 'crashed', exitCode: code == null ? -1 : code });
+        this.webContents._tellRendererGone({ reason: signal ? 'killed' : 'crashed', exitCode: code == null ? -1 : code });
       }
       if (this._navigating) {
         this._navigating.reject(Object.assign(new Error('ERR_FAILED (-2): the window closed before its page loaded'), { code: 'ERR_FAILED', errno: -2 }));
@@ -1418,6 +1443,7 @@ class BrowserWindow extends EventEmitter {
       if (this._link === link) this._leavePage();
     });
     const wc = this.webContents;
+    wc._crashed = false;
     const files = [];
     // (A window started on a blank page of its own for its views runs none of the app's preloads: Electron's window
     // that loaded nothing runs no page.)
@@ -2089,6 +2115,14 @@ class BrowserWindow extends EventEmitter {
           this._navigating.resolve();
           this._navigating = null;
         }
+        break;
+      case 'render-process-gone':
+        // (Its page failed and it goes on without it, native/lilyframe-host/src/failed.rs.)
+        if (this._navigating) {
+          this._navigating.reject(Object.assign(new Error('ERR_FAILED (-2): the page failed before it loaded'), { code: 'ERR_FAILED', errno: -2 }));
+          this._navigating = null;
+        }
+        wc._rendererGone({ reason: String(msg.reason || 'crashed'), exitCode: Number(msg.exitCode) || 0 });
         break;
       case 'compiled':
         // (unbound-electron's own: what the load took up of the one before, compile-cache.cjs.)

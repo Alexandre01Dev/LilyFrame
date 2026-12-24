@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8"><title>A set, alone</title>
+<link rel="stylesheet" href="../../../commun.css"><style>body{background:#07161B}canvas{display:block}</style>
+<canvas id="c"></canvas>
+<script type="module">
+import { night } from '../night.js'
+import * as sets from '../sets.js'
+import { film } from '../../motion/film/film.js'
+import { scores } from '../../motion/film/score.js'
+const q = new URLSearchParams(location.search), name = q.get('set') ?? 'cinema', view = q.get('view') ?? 'wide', set = sets[name], n = await night(document.getElementById('c'), set.views[view], new URL('../../' + set.files, import.meta.url), { name: view })
+n.size(innerWidth, innerHeight, devicePixelRatio)
+await document.fonts.load('500 40px Fira'); const c = document.createElement('canvas'); c.width = 1280; c.height = 720; const x = c.getContext('2d')
+if (name === 'cinema') { const f = film({ ...scores.fr }); await f.ready; f.paint(x, +(q.get('n') ?? 149)); if (q.has('flat')) document.body.append(c) } else if (q.has('flies')) n.words(Object.assign(document.createElement('canvas'), { width: 4, height: 4 })); else { x.fillStyle = '#9fc4c0'; x.fillRect(0, 0, 1280, 720) }
+n.picture(c)
+const l = JSON.parse(q.get('lights') ?? '[null,null,[1,0.55,0.2]]')
+n.draw({ time: 40, lights: l, glow: +(q.get('glow') ?? 1) }); window.done = true
+</script>

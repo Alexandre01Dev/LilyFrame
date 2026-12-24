@@ -1,0 +1,140 @@
+/* The marsh's own page. It is the pond: a map of it, a sheet of paper for the words, and the water in front, as high as the water of the game. */
+@font-face { font-family: Fira; font-weight: 500; src: url(../hud/FiraSans-Medium.woff2); }
+@font-face { font-family: News; font-weight: 500; src: url(Newsreader-latin-Medium.woff2); }
+
+:root {
+  --paper: #FCEBCB;
+  --ink: #2B2838;
+  --pond: #7CC4F2;
+  --shallow: #A3D8F7;
+  --deep: #2456C9;
+  --land: #2FC078;
+  --leaf: #1E9259;
+  --boards: #FFE3A6;
+  --stones: #BFD3FF;
+  --lamp: #FFC24D;
+}
+/* what the game tells, written here by marsh.js. `--turned`: how far one has turned the map */
+:root { --water: 0; --turned: 0rad; }
+
+* { box-sizing: border-box; }
+html { font: 500 clamp(15px, 5.33vw, 17px) / 1.35 Fira, sans-serif; color: var(--ink); background: var(--pond); }
+body, h1, h2, h3, p, ul, figure, blockquote { margin: 0; padding: 0; font-size: 1rem; font-weight: 500; }
+ul { list-style: none; }
+button { border: 0; padding: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: .2rem solid var(--ink); outline-offset: .15rem; }
+
+/* a telephone: the map, then the sheet. The water stays at the foot */
+h1 { position: absolute; left: 1rem; top: .7rem; font: 500 1.5rem / 1 News, serif; letter-spacing: -.02em; pointer-events: none; }
+.map { --metre: calc(100vw / 71); position: relative; height: 16.4rem; overflow: hidden; cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+main { position: relative; margin-top: -1.2rem; padding: 1rem 1rem 7.6rem; border-radius: 1.6rem 1.6rem 0 0; background: var(--paper); }
+footer { position: fixed; left: 0; right: 0; bottom: 0; height: calc(4.6rem + var(--water) * 1.2rem); color: #fff; }
+
+/* the map: it turns under the hand, and what lies on it stays upright */
+.paper, .things {
+  position: absolute; left: 50%; top: 53%;
+  transform: rotate(var(--turned));
+}
+.paper svg { position: absolute; width: calc(var(--metre) * 100); left: calc(var(--metre) * -50); top: calc(var(--metre) * -50); }
+.paper .far { fill: #8ECDF5; }
+.paper .shallow { fill: var(--shallow); }
+.paper .reeds { fill: #58A9DB; }
+.paper .land { fill: var(--land); }
+.paper .boards { fill: var(--boards); }
+.paper .stones { fill: var(--stones); transition: opacity 2s; }
+.paper .under { opacity: .3; }
+.paper .north, .paper .way { fill: var(--ink); }
+.things > * {
+  position: absolute; width: 2.6rem; height: 2.6rem; margin: -1.3rem; border-radius: 1.3rem;
+  transform: rotate(calc(var(--turned) * -1));
+}
+.things svg { position: absolute; left: 50%; top: 50%; overflow: visible; }
+.things .lamp { margin-top: -2.1rem; transform-origin: 50% 2.1rem; }
+.lamp svg { width: 1rem; height: 2.3rem; margin: -1.5rem -.5rem; fill: var(--ink); }
+.lamp .glass { fill: #FFFFFFB3; }
+.lamp circle { fill: none; }
+.lit .glass { fill: var(--lamp); }
+.lit circle { fill: #FFC24D66; }
+.asked::before { content: ""; position: absolute; left: 50%; top: calc(50% - .94rem); width: 1.8rem; height: 1.8rem; margin: -.9rem; border: .22rem solid #fff; border-radius: 50%; animation: asked 1s 5; }
+@keyframes asked { from { transform: scale(.4); } to { transform: scale(2); opacity: 0; } }
+/* a friend: a lily pad, and who is on it */
+.pad svg { width: 2.4rem; height: 2.4rem; margin: -1.2rem; fill: var(--leaf); }
+.pad img { position: absolute; left: 50%; top: 50%; width: 1.3rem; height: 1.3rem; margin: -.65rem; border-radius: 50%; pointer-events: none; }
+.pad .rim { display: none; fill: var(--ink); }
+.chosen .rim { display: inline; }
+.me svg { width: 1rem; height: 1.15rem; margin: -.6rem -.5rem; }
+
+/* the sheet: who is still missing, and one of them at a time */
+h2 { font-size: 1.12rem; letter-spacing: -.01em; }
+.faces { display: flex; justify-content: space-between; margin-top: .6rem; }
+.faces button { position: relative; display: block; width: 2.9rem; height: 2.9rem; border-radius: 50%; overflow: hidden; }
+.faces img { display: block; width: 100%; height: 100%; }
+.faces svg { position: absolute; left: 0; bottom: 0; width: 100%; height: 100%; }
+.faces .wet { fill: var(--deep); }
+.faces .leaf { fill: var(--land); }
+.faces .home svg { display: none; }
+/* (who is home has a light) */
+.faces li { position: relative; }
+.faces i { display: none; position: absolute; right: -.1rem; bottom: -.1rem; width: .9rem; height: .9rem; border-radius: 50%; background: var(--lamp); box-shadow: 0 0 0 .16rem var(--paper); }
+.faces .home + i { display: block; }
+.faces .open { box-shadow: 0 0 0 .14rem var(--paper), 0 0 0 .32rem var(--ink); }
+.friend { margin-top: .8rem; }
+h3 { font-size: 1.6rem; line-height: 1.15; letter-spacing: -.03em; }
+.friend p { min-height: 1.35em; }
+.friend .says { font: 500 1.08rem / 1.25 News, serif; }
+.friend div { display: flex; gap: .5rem; margin-top: .7rem; }
+.friend button { flex: 1 1 auto; height: 2.7rem; padding: 0 .5rem; font-size: .97rem; border-radius: 1rem 1rem .4rem .4rem; white-space: nowrap; }
+.friend .call { background: var(--tint); }
+.friend .find { background: #2B28381A; }
+.friend button:hover { box-shadow: inset 0 0 0 9rem #2B28381A; }
+.friend .home { display: none; }
+.word { display: grid; grid-template-columns: 2.5rem 1fr; gap: .75rem; align-items: center; margin-top: 1.3rem; }
+.word img { width: 2.5rem; height: 2.5rem; border-radius: 50%; }
+blockquote { font: 500 1.08rem / 1.25 News, serif; }
+
+/* the water in front of everything: the higher it is, the more of the page it covers. A lotus floats on it */
+footer { transition: height 1s linear; }
+.water { position: absolute; left: 0; top: 0; width: 1300px; height: 240px; }
+.water path { fill: var(--deep); animation: drift 14s linear infinite; }
+@keyframes drift { to { transform: translateX(-200px); } }
+.lotus { position: absolute; right: 1rem; top: -1.1rem; width: 2.2rem; animation: float 3.5s ease-in-out infinite alternate; }
+@keyframes float { from { transform: translateY(-1px) rotate(-2deg); } to { transform: translateY(2px) rotate(2deg); } }
+.until { position: absolute; left: 1rem; bottom: .45rem; }
+.until span { display: block; font-size: .92rem; line-height: 1.1; }
+.until b { display: block; font-size: 2.15rem; line-height: 1; font-weight: 500; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+
+/* wider: the map on the left, the sheet beside it with its foot in the water. The narrower the window, the larger the letters in it */
+@media (min-width: 560px) {
+  html { font-size: clamp(12px, min(2.3vw, 3.9vh), 19px); }
+  body { height: 100vh; overflow: hidden; }
+  h1 { left: 1.9rem; top: 1.15rem; font-size: 1.7rem; }
+  .map { --metre: calc(min(57vw / 67, (100vh - 5rem) / 58)); position: absolute; left: 0; top: 0; width: 57vw; height: calc(100vh - 3.5rem); touch-action: none; }
+  .paper, .things { top: calc((100vh - 5rem) * .53); }
+  main { position: absolute; right: 1rem; top: 1rem; bottom: 0; width: calc(43vw - 1rem); display: flex; flex-direction: column; margin: 0; padding: .85rem 1.15rem 7.2rem; }
+  .faces button { width: 2.65rem; height: 2.65rem; }
+  .friend { margin-top: .65rem; }
+  .friend div { margin-top: .55rem; }
+  h3 { font-size: 1.5rem; line-height: 1.1; }
+  .word { margin-top: auto; }
+  footer { height: calc(5rem + var(--water) * 1.6rem); }
+  .lotus { right: calc(43vw + 1rem); top: -1.7rem; width: 3.3rem; }
+  .until { left: 1.9rem; bottom: .7rem; display: flex; align-items: baseline; gap: .8rem; }
+  .until span { font-size: 1.15rem; }
+  .until b { font-size: 3rem; }
+}
+/* room to spare: a laptop, or the old computer with a square picture */
+@media (min-width: 560px) and (min-height: 520px) {
+  .faces { margin-top: .9rem; }
+  .friend { margin-top: 1.3rem; }
+  h3 { font-size: 2.1rem; }
+  .friend p { min-height: 2.7em; }
+}
+@media (min-width: 900px) and (min-height: 520px) {
+  html { font-size: clamp(16px, min(1.8vw, 3vh), 20px); }
+  h1 { top: 1.4rem; font-size: 2.2rem; }
+  main { right: 1.5rem; top: 1.5rem; width: calc(42vw - 1.5rem); padding: 1.4rem 1.6rem 8.4rem; }
+  .faces button { width: 3.3rem; height: 3.3rem; }
+}
+/* nobody looks: the water waits (screen.js says so) */
+.asleep * { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: .01s !important; animation-iteration-count: 1 !important; transition-duration: .01s !important; } }

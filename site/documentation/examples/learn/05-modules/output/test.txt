@@ -1,0 +1,4 @@
+ok    crossing/ways_test.flet › testThreePads (286 ms)
+ok    crossing/ways_test.flet › testFivePads (14 ms)
+2 tests passed
+  1 file · 673 ms

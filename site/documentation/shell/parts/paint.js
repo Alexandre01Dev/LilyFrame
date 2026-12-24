@@ -109,10 +109,12 @@ export function inLines(text, type, { from = 0, marks = "", signs = "", near = -
     const plain = text.split("\n");
     const lit = numbers(marks);
     const last = painted.length - 1;
+    // An answer that is a table keeps its columns: it scrolls, where a sentence folds.
+    const table = folds && /[│─]/.test(text);
     const number = (at) => at + (from || 1);
     const kept = (at) => near < 0 || [...lit].some((one) => Math.abs(one - number(at)) <= near);
     return painted.map((line, at) => {
-        const names = ["l"];
+        const names = table ? ["l", "wide"] : ["l"];
         if (signs[at] === "-") names.push("out");
         if (signs[at] === "+") names.push("in");
         if (lit.has(number(at))) names.push("marked");

@@ -23,7 +23,7 @@ private struct Hit: Codable, Equatable { var damage: Int, critical: Bool }
 private struct Sold: Error, CustomStringConvertible { let description = "sold out" }
 
 /// What functions running anywhere tell the check.
-private final class Told: @unchecked Sendable {
+final class Told: @unchecked Sendable {
     private let lock = NSLock()
     private var all: [String] = []
     func tell(_ text: String) { lock.withLock { all.append(text) } }
@@ -31,7 +31,7 @@ private final class Told: @unchecked Sendable {
 }
 
 /// The call fails, and its error says all of `words`.
-private func says(_ words: String..., line: Int = #line, _ call: () throws -> Void) {
+func says(_ words: String..., line: Int = #line, _ call: () throws -> Void) {
     do {
         try call()
         check(false, "no error, where \(words) was due", line: line)
@@ -40,14 +40,14 @@ private func says(_ words: String..., line: Int = #line, _ call: () throws -> Vo
     }
 }
 
-private func options(_ width: Int, _ height: Int) -> LilyFrame.Options {
+func options(_ width: Int, _ height: Int) -> LilyFrame.Options {
     var options = LilyFrame.Options()
     (options.width, options.height) = (width, height)
     return options
 }
 
 /// Runs an asynchronous part to its end, the page's own turns between.
-private func finish(_ page: LilyFrame, line: Int = #line, _ part: @escaping @MainActor () async throws -> Void) {
+func finish(_ page: LilyFrame, line: Int = #line, _ part: @escaping @MainActor () async throws -> Void) {
     var failure: Error?, isDone = false
     Task { @MainActor in
         do { try await part() } catch { failure = error }

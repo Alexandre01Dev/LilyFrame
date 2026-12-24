@@ -18,15 +18,20 @@ pub fn page() -> PathBuf {
     bindings().join("page")
 }
 
-/// The options of the tests' views. The first time, names the library of `bindings/lib` when `$LILYFRAME_EMBED` names
-/// none: the native crate, built in the same target folder, leaves an older one beside the tests.
+/// The library the tests are for: the one `$LILYFRAME_EMBED` names, else the one of `bindings/lib`.
+pub fn library() -> PathBuf {
+    let name = format!("{}lilyframe_embed{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    std::env::var_os("LILYFRAME_EMBED").map_or_else(|| bindings().join("lib").join(name), PathBuf::from)
+}
+
+/// The options of the tests' views. The first time, names the library when `$LILYFRAME_EMBED` does not: the native crate,
+/// built in the same target folder, leaves an older one beside the tests.
+#[allow(dead_code)]
 pub fn options() -> ViewOptions {
     static LIBRARY: Once = Once::new();
     LIBRARY.call_once(|| {
         if std::env::var_os("LILYFRAME_EMBED").is_none() {
-            let name = format!("{}lilyframe_embed{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
-            let file = bindings().join("lib").join(name);
-            lilyframe_embed::init(&Library { file: Some(&file), ..Library::default() }).unwrap();
+            lilyframe_embed::init(&Library { file: Some(&library()), ..Library::default() }).unwrap();
         }
     });
     ViewOptions { width: 480, height: 400, ..ViewOptions::default() }

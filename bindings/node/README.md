@@ -39,10 +39,38 @@ watches calls one of them again and again, or has a `threaded` page and calls `p
 `data-call="use"` without a script ([`examples/menu.mjs`](examples/menu.mjs)). `Page.open` also takes texts: `{ 'hud.fletx':
 '...', 'hud.moss': '...' }`.
 
-**Functions of the program's.** What one returns is the page's answer; what it throws is the page's error, and goes to
-`console.error` too. An `async` one answers later. A Froglet function that returns a value, as `price` does, is the exception: the
-page waits for it on the spot, so it cannot be `async`. A page that calls the program in its first drawing needs its functions
-before: `new Page(options)`, `define`, `show(file)`, then `await wait('loaded')`.
+**A page of the web** opens with the same call, by its address:
+
+```js
+using site = await Page.open('https://example.com', { width: 900, height: 600, scale: 2 });
+console.log(site.address);                                     // whose page it is: show it; also the event 'address'
+site.show('https://example.org');                              // another one, or a page of the program's own
+```
+
+Input, pictures and events are those of any page. Where no page of the web can be shown the error says what is missing (status
+`UNSUPPORTED`): for now they are shown on macOS on Apple silicon only, and need the folder `web` beside the library.
+[`examples/site.mjs`](examples/site.mjs) makes a picture of one.
+
+It runs in a process of its own and has nothing of the program's but what `allow` gives its site:
+
+```js
+page.allow('https://docs.example.com', { open: (sample) => editor.open(samples[sample]) }, ['theme']);
+page.show('https://docs.example.com/start');                   // there: await lilyframe.app.open('Ball')
+page.set('theme', 'dark');                                     // there: lilyframe.values.theme
+page.send('highlight', 12);                                    // what the site gives to lilyframe.provide
+const title = await page.run('document.title', 'https://docs.example.com');  // a script, for that site alone
+if (page.canGoBack) page.go('back');
+page.disallow('https://docs.example.com');                     // all is taken back
+```
+
+Any script the site loads speaks for it: give it small functions, and check what they are given. A value it writes is as true as it
+wants: what counts stays in the program ([`examples/bound.mjs`](examples/bound.mjs)). What the program says goes to the page whose
+`address` event it was given last: a program that calls `poll` does it at each turn.
+
+**Functions of the program's.** What one returns is the page's answer; what it throws goes to `console.error` and is the page's
+error (a site hears only `open failed`). An `async` one answers later. A Froglet function that returns a value, as `price` does, is
+the exception: the page waits for it on the spot, so it cannot be `async`. A page that calls the program in its first drawing needs
+its functions before: `new Page(options)`, `define`, `show(file)`, then `await wait('loaded')`.
 
 **`call` is a promise**, because the page's function may itself wait for an `async` function of the program's: a call that held the
 only thread until then would never end. `send` does not wait at all.
@@ -76,7 +104,9 @@ node --experimental-ffi examples/hud.mjs      # Froglet: a bag, a click that use
 node --experimental-ffi examples/rules.mjs    # a Froglet script alone
 node --experimental-ffi examples/menu.mjs     # HTML: menu.png and settings.json
 node --experimental-ffi example.mjs page.png  # a site that knows nothing of its program
-node --experimental-ffi check.mjs             # 0 when all is right; with Deno, --allow-run as well
+node --experimental-ffi examples/site.mjs https://example.com  # a page of the web: site.png, its address and its title
+node --experimental-ffi examples/bound.mjs    # a site bound to the program, after python3 ../site/serve.py: bound.png
+node --experimental-ffi check.mjs             # 0 when all is right; with Deno, --allow-run --allow-net=127.0.0.1 as well
 ```
 
 The files go to the folder you are in. Froglet's compiler `frog` is needed to open a `.fletx` or a `.flet` that changed: from
@@ -84,14 +114,17 @@ The files go to the folder you are in. Froglet's compiler `frog` is needed to op
 
 **What you ship**: the module, `lilyframe_embed` and `lilyframe_jsbridge` from `../lib`, and your pages. For pages in Froglet,
 that is the folder that `frog embed --release ui` leaves; no compiler goes with it, and `open({ frog: '' })` makes sure that none
-is looked for. The library is looked for where `open({ library })` says, in `$LILYFRAME_EMBED` (the file), beside the module, then
+is looked for. For pages of the web, the folder `web` of `../lib` as well, whole, beside the library or where `open({ pageHost })`
+says. The library is looked for where `open({ library })` says, in `$LILYFRAME_EMBED` (the file), beside the module, then
 in `../lib`.
 
 ## What was run
 
-On 2026-12-23, on a Mac (Apple silicon, macOS 27), with Node 26.5.0 and Deno 2.9.5 and a development build of Froglet's compiler:
-`check.mjs`, 137 checks on each, none failed; 101 without a `frog`. The four examples in both, their pictures looked at. The types
-with `deno check`. Not run: Windows, Linux, Bun (its `bun:ffi` is not written here), a page built with `--release`.
+On 2026-12-24, on a Mac (Apple silicon, macOS 27), with Node 26.5.0 and Deno 2.9.5 and a development build of Froglet's
+compiler: `check.mjs`, 206 checks on each, none failed; with Node, 170 without a `frog` and 140 with a library that shows no
+page of the web. The sites of these checks are on the machine itself: no page of the internet was opened. The types with `deno
+check`. The picture of `bound.mjs` was looked at. On 2026-12-23 the pictures of the other examples were looked at. Not run:
+Windows, Linux, Bun (its `bun:ffi` is not written here), a page built with `--release`.
 
 ## Limits
 

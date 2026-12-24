@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Pond notes</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="notes.css">
+</head>
+<body>
+  <header class="bar"><h1>Pond notes</h1><a href="about.html" target="_blank">About</a></header>
+  <main class="notes">
+    <div class="sheet">
+      <section>
+        <input class="name" id="name" aria-label="Name" value="note.txt">
+        <textarea class="text" id="text" aria-label="Your note"></textarea>
+        <button id="save">Save</button>
+      </section>
+      <aside id="saved">
+        <h2>Saved</h2>
+      </aside>
+    </div>
+  </main>
+  <script src="notes.js"></script>
+</body>
+</html>

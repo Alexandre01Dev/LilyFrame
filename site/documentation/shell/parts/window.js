@@ -82,12 +82,15 @@ window.fetch = (name, options) => get(own(name) ?? name, options);
 
 // The page and the documentation around it, in a few messages. A changed sheet takes the place of the old one, and nothing else
 // moves; before the page starts again it says what is written in its fields, and it finds it there afterwards. This is what
-// LilyFrame does with --watch. The title of the window follows the one of the page.
+// LilyFrame does with --watch. The title of the window follows the one of the page. A link would be read from the address of the
+// documentation: one to a place of the page (#…) goes there, and another goes nowhere, since a window here has one page.
 const KEEPER = `{
 const fields = () => [...document.querySelectorAll("input:not([type=file]), textarea, select")];
 const kind = (field) => (/^(checkbox|radio)$/.test(field.type) ? "checked" : "value");
-addEventListener("message", ({ data, source }) => {
+addEventListener("message", (event) => {
+const { data, source } = event;
 if (source !== parent || !data || !data.lesson) return;
+event.stopImmediatePropagation();
 if (data.sheet) for (const style of document.querySelectorAll("style[data-file]")) if (style.dataset.file === data.sheet) style.textContent = data.text;
 if (data.scheme && /light.*dark|dark.*light/.test(getComputedStyle(document.documentElement).colorScheme + document.documentElement.style.colorScheme.replace(/^(light|dark)$/, "light dark"))) document.documentElement.style.colorScheme = data.scheme;
 if (data.asks) parent.postMessage({ lesson: true, fields: fields().map((field) => field[kind(field)]), at: [scrollX, scrollY] }, "*");
@@ -100,12 +103,21 @@ addEventListener("DOMContentLoaded", () => {
 const title = document.querySelector("title");
 if (title) new MutationObserver(() => parent.postMessage({ lesson: true, title: document.title }, "*")).observe(title, { childList: true });
 });
+addEventListener("click", (event) => {
+const to = event.defaultPrevented ? null : event.target.closest?.("a[href]")?.getAttribute("href");
+if (!to) return;
+event.preventDefault();
+if (to[0] === "#") location.hash = to;
+});
 }`;
 
 function value(tag, name) {
     return new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag)?.slice(1).find((one) => one !== undefined) ?? "";
 }
 const close = (code, name) => code.replaceAll(`</${name}`, `<\\/${name}`);
+
+/** What a page of LilyFrame finds and a browser has not, when these scripts ask for it: a script to run before them, or "". */
+export const standIn = (scripts) => (/\blilyframe\b|\blocalStorage\b/.test(scripts) ? STAND_IN : "");
 
 /** The page of an application, whole: { html, title, light }. */
 export function whole(folder, page) {
@@ -129,7 +141,7 @@ export function whole(folder, page) {
     const asks = /\bnew Worker\(|\bfetch\(/.test(scripts);
     const ahead = [KEEPER];
     if (asks) ahead.push(served(folder, [...folder.texts.keys(), ...folder.others.keys()].filter((name) => !name.endsWith(".html"))));
-    if (/\blilyframe\b|\blocalStorage\b/.test(scripts)) ahead.push(STAND_IN);
+    if (standIn(scripts)) ahead.push(standIn(scripts));
     const before = ahead.map((code) => `<script>${close(code, "script")}</script>`).join("");
     html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (tag) => tag + before) : before + html;
     return { html, title: folder.title(page), light: folder.window.light ?? folder.light(page) };

@@ -1,0 +1,63 @@
+// A site bound to the program, without a window: it spends the program's gold, and the program makes its prices fall.
+//   python3 ../../site/serve.py
+//   frog run bound_site.flet -- http://127.0.0.1:8123/shop.html
+import lilyframe.embed.{View, Picture, PageEvent};
+import bitmap.saveBitmap;
+include std.cli as cli;
+include std.json as json;
+
+List<String> told = cli.args();
+String address = if (told.length > 0) told[0] else "http://127.0.0.1:8123/shop.html";
+Int host = address.indexOf("//") + 2;
+String origin = address.substring(0, host + address.substring(host).indexOf("/"));
+
+// What counts is here, not in the site: what a thing costs, and the purse.
+Map<String, Int> prices = {"Potion": 12, "Sword": 90};
+var gold = 100;
+
+fun buy(item: String): String {
+    Int? price = prices.get(item); // (The site may send anything: a name is looked up.)
+    if (price == null) { throw Error("SHOP", "nothing here is called ${item}"); }
+    if (price > gold) { return "Not enough gold"; }
+    gold = gold - price;
+    print("${item} bought for ${price}, ${gold} gold left");
+    return "Sold: ${item}";
+}
+
+/// Each turn of the program: what the site says, and the answers to its calls.
+fun turn(shop: View) {
+    shop.settle();
+    for (said in shop.events()) {
+        match (said) {
+            PageEvent.Call(name, arguments, ask) => {
+                try {
+                    String answer = buy(json.parse(arguments).items()[0].text);
+                    shop.setInt("gold", gold);
+                    shop.answer(ask, "\"${answer}\"");
+                } catch (e: Error) {
+                    shop.fail(ask, e.message);
+                }
+            },
+            _ => {}
+        }
+    }
+    shop.settle();
+}
+
+using var shop = View(420, 270, 2.0) {
+    shop.allow(origin, ["buy"], ["gold"]);
+    shop.open(address);
+    shop.setInt("gold", gold);
+    turn(shop);
+    shop.click(100.0, 105.0); // the site's button for a potion, as a user of the program presses it
+    turn(shop);
+    prices = {"Potion": 9, "Sword": 68};
+    shop.call("discount", "[25]"); // what the site gives the program
+    shop.click(100.0, 105.0);
+    turn(shop);
+
+    Picture picture = Picture();
+    shop.pixels(picture);
+    saveBitmap(picture, "out/bound_site.bmp");
+    print("${shop.address} is in out/bound_site.bmp: ${picture.width} by ${picture.height}");
+}

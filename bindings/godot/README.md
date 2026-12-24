@@ -68,14 +68,55 @@ Beside a page, `frog` writes an `.html` file and a folder `.lily`: leave them ou
 [`menu`](menu/Menu.cs), over [`menu.html`](../examples/menu.html). For a page that is not the game's own, `Post` and the signal
 `Message` carry JSON both ways ([`Main.cs`](Main.cs)).
 
+**A page of the web** opens by its address, in the same node: in *File*, or
+
+```gdscript
+extends Node
+
+func _ready() -> void:
+	$Page.AddressChanged.connect(func(address): $Whose.text = address) # Whose page it is: show it to the user.
+	$Page.Failed.connect(func(why): $Whose.text = why)
+	$Page.Open("https://example.com")
+```
+
+`Address` is the address of the page in the picture, `""` for a page of the game's own. `GoBack`, `GoForward`, `Reload` and `Stop` are
+for the user's buttons, and `CanGoBack` and `CanGoForward` say which have a use: `AddressChanged` tells of these too. The example
+[`site`](site/site.gd) is a page under an address bar. The page runs in a process of its own, which has none of the user's files. On
+macOS with Apple silicon alone so far: elsewhere `Open` is an error, and `Failed` says what is missing.
+
+**A site bound to the game** has what `Allow` names for it, and every other site has nothing:
+
+```gdscript
+extends Node
+
+const SHOP := "https://shop.example.com"
+
+func _ready() -> void:
+	$Page.Define("buy", func(item): return "Sold: " + str(item))
+	$Page.Allow(SHOP, ["buy"], ["gold"])      # Functions, and values, by their names. Disallow(SHOP) takes all back.
+	$Page.Open(SHOP + "/start")
+	$Page.SetValue("gold", 100)               # After Open, which forgets the values.
+	$Page.Send("discount", [25])              # What the site gives to lilyframe.provide.
+	print(await $Page.RunAsync("document.title", SHOP)) # A script of the game's, in a page of that site alone.
+```
+
+From C#, `Page.Allow(SHOP, functions: ["buy"], values: ["gold"])`. The site's own scripts have the `lilyframe` of an HTML page of the
+game's: `await lilyframe.app.buy("Potion")`, `lilyframe.values.gold`. Any script the site loads speaks for it: give it small functions,
+and check what they are given. What it writes in a value is as true as it wants: what counts stays in the game, as the prices and the
+purse of the example [`bound`](bound/bound.gd), a shop.
+
 ## The node
 
 - **From C#**, `Page` is the page itself, with C#'s values. It is there once the node is in the tree: in the `_Ready` of a parent, it is.
-- **From GDScript**: `SetValue`, `GetValue`, `CallFunction` (waits for the answer), `Send` (does not), `Define`, `Undefine`, `SetStyle`,
-  `Post`, `Open(file)`. The signals are `ValueChanged(name, value)`, `Loaded`, `Failed(why)`, `Message(json)`, `OpenRequested(address)`
-  and `Called(function, arguments, ask)`. An error is told in the Debugger, with the line of the GDScript, and the call gives null.
+- **From GDScript**: `SetValue`, `GetValue`, `CallFunction` and `Run` (they wait for the answer, 10 seconds at most, and so does the
+  game), `await` with `CallFunctionAsync` and `RunAsync` (the game goes on: for a site, which may be slow), `Send` (wants no answer),
+  `Define`, `Undefine`, `SetStyle`, `Post`, `Open(file)`, `Allow`, `Disallow`. The signals are `ValueChanged(name, value)`, `Loaded`,
+  `Failed(why)`, `AddressChanged(address)`, `Message(json)`, `OpenRequested(address)` and `Called(function, arguments, ask)`. An error is
+  told in the Debugger, with the line of the GDScript, and the call gives null.
+- **What a page may call a function with**: anything, when it is a site. Arguments that do not fit the function are an error for the page,
+  and in the Debugger. A function that GDScript stops at an error answers null, or what is empty of its type.
 - **A function that answers later**, or that `await`s: do not define it. The page's call is then the signal `Called`; give its answer
-  with `Answer(ask, value)` or `AnswerError(ask, why)`. A page in Froglet cannot wait for a function with a result: define that one.
+  with `Answer(ask, value)` or `AnswerError(ask, why)` (a site hears only that it failed). A page in Froglet cannot wait for a function with a result: define that one.
 - **Which thread**: the page runs on the main thread, in `_Process`, and so do the functions given to it: they may use the whole scene.
   *Threaded* gives the page a thread of the library's, so that a slow page never slows a frame. **The functions given to it run on that
   thread**, where the scene cannot be used. The signals still come on the main thread.
@@ -90,11 +131,14 @@ Beside a page, `frog` writes an `.html` file and a folder `.lily`: leave them ou
 `bash bindings/run.sh godot hud` does what follows and starts the example.
 
     bash bindings/build.sh        # the native libraries, for the system it runs on
+    bash bindings/web.sh          # what shows pages of the web, for a game that opens one: macOS with Apple silicon
     bash bindings/godot/pack.sh   # bindings/out/godot, a whole project: the examples
 
     godot --path bindings/out/godot                              # after `dotnet build bindings/out/godot`: the hud
     godot --path bindings/out/godot res://hud/hud_gdscript.tscn  # the same from GDScript; also res://menu/menu.tscn,
                                                                  # res://rules/rules.tscn, res://main.tscn (a plain page)
+    godot --path bindings/out/godot res://site/site.tscn -- https://example.com  # a page of the web
+    godot --path bindings/out/godot res://bound/bound.tscn  # a site bound to the game, while python3 bindings/site/serve.py runs
 
 For a project of one's own, copy its `addons/lilyframe`, and add to the project's `.csproj`, for the libraries to be in what Godot
 exports:
@@ -112,6 +156,8 @@ For another system, put its libraries in `addons/lilyframe/bin/windows`, `macos`
 No compiler, and no `fletvm_dom`, which runs a Froglet page while it is written. It holds:
 
 - `lilyframe_embed`, the page, and `lilyframe_jsbridge`, its JavaScript, which `LilyFrame.props` puts beside the assemblies;
+- on macOS, the folder `web` beside the library, the program that shows pages of the web, from the same file: a game that opens no
+  address does without `addons/lilyframe/bin/macos/web`;
 - the pages. An exported game has no `res://` on the disk, and the library reads a page from the disk alone: `res://hud/hud.fletx` is
   looked for beside the game's executable, in `hud/`, or on macOS in the application's `Contents/Resources/hud`. Put there what
   `frog embed --release` makes, or an HTML page as it is:
@@ -130,18 +176,30 @@ Froglet's pages are "not checked".
 On 2026-12-23 and 24, on a Mac (Apple silicon, macOS 27), in Godot 4.8, the official .NET edition, with .NET 10, the library's release build
 and Froglet's compiler written in Froglet:
 
-- `check.sh`, headless, exit code 0: 89 checks with a `frog`, 64 without one. The hud from C# and from GDScript, the menu, the rules, a
-  page saved with and without a mistake, values, functions, signals and styles, the mouse, a trackpad, keys and their text, the node
-  taken out of the tree and put back, its end; on the main thread and on the library's. The pictures of the pages were looked at.
-- The two listings above, as they are written, and each scene of the project.
+- What `check.sh` runs, headless, on 2026-12-24: 202 checks with a `frog`, 177 without one, none failed. The hud from C# and from
+  GDScript, the menu, the rules, a page saved with and without a mistake, values, functions, signals and styles, the mouse, a
+  trackpad, keys and their text, the node taken out of the tree and put back, its end; on the main thread and on the library's. The
+  pictures of the pages were looked at.
+- In it, a page of the web, from a server of its own on 127.0.0.1: its address, its colour, a click, that nothing of the game's
+  reaches it, a page of the game's own after it, a refused address, and the example with its address bar and its *Back*.
+- Then two sites that are two ports, one of them bound: functions, a value and messages both ways, what is not named, a function that
+  fails, a script for the other site, back and forward, `Disallow`; that what the game says after a link is followed does not reach the
+  other site, also after a frame of two seconds, or before the first one; a node freed by a function that the page calls; and the
+  example `bound`, clicked, at the game's prices, then called with arguments that do not fit. Where the library has no folder `web`,
+  these parts are "not checked further", and why.
+- The four listings above, the third with an address that is refused, the fourth with the address of the shop served here, and each
+  scene of the project.
+- Godot's exporter for macOS, with another program in the place of its template, which was not at hand: the game holds the library, and
+  `web` beside it, whole, signed and executable; that library showed a page of the web. The game itself did not run.
 - An input method's text, given to the node's own functions by hand.
 - In a window, `hud`, `hud_gdscript` and `menu`, a few seconds each, the pictures taken by Godot's own `--write-movie`: the page is over
   the 2D scene, blends with it, and its health falls as the player burns. A Froglet page that is not built yet was there
   0.8 to 2.5 s after the scene (three runs, a loaded Mac), the frames going on meanwhile; a built one, 0.4 to 1.3 s, in one long frame.
 
 **Not run**: a hand on the mouse and the keyboard in that window, so the system's cursor, its clipboard and a real input method were not
-seen. Copy and paste ran against a stand-in for Godot only, in an earlier form of the node. Not run either: a game that Godot exported, a
-page built with `--release`, Windows, Linux, Godot before 4.8.
+seen. Copy and paste ran against a stand-in for Godot only, in an earlier form of the node. Not run either: the examples
+`site` and `bound` in a window, a site of the internet, an address typed in the editor's inspector, a game that Godot exported, a page
+built with `--release`, Windows, Linux, Godot before 4.8.
 
 ## To look at first
 

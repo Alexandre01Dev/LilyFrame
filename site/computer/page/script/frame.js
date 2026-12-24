@@ -13,6 +13,9 @@ function load(place, address, title) {
   return frame
 }
 
+/** One writes in the script: the next page is made ready, once this one runs. */
+export function ready(place, address, title) { if (!spares.has(place)) spares.set(place, load(place, address, title)) }
+
 /** `open({ place, address, title, code, heard })` → a page that runs, not shown yet. Its elements are known by their number.
  *  `heard`: `press(number, line, x, y)`, somebody pressed, and the press is held until `page.press`; `step({ line, what, number })`;
  *  `move(x, y)`; `focus(number)`; `fault({ line, text, syntax })`. */
@@ -20,7 +23,6 @@ export async function open({ place, address, title, code, heard }) {
   const frame = spares.get(place) || load(place, address, title)
   spares.delete(place)
   await frame.loaded
-  setTimeout(() => spares.has(place) || spares.set(place, load(place, address, title)), 500)
   const window = frame.contentWindow, page = window.document, all = [page.body, ...page.body.querySelectorAll('*')], numbers = new Map(all.map((one, i) => [one, i]))
   const number = (element) => { while (element && !numbers.has(element)) element = element.parentElement; return element ? numbers.get(element) : -1 }
   let live = true
@@ -48,7 +50,7 @@ export async function open({ place, address, title, code, heard }) {
   page.addEventListener('focusin', keys); page.addEventListener('focusout', () => setTimeout(keys))
 
   const script = page.createElement('script')
-  script.textContent = `${guarded(code)}\n//# sourceURL=pizza.js`
+  script.textContent = `${guarded(code)}\n//# sourceURL=order.js`
   page.body.append(script)
 
   return {

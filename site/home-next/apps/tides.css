@@ -1,0 +1,36 @@
+/* Tides: a picture, and small exact words over it. */
+@font-face{font-family:Inter;src:url(../../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
+.app.tides{border-radius:10px;background:#26405F;color:#fff;font:500 13px/18px Inter,sans-serif;letter-spacing:-.005em;user-select:none;-webkit-user-select:none;-webkit-font-smoothing:antialiased}
+.app.tides .moment,.app.tides .level b,.app.tides .wind span,.app.tides .turn,.app.tides .hours,.app.tides .forces,.app.tides .event b{font-feature-settings:"tnum"}
+.app.tides button{margin:0;border:0;padding:0;background:none;font:inherit;color:inherit;cursor:pointer}
+.app.tides canvas{position:absolute;left:0;top:0;width:380px;height:620px;display:block}
+.app.tides canvas.post{left:283px;top:200px;width:44px;height:196px}
+.app.tides header{position:absolute;left:0;right:0;top:0;height:40px;display:flex;align-items:center;padding:0 16px 0 14px}
+.app.tides header svg{margin-right:15px}.app.tides header circle{fill:#ffffff52}
+.app.tides header b{font-weight:600}.app.tides header span{margin-left:auto;color:#ffffffe0}
+.app.tides .body{position:absolute;left:0;top:0;width:48px;height:48px;border-radius:50%;cursor:grab;touch-action:pan-y}.app.tides .body:active{cursor:grabbing}
+.app.tides .moment{position:absolute;left:18px;top:50px}.app.tides .moment strong{margin-left:-2px}
+.app.tides .moment strong{display:block;font-weight:500;font-size:46px;line-height:46px;letter-spacing:-.045em}
+.app.tides .moment p{margin:6px 0 0;white-space:nowrap}
+.app.tides .wind{position:absolute;right:16px;top:60px;text-align:right}
+.app.tides .wind b{display:block;font-weight:500}.app.tides .wind span{color:#ffffffe0;font-size:12px}.app.tides .moment,.app.tides .wind{text-shadow:0 0 12px #0b1f3859}
+.app.tides .level{position:absolute;left:322px;width:60px;height:34px;margin-top:-17px;line-height:16px}
+.app.tides .level b{display:block;font-weight:600;font-size:14px}.app.tides .level span{font-size:12px;color:#ffffffe6}.app.tides .level{text-shadow:0 0 8px #0b1f3880}
+.app.tides .event{position:absolute;top:212px;margin:0;font-size:11px;line-height:14px;color:#33182A;white-space:nowrap;visibility:hidden}.app.tides .event span,.app.tides .event b{display:block}.app.tides .event b{font-weight:600}
+.app.tides .sunrise{left:124px}.app.tides .sunset{right:134px;text-align:right}.app.tides .moonset{right:14px;text-align:right;color:#1D3348}.app.tides .moonrise{left:14px;color:#fff}
+.app.tides .chart{position:absolute;left:0;top:380px;display:block;overflow:visible}
+.app.tides .chart path,.app.tides .chart line{fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.app.tides .past{stroke:#ffffff73}.app.tides .next{stroke:#fff}.app.tides .chart .leave{stroke:#FFD15C;stroke-width:2.75}.app.tides .chart .cap{stroke:#ffd15cb8;stroke-width:1.1;stroke-linecap:butt}
+.app.tides .chart .need{stroke:#ffd15c8c;stroke-width:1;stroke-dasharray:1 4}
+.app.tides .chart .gust{stroke:#ffffffe0;stroke-width:1.5}.app.tides .chart .gust.gone{stroke:#ffffff66}.app.tides .chart .gust.good{stroke:#FFD15C}
+.app.tides .chart .cursor{stroke:#ffffff8c;stroke-width:1;stroke-linecap:butt}.app.tides .knob{fill:#fff}.app.tides .here{fill:#ffffffb3}
+.app.tides .sill{position:absolute;left:18px;top:454px;font-size:10.5px;line-height:14px;font-style:normal;color:#ffd15cd9}
+.app.tides .turn{position:absolute;z-index:1;cursor:pointer;touch-action:pan-y;transform:translateX(-50%);height:20px;padding:0 4px;border-radius:5px;font-size:11.5px;line-height:20px;white-space:nowrap;color:#ffffffeb}
+.app.tides .turn b{font-weight:650}.app.tides .turn.high{top:406px}.app.tides .turn.low{top:503px}.app.tides .turn.gone{color:#ffffffa3}
+.app.tides .hours,.app.tides .forces{position:absolute;left:0;top:526px;font-size:10.5px;line-height:14px;color:#ffffffa6}.app.tides .forces{top:562px;font-size:11px;color:#ffffffe0}
+.app.tides .hours i,.app.tides .forces i{position:absolute;width:20px;margin-left:-10px;text-align:center;font-style:normal}.app.tides .forces .gone{color:#ffffff66}.app.tides .forces .good{color:#FFD15C}
+.app.tides .plot{position:absolute;z-index:1;left:8px;right:8px;top:426px;height:150px;border-radius:8px;cursor:ew-resize;touch-action:pan-y}
+.app.tides footer{position:absolute;left:16px;right:16px;top:582px;display:flex;justify-content:space-between}
+.app.tides footer button{height:27px;padding:0 12px;border-radius:7px;background:#ffffff29;color:#fff}.app.tides footer button:hover{background:#ffffff3d}.app.tides footer .done{color:#ffffff94;background:#ffffff17}
+.app.tides :focus-visible{outline:2px solid #FFD15C;outline-offset:2px}
+.app.tides .turn:focus-visible{outline-offset:0}.app.tides .plot:focus-visible{outline:0}.app.tides .ring{fill:none}.app.tides .plot:focus-visible~.chart .ring{stroke:#FFD15C;stroke-width:2}

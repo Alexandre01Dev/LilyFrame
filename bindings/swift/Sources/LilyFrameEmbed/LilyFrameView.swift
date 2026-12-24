@@ -8,6 +8,12 @@ public final class LilyFrameView: NSView {
     public let page: LilyFrame
     /// What the page says, on the main thread, once this view has done its own part. `.open` is left to the application.
     public var onEvent: ((LilyFrame.Event) -> Void)?
+    /// The address of the page of the web in the picture, to be shown to the user; empty for a page of the application's own.
+    /// It can be observed: `view.observe(\.address)`, `view.publisher(for: \.address)`.
+    @objc public private(set) dynamic var address = ""
+    /// Whether there is a page to go back to, by `page.go(.back)`: observed as `address` is, and changed with it.
+    @objc public private(set) dynamic var canGoBack = false
+    @objc public private(set) dynamic var canGoForward = false
     /// Where the user's copies go and pastes come from.
     public var pasteboard = NSPasteboard.general
     /// The picture's pixels per point; nil: the screen's.
@@ -25,6 +31,8 @@ public final class LilyFrameView: NSView {
     /// The button held is the left one with Control: a Mac's right click.
     private var controlClick = false
     private var hasKeyboard = false
+    /// The rest of the events is taken by a call of its own, soon.
+    private var rests = false
     private let transparent: Bool
 
     private final class Owner { weak var view: LilyFrameView? }
@@ -67,9 +75,13 @@ public final class LilyFrameView: NSView {
     // MARK: What the page says
 
     private func takeEvents() {
+        if rests { return }
         // (A page may talk without end: the rest waits behind the user's own events.)
         for _ in 0..<1000 {
             guard let event = try? page.nextEvent() else { return }
+            if canGoBack != page.canGoBack { canGoBack = page.canGoBack }
+            if canGoForward != page.canGoForward { canGoForward = page.canGoForward }
+            if address != page.address { address = page.address }
             switch event {
             case .frame: showPicture()
             case .cursor(let name):
@@ -83,7 +95,11 @@ public final class LilyFrameView: NSView {
             }
             onEvent?(event)
         }
-        DispatchQueue.main.async { [weak self] in self?.takeEvents() }
+        rests = true
+        DispatchQueue.main.async { [weak self] in
+            self?.rests = false
+            self?.takeEvents()
+        }
     }
 
     public override func makeBackingLayer() -> CALayer { CALayer() }

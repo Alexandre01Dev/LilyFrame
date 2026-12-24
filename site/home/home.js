@@ -54,7 +54,7 @@ if (page.weights) { // both waters stay until the owner has chosen
   c.addEventListener('click', e => { const w = e.target.dataset.w; if (!w) return; page.weights.wear(w); for (const b of c.querySelectorAll('button')) b.setAttribute('aria-checked', b.dataset.w === w) })
 }
 page.froglet = await put('froglet', async r => (await section('froglet', './sections/froglet/froglet.js'))(r, { lang })); await quiet()
-page.game = await put('game', async r => (await section('game', './sections/game/game.js', './sections/game/game.css'))(r, { lang })); await quiet()
+page.game = await put('game', async r => (await section('game', './sections/game/pc/trial-all/game.js', './sections/game/pc/trial-all/game.css'))(r, { lang })); await quiet()
 page.embed = await put('embed', async r => (await section('embed', './sections/embed/live/embed.js', './sections/embed/live/embed.css'))(r, { lang })); await quiet()
 page.ai = await put('ai', async r => (await section('ai', './sections/ai/ai.js'))(r, { lang })); await quiet()
 page.studio = await put('studio', async r => (await import('./sections/studio/studio.js')).studio(r, { lang }))

@@ -1,7 +1,8 @@
 // An old computer on a pond at night, with a living page on its screen. One uses the page there, where it is, and always sees the machine.
 //
-//   const pc = computer({ canvas, screen, place, lang })
-//   pc.pause()  pc.resume()  pc.tape = 1
+//   const pc = computer({ canvas, screen, place, lang, tall, ask, shown, other })      (machine.js does it, at the level 'high')
+//   await pc.ready → false: this browser cannot;   pc.draw(past, now): one picture (../perf/perf.js says when);   pc.free()   pc.tape = 1
+// `ask`: it wants one more picture; `shown`: its light is ready and its page is there, it can be seen; `tall`: the upright machine, for a phone.
 //
 // `canvas` and `screen` have the same positioned parent, `screen` under the canvas; `screen` holds the page: a frame, or anything else. The canvas takes no event:
 // what is pressed on the glass is pressed in the page behind it. `place`, an empty element: where the machine stands, with its keyboard; the style of the page decides.
@@ -16,12 +17,12 @@ const AWAY = 150 // how far one stands from the glass, in centimetres: always th
 const FLAT = [.968, .985] // a page that does not bend is a little smaller than the box of the picture, or the corners of the glass would hide its first tab; less so on the upright machine
 const least = tall => (tall ? 390 : innerWidth < 1200 ? 720 : clamp(innerWidth * .6, 800, 880)), ROOMY = 1.12 // a page is never narrower than that (just under 800, sites that go by 768 have a bar for a large window and no room for it); it has a little more room than its place in the window, so more of a site is seen
 
-export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn = null }) {
+export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn = null, tall = false, ask = () => {}, shown: seen = () => {}, other = () => {} }) {
   const stage = canvas.parentElement, calm = matchMedia('(prefers-reduced-motion: reduce)').matches, inside = screen.querySelector('iframe') || screen
-  let S = null, W = 1, H = 1, tall = false, view = null, stale = true // the renderer; the canvas; is it the upright machine; the camera; has the canvas the wrong size?
-  let time = 40, last = 0, since = 0, due = 3, asked = 0, touched = 0, turned = -1e3, awake = true, seen = true
-  let loaded = false, lit = false, warm = 0, over = false             // the tube warms up when the page is there; is the pointer in the screen?
-  const on = (o, names, f, how) => names.split(' ').forEach(n => o.addEventListener(n, f, how))
+  let S = null, W = 1, H = 1, view = null, stale = true // the renderer; the canvas; the camera; has the canvas the wrong size?
+  let time = 40, last = 0, due = 3, touched = 0, turned = -1e3
+  let loaded = false, lit = false, over = false, met = 0             // the page is there; the tube is lit; is the pointer in the screen? since when it is ready to be seen
+  const end = new AbortController(), watches = [], on = (o, names, f, how) => names.split(' ').forEach(n => o.addEventListener(n, f, { ...(how === true ? { capture: true } : how), signal: end.signal }))
 
   // ---- Where the machine is: as large as its place allows, whatever the window.
   let page = [4, 3], fine = 1, glass = null, bending = null // the page, in its own pixels; how many times larger it is drawn, so that it stays sharp when it bends; what bends it; does it bend here?
@@ -29,8 +30,7 @@ export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn =
   const standing = () => { const C = at(S.SW, [0, 0, 0]), r = tall ? [5, 7] : [11, 4.6]; return { C, eye: [C[0] + r[0], C[1] + r[1], C[2] + AWAY] } }
   function measure() {
     const r = canvas.getBoundingClientRect(), b = place.getBoundingClientRect(); W = r.width || 1; H = r.height || 1
-    const box = { x: b.left - r.left, y: b.top - r.top, w: b.width || W, h: b.height || H }, up = box.w / box.h < .82
-    if (S && up !== tall) return again(up); tall = up; stale = true; due = max(due, 2); if (!S) return flat(box)
+    const box = { x: b.left - r.left, y: b.top - r.top, w: b.width || W, h: b.height || H }; stale = true; due = max(due, 2); if (!S) return
     // what must be seen, on the plane of the picture: the case, the keyboard, the front of the planks
     const { C, eye } = standing(), { face, picture } = S.M.measures, [, machine, keyboard] = S.M.groups, { hull } = S.M, see = (m, p) => { const q = at(m, p), k = AWAY / (eye[2] - q[2]); return [(q[0] - eye[0]) * k + eye[0] - C[0], (q[1] - eye[1]) * k + eye[1] - C[1]] }
     const P = [[-1, 1], [1, 1], [-1, 0], [1, 0]].flatMap(([x, y]) => [see(machine, [x * face.w / 2, y * face.h, 0]), see(machine, [x * face.w / 2, y * face.h, -13])]), front = see(S.M.deck.frame, [-6, S.M.deck.y - 1.9, S.M.deck.deep / 2])
@@ -48,13 +48,6 @@ export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn =
     }
     sized(screen, w * fine, page[1] * fine)
   }
-  /** Without WebGL 2 the page stands in a plain frame. */
-  function flat(b) {
-    if (!b.w) return; hang.css = ''; const m = tall ? 12 : 44, room = [b.w - m * 1.5, b.h - m * 1.5], w = tall ? room[0] : min(room[0], room[1] * 1.6), l = max(least(tall), w), h = tall ? room[1] / w * l : l / 1.6
-    Object.assign(screen.style, { width: l + 'px', height: h + 'px', transform: `translate(${b.x + b.w - m / 2 - w}px,${b.y + m}px) scale(${w / l})` })
-  }
-  /** The other machine, when a phone is turned: everything is made again. */
-  function again(up) { tall = up; const lose = S.g.getExtension('WEBGL_lose_context'); S = null; stage.classList.remove('ready'); since = 0; if (lose) { lose.loseContext(); setTimeout(() => lose.restoreContext(), 60) } }
 
   // ---- The camera. It looks straight ahead and its lens is shifted, so that the picture stays where it is while one moves a little around it.
   function camera() {
@@ -70,7 +63,7 @@ export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn =
   }
 
   // ---- The rough picture of the page, for the light: made in slices, soon after something happens in the page, and now and then. The light goes to it softly.
-  const paper = document.createElement('canvas'), shown = document.createElement('canvas'), slice = { until: 0, still: true }; let work = null, begun = 0, parts = 0, next = 0, fade = 0, looks = [], changed = 0
+  const paper = document.createElement('canvas'), shown = document.createElement('canvas'), slice = { until: 0, still: true }; let version = 0, work = null, begun = 0, parts = 0, next = 0, fade = 0, looks = [], changed = 0
   /** Look again in so many milliseconds: never two looks closer than a fifth of a second, and always the last one, when the page has settled. (With less motion nothing is drawn at rest: it has to be woken.) */
   function soon(...ms) { const now = performance.now(), all = [...looks, ...ms.map(m => now + m)].sort((a, b) => a - b); looks = all.reduce((kept, t, i) => (kept.length && t - kept.at(-1) < 200 && i < all.length - 1 ? kept : [...kept, t]), []); ask() }
   /** The same after something that may have put another page there: what was being looked at is no longer right. */
@@ -82,39 +75,41 @@ export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn =
     if (!work) { work = imprint(inside, paper, ...page, slice); begun = performance.now(); parts = 0 }
     const mine = work; slice.until = performance.now() + min(16, 5 + parts++); let r; try { r = mine.next() } catch { r = { done: true } }
     if (!r.done) { setTimeout(() => { if (work === mine) look() }); return }
-    work = null; next = performance.now() + 4000; if (begun >= changed) { fade = calm || warm < .05 ? 1 : 9; ask() }
+    work = null; next = performance.now() + 4000; version++; if (begun >= changed) { fade = calm || !met ? 1 : 9; ask() }
   }
   function light() { // (while the camera moves the new light comes in nine steps; at rest it is given at once, and the scene goes from one picture to the other)
     if (!fade) return; if (S.resting) fade = 1; const x = shown.getContext('2d'); x.globalAlpha = 1 / fade--; x.drawImage(paper, 0, 0); x.globalAlpha = 1; S.picture(shown); due = max(due, 2)
   }
 
-  // ---- One picture after the other, while something moves: sixty a second at most, and thirty when nobody touches anything.
+  // ---- One picture. Says whether another one is wanted: true, something goes to its end; 'idle', only the water moves; false, nothing.
   const drift = { x: 0, y: 0, tx: 0, ty: 0 }, rings = new Float32Array(32), keys = []; let ring = 0
   const used = () => over || document.activeElement === inside
-  function ask() { if (!asked && awake && seen) asked = requestAnimationFrame(tick) }
-  function tick(now) {
-    asked = 0; if (!S || !view) return; const late = now - last, lively = warm < 1 || fade || now - touched < 1200 || keys.some(k => k.v > .01); if (late < (lively ? 10 : 27) && !stale) return ask()
-    const dt = clamp(late / 1000, .001, .1), inUse = used(); last = now
-    if (!since) stage.classList.add('ready'); since += dt; if (!calm) time += dt; if (!lit && since > (calm ? 0 : .7) && (loaded || since > 5)) lit = true
-    if (now >= looks[0] && (!work || begun < changed)) { while (now >= looks[0]) looks.shift(); work = null; next = now } if (loaded && !fade && !work && now >= next) look(); light()
-    if (lit) warm = calm ? 1 : min(1, warm + dt / 1.5)
+  function draw(past, now) {
+    if (!S || !view) return false; const lively = !met || fade || now - touched < 1200 || keys.some(k => k.v > .01), late = now - last, dt = clamp(late / 1000, .001, .1), inUse = used(); last = now; if (!calm) time += past
+    if (now >= looks[0] && (!work || begun < changed)) { while (now >= looks[0]) looks.shift(); work = null; next = now } if (loaded && !fade && !work && now >= next) look(); light(); lit ||= loaded
     if (!calm) for (const k of ['x', 'y']) { const way = (inUse ? 0 : drift['t' + k]) - drift[k], go = max(abs(way) * (1 - exp(-dt * 3)), dt * .15); drift[k] = abs(way) <= go ? (inUse ? 0 : drift['t' + k]) : drift[k] + go * sign(way) } // (it comes to rest, so that the machine can be drawn once, in all its fineness)
     for (const k of keys) k.v = calm ? +k.down : mix(k.v, +k.down, 1 - exp(-dt * (k.down ? 42 : 16)))
     if (stale) { sharpen(); stale = false }
-    const c = camera(), a = time * 7.3, shake = calm ? 1 : 1 + .010 * sin(a) + .008 * sin(a * 2.7 + 1) + .006 * sin(a * 6.1); hang(c); screen.style.visibility = lit ? '' : 'hidden'
-    const cut = tape && lit ? smooth(1, .2, warm) * .8 : 0, glow = lit ? smooth(0, .75, warm) : 0, r = canvas.getBoundingClientRect(), all = now - turned < 400
-    const more = S.draw({ ...c, tape: tape * (calm ? .8 : 1), cut, fill: fill(), glow, pulse: lit ? shake : 1, time, step: dt, live: calm ? 0 : 1, pxy: S.M.measures.picture.h * c.k, rings, lensing: .9, rows: all ? [0, H] : [-r.top - 90, innerHeight - r.top + 130], led: lit || calm || time * 3 % 1 < .5 ? 1 : .15, pressed: keys })
-    pace(late - (lively ? 0 : 16)); due = more ? 2 : due - 1; if (!calm || due > 0 || !lit || work || looks.length || now < 4000) ask()
+    const c = camera(), a = time * 7.3, shake = calm ? 1 : 1 + .010 * sin(a) + .008 * sin(a * 2.7 + 1) + .006 * sin(a * 6.1); hang(c)
+    const r = canvas.getBoundingClientRect(), all = now - turned < 400
+    const more = S.draw({ ...c, tape: tape * (calm ? .8 : 1), cut: 0, fill: fill(), glow: lit ? 1 : 0, pulse: lit ? shake : 1, time, step: dt, live: calm ? 0 : 1, pxy: S.M.measures.picture.h * c.k, rings, lensing: .9, rows: all ? [0, H] : [-r.top - 90, innerHeight - r.top + 130], led: 1, pressed: keys })
+    pace(late); due = more ? 2 : due - 1
+    // ready to be seen: the page is there, its light is on the case, and everything is drawn in all its fineness
+    if (!met && loaded && version && !more && !fade) { met = now; screen.style.visibility = ''; seen() }
+    return !met || lively || due > 0 || !!work || looks.length > 0 ? true : calm ? false : 'idle'
   }
   /** How fine the scene is drawn: as fine as the window at rest, less while the camera moves. When those pictures come late, still less; if that changed nothing, it gets its dots back. */
   let ratio = 1, sum = 0, count = 0, was = 0, poor = 0
   function sharpen() { const all = W * H, k = min(devicePixelRatio || 1, 2, sqrt(FINE / all)), q = min(k, sqrt(QUICK / (W * min(H, view.low)))) * ratio, [w, h, , quick, rows] = S.size; if (abs(w - W * k) > 1 || abs(h - H * k) > 1 || abs(q - quick) > .01 || rows !== min(H, view.low)) S.resize(W, H, k, q, view.low) }
   function pace(late) {
     // (at rest the scene costs little: when pictures come very late for ten seconds, it is the page that bends, and it goes flat)
-    if (S.resting) { poor = glass && late > 70 && late < 1000 ? poor + 1 : max(0, poor - 2); if (poor > 140) { poor = 0; bending = false; glass.stop(); glass = null; fine = 1; for (const k of ['zoom', 'width', 'height']) inside.style[k] = ''; screen.style.filter = ''; measure() } return }
+    if (S.resting) { poor = glass && late > 70 && late < 1000 ? poor + 1 : max(0, poor - 2); if (poor > 140) { poor = 0; bending = false; straight(); measure() } return }
     if (late > 200 || S.baking || was < 0) return; sum += late; if (++count < 45) return; const mean = sum / count, card = S.cost.moving; sum = count = 0
     if (was && mean > was * .92) { ratio /= .8; was = -1; stale = true } else if (mean > 24 && S.size[3] > (devicePixelRatio > 1.4 ? 1.1 : .6) && !(card && card < 12)) { was = mean; ratio *= .8; stale = true } else was = 0
   }
+
+  /** The page does not bend any more. */
+  function straight() { glass?.stop(); glass = null; fine = 1; for (const k of ['zoom', 'width', 'height']) inside.style[k] = ''; screen.style.filter = '' }
 
   // ---- The hand. On the glass everything belongs to the page; around it the pointer moves the view a little and leaves rings on the water.
   /** The point of the water under the pointer, or nothing. */
@@ -173,19 +168,19 @@ export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn =
     try { if (!win || !win.document || heard.has(win.document)) return } catch { return } const doc = win.document; heard.add(doc)
     on(win, 'keydown', e => { press(e.code, true); soon(160, 700) }, true); on(win, 'keyup', e => press(e.code, false), true); on(win, 'blur', up); on(win, 'wheel', wheel, { passive: false })
     on(doc, 'pointerdown pointerup', e => { point(e, win); change(120, 500, 1200, 2400) }, true); on(doc, 'scroll', () => soon(200, 600), { capture: true, passive: true }); on(doc, 'pointermove', e => point(e, win), { capture: true, passive: true })
-    const each = () => doc.querySelectorAll('iframe').forEach(f => listen(f.contentWindow)); each(); on(doc, 'load', e => { if (e.target.localName === 'iframe') { each(); change(80, 500, 1500, 3000) } }, true); new win.MutationObserver(each).observe(doc, { childList: true, subtree: true })
+    const each = () => doc.querySelectorAll('iframe').forEach(f => listen(f.contentWindow)); each(); on(doc, 'load', e => { if (e.target.localName === 'iframe') { each(); change(80, 500, 1500, 3000) } }, true); const watch = new win.MutationObserver(each); watch.observe(doc, { childList: true, subtree: true }); watches.push(watch)
   }
   on(document, 'scroll', () => { touched = turned = performance.now(); due = max(due, 2); ask() }, { capture: true, passive: true }) // (only what is seen of the scene is drawn, all of it while the site moves)
   on(window, 'keydown', e => press(e.code, true)); on(window, 'keyup', e => press(e.code, false)); on(window, 'blur', up)
 
-  // ---- It begins: the night, the dark machine; then the tube warms up.
+  // ---- It begins, and ends.
   Object.assign(screen.style, { position: 'absolute', left: 0, top: 0, transformOrigin: '0 0', border: 0, visibility: 'hidden' }); canvas.style.pointerEvents = 'none'
-  const arrived = () => { loaded = true; next = 0; change(500, 1500, 3000); listen(inside.contentWindow); ask() }, there = () => { try { return inside.contentDocument.readyState === 'complete' && inside.contentDocument.URL !== 'about:blank' } catch { return false } }
-  if (drawn) drawn.then(arrived); else if (inside.localName !== 'iframe') arrived(); else { on(inside, 'load', arrived); if (there()) arrived() }
-  { const b = place.getBoundingClientRect(); tall = b.width / b.height < .82 }
-  const start = () => scene(canvas, { lang, tall }).catch(e => { console.warn(e); return null }).then(s => { S = s; stage.classList.toggle('flat', !S); measure(); if (S) { if (sheets()) S.picture(shown); next = 0; stale = true; due = 3; last = performance.now(); ask() } else screen.style.visibility = ''; return !!S })
-  on(canvas, 'webglcontextlost', e => { e.preventDefault(); S = null }); on(canvas, 'webglcontextrestored', start)
-  const wake = () => { last = performance.now(); ask() }, sizes = new ResizeObserver(() => { measure(); change(150, 800) }); sizes.observe(canvas); sizes.observe(place)
-  new IntersectionObserver(([e]) => { seen = e.isIntersecting; wake() }).observe(canvas); on(document, 'visibilitychange', () => { if (!document.hidden) wake() })
-  return { ready: start(), pause() { awake = false; cancelAnimationFrame(asked); asked = 0 }, resume() { awake = true; wake() }, get tape() { return tape }, set tape(v) { tape = clamp(+v); due = max(due, 2); wake() }, get warm() { return warm }, get cost() { return S ? S.cost : null }, get view() { return view && { ...view, page, tall, dots: S?.size, resting: !!S?.resting } } }
+  const arrived = () => { if (end.signal.aborted) return; loaded = true; next = 0; change(500, 1500, 3000); listen(inside.contentWindow); ask() }
+  if (drawn) drawn.then(arrived); else if (inside.localName !== 'iframe') arrived(); else on(inside, 'load', arrived)
+  const ready = scene(canvas, { lang, tall }).catch(e => { console.warn(e); return null }).then(s => { if (!s || end.signal.aborted) return false; S = s; measure(); if (sheets()) S.picture(shown); next = 0; stale = true; due = 3; last = performance.now(); ask(); return true })
+  on(canvas, 'webglcontextlost', e => { e.preventDefault(); S = null; other() })
+  const sizes = new ResizeObserver(() => { if (S) { measure(); change(150, 800) } }); sizes.observe(canvas); sizes.observe(place)
+  /** Everything goes back: the card's memory, what is heard, and the page is an ordinary page again. */
+  function free() { end.abort(); sizes.disconnect(); for (const w of watches) w.disconnect(); straight(); S?.g.getExtension('WEBGL_lose_context')?.loseContext(); S = null; work = null; looks = []; for (const c of [canvas, paper, shown]) c.width = c.height = 1 }
+  return { ready, draw, free, get tape() { return tape }, set tape(v) { tape = clamp(+v); due = max(due, 2); ask() }, get cost() { return S ? S.cost : null }, get view() { return view && { ...view, page, tall, dots: S?.size, resting: !!S?.resting } } }
 }

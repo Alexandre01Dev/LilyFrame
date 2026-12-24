@@ -1,0 +1,20 @@
+test("Cinq bordés sur sept sont peints") {
+    expect(page.locator("#count")).toHaveText("5 sur 7 peints");
+}
+
+test("Le bois nu reçoit d’abord l’apprêt") {
+    page.locator("#fifth").click();
+    expect(page.locator("#fifth")).toContainText("Peindre");
+}
+
+test("L’apprêt reçoit sa peinture") {
+    page.locator("#fourth").click();
+    expect(page.locator("#count")).toHaveText("6 sur 7 peints");
+}
+
+test("Tout est peint, il est prêt pour samedi") {
+    page.locator("#fourth").click();
+    page.locator("#fifth").click();
+    page.locator("#fifth").click();
+    expect(page.locator("#count")).toHaveText("Prêt pour samedi");
+}

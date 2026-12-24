@@ -1,5 +1,6 @@
 // The binding used without a person or a window: Check <bindings/page> <a copy of bindings/examples>. Its exit code is
-// 0 or 1. A page and a script bound to the application are in Bound.cs.
+// 0 or 1. A page and a script bound to the application are in Bound.cs, a page of the web in Web.cs, a site bound to the
+// application in BoundSite.cs.
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -15,9 +16,15 @@ if (args[0] == "--without-library")
     Is(text.Contains("given") && text.Contains(AppContext.BaseDirectory), "the places are named");
     return Result();
 }
+if (args[0] == "--example")
+{
+    Web.Example(args[1], args[2], args[3..]);
+    return Result();
+}
 
 string page = Path.GetFullPath(args[0]);
 Fails(Status.InvalidArgument, () => Library.Open(dataFolder: "relative"));
+Fails(Status.InvalidArgument, () => Library.Open(pageHost: "relative"));
 Library.Open(scriptsLibrary: Raw.FileOf("jsbridge", page), dataFolder: Path.GetTempPath());
 Console.WriteLine($"lilyframe_embed {Library.Version}, binding for {Target()}");
 Is(Library.Machine is { Scripts: true, MaxSide: > 0, MaxPixels: > 0, MaxViews: > 0 }, "the machine, with scripts");
@@ -36,6 +43,8 @@ if (OperatingSystem.IsMacOS())
     Surfaces();
 }
 Bound.Run(Path.GetFullPath(args[1]));
+Web.Run(page);
+BoundSite.Run();
 return Result();
 
 // ---- The page, used. ----
@@ -91,6 +100,9 @@ void Used(bool threaded)
     view.SetClipboard(new string('é', 40_000));
     view.KeyDown(Keys.FromName("KeyV"), command, "v");
     Is(session.Name(new string('é', 40_000)), "a paste, and a message longer than the buffer kept for them");
+    view.KeyDown(Keys.FromName("KeyA"), command, "a");
+    view.Text("Zoë");
+    Is(session.Name("Zoë"), "a short name in its place");
 
     view.WaitIdle(60_000);
     view.CopyPixels(ref pixels, ref picture);
@@ -409,9 +421,14 @@ static class Raw
 {
     private const string GL = "/System/Library/Frameworks/OpenGL.framework/OpenGL";
 
-    public static string FileOf(string library, string page) =>
-        Directory.GetFiles(Path.GetFullPath(Path.Combine(page, "../lib")), $"*lilyframe_{library}.*")
+    /// <summary>The libraries checked: where $LILYFRAME_EMBED is, else in bindings/lib.</summary>
+    public static string FileOf(string library, string page)
+    {
+        string? told = Environment.GetEnvironmentVariable("LILYFRAME_EMBED");
+        string folder = string.IsNullOrEmpty(told) ? Path.Combine(page, "../lib") : Path.Combine(told, "..");
+        return Directory.GetFiles(Path.GetFullPath(folder), $"*lilyframe_{library}.*")
             .Single(file => !file.EndsWith(".lib"));
+    }
 
     [DllImport("lilyframe_embed")]
     public static extern uint lfe_view_visible(ulong view, uint visible);

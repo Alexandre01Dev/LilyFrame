@@ -2,7 +2,8 @@ import CLilyFrameEmbed
 import Foundation
 
 /// A page of the application's own, there and drawn: `Page(file:)` with a `.fletx` page and its `.moss` styles, or an `.html`
-/// one. The error says why it cannot be there, with the file, the line and the column.
+/// one. The error says why it cannot be there, with the file, the line and the column. `file` may be an address of the web too,
+/// `URL(string: "https://example.com")`.
 public final class Page: LilyFrame, @unchecked Sendable {
     public init(file: URL, _ options: Options = Options()) throws {
         try super.init(options)
@@ -184,9 +185,12 @@ extension LilyFrame {
         kept.takeUnretainedValue().put(name, nil)
     }
 
-    /// Answers `Event.call`: in JSON, or by an error.
+    /// Answers `Event.call`: in JSON, or by an error. When the page that asked has left since, nobody is told, and that is no error.
     public func answer(_ ask: UInt32, _ answer: Result<String, Error>) throws {
-        try check(tell(f, id, ask, answer))
+        do { try check(tell(f, id, ask, answer)) } catch let refused as LilyFrameError where refused.status == .invalidArgument {
+            // (Refused as it is, or because nobody waits for it: a page that still waits takes this in its place.)
+            if tell(f, id, ask, .failure(refused)) == LFE_OK { throw refused }
+        }
     }
 
     private func defineLater(
@@ -222,8 +226,76 @@ extension LilyFrame {
         do {
             try check(f.view_define(id, name, callKept, self.kept.toOpaque()))
         } catch {
-            kept.put(name, nil)
+            // (Busy: the page has it, and the one before still runs.)
+            if (error as? LilyFrameError)?.status != .busy { kept.put(name, nil) }
             throw error
+        }
+    }
+
+    // MARK: A page of the web
+
+    /// Gives a site these functions, by the names `define` gave them, these values, by those of `set`, and messages: its pages
+    /// have the `lilyframe` object of an own page for them, and for nothing else. Any other site has nothing.
+    ///
+    ///     try page.define("open") { (sample: String) in await editor.open(sample) }
+    ///     try page.allow("https://docs.example.com", functions: ["open"], values: ["theme"])
+    ///
+    /// Any script the site loads speaks for it: give it small functions, and check what they are given. A value it writes is
+    /// read by `get` while it is there, and is as true as the site wants: keep what counts in the application.
+    ///
+    /// `origin`: "https://docs.example.com", or "https://*.example.com" for every site under that one; the last call for one
+    /// counts.
+    public func allow(_ origin: String, functions: [String] = [], values: [String] = []) throws {
+        // (A name with a space in it would be two.)
+        if let wrong = (functions + values).first(where: { $0.isEmpty || $0.contains(where: \.isWhitespace) }) {
+            throw LilyFrameError(status: .invalidArgument, message: "\"\(wrong)\" is not the name of a function or of a value")
+        }
+        try bind(origin, Heard.Given(functions: Set(functions), values: Set(values)))
+    }
+
+    /// Takes back all that `allow` gave: once this returns, no function runs for the site and nothing it said comes.
+    public func disallow(_ origin: String) throws {
+        try bind(origin, nil)
+    }
+
+    private func bind(_ origin: String, _ given: Heard.Given?) throws {
+        let names = (given?.functions.joined(separator: " "), given?.values.joined(separator: " "))
+        let answer = Result { try check(f.view_allow(id, origin, names.0, names.1)) }
+        // (Busy: it is done, and a function that is taken back still runs.)
+        if case .failure(let error as LilyFrameError) = answer, error.status != .busy { throw error }
+        for ask in heard.give(origin, given) {
+            _ = tell(f, id, ask, .failure(Failure("the application does not give it to this site any more")))
+        }
+        _ = try answer.get()
+    }
+
+    /// Runs a script in the page of the web there, and waits for its last value, as untrue as the site wants:
+    /// `let title: String = try page.run("document.title")`. It needs no `allow`. With an origin, the script is for that site
+    /// alone: when another page is there, it is not run, and the error is `.nothing`.
+    public func run<T: Decodable>(_ script: String, origin: String? = nil, as type: T.Type = T.self) throws -> T {
+        try decode(result(start(script, for: origin), 10), "the script")
+    }
+
+    /// The same without holding the thread, as `call`.
+    public func run<T: Decodable>(_ script: String, origin: String? = nil, as type: T.Type = T.self) async throws -> T {
+        let call = try await heard.wait { try start(script, for: origin) }
+        return try decode(result(call, 0), "the script")
+    }
+
+    /// The same without an answer; a failure is told on the page's console.
+    public func run(_ script: String, origin: String? = nil) throws { try start(script, for: origin, nil) }
+
+    private func start(_ script: String, for origin: String?) throws -> UInt32 {
+        var call: UInt32 = 0
+        try start(script, for: origin, &call)
+        return call
+    }
+
+    private func start(_ script: String, for origin: String?, _ call: UnsafeMutablePointer<UInt32>?) throws {
+        let status = f.view_run(id, origin, script, UInt32(clamping: script.utf8.count), call)
+        guard try check(status) else {
+            let (_, why) = read { f.last_error($0, $1, &$2) }
+            throw LilyFrameError(status: .nothing, message: why)
         }
     }
 

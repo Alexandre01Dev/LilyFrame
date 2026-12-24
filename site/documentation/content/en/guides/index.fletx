@@ -1,0 +1,21 @@
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A guide answers one question. Open the one that you have; no order is needed.</Lead>
+        <ul>
+            <li><Xref page="guides/open-save">Open and save files</Xref>. Open the system’s dialogs, read what was chosen, write it back.</li>
+            <li><Xref page="guides/title-bar">Draw the title bar</Xref>. Take the system’s bar away and put a search field in its place.</li>
+            <li><Xref page="guides/network">Use the network</Xref>. Reach an address, and read the message when it is refused.</li>
+            <li><Xref page="guides/permissions">Permissions</Xref>. What each name gives, and what needs none.</li>
+            <li><Xref page="guides/frameworks">With your framework</Xref>. Bring a project in React or Vue as it is.</li>
+            <li><Xref page="guides/dark">Light and dark</Xref>. Two values for each colour, and a choice for the person.</li>
+            <li><Xref page="guides/every-screen">Telephones and small screens</Xref>. The size of a phone, a finger instead of a mouse.</li>
+            <li><Xref page="guides/memory">Find what takes the memory</Xref>. Measure, change one thing, measure again.</li>
+            <li><Xref page="guides/picture-of-a-page">Take a picture of a page</Xref>. Photograph a page, and compare two pictures.</li>
+            <li><Xref page="guides/package">Hand over your application</Xref>. What to send, and what to check before.</li>
+        </ul>
+        <p>They suppose that you know how to open a page, as in <Xref page="learn/01-window">lesson 1</Xref>. The rest is said where it is needed.</p>
+    </Page>;
+}

@@ -3,6 +3,7 @@
 //! computed in advance.
 
 use crate::bundle::{Bundle, Reader};
+use crate::live::Moment;
 use crate::style::{SharedStyle, Style, field};
 use lilyframe_compiler::node::{Always, Apart, Look, Looks, OrNone, SharedLook, shared_name};
 use std::rc::Rc;
@@ -651,13 +652,20 @@ fn animation_custom(r: &mut Reader) -> Option<Vec<Vec<lilyframe_compiler::motion
         let mut discrete = Vec::new();
         for _ in 0..count(r, 1024)? {
             let property = r.str()?;
-            let mut keys = Vec::new();
+            let (mut keys, mut own) = (Vec::new(), None);
             for _ in 0..count(r, 1024)? {
                 let (offset, easing) = (r.f64()?, easing(r)?);
-                let value = if r.u8()? != 0 { Some(r.str()?) } else { None };
+                let value = match r.u8()? {
+                    0 => None,
+                    2 => {
+                        own = Some(r.str()?);
+                        None
+                    }
+                    _ => Some(r.str()?),
+                };
                 keys.push((offset, easing, value));
             }
-            discrete.push(lilyframe_compiler::motion::Discrete { property, keys });
+            discrete.push(lilyframe_compiler::motion::Discrete { property, keys, own });
         }
         all.push(discrete);
     }
@@ -1464,8 +1472,9 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
                 }
                 let mut list = Vec::with_capacity(n as usize);
                 for _ in 0..n {
-                    let unit = UiLengthUnit(r.u32()?);
-                    list.push(UiLength { unit, reserved: 0, value: r.f64()? });
+                    let unit = r.u32()?;
+                    let reserved = if unit & lilyframe_compiler::record::LENGTH_WHOLE != 0 { r.u32()? } else { 0 };
+                    list.push(UiLength { unit: UiLengthUnit(unit & !lilyframe_compiler::record::LENGTH_WHOLE), reserved, value: r.f64()? });
                 }
                 values = (!list.is_empty()).then_some(list);
             }
@@ -2110,13 +2119,25 @@ impl Page {
         self.take_restyled(restyled)
     }
 
-    /// A page compiled in the process: the declarations a script animation gives an element (`node`, its node) for the
+    /// A page compiled in the process: the declarations its animations give elements (`Moment`, by node) for the
     /// properties the runner does not interpolate, at this moment (`CompiledPage::animate_declarations`); what that
     /// restyled. A bundle's page has no compilation: nothing.
-    pub fn animate_declarations(&mut self, node: usize, declarations: &[(String, String)]) -> Vec<Changed> {
+    ///
+    /// `transitions`: those its transitions give it, over all of its own.
+    pub fn animate_declarations(&mut self, moments: Vec<Moment>) -> Vec<Changed> {
         let Some(live) = self.live.as_mut() else { return Vec::new() };
-        let restyled = live.animate_declarations(node, declarations);
+        let restyled = live.animate_declarations(moments);
         self.take_restyled(restyled)
+    }
+
+    /// What the page's changes since the last call gave the properties a transition moves by declarations
+    /// (`CompiledPage::take_changes`): by node, the property, its value before and after.
+    pub fn take_changes(&mut self) -> Vec<(usize, String, String, String)> {
+        // (Its new tree not taken yet: its nodes are not those the view knows.)
+        if self.tree_change.is_some() {
+            return Vec::new();
+        }
+        self.live.as_mut().map(|live| live.take_changes()).unwrap_or_default()
     }
 
     /// A page compiled in the process: a script's keyframes (`Element.animate`) compiled for an element (`node`, its
@@ -2821,6 +2842,21 @@ mod animation_record_tests {
         let read = Node::from_record(&record(animation())).expect("the record reads");
         let animations = read.motion.clone().and_then(|m| m.animations).expect("its animations");
         assert_eq!(animations, vec![animation()]);
+    }
+
+    #[test]
+    fn a_keyframe_s_sum_of_pixels_and_a_percentage_reads_as_written() {
+        // `width: calc(10px + 10%)` in a keyframe lost its percentage on the way to the host.
+        let mut sums = animation();
+        for (k, sum) in sums.frames.iter_mut().zip([UiLength::Calc(10.0, 10.0), UiLength::Calc(20.0, 50.0)]) {
+            if let Some(list) = &mut k.lengths {
+                list[0] = sum;
+            }
+        }
+        let read = Node::from_record(&record(sums.clone())).expect("the record reads");
+        let animations = read.motion.clone().and_then(|m| m.animations).expect("its animations");
+        assert_eq!(animations, vec![sums]);
+        assert_eq!(animations[0].at(0.5).lengths.map(|l| l[0]), Some(UiLength::Calc(15.0, 30.0)));
     }
 
     #[test]

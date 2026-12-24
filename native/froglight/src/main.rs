@@ -931,6 +931,26 @@ fn local_electron_init(init: &lilyframe_host::json::Json) -> bool {
 fn open_page(
     site: &str,
     page: &str,
+    size: (i32, i32),
+    app: bool,
+    overlay: bool,
+    colors: (Option<u32>, Option<u32>),
+    options: ViewOptions,
+    electron_title_bar: Option<&electron::TitleBar>,
+) -> Result<lilyframe_host::Opened, String> {
+    let mut opened = lilyframe_host::failed::opening(Some(options.clone()), (size.0.into(), size.1.into()), || {
+        open_whole_page(site, page, size, app, overlay, colors, options, electron_title_bar)
+    })?;
+    if opened.view.has_failed() {
+        opened.view.app_window = electron_title_bar.map(electron::TitleBar::app_window);
+    }
+    Ok(opened)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_whole_page(
+    site: &str,
+    page: &str,
     (w, h): (i32, i32),
     app: bool,
     overlay: bool,
@@ -2701,6 +2721,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         bb::set_meta(c"page", bundle);
         bb::set_thread_name(c"main");
     }
+    // A page that fails goes alone (lilyframe-host's failed.rs); a capture's, a test's or a measure's ends the run.
+    if args.capture.is_none() && args.capture_steps.is_none() && args.watch_capture.is_none() && args.test.is_none() && !args.test_serve
+        && args.bench.is_none() && !args.self_test
+    {
+        lilyframe_host::failed::keep_going();
+    }
     // Another thread's news (a worker's, a plugin's, the Electron main process's) wakes the loop: here, its thread.
     crate::js::set_post_empty_event(e.optional.window_post_empty_event);
 
@@ -3102,7 +3128,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
             opened
         }
-        (None, _) => lilyframe_host::open(std::path::Path::new(bundle), Some(options))?,
+        (None, _) => {
+            let (w, h) = args.size.unwrap_or((1000, 1000));
+            lilyframe_host::failed::opening(Some(options.clone()), (w.into(), h.into()), || lilyframe_host::open(std::path::Path::new(bundle), Some(options)))?
+        }
     };
     if let Some(cache) = startup_cache {
         opened.view.use_prepared_plan(cache);
@@ -3944,7 +3973,27 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
         .unwrap_or_default();
     memmap_at.sort_by(f64::total_cmp);
+    // Some of the page's work, None when it failed (lilyframe-host's failed.rs): another page is in its place, that says so,
+    // and the loop goes round (`just_failed`).
+    macro_rules! of_page {
+        ($work:expr) => {
+            match lilyframe_host::failed::during(|| $work) {
+                Ok(done) => Some(done),
+                Err(broken) => {
+                    lilyframe_host::failed::replace(&mut view, &mut scripts, None, &mut world, broken);
+                    settle = 3;
+                    None
+                }
+            }
+        };
+    }
     loop {
+        if view.just_failed() {
+            (world, dom, bytecode, live, reopen, splash) = (None, None, Vec::new(), None, None, None);
+            inspector.forget_page();
+            host.let_go_images();
+            lilyframe_host::failed::tell();
+        }
         if memmap::on() && memmap_at.first().is_some_and(|&t| started.elapsed().as_secs_f64() >= t) {
             let label = format!("at {:.1} s", memmap_at.remove(0));
             memmap::mark(&label);
@@ -4048,7 +4097,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                     let size = (bounds.w as f64, bounds.h as f64);
                     if script_viewport != Some(size) {
-                        s.resize_now(w, &mut view, size.0, size.1);
+                        if of_page!(s.resize_now(w, &mut view, size.0, size.1)).is_none() {
+                            return;
+                        }
                         script_viewport = Some(size);
                     }
                 }
@@ -4061,14 +4112,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 android::begin_page(&mut list);
-                let page_drawn = view.frame(&mut host, &mut list, bounds, scale * s);
+                let page_drawn = of_page!(view.frame(&mut host, &mut list, bounds, scale * s));
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 android::end_page(&mut list);
                 inspector.end_page(&mut list);
                 if s != 1.0 {
                     host.set_scale(scale * view.pinch_raster_scale());
                 }
-                if page_drawn.is_err() {
+                if !matches!(page_drawn, Some(Ok(()))) {
                     return;
                 }
                 // (The inspector's UI drawn as it is, at its new place: it answers nothing until the next frame.)
@@ -4210,7 +4261,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if out.window_changed
                 && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
             {
-                s.window_changed(w, &mut view);
+                of_page!(s.window_changed(w, &mut view));
             }
             electron_redraw = out.redraw;
             for text in &out.inspector {
@@ -4361,6 +4412,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             view.restore_scroll(base);
         }
         let mut index = 0;
+        let heard = of_page!({
         while index < events.len() {
             let ev = events[index].clone();
             // The batch's last move before any other event, to the page and then to the view, as at the batch's end: given
@@ -4716,6 +4768,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if moved {
             give_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point(pointer), held_mods);
         }
+        });
+        if heard.is_none() {
+            continue;
+        }
         if electron_start.is_some() && view.zoom() != zoom_before {
             let level = (view.zoom() as f64).ln() / 1.2f64.ln();
             lilyframe_host::electron::send_event(&format!("{{\"ev\":\"zoom-level\",\"level\":{}}}", (level * 1e6).round() / 1e6));
@@ -4978,7 +5034,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
         {
             told_unseen = unseen;
-            s.visibility_changed(w, &mut view, unseen);
+            if of_page!(s.visibility_changed(w, &mut view, unseen)).is_none() {
+                continue;
+            }
         }
         let heartbeat = now.duration_since(last_frame) >= active_heartbeat && !hidden_window && !unseen;
         let asked = if hidden_window || unseen {
@@ -5009,7 +5067,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             && view.scroll_going_on().is_none()
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
         {
-            s.frame(w, &mut view);
+            if of_page!(s.frame(w, &mut view)).is_none() {
+                continue;
+            }
             owed.get_or_insert(frame_begun + frame_step);
             let took = ms_since(now, Instant::now());
             times.scripts += took;
@@ -5123,7 +5183,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             // A long page's elements far from the screen put to sleep once it rests (`FROG_DORMANT=1`, `View::
             // sleep_offscreen`): laid out again in a frame, nothing on screen moving.
-            if now.duration_since(quiet_since) >= Duration::from_millis(700) && view.sleep_offscreen() {
+            if now.duration_since(quiet_since) >= Duration::from_millis(700) && of_page!(view.sleep_offscreen()).unwrap_or(true) {
                 settle = settle.max(1);
                 continue;
             }
@@ -5568,7 +5628,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
         if let Some(dark) = theme.changed() {
-            view.set_color_scheme(dark);
+            of_page!(view.set_color_scheme(dark));
             if let Some(v) = view_pages.as_mut() {
                 v.color_scheme(dark);
             }
@@ -5576,7 +5636,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 w.theme(dark);
             }
             if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
-                s.color_scheme(w, &mut view, dark);
+                of_page!(s.color_scheme(w, &mut view, dark));
             }
         }
         if theme.motion_changed() {
@@ -5584,6 +5644,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // The CSS animations' and transitions' events of the last frame, to the page's scripts (kept until they start;
         // dropped without any).
+        // (Not when the page failed in this turn: what was kept to compile it again is let go first, at the loop's start.)
+        if view.failure_untold() {
+            continue;
+        }
+        let turn = of_page!({
         if world.is_none() {
             view.take_css_events();
             view.take_form_inputs();
@@ -5700,6 +5765,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         } else if let Some(r) = reopen.as_mut() {
             r.frame(&mut view);
         }
+        });
+        if turn.is_none() {
+            continue;
+        }
         // A page compiled again (its scripts added, re-pointed or removed an iframe): the web views follow it.
         if let Some(frames) = follow.as_mut().and_then(|f| f.frames(&view, &mut host.webviews)) {
             host.set_frames(frames);
@@ -5746,8 +5815,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let told = app_chrome.sync(e, window, &mut view, scale);
         if (told || screen_changed)
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+            && of_page!(s.window_changed(w, &mut view)).is_none()
         {
-            s.window_changed(w, &mut view);
+            continue;
         }
         let view_started = Instant::now();
         times.scripts += ms_since(frame_started, view_started);
@@ -5768,7 +5838,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(any(target_os = "android", target_os = "ios"))]
         android::begin_page(&mut list);
         host.font_reporter = host::FontReporter::Page;
-        let page_drawn = view.frame(&mut host, &mut list, bounds, scale * device_scale);
+        let Some(page_drawn) = of_page!(view.frame(&mut host, &mut list, bounds, scale * device_scale)) else { continue };
         #[cfg(target_os = "android")]
         android::sync_text_input(&view, &mut text_input_active, events.iter().any(|e| matches!(e, Event::Button(0, 1, _))));
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -5855,7 +5925,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 (Some(s), Some(w)) => Some((s, w as &mut dyn lilyframe_host::scripts::JsWorld)),
                 _ => None,
             };
-            let site = args.site.as_deref().map(|s| (s, args.page.as_str()));
+            let site = args.site.as_deref().filter(|_| !view.has_failed()).map(|s| (s, args.page.as_str()));
             let page = inspector::Inspected { view: &mut view, scripts: page_scripts, site, info };
             host.font_reporter = host::FontReporter::Inspector;
             inspector.frame(&mut host, &mut list, page, scale);
@@ -6239,7 +6309,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     open_page(&site, &page, (ww as i32, wh as i32), args.app, overlay,
                         (args.overlay_color, args.overlay_symbol_color), snapshot_options.clone(), electron_title_bar.as_ref())
                 } else {
-                    lilyframe_host::open_site(&site, &page, ww, wh, Some(snapshot_options.clone()))
+                    lilyframe_host::failed::opening(Some(snapshot_options.clone()), (ww, wh), || lilyframe_host::open_site(&site, &page, ww, wh, Some(snapshot_options.clone())))
                 }
             });
             match opened {

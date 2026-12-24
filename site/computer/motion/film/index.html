@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>The film</title>
+<link rel="stylesheet" href="../../../commun.css"><style>body{background:#07161B}canvas{display:block;max-width:100%}#sheet{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}</style>
+<div id="sheet"></div>
+<script type="module">
+// To look at the film alone: ?n=84 (one picture), ?all (twenty of them), nothing: it plays.
+import { film } from './film.js'
+import { scores, COUNT, RATE } from './score.js'
+const q = new URLSearchParams(location.search), f = window.film = film({ ...scores[q.get('lang') === 'fr' ? 'fr' : 'en'] }); if (q.has('shares')) f.write({ shares: +q.get('shares') }); await f.ready
+const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h }), from = performance.now()
+if (q.has('all')) { const [a, b] = (q.get('all') || '0-149').split('-').map(Number); for (let i = 0; i < 20; i++) { const c = canvas(640, 360); f.paint(c.getContext('2d'), Math.round(a + i * (b - a) / 19), 640); document.getElementById('sheet').append(c) } window.each = (performance.now() - from) / 20 }
+else { const c = canvas(1280, 720), x = c.getContext('2d'); document.body.append(c); if (q.has('n')) f.paint(x, +q.get('n')); else { const turn = now => { requestAnimationFrame(turn); f.paint(x, Math.floor((now - from) / 1000 * RATE) % COUNT) }; requestAnimationFrame(turn) } }
+window.done = true
+</script>

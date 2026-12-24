@@ -2,26 +2,26 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>Saturday’s table</title>
+<title>One pad for five</title>
 <link rel="stylesheet" href="style.css">
 <main id="room" class="room" data-seat="free">
   <ol class="table">
-    <li style="--n: 0"><i class="chair"></i><i class="slice"></i>
-      <p class="card"><b id="you">free</b> the dessert</p></li>
-    <li style="--n: 1"><i class="chair"></i><i class="slice"></i>
-      <p class="card"><b>Nour</b> the dough</p></li>
-    <li style="--n: 2"><i class="chair"></i><i class="slice"></i>
-      <p class="card"><b>Basile</b> the records</p></li>
-    <li style="--n: 3"><i class="chair"></i><i class="slice"></i>
-      <p class="card"><b>Inès</b> the game</p></li>
-    <li style="--n: 4"><i class="chair"></i><i class="slice"></i>
-      <p class="card"><b>Théo</b> the cheese</p></li>
+    <li style="--n: -2"><i class="frog"></i><i class="slice"></i>
+      <b class="card">Lily</b></li>
+    <li style="--n: -1"><i class="frog"></i><i class="slice"></i>
+      <b class="card">Mint</b></li>
+    <li style="--n: 0" class="seat"><i class="frog"></i><i class="slice"></i>
+      <b id="you" class="card">free</b></li>
+    <li style="--n: 1"><i class="frog"></i><i class="slice"></i>
+      <b class="card">Moss</b></li>
+    <li style="--n: 2"><i class="frog"></i><i class="slice"></i>
+      <b class="card">Dew</b></li>
   </ol>
   <form id="sign" class="sign">
-    <h1>Saturday’s table</h1>
-    <p>At Nour’s, 19:30.</p>
+    <h1>One pad for five</h1>
     <label id="left" for="name">One seat left.</label>
-    <input id="name" placeholder="Your name" maxlength="12">
+    <input id="name" maxlength="12"
+      placeholder="Your name">
     <button id="go">I’m in</button>
   </form>
 </main>

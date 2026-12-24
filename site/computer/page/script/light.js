@@ -1,5 +1,6 @@
 // The light between the script and the page: one thin path that goes by V8 and by LilyFrame. It runs there and back, then stays drawn,
 // still, on what was done last. Everything is measured on the page as it is laid out, side by side or one under the other.
+import { perf } from '../../perf/perf.js'
 const NS = 'http://www.w3.org/2000/svg'
 const make = (name, more) => { const one = document.createElementNS(NS, name); for (const key in more) one.setAttribute(key, more[key]); return one }
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -40,11 +41,19 @@ export function light(place, { ends, pads }) {
     link.group.append(...['trail', 'halo', 'ray'].map((name) => make('path', { class: name, pathLength: 1 })))
     svg.append(link.group); links.push(link); draw(link); bed?.classList.add('gone')
     if (still() || !time) { pads.forEach((pad) => pad.classList.add('lit')); return Promise.resolve() }
+    if (perf.level !== 'high') return fly(link, time)
     const [trail, halo, ray] = link.group.children, on = link.back, how = { duration: time, easing: 'cubic-bezier(.45,.1,.55,.95)', fill: 'both' }
     trail.animate({ strokeDasharray: ['1 1', '1 1'], strokeDashoffset: [on ? 1 : -1, 0] }, how)
     for (const [one, long] of [[halo, .2], [ray, .13]]) one.animate({ strokeDasharray: [`${long} 3`, `${long} 3`], strokeDashoffset: on ? [long, -1] : [-1, long] }, how)
     pads.forEach((pad, i) => setTimeout(() => touch(pad), time * (on ? link.at[i] : 1 - link.at[i])))
     return new Promise((then) => setTimeout(then, time))
+  }
+  /** The same for a machine that has little: a point of light goes along the path, moved by its transform alone, and the path is drawn once, when it is there. */
+  function fly(link, time) {
+    const trail = link.group.firstChild, whole = trail.getTotalLength(), dot = Object.assign(document.createElement('i'), { className: 'spark' }), n = 14; link.group.style.visibility = 'hidden'; place.append(dot)
+    const steps = Array.from({ length: n + 1 }, (_, i) => { const { x, y } = trail.getPointAtLength(whole * (link.back ? i / n : 1 - i / n)); return { transform: `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)` } })
+    pads.forEach((pad, i) => setTimeout(() => pad.classList.add('lit'), time * (link.back ? link.at[i] : 1 - link.at[i])))
+    return dot.animate(steps, { duration: time, easing: 'cubic-bezier(.45,.1,.55,.95)', fill: 'both' }).finished.catch(() => {}).then(() => { link.group.style.visibility = ''; dot.remove() })
   }
   /** A pad lights up as the light goes through it, and the water moves once around it. */
   function touch(pad) {

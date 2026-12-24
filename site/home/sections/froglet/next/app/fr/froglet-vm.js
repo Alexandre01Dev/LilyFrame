@@ -1,4 +1,4 @@
-/*fvm 56786-599737604 n=std.str,~$CSSStyleDeclaration.setProperty,~$Document.body,~$Document.createTextNode,~$Document.getElementById,~$DocumentFragment.cloneNode,~$DocumentFragment.firstElementChild,~$DocumentFragment.querySelectorAll,~$Element.addEventListener,~$Element.append,~$Element.appendChild,~$Element.before,~$Element.content,~$Element.firstElementChild,~$Element.hasAttribute,~$Element.remove,~$Element.replaceWith,~$Element.setAttribute,~$Element.style,~$Text.data=,~document,~setInterval,~setTimeout m=add,clear,contains,containsKey,get,indexOf,last,length,padStart,remove,removeAt o=0,1,2,3,4,9,12,13,15,16,17,18,19,20,21,23,24,25,26,27,28,29,30,31,32,33,35,37,41,42,43,46,47,48,49,53,54,55,56,57,58,60,61,62,64,65,70,72*/
+/*fvm 56786-599737604 n=std.str,~$CSSStyleDeclaration.setProperty,~$Document.body,~$Document.createTextNode,~$Document.getElementById,~$DocumentFragment.cloneNode,~$DocumentFragment.firstElementChild,~$DocumentFragment.querySelectorAll,~$Element.addEventListener,~$Element.append,~$Element.appendChild,~$Element.before,~$Element.content,~$Element.firstElementChild,~$Element.hasAttribute,~$Element.remove,~$Element.replaceWith,~$Element.setAttribute,~$Element.style,~$Text.data=,~document,~setInterval,~setTimeout m=add,clear,contains,containsKey,get,indexOf,last,length,padStart,remove,removeAt o=0,1,2,3,4,9,12,13,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,35,37,41,42,43,46,47,48,49,53,54,55,56,57,58,60,61,62,64,65,70,72*/
 
 const $E=(c,m)=>{const e=new Error(c+": "+m);e.code=c;throw e};
 class $F{constructor(f){this.f=f}}
@@ -9,6 +9,7 @@ const $s=(a,b)=>{if(typeof a=="number"&&typeof b=="number"){const r=a-b;if(r>=-9
 const $m=(a,b)=>{if(typeof a=="number"&&typeof b=="number"){const r=a*b;if(r>=-9007199254740991&&r<=9007199254740991)return r+0}return $B(BigInt(a)*BigInt(b))};
 const $d=(a,b)=>{if(b==0)$E("FLET2002","Division by zero.");return typeof a=="number"&&typeof b=="number"?Math.trunc(a/b)+0:$B(BigInt(a)/BigInt(b))};
 const $r=(a,b)=>{if(b==0)$E("FLET2002","Division by zero.");if(typeof a=="number"&&typeof b=="number")return a%b+0;if(a==-9223372036854775808n&&b==-1)$E("FLET2003","Integer arithmetic overflow.");return $B(BigInt(a)%BigInt(b))};
+const $n=a=>typeof a=="number"?0-a:$B(-BigInt(a));
 const $I=v=>typeof v=="number"||typeof v=="bigint";
 const $fn=v=>v instanceof $F?v.f:typeof v=="number"?v:typeof v=="bigint"?Number(v):undefined;
 const $fd=(a,b)=>b==0?$E("FLET2002","Division by zero."):a/b;
@@ -19,6 +20,7 @@ const x=a.toExponential(),p=x.indexOf("e"),d=x.slice(0,p).replace(".",""),e=+x.s
 return g+(s>17||s<-3?d[0]+(d.length>1?"."+d.slice(1):"")+"E"+(e<0?"-":"+")+String(Math.abs(e)).padStart(2,"0"):s<=0?"0."+"0".repeat(-s)+d:s>=d.length?d+"0".repeat(s-d.length):d.slice(0,s)+"."+d.slice(s))};
 const $X=(o,a,b)=>{if(o=="+"&&typeof a=="string"&&typeof b=="string")return a+b;if(a instanceof $F||b instanceof $F){const x=$fn(a),y=$fn(b);if(x===undefined||y===undefined)$E("FLET2001",`Operator '${o}' requires numeric operands, found ${$tn(a)} and ${$tn(b)}.`);return new $F(o=="+"?x+y:o=="-"?x-y:o=="*"?x*y:o=="/"?$fd(x,y):$fr(x,y))}if(!$I(a)||!$I(b))$E("FLET2001",`Operator '${o}' requires numeric operands, found ${$tn(a)} and ${$tn(b)}.`);return o=="+"?$a(a,b):o=="-"?$s(a,b):o=="*"?$m(a,b):o=="/"?$d(a,b):$r(a,b)};
 const $C=(o,a,b)=>{if(a instanceof $F||b instanceof $F){const x=$fn(a),y=$fn(b);if(x!==undefined&&y!==undefined)return o=="<"?x<y:o=="<="?x<=y:o==">"?x>y:x>=y}if(!$I(a)||!$I(b))$E("FLET2001",`Operator '${o}' requires numeric operands, found ${$tn(a)} and ${$tn(b)}.`);return o=="<"?a<b:o=="<="?a<=b:o==">"?a>b:a>=b};
+const $N0=a=>$I(a)?$n(a):a instanceof $F?new $F(-a.f):$E("FLET2001",`Unary '-' requires a number, found ${$tn(a)}.`);
 const $t=v=>v!==null&&v!==false&&v!==0&&v!==""&&!(Array.isArray(v)?!v.length:v instanceof Map?!v.size:v instanceof $F&&v.f===0);
 const $q=(a,b)=>{if(a===b)return true;if(a instanceof $F||b instanceof $F)return $fq(a,b);if(a===null||b===null||typeof a!="object"||typeof b!="object"||!a.d||a.d!==b.d||a.k!==b.k)return false;for(let i=0;i<a.v.length;i++)if(!$q(a.v[i],b.v[i]))return false;return true};
 const $S=v=>v===null?"null":typeof v=="string"?v:typeof v!="object"?String(v):v instanceof $F?$fs(v.f):Array.isArray(v)?"["+v.map($S).join(", ")+"]":v instanceof Map?"{"+[...v].map(([k,x])=>$S(k)+": "+$S(x)).join(", ")+"}":v.e===1?"Error("+v.c+"): "+v.m:v.c!==undefined&&v.c.a!==undefined?v.c.n+"#"+v.i:v.k===undefined?v.d.n+"("+v.v.map($S).join(", ")+")":v.v.length?v.d.k[v.k]+"("+v.v.map($S).join(", ")+")":v.d.k[v.k];
@@ -230,6 +232,7 @@ case 18:{const y=S.pop(),x=S.pop();S.push($X("-",x,y));break}
 case 19:{const y=S.pop(),x=S.pop();S.push($X("*",x,y));break}
 case 20:{const y=S.pop(),x=S.pop();S.push($X("/",x,y));break}
 case 21:{const y=S.pop(),x=S.pop();S.push($X("%",x,y));break}
+case 22:S.push($N0(S.pop()));break;
 case 23:S.push(!$t(S.pop()));break;
 case 24:{const y=S.pop(),x=S.pop();S.push($q(x,y));break}
 case 25:{const y=S.pop(),x=S.pop();S.push(!$q(x,y));break}

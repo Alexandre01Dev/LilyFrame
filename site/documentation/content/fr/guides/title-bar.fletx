@@ -1,0 +1,59 @@
+// from: a4ea47b0
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, InHtml, Shot, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une ligne du manifeste enlève la barre du système. Le haut de la fenêtre est à vous : mettez-y un titre, une recherche, ce qui sert le plus.</Lead>
+        <Example id="guides/title-bar"/>
+        <Shot src="examples/guides/title-bar/output/searched.fr.png" alt="La fenêtre : Notes de l’étang et un champ de recherche se partagent la barre du haut. Le mot pompe laisse une note sur trois."/>
+
+        <h2>Deux lignes pour commencer</h2>
+        <ul>
+            <li>Dans <code>manifest.json</code>, <code>"display_override": ["window-controls-overlay"]</code>. L’application doit démarrer avec <code>--app</code>.</li>
+            <li>Dans le style de votre barre, <code>app-region: drag</code>. Cet endroit déplace maintenant la fenêtre, et un double-clic y fait ce
+                que la personne a choisi dans son système.</li>
+        </ul>
+
+        <h2>Laisser la place des boutons</h2>
+        <p>
+            Les trois boutons restent, par-dessus votre page : à gauche sur macOS, à droite sur Windows. Le standard du web décrit la partie libre par
+            quatre valeurs, et LilyFrame les remplit :
+        </p>
+        <Excerpt id="guides/title-bar" file="notes.css" lines="8-18" mark="14-16"/>
+        <p>
+            <code>titlebar-area-x</code> dit où commence la partie libre, <code>titlebar-area-width</code> quelle largeur elle a. Ce qui reste à droite
+            est pour les boutons de Windows. Écrite ainsi, la barre est juste sur les deux systèmes, et aussi dans un navigateur, où sert la deuxième
+            valeur de chaque <code>env()</code>.
+        </p>
+        <p>
+            Sur macOS, la barre peut être aussi haute que vous voulez : les boutons se mettent au milieu de la plus haute partie qui
+            porte <code>app-region: drag</code>. Ici, 44 pixels.
+        </p>
+
+        <h2>Un élément à cliquer dans la barre</h2>
+        <p>
+            La barre prend tous les clics pour déplacer la fenêtre. Un champ ou un bouton qui s’y trouve a besoin
+            de <code>app-region: no-drag</code>. Laissez un peu de barre vide à côté, sinon on ne sait plus par où tenir la fenêtre.
+        </p>
+
+        <h2>La couleur derrière les boutons</h2>
+        <p>
+            Sur Windows, LilyFrame dessine lui-même les trois boutons, sur la couleur <code>theme_color</code> du manifeste. Si votre barre change la nuit,
+            dites-le dans la page, qui l’emporte sur le manifeste :
+        </p>
+        <Code file="index.html" text={"<meta name=\"theme-color\" content=\"#c9e8d2\" media=\"(prefers-color-scheme: light)\">\n<meta name=\"theme-color\" content=\"#16301f\" media=\"(prefers-color-scheme: dark)\">"}/>
+        <p>Sur macOS, ces boutons sont ceux du système : rien à faire.</p>
+
+        <h2>Quand cela ne marche pas</h2>
+        <ul>
+            <li>La barre du système est toujours là : il manque <code>--app</code>, ou le lien vers le manifeste.</li>
+            <li>Le titre passe sous les boutons : la barre n’a pas de <code>env(titlebar-area-x)</code>.</li>
+            <li>Depuis un fichier <code>.lfb</code>, la barre est pour l’instant celle du système, quoi que dise le manifeste. La vôtre se dessine dessous.</li>
+        </ul>
+        <InHtml><p>
+            Un script peut aussi demander : <code>navigator.windowControlsOverlay.visible</code>, et son événement <code>geometrychange</code> quand la
+            fenêtre change.
+        </p></InHtml>
+    </Page>;
+}

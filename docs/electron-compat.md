@@ -1336,6 +1336,12 @@ The process stays alive until `app.quit()` or `app.exit()`, even with no window,
   `open-file` and `open-url` are never emitted. VS Code does not need them: it keeps a single instance with its own
   socket in the user data folder.
 
+A page that fails (a panic in LilyFrame, [A page that fails](froglight.md#a-page-that-fails)) leaves its window open, as a
+renderer that is gone does in Electron: `render-process-gone` on `app` and on the `webContents`, `{ reason: 'crashed',
+exitCode: 101 }`; `isCrashed()` is true, a load under way is refused (`ERR_FAILED`), `executeJavaScript` too, and
+`reload()` or `loadURL()` starts a new FrogLight. When the window's whole process ends, the same event comes and the
+window closes.
+
 ### Utility processes
 
 `utilityProcess.fork(module, args, options)` is a `child_process.fork` of `lib/utility-child.cjs` with the

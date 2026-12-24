@@ -1,0 +1,30 @@
+/* What is written in the world of Five Lamps. The game hangs each of these on its own thing, and the night does the rest. */
+@font-face { font-family: Fira; font-weight: 500; src: url(FiraSans-Medium.woff2); }
+:root { --deep: #FCEBCB; --text: #2B2838; }
+
+body { margin: 40px; font: 500 44px/1.2 Fira, sans-serif; letter-spacing: -.01em; white-space: nowrap; }
+ul { display: flex; gap: 24px; margin: 40px 0; padding: 0; list-style: none; }
+[hidden] { display: none !important; }
+
+.sign {
+  width: max-content;
+  margin: 0;
+  padding: .34em .62em .4em;
+  border-radius: .2em .2em .5em .5em;
+  background: var(--deep);
+  color: var(--text);
+}
+.sign kbd {
+  margin: 0 .16em 0 -.2em;
+  padding: 0 .42em;
+  border-radius: .28em;
+  background: var(--text);
+  color: var(--deep);
+  font: inherit;
+}
+.flag {
+  padding: .22em .95em .3em .5em;
+  background: var(--own);
+  color: #1D1206;
+  clip-path: polygon(0 0, 100% 0, calc(100% - .5em) 50%, 100% 100%, 0 100%);
+}
