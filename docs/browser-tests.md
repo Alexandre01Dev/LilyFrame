@@ -129,6 +129,35 @@ The browser's two are two different checks, once each. With V8, a page was shown
 and six on 0.3.17, in turn (07:31 to 07:56, V8): no failure in any. **It was not reproduced and its cause is not known.** With QuickJS, "relief" read the page's heights 0.1 s after the move had ended, before the
 page had the last of them (-0.6 px of more than -1): the check's own wait is too short for a machine that busy.
 
+And on the engine after that (the Electron side and both bridges on `12689016`, the rest on `f700785d`, whose layout, compiler
+and host are the same; 2026-12-24, 08:25 to 09:43, the machine as busy: 30 to 196 programs waiting), each once:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,182 | 0 | |
+| Compiler | 1,110 | 0 | |
+| Host | 1,408 | 0 | |
+| FrogLight | 242 | 0 | |
+| Fonts | 33 | 0 | |
+| HTML parser | 15 | 0 | |
+| V8 bridge | 790 | 0 | |
+| QuickJS bridge | 774 | 0 | |
+| Electron side | 720 | 3 | 14 |
+| Browser, driven as a user would, with V8 and then with QuickJS (`f700785d`) | 42 and 42 | 0 | |
+
+What these runs found, first and last:
+
+- **A regression of this lot, mended before it was pushed.** A module written in the page (`<script type="module"
+  crossorigin="use-credentials">`) asked for what it imports without the cookies its element says. The `foreign-modules` test
+  failed 11 times of 11 with it, and passed 24 times of 24 since, with V8 and with QuickJS, 30 to 196 programs waiting.
+- **The page of an iframe asked for twice.** Two of the three above, the third is the test that holds them: an iframe that leaves
+  right after its load. It failed now and then, by who came first. Mended after this run (`949251f7`); the whole test, 86 cases,
+  was then run six times. V8: 3 of 3. QuickJS: 2 of 3; the case that failed, once, with 166 programs waiting, had its two pages
+  asked for as they should, and what the second one says of itself had not come. That is another matter, and not explained.
+- **A fault of a test.** `page-caches` counted as used by a site the fonts of the system, which every site touches.
+- **Not explained.** A worker of the `foreign-modules` test was said "unheard" in the first runs, about 08:40. It answered each
+  time since (35 runs).
+
 Known: one V8 test fails now and then on a busy machine
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
 time in turn on two versions (2026-12-23, 192 runs of each): 15 failures on `7d09b5a4`, 21 on `57bdcfaa`; alone, none in 6.
