@@ -860,3 +860,56 @@ fn the_area_of_an_absolute_box_is_of_the_layout_the_columns_take() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// An absolute box with neither `top` nor `bottom` in a flex container the columns broke is as far down it as before, whatever is
+/// beside it: from its start, or its middle as laid out, and from its end as the breaks left it when it is aligned there. So it
+/// is when the container is its containing block and when an ancestor is (Edge 159; not compared with Chromium 152).
+#[test]
+fn an_absolute_box_is_as_far_down_a_broken_flex_container_as_before() {
+    check(
+        "absolute-in-flex",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;contain:size} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex;align-items:start"><div><b id=b style="height:40px"></b><b id=c style="height:100px"></b></div><i id=d style="height:30px"></i></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 0.0, 40.0], [110.0, 0.0, 0.0, 100.0], [0.0, 0.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex;align-items:center"><i id=d style="height:30px"></i><div><b id=b style="height:40px"></b><b id=c style="height:100px"></b></div></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 55.0, 20.0, 30.0], [0.0, 0.0, 0.0, 40.0], [110.0, 0.0, 0.0, 100.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex;align-items:end"><i id=d style="height:30px"></i><div><b id=b style="height:40px"></b><b id=c style="height:100px"></b></div></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [110.0, 70.0, 20.0, 30.0], [0.0, 0.0, 0.0, 40.0], [110.0, 0.0, 0.0, 100.0]],
+            ),
+            (
+                r#"<section><p style="height:40px"></p><div id=a style="display:flex;align-items:center;height:250px"><div><b id=b style="height:40px"></b><b id=c style="height:100px"></b></div><i id=d style="height:30px"></i></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [110.0, 0.0, 0.0, 40.0], [220.0, 0.0, 0.0, 100.0], [110.0, 50.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><p style="height:40px"></p><div id=a style="display:flex;flex-direction:column;justify-content:end"><i id=d style="height:30px"></i><div style="height:150px"></div></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [110.0, 60.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex;position:relative;align-items:start"><div><b id=b style="height:40px"></b><b id=c style="height:100px"></b></div><i id=d style="height:30px"></i></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 0.0, 40.0], [110.0, 0.0, 0.0, 100.0], [0.0, 0.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex;position:relative;align-items:center"><i id=d style="height:30px"></i><div><b id=b style="height:40px"></b><b id=c style="height:100px"></b></div></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 55.0, 20.0, 30.0], [0.0, 0.0, 0.0, 40.0], [110.0, 0.0, 0.0, 100.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a style="display:flex;position:relative;align-items:end"><i id=d style="height:30px"></i><div><b id=b style="height:40px"></b><b id=c style="height:100px"></b></div></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [110.0, 70.0, 20.0, 30.0], [0.0, 0.0, 0.0, 40.0], [110.0, 0.0, 0.0, 100.0]],
+            ),
+            (
+                r#"<section><p style="height:40px"></p><div id=a style="display:flex;position:relative;align-items:center;height:250px"><div><b id=b style="height:40px"></b><b id=c style="height:100px"></b></div><i id=d style="height:30px"></i></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [110.0, 0.0, 0.0, 40.0], [220.0, 0.0, 0.0, 100.0], [110.0, 50.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><p style="height:40px"></p><div id=a style="display:flex;position:relative;flex-direction:column;justify-content:end"><i id=d style="height:30px"></i><div style="height:150px"></div></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [110.0, 60.0, 20.0, 30.0]],
+            ),
+        ],
+    );
+}

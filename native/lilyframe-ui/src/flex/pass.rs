@@ -10173,7 +10173,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // A row's pending boxes are those of its anonymous cells (CSS 2.1 §17.2.1), left where they stand in
                 // their cell.
                 let in_row = parent_style.display == Display::TableRow;
-                let in_area = parent_style.display == Display::Grid && column_x(child_record.flags);
+                // (Or a flex container's that the columns broke, `Pass::place_pieces`.)
+                let in_area = match parent_style.display {
+                    Display::Grid => column_x(child_record.flags),
+                    Display::Flex => column_x(child_record.flags) && child_record.padding.bottom > 0.0,
+                    _ => false,
+                };
                 let frame = StaticFrame {
                     x: x + border.left + padding.left - cb.left
                         + if in_row || column_x(child_record.flags) { child_record.x } else { 0.0 },
