@@ -57,15 +57,19 @@ On 2026-12-23, on a Mac (Apple silicon, macOS 27), with the library's release bu
 `check.py` with Python 3.14.7 (Homebrew), 3.14.0 (python.org) and 3.9.6 (Xcode). One check in each fails: an error thrown by a
 script that is not built ahead does not say its file and line yet. The tkinter widget is checked by the second Python alone, with
 Tk 8.6.17, in a window that is never shown: mouse, wheel, size and clipboard by Tk's own events; the keyboard's handlers are
-called with made-up events, since Tk gives keys to the active window alone. `examples/bag.py` and `rules.py` were run; the windows
-of `hud.py` and `window.py` were not opened. Not run: Windows, Linux, Tk 9, a real input method, a package built from
+called with made-up events, since Tk gives keys to the active window alone. Its sharp layer is checked in a window outside the
+screen, and the window of `hud.py` was opened on a Retina screen and its picture compared with the one Tk draws: twice as fine, a
+change in 3.5 ms (median of 120, with the page's own work) either way. `examples/bag.py` and `rules.py` were run; the window of
+`window.py` was not opened. Not run: Windows, Linux, Tk 9, a real input method, a package built from
 `pyproject.toml`, a page built with `--release`.
 
 ## Limits
 
 - A page belongs to the thread of its first `update` or `wait`: close its view there. A view that is forgotten gives a
   ResourceWarning, and is closed only if the garbage collector runs on that thread.
-- Tk draws a Mac's window at one pixel a point: pages look less sharp there than in a native view. Tk takes about 6 ms to show
-  a new picture of 800 by 600 pixels, less when a part of it changed.
+- On a Mac, the tkinter widget shows the page at the screen's own fineness, in a layer over all that Tk draws at its place: a
+  widget put over the page is hidden by it. With `sharp=False` Tk draws the page itself, one pixel a point, less sharp, and
+  takes about 6 ms for a new picture of 800 by 600. On Windows and Linux it is always Tk.
+- On a Mac, Tk has no cursor of the system's for diagonal resizing, waiting and help: the page gets the arrow there.
 - On Windows, Tk does not say where a key is, only which letter it types: `KeyboardEvent.code` is that of a US keyboard.
 - The library's shared surfaces and its filling of OpenGL, Metal and Direct3D textures are not wrapped.

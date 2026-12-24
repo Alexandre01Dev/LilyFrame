@@ -1,0 +1,4 @@
+module CLilyFrameEmbed {
+    header "CLilyFrameEmbed.h"
+    export *
+}

@@ -62,6 +62,16 @@ _CURSORS = {
     **dict.fromkeys(("col-resize", "ew-resize", "e-resize", "w-resize"), "sb_h_double_arrow"),
     **dict.fromkeys(("row-resize", "ns-resize", "n-resize", "s-resize"), "sb_v_double_arrow"),
 }  # fmt: skip
+if _MAC:
+    # The names above are X11's drawings on a Mac too; these are the system's own. What it has none for is its arrow. (Never
+    # Tk's names for the system's private ones: "movearrow" ends the program on macOS 27.)
+    _CURSORS = {
+        "none": "none", "pointer": "pointinghand", "text": "ibeam", "vertical-text": "ibeam", "crosshair": "crosshair",
+        "cell": "crosshair", "grab": "openhand", "grabbing": "closedhand", "move": "openhand", "all-scroll": "openhand",
+        "copy": "copyarrow", "context-menu": "contextualmenuarrow", "not-allowed": "notallowed", "no-drop": "notallowed",
+        **dict.fromkeys(("col-resize", "ew-resize", "e-resize", "w-resize"), "resizeleftright"),
+        **dict.fromkeys(("row-resize", "ns-resize", "n-resize", "s-resize"), "resizeupdown"),
+    }  # fmt: skip
 
 _REST = 0.1
 
@@ -91,6 +101,9 @@ class Page(tkinter.Canvas):
 
     `on_event` is given each lilyframe.Event, after the widget has done its part (cursor, clipboard, caret). `scale` is how many
     of the widget's pixels make a CSS pixel; the other options are lilyframe.Page's.
+
+    On a Mac the page is drawn at the screen's own fineness, over all that Tk draws at its place: with `sharp` False, Tk draws
+    it as one of its images, one pixel a point, and other widgets or the canvas' own items can be over it.
     """
 
     def __init__(
@@ -101,12 +114,16 @@ class Page(tkinter.Canvas):
         width: int = 800,
         height: int = 600,
         scale: float = 1.0,
+        sharp: bool = True,
         on_event: Optional[Callable[[Event], object]] = None,
         **options: Any,
     ) -> None:
         super().__init__(master, width=width, height=height, highlightthickness=0, borderwidth=0, takefocus=True)
         self._on_event = on_event
         self._scale = scale
+        self._density = 1.0
+        self._sharp = sharp and _MAC
+        self._layer: Any = None
         self._thread = threading.get_ident()
         self._timer: Optional[str] = None
         self._last = 0.0
@@ -120,6 +137,32 @@ class Page(tkinter.Canvas):
             self.view.show(path)
         self._listen()
         self._plan(0)
+
+    def _over(self) -> Any:
+        """The page's own layer in the window, once there is a window; None where Tk draws the page."""
+        if self._sharp and self._layer is None and self.winfo_ismapped():
+            from . import _mac
+
+            try:
+                self._layer = _mac.Layer(self, self.view)
+            except (AttributeError, OSError, RuntimeError):
+                self._sharp = False
+            else:
+                self.delete("all")
+                self._fit()
+        return self._layer
+
+    def _fit(self) -> None:
+        if self._layer is not None:
+            self._density = self._layer.density
+        self.view.resize(self._css(self.winfo_width()), self._css(self.winfo_height()), self._scale * self._density)
+
+    def _follow(self, _event: object = None) -> None:
+        """The window moved, perhaps to another screen, or something in it did."""
+        if self._layer is not None and not self.view.closed:
+            if self._layer.density != self._density:
+                self._fit()
+            self._layer.place()
 
     def _css(self, side: int) -> int:
         return max(1, round(side / self._scale))
@@ -146,6 +189,7 @@ class Page(tkinter.Canvas):
     def _step(self) -> None:
         self._timer = None
         self._last = time.monotonic()
+        self._follow()
         try:
             seconds = self.view.update()
         finally:
@@ -158,6 +202,10 @@ class Page(tkinter.Canvas):
         self._plan(seconds)
 
     def _draw(self) -> None:
+        layer = self._over()
+        if layer is not None:
+            layer.draw()
+            return
         changed = self.view.refresh()
         picture = self.view.picture
         if not changed or picture is None:
@@ -187,7 +235,13 @@ class Page(tkinter.Canvas):
     # What the user does.
 
     def _listen(self) -> None:
-        self.bind("<Configure>", lambda e: self.view.resize(self._css(e.width), self._css(e.height), self._scale))
+        self.bind("<Configure>", lambda _: self._fit())
+        around: Any = self
+        while self._sharp and around is not self.winfo_toplevel():
+            # (A tab that is hidden, a pane that is moved, tell nothing to what is in them.)
+            around = around.master
+            for change in ("<Configure>", "<Map>", "<Unmap>"):
+                around.bind(change, self._follow, add="+")
         self.bind("<Map>", lambda _: self.view.visible(True))
         self.bind("<Unmap>", lambda _: self.view.visible(False))
         self.bind("<Destroy>", self._end)
@@ -214,6 +268,9 @@ class Page(tkinter.Canvas):
 
     def _end(self, _event: "tkinter.Event[Any]") -> None:
         self._unplan()
+        if self._layer is not None:
+            self._layer.close()
+            self._layer = None
         self.view.close()
 
     def _pointer(self, kind: Pointer, event: "tkinter.Event[Any]", button: Button = Button.LEFT) -> None:

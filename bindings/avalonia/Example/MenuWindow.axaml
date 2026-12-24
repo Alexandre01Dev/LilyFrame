@@ -1,0 +1,22 @@
+<!-- A settings menu in HTML, CSS and JavaScript (../../examples/menu.html), bound as a page in Froglet is. -->
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:lf="using:LilyFrame.Embed"
+        xmlns:game="using:Example"
+        x:Class="Example.MenuWindow"
+        x:DataType="game:Settings"
+        Title="HTML in Avalonia" Width="640" Height="280" RequestedThemeVariant="Light">
+  <Grid ColumnDefinitions="300,*">
+    <StackPanel Margin="24" Spacing="16">
+      <TextBlock Text="Avalonia's own controls" FontWeight="SemiBold" />
+      <TextBox Name="Player" Text="{Binding Name}" />
+      <Slider Name="Volume" Maximum="100" Value="{Binding Volume}" />
+      <TextBlock Name="Said" Text="{Binding Said}" />
+    </StackPanel>
+    <lf:LilyFrameView Name="Menu" Grid.Column="1" Source="examples/menu.html" Watch="True" Transparent="True" Margin="16">
+      <lf:Bind Name="name" Value="{Binding Name}" />
+      <lf:Bind Name="volume" Value="{Binding Volume}" />
+      <lf:Define Name="save" Command="{Binding Save}" />
+    </lf:LilyFrameView>
+  </Grid>
+</Window>

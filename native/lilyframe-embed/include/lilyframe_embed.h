@@ -23,7 +23,8 @@
  * always called from the same thread; the engine decides when, and how often. With LFE_VIEW_THREADED a thread of the
  * library's own runs it, at its own pace, and a game's frame never waits for a page's: the last whole picture is given.
  * Every other function may be called from any thread, in both cases, and returns at once (lfe_view_destroy: once the page
- * has ended). One page runs at a time in a program, in turn: an update waits 2 ms at most for another view's page.
+ * has ended; a picture read on one thread while lfe_view_update draws on another: once it is whole, the first time only).
+ * One page runs at a time in a program, in turn: an update waits 2 ms at most for another view's page.
  *
  * Views are numbers, never given twice: a view destroyed, or a number made up, is LFE_INVALID_VIEW and nothing worse.
  *
@@ -133,7 +134,8 @@ typedef uint64_t lfe_view;        /* 0 is no view */
 #define LFE_VIEW_NO_SCRIPTS 2u    /* the page's scripts do not run */
 #define LFE_VIEW_THREADED 4u      /* a thread of the library's runs the page: no lfe_view_update */
 #define LFE_VIEW_WATCH 8u         /* development: what lfe_view_open opened is loaded again when its files are saved, its values
-                                     kept; a build that fails leaves the page there and says why (LFE_EVENT_DIAGNOSTIC) */
+                                     and the styles given kept; a build that fails leaves the page there and says why
+                                     (LFE_EVENT_DIAGNOSTIC) */
 
 /* lfe_view_options.format */
 #define LFE_FORMAT_BGRA 0u        /* bytes B, G, R, A */
