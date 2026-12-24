@@ -1854,16 +1854,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // Its first and last lines are its content box's, the others where its parent has them, in that box or not: a
             // track its edges cover has no size, and starts at its own line (Edge 159, probed with paddings wider than a
             // track; WPT css-grid `subgrid/abs-pos-002`).
-            // Its row's shared baselines, from where this track starts and ends.
-            let (first, last) = if axis == 1 && !turn.swap {
-                let (shared_first, shared_last) = self.shared_baselines(frame, track);
-                (
-                    shared_first - (origin + low - self.line_start(frame, 1, track)),
-                    shared_last - (self.line_end(frame, 1, track + 1) - origin - high),
-                )
-            } else {
-                (f64::NAN, f64::NAN)
-            };
+            // Its row's or column's shared baselines, from where this track starts and ends.
+            let (shared_first, shared_last) = self.shared_baselines(frame, axis, track);
+            let (first, last) = (
+                shared_first - (origin + low - self.line_start(frame, axis, track)),
+                shared_last - (self.line_end(frame, axis, track + 1) - origin - high),
+            );
             push(
                 &mut self.ws.grid_subgrid_lines,
                 SubgridLine {
@@ -2072,8 +2068,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// The first and last baselines a row of `frame` shares (the largest ascents of its baseline-aligned items that
     /// start there, from its start and from its end; NaN for none).
-    fn shared_baselines(&self, frame: &GridFrame<'s>, row: i32) -> (f64, f64) {
-        let (ranges, range_count) = frame.range_axis(1);
+    fn shared_baselines(&self, frame: &GridFrame<'s>, axis: usize, row: i32) -> (f64, f64) {
+        let (ranges, range_count) = frame.range_axis(axis);
         let axis_ranges = &self.ws.grid_ranges[ranges..ranges + range_count];
         let at = axis_ranges.partition_point(|range| range.line <= row);
         let Some(range) = at.checked_sub(1).and_then(|at| axis_ranges.get(at)) else {
@@ -2082,7 +2078,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let last = i64::from(range.line) + i64::from(range.tracks) - 1;
         // A subgrid's own subgrids share with its parent too, through it (Edge 159, probed two levels down; WPT css-grid
         // `subgrid/subgrid-baseline-007`).
-        let (lines, line_count) = frame.subgrid_lines[1];
+        let (lines, line_count) = frame.subgrid_lines[axis];
         let (first_above, last_above) = match u32::try_from(row) {
             Ok(row) if row < line_count => {
                 let line = self.ws.grid_subgrid_lines[lines as usize + row as usize];
@@ -4515,16 +4511,25 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return None;
         }
         let carried = self.carried_of(entry);
-        if carried.is_some() && (axis == 0 || entry.axes & 2 == 0) {
+        if carried.is_some() && entry.axes & (1 << axis) == 0 {
             return None;
         }
         let style = self.style(entry.node);
         let container = self.style(carried.map_or(frame.node, |carried| carried.container));
-        let last = aligned_to_last_baseline(&container, &style, axis)?;
+        // In its own grid's axes, across this one's in a turned subgrid.
+        let turned = carried.is_some_and(|carried| !self.uniform && self.orthogonal(carried.container));
+        let last = aligned_to_last_baseline(&container, &style, axis ^ usize::from(turned))?;
         if auto_count(&style.margin, axis == 0) > 0 {
             return None;
         }
-        let (bits, start, mode) = self.baseline_mode(frame.node, entry.node, axis == 1, last);
+        let (mut bits, start, mode) = self.baseline_mode(frame.node, entry.node, axis == 1, last);
+        // A synthesized one is of its own grid's kind here too: alone, it does not move.
+        if let Some(carried) = carried.filter(|_| turned) {
+            let strut = self.measurer.as_deref().and_then(|m| m.strut(NodeId(self.source_of(carried.container))));
+            let sideways = strut.is_some_and(|strut| strut.sideways);
+            let vertical = self.frame_of(carried.container).is_vertical() && !sideways;
+            bits = if vertical { bits | BASE_CENTRAL } else { bits & !BASE_CENTRAL };
+        }
         Some((bits, start == last, mode))
     }
 
@@ -4824,15 +4829,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let range = &self.ws.grid_ranges[ranges + range];
                 if minor { range.minor } else { range.major }
             });
-        if axis == 0 {
-            return shared;
-        }
-        // A subgrid's row shares its parent's baseline there.
-        let (lines, line_count) = frame.subgrid_lines[1];
+        // A subgrid's track shares its parent's baseline there.
+        let (lines, line_count) = frame.subgrid_lines[axis];
         let row = if minor {
-            i64::from(entry.lines[1].1) - 1
+            i64::from(entry.lines[axis].1) - 1
         } else {
-            i64::from(entry.lines[1].0)
+            i64::from(entry.lines[axis].0)
         };
         if line_count == 0 || row < 0 || row >= i64::from(line_count) {
             return shared;
