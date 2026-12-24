@@ -7848,3 +7848,26 @@ fn a_ratio_transfers_a_stretched_height_to_a_flex_items_width() {
         }
     }
 }
+
+/// The automatic minimum height of a column's item counts a block of a preferred ratio at the width it is given, not as if it
+/// were empty (Edge 159, probed on 346 cases): in a column 60 high and 300 wide, an item around an `aspect-ratio: 2` block
+/// was shrunk to 60, its content past it.
+#[test]
+fn a_column_item_is_as_high_as_the_ratio_boxes_in_it() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    for height in [Length::Auto, Length::Percent(100.0)] {
+        for grow in [0.0, 1.0] {
+            for nested in [false, true] {
+                let mut tree = FlexTree::new(Style { width: p(1000.0), ..block });
+                let column = Style { direction: FlexDirection::Column, width: p(300.0), height: p(60.0), ..Style::default() };
+                let column = tree.add(NodeId::ROOT, column).unwrap();
+                let item = tree.add(column, Style { grow, ..block }).unwrap();
+                let parent = if nested && height.is_auto() { tree.add(item, block).unwrap() } else { item };
+                let ratio = tree.add(parent, Style { height, aspect_ratio: Some(2.0), ..block }).unwrap();
+                let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+                let (item, ratio) = (bounds(&layout, item), bounds(&layout, ratio));
+                assert_eq!((item.height, ratio.width, ratio.height), (150.0, 300.0, 150.0), "{height:?} {grow} {nested}");
+            }
+        }
+    }
+}

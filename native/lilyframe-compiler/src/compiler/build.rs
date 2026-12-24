@@ -1314,6 +1314,8 @@ impl Compilation {
         {
             let line = self.text_leaf("\u{200B}", &Computed { selectable: false, ..c.clone() });
             self.tree[line].name = Some(shared_name("::empty-line"));
+            // (Margins pass it: the core knows it by this.)
+            self.tree[line].style.margin_trim |= UiMarginTrim::LineIfEmpty;
             children.push(line);
         }
         // Table parts out of place get the anonymous boxes CSS gives them (CSS 2.1 §17.2.1), hidden ones too: the core

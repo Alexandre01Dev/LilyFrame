@@ -7404,6 +7404,31 @@ fn a_quirks_mode_html_element_and_body_fill_the_viewport() {
         insert(Some(2), child),
     ]);
     assert_eq!((rects[1].3, rects[2].3), (988.0, 20.0));
+    // A flex or grid body fills too, its margins apart from its child's, and within its maximum (Edge 159, probed; WPT
+    // css-flexbox `flexbox_quirks_body`): they were as tall as their content.
+    for display in [Display::Flex, Display::Grid] {
+        let body = block(display, None, 8.0, 8.0, true);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), body), insert(Some(2), child)]);
+        assert_eq!((rects[1].3, rects[2].1, rects[2].3), (988.0, 11.0, 972.0), "{display:?}");
+        let mut bounded = body;
+        bounded.layout.max_height = Length::Points(100.0);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), bounded), insert(Some(2), child)]);
+        assert_eq!((rects[1].3, rects[2].3), (988.0, 100.0), "{display:?}");
+        // Its content overflows a row, and makes a grid taller.
+        let tall = block(Display::Block, Some(1500.0), 0.0, 0.0, false);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), body), insert(Some(2), tall)]);
+        let height = if display == Display::Flex { 972.0 } else { 1500.0 };
+        assert_eq!((rects[2].3, rects[3].3), (height, 1500.0), "{display:?}");
+    }
+    // A column's items do not grow in the room it fills, nor does it cut its content.
+    let mut column = block(Display::Flex, None, 8.0, 8.0, true);
+    column.layout.direction = FlexDirection::Column;
+    for (content, height) in [(20.0, 972.0), (1500.0, 1500.0)] {
+        let mut item = block(Display::Block, Some(content), 0.0, 0.0, false);
+        item.layout.grow = 1.0;
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), column), insert(Some(2), item)]);
+        assert_eq!((rects[2].3, rects[3].3), (height, content));
+    }
     // A shorter viewport: both laid out again, not taken from the cache.
     let (mut document, _) = document();
     let ids = apply(
@@ -12567,6 +12592,111 @@ fn a_subgrid_in_a_subgrid_of_the_other_direction_keeps_its_own() {
     assert_eq!(rects[2], (90.0, 0.0, 60.0, 10.0));
     assert_eq!(rects[3], (90.0, 0.0, 30.0, 10.0));
     assert_eq!(rects[4], (120.0, 0.0, 30.0, 10.0));
+}
+
+/// The names of a `subgrid` list in a box that is no subgrid (no grid around it) name lines of the subgrids in it, and none
+/// of its own (Edge 159, probed; WPT css-grid `column-line-names-012` and `-017` of `grid-lanes/subgrid`): in four
+/// columns of 75, a subgrid on lines 2 to 5 has `a` at 75 and `b` at 150.
+#[test]
+fn a_subgrid_list_without_a_parent_grid_names_the_lines_of_the_subgrids_in_it() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line { number, named: false };
+    let place = |list: &str, name: &str, nested: bool| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let outer = grid_container(&mut text, 300.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, list)]);
+        let mut inner = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "subgrid")]);
+        inner.layout.width = Length::Auto;
+        (inner.layout.grid.column_start, inner.layout.grid.column_end) = (line(2), line(5));
+        let mut item =
+            grid_item(10.0, (GridLine::Line { number: 1, named: true }, GridLine::Auto), (line(1), GridLine::Auto));
+        item.grid = grid_text(&mut text, &[(grid_part::COLUMN_START, name)]);
+        let operations = if nested {
+            vec![insert(None, outer), insert(Some(0), inner), insert(Some(1), item)]
+        } else {
+            vec![insert(None, outer), insert(Some(0), item)]
+        };
+        let ids = apply(&mut document, &operations, &text);
+        let rect = *rects_of(&document, &ids).last().unwrap();
+        (rect.0, rect.2)
+    };
+    for list in ["subgrid [] [a] [b]", "subgrid [] repeat(1, [a] [b])"] {
+        assert_eq!(place(list, "a", true), (75.0, 75.0), "{list}");
+        assert_eq!(place(list, "b", true), (150.0, 75.0), "{list}");
+        // Its own item does not see them: as a name no line has.
+        assert_eq!(place(list, "b", false), place("subgrid", "b", false), "{list}");
+    }
+}
+
+/// A vertical subgrid that takes its rows from the columns of a horizontal grid gives them its item's lines at the length
+/// its own columns have, down the page (Edge 159, probed on 424 cases; WPT css-grid `subgrid/orthogonal-writing-mode-001`):
+/// two boxes of 10 are on one line, in a column 10 wide, not on two in one of 20.
+#[test]
+fn a_vertical_subgrids_lines_are_measured_down_its_own_columns() {
+    use crate::flex::{FlexWrap, JustifyContent, WritingMode};
+    use crate::retained::grid_part;
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[]);
+    grid.layout.justify_content = JustifyContent::FlexStart;
+    let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_ROWS, "subgrid")]);
+    subgrid.layout.width = Length::Auto;
+    subgrid.layout.align_self = Align::Auto;
+    subgrid.layout.writing_mode = WritingMode::VerticalRl;
+    let mut item = sized(0.0, 0.0);
+    (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+    item.layout.writing_mode = WritingMode::VerticalRl;
+    item.layout.wrap = FlexWrap::Wrap;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), subgrid),
+            insert(Some(1), item),
+            insert(Some(2), sized(10.0, 10.0)),
+            insert(Some(2), sized(10.0, 10.0)),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    let sizes: Vec<_> = rects[1..3].iter().map(|rect| (rect.2, rect.3)).collect();
+    assert_eq!(sizes, [(10.0, 20.0); 2]);
+    assert_eq!((rects[3].0, rects[3].1, rects[4].0, rects[4].1), (0.0, 0.0, 0.0, 10.0));
+}
+
+/// The tracks of an axis whose list is `subgrid` in a box that is no subgrid (no grid around it) are `auto` whatever
+/// `grid-auto-rows` says, and as large as their items' minimum contributions, not their content, when nothing stretches
+/// them (Edge 159, probed on 600 cases; WPT css-grid `row-auto-placed-subgrid-standalone-columns-001`): a row around an
+/// item 10 high is 10 high, and 0 with `min-height: 0`, where one of no list is 10.
+#[test]
+fn the_tracks_of_a_lone_subgrid_list_are_their_items_minimums() {
+    use crate::retained::grid_part;
+    let row = |list: &str, auto: &str, minimum: Length, height: Option<f64>| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut parts = vec![(grid_part::AUTO_ROWS, auto)];
+        if !list.is_empty() {
+            parts.insert(0, (grid_part::TEMPLATE_ROWS, list));
+        }
+        let mut grid = grid_container(&mut text, 100.0, (0.0, 0.0), &parts);
+        grid.layout.height = length(height);
+        grid.layout.align_content = flex::AlignContent::Stretch;
+        let mut item = sized(0.0, 0.0);
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.display = Display::Block;
+        item.layout.min_height = minimum;
+        let ids =
+            apply(&mut document, &[insert(None, grid), insert(Some(0), item), insert(Some(1), sized(10.0, 10.0))], &text);
+        rects_of(&document, &ids)[0].3
+    };
+    for (minimum, high) in [(Length::Auto, 10.0), (Length::Points(0.0), 0.0), (Length::Points(4.0), 4.0)] {
+        assert_eq!(row("subgrid", "auto", minimum, None), high, "{minimum:?}");
+        assert_eq!(row("subgrid [a]", "30px", minimum, None), high, "{minimum:?}");
+        assert_eq!(row("subgrid", "30px", minimum, Some(50.0)), 50.0, "{minimum:?}");
+        assert_eq!(row("", "auto", minimum, None), 10.0, "{minimum:?}");
+    }
+    assert_eq!(row("", "30px", Length::Auto, None), 30.0);
 }
 
 /// A vertical-rl subgrid in both axes of a horizontal grid lies across it (CSS Grid 2 §9; Edge 158, WPT css-grid
@@ -26409,6 +26539,61 @@ fn an_empty_editing_host_is_a_line_high() {
         assert_eq!(height(display, bit, None, Some(Position::Absolute)), 21.0, "{display:?}");
         assert_eq!(height(display, bit, None, Some(Position::Static)), 8.0, "{display:?}");
         assert_eq!(height(display, 0, None, None), 3.0, "{display:?}");
+    }
+}
+
+/// The margin above an empty editing host, whose line the compiler marks (`margin_trim::LINE_IF_EMPTY` on its text), stays
+/// pending below it, as through an empty box, though it takes its line's height; so through a block with nothing else in
+/// it. One of a height of its own ends it, and one of no height is an empty box (Edge 159, probed on 172 cases).
+#[test]
+fn margins_pass_an_empty_editing_host() {
+    use crate::flex::margin_trim;
+    let line = margin_trim::LINE_IF_EMPTY;
+    // The host's height, and how far below it the next box is, after a box with a bottom margin of 16.
+    let gap = |bit: u8, height: Length, minimum: f64, wrapped: bool, margin: f64| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let block = |height: Length, top: f64, bottom: f64| {
+            let mut block = sized(100.0, 0.0);
+            block.layout.display = Display::Block;
+            block.layout.height = height;
+            block.layout.margin.top = Length::Points(top);
+            block.layout.margin.bottom = Length::Points(bottom);
+            block
+        };
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "\u{200B}"));
+        leaf.layout.margin_trim = bit;
+        let mut host = block(height, 0.0, 0.0);
+        host.layout.min_height = Length::Points(minimum);
+        let mut operations =
+            vec![insert(None, formatting_context()), insert(Some(0), block(Length::Points(10.0), 0.0, 16.0))];
+        let mut parent = 0;
+        if wrapped {
+            operations.push(insert(Some(0), block(Length::Auto, 0.0, 0.0)));
+            parent = 2;
+        }
+        let at = operations.len();
+        operations.extend([
+            insert(Some(parent), host),
+            insert(Some(at as _), leaf),
+            insert(Some(0), block(Length::Points(10.0), margin, 0.0)),
+        ]);
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let (host, next) = (rects[at], rects[at + 2]);
+        assert_eq!(host.1, 26.0);
+        (host.3, next.1 - host.1 - host.3)
+    };
+    let auto = Length::Auto;
+    let high = gap(0, auto, 0.0, false, 0.0).0;
+    assert!(high > 0.0);
+    for wrapped in [false, true] {
+        assert_eq!(gap(0, auto, 0.0, wrapped, 0.0), (high, 0.0));
+        assert_eq!(gap(line, auto, 0.0, wrapped, 0.0), (high, 16.0));
+        assert_eq!(gap(line, auto, 0.0, wrapped, 16.0), (high, 16.0));
+        assert_eq!(gap(line, auto, high + 5.0, wrapped, 0.0), (high + 5.0, 0.0));
+        assert_eq!(gap(line, Length::Points(15.0), 0.0, wrapped, 0.0), (15.0, 0.0));
+        assert_eq!(gap(line, Length::Points(0.0), 0.0, wrapped, 16.0), (0.0, 0.0));
     }
 }
 
