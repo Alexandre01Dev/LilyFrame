@@ -3872,7 +3872,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (Length::Auto, Length::Auto) => Some(0.0),
             _ => None,
         };
-        match (used(style.inset.left, style.inset.right), used(style.inset.top, style.inset.bottom)) {
+        // (In the frame's terms, as the records are: across the page in vertical columns.)
+        let inset = self.style(node).inset;
+        match (used(inset.left, inset.right), used(inset.top, inset.bottom)) {
             (Some(x), Some(y)) => (x, y),
             _ => (0.0, 0.0),
         }
@@ -3981,7 +3983,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         for (bit, last) in [(multicol_flags::AVOID_BREAK_BEFORE, false), (multicol_flags::AVOID_BREAK_AFTER, true)] {
             let mut at = *record;
             for _ in 0..MAX_CARRIED_DEPTH {
-                if at.node & VARIANT != 0 || !matches!(self.own_style(at.node).overflow_y(), Overflow::Visible | Overflow::Clip) {
+                if at.node & VARIANT != 0 || !matches!(self.style(at.node).overflow_y(), Overflow::Visible | Overflow::Clip) {
                     break;
                 }
                 let children = &self.ws.record_children[at.children as usize..(at.children + at.child_count) as usize];
@@ -4002,7 +4004,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// A box's block-start border and padding: what its first fragment starts with.
     fn head_of(&self, record: &BoxRecord) -> f64 {
-        (self.own_style(record.node).border.top + record.padding.top).max(0.0)
+        (self.style(record.node).border.top + record.padding.top).max(0.0)
     }
 
     /// Whether a box's block size is its own and not its content's, so that it does not grow when its content moves on
@@ -4013,7 +4015,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// growth reaches all the same (one 220 high there ends 120 into it).
     /// `Some(true)` for a definite height (consumed whole), `Some(false)` for a maximum (`OWN_HEIGHT_MOST`).
     fn holds_height(&self, record: &BoxRecord) -> Option<bool> {
-        let style = self.own_style(record.node);
+        let style = &*self.style(record.node);
         match style.max_height {
             _ if matches!(style.height, Length::Points(_)) => Some(true),
             Length::Points(most) => {
@@ -4029,7 +4031,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// A box's block-end border and padding (step 2c): what its last fragment ends with.
     fn tail_of(&self, record: &BoxRecord) -> f64 {
-        (self.own_style(record.node).border.bottom + record.padding.bottom).max(0.0)
+        (self.style(record.node).border.bottom + record.padding.bottom).max(0.0)
     }
 
     /// What breaks inside `box-decoration-break: clone` boxes cost (CSS Fragmentation 3 §5.4, as Blink 158 lays out
@@ -4854,7 +4856,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         trimmed: false,
                     });
                 }
-                if pass.own_style(laid.node).overflow_y() == Overflow::Clip {
+                if pass.style(laid.node).overflow_y() == Overflow::Clip {
                     let first = boxes[index].first as usize;
                     clip_overflow(&mut items[first..], y - content_top + laid.height);
                 }
@@ -5077,7 +5079,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     continue;
                 }
                 // What its content overflows of a box that clips it in the block direction, no further than its end.
-                if self.own_style(laid.node).overflow_y() == Overflow::Clip {
+                if self.style(laid.node).overflow_y() == Overflow::Clip {
                     let first = boxes[index].first as usize;
                     clip_overflow(&mut items[first..], boxes[index].y - content_top + laid.height);
                 }
@@ -5798,7 +5800,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 if boxes[index].holds_runs && moved {
                     // Its runs' lines are broken again in its first column, as wide as its content box (`ColumnRun`).
                     let laid = self.ws.records[current as usize];
-                    let border = self.own_style(laid.node).border;
+                    let border = self.style(laid.node).border;
                     let horizontal = border.left + border.right + laid.padding.left + laid.padding.right;
                     let vertical = border.top + border.bottom + laid.padding.top + laid.padding.bottom;
                     let laid_box = boxes[index];
@@ -5934,7 +5936,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     continue;
                 }
                 let laid = self.ws.records[boxes[parent].record as usize];
-                let border = self.own_style(laid.node).border;
+                let border = self.style(laid.node).border;
                 (laid.children, rects[parent].y + border.top + laid.padding.top, fragments[0].1)
             };
             let row = row_of(run.first);
@@ -5984,7 +5986,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let laid = self.ws.records[laid_box.record as usize];
         let (dx, dy) = (shift(first), delta - top_of(first));
         // Its first fragment's content box from its own: its border box's move, less its border and padding.
-        let border = self.own_style(laid.node).border;
+        let border = self.style(laid.node).border;
         let frame = [
             layout_unit(laid_box.x + dx) - rect.x,
             layout_unit(laid_box.y + dy) - rect.y,

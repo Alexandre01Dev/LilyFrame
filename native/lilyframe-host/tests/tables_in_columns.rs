@@ -65,3 +65,24 @@ fn a_legend_is_whole_in_columns() {
         ],
     );
 }
+
+/// In vertical columns the edges, heights and offsets of a broken box are those along the columns.
+#[test]
+fn boxes_in_vertical_columns_have_their_edges_along_them() {
+    check(
+        "vertical",
+        "body{margin:0;font:16px/20px Arial} section{writing-mode:vertical-lr;inline-size:200px;block-size:100px;columns:4;column-fill:auto;column-gap:0;margin:0 0 20px} .l{writing-mode:vertical-rl} .r{position:relative;top:-20px} .q{position:relative;left:10px} .t{transform:translateY(20px)} .u{transform:translate(20px,10px)}",
+        &[
+            (r#"<section><div id=a style="block-size:50px"></div><div id=b class=r style="block-size:100px"></div><div id=c style="block-size:50px"></div></section>"#, &[[0.0, 0.0, 50.0, 50.0], [0.0, -20.0, 100.0, 100.0], [50.0, 50.0, 50.0, 50.0]]),
+            (r#"<section><div id=a style="block-size:50px"></div><div id=b><div id=c class=r style="block-size:100px"></div></div><div id=d style="block-size:50px"></div></section>"#, &[[0.0, 0.0, 50.0, 50.0], [0.0, 0.0, 100.0, 100.0], [0.0, -20.0, 100.0, 100.0], [50.0, 50.0, 50.0, 50.0]]),
+            (r#"<section><div id=a style="block-size:50px"></div><div id=b class=q style="block-size:100px"></div><div id=c style="block-size:50px"></div></section>"#, &[[0.0, 0.0, 50.0, 50.0], [10.0, 0.0, 100.0, 100.0], [50.0, 50.0, 50.0, 50.0]]),
+            (r#"<section><div id=a style="block-size:50px"></div><div id=b><div id=c class=q style="block-size:100px"></div></div><div id=d style="block-size:50px"></div></section>"#, &[[0.0, 0.0, 50.0, 50.0], [0.0, 0.0, 100.0, 100.0], [10.0, 0.0, 100.0, 100.0], [50.0, 50.0, 50.0, 50.0]]),
+            (r#"<section><div id=a style="block-size:50px"></div><div id=b class=t><div id=c class=r style="block-size:100px"></div><div id=d class=r style="block-size:60px"></div></div></section>"#, &[[0.0, 0.0, 50.0, 50.0], [0.0, 20.0, 100.0, 150.0], [0.0, 0.0, 100.0, 100.0], [0.0, 50.0, 100.0, 100.0]]),
+            (r#"<section class=l><div id=a style="block-size:50px"></div><div id=b class=r style="block-size:100px"></div><div id=c style="block-size:50px"></div></section>"#, &[[50.0, 0.0, 50.0, 50.0], [0.0, -20.0, 100.0, 100.0], [0.0, 50.0, 50.0, 50.0]]),
+            (r#"<section class=l><div id=a style="block-size:50px"></div><div id=b class=q style="block-size:100px"></div><div id=c style="block-size:50px"></div></section>"#, &[[50.0, 0.0, 50.0, 50.0], [10.0, 0.0, 100.0, 100.0], [0.0, 50.0, 50.0, 50.0]]),
+            (r#"<section class=l><div id=a style="block-size:50px"></div><div id=b><div id=c class=q style="block-size:100px"></div></div><div id=d style="block-size:50px"></div></section>"#, &[[50.0, 0.0, 50.0, 50.0], [0.0, 0.0, 100.0, 100.0], [10.0, 0.0, 100.0, 100.0], [0.0, 50.0, 50.0, 50.0]]),
+            (r#"<section class=l><div id=a style="block-size:50px"></div><div id=b class=t><div id=c class=r style="block-size:100px"></div><div id=d class=r style="block-size:60px"></div></div></section>"#, &[[50.0, 0.0, 50.0, 50.0], [0.0, 20.0, 100.0, 150.0], [0.0, 0.0, 100.0, 100.0], [0.0, 50.0, 100.0, 100.0]]),
+            (r#"<section class=l><div id=a style="block-size:50px"></div><div id=b style="border:solid;border-width:5px 7px 9px 11px;padding:1px 2px 3px 4px"><div id=c style="block-size:30px"></div><div id=d style="block-size:60px;break-inside:avoid"></div></div><div id=e style="block-size:20px"></div></section>"#, &[[50.0, 0.0, 50.0, 50.0], [0.0, 0.0, 100.0, 100.0], [11.0, 6.0, 30.0, 32.0], [40.0, 56.0, 60.0, 32.0], [5.0, 50.0, 20.0, 50.0]]),
+        ],
+    );
+}
