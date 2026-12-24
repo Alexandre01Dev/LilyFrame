@@ -587,6 +587,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         let (property, value) = arg.split_once('\n')?;
         return Some(lilyframe_compiler::cascade::refused_declaration(property, value).to_string());
     }
+    // (What the element that asks says of its page, before the name it asks for: `says origin\n/a.js`.)
+    if op.starts_with("script.") || op.starts_with("image.") {
+        let (says, name) = said_by(arg);
+        if says.is_some() {
+            return lilyframe_compiler::site::saying(says, || host_op(op, name));
+        }
+    }
     let (data, view, scripts) = HOST.with(|h| h.borrow().clone())?;
     // SAFETY: the pointers are set only for the duration of a call made by `Scripts` with an exclusive borrow of the
     // view, which uses the view and itself for nothing else meanwhile.
@@ -996,7 +1003,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         // An iframe's document of the page's own origin, for the page's scripts, which reach it (`View::frame_document`: the
         // one its frame shows, asked for once): `{e: its element, url: its address, src: as written, name, policy: its
-        // referrerpolicy, metas: the page's <meta name=referrer>s}`. "1" then its text; "0" for one that is not theirs to
+        // referrerpolicy}`. "1" then its text; "0" for one that is not theirs to
         // reach (refused, sent on to another site); nothing for one to be asked for as any other file: no page from the web,
         // or an iframe loaded again (`script.load`).
         "frame.document" => {
@@ -1011,11 +1018,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 return Some("0".into());
             }
             let node = asked.get("e").and_then(Json::int).and_then(|id| data.element_node.get(&(id as i32)).copied());
-            use lilyframe_compiler::node::{meta_referrer_policy, referrer_policy};
-            let policy = match referrer_policy(text("policy").unwrap_or("")) {
-                0 => asked.get("metas").into_iter().flat_map(Json::array).filter_map(Json::str).map(meta_referrer_policy).rfind(|&p| p != 0).unwrap_or(0),
-                own => own,
-            };
+            // (Its `referrerpolicy`, else what the page says now: `page.policy`.)
+            let policy = lilyframe_compiler::node::meta_referrer_policy(text("policy").unwrap_or(""));
             let loaded = view.frame_document(node, &address, text("src")?.trim(), text("name").unwrap_or(""), policy)?;
             let file = loaded.ok().filter(|l| crate::frames::origin_of(&l.frame.url) == origin).map(|l| l.file);
             Some(match file.and_then(|file| lilyframe_compiler::held::read(&file).ok()) {
@@ -1047,13 +1051,28 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 if data.sources.contains_key(src) {
                     continue;
                 }
+                let (says, src) = said_by(src);
                 let (module, src) = crate::electron::module_of(src);
                 if let Some(address) = file_asked(src, module) {
-                    crate::electron::scheme_file_ahead(&address);
+                    lilyframe_compiler::site::saying(says, || crate::electron::scheme_file_ahead(&address));
                     sent += 1;
                 }
             }
             Some(sent.to_string())
+        }
+        // The page's `<meta name=referrer>`, as it is read or as a script changes it: what goes with all it asks for from now
+        // on ('' as it is read from its start: its answer's word).
+        "page.policy" => {
+            if page {
+                crate::electron::set_page_policy(lilyframe_compiler::node::referrer_policy(arg));
+            }
+            None
+        }
+        // The policy a request of the page goes by over the bridge's own network (`electron::policy_said`): `arg`, its own, else the
+        // page's as it is now, else its answer's. A worker's is its page's.
+        "page.says" => {
+            let own = Some(lilyframe_compiler::node::referrer_policy(arg)).filter(|&own| own != 0);
+            Some(crate::electron::policy_said(own).to_owned())
         }
         "page.reads" => {
             data.reads = arg == "1";
@@ -1070,12 +1089,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 .array()
                 .iter()
                 .map(|src| {
-                    let address = Json::str(src)
+                    let (says, src) = Json::str(src).map_or((None, None), |src| (said_by(src).0, Some(said_by(src).1)));
+                    let address = src
                         .filter(|s| CALLER.with(|c| c.get()) != REALM_WORKER && !data.sources.contains_key(*s))
                         .map(crate::electron::module_of)
                         .and_then(|(module, src)| file_asked(src, module));
                     let coming = address.is_some_and(|a| {
-                        crate::electron::scheme_file_ahead(&a);
+                        lilyframe_compiler::site::saying(says, || crate::electron::scheme_file_ahead(&a));
                         !crate::electron::picture_come(&a) || view.page.live().is_some_and(|l| l.awaits_sheet(Some(&a)))
                     });
                     if coming { "1" } else { "0" }
@@ -1518,7 +1538,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                         !web && !matches!(scheme.as_str(), "mailto" | "about" | "blob" | "data" | "javascript")
                     };
                 if known {
-                    let goes = crate::electron::navigate(arg);
+                    let goes = lilyframe_compiler::site::saying(own_policy(&request), || crate::electron::navigate(arg));
                     if goes.is_none() {
                         eprintln!("navigate: {url}: the main process did not answer");
                     }
@@ -1565,7 +1585,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                         return Some(crate::files::fetch_path(&path));
                     }
                 }
-                let answer = crate::electron::protocol_fetch(arg).unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+                let answer = lilyframe_compiler::site::saying(own_policy(&request), || crate::electron::protocol_fetch(arg)).unwrap_or_else(|| "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
                 if !is_opaque(&answer) {
                     return Some(answer);
                 }
@@ -1627,7 +1647,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             // (`raw`, a bridge that takes a body as bytes: its fetch and its XMLHttpRequest.)
             let raw = request.get("raw").and_then(Json::boolean) == Some(true);
-            let mut later = if raw { crate::electron::protocol_fetch_raw_later(arg)? } else { crate::electron::protocol_fetch_later(arg)? };
+            let ask = if raw { crate::electron::protocol_fetch_raw_later } else { crate::electron::protocol_fetch_later };
+            let mut later = lilyframe_compiler::site::saying(own_policy(&request), || ask(arg))?;
             if crate::images::trace_images() && request.get("destination").and_then(Json::str) == Some("image") {
                 crate::images::trace_image!("asked", url, "{url}: an image of another origin asked of the network");
                 later.traced = Some(url.to_owned());
@@ -1940,6 +1961,22 @@ fn picture_mode(request: &Json) -> &'static str {
         (false, _) => "no-cors",
         (true, false) => "cors",
         (true, true) => "cors+",
+    }
+}
+
+/// What an element says of its page to what it asks for (its `referrerpolicy`, `site::saying`), and the name it asks by:
+/// `says <policy>` in a line before it, when it says anything.
+fn said_by(name: &str) -> (Option<u8>, &str) {
+    let said = name.strip_prefix("says ").and_then(|rest| rest.split_once('\n'));
+    said.map_or((None, name), |(policy, name)| (Some(lilyframe_compiler::node::referrer_policy(policy)).filter(|&p| p != 0), name))
+}
+
+/// What a script's request or a link's says of its page (`policy`, `site::saying`): one of the policies, or '' for a request
+/// made before its page said any. None when the page says it.
+fn own_policy(request: &Json) -> Option<u8> {
+    match request.get("policy").and_then(Json::str)? {
+        "" => Some(lilyframe_compiler::node::ANSWERS_POLICY),
+        policy => Some(lilyframe_compiler::node::referrer_policy(policy)).filter(|&p| p != 0),
     }
 }
 
@@ -3884,6 +3921,31 @@ fn kept_at_its_origin(url: &str, file: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A script's request says one of the policies, or that its page said none yet when it was made.
+    #[test]
+    fn a_requests_own_policy_is_its_own_the_answers_or_none() {
+        use lilyframe_compiler::node::{ANSWERS_POLICY, referrer_policy};
+        let own = |request: &str| own_policy(&json::parse(request).unwrap());
+        assert_eq!(own(r#"{"policy":"unsafe-url"}"#), Some(referrer_policy("unsafe-url")));
+        assert_eq!(own(r#"{"policy":""}"#), Some(ANSWERS_POLICY));
+        for none in [r#"{"policy":"nonsense"}"#, r#"{"policy":3}"#, "{}"] {
+            assert_eq!(own(none), None, "{none}");
+        }
+    }
+
+    /// What an element says of its page goes before the name it asks by, and is no part of it.
+    #[test]
+    fn an_elements_word_is_told_from_the_name_it_asks_by() {
+        use lilyframe_compiler::node::referrer_policy;
+        assert_eq!(said_by("says origin\nmodule\n/a.js"), (Some(referrer_policy("origin")), "module\n/a.js"));
+        assert_eq!(said_by("says nonsense\n/a.js"), (None, "/a.js"));
+        for name in ["/a.js", "module\n/a.js", "https://a.test/says origin", "says origin", ""] {
+            assert_eq!(said_by(name), (None, name));
+        }
+    }
+
     /// An image's bytes are read from the file the main process keeps only when that file stands for its own origin's
     /// address (a redirect to another origin is kept at that origin's place, outside the page's site).
     #[test]

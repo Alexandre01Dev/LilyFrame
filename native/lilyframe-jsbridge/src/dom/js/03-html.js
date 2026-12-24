@@ -1886,20 +1886,21 @@
   // once (imageRecordAt then asks it).
   // One the host fetches for the page to be built with is that very request (`image.coming`, as an image of the page's own
   // origin): made here too, each was downloaded twice. The script has its size, whether CORS let it through, and no more.
-  function otherOriginImageLater(href, raw, crossOrigin, done) {
+  // `says`: what the img says of its page (`referrerpolicy`, saysOf), before the name the host is asked by.
+  function otherOriginImageLater(href, raw, crossOrigin, done, says = '') {
     if (!/^https?:/i.test(href) || imageResources.has(imageName(href, crossOrigin))) return false;
     if ((originOfAddress(href) ?? ownOrigin()) === ownOrigin()) return false;
-    const asked = askedImage(href, crossOrigin), coming = hostCall('image.coming', asked);
+    const asked = askedImage(href, crossOrigin), coming = hostCall('image.coming', says + asked);
     if (coming === '1' || coming === '0') {
       const take = () => done(imageResources.get(imageName(href, crossOrigin)) ?? hostImage(href, crossOrigin) ?? null);
-      const came = () => (imageComing(href, crossOrigin) ? imageLater(asked, came) : take());
+      const came = () => (imageComing(href, crossOrigin, says) ? imageLater(asked, came) : take());
       if (coming === '1') imageLater(asked, came);
       else queueTask(take);
       return true;
     }
     // (`keep`: the host keeps the image's bytes, drawn by the address as written, and tells its size, `kept`: they never
     // come through the realm. One CORS let through that it does not keep comes as bytes; any other is broken.)
-    const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin), raw: true, keep: raw };
+    const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin), ...(says === '' ? {} : { policy: says.slice(5, -1) }), raw: true, keep: raw };
     return hostRequestLater(request, (r, body, kept) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r, body), kept))) > 0;
   }
   // otherOriginImage's record of the host's answer (imageFetch's). `kept`: the size of the image it kept, [w, h], and 1
@@ -2265,8 +2266,8 @@
     // session: the page's Referer, its cookies, its webRequest listeners), the bridge's own (`net`, which carries none
     // of them) only when the host does not answer it. (Before, a granted `net` took them first: a server checking the
     // Referer refused the pictures of Claude's page.) One known already is the one had, however it came.
-    const crossOrigin = N.getAttr(id, 'crossorigin');
-    if (href !== '' && otherOriginImageLater(href, raw, crossOrigin, settle)) return;
+    const crossOrigin = N.getAttr(id, 'crossorigin'), says = saysOf(id, true);
+    if (href !== '' && otherOriginImageLater(href, raw, crossOrigin, settle, says)) return;
     if (href !== '' && doc === N.main() && !imageResources.has(imageName(href, crossOrigin)) && netRoute(href)) {
       fetchRemoteImage(raw, href).then((rec) => {
         queueTask(() => settle(rec ? rememberImage(rec) : null));
@@ -2277,7 +2278,7 @@
     }
     const request = () => {
       if (imageRequests.get(id) !== n) return;
-      if (href !== '' && imageComing(href, crossOrigin)) return imageLater(askedImage(href, crossOrigin), request);
+      if (href !== '' && imageComing(href, crossOrigin, says)) return imageLater(askedImage(href, crossOrigin), request);
       settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, crossOrigin));
     };
     queueTask(request);
@@ -2285,8 +2286,8 @@
   // Whether an image of the web is still to come: the host asks for it (an Electron app's main process, for a page from
   // the web) and answers at once, "1" while it has no answer. Asked for without it, its size kept the whole page
   // waiting for it.
-  function imageComing(href, crossOrigin) {
-    return /^https?:/i.test(href) && !imageResources.has(imageName(href, crossOrigin)) && hostCall('image.coming', askedImage(href, crossOrigin)) === '1';
+  function imageComing(href, crossOrigin, says = '') {
+    return /^https?:/i.test(href) && !imageResources.has(imageName(href, crossOrigin)) && hostCall('image.coming', says + askedImage(href, crossOrigin)) === '1';
   }
   // The requests of images still to come, by the address the host was asked for: made again once it says that the picture
   // came (`__lily_pictures_come`), or all together a little later, less often while none has come.

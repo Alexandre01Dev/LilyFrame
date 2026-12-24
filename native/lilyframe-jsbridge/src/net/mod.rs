@@ -792,6 +792,7 @@ fn start_fetch(net: &Net, policy: Policy, web: Option<String>, head: &str, body:
     };
     let secure_page = j.get("secure").and_then(Json::bool) == Some(true);
     let upload = j.get("upload").and_then(Json::bool) == Some(true);
+    let web = web.map(|page| cors::Crossing::new(page, str_field(&j, "from"), str_field(&j, "policy")));
     policy.check(&url, secure_page)?;
     let running = Running::new(&net.shared, &policy)?;
     let id = net.id();
@@ -879,7 +880,7 @@ fn check_remote(policy: &Policy, url: &Url, remote: Option<std::net::IpAddr>) ->
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, policy: &Policy, web: Option<String>, mut req: Request, redirect: &str, secure_page: bool, upload: bool) {
+fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, policy: &Policy, web: Option<cors::Crossing>, mut req: Request, redirect: &str, secure_page: bool, upload: bool) {
     // Once cancelled (by the page, the world, or a timeout the watchdog reported), nothing more is said nor done.
     let origin = Arc::new(Mutex::new(req.url.origin()));
     {
@@ -901,7 +902,7 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
     let refused_hop = || NetError::new(Kind::Network, "NetworkError: a redirection to an address the 'net' capability does not reach".to_string());
     // (CORS's refusal: what the page is told says nothing of the answer, the console says why.)
     let forbidden = |why: String| emit("error", format!(",\"message\":\"NetworkError: refused by CORS\",\"timeout\":false,\"console\":{}", quote(&why)), Payload::None);
-    let mut crossing = web.map(cors::Crossing::new);
+    let mut crossing = web;
     let mut redirected = false;
     for hop in 0..=MAX_REDIRECTS {
         if hop > 0
@@ -999,6 +1000,9 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
             req.url = next;
             *origin.lock().unwrap() = req.url.origin();
             redirected = true;
+            if let Some(c) = &mut crossing {
+                c.sent_on(&head);
+            }
             continue;
         }
         let mut fields = format!(

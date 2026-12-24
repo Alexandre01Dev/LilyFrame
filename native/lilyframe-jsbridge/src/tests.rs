@@ -30,6 +30,8 @@ mod media_elements;
 
 /// An `<img>` of another origin, asked for by the host once (dom/js/03-html.js).
 mod foreign_images;
+/// What a page's requests say of it, by its `<meta name=referrer>` and its elements' `referrerpolicy`.
+mod referrer_policies;
 
 /// Full screen (dom/js/0898-fullscreen.js).
 mod fullscreen;
@@ -243,6 +245,8 @@ impl HostState {
 /// The name a script of `web_scripts` is asked by: as said, or without the word before a module's or a worker's (`module`, `own`) where the test
 /// names it by its address alone.
 fn web_name(state: &HostState, arg: &str) -> String {
+    // (What its element says of the page, before its name: `referrer_policies`.)
+    let arg = arg.strip_prefix("says ").and_then(|said| said.split_once('\n')).map_or(arg, |said| said.1);
     if state.web_scripts.contains_key(arg) { arg } else { arg.trim_start_matches("module+\n").trim_start_matches("module\n").trim_start_matches("own\n") }.to_owned()
 }
 

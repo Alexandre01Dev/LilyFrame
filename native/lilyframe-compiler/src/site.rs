@@ -625,6 +625,46 @@ pub fn asks_ahead() -> bool {
     SCHEME_AHEAD.get().is_some()
 }
 
+thread_local! {
+    /// What the request this thread makes says for itself (`saying`).
+    static SAYS: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `ask`, what it asks the authority for saying of its page what `policy` lets it (`node::REFERRER_POLICIES`, from 1, or
+/// `node::ANSWERS_POLICY`): an element's own word, or its page's where the element is. None: as the page says once it is asked.
+/// (Beside the names, which are the same whatever a request says: one that is asked for twice has its first asker's word, as
+/// Chromium's.)
+pub fn saying<R>(policy: Option<u8>, ask: impl FnOnce() -> R) -> R {
+    struct Restore(Option<u8>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SAYS.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(SAYS.with(|s| s.replace(policy)));
+    ask()
+}
+
+/// What the request this thread makes says for itself (`saying`).
+pub fn said() -> Option<u8> {
+    SAYS.with(std::cell::Cell::get)
+}
+
+/// Who is told what a page says of itself to all it asks for (`page_says`).
+static PAGE_SAYS: std::sync::OnceLock<fn(u8)> = std::sync::OnceLock::new();
+
+/// Installs who is told of a page's `<meta name=referrer>` as it is read; a second one is ignored.
+pub fn set_page_says(says: fn(u8)) {
+    let _ = PAGE_SAYS.set(says);
+}
+
+/// The page being read says `policy` of itself (`node::REFERRER_POLICIES`, from 1) with all it asks for from now on.
+pub(crate) fn page_says(policy: u8) {
+    if let Some(says) = PAGE_SAYS.get() {
+        says(policy);
+    }
+}
+
 /// Asks the authority now for the file `href` names, when `resolve` would ask it (an address of an application's
 /// scheme, a page from the web's), its answer taken when `resolve` asks: the page's files it will read one after the
 /// other (its @font-face fonts) fetched at the same time, as a browser fetches them. Before, each waited for the one

@@ -834,6 +834,63 @@ Not done: the page of an iframe that is gone leaves a `no-store` picture with th
 address with a user's name, an IPv6 host or a host to be written in Punycode is one name only when it is written the same
 way each time.
 
+### How much of its address a page says
+
+A page may ask that its address, or all of it but its site, is not told to those it asks things of: `<meta name=referrer>`,
+its answer's `Referrer-Policy`, `referrerpolicy` on an element, `rel=noreferrer` on a link, the options of a `fetch`. Only the
+answer's header was heard for everything; the meta and the attribute were heard for iframes alone. A page that asked for no
+`Referer` had one sent with its pictures, its scripts, its style sheets and its links.
+
+A request goes by the first of these that names a policy: what the element, the link or the script says; the page's last meta as
+it stood when the request was made; its answer. A word that names no policy counts for nothing. One place judges in the main
+process, which sends what a page asks for (`policyFor` and `referrerFor`). A script's `fetch` or `XMLHttpRequest` of another
+origin, without cookies, goes over the bridge's own network, which follows its redirects itself: it has the same rule
+(`net/cors.rs`), and one list of 34 lines tests both (`rule.txt`). A navigation is judged in `_navigate`, which every one goes through: a browser that
+stops a page's navigation to load the address itself says who asked, and not by what policy, so a judgement made earlier would
+have been right in our tests and absent from the browser.
+
+The cases are 150 pages, each with two servers of its own on this machine, the page's and another site's. For each: every
+request with its `Referer` and its `Origin`, and the `document.referrer` of the page a link leads to. Chromium 152 (headless)
+gave the same answers in two runs, kept in `test/fixtures/referrer-policies/chromium.txt`; the test
+(`referrer-policies.test.cjs`) compares every line in a real window, the navigations twice: left to the engine, and taken by the
+app as a browser takes them.
+
+Lines as Chromium's, in the real FrogLight (a hidden window, V8, 24 December 2026, a Mac of 8 cores and 16 GB, one run each):
+
+| | First run, 138 pages | Now, 150 pages |
+|---|---|---|
+| What the page asks for, its navigations left to the engine | 68 of 117 | 112 of 129 |
+| Where its links and forms lead, taken by the app | 47 of 59 | 57 of 59 |
+
+The first run found a fault that every narrower test had missed, since each looked at the main process's network alone: a
+`fetch` or an `XMLHttpRequest` of another origin that goes over the bridge's own network always said the page's origin, to a
+page of `no-referrer` too. The policy goes with the request now, and the two networks are tested with the same list. The
+second run found that an `import()` in a script with a `referrerpolicy` went by the page's policy; it goes by the script's.
+
+What Chromium does that is easily missed:
+
+- The last meta put in the page wins, over the header too, even when it says more. It holds from where it stands: what is
+  asked for before it goes by the header. Emptied, renamed or taken out, it still holds.
+- `content` with spaces around it, or a list, is no policy; the old words (`never`, `always`, `default`,
+  `origin-when-crossorigin`) are, in a meta and on `<img>` and `<iframe>`, not on a link or a script.
+- What a module imports goes by its script's policy, not by its page's.
+- A redirect's own `Referrer-Policy` holds for the request it sends on, whether it says more or less; `document.referrer`
+  never says more than the navigation was asked with. A request that said nothing goes on saying nothing.
+- A navigation that posts says `Origin: null` when it has no `Referer`, and from the first redirect to another origin on. The
+  redirect's policy changes its `Referer`, not its `Origin`.
+
+Where we differ, on purpose or not yet done (`here.txt` holds the lines):
+
+- `rel=noreferrer` on a form is heard, as the HTML Standard asks. Chromium 152 does not hear it (7 cases, two runs).
+- A picture of an inline `<style>` follows the page's policy; Chromium says the page's origin even when the page asks for nobody.
+- What a style sheet, a module or a worker asks for says the page's address by the page's policy, not the sheet's, the module's
+  or the worker's by that file's own answer. A font of a sheet of another site is so told the page's origin, where Chromium tells
+  it the sheet's: more than it should know, and still to be mended.
+- A lazy picture goes by the policy the page has when it is asked for, not when its `<img>` was read.
+- `<link rel=preload as=image>` asks for nothing yet.
+- A form goes by the browser's preload; the engine alone does not send it yet.
+- An address of `https` that asks one of `http` for something is tested on the function alone: these servers have no TLS.
+
 ### How soon a lazy picture shows in a page scrolled fast
 
 At 24,000 px a second the 1250 px a lazy picture is asked for at are gone by in 52 ms: with an answer in 40 ms, a frame
