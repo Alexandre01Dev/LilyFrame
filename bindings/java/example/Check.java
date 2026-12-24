@@ -308,7 +308,9 @@ public final class Check {
 
     private static boolean frog() {
         String told = System.getenv("LILYFRAME_FROG");
-        return told != null || Arrays.stream(System.getenv("PATH").split(File.pathSeparator)).anyMatch(folder -> new File(folder, "frog").isFile());
+        // (An empty one says that there is none.)
+        if (told != null) return !told.isEmpty();
+        return Arrays.stream(System.getenv("PATH").split(File.pathSeparator)).anyMatch(folder -> new File(folder, "frog").isFile());
     }
 
     private static void froglet(Path pages) throws Exception {

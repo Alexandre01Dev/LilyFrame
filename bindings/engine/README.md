@@ -26,13 +26,21 @@ static void use(void *game, const char *name, const char *arguments, uint32_t le
     game_use_item(game, arguments);
 }
 
+/* And its `extern "app" fun price(item: String): Int;`, which it asks for as it draws: the answer is JSON too. */
+static void price(void *game, const char *name, const char *arguments, uint32_t length, lfe_reply *reply) {
+    char coins[16];
+    snprintf(coins, sizeof coins, "%d", game_price_of(game, arguments));
+    LFE(reply_json(reply, coins, (uint32_t)strlen(coins)));
+}
+
 /* page: "/.../ui/hud.fletx", an absolute path. Its .moss styles come with it; a "menu.html" opens too. */
 int hud_open(const char *program_folder, const char *page, GLuint texture, float scale, struct game *game) {
     char why[4096];
     if (!lfe_load(NULL, program_folder, why, sizeof why)) return puts(why), 0;
     lfe_view_options options = {.size = sizeof options, .flags = LFE_VIEW_TRANSPARENT, .width = 292, .height = 300, .scale = scale};
     target.texture = texture;
-    return LFE(view_create(LFE_ABI_VERSION, &options, &hud)) && LFE(view_open(hud, page)) && LFE(view_define(hud, "use", use, game));
+    return LFE(view_create(LFE_ABI_VERSION, &options, &hud)) && LFE(view_open(hud, page))
+        && LFE(view_define(hud, "use", use, game)) && LFE(view_define(hud, "price", price, game));
 }
 
 /* When the game changes: the `store` of the page. */

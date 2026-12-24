@@ -7,7 +7,7 @@ winit, SDL, a game engine or no window at all. The crate `lilyframe-embed` has n
 use lilyframe_embed::{Page, Picture, ViewOptions, record};
 
 record! {
-    struct Item { name: String, count: i64 }
+    struct Item { name: String, count: i64, rank: String }
 }
 
 fn main() -> Result<(), lilyframe_embed::Error> {
@@ -17,7 +17,7 @@ fn main() -> Result<(), lilyframe_embed::Error> {
     hud.define("use", |item: String| println!("{item} is used"))?;
     hud.on_change("health", |health: i64| println!("{health}")); // when the page changes it
     hud.set("health", 73)?; // the `store` of the page
-    hud.set("items", vec![Item { name: "Sword".into(), count: 1 }])?;
+    hud.set("items", vec![Item { name: "Sword".into(), count: 1, rank: "epic".into() }])?;
     let _now: i64 = hud.call("heal", 10)?; // its `export fun heal(amount: Int): Int`
     hud.set_style("color.accent", "#2f9e44")?; // a MOSS token
 

@@ -15,7 +15,7 @@ only="${1:-}"
 pages="$(mktemp -d)"
 trap 'rm -rf "$pages"' EXIT
 cp ../examples/{hud.fletx,hud.moss,menu.html,menu.css,menu.js} "$pages"
-[ -n "${LILYFRAME_FROG:-}" ] || command -v frog >/dev/null || export NO_FROG=1
+[ -n "${LILYFRAME_FROG-$(command -v frog)}" ] || export NO_FROG=1
 
 echo "== OpenGL"
 libraries="$(pkg-config --cflags --libs sdl3) -lm" || exit 1

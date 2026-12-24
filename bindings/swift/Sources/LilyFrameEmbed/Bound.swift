@@ -125,23 +125,23 @@ extension LilyFrame {
     public func define<each A: Decodable, R: Encodable>(
         _ name: String, _ function: @escaping @Sendable (repeat each A) throws -> R
     ) throws {
-        try define(name, json: { json in
+        try defineJSON(name) { json in
             var given = try Arguments(json)
             let arguments = (repeat try given.next((each A).self))
             try given.end()
             return try encode(function(repeat each arguments))
-        })
+        }
     }
 
     /// The same without an answer.
     public func define<each A: Decodable>(_ name: String, _ function: @escaping @Sendable (repeat each A) throws -> Void) throws {
-        try define(name, json: { json in
+        try defineJSON(name) { json in
             var given = try Arguments(json)
             let arguments = (repeat try given.next((each A).self))
             try given.end()
             try function(repeat each arguments)
             return "null"
-        })
+        }
     }
 
     /// The same with an answer that comes later: the page goes on until then. (A Froglet function that is not `async` cannot
@@ -172,8 +172,9 @@ extension LilyFrame {
         }
     }
 
-    /// The same with JSON: the arguments, an array, and the answer.
-    public func define(_ name: String, json function: @escaping @Sendable (String) throws -> String) throws {
+    /// The same with JSON: the arguments, an array, and the answer. (A name of its own: Swift passes over the label of a closure
+    /// written after the call, and would take this one for any function from a String to a String.)
+    public func defineJSON(_ name: String, _ function: @escaping @Sendable (String) throws -> String) throws {
         try give(name) { arguments, reply in reply.give(Result { try function(arguments) }) }
     }
 
@@ -202,9 +203,9 @@ extension LilyFrame {
                 Task {
                     let answer: Result<String, Error>
                     do { answer = .success(try await run()) } catch { answer = .failure(error) }
-                    // (It fails for a page that is gone alone.)
                     if let ask {
-                        _ = tell(f, id, ask, answer)
+                        // (Refused when it is too long, and when the page is gone: then nobody waits for it any more.)
+                        do { try LilyFrame.check(tell(f, id, ask, answer), f) } catch { _ = tell(f, id, ask, .failure(error)) }
                     } else if case .failure(let error) = answer {
                         warn("\(name): \(sentence(error))")
                     }

@@ -363,7 +363,8 @@ static void busy_page() {
     for (int round = 0; round < 5; round++) {
         std::atomic<int> ticks{0};
         Page page = Page::from_sources({{"busy.html", busy}}, options);
-        for (int i = 0; i < 200; i++) {
+        // (On a busy machine 200 may pass before the page's thread has called one.)
+        for (int i = 0; i < 200 || (ticks == 0 && i < 20000); i++) {
             auto here = std::make_unique<int>(i);
             page.define("tick", [&ticks, at = here.get()](int) { ticks += *at >= 0; });
             if (i % 8 == 0) std::this_thread::sleep_for(1ms);
