@@ -2532,7 +2532,7 @@ impl Ready {
         let window = unsafe {
             (e.window_set_hidden_hint)(1);
             let window = (e.window_create)(UNSEEN, UNSEEN, c"".as_ptr(), 0);
-            if window < 0 {
+            if !window_made(window) {
                 return Err("the engine could not open a window".into());
             }
             (e.window_make_context_current)(window);
@@ -2610,6 +2610,22 @@ fn set_up_text(e: &Engine) {
             preset(engine::c("edge").as_ptr());
         }
     }
+}
+
+/// Whether the engine's `window_create` made a window: 0 says it could not (the graphics refused one), and is the number
+/// of its own hidden window, which a window's calls are not for (the program ended on a null pointer, 2026-12-23). A
+/// phone's shell makes its own window, and numbers it as it likes.
+fn window_made(window: i32) -> bool {
+    window > 0 || cfg!(any(target_os = "android", target_os = "ios")) && window == 0
+}
+
+#[cfg(test)]
+#[test]
+fn a_window_the_engine_could_not_make_is_none() {
+    assert!(window_made(1));
+    assert!(!window_made(-1));
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    assert!(!window_made(0));
 }
 
 fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> Result<(), String> {
@@ -3487,7 +3503,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     #[cfg(not(windows))]
     crate::hot::keep_numbers("run.window", &[window.into(), 0]);
     js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
-    if window < 0 || (window == 0 && app::window_effect().is_some()) {
+    if !window_made(window) {
         return Err("the engine could not open a window".into());
     }
     unsafe {
