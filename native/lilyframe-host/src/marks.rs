@@ -264,6 +264,12 @@ fn pair(first: char, second: char) -> Option<char> {
     char::from_u32(u32::from(PAIRS[at].2))
 }
 
+/// Whether a character may be the second of a pair: a mark, a vowel sign, or a jamo. (A Cyrillic letter or an ideograph is not: the
+/// pairs are not looked in for it.)
+fn may_follow(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{345}' | '\u{653}'..='\u{655}' | '\u{93C}' | '\u{9BE}'..='\u{DDF}' | '\u{102E}' | '\u{1161}'..='\u{11C2}' | '\u{1B35}' | '\u{3099}' | '\u{309A}')
+}
+
 /// `text` with the letters and marks that `has` the composed character of set as that one.
 pub fn composed(text: &str, has: impl Fn(char) -> bool) -> Cow<'_, str> {
     // (Every mark is past U+02FF, whose UTF-8 starts at 0xCC: most Latin texts are looked at once, a byte at a time.)
@@ -282,7 +288,7 @@ pub fn composed(text: &str, has: impl Fn(char) -> bool) -> Cow<'_, str> {
         }
     };
     for (at, c) in text.char_indices() {
-        let one = if (c as u32) < 0x0300 { None } else { pair(base.1, c).filter(|&one| has(one)) };
+        let one = if may_follow(c) { pair(base.1, c).filter(|&one| has(one)) } else { None };
         if let Some(one) = one {
             (base.1, taken) = (one, taken + 1);
         } else {
@@ -326,6 +332,7 @@ mod tests {
     #[test]
     fn the_pairs_are_in_order() {
         assert!(PAIRS.windows(2).all(|two| (two[0].0, two[0].1) < (two[1].0, two[1].1)));
-        assert!(PAIRS.iter().all(|pair| pair.1 >= 0x0300));
+        assert!(PAIRS.iter().all(|pair| may_follow(char::from_u32(u32::from(pair.1)).unwrap())));
+        assert!(!['a', 'é', 'я', 'α', '국', '国', 'か', '\u{1112}'].into_iter().any(may_follow));
     }
 }
