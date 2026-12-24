@@ -948,6 +948,9 @@ pub(crate) struct Workspace {
     /// Blink, as tall as its lines (`pending_runs`: those of the blocks being laid out, which their records complete).
     run_extents: Vec<multicol::RunExtent>,
     pending_runs: Vec<multicol::RunExtent>,
+    /// The placed cells inside columns whose content is lower than their top for their alignment, in order, each with its
+    /// record with that content at its top (`Pass::at_top`).
+    top_cells: Vec<(u32, u32)>,
     /// The blocks the columns broke between lines (`multicol::ColumnLines`, era-scoped, by their placed record's
     /// children, in their order) and where each line went: what the painter moves their lines with.
     column_lines: Vec<multicol::ColumnLines>,
@@ -1068,6 +1071,7 @@ impl Workspace {
         self.line_boxes.clear();
         self.run_extents.clear();
         self.pending_runs.clear();
+        self.top_cells.clear();
         self.column_lines.clear();
         self.column_shifts.clear();
         self.column_runs.clear();
@@ -1281,6 +1285,7 @@ impl Workspace {
         fit(&mut self.line_sets);
         fit(&mut self.line_boxes);
         fit(&mut self.run_extents);
+        fit(&mut self.top_cells);
         fit(&mut self.column_lines);
         fit(&mut self.column_shifts);
         fit(&mut self.column_runs);
