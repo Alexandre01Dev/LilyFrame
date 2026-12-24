@@ -1353,7 +1353,7 @@ impl View {
             // Its window: size, scale, zoom, scroll, pointer, title.
             bounds, screen_bounds, screen, pixel_ratio, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
             // Its clock, and what goes on on its elements' new nodes.
-            frames, motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
+            frames, motion_epoch, svg_motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
             mut canvases, mut media, videos, retired_videos, page_serial, lazy,
             // Its nodes, for what `adopt` matches.
             page: mut replaced,
@@ -1381,7 +1381,7 @@ impl View {
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
             sticky_for: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
-            animations_started: _, svg_motion_epoch: _, motion_stale: _, motion_core_transformed: _, frame_step: _,
+            animations_started: _, motion_stale: _, motion_core_transformed: _, frame_step: _,
             text_corrected: _, shown_rasters: _, twin_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _,
         } = old;
@@ -1410,7 +1410,8 @@ impl View {
         // have not been told of are the same elements.)
         self.lazy = lazy.of_the_page_again();
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
-        (self.frames, self.motion_epoch) = (frames, motion_epoch);
+        // (Its svgs' animations too: counted from the new page's first frame, they began again.)
+        (self.frames, self.motion_epoch, self.svg_motion_epoch) = (frames, motion_epoch, svg_motion_epoch);
         (self.motion_virtual_clock, self.motion_clock) = (motion_virtual_clock, motion_clock);
         // (The scripts' animations go on in this page's runner at once: their scripts find their elements again.)
         self.animations.carry_scripts(&mut animations);

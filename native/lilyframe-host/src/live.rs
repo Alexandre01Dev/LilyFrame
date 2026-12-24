@@ -4637,6 +4637,23 @@ mod tests {
         assert_eq!(view.pinch_scale(), pinched);
     }
 
+    /// The animations of its svgs go on from where they were, as its own do: they began again at each compilation.
+    #[test]
+    fn a_page_compiled_again_keeps_its_svgs_clock() {
+        let (mut live, mut view, elements) = laid_out("<svg><rect width=9 height=9><animate attributeName=x to=9 dur=1s /></rect></svg>");
+        view.motion_virtual_clock = true;
+        let drawn = |view: &mut crate::view::View| {
+            let bounds = view.bounds;
+            view.frame(&mut crate::test_host::Glyphless, &mut crate::draw::DrawList::new(), bounds, 1.0).unwrap();
+            crate::test_host::SVG_TIME.get()
+        };
+        let first: Vec<f64> = (0..3).map(|_| drawn(&mut view)).collect();
+        assert_eq!(first[0], 0.0);
+        recompile_into(&mut live, &mut view, &elements).unwrap();
+        let step = first[2] - first[1];
+        assert!(step > 0.0 && (drawn(&mut view) - (first[2] + step)).abs() < 1e-6, "{first:?}, a step of {step}");
+    }
+
     /// Without scripts, a page read again from its file has nothing of what the user did of its controls: the view gives it.
     #[test]
     fn a_page_read_again_keeps_its_controls_as_the_user_left_them() {

@@ -47,6 +47,11 @@ impl Host for FakeHost {
 
 pub(crate) struct Glyphless;
 
+thread_local! {
+    /// The time `Glyphless` was last given for the svgs' animations.
+    pub(crate) static SVG_TIME: std::cell::Cell<f64> = const { std::cell::Cell::new(-1.0) };
+}
+
 impl Textures for Glyphless {
     fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
         make();
@@ -55,6 +60,9 @@ impl Textures for Glyphless {
 }
 
 impl Host for Glyphless {
+    fn svg_motion_time(&mut self, time: f64) {
+        SVG_TIME.set(time);
+    }
     fn glyph(&mut self, _: &str, _: f32, _: u32) -> Option<Glyph> {
         None
     }
