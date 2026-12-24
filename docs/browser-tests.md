@@ -417,6 +417,18 @@ for its buttons and a search the width of its cross. Before, every text started 
 Not as Chromium (two of the 88): `text-align` on `::placeholder` itself is not followed; the field's is. A text area's
 `text-indent` is not followed either.
 
+### The words of a button and of a drop-down list
+
+`button_text.rs` (host): 76 controls measured in Chromium 152, each `<input type=submit>` beside a `<button>` of the same
+styles: `text-align`, `text-indent` (a length, a percentage, below zero, `-9999px`), right to left, a label wider than its
+button, on one line or several, `display: flex` and `grid`; then lists. An input's button is now built as a `<button>` is.
+
+Before: `text-indent` was followed in none of them, so a button that hides its words under its picture by
+`text-indent: -9999px` showed both; an input's button centred its words whatever its `text-align`, and past both its edges
+when they were wider than it; a list began its text at its start.
+
+Not as Chromium: `text-indent` of a date's fields and of a file input is not followed.
+
 ### A page that writes its `location`
 
 `window-location.test.cjs`; what a page written `location = …`, `location.href = …`, `assign`, `replace` and a link do,
@@ -483,6 +495,15 @@ event of a press and between them, on a text, a button (disabled too), a label, 
 tree; the pointer moved off and let go elsewhere; what is pressed taken out; a press the page takes. It is so from before
 `pointerdown` to before `pointerup`, a label's control with it. Before, nothing was for a script, only for the style sheets:
 10 of the 22 alike (the steps when nothing is pressed), both engines; now all 22, both engines (three runs).
+
+### The indent of a text directly in a flex or a grid box
+
+`native/lilyframe-host/tests/item_text.rs`: the text of a flex or a grid box is an item of its own, whose first line follows the
+box's `text-indent`. 17 boxes (a length, a percentage, `-9999px`, inline ones as wide as their text, several lines, texts beside
+an element, columns, right to left, `display: contents`) with the size of each box and the ends of each line, as
+`getClientRects()` gives them in Chromium 152. Before: such a text was never indented when it was alone, so a flex link that puts
+its label away by `text-indent: -9999px` showed it. The compiler's `flex_text.rs`, `incremental.rs` and `changing_boxes.rs` check
+the same page compiled in place when the indent comes and goes, by the box's own value, an inherited one, or a width.
 
 ### The time of a page's first scripts
 

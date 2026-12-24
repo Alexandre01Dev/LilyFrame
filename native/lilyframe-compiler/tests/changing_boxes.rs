@@ -97,6 +97,20 @@ fn restructuring_a_button_shown_by_a_width_has_its_content_box_and_list_items_th
     }
 }
 
+/// A label pushed out of its flex link under a width (`text-indent: -9999px`), by the link's own value or its list's.
+#[test]
+fn restructuring_a_text_that_is_an_item_has_its_lines_block_at_the_widths_that_indent_it() {
+    const LINKS: &str = "<!DOCTYPE html><html><head><style>a { display: flex; overflow: hidden }
+      @media (max-width: 600px) { #a { text-indent: -9999px } } @media (min-width: 900px) { ul { text-indent: 20px } }
+    </style></head><body><a id=a href=#>Menu</a><ul><li><a id=b href=#>One</a></li></ul></body></html>";
+    let mut p = compiled(LINKS, 1200.0);
+    p.set_restructures(true);
+    for width in [700.0, 500.0, 1200.0, 500.0, 700.0] {
+        p.resize(width, 800.0);
+        assert_eq!(shape(&p), shape(&compiled(LINKS, width)), "at {width}");
+    }
+}
+
 #[test]
 fn a_hidden_tables_cells_outside_a_row_get_their_anonymous_boxes() {
     // A table turned into cards on a phone (fx-media-queries): rows and cells blocks, its head hidden, the head's cells
