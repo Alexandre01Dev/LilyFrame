@@ -8271,13 +8271,24 @@ impl View {
         }
         let (content, padding) = (self.field_inner(n, true)?, self.field_inner(n, false)?);
         let clip = Rect::new(content.x, padding.y, content.w, padding.h);
-        // Where the run is drawn against where the leaf was laid out: none, and the clip stays where it is.
+        // Where the run is drawn against where the leaf was laid out, its line's place in it by its alignment left out: none,
+        // and the clip stays where it is.
         let Some(laid) = self.settled_box(leaf) else { return Some(clip) };
-        let (dx, dy) = (run.rect.x - laid.x as f32, run.rect.y - laid.y as f32);
-        if dx.abs() <= 0.5 && dy.abs() <= 0.5 {
+        let of = &self.page.nodes[leaf];
+        let along = match of.style.text_align() {
+            lilyframe_compiler::ui::UiTextAlign::Center => 0.5,
+            lilyframe_compiler::ui::UiTextAlign::End => 1.0,
+            _ => 0.0,
+        };
+        // (A page scaled draws its text at another size, and the field with it.)
+        let size = of.text_style.font_size as f32;
+        let scale = if size > 0.0 && (run.font_size - size).abs() > 0.01 { run.font_size / size } else { 1.0 };
+        let (x, y) = (run.rect.x - along * (laid.width as f32 * scale - run.rect.width).max(0.0), run.rect.y);
+        let (from_x, from_y) = (clip.x - laid.x as f32, clip.y - laid.y as f32);
+        if scale == 1.0 && (x + from_x - clip.x).abs() <= 0.5 && (y + from_y - clip.y).abs() <= 0.5 {
             return Some(clip);
         }
-        Some(Rect::new(clip.x + dx, clip.y + dy, clip.w, clip.h))
+        Some(Rect::new(x + from_x * scale, y + from_y * scale, clip.w * scale, clip.h * scale))
     }
 
     pub(crate) fn field_offset_y(&self, leaf: Option<usize>) -> f32 {
