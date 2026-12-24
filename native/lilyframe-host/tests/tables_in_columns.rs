@@ -966,3 +966,43 @@ fn nested_columns_go_on_in_rows_through_flex_and_grid_items() {
         ],
     );
 }
+
+/// Balanced columns are made taller until no break is where one is to be avoided, before a block or a flex line, by what the blocks
+/// cut or pushed on lack; not for a grid's row that starts where a column ends (Edge 159; not compared with Chromium 152).
+#[test]
+fn balanced_columns_are_as_high_as_breaks_to_avoid_need() {
+    check(
+        "balanced-avoiding",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;width:50px} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style=""><b id=b style="height:25px;"></b><b id=c style="height:50px;"></b><b id=d style="height:25px;break-before:avoid"></b><b id=e style="height:50px;"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 50.0, 25.0], [0.0, 25.0, 50.0, 50.0], [0.0, 75.0, 50.0, 25.0], [110.0, 0.0, 50.0, 50.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style=""><b id=b style="height:25px;"></b><b id=c style="height:50px;break-before:avoid"></b><b id=d style="height:25px;break-before:avoid"></b><b id=e style="height:50px;break-before:avoid"></b></div></section>"#,
+                &[[0.0, 0.0, 100.0, 150.0], [0.0, 0.0, 50.0, 25.0], [0.0, 25.0, 50.0, 50.0], [0.0, 75.0, 50.0, 25.0], [0.0, 100.0, 50.0, 50.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style=""><b id=b style="height:60px;"></b><b id=c style="height:20px;"></b><b id=d style="height:20px;break-before:avoid"></b><b id=e style="height:60px;break-before:avoid"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 50.0, 60.0], [110.0, 0.0, 50.0, 20.0], [110.0, 20.0, 50.0, 20.0], [110.0, 40.0, 50.0, 60.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;columns:3"><div id=a style=""><b id=b style="height:25px;"></b><b id=c style="height:50px;"></b><b id=d style="height:25px;break-before:avoid"></b><b id=e style="height:50px;break-before:avoid"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 50.0, 25.0], [73.328, 0.0, 50.0, 50.0], [73.328, 50.0, 50.0, 25.0], [73.328, 0.0, 123.344, 100.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style="display:flex;flex-wrap:wrap;width:50px"><b id=b style="height:25px;"></b><b id=c style="height:50px;"></b><b id=d style="height:25px;break-before:avoid"></b><b id=e style="height:50px;"></b></div></section>"#,
+                &[[0.0, 0.0, 160.0, 100.0], [0.0, 0.0, 50.0, 25.0], [0.0, 25.0, 50.0, 50.0], [0.0, 75.0, 50.0, 25.0], [110.0, 0.0, 50.0, 50.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style="display:flex;flex-wrap:wrap;width:50px"><b id=b style="height:40px;"></b><b id=c style="height:40px;break-before:avoid"></b><b id=d style="height:40px;break-before:avoid"></b><b id=e style="height:40px;"></b></div></section>"#,
+                &[[0.0, 0.0, 160.0, 120.0], [0.0, 0.0, 50.0, 40.0], [0.0, 40.0, 50.0, 40.0], [0.0, 80.0, 50.0, 40.0], [110.0, 0.0, 50.0, 40.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px;"><div id=a style="display:grid"><b id=b style="height:25px;"></b><b id=c style="height:50px;"></b><b id=d style="height:25px;break-before:avoid"></b><b id=e style="height:50px;"></b></div></section>"#,
+                &[[0.0, 0.0, 210.0, 75.0], [0.0, 0.0, 50.0, 25.0], [0.0, 25.0, 50.0, 50.0], [110.0, 0.0, 50.0, 25.0], [110.0, 25.0, 50.0, 50.0]],
+            ),
+        ],
+    );
+}

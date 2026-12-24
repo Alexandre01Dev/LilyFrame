@@ -979,14 +979,16 @@ impl Filling<'_, '_> {
     /// column with the one after it). Before a piece that is no box's block-end border nor own height past its
     /// content, nor in a set of `range` after its first piece, a line only where `orphans` and `widows` keep. None: the
     /// break stays where it is.
-    fn earlier_break(&self, index: usize, start: usize, range: std::ops::Range<usize>) -> Option<usize> {
+    /// `loose`: between two lines `orphans` or `widows` do not allow it between as well, better than one to avoid (Blink's
+    /// `kBreakAppealViolatingOrphansAndWidows`), in a block that starts in the column, which columns are not made taller for (Edge 159, probed).
+    fn earlier_break(&self, index: usize, start: usize, range: std::ops::Range<usize>, loose: bool) -> Option<usize> {
         let (items, base) = (self.items, self.flows.base as usize);
         (start.max(range.start) + 1..index).rev().find(|&at| {
             let item = &items[at];
             !avoids_break_before(items, at)
                 && !item.tail
                 && item.flags & OWN_HEIGHT == 0
-                && (item.group == NONE || item.line == 0 || {
+                && (item.group == NONE || item.line == 0 || loose && item.line as usize <= at - start || {
                     let line = item.line as usize;
                     line.min(at - start) >= usize::from(item.orphans) && (item.lines as usize).saturating_sub(line) >= usize::from(item.widows)
                 })
@@ -1092,14 +1094,18 @@ impl Filling<'_, '_> {
                     && !before
                     && items[index].flags & multicol_flags::BREAK_BEFORE == 0
                     && avoids_break_before(items, index)
-                    && let Some(earlier) = self.earlier_break(index, at.open, range.clone())
+                    // (Not for a grid's row that starts where the column ends, which nothing breaks before: Edge 159, probed.)
+                    && !(self.of_grid(&set) && items[index].top + at.shift >= at.top + height - 1e-9)
                     && self.breaks_first(sets.start, at, before)
                 {
-                    self.back_to(earlier, &mut at, &mut sets, filled);
-                    self.next_column(&mut at, earlier, parallel)?;
-                    self.broke = (!parallel).then_some((earlier, at.column)).or(self.broke);
-                    index = earlier;
-                    continue;
+                    if let Some(earlier) = [false, true].into_iter().find_map(|loose| self.earlier_break(index, at.open, range.clone(), loose)) {
+                        self.back_to(earlier, &mut at, &mut sets, filled);
+                        self.next_column(&mut at, earlier, parallel)?;
+                        self.broke = (!parallel).then_some((earlier, at.column)).or(self.broke);
+                        index = earlier;
+                        continue;
+                    }
+                    self.violating = true;
                 }
                 let (end, pushed) = self.parallel(sets.start, at, parallel, before)?;
                 broke_first |= pushed && index == range.start;
@@ -1243,7 +1249,9 @@ impl Filling<'_, '_> {
                     // A line of a split block may take lines before it along (`orphans`, `widows`): the column starts
                     // there, and they are placed again in it.
                     let mut target = index;
-                    if !forced && !sliced {
+                    if !forced && sliced {
+                        self.short(used - height);
+                    } else if !forced {
                         self.short(used - height);
                         if item.group != NONE {
                             let violates;
@@ -1275,15 +1283,21 @@ impl Filling<'_, '_> {
                     let edges_first = items[target].flags & UNDER_EDGES != 0
                         && target.checked_sub(1).is_some_and(|edges| items[edges].top + at.shift <= at.top + 1e-9);
                     if !forced && target > at.start && !edges_first && if parallel && target == range.start { leads } else { avoids_break_before(items, target) } {
-                        if let Some(earlier) = self.earlier_break(target, at.open, range.clone()) {
+                        let own_line = items[index].group != NONE && items[index].line > 0 && target < index && items[target].group == items[index].group;
+                        let flow_first = parallel && !leads && target > range.start && range.start > at.start;
+                        let looser = |filling: &Self, at: &At| filling.earlier_break(target, at.open, range.clone(), true).filter(|_| !own_line && !flow_first);
+                        if let Some(earlier) = self.earlier_break(target, at.open, range.clone(), false).or_else(|| looser(self, &at)) {
                             target = earlier;
                             self.back_to(target, &mut at, &mut sets, filled);
-                        } else if parallel && !leads && target > range.start && range.start > at.start {
+                        } else if flow_first {
                             // (Before the flow, and so before the whole row it is in: its caller fills that again.)
                             target = range.start;
                             self.back_to(target, &mut at, &mut sets, filled);
-                        } else if items[index].group != NONE && items[index].line > 0 && target < index && items[target].group == items[index].group {
+                        } else if own_line {
                             target = index;
+                            self.violating = true;
+                        } else {
+                            // (None: this one is taken, which columns balanced over it are made taller to have no need of.)
                             self.violating = true;
                         }
                     }
@@ -1316,6 +1330,12 @@ impl Filling<'_, '_> {
                 if over > 0.0 {
                     let cuts = (over / step).ceil().min(f64::from(MAX_SLICED_COLUMNS.saturating_sub(at.column))) as u32;
                     if cuts > 0 {
+                        // What its last column holds of it, the least any of them lacks: not what is left when the columns'
+                        // height is a content's share rounded to 1/64 px, up to that much for each of them.
+                        let rest = over + 1e-9 - f64::from(cuts - 1) * step;
+                        if rest > f64::from(cuts) * crate::text::unit() {
+                            self.short(rest);
+                        }
                         if parallel {
                             // A flow's columns are `height` apart: what follows it in the flow goes down by the costs of
                             // its cuts (its own fragments: `place_pieces`, from its own height).
@@ -1380,6 +1400,8 @@ impl Filling<'_, '_> {
         let first = starts[flows.start] as usize - base;
         let end = index + 1 + set.inner as usize;
         let mut breaks = false;
+        // (What a line or a row that may be cut lacks is what its highest item does: Edge 159, probed.)
+        let mut lack = 0.0f64;
         for flow in flows {
             let start = starts[flow] as usize - base;
             let stop = starts.get(flow + 1).map_or(set.join as usize, |&next| next as usize) - base;
@@ -1406,6 +1428,9 @@ impl Filling<'_, '_> {
                 // (With the block-end border and padding of the `clone` boxes it is in, as `run` breaks it.)
                 let end = at.top + height - item.clone_tail;
                 breaks |= forced || top >= end - 1e-9 || top + item.head > end + 1e-9 && top > at.top + 1e-9;
+                if breaks && !forced {
+                    lack = lack.max(top + item.height - end);
+                }
             } else {
                 // (Edges, and what is kept whole under them does not fit there: `collect_pieces`.)
                 let under = items[start..stop].get(1).filter(|next| next.flags & UNDER_EDGES != 0 && top > at.top + 1e-9);
@@ -1426,7 +1451,15 @@ impl Filling<'_, '_> {
                 breaks = true;
             }
         }
+        if lack > 0.0 {
+            self.short(lack);
+        }
         breaks
+    }
+
+    /// Whether the flows of `set` are a grid's items.
+    fn of_grid(&self, set: &ParallelSet) -> bool {
+        self.flows.rows.get(set.rows as usize).is_some_and(|row| !row.line)
     }
 
     /// The flows of `set` in the row its flow `from` starts in, all of them when its rows are not known.
@@ -9577,7 +9610,9 @@ mod tests {
         assert_eq!(placement[0], (0, MAX_SLICED_COLUMNS));
         assert_eq!(tops.len(), 2);
         assert_eq!(top_of(&tops, MAX_SLICED_COLUMNS), f64::from(MAX_SLICED_COLUMNS) / 64.0);
-        assert!(shortage.is_none());
+        // (It lacks what its last column holds, which balancing makes the columns taller by.)
+        let last = 1e9 - f64::from(MAX_SLICED_COLUMNS) / 64.0;
+        assert!(shortage.is_some_and(|short| (short - last).abs() < 1e-3));
         // A column 0 high cuts nothing.
         let (used, _, _) = fill(&[block], 0.0, &mut placement, None).unwrap();
         assert_eq!(used, 1);
