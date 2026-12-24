@@ -107,6 +107,28 @@ The two are bounds on time: `abi44_spanner_rows_stay_within_bounds` took 24.9 s 
 `an_overlay_bar_at_rest_wakes_its_view_when_it_fades_and_does_not_animate_until_then` 1.164 s. Both passed when run alone. The
 first takes no longer than on the version before: 3.6, 3.8 and 3.8 s of processor here, 3.9, 3.9 and 4.1 there.
 
+And on the engine after that (`41bda1e6`, 2026-12-24, 06:39 to 07:28, the machine busier still: 70 to 220 programs waiting),
+each once:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,163 | 0 | |
+| Compiler | 1,103 | 0 | |
+| Host | 1,386 | 0 | |
+| FrogLight | 241 | 0 | |
+| Fonts | 33 | 0 | |
+| HTML parser | 15 | 0 | |
+| V8 bridge | 778 | 0 | |
+| QuickJS bridge | 762 | 0 | |
+| Electron side | 634 | 0 | 14 |
+| Its security files with QuickJS | 18 | 0 | |
+| Browser, driven as a user would, with V8 and then with QuickJS | 41 and 41 | 1 and 1 | |
+
+The browser's two are two different checks, once each. With V8, a page was shown and its tab still said "loading" 20 s later
+("pages déjà vues"): it passed 8 times of 8 alone, as on 0.3.17, and in the whole 42 run again. **Its cause is not known yet; the whole
+is being repeated on both versions.** With QuickJS, "relief" read the page's heights 0.1 s after the move had ended, before the
+page had the last of them (-0.6 px of more than -1): the check's own wait is too short for a machine that busy.
+
 Known: one V8 test fails now and then on a busy machine
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
 time in turn on two versions (2026-12-23, 192 runs of each): 15 failures on `7d09b5a4`, 21 on `57bdcfaa`; alone, none in 6.
@@ -163,6 +185,7 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | tables and grids cut between columns by their rows, columns in columns, stacked grids' subgrids (`0426d549`; 82 won, none lost) | 29,781 | 96.62 % |
 | rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 22 more won, none lost) | 29,803 | 96.69 % |
 | tab stops and the room between texts of two scripts, spanners among nested rows by a Windows PC, what columns moved told where it is (`70e3a872`; 25 won, none lost) | 29,828 | 96.78 % |
+| nested columns that go on in rows, the edges of boxes, grids and fieldsets cut between columns, empty rows of a cut grid (`41bda1e6`; 31 won, none lost) | 29,859 | 96.88 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
 row before: the last three won 129 pages together and lost none.
@@ -1396,6 +1419,39 @@ One page makes and drops 1,500 things of a kind seven times over; after each rou
   mend were not counted yet.
 - The kinds were run one after the other in one page: a figure holds what the kinds before it left. Read the lines, not the
   columns.
+
+### Four hours of use
+
+The browser itself (0.3.17's engine but its last lot, `35e5f47b`; V8; a hidden window 1280 x 800) for 4 h 01 on 2026-12-24, 03:01
+to 07:03, by Unbound's `tests/stability` (seed 1, 10 tabs at most, one run). The machine built and tested other things all the
+while: 15 to 276 programs waiting for its 8 cores, 68 in the middle.
+
+| | |
+|---|---|
+| Steps; pages opened | 10,135; 1,983, of which 487 of 24 public sites |
+| Pages that ended by themselves; pages without an answer for 20 s | 0; 0 |
+| Pages that could not be loaded; the browser standing still for 1 s | 0; 0 |
+| Answers that took more than 1 s | 256 |
+| Memory with seven tabs or more, all processes | 1,106 MB in the middle, 503 to 2,233 |
+| The largest one page took | 652 MB |
+
+- **235 of the 256 slow answers are of one page of the test itself**, a list of thousands of rows that a script goes on
+  changing: 1.7 s in the middle, 9.3 s at most. Two causes were found in the engine and are general: a loop over a live
+  list went through the page again at each step (mended in `d7527d1f`, after this run), and the layout's memory of what it
+  had measured was thrown away every few changes (mended next). 9 are of the page of iframes, 12 of real sites (DuckDuckGo 3,
+  Wikipedia 2, seven others one each: 1.1 to 2.0 s), on a machine that busy.
+- **Memory at rest does not grow without end.** Every 21 minutes all tabs were closed but an empty one. The browser's own
+  process, MB: 24, 49, 58, 57, 65, 57, 61, 65, 63, 63, 62, 67, 65; with the empty page 94, then 127 to 153. It rises for the first
+  hour and stays.
+- With tabs open it depends on which pages are there: 957, 894, 1,000, 983, 1,539, 803, 1,098, 1,004, 1,334, 1,244 and 1,115 MB in
+  the middle of each of these stretches.
+- The run before it, on 0.3.16, was stopped after ten minutes: the leak of canvases below had one page at 2,551 MB.
+- Not tried: a person at the keyboard, a film, a sign-in, the computer going to sleep, a window on the screen.
+
+One report of the system's is of the same hours and not of this run: a test's window ended with an abort at 05:57:54 while it was
+closing. A thread that hears an answer wakes the window through the engine, whose lock was gone by then. The program had
+nothing more to lose, but it is a crash: mended in the engine (FrogEngine `4792095`, whose `WakeAtExitTest` ends with signal 6
+before and returns after).
 
 ### A press lost on a new tab
 

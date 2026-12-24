@@ -482,3 +482,127 @@ fn an_empty_box_hands_on_the_forced_breaks_in_it() {
         &contents,
     );
 }
+
+/// Before a row of a grid, a flex container or a table, when one of its items has no good place to break in: the whole row
+/// goes on in the next column (Edge 159). A break before the row that is to avoid is worse than one `orphans` do not allow.
+#[test]
+fn a_row_goes_on_whole_when_an_item_has_no_good_break() {
+    let style = "body{margin:0;font:10px/10px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px;orphans:2;widows:2} b{display:block;contain:size} .g{display:grid;grid-template-columns:50px 50px} .f{display:flex} .f>*{width:50px} table{border-spacing:0} td{padding:0;vertical-align:top;width:50px} .n{break-after:avoid;height:20px}";
+    let pair = r#"<div class=n></div><b id=a style="height:40px"></b>"#;
+    let short = r#"<b id=c style="height:20px"></b>"#;
+    let lines = "x<br>x<br>x";
+    let (whole, both) = (&[[110.0, 20.0, 50.0, 40.0], [160.0, 0.0, 50.0, 20.0]][..], &[[110.0, 0.0, 50.0, 30.0], [160.0, 0.0, 50.0, 20.0]][..]);
+    let kept = &[[0.0, 0.0, 160.0, 100.0]][..];
+    let rows = |above: u32, one: &str, two: &str| {
+        [
+            format!(r#"<section><div style="height:{above}px"></div><div class=g><div>{one}</div><div>{two}</div></div></section>"#),
+            format!(r#"<section><div style="height:{above}px"></div><div class=f><div>{one}</div><div>{two}</div></div></section>"#),
+            format!(r#"<section><div style="height:{above}px"></div><table><tr><td>{one}<td>{two}</table></section>"#),
+        ]
+    };
+    let mut contents = Vec::new();
+    contents.extend(rows(70, pair, short).map(|content| (content, whole)));
+    contents.extend(rows(85, &format!("<div id=a>{lines}</div>"), short).map(|content| (content, both)));
+    contents.push((format!(r#"<section><div style="height:85px"></div><div class=g><div id=a style="break-before:avoid">{lines}</div></div></section>"#), kept));
+    contents.push((format!(r#"<section><div style="height:85px"></div><div id=a style="break-before:avoid;width:50px">{lines}</div></section>"#), kept));
+    let contents: Vec<(&str, &[[f64; 4]])> = contents.iter().map(|(content, told)| (content.as_str(), *told)).collect();
+    check("whole-rows", style, &contents);
+}
+
+/// Columns of a known height are no higher for a box that is not to be cut: it overflows its own, what is beside and after
+/// it is cut where they end. A box of a height of its own that fits in its column keeps the first box in it, which overflows
+/// it there; those after go on in the next columns (Edge 159; not compared with Chromium 152).
+#[test]
+fn an_unbreakable_box_makes_no_column_higher() {
+    let style = "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 300px} b{display:block;contain:size} p{margin:0;height:5px} .g{display:grid;grid-template-columns:50px 50px} .f{display:flex;align-items:start} .f>*{width:50px}";
+    let short = |above: u32, height: u32, children: [u32; 2]| {
+        format!(
+            r#"<section style="height:75px"><div style="height:{above}px"></div><div id=a style="height:{height}px"><b id=b style="height:{}px"></b><b id=c style="height:{}px"></b></div><p id=d></p></section>"#,
+            children[0], children[1]
+        )
+    };
+    let contents = [
+        (r#"<section><b style="height:150px"></b><div id=a style="height:120px"></div></section>"#.to_string(), vec![[110.0, 0.0, 210.0, 100.0]]),
+        (short(50, 25, [50, 100]), vec![[0.0, 50.0, 100.0, 25.0], [0.0, 50.0, 100.0, 50.0], [110.0, 0.0, 100.0, 100.0], [110.0, 0.0, 100.0, 5.0]]),
+        (short(60, 10, [20, 50]), vec![[0.0, 60.0, 100.0, 10.0], [0.0, 60.0, 100.0, 20.0], [110.0, 0.0, 100.0, 50.0], [0.0, 70.0, 100.0, 5.0]]),
+        (short(50, 30, [50, 70]), vec![[110.0, 0.0, 100.0, 30.0], [110.0, 0.0, 100.0, 50.0], [220.0, 0.0, 100.0, 70.0], [110.0, 30.0, 100.0, 5.0]]),
+        (r#"<section><div id=a class=g><div><b id=b style="height:150px"></b></div><div></div></div><p id=c></p></section>"#.to_string(), vec![[0.0, 0.0, 100.0, 150.0], [0.0, 0.0, 50.0, 150.0], [110.0, 0.0, 100.0, 5.0]]),
+        (r#"<section><div class=f><b id=a style="height:150px"></b><div id=b style="height:250px"></div></div><p id=c></p></section>"#.to_string(), vec![[0.0, 0.0, 50.0, 150.0], [50.0, 0.0, 270.0, 100.0], [220.0, 50.0, 100.0, 5.0]]),
+    ];
+    let contents: Vec<(&str, &[[f64; 4]])> = contents.iter().map(|(content, told)| (content.as_str(), &told[..])).collect();
+    check("unbreakable", style, &contents);
+}
+
+/// A flex line starts where its container puts it, and each of its items goes on from there at its own offset, a margin or its
+/// alignment: one below the line's top breaks there alone, one at its top takes the line along, and the container starts where
+/// it does, not where its first item is. An item below a grid's row's top takes the row along (Edge 159; not compared with
+/// Chromium 152).
+#[test]
+fn a_flex_line_is_broken_at_its_items_offsets() {
+    check(
+        "flex-lines",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;contain:size} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:100px}",
+        &[
+            (
+                r#"<section><div id=a class=f><div id=b style="height:20px;margin-top:120px"></div><div id=c style="height:10px;margin-top:40px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [110.0, 20.0, 20.0, 20.0], [20.0, 40.0, 20.0, 10.0], [110.0, 40.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=f style="align-items:end;height:280px"><div id=b style="height:20px"></div><div id=c style="height:10px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [220.0, 60.0, 20.0, 20.0], [240.0, 70.0, 20.0, 10.0], [220.0, 80.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=x style="align-content:end;height:280px"><div id=b style="height:20px"></div><div id=c style="height:10px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [220.0, 50.0, 100.0, 20.0], [220.0, 70.0, 100.0, 10.0], [220.0, 80.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=x style="align-content:center;height:280px"><div id=b style="height:20px"></div><div id=c style="height:10px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [110.0, 25.0, 100.0, 20.0], [110.0, 45.0, 100.0, 10.0], [220.0, 80.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=f><b id=b style="height:90px;margin-top:20px"></b><div id=c style="height:10px;margin-top:40px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [110.0, 0.0, 20.0, 90.0], [20.0, 40.0, 20.0, 10.0], [110.0, 90.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:30px"></p><div id=a class=f><b id=b style="height:90px;margin-top:20px"></b><div id=c style="height:10px;margin-top:40px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [110.0, 0.0, 20.0, 90.0], [20.0, 70.0, 20.0, 10.0], [110.0, 90.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:30px"></p><div id=a class=f><b id=b style="height:90px"></b><div id=c style="height:10px"></div></div><p id=d></p></section>"#,
+                &[[110.0, 0.0, 100.0, 90.0], [110.0, 0.0, 20.0, 90.0], [130.0, 0.0, 20.0, 10.0], [110.0, 90.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:30px"></p><div id=a class=g style="grid-template-rows:80px"><b id=b style="height:60px;align-self:end"></b><div id=c style="height:10px"></div></div><p id=d></p></section>"#,
+                &[[110.0, 0.0, 100.0, 80.0], [110.0, 20.0, 20.0, 60.0], [130.0, 0.0, 20.0, 10.0], [110.0, 80.0, 100.0, 5.0]],
+            ),
+        ],
+    );
+}
+
+/// A flex line that a break made higher takes the items stretched to it along, and a container of a height of its own ends as
+/// high as that, whatever its lines took (Edge 159; not compared with Chromium 152).
+#[test]
+fn a_flex_line_made_higher_stretches_its_items() {
+    check(
+        "flex-stretch",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;contain:size} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><div id=a class=f><div id=b><div style="height:30px"></div><div style="height:50px;break-before:column"></div></div><div id=c></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [20.0, 0.0, 130.0, 100.0], [110.0, 50.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=x><div id=b><div style="height:30px"></div><div style="height:50px;break-before:column"></div></div><div id=c></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 160.0, 100.0], [50.0, 0.0, 160.0, 100.0], [110.0, 50.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=f style="height:120px"><div id=b><div style="height:30px"></div><div style="height:50px;break-before:column"></div></div><div id=c></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [20.0, 0.0, 130.0, 100.0], [110.0, 20.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=f style="align-items:start"><div id=b><div style="height:30px"></div><div style="height:50px;break-before:column"></div></div><div id=c></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [20.0, 0.0, 20.0, 0.0], [110.0, 50.0, 100.0, 5.0]],
+            ),
+        ],
+    );
+}

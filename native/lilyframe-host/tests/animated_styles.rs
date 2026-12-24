@@ -37,7 +37,10 @@ fn open(page: &str, name: &str) -> Option<View> {
         return None;
     }
     let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    let dir = std::env::temp_dir().join(format!("lilyframe-host-animated-styles-{name}-{}", std::process::id()));
+    // (Its own folder each time: two tests, side by side, open pages of one name, and each removes its own.)
+    static OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let one = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-animated-styles-{name}-{}-{one}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("index.html"), page).unwrap();
     let mut view = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap().view;
