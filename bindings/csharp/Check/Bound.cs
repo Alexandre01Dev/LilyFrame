@@ -176,6 +176,11 @@ static class Bound
         Is(why.Contains("not JSON"), $"nor later: {why}");
         page.DefineJson("price", _ => throw new Exception(new string('x', 100_000)));
         Is(page.Call<string>("told", "Bow").Length is > 1000 and < 10_000, "an endless error is cut");
+        page.DefineJson("price", _ => throw new Mute());
+        Is(page.Call<string>("told", "Bow").Contains("Mute"), "one whose own Message throws is the page's too");
+        page.DefineJson("price", _ => throw new InvalidOperationException(string.Concat(Enumerable.Repeat("😀", 3000))));
+        Is(page.Call<string>("told", "Bow") is { } cut && cut.Contains("😀") && !cut.Contains('\uFFFD'),
+            "a long one is not cut in the middle of a character");
         Throws<ArgumentException>(() => page.Define("price", (string item) => new ValueTask<int>(1)));
 
         // From inside a function: values and calls that do not wait, but no answer to wait for.
@@ -191,6 +196,20 @@ static class Bound
         Is(page.Get<string>("seen") == "Bow", "is heard");
         page.WaitIdle(PATIENCE);
         Is(page.Get<int>("health") == 17, $"and does what it was asked after: {page.GetJson("health")}");
+
+        if (threaded)
+        {
+            int here = Environment.CurrentManagedThreadId;
+            var threads = new List<int>();
+            page.OnChange<long>("health", _ => threads.Add(Environment.CurrentManagedThreadId));
+            var other = new Thread(() => page.Call("heal", 1));
+            other.Start();
+            other.Join();
+            Is(threads.Count == 0, "called from another thread, it does not tell its changes there");
+            Hear(page, EventKind.Value, said => said.Text == "health=18");
+            page.Call("heal", 1);
+            Is(threads.SequenceEqual([here, here]), $"but on this one, also from its own calls: {threads.Count}");
+        }
 
         // Taken back, the call is one that anybody may answer.
         page.Define("price", null);
@@ -268,6 +287,11 @@ static class Bound
 
     private readonly record struct Place(float X, float Y);
 
+    private sealed class Mute : Exception
+    {
+        public override string Message => throw new InvalidOperationException("no message");
+    }
+
     private static void Converted()
     {
         Console.WriteLine("C#'s values");
@@ -292,6 +316,14 @@ static class Bound
         Is(page.GetJson("value") == "null" && page.Get<string?>("value") == null, "null");
         page.Set("value", 9007199254740993);
         Is(page.Get<long>("value") == 9007199254740993, "an integer keeps its 64 bits");
+        page.Set("value", 9007199254740993ul);
+        Is(page.GetJson("value") == "9007199254740993" && page.Get<ulong>("value") == 9007199254740993, "so does a ulong");
+        Throws<OverflowException>(() => page.Set("value", ulong.MaxValue));
+        page.Set("value", 1234567890123456789.25m);
+        Is(page.Get<decimal>("value") == 1234567890123456789.25m, "a decimal keeps its digits");
+        Same(5.0m, "5");
+        page.Set("value", 'c');
+        Is(page.GetJson("value") == "\"c\"" && page.Get<char>("value") == 'c', "a character is a text");
         page.Set("value", 0.25f);
         Is(page.Get<float>("value") == 0.25f && page.Get<decimal>("value") == 0.25m, "a number");
         page.Set("value", false);

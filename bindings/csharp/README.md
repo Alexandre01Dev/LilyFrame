@@ -53,11 +53,15 @@ and `await lilyframe.app.price("Sword")` in its scripts, or `data-value="health"
 - A record of the page's is a record, a class or an anonymous type: its public fields, and the properties that can be set or
   that its constructor takes. The first letter is small in the page: `Count` is `count`, `Rank.Epic` is `epic`. A dictionary's
   names stay as they are. `Get<object>` gives lists and dictionaries, `Get<Json>` a value to look into.
+- A whole number keeps all its digits, up to 2^63, in `Set`, `Get` and Froglet's `Int`. JavaScript holds a number as a
+  `double`: in an HTML page's script a whole one is exact up to 2^53.
 - `Define` takes a lambda whose parameters have types, or a method. What it throws is an error in the page. A `Task` answers
   later, where the page can wait: in JavaScript, not for a Froglet function with a result. `Define(name, null)` takes it back.
 - A function runs inside the page's turn: on the thread that calls `Update`, or, with `Threaded`, on the library's. There it
   may `Set` and `Send`, but not `Call`, which would wait for the page that waits for it.
 - `Call` waits 10 s at most. `CallAsync` does not hold the thread: its answer comes with the page's next turns.
+- A `Threaded` page may be given values and called from any thread. What it changes is told to `OnChange` on the thread that
+  calls `Poll`.
 - Without reflection: `SetJson`, `GetJson`, `CallJson`, `DefineJson` and `ValueChanged`, with `Json` to read and `JsonWriter`
   to write.
 
@@ -90,7 +94,8 @@ The first two need Froglet's compiler, as above; without it the check says so an
 
 In a program, reference `LilyFrame.Embed.csproj` (netstandard2.0 and net10.0), or copy `LilyFrameEmbed.cs` and `LilyFrameBound.cs`
 into it, as for Unity: they are C# 9 without unsafe code. The native library is looked for in the path given to `Library.Open`,
-`$LILYFRAME_EMBED`, beside the assembly, beside the program, `bindings/lib`, then where the runtime looks by itself.
+`$LILYFRAME_EMBED`, beside the assembly, beside the program, `bindings/lib` when the program is in `bindings`, then where the
+runtime looks by itself: for a program of one's own, copy the libraries of `bindings/lib` beside it.
 
 **Unity.** C# 9 does not see the types of a method: write `hud.Define<string>("use", bag.Use)`. IL2CPP removes the members that
 no code names: put `[Preserve]` on the classes given to `Set`, `Get` and `Call`, on their constructor and their properties, or
@@ -101,8 +106,8 @@ use the JSON members. Dispose every view before Unity reloads its scripts, or th
 
 ## What was run
 
-On 2026-12-23, on a Mac (Apple silicon, macOS 27) with .NET 10, the library's release build and Froglet's compiler written in
-Froglet: `check.sh`, 378 checks for each of the two assemblies, none failed, and the four examples, whose pictures were looked
+On 2026-12-24, on a Mac (Apple silicon, macOS 27) with .NET 10, the library's release build and Froglet's compiler written in
+Froglet: `check.sh`, 389 checks for each of the two assemblies, none failed, and the four examples, whose pictures were looked
 at. The first listing above was compiled and run as it is written. A number set and its picture copied at each frame allocate
 0 bytes.
 
@@ -117,5 +122,7 @@ IL2CPP, NativeAOT, 32-bit systems; `Fill` with D3D11; a page built with `--relea
   A copy of the two files in the project has no such limit.
 - A page of the application's own needs 1 MiB of free stack, another with its scripts 2 MiB. Where the application's thread has
   less, as the main thread of many Windows programs, `Update` says `Unsupported`: use `Threaded`.
+- A `Call` of a `Threaded` page goes through another thread: 0.40 ms each in a row, against 0.15 ms on this one (a Froglet page in
+  development, 2026-12-24). A `Set` or a `Send` does not wait.
 - `Set` of a list or a record, `Get`, `Call` and `Define` use reflection and leave garbage; `Set` of a number, a text or true and
   false does not. NativeAOT warns of the first ones at compile time.

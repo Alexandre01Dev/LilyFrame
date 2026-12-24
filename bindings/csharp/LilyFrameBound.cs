@@ -27,7 +27,8 @@ namespace LilyFrame.Embed
     /// <remarks>
     /// A wrong name or a wrong type is an <see cref="EmbedException"/> at the call, for a Froglet page. The members
     /// here take JSON; <see cref="PageValues"/> has the same with C#'s own values. What the page changed is told from
-    /// inside Update, Poll, the waits and the calls into the page, on their thread.
+    /// inside Update, Poll, the waits and the calls into the page, on their thread; but a threaded page that is called from
+    /// another thread than the one that polls leaves it to that one.
     /// </remarks>
     public class Page : View
     {
@@ -46,6 +47,8 @@ namespace LilyFrame.Embed
         private readonly Dictionary<uint, TaskCompletionSource<string>?> _calls =
             new Dictionary<uint, TaskCompletionSource<string>?>();
         private string? _reported;
+        /// <summary>The thread that polls, by its number.</summary>
+        private volatile int _hears;
 
         /// <summary>A view without a page yet: <see cref="Show"/>.</summary>
         public Page(ViewOptions options) : base(options)
@@ -118,6 +121,13 @@ namespace LilyFrame.Embed
 
         public void Set(string name, long value) => Did(Native.lfe_view_set_int(Handle, Utf8.Key(name), value));
 
+        // (Without these two, C# takes a ulong for a double, which loses its digits, and a char for its number.)
+
+        /// <exception cref="OverflowException">It is past what a page's Int holds, <see cref="long.MaxValue"/>.</exception>
+        public void Set(string name, ulong value) => Set(name, checked((long)value));
+
+        public void Set(string name, char value) => Set(name, value.ToString());
+
         public void Set(string name, double value) => Did(Native.lfe_view_set_number(Handle, Utf8.Key(name), value));
 
         public void Set(string name, bool value) =>
@@ -174,7 +184,11 @@ namespace LilyFrame.Embed
             {
                 GiveUp(call);
             }
-            Hear();
+            // (A threaded page may be called from any thread: the others leave what it changed to the one that polls.)
+            if (!Threaded || _hears == Environment.CurrentManagedThreadId)
+            {
+                Hear();
+            }
             return answer
                 ?? throw new EmbedException(Status.Timeout, $"{function} did not answer in {milliseconds} ms");
         }
@@ -270,6 +284,7 @@ namespace LilyFrame.Embed
 
         public override bool Poll(out PageEvent pageEvent)
         {
+            _hears = Environment.CurrentManagedThreadId;
             Hear();
             lock (_said)
             {
@@ -458,13 +473,30 @@ namespace LilyFrame.Embed
             }
         }
 
-        private static string Sentence(Exception e) => Sentence($"{e.GetType().Name}: {e.Message}");
+        private static string Sentence(Exception e)
+        {
+            string message;
+            try
+            {
+                message = e.Message;
+            }
+            catch (Exception)
+            {
+                // A Message can be the application's own code, and what it throws would cross the library's frames.
+                message = "its Message throws too";
+            }
+            return Sentence($"{e.GetType().Name}: {message}");
+        }
 
         /// <summary>An error's text as the library takes it: without a NUL, and not without an end.</summary>
         private static string Sentence(string why)
         {
             const int MOST = 4000;
-            return (why.Length > MOST ? why.Substring(0, MOST) : why).Replace('\0', ' ');
+            if (why.Length > MOST)
+            {
+                why = why.Substring(0, char.IsHighSurrogate(why[MOST - 1]) ? MOST - 1 : MOST);
+            }
+            return why.Replace('\0', ' ');
         }
 
         /// <summary>Tells the developer of a watched page what is wrong with it, once.</summary>
@@ -555,7 +587,7 @@ namespace LilyFrame.Embed
         private const int DEPTH = 128;
 
         /// <summary>Gives the page a value: a list, a record, an enum...</summary>
-        public static void Set(this Page page, string name, object? value) => page.SetJson(name, Write(value));
+        public static void Set(this Page page, string name, object? value) => page.SetJson(name, ToJson(value));
 
         /// <summary>The last value, the application's or the page's. For a T of object: long, double, bool, string,
         /// List&lt;object&gt; or Dictionary&lt;string, object&gt;.</summary>
@@ -621,7 +653,7 @@ namespace LilyFrame.Embed
                 {
                     ExceptionDispatchInfo.Capture(e.InnerException).Throw();
                 }
-                return answer is Task later ? Later(later, type) : Task.FromResult(Write(answer));
+                return answer is Task later ? Later(later, type) : Task.FromResult(ToJson(answer));
             });
         }
 
@@ -661,10 +693,11 @@ namespace LilyFrame.Embed
         {
             // (null alone, and an array of strings, are one argument: C# takes them for all of them.)
             bool one = arguments == null || arguments.GetType() != typeof(object[]);
-            return Write(one ? new object?[] { arguments } : arguments);
+            return ToJson(one ? new object?[] { arguments } : arguments);
         }
 
-        private static string Write(object? value)
+        /// <summary>A value of C#'s as a page has it.</summary>
+        public static string ToJson(object? value)
         {
             var to = new JsonWriter();
             Write(to, value, DEPTH);
@@ -694,7 +727,10 @@ namespace LilyFrame.Embed
                 case Enum one:
                     to.Text(Small(one.ToString()));
                     return;
-                case float or double or decimal:
+                case decimal exact:
+                    to.Decimal(exact);
+                    return;
+                case float or double:
                     to.Float(Convert.ToDouble(value, CultureInfo.InvariantCulture));
                     return;
                 case sbyte or byte or short or ushort or int or uint or long or ulong:
@@ -747,7 +783,7 @@ namespace LilyFrame.Embed
         private static async Task<string> Later(Task task, Type type)
         {
             await task.ConfigureAwait(false);
-            return Write(type.GetProperty("Result")?.GetValue(task));
+            return ToJson(type.GetProperty("Result")?.GetValue(task));
         }
 
         /// <summary>A name as pages write it.</summary>
@@ -783,9 +819,13 @@ namespace LilyFrame.Embed
                     return json.AsText();
                 case TypeCode.Boolean:
                     return json.AsBool();
+                case TypeCode.Char:
+                    string text = json.AsText();
+                    return text.Length == 1 ? text[0] : throw json.Not("one character");
+                case TypeCode.Decimal:
+                    return json.AsDecimal();
                 case TypeCode.Single:
                 case TypeCode.Double:
-                case TypeCode.Decimal:
                     return Convert.ChangeType(json.AsFloat(), type, CultureInfo.InvariantCulture);
                 case TypeCode.Object:
                     break;
@@ -931,6 +971,11 @@ namespace LilyFrame.Embed
 
         public double AsFloat() => _isNumber
             ? double.Parse((string)_held!, NumberStyles.Float, CultureInfo.InvariantCulture)
+            : throw Not("a number");
+
+        /// <summary>With all its digits, up to a decimal's 28.</summary>
+        public decimal AsDecimal() => _isNumber
+            ? decimal.Parse((string)_held!, NumberStyles.Float, CultureInfo.InvariantCulture)
             : throw Not("a number");
 
         public bool AsBool() => _held is bool yes ? yes : throw Not("true or false");
@@ -1239,6 +1284,10 @@ namespace LilyFrame.Embed
         public JsonWriter Float(double value) => double.IsNaN(value) || double.IsInfinity(value)
             ? throw new ArgumentException($"{value} has no JSON", nameof(value))
             : Number(value.ToString("R", CultureInfo.InvariantCulture));
+
+        /// <summary>With all its digits; 5.0 is 5, as a double's is.</summary>
+        public JsonWriter Decimal(decimal value) =>
+            Number(value.ToString("0.############################", CultureInfo.InvariantCulture));
 
         public JsonWriter Bool(bool value) => Number(value ? "true" : "false");
 
