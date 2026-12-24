@@ -12665,6 +12665,61 @@ fn a_vertical_subgrids_lines_are_measured_down_its_own_columns() {
     assert_eq!((rects[3].0, rects[3].1, rects[4].0, rects[4].1), (0.0, 0.0, 0.0, 10.0));
 }
 
+/// A column takes from an item of a preferred ratio the width its row's height gives it, `align-self: normal` as with
+/// `stretch` (Edge 159, probed on 432 cases): in a row of 50, a square makes an `auto` column 50 wide beside one of 10. It
+/// was as wide as what the grid had left, or nothing.
+#[test]
+fn a_column_is_as_wide_as_its_rows_height_makes_a_ratio_item() {
+    use crate::retained::grid_part;
+    let widths = |columns: &str, align: Align, width: f64| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let parts = [(grid_part::TEMPLATE_COLUMNS, columns), (grid_part::TEMPLATE_ROWS, "50px")];
+        let grid = grid_container(&mut text, width, (0.0, 0.0), &parts);
+        let mut item = sized(0.0, 0.0);
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.display = Display::Block;
+        item.layout.aspect_ratio = Some(1.0);
+        item.layout.align_self = align;
+        let mut other = item;
+        other.layout.aspect_ratio = None;
+        let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item), insert(Some(0), other)], &text);
+        rects_of(&document, &ids)[2].0
+    };
+    for columns in ["auto 10px", "1fr 10px", "min-content 10px"] {
+        for align in [Align::Normal, Align::Stretch] {
+            assert_eq!(widths(columns, align, 36.0), 50.0, "{columns} {align:?}");
+        }
+    }
+    assert_eq!(widths("min-content 10px", Align::FlexStart, 36.0), 0.0);
+}
+
+/// A `stretch` minimum or maximum counts an automatic repeat as the size it is of: its containing block's, less the grid's
+/// margins (Edge 159, probed on 96 cases; WPT css-grid `grid-container-auto-fill-max-width-stretch-orthogonal-002`): a float
+/// 200 at most repeats 30 px columns six times, five with margins of 15, not once.
+#[test]
+fn a_stretch_limit_counts_an_automatic_repeat() {
+    use crate::flex::Float;
+    use crate::retained::grid_part;
+    let width = |minimum: Length, maximum: Length, margin: f64| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut around = sized(200.0, 100.0);
+        around.layout.display = Display::FlowRoot;
+        let parts = [(grid_part::TEMPLATE_COLUMNS, "repeat(auto-fill, 30px)")];
+        let mut grid = grid_container(&mut text, 0.0, (0.0, 0.0), &parts);
+        grid.layout.float = Float::Left;
+        (grid.layout.width, grid.layout.min_width, grid.layout.max_width) = (Length::Auto, minimum, maximum);
+        (grid.layout.margin.left, grid.layout.margin.right) = (Length::Points(margin), Length::Points(margin));
+        let ids = apply(&mut document, &[insert(None, around), insert(Some(0), grid), insert(Some(1), sized(5.0, 5.0))], &text);
+        rects_of(&document, &ids)[1].2
+    };
+    assert_eq!(width(Length::Auto, Length::Auto, 0.0), 30.0);
+    assert_eq!(width(Length::Auto, Length::Stretch, 0.0), 180.0);
+    assert_eq!(width(Length::Auto, Length::Stretch, 15.0), 150.0);
+    assert_eq!(width(Length::Stretch, Length::Auto, 0.0), 210.0);
+}
+
 /// The tracks of an axis whose list is `subgrid` in a box that is no subgrid (no grid around it) are `auto` whatever
 /// `grid-auto-rows` says, and as large as their items' minimum contributions, not their content, when nothing stretches
 /// them (Edge 159, probed on 600 cases; WPT css-grid `row-auto-placed-subgrid-standalone-columns-001`): a row around an
@@ -27391,6 +27446,56 @@ fn baselines_are_shared_through_two_subgrids() {
         let rects = rects_of(&document, &ids);
         assert_eq!((rects[2 + levels].1, rects[3 + levels].1), (20.0, 0.0), "{levels} subgrids");
     }
+}
+
+/// A subgrid's items share the baseline of the outer grid's columns, as of its rows; in a vertical subgrid of a horizontal
+/// grid, by their alignment along its own axes, with a baseline synthesized as it does (their middle), so that one alone
+/// stays where it is (Edge 159, probed; WPT css-grid `subgrid/subgrid-baseline-002`, `-004`, `-009` and `-012`).
+#[test]
+fn a_subgrids_items_share_baselines_in_both_axes() {
+    use crate::flex::{GridLine, Justify, JustifyAlign, WritingMode};
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let cell = (line(1), line(2));
+    let start = JustifyAlign { value: Justify::Start, safe: false };
+    let baseline = JustifyAlign { value: Justify::Baseline, safe: false };
+    // An outer item (its size, left margin and alignments), if any, and one of 10 x 10 in the subgrid: the outer one's and
+    // that one's places.
+    let place = |outer: Option<(f64, f64, Align, JustifyAlign)>, mode: WritingMode, (align, justify): (Align, JustifyAlign)| {
+        let mut text = String::new();
+        let item = |size: f64, margin: f64, align: Align, justify: JustifyAlign| {
+            let mut item = grid_item(size, cell, cell);
+            item.layout.width = Length::Points(size);
+            item.layout.margin.left = Length::Points(margin);
+            (item.layout.align_self, item.layout.justify_self) = (align, justify);
+            item
+        };
+        let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[]);
+        grid.layout.justify_content = flex::JustifyContent::FlexStart;
+        let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "subgrid")]);
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::FlexStart;
+        subgrid.layout.justify_self = start;
+        subgrid.layout.writing_mode = mode;
+        (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = cell;
+        (subgrid.layout.grid.row_start, subgrid.layout.grid.row_end) = cell;
+        let mut operations =
+            vec![insert(None, grid), insert(Some(0), subgrid), insert(Some(1), item(10.0, 0.0, align, justify))];
+        if let Some((size, margin, align, justify)) = outer {
+            operations.push(insert(Some(0), item(size, margin, align, justify)));
+        }
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &operations, &text);
+        rects_of(&document, &ids)[2..].iter().map(|rect| (rect.0, rect.1)).collect::<Vec<_>>()
+    };
+    let (across, down) = ((Align::FlexStart, baseline), (Align::Baseline, start));
+    let indented = Some((30.0, 12.0, Align::FlexStart, baseline));
+    assert_eq!(place(indented, WritingMode::HorizontalTb, across), [(12.0, 0.0), (12.0, 0.0)]);
+    let high = Some((30.0, 0.0, Align::Baseline, start));
+    assert_eq!(place(high, WritingMode::VerticalRl, across), [(0.0, 25.0), (0.0, 0.0)]);
+    assert_eq!(place(high, WritingMode::VerticalRl, down), [(0.0, 0.0), (0.0, 0.0)]);
+    assert_eq!(place(None, WritingMode::VerticalRl, across), [(0.0, 0.0)]);
+    assert_eq!(place(None, WritingMode::VerticalRl, down), [(0.0, 0.0)]);
 }
 
 /// A patch of every field leaves none of the old style's: the flags that go with a field (`safe`, `unsafe`, a gutter, a
