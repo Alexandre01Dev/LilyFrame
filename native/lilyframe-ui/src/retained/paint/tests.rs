@@ -21113,7 +21113,8 @@ fn what_overflows_a_nested_spanner_goes_on_in_the_outer_columns() {
 /// in a block): in two columns 50 wide, 100 high, filled in turn, two of their own 25 wide, filled in turn, hold a block
 /// 50 wide and 160 high (80 high in each, the row before a spanner balanced) and a spanner 30 high; blocks 50 and 20
 /// high follow them. Avoiding breaks, or around a block that does, the spanner is in the second outer column, the
-/// nested columns in both; 20 high it stays; not avoiding them, it is broken, 20 and 10 high. Rects from the outer
+/// nested columns in both; 20 high it stays; not avoiding them, it is broken, 20 and 10 high; 130 high, it is broken
+/// in the second and third, the nested columns no higher than the outer ones. Rects from the outer
 /// container's origin: the nested columns', the tall block's, the spanner's and the two blocks'.
 #[test]
 fn nested_spanners_that_avoid_breaks_go_whole_to_the_next_outer_column() {
@@ -21157,6 +21158,13 @@ fn nested_spanners_that_avoid_breaks_go_whole_to_the_next_outer_column() {
         lay_out(spanner(Some(30.0), 0), None),
         [(0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 75.0, 80.0), (0.0, 0.0, 100.0, 100.0), (50.0, 10.0, 50.0, 50.0), (50.0, 60.0, 50.0, 20.0)],
         "broken"
+    );
+    // Taller than the outer columns, it avoids breaks in vain: in the next one, broken 100 and 30 high, what follows
+    // in a third.
+    assert_eq!(
+        lay_out(spanner(Some(130.0), avoid), None),
+        [(0.0, 0.0, 150.0, 100.0), (0.0, 0.0, 75.0, 80.0), (50.0, 0.0, 100.0, 100.0), (100.0, 30.0, 50.0, 50.0), (100.0, 80.0, 50.0, 20.0)],
+        "taller than the outer columns"
     );
 }
 

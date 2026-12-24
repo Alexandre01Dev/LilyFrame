@@ -2442,6 +2442,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // when what they hold lets them. (A height its parent gave it is one these rows gave it first: an item of a
         // single-line column flex container, flexed to its content's height, `stacks_blocks`.)
         let mut span_pieces = banded.is_some() && (definite.is_none() || given) && column_height.is_none() && !wraps;
+        // (In rows that go on in outer columns, its columns are no higher than those: a box taller that avoids breaks
+        // inside it is broken there as in them, Chromium 152, probed: wptfix/probe/fx/r012.html, a spanner 130 high.)
+        let pieces_bound = bound.or(banded.map(|at| self.ws.bands[at].height));
         loop {
             let mut budget = FLOAT_BAND_BUDGET.saturating_add(child_count.saturating_mul(4));
             // Its own runs between its blocks, still pending (`Pass::keep_run`), in the order of their children.
@@ -2490,7 +2493,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let lists = (&mut boxes, &mut items, &mut breaks, &mut runs);
                     let found = (broken.then_some(&mut absolutes), parallel.then_some(&mut parallels));
                     (self.banding, self.span_pieces) = (banding, span_pieces);
-                    let collected = self.collect_pieces(placed, (content_top, (0.0, 0.0), true, (bound, split_empty)), lists.0, lists.1, lists.2, lists.3, found);
+                    let collected = self.collect_pieces(placed, (content_top, (0.0, 0.0), true, (pieces_bound, split_empty)), lists.0, lists.1, lists.2, lists.3, found);
                     (self.banding, self.span_pieces) = (None, false);
                     collected.map_err(|error| self.fail(node, error))?;
                 }
