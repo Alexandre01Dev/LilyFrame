@@ -1071,3 +1071,27 @@ fn the_gaps_of_empty_rows_above_a_grid_s_first_item_are_cut() {
         ],
     );
 }
+
+/// A subgrid in the rows of a grid that breaks take gaps from ends with the last of its rows, not as high as it was laid out
+/// (Edge 159; not compared with Chromium 152).
+#[test]
+fn a_subgrid_ends_with_the_last_of_its_rows() {
+    check(
+        "subgrid-end",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;width:20px} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:90px 90px 90px"><div id=b class=g style="grid-column:1/-1;grid-row:1/-1;grid-template-columns:subgrid;grid-template-rows:subgrid;"><b id=c style="grid-column:2;grid-row:1;"></b><b id=d style="grid-column:2;grid-row:2;"></b><b id=e style="grid-column:2;grid-row:3;"></b></div></div></section>"#,
+                &[[0.0, 0.0, 430.0, 100.0], [0.0, 0.0, 260.0, 100.0], [20.0, 0.0, 20.0, 90.0], [130.0, 0.0, 20.0, 90.0], [240.0, 0.0, 20.0, 90.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px"><div id=b class=g style="grid-column:1/-1;grid-row:1/-1;grid-template-columns:subgrid;grid-template-rows:subgrid;"><b id=c style="grid-column:2;grid-row:2;"></b></div></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 150.0, 100.0], [20.0, 60.0, 20.0, 40.0]],
+            ),
+            (
+                r#"<section><p style="height:0px"></p><div id=a class=g style="row-gap:20px;grid-template-rows:40px 40px 40px 40px"><div id=b class=g style="grid-column:1/-1;grid-row:1/-1;grid-template-columns:subgrid;grid-template-rows:subgrid;padding-top:5px"><b id=c style="grid-column:2;grid-row:3;"></b></div></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 150.0, 100.0], [130.0, 0.0, 20.0, 40.0]],
+            ),
+        ],
+    );
+}

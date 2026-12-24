@@ -5715,6 +5715,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     && !style.position.out_of_flow()
                     && !matches!(style.margin.top, Length::Auto)
                     && !matches!(style.margin.bottom, Length::Auto)
+                    // (A subgrid in the rows ends with the last of them, which the breaks moved as the grid's: Edge 159, probed;
+                    // WPT css-gaps `subgrid-gap-decorations-fragmentation-005`.)
+                    && self.subgrid_axes(laid.node) & 2 == 0
             }
             Display::Flex => self.stretched_in_line(parent, laid),
             _ => false,

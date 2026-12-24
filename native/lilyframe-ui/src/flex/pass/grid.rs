@@ -1897,7 +1897,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// The axes a grid item is a subgrid in (bit 0 columns, bit 1 rows; CSS Grid 2 §9.1): a grid container whose
     /// track list there is `subgrid`; this grid's axes, one across its writing mode in the other one.
-    fn subgrid_axes(&self, child: u32) -> u8 {
+    pub(super) fn subgrid_axes(&self, child: u32) -> u8 {
         let style = self.style(child);
         if style.display != Display::Grid {
             return 0;
