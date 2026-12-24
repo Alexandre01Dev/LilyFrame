@@ -810,8 +810,11 @@ main process is the page's network, as Chromium's network service is a renderer'
   `send`; test `request-headers`):
   - Fetch Metadata (`services/network/sec_header_helpers.cc`), only to a potentially trustworthy address (https,
     loopback, `localhost`): `Sec-Fetch-Mode` `navigate` and `Sec-Fetch-Dest` `document` (`iframe` for a subframe) for a
-    navigation; `no-cors` with `script`, `style` or `image` for those files; `cors` and `font` for a font; `cors` (or
-    the page's mode) and `empty` for a page's fetch and XHR. `Sec-Fetch-Site` is `none` for the app's own `loadURL`,
+    navigation; `no-cors` with `script`, `style`, `image`, `video` or `audio` for those files; `cors` and `font` for a
+    font; `same-origin` and `worker` for a worker's script; `cors` (or the page's mode) and `empty` for a page's fetch and
+    XHR. A file is of the kind of what asks for it, never of the ending of its address (`site::AskedAs` in the compiler,
+    `typeAsked` in `windows.cjs`, which gives `webRequest` its `resourceType` too; test `request-kinds`).
+    `Sec-Fetch-Site` is `none` for the app's own `loadURL`,
     and otherwise the furthest of `same-origin`, `same-site`, `cross-site` between the initiator and every address of
     the redirect chain. Two addresses are same-site when they have the same scheme and the same registrable domain, or
     the same host (`SameDomainOrHost`, `INCLUDE_PRIVATE_REGISTRIES`): the public suffix list, vendored unchanged in
@@ -976,8 +979,7 @@ What is not done, and what differs from Chromium:
     `upgrade-insecure-requests`. The engine does not honour it, so the header is not sent;
   - `Sec-Fetch-User`: sent only for a navigation with user activation, which the page's messages do not carry yet, so
     it is never sent;
-  - a file whose type the page does not say (`other`: a manifest, a worker, media) gets no Fetch Metadata rather than a
-    wrong one; `Sec-Fetch-Storage-Access` is never sent;
+  - a file nobody says the use of (`other`) gets no Fetch Metadata rather than a wrong one; `Sec-Fetch-Storage-Access` is never sent;
   - header order is ours (Host, Connection, Content-Length, the cache's, then the request's), not necessarily
     Chromium's.
 - **Another origin's iframe** runs in its page's process (no site isolation, above). `SameSite` is not applied, so

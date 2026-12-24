@@ -1604,7 +1604,7 @@
       if (url.protocol === 'blob:') return blobURLs.has(url.href);
       // (Another origin's sheet is the host's to fetch: the bridge cannot tell, and says it loaded.)
       if (url.protocol !== page.protocol || url.host !== page.host) return true;
-      const answer = hostCall('resource.exists', sitePath(url.href));
+      const answer = hostCall('resource.exists', (shared.network ? 'sheet\n' : '') + sitePath(url.href));
       return answer !== '0' && answer !== 0 && answer !== false;
     };
     // A sheet of the web a script added, still on its way: its event waits for it, as the window's `load` does, and the
@@ -1613,7 +1613,7 @@
       if (!readNow(id) || !/^https?:/i.test(currentURL())) return null;
       let url;
       try { url = new URL(href, documentBaseURL(mainDocument)).href; } catch { return null; }
-      const name = saysOf(id) + url, coming = /^https?:/.test(url) ? hostJson('script.coming', [name]) : null;
+      const name = saysOf(id) + (shared.network ? 'sheet\n' : '') + url, coming = /^https?:/.test(url) ? hostJson('script.coming', [name]) : null;
       return coming && coming[0] ? name : null;
     };
     const loadSheet = (id) => {

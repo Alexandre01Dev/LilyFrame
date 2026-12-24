@@ -85,6 +85,7 @@ use crate::json::{self, Json};
 use crate::record::Record;
 use crate::view::View;
 use lilyframe_compiler::compiler::UsedBox;
+use lilyframe_compiler::site::{AskedAs, asking};
 
 /// A world of the JS bridge, as a host binds it (FrogLight loads `lilyframe_jsbridge.dll`).
 pub trait JsWorld {
@@ -974,10 +975,12 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 if own.is_some() && crate::frames::origin_of(&address) != origin {
                     return None;
                 }
+                // (`own` is a worker's own script, and an iframe's document.)
+                let what = if own.is_some() { AskedAs::Worker } else { AskedAs::Script };
                 let file = match module {
                     Some(_) => crate::electron::scheme_file(&file_asked(src, module)?)?,
                     None if document.is_some() => crate::electron::document_file(&address)?,
-                    None => lilyframe_compiler::site::scheme_file(&address)?,
+                    None => asking(what, || lilyframe_compiler::site::scheme_file(&address))?,
                 };
                 if own.is_some() && !kept_at_its_origin(&address, &file) {
                     return None;
@@ -1032,7 +1035,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         "script.foreign" => {
             let address = crate::electron::network_address(arg)?;
             let own = crate::frames::origin_of(&address) == view.origin
-                && lilyframe_compiler::site::scheme_file(&address).is_none_or(|file| kept_at_its_origin(&address, &file));
+                && asking(AskedAs::Script, || lilyframe_compiler::site::scheme_file(&address)).is_none_or(|file| kept_at_its_origin(&address, &file));
             Some(if own { "0" } else { "1" }.into())
         }
         "script.ahead" => {
@@ -1054,7 +1057,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 let (says, src) = said_by(src);
                 let (module, src) = crate::electron::module_of(src);
                 if let Some(address) = file_asked(src, module) {
-                    lilyframe_compiler::site::saying(says, || crate::electron::scheme_file_ahead(&address));
+                    lilyframe_compiler::site::saying(says, || asking(AskedAs::Script, || crate::electron::scheme_file_ahead(&address)));
                     sent += 1;
                 }
             }
@@ -1090,12 +1093,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 .iter()
                 .map(|src| {
                     let (says, src) = Json::str(src).map_or((None, None), |src| (said_by(src).0, Some(said_by(src).1)));
+                    let (what, src) = src.map_or((AskedAs::Script, None), |src| (sheet_named(src).map_or(AskedAs::Script, |_| AskedAs::Style), Some(sheet_named(src).unwrap_or(src))));
                     let address = src
                         .filter(|s| CALLER.with(|c| c.get()) != REALM_WORKER && !data.sources.contains_key(*s))
                         .map(crate::electron::module_of)
                         .and_then(|(module, src)| file_asked(src, module));
                     let coming = address.is_some_and(|a| {
-                        lilyframe_compiler::site::saying(says, || crate::electron::scheme_file_ahead(&a));
+                        lilyframe_compiler::site::saying(says, || asking(what, || crate::electron::scheme_file_ahead(&a)));
                         !crate::electron::picture_come(&a) || view.page.live().is_some_and(|l| l.awaits_sheet(Some(&a)))
                     });
                     if coming { "1" } else { "0" }
@@ -1437,9 +1441,12 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         "resource.exists" => {
             // (An address of an Electron app's own scheme: whether its handler answers it, with a file or with bytes; for a
             // page from the web, an address of the web, or a path from its origin, the main process's network.)
+            // (A style sheet's, which says it is one, or a picture of an app's own scheme.)
+            let (sheet, arg) = (sheet_named(arg).is_some(), sheet_named(arg).unwrap_or(arg));
             let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
             if !address.starts_with("file:") && crate::electron::answers(&address) {
-                let file = lilyframe_compiler::site::scheme_file(&address);
+                let find = || lilyframe_compiler::site::scheme_file(&address);
+                let file = if sheet { asking(AskedAs::Style, find) } else { find() };
                 let exists = file.is_some_and(|f| lilyframe_compiler::held::is_file(&f));
                 return Some(if exists { "1".into() } else { "0".into() });
             }
@@ -1962,6 +1969,11 @@ fn picture_mode(request: &Json) -> &'static str {
         (true, false) => "cors",
         (true, true) => "cors+",
     }
+}
+
+/// The address of a style sheet, by the name the page's world gives it (`sheet` in a line before it); None for any other file.
+fn sheet_named(name: &str) -> Option<&str> {
+    name.strip_prefix("sheet\n")
 }
 
 /// What an element says of its page to what it asks for (its `referrerpolicy`, `site::saying`), and the name it asks by:

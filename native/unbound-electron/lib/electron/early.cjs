@@ -37,7 +37,7 @@ function address(value) {
 }
 
 /** Reads a page's head as its text comes (`read`): `found(address, kind, said)` for each file it names, in order, `kind` a
- * `sheet` or a `font`, the address against the page's base, `said` its request's own word for what it says of the page
+ * `style` or a `font`, the address against the page's base, `said` its request's own word for what it says of the page
  * (network.cjs, `policyFor`): its `referrerpolicy`, else the last `<meta name=referrer>` before it, undefined for neither.
  * `read` returns false once the head is over. */
 function headReader(url, found) {
@@ -79,7 +79,7 @@ function headReader(url, found) {
       const rel = (a.get('rel') || '').toLowerCase().split(/\s+/);
       const href = a.get('href');
       if (!href) return false;
-      if (rel.includes('stylesheet') && !rel.includes('alternate') && !a.has('disabled')) name(href, 'sheet', a.get('referrerpolicy'));
+      if (rel.includes('stylesheet') && !rel.includes('alternate') && !a.has('disabled')) name(href, 'style', a.get('referrerpolicy'));
       else if (rel.includes('preload') && (a.get('as') || '').trim().toLowerCase() === 'font') name(href, 'font', a.get('referrerpolicy'));
     }
     return false;
@@ -157,7 +157,7 @@ function decoder(encoding) {
 /**
  * What hears a page's answer as it comes (network.cjs, `heard`): `head(url, status, headers)`, its headers by lower-case
  * name, then `body(chunk)`, the bytes as the server sent them. `ask(address, kind, page, said)` starts a file's request and gives its
- * promise. `take(address, page)`: that promise, once; nothing for a file not asked, or another page's.
+ * promise. `take(address, page, kind)`: that promise, once; nothing for a file not asked, or as another kind, or another page's.
  */
 class Early {
   constructor(ask) {
@@ -181,7 +181,7 @@ class Early {
       const asked = this._ask(address, kind, url, said);
       // (Taken or not, a failure is the window's own request's to say.)
       asked.catch(() => {});
-      this._files.set(address, asked);
+      this._files.set(address, { kind, asked });
     });
     this._decode = decode;
     if (!decode) return;
@@ -202,11 +202,11 @@ class Early {
     if (this._decode) this._decode.destroy();
     this._decode = undefined;
   }
-  take(address, page) {
-    if (page !== this.page) return null;
-    const asked = this._files.get(address);
-    if (asked) this._files.delete(address);
-    return asked || null;
+  take(address, page, kind) {
+    const file = page === this.page ? this._files.get(address) : undefined;
+    if (!file || file.kind !== kind) return null;
+    this._files.delete(address);
+    return file.asked;
   }
 }
 

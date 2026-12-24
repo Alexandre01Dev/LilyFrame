@@ -133,10 +133,10 @@ fn an_element_says_it_with_what_it_asks_for() {
     );
     pump(&w);
     let asked = said(&mut w);
-    for name in ["says origin /b.js", "/c.js", "says no-referrer OTHER/i.png no-cors", "OTHER/j.png no-cors", "says no-referrer /k.css"] {
+    for name in ["says origin /b.js", "/c.js", "says no-referrer OTHER/i.png no-cors", "OTHER/j.png no-cors", "says no-referrer sheet /k.css"] {
         assert!(asked.contains(&name.to_owned()), "{name}: {asked:?}");
     }
-    assert!(!asked.iter().any(|a| ["/b.js", "OTHER/i.png no-cors", "/k.css"].contains(&a.as_str())), "never without it: {asked:?}");
+    assert!(!asked.iter().any(|a| ["/b.js", "OTHER/i.png no-cors", "sheet /k.css"].contains(&a.as_str())), "never without it: {asked:?}");
 }
 
 /// An import() goes by the policy of the script it is in, an inline one too, and not by another inline script's: Chromium 152

@@ -8,7 +8,7 @@ use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, Do
 use lilyframe_compiler::html::{Dom, Element, ElementId, DOCUMENT};
 use lilyframe_compiler::node::{NodeId, Tree};
 use lilyframe_compiler::record::{node_records, record};
-use lilyframe_compiler::site::{decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
+use lilyframe_compiler::site::{AskedAs, asking, decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
 
 use crate::bundle::Bundle;
 use crate::json::{self, Json};
@@ -2388,7 +2388,8 @@ impl LiveSite {
                 // the page's folder, inside it by `within_root`); one outside it is not read, as one missing is not.
                 // (An svg's names its file by its `href`: each of the two reads its own word.)
                 for src in ["src", "href", "xlink:href"].into_iter().filter_map(|word| e.attr(word)) {
-                    if let Some(text) = lilyframe_compiler::site::resolve(&self.root, directory, src).and_then(|path| read_site_file(&self.root, &path).ok()) {
+                    let file = asking(AskedAs::Script, || lilyframe_compiler::site::resolve(&self.root, directory, src));
+                    if let Some(text) = file.and_then(|path| read_site_file(&self.root, &path).ok()) {
                         sources.insert(src.to_string(), decode_text(&text));
                     }
                 }

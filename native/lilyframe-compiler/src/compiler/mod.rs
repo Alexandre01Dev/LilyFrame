@@ -54,6 +54,7 @@ use std::cell::RefCell;
 use crate::computed::{CompiledScrollbar, Computed};
 use crate::html::{self, Dom, ElementId, DOCUMENT};
 use crate::node::{NodeId, Tree};
+use crate::site::AskedAs;
 use crate::ui::UiOverflow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -1161,27 +1162,31 @@ impl PageReferrer {
 
 pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<String, Rc<str>>, scripts: bool, referrer: &PageReferrer) {
     let Some((root, directory)) = options.site.as_ref().filter(|_| crate::site::asks_ahead()) else { return };
-    let mut later: Vec<(ElementId, &str, &str)> = Vec::new();
+    // (With the mark of a script's name; None for a font.)
+    let mut later: Vec<(ElementId, &str, Option<&str>)> = Vec::new();
     for element in dom.descendants_and_self(DOCUMENT) {
         let e = &dom[element];
         if let Some(href) = sheet_link(e) {
             if !linked.contains_key(href) {
-                crate::site::saying(referrer.of_element(dom, element), || crate::site::resolve_ahead(root, directory, href));
+                crate::site::saying(referrer.of_element(dom, element), || crate::site::resolve_ahead(root, directory, href, AskedAs::Style));
             }
         } else if e.tag == "link" && font_preload(e) {
             // (The fonts the page says it is about to draw with.)
-            later.extend(e.attr("href").map(|href| (element, href, "")));
+            later.extend(e.attr("href").map(|href| (element, href, None)));
         } else if scripts && e.tag == "script" && e.tree == 0 && e.attr("nomodule").is_none() {
             let ty = e.attr("type").map_or(String::new(), |t| t.trim().lower_invariant());
             if matches!(ty.as_str(), "" | "text/javascript" | "application/javascript" | "module") {
                 let cookies = e.attr("crossorigin").is_some_and(|c| c.trim().eq_ignore_ascii_case("use-credentials"));
                 let mark = if ty != "module" && e.attr("crossorigin").is_none() { "" } else if cookies { "module+\n" } else { "module\n" };
-                later.extend(e.attr("src").map(|src| (element, src, mark)));
+                later.extend(e.attr("src").map(|src| (element, src, Some(mark))));
             }
         }
     }
     for (element, src, mark) in later {
-        crate::site::saying(referrer.of_element(dom, element), || crate::site::script_ahead(root, directory, src, mark));
+        crate::site::saying(referrer.of_element(dom, element), || match mark {
+            Some(mark) => crate::site::script_ahead(root, directory, src, mark),
+            None => crate::site::resolve_ahead(root, directory, src, AskedAs::Font),
+        });
     }
 }
 
@@ -1379,7 +1384,7 @@ impl RuleFont {
         self.asked.call_once(|| {
             for address in sources.first().into_iter().filter(|_| !self.ahead.is_empty()).chain(&self.ahead) {
                 if !address.starts_with("local(") {
-                    crate::site::resolve_ahead(&self.root, &self.directory, address);
+                    crate::site::resolve_ahead(&self.root, &self.directory, address, AskedAs::Font);
                 }
             }
         });

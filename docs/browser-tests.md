@@ -856,12 +856,11 @@ requests with their headers, the events in their order, the size at the end, and
 | Pages whose every line is Chromium's | |
 |---|---|
 | Before, on two earlier lists of 42 and 17 pages (V8) | 3 of 42, 1 of 17 |
-| Now (V8, one run) | 54 of 55 |
+| Now (V8, one run) | 55 of 55 |
 
 (The real FrogLight, hidden windows, four pages at a time; 24 December 2026, a Mac of 8 cores and 16 GB, macOS 27.) Before,
-every such `<img>` was asked for twice, and two of one address three times. The page that differs names one address as a
-style sheet, then as an `<img>`: the sheet's request says it is a picture's, by the ending of its address; what the page
-sees is the same (`here.txt`).
+every such `<img>` was asked for twice, and two of one address three times. It was 54 of 55 while a request's
+kind was guessed from its address (below): a style sheet whose address ends as a picture's said it was one.
 
 A first run had 51 of 55. Three pages change an `<img>` while its picture is on its way, 60 to 120 ms after their script
 starts; a window that was still starting had asked for the picture so long before that it had come, and its `load` was due.
@@ -881,6 +880,37 @@ What Chromium does that we had otherwise:
 Not done: the page of an iframe that is gone leaves a `no-store` picture with the window until the page is left; an
 address with a user's name, an IPv6 host or a host to be written in Punycode is one name only when it is written the same
 way each time.
+
+### What a request says it is for
+
+A browser tells a server what a file is for: `Sec-Fetch-Dest` (a style sheet, a script, a font…), `Sec-Fetch-Mode` (whether
+CORS decides who reads it) and `Accept`. The main process guessed it from the ending of the address: `/css?family=Inter`
+was sent with no word of what it was for, a script at `/collect.png` as a picture, and a font whose address ends with
+nothing was asked for outside CORS. The guess also decided what `webRequest` tells the app (`resourceType`).
+
+Now the kind is what asks for the file: a `<link rel=stylesheet>` or an `@import`, a `<script>`, a `@font-face`, a worker, a
+player. The compiler and the window's host say it with the request (`site::AskedAs`), and one function of the main process
+reads it (`typeAsked`, `windows.cjs`). The address is not looked at. (Chromium 152 has one case where the ending counts: an
+`<embed>` without a `type`, whose address ends as a picture's, is asked for as a file and not as a document.)
+
+The cases are 36 ways to ask for a file, each with an address that ends with nothing, with the ending of its kind and with
+another kind's: 108 pages, from a server on this machine that writes down the headers it receives. Chromium 152 (headless)
+gave the same answers in two runs (`test/fixtures/request-kinds/chromium.txt`); the test (`request-kinds.test.cjs`) compares
+every line in a real window, and the pages that still differ are listed with why (`here.txt`).
+
+| Pages whose every request is as in Chromium | |
+|---|---|
+| Before (V8, one run) | @BEFORE@ of 108 |
+| Now (V8, one run) | 84 of 108 |
+
+(The real FrogLight, hidden windows; 24 December 2026, a Mac of 8 cores and 16 GB, macOS 27.) Two things change for a page.
+A font of another site is now always asked for under CORS, so one the site does not share is refused, as in Chromium; and a
+worker's script says `worker`, `same-origin`.
+
+The 24 pages are 8 ways of asking, each the same whatever the address ends with: a style sheet with `crossorigin` and a
+mask's picture are asked for outside CORS; a script's `new FontFace` asks as its page's `fetch`; an `<object>` and an
+`<embed>` ask for a picture; and nothing is asked for a `<use>` of another file, a `<track>`, an `EventSource` (there is
+none), nor ahead for a style sheet, a picture or data (`rel=preload`).
 
 ### How much of its address a page says
 

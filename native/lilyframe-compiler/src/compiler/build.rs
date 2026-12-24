@@ -10,6 +10,7 @@ use crate::node::{
     shared_name, TableParts};
 use crate::number::{parse_double, parse_int};
 use crate::selector::{self, eq_ci};
+use crate::site::AskedAs;
 use crate::ui::*;
 use crate::values::{is_collapsible, pre_text, text_of};
 use std::collections::HashSet;
@@ -2357,7 +2358,10 @@ impl Compilation {
         // video audit's E1 and E2); one of the web's that the host asks its authority for (`site::media_address`). The
         // poster is an image, decoded here.
         let address = match (&src, &self.options.site) {
-            (Some(s), Some((root, directory))) if !s.is_empty() => crate::site::media_address(root, directory, s),
+            (Some(s), Some((root, directory))) if !s.is_empty() => {
+                let what = if e.tag == "audio" { AskedAs::Audio } else { AskedAs::Video };
+                crate::site::asking(what, || crate::site::media_address(root, directory, s))
+            }
             _ => None,
         };
         let on_play = address.as_ref().is_some_and(|(_, web)| *web)

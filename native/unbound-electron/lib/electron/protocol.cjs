@@ -725,16 +725,23 @@ const MAX_NETWORK_REDIRECTS = 20;
 const WEB = new Set(['http', 'https']);
 
 /**
- * The mode and destination Blink fetches a file a page names with, by its webRequest type (the type of its address's
- * extension, windows.cjs's resourceTypeOf): a classic script, a style sheet and an image no-cors (the HTML spec's
+ * The mode and destination Blink fetches a file a page names with, by its webRequest type (what asked for it:
+ * windows.cjs's typeAsked): a classic script, a style sheet and an image no-cors (the HTML spec's
  * fetches without a crossorigin attribute), a font cors (CSS Fonts: css_font_face_src_value.cc asks it anonymous).
- * Another type does not say what the file is for, and is sent no Fetch Metadata.
+ * `other` does not say what the file is for, and is sent no Fetch Metadata.
  */
 const SUBRESOURCE = {
   script: { mode: 'no-cors', destination: 'script' },
   stylesheet: { mode: 'no-cors', destination: 'style' },
   image: { mode: 'no-cors', destination: 'image' },
   font: { mode: 'cors', destination: 'font' },
+};
+/** Those one type is not enough for (`context.askedAs`): a worker's own script, and what a player plays. */
+const ASKED_AS = {
+  __proto__: null,
+  worker: { mode: 'same-origin', destination: 'worker' },
+  video: { mode: 'no-cors', destination: 'video' },
+  audio: { mode: 'no-cors', destination: 'audio' },
 };
 /** A module, or a script with a `crossorigin` attribute (`context.module`, its credentials): what it exports is its page's to read, so another origin's is CORS's to let
  *  through. */
@@ -908,7 +915,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
   const crossOrigin = !!init.cors || (!!pageOrigin && parsed.origin !== pageOrigin);
   // (What the request is for: a page's fetch its own mode, destination `empty`; a navigation `navigate` (loadPage);
   // a file the page names the mode and destination Blink fetches it with, by its type.)
-  const subresource = !fromPage && !init.mode ? (underCors(context) ? (context.module ? MODULE : PICTURE) : SUBRESOURCE[resourceType]) : null;
+  const subresource = !fromPage && !init.mode ? (underCors(context) ? (context.module ? MODULE : PICTURE) : (context && ASKED_AS[context.askedAs]) || SUBRESOURCE[resourceType]) : null;
   const mode = init.mode || (fromPage ? 'cors' : subresource ? subresource.mode : 'no-cors');
   const destination = init.destination || (fromPage ? 'empty' : subresource ? subresource.destination : null);
   const credentials = init.credentials || (subresource && underCors(context)) || (fromPage || (subresource && mode === 'cors') ? 'same-origin' : 'include');

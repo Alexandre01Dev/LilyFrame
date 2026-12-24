@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use lilyframe_compiler::keep;
 use lilyframe_compiler::node::{ANSWERS_POLICY, REFERRER_POLICIES};
-use lilyframe_compiler::site::{IMAGE, IMAGE_COOKIES, IMAGE_CORS, PictureAnswer, said};
+use lilyframe_compiler::site::{IMAGE, IMAGE_COOKIES, IMAGE_CORS, PictureAnswer, asked_as, said};
 
 /// Frame kinds, main process to window.
 pub const TO_PAGE: u8 = 1;
@@ -1055,7 +1055,8 @@ fn protocol_request(url: &str) -> String {
         Some(IMAGE) => ",\"image\":\"no-cors\"",
         Some(IMAGE_CORS) => ",\"image\":\"same-origin\"",
         Some(IMAGE_COOKIES) => ",\"image\":\"include\"",
-        _ => "",
+        // (What it is for, by what asks: `site::asking`.)
+        _ => &asked_as().map(|what| format!(",\"for\":\"{}\"", what.word())).unwrap_or_default(),
     };
     format!("{{\"t\":\"protocol\",\"url\":{}{}{kind}{}}}", crate::json::quote(url), frame_member(), policy_member(said()))
 }
@@ -2791,6 +2792,20 @@ mod tests {
         let last = ["protocol nothing", "frame-load same-origin", "referrer-policy ", "protocol nothing"].map(String::from).to_vec();
         let expected = [all("nothing", "nothing"), vec!["referrer-policy origin".into()], all("origin", "origin"), all("no-referrer", "origin"), last].concat();
         assert_eq!(asked, expected);
+    }
+
+    /// A file is asked for as what asks for it says (`site::asking`), a picture and a module by the mark of their names.
+    #[test]
+    fn a_request_says_what_its_file_is_for() {
+        use lilyframe_compiler::site::{AskedAs, asking};
+        let asked = |name: &str| protocol_request(name).replace(r#"{"t":"protocol","url":"https://a.example/x.png""#, "");
+        for what in [AskedAs::Style, AskedAs::Script, AskedAs::Worker, AskedAs::Font, AskedAs::Video, AskedAs::Audio] {
+            assert_eq!(asking(what, || asked("https://a.example/x.png")), format!(r#","for":"{}"}}"#, what.word()));
+            assert_eq!(asking(what, || asked("image\nhttps://a.example/x.png")), r#","image":"no-cors"}"#);
+        }
+        assert_eq!(asking(AskedAs::Style, || asking(AskedAs::Font, || asked("https://a.example/x.png"))), r#","for":"font"}"#, "the one that asks, not the one around it");
+        assert_eq!(asking(AskedAs::Script, || asked("module\nhttps://a.example/x.png")), r#","module":"same-origin"}"#);
+        assert_eq!(asked("https://a.example/x.png"), "}");
     }
 
     /// Each page of an iframe says it of itself alone: one with an answer of its own from nothing, one without (a srcdoc's)

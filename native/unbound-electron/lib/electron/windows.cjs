@@ -1111,8 +1111,8 @@ class BrowserWindow extends EventEmitter {
     // (What the page names is asked for as it comes, its window to take each answer: early.cjs.)
     const folder = lazy.protocol.documentFolder();
     // (Asked by that page, whose answer's policy is the one that holds: the window still has the one's before it.)
-    const early = new Early((address, _kind, page, said) =>
-      resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page, coming: page, referrerPolicy: network().policyFor(null, said) || network().referrerPolicyOf(early.headers), document: folder }),
+    const early = new Early((address, kind, page, said) =>
+      resolvePage(address, { webContents: wc, resourceType: TYPES[kind], initiator: page, coming: page, referrerPolicy: network().policyFor(null, said) || network().referrerPolicyOf(early.headers), document: folder }),
     );
     this._early = early;
     let loaded = await lazy.protocol.loadPage(
@@ -1742,10 +1742,11 @@ class BrowserWindow extends EventEmitter {
         // module's credentials. `image`: a picture, whatever its address ends with, `no-cors` or an img's credentials under
         // CORS. What was asked before the page came is the page's alone, a sheet or a font: never the answer of a picture,
         // whose own says whether the page may read it.)
-        ((!frame && !opaque && !msg.module && !msg.image && !msg.document && this._early && this._early.take(String(msg.url), initiator)) ||
+        ((!frame && !opaque && !msg.module && !msg.image && !msg.document && this._early && this._early.take(String(msg.url), initiator, msg.for)) ||
           resolvePage(String(msg.url), {
             webContents: wc,
-            resourceType: msg.module ? 'script' : msg.image ? 'image' : resourceTypeOf(String(msg.url)),
+            resourceType: typeAsked(msg),
+            askedAs: msg.for,
             initiator,
             document: (frame && frame._document) || (this._site && this._site.network && wc._documents[0]),
             // (`document`: an iframe's of the page's own origin, which that page's script holds.)
@@ -2854,19 +2855,14 @@ function viewWindow(view) {
   return null;
 }
 
-/** A resource's type by its address's extension, as webRequest names the types (what a page's file is for). */
-function resourceTypeOf(url) {
-  let ext = '';
-  try {
-    ext = path.extname(new URL(url).pathname).toLowerCase();
-  } catch {}
-  if (['.js', '.mjs', '.cjs'].includes(ext)) return 'script';
-  if (ext === '.css') return 'stylesheet';
-  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp', '.avif'].includes(ext)) return 'image';
-  if (['.woff', '.woff2', '.ttf', '.otf'].includes(ext)) return 'font';
-  if (['.mp4', '.webm', '.mp3', '.ogg', '.wav', '.m4a'].includes(ext)) return 'media';
-  if (['.html', '.htm'].includes(ext)) return 'subFrame';
-  return 'other';
+/** What a file its page names is for, as webRequest names the types: by what asks for it, which the window's host says
+ * (`msg.for`, lilyframe-compiler's `site::AskedAs`; a module and a picture have a member of their own), never by how its address
+ * ends: a sheet at `/css?family=…` is one, and a script at `/collect.png`. */
+const TYPES = { __proto__: null, style: 'stylesheet', script: 'script', worker: 'script', font: 'font', video: 'media', audio: 'media' };
+function typeAsked(msg) {
+  if (msg.document) return 'subFrame';
+  if (msg.module) return 'script';
+  return msg.image ? 'image' : TYPES[msg.for] || 'other';
 }
 
 /**
@@ -3225,4 +3221,4 @@ const webFrameMainModule = {
   fromFrameToken: (processId, frameToken) => allFrames().find((f) => f.processId === processId && f.frameToken === frameToken) || null,
 };
 
-module.exports = { setColorScheme, BrowserWindow, WebContents, webContents: webContentsModule, webFrameMain: webFrameMainModule, resolvePage, resourceTypeOf, protocolFetch, ensureServer, prepareWindow, viewWebContents, viewWindow, viewsChanged, _windows: windows, _pageHosts: pageHosts };
+module.exports = { setColorScheme, BrowserWindow, WebContents, webContents: webContentsModule, webFrameMain: webFrameMainModule, resolvePage, typeAsked, protocolFetch, ensureServer, prepareWindow, viewWebContents, viewWindow, viewsChanged, _windows: windows, _pageHosts: pageHosts };

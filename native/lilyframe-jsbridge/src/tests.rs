@@ -541,10 +541,11 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.scrolled.insert(v[0].to_string(), (x, y));
             Some(format!("[{x},{y}]"))
         }
-        // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones.
-        "resource.exists" if arg.starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
+        // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones. (A page from the web says
+        // which is a sheet.)
+        "resource.exists" if arg.trim_start_matches("sheet\n").starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
         "script.coming" if !state.web_scripts.is_empty() => {
-            let names: Vec<String> = arg.trim_matches(['[', ']']).split(',').map(|n| web_name(state, &n.trim_matches('"').replace("\\n", "\n"))).collect();
+            let names: Vec<String> = arg.trim_matches(['[', ']']).split(',').map(|n| web_name(state, n.trim_matches('"').replace("\\n", "\n").trim_start_matches("sheet\n"))).collect();
             Some(format!("[{}]", names.iter().map(|n| if state.web_scripts.get(n).is_some_and(|s| s.1) { "1" } else { "0" }).collect::<Vec<_>>().join(",")))
         }
         "script.load" if state.web_scripts.contains_key(&web_name(state, arg)) => {
@@ -5902,6 +5903,11 @@ fn an_inserted_sheets_load_waits_for_its_file() {
     w.host.web_scripts.get_mut("https://net.test/sheets/a.css").unwrap().1 = false;
     w.call("__lily_pump", "1050");
     assert_eq!(said(&w), "/sheets/a.css:load");
+    // (Each asked for as a style sheet, its request being one, and nothing else is.)
+    let named = |op: &str| w.host.asked.iter().filter(|(o, a)| o == op && a.contains(".css")).map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    let (coming, there) = (named("script.coming"), named("resource.exists"));
+    assert!(!coming.is_empty() && coming.iter().all(|a| a.matches(".css").count() == a.matches("sheet\\n").count()), "{coming:?}");
+    assert!(!there.is_empty() && there.iter().all(|a| a.starts_with("sheet\n")), "{there:?}");
 }
 
 /// The links written in the page have their events as those a script adds, before the window's: the `media="print"` whose
