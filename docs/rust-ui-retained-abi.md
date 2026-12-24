@@ -1207,6 +1207,10 @@ RLE or LRE (`embed`), RLI or LRI (`isolate`; `plaintext` here), RLO or LRO (`bid
 an override (`isolate-override`) would (CSS Writing Modes 3 §2.4.2): `<bdo dir=rtl>abc</bdo> 123` in an `rtl` block
 puts 123 left of the box, as Edge 158. No structure changes. Document ABIs 1 to 40 are refused.
 
+Bits 24 to 31, `tab-size` since: 0 is 8 spaces, 1 to 127 one more than their number, 128 and more 128 and whole pixels. All
+eight set on a text whose own `text_indent` is not zero say that the size is there: points, or a percentage of a space (250%
+is 2.5 spaces). A text's `text_indent` said nothing before; a box's keeps its meaning.
+
 Document ABI 42 is MathML Core (`lily/mathml`: `LF_UI_DISPLAY_MATH` and `_INLINE_MATH`, the operation's `extras` and
 its `lf_ui_math`); see `include/lilyframe_ui.h`.
 

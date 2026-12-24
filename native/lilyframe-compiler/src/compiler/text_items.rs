@@ -72,6 +72,7 @@ impl Compilation {
                 text_direction: s.text_direction,
                 text_align: text_align_of(c),
                 text_indent: s.text_indent,
+                word_spacing: s.word_spacing,
                 white_space: s.white_space,
                 text_flags: super::finish::anonymous_text_flags(s),
                 ..anonymous_style()

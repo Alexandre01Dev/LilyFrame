@@ -245,7 +245,7 @@ impl Fingerprint {
             crate::text::TabSize::Spaces(spaces) => (0u64, spaces),
             crate::text::TabSize::Pixels(pixels) => (1, pixels),
         };
-        self.word((*line_break as u64) << 9 | pixels << 8 | u64::from(tab));
+        self.word((*line_break as u64) << 33 | pixels << 32 | u64::from(tab.to_bits()));
         self.variant(bidi);
         self.variant(orientation);
         let crate::text::TextFit { scale, lines, limit, letters, words } = *fit;

@@ -616,6 +616,10 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
         strut(&self.styles[node.0 as usize], self.fonts)
     }
 
+    fn stops(&self, node: flex::NodeId) -> Option<text::Stops> {
+        stops(&self.styles[node.0 as usize], self.fonts)
+    }
+
     fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
         fitted_strut(&self.styles[node.0 as usize], self.fonts, fit)
     }
@@ -661,6 +665,12 @@ fn ellipsis(style: &Style, fonts: &[Option<Arc<Font>>]) -> f64 {
     };
     let plain = text::TextStyle { letter_spacing: 0.0, word_spacing: 0.0, ..strut.style };
     crate::inline::ellipsis_of(font, &plain).1
+}
+
+/// The tab stops of a container's lines, in its own font.
+fn stops(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<text::Stops> {
+    let strut = style.strut.as_ref()?;
+    Some(text::Stops::of(font_at(fonts, strut.font)?, &strut.style))
 }
 
 /// Whether the lines of a box of this style do not wrap.
@@ -4521,6 +4531,11 @@ impl UiDocument {
             fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
                 let slot = *self.slots.get(node.0 as usize)? as usize;
                 strut(&self.document.styles[slot], &self.document.fonts)
+            }
+
+            fn stops(&self, node: flex::NodeId) -> Option<text::Stops> {
+                let slot = *self.slots.get(node.0 as usize)? as usize;
+                stops(&self.document.styles[slot], &self.document.fonts)
             }
 
             fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {

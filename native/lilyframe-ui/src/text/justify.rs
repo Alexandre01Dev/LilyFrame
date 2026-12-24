@@ -29,18 +29,16 @@ pub(crate) struct Shares {
     /// The shares there are, and the room each takes: none while they are counted.
     given: usize,
     room: f64,
-    /// Those met before the last tab: none of them takes room, a tab goes to its stop (Chromium 152).
-    tabbed: usize,
 }
 
 impl Shares {
     pub(crate) fn count(justify: TextJustify) -> Shares {
-        Shares { justify, after: true, met: 0, given: 0, room: 0.0, tabbed: 0 }
+        Shares { justify, after: true, met: 0, given: 0, room: 0.0 }
     }
 
     /// `room` for each of the shares the line was `counted` to have.
     pub(crate) fn give(counted: Shares, room: f64) -> Shares {
-        Shares { given: counted.met(), room, tabbed: counted.tabbed, ..Shares::count(counted.justify) }
+        Shares { given: counted.met(), room, ..Shares::count(counted.justify) }
     }
 
     /// What follows is in a text of `justify`; a ruby's lines share as the ruby says.
@@ -50,16 +48,9 @@ impl Shares {
         }
     }
 
-    /// The space met last holds a tab.
-    pub(crate) fn tab(&mut self) {
-        if self.given == 0 {
-            self.tabbed = self.met;
-        }
-    }
-
     /// The shares met: the one after the last thing is past the line's end.
     pub(crate) fn met(&self) -> usize {
-        (self.met - self.tabbed).saturating_sub(usize::from(self.after && self.met > 0))
+        self.met.saturating_sub(usize::from(self.after && self.met > 0))
     }
 
     /// The room of all its shares.
@@ -70,7 +61,7 @@ impl Shares {
     fn take(&mut self) -> f64 {
         self.met += 1;
         self.after = true;
-        if (self.tabbed + 1..=self.tabbed + self.given).contains(&self.met) { self.room } else { 0.0 }
+        if (1..=self.given).contains(&self.met) { self.room } else { 0.0 }
     }
 
     /// The room before a cluster that starts with `character`, and after it.

@@ -25909,6 +25909,9 @@ mod many_in_inline_boxes;
 /// Rows of images and inline blocks, and the empty boxes among them, where their lines break.
 mod rows_of_atomics;
 
+/// Tab stops, in the font of the block that lays its lines out.
+mod tab_stops;
+
 /// Lines whose text grows or shrinks to their room.
 mod text_fit;
 /// Boxes painted from a whole device pixel.

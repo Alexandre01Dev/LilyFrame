@@ -384,6 +384,17 @@ script, a picture, an iframe and a lazy one; what counts is all the server was a
 
 "Before" is one run with V8, "now" one with each engine.
 
+### Tab stops
+
+Where a tab goes, against Chromium 152, on 46 boxes of 22 lines (2026-12-24, one run, Retina scale 1): 14 were elsewhere, 1
+is now. The stops are counted in the spaces of the block whose lines they are on, with its letter and word spacing, whatever
+the text a tab is in has: a `<code>` of 13 px in a `<pre>` of 16 has the stops of 16. Ours were of the text's own font. A
+`tab-size` may be a fraction (2.5) or as large as one likes (400px): ours was a whole number up to 126, or pixels up to 127.
+On a justified line each tab is widened as each space is, once at its stop (21 lines probed): ours gave nothing to what came
+before the last tab.
+
+The one left: with `white-space: break-spaces`, a tab past its line's start is as wide as one at it. **Not mended yet.**
+
 ### What is typed, and what has the focus
 
 `typed-focus.test.cjs`, 188 steps, two runs of Chromium, the same each time. Each step moves the focus or tries to, then
