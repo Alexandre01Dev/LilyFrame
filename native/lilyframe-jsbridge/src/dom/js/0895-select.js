@@ -131,7 +131,7 @@
         if (selectPopup === p && eventTrusted.has(e) && !e.defaultPrevented) commitChoice(id, idOf(entry.source));
       });
     }
-    focusElement(id);
+    focusElement(id, true);
     if (focused !== id || !canPick(id)) return;
     selectPopup = p;
     documentObject.body.append(panel);

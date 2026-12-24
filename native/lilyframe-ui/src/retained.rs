@@ -1723,8 +1723,8 @@ impl LayoutSource for StagedTree<'_> {
     }
 
     fn scrolled(&self, node: u32) -> (f64, f64) {
-        let live = |entry: &&scroll::ScrollOffset| entry.slot == node && self.slots[node as usize].node.is_some() && entry.generation == self.slots[node as usize].generation;
-        self.scrolls.iter().find(live).map_or((0.0, 0.0), |entry| (entry.x, entry.y))
+        let live = |entry: &&scroll::ScrollOffset| self.slots[node as usize].node.is_some() && entry.generation == self.slots[node as usize].generation;
+        scroll::entry_of(self.scrolls, node).ok().map(|index| &self.scrolls[index]).filter(live).map_or((0.0, 0.0), |entry| (entry.x, entry.y))
     }
 }
 

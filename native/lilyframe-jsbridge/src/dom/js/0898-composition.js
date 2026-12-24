@@ -55,6 +55,7 @@
       if (last && start === was.at) noteFieldEdit(el, was.value, { kind: 'insertCompositionText', at: start, old: was.old, text: fits, selected: was.selected });
       if (last) selectInField(id, start + fits.length, start + fits.length);
       else selectInField(id, start + from, start + from + count);
+      showTyped(id);
       if (!typing || typing.id !== id) typing = { id, from: v };
       fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: kind, data: text === '' ? null : fits, isComposing: true }));
       return;

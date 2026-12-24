@@ -319,8 +319,12 @@ pub struct Dom {
     /// The document the host shows, whose changes are recorded.
     pub main: Id,
     pub records: Records,
-    /// Bumped on every change of any tree: live collections recompute when it moved.
+    /// Bumped on every change of any tree: what depends on more than its shape is read again when it moved.
     pub version: u64,
+    /// Bumped when a node, and when an element, is put in or taken out of a tree: the live collections of those alone are
+    /// listed again only when it moved, not at each attribute or text a page's loop sets on what it goes through.
+    pub nodes_moved: u64,
+    pub elements_moved: u64,
     /// Inside a change made of smaller ones (textContent): those are not recorded one by one.
     record_pause: u32,
     /// Recording turned off by the JavaScript side (while it puts in the nodes the host already has).
@@ -413,6 +417,8 @@ impl Dom {
             main: NONE,
             records: Records::default(),
             version: 0,
+            nodes_moved: 0,
+            elements_moved: 0,
             record_pause: 0,
             muted: false,
             pending_raw: None,
@@ -1091,7 +1097,7 @@ impl Dom {
         if doc != NONE {
             self.index_subtree(doc, node, true);
         }
-        self.version += 1;
+        self.moved(node);
         self.changed_insert(parent, node);
     }
 
@@ -1122,8 +1128,15 @@ impl Dom {
         m.parent = NONE;
         m.prev = NONE;
         m.next = NONE;
-        self.version += 1;
+        self.moved(node);
         self.note_detached(node);
+    }
+
+    /// `node` was put in a tree, or taken out of one.
+    fn moved(&mut self, node: Id) {
+        self.version += 1;
+        self.nodes_moved += 1;
+        self.elements_moved += (self.kind(node) == ELEMENT) as u64;
     }
 
     // ---- Freeing. ----

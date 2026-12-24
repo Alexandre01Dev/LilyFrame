@@ -2577,6 +2577,7 @@ quick! {
     main, main_slow, main_fast, (), u32, Uint32, set_uint32, dom::lfdom_main;
     hostId, host_id_slow, host_id_fast, (id), f64, Float64, set_double, dom::lfdom_host_id;
     version, version_slow, version_fast, (), f64, Float64, set_double, dom::lfdom_version;
+    moved, moved_slow, moved_fast, (id), f64, Float64, set_double, dom::lfdom_moved;
 }
 
 fn main_fn(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {

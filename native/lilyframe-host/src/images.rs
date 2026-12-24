@@ -377,7 +377,7 @@ pub fn put_image_bytes(address: &str) -> Option<Arc<Cold>> {
 /// Resolves a live-page image source beyond the site's own folder: a cached remote/blob image (`put_web_image`) or a
 /// `file:` URL inside `GRANTED_IMAGE_ROOTS`.
 pub fn resolve_live_image(src: &str) -> Option<String> {
-    let trimmed = src.trim();
+    let trimmed = lilyframe_compiler::site::image_asked(src).1.trim();
     if has_web_image(trimmed) {
         return Some(trimmed.to_owned());
     }
@@ -388,7 +388,7 @@ pub fn resolve_live_image(src: &str) -> Option<String> {
 
 /// Natural size for a live-page image source resolved via `resolve_live_image`.
 pub fn live_image_size(src: &str) -> Option<(f64, f64)> {
-    let trimmed = src.trim();
+    let trimmed = lilyframe_compiler::site::image_asked(src).1.trim();
     if let Some((w, h)) = web_image_size(trimmed) {
         return Some((w as f64, h as f64));
     }
@@ -2516,7 +2516,7 @@ mod tests {
         use super::{answered_image_key, file_image_size, has_web_image, keep_answered_image, web_image_bytes};
         let key = |url: &str, opaque: bool| answered_image_key(url, !opaque, "https://page.test");
         // (A GIF's head says its size.)
-        let gif = [&b"GIF89a"[..], &[5, 0, 7, 0, 0, 0, 0, 0x3B]].concat();
+        let gif = [&b"GIF89a"[..], &[5, 0, 7, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 5, 0, 7, 0]].concat();
         let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'></svg>".to_vec();
         let dir = std::env::temp_dir().join(format!("lfh-answered-image-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2549,7 +2549,7 @@ mod tests {
     #[test]
     fn answers_of_one_written_address_keep_their_own_bytes() {
         use super::{answered_image_key as key, keep_answered_image, web_image_bytes, web_image_size};
-        let gif = |w: u8| [&b"GIF89a"[..], &[w, 0, 7, 0, 0, 0, 0, 0x3B]].concat();
+        let gif = |w: u8| [&b"GIF89a"[..], &[w, 0, 7, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, w, 0, 7, 0]].concat();
         let (cors, opaque) = (key("https://a.twice.test/x.gif", true, "https://p.test"), key("https://b.twice.test/x.gif", false, "https://p.test"));
         assert!(keep_answered_image(Some("twice/x.gif"), &cors, gif(1), false, false).is_ok() && keep_answered_image(Some("twice/x.gif"), &opaque, gif(2), true, false).is_ok());
         assert_eq!(web_image_size("twice/x.gif"), Some((2, 7)));

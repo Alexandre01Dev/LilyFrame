@@ -1678,7 +1678,9 @@ impl View {
             // (With Control, Option or Command, a shortcut that moves nothing, as in the page's own handling of it.)
             TAB if mods & (MOD_CONTROL | MOD_ALT | MOD_SUPER) == 0 => {
                 self.keys_scroll_from = None;
-                self.doc.move_focus(shift);
+                if self.doc.move_focus(shift).is_some() {
+                    self.seen = Some(crate::in_view::Seen::Focused);
+                }
                 self.sync_date_focus(shift);
             }
             ENTER | KP_ENTER | SPACE if action == PRESS => {
@@ -1734,10 +1736,12 @@ impl View {
         }
         if (key == UP || key == DOWN) && self.fields.get(&n).is_some_and(|f| f.multiline()) {
             self.move_line(n, if key == UP { -1 } else { 1 }, shift);
+            self.seen = Some(crate::in_view::Seen::Moved);
             self.show_caret();
             return true;
         }
         let Some(f) = self.fields.get_mut(&n) else { return false };
+        let was = f.caret;
         match key {
             LEFT | RIGHT => {
                 let d = if key == LEFT { -1 } else { 1 };
@@ -1795,6 +1799,8 @@ impl View {
         }
         if self.fields.get(&n).is_some_and(|f| f.changed) {
             self.field_edited(n);
+        } else if self.fields.get(&n).is_some_and(|f| f.caret != was) {
+            self.seen = Some(crate::in_view::Seen::Moved);
         }
         self.show_caret();
         true

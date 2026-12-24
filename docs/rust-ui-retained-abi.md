@@ -1490,6 +1490,14 @@ holds the rows):
   120 high of three blocks 60 high kept whole ends 20 into the second column, its third block in the third, and one 50
   high of seven lines ends in the first, what follows it at 50 there. Not one that floats alone go past (what clears
   them is below them), nor yet one in a table cell, a flex item or a grid item.
+- **Block-start edges**: no column ends between a box's block-start border and padding, or the top margin its first child has
+  in a flow root, and the first line or child: 70 down a column, a box of 20 of padding around a line 20 high, or a block 50
+  high kept whole, starts the next column with them, whether it is a block, a flow root, a flex container in rows or a
+  table's cell. When both are higher than a column, a child kept whole is alone in the column after its box's edges. The
+  edges of a grid container and of a flex container in columns are apart from what follows them: a column may end after them,
+  the first row or item in the next one, and a grid's are cut there (30 of it 80 down end 10 into the next column).
+- **Fieldsets**: the breaks one asks for or avoids, the columns it spans and the edges its fragments repeat are its own; its
+  columns are those of the box around its content.
 - **Forced breaks**: one before an empty box that only empty ones precede in its parent is none, unless that parent has a
   border or padding above it; one after a last child comes after its parent's own height and block-end edges.
 - **`box-decoration-break: clone`**: every fragment ends with the block-end border and padding, the last too; a border
@@ -1509,6 +1517,13 @@ holds the rows):
   first rows are empty.
 
 Known differences from Chromium 152:
+- lines under block-start edges higher than the column start in the column of these, over what is left of them;
+- a table's caption, the border spacing under it and a first row that do not fit together: the table goes on whole, we leave
+  the caption;
+- a `clone` box repeats its block-start edges above a child cut under them;
+- an item that an alignment puts below the start of its flex line or grid row, and that does not fit there: Chromium 152 leaves
+  its container in the column and takes the item alone to the next one, we often take the container with it (25 of 66 cases
+  probed, wrong before too);
 - a box whose fragment holds something kept whole that is higher than the column is as high as that there (a fieldset
   whose legend is 120 high in columns 100 high: 120, we say 100; WPT css-break `table/monolithic-overflow-005`, `-006`);
 - a row group with a height of its own ends in the column where that height does, its rows going on without it
@@ -1539,6 +1554,23 @@ machine at work, so within a tenth or so), for 10,000 and for 40,000 siblings:
 | items of one grid row | 1.76, 1.81 | 7.20, 6.99 |
 | grids | 4.25, 4.31 | 16.92, 17.55 |
 | boxes with a height | 1.55, 1.66 | 6.12, 6.59 |
+
+Block-start edges and fieldsets, counted the same day on the same pages and on css-gaps' grids in columns: 4 more pass than on
+the version before (`d291107e`: css-gaps `grid-gap-decorations-fragmentation-039` to `-041`, css-multicol
+`multicol-percent-height-in-flex-item-001`), none less. In columns 100 high, 0, 30 or 90 down the first, a block, a flow root, a
+flex container (in a row, wrapping, in a column) and a grid with 20 of padding, of border or of both paddings around a child 90
+high, two 60 high kept whole, or one with a forced break before it: 162 cases, all as in Chromium 152. Time as above, of
+version `062d452c` and with this change:
+
+| page, in columns 100 px high | 10,000 | 40,000 |
+|---|---|---|
+| boxes with a padding | 2.32, 2.04 | 8.42, 8.57 |
+| the same with `clone` edges | 2.12, 1.91 | 8.28, 8.01 |
+| boxes whose child is too high under their padding | 2.21, 2.08 | 8.49, 7.90 |
+| flex rows, the same | 2.50, 2.35 | 9.49, 9.90 |
+| one flex row of such items | 1.64, 1.70 | 6.71, 6.39 |
+| flex containers in columns, the same | 2.03, 2.25 | 8.33, 8.62 |
+| grids, the same | 2.51, 2.69 | 10.11, 10.35 |
 
 ## Document ABI 46: the box where it is drawn
 

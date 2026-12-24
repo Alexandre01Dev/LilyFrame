@@ -1036,8 +1036,15 @@ impl Compilation {
         }
     }
 
-    /// `image_choice`, and the `<source>` it is of (none for the image's own).
+    /// `image_choice`, and the `<source>` it is of (none for the image's own). Its source says how its `crossorigin` attribute
+    /// asks for it (`site::image_with_cors`).
     pub(super) fn image_choice_from(&mut self, image: ElementId) -> (Option<(String, f64)>, Option<ElementId>) {
+        let (chosen, of) = self.image_candidate(image);
+        let asked = |(source, density)| (crate::site::image_with_cors(source, self.dom[image].attr("crossorigin")), density);
+        (chosen.map(asked), of)
+    }
+
+    fn image_candidate(&mut self, image: ElementId) -> (Option<(String, f64)>, Option<ElementId>) {
         if let Some(picture) = self.dom[image].parent.filter(|&p| self.dom[p].tag == "picture") {
             let children = self.dom[picture].children.clone();
             for source in children {
@@ -1099,7 +1106,7 @@ impl Compilation {
         let followed = (!images.is_empty()).then(|| self.viewport_elements.clone());
         for image in images {
             if let Some(source) = self.image_source(image) {
-                crate::site::resolve_ahead(&site, &directory, &source);
+                crate::site::image_ahead(&site, &directory, &source);
             }
         }
         if let Some(followed) = followed {
@@ -1735,7 +1742,12 @@ impl Compilation {
             return None;
         }
         let generic = self.generic_family(&name, script);
-        Some((name, generic))
+        // One the machine lacks, by the other name its font has, when it has that one.
+        let other = match &self.options.installed_families {
+            Some(installed) if generic.is_none() && !installed.contains(&name) => crate::fallback::other_name(&name).filter(|other| installed.contains(*other)),
+            _ => None,
+        };
+        Some((other.map_or(name, str::to_string), generic))
     }
 
     /// A generic family's font for a script (`fallback::generic`); on a page compiled for macOS (`Platform::platforms`

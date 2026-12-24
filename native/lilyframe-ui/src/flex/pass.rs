@@ -255,7 +255,8 @@ pub(crate) const STATIC_END: u8 = 128;
 /// that the columns placed in the column its static position is in (`multicol::place_pieces`): its `x` is how far
 /// right of its parent's border-box left (the union of its fragments) that column puts it, which its static inline
 /// position adds, and its `width` its parent's border-box width in a column, its static frame's. A grid's child: the same
-/// of the area its lines name, down too (`keep_fixed_areas`).
+/// of the area its lines name, down too (`keep_fixed_areas`); from the columns, its `height` is the grid's in the single
+/// column, and its `padding` says the columns: how far apart, how high (`bottom`), and how far down the first `y` is.
 pub(crate) const COLUMN_X: u8 = 128;
 
 /// Whether a record's flags hold [`COLUMN_X`] (not [`STATIC_END`], the same bit with [`STATIC_X`]).
@@ -3143,8 +3144,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && cb_height.is_none()
                 && self.style(node).margin_trim & margin_trim::FILLS != 0);
         // A box that holds a multi-column container, in a container that nests them: its layouts are those of the
-        // container's layout under way (`band_stamp`).
-        let band = if self.band_stamp != 0 && self.holds_columns(node, 0) { self.band_stamp } else { 0 };
+        // container's layout under way (`band_stamp`). Not a flex item's base-size variant: a measure of what it holds
+        // as in one column, the same in each of those layouts (each laid it out again, and all it holds, at each level).
+        let band = if self.band_stamp != 0 && node & VARIANT == 0 && self.holds_columns(node, 0) { self.band_stamp } else { 0 };
         if !around && let Some(cached) = self.lookup_layout(node, bits, present, held, band) {
             if present & HELD != 0 {
                 self.take_held(node, cached);
@@ -3760,8 +3762,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // A multi-column container that holds another in its flow: its first layout is tentative for those nested in
         // it (`multicol::Band`), its second, when there is one, is not. (Not under `MAX_BAND_LEVELS` others: the ones
-        // there stay as in one column, laid out as many times as those levels, however deep.)
-        let nests = self.columns_depth < multicol::MAX_BAND_LEVELS && self.nests_columns(node);
+        // there stay as in one column, laid out as many times as those levels, however deep.) Not a flex item's base-size
+        // variant: Chromium 152 measures one unbroken (probed: an item of nested columns flexed to its unbroken height,
+        // 190, then broken 100 and 90).
+        let nests = node & VARIANT == 0 && self.columns_depth < multicol::MAX_BAND_LEVELS && self.nests_columns(node);
         let mut banded = false;
         let record = loop {
             let (gutter_width, gutter_height) = gutters;
@@ -3792,6 +3796,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if nests {
                 self.ws.band_stamps = self.ws.band_stamps.wrapping_add(1).max(1);
                 self.band_stamp = self.ws.band_stamps;
+            } else if node & VARIANT != 0 {
+                // (What it holds is measured so too, outside the layouts of the containers around.)
+                self.band_stamp = 0;
             }
             let laid = self.lay_out_box(
                 node,
@@ -10241,6 +10248,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     }
                     None => self.absolute_box(child_record.node, depth, cb.width, cb.height, &parent_style, frame)?,
                 };
+                // In a grid the columns broke: in the column its static position reaches down the grid.
+                let (mut box_x, mut box_y) = (box_x, box_y);
+                let columns = child_record.padding;
+                if in_area && own.is_none() && columns.bottom > 0.0 && self.static_axes(child_record.node, self.frame).1 {
+                    let down = columns.top + border.top + padding.top + box_y - frame.y;
+                    let past = (down / columns.bottom + 1e-9).floor().max(0.0);
+                    (box_x, box_y) = (box_x + past * columns.left, box_y - past * columns.bottom);
+                }
                 let laid_out = self.ws.records[laid as usize];
                 let in_cb = BoxRecord {
                     x: box_x + cb.left - x,

@@ -1,0 +1,55 @@
+plain | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+no extension | 1: OTHER/plain-3x2 [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+not to be stored | 1: OTHER/nostore-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+a style's background | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | 
+a background and an img | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+a background a script sets | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | 
+an svg's image | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | 
+new Image, put nowhere | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+new Image, put in the page | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+new Image, put in it later | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+sent on to another origin | 2: OTHER/to [image no-cors cross-site, accepts pictures, from OWN/] OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+sent on to the page's | 2: OTHER/to [image no-cors cross-site, accepts pictures, from OWN/] OWN/own-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+the page's, sent on | 2: OWN/to [image no-cors same-origin, accepts pictures, from OWN/] OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+the page's, sent on and back | 3: OWN/to [image no-cors same-origin, accepts pictures, from OWN/] OTHER/to [image no-cors cross-site, accepts pictures, from OWN/] OWN/own-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+three origins on the way | 3: OTHER/to [image no-cors cross-site, accepts pictures, from OWN/] OWN/to [image no-cors cross-site, accepts pictures, from OWN/] OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+the page's own | 1: OWN/own-3x2.png [image no-cors same-origin, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas read
+the page's own, under CORS | 1: OWN/own-3x2.png [image cors same-origin, accepts pictures, from OWN/, origin OWN] | a: load 3x2, at the end 3x2, canvas read
+the page's own, a 404 that is a picture | 1: OWN/gonepicture-3x2.png [image no-cors same-origin, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas read
+missing | 1: OTHER/gone-1x1.png [image no-cors cross-site, accepts pictures, from OWN/] | a: error 0x0, at the end 0x0, canvas InvalidStateError
+a 404 that is a picture | 1: OTHER/gonepicture-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+no picture | 1: OTHER/notone-1x1.png [image no-cors cross-site, accepts pictures, from OWN/] | a: error 0x0, at the end 0x0, canvas InvalidStateError
+cut before its pixels | 1: OTHER/cutearly-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: error 0x0, at the end 0x0, canvas InvalidStateError
+cut in its pixels | 1: OTHER/cutlate-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+a gif cut before its picture | 1: OTHER/cutgif-3x2.gif [image no-cors cross-site, accepts pictures, from OWN/] | a: error 0x0, at the end 0x0, canvas InvalidStateError
+a gif cut in it | 1: OTHER/halfgif-3x2.gif [image no-cors cross-site, accepts pictures, from OWN/] | a: error 0x0, at the end 0x0, canvas InvalidStateError
+no server | 0:  | a: error 0x0, at the end 0x0, canvas InvalidStateError
+srcset | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+a picture's source | 1: OTHER/plain-6x4.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 6x4, at the end 6x4, canvas SecurityError
+two imgs | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError; b: load 3x2, at the end 3x2, canvas SecurityError
+two, not to be stored | 1: OTHER/nostore-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError; b: load 3x2, at the end 3x2, canvas SecurityError
+a second one later | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError; b: load 3x2, at the end 3x2, canvas SecurityError
+a second one later, not to be stored | 1: OTHER/nostore-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError; b: load 3x2, at the end 3x2, canvas SecurityError
+its address again, not to be stored | 1: OTHER/nostore-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, load 3x2, at the end 3x2, canvas SecurityError
+another address and back, not to be stored | 3: OTHER/nostore-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] OTHER/plain-6x4.png [image no-cors cross-site, accepts pictures, from OWN/] OTHER/nostore-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, load 6x4, load 3x2, at the end 3x2, canvas SecurityError
+under CORS, let through | 1: OTHER/allowed-3x2.png [image cors cross-site, accepts pictures, from OWN/, origin OWN] | a: load 3x2, at the end 3x2, canvas read
+under CORS, refused | 1: OTHER/plain-3x2.png [image cors cross-site, accepts pictures, from OWN/, origin OWN] | a: error 0x0, at the end 0x0, canvas InvalidStateError
+under CORS, with cookies | 1: OTHER/allowed-3x2.png [image cors cross-site, accepts pictures, from OWN/, origin OWN] | a: error 0x0, at the end 0x0, canvas InvalidStateError
+without and under CORS | 2: OTHER/allowed-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] OTHER/allowed-3x2.png [image cors cross-site, accepts pictures, from OWN/, origin OWN] | a: load 3x2, at the end 3x2, canvas SecurityError; b: load 3x2, at the end 3x2, canvas read
+under CORS, then without | 2: OTHER/allowed-3x2.png [image cors cross-site, accepts pictures, from OWN/, origin OWN] OTHER/allowed-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas read; b: load 3x2, at the end 3x2, canvas SecurityError
+without, then under CORS | 2: OTHER/allowed-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] OTHER/allowed-3x2.png [image cors cross-site, accepts pictures, from OWN/, origin OWN] | a: load 3x2, at the end 3x2, canvas SecurityError; b: load 3x2, at the end 3x2, canvas read
+without and refused | 2: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] OTHER/plain-3x2.png [image cors cross-site, accepts pictures, from OWN/, origin OWN] | a: load 3x2, at the end 3x2, canvas SecurityError; b: error 0x0, at the end 0x0, canvas InvalidStateError
+crossorigin after src | 1: OTHER/allowed-3x2.png [image cors cross-site, accepts pictures, from OWN/, origin OWN] | a: load 3x2, at the end 3x2, canvas read
+crossorigin given later | 2: OTHER/allowed-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] OTHER/allowed-3x2.png [image cors cross-site, accepts pictures, from OWN/, origin OWN] | a: load 3x2, load 3x2, at the end 3x2, canvas read
+crossorigin taken later | 2: OTHER/allowed-3x2.png [image cors cross-site, accepts pictures, from OWN/, origin OWN] OTHER/allowed-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, load 3x2, at the end 3x2, canvas SecurityError
+another address on its way | 2: OTHER/plain-3x2-500.png [image no-cors cross-site, accepts pictures, from OWN/] OTHER/plain-6x4.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 6x4, at the end 6x4, canvas SecurityError
+another address on its way, and back | 2: OTHER/plain-3x2-300.png [image no-cors cross-site, accepts pictures, from OWN/] OTHER/plain-6x4-300.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+taken out on its way | 1: OTHER/plain-3x2-300.png [image no-cors cross-site, accepts pictures, from OWN/] | 
+decode() | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, decoded, at the end 3x2, canvas SecurityError
+written with a space | 1: OTHER/plain-3x2.png?a%20b [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+written with dots | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+written with a fragment, and without | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError; b: load 3x2, at the end 3x2, canvas SecurityError
+written with another case | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+written without its scheme | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+named as a style sheet, then an img's | 2: OTHER/plain-3x2.png [style no-cors cross-site, accepts text/css,*/*;q=0.1, from OWN/] OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError
+in an iframe with scripts | 1: OTHER/plain-3x2.png [image no-cors cross-site, accepts pictures, from OWN/] | a: load 3x2, at the end 3x2, canvas SecurityError

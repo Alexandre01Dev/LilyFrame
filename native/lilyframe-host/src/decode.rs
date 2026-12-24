@@ -99,7 +99,64 @@ pub fn size_of_head(head: &[u8], length: u64, read: &mut dyn FnMut(u64, usize) -
         Format::Jpeg if !whole => declared(head).or_else(|| read(0, length as usize).and_then(|all| declared(&all))),
         _ => declared(head),
     };
-    found.filter(|&(w, h)| allowed(w, h))
+    found.filter(|&(w, h)| allowed(w, h) && (!whole || begun(head)))
+}
+
+/// Whether a file goes as far as its picture's data. Blink's decoders give a picture no size before (a PNG's first IDAT, a
+/// JPEG's scan, a GIF's first image, a WebP's first frame): an answer cut there is no picture, its img's `error`; one cut
+/// after is a picture, drawn as far as it goes. (tests/images/cut.txt: the first length Chromium 152 has a size for.)
+fn begun(d: &[u8]) -> bool {
+    match format(d) {
+        Some(Format::Png) => {
+            let mut at = 8;
+            while let (Some(length), Some(kind)) = (be32(d, at), d.get(at + 4..at + 8)) {
+                if kind == b"IDAT" {
+                    return true;
+                }
+                at = at.saturating_add(12).saturating_add(length as usize).min(d.len());
+            }
+            false
+        }
+        Some(Format::Jpeg) => {
+            let mut at = 2;
+            while let (Some(&[0xFF, marker]), Some(length)) = (d.get(at..at + 2), be16(d, at + 2)) {
+                if marker == 0xFF {
+                    at += 1;
+                    continue;
+                }
+                at += 2 + length as usize;
+                if marker == 0xDA || length < 2 {
+                    return marker == 0xDA && at <= d.len();
+                }
+            }
+            false
+        }
+        Some(Format::Gif) => {
+            let table = |flags: u8| if flags & 0x80 != 0 { 6 << (flags & 7) } else { 0 };
+            let mut at = 13 + d.get(10).map_or(0, |&flags| table(flags));
+            while d.get(at) == Some(&0x21) {
+                // An extension: its label, then blocks until an empty one.
+                at += 2;
+                while let Some(&length) = d.get(at).filter(|&&n| n > 0) {
+                    at += 1 + length as usize;
+                }
+                at += 1;
+            }
+            d.get(at) == Some(&0x2C) && at + 9 <= d.len()
+        }
+        Some(Format::WebP) => {
+            let mut at = 12;
+            while let (Some(kind), Some(length)) = (d.get(at..at + 4), le32(d, at + 4)) {
+                if matches!(kind, b"VP8 " | b"VP8L" | b"ALPH" | b"ANMF") {
+                    return true;
+                }
+                at = at.saturating_add(8).saturating_add(length as usize).saturating_add(length as usize & 1).min(d.len());
+            }
+            false
+        }
+        Some(Format::Bmp) => le32(d, 14).is_some_and(|header| 14 + u64::from(header) <= d.len() as u64),
+        _ => true,
+    }
 }
 
 /// An image's pixels: width, height and straight RGBA (top row first); None for a file that is none of the formats
@@ -1756,6 +1813,30 @@ mod tests {
         assert_eq!((size, reads), (Some((640, 480)), 1));
         // A size past the bounds is refused from the head as from the file.
         assert_eq!(size_of_head(&png_declaring(16_384, 16_384), 100, &mut |_, _| None), None);
+    }
+
+    /// An answer cut before its picture's data is no picture, one cut after has its size: at every length, as Chromium 152.
+    #[test]
+    fn a_picture_cut_short_has_a_size_once_its_data_begin() {
+        for line in include_str!("../tests/images/cut.txt").lines() {
+            let [name, first, size, bytes] = line.split(" | ").collect::<Vec<_>>().try_into().unwrap();
+            let bytes: Vec<u8> = (0..bytes.len() / 2).map(|i| u8::from_str_radix(&bytes[2 * i..2 * i + 2], 16).unwrap()).collect();
+            let first = first.parse::<usize>().unwrap();
+            for length in 1..=bytes.len() {
+                let found = size_of_head(&bytes[..length], length as u64, &mut |_, _| None).map(|(w, h)| format!("{w}x{h}"));
+                assert_eq!(found.as_deref(), (length >= first).then_some(size), "{name}'s first {length} bytes");
+            }
+            // Whatever a length in it says, the walk ends.
+            for at in 0..bytes.len() {
+                for value in [0, 1, 0x7F, 0xFF] {
+                    let mut odd = bytes.clone();
+                    odd[at] = value;
+                    let _ = begun(&odd);
+                }
+            }
+        }
+        // One of which the head alone is read is taken at its word.
+        assert_eq!(size_of_head(&png()[..40], 31 << 20, &mut |_, _| None), Some((2, 1)));
     }
 
     /// A BMP and an icon are decoded, each by the system's decoder of its own format (found by the container's name).

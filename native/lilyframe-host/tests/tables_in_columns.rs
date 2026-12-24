@@ -397,3 +397,88 @@ fn a_grid_is_broken_by_its_rows() {
         ],
     );
 }
+
+/// The rows of a grid that no item is in, between two others or after the last, move with what a break moved: the rows
+/// below them start, and the grid ends, that much lower (Edge 159).
+#[test]
+fn a_broken_grid_keeps_its_empty_rows() {
+    check(
+        "empty-rows",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .g{display:grid} .h{height:10px} p{margin:0;contain:size}",
+        &[
+            (
+                r#"<section><div id=a class=g style="grid-template-rows:repeat(4,40px)"><p id=b style="height:40px"></p><p id=c style="height:70px"></p></div><div id=d class=h></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 100.0, 40.0], [110.0, 0.0, 100.0, 70.0], [220.0, 20.0, 100.0, 10.0]],
+            ),
+            (
+                r#"<section><div id=a class=g style="grid-template-rows:repeat(4,40px);row-gap:10px"><p id=b style="height:40px"></p><p id=c style="height:70px"></p></div><div id=d class=h></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 100.0, 40.0], [110.0, 0.0, 100.0, 70.0], [220.0, 40.0, 100.0, 10.0]],
+            ),
+            (
+                r#"<section><div id=a class=g style="grid-template-rows:40px 70px 40px;row-gap:10px"><p id=b style="height:40px"></p><p id=c style="grid-row:3;height:60px"></p></div><div id=d class=h></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 100.0, 40.0], [110.0, 30.0, 100.0, 60.0], [110.0, 70.0, 100.0, 10.0]],
+            ),
+            (
+                r#"<section><div id=a class=g style="grid-template-rows:80px 80px 80px"><p id=b style="height:40px"></p><p id=c style="grid-row:3;height:60px"></p></div><div id=d class=h></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 100.0, 40.0], [220.0, 0.0, 100.0, 60.0], [220.0, 80.0, 100.0, 10.0]],
+            ),
+            (
+                r#"<section><div id=a class=g style="grid-template-rows:50px 60px repeat(3,20px 45px);row-gap:10px"><p id=b style="height:50px"></p><p id=c style="height:60px"></p></div><div id=d class=h></div></section>"#,
+                &[[0.0, 0.0, 540.0, 100.0], [0.0, 0.0, 100.0, 50.0], [110.0, 0.0, 100.0, 60.0], [440.0, 15.0, 100.0, 10.0]],
+            ),
+        ],
+    );
+}
+
+/// An absolute child of a grid in columns, whose containing block is further out, is aligned in the grid's box, as high as
+/// the columns made it, and is in the column it reaches down there: not where a grid of no height would have it (Edge 159).
+#[test]
+fn a_grid_s_absolute_child_is_aligned_in_its_height_in_columns() {
+    check(
+        "absolute",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .g{display:grid} i{position:absolute;width:20px;height:30px} p{margin:0;height:60px;contain:size}",
+        &[
+            (r#"<section style="height:300px"><div class=g style="height:250px;align-items:center"><i id=a></i></div></section>"#, &[[0.0, 110.0, 20.0, 30.0]]),
+            (r#"<section><div class=g style="height:250px;align-items:center"><i id=a></i></div></section>"#, &[[110.0, 10.0, 20.0, 30.0]]),
+            (r#"<section><div class=g style="height:250px;align-items:end"><i id=a></i></div></section>"#, &[[220.0, 20.0, 20.0, 30.0]]),
+            (
+                r#"<section><div class=g style="align-items:end;grid-template-rows:50px 80px"><p id=a style="grid-row:2;break-before:column"></p><i id=b style="grid-row:2"></i></div></section>"#,
+                &[[110.0, 20.0, 100.0, 60.0], [110.0, 50.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><div class=g style="align-items:start;grid-template-rows:50px 80px"><p id=a style="grid-row:2;break-before:column"></p><i id=b style="grid-row:2"></i></div></section>"#,
+                &[[110.0, 0.0, 100.0, 60.0], [0.0, 0.0, 20.0, 30.0]],
+            ),
+        ],
+    );
+}
+
+/// A box with no height hands its first and last children's forced breaks to its container, a block or a grid; a grid's item
+/// kept whole does too, a block's child kept whole does not; nothing breaks after empty rows at a grid's top (Edge 159).
+#[test]
+fn an_empty_box_hands_on_the_forced_breaks_in_it() {
+    let page = |display: &str, before: &str, held: &str| {
+        format!(r#"<section><div style="display:{display}">{before}{held}<p id=a></p></div></section>"#)
+    };
+    let (after, start) = ("<div><div style='break-after:column'></div></div>", "<div><div style='break-before:column'></div></div>");
+    let whole = "<div style='contain:size;height:20px'><div style='break-after:column'></div></div>";
+    let contents = [
+        (page("block", "", after), 110.0, 0.0),
+        (page("block", "<p></p>", after), 110.0, 0.0),
+        (page("block", "<p></p>", start), 110.0, 0.0),
+        (page("block", "<div></div>", start), 0.0, 0.0),
+        (page("block", "", whole), 0.0, 20.0),
+        (page("grid", "<p></p>", after), 110.0, 0.0),
+        (page("grid", "<p></p>", start), 110.0, 0.0),
+        (page("grid", "", after), 0.0, 0.0),
+        (page("grid;row-gap:10px", "", after), 110.0, 0.0),
+        (page("grid", "", whole), 110.0, 0.0),
+    ];
+    let told: Vec<[[f64; 4]; 1]> = contents.iter().map(|&(_, x, y)| [[x, y, 100.0, 40.0]]).collect();
+    let contents: Vec<(&str, &[[f64; 4]])> = contents.iter().zip(&told).map(|(content, told)| (content.0.as_str(), &told[..])).collect();
+    check(
+        "empty-breaks",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} p{margin:0;height:40px;contain:size}",
+        &contents,
+    );
+}

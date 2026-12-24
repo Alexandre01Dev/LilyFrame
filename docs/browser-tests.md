@@ -86,6 +86,27 @@ The compiler's two are bounds on time (`deep_parentheses_in_any_property_compile
 one was not named by the script that ran it, a fault of the script; all 42 passed when run again. Repeated six more times it
 failed once and was named: a fault of the browser's own page, not of the machine's load ("A line that stayed behind" below).
 
+And on the engine after that (`2008e333`, 2026-12-24, 04:35 to 05:18, the machine busy: 40 to 100 programs waiting for its 8
+cores), each once:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,156 | 1 | |
+| Compiler | 1,100 | 0 | |
+| Host | 1,363 | 1 | |
+| FrogLight | 241 | 0 | |
+| Fonts | 33 | 0 | |
+| HTML parser | 15 | 0 | |
+| V8 bridge | 756 | 0 | |
+| QuickJS bridge | 740 | 0 | |
+| Electron side | 629 | 0 | 14 |
+| Its security files with QuickJS | 18 | 0 | |
+| Browser, driven as a user would, with V8 and then with QuickJS | 42 and 42 | 0 | |
+
+The two are bounds on time: `abi44_spanner_rows_stay_within_bounds` took 24.9 s of the 20 it has, and
+`an_overlay_bar_at_rest_wakes_its_view_when_it_fades_and_does_not_animate_until_then` 1.164 s. Both passed when run alone. The
+first takes no longer than on the version before: 3.6, 3.8 and 3.8 s of processor here, 3.9, 3.9 and 4.1 there.
+
 Known: one V8 test fails now and then on a busy machine
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
 time in turn on two versions (2026-12-23, 192 runs of each): 15 failures on `7d09b5a4`, 21 on `57bdcfaa`; alone, none in 6.
@@ -565,6 +586,84 @@ an element, columns, right to left, `display: contents`) with the size of each b
 its label away by `text-indent: -9999px` showed it. The compiler's `flex_text.rs`, `incremental.rs` and `changing_boxes.rs` check
 the same page compiled in place when the indent comes and goes, by the box's own value, an inherited one, or a width.
 
+### What the user is in the middle of, when a page is compiled again
+
+Some changes a script makes have the page compiled again whole (here a background that is a picture, given to `body`). The
+user must not notice: what they typed, scrolled, selected, hold or drag goes on.
+
+`page-again.test.cjs`, 20 steps, three runs of Chromium, the same each time: real input, the page compiled again, the input
+going on: a text typed and its caret, an area, boxes scrolled by a script and by the wheel, a press, a selection dragged, an
+editable text, a slider held, a drag in an iframe, the window's own scroll. What a point is over is read as well as
+`scrollTop`: a box could say 100 and be drawn at 0.
+
+| Steps as in Chromium | before | now |
+|---|---|---|
+| V8 | 6 of 20 | 18 of 20 |
+| QuickJS | 6 of 20 | 18 of 20 |
+
+- Before, boxes went back to their start, a wheel's turn stopped (the window at 3 px of 100), a selection being dragged
+  ended there (`ome wo`, for `ome words to s`), and an iframe a drag began in lost the pointer.
+- The two steps left are of the test's input: `sendInputEvent` moves the pointer to where it lets a button go, one
+  `mousemove` more, compiled again or not.
+
+`again-ratio`: until the next frame the page, and an iframe until its own first, had a screen's pixel ratio of 1. On a screen
+of 2 the page heard 12 `resize` and 12 `matchMedia` changes in 48 compilations, and some of its `srcset` gave the pictures
+of 1; its iframe heard as much. None now.
+
+An svg's animations began again at each compilation; they go on.
+
+### What takes the focus is brought in view
+
+`focus-scroll.test.cjs`, 115 steps in a window of 500 by 400 on a screen of 2, two runs of Chromium, the same each time: the
+window's scroll and that of two boxes after `focus()`, Tab, Shift and Tab, a press, a label, a dialog or a popover that opens
+or closes, and what is typed.
+
+- Out of view, it comes to the middle of the height; cut by an edge, just to that edge; sideways always just to the edge.
+  Every box around it scrolls, then the window; what is in a fixed box moves no page.
+- The page is where it goes before `focus` is heard. `preventScroll` is obeyed. A press moves nothing, a press on a label
+  does; giving the focus back when a dialog closes does not.
+- What is typed brings the caret just to the edge, a key that moves it to the middle. A letter that goes nowhere moves
+  nothing, nor does a value or a selection set by a script, or its `execCommand`.
+- A scroll rests on a whole pixel of the screen, a script's too: `scrollTo(10.3, 10.75)` is at 10.5 and 11 on a screen of 2.
+- A box of a window scrolled sideways is where it shows for a script: `getBoundingClientRect().x` was the same wherever the
+  window was scrolled across.
+
+| Steps as in Chromium | before | now |
+|---|---|---|
+| V8 | 25 of 115 | 115 of 115 |
+| QuickJS | 25 of 115 | 115 of 115 |
+
+It is one path with `scrollIntoView()`. A page not laid out yet scrolls after its next frame, unless the focus has moved.
+A letter makes no layout of its own: the window looks at the caret once the frame it makes anyway is laid out.
+
+**Stricter than Chromium, on purpose**: an iframe that takes the focus scrolls inside itself only. In Chromium `focus()` in an
+iframe of any site scrolls the page around it too.
+
+What Tab costs in a page of many fields, one in each row of a table, the least a page does (a `keydown` listener and a
+`focusin` one), from the key to the focus. Tab looked at every element of the page, several questions each, and sorted them;
+it looks from the one that has the focus to the next that takes it now. Before: the median of 7. Now: the quickest of 7, on
+a machine with much else to do (the medians of those runs, up to 118 ms with V8 and 45 with QuickJS in 40,000 fields, have
+waits for the processor in them).
+
+| Fields | V8, before | V8, now | QuickJS, before | QuickJS, now |
+|---|---|---|---|---|
+| 1,000 | 2 to 3 ms | 0.4 ms | 8 to 9 ms | 0.5 ms |
+| 10,000 | 16 to 22 ms | 3 ms | 72 to 82 ms | 3 ms |
+| 40,000 | 108 to 141 ms | 12 ms | 439 to 622 ms | 12 to 14 ms |
+
+### `autofocus`
+
+`autofocus.test.cjs`, 29 pages, two runs of Chromium. The first element put in the page with the attribute that can take
+the focus has it at the first frame, before that frame's callbacks, once for the page. Nothing does when something had the
+focus before, or when the address names a place of the page (`#part`). One hidden or disabled then is passed over; the
+attribute set later says nothing. It is the order in which they were put in that counts, not that of the page. Before, the
+attribute did nothing: 3 of 29 pages alike, both engines; now 28 of 29.
+
+In one of Chromium's two runs its window had no focus yet for the page that gives a field the focus and takes it back at
+once: it heard fewer events there. The fuller answer is the one kept.
+
+Not as Chromium: an iframe's page gives itself no focus.
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first
@@ -671,11 +770,50 @@ however far, when they are of the page's own origin. None of the ten was as Chro
 `eager` when it is missing or unknown, as the HTML standard says, where Chromium 152 says `auto`; an address that another
 image is waiting for gives its size to a far one once it comes, not its `naturalWidth`.
 
-**A fault found on the way, not of lazy images**: a picture of another origin is asked for twice, once to be drawn and once
-for the size and the `load` its script is told. Two servers on this machine, two runs alike in FrogLight at `70734840`: an
-`<img>` with a lifetime in the cache, without, `no-store` or `no-cache`, and a `new Image()`, are asked for twice each,
-Chromium 152 asks once; a style's background once in both. The cases above have pictures of their page's own origin, which
-are asked for once.
+### One request for an image of another site
+
+A picture of another origin was asked for twice: once by the page, to draw it, and once for its script, which needs the
+`load` event and a size. Chromium asks once. Now the script waits for the page's own request, as it does for a picture of
+the page's own origin, and is told the size, `load` or `error`, and nothing else: no bytes, no type, no status, no length.
+A canvas it is drawn into stays unreadable unless CORS let the page read it, or every address on its way was the page's own
+origin's. The process that asked says so with each picture; one it says nothing of is shown, and never read. (Two ways to
+lose that word were found while writing this, both closed: it was first the other way round, `foreign` for what may not be
+read; and a picture the page had first named as a style sheet took the answer of that sheet, asked for early, which does
+not say where it came from. The second is a case of the table.)
+
+The cases are 55 pages, each with two servers of its own on this machine: the page's and the pictures'. For each: the
+requests with their headers, the events in their order, the size at the end, and whether a canvas may be read. Chromium
+152 (headless) gave the same answers in two runs, kept in `test/fixtures/image-requests/chromium.txt`; the test
+(`image-requests.test.cjs`) compares every line in a real window.
+
+| Pages whose every line is Chromium's | |
+|---|---|
+| Before, on two earlier lists of 42 and 17 pages (V8) | 3 of 42, 1 of 17 |
+| Now (V8, one run) | 54 of 55 |
+
+(The real FrogLight, hidden windows, four pages at a time; 24 December 2026, a Mac of 8 cores and 16 GB, macOS 27.) Before,
+every such `<img>` was asked for twice, and two of one address three times. The page that differs names one address as a
+style sheet, then as an `<img>`: the sheet's request says it is a picture's, by the ending of its address; what the page
+sees is the same (`here.txt`).
+
+A first run had 51 of 55. Three pages change an `<img>` while its picture is on its way, 60 to 120 ms after their script
+starts; a window that was still starting had asked for the picture so long before that it had come, and its `load` was due.
+The delay of an answer is now counted from the page's first script. Chromium's lines did not change.
+
+What Chromium does that we had otherwise:
+
+- `crossorigin` and no `crossorigin` are two requests, never one answer; giving the attribute later, or taking it away,
+  asks again and fires `load` again.
+- What its server says `no-store` is shared while an `<img>` of the page has it, given its address again included. Once the
+  last one has let go of it, the next asks again.
+- An address is one however it is written: spaces, `..`, a fragment, an upper-case scheme, `//host/…`.
+- A 404 whose body is a picture fires `load`. An answer cut before the picture's data is an `error`; cut after, a `load`.
+  (Every length of 8 small files, in `tests/images/cut.txt`: PNG up to its first IDAT, JPEG its scan, GIF its first image,
+  WebP its first frame, BMP its header.)
+
+Not done: the page of an iframe that is gone leaves a `no-store` picture with the window until the page is left; an
+address with a user's name, an IPv6 host or a host to be written in Punycode is one name only when it is written the same
+way each time.
 
 ### How soon a lazy picture shows in a page scrolled fast
 

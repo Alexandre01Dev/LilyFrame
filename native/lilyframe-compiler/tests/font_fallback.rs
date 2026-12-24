@@ -181,3 +181,19 @@ fn a_text_of_characters_its_face_is_known_to_have_is_not_asked_about_again() {
         assert_eq!(asked, ["café", "é ✦", "“é”", "é\u{301}"]);
     }
 }
+
+/// A font the machine lacks is drawn in the one it has under its other name, before the list's next family (Edge 159 on
+/// Windows: `Helvetica, Verdana` is in Arial, `Times, Verdana` in Times New Roman); one with no other name is passed over.
+#[test]
+fn a_font_the_machine_lacks_is_drawn_under_its_other_name() {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let face = |list: &str| {
+        let html = format!("<!DOCTYPE html><html><body><p style='font: 16px {list}'>text</p></body></html>");
+        texts(&page(&html, &asked, |_| Vec::new())).remove(0).1
+    };
+    assert_eq!(face("Helvetica, Georgia"), "arial");
+    assert_eq!(face("\"helvetica\", Georgia"), "arial");
+    assert_eq!(face("Times, Georgia"), "times new roman");
+    assert_eq!(face("Helvetica Neue, Georgia"), "georgia");
+    assert_eq!(face("Georgia, Helvetica"), "georgia");
+}

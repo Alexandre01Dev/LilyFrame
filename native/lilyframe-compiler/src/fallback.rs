@@ -105,6 +105,21 @@ pub fn mac_generic(name: &str, script: &str) -> Option<&'static str> {
     })
 }
 
+/// The other name of a font a page may ask for by the one a machine does not have, in lower case: Blink asks for it when
+/// the first is not installed (`AlternateFamilyName`; Edge 159 on Windows, probed: `Helvetica, Verdana` is drawn in Arial).
+pub fn other_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "helvetica" => "arial",
+        "arial" => "helvetica",
+        "times" => "times new roman",
+        "times new roman" => "times",
+        "courier" => "courier new",
+        "ms sans serif" if cfg!(windows) => "microsoft sans serif",
+        "ms serif" if cfg!(windows) => "times new roman",
+        _ => return None,
+    })
+}
+
 /// Whether pages take the font settings a Chromium without its browser has (`set_embedder_defaults`).
 static EMBEDDER_DEFAULTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
