@@ -2587,6 +2587,27 @@ mod tests {
     }
 
     #[test]
+    fn a_turned_clip_cuts_along_its_own_sides() {
+        // The left half of a square turned by 45 degrees about its middle: what is drawn over all of it shows on one side of
+        // the diagonal only, not in the whole box around that half.
+        let mut list = DrawList::new();
+        let k = std::f32::consts::FRAC_1_SQRT_2;
+        list.push_matrix([k, k, -k, k, 8.0, 8.0 - 16.0 * k]);
+        list.push_clip(Rect::new(0.0, 0.0, 8.0, 16.0));
+        list.rect(Rect::new(0.0, 0.0, 16.0, 16.0), 0x0000_00FF, 0.0, None);
+        list.pop_clip();
+        list.pop_matrix();
+        list.close_masks();
+        let f = drawn(&list);
+        assert_eq!(at(&f, 5, 5), 0x0000_0000, "within it");
+        assert_eq!(at(&f, 10, 3), 0x0000_0000, "within it, by its top corner");
+        assert_eq!(at(&f, 10, 10), 0x00FF_FFFF, "past its side, in the box around it");
+        assert_eq!(at(&f, 12, 6), 0x00FF_FFFF, "past its side, in the box around it");
+        let side = at(&f, 8, 7) & 0xFF;
+        assert!(side > 0 && side < 0xFF, "its side is antialiased, {side:#x}");
+    }
+
+    #[test]
     fn a_rounded_rectangle_leaves_its_corners_partly_covered() {
         let mut list = DrawList::new();
         list.rect(Rect::new(0.0, 0.0, 16.0, 16.0), 0x0000_00FF, 6.0, None);
