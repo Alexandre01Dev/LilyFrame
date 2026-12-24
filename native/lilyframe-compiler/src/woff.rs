@@ -234,8 +234,10 @@ pub fn font_file(root: &str, file: &str) -> Option<String> {
 /// a disk before (each WOFF2 of 463 bytes wrote 256 MiB, never taken out: audit of 2026-11-25, M11).
 pub const CACHE_QUOTA: u64 = 256 << 20;
 
-/// Marks a cached font used now (its time of change), for `trim_cache` to take out those used longest ago first. A
-/// font another process holds open may refuse: nothing is lost then.
+/// Marks a cached font used now, by its time of access, for `trim_cache` to take out those used longest ago first. Not by its
+/// time of change, which DirectWrite reads when it is given a font's path and again when it opens it: a process that marked the
+/// font in between made another lose it, its texts in Arial until it ended (5 in 100 of ten processes opening a page at once).
+/// A font another process holds open may refuse: nothing is lost then.
 fn touch(path: &str) {
     let mut how = std::fs::File::options();
     #[cfg(windows)]
@@ -247,7 +249,7 @@ fn touch(path: &str) {
     #[cfg(not(windows))]
     how.write(true);
     if let Ok(file) = how.open(path) {
-        let _ = file.set_modified(std::time::SystemTime::now());
+        let _ = file.set_times(std::fs::FileTimes::new().set_accessed(std::time::SystemTime::now()));
     }
 }
 
@@ -255,24 +257,30 @@ fn touch(path: &str) {
 /// left) used longest ago taken out first, never `kept`; one that cannot be taken out (open: Windows keeps a font in use)
 /// is left. The C# host's Woff.TrimCache: both write the same folder.
 fn trim_cache(folder: &str, kept: &str) {
+    trim_to(folder, kept, CACHE_QUOTA);
+}
+
+fn trim_to(folder: &str, kept: &str, quota: u64) {
     let Ok(entries) = std::fs::read_dir(folder) else { return };
     let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
         .filter_map(Result::ok)
         .filter(|e| e.path().extension().and_then(|x| x.to_str()).is_some_and(|x| matches!(x, "ttf" | "otf" | "tmp")))
         .filter_map(|e| {
             let meta = e.metadata().ok()?;
-            meta.is_file().then(|| (meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len(), e.path()))
+            // (Written or used last, whichever is later: `touch`.)
+            let used = meta.modified().into_iter().chain(meta.accessed()).max().unwrap_or(std::time::UNIX_EPOCH);
+            meta.is_file().then(|| (used, meta.len(), e.path()))
         })
         .collect();
     let mut total: u64 = files.iter().map(|f| f.1).sum();
-    if total <= CACHE_QUOTA {
+    if total <= quota {
         return;
     }
     // The oldest first; on a tie, by name, so that every host takes out the same.
     files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
     let kept = std::path::PathBuf::from(kept);
     for (_, length, path) in files {
-        if total <= CACHE_QUOTA {
+        if total <= quota {
             break;
         }
         if path == kept {
@@ -453,6 +461,30 @@ mod tests {
         assert!(to_sfnt(&corrupt).is_err(), "Adler-32");
         assert!(to_sfnt(b"wOF2\0\0\0\0").is_err());
         assert!(!is_woff(b"\0\x01\0\0"));
+    }
+
+    /// A font used again is marked so, and is not one changed: a program that has just been given its path would not open it.
+    #[test]
+    fn a_font_used_again_is_not_changed() {
+        let dir = std::env::temp_dir().join(format!("lf-woff-used-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let day = |n: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + n * 86_400);
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        for (n, name) in ["a.ttf", "b.ttf", "c.ttf"].iter().enumerate() {
+            std::fs::write(at(name), [0; 100]).unwrap();
+            let times = std::fs::FileTimes::new().set_modified(day(n as u64)).set_accessed(day(n as u64));
+            std::fs::File::options().write(true).open(at(name)).unwrap().set_times(times).unwrap();
+        }
+        touch(&at("a.ttf"));
+        let told = std::fs::metadata(at("a.ttf")).unwrap();
+        assert_eq!(told.modified().unwrap(), day(0));
+        // (Written, not left to the system, which may keep no such times.)
+        assert!(told.accessed().unwrap() > day(1000), "{:?}", told.accessed());
+        // The oldest was used last: the next one goes.
+        trim_to(&dir.to_string_lossy(), &at("c.ttf"), 200);
+        let left = ["a.ttf", "b.ttf", "c.ttf"].map(|name| std::path::Path::new(&at(name)).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(left, [true, false, true]);
     }
 
     #[test]

@@ -288,7 +288,7 @@ class Service {
         else this._settle(message.id, null, { head: request.head, bytes: Buffer.concat(request.chunks) });
         break;
       case 'error':
-        this._settle(message.id, failed(String(message.message), Number(message.net) || -2, String(message.name || 'ERR_FAILED')));
+        this._settle(message.id, Object.assign(failed(String(message.message), Number(message.net) || -2, String(message.name || 'ERR_FAILED')), request.head ? { unboundCut: true } : {}));
         break;
       default:
         this._settle(message.id, failed(`the network service said ${JSON.stringify(message.op)}`));

@@ -2302,16 +2302,10 @@ impl Compilation {
             }
         }
         // A sandbox without allow-scripts keeps its scripts from running, one without allow-same-origin gives its page an
-        // opaque origin (HTML §4.8.5 and §2.3.3: an unordered set of unique space-separated tokens, ASCII
-        // case-insensitive; Chromium 158 HTMLIFrameElement::ParseAttribute hands the attribute to the network
-        // service's ParseWebSandboxPolicy, not in the reference clone).
-        let mut scripts = self.options.iframe_scripts;
-        let sandbox = e.attr("sandbox");
-        let allows = |token: &str| sandbox.is_some_and(|s| s.split([' ', '\t', '\n', '\r', '\x0C']).filter(|t| !t.is_empty()).any(|t| t.eq_ignore_ascii_case(token)));
-        if sandbox.is_some() && !allows("allow-scripts") {
-            scripts = false;
-        }
-        let opaque_origin = sandbox.is_some() && !allows("allow-same-origin");
+        // opaque origin (HTML §4.8.5 and §2.3.3; Chromium 158 HTMLIFrameElement::ParseAttribute hands the attribute to the
+        // network service's ParseWebSandboxPolicy, not in the reference clone).
+        let sandbox = crate::node::Sandbox::of(e.attr("sandbox"));
+        let scripts = self.options.iframe_scripts && !sandbox.scriptless;
         let is = |name: &str, value: &str| e.attr(name).unwrap_or("").trim().eq_ignore_ascii_case(value);
         let referrer_policy = match crate::node::referrer_policy(e.attr("referrerpolicy").unwrap_or("")) {
             0 => self.meta_referrer_policy(),
@@ -2329,8 +2323,9 @@ impl Compilation {
             lazy: is("loading", "lazy"),
             webview: e.has_attr("data-lily-webview"),
             sandbox_known: true,
-            opaque_origin,
+            opaque_origin: sandbox.opaque,
             referrer_policy,
+            kept: sandbox.kept,
             ..Default::default()
         }
     }

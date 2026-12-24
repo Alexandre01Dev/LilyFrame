@@ -3264,7 +3264,7 @@ impl Compilation {
             // (Out of the element's zoom, as Chromium keeps them: zoomed where a property uses them, and only there.)
             let unzoomed;
             let base = if c.zoom != 1.0 {
-                unzoomed = Computed { zoom: 1.0, ..c.rezoomed(1.0 / c.zoom as f64) };
+                unzoomed = c.unzoomed();
                 &unzoomed
             } else {
                 &*c

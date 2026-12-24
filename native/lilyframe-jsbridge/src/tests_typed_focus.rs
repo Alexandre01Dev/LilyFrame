@@ -10,14 +10,19 @@ fn page() -> World {
 }
 
 fn page_in(w: World) -> World {
-    w.call("__lily_load", r##"{"href":"file:///site/test.html","viewport":[800,600,1],"document":{"i":0,"t":"#document","c":[
+    page_as(w, "")
+}
+
+/// As `page_in`, with these members of its record too.
+fn page_as(w: World, more: &str) -> World {
+    w.call("__lily_load", &r##"{MORE"href":"file:///site/test.html","viewport":[800,600,1],"document":{"i":0,"t":"#document","c":[
         {"i":1,"t":"html","c":[{"i":2,"t":"body","c":[
             {"i":3,"t":"input","a":{"id":"name","value":"user"}},{"i":4,"t":"input","a":{"id":"pass","type":"password","value":"word"}},
             {"i":5,"t":"button","a":{"id":"go"}},{"i":6,"t":"input","a":{"id":"off","disabled":""}},{"i":7,"t":"textarea","a":{"id":"area"}},
             {"i":8,"t":"div","a":{"id":"box"},"c":[{"i":9,"t":"input","a":{"id":"held"}}]},{"i":10,"t":"p","a":{"id":"plain"}},
             {"i":11,"t":"input","a":{"id":"last"}}
         ]}]}
-    ]}}"##);
+    ]}}"##.replacen("MORE", more, 1));
     w.call("__lily_run", "");
     w.eval(
         "const log = [], $ = (id) => document.getElementById(id);
@@ -271,5 +276,89 @@ fn what_a_removal_costs() {
         });
         unsafe { lfjs_trim(w.js) };
         println!("{way}, {nodes} nodes: {} ms; {} MB in use after", took.join(", "), unsafe { lfjs_memory_used(w.js) } >> 20);
+    }
+}
+
+/// The page of an iframe (the host's words are the page around's): it has the focus or has not, and its window hears of it;
+/// Tab comes into it from either end and past its last leaves it. The page around: the same of its iframe.
+#[test]
+fn the_focus_goes_from_page_to_page() {
+    let w = page_as(World::new(), r#""frame":true,"#);
+    let tell = |what: &str| {
+        w.call("__lily_event", what);
+    };
+    let ops = |w: &World, op: &str| w.host.asked.iter().filter(|(o, _)| o == op).map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    w.eval("for (const t of ['focus', 'blur']) addEventListener(t, (e) => e.target === window && log.push(t + ' window')); 0");
+    let now = |w: &World| w.eval("[at(), document.hasFocus(), take()].join('|')");
+    assert_eq!(now(&w), "body|false|");
+    tell(r#"{"type":"pagefocus","on":true}"#);
+    assert_eq!(now(&w), "body|true|focus window");
+    tell(r#"{"type":"tab","entering":true,"back":false}"#);
+    assert_eq!(now(&w), "name|true|focus name> focusin name>");
+    letter(&w, 'x');
+    assert!(ops(&w, "tab.out").is_empty());
+    key(&w, "Tab", true);
+    assert_eq!(ops(&w, "tab.out"), ["back"], "before its first");
+    assert_eq!(now(&w), "body|true|change name blur name> focusout name>", "told by the page around that it has it no more");
+    tell(r#"{"type":"pagefocus","on":false}"#);
+    assert_eq!(now(&w), "body|false|blur window");
+    tell(r#"{"type":"tab","entering":true,"back":true}"#);
+    assert_eq!(now(&w), "last|true|focus window focus last> focusin last>");
+    key(&w, "Tab", false);
+    assert_eq!(ops(&w, "tab.out"), ["back", "on"], "past its last");
+    // Of itself, and lost with what had it.
+    tell(r#"{"type":"pagefocus","on":false}"#);
+    w.eval("take(); $('pass').focus()");
+    assert_eq!(now(&w), "pass|true|focus window focus pass> focusin pass>");
+    tell(r#"{"type":"pagefocus","on":false}"#);
+    assert_eq!(now(&w), "body|false|blur pass> focusout pass> blur window");
+    // Nothing to stop at: the page has it, once.
+    w.eval("document.body.innerHTML = '<p>text</p>'; take()");
+    tell(r#"{"type":"pagefocus","on":true}"#);
+    tell(r#"{"type":"tab","entering":true,"back":false}"#);
+    assert_eq!(ops(&w, "tab.out").len(), 2);
+    key(&w, "Tab", false);
+    assert_eq!(ops(&w, "tab.out").len(), 3);
+}
+
+/// An iframe that has the focus is taken out: this page has it no more, its window hears nothing, and Tab goes on from where
+/// the focus was in this page before the iframe's page took it; from the iframe's place when a press or a script of this
+/// page put it there. The next thing that takes the focus, or a press, gives it back to the page (Chromium 152).
+#[test]
+fn an_iframe_that_had_the_focus_is_taken_out() {
+    let ways: [(&str, &str, &str, &str); 5] = [
+        ("its page took it", "", r#"{"target":4,"type":"focus","by":"frame"}"#, "body|false| Tab empty|true|"),
+        ("pressed", "", r#"{"target":4,"type":"focus","by":"press"}"#, "body|false| Tab b|true|focus window focus b"),
+        ("focused by a script", "$('first').focus()", "", "body|false|blur first Tab b|true|focus window focus b"),
+        ("something else focused then", "after = () => $('b').focus()", r#"{"target":4,"type":"focus","by":"frame"}"#, "b|true|focus window focus b Tab empty|true|blur b blur window"),
+        ("a press on the body then", "after = () => {}; presses = true", r#"{"target":4,"type":"focus","by":"frame"}"#, "body|true|focus window Tab a|true|focus a"),
+    ];
+    for (way, script, told, expected) in ways {
+        let w = World::new();
+        w.call("__lily_load", r##"{"href":"file:///site/test.html","viewport":[800,600,1],"document":{"i":0,"t":"#document","c":[
+            {"i":1,"t":"html","c":[{"i":2,"t":"body","c":[{"i":3,"t":"input","a":{"id":"a"}},{"i":4,"t":"iframe","a":{"id":"first"}},{"i":5,"t":"input","a":{"id":"b"}},
+                {"i":6,"t":"iframe","a":{"id":"empty"}},{"i":7,"t":"input","a":{"id":"c"}}]}]}
+        ]}}"##);
+        w.call("__lily_run", "");
+        w.eval(
+            "const log = [], $ = (id) => document.getElementById(id); let after = null, presses = false;
+             for (const t of ['focus', 'blur']) addEventListener(t, (e) => log.push(t + ' ' + (e.target === window ? 'window' : e.target.id + (e.relatedTarget ? '>' + e.relatedTarget.id : ''))), true);
+             const now = () => [document.activeElement.id || document.activeElement.localName, document.hasFocus(), log.splice(0).join(' ')].join('|'); $('b').focus(); 0",
+        );
+        w.eval(&format!("{script}; 0"));
+        if !told.is_empty() {
+            w.call("__lily_event", told);
+        }
+        assert_eq!(w.eval("document.activeElement.id + document.hasFocus()"), "firsttrue", "{way}");
+        // (Which other element is said only when a script focused the iframe itself.)
+        assert_eq!(w.eval("log.splice(0).join(' ')"), if told.is_empty() { "focus b blur b>first blur window focus first>b" } else { "focus b blur b blur window" }, "{way}");
+        w.eval("$('first').remove(); after?.(); 0");
+        if w.eval("presses") == "true" {
+            assert_eq!(w.eval("now()"), "body|false|", "{way}");
+            w.call("__lily_event", r#"{"class":"pointer","type":"down","target":2,"init":{"x":5,"y":400,"button":0}}"#);
+        }
+        let gone = w.eval("now()");
+        key(&w, "Tab", false);
+        assert_eq!(format!("{gone} Tab {}", w.eval("now()")), expected, "{way}");
     }
 }

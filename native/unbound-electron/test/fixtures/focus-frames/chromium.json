@@ -1,0 +1,189 @@
+{
+  "at first": {
+    "top": "body a,b | ",
+    "first": "body (no focus) | x,y | ",
+    "empty": "body (no focus) |  | ",
+    "third": "body (no focus) | z,w | ",
+    "nested": "body (no focus) | n | ",
+    "never": "body (no focus) | v | "
+  },
+  "pressed": {
+    "top": "a :focus visible a,b | focus a"
+  },
+  "on 1": {
+    "top": "first a,b | blur a, blur window",
+    "first": "x | 1,y | focus window, focus x"
+  },
+  "on 2": {
+    "top": "first a,b | ",
+    "first": "y | 1,2 | change x, blur x, focus y"
+  },
+  "on 3": {
+    "top": "b :focus visible a,3 | focus window, focus b",
+    "first": "body (no focus) | 1,2 | change y, blur y, blur window"
+  },
+  "on 4": {
+    "top": "empty a,3 | change b, blur b, blur window",
+    "first": "body (no focus) | 1,2 | ",
+    "empty": "body |  | focus window"
+  },
+  "on 5": {
+    "top": "third a,3 | ",
+    "empty": "body (no focus) |  | blur window",
+    "third": "z | 5,w | focus window, focus z"
+  },
+  "on 6": {
+    "top": "third a,3 | ",
+    "empty": "body (no focus) |  | ",
+    "third": "in | 5,w | change z, blur z, blur window",
+    "nested": "n | 6 | focus window, focus n"
+  },
+  "on 7": {
+    "top": "third a,3 | ",
+    "third": "w | 5,7 | focus window, focus w",
+    "nested": "body (no focus) | 6 | change n, blur n, blur window"
+  },
+  "on 8": {
+    "top": "quiet a,3 | ",
+    "third": "body (no focus) | 5,7 | change w, blur w, blur window",
+    "nested": "body (no focus) | 6 | "
+  },
+  "on 9": {
+    "top": "quiet a,3 | ",
+    "third": "body (no focus) | 5,7 | "
+  },
+  "on 10": {
+    "top": "c :focus visible a,3 | focus window, focus c"
+  },
+  "round": {
+    "top": "a :focus visible 2,3 | "
+  },
+  "on again": {
+    "top": "first 2,3 | change a, blur a, blur window",
+    "first": "x | 3,2 | focus window, focus x"
+  },
+  "c": {
+    "top": "c :focus visible 2,3 | focus window, focus c",
+    "first": "body (no focus) | 3,2 | change x, blur x, blur window"
+  },
+  "back 1": {
+    "top": "quiet 2,3 | blur c, blur window",
+    "first": "body (no focus) | 3,2 | "
+  },
+  "back 2": {
+    "top": "quiet 2,3 | "
+  },
+  "back 3": {
+    "top": "third 2,3 | ",
+    "third": "w | 5,d | focus window, focus w"
+  },
+  "back 4": {
+    "top": "third 2,3 | ",
+    "third": "in | 5,d | change w, blur w, blur window",
+    "nested": "n | e | focus window, focus n"
+  },
+  "back 5": {
+    "top": "third 2,3 | ",
+    "third": "z | f,d | focus window, focus z",
+    "nested": "body (no focus) | e | change n, blur n, blur window"
+  },
+  "back 6": {
+    "top": "empty 2,3 | ",
+    "empty": "body |  | focus window",
+    "third": "body (no focus) | f,d | change z, blur z, blur window",
+    "nested": "body (no focus) | e | "
+  },
+  "back 7": {
+    "top": "b :focus visible 2,h | focus window, focus b",
+    "empty": "body (no focus) |  | blur window",
+    "third": "body (no focus) | f,d | "
+  },
+  "back 8": {
+    "top": "first 2,h | change b, blur b, blur window",
+    "first": "y | 3,i | focus window, focus y",
+    "empty": "body (no focus) |  | "
+  },
+  "back 9": {
+    "top": "first 2,h | ",
+    "first": "x | j,i | change y, blur y, focus x"
+  },
+  "back 10": {
+    "top": "a :focus visible k,h | focus window, focus a",
+    "first": "body (no focus) | j,i | change x, blur x, blur window"
+  },
+  "round, back": {
+    "top": "c :focus visible k,h | ",
+    "first": "body (no focus) | j,i | "
+  },
+  "back again": {
+    "top": "quiet k,h | blur c, blur window"
+  },
+  "pressed in the first": {
+    "top": "first k,h | ",
+    "first": "x | j,i | focus window, focus x"
+  },
+  "back out of it": {
+    "top": "a :focus visible k,h | focus window, focus a",
+    "first": "body (no focus) | j,i | blur x, blur window"
+  },
+  "its own body pressed": {
+    "top": "first k,h | blur a, blur window",
+    "first": "body | j,i | focus window"
+  },
+  "on from its body": {
+    "top": "first k,h | ",
+    "first": "x | j,i | focus x"
+  },
+  "y focused by its page": {
+    "top": "first k,h | ",
+    "first": "y | j,i | blur x, focus y"
+  },
+  "on from y": {
+    "top": "b :focus visible k,h | focus window, focus b",
+    "first": "body (no focus) | j,i | blur y, blur window"
+  },
+  "the third focused": {
+    "top": "third k,h | blur b, blur window, focus third",
+    "first": "body (no focus) | j,i | ",
+    "third": "body | f,d | focus window"
+  },
+  "on into it": {
+    "top": "third k,h | ",
+    "third": "in | f,d | blur window",
+    "nested": "n | e | focus window, focus n"
+  },
+  "back from it": {
+    "top": "third k,h | ",
+    "third": "z | f,d | focus window, focus z",
+    "nested": "body (no focus) | e | blur n, blur window"
+  },
+  "the one Tab passes, focused": {
+    "top": "never k,h | focus window, blur third, blur window, focus never",
+    "third": "body (no focus) | f,d | blur z, blur window",
+    "nested": "body (no focus) | e | ",
+    "never": "body | v | focus window"
+  },
+  "on into that": {
+    "top": "never k,h | ",
+    "third": "body (no focus) | f,d | ",
+    "never": "v | v | focus v"
+  },
+  "on from that": {
+    "top": "c :focus visible k,h | focus window, blur never, focus c",
+    "never": "body (no focus) | v | blur v, blur window"
+  },
+  "b focused": {
+    "top": "b :focus visible k,h | blur c, focus b",
+    "never": "body (no focus) | v | "
+  },
+  "typed": {
+    "top": "b :focus visible k,Q | "
+  },
+  "the first taken out": {
+    "top": "body (no focus) k,Q | change b, blur b, blur window"
+  },
+  "on from there": {
+    "top": "empty k,Q | ",
+    "empty": "body |  | focus window"
+  }
+}

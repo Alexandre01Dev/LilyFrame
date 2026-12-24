@@ -715,7 +715,7 @@ impl View {
             }
             let Some(b) = self.doc.box_of(n) else { continue };
             let dy = self.shift(Some(n));
-            let rect = Rect::new(b.x as f32, b.y as f32 + dy, b.width as f32, b.height as f32);
+            let rect = Rect::new(b.x as f32 - self.across(n), b.y as f32 + dy, b.width as f32, b.height as f32);
             regions.push(TitleRegion { rect, kind: if node.app_region == crate::page::APP_REGION_DRAG { 1 } else { 0 } });
         }
         regions

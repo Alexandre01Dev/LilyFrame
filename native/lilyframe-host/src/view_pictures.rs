@@ -49,7 +49,7 @@ impl View {
         let near = self.page.live().is_some_and(|l| {
             l.picture_came_for(&crate::electron::picture_come, &mut |n| {
                 self.doc.box_of(n).is_some_and(|b| {
-                    let (x, y) = (self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 + self.shift(Some(n)));
+                    let (x, y) = (self.bounds.x + b.x as f32 - self.across(n), self.bounds.y + b.y as f32 + self.shift(Some(n)));
                     x <= reach.right() && x + b.width as f32 >= reach.x && y <= reach.bottom() && y + b.height as f32 >= reach.y
                 })
             })

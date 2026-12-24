@@ -26,13 +26,11 @@ const KEPT = {
 
 test('a page goes where its window’s location is written', { skip: !built && 'FrogLight is not built', timeout: 280000 }, async () => {
   const report = await appReport('window-location', 'WHERE', {}, 270000);
-  // (An iframe's window, nothing run in it yet, has its `location` as a plain property: written, it goes there all the same.)
-  assert.deepEqual(report.written, { ...written, property: { ...written.property, 'in an iframe': 'undefined,undefined,true' } });
+  // (An iframe's window stands for each it shows in turn, and may only say of what is theirs that it can be taken away. It cannot.)
+  assert.deepEqual(report.written, { ...written, property: { ...written.property, 'in an iframe': 'function,function,true' } });
   for (const [name, { asked, said }] of Object.entries(went)) {
     assert.deepEqual(report.went[name].asked, asked, name);
-    // (What an iframe may not do comes to nothing, and is not a SecurityError yet, as it is in Chromium.)
-    if (/iframe|sandboxed|another site/.test(name)) assert.ok(!report.went[name].said.some((what) => what.startsWith('ran')), name);
-    else assert.deepEqual(report.went[name].said, said, name);
+    assert.deepEqual(report.went[name].said, said, name);
   }
   for (const [name, said] of Object.entries(read)) assert.deepEqual(report.read[name], KEPT[name] || said, name);
   // The app's own answer to will-navigate: a page it keeps is whole, one it sends there itself goes.
