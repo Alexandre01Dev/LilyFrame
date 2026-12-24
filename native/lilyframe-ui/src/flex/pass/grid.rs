@@ -1087,8 +1087,57 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
             self.ws.row_areas[start + entry.index as usize] = area;
         }
-        self.ws.grid_rows.push(super::multicol::GridRows { children: NONE, start: first, count });
+        let empty = self.keep_empty_rows(frame, content_top);
+        self.ws.grid_rows.push(super::multicol::GridRows { children: NONE, start: first, count, empty });
         Some(self.ws.grid_rows.len() - 1)
+    }
+
+    /// Keeps the rows of a grid that no item is in, from the top, after its items' (`keep_grid_rows`): how many. Rows with
+    /// no room between them are one, and so are more than `MOST` alike. None when there is no room for them.
+    fn keep_empty_rows(&mut self, frame: &GridFrame<'s>, content_top: f64) -> u32 {
+        const MOST: u32 = 1000;
+        let (ranges, range_count) = frame.range_axis(1);
+        let start = self.ws.row_areas.len();
+        // How many more items are in each range than in the one before it.
+        let mut items: Vec<i32> = Vec::new();
+        if items.try_reserve_exact(range_count + 1).is_err() {
+            return 0;
+        }
+        items.resize(range_count + 1, 0);
+        for entry in &self.ws.grid_items[frame.items.0..frame.items.0 + frame.items.1] {
+            if entry.carried == NONE {
+                items[entry.spans[1].0 as usize] += 1;
+                items[entry.spans[1].1 as usize] -= 1;
+            }
+        }
+        let mut inside = 0;
+        for (range, more) in self.ws.grid_ranges[ranges..ranges + range_count].iter().zip(items) {
+            inside += more;
+            let height = range.end - range.position;
+            if inside > 0 || range.collapsed || height <= 0.0 {
+                continue;
+            }
+            let parts = if range.step > 0.0 && range.tracks <= MOST { range.tracks } else { 1 };
+            if self.ws.row_areas.try_reserve(parts as usize).is_err() {
+                self.ws.row_areas.truncate(start);
+                return 0;
+            }
+            let tracks = &self.ws.grid_tracks[frame.axis(1).0 + range.first as usize..][..range.runs as usize];
+            let mut top = content_top + range.position;
+            for part in 0..parts {
+                let own = if tracks.len() > 1 && parts > 1 {
+                    tracks[(part % range.period) as usize].base
+                } else {
+                    (height - range.step * f64::from(parts - 1)) / f64::from(parts)
+                };
+                match self.ws.row_areas[start..].last_mut() {
+                    Some(before) if top <= before.bottom + 1e-6 => before.bottom = top + own,
+                    _ => self.ws.row_areas.push(super::multicol::RowArea { top, bottom: top + own, grows: false }),
+                }
+                top += own + range.step;
+            }
+        }
+        u32::try_from(self.ws.row_areas.len() - start).unwrap_or(0)
     }
 
     /// The content size of a size-contained grid along `axis`: its explicit tracks' and their gaps', as if it held no item

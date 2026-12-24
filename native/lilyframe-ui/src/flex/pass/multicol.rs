@@ -298,6 +298,8 @@ pub(crate) struct GridRows {
     pub children: u32,
     pub start: u32,
     pub count: u32,
+    /// How many rows with no item in them come after those, from the top (`Pass::keep_empty_rows`).
+    pub empty: u32,
 }
 
 /// Where the rows of a grid item start and end (NaN for a child in none), and whether what breaks make it taller by makes
@@ -4586,6 +4588,36 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (own.children == record.children && own.count == record.child_count).then(|| &self.ws.row_areas[own.start as usize..][..own.count as usize])
     }
 
+    /// The rows of a grid laid out inside columns that no item is in, from the top, as `rows_of`.
+    fn empty_rows_of(&self, record: &BoxRecord) -> &[RowArea] {
+        if self.own_style(record.node).display != Display::Grid || record.child_count == 0 {
+            return &[];
+        }
+        let known = &self.ws.grid_rows;
+        match known.get(known.partition_point(|rows| rows.children < record.children)) {
+            Some(own) if own.children == record.children && own.count == record.child_count => {
+                &self.ws.row_areas[(own.start + own.count) as usize..][..own.empty as usize]
+            }
+            _ => &[],
+        }
+    }
+
+    /// The rows of a grid that no item is in after its last piece so far and above `until`, a piece each, cut as an empty
+    /// block, so that what a break moved moves them with it, and with them the rows below and the grid's end (Edge 159 and
+    /// Chromium 152, probed: a grid of four rows 40 high in columns 100 high, its second item 70 high, ends 20 into the
+    /// third). `origin`: its border box's top in the single column. Whether there are any.
+    fn push_empty_rows(&self, record: &BoxRecord, origin: f64, until: f64, items: &mut Vec<ColumnItem>) -> Result<bool, FlexError> {
+        let Some(from) = items.last().map(|item| item.bottom() - origin) else {
+            return Ok(false);
+        };
+        let rows = self.empty_rows_of(record);
+        let rows = &rows[rows.partition_point(|row| row.top < from - 1e-6)..];
+        let rows = &rows[..rows.partition_point(|row| row.top < until - 1e-6)];
+        items.try_reserve(rows.len()).map_err(|_| FlexError::AllocationFailed)?;
+        items.extend(rows.iter().map(|row| ColumnItem { top: origin + row.top, height: row.bottom - row.top, ..rest_piece() }));
+        Ok(!rows.is_empty())
+    }
+
     /// `plan_parallel` for a grid whose rows are known: its items by the rows they start in, a set of those whose rows, or
     /// what overflows them, overlap. Its marks are in `found`; where the order they are visited in starts there, when it
     /// is not theirs (an item in an earlier row than one before it: the boxes out of flow first). None when it has no known
@@ -6145,6 +6177,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         }
                         // The room above a grid's first row with an item, as above.
                         let at = if order == NONE { next } else { found.orders[(order + next) as usize] };
+                        if boxes[index].first as usize != items.len()
+                            && let Some(row) = self.rows_of(&laid).map(|rows| rows[at as usize])
+                        {
+                            self.push_empty_rows(&laid, boxes[index].y - content_top, row.top, items)?;
+                        }
                         if boxes[index].first as usize == items.len()
                             && let Some(row) = self.rows_of(&laid).map(|rows| rows[at as usize])
                             && let head = self.head_of(&laid)
@@ -6227,6 +6264,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     found.close(items, boxes, set as usize, bottom)?;
                 }
                 let in_parallel = open.last().is_some_and(|own| own.plan != NONE);
+                let emptied = plan != NONE
+                    && items.len() as u32 != boxes[index].first
+                    && self.push_empty_rows(&laid, boxes[index].y - content_top, f64::INFINITY, items)?;
                 // A box whose children are all absolute boxes broken on their own: cut as an empty block, its forced
                 // breaks its own.
                 if items.len() as u32 == boxes[index].first {
@@ -6278,7 +6318,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let resumed = parallels
                     .as_deref()
                     .and_then(|found| found.resumes.last().filter(|&&(item, ..)| item as usize == items.len()))
-                    .map(|&(_, from, _)| from);
+                    .map(|&(_, from, _)| from)
+                    .or_else(|| items.last().filter(|_| emptied).map(ColumnItem::bottom));
                 let mut at_end = false;
                 let content = items.len() - 1;
                 let rest = match resumed {

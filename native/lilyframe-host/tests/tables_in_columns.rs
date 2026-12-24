@@ -397,3 +397,35 @@ fn a_grid_is_broken_by_its_rows() {
         ],
     );
 }
+
+/// The rows of a grid that no item is in, between two others or after the last, move with what a break moved: the rows
+/// below them start, and the grid ends, that much lower (Edge 159).
+#[test]
+fn a_broken_grid_keeps_its_empty_rows() {
+    check(
+        "empty-rows",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .g{display:grid} .h{height:10px} p{margin:0;contain:size}",
+        &[
+            (
+                r#"<section><div id=a class=g style="grid-template-rows:repeat(4,40px)"><p id=b style="height:40px"></p><p id=c style="height:70px"></p></div><div id=d class=h></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 100.0, 40.0], [110.0, 0.0, 100.0, 70.0], [220.0, 20.0, 100.0, 10.0]],
+            ),
+            (
+                r#"<section><div id=a class=g style="grid-template-rows:repeat(4,40px);row-gap:10px"><p id=b style="height:40px"></p><p id=c style="height:70px"></p></div><div id=d class=h></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 100.0, 40.0], [110.0, 0.0, 100.0, 70.0], [220.0, 40.0, 100.0, 10.0]],
+            ),
+            (
+                r#"<section><div id=a class=g style="grid-template-rows:40px 70px 40px;row-gap:10px"><p id=b style="height:40px"></p><p id=c style="grid-row:3;height:60px"></p></div><div id=d class=h></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 100.0, 40.0], [110.0, 30.0, 100.0, 60.0], [110.0, 70.0, 100.0, 10.0]],
+            ),
+            (
+                r#"<section><div id=a class=g style="grid-template-rows:80px 80px 80px"><p id=b style="height:40px"></p><p id=c style="grid-row:3;height:60px"></p></div><div id=d class=h></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 100.0, 40.0], [220.0, 0.0, 100.0, 60.0], [220.0, 80.0, 100.0, 10.0]],
+            ),
+            (
+                r#"<section><div id=a class=g style="grid-template-rows:50px 60px repeat(3,20px 45px);row-gap:10px"><p id=b style="height:50px"></p><p id=c style="height:60px"></p></div><div id=d class=h></div></section>"#,
+                &[[0.0, 0.0, 540.0, 100.0], [0.0, 0.0, 100.0, 50.0], [110.0, 0.0, 100.0, 60.0], [440.0, 15.0, 100.0, 10.0]],
+            ),
+        ],
+    );
+}
