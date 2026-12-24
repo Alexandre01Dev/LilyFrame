@@ -980,9 +980,11 @@ pub(crate) struct Workspace {
     /// their order), and where those of each of their items start and end.
     grid_rows: Vec<multicol::GridRows>,
     row_areas: Vec<multicol::RowArea>,
-    /// The areas of the absolute boxes that grids laid out inside columns contain, by their nodes, as their lines name them:
-    /// where each starts down and across the grid's border box, and where it ends (`Pass::absolute_in_broken`).
-    contained_areas: std::collections::HashMap<u32, [[f64; 2]; 2]>,
+    /// The areas of the absolute boxes that grids laid out inside columns contain (`multicol::ContainedArea`, era-scoped, by the
+    /// grid's record's children and the box's node, in that order; `pending_areas`: those of the grids being laid out, by the
+    /// box's node, which their records complete).
+    contained_areas: Vec<multicol::ContainedArea>,
+    pending_areas: Vec<(u32, [[f64; 2]; 2])>,
     /// The placed cells inside columns whose content is lower than their top for their alignment, in order, each with its
     /// record with that content at its top (`Pass::at_top`).
     top_cells: Vec<(u32, u32)>,
@@ -1191,7 +1193,7 @@ impl Workspace {
         self.statics = Vec::new();
         self.static_xs = Vec::new();
         self.static_columns = Vec::new();
-        self.contained_areas = Default::default();
+        self.pending_areas = Vec::new();
         self.run_absolute_origins = Vec::new();
         self.bands = Vec::new();
         self.band_nodes = Vec::new();
@@ -1255,6 +1257,7 @@ impl Workspace {
         fit(&mut self.run_extents);
         fit(&mut self.grid_rows);
         fit(&mut self.row_areas);
+        fit(&mut self.contained_areas);
         fit(&mut self.top_cells);
         fit(&mut self.column_lines);
         fit(&mut self.column_shifts);
@@ -1598,6 +1601,7 @@ impl Workspace {
         self.float_children.clear();
         self.float_anchors.clear();
         self.run_statics.clear();
+        self.pending_areas.clear();
         self.static_xs.clear();
         self.static_columns.clear();
         self.run_absolute_origins.clear();
@@ -9713,8 +9717,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if !own.position.out_of_flow() || own.display == Display::None || (fixed_only && !fixed) {
                 continue;
             }
-            let style = self.style(child);
-            let style = &*style;
             // In a multi-column container: the column its static position is in, its left from the content box's,
             // its width (`multicol::OwnStatic`).
             let column = statics

@@ -20338,6 +20338,35 @@ fn columns_of_count(count: u32) -> Style {
     container
 }
 
+/// A block of many spanners, two boxes higher than the columns after each: what overflows the columns is read a few times for
+/// the block, not once for each of its rows (20,000 such rows took 19 seconds, and 1).
+#[test]
+fn what_overflows_the_columns_is_read_a_few_times_whatever_the_rows() {
+    use crate::flex::pass::multicol::OVERFLOWS_READ;
+    use crate::flex::{Multicol, multicol_flags};
+    let read = |rows: usize| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = columns_of_count(3);
+        container.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        container.layout.height = Length::Points(100.0);
+        let mut across = column_block(Some(3.0));
+        across.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        let mut tall = column_block(Some(150.0));
+        tall.layout.overflow = Overflow::Hidden;
+        let mut operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), column_block(None))];
+        for _ in 0..rows {
+            operations.extend([insert(Some(2), across.clone()), insert(Some(2), tall.clone()), insert(Some(2), tall.clone())]);
+        }
+        OVERFLOWS_READ.set(0);
+        let (mut page, _) = document();
+        apply(&mut page, &operations, "");
+        OVERFLOWS_READ.get()
+    };
+    let (few, many) = (read(50), read(400));
+    assert!(few >= 50 && many <= few * 10, "{few} for 50 rows, {many} for 400");
+}
+
 /// `overflow: clip` makes no formatting context and is not monolithic (Blink 158, `LayoutBox::IsMonolithic`): a box
 /// with it around four blocks 30 high is split between two columns as a visible one is, 60 high in each (WPT css-break
 /// `overflow-clip-000`); with `overflow: hidden`, a scroll container, it stays whole, 120 high in the first column.

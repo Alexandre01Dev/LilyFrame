@@ -745,3 +745,118 @@ fn a_box_is_as_high_as_what_overflows_its_columns() {
         ],
     );
 }
+
+/// What is not to be cut and overflows a column takes as much of the height of the box around it, when that has one of its own:
+/// one 180 high around 150 in columns 100 high ends 30 down the second, one 120 high ends in the first and what follows is at the
+/// second's top. At a column's top nothing goes on to the next one for want of room, empty boxes above it or not (Edge 159; not
+/// compared with Chromium 152).
+#[test]
+fn what_overflows_a_column_takes_of_its_boxs_height() {
+    check(
+        "overflow-taken",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;contain:size} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:block;height:120px"><b id=b style="height:150px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 100.0, 120.0], [0.0, 0.0, 100.0, 150.0], [110.0, 0.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:block;height:180px"><b id=b style="height:150px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 150.0], [0.0, 0.0, 100.0, 150.0], [110.0, 30.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:block;height:180px"><b id=b style="height:150px"></b><b id=c style="height:40px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 150.0], [0.0, 0.0, 100.0, 150.0], [110.0, 0.0, 100.0, 40.0], [110.0, 30.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:block;height:350px"><b id=b style="height:40px"></b><b id=c style="height:150px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 320.0, 150.0], [0.0, 0.0, 100.0, 40.0], [110.0, 0.0, 100.0, 150.0], [330.0, 0.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:30px"></div><div id=a style="display:block;height:250px"><b id=b style="height:40px"></b><b id=c style="height:150px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 320.0, 150.0], [0.0, 30.0, 100.0, 40.0], [110.0, 0.0, 100.0, 150.0], [220.0, 30.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:grid;height:180px"><b id=b style="height:150px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 150.0], [0.0, 0.0, 100.0, 150.0], [110.0, 30.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:30px"></div><div id=a style="display:grid;height:120px"><b id=b style="height:250px"></b></div><p id=d></p></section>"#,
+                &[[110.0, 0.0, 100.0, 120.0], [110.0, 0.0, 100.0, 250.0], [220.0, 0.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:flex;align-items:start;height:250px"><b id=b style="height:150px"></b><b id=c style="height:30px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 150.0], [0.0, 0.0, 0.0, 150.0], [0.0, 0.0, 0.0, 30.0], [220.0, 0.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:flex;flex-direction:column;height:250px"><b id=b style="height:250px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 100.0, 250.0], [0.0, 0.0, 100.0, 250.0], [110.0, 0.0, 100.0, 5.0]],
+            ),
+        ],
+    );
+}
+
+/// Balanced columns of a `column-height` hold no more than their container is high, or may be, and their rows are as far apart as
+/// that height puts them: 100 in three columns, 20 to each, goes on in a second row 40 down. So do those before a spanner, balanced
+/// whatever `column-fill` says (Edge 159; not compared with Chromium 152).
+#[test]
+fn balanced_columns_of_a_height_hold_no_more_than_their_container() {
+    check(
+        "column-height-bound",
+        "body{margin:0;font:10px/10px Arial} section{width:540px;height:100px;margin:0 0 30px} b{display:block;padding:0} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;row-gap:0;height:20px"><b id=b style="height:100px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 20.0], [0.0, 0.0, 170.0, 53.344]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;height:30px;row-gap:10px"><b id=b style="height:250px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 30.0], [0.0, 0.0, 170.0, 123.344]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;row-gap:0;max-height:10px"><b id=b style="height:60px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 10.0], [0.0, 0.0, 170.0, 50.0]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;row-gap:0;height:20px;column-fill:auto"><b id=b style="height:100px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 20.0], [0.0, 0.0, 170.0, 40.0]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;row-gap:0;height:20px"><b id=b style="height:130px"></b><b id=c style="height:10px;column-span:all"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 20.0], [0.0, 0.0, 170.0, 83.344], [0.0, 83.34400000000005, 170.0, 10.0]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;height:10px;row-gap:10px"><b id=b style="height:60px"></b><b id=c style="height:10px;column-span:all"></b><b id=d style="height:60px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 10.0], [0.0, 0.0, 170.0, 60.0], [0.0, 60.0, 170.0, 10.0], [0.0, 70.0, 170.0, 40.0]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;row-gap:0;height:20px;column-fill:auto"><b id=b style="height:100px"></b><b id=c style="height:10px;column-span:all"></b><b id=d style="height:100px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 20.0], [0.0, 0.0, 170.0, 53.344], [0.0, 53.34400000000005, 170.0, 10.0], [0.0, 63.34400000000005, 170.0, 56.656]],
+            ),
+        ],
+    );
+}
+
+/// A grid laid out at a width, then at another, then at the first again, which its cached layout answers: the area of the absolute
+/// box it contains is that layout's, not the last one's.
+#[test]
+fn the_area_of_an_absolute_box_is_of_the_layout_the_columns_take() {
+    let html = "<!doctype html><style>body{margin:0} section{columns:3;column-gap:0;column-fill:auto;width:60vw;height:20vh} \
+        .g{display:grid;position:relative;grid-template-columns:50% 50%;grid-template-rows:60px 60px 60px} b{height:60px} \
+        #a{position:absolute;grid-area:2/2/4/3;inset:0;height:auto}</style>\
+        <section><div class=g><b></b><b></b><b></b><b></b><b></b><b></b><div id=a></div></div></section>";
+    let dir = std::env::temp_dir().join(format!("lf-area-of-a-layout-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), html).unwrap();
+    let open = || -> View { lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 600.0, 500.0, None).unwrap().view };
+    let area = |view: &mut View, (width, height): (f64, f64)| {
+        view.resize_viewport(width, height);
+        view.reflow();
+        view.box_shown(view.page.nodes.iter().position(|node| node.name.as_deref() == Some("a")).unwrap()).unwrap()
+    };
+    let mut view = open();
+    for size in [(600.0, 500.0), (900.0, 500.0), (600.0, 450.0), (900.0, 450.0), (600.0, 400.0)] {
+        assert_eq!(area(&mut view, size), area(&mut open(), size), "{size:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

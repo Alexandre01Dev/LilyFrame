@@ -70,7 +70,9 @@ fn a_grid_and_a_lowered_cell_go_through_the_columns() {
         block
     };
     let mut grid = part(Display::Grid);
-    grid.layout.position = crate::flex::Position::Static;
+    grid.layout.position = crate::flex::Position::Relative;
+    let mut held = whole(10.0, 10.0);
+    held.layout.position = crate::flex::Position::Absolute;
     let mut low = part(Display::TableCell);
     low.layout.vertical_align = VerticalAlign::Bottom;
     let operations = [
@@ -86,6 +88,8 @@ fn a_grid_and_a_lowered_cell_go_through_the_columns() {
         insert(Some(8), whole(20.0, 60.0)),
         insert(Some(7), low),
         insert(Some(10), whole(20.0, 30.0)),
+        // (One the grid contains, for the area its lines name.)
+        insert(Some(2), held),
     ];
     let ids = apply(&mut page, &operations, "");
     let rects = rects_of(&page, &ids);
