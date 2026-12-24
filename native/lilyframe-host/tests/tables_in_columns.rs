@@ -532,3 +532,49 @@ fn an_unbreakable_box_makes_no_column_higher() {
     let contents: Vec<(&str, &[[f64; 4]])> = contents.iter().map(|(content, told)| (content.as_str(), &told[..])).collect();
     check("unbreakable", style, &contents);
 }
+
+/// A flex line starts where its container puts it, and each of its items goes on from there at its own offset, a margin or its
+/// alignment: one below the line's top breaks there alone, one at its top takes the line along, and the container starts where
+/// it does, not where its first item is. An item below a grid's row's top takes the row along (Edge 159; not compared with
+/// Chromium 152).
+#[test]
+fn a_flex_line_is_broken_at_its_items_offsets() {
+    check(
+        "flex-lines",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;contain:size} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:100px}",
+        &[
+            (
+                r#"<section><div id=a class=f><div id=b style="height:20px;margin-top:120px"></div><div id=c style="height:10px;margin-top:40px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [110.0, 20.0, 20.0, 20.0], [20.0, 40.0, 20.0, 10.0], [110.0, 40.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=f style="align-items:end;height:280px"><div id=b style="height:20px"></div><div id=c style="height:10px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [220.0, 60.0, 20.0, 20.0], [240.0, 70.0, 20.0, 10.0], [220.0, 80.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=x style="align-content:end;height:280px"><div id=b style="height:20px"></div><div id=c style="height:10px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [220.0, 50.0, 100.0, 20.0], [220.0, 70.0, 100.0, 10.0], [220.0, 80.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=x style="align-content:center;height:280px"><div id=b style="height:20px"></div><div id=c style="height:10px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [110.0, 25.0, 100.0, 20.0], [110.0, 45.0, 100.0, 10.0], [220.0, 80.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=f><b id=b style="height:90px;margin-top:20px"></b><div id=c style="height:10px;margin-top:40px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [110.0, 0.0, 20.0, 90.0], [20.0, 40.0, 20.0, 10.0], [110.0, 90.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:30px"></p><div id=a class=f><b id=b style="height:90px;margin-top:20px"></b><div id=c style="height:10px;margin-top:40px"></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [110.0, 0.0, 20.0, 90.0], [20.0, 70.0, 20.0, 10.0], [110.0, 90.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:30px"></p><div id=a class=f><b id=b style="height:90px"></b><div id=c style="height:10px"></div></div><p id=d></p></section>"#,
+                &[[110.0, 0.0, 100.0, 90.0], [110.0, 0.0, 20.0, 90.0], [130.0, 0.0, 20.0, 10.0], [110.0, 90.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><p style="height:30px"></p><div id=a class=g style="grid-template-rows:80px"><b id=b style="height:60px;align-self:end"></b><div id=c style="height:10px"></div></div><p id=d></p></section>"#,
+                &[[110.0, 0.0, 100.0, 80.0], [110.0, 20.0, 20.0, 60.0], [130.0, 0.0, 20.0, 10.0], [110.0, 80.0, 100.0, 5.0]],
+            ),
+        ],
+    );
+}

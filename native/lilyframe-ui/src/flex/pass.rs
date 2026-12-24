@@ -7120,8 +7120,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // wrap-reverse): that line's endmost item's last baseline (Chromium's; no item is last-baseline aligned).
         let mut container_baseline: Option<(f64, f64)> = None;
         let mut container_last: Option<(f64, f64)> = None;
+        let areas = if row { self.open_row_areas(child_count) } else { None };
         for line in line_base..line_base + line_count {
             let candidate = self.place_line(line, (node, &style), &frame, line_cursor, result_base)?;
+            if let Some(areas) = areas {
+                self.keep_line_area(areas, line, &frame, line_cursor);
+            }
             if let Some(candidate) = candidate {
                 if container_baseline.is_none_or(|best| if row { candidate.top < best.0 } else { cross_reverse }) {
                     container_baseline = Some((candidate.top, candidate.first));
@@ -7180,6 +7184,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 None,
             )?;
         }
+        let rows = areas.and_then(|start| self.push_row_areas(start, child_count));
         let record = self.new_box(
             node,
             Size {
@@ -7191,6 +7196,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             result_base,
             child_count,
         )?;
+        if let Some(rows) = rows {
+            self.ws.grid_rows[rows].children = self.ws.records[record as usize].children;
+        }
         if style.overflow_y() != Overflow::Visible {
             // A scroll container's baseline does not leave its box (Chromium clamps it).
             container_baseline =
@@ -7202,6 +7210,37 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
+    }
+
+    /// Room for the lines the items of a row flex container laid out inside columns are in (`multicol::RowArea`, as a
+    /// grid's rows are kept: `keep_grid_rows`), for the columns to break it by them: where it starts. None outside columns
+    /// or when there is no room for them.
+    fn open_row_areas(&mut self, child_count: usize) -> Option<usize> {
+        if self.columns_depth == 0 || child_count == 0 || self.ws.row_areas.try_reserve(child_count).is_err() {
+            return None;
+        }
+        let start = self.ws.row_areas.len();
+        self.ws.row_areas.resize(start + child_count, multicol::RowArea::NONE);
+        Some(start)
+    }
+
+    /// Keeps where line `line`, `line_offset` down the container's content, starts and ends for each of its items.
+    fn keep_line_area(&mut self, areas: usize, line: usize, frame: &LineFrame, line_offset: f64) {
+        let FlexLine { start, count, cross_size, .. } = self.ws.lines[line];
+        let top = frame.origin_y + if frame.cross_reverse { frame.cross_size - line_offset - cross_size } else { line_offset };
+        for position in start as usize..(start + count) as usize {
+            let item = self.ws.line_items[position] as usize;
+            let index = self.ws.items[item].index as usize;
+            self.ws.row_areas[areas + index] = multicol::RowArea { top, bottom: top + cross_size, grows: true, line: true };
+        }
+    }
+
+    /// The rows kept from `start`, one for each of `child_count` children, as the next box's to be made.
+    fn push_row_areas(&mut self, start: usize, child_count: usize) -> Option<usize> {
+        let (Ok(start), Ok(count)) = (u32::try_from(start), u32::try_from(child_count)) else { return None };
+        self.ws.grid_rows.try_reserve(1).ok()?;
+        self.ws.grid_rows.push(multicol::GridRows { children: NONE, start, count, empty: 0 });
+        Some(self.ws.grid_rows.len() - 1)
     }
 
     /// Stable sort of the flow by `order`, without allocating: most trees use no `order`, and insertion sort is

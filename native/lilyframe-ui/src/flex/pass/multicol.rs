@@ -314,10 +314,12 @@ pub(crate) struct RowArea {
     pub top: f64,
     pub bottom: f64,
     pub grows: bool,
+    /// It is a flex line (`Pass::keep_line_area`): an item below its top breaks there alone; a grid's takes its row along.
+    pub line: bool,
 }
 
 impl RowArea {
-    pub const NONE: Self = Self { top: f64::NAN, bottom: f64::NAN, grows: false };
+    pub const NONE: Self = Self { top: f64::NAN, bottom: f64::NAN, grows: false, line: false };
 
     fn from(self, origin: f64) -> Self {
         Self { top: self.top + origin, bottom: self.bottom + origin, ..self }
@@ -731,14 +733,15 @@ fn fill_flows(
         steps: 0,
     };
     filling.record(Tops { column: 0, top: 0.0, step: 0.0 })?;
-    let start = At { column: 0, top: 0.0, start: 0, shift: 0.0, open: 0 };
+    let start = At { column: 0, top: 0.0, start: 0, shift: 0.0, open: 0, above: false };
     let (end, _) = filling.run(0..items.len(), start, 0..flows.sets.len(), false, false)?;
     Ok((end.column.max(filling.reached) + u32::from(!items.is_empty()), filling.shortage, filling.violating))
 }
 
 /// Where a fill is: its column, the column's top in the single column, the column's first item (after a set, its join:
 /// no break goes inside it), and what the items' tops move by (`fill_flows`); `open`, the column's first item, before a
-/// set filled in it too, as far back as a break to avoid may go.
+/// set filled in it too, as far back as a break to avoid may go; `above`, of a flow's, whether its first item is below the
+/// top of the row it is in (its margin, its alignment): it may break there with nothing else above it.
 #[derive(Clone, Copy, Debug)]
 struct At {
     column: u32,
@@ -746,6 +749,7 @@ struct At {
     start: usize,
     shift: f64,
     open: usize,
+    above: bool,
 }
 
 /// A fill in progress (`fill_flows`).
@@ -1060,7 +1064,7 @@ impl Filling<'_, '_> {
             }
             // The block-end border and padding of the `clone` boxes it is in, which end its column too.
             let reserve = item.clone_tail;
-            if index > at.start && !self.spent {
+            if (index > at.start || at.above && !broke_first && index == range.start && index == at.start) && !self.spent {
                 let forced = item.flags & multicol_flags::BREAK_BEFORE != 0
                     || if index == range.start { after } else { items[index - 1].flags & multicol_flags::BREAK_AFTER != 0 }
                     || item.flags & TALL_AVOID != 0 && top > at.top + 1e-9;
@@ -1212,6 +1216,12 @@ impl Filling<'_, '_> {
         for flow in flows {
             let start = starts[flow] as usize - base;
             let stop = starts.get(flow + 1).map_or(set.join as usize, |&next| next as usize) - base;
+            // (A flex item below its line's top breaks there, not its line: Edge 159, probed; WPT css-break
+            // `flexbox/multi-line-row-flex-fragmentation-016`.)
+            let row = (set.rows != NONE).then(|| self.flows.rows[set.rows as usize + flow]);
+            if row.is_some_and(|row| row.line && items[start].top > row.top + 1e-6) && items[start].flags & multicol_flags::BREAK_BEFORE == 0 && !after {
+                continue;
+            }
             while nested < end && (self.flows.sets[nested].first as usize - base) < start {
                 nested += 1 + self.flows.sets[nested].inner as usize;
             }
@@ -1336,7 +1346,7 @@ impl Filling<'_, '_> {
                 inner += 1 + self.flows.sets[inner].inner as usize;
             }
             if start < stop {
-                let from = At { start: if before { start - 1 } else { start }, ..at };
+                let from = At { start: if before { start - 1 } else { start }, above: false, ..at };
                 self.lead_avoids = avoids_break_before(self.items, first);
                 let (out, broke) = self.run(start..stop, from, nested..inner, true, after && before)?;
                 // One of its flows breaks before its first piece after all: all of them do, from the next column. (Not one that
@@ -1482,11 +1492,12 @@ impl Filling<'_, '_> {
                 let area = rows[flow];
                 let mut needed = area.bottom + row.shift;
                 if start < stop {
-                    let from = At { start: if before { start - 1 } else { start }, ..row };
+                    let lower = area.line && self.items[start].top > area.top + 1e-6;
+                    let from = At { start: if before { start - 1 } else { start }, above: lower, ..row };
                     self.lead_avoids = avoids_break_before(self.items, starts[flows.start] as usize - base);
                     let (out, broke) = self.run(start..stop, from, nested..inner, true, after && before && flows.start == 0)?;
                     // An item breaks before its first piece after all: its row does, and those after it.
-                    if broke && before && !self.spent && self.items[start].top + row.shift < row.top + height {
+                    if broke && before && !lower && !self.spent && self.items[start].top + row.shift < row.top + height {
                         let rows_before = known.3;
                         (self.reached, self.violating, nested, (furthest, column, end, content)) = (known.0, known.1, known.2, known.4);
                         moved.truncate(rows_before);
@@ -1584,7 +1595,7 @@ impl Filling<'_, '_> {
         }
         // (The column it ends in, its first item before it when the set began in it.)
         let open = if column == at.column { at.open } else { join };
-        Ok(At { column, top, start: join, shift, open })
+        Ok(At { column, top, start: join, shift, open, above: false })
     }
 }
 
@@ -4713,7 +4724,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// The rows of a grid laid out inside columns: where those of each of its children start and end, from its border box's
     /// top (`Pass::keep_grid_rows`).
     fn rows_of(&self, record: &BoxRecord) -> Option<&[RowArea]> {
-        if self.own_style(record.node).display != Display::Grid || record.child_count == 0 {
+        if !matches!(self.own_style(record.node).display, Display::Grid | Display::Flex) || record.child_count == 0 {
             return None;
         }
         let known = &self.ws.grid_rows;
@@ -6384,10 +6395,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         let child = &self.ws.records[self.ws.record_children[children + at as usize] as usize];
                         if let Some(row) = self.rows_of(&laid).map(|rows| rows[at as usize]) {
                             let own = child.y - self.relative_shift(child.node).1;
-                            let row = RowArea { top: row.top, bottom: own.min(row.bottom), grows: false }.from(boxes[index].y - content_top);
+                            let row = RowArea { top: row.top, bottom: own.min(row.bottom), grows: false, line: row.line }.from(boxes[index].y - content_top);
                             found.open.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                             let set = found.sets.len() as u32 - 1;
-                            found.open.push(OpenFlow { set, start: items.len() as u32, laid_box: NONE, spans: false, end: f64::NAN, row, stretched: false });
+                            found.open.push(OpenFlow { set, start: items.len() as u32, laid_box: NONE, spans: false, end: f64::NAN, row, stretched: false, held: f64::INFINITY });
                             items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                             items.push(ColumnItem { top: row.top, height: row.bottom - row.top, ..rest_piece() });
                         }
@@ -6406,8 +6417,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         };
                         // (All of a grid's: `plan_grid`.)
                         let row = self.rows_of(&laid).map_or(RowArea::NONE, |rows| rows[at as usize].from(boxes[index].y - content_top));
+                        let held = match self.holds_height(child) {
+                            Some(_) => boxes[index].y - content_top + child.y - self.relative_shift(child.node).1 + child.height,
+                            None => f64::INFINITY,
+                        };
                         let stretched = !end.is_nan() || self.stretched_in_line(&laid, child);
-                        found.open.push(OpenFlow { set: set as u32, start: items.len() as u32, laid_box: boxes.len() as u32, spans, end, row, stretched });
+                        found.open.push(OpenFlow { set: set as u32, start: items.len() as u32, laid_box: boxes.len() as u32, spans, end, row, stretched, held });
                     }
                 }
                 let at = match parallels.as_deref() {
@@ -7859,6 +7874,8 @@ struct OpenFlow {
     row: RowArea,
     /// Its item is stretched to the end of its line or row.
     stretched: bool,
+    /// Where its item ends when it is of a block size of its own; infinite otherwise.
+    held: f64,
 }
 
 /// The parallel sets `Pass::collect_pieces` found (`ParallelSet`, in the order of their first items), their flows'
@@ -7936,6 +7953,15 @@ impl Parallels {
             let stop = self.open.get(at + 1).map_or(items.len(), |next| next.start as usize);
             let whole = boxes.get(flow.laid_box as usize).is_some_and(|laid_box| !laid_box.split && laid_box.lines == NONE);
             self.naturals.push(if flow.stretched { natural_end(&items[flow.start as usize..stop], whole) } else { f64::INFINITY });
+        }
+        if by_rows {
+            // (A row does not grow with what overflows an item of a height of its own.)
+            for at in from..self.open.len() {
+                let flow = self.open[at];
+                let stop = self.open.get(at + 1).map_or(items.len(), |next| next.start as usize);
+                let lowest = items[flow.start as usize..stop].iter().map(ColumnItem::bottom).fold(f64::NEG_INFINITY, f64::max);
+                self.rows[rows + at - from].grows &= !(lowest > flow.held + 1e-6);
+            }
         }
         for flow in self.open.drain(from..) {
             // (Where its closing piece goes: `join`.)
