@@ -95,9 +95,10 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | nested columns with spanners and absolute boxes (`3ffe26ed`; 19 won, none lost) | 29,673 | 96.3 % |
 | namespaces in selectors, vertical captions, zoomed pages, font features (`eb4bb7dc`; 22 won, 3 lost) | 29,692 | 96.3 % |
 | keyword sizes against a maximum, baselines of flex and grid containers that scroll, absolute boxes past their columns (`470cea23`; 5 won, none lost) | 29,697 | 96.35 % |
+| what is on a line before a float, breaks at the edges of inline boxes, a closed `<details>`, times without their unit, fonts' sizes on a Retina screen (`0afa3114`; `css/CSS2/floats` 1 and `css/CSS2/floats-clear` 1 won, none lost) | 29,699 | 96.36 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
-row before: the last won 39 pages and lost none.
+row before: the last won 2 pages and lost none.
 
 Three things about the measure itself, found on the way and mended:
 
