@@ -145,7 +145,7 @@ public class LilyFrame: @unchecked Sendable {
 
     /// Whether the call did something, or had nothing to do; else its error.
     @discardableResult
-    private static func check(_ status: UInt32, _ f: lilyframe_functions) throws -> Bool {
+    static func check(_ status: UInt32, _ f: lilyframe_functions) throws -> Bool {
         if status == LFE_OK { return true }
         if status == LFE_NOTHING { return false }
         // (The sentence of a build may be long.)

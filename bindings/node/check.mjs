@@ -241,8 +241,9 @@ async function bound(threaded) {
   same(calls, 500, 'many calls');
 }
 
+// (An empty $LILYFRAME_FROG says that there is none.)
 const frog = process.env.LILYFRAME_FROG
-  || process.env.PATH.split(delimiter).some((folder) => existsSync(join(folder, process.platform === 'win32' ? 'frog.exe' : 'frog')));
+  ?? process.env.PATH.split(delimiter).some((folder) => existsSync(join(folder, process.platform === 'win32' ? 'frog.exe' : 'frog')));
 
 async function froglet(pages) {
   console.log('a page in Froglet');

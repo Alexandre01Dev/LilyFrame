@@ -33,7 +33,9 @@ struct Files(PathBuf);
 impl Files {
     fn copied(test: &str) -> Option<Files> {
         let on_path = |paths| std::env::split_paths(&paths).any(|p| p.join("frog").is_file() || p.join("frog.exe").is_file());
-        if std::env::var_os("LILYFRAME_FROG").is_none() && !std::env::var_os("PATH").is_some_and(on_path) {
+        // (An empty one says that there is none.)
+        let named = std::env::var_os("LILYFRAME_FROG").map(|frog| !frog.is_empty());
+        if !named.unwrap_or_else(|| std::env::var_os("PATH").is_some_and(on_path)) {
             // (Not by eprintln: a test that passes keeps what that says to itself.)
             let _ = writeln!(io::stderr(), "{test}: not checked: no frog here ($LILYFRAME_FROG, or on the PATH)");
             return None;

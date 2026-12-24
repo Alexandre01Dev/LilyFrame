@@ -44,7 +44,9 @@ struct Reply {
 
     func give(_ answer: Result<String, Error>) {
         switch answer {
-        case .success(let json): _ = f.reply_json(raw, json, UInt32(clamping: json.utf8.count))
+        case .success(let json):
+            // (Refused when it is too long: the page is told so.)
+            do { try LilyFrame.check(f.reply_json(raw, json, UInt32(clamping: json.utf8.count)), f) } catch { give(.failure(error)) }
         case .failure(let error): _ = f.reply_error(raw, sentence(error))
         }
     }
@@ -58,7 +60,7 @@ struct Reply {
 
 /// An error for the page, no longer than the library takes.
 func sentence(_ error: Error) -> String {
-    String(((error as? LocalizedError)?.errorDescription ?? "\(error)").prefix(4000)).replacingOccurrences(of: "\0", with: " ")
+    String(((error as? LocalizedError)?.errorDescription ?? "\(error)").unicodeScalars.prefix(4000)).replacingOccurrences(of: "\0", with: " ")
 }
 
 let callKept: lfe_function = { context, name, arguments, length, reply in

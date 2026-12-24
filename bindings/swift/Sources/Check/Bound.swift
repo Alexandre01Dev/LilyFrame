@@ -11,6 +11,7 @@ private let menu = """
     lilyframe.provide({
         heal(amount) { return lilyframe.values.health += amount; },
         async cost(item, count) { return (await lilyframe.app.price(item, count)).gold; },
+        greet(name) { return lilyframe.app.greeting(name); },
         fail() { throw new Error("no luck"); },
     });
     </script>
@@ -92,7 +93,9 @@ func boundPage() throws {
     says("argument 1 is no Int") { _ = try page.call("cost", "Sword", as: Int.self) }
     try page.define("price") { Price(gold: 1) }
     says("too many arguments") { _ = try page.call("cost", "Sword", as: Int.self) }
-    try page.define("price", json: { #"{"gold": \#($0.count)}"# })
+    try page.define("greeting") { (name: String) in "Hello, \(name)" }
+    same(try page.call("greet", "Zo\u{e9}"), "Hello, Zo\u{e9}")
+    try page.defineJSON("price") { #"{"gold": \#($0.count)}"# }
     same(try page.call("cost", "Bow"), #"["Bow",null]"#.count)
     try page.define("price") { (item: String) in
         try await Task.sleep(nanoseconds: 20_000_000)
@@ -196,8 +199,9 @@ func boundView() throws {
 /// The examples' files in a folder of the check's own; nil: there is no frog to build them.
 private func copied() throws -> URL? {
     let environment = ProcessInfo.processInfo.environment
-    let isThere = environment["LILYFRAME_FROG"] != nil
-        || (environment["PATH"] ?? "").split(separator: ":").contains { FileManager.default.isExecutableFile(atPath: "\($0)/frog") }
+    // (An empty one says that there is none.)
+    let isThere = environment["LILYFRAME_FROG"].map { !$0.isEmpty }
+        ?? (environment["PATH"] ?? "").split(separator: ":").contains { FileManager.default.isExecutableFile(atPath: "\($0)/frog") }
     guard isThere else { return nil }
     let examples = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../examples").standardizedFileURL
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lilyframe-swift-\(UUID().uuidString)")

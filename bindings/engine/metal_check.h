@@ -53,8 +53,11 @@ static int failures;
 - (void)settle {
     for (int i = 0; i < 2; i++) {
         LFE(view_wait(_page, LFE_WAIT_IDLE, 20000));
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false);
+        /* (One pass may leave a part of what waits for this thread.) */
+        for (int pass = 0; pass < 100 && CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true) == kCFRunLoopRunHandledSource; pass++) {}
     }
+    /* What the game did last is drawn too. */
+    LFE(view_wait(_page, LFE_WAIT_IDLE, 20000));
     [self listen];
 }
 
