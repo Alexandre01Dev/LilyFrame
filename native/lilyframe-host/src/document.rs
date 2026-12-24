@@ -2294,6 +2294,18 @@ impl Document {
         (status == core::OK).then(|| block.into())
     }
 
+    /// What a sticky box may move by up and down as the window scrolls, in the document's coordinates at a scroll of 0:
+    /// where the flow puts its top, how far its margin box is from its containing block's top and bottom, and its `top`
+    /// and `bottom` in pixels. None for a node that is no sticky box or has no box.
+    pub fn read_sticky_room(&self, n: usize) -> Option<(f64, [f64; 2], [Option<f64>; 2])> {
+        let id = *self.ids.get(n)?;
+        let mut room = [0.0f64; 10];
+        // SAFETY: a live document, and ten values to fill.
+        let status = unsafe { core::lf_ui_document_sticky_room(self.doc, id, room.as_mut_ptr()) };
+        let inset = |at: usize| (!room[at].is_nan()).then_some(room[at]);
+        (status == core::OK).then(|| (room[1], [room[3], room[5]], [inset(7), inset(9)]))
+    }
+
     /// Where nodes' boxes are: `read_box`'s records with the flags, the border and drawn boxes, the border widths and
     /// the client size alone, which cost no walk of a node's children. One for each node, given to `each` in order: None
     /// for a node without a box.

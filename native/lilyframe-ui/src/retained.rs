@@ -5003,16 +5003,7 @@ fn sticky_shift(
     block: Rect,
     view: Rect,
 ) -> (f64, f64) {
-    // The margins that keep the box off its containing block's edges are the specified ones, an automatic one
-    // counting for nothing though it is used (Chromium `LayoutBoxModelObject::ComputeStickyPositionConstraints`
-    // contracts the sticky container's rectangle by the style's margin lengths, where `auto` is 0; Edge 158, WPT
-    // css-position `sticky/position-sticky-margins-003`: a `margin-left: auto; right: 0` box 400 in comes back to 0).
-    let margins = flex::Edges {
-        left: if style.margin.left.is_auto() { 0.0 } else { margins.left },
-        top: if style.margin.top.is_auto() { 0.0 } else { margins.top },
-        right: if style.margin.right.is_auto() { 0.0 } else { margins.right },
-        bottom: if style.margin.bottom.is_auto() { 0.0 } else { margins.bottom },
-    };
+    let margins = sticky_margins(style, margins);
     // A percentage inset is of the scrollport, not of the containing block (Chromium 158
     // `ComputeStickyPositionConstraints`, layout_box_model_object.cc: `MinimumValueForLength` of the constraining
     // rectangle's size; Edge 158, WPT css-position `sticky/position-sticky-top-and-bottom-003`: `bottom: 10%` in a
@@ -5034,6 +5025,19 @@ fn sticky_shift(
         (margins.top, margins.bottom),
     );
     (dx, dy)
+}
+
+/// The margins that keep a sticky box off its containing block's edges: the specified ones, an automatic one counting for
+/// nothing though it is used (Chromium `LayoutBoxModelObject::ComputeStickyPositionConstraints` contracts the sticky
+/// container's rectangle by the style's margin lengths, where `auto` is 0; Edge 158, WPT css-position
+/// `sticky/position-sticky-margins-003`: a `margin-left: auto; right: 0` box 400 in comes back to 0).
+fn sticky_margins(style: &flex::Style, used: flex::Edges) -> flex::Edges {
+    flex::Edges {
+        left: if style.margin.left.is_auto() { 0.0 } else { used.left },
+        top: if style.margin.top.is_auto() { 0.0 } else { used.top },
+        right: if style.margin.right.is_auto() { 0.0 } else { used.right },
+        bottom: if style.margin.bottom.is_auto() { 0.0 } else { used.bottom },
+    }
 }
 
 /// `sticky_shift` along one axis: how far a sticky box (`low`, `length` along it) moves for its `start` and `end`
@@ -5164,7 +5168,7 @@ pub use focus::{
 mod scroll;
 pub use scroll::{ScrollError, ScrollState};
 mod cssom;
-pub use cssom::{DRAWN_LIMIT, NodeBoxes, NodePlace, WaysUp, box_flags};
+pub use cssom::{DRAWN_LIMIT, NodeBoxes, NodePlace, StickyRoom, WaysUp, box_flags};
 
 mod pointer;
 pub use pointer::{

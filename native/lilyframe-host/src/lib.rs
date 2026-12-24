@@ -48,6 +48,8 @@ pub mod grants;
 pub mod held;
 #[cfg(test)]
 mod held_tests;
+#[cfg(test)]
+mod sticky_tests;
 pub mod images;
 pub mod inflate;
 mod input;

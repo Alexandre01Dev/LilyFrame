@@ -22,7 +22,7 @@ pub use ffi::{
     lf_ui_context_destroy, lf_ui_context_layout_batch, lf_ui_document_abi_version,
     lf_ui_document_add_font, lf_ui_document_apply, lf_ui_document_create, lf_ui_document_cursor_at,
     lf_ui_document_destroy, lf_ui_document_focused, lf_ui_document_hit_test,
-    lf_ui_document_inline_containing_block, lf_ui_document_key_events, lf_ui_document_node_states,
+    lf_ui_document_inline_containing_block, lf_ui_document_sticky_room, lf_ui_document_key_events, lf_ui_document_node_states,
     lf_ui_document_pointer_events,
     lf_ui_document_read_accessibility, lf_ui_document_read_boxes, lf_ui_document_read_paint,
     lf_ui_document_read_places,

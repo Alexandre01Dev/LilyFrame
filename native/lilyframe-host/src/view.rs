@@ -2671,71 +2671,61 @@ impl View {
 
     /// position: sticky against the window's scroll (the core places sticky boxes as at a scroll of 0, document ABI 30):
     /// each sticky box not inside another scroll container, with what is under it, kept inside the window by its top or
-    /// bottom inset without leaving its containing block (`sticky_block`'s content box). The C# host's PlaceSticky.
+    /// bottom inset without leaving its containing block (the core says how far it may go: `read_sticky_room`). The C#
+    /// host's PlaceSticky.
     fn place_sticky(&mut self) {
-        use crate::style::{DISPLAY_TABLE_CELL, Length, POSITION_STICKY};
-        let points = |l: Length| if let Length::Points(v) = l { Some(v as f32) } else { None };
+        use crate::style::POSITION_STICKY;
         // Which boxes are sticky and where they are: found again when boxes may have moved or what clips changed.
         let key = (self.doc.geometry_revision(), self.subtrees_version);
         if key != self.sticky_for {
             self.sticky_for = key;
             self.sticky_boxes.clear();
+            self.sticky_of.clear();
             // (`overflow: clip` around it holds nothing: gitlab.com's header, in a column cut across, went with the page.)
             let sticks = (0..self.page.nodes.len()).any(|n| self.page.nodes[n].style.position() == POSITION_STICKY);
             let scrolled = if sticks { self.nodes_in(|node| node.style.scroll_container() || node.field.is_some()) } else { NodeSet::default() };
-            let fixed = self.fixed.as_ref();
+            // (The nodes are in the page's order: a sticky box's outer ones come before it.)
+            let mut places: HashMap<usize, usize> = HashMap::new();
             for n in 0..self.page.nodes.len() {
                 let node = &self.page.nodes[n];
                 if node.style.position() != POSITION_STICKY
                     || scrolled.contains(&n)
-                    || fixed.is_some_and(|f| f.contains(&n))
+                    || self.fixed.as_ref().is_some_and(|f| f.contains(&n))
                 {
                     continue;
                 }
                 let (Some(b), Some(parent)) = (self.doc.box_of(n), node.parent) else { continue };
-                let block = self.sticky_block(parent);
-                let (Some(around), Some(within)) = (self.doc.box_of(parent), self.doc.box_of(block)) else { continue };
-                let inset = node.style.inset();
-                let (top, bottom) = (points(inset[1]), points(inset[3]));
+                let Some((y, [before, after], [top, bottom])) = self.doc.read_sticky_room(n) else { continue };
                 if top.is_none() && bottom.is_none() {
                     continue;
                 }
-                let pad = |l: Length| points(l).unwrap_or(0.0) as f64;
-                let content = |n: usize, b: core::SceneItem| {
-                    let style = &self.page.nodes[n].style;
-                    let (border, padding) = (style.border(), style.padding());
-                    ((b.y + border[1] + pad(padding[1])) as f32, (b.y + b.height - border[3] - pad(padding[3])) as f32)
+                let outer_of = |node: usize| self.sticky_of.get(&node).and_then(|of| places.get(of)).copied();
+                let (outer, block_outer) = (outer_of(parent), outer_of(self.sticky_block(parent)));
+                // What the core moved those by at a scroll of 0 is in where it says the box is.
+                let core_moved = |outer: Option<usize>| outer.map_or(0.0, |at| self.sticky_boxes[at].scene_y - self.sticky_boxes[at].y);
+                let (with, block) = (core_moved(outer), core_moved(block_outer));
+                let sticky = crate::held::StickyBox {
+                    node: n,
+                    y: y as f32 - with,
+                    scene_y: b.y as f32,
+                    height: b.height as f32,
+                    top: top.map(|top| top as f32),
+                    bottom: bottom.map(|bottom| bottom as f32),
+                    before: before as f32 - with + block,
+                    after: after as f32 + with - block,
+                    outer,
+                    block_outer,
                 };
-                let parent_top = content(parent, around).0;
-                let (container_top, container_bottom) = content(block, within);
-                // The core placed it as at a scroll of 0: one it pinned to the window's edge there (a footer with bottom: 0
-                // below the first screen) is not at its own place; that is found from the box before it, as the flow puts it.
-                let (scene_y, height) = (b.y as f32, b.height as f32);
-                let pinned_bottom = bottom.is_some_and(|b0| (scene_y + height - (self.bounds.h - b0)).abs() < 0.5);
-                let pinned_top = top.is_some_and(|t0| t0 > 0.0 && (scene_y - t0).abs() < 0.5);
-                let y = if block != parent && node.style.display() == DISPLAY_TABLE_CELL {
-                    // Its row's top, wherever the core held it.
-                    parent_top
-                } else if pinned_bottom || pinned_top || (block != parent && (scene_y - container_top).abs() < 0.5) {
-                    self.flow_top(n, parent_top).unwrap_or(scene_y)
-                } else {
-                    scene_y
-                };
-                self.sticky_boxes.push(crate::held::StickyBox { node: n, y, scene_y, height, top, bottom, container_top, container_bottom });
-            }
-            self.sticky_of.clear();
-            for b in &self.sticky_boxes {
-                let mut stack = vec![b.node];
-                while let Some(n) = stack.pop() {
-                    self.sticky_of.insert(n, b.node);
-                    stack.extend(self.page.nodes[n].children.iter().copied());
-                }
+                places.insert(n, self.sticky_boxes.len());
+                self.sticky_boxes.push(sticky);
+                (n..=self.page.subtree_end(n)).for_each(|under| {
+                    self.sticky_of.insert(under, n);
+                });
             }
         }
         self.sticky_offsets.clear();
-        for b in &self.sticky_boxes {
-            self.sticky_offsets.insert(b.node, b.offset(self.scroll_y, self.bounds.h));
-        }
+        let offsets = crate::held::StickyBox::offsets(&self.sticky_boxes, self.scroll_y, self.bounds.h);
+        self.sticky_offsets.extend(self.sticky_boxes.iter().map(|b| b.node).zip(offsets));
     }
 
     /// The containing block of a sticky box in `parent`: the table of a row or a row group, which are not one (the core's
@@ -2755,27 +2745,6 @@ impl View {
             }
         }
         parent
-    }
-
-    /// Where a block's border box starts in the flow: below the box before it among its parent's (their margins
-    /// collapsed, both positive), or at its parent's content top for the first.
-    fn flow_top(&self, n: usize, container_top: f32) -> Option<f32> {
-        use crate::style::{Length, FLOAT_NONE, POSITION_ABSOLUTE, POSITION_FIXED};
-        let points = |l: Length| if let Length::Points(v) = l { v as f32 } else { 0.0 };
-        let parent = self.page.nodes[n].parent?;
-        let own = points(self.page.nodes[n].style.margin()[1]);
-        let children = &self.page.nodes[parent].children;
-        let index = children.iter().position(|&c| c == n).unwrap_or(0);
-        for &before in children[..index].iter().rev() {
-            let style = &self.page.nodes[before].style;
-            if matches!(style.position(), POSITION_ABSOLUTE | POSITION_FIXED) || style.float() != FLOAT_NONE {
-                continue;
-            }
-            let Some(b) = self.doc.box_of(before) else { continue };
-            let before_margin = points(style.margin()[3]);
-            return Some((b.y + b.height) as f32 + before_margin.max(own).max(0.0));
-        }
-        Some(container_top + own.max(0.0))
     }
 
     /// The deepest node of a sticky box held away from its place, where it is drawn (None if none is there); with

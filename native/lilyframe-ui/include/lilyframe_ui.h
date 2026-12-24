@@ -1705,6 +1705,16 @@ uint32_t lf_ui_document_read_places(lf_ui_document *document, const lf_ui_node_i
  */
 uint32_t lf_ui_document_inline_containing_block(lf_ui_document *document, lf_ui_node_id node, double *out);
 
+/*
+ * What a sticky box may move by as the window scrolls, for a host that scrolls it itself (CSS Positioned Layout 3 3.4;
+ * additive to document ABI 52: absent from older libraries, resolve it explicitly). out takes ten values, across then
+ * down: where the flow puts its border box (2), how far its margin box is from its containing block's edge before it
+ * (2) and after it (2), then its left, top, right and bottom insets in pixels, a percentage taken of the root's box,
+ * NaN for auto (4); in lf_ui_document_read_boxes' coordinates at a scroll of 0. LF_UI_INVALID_REFERENCE for a node
+ * that is no sticky box or has no box; the other errors are lf_ui_document_inline_containing_block's.
+ */
+uint32_t lf_ui_document_sticky_room(lf_ui_document *document, lf_ui_node_id node, double *out);
+
 /* Each node's committed style as the host sent it (getComputedStyle's declared values; used sizes
  * and edges are read_boxes'), its string offsets zero (they named the batch's text; lengths are kept);
  * all zero for an identifier naming no live node. style_capacity must be at least node_count. */
