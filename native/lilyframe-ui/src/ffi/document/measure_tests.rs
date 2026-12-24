@@ -667,6 +667,7 @@ unsafe extern "C" fn answer_only(
 
 #[test]
 fn steady_state_batches_with_measured_leaves_allocate_nothing_natively() {
+    crate::retained::as_shipped();
     let mut doc = Doc::new();
     // SAFETY: the test owns the handle; the verifier allocates, so it is off for this test.
     unsafe { (*doc.handle).state_mut().document.verify_commits = false };

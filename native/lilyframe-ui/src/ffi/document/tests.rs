@@ -1427,6 +1427,7 @@ fn replaying_commands_reproduces_the_scene_across_random_batches() {
 
 #[test]
 fn steady_state_batches_and_reads_allocate_nothing_natively() {
+    crate::retained::as_shipped();
     let mut doc = Doc::new(1000);
     // The test-only commit verifier allocates (it rebuilds the stateless layout); turn it off.
     // SAFETY: the test owns the handle exclusively.
@@ -1471,7 +1472,8 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
         doc.read_scene_into();
     };
     // Warm up until every reusable buffer reached its working size, then measure.
-    for _ in 0..4 {
+    // (Those of a compaction too, `Workspace::compact`.)
+    for _ in 0..16 {
         run(&mut doc);
     }
     // The mirror replay in `Doc::apply_at` allocates on the test side; disable it while measuring.

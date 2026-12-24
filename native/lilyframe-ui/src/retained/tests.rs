@@ -2221,6 +2221,7 @@ fn every_shared_fixture_lays_out_in_the_document_whole_or_node_by_node() {
 /// no column) keeps them; a change of this number is a change of what the cache holds, to explain.
 #[test]
 fn the_shared_fixtures_leave_as_many_layout_cache_entries_as_on_main() {
+    crate::retained::as_shipped();
     let mut total = 0usize;
     for case in crate::flex::tests::fixture_cases() {
         let style = |index: usize| Style {
@@ -2248,7 +2249,9 @@ fn the_shared_fixtures_leave_as_many_layout_cache_entries_as_on_main() {
 /// fixtures of 2026-12-12 (a column's automatic minimum height, a percentage basis in a column of automatic height, an
 /// absolute box aligned on its static position): 12, 12 and 11 entries more. The 39 fixtures before them still leave 322.
 /// The wrapped row in the short column adds 21 entries (whole and incremental), leaving the previous 357 unchanged.
-const LAYOUT_ENTRIES_ON_MAIN: usize = 378;
+/// 58 more since the pools of a page that changes are compacted: the entries its boxes still have were dropped with the era,
+/// and are kept.
+const LAYOUT_ENTRIES_ON_MAIN: usize = 436;
 
 #[test]
 fn a_slot_does_not_carry_its_style() {
@@ -2414,6 +2417,7 @@ fn a_tree_that_shrank_gives_back_its_styles_and_layout_room() {
 /// a document that never rested lays out, the boxes a change does not reach kept as they are.
 #[test]
 fn a_rest_takes_out_the_records_of_earlier_layouts_and_changes_no_later_one() {
+    crate::retained::as_shipped();
     use super::test_documents::sized;
     let column = |w, h| Style { layout: flex::Style { direction: flex::FlexDirection::Column, ..sized(w, h).layout }, ..sized(w, h) };
     let build = |rested: bool| {

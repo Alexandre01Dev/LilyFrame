@@ -330,6 +330,7 @@ unsafe extern "C" fn host_measure(
 
 #[test]
 fn a_host_measures_its_document_through_the_text_export_without_allocating() {
+    crate::retained::as_shipped();
     let font = Font::new();
     let mut host = Host {
         font: font.0,

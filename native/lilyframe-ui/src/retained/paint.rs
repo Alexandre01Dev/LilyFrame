@@ -425,6 +425,13 @@ pub(crate) struct CachedRuns {
     pub(crate) valid: bool,
 }
 
+impl CachedRuns {
+    /// The layout of the block they are of.
+    pub(super) fn laid_out(&mut self) -> &mut super::LayoutIdentity {
+        &mut self.key.0
+    }
+}
+
 /// The fragments a display list draws for each live node (`Counting::fragments`).
 const FRAGMENTS_PER_NODE: usize = 4;
 /// The fragments a display list draws past its nodes' (`Counting::fragments`): a few boxes cut into many columns.
