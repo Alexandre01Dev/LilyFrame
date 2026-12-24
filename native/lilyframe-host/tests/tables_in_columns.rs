@@ -135,3 +135,129 @@ fn a_box_that_clones_its_decorations_ends_in_each_fragment() {
         ],
     );
 }
+
+/// A box of a definite height ends as far below its start as it is high, whatever a break took on; one of a least height grows
+/// with that. A break before nothing but empty boxes is none, one after a last child comes after what its parent has left.
+#[test]
+fn a_box_with_a_height_ends_where_that_ends() {
+    check(
+        "heights",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .s{height:20px} .b{height:20px;break-before:column} .z{break-before:column} .a{break-after:column}",
+        &[
+            (r#"<section><div id=a class=s></div><div id=b style="height:50px"><div id=c></div><div id=d class=b></div></div><div id=e class=s></div></section>"#, &[[0.0, 0.0, 100.0, 20.0], [0.0, 20.0, 100.0, 50.0], [0.0, 20.0, 100.0, 0.0], [110.0, 0.0, 100.0, 20.0], [0.0, 70.0, 100.0, 20.0]]),
+            ("<section><div id=a class=s></div><div id=b><div id=c></div><div id=d></div><div id=e class=z></div><div id=f class=s></div></div></section>", &[[0.0, 0.0, 100.0, 20.0], [0.0, 20.0, 100.0, 20.0], [0.0, 20.0, 100.0, 0.0], [0.0, 20.0, 100.0, 0.0], [0.0, 20.0, 100.0, 0.0], [0.0, 20.0, 100.0, 20.0]]),
+            (r#"<section><div id=a class=s></div><div id=b style="height:150px"><div id=c></div><div id=d class=z></div><div id=e class=z></div></div><div id=f class=s></div></section>"#, &[[0.0, 0.0, 100.0, 20.0], [0.0, 0.0, 210.0, 100.0], [0.0, 20.0, 100.0, 0.0], [0.0, 20.0, 100.0, 0.0], [0.0, 20.0, 100.0, 0.0], [110.0, 70.0, 100.0, 20.0]]),
+            (r#"<section><div id=a style="height:150px"><div id=b></div><div id=c class=z></div><div id=d class=z></div></div><div id=e class=s></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 100.0, 0.0], [0.0, 0.0, 100.0, 0.0], [0.0, 0.0, 100.0, 0.0], [110.0, 50.0, 100.0, 20.0]]),
+            (r#"<section><div id=a style="height:150px"><div id=b class=s></div><div id=c class=z></div><div id=d class=z></div></div><div id=e class=s></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 100.0, 20.0], [110.0, 0.0, 100.0, 0.0], [220.0, 0.0, 100.0, 0.0], [110.0, 50.0, 100.0, 20.0]]),
+            (r#"<section><div id=a style="height:150px"><div id=b class=s></div><div id=c class=z></div><div id=d class=z style="height:5px"></div></div><div id=e class=s></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 100.0, 20.0], [110.0, 0.0, 100.0, 0.0], [220.0, 0.0, 100.0, 5.0], [110.0, 50.0, 100.0, 20.0]]),
+            ("<section><div id=a><div id=b class=s></div><div id=c class=z></div><div id=d class=z></div></div><div id=e class=s></div></section>", &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 100.0, 20.0], [110.0, 0.0, 100.0, 0.0], [220.0, 0.0, 100.0, 0.0], [220.0, 0.0, 100.0, 20.0]]),
+            ("<section><div id=a><div id=b class=s></div><div id=c class=z></div></div><div id=d class=s></div></section>", &[[0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 20.0], [110.0, 0.0, 100.0, 0.0], [110.0, 0.0, 100.0, 20.0]]),
+            ("<section><div id=a><div id=b class=s></div><div id=c class=z></div></div></section>", &[[0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 20.0], [110.0, 0.0, 100.0, 0.0]]),
+        ],
+    );
+    check(
+        "heights1",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .g{display:grid;grid-template-columns:20px 20px} .r{break-inside:avoid;height:70px} .a{height:10px}",
+        &[
+            (r#"<section><div id=a class=g style="line-height:0"><div id=b><i id=c style="display:inline-block;width:20px;height:80px"></i><i id=d style="display:inline-block;width:20px;height:50px"></i></div><div id=e><i id=f style="display:inline-block;width:20px;height:60px"></i><i id=g style="display:inline-block;width:20px;height:60px"></i></div><div id=h class=a style="grid-column:span 2"></div></div><div id=i class=a></div></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [0.0, 0.0, 20.0, 80.0], [110.0, 0.0, 20.0, 50.0], [20.0, 0.0, 130.0, 100.0], [20.0, 0.0, 20.0, 60.0], [130.0, 0.0, 20.0, 60.0], [110.0, 60.0, 40.0, 10.0], [110.0, 70.0, 100.0, 10.0]]),
+        ],
+    );
+    check(
+        "heights2",
+        "body{margin:0;font:16px/20px Arial} section{width:320px;height:100px;columns:4;column-gap:0;column-fill:auto;margin:0 0 150px} .g{display:grid} .w{width:60px}",
+        &[
+            (r#"<section><div id=a class="w"><p id=b style="margin:0;height:10px"></p><p id=c style="margin:0;break-before:column;height:0"></p><p id=d style="margin:0;height:0"></p></div></section>"#, &[[0.0, 0.0, 60.0, 100.0], [0.0, 0.0, 60.0, 10.0], [80.0, 0.0, 60.0, 0.0], [80.0, 0.0, 60.0, 0.0]]),
+            (r#"<section><div id=a class="w" style="padding-bottom:10px"><p id=b style="margin:0;height:0"></p><p id=c style="margin:0;break-before:column;height:0"></p></div></section>"#, &[[0.0, 0.0, 60.0, 10.0], [0.0, 0.0, 60.0, 0.0], [0.0, 0.0, 60.0, 0.0]]),
+            (r#"<section><div id=a class="w" style="border-top:1px solid"><p id=b style="margin:0;height:0"></p><p id=c style="margin:0;break-before:column;height:0"></p><p id=d style="margin:0;height:0"></p></div></section>"#, &[[0.0, 0.0, 60.0, 100.0], [0.0, 1.0, 60.0, 0.0], [80.0, 0.0, 60.0, 0.0], [80.0, 0.0, 60.0, 0.0]]),
+        ],
+    );
+    check(
+        "heights3",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .r{break-inside:avoid} .h{height:10px} p{margin:0;width:20px}",
+        &[
+            (r#"<section><div id=a style="min-height:120px"><p id=b class=r style="height:80px"></p><p id=c class=r style="height:30px"></p></div><p id=d class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 80.0], [110.0, 0.0, 20.0, 30.0], [110.0, 30.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="display:flex"><div id=b><p id=c class=r style="height:80px"></p><p id=d class=r style="height:30px"></p></div><div id=e><p id=f class=r style="height:70px"></p><p id=g class=r style="height:70px"></p></div><div id=h style="height:160px;width:5px"></div></div><p id=i class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [0.0, 0.0, 20.0, 80.0], [110.0, 0.0, 20.0, 30.0], [20.0, 0.0, 130.0, 100.0], [20.0, 0.0, 20.0, 70.0], [130.0, 0.0, 20.0, 70.0], [40.0, 0.0, 115.0, 100.0], [110.0, 70.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="display:grid;grid-template-columns:20px 20px 20px"><div id=b><p id=c class=r style="height:80px"></p><p id=d class=r style="height:30px"></p></div><div id=e><p id=f class=r style="height:70px"></p><p id=g class=r style="height:70px"></p></div><div id=h style="height:160px;width:5px"></div></div><p id=i class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [0.0, 0.0, 20.0, 80.0], [110.0, 0.0, 20.0, 30.0], [20.0, 0.0, 130.0, 100.0], [20.0, 0.0, 20.0, 70.0], [130.0, 0.0, 20.0, 70.0], [40.0, 0.0, 115.0, 100.0], [110.0, 70.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="display:flex;min-height:150px"><div id=b><p id=c class=r style="height:70px"></p><p id=d class=r style="height:70px"></p></div><div id=e><p id=f class=r style="height:80px"></p><p id=g class=r style="height:30px"></p></div></div><p id=h class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [0.0, 0.0, 20.0, 70.0], [110.0, 0.0, 20.0, 70.0], [20.0, 0.0, 130.0, 100.0], [20.0, 0.0, 20.0, 80.0], [130.0, 0.0, 20.0, 30.0], [110.0, 70.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="min-height:150px">a<br>b<br>c<br>d<br><span id=b style="display:inline-block;height:30px;width:10px"></span></div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [110.0, 20.0, 10.0, 30.0], [110.0, 55.0, 20.0, 10.0]]),
+        ],
+    );
+    check(
+        "heights4",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .c{overflow:clip} .g{display:grid} .h{height:10px} p{margin:0;width:20px}",
+        &[
+            (r#"<section><div id=a style="height:150px"><div id=b class=g><p id=c style="height:60px;break-inside:avoid"></p><p id=d style="height:60px;break-inside:avoid"></p><p id=e style="height:60px;break-inside:avoid"></p></div></div><p id=f class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [220.0, 0.0, 20.0, 60.0], [110.0, 50.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:150px"><div id=b class=g style="grid-template-rows:60px 60px 60px;"><p id=c style="height:60px;break-inside:avoid"></p><p id=d style="height:60px;break-inside:avoid"></p><p id=e style="height:60px;break-inside:avoid"></p></div></div><p id=f class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [220.0, 0.0, 20.0, 60.0], [110.0, 50.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:80px"><div id=b class=g><p id=c style="height:60px;break-inside:avoid"></p><p id=d style="height:60px;break-inside:avoid"></p><p id=e style="height:60px;break-inside:avoid"></p></div></div><p id=f class=h></p></section>"#, &[[0.0, 0.0, 100.0, 80.0], [0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [220.0, 0.0, 20.0, 60.0], [0.0, 80.0, 20.0, 10.0]]),
+        ],
+    );
+    check(
+        "heights5",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .h{height:10px} p{margin:0;width:20px}",
+        &[
+            (r#"<section><div id=a style="height:95px;border-bottom:5px solid"><p id=b style="height:60px"></p><p id=c style="height:60px;break-inside:avoid"></p></div><p id=d class=h></p></section>"#, &[[0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:95px;margin-bottom:15px"><p id=b style="height:60px"></p><p id=c style="height:60px;break-inside:avoid"></p></div><p id=d class=h></p></section>"#, &[[0.0, 0.0, 100.0, 95.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:95px;border-bottom:5px solid"><div id=b style="break-after:column">x</div></div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 20.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:95px;margin-bottom:15px"><div id=b style="break-after:column">x</div></div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 100.0, 95.0], [0.0, 0.0, 100.0, 20.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:100px;border-bottom:5px solid"><p id=b style="height:40px"></p></div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 40.0], [110.0, 5.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:100px;border-bottom:5px solid"><p id=b style="height:40px;break-inside:avoid"></p></div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 40.0], [110.0, 5.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:100px;border-bottom:5px solid"><p id=b style="height:60px"></p><p id=c style="height:60px;break-inside:avoid"></p></div><p id=d class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [110.0, 5.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:100px;margin-bottom:15px"><p id=b style="height:60px"></p><p id=c style="height:60px;break-inside:avoid"></p></div><p id=d class=h></p></section>"#, &[[0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:100px;border-bottom:5px solid">x</div><p id=b class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [110.0, 5.0, 20.0, 10.0]]),
+        ],
+    );
+    check(
+        "heights6",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .g{display:grid} .h{height:10px} p{margin:0;width:20px}",
+        &[
+            (r#"<section><div id=a style="height:80px;"><p id=b style="height:60px;break-inside:avoid"></p><p id=c style="height:60px;break-inside:avoid"></p></div><p id=d class=h></p></section>"#, &[[0.0, 0.0, 100.0, 80.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [0.0, 80.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:80px;border-bottom:5px solid"><p id=b style="height:60px;break-inside:avoid"></p><p id=c style="height:60px;break-inside:avoid"></p></div><p id=d class=h></p></section>"#, &[[0.0, 0.0, 100.0, 85.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [0.0, 85.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><div id=b style="height:80px;"><p id=c style="height:60px;break-inside:avoid"></p><p id=d style="height:60px;break-inside:avoid"></p></div><p id=e class=h></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [0.0, 0.0, 210.0, 100.0], [0.0, 30.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [110.0, 10.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><div id=b style="height:80px;border-bottom:5px solid"><p id=c style="height:60px;break-inside:avoid"></p><p id=d style="height:60px;break-inside:avoid"></p></div><p id=e class=h></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [0.0, 0.0, 210.0, 100.0], [0.0, 30.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [110.0, 15.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:80px;"><p id=b style="height:60px;break-inside:avoid"></p><p id=c style="height:60px;break-inside:avoid"></p><p id=d style="height:60px;break-inside:avoid"></p></div><p id=e class=h></p></section>"#, &[[0.0, 0.0, 100.0, 80.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [220.0, 0.0, 20.0, 60.0], [0.0, 80.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:80px;border-bottom:5px solid"><p id=b style="height:60px;break-inside:avoid"></p><p id=c style="height:60px;break-inside:avoid"></p><p id=d style="height:60px;break-inside:avoid"></p></div><p id=e class=h></p></section>"#, &[[0.0, 0.0, 100.0, 85.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [220.0, 0.0, 20.0, 60.0], [0.0, 85.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><div id=b style="height:80px;"><p id=c style="height:60px;break-inside:avoid"></p><p id=d style="height:60px;break-inside:avoid"></p><p id=e style="height:60px;break-inside:avoid"></p></div><p id=f class=h></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [0.0, 0.0, 210.0, 100.0], [0.0, 30.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [220.0, 0.0, 20.0, 60.0], [110.0, 10.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><div id=b style="height:80px;border-bottom:5px solid"><p id=c style="height:60px;break-inside:avoid"></p><p id=d style="height:60px;break-inside:avoid"></p><p id=e style="height:60px;break-inside:avoid"></p></div><p id=f class=h></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [0.0, 0.0, 210.0, 100.0], [0.0, 30.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [220.0, 0.0, 20.0, 60.0], [110.0, 15.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:120px;"><p id=b style="height:60px;break-inside:avoid"></p><p id=c style="height:60px;break-inside:avoid"></p><p id=d style="height:60px;break-inside:avoid"></p></div><p id=e class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 60.0], [220.0, 0.0, 20.0, 60.0], [110.0, 20.0, 20.0, 10.0]]),
+        ],
+    );
+    check(
+        "heights7",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .g{display:grid} .h{height:10px} div{word-spacing:100px} p{margin:0;width:20px}",
+        &[
+            (r#"<section><div id=a style="height:50px;">a b c d e f g</div><p id=b class=h></p></section>"#, &[[0.0, 0.0, 100.0, 50.0], [0.0, 50.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="max-height:50px;">a b c d e f g</div><p id=b class=h></p></section>"#, &[[0.0, 0.0, 100.0, 50.0], [0.0, 50.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:50px;border-bottom:5px solid">a b c d e f g</div><p id=b class=h></p></section>"#, &[[0.0, 0.0, 100.0, 55.0], [0.0, 55.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:50px;margin-bottom:15px">a b c d e f g</div><p id=b class=h></p></section>"#, &[[0.0, 0.0, 100.0, 50.0], [0.0, 65.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><div id=b style="height:50px;">a b c d e f g</div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [0.0, 30.0, 100.0, 50.0], [0.0, 80.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><div id=b style="max-height:50px;">a b c d e f g</div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [0.0, 30.0, 100.0, 50.0], [0.0, 80.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><div id=b style="height:50px;border-bottom:5px solid">a b c d e f g</div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [0.0, 30.0, 100.0, 55.0], [0.0, 85.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><div id=b style="height:50px;margin-bottom:15px">a b c d e f g</div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [0.0, 30.0, 100.0, 50.0], [0.0, 0.0, 130.0, 100.0]]),
+            (r#"<section><div id=a style="height:70px;">a b c d e f g</div><p id=b class=h></p></section>"#, &[[0.0, 0.0, 100.0, 70.0], [0.0, 70.0, 20.0, 10.0]]),
+        ],
+    );
+    check(
+        "heights8",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .b{break-before:column} .h{height:10px} .c{height:180px;overflow:clip} .v{height:180px} .x{overflow-x:clip} .m{contain:size}p{margin:0;width:20px}",
+        &[
+            ("<section><div id=a class=v><p id=b></p><p id=c class=b></p><p id=d class=b></p></div><p id=e class=h></p></section>", &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 0.0], [0.0, 0.0, 20.0, 0.0], [0.0, 0.0, 20.0, 0.0], [110.0, 80.0, 20.0, 10.0]]),
+            (r#"<section><div id=a class="v x"><p id=b></p><p id=c class=b></p><p id=d class=b></p></div><p id=e class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 0.0], [0.0, 0.0, 20.0, 0.0], [0.0, 0.0, 20.0, 0.0], [110.0, 80.0, 20.0, 10.0]]),
+            ("<section><div id=a class=c><p id=b></p><p id=c class=b></p><p id=d class=b></p></div><p id=e class=h></p></section>", &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 0.0], [0.0, 0.0, 20.0, 0.0], [0.0, 0.0, 20.0, 0.0], [110.0, 80.0, 20.0, 10.0]]),
+            (r#"<section><div id=a class="v x"><p id=b class=h></p><p id=c class=b></p><p id=d class="b h"></p></div><p id=e class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 20.0, 10.0], [110.0, 0.0, 20.0, 0.0], [220.0, 0.0, 20.0, 10.0], [110.0, 80.0, 20.0, 10.0]]),
+        ],
+    );
+    check(
+        "heights9",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .a{break-after:column} .h{height:10px} p{margin:0;width:20px} table{border-collapse:separate;border-spacing:0} td{padding:0} .r{break-inside:avoid}",
+        &[
+            (r#"<section><div id=a style="height:50px"><p id=b class=a></p></div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 100.0, 50.0], [0.0, 0.0, 20.0, 0.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:50px"><p id=b class="a h"></p></div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 100.0, 50.0], [0.0, 0.0, 20.0, 10.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="min-height:50px"><p id=b class="a h"></p></div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 100.0, 50.0], [0.0, 0.0, 20.0, 10.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="border-bottom:5px solid"><p id=b class="a h"></p></div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 100.0, 15.0], [0.0, 0.0, 20.0, 10.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="height:50px;border-bottom:5px solid"><p id=b class="a h"></p></div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 100.0, 55.0], [0.0, 0.0, 20.0, 10.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="display:grid;height:50px"><p id=b class="a h"></p></div><p id=c class=h></p></section>"#, &[[0.0, 0.0, 100.0, 50.0], [0.0, 0.0, 20.0, 10.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><div id=a style="display:table;height:50px"><div id=b style="display:table-cell"><p id=c class="a h"></p></div><div id=d style="display:table-cell"></div></div><p id=e class=h></p></section>"#, &[[0.0, 0.0, 20.0, 50.0], [0.0, 0.0, 20.0, 50.0], [0.0, 0.0, 20.0, 10.0], [20.0, 0.0, 0.0, 50.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><table id=a><tr id=b><td id=c><p id=d class="a h"></p><td id=e style="height:50px"><p id=f></p></table><p id=g class=h></p></section>"#, &[[0.0, 0.0, 40.0, 50.0], [0.0, 0.0, 40.0, 50.0], [0.0, 0.0, 20.0, 50.0], [0.0, 20.0, 20.0, 10.0], [20.0, 0.0, 20.0, 50.0], [20.0, 25.0, 20.0, 0.0], [110.0, 0.0, 20.0, 10.0]]),
+        ],
+    );
+}
