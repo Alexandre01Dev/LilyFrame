@@ -252,7 +252,9 @@ Pages counted as lost because Chromium 152, the reference, does not do what newe
 and `-047` of CSS 2. We follow the newer ones and the share pays for it: 27 pages.
 
 The runner shapes scripts that join or stack their letters (Arabic, Indic) as the browser itself does since the row of
-27,912: before, it compared pages of these scripts with letters laid one by one.
+27,912: before, it compared pages of these scripts with letters laid one by one. On Windows, where the pages are compared with
+Edge 159's boxes, it has the engine shape emoji sequences and ligatures since `b82ef6f2`: 2 pages, `font-variant-position-04` and
+`letter-spacing-ligatures-001`, were won there by the runner alone, with no change of the engine.
 
 About 106 pages cannot pass as measured. In 29 of `motion`, Chromium's `getBoundingClientRect` leaves out where the path
 starts, while its drawing has it (checked on `offset-path-ray-011`: it says 60, 50 and draws at 360, 250, where we do).
