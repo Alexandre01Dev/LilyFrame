@@ -934,6 +934,52 @@ that keeps, then five that read. "Compiled" is the `compiled` event's own time, 
 Quote: **no**. One run, not in turn, on a machine in use, its load not looked at; the first picture kept (`pictures`) was not
 measured. The gain is within the noise of a load: keeping a view's page compiled on Windows is not worth its code for now.
 
+## Froglet programs with the engine, from one frog to the next (2026-12-24)
+
+What the Froglet of 24 December (47cdcc4a6) changes for a native program that draws with FrogEngine, against the one of
+23 December (055ae38ea). Both frogs are the self-compiled ones (the compiler written in Froglet, compiled by itself).
+
+**Machine and method.** MacBook Pro M1 Pro, 16 GB, macOS 27.0, the same `libengine.dylib` (FrogEngine 4792095, Metal), a
+hidden window. Four programs, `frog build --native main.flet`: *empty* does nothing; *shore* draws a scene the engine does
+nearly all of; *swarm* moves 20,000 things a picture; *herd* keeps 200,000 objects and makes 20,000 small ones a picture.
+Three rounds of each frog in turn, 100 then 1,100 pictures; the table has the medians, and for a picture the difference of the
+two over 1,000. Instructions and peak memory are those of `/usr/bin/time -l`. The machine was not at rest (load 49 falling
+to 8), so no processor time is compared.
+
+| | before | after |
+|---|---|---|
+| *empty*, size of the program | 518,664 bytes | 122,584 |
+| *shore* | 645,832 | 315,144 |
+| *swarm* | 645,032 | 314,968 |
+| *herd* | 661,704 | 315,032 |
+| *shore*, M instructions a picture | 0.761 | 0.761 |
+| *swarm* | 7.19 | 6.65 (-7.5 %) |
+| *herd* | 15.02 | 11.48 (-24 %) |
+| *shore*, peak memory | 141.4 MB | 141.4 |
+| *swarm* | 139.2 | 138.4 |
+| *herd* | 201.1 | 175.3 (-13 %) |
+
+Pictures per second are the same for all, about 119: the screen's own 120 holds them, although the wait for it was asked off.
+So nothing here says that a game is drawn faster; it leaves the processor more room when it handles many objects.
+
+**Time to compile** *herd* (four jobs; three rounds in turn, medians; load 80 to 89, so orders of size):
+
+| | before | after |
+|---|---|---|
+| from nothing | 7.6 s, 6.4 s of processor | 7.5 s, 8.3 s of processor (one round took 21 s) |
+| after one changed line | 2.0 s, 1.8 s | 0.8 s, 0.7 s |
+| peak memory of the frog | 85 MB | 166 MB |
+
+**What is worse.** The frog takes twice the memory and more processor time from nothing. A library (`frog build --lib`) is
+bigger than with the frog of the day before: the browser's own two parts, `libcore.dylib` 3,524,912 to 4,346,192 bytes and
+`libwindow.dylib` 2,311,856 to 3,119,792 (the installed ones, made by frog 0.1.2, have 5,159,088 and 4,127,280). Most of it
+is code (`__text` 3,202 to 3,941 KB and 1,851 to 2,527 KB).
+
+**The compiler by itself.** 103 s from nothing with all optimisations (load 50 falling to 17), and the compiler it makes has
+the same bytecode as itself (84fdf952587355d2). Its first copy, made by the frog of the day before, took 9 min 41 s under a
+load of 50 to 97, nearly all of it in clang on one function of 102,878 lines: neither the load nor the mode are the same, so
+the two are not to be compared.
+
 ## Rules for a new figure
 
 1. Nothing else runs: no build, no test. `ps -axo %cpu,etime,command | sort -rn | head` shows no process above a few
