@@ -508,3 +508,27 @@ fn a_row_goes_on_whole_when_an_item_has_no_good_break() {
     let contents: Vec<(&str, &[[f64; 4]])> = contents.iter().map(|(content, told)| (content.as_str(), *told)).collect();
     check("whole-rows", style, &contents);
 }
+
+/// Columns of a known height are no higher for a box that is not to be cut: it overflows its own, what is beside and after
+/// it is cut where they end. A box of a height of its own that fits in its column keeps the first box in it, which overflows
+/// it there; those after go on in the next columns (Edge 159; not compared with Chromium 152).
+#[test]
+fn an_unbreakable_box_makes_no_column_higher() {
+    let style = "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 300px} b{display:block;contain:size} p{margin:0;height:5px} .g{display:grid;grid-template-columns:50px 50px} .f{display:flex;align-items:start} .f>*{width:50px}";
+    let short = |above: u32, height: u32, children: [u32; 2]| {
+        format!(
+            r#"<section style="height:75px"><div style="height:{above}px"></div><div id=a style="height:{height}px"><b id=b style="height:{}px"></b><b id=c style="height:{}px"></b></div><p id=d></p></section>"#,
+            children[0], children[1]
+        )
+    };
+    let contents = [
+        (r#"<section><b style="height:150px"></b><div id=a style="height:120px"></div></section>"#.to_string(), vec![[110.0, 0.0, 210.0, 100.0]]),
+        (short(50, 25, [50, 100]), vec![[0.0, 50.0, 100.0, 25.0], [0.0, 50.0, 100.0, 50.0], [110.0, 0.0, 100.0, 100.0], [110.0, 0.0, 100.0, 5.0]]),
+        (short(60, 10, [20, 50]), vec![[0.0, 60.0, 100.0, 10.0], [0.0, 60.0, 100.0, 20.0], [110.0, 0.0, 100.0, 50.0], [0.0, 70.0, 100.0, 5.0]]),
+        (short(50, 30, [50, 70]), vec![[110.0, 0.0, 100.0, 30.0], [110.0, 0.0, 100.0, 50.0], [220.0, 0.0, 100.0, 70.0], [110.0, 30.0, 100.0, 5.0]]),
+        (r#"<section><div id=a class=g><div><b id=b style="height:150px"></b></div><div></div></div><p id=c></p></section>"#.to_string(), vec![[0.0, 0.0, 100.0, 150.0], [0.0, 0.0, 50.0, 150.0], [110.0, 0.0, 100.0, 5.0]]),
+        (r#"<section><div class=f><b id=a style="height:150px"></b><div id=b style="height:250px"></div></div><p id=c></p></section>"#.to_string(), vec![[0.0, 0.0, 50.0, 150.0], [50.0, 0.0, 270.0, 100.0], [220.0, 50.0, 100.0, 5.0]]),
+    ];
+    let contents: Vec<(&str, &[[f64; 4]])> = contents.iter().map(|(content, told)| (content.as_str(), &told[..])).collect();
+    check("unbreakable", style, &contents);
+}
