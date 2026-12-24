@@ -209,7 +209,7 @@
     // The network under way (076-net.js): the host comes back soon to bring its events in.
     if (netActive() && clock + NET_POLL_MS < due) due = clock + NET_POLL_MS;
     // Requests answered later (hostFetchLater): an answer wakes the host itself; this is only in case a wake is lost.
-    if ((laterFetches.size || comingScripts.length) && clock + LATER_POLL_MS < due) due = clock + LATER_POLL_MS;
+    if ((laterFetches.size || comingScripts.length || loadAwaits()) && clock + LATER_POLL_MS < due) due = clock + LATER_POLL_MS;
     if (due === Infinity) return '';
     // Never further than the longest delay (a realm's answer included): a time the host can make a wake of.
     return String(due > clock + MAX_INTERNAL_DELAY ? clock + MAX_INTERNAL_DELAY : due);
@@ -234,6 +234,7 @@
     netPoll();
     laterFetchPoll();
     if (comingScripts.length) comingScriptsPoll();
+    if (loadAwaits()) loadPoll();
     portPoll();
     if (mediaApi) mediaApi.poll();
     const last = nextTimer;
@@ -1704,6 +1705,8 @@
   const LATER_POLL_MS = 100;
   // The inserted scripts whose files are on their way (09-host.js, runInsertedScript).
   let comingScripts = [], comingScriptsPoll = () => {};
+  // Whether what the window's `load`, or an iframe's, waits for is to be asked of the host (086-frames.js), and that asked.
+  let loadAwaits = () => false, loadPoll = () => {}, afterFrameLoad = (element, fire) => fire();
   function hostRequestLater(request, done) {
     if (request.url.startsWith('blob:') || request.url.startsWith('data:')) return 0;
     const r = hostJson('fetch.later', request);
@@ -2274,6 +2277,11 @@
     return url === 'about:srcdoc' ? origin + '/' : href.split('#')[0];
   }
   function setURL(url) { mainState().url = url; }
+  // Whether the host carries iframes' pages elsewhere and keeps the one history of the window's pages (`goes` in the first
+  // __lily_load; 0863-goes.js).
+  let hostGoes = false;
+  // Whether this page's `load` event is over: what it goes to before that takes its place in the history.
+  let loadOver = false;
   const sessionHistory = [{ url: 'about:blank', state: null }];
   let historyIndex = 0;
   // ---- A page that is left. ----
@@ -2315,10 +2323,22 @@
     }
     childRealms.each((r) => { if (r.__lily_leave) r.__lily_leave(''); });
   }
+  // A javascript: address of this page's, or given to it by one that may: its text, percent-decoded, a script of the page.
+  // What it gives, when that is a string, is the page's new document.
+  function runScriptAddress(href) {
+    if (gone || scriptless(N.main())) return;
+    let code = href.trim().slice(11), text;
+    try { code = decodeURIComponent(code); } catch { /* as it is written */ }
+    try { text = evalScript(code, 'javascript: URL'); } catch (e) { reportException(e); return; }
+    if (typeof text !== 'string') return;
+    documentObject.open();
+    documentObject.write(text);
+    documentObject.close();
+  }
   // The document on its way elsewhere is read no further (09-host.js): once the host answered that it `goes`. One it
   // keeps is read to its end, as if nothing had been asked.
-  let stopReading = () => {};
-  // `how.policy`: what the link that is followed says of this page to where it goes (`referrerpolicy`, `rel=noreferrer`).
+  let stopReading = () => {}, beingRead = () => false;
+  // `how`: a link's or a form's own (0863-goes.js); `how.policy`: what it says of this page to where it goes.
   function navigate(url, replace, how = {}) {
     // (As a USVString is made: a Symbol is a TypeError.)
     url = `${url}`;
@@ -2327,9 +2347,9 @@
     let target;
     try { target = new URL(url, documentBaseURL(N.main())); } catch { throw fail('SyntaxError', `'${url}' is not a valid URL.`); }
     // (HTML's "navigate to a javascript: URL": run in this page, in a task of its own.)
-    if (/^javascript:/i.test(target.href)) { queueTask(() => runScriptAddress(target.href)); return; }
+    if (isScriptAddress(target.href)) { queueTask(() => runScriptAddress(target.href)); return; }
     const current = new URL(currentURL());
-    if (target.href.split('#')[0] === current.href.split('#')[0] && target.hash !== '') {
+    if (!how.post && target.href.split('#')[0] === current.href.split('#')[0] && target.hash !== '') {
       const oldURL = current.href;
       if (replace) sessionHistory[historyIndex] = { url: target.href, state: null };
       else {
@@ -2339,7 +2359,18 @@
       }
       setURL(target.href);
       updateTarget();
+      if (hostGoes) hostCall('history', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}');
       if (oldURL !== target.href) queueTask(() => fireEvent(G, new HashChangeEvent('hashchange', { oldURL, newURL: target.href })));
+      return;
+    }
+    // An iframe's page: the host's to carry on. Before its `load` is over it leaves no step in the history (but on the
+    // user's gesture), nor does its own address again.
+    if (shownInFrame(target.href) && (frameWorld && hostGoes || realmParent && shared.sendDocument)) {
+      askedToGo();
+      if (gone) return;
+      const asked = { ...how, replace: replace || target.href === current.href && !how.post || (!loadOver && !transientActivation()) };
+      if (realmParent) shared.sendDocument(mainDocument, target.href, asked);
+      else if (askToGo(OWN_PAGE, target.href, asked) === 'goes') stopReading();
       return;
     }
     // A web or mail address leaves the app (the system's browser or mail client): on the user's gesture or with the
@@ -2358,19 +2389,14 @@
       if (hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + (how.policy ? ',"policy":' + hostString(how.policy) : '') + '}') === 'goes') stopReading();
     } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
   }
-  // A javascript: address of this page's, or given to it by one that may (its text, percent-decoded, a script of the page).
-  function runScriptAddress(href) {
-    if (gone || scriptless(N.main())) return;
-    let code;
-    try { code = decodeURIComponent(href.trim().slice(11)); } catch { code = href.trim().slice(11); }
-    try { evalScript(code, 'javascript: URL'); } catch (e) { reportException(e); }
-  }
   followHyperlink = (id) => {
     const href = N.getAttr(id, 'href');
-    const target = N.getAttr(id, 'target');
     if (href === null) return;
+    const target = hostGoes ? targetOf(id, N.getAttr(id, 'target')) : N.getAttr(id, 'target');
+    const way = hostGoes && target ? pageNamed(target) : null;
+    if (way !== null && !isScriptAddress(href.trim())) { followTo(way, href, { policy: policyToGo(id) }); return; }
     // Another window (the system's browser): on a gesture only (a script's click() without one is blocked, as popups are).
-    if (target && target !== '_self') {
+    if (target && target !== '_self' && way === null) {
       if (hasCapability('open-external') || consumeActivation()) {
         try { hostCall('open', '{"url":' + hostString(new URL(href, documentBaseURL(N.owner(id))).href) + ',"target":' + hostString(target) + '}'); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
       }
@@ -2381,8 +2407,7 @@
       if (!scriptless(N.owner(id))) runScriptAddress(href);
       return;
     }
-    // (`rel=noreferrer` over what `referrerpolicy` says, as in Chromium: nobody.)
-    navigate(href, false, { policy: /(^|[\t\n\f\r ])noreferrer([\t\n\f\r ]|$)/i.test(N.getAttr(id, 'rel') ?? '') ? 'no-referrer' : policyOf(id) });
+    navigate(href, false, { policy: policyToGo(id) });
   };
   // :target follows the URL's fragment.
   let targetElement = 0;
@@ -2450,14 +2475,20 @@
     }
     assign(url) { navigate(url, false); }
     replace(url) { navigate(url, true); }
-    reload() { if (gone) return; askedToGo(); if (hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}') === 'goes') stopReading(); }
+    reload() {
+      if (gone) return;
+      if (realmParent && shared.sendDocument && shared.sendDocument(mainDocument, currentURL(), { reload: true })) return;
+      askedToGo();
+      const goes = frameWorld && hostGoes ? askToGo(OWN_PAGE, currentURL(), { reload: true }) === 'goes' : hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}') === 'goes';
+      if (goes) stopReading();
+    }
     toString() { return currentURL(); }
     valueOf() { return this; }
   }
   const location = Object.create(Location.prototype);
   class History {
     constructor() { throw new TypeError('Illegal constructor'); }
-    get length() { return sessionHistory.length; }
+    get length() { return hostGoes && +hostCall('history.length', '') || sessionHistory.length; }
     get state() { return sessionHistory[historyIndex].state; }
     get scrollRestoration() { return mainState().scrollRestoration || 'auto'; }
     set scrollRestoration(v) { if (v === 'auto' || v === 'manual') mainState().scrollRestoration = v; }
@@ -2466,6 +2497,8 @@
     go(delta = 0) {
       delta = Number(delta) | 0;
       if (delta === 0) { location.reload(); return; }
+      // (Its iframes' steps are among them: the host goes through them, and gives this page its own, __lily_history.)
+      if (hostGoes) { hostCall('history.go', '' + delta); return; }
       const index = historyIndex + delta;
       if (index < 0 || index >= sessionHistory.length) return;
       queueTask(() => traverse(index));
@@ -3766,7 +3799,7 @@
     for (const e of N.elements(doc, 0, '')) {
       const named = N.ns(e) === 1 && NAMED_BY_NAME.has(localNameOf(e)) && N.getAttrNS(e, '', 'name') === name;
       if (named && isHtml(e, 'iframe')) {
-        if (frames.has(e)) return frames.get(e).window;
+        if (frames.has(e)) return windowOf(e);
         if (N.getAttrNS(e, '', 'id') !== name) continue;
       }
       if (named || N.getAttrNS(e, '', 'id') === name) found.push(e);

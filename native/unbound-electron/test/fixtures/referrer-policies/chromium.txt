@@ -147,4 +147,38 @@ a form that posts here, sent on there with "unsafe-url" | OTHER/next.html the pa
 a form that posts there, sent on here with "unsafe-url" | OTHER/to OWN/, origin OWN; OWN/next.html OWN/, origin null | document.referrer OWN/
 a form that posts there, sent on there with "unsafe-url" | OTHER/next.html OWN/, origin OWN; OTHER/to OWN/, origin OWN | document.referrer OWN/
 a form that posts to another site, rel=noreferrer | OTHER/next.html OWN/, origin OWN | document.referrer OWN/
+an iframe sent elsewhere by its page, of "" | OTHER/next.html OWN/; OWN/empty.html the page | document.referrer OWN/
+an iframe sent elsewhere by its page, of "no-referrer" | OTHER/next.html nobody; OWN/empty.html nobody | document.referrer nobody
+an iframe sent elsewhere by its page, of "unsafe-url" | OTHER/next.html the page; OWN/empty.html the page | document.referrer the page
+an iframe of "no-referrer", sent elsewhere by its page | OTHER/next.html OWN/; OWN/empty.html nobody | document.referrer OWN/
+an iframe of "no-referrer", its src written again | OTHER/next.html nobody; OWN/empty.html nobody | document.referrer nobody
+an iframe, its src written again, of a page that says less | OTHER/next.html nobody; OWN/empty.html nobody | document.referrer nobody
+a link aimed at an iframe, that says more than its page | OTHER/next.html the page; OWN/empty.html nobody | document.referrer the page
+a link aimed at an iframe that says none | OTHER/next.html OWN/; OWN/empty.html nobody | document.referrer OWN/
+a link aimed at an iframe, rel=noreferrer | OWN/empty.html the page; OWN/next.html nobody | document.referrer nobody
+an iframe's page of "unsafe-url" in one of "no-referrer": location | OTHER/next.html OWN/goer.html?act=location&say=unsafe-url; OWN/goer.html nobody | document.referrer OWN/goer.html?act=location&say=unsafe-url
+an iframe's page of "no-referrer" in one of "unsafe-url": location | OTHER/next.html nobody; OWN/goer.html the page | document.referrer nobody
+an iframe's page of "" in one of "unsafe-url": location | OTHER/next.html OWN/; OWN/goer.html the page | document.referrer OWN/
+an iframe's page of "unsafe-url" in one of "no-referrer": location, here | OWN/goer.html nobody; OWN/next.html OWN/goer.html?act=location%2C%20here&say=unsafe-url | document.referrer OWN/goer.html?act=location%2C%20here&say=unsafe-url
+an iframe's page of "no-referrer" in one of "unsafe-url": location, here | OWN/goer.html the page; OWN/next.html nobody | document.referrer nobody
+an iframe's page of "" in one of "unsafe-url": location, here | OWN/goer.html the page; OWN/next.html OWN/goer.html?act=location%2C%20here&say= | document.referrer OWN/goer.html?act=location%2C%20here&say=
+an iframe's page of "unsafe-url" in one of "no-referrer": link | OTHER/next.html OWN/; OWN/goer.html nobody | document.referrer OWN/
+an iframe's page of "no-referrer" in one of "unsafe-url": link | OTHER/next.html OWN/; OWN/goer.html the page | document.referrer OWN/
+an iframe's page of "" in one of "unsafe-url": link | OTHER/next.html OWN/; OWN/goer.html the page | document.referrer OWN/
+an iframe's page of "unsafe-url" in one of "no-referrer": form | OTHER/next.html OWN/goer.html?act=form&say=unsafe-url, origin OWN; OWN/goer.html nobody | document.referrer OWN/goer.html?act=form&say=unsafe-url
+an iframe's page of "no-referrer" in one of "unsafe-url": form | OTHER/next.html nobody, origin null; OWN/goer.html the page | document.referrer nobody
+an iframe's page of "" in one of "unsafe-url": form | OTHER/next.html OWN/, origin OWN; OWN/goer.html the page | document.referrer OWN/
+an iframe's page of "unsafe-url" in one of "no-referrer": reload | OWN/goer.html nobody + OWN/goer.html?act=reload&say=unsafe-url; OWN/next.html OWN/goer.html?act=reload&say=unsafe-url | document.referrer OWN/goer.html?act=reload&say=unsafe-url
+an iframe's page of "no-referrer" in one of "unsafe-url": reload | OWN/goer.html the page + nobody; OWN/next.html nobody | document.referrer nobody
+an iframe's page of "" in one of "unsafe-url": reload | OWN/goer.html the page + OWN/goer.html?act=reload&say=; OWN/next.html OWN/goer.html?act=reload&say= | document.referrer OWN/goer.html?act=reload&say=
+an iframe's page of "unsafe-url" in one of "no-referrer": top | OTHER/next.html OWN/goer.html?act=top&say=unsafe-url; OWN/goer.html nobody | document.referrer OWN/goer.html?act=top&say=unsafe-url
+an iframe's page of "no-referrer" in one of "unsafe-url": top | OTHER/next.html nobody; OWN/goer.html the page | document.referrer nobody
+an iframe's page of "" in one of "unsafe-url": top | OTHER/next.html OWN/; OWN/goer.html the page | document.referrer OWN/
+an iframe's page of "unsafe-url" in one of "no-referrer": a link to the top | OTHER/next.html nobody; OWN/goer.html nobody | document.referrer nobody
+an iframe's page of "no-referrer" in one of "unsafe-url": a link to the top | OTHER/next.html nobody; OWN/goer.html the page | document.referrer nobody
+an iframe's page of "" in one of "unsafe-url": a link to the top | OTHER/next.html nobody; OWN/goer.html the page | document.referrer nobody
+an iframe's page, whose answer says none: location | OTHER/next.html nobody; OWN/goer.html the page | document.referrer nobody
+an iframe's page, whose answer says none: top | OTHER/next.html nobody; OWN/goer.html the page | document.referrer nobody
+an iframe of the page's text, of a page of "origin": location | OTHER/next.html OWN/ | document.referrer OWN/
+an iframe of the page's text, with a meta of its own: location | OWN/next.html nobody | document.referrer nobody
 a form, rel=noreferrer | OWN/next.html the page | document.referrer the page

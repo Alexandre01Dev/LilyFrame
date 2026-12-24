@@ -146,6 +146,11 @@ struct HostState {
     /// their bytes (body64), typed by their extension, and `image.size` the size an image shows at, as lilyframe-host
     /// answers them (decode.rs; "0" for a file it lacks or one that is no image). With none, neither is answered.
     files: std::collections::HashMap<String, Vec<u8>>,
+    /// How far the page's iframes are, all of them alike (`frame.loads`: 0 to 4, as lilyframe-host answers); None: no
+    /// answer.
+    frame_loads: Option<u8>,
+    /// The text of every iframe's document of the page's origin (`frame.document`); None: no answer.
+    frame_document: Option<&'static str>,
     /// The host tells no image's size (`image.size` unanswered: an older host, or an Electron app's own scheme).
     no_image_size: bool,
     /// The host tells which lazy images are near the window (`images.wait`, then `__lily_images_near`), as lilyframe-host does.
@@ -544,6 +549,12 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones. (A page from the web says
         // which is a sheet.)
         "resource.exists" if arg.trim_start_matches("sheet\n").starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
+        "frame.loads" => state.frame_loads.map(|n| format!("[{}]", vec![n.to_string(); arg.matches('[').count() - 1].join(","))),
+        // (A page asked for at …/turned is sent on to …/there/.)
+        "frame.document" => state.frame_document.map(|text| match arg.split_once("\"url\":\"").and_then(|(_, url)| url.split_once("/turned\"")) {
+            Some((site, _)) => format!("2{site}/there/\n{text}"),
+            None => format!("1{text}"),
+        }),
         "script.coming" if !state.web_scripts.is_empty() => {
             let names: Vec<String> = arg.trim_matches(['[', ']']).split(',').map(|n| web_name(state, n.trim_matches('"').replace("\\n", "\n").trim_start_matches("sheet\n"))).collect();
             Some(format!("[{}]", names.iter().map(|n| if state.web_scripts.get(n).is_some_and(|s| s.1) { "1" } else { "0" }).collect::<Vec<_>>().join(",")))
@@ -4899,6 +4910,60 @@ fn a_pages_clock_goes_on_from_its_first_script_when_its_host_says_so() {
     }
 }
 
+/// An iframe's `load` comes once its page has loaded, by the host's word, and the window's after it and after its pictures,
+/// on the real time (`liveClock`): not for a lazy one, nor for one taken out, nor for ever for one the host does not
+/// know. The window's came before all of them, an iframe's 1 ms after it was put in.
+#[test]
+fn a_windows_load_waits_for_its_iframes_and_its_pictures() {
+    let page = r##"{"href":"http://site.test/index.html",HOLDS"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[{"i":3,"t":"script","a":{},"r":"SCRIPT"}]}]}]}}"##;
+    let script = "globalThis.got = []; addEventListener('load', () => got.push('window ' + document.readyState)); \
+        globalThis.add = (name, src, more = {}) => { const f = Object.assign(document.createElement('iframe'), more); f.onload = () => got.push(name); f.src = src; document.body.append(f); return f; }; \
+        const p = new Image(); p.onload = p.onerror = () => got.push('picture'); p.src = 'missing.png'; ";
+    let world = |holds: &str, more: &str, loads: Option<u8>| {
+        let mut w = World::granted("");
+        w.host.frame_loads = loads;
+        w.call("__lily_load", &page.replace("HOLDS", holds).replace("SCRIPT", &format!("{script}{more}")));
+        w.call("__lily_run", "");
+        w
+    };
+    let turns = |w: &World, from: i32| {
+        for i in 0..6 {
+            w.call("__lily_pump", &format!("{}", from + i * 100));
+        }
+        w.eval("got.join()")
+    };
+    const HOLDS: &str = "\"liveClock\":true,";
+    // Told so by its host, once it is.
+    let mut w = world(HOLDS, "add('frame', 'http://other.test/')", Some(0));
+    assert_eq!(turns(&w, 100), "picture");
+    assert_eq!(w.eval("document.readyState"), "interactive");
+    w.host.frame_loads = Some(1);
+    assert_eq!(turns(&w, 1000), "picture,frame,window complete");
+    // Its pictures alone hold it.
+    assert_eq!(turns(&world(HOLDS, "", None), 100), "picture,window complete");
+    // One whose address is taken away is awaited no more, and has no event.
+    assert_eq!(turns(&world(HOLDS, "p.removeAttribute('src')", None), 100), "window complete");
+    // A lazy one is not waited for, and has its event all the same once it has loaded.
+    let mut w = world(HOLDS, "add('frame', 'http://other.test/', { loading: 'lazy' })", Some(0));
+    assert_eq!(turns(&w, 100), "picture,window complete");
+    w.host.frame_loads = Some(1);
+    assert_eq!(turns(&w, 1000), "picture,window complete,frame");
+    // One taken out is awaited no more, and has none.
+    let w = world(HOLDS, "globalThis.f = add('frame', 'http://other.test/')", Some(0));
+    assert_eq!(turns(&w, 100), "picture");
+    w.eval("f.remove()");
+    assert_eq!(turns(&w, 1000), "picture,window complete");
+    // One the host never has in its page: for three seconds.
+    let w = world(HOLDS, "add('frame', 'http://other.test/')", Some(2));
+    assert_eq!(turns(&w, 100), "picture");
+    std::thread::sleep(std::time::Duration::from_millis(3100));
+    assert_eq!(turns(&w, 4000), "picture,frame,window complete");
+    // Not held (a capture): as it was.
+    let w = world("", "add('frame', 'http://other.test/')", Some(0));
+    assert_eq!(w.eval("got.join()"), "window complete");
+    assert_eq!(turns(&w, 100), "window complete,picture,frame");
+}
+
 /// C2-ter's probe (the audit of 2026-11-25: under quickjs-ng a worker run while the page called it reached the page's
 /// global through Error.prepareStackTrace and CallSite.getFunction(), then spoke to the host as the page): a worker
 /// looks at its own stack as its script starts, in its message handler, in a timer, and in a loop the page ends with
@@ -5765,6 +5830,25 @@ fn settle(w: &World, body: &str) -> String {
         }
     }
     panic!("the script never settled");
+}
+
+/// A Proxy tells an accessor as one, whether or not it can be configured, through one trap or two, and a value as a value.
+/// (QuickJS told it as an undefined value, or threw: an iframe's `location` had no getter.)
+#[test]
+fn a_proxy_tells_an_accessor_as_one() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let out = w.eval(
+        "(() => {
+           const say = (o, k) => { const d = Object.getOwnPropertyDescriptor(o, k); return Object.keys(d).map((x) => x + ' ' + (typeof d[x] === 'function' ? d[x].name : d[x])).join(); };
+           const plain = { get a() { return 1; }, set a(v) {}, b: 2, get c() { return 3; } };
+           Object.defineProperty(plain, 'fixed', { get: function fixed() { return 4; } });
+           const trap = { getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k) }, one = new Proxy(plain, trap), two = new Proxy(one, trap);
+           return [one, two].flatMap((p) => ['a', 'b', 'c', 'fixed'].map((k) => say(p, k) === say(plain, k) || k + ': ' + say(p, k))).concat(say(one, 'a'), JSON.stringify({ ...two }), Object.hasOwn(one, 'fixed')).join('; ');
+         })()",
+    );
+    assert_eq!(out, "true; true; true; true; true; true; true; true; get get a,set set a,enumerable true,configurable true; {\"a\":1,\"b\":2,\"c\":3}; true");
 }
 
 /// The page's cache storage (caches, Cache): responses put and matched again, by URL (its query ignored when asked),

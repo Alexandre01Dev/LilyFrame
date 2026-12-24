@@ -768,8 +768,9 @@ The price of the second is a file asked again by an iframe of another site than 
 visited once each on the same day: YouTube's home, a film's page there, lemonde.fr and 20minutes.fr made 35, 308, 492 and
 288 requests to the HTTP cache (repeats included), and no file was kept for two sites. A limit of that count: the consent
 these sites ask for was not given, and most of their iframes come after it. Nor does it see a file asked for twice by one
-page: a test of 2026-12-24 (a page on one server of this Mac, its pictures on another) finds that an `<img>` of another
-origin is, once to draw it and once to tell the page's scripts its size, where Chromium asks once. Not mended yet.
+page: a test of 2026-12-24 (a page on one server of this Mac, its pictures on another) found that an `<img>` of another
+origin was, once to draw it and once to tell the page's scripts its size, where Chromium asks once. Mended the same day
+(`692c6943`): asked for once ("One request for an image of another site" in browser-tests.md).
 
 ## Pictures and fonts that come after the page
 

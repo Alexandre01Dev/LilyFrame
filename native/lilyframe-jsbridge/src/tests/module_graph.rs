@@ -27,7 +27,9 @@ fn page_with(files: &[(String, String)]) -> World {
     w
 }
 
-const GET: &str = "globalThis.log = []; globalThis.get = (n) => import('./' + n + '.js').then((m) => 'came ' + Object.keys(m), (e) => e.name); ''";
+/// (`why`: what each failure said, for a test that fails.)
+const GET: &str = "globalThis.log = []; globalThis.why = []; \
+     globalThis.get = (n) => import('./' + n + '.js').then((m) => 'came ' + Object.keys(m), (e) => (why.push(n + ': ' + e.message), e.name)); ''";
 
 /// Added to the site's files, by their paths in it, as its page asks for them, and by their addresses, as a page of
 /// about:srcdoc does.
@@ -164,8 +166,7 @@ fn a_page_and_its_iframe_import_the_failing_graph_each_for_itself() {
              const child = f.contentWindow, r = [child.get !== get];
              for (const n of ['a', 'b']) r.push(await get(n), await child.get(n), await child.get(n), await get(n));
              return r.join();",
-            // (By whole addresses: what about:srcdoc's own scripts import is found from the page's.)
-            crate::json::quote(&GET.replace("'./'", "'https://net.test/app/'"))
+            crate::json::quote(GET)
         ),
     );
     assert_eq!(framed, format!("\"true,{}\"", [FAILED; 8].join(",")), "{:?}", w.host.console);
@@ -177,4 +178,71 @@ fn a_page_and_its_iframe_import_the_failing_graph_each_for_itself() {
     assert_eq!(settle(&w, both), format!("\"came b | missing,a,b | {FAILED} | \""), "{:?}", w.host.console);
     forget(&w);
     assert_eq!(settle(&w, "f.remove(); return [await get('b'), log.join()].join(' | ');"), r#""came b | missing,a,b""#, "{:?}", w.host.console);
+}
+
+/// What a page's own code imports by a relative name is read against its document's base URL: its `<base>`'s, else its
+/// address, a srcdoc's the address of the page around it, which its host gives (`base`); one a module imports, against that
+/// module's. A srcdoc page's import() came to nothing at all.
+#[test]
+fn a_pages_own_code_imports_from_its_documents_base() {
+    for (address, head, want) in [
+        (r#""href":"https://net.test/app/page""#, "", "/app/"),
+        (r#""href":"https://net.test/app/page""#, r#"{"i":4,"t":"base","a":{"href":"../c/d/"},"c":[]}"#, "/c/d/"),
+        (r#""href":"about:srcdoc","base":"https://net.test/app/page?q""#, "", "/app/"),
+        (r#""href":"about:srcdoc","base":"https://net.test/app/page?q""#, r#"{"i":4,"t":"base","a":{"href":"../c/"},"c":[]}"#, "/c/"),
+    ] {
+        let mut w = World::new();
+        for folder in ["/app/", "/c/", "/c/d/"] {
+            for at in ["", "https://net.test"] {
+                w.host.web_scripts.insert(format!("{at}{folder}x.js"), (format!("export const at = '{folder}';"), false));
+                w.host.web_scripts.insert(format!("{at}{folder}in/y.js"), ("import { at } from '../x.js'; export const below = at; export const later = () => import('../x.js').then((m) => m.at);".into(), false));
+            }
+        }
+        w.call(
+            "__lily_load",
+            &format!(
+                r##"{{{address},"network":true,"document":{{"i":0,"t":"#document","c":[{{"i":1,"t":"html","a":{{}},"c":[{{"i":2,"t":"head","a":{{}},"c":[{head}]}},{{"i":3,"t":"body","a":{{}},"c":[]}}]}}]}}}}"##
+            ),
+        );
+        w.call("__lily_run", "");
+        let got = settle(
+            &w,
+            "globalThis.r = {}; globalThis.say = (k, p) => p.then((m) => m.at, (e) => e.message).then((at) => { r[k] = at; });
+             const run = (text, type) => { const s = document.createElement('script'); if (type) s.type = type; s.textContent = text; document.body.append(s); };
+             run(`say('inline', import('./x.js')); say('eval', eval(\"import('./x.js')\")); say('Function', new Function(\"return import('./x.js')\")());`);
+             run(`import { at } from './x.js'; import { below, later } from './in/y.js'; r.module = at; r.below = below; say('in a module', import('./x.js')); later().then((at) => { r.later = at; });`, 'module');
+             setTimeout(\"say('a string', import('./x.js'))\", 1);
+             for (let i = 0; i < 200 && Object.keys(r).length < 8; i++) await new Promise((r) => setTimeout(r, 10));
+             return Object.keys(r).sort().map((k) => k + ' ' + r[k]).join();",
+        );
+        let all = ["Function", "a string", "below", "eval", "in a module", "inline", "later", "module"].map(|k| format!("{k} {want}")).join(",");
+        assert_eq!(got, format!("\"{all}\""), "{address} {head}: {:?}", w.host.console);
+    }
+}
+
+/// A page's module graph is asked of its host a module's imports at a time, as soon as that module is compiled and before
+/// any of them is loaded, a level of the graph before the next: they come together (`script.ahead`).
+#[test]
+fn a_modules_imports_are_asked_for_together_before_any_is_loaded() {
+    let w = page_with(&[
+        module("main", &["a", "b"]),
+        module("a", &["a1", "a2"]),
+        module("b", &["b1", "a1"]),
+        module("a1", &[]),
+        module("a2", &["last"]),
+        module("b1", &[]),
+        module("last", &[]),
+    ]);
+    assert_eq!(imports(&w, &["main"]), r#""came main | a1,last,a2,a,b1,b,main""#, "{:?}", w.host.console);
+    let short = |arg: &str| arg.replace("https://net.test/app/", "").replace("/app/", "").replace("module\\n", "").replace("module\n", "").replace(".js", "").replace(['[', ']', '"'], "");
+    // (Whether the first is asked for ahead of itself, and which of the last two comes first, is each engine's.)
+    let mut asked: Vec<String> = w.host.asked.iter().filter(|(op, _)| op == "script.ahead" || op == "script.load").map(|(op, arg)| format!("{} {}", if op == "script.ahead" { "ahead" } else { "load" }, short(arg))).filter(|asked| asked != "ahead main").collect();
+    let last = asked.len().saturating_sub(2);
+    asked[last..].sort();
+    assert_eq!(
+        asked,
+        ["load main", "ahead a,b", "load a", "ahead a1,a2", "load b", "ahead b1,a1", "load a1", "load a2", "ahead last", "load b1", "load last"],
+        "{:?}",
+        w.host.asked
+    );
 }

@@ -9,14 +9,14 @@ const { CASES, serve } = require('./site.cjs');
 /** `window` sends its page elsewhere itself: who asked is said, and not by what policy. */
 function takes(window) {
   const contents = window.webContents;
-  const go = (url, { post, noreferrer } = {}) => {
-    const from = contents.getURL();
+  const go = (url, { post, noreferrer, from = contents.getURL() } = {}) => {
     const options = { ...(noreferrer ? {} : { httpReferrer: from }), ...(post ? { postData: [{ type: 'rawData', bytes: Buffer.from('a=b') }], extraHeaders: 'Content-Type: application/x-www-form-urlencoded' } : {}) };
     window._navigate(url, false, options, { initiator: from }).catch(() => {});
   };
   contents.on('will-navigate', (event, url) => {
     event.preventDefault();
-    go(url);
+    // (An iframe's page may be who asks.)
+    go(url, { from: event.initiator?.url });
   });
   contents.ipc.on('form', (_event, asked) => go(asked.url, asked));
 }

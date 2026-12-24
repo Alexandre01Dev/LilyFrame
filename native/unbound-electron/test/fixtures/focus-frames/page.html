@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>focus-frames</title>
+<style>body { margin: 0; font: 16px/20px Arial } body > * { display: block; box-sizing: border-box; width: 200px; height: 20px; margin: 0; padding: 0; border: 0; font: inherit } body > iframe { height: 60px }</style>
+<body>
+<input id="a" value="a">
+<iframe id="first" srcdoc="<style>body { margin: 0; font: 16px/20px Arial } input, a, iframe, p { display: block; box-sizing: border-box; width: 100px; height: 20px; margin: 0; padding: 0; border: 0; font: inherit }</style><input id=x value=x><input id=y value=y><script>
+  const heard = [];
+  for (const type of ['focus', 'blur', 'change']) for (const on of [window]) on.addEventListener(type, (e) => heard.push(type + ' ' + (e.target === window ? 'window' : e.target.id || e.target.localName || 'document')), true);
+  addEventListener('message', (e) => {
+    if (e.data === 'say') { for (const f of document.querySelectorAll('iframe')) f.contentWindow.postMessage('say', '*');
+      const a = document.activeElement; top.postMessage(['first', (a.id || a.localName) + (document.hasFocus() ? '' : ' (no focus)'), [...document.querySelectorAll('input')].map((i) => i.value).join(), heard.splice(0).join(', ')], '*'); }
+    else if (e.data !== '' &amp;&amp; typeof e.data === 'string') (0, eval)(e.data);
+  });
+</script>"></iframe>
+<input id="b" value="b">
+<iframe id="empty" srcdoc="<style>body { margin: 0; font: 16px/20px Arial } input, a, iframe, p { display: block; box-sizing: border-box; width: 100px; height: 20px; margin: 0; padding: 0; border: 0; font: inherit }</style><p id=text>text</p><script>
+  const heard = [];
+  for (const type of ['focus', 'blur', 'change']) for (const on of [window]) on.addEventListener(type, (e) => heard.push(type + ' ' + (e.target === window ? 'window' : e.target.id || e.target.localName || 'document')), true);
+  addEventListener('message', (e) => {
+    if (e.data === 'say') { for (const f of document.querySelectorAll('iframe')) f.contentWindow.postMessage('say', '*');
+      const a = document.activeElement; top.postMessage(['empty', (a.id || a.localName) + (document.hasFocus() ? '' : ' (no focus)'), [...document.querySelectorAll('input')].map((i) => i.value).join(), heard.splice(0).join(', ')], '*'); }
+    else if (e.data !== '' &amp;&amp; typeof e.data === 'string') (0, eval)(e.data);
+  });
+</script>"></iframe>
+<iframe id="third" sandbox="allow-scripts" srcdoc="<style>body { margin: 0; font: 16px/20px Arial } input, a, iframe, p { display: block; box-sizing: border-box; width: 100px; height: 20px; margin: 0; padding: 0; border: 0; font: inherit }</style><input id=z value=z><iframe id=in srcdoc=&quot;<style>body { margin: 0; font: 16px/20px Arial } input, a, iframe, p { display: block; box-sizing: border-box; width: 100px; height: 20px; margin: 0; padding: 0; border: 0; font: inherit }</style><input id=n value=n><script>
+  const heard = [];
+  for (const type of ['focus', 'blur', 'change']) for (const on of [window]) on.addEventListener(type, (e) => heard.push(type + ' ' + (e.target === window ? 'window' : e.target.id || e.target.localName || 'document')), true);
+  addEventListener('message', (e) => {
+    if (e.data === 'say') { for (const f of document.querySelectorAll('iframe')) f.contentWindow.postMessage('say', '*');
+      const a = document.activeElement; top.postMessage(['nested', (a.id || a.localName) + (document.hasFocus() ? '' : ' (no focus)'), [...document.querySelectorAll('input')].map((i) => i.value).join(), heard.splice(0).join(', ')], '*'); }
+    else if (e.data !== '' &amp;amp;&amp;amp; typeof e.data === 'string') (0, eval)(e.data);
+  });
+</script>&quot;></iframe><input id=w value=w><script>
+  const heard = [];
+  for (const type of ['focus', 'blur', 'change']) for (const on of [window]) on.addEventListener(type, (e) => heard.push(type + ' ' + (e.target === window ? 'window' : e.target.id || e.target.localName || 'document')), true);
+  addEventListener('message', (e) => {
+    if (e.data === 'say') { for (const f of document.querySelectorAll('iframe')) f.contentWindow.postMessage('say', '*');
+      const a = document.activeElement; top.postMessage(['third', (a.id || a.localName) + (document.hasFocus() ? '' : ' (no focus)'), [...document.querySelectorAll('input')].map((i) => i.value).join(), heard.splice(0).join(', ')], '*'); }
+    else if (e.data !== '' &amp;&amp; typeof e.data === 'string') (0, eval)(e.data);
+  });
+</script>"></iframe>
+<iframe id="quiet" sandbox="" srcdoc="<input value=one><input value=two>"></iframe>
+<iframe id="never" tabindex="-1" srcdoc="<style>body { margin: 0; font: 16px/20px Arial } input, a, iframe, p { display: block; box-sizing: border-box; width: 100px; height: 20px; margin: 0; padding: 0; border: 0; font: inherit }</style><input id=v value=v><script>
+  const heard = [];
+  for (const type of ['focus', 'blur', 'change']) for (const on of [window]) on.addEventListener(type, (e) => heard.push(type + ' ' + (e.target === window ? 'window' : e.target.id || e.target.localName || 'document')), true);
+  addEventListener('message', (e) => {
+    if (e.data === 'say') { for (const f of document.querySelectorAll('iframe')) f.contentWindow.postMessage('say', '*');
+      const a = document.activeElement; top.postMessage(['never', (a.id || a.localName) + (document.hasFocus() ? '' : ' (no focus)'), [...document.querySelectorAll('input')].map((i) => i.value).join(), heard.splice(0).join(', ')], '*'); }
+    else if (e.data !== '' &amp;&amp; typeof e.data === 'string') (0, eval)(e.data);
+  });
+</script>"></iframe>
+<button id="c">c</button>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const heard = [];
+  const named = (n) => (n === window ? 'window' : n ? n.id || n.localName || 'document' : 'none');
+  for (const type of ['blur', 'focus', 'change']) addEventListener(type, (e) => heard.push(type + ' ' + named(e.target)), true);
+  let told = {};
+  addEventListener('message', (e) => { told[e.data[0]] = e.data.slice(1); });
+  const ask = () => { told = {}; for (const f of document.querySelectorAll('iframe')) f.contentWindow.postMessage('say', '*'); };
+  const state = () => ({ top: named(document.activeElement) + (document.activeElement.matches(':focus') ? ' :focus' : '') + (document.activeElement.matches(':focus-visible') ? ' visible' : '') + (document.hasFocus() ? '' : ' (no focus)') + ' ' + ['a', 'b'].map((id) => $(id).value) + ' | ' + heard.splice(0).join(', '),
+    ...Object.fromEntries(['first', 'empty', 'third', 'nested', 'never'].filter((n) => told[n]).map((n) => [n, told[n].join(' | ')])) });
+</script>

@@ -1390,6 +1390,33 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
 }
 
 #ifndef LILYJS_BELLARD
+/* A module's imports, given to the DOM's __lily_module_ahead (its specifiers and its name) as soon as it is compiled, as
+   V8's loader does (v8world.rs, ask_ahead): a page from the web asks its host for all of them at once, before each is
+   loaded, one at a time. Before, each was fetched when it was reached: 15 modules four deep, each 400 ms after its
+   request, came in 4.4 s. Nothing it throws is kept. */
+static void module_compiled(JSContext *ctx, JSModuleDef *m, void *opaque)
+{
+    lilyjs *js = (lilyjs *)opaque;
+    if (js->compiling)
+        return;
+    JSValue specifiers = JS_GetModuleRequests(ctx, m);
+    if (JS_IsUndefined(specifiers))
+        return;
+    JSValue ahead = JS_IsException(specifiers) ? JS_UNDEFINED : global_function(ctx, "__lily_module_ahead");
+    if (!JS_IsUndefined(ahead)) {
+        JSAtom name = JS_GetModuleName(ctx, m);
+        JSValue args[2] = { specifiers, JS_AtomToString(ctx, name) };
+        JS_FreeAtom(ctx, name);
+        JSValue r = JS_Call(ctx, ahead, JS_UNDEFINED, 2, args);
+        JS_FreeValue(ctx, r);
+        JS_FreeValue(ctx, args[1]);
+        JS_FreeValue(ctx, ahead);
+    }
+    JS_FreeValue(ctx, specifiers);
+    if (JS_HasException(ctx))
+        JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
 /* import()'s module, loaded, linked and run in the task the hook below queued (data: the token, the base, the specifier,
    the attributes); the promise settled from there (JS_FinishDynamicImport, a job). */
 static JSValue import_task(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
@@ -2031,6 +2058,9 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
         JS_SetMaxStackSize(js->rt, stack_size);
     JS_SetInterruptHandler(js->rt, interrupt_handler, js);
     JS_SetModuleLoaderFunc(js->rt, module_normalize, module_loader, js);
+#ifndef LILYJS_BELLARD
+    JS_SetModuleCompiledFunc(js->rt, module_compiled, js);
+#endif
 #ifndef LILYJS_BELLARD
     JS_SetDynamicImportFunc(js->rt, dynamic_import, js);
 #endif

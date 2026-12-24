@@ -770,6 +770,8 @@ function staleConnection(e) {
 }
 
 const timedOut = () => Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+/** The error of an answer that began (its status and headers came) and did not come to its end. */
+const cutShort = (e) => Object.assign(e, { unboundCut: true });
 /** The error of a request its signal aborted (netError: ABORTED, -3). */
 const abortedError = () => Object.assign(new Error('The operation was aborted.'), { name: 'AbortError', code: 'ABORT_ERR' });
 /** `abort()` called when `signal` aborts, until `done()`; nothing without a signal. */
@@ -820,7 +822,7 @@ function sendHttp1(u, upper, list, payload, opts = {}) {
       if (answered && opts.stream) return;
       done();
       if (!answered && req.reusedSocket && staleConnection(e)) e.unboundStale = true;
-      reject(e);
+      reject(answered ? cutShort(e) : e);
     });
     req.on('response', (res) => {
       answered = true;
@@ -838,7 +840,7 @@ function sendHttp1(u, upper, list, payload, opts = {}) {
       res.on('error', (e) => {
         clearTimeout(timer);
         done();
-        reject(e);
+        reject(cutShort(e));
       });
       res.on('end', () => {
         clearTimeout(timer);
@@ -902,7 +904,7 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
     });
     stream.on('error', (e) => {
       if (!status) e.unboundStale = staleConnection(e);
-      finish(e);
+      finish(status ? cutShort(e) : e);
     });
     stream.on('close', () => {
       session.unboundActive--;

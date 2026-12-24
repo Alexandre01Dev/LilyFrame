@@ -24,6 +24,19 @@ const made = (C, policy) =>
 const to = (address, policy) => `/to?${policy ? `policy=${encodeURIComponent(policy)}&` : ''}at=${encodeURIComponent(address)}`;
 const link = (attributes, tag = 'a') => (tag === 'area' ? `<img usemap="#m" src="data:,"><map name=m><area id=go shape=default ${attributes}></map>` : `<a id=go ${attributes}>go</a>`) + after(200, 'go.click()');
 
+/** What the page of an iframe does to go elsewhere, or to send the window (`/goer.html?act=…`), `C` the other site's origin. */
+const ACTS = {
+  location: (C) => `location.href='${C}/next.html'`,
+  'location, here': () => "location.href='/next.html'",
+  link: (C) => `const a=document.createElement('a');a.href='${C}/next.html';a.referrerPolicy='origin';document.body.append(a);a.click()`,
+  form: (C) => `const f=document.createElement('form');f.method='post';f.action='${C}/next.html';document.body.append(f);f.submit()`,
+  reload: () => "if(sessionStorage.seen)location.href='/next.html';else{sessionStorage.seen=1;location.reload()}",
+  top: (C) => `top.location.href='${C}/next.html'`,
+  'a link to the top': (C) => `const a=document.createElement('a');a.href='${C}/next.html';a.target='_top';a.rel='noreferrer';document.body.append(a);a.click()`,
+};
+const goer = (act, say = '', policy = null) => `/goer.html?act=${encodeURIComponent(act)}&say=${say}${policy === null ? '' : `&policy=${policy}`}`;
+const framed = (more, script) => `<iframe id=i name=f src="/empty.html" ${more}></iframe><a id=go></a>${after(400, script)}`;
+
 /** The cases: their markup, `C` the other site's origin, or { headers, page }. `goes`: the page is left for another. */
 const CASES = {
   'nothing said': (C) => everything(C),
@@ -109,6 +122,18 @@ const CASES = {
       ...Object.fromEntries(['no-referrer', 'unsafe-url'].flatMap((p) => [['here', 'here'], ['here', 'there'], ['there', 'here'], ['there', 'there']].map(([first, then]) => [`a form that posts ${first}, sent on ${then} with "${p}"`,
         (C, own) => `<form id=f method=post action="${first === 'here' ? '' : C}${to(`${then === 'here' ? own : C}/next.html`, p)}&status=307"></form>${after(200, 'f.submit()')}`]))),
       'a form that posts to another site, rel=noreferrer': (C) => `<form id=f method=post rel=noreferrer action="${C}/next.html"></form>${after(200, 'f.requestSubmit()')}`,
+      ...Object.fromEntries(['', 'no-referrer', 'unsafe-url'].map((p) => [`an iframe sent elsewhere by its page, of "${p}"`, (C) => meta(p) + framed('', `f.location.href='${C}/next.html'`)])),
+      'an iframe of "no-referrer", sent elsewhere by its page': (C) => framed('referrerpolicy=no-referrer', `f.location.href='${C}/next.html'`),
+      'an iframe of "no-referrer", its src written again': (C) => framed('referrerpolicy=no-referrer', `i.src='${C}/next.html'`),
+      'an iframe, its src written again, of a page that says less': (C) => meta('no-referrer') + framed('', `i.src='${C}/next.html'`),
+      'a link aimed at an iframe, that says more than its page': (C) => meta('no-referrer') + framed('', `go.href='${C}/next.html';go.target='f';go.referrerPolicy='unsafe-url';go.click()`),
+      'a link aimed at an iframe that says none': (C) => framed('referrerpolicy=no-referrer', `go.href='${C}/next.html';go.target='f';go.click()`),
+      'a link aimed at an iframe, rel=noreferrer': () => framed('', "go.href='/next.html';go.target='f';go.rel='noreferrer';go.click()"),
+      ...Object.fromEntries(Object.keys(ACTS).flatMap((act) => [['no-referrer', 'unsafe-url'], ['unsafe-url', 'no-referrer'], ['unsafe-url', '']].map(([page, say]) => [`an iframe's page of "${say}" in one of "${page}": ${act}`, () => `${meta(page)}<iframe src="${goer(act, say)}"></iframe>`]))),
+      "an iframe's page, whose answer says none: location": () => `<iframe src="${goer('location', '', 'no-referrer')}"></iframe>`,
+      "an iframe's page, whose answer says none: top": () => `<iframe src="${goer('top', '', 'no-referrer')}"></iframe>`,
+      "an iframe of the page's text, of a page of \"origin\": location": (C) => `${meta('origin')}<iframe srcdoc="${after(100, `location.href='${C}/next.html'`)}"></iframe>`,
+      "an iframe of the page's text, with a meta of its own: location": () => `${meta('origin')}<iframe srcdoc="${meta('no-referrer').replaceAll('"', '')}${after(100, "location.href='/next.html'")}"></iframe>`,
       'a form, rel=noreferrer': () => `<form id=f rel=noreferrer action="/next.html"></form>${after(200, 'f.requestSubmit()')}`,
     }).map(([name, page]) => [name, (C, own) => ({ goes: true, page: page(C, own) })]),
   ),
@@ -161,7 +186,7 @@ async function serve(name) {
     const headers = { 'Access-Control-Allow-Origin': '*', ...(policy === null ? {} : { 'Referrer-Policy': policy }) };
     if (pathname === '/to') return res.writeHead(Number(searchParams.get('status') || 302), { ...headers, Location: searchParams.get('at') }).end();
     res.writeHead(200, { ...headers, 'Content-Type': TYPES[pathname.split('.').pop()] || 'text/plain' });
-    return res.end(body(pathname.slice(1), other));
+    return res.end(pathname === '/goer.html' ? `<!doctype html>${meta(searchParams.get('say'))}<body>${after(100, ACTS[searchParams.get('act')](other))}` : body(pathname.slice(1), other));
   };
   const [pages, others] = [http.createServer(answer), http.createServer(answer)];
   other = await listen(others, '127.0.0.1');

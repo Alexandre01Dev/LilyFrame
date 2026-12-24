@@ -100,9 +100,9 @@ impl View {
                 }
                 let line = if self.editing.is_some() { self.caret_place(n) } else { self.edit_caret_place() };
                 // (A selection has no caret drawn, but text typed replaces it: the input method is at its box then.)
-                let place = line.map(|(x, top, bottom)| Rect::new(x, top, 1.0, bottom - top)).or_else(|| {
+                let place = line.map(|(x, top, bottom)| Rect::new(x - self.across(n), top, 1.0, bottom - top)).or_else(|| {
                     let b = self.doc.box_of(n)?;
-                    Some(Rect::new(self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 - self.scroll_y, 1.0, (b.height as f32).min(24.0)))
+                    Some(Rect::new(self.bounds.x + b.x as f32 - self.across(n), self.bounds.y + b.y as f32 + self.shift(Some(n)), 1.0, (b.height as f32).min(24.0)))
                 });
                 (n, place.map(|p| (p, 0)))
             }

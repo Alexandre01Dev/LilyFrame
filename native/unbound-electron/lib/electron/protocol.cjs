@@ -1138,7 +1138,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
       if (answer.stream) answer.stream.on('error', () => {});
     } catch (e) {
       if (refused.signal.aborted) return fail();
-      return failNetwork(network.netError(e));
+      return failNetwork({ ...network.netError(e), ...(e && e.unboundCut ? { cut: true } : {}) });
     }
   }
   const statusCode = answer.file ? 200 : answer.status;
@@ -1195,6 +1195,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
     if (answer.stream) readOver(answer);
     return redirect(to.href, answer.status, done.responseHeaders, { method: toGet ? 'GET' : upper, body: toGet ? null : body, headers: nextHeaders, cors: under });
   }
+  if (mode === 'navigate') answer.posted = upper === 'POST';
   // (Another origin's private answer named as a script, a picture or a film: refused as Chromium's Opaque Response Blocking
   // refuses it, orb.cjs. A fetch's is opaque, below: Chromium's, refused, is an empty one too.)
   if (isWeb && crossOrigin && webSecurity && !browser && mode === 'no-cors' && destination !== 'empty' &&
@@ -1261,6 +1262,9 @@ function refusedIn(ancestors, url, answer) {
   return !!why;
 }
 
+/** The types a module may be of: JavaScript's (the MIME Sniffing standard's), JSON's, CSS's, WebAssembly's. */
+const MODULE_TYPE = /^(?:(?:application|text)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript|json|css)|application\/(?:wasm|json)|[^/]+\/[^/]+\+json)$/;
+
 /** The file `url` (of a custom scheme) is for a window (`context` as respond's), as its handler says: its path (a
  * spooled one for bytes, with the files of the context's `document`, a folder, or in the mirror every page shares), or
  * null. `told.keep`: whether what is made of it may be kept (`_keeps`), by what its own answer says of storing it. */
@@ -1279,9 +1283,18 @@ async function resolveToFile(url, context = null, told = {}) {
   // (What its window goes by for the scripts of the page: `readable`, theirs to read; `passing`, not to be stored.)
   if (context && context.picture) told.picture = { ...(answer.readable ? { readable: true } : {}), ...(answer.noStore ? { passing: true } : {}) };
   if (answer.file) return answer.file;
-  // (A picture is one whatever its status says: a server's 404 that is a picture is shown, and fires its `load`.)
+  const type = String(headerOf(answer.headers, 'content-type') || '').split(';')[0].trim().toLowerCase();
+  // (A picture is one whatever its status says: a server's 404 that is a picture is shown, and fires its `load` (Blink's
+  // ImageResource). Any other answer in error is no file.)
   const well = answer.status >= 200 && answer.status <= 299;
-  if (!well && !(context && context.picture && answer.bytes && answer.bytes.length)) return null;
+  const pictured = context && ((context.picture && answer.bytes && answer.bytes.length) || (type.startsWith('image/') && /^(image|other)$/.test(context.resourceType)));
+  if (!well && !pictured) return null;
+  // (A module of the web is one by its type alone, a page's error in its place none: "Expected a JavaScript-or-Wasm
+  // module script but the server responded with a MIME type of…".)
+  if (context && context.module && /^https?:/i.test(answer.url || url) && !MODULE_TYPE.test(type)) {
+    process.stderr.write(`unbound-electron: ${answer.url || url} is no module script: its type is "${type}"\n`);
+    return null;
+  }
   // (Its page gone meanwhile: written, it would stay.)
   const page = context && context.document;
   if (page && !kept.has(page)) return null;
@@ -1304,7 +1317,7 @@ async function resolveToFile(url, context = null, told = {}) {
  * written where a mirror of its own has its address. { file, folder (that mirror's, `options.folder` or a new one:
  * `dropDocument` once the page is gone; none for a file of the disk), url (the address it ended at), status, statusText,
  * referrer (what its last request said it came from: its `document.referrer`) }, or
- * { failed: { errno, code } } (Chromium's: `ERR_NAME_NOT_RESOLVED`, -105). An answer of any status is the page, as
+ * { failed: { errno, code, cut } } (Chromium's: `ERR_NAME_NOT_RESOLVED`, -105; `cut`: it had begun to come). An answer of any status is the page, as
  * Chromium shows a server's 404 page. `options`: { method, headers, body, referrer, onRedirect(url, status),
  * resourceType ('mainFrame', or 'subFrame' for an iframe's document, whose WebFrameMain is the context's `frame`),
  * cache ('validate' for a reload or a post, 'bypass' for reloadIgnoringCache), userActivation }. The context's
@@ -1348,7 +1361,7 @@ async function loadPage(url, context = {}, options = {}) {
   const file = spool(at, answer.bytes, { within: folder, nameless });
   if (file && nameless && options.resourceType !== 'subFrame') unnamed.set(file, null);
   if (!file) return { failed: network.failure('FAILED') };
-  return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {}, referrer };
+  return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {}, referrer, posted: !!answer.posted };
 }
 
 /** The page put where one of the web did not answer (Chromium's error page, which Electron leaves empty): nothing at the

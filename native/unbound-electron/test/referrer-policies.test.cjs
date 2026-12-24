@@ -148,8 +148,21 @@ test('a navigation is judged where every one of them goes through, whoever asks 
     out['posts, nobody asked'] = await go(at + '/end', { post, by: '' });
     for (const said of ['no-referrer', 'unsafe-url']) for (const where of ['here', 'there']) out['posts, sent on ' + where + ' "' + said + '"'] = await go(at + '/to/' + said + '/' + where, { post });
     out['posts, sent on from nobody'] = await go(at + '/to/unsafe-url/here', { post, meta: 'no-referrer' });
+    // (An iframe's page that sends the window elsewhere: by what that page says, or was answered with.)
+    wc._askers.set(7, { url: at + '/frame?whole', _referrerPolicy: 'same-origin' });
+    const sent = async (policy, more) => {
+      Object.assign(wc, { _url: page, _referrerPolicy: 'no-referrer', _pagePolicy: 'no-referrer' });
+      heard.length = 0;
+      win._pageNavigation({ url: there + '/end', by: 7, ...more }, () => {}, policy);
+      for (let i = 0; i < 200 && !heard.length; i++) await new Promise((ok) => setTimeout(ok, 10));
+      return heard.join(' > ');
+    };
+    out['an iframe sends the window'] = await sent('unsafe-url');
+    out['an iframe that says nothing sends the window'] = await sent(undefined);
+    out['an iframe of no origin sends the window'] = await sent('unsafe-url', { byOpaque: true });
     // (An app that prevents will-navigate and loads the address itself, as a browser does.)
-    wc.on('will-navigate', (e, url) => (e.preventDefault(), (went = go(url, { meta: 'origin' }))));
+    let from = page;
+    wc.on('will-navigate', (e, url) => (e.preventDefault(), (went = go(url, { meta: 'origin', by: from }))));
     let went;
     const link = (policy) => {
       Object.assign(wc, { _url: page, _pagePolicy: 'origin' });
@@ -158,6 +171,9 @@ test('a navigation is judged where every one of them goes through, whoever asks 
     };
     out['a link, taken by the app'] = await link('unsafe-url');
     out['a link that says nothing of it, taken by the app'] = await link('');
+    from = at + '/frame?whole';
+    win._pageNavigation({ url: there + '/end', by: 7 }, () => {}, 'unsafe-url');
+    out['an iframe sends the window, taken by the app'] = await went;
     out['after a link'] = await go(there + '/end', { meta: 'origin' });
     Object.assign(wc, { _referrerPolicy: 'same-origin', _pagePolicy: 'origin' });
     out['for another window'] = ['Unsafe-URL', '', 'nonsense', undefined, null].map((word) => wc._policyOf(word)).join(' ');
@@ -193,8 +209,12 @@ test('a navigation is judged where every one of them goes through, whoever asks 
     'posts, sent on here "unsafe-url"': '/page?whole, origin our origin > /page?whole, origin our origin',
     'posts, sent on there "unsafe-url"': '/page?whole, origin our origin > /page?whole, origin null',
     'posts, sent on from nobody': 'nobody, origin null > nobody, origin null',
+    'an iframe sends the window': '/frame?whole',
+    'an iframe that says nothing sends the window': 'nobody',
+    'an iframe of no origin sends the window': 'nobody',
     'a link, taken by the app': '/page?whole',
     'a link that says nothing of it, taken by the app': '/',
+    'an iframe sends the window, taken by the app': '/frame?whole',
     'after a link': '/',
     'for another window': 'unsafe-url origin origin origin origin',
     'for another window, its answer': 'same-origin',
