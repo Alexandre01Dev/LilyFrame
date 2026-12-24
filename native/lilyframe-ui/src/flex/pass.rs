@@ -889,9 +889,10 @@ pub(crate) struct Workspace {
     /// what the single column's static block position moves by, the column's width (`multicol::OwnStatic`).
     static_columns: Vec<(usize, [f64; 3])>,
     /// The absolute boxes in a multi-column container's runs whose containing block is an inline box, from its
-    /// `place_pieces` to its `share_absolutes`: each one's placed record, sorted, and where its parent's border box is
-    /// from the border box of the box among the columns' that holds it (`multicol::Pass::detach_run_absolutes`).
-    run_absolute_origins: Vec<(u32, (f64, f64))>,
+    /// `place_pieces` to its `share_absolutes`: each one's placed record, sorted, where its parent's border box is from
+    /// the border box of the box among the columns' that holds it, and whether that parent is an inline box (else the
+    /// block of lines it is in: `multicol::Pass::detach_run_absolutes`).
+    run_absolute_origins: Vec<(u32, (f64, f64), bool)>,
     /// The multi-column containers nested in another's columns that go on in them in rows, while the outer one is laid
     /// out (`multicol::Band`); their places by the nested container's node and by the outer one's, sorted, so that a
     /// lookup is no walk over all of them (`Workspace::index_bands`).

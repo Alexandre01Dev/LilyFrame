@@ -3239,8 +3239,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if inset.top.is_auto() && inset.bottom.is_auto() || laid.flags & ESCAPING != 0 || self.placing_anchoring(laid.node).is_some() {
             return Ok(None);
         }
-        // (One of a run, whose containing block is an inline box, not a box among the columns': `run_absolutes`.)
-        if boxes.get(laid_box.parent as usize).is_some_and(|holder| self.holds_run_absolutes(holder)) {
+        // (One whose containing block is an inline box, not a box among the columns': `run_absolutes`.)
+        if self.run_absolute_in_inline(record) {
             return Ok(None);
         }
         // Its containing block.
@@ -4881,6 +4881,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut loose = matches!(style.display, Display::Table | Display::TableRow);
         // (Inline absolute boxes an ancestor lays out, `inline_placeholder`: on the lines, which they move with.)
         let mut on_lines = 0usize;
+        // (The absolute boxes it lays out, broken on their own: `holds_absolutes`.)
+        let mut own_absolutes = 0usize;
         // Floats beside another box in their band (`float_stands_alone`), and its children that are no floats.
         let (mut beside, mut others) = (0usize, 0usize);
         for &index in &self.ws.record_children[children.clone()] {
@@ -4898,6 +4900,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             if holds_absolutes && self.laid_absolute(child) {
+                own_absolutes += 1;
                 continue;
             }
             // A float in a block, alone in its band: a piece as a block child (`float_stands_alone`).
@@ -4939,11 +4942,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // (Lines with a hidden child among them: kept whole, as before.)
             _ if hidden > 0 => Fragmentation::Whole,
             _ if empty => Fragmentation::Whole,
-            // (Lines and absolute boxes it lays out among them: kept whole, as before they were broken on their own.)
-            _ if holds_absolutes => Fragmentation::Whole,
-            all if all + placeholders + on_lines == children.len() => {
-                self.lines_of(record).map_or(Fragmentation::Whole, Fragmentation::Lines)
-            }
+            // (Its absolute boxes among its lines too, broken on their own from where they put them: `run_absolutes`.)
+            // Its run of no line (white space, empty inline boxes, absolute boxes: no set kept, `Pass::keep_lines`):
+            // split, its height past them cut as an empty block's (WPT css-break `out-of-flow-in-multicolumn-051`: a
+            // block 200 high of a relative span of only an absolute box, in two columns 100 high).
+            all if all + placeholders + on_lines + own_absolutes == children.len() => self.lines_of(record).map_or_else(
+                || if self.line_set_of(record).is_none() { Fragmentation::Split } else { Fragmentation::Whole },
+                Fragmentation::Lines,
+            ),
             _ if on_lines > 0 => Fragmentation::Whole,
             _ => Fragmentation::Split,
         }
@@ -5517,14 +5523,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.own_style(record.node).display == Display::None
     }
 
+    /// The line boxes kept of a block's run that is all it holds (`Pass::keep_lines`), by its record: their set's
+    /// index, none when its run took no line.
+    fn line_set_of(&self, record: &BoxRecord) -> Option<u32> {
+        let at = self.ws.line_sets.partition_point(|set| set.children < record.children);
+        self.ws.line_sets.get(at).filter(|set| set.children == record.children && set.count >= 1).map(|_| at as u32)
+    }
+
     /// The line boxes a block whose content is one run kept inside columns (`keep_lines`; at least two, or one in a
     /// block taller than it, whose own height Blink breaks: WPT css-multicol `multicol-span-all-children-height-001`; or one
     /// that the columns trim),
     /// when its run holds only text, inline boxes and boxes that move with their lines (`moves_with_line`: atomic
     /// inlines, absolute boxes; a float would stay where the single column put it).
     fn lines_of(&self, record: &BoxRecord) -> Option<u32> {
-        let at = self.ws.line_sets.partition_point(|set| set.children < record.children);
-        let set = self.ws.line_sets.get(at).copied().filter(|set| set.children == record.children && set.count >= 1)?;
+        let at = self.line_set_of(record)?;
+        let set = self.ws.line_sets[at as usize];
         if set.count == 1
             && (!self.trims_columns || self.floating(record.node))
             && let Some(&[top, height, _]) = self.ws.line_boxes.get(set.start as usize)
@@ -5561,7 +5574,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             stack.try_reserve(range.len()).ok()?;
             stack.extend_from_slice(&self.ws.record_children[range]);
         }
-        Some(at as u32)
+        Some(at)
     }
 
     /// The breaks to avoid a box kept whole carries from its first and last in-flow descendants, as their container
@@ -6333,6 +6346,38 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         for record in records {
             boxes.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
             let laid = self.ws.records[record as usize];
+            // An absolute box the run's block lays out: no piece, broken on its own, as its others (`collect_pieces`).
+            if parent != NONE
+                && self.laid_absolute(&laid)
+                && let Some(list) = absolutes.as_deref_mut()
+            {
+                list.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                list.push((boxes.len() as u32, record));
+                boxes.push(ColumnBox {
+                    record,
+                    parent,
+                    x: origin.0 + laid.x,
+                    y: origin.1 + laid.y,
+                    first: items.len() as u32,
+                    last: items.len() as u32,
+                    end: boxes.len() as u32 + 1,
+                    split: false,
+                    after: 0,
+                    lines: NONE,
+                    width: laid.width,
+                    height: laid.height,
+                    spanner: false,
+                    span_top: 0.0,
+                    span_shift: (0.0, 0.0),
+                    inline: false,
+                    holds_runs: false,
+                    order: NONE,
+                    repeated: [NONE; 2],
+                    band: NONE,
+                    row: NONE,
+                });
+                continue;
+            }
             let (from, to) = if laid.height <= 0.0 {
                 (previous, previous)
             } else {
@@ -6378,10 +6423,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Pushes the absolute boxes that the inline boxes of a run laid out, their containing block (no [`PENDING`] box),
-    /// as boxes without pieces below the box `at` that holds them (an inline box of the run, or a block of its lines),
-    /// from where the single column put them, for `Pass::share_absolutes` to break on their own: Blink lays out the
-    /// absolute boxes of a fragmentation context in its fragmentainers whatever their containing block, an inline box
-    /// as a block (CSS Fragmentation 3 §2; WPT css-break `out-of-flow-in-multicolumn-056`: one 200 high, 200 above a
+    /// and those of the box `at` that holds them (`holds_run_absolutes`: an inline box of the run, a block of its lines,
+    /// a block kept whole), as boxes without pieces below it, from where the single column put them, for
+    /// `Pass::share_absolutes` to break on their own: Blink lays out the absolute boxes of a fragmentation context in
+    /// its fragmentainers whatever their containing block, an inline box as a block (CSS Fragmentation 3 §2; WPT css-break `out-of-flow-in-multicolumn-056`: one 200 high, 200 above a
     /// relative span after a block 200 high, in columns 100 high, is in the first two, not after the span). By inline
     /// box from the outermost, in their order, as `detach_run_absolutes` finds them again; each record once. `first`:
     /// where the pieces after them start.
@@ -6399,7 +6444,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 break;
             }
             let laid = self.ws.records[record as usize];
-            let holds = inline(&laid);
+            // (The holder's own too, a block's: a block of lines lays out absolute boxes among them.)
+            let holds = next == 1 || inline(&laid);
             for &child in &self.ws.record_children[laid.children as usize..(laid.children + laid.child_count) as usize] {
                 let own = self.ws.records[child as usize];
                 if holds && self.laid_absolute(&own) {
@@ -6441,13 +6487,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// The placed records of the absolute boxes `run_absolutes` gave below the box `at`, once it is placed: found again
     /// in its records, in that order, and copied with the inline boxes around them (a list of children of their own,
-    /// whose painter tables they share), unless the copies `place_lines` made are there; and where each one's parent's
-    /// border box is from `at`'s (`Workspace::run_absolute_origins`), for `share_absolute`.
+    /// whose painter tables they share), unless `at` is a block (the copies `place_lines` made are there, or it is kept
+    /// whole); and where each one's parent's border box is from `at`'s (`Workspace::run_absolute_origins`), for
+    /// `share_absolute`.
     fn detach_run_absolutes(&mut self, boxes: &mut [ColumnBox], at: usize) -> Result<(), PassError> {
         let end = (boxes[at].end as usize).min(boxes.len());
-        // (Below a block of lines `place_lines` placed again, every list on the way is a copy's.)
-        let copied = boxes[at].lines != NONE;
         let inline = |pass: &Self, record: &BoxRecord| matches!(pass.inline_kind(record.node), super::inline_run::InlineKind::Box);
+        // (Below a block of lines `place_lines` placed again, every list on the way is a copy's; below a block kept
+        // whole, the single column's, found in place as below a multi-column container kept whole: `collect_pieces`.)
+        let in_place = !inline(self, &self.ws.records[boxes[at].record as usize]);
         let mut queue: Vec<(u32, f64, f64)> = Vec::new();
         queue.try_reserve(1).map_err(|_| allocation_failed())?;
         queue.push((boxes[at].record, 0.0, 0.0));
@@ -6458,7 +6506,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 break;
             }
             let laid = self.ws.records[record as usize];
-            let holds = inline(self, &laid);
+            let in_inline = inline(self, &laid);
+            let holds = in_inline || next == 1;
             let (from, count) = (laid.children as usize, laid.child_count as usize);
             let start = self.ws.record_children.len();
             if start + count >= NONE as usize {
@@ -6469,21 +6518,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let own = self.ws.records[child as usize];
                 let target = holds && self.laid_absolute(&own) && found < end;
                 let nested = !target && own.child_count > 0 && inline(self, &own);
-                let placed = if (target || nested) && !copied { self.push_record(own)? } else { child };
+                let placed = if (target || nested) && !in_place { self.push_record(own)? } else { child };
                 if target {
                     boxes[found].record = placed;
                     found += 1;
-                    push(&mut self.ws.run_absolute_origins, (placed, (dx, dy)))?;
+                    push(&mut self.ws.run_absolute_origins, (placed, (dx, dy), in_inline))?;
                 } else if nested {
                     push(&mut queue, (placed, dx + own.x, dy + own.y))?;
                 }
-                if !copied {
+                if !in_place {
                     push(&mut self.ws.record_children, placed)?;
                 }
             }
-            if !copied {
+            if !in_place {
                 self.ws.records[record as usize].children = start as u32;
-                if holds {
+                if in_inline {
                     self.ws.share_inline_block(from as u32, start as u32)?;
                 }
             }
@@ -6491,19 +6540,28 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(())
     }
 
-    /// Whether the absolute boxes below a box among the columns' are those of its run (`run_absolutes`): a block of lines'
-    /// or an inline box's.
+    /// Whether the absolute boxes below a box among the columns' are those of its run (`run_absolutes`): a block of lines',
+    /// an inline box's, a block's kept whole that the columns could split (not a multi-column container's: its own).
     fn holds_run_absolutes(&self, laid_box: &ColumnBox) -> bool {
+        let node = self.ws.records[laid_box.record as usize].node;
         laid_box.lines != NONE
             || !laid_box.split
-                && matches!(self.inline_kind(self.ws.records[laid_box.record as usize].node), super::inline_run::InlineKind::Box)
+                && (matches!(self.inline_kind(node), super::inline_run::InlineKind::Box)
+                    || self.multicol_of(node).is_none() && self.splits_by_style(node, self.own_style(node), false, false))
     }
 
     /// Where the parent of an absolute box of a run (its placed record `record`) has its border box from the box among
     /// the columns' that holds it (`detach_run_absolutes`); nothing for any other.
     fn run_absolute_origin(&self, record: u32) -> (f64, f64) {
         let origins = &self.ws.run_absolute_origins;
-        origins.binary_search_by_key(&record, |&(own, _)| own).map_or((0.0, 0.0), |found| origins[found].1)
+        origins.binary_search_by_key(&record, |&(own, _, _)| own).map_or((0.0, 0.0), |found| origins[found].1)
+    }
+
+    /// Whether an absolute box of a run (its placed record `record`) has an inline box for its containing block
+    /// (`detach_run_absolutes`).
+    fn run_absolute_in_inline(&self, record: u32) -> bool {
+        let origins = &self.ws.run_absolute_origins;
+        origins.binary_search_by_key(&record, |&(own, _, _)| own).is_ok_and(|found| origins[found].2)
     }
 
     /// The boxes below a container's in-flow child `top` (a placed record) that the columns place, in document order
@@ -7018,10 +7076,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 boxes[index].end = boxes.len() as u32;
             }
-            // An inline box kept whole (one of no line): the absolute boxes it and the inline boxes in it laid out.
+            // A box kept whole that the columns could split (an inline box of no line, a block of one line or none): the
+            // absolute boxes it and the inline boxes in it laid out (WPT css-break `out-of-flow-in-multicolumn-060`: a
+            // relative block of only an absolute box among white space).
             if fragmentation == Fragmentation::Whole
                 && laid.child_count > 0
-                && matches!(pass.inline_kind(laid.node), super::inline_run::InlineKind::Box)
+                && pass.holds_run_absolutes(&boxes[index])
                 && let Some(list) = absolutes.as_deref_mut()
             {
                 pass.run_absolutes(index, boxes, items.len(), list)?;
@@ -8190,7 +8250,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.detach_run_absolutes(boxes, index)?;
             }
         }
-        self.ws.run_absolute_origins[origins..].sort_unstable_by_key(|&(record, _)| record);
+        self.ws.run_absolute_origins[origins..].sort_unstable_by_key(|&(record, _, _)| record);
         Ok(own)
     }
 
