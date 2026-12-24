@@ -15,6 +15,7 @@
 //! drawn from the page's markup), and an element added later by a script starts its animations with the page's.
 
 use crate::json::Json;
+use lilyframe_compiler::compiler::svg_values;
 use lilyframe_compiler::motion::{Animation, Direction, Easing, Fill};
 
 const ATTRIBUTE: &str = " data-lily-motion=\"";
@@ -54,6 +55,29 @@ pub fn at(markup: &str, time: f64) -> (String, bool) {
     }
     out.push_str(rest);
     (out, running)
+}
+
+/// Moments of a moving markup that show how far its animations take it: enough of them over the longest cycle, and its
+/// first ones. What it draws past its box is measured there (`Images::svg_overflow`).
+pub fn moments(markup: &str) -> Vec<f64> {
+    const STEPS: usize = 48;
+    let mut longest = 0.0f64;
+    let mut rest = markup;
+    while let Some(start) = rest.find(ATTRIBUTE) {
+        rest = &rest[start + ATTRIBUTE.len()..];
+        let Some(end) = rest.find('"') else { break };
+        let json = crate::json::parse(&html_decode(&rest[..end]));
+        for timing in json.iter().flat_map(|j| j.array()).filter_map(timing) {
+            // (Two cycles where they go back and forth.)
+            let cycles = if matches!(timing.direction, Direction::Alternate | Direction::AlternateReverse) { 2.0 } else { 1.0 };
+            longest = longest.max(timing.delay.max(0.0) + timing.duration * timing.iterations.min(cycles));
+        }
+        rest = &rest[end..];
+    }
+    if !(longest > 0.0 && longest.is_finite()) {
+        return vec![0.0];
+    }
+    (0..=STEPS).map(|i| longest * i as f64 / STEPS as f64).collect()
 }
 
 /// The values of one element's animations at `time`, in the order its style takes them (a later one wins), and
@@ -163,6 +187,9 @@ fn between(property: &str, keys: &[(f64, String, String)], progress: f64, before
 /// A value between two of a property's (`p` from 0 to 1, eased).
 pub fn interpolate(property: &str, from: &str, to: &str, p: f64) -> String {
     let discrete = || if p < 0.5 { from.to_string() } else { to.to_string() };
+    if svg_values::OWN_PROPERTIES.contains(&property) {
+        return svg_values::between(property, from, to, p).unwrap_or_else(discrete);
+    }
     match property {
         "fill" | "stroke" | "stop-color" => {
             let (Some(a), Some(b)) = (color(from), color(to)) else { return discrete() };
@@ -322,6 +349,19 @@ mod tests {
         assert_eq!(at(TONGUE, 6000.0).0, at(TONGUE, 1000.0).0);
         // Half way from 62 % to 66 % (3.2 s), eased in and out: 13, the opacity a half.
         assert_eq!(style_of(&at(TONGUE, 3200.0).0), "stroke-dasharray:26;stroke-dashoffset:26;stroke-dashoffset:13;opacity:0.5");
+    }
+
+    /// A part turned by an animation is, at each moment, where its keyframes and its origin put it.
+    #[test]
+    fn a_part_is_moved_by_its_animation() {
+        let turning = "<svg><g style=\"transform-origin:50% 50%\" data-lily-motion=\"[{&quot;d&quot;:1000,&quot;l&quot;:0,&quot;n&quot;:-1,&quot;r&quot;:0,\
+            &quot;f&quot;:0,&quot;p&quot;:0,&quot;e&quot;:&quot;linear&quot;,&quot;k&quot;:[[1,&quot;linear&quot;,[[&quot;transform&quot;,&quot;rotate(360deg)&quot;]]]],\
+            &quot;b&quot;:[[&quot;transform&quot;,&quot;none&quot;]]}]\"/></svg>";
+        assert_eq!(style_of(&at(turning, 250.0).0), "transform-origin:50% 50%;transform:rotate(90deg)");
+        assert_eq!(style_of(&at(turning, 1500.0).0), "transform-origin:50% 50%;transform:rotate(180deg)");
+        let moments = moments(turning);
+        assert_eq!((moments.len(), moments[0], moments[48]), (49, 0.0, 1000.0));
+        assert_eq!(super::moments("<svg/>"), [0.0]);
     }
 
     #[test]

@@ -146,6 +146,9 @@ struct Place {
     /// The context a hoisted fixed box is painted from (`hoist_host_of`); `NONE` for the root.
     hoist_host: u32,
     seen: u32,
+    /// How many transformations it pushes in the commands planned: more than one for a box the columns cut, drawn part
+    /// after part (`parts`).
+    turns: u32,
     pos: bool,
     real: bool,
     hoisted: bool,
@@ -161,6 +164,7 @@ const NO_PLACE: Place = Place {
     real_parent: NONE,
     hoist_host: NONE,
     seen: 0,
+    turns: 0,
     pos: false,
     real: false,
     hoisted: false,
@@ -316,15 +320,29 @@ pub fn plan_into(
         return;
     }
     let mut tables = Tables::take(node_count);
+    spans(page, owners, kinds, (0, owners.len() - 1), None, &mut tables);
+    let root = page.root();
+    if let Some(Span { first, last, .. }) = tables.span(root) {
+        place_nodes(page, core_transformed, &mut tables);
+        steps.reserve(owners.len().saturating_add(16).saturating_sub(steps.len()));
+        context(page, root, first, last, owners, kinds, &mut tables, steps);
+    }
+    tables.give_back();
+}
+
+/// The runs of the commands from `first` to `last`, of the boxes they are of and all those around them (`within`: up to that
+/// box, of those in it alone, all of them known already).
+fn spans(page: &Page, owners: &[Option<usize>], kinds: &[u32], (first, last): (usize, usize), within: Option<usize>, tables: &mut Tables) {
     // Coalesce consecutive commands of the same owner to avoid walking the same ancestor chain repeatedly.
-    let mut idx = 0;
-    while idx < owners.len() {
+    let mut idx = first;
+    while idx <= last {
         let owner = owners[idx];
         let mut end = idx + 1;
-        while end < owners.len() && owners[end] == owner {
+        while end <= last && owners[end] == owner {
             end += 1;
         }
-        if let Some(start_node) = owner {
+        if let Some(start_node) = owner.filter(|&o| within.is_none_or(|within| tables.inside(o, within))) {
+            tables.places[start_node].turns += kinds[idx..end].iter().filter(|&&kind| kind == core::PAINT_PUSH_TRANSFORM).count() as u32;
             let last_idx = end - 1;
             let count = end - idx;
             let mut at = Some(start_node);
@@ -337,21 +355,76 @@ pub fn plan_into(
                     }
                     slot @ None => {
                         *slot = Some(Span { first: idx, last: last_idx, own: count });
-                        tables.touched.push(n);
+                        if within.is_none() {
+                            tables.touched.push(n);
+                        }
                     }
                 }
-                at = page.nodes[n].parent;
+                at = page.nodes[n].parent.filter(|_| within != Some(n));
             }
         }
         idx = end;
     }
-    let root = page.root();
-    if let Some(Span { first, last, .. }) = tables.span(root) {
-        place_nodes(page, core_transformed, &mut tables);
-        steps.reserve(owners.len().saturating_add(16).saturating_sub(steps.len()));
-        context(page, root, first, last, owners, kinds, &mut tables, steps);
+}
+
+/// The runs of a transformed box's parts, from each push of its transformation to its pop: more than one for a box the
+/// columns cut, which the core draws whole for each of its fragments, through the transformation about that one. All its own
+/// commands are in them; none are given otherwise.
+fn parts(ctx: usize, (first, last): (usize, usize), owners: &[Option<usize>], kinds: &[u32], tables: &Tables) -> Vec<(usize, usize)> {
+    let mut parts = Vec::new();
+    if tables.places[ctx].turns < 2 {
+        return parts;
     }
-    tables.give_back();
+    let mut from = None;
+    for at in (first..=last).filter(|&at| owners[at] == Some(ctx)) {
+        match (kinds[at], from) {
+            (core::PAINT_PUSH_TRANSFORM, None) => from = Some(at),
+            (core::PAINT_POP_TRANSFORM, Some(push)) => {
+                parts.push((push, at));
+                from = None;
+            }
+            (core::PAINT_PUSH_TRANSFORM, Some(_)) | (_, None) => return Vec::new(),
+            _ => {}
+        }
+    }
+    if from.is_some() { Vec::new() } else { parts }
+}
+
+/// A box drawn part after part: each planned by itself, its layers with it, between its push and its pop.
+#[allow(clippy::too_many_arguments)]
+fn context_in_parts(
+    page: &Page,
+    ctx: usize,
+    parts: &[(usize, usize)],
+    owners: &[Option<usize>],
+    kinds: &[u32],
+    tables: &mut Tables,
+    steps: &mut Vec<Step>,
+) {
+    let Some(whole) = tables.places[ctx].span else { return };
+    let mut before = (whole.first, whole.last);
+    for &part in parts {
+        forget(page, owners, before, ctx, tables);
+        spans(page, owners, kinds, part, Some(ctx), tables);
+        context(page, ctx, part.0, part.1, owners, kinds, tables, steps);
+        before = part;
+    }
+    tables.places[ctx].span = Some(whole);
+}
+
+/// Takes back the runs that the commands from `first` to `last` gave to `ctx` and to what is in it (`spans`).
+fn forget(page: &Page, owners: &[Option<usize>], (first, last): (usize, usize), ctx: usize, tables: &mut Tables) {
+    for &owner in owners[first..=last].iter().flatten() {
+        if !tables.inside(owner, ctx) {
+            continue;
+        }
+        let mut at = Some(owner);
+        // (Those around one with none have none either.)
+        while let Some(n) = at.filter(|&n| tables.places[n].span.is_some()) {
+            (tables.places[n].span, tables.places[n].turns) = (None, 0);
+            at = page.nodes[n].parent.filter(|_| n != ctx);
+        }
+    }
 }
 
 /// The places of the nodes that have a run, among the contexts they are in: an iterative walk of the tree (`tin`, `tout`)
@@ -415,6 +488,10 @@ fn context(
     tables: &mut Tables,
     steps: &mut Vec<Step>,
 ) {
+    let parts = parts(ctx, (first, last), owners, kinds, tables);
+    if parts.len() > 1 {
+        return context_in_parts(page, ctx, &parts, owners, kinds, tables, steps);
+    }
     tables.stamp = tables.stamp.wrapping_add(1);
     if tables.stamp == 0 {
         for &n in &tables.touched {

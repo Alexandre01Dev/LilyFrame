@@ -203,3 +203,24 @@ fn a_keyframe_without_a_property_does_not_stop_it() {
         ("animation:h 4s -2s linear paused,in1 4s -1s linear paused", &[("width", 80.0), ("opacity", 0.05)]),
     ]);
 }
+
+/// The boxes of ::before and ::after at the first frame of their animations: each as wide, and turned as far, as an
+/// element's is.
+#[test]
+fn a_generated_box_moves() {
+    let style = "@keyframes turn{to{transform:rotate(180deg)}}p{position:relative;height:20px;margin:0}\
+        p::before,p::after{content:'';position:absolute;height:5px;width:10px}\
+        #x::before{animation:a 4s -1s linear paused}#x::after{animation:a 4s -3s linear paused,turn 4s -1s linear paused}\
+        #y{--at:-2s}#y::after{animation:turn 4s linear infinite;animation-delay:var(--at)!important;animation-play-state:paused!important}";
+    let view = open("generated", &format!("<style>{style}</style><p id=x></p><p id=y></p>"));
+    let mut found = Vec::new();
+    for (of, which) in [("x", "::before"), ("x", "::after"), ("y", "::after")] {
+        let element = named(&view, of);
+        let node = view.page.nodes[element].children.iter().copied().find(|&n| view.page.nodes[n].name.as_deref() == Some(which)).unwrap();
+        let transform = view.page.nodes[node].style.transform();
+        let angle = transform[1].atan2(transform[0]).to_degrees().rem_euclid(360.0).round();
+        let lilyframe_host::style::Length::Points(width) = view.page.nodes[node].style.width() else { panic!("no width on {of}{which}") };
+        found.push((width.round(), angle));
+    }
+    assert_eq!(found, [(25.0, 0.0), (75.0, 45.0), (10.0, 90.0)]);
+}

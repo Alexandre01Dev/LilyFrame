@@ -123,9 +123,8 @@ pub(crate) trait LayoutSource {
     fn multicol(&self, _node: u32) -> Option<&crate::flex::Multicol> {
         None
     }
-    /// Whether a box paints something the columns would have to paint in each of its fragments, which the display
-    /// list cannot yet (a transformation other than a translation): they keep it whole (document ABI 44, steps 2a and 2c;
-    /// `FlexTree::set_unbreakable`). A background and a border are drawn in each fragment (`Workspace::box_fragments`).
+    /// Whether a box is drawn once, on a plane seen in depth: the columns keep it whole (document ABI 44, steps 2a and 2c;
+    /// `FlexTree::set_unbreakable`). Any other is drawn in each of its fragments (`Workspace::box_fragments`).
     fn unbreakable(&self, _node: u32) -> bool {
         false
     }
@@ -971,6 +970,9 @@ pub(crate) struct Workspace {
     /// their order), and where those of each of their items start and end.
     grid_rows: Vec<multicol::GridRows>,
     row_areas: Vec<multicol::RowArea>,
+    /// The areas of the absolute boxes that grids laid out inside columns contain, by their nodes, as their lines name them:
+    /// where each starts down and across the grid's border box, and where it ends (`Pass::absolute_in_broken`).
+    contained_areas: std::collections::HashMap<u32, [[f64; 2]; 2]>,
     /// The placed cells inside columns whose content is lower than their top for their alignment, in order, each with its
     /// record with that content at its top (`Pass::at_top`).
     top_cells: Vec<(u32, u32)>,
@@ -1098,6 +1100,7 @@ impl Workspace {
         self.pending_runs.clear();
         self.grid_rows.clear();
         self.row_areas.clear();
+        self.contained_areas.clear();
         self.top_cells.clear();
         self.column_lines.clear();
         self.column_shifts.clear();
@@ -1178,6 +1181,7 @@ impl Workspace {
         self.statics = Vec::new();
         self.static_xs = Vec::new();
         self.static_columns = Vec::new();
+        self.contained_areas = Default::default();
         self.run_absolute_origins = Vec::new();
         self.bands = Vec::new();
         self.band_nodes = Vec::new();
@@ -3807,8 +3811,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // The room before its content: `both-edges`, as much as after it; and in a vertical writing mode, the bars being at
         // the box's right and bottom whatever it is, that of one at the start of its lines or of its blocks (Edge 159,
-        // probed: an `overflow: scroll` `vertical-rl` box's first line is left of its bar).
-        let start = |reversed: bool, gutter: f64| self.frame.is_vertical() && reversed && gutter > 0.0;
+        // probed: an `overflow: scroll` `vertical-rl` box's first line is left of its bar), as a window's is.
+        let at_end = self.frame.is_vertical() || style.scrollbar_gutter.on_right;
+        let start = |reversed: bool, gutter: f64| at_end && reversed && gutter > 0.0;
         let across = if kept > scrollbar || start(self.frame.inline_reversed(), gutters.0) { scrollbar } else { 0.0 };
         let down = if start(self.frame.block_reversed(), gutters.1) { scrollbar } else { 0.0 };
         let record = if (across, down) == (0.0, 0.0) { record } else { self.shifted_whole(record, across, down)? };
@@ -10163,6 +10168,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let cb = match grid {
                     Some(grid) if !fixed => {
                         let area = self.absolute_area(&grid, child_record.node);
+                        self.keep_contained_area(child_record.node, area, (cb.left, cb.top));
                         ContainingBlock {
                             width: area[0].1,
                             height: area[1].1,

@@ -13,6 +13,7 @@ use crate::test_alloc::allocations;
 use crate::text::{Font, FontMetrics, TextStyle};
 
 mod nesting;
+mod turned_parts;
 mod wrapped_boxes;
 
 /// The text tests' font: 16 px, letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2 (lines of 18).
@@ -6659,7 +6660,7 @@ fn overflow_patches_carry_the_scrollbar_width() {
     // And the room `scrollbar-gutter` keeps, given then taken back.
     scrolling.layout.overflow = Overflow::Auto;
     for (both_edges, width) in [(true, 70.0), (false, 85.0)] {
-        scrolling.layout.scrollbar_gutter = crate::flex::ScrollbarGutter { stable: true, both_edges };
+        scrolling.layout.scrollbar_gutter = crate::flex::ScrollbarGutter { stable: true, both_edges, on_right: false };
         apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
         assert_eq!(rects_of(&document, &ids[1..])[0].2, width);
     }
@@ -18464,13 +18465,12 @@ fn an_outline_leaves_the_columns_a_block_is_split_in_as_they_are() {
     }
 }
 
-/// The columns split a translated box as any other (a translation moves each fragment as it moves the whole box; WPT
-/// css-break `transform-000`, Chromium 152) and keep whole a scaled one (drawn once), laying out again when it goes from
-/// one to the other: the block of the outline test above, translated by (10, 5), is split (the container 40 high), its
-/// background drawn in its three fragments, each moved by the translation, and the box read moved (`drawn_box`); scaled
-/// by 2 from its corner, it is whole (90 high), drawn once at twice its size.
+/// The columns split a transformed box as any other (WPT css-break `transform-000` to `-009`, Chromium 152), its background
+/// drawn in its three fragments: the block of the outline test above, translated by (10, 5), each moved; scaled by 2 from
+/// its corner, each at twice its size from its own corner. The box read holds what is drawn (`drawn_box`), and a press is on
+/// it where a fragment is drawn.
 #[test]
-fn a_translated_block_is_split_by_columns_and_a_scaled_one_stays_whole() {
+fn a_transformed_block_is_split_by_columns_and_drawn_about_each_part() {
     use crate::flex::Multicol;
     use crate::retained::Transform;
     let (mut document, _) = document();
@@ -18496,11 +18496,13 @@ fn a_translated_block_is_split_by_columns_and_a_scaled_one_stays_whole() {
     let ids = apply(&mut document, &operations, "");
     let scaled = Transform { a: 2.0, d: 2.0, ..Transform::IDENTITY };
     let moved = [(10.0, 5.0, 92.0, 40.0), (114.0, 5.0, 92.0, 40.0), (218.0, 5.0, 92.0, 10.0)];
-    for (transform, height, fills) in [(translated, 40.0, &moved[..]), (scaled, 90.0, &[(0.0, 0.0, 184.0, 180.0)][..]), (translated, 40.0, &moved[..])] {
+    let larger = [(0.0, 0.0, 184.0, 80.0), (104.0, 0.0, 184.0, 80.0), (208.0, 0.0, 184.0, 20.0)];
+    let around = [(10.0, 5.0, 300.0, 40.0), (0.0, 0.0, 392.0, 80.0)];
+    for (transform, fills, around) in [(translated, moved, around[0]), (scaled, larger, around[1]), (translated, moved, around[0])] {
         // (The transformation goes with the position: `fields::POSITION`.)
         apply(&mut document, &[patch(ids[2], fields::POSITION, Style { transform: Some(transform), ..outer.clone() })], "");
         let rects = rects_of(&document, &ids);
-        assert_eq!(rects[1].3, height, "{transform:?}");
+        assert_eq!(rects[1].3, 40.0, "{transform:?}");
         let painted: Vec<(f64, f64, f64, f64)> = document
             .display_list()
             .commands
@@ -18511,10 +18513,10 @@ fn a_translated_block_is_split_by_columns_and_a_scaled_one_stays_whole() {
             })
             .collect();
         assert_eq!(painted, fills, "{transform:?}");
-        if transform == translated {
-            let drawn = document.node_boxes(ids[2]).unwrap().drawn_box;
-            assert_eq!((drawn.x, drawn.y, drawn.width, drawn.height), (10.0, 5.0, 300.0, 40.0));
-        }
+        let drawn = document.node_boxes(ids[2]).unwrap().drawn_box;
+        assert_eq!((drawn.x, drawn.y, drawn.width, drawn.height), around, "{transform:?}");
+        // Under the third fragment, in the second's twice as large (over it) or in none.
+        assert_eq!(document.hit_test(230.0, 60.0).is_some_and(|hit| ids[2..6].contains(&hit)), transform == scaled, "{transform:?}");
     }
 }
 
@@ -20041,6 +20043,35 @@ fn spanners_split_the_columns_into_rows_as_edge_does() {
         let rects = rects_of(&document, &ids);
         assert_eq!(rects[1].3, height, "{children:?}");
         assert_eq!(rects[2..], expected[..], "{children:?}");
+    }
+}
+
+/// A box with a transformation, a translation too, holds the spanners in it, which are then blocks of its columns; it lets them out
+/// again without one (Chromium 152: a block 100 high in two columns is 50 high in them, as a spanner 100).
+#[test]
+fn a_transformed_box_lets_no_spanner_out() {
+    use crate::flex::{Multicol, multicol_flags};
+    use crate::retained::Transform;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(110.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(10.0);
+    container.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let mut plain = static_block(0.0, 0.0);
+    (plain.layout.width, plain.layout.height) = (Length::Auto, Length::Auto);
+    let mut spanner = static_block(0.0, 100.0);
+    spanner.layout.width = Length::Auto;
+    spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), container), insert(Some(1), plain.clone()), insert(Some(2), spanner)], "");
+    let found = |document: &UiDocument| (rects_of(document, &ids[1..2])[0].3, rects_of(document, &ids[3..])[0]);
+    assert_eq!(found(&document), (100.0, (0.0, 0.0, 110.0, 100.0)));
+    let moved = Transform { e: 3.0, f: 4.0, ..Transform::IDENTITY };
+    let larger = Transform { a: 2.0, d: 2.0, ..Transform::IDENTITY };
+    for (transform, height) in [(Some(moved), 50.0), (Some(larger), 50.0), (None, 100.0)] {
+        apply(&mut document, &[patch(ids[2], fields::POSITION, Style { transform, ..plain.clone() })], "");
+        assert_eq!(found(&document), (height, (0.0, 0.0, 110.0, height)), "{transform:?}");
     }
 }
 
@@ -26531,6 +26562,9 @@ fn glyphs_past_the_budget_reach_no_sink() {
         rules: 0,
         fragments: 0,
         tape: None,
+        part: None,
+        passes: 0,
+        parts_room: 0,
     };
     let glyph = PaintGlyph { character: 'a', x: 0.0, upright: false };
     out.glyph(glyph);
@@ -28477,7 +28511,7 @@ fn a_patch_of_every_field_carries_all_that_goes_with_them() {
     (layout.justify_content_safe, layout.justify_self_unsafe) = (true, true);
     (layout.wrap, layout.flex_line_count) = (FlexWrap::Wrap, 3);
     (layout.overflow, layout.scrollbar_width) = (Overflow::Auto, 15.0);
-    layout.scrollbar_gutter = ScrollbarGutter { stable: true, both_edges: true };
+    layout.scrollbar_gutter = ScrollbarGutter { stable: true, both_edges: true, on_right: false };
     for style in [full, plain] {
         apply(&mut document, &[patch(ids[1], fields::ALL, style)], "");
         assert_eq!(document.style_of(ids[1]).unwrap().layout, style.layout);

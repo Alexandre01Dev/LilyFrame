@@ -129,6 +129,35 @@ The browser's two are two different checks, once each. With V8, a page was shown
 and six on 0.3.17, in turn (07:31 to 07:56, V8): no failure in any. **It was not reproduced and its cause is not known.** With QuickJS, "relief" read the page's heights 0.1 s after the move had ended, before the
 page had the last of them (-0.6 px of more than -1): the check's own wait is too short for a machine that busy.
 
+And on the engine after that (the Electron side and both bridges on `12689016`, the rest on `f700785d`, whose layout, compiler
+and host are the same; 2026-12-24, 08:25 to 09:43, the machine as busy: 30 to 196 programs waiting), each once:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,182 | 0 | |
+| Compiler | 1,110 | 0 | |
+| Host | 1,408 | 0 | |
+| FrogLight | 242 | 0 | |
+| Fonts | 33 | 0 | |
+| HTML parser | 15 | 0 | |
+| V8 bridge | 790 | 0 | |
+| QuickJS bridge | 774 | 0 | |
+| Electron side | 720 | 3 | 14 |
+| Browser, driven as a user would, with V8 and then with QuickJS (`f700785d`) | 42 and 42 | 0 | |
+
+What these runs found, first and last:
+
+- **A regression of this lot, mended before it was pushed.** A module written in the page (`<script type="module"
+  crossorigin="use-credentials">`) asked for what it imports without the cookies its element says. The `foreign-modules` test
+  failed 11 times of 11 with it, and passed 24 times of 24 since, with V8 and with QuickJS, 30 to 196 programs waiting.
+- **The page of an iframe asked for twice.** Two of the three above, the third is the test that holds them: an iframe that leaves
+  right after its load. It failed now and then, by who came first. Mended after this run (`949251f7`); the whole test, 86 cases,
+  was then run six times. V8: 3 of 3. QuickJS: 2 of 3; the case that failed, once, with 166 programs waiting, had its two pages
+  asked for as they should, and what the second one says of itself had not come. That is another matter, and not explained.
+- **A fault of a test.** `page-caches` counted as used by a site the fonts of the system, which every site touches.
+- **Not explained.** A worker of the `foreign-modules` test was said "unheard" in the first runs, about 08:40. It answered each
+  time since (35 runs).
+
 Known: one V8 test fails now and then on a busy machine
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
 time in turn on two versions (2026-12-23, 192 runs of each): 15 failures on `7d09b5a4`, 21 on `57bdcfaa`; alone, none in 6.
@@ -441,6 +470,31 @@ On a justified line each tab is widened as each space is, once at its stop (21 l
 before the last tab.
 
 The one left: with `white-space: break-spaces`, a tab past its line's start is as wide as one at it. **Not mended yet.**
+
+### A page written from right to left, in its window
+
+The window has the writing mode and the direction of its page (CSS Writing Modes 3, "the principal writing mode"): the body's,
+or the html element's where the body gives the window nothing. So a page of `dir=rtl` narrower or wider than its window is set
+against its right side, and a box fixed or placed in it stands there too: with `left`, `right` and `width` all given it is `left`
+that gives way, and a box with neither stands at the right. Ours gave the direction to the page and not to the window: the text
+was right, and every such box was at the left.
+
+- Method: 17 pages of roots and of fixed and absolute boxes (right to left, vertical, both; html and body of different
+  directions; html narrower and wider than the window, with margins, with `contain`), laid out by Chromium 152 and by the
+  engine, each element's rectangle compared to within 0.02 px. MacBook Pro M1 Pro, macOS 27.0, window 1000 px wide, no bars,
+  scale 1, 2026-12-24. One run: layout has no noise.
+- Boxes that differ: none (up to 8 of the 12 of a page before).
+- The window's own vertical bar stays on its right, though a box that scrolls and runs from right to left has its bar on its left
+  (`LF_UI_OVERFLOW_BAR_ON_RIGHT`). Headless Chromium shows no classic bars: this follows its source and what Edge 159 showed on
+  Windows, and has not been compared box by box.
+- A change of the direction or of the writing mode of the html element or the body by a script or a width compiles the page
+  again; any other change of the two is still made in place.
+- Different, and known: an iframe whose page runs from right to left has its classic bar on its left in Chromium, on its right
+  here.
+- WPT: four pages of css-anchor-position (`position-area-overflow-icb-*`) pass with it, none of the 30,822 is lost.
+- Tests: `right_to_left_windows.rs` of the host (ten pages, Chromium's boxes), `window_direction.rs` of the compiler,
+  `a_right_to_left_window_keeps_its_bar_on_its_right` of the core. The host's `window_scrolls_back.rs` and `rtl_box_bars.rs`,
+  which were skipped but on Windows, hold no text: they now run on every machine.
 
 ### Letters that kern across an inline box's edge
 
@@ -1291,6 +1345,46 @@ right, until it is taken off the list.
 
 Two host tests failed for a reason of our own tool: it ran the programs of a suite in a folder without the library they
 load (`inspect_embedder`). And a test that needs an ideograph's font says that it was not checked when no engine is named.
+
+## Animations, instant by instant
+
+WPT looks at a page at rest: it says nothing of a wheel that turns by half. Animations are compared apart, since 2026-12-24.
+
+- Method: one animated thing is put many times on a sheet, each copy stopped at an instant of its own (`animation-play-state:
+  paused`, a negative delay). The sheet is one picture, taken by Chromium 152.0.7977.30 (headless) and by FrogLight in a hidden
+  window, 1280 by 800, and the two are compared by blocks of 40 pixels, then by eye. A thing moved by a script is put at its
+  place by the script. FrogLight draws at a scale of 2 and its picture is made smaller, Chromium at 1: edges are not smoothed alike, and
+  differences of a few pixels wide along them are counted as none.
+- Not measured so: whether the motion is smooth. That is counted elsewhere (frames sent to the screen).
+
+| What | Copies | Before | After |
+| --- | --- | --- | --- |
+| A loading wheel whose two halves are `::after` boxes, each cut by a turned box | 84 instants of one turn | no half drawn, at any instant | as Chromium at all 84 |
+| A shape cut by a turned box, with round corners or not | 48 pairs of angles | cut upright, or not cut along the sides | as Chromium at all 48 |
+| Forms of an animated `::before` and `::after` | 8 | none moved | as Chromium |
+| A drawing (inline svg) with a view box, a part of it out of its box, `overflow: visible` | 24 ways: by its attribute, by CSS, by a class with an animation, through `use`, a nested svg, a filter, a text, a thick line… | 18 cut at the box, 3 more not moved at all | as Chromium at all 24 |
+| A character of the Froglet site that jumps out of its box (its own trial page, the boxes made smaller) | 80 poses, 10 looked at closely | its head cut | as Chromium |
+
+What was wrong, each for every page and not for one:
+
+- A `::before` or `::after` had neither its animations nor its transitions.
+- A clip by a turned box cut at its round corners only.
+- What a drawing draws past its box was kept only when the svg had no view box, though nearly all have one.
+- `transform`, `translate`, `rotate`, `scale`, `transform-origin` and `transform-box` in CSS did nothing to a part of a drawing, nor did the
+  geometry properties (`cx`, `r`, `x`, `d`…): only the attributes were read. Nor were they animated.
+
+What it costs: a drawing of 242 shapes in 600 by 360 CSS pixels (scale 2), one of them moved by a script at each frame, takes
+16.4 ms of CPU time a frame cut at its box, 17.4 ms when it is not (3 runs of 400 frames each, taken in turn; the program before: 15.0
+and 15.0). The machine was loaded (load average 120): these are orders of size, and that a program is slower than another by
+9 % is not shown by them. The whole drawing is made again at each frame, though one shape in it has moved: that is
+the part to mend.
+
+What an animation still cannot move here, and does in Chromium: `filter`, `backdrop-filter`, `clip-path`, `mask`,
+`background-position` and `background-size` (the shimmer of a page being loaded), a gradient's own angle or colours, `outline`. SMIL
+(`<animate>`) is not played, nor the CSS animations inside a file shown by `<img>`. The arrow heads of a drawing (`marker`) are not drawn.
+
+Tests: `svg_motion.rs`, `animation_times.rs` (host), `transform_animation.rs`, `svg_values.rs` (compiler), `draw.rs` (clips),
+`css_transform.rs`, `ink.rs` (lilyframe-svg). Those of the first three files were seen to fail on the program before.
 
 ## Equal to itself
 

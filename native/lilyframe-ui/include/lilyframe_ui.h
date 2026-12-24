@@ -856,13 +856,15 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * The second axis is decoded and kept; the layout reads overflow-x for both until its per-axis layout lands. */
 #define LF_UI_OVERFLOW_Y_SHIFT 8u
 /* Document ABI 50, overflow's bits 12 to 31: scrollbar-gutter (STABLE, BOTH_EDGES with STABLE only), overflow-clip-margin's
- * box (bits 14 and 15: padding-box, content-box, border-box; 3 is malformed) and length in 64ths of a pixel (bits 16
- * to 31; a compiler clamps a longer one). The layout reads scrollbar-gutter; the margin is decoded and kept. */
+ * box (bits 14 and 15: padding-box, content-box, border-box) and length in 64ths of a pixel (bits 16 to 31; a compiler
+ * clamps a longer one). The layout reads scrollbar-gutter; the margin is decoded and kept. BAR_ON_RIGHT, in place of a
+ * box and with no length: the vertical scrollbar is on the right even where the lines run right to left (a window's). */
 #define LF_UI_OVERFLOW_GUTTER_STABLE (1u << 12)
 #define LF_UI_OVERFLOW_GUTTER_BOTH_EDGES (1u << 13)
 #define LF_UI_OVERFLOW_CLIP_MARGIN_CONTENT_BOX (1u << 14)
 #define LF_UI_OVERFLOW_CLIP_MARGIN_BORDER_BOX (2u << 14)
 #define LF_UI_OVERFLOW_CLIP_MARGIN_SHIFT 16u
+#define LF_UI_OVERFLOW_BAR_ON_RIGHT (3u << 14)
 #define LF_UI_BOX_SIZING_CONTENT_BOX 0u
 #define LF_UI_BOX_SIZING_BORDER_BOX 1u
 #define LF_UI_LENGTH_AUTO 0u
@@ -1706,6 +1708,16 @@ uint32_t lf_ui_document_is_at(lf_ui_document *document, lf_ui_node_id node, doub
  */
 uint32_t lf_ui_document_read_client_rects(lf_ui_document *document, lf_ui_node_id node, double *rects,
                                           uint32_t rect_capacity, uint32_t *out_count);
+
+/*
+ * The parts a transformed box the columns broke is drawn in (additive to document ABI 52: absent from older libraries, resolve
+ * it explicitly): each of its fragments through the transformation about that one, with what is in it. A host that looks for a
+ * point itself takes it back through each. parts takes four values for each, part_capacity of them at most: the fragment as
+ * laid out (x, y, width, height). *out_count is how many there are, 64 at most and 0 for a box drawn at once. The rest, and
+ * the errors, as lf_ui_document_read_client_rects.
+ */
+uint32_t lf_ui_document_read_parts(lf_ui_document *document, lf_ui_node_id node, double *parts, uint32_t part_capacity,
+                                   uint32_t *out_count);
 
 /*
  * Where each node's box is (additive to document ABI 51: absent from older libraries, resolve it explicitly): the

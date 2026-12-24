@@ -11,11 +11,11 @@ const SAYS = (c, who) => `<script>
   const safe = (f) => { try { return String(f()); } catch (e) { return e.name; } };
 </script>`;
 /** The first page of the iframe: what it does (`act`), once it has loaded and its own timer is over, but for `now`. */
-const first = (c, act, now) => `<!doctype html><title>first</title>${SAYS(c, 'first')}<body>
+const first = (c, act, now, wait = 60) => `<!doctype html><title>first</title>${SAYS(c, 'first')}<body>
   <a id=a>a link</a><form id=form><input name=field value="a b"></form>
   <script>
     const END = '/end?c=' + c;
-    ${now ? act : `addEventListener('load', () => setTimeout(() => { ${act} }, 60));`}
+    ${now ? act : `addEventListener('load', () => setTimeout(() => { ${act} }, ${wait}));`}
   </script>`;
 /** Where it goes: says that it came, and from where. */
 const end = (c, more = '') => `<!doctype html><title>end</title>${SAYS(c, 'end')}<body><script>
@@ -40,8 +40,9 @@ const then = (act) => `f.addEventListener('load', () => setTimeout(() => { ${act
 const COVER = (act) => `document.body.style.margin = 0; document.body.innerHTML = '<div id=cover style="height: 200px; background: #ddd"></div>'; document.getElementById('cover').onclick = () => { ${act} };`;
 
 /**
- * The cases: `own` and `other` are the two sites. `act`: what the iframe's page does; `now`: as it is read; `at`: its site;
- * `attributes`: the iframe's; `around`: the script of the page around; `click`: a real click in it; `src`: in place of its page.
+ * The cases: `own` and `other` are the two sites. `act`: what the iframe's page does; `now`: as it is read, `soon`: right
+ * after its load; `at`: its site; `attributes`: the iframe's; `around`: the script of the page around; `click`: a real click
+ * in it; `src`: in place of its page.
  */
 const CASES = (own, other) => ({
   // By its own script.
@@ -73,6 +74,9 @@ const CASES = (own, other) => ({
   'a form': { act: `form.action = END; form.innerHTML += '<input name=c value="' + c + '">'; form.submit()` },
   'a form, posted': { act: `form.action = END; form.method = 'post'; form.submit()` },
   'a form, posted to another site': { act: `form.action = '${other}' + END; form.method = 'post'; form.submit()` },
+  // (On its way before the page around has taken its turn to look at it: each page asked for once all the same.)
+  'a link, its page just loaded': { act: `a.href = END; a.click()`, soon: true },
+  'a form, its page just loaded': { act: `form.action = END; form.method = 'post'; form.submit()`, soon: true },
   'a form, in parts': { act: `form.action = END; form.method = 'post'; form.enctype = 'multipart/form-data'; form.submit()` },
   "a form's own policy": { act: `form.action = END; form.method = 'post'; form.setAttribute('referrerpolicy', 'no-referrer'); form.submit()` },
   'a form to _top': { act: `form.action = END; form.method = 'post'; form.target = '_top'; form.submit()` },
@@ -173,7 +177,7 @@ async function site(only) {
         const times = (seen.get(c) || 0) + 1;
         seen.set(c, times);
         if (spec.html) return html(`<!doctype html>${spec.html.replaceAll('CASE', encodeURIComponent(c))}first`);
-        return html(times > 1 && /reload|same src/.test(c) ? end(c) : first(c, spec.act || '', spec.now));
+        return html(times > 1 && /reload|same src/.test(c) ? end(c) : first(c, spec.act || '', spec.now, spec.soon ? 0 : 60));
       }
       if (pathname === '/end') return html(end(c, url.searchParams.get('then') === 'away' ? `addEventListener('load', () => setTimeout(() => { location.href = '/end?then=back&c=' + c; }, 60));`
         : url.searchParams.get('then') === 'again' ? `if (!sessionStorage.again) { sessionStorage.again = 1; addEventListener('load', () => setTimeout(() => { location.reload(); setTimeout(() => say('still there'), 300); }, 60)); }`

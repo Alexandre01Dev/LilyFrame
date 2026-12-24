@@ -67,7 +67,7 @@ impl KeptLines {
 
 impl UiDocument {
     /// Whether `slot` is an inline box or a text set in its container's lines.
-    fn on_a_line(&self, slot: u32) -> bool {
+    pub(super) fn on_a_line(&self, slot: u32) -> bool {
         let style = &self.styles[slot as usize];
         style.content.is_none()
             && style.layout.inline
@@ -206,6 +206,16 @@ impl UiDocument {
             return Vec::new();
         }
         let rect = self.set_at(slot, rect);
+        let parts = self.pieces_of(slot, rect);
+        if parts.len() < 2 {
+            return vec![place.drawn_box];
+        }
+        parts.into_iter().map(|part| self.part_drawn(slot, rect, part, &place)).collect()
+    }
+
+    /// The boxes of `slot`, which are around `rect` as laid out: those of an inline box or a text on its lines, those of a box
+    /// the columns broke in them; none for any other.
+    pub(super) fn pieces_of(&self, slot: u32, rect: Rect) -> Vec<Rect> {
         let whole = |part: &LineBox| Rect { x: part.rect.x, y: part.rect.y, width: part.rect.width, height: part.rect.height };
         let mut parts: Vec<Rect> = self.look_at_lines(slot, |boxes| boxes.iter().map(whole).collect()).unwrap_or_default();
         if self.multicols > 0 && !self.on_a_line(slot) {
@@ -214,10 +224,7 @@ impl UiDocument {
                 Rect { x: rect.x + x, y: rect.y + y, width, height }
             }));
         }
-        if parts.len() < 2 {
-            return vec![place.drawn_box];
-        }
-        parts.into_iter().map(|part| self.part_drawn(slot, rect, part, &place)).collect()
+        parts
     }
 
     /// Whether the box of a live node is at a point, as it is laid out (its rounded corners aside): its rectangle, and for an

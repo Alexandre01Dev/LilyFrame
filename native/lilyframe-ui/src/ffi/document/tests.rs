@@ -2834,7 +2834,7 @@ fn overflow_takes_a_second_axis_and_table_tracks_a_collapsed_flag() {
     }
     // 25 pairs less visible beside the three scrolling values, either way round.
     assert_eq!(accepted_pairs, 19);
-    for malformed in [6 << 8, 1 | 7 << 8, 1 << 13, 5, 1 | 3 << 14] {
+    for malformed in [6 << 8, 1 | 7 << 8, 1 << 13, 5, 1 | 7 << 14] {
         assert!(
             decode_style(&RawStyle { overflow: malformed, ..base }, FIELD_ALL, semantic_fields::ALL).is_none(),
             "{malformed:#x}"
@@ -2968,10 +2968,16 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
     let decode = |raw: &RawStyle| decode_style(raw, FIELD_ALL, semantic_fields::ALL);
     // scrollbar-gutter: stable (bit 12), both-edges (bit 13, with stable only).
     let stable = decode(&RawStyle { overflow: 2 | 1 << 12, ..base }).unwrap();
-    assert_eq!(stable.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: false });
+    assert_eq!(stable.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: false, on_right: false });
     let both = decode(&RawStyle { overflow: 3 << 12, ..base }).unwrap();
-    assert_eq!(both.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: true });
+    assert_eq!(both.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: true, on_right: false });
     assert_eq!(raw_style(&both).overflow, 3 << 12);
+    // A window's bar, on its right (3 in bits 14 and 15), beside a kept gutter or not; with a length, malformed.
+    for word in [3 | 3 << 14, 3 | 1 << 12 | 3 << 14] {
+        let window = decode(&RawStyle { overflow: word, ..base }).unwrap();
+        assert!(window.layout.scrollbar_gutter.on_right && raw_style(&window).overflow == word);
+    }
+    assert!(decode(&RawStyle { overflow: 3 | 3 << 14 | 1 << 16, ..base }).is_none());
     // overflow-clip-margin: content-box 20px (1 280 64ths); border-box, the longest length.
     let word = 4 | 1 << 14 | 1_280 << 16;
     let clip = decode(&RawStyle { overflow: word, ..base }).unwrap();
@@ -3182,6 +3188,54 @@ fn client_rects_are_read_or_their_error_said() {
     assert_eq!(count, 2);
     doc.apply_ok(&[remove_op(existing(ids[4]))]);
     assert_eq!(ask(&doc, ids[4], 1), (STALE_ID, 7, vec![untouched]));
+    assert_eq!(ask(&doc, ids[1], 1), (STALE_REVISION, 7, vec![untouched]));
+}
+
+/// `lf_ui_document_read_parts`: the fragments of a scaled box over two columns, none for a box drawn at once, their count alone
+/// when there is no room for them; and each error.
+#[test]
+fn parts_are_read_or_their_error_said() {
+    let mut doc = Doc::new(0);
+    let block = |mut operation: RawOperation| {
+        operation.style.display = DISPLAYS.iter().position(|&entry| entry == (Display::Block, false)).unwrap() as u32;
+        // (`stretch`: with another a block is a context of its own, which the columns keep whole.)
+        operation.style.align_content = 3;
+        operation
+    };
+    let mut columns = block(insert_op(RawNodeRef::default(), 100.0, 50.0, ROW, 1));
+    columns.extras = extras::MULTICOL;
+    columns.multicol = RawMulticol { column_count: 2, flags: crate::flex::multicol_flags::FILL_AUTO, ..RawMulticol::default() };
+    let mut scaled = block(insert_op(inserted_ref(0), 30.0, 80.0, ROW, 2));
+    scaled.style.transform = [2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    doc.apply_ok(&[columns, scaled, block(insert_op(inserted_ref(1), 10.0, 70.0, ROW, 3))]);
+    let ids = doc.inserted[..3].to_vec();
+    let ask = |doc: &Doc, node: RawNodeId, room: usize| {
+        let (mut parts, mut count) = ([[-7.0f64; 4]; 4], 7);
+        // SAFETY: a live document, and writable ranges apart from it.
+        let status = unsafe { lf_ui_document_read_parts(doc.handle, node, parts.as_mut_ptr().cast(), room as u32, &mut count) };
+        (status, count, parts[..room].to_vec())
+    };
+    let untouched = [-7.0f64; 4];
+    assert_eq!(ask(&doc, ids[1], 2), (OK, 2, vec![[0.0, 0.0, 30.0, 50.0], [50.0, 0.0, 30.0, 30.0]]));
+    assert_eq!(ask(&doc, ids[1], 1), (BUFFER_TOO_SMALL, 2, vec![untouched]));
+    assert_eq!(ask(&doc, ids[1], 0), (BUFFER_TOO_SMALL, 2, Vec::new()));
+    assert_eq!(ask(&doc, ids[2], 1), (OK, 0, vec![untouched]), "broken, and not transformed itself");
+    assert_eq!(ask(&doc, RawNodeId::default(), 1), (WRONG_DOCUMENT, 7, vec![untouched]));
+    let (mut parts, mut count) = ([0.0f64; 8], 7);
+    let within = (&raw mut parts[1]).cast::<u32>();
+    // SAFETY: refused before any read or write, but the third, which asks for the count alone.
+    unsafe {
+        assert_eq!(lf_ui_document_read_parts(null_mut(), ids[1], parts.as_mut_ptr(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], null_mut(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], null_mut(), 0, &mut count), BUFFER_TOO_SMALL);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], parts.as_mut_ptr(), 2, null_mut()), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], parts.as_mut_ptr(), 2, within), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], doc.handle.cast(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_hold_layout(doc.handle, 1), OK);
+    }
+    assert_eq!(count, 2);
+    doc.apply_ok(&[remove_op(existing(ids[2]))]);
+    assert_eq!(ask(&doc, ids[2], 1), (STALE_ID, 7, vec![untouched]));
     assert_eq!(ask(&doc, ids[1], 1), (STALE_REVISION, 7, vec![untouched]));
 }
 
