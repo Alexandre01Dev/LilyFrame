@@ -3393,6 +3393,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // (Size containment makes it monolithic: Blink 158's `LayoutBox::IsMonolithic`; WPT css-break
             // `flexbox/monolithic-overflow-001`.)
             && style.contain & crate::flex::contain::BLOCK_SIZE == 0
+            // (A fieldset's legend, its anonymous box without a baseline: monolithic, WPT css-break `fieldset-004`.)
+            && !(style.anonymous && style.contain & crate::flex::contain::NO_BASELINE != 0)
             && !self.is_measured(node)
             && !self.source.is_replaced(source)
             && !self.source.unbreakable(source)

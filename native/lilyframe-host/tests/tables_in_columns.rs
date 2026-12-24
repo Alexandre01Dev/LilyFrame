@@ -52,3 +52,16 @@ fn a_table_s_rows_cut_nothing_they_hold() {
         ],
     );
 }
+
+/// A fieldset's legend is not broken between columns, however high it is; what follows it is under it.
+#[test]
+fn a_legend_is_whole_in_columns() {
+    check(
+        "legend",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} p{margin:0;width:20px} .h{height:10px} fieldset{margin:0;padding:0;border:2px solid;min-width:0} legend{padding:0;width:30px}",
+        &[
+            (r#"<section><fieldset><legend id=a><p id=b style="height:60px"></p><p id=c style="height:60px"></p></legend><p id=d class=h></p></fieldset><p id=e class=h></p></section>"#, &[[2.0, 0.0, 30.0, 120.0], [2.0, 0.0, 20.0, 60.0], [2.0, 60.0, 20.0, 60.0], [112.0, 0.0, 20.0, 10.0], [110.0, 12.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:60px"></p><fieldset><legend id=b><p id=c style="height:60px"></p><p id=d style="height:60px"></p></legend><p id=e class=h></p></fieldset><p id=f class=h></p></section>"#, &[[0.0, 0.0, 20.0, 60.0], [112.0, 0.0, 30.0, 120.0], [112.0, 0.0, 20.0, 60.0], [112.0, 60.0, 20.0, 60.0], [222.0, 0.0, 20.0, 10.0], [220.0, 12.0, 20.0, 10.0]]),
+        ],
+    );
+}
