@@ -2097,6 +2097,7 @@ impl UiDocument {
     /// The committed scene in painter (pre)order, read directly from the committed arena.
     pub(crate) fn committed_scene(&self) -> CommittedScene<'_> {
         CommittedScene {
+            document: self,
             slots: &self.slots,
             styles: &self.styles,
             epoch: self.epoch,
@@ -4663,6 +4664,7 @@ impl UiDocument {
 
 /// Iterator over the committed scene in painter (pre)order, without allocation.
 pub(crate) struct CommittedScene<'a> {
+    document: &'a UiDocument,
     slots: &'a [Slot],
     styles: &'a StyleTable,
     epoch: u64,
@@ -4712,7 +4714,7 @@ impl Iterator for CommittedScene<'_> {
                 next
             }
         };
-        let rect = node.rect?;
+        let rect = self.document.set_at(slot, node.rect?);
         Some(RetainedRect {
             id: NodeId {
                 epoch: self.epoch,

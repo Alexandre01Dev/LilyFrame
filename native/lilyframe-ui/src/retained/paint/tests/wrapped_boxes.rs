@@ -128,3 +128,44 @@ fn a_raised_inline_box_has_its_background_around_its_text_on_each_line() {
     assert_eq!(texts.len(), 3, "{texts:?}");
     assert_eq!(fills, texts);
 }
+
+/// A text and an inline box the columns took to a later one are said there: their place, the client rects, the tree of the
+/// screen reader and what a window of the page draws, all where they are drawn, not under the first column where they were
+/// laid out. Two lines a column in columns 92 wide, 12 apart: the box, faded, is on the second line of the third.
+#[test]
+fn what_the_columns_moved_is_said_where_it_is() {
+    use crate::flex::Multicol;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 40.0);
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let (block, mut words) = column_paragraph(font, &mut text, 5);
+    text.push(' ');
+    words.text.as_mut().unwrap().length += 1;
+    let mut faded = inline_box(font);
+    faded.stacking_context = true;
+    let (_, own) = column_paragraph(font, &mut text, 1);
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), container), insert(Some(1), block), insert(Some(2), words), insert(Some(2), faded), insert(Some(4), own)],
+        &text,
+    );
+    assert_eq!(drawn_lines(&document, ids[5]), [(208.0, 20.0)]);
+    for id in [ids[4], ids[5]] {
+        let place = document.node_boxes(id).unwrap().border_box;
+        assert_eq!((place.x, place.width), (208.0, 80.0));
+        assert!(place.y >= 20.0 && place.y + place.height <= 40.0, "{place:?}");
+        assert_eq!(document.client_rects(id), [place]);
+        let read = document.accessibility_tree();
+        if let Some(node) = read.nodes.iter().find(|node| node.node == id) {
+            assert_eq!((node.bounds.x, node.bounds.y), (place.x, place.y));
+        }
+    }
+    assert!(document.accessibility_tree().nodes.iter().any(|node| node.node == ids[5]));
+    assert_eq!([(210.0, 30.0), (4.0, 110.0)].map(|(x, y)| document.hit_test(x, y)), [Some(ids[5]), Some(ids[0])]);
+    document.set_paint_window(Some((0.0, 30.0)));
+    assert_eq!(drawn_lines(&document, ids[5]), [(208.0, 20.0)]);
+}

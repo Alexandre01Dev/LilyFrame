@@ -229,6 +229,7 @@ impl UiDocument {
 
     /// The place of the box of `slot`, laid out at `rect` with the scrollbars of `scroller`.
     fn placed(&self, slot: u32, rect: Rect, scroller: [f32; 4], way: WayUp) -> NodePlace {
+        let rect = self.set_at(slot, rect);
         let style = &self.styles[slot as usize].layout;
         let mut flags = box_flags::LAID_OUT;
         if style.scroll_container() {
@@ -309,6 +310,7 @@ impl UiDocument {
             return Some(NodeBoxes::default());
         }
         let NodePlace { flags, border_box, drawn_box, border, client } = self.placed(slot, rect, entry.scroller, self.way_walked(slot));
+        let rect = self.set_at(slot, rect);
         let (margin, padding) = self.used_edges(slot, rect.width);
         let [across, down] = if flags & (box_flags::INLINE | box_flags::SCROLLS) != 0 {
             self.scroll_range(slot)
