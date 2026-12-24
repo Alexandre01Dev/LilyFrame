@@ -277,6 +277,7 @@ def froglet():
         for name in ("hud.fletx", "hud.moss", "rules.flet"):
             shutil.copy(OWN / name, folder)
         froglet_page(Path(folder))
+        froglet_swept(Path(folder))
         froglet_script(Path(folder))
         froglet_saved(Path(folder))
     examples()
@@ -320,6 +321,13 @@ def froglet_page(folder):
                 check(False, f"not refused: {words}")
             except Error as error:
                 check(says(error, *words), f"a mistake is named: {error}")
+
+
+def froglet_swept(folder):
+    """What frog wrote beside the page was swept away, not its own folder: the page is built again."""
+    (folder / "hud.html").unlink()
+    with Page.open(folder / "hud.fletx", 300, 260) as hud:
+        check(hud.get("health") == 100 and (folder / "hud.html").exists(), "a page whose built file is gone is built again")
 
 
 def froglet_script(folder):
