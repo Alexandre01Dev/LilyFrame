@@ -54,8 +54,8 @@ The V8 one that failed is the one named below; alone, it passed 3 times of 3. Th
 - `apart`: the test still expected an old limit. A `srcdoc` document may now read the pixels of a picture of its own page's
   site, as in Chromium 152. The test is brought up to date and passes with V8 and with QuickJS; its two others, on what
   isolated documents and other sites must not read, had passed.
-- `address-names`: on macOS, a page at `/a:b/c:d/` or at `/a%5Cb` closes its window. Version 0.3.15 does so too: the test is
-  new, the fault is not. **Not mended yet.**
+- `address-names`: on macOS, a page at `/a:b/c:d/` or at `/a%5Cb` closes its window. Versions 0.3.15 and 0.3.16 do so too:
+  the test is new, the fault is not. Mended in the lot after them (`724699b7`).
 
 Of the Electron side, the 38 tests of the views and of the page hosts were run again on `ab65f564` (one host test of that
 lot failed at first, a page that did not follow the user's wish for less motion: mended, and run again). The pictures of
@@ -117,9 +117,11 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | namespaces in selectors, vertical captions, zoomed pages, font features (`eb4bb7dc`; 22 won, 3 lost) | 29,692 | 96.3 % |
 | keyword sizes against a maximum, baselines of flex and grid containers that scroll, absolute boxes past their columns (`470cea23`; 5 won, none lost) | 29,697 | 96.35 % |
 | what is on a line before a float, breaks at the edges of inline boxes, a closed `<details>`, times without their unit, fonts' sizes on a Retina screen (`0afa3114`; `css/CSS2/floats` 1 and `css/CSS2/floats-clear` 1 won, none lost) | 29,699 | 96.36 % |
+| tables and grids cut between columns by their rows, columns in columns, stacked grids' subgrids (`1a896f21`; 81 won, none lost) | 29,780 | 96.62 % |
+| rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 23 more won, none lost) | 29,803 | 96.69 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
-row before: the last won 2 pages and lost none.
+row before: the last two won 104 pages together and lost none.
 
 Three things about the measure itself, found on the way and mended:
 
@@ -886,6 +888,24 @@ were asked in Chromium 152 at scale 2 through the width of 880 letters of Arial:
 kept hundredths of a CSS pixel, and pieces of text were up to 0.17 px off
 (`a_font_s_size_is_cut_in_hundredths_of_the_screen_s_pixels`).
 
+A font made larger or smaller by its style sheet (`size-adjust`) kept a whole number for its em: 1053 units where 95 % makes
+1052.63. The code of developer.mozilla.org was 0.03 % narrower than in Chromium 152, which adds up along a line. The font we
+make now says its em in full (`b911041f`; `font_metrics_override.rs` fails without it).
+
+### Boxes that stick
+
+18 kinds of `position: sticky` in one page (held by its top, its bottom or both; with margins, with percentages; in an inline
+box, a column, a flex container, another sticky box, `display: contents`), read by a script at 21 scroll offsets in the
+program itself and in Chromium 152, 2026-12-23:
+
+| | Kinds placed as in Chromium at every offset |
+|---|---|
+| 0.3.16 (`0afa3114`) | 7 of 18 |
+| `ed88bca1` | 18 of 18 |
+
+The right column of developer.mozilla.org is one of the 11: its parent is `display: contents`. Not followed yet: a box that
+sticks sideways against the window. Test: `sticky_tests.rs` of the host.
+
 ### Tests that proved nothing
 
 On 23 December 2026, 37 tests of the host's `css2_boxes.rs`, 2 of `outside_markers.rs` and 1 of `blocks_in_inline_boxes.rs`
@@ -1091,6 +1111,62 @@ The `bellard` build of the bridge, in no version of ours, **is not known to be s
 
 Not protected yet: a page's own Content-Security-Policy is not enforced, and page processes are not in a system sandbox.
 **This must be said wherever the browser is presented.**
+
+## Stability
+
+Asked for apart, because none of the suites above stays longer than a minute on a page.
+
+### What ended by itself
+
+The reports macOS wrote for the program on the machine of the tests on 2026-12-23. All of them came from test windows of ours,
+none from the installed browser in use:
+
+| When | What ended | Cause | Now |
+|---|---|---|---|
+| 21:24 | the whole program | the system could not make a window; the engine's 0 was taken for one | mended (`86655446`), the window is refused |
+| 00:33, after 2 h 06 of use | one page's process | V8 had no memory left while a page made functions from text (`new Function`): a page of the browser had V8's own limit, 1.4 GB | it now has Chromium's, half the computer's memory and 4 GB at most. **What the page kept there was not found.** Past the limit the tab alone goes, and says so |
+| 18:10 and 18:11, three times | a page's process, from a worker's thread | WebGL said something on the error stream after the browser at its other end had ended: the usual way of writing there ends the program then | mended: a line nobody can read is dropped, in every library |
+| 19:05 to 19:16, five times | a page's process | the test of a page that ends its own process, before its mend | mended (`6a9aa3cf`) |
+| 01:52 on the 24th | a page's process, as it was ending | the same as at 18:10, by its stack; not proven | the same mend |
+
+### What a page keeps
+
+One page makes and drops 1,500 things of a kind seven times over; after each round the memory of its process is read (macOS
+`footprint`). 0.3.16's program, V8, a window 1280 x 800 at scale 2, one run, 2026-12-24, MB:
+
+| Kind | After round 1 | After round 7 | |
+|---|---|---|---|
+| nodes; markup; listeners; functions; styles | 84; 95; 106; 105; 99 | 95; 97; 99; 112; 102 | level |
+| images; fetches; workers; storage | 490; 521; 526; 553 | 521; 528; 527; 553 | level |
+| observers; promises | 519; 558 | 549; 584 | up and down, then level |
+| shadow trees; iframes (60 a round) | 70; 80 | 77; 83 | level |
+| **canvases** | **163** | **483** | **a leak**: every canvas drawn on was kept as long as the page |
+| animations | 530 | 552 | read too soon, see below |
+
+- The canvases are given back since `4e985961`. 0.3.16 and every version before it have the leak.
+- The animations were taken apart, with 12 s of rest before each reading: 47.6, 42.3, 48.5 and 48.9 MB after 1,000, 2,000,
+  3,000 and 4,000 of them, against 43.8 to 48.1 for the same nodes without any (five runs). No leak.
+- In two of those ten runs the page went up by 47 MB at once and stayed there, with or without animations. macOS had put the
+  window's process to sleep (App Nap, 30 s after a window nobody ever saw was opened, on an overloaded machine): three
+  pictures sent to it were not given back, 15 MB each. Seen again 5 times of 5, with macOS's own log beside. Being mended.
+- The kinds were run one after the other in one page: a figure holds what the kinds before it left. Read the lines, not the
+  columns.
+
+### A press lost on a new tab
+
+Found before 0.3.16 was given out, by the browser's own check "a tab pulled out makes a window", which began to fail now and
+then. Repeated ten times on each build, 2026-12-24:
+
+| Build | Presses lost |
+|---|---|
+| 0.3.15 | 0 of 10 |
+| the engine of 0.3.16, the browser as it was | 7 of 10 |
+| the same engine, the browser's own style changed | 0 of 10 with V8, 0 of 10 with QuickJS |
+
+It was first put down to the machine's load, wrongly. The bar of tabs said `flex: 0 1 210px` in a container as wide as its
+content. Chromium 152 does not count such a basis in that width, and neither does the engine any more (22 boxes of 22 the
+same): the tabs came out as wide as their titles, 109 px in place of 157, and the press fell on the bar beside them. The
+browser counted on the engine's old fault. Its tabs now say `width: 210px; flex: 0 1 auto`.
 
 ## Not tested, or only by hand
 
