@@ -1,0 +1,25 @@
+test("[[It waits at five minutes|Il attend à cinq minutes]]") {
+    expect(page.locator("#time")).toHaveText("5:00");
+    expect(page.locator("#up")).toHaveText("[[No flag is up|Aucun pavillon]]");
+}
+
+test("[[Start hoists the class flag|Lancer hisse le pavillon de série]]") {
+    page.getByRole("button", { name: "[[Start|Lancer]]" }).click();
+    expect(page.locator("#up")).toHaveText("[[Class flag up|Pavillon de série]]");
+}
+
+test("[[At four minutes, the Blue Peter goes up|À quatre minutes, le pavillon P monte]]") {
+    page.getByRole("button", { name: "4:00" }).click();
+    expect(page.locator("#up")).toHaveText("[[Blue Peter up|Pavillon P hissé]]");
+}
+
+test("[[At one minute, it comes down|À une minute, il descend]]") {
+    page.getByRole("button", { name: "1:00" }).click();
+    expect(page.locator("#up")).toHaveText("[[Blue Peter down|Pavillon P affalé]]");
+}
+
+test("[[At zero, the race is on|À zéro, la course est partie]]") {
+    page.getByRole("button", { name: "0:10" }).click();
+    page.waitForTimeout(11000);
+    expect(page.locator("#up")).toHaveText("[[The race is on|La course est partie]]");
+}

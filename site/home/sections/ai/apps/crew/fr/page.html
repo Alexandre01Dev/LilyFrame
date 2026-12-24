@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>L’équipage de samedi</title>
+<link rel="stylesheet" href="style.css">
+<main id="sheet" class="sheet" data-crew="open">
+  <h1>L’équipage de samedi</h1>
+  <p class="when">Heron quitte le Vieux-Quai à 10 h.</p>
+  <div class="boat">
+    <img src="heron.svg" alt="Heron, vu d’en haut">
+    <i class="tiller"></i>
+    <p class="place bow"><b>Inès</b> la soupe</p>
+    <p class="place mid"><b>Basile</b> la carte</p>
+    <p class="place jib"><b>Nour</b> le foc</p>
+    <p class="place aft"><b id="you">libre</b> la barre</p>
+  </div>
+  <form id="sign" class="sign">
+    <label id="left" for="name">Il reste une place.</label>
+    <input id="name" placeholder="Votre nom" maxlength="14">
+    <button id="go">Signer</button>
+  </form>
+</main>
+</html>

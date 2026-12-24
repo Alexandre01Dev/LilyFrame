@@ -1,0 +1,68 @@
+@font-face { font-family: Fira; src: url(../../fonts/Fira.woff2) }
+@font-face { font-family: Fira; font-weight: 500;
+  src: url(../../fonts/Fira-Medium.woff2) }
+
+/* Place: the boat before the shed, its log on the snow */
+body { margin: 0 }
+.yard { --boat: clamp(240px, 3.34 * (100vh - 361px), 92.6vw) }
+.yard { --wall: calc(100px + .3 * var(--boat)) }
+.yard { position: relative; min-height: 100vh }
+.yard { box-sizing: border-box; padding-top: var(--wall) }
+h1, .count { position: absolute; top: 26px; margin: 0 }
+h1 { left: 4% }
+.count { right: 4% }
+@media (max-width: 500px) { .count { top: 54px; left: 4% } }
+.job { display: flex; align-items: center; gap: 12px }
+.job { width: 100%; height: 36px; padding: 0 4%; border: 0 }
+.job b { width: 100px }
+.job span { flex: 1 }
+.job em { width: 56px }
+@media (max-width: 500px) { .job em { display: none } }
+.job u { width: 84px; padding: 3px 0 }
+
+/* A line of the log holds its plank, laid up there on the boat */
+.plank, .side { position: absolute; top: 100px }
+.plank, .side { left: calc(50% - .5 * var(--boat)) }
+.plank, .side { width: var(--boat) }
+.plank { height: calc(.247 * var(--boat)) }
+.plank::before, .plank::after { content: ""; position: absolute }
+.plank::before, .plank::after { inset: 0; scale: 0 1 }
+.plank::before, .plank::after { transform-origin: 0 0 }
+.plank::before, .plank::after { transition: scale .9s ease-out }
+.name { position: absolute; z-index: 1 }
+.name { left: 9.6%; top: 20.5%; rotate: 10deg }
+.side { pointer-events: none }
+
+/* Letters */
+.yard, .job { font: 16px Fira, sans-serif; text-align: left }
+h1, .count { font: 500 clamp(21px, 4vw, 28px)/1.2 Fira, sans-serif }
+.job b, .job u { font-weight: 500 }
+.job u, .name { text-decoration: none }
+.job em { font-style: normal }
+.job u { text-align: center }
+.name { font: 500 calc(.026 * var(--boat))/1 Fira, sans-serif }
+.name { letter-spacing: .16em }
+
+/* Colours: shed red, larch, primer, green */
+.yard { background: #F6F7F4 repeating-linear-gradient(90deg,
+  #8F2B1F 0 62px, #7A2217 62px 64px) no-repeat }
+.yard { background-size: 100% var(--wall) }
+h1, .count { color: #FFF3E3 }
+.job { background: none; color: #4C5C55 }
+.job { border-bottom: 1px solid #DCE0D9 }
+.job:hover { background: #E6EBE4 }
+.job b { color: #14241E }
+.job u { border-radius: 4px; background: #1F5E45; color: #fff }
+.plank { background: #C99A62 }
+.plank::before { background: #A9B0AE }
+.plank::after { background: #1F5E45 }
+.yard[data-work="open"] .name { color: rgb(255 255 255 / .4) }
+.yard[data-work="done"] .name { color: #fff }
+
+/* What each plank has received */
+.job[data-state="bare"] u { background: #A9B0AE; color: #14241E }
+.job[data-state="primed"] .plank::before { scale: 1 1 }
+.job[data-state="painted"] .plank::after { scale: 1 1 }
+.job[data-state="painted"] u { background: none; color: #4C5C55 }
+.job:hover .plank { filter: brightness(1.2) }
+

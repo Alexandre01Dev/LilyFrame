@@ -1,0 +1,47 @@
+{
+ "name": {
+  "right": "    page.time.setText(text);",
+  "wrong": "    page.timer.setText(text);",
+  "code": "FLET1771",
+  "says": "The page 'index.html' has no element with the id 'timer' (9 id(s); nearest: time).",
+  "at": "main.flet:26:10",
+  "from": 9,
+  "length": 5,
+  "line": "    page.timer.setText(text);",
+  "help": [
+   "help: 'index.html' has the id 'time': page.time.",
+   "write: page.time.setText(text);"
+  ],
+  "errors": 1,
+  "then": "OK main.flet (257 functions, 4454 instructions)"
+ },
+ "look": {
+  "by": "picture",
+  "size": "390x600",
+  "right": ".time { font: 750 min(236px, 33vw)/1 Inter, sans-serif }",
+  "wrong": ".time { font: 750 236px/1 Inter, sans-serif }"
+ },
+ "tests": [
+  {
+   "name": "Il attend à cinq minutes",
+   "ms": 3
+  },
+  {
+   "name": "Lancer hisse le pavillon de série",
+   "ms": 226
+  },
+  {
+   "name": "À quatre minutes, le pavillon P monte",
+   "ms": 386
+  },
+  {
+   "name": "À une minute, il descend",
+   "ms": 169
+  },
+  {
+   "name": "À zéro, la course est partie",
+   "ms": 4072
+  }
+ ],
+ "end": "5 passed, 0 failed, 5 in all, 4856 ms"
+}

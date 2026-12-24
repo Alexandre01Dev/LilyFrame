@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Unbound Browser</title>
+<script>{ const dit = new URLSearchParams(location.search), racine = document.documentElement; if (dit.get('lang') === 'en') racine.lang = 'en'; racine.toggleAttribute('data-seul', dit.has('alone')); }</script>
+<link rel="stylesheet" href="../commun.css"><link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <div class="nom"><h1>Unbound Browser</h1><span class="version-badge" lang="fr" title="Unbound change encore d’une version à l’autre."><b>0.3.15</b>expérimental</span><span class="version-badge" lang="en" title="Unbound still changes from one version to the next."><b>0.3.15</b>experimental</span></div>
+    <p lang="fr">Le navigateur fait avec LilyFrame Unbound. Ouvrez un onglet, suivez un lien, penchez-le.</p>
+    <p lang="en">The browser made with LilyFrame Unbound. Open a tab, follow a link, tilt it.</p>
+  </header>
+  <div class="poste" id="poste"><div class="corps"><div class="pages"></div></div></div>
+</main>
+<script type="module" src="hote.js"></script>
+</body>
+</html>

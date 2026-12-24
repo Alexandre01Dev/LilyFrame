@@ -1,0 +1,46 @@
+{
+ "name": {
+  "right": "    page.sheet.addStyle(css.sheet(crew: crew));",
+  "wrong": "    page.sheet.addStyle(css.sheet(full: !free));",
+  "code": "FLET1344",
+  "says": "`css.sheet` has no parameter `full`: the class .sheet of style.css has no variant or choice that gives it.",
+  "at": "main.flet:15:35",
+  "from": 34,
+  "length": 4,
+  "line": "    page.sheet.addStyle(css.sheet(full: !free));",
+  "help": [
+   "help: `css.sheet` takes `crew: SheetCrew` ([data-crew])."
+  ],
+  "errors": 1,
+  "then": "OK main.flet (246 functions, 4206 instructions)"
+ },
+ "look": {
+  "by": "inspector",
+  "size": "1160x640",
+  "right": ".when, .place { color: #6A6353 }",
+  "wrong": ".when, .place { color: #C9BCA0 }"
+ },
+ "tests": [
+  {
+   "name": "One place is left, the tiller",
+   "ms": 2
+  },
+  {
+   "name": "A name goes to the tiller",
+   "ms": 266
+  },
+  {
+   "name": "The crew is complete",
+   "ms": 369
+  },
+  {
+   "name": "Change frees the place",
+   "ms": 476
+  },
+  {
+   "name": "An empty name changes nothing",
+   "ms": 286
+  }
+ ],
+ "end": "5 passed, 0 failed, 5 in all, 1400 ms"
+}

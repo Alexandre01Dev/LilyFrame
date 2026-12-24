@@ -1,0 +1,35 @@
+tokens {
+    paint: #1B7F54
+    primer: #F0E7DA
+    dawn: #FFCFA3
+    lap: inset 0 -2px #13262B, inset 0 9px 9px -5px #0B2338C0,
+        inset 0 -4px #FFF0D8, inset 0 -26px 24px -18px #FFC98A90
+}
+
+page { body { margin: 0; background: #12545F; font: 18px 1.2 Fira } }
+style page {
+    display: flex; direction: column; height: 100vh; color: #FFF6E8
+    background: linear-gradient(180deg, #143A4C, #4B7288 17%, dawn 37%)
+    transition: transform 1600ms ease-in-out
+    variant afloat { transform: translateY(-3vh) }
+    ::after {
+        content: ""; position: absolute; left: 76%; bottom: 66vh
+        width: 14px; height: 14px; radius: 50%; background: #FFFCF4
+        shadow: 0 0 10px 6px #FFF6E0, 0 0 90px 40px dawn
+    }
+}
+style time { margin: 7vh 28px 0; font: 500 13vh 1 Fira }
+style note { margin: 1vh 28px auto }
+
+style plank {
+    display: flex; align: center; justify: space-between
+    height: 10.6vh; padding: 0 28px; border: 0; font: 22px 1 Fira
+    color: #12292C; background: primer; shadow: lap, inset 0 0 paint
+    transition: all 700ms ease-out
+    variant done { shadow: lap, inset 100vw 0 paint; color: #FFFFFF }
+}
+style name extends plank {
+    margin: 0; font: italic 7vh 1 Newsreader
+    background: paint; color: #FFFFFF
+    shadow: 0 -4px #5B2E12, 0 -9px #A8652A, 0 -13px #D9964A, lap
+}

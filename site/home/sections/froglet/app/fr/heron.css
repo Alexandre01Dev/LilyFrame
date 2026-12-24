@@ -1,0 +1,12 @@
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;
+:root{--lf-dawn:#ffcfa3;--lf-lap:inset 0 -2px #13262b, inset 0 9px 9px -5px rgba(11, 35, 56, 0.7529), inset 0 -4px #fff0d8, inset 0 -26px 24px -18px rgba(255, 201, 138, 0.5647);--lf-paint:#1b7f54;--lf-primer:#f0e7da;}
+@layer lf-elements{body{margin:0;background:#12545f;font:18px/1.2 Fira;}}
+@layer lf-base{.moss-name{display:flex;align-items:center;justify-content:space-between;height:10.6vh;padding:0 28px;border:0;font:22px/1 Fira;color:#12292c;background:#f0e7da;box-shadow:inset 0 -2px 0 #13262b, inset 0 9px 9px -5px rgba(11, 35, 56, 0.7529), inset 0 -4px 0 #fff0d8, inset 0 -26px 24px -18px rgba(255, 201, 138, 0.5647), inset 0 0 0 #1b7f54;transition:all 700ms ease-out;}
+.moss-name{margin:0;font:italic 7vh/1 Newsreader;background:#1b7f54;color:#ffffff;box-shadow:0 -4px 0 #5b2e12, 0 -9px 0 #a8652a, 0 -13px 0 #d9964a, inset 0 -2px 0 #13262b, inset 0 9px 9px -5px rgba(11, 35, 56, 0.7529), inset 0 -4px 0 #fff0d8, inset 0 -26px 24px -18px rgba(255, 201, 138, 0.5647);}
+.moss-note{margin:1vh 28px auto;}
+.moss-page{display:flex;flex-direction:column;height:100vh;color:#fff6e8;background:linear-gradient(180deg, #143a4c, #4b7288 17%, #ffcfa3 37%);transition:transform 1600ms ease-in-out;}
+.moss-page::after{content:"";position:absolute;left:76%;bottom:66vh;width:14px;height:14px;border-radius:50%;background:#fffcf4;box-shadow:0 0 10px 6px #fff6e0, 0 0 90px 40px #ffcfa3;}
+.moss-plank{display:flex;align-items:center;justify-content:space-between;height:10.6vh;padding:0 28px;border:0;font:22px/1 Fira;color:#12292c;background:#f0e7da;box-shadow:inset 0 -2px 0 #13262b, inset 0 9px 9px -5px rgba(11, 35, 56, 0.7529), inset 0 -4px 0 #fff0d8, inset 0 -26px 24px -18px rgba(255, 201, 138, 0.5647), inset 0 0 0 #1b7f54;transition:all 700ms ease-out;}
+.moss-time{margin:7vh 28px 0;font:500 13vh/1 Fira;}}
+@layer lf-variants.v0{.moss-plank-done{box-shadow:inset 0 -2px 0 #13262b, inset 0 9px 9px -5px rgba(11, 35, 56, 0.7529), inset 0 -4px 0 #fff0d8, inset 0 -26px 24px -18px rgba(255, 201, 138, 0.5647), inset 100vw 0 0 #1b7f54;color:#ffffff;}
+.moss-page-afloat{transform:translateY(-3vh);}}

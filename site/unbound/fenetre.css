@@ -1,0 +1,21 @@
+/* Ajouté au style de la vraie fenêtre (fenetre/window.css), et cela seul. */
+html, body { background: transparent; }
+/* Ce qu'une page web ne peut pas faire n'est pas proposé : chaque ligne du menu est reconnue à son dessin (parts.fletx). */
+button:has(> svg > path:is([d^="M3.5 5h13v10h-13zM3.5 8h13"], [d^="M7.2 7.6a3.2"], [d^="M8 5.5a1.7 1.7"], [d^="M14.5 12A5.5"])) { display: none; }
+.moss-menuTiles { grid-template-columns: repeat(3, 1fr) !important; }
+hr + hr, hr + template + hr, hr + template + template + hr, hr + template + template + template + hr { display: none; }
+/* La troisième, devant : du relief, la barre seule. */
+html[data-devant] body > * { visibility: hidden; }
+html[data-devant] #relief, html[data-devant] #relief * { visibility: visible; }
+html[data-devant] #relief { background: none; }
+/* Le relief lève aussi ce qui est posé sur la fenêtre. Elle dit de combien comme un site le dit (docs/page-depth.md) : ses choses sont sombres, leur tranche est claire. */
+.moss-tab, .moss-address, .moss-bookmark, .moss-tool, .moss-engine, .moss-newTab { --relief-side: #5B6474; --relief-shadow: 90; }
+.moss-tab { --relief-height: 13; } .moss-tab-active { --relief-height: 20; --relief-thickness: 11; }
+.moss-address { --relief-height: 28; --relief-thickness: 14; } .moss-tool, .moss-engine, .moss-newTab { --relief-height: 24; } .moss-bookmark { --relief-height: 18; }
+.moss-tab > *, .moss-address > * { --relief-height: initial; } #froglet-app svg, body svg, img { --relief-thickness: 0; --relief-shadow: 0; }
+/* Sur un téléphone : la place est à l'adresse, et le doigt qui tourne le navigateur ne fait pas défiler la page autour. */
+#relief, #overview { touch-action: none; }
+@media (max-width: 600px) {
+  .moss-engine, .moss-moves > button:nth-of-type(2) { display: none; }
+  .moss-sheetsFoot { flex-wrap: wrap; gap: 6px; padding: 0 8px; }
+}

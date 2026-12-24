@@ -1,0 +1,61 @@
+include std.dom;
+include "index.html" as page;
+include "style.css" as css;
+
+var left = 300;     // seconds before the start
+var ticking = 0;    // the clock that runs, 0 when it waits
+
+fun signal(): BoardSignal {
+    return if (ticking == 0) BoardSignal.ready
+        else if (left > 240) BoardSignal.yellow
+        else if (left > 60) BoardSignal.peter
+        else if (left > 10) BoardSignal.last
+        else if (left > 0) BoardSignal.ten
+        else BoardSignal.race;
+}
+
+fun clock(s: Int): String {
+    return "${s / 60}:${s % 60 / 10}${s % 10}";
+}
+
+fun show(): Void {
+    const now = signal();
+    page.board.addStyle(css.board(signal: now));
+    const s = if (left < 0) -left else left;
+    const text = if (now == BoardSignal.ten) "${s}" else clock(s);
+    page.time.setText(text);
+    page.up.setText(match (now) {
+        .ready => "Aucun pavillon",
+        .yellow => "Pavillon de série",
+        .peter => "Pavillon P hissé",
+        .race => "La course est partie",
+        _ => "Pavillon P affalé"
+    });
+    page.next.setText(match (now) {
+        .ready => "Premier signal à 10 h 55",
+        .yellow => "Pavillon P dans ${clock(left - 240)}",
+        .peter => "Affalé dans ${clock(left - 60)}",
+        .race => "depuis la corne",
+        _ => "La corne à zéro"
+    });
+    page.start.setText(if (ticking == 0) "Lancer" else "Remettre");
+}
+
+fun tick(): Void { left -= 1; show(); }
+
+fun jump(seconds: Int): Void {
+    if (ticking == 0) { ticking = setInterval(tick, 1000); }
+    left = seconds;
+    show();
+}
+
+page.start.onClick(fun(e: Event) {
+    if (ticking == 0) { jump(300); return; }
+    clearInterval(ticking);
+    ticking = 0; left = 300;
+    show();
+});
+page.five.onClick(fun(e: Event) { jump(300); });
+page.four.onClick(fun(e: Event) { jump(240); });
+page.one.onClick(fun(e: Event) { jump(60); });
+page.ten.onClick(fun(e: Event) { jump(10); });

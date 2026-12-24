@@ -1,0 +1,42 @@
+include std.dom;
+include "index.html" as page;
+include "style.css" as css;
+
+const jobs = [page.top, page.sixth, page.fifth, page.fourth,
+    page.third, page.second, page.low];
+
+fun coat(job: page.HtmlButton): Void {
+    const state = match (job.attribute("data-state")) {
+        "bare" => JobState.primed,
+        "primed" => JobState.painted,
+        _ => JobState.bare
+    };
+    job.addStyle(css.job(state: state));
+    const word = match (state) {
+        .bare => "[[Prime|Apprêter]]",
+        .primed => "[[Paint|Peindre]]",
+        .painted => "[[painted|peint]]"
+    };
+    const label = job.element().querySelector("u");
+    if (label != null) { label.textContent = word; }
+    count();
+}
+
+fun ready(n: Int): YardWork {
+    if (n == 7) { return YardWork.done; }
+    return YardWork.open;
+}
+
+fun count(): Void {
+    var n = 0;
+    for (job in jobs) {
+        if (job.attribute("data-state") == "painted") { n += 1; }
+    }
+    page.yard.addStyle(css.yard(work: ready(n)));
+    page.count.setText(if (n == 7) "[[Ready for Saturday|Prêt pour samedi]]"
+        else "${n} [[of 7 painted|sur 7 peints]]");
+}
+
+for (job in jobs) {
+    job.onClick(fun(e: Event) { coat(job); });
+}

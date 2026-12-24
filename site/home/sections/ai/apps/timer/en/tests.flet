@@ -1,0 +1,25 @@
+test("It waits at five minutes") {
+    expect(page.locator("#time")).toHaveText("5:00");
+    expect(page.locator("#up")).toHaveText("No flag is up");
+}
+
+test("Start hoists the class flag") {
+    page.getByRole("button", { name: "Start" }).click();
+    expect(page.locator("#up")).toHaveText("Class flag up");
+}
+
+test("At four minutes, the Blue Peter goes up") {
+    page.getByRole("button", { name: "4:00" }).click();
+    expect(page.locator("#up")).toHaveText("Blue Peter up");
+}
+
+test("At one minute, it comes down") {
+    page.getByRole("button", { name: "1:00" }).click();
+    expect(page.locator("#up")).toHaveText("Blue Peter down");
+}
+
+test("At zero, the race is on") {
+    page.getByRole("button", { name: "0:10" }).click();
+    page.waitForTimeout(11000);
+    expect(page.locator("#up")).toHaveText("The race is on");
+}
