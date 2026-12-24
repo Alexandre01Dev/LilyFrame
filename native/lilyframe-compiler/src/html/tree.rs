@@ -1,7 +1,7 @@
 //! The page compiler's tree of a parse (`lilyframe_html`): the elements as they are made, linked by numbers while the
 //! parser moves them, then the `Dom` in the same arena, each list of children as long as it needs.
 
-use super::{Comment, DOCUMENT, Dom, Element, MAX_DEPTH, Nodes, TOP, cap_depth};
+use super::{Comment, DOCUMENT, Dom, Element, MAX_DEPTH, Nodes, TOP, TopEnd, cap_depth};
 use lilyframe_html::{Doctype, Namespace, Sink, Tag};
 use std::sync::{Arc, LazyLock};
 
@@ -37,8 +37,10 @@ pub(super) struct Building {
     comments: Vec<String>,
     templates: Vec<u32>,
     scripting: bool,
-    /// The most nodes read (`top_of`).
-    most: usize,
+    /// Where it ends (`top_of`), the bytes of text it has so far, and the nodes it had at the first text of a paragraph.
+    top: Option<TopEnd>,
+    text: usize,
+    paragraph: Option<usize>,
 }
 
 static NO_ELEMENT: LazyLock<Arc<Element>> = LazyLock::new(|| Arc::new(Element::default()));
@@ -49,7 +51,7 @@ impl Building {
         // holds no memory where it was not written.)
         let some = source.len() / 24 + 8;
         let (elements, links, kinds) = (Vec::with_capacity(some), Vec::with_capacity(some), Vec::with_capacity(some));
-        let mut building = Building { elements, links, kinds, comments: Vec::new(), templates: Vec::new(), scripting, most: TOP.get().0 };
+        let mut building = Building { elements, links, kinds, comments: Vec::new(), templates: Vec::new(), scripting, top: TOP.get().0, text: 0, paragraph: None };
         building.add(Arc::new(Element::new("#document")), Kind::Element);
         building
     }
@@ -71,6 +73,27 @@ impl Building {
     /// The element, to change it: nothing else holds it yet.
     fn element(&mut self, id: u32) -> Option<&mut Element> {
         Arc::get_mut(&mut self.elements[id as usize])
+    }
+
+    /// What a top has of a text put in `parent`, counted.
+    fn text_of_top<'t>(&mut self, top: TopEnd, text: &'t str, parent: u32) -> &'t str {
+        let mut end = text.len().min(top.most_text.saturating_sub(self.text));
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end < text.len() {
+            self.text = top.most_text;
+        } else {
+            self.text += end;
+        }
+        if self.paragraph.is_none() && !text.trim().is_empty() {
+            // (A paragraph's text is in it, or in a few elements in it.)
+            let mut above = std::iter::successors(Some(parent), |&n| Some(self.links[n as usize].parent).filter(|&p| p != NONE)).take(8);
+            if above.any(|n| self.elements[n as usize].tag == "p") {
+                self.paragraph = Some(self.links.len());
+            }
+        }
+        &text[..end]
     }
 
     fn append_text(&mut self, id: u32, text: &str) {
@@ -250,6 +273,7 @@ impl Sink for Building {
         if self.kinds[parent as usize] == Kind::Raw {
             return self.append_text(parent, text);
         }
+        let text = self.top.map_or(text, |top| self.text_of_top(top, text, parent));
         let prev = before.map_or(self.links[parent as usize].last, |b| self.links[b as usize].prev);
         if prev != NONE && self.kinds[prev as usize] == Kind::Text {
             return self.append_text(prev, text);
@@ -318,9 +342,13 @@ impl Sink for Building {
 
     #[inline]
     fn enough(&mut self) -> bool {
-        let enough = self.links.len() > self.most;
+        let Some(top) = self.top else { return false };
+        let nodes = self.links.len();
+        let enough = nodes > top.most_nodes
+            || self.text >= top.most_text
+            || nodes > top.nodes && self.paragraph.is_some_and(|at| nodes >= at + top.after);
         if enough {
-            TOP.set((self.most, true));
+            TOP.set((self.top, true));
         }
         enough
     }

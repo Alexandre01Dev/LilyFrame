@@ -715,6 +715,8 @@ pub struct View {
     /// How many times the paint order was planned, and the time it took in all in milliseconds (for measures and tests).
     pub plans: u64,
     pub plans_ms: f64,
+    /// The least height of page this frame draws (`frame_filling`).
+    least_height: Option<f32>,
     states_width: f32,
     /// The density of the screen they were last styled for (`set_screen_scale`).
     states_ratio: f64,
@@ -1264,6 +1266,7 @@ impl View {
             pending_element_places: _, content_height: _, content_width: _, content_start: _, axis_lock: _, fixed: _, clipped: _,
             outlined: _, hovered: _, pressed: _, dom_release: _, clicks: _, states_active: _, states_hover: _, states_key: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
+            least_height: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
             refocus: _, focus_watch: _, selecting: _, held: _, presses: _, down_at: _, down_point: _, drag_point: _, drag_start_y: _,
             drag_start_scroll: _, arrow_pressed: _, arrow_repeated: _, date_node: _, date_part: _, date_pressed_part: _,
@@ -1607,6 +1610,7 @@ impl View {
             initial_plan: None,
             plans: 0,
             plans_ms: 0.0,
+            least_height: None,
             states_width: -1.0,
             states_ratio: lilyframe_compiler::device::get().pixel_ratio,
             states_less_motion: lilyframe_compiler::motion_preference::reduced_motion(),
@@ -4574,6 +4578,19 @@ impl View {
         drawn
     }
 
+    /// `frame`, for a page that is at least `least` high once laid out: a shorter one is not drawn. Whether it was.
+    pub fn frame_filling(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32, least: f32) -> Result<bool, CoreError> {
+        self.least_height = Some(least);
+        let drawn = self.frame(host, list, bounds, pixel_scale);
+        self.least_height = None;
+        drawn.map(|()| !self.is_under(least))
+    }
+
+    /// Whether the page is under `least` high in its window.
+    fn is_under(&self, least: f32) -> bool {
+        self.max_scroll_y() + self.bounds.h < least
+    }
+
     fn frame_drawn(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         // (Outside every script's call: their worlds can go now.)
         self.retired_frames.clear();
@@ -4683,6 +4700,9 @@ impl View {
         }
         self.scroll_y = self.scroll_y.clamp(self.min_scroll_y(), self.max_scroll_y());
         self.scroll_x = self.scroll_x.clamp(self.min_scroll_x(), self.max_scroll_x());
+        if self.least_height.is_some_and(|least| self.is_under(least)) {
+            return Ok(());
+        }
         self.snapping.at_once |= !self.script_box_scrolls.is_empty();
         // Initial scrolls report the clamped offsets. Single-axis writes
         // behave like the bridge's scroll operation without an echo event.
@@ -4840,7 +4860,7 @@ impl View {
                 let Some(node) = owner.filter(|_| shown(&rect)).and_then(|n| self.page.nodes.get(n)) else { continue };
                 let (face, smooth) = (node.text_style.face.clone(), !node.text_style.unsmoothed);
                 let file = self.font_file(&face);
-                let size = text_size(self.doc.font_size_of(c.font), c.font_size as f64);
+                let size = text_size(self.doc.font_size_of(c.font), c.font_size as f64, self.doc.measured_screen());
                 host.text_ahead(&file, size, self.doc.glyphs_of(c), bounds.x + self.field_offset(owner), smooth);
             }
             host.draw_texts_ahead();
@@ -7204,7 +7224,7 @@ impl View {
         for (face, font, drawn, turned) in faces_and_fonts {
             let own = self.doc.font_size_of(font);
             let drawn = drawn as f64;
-            let base = text_size(own, drawn);
+            let base = text_size(own, drawn, self.doc.measured_screen());
             let file = self.font_file(&face);
             let used = if turned {
                 let k = self.turned_text_scale(host, &file, base);
@@ -7305,11 +7325,11 @@ impl View {
         let face = owner.map(|n| self.page.nodes[n].text_style.face.clone()).unwrap_or_default();
         let file = self.font_file(&face);
         // At the size of the font the browser makes for the text's (an h3's 18.72px is drawn at 18.71, a control's 13.333px
-        // at 13.33: document::platform_size), fractional or not, as the C# host draws it.
+        // at 13.33, on a screen of one pixel a CSS pixel: document::platform_size), fractional or not, as the C# host draws it.
         // A scaled box's text (document ABI 36) comes at its drawn size in the command, its font's own size otherwise.
         let own = self.doc.font_size_of(c.font);
         let drawn = c.font_size as f64;
-        let size = text_size(own, drawn);
+        let size = text_size(own, drawn, self.doc.measured_screen());
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
         // Turned, skewed or flipped (a matrix pushed, document ABI 37): rasterized finer and not on the grid, which turns
@@ -7475,7 +7495,7 @@ impl View {
             {
                 let t = self.page.nodes[s].text_style.clone();
                 dots_file = self.font_file(&t.face);
-                dots_size = crate::document::platform_size(t.font_size).max(1.0) as f32;
+                dots_size = crate::document::platform_size(t.font_size, self.doc.measured_screen()).max(1.0) as f32;
                 dots_rgba = t.rgba;
             }
             if let Some((d, x)) = host.place_glyph_variant(&dots_file, dots_size, 0x2026, dots_at, list.in_filtered_layer())
@@ -7653,7 +7673,7 @@ impl View {
         let Some(marks) = look.emphasis.clone() else { return };
         let (face, font_size) = (look.face.clone(), look.font_size);
         let mark_face = marks.face.as_deref().unwrap_or(&face);
-        let size = crate::document::platform_size(font_size / 2.0);
+        let size = crate::document::platform_size(font_size / 2.0, self.doc.measured_screen());
         let boxes = lilyframe_compiler::site::em_box(&face, font_size).zip(lilyframe_compiler::site::em_box(mark_face, size));
         let Some(((ascent, descent, em_ascent), (mark_ascent, mark_descent, _))) = boxes else { return };
         let line = match (marks.under, marks.clear) {
@@ -8519,11 +8539,11 @@ impl View {
 /// glyph textures made for one frame and kept ten seconds (1,100 faces and 47,000 glyphs held after 30 pane moves, the
 /// GPU driver's write-combined memory grown from 23 MB to 217 MB after 200). On quarter pixels every move draws from the
 /// same few faces; a glyph is an eighth of a pixel larger or smaller at most.
-pub(crate) fn text_size(own: f64, drawn: f64) -> f32 {
+pub(crate) fn text_size(own: f64, drawn: f64, screen: f64) -> f32 {
     if (drawn - own).abs() > 0.001 && drawn > 0.0 {
-        ((crate::document::platform_size(drawn).max(1.0) * 4.0).round() / 4.0) as f32
+        ((crate::document::platform_size(drawn, screen).max(1.0) * 4.0).round() / 4.0) as f32
     } else {
-        crate::document::platform_size(own).max(1.0) as f32
+        crate::document::platform_size(own, screen).max(1.0) as f32
     }
 }
 

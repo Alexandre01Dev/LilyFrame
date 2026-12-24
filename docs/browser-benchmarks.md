@@ -466,6 +466,30 @@ same pages opened without their style sheets, as the table of saved pages above.
 on the pages as they are, at their top and 2,400 px lower: the same but for the page's scroll bar, which is fading when
 the picture is taken and differs as much between two runs of one build (99.8 % of the pixels at least).
 
+## From one lot to the next: 55eb1441 and ab7d54bc
+
+Between the two are about three hundred commits, most of them for the layout's fidelity: the question was what they cost.
+Saved pages without the network, both builds in turn, two rounds, 2026-12-23, 17:58. Before, then after:
+
+| Page | Opened, ms | Laid out, ms | Opened, M instructions | Laid out, M instructions |
+|---|---|---|---|---|
+| Wikipedia, Frog, first visit | 253.4, 229.4 | 137.7, 131.9 | 2,024, 2,016 | 1,730, 1,732 |
+| the same, second visit | 160.2, 165.2 | 97.5, 97.0 | 1,508, 1,519 | 1,153, 1,161 |
+| react.dev, first | 68.0, 60.1 | 25.4, 24.5 | 449, 452 | 402, 383 |
+| the same, second | 37.9, 39.7 | 21.1, 20.9 | 1,187, 1,157 | 785, 711 |
+| github.com/facebook/react, first | 88.7, 80.9 | 32.1, 29.8 | 2,809, 2,850 | 951, 762 |
+| the same, second | 77.9, 75.8 | 24.8, 23.1 | 1,129, **1,302** | 310, 268 |
+| news.ycombinator.com, first | 12.6, 11.9 | 14.2, 13.7 | 91, 90 | 196, 196 |
+| www.apple.com, first | 56.3, 54.5 | 13.2, 12.8 | 575, 580 | |
+| developer.mozilla.org, first | 43.5, 33.7 | 28.8, 28.1 | 296, 290 | 332, 328 |
+| youtube.com, home, first | 73.3, 75.3 | | | |
+| Wikipedia, France, first | 565.3, 506.1 | 295.9, 297.9 | 4,366, 4,404 | |
+| www.lemonde.fr, first | 128.0, 107.3 | | | |
+
+Laying out costs no more than before, and a fifth less on GitHub. GitHub's second visit takes 15 % more instructions to
+open: not explained. Quote: **no**. Two rounds, on a machine in use (load average 124 at times): the instructions can be
+compared, the times cannot.
+
 ## Laying out text
 
 **A slowdown caught before it was pushed.** The layout batch that brought the WPT to 91.9 % (`2c40a130`) made laying out

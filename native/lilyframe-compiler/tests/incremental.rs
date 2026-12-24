@@ -139,6 +139,20 @@ fn what_a_details_holds_stays_under_its_summary() {
 }
 
 #[test]
+fn a_flex_details_holds_no_items_but_its_summary() {
+    // (The same declarations under parents of the same values: an item there, not here.)
+    let item = |held: &str| format!("<{held} class=row style='unicode-bidi:isolate' open><summary>s</summary><i>a</i></{}>", held.split(' ').next().unwrap());
+    let page = page_of(&format!("{}{}{}", item("div id=a"), item("details id=b"), item("div id=c")));
+    let display = |name: &str| {
+        let holder = &page.dom[id(&page.dom, name)];
+        let held = *holder.children.last().unwrap();
+        page.tree[page.element_nodes().unwrap().of(held)].style.display
+    };
+    use lilyframe_compiler::ui::UiDisplay;
+    assert_eq!([display("a"), display("b"), display("c")], [UiDisplay::Block, UiDisplay::Inline, UiDisplay::Block]);
+}
+
+#[test]
 fn an_input_button_has_its_line_height_while_the_page_draws_it() {
     let markup = "<style>input { line-height: 40px } .own { background: red } .edge { border: 1px solid }</style><p><input id=a type=submit value=ab> <input id=b class=own type=button value=ab></p>";
     for (id, class) in [("a", "own"), ("a", "edge"), ("b", ""), ("b", "edge")] {

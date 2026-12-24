@@ -1792,7 +1792,7 @@ impl RemoteUi {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn panel(open: bool) -> Panel {
@@ -2497,7 +2497,7 @@ mod tests {
         dir.to_string_lossy().into_owned()
     }
 
-    mod host {
+    pub(crate) mod host {
         use lilyframe_host::draw::Rect;
         use lilyframe_host::scrollbar::Textures;
         use lilyframe_host::view::{Glyph, Host, ImageTexture};

@@ -100,7 +100,7 @@ pub mod view;
 
 /// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.
 pub use lilyframe_compiler::fallback as font_fallback;
-pub use lilyframe_compiler::html::top_of;
+pub use lilyframe_compiler::html::{TopEnd, top_of};
 pub use lilyframe_compiler::site::late_fonts;
 pub use lilyframe_compiler::prepared;
 /// A page's files whose names are gone, read as the others are.

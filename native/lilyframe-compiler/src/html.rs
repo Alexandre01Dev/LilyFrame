@@ -713,22 +713,32 @@ pub fn cap_depth(dom: &mut Dom, top: ElementId) {
     }
 }
 
-thread_local! {
-    /// How many elements of a page are read (`top_of`), and whether one had more.
-    static TOP: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((usize::MAX, false)) };
+/// Where a page read for its top ends (`top_of`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TopEnd {
+    /// The least nodes it has, the texts among them, and how many of them follow the first text of a paragraph.
+    pub nodes: usize,
+    pub after: usize,
+    /// The most nodes it has, wherever its paragraphs are, and the most bytes of text.
+    pub most_nodes: usize,
+    pub most_text: usize,
 }
 
-/// Runs `open` with the pages read on this thread ended after `most` elements, as if the rest had not come yet; and
-/// whether one was: the top of a long page, shown while the whole of it is compiled, as a browser shows a page that is
-/// still arriving.
-pub fn top_of<T>(most: usize, open: impl FnOnce() -> T) -> (T, bool) {
-    struct Back((usize, bool));
+thread_local! {
+    /// Where the pages read end (`top_of`), and whether one had more.
+    static TOP: std::cell::Cell<(Option<TopEnd>, bool)> = const { std::cell::Cell::new((None, false)) };
+}
+
+/// Runs `open` with the pages read on this thread ended at `end`, as if the rest had not come yet; and whether one was:
+/// the top of a long page, shown while the whole of it is compiled, as a browser shows a page that is still arriving.
+pub fn top_of<T>(end: TopEnd, open: impl FnOnce() -> T) -> (T, bool) {
+    struct Back((Option<TopEnd>, bool));
     impl Drop for Back {
         fn drop(&mut self) {
             TOP.set(self.0);
         }
     }
-    let _back = Back(TOP.replace((most, false)));
+    let _back = Back(TOP.replace((Some(end), false)));
     let opened = open();
     (opened, TOP.get().1)
 }
@@ -892,16 +902,41 @@ mod tests {
     }
 
     #[test]
-    fn the_top_of_a_page_ends_after_so_many_elements() {
+    fn the_top_of_a_page_ends_after_so_many_nodes() {
+        let top_of = |nodes, open: &dyn Fn() -> Dom| super::top_of(TopEnd { nodes, after: 0, most_nodes: nodes, most_text: usize::MAX }, open);
         let page = format!("<!DOCTYPE html><body><ul>{}</ul><p>after", "<li><b>x</b></li>".repeat(100));
         let count = |dom: &Dom| dom.nodes.len();
-        let (whole, cut) = top_of(1000, || parse(&page, false));
+        let (whole, cut) = top_of(1000, &|| parse(&page, false));
         assert!(!cut, "a page of fewer is whole");
         assert_eq!(count(&whole), count(&parse(&page, false)));
-        let (top, cut) = top_of(50, || parse(&page, false));
+        let (top, cut) = top_of(50, &|| parse(&page, false));
         assert!(cut);
         assert!((50..60).contains(&count(&top)), "{}", count(&top));
         assert_eq!(count(&parse(&page, false)), count(&whole), "read whole again after it");
+    }
+
+    #[test]
+    fn the_top_of_a_page_goes_on_to_its_paragraphs() {
+        let end = TopEnd { nodes: 100, after: 50, most_nodes: 2000, most_text: 100_000 };
+        let read = |end, body: &str| {
+            let (dom, cut) = top_of(end, || parse(&format!("<!DOCTYPE html><body>{body}"), false));
+            assert!(cut);
+            let text: usize = dom.nodes.iter().filter(|e| e.tag == "#text").map(|e| e.text.as_deref().unwrap_or_default().len()).sum();
+            (dom.nodes.len(), text)
+        };
+        // (Three nodes each: 600 before the first paragraph that has a text.)
+        let menu = "<li><a href=x>an entry of the menu</a></li>".repeat(200);
+        let page = format!("<p> </p><ul>{menu}</ul>{}", "<p><i>Ten</i> <b>words</b> of text.</p>".repeat(2000));
+        assert!((650..665).contains(&read(end, &page).0), "{:?}", read(end, &page));
+        // Paragraphs there before its least nodes, too far, or nowhere.
+        assert!((100..110).contains(&read(end, &"<p>x</p>".repeat(5000)).0));
+        assert!((2000..2010).contains(&read(end, &format!("{}<p>x", "<b>x</b>".repeat(5000))).0));
+        assert!((2000..2010).contains(&read(end, &"<b>x</b>".repeat(5000)).0));
+        // One box of text is not read whole.
+        for open in ["<div>", "<p>"] {
+            let (_, text) = read(TopEnd { most_text: 3001, ..end }, &format!("{open}{}", "é ".repeat(100_000)));
+            assert!((2990..=3001).contains(&text), "{open} {text}");
+        }
     }
 
     // The C# HtmlCharacterReferenceTests (500e0526), case for case.

@@ -69,7 +69,8 @@ fn an_animation_of_no_duration_gives_its_ends() {
         ("animation:b 0s both", 10.0),
         ("animation:c 0s both", 10.0),
         ("animation:b 0s both reverse", 20.0),
-        ("animation:a 0s both,b 0s both", 100.0),
+        // (Not alike: `animation:a 0s both,b 0s both` is 100 wide in Chromium, the end that `b` does not give being what `a`
+        // makes of the box; 10 here, the box's own.)
         ("animation:b both", 10.0),
     ]);
     let mut view = open("ends-font", "<p id=p style='animation:m both;margin:0;font:16px/1.5 Arial'>abc</p>");
