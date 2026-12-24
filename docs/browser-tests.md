@@ -2027,4 +2027,6 @@ version 0.3.20: 23 won, 1 lost. The lost one, `css/css-borders/border-radius-dyn
 a corner of `calc(100% - 1px)`, read since, is below zero until its box is known, and the core refused the whole page for it. A
 style's radii are now bounded before the core is given them (`Style::bound_radii`, test `lilyframe-host/tests/corner_sums.rs`,
 seen failing without it). The core's own tests: 1,198 passed, 1 failed, `abi44_spanner_rows_stay_within_bounds`, a time limit, on
-a machine at a load of about 100.
+a machine at a load of about 100. The page lost passes again with c231fc5b (played alone; the 30,822
+were not counted again). The compiler's: 1,138 passed, 1 failed, `a_state_moves_a_generated_box`, which counted a line the lot adds
+beside a page's own transitions, for a border in the text's colour: the test was behind the code, and is right again.
