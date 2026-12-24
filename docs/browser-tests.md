@@ -1547,10 +1547,14 @@ WPT looks at a page at rest: it says nothing of a wheel that turns by half. Anim
   place by the script. FrogLight draws at a scale of 2 and its picture is made smaller, Chromium at 1: edges are not smoothed alike, and
   differences of a few pixels wide along them are counted as none.
 - Not measured so: whether the motion is smooth. That is counted elsewhere (frames sent to the screen).
+- A fault of the method, found by a user on YouTube the same day: the first sheets had a white background, and the fault was white.
+  The sheet of the loading wheel was called right at its 84 instants while most of them had two or four white corners. Every sheet is
+  now drawn on a colour that is nowhere in the thing compared.
 
 | What | Copies | Before | After |
 | --- | --- | --- | --- |
 | A loading wheel whose two halves are `::after` boxes, each cut by a turned box | 84 instants of one turn | no half drawn, at any instant | as Chromium at all 84 |
+| The same wheel, light grey on dark blue | 84 | white triangles at the corners of its turned boxes at most instants (versions up to 0.3.18) | none (0.3.19) |
 | A shape cut by a turned box, with round corners or not | 48 pairs of angles | cut upright, or not cut along the sides | as Chromium at all 48 |
 | Forms of an animated `::before` and `::after` | 8 | none moved | as Chromium |
 | A drawing (inline svg) with a view box, a part of it out of its box, `overflow: visible` | 24 ways: by its attribute, by CSS, by a class with an animation, through `use`, a nested svg, a filter, a text, a thick line… | 18 cut at the box, 3 more not moved at all | as Chromium at all 24 |
@@ -1570,11 +1574,92 @@ and 15.0). The machine was loaded (load average 120): these are orders of size, 
 9 % is not shown by them. The whole drawing is made again at each frame, though one shape in it has moved: that is
 the part to mend.
 
-What an animation still cannot move here, and does in Chromium: `filter`, `backdrop-filter`, `clip-path`, `mask`,
-`background-position` and `background-size` (the shimmer of a page being loaded), a gradient's own angle or colours, `outline`. SMIL
-(`<animate>`) is not played, nor the CSS animations inside a file shown by `<img>`. The arrow heads of a drawing (`marker`) are not drawn.
+### White corners
 
-Tests: `svg_motion.rs`, `animation_times.rs` (host), `transform_animation.rs`, `svg_values.rs` (compiler), `draw.rs` (clips),
+A box that hides what goes past it and is turned is drawn as a mask. When it shows a single thing, that thing was drawn straight over
+the mask, to spare a picture; where it is turned otherwise than the mask, its own square does not reach the mask's corners, which stayed
+white. It is done so now only when the four corners of the mask lie in what is drawn over it. The first test written for it passed without
+the mend (a whole ring is drawn another way): it draws the wheel's own arc now, and fails without it (`mask_targets.rs`).
+
+### The value of each property on its way
+
+A page of 172 pairs, each a property with a value at 0 % and one at 100 %, an animation of each stopped at 30 %, and what
+`getComputedStyle` gives there, in Chromium 152 and in the browser (`values.html` and `values.js` in `tests/animations`).
+
+| | Same as Chromium 152, of 172 |
+| --- | --- |
+| 0.3.18 (`a42cd2cf`) | 19 |
+| lot 23 | 157 |
+
+Before, only what the host moves by itself went from one value to the other (colours, sizes, transformations, opacity, shadows); all the
+rest jumped at half way. They are now worked out as declarations of the moment, and the page's compilation applies those of all the elements in one go.
+Left: `circle(closest-side)` said `circle()`, a gradient's `from 0deg` left out, `background`'s own colour in the shorthand, perspective
+origins and percentages told as they are used, `grid-template-rows` in `fr` read as laid out, `offset-*` without a path, `font-style: oblique
+<angle>`, colours that are not of the old forms (mixed in sRGB and not in oklab), `interpolate-size` and `height: auto`.
+
+### Transitions
+
+A second page changes 50 styles that name a transition, and says which transitions run, what each is worth at its start and 3 s later (of 10).
+
+| | Before | After | Of |
+| --- | --- | --- | --- |
+| Values as in Chromium 152 | not counted | 52 | 60 |
+| Cases with the same transitions | not counted | 56 | 60 |
+
+The differences left are of writing at the very start (`0%` kept beside `0px`, a flex basis of `0%`), the duration of one reversed half way
+(5000.000333 ms) and `text-decoration-color` read while a `color` transition runs.
+
+- The events of a frame are told in Chromium's order: by the time they were due, element by element, an element's transitions by when they
+  began and then by name, each `transitionrun` followed by its `transitionstart`.
+- A border or an underline in the text's own colour follows a transition of `color`.
+- `border-radius: calc(5% + 10px)` was not read at all, and `width: calc(10px + 10%)` lost its 10 % in a keyframe.
+- A script that sets `currentTime` and measures in the same turn has the new state, not the last frame's.
+
+Not done: a page whose scripts change so much that it is compiled again whole starts no transition; `transition-behavior:
+allow-discrete`; a transition of the shapes inside a drawing of the page, or of their `currentColor`; an attribute of style (`width=…`) changed by a script.
+
+### What many transitions cost
+
+A script changes the class of so many elements at once, each with a transition; debug build, the machine loaded, one run: orders of size only.
+Milliseconds of the first frame, of one half way, of the last.
+
+| | Before the mends | After |
+| --- | --- | --- |
+| a colour, 500 elements | 282 / 38 / 63 | 116 / 7 / 19 |
+| 2,000 | 1,881 / 80 / 80 | 497 / 18 / 34 |
+| 8,000 | 10,124 / 231 / 235 | 2,547 / 73 / 111 |
+| two properties, 500 | 172 / 14 / 19 | 225 / 27 / 53 |
+| 2,000 | 2,086 / 45 / 60 | 891 / 107 / 192 |
+| 8,000 | 48,931 / 358 / 880 | 3,316 / 264 / 565 |
+| `filter`, 500 | 872 / 522 / 1,128 | 971 / 262 / 349 |
+
+"Before the mends" is the first state of this work, not a version that was given out. With two properties, the frames half way are dearer
+than they were: twice as much is worked out in them, where one of the two jumped before.
+
+In release, a page of 2,000 elements loaded and left alone: 2,219-2,292 M instructions and 64.0-64.5 MB at
+most before, 2,256-2,324 M and 66.4-66.6 MB after. With a transition of every property on each: 2,300 M and 68.4-68.6 MB, then 2,367-2,429 M
+and 69.0-70.5 MB; of `filter`: 2,320 M and 69.7-70.2 MB, then 2,466-2,476 M and 70.3-70.7 MB.
+
+### Old names of properties
+
+`-webkit-animation`, `-webkit-transform`, `word-wrap` and 160 others: which names a browser takes, and what `getComputedStyle` then says of the
+standard one. Chromium 152 answers for 162 names in one page and 62 in another.
+
+| | Same as Chromium 152 | Of |
+| --- | --- | --- |
+| 0.3.18, first page | about 91 | 162 |
+| lot 23 | 147 | 162 |
+| 0.3.18, second page | about 10 | 62 |
+| lot 23 | 35 | 62 |
+
+One table (`old_names.txt`) serves the style sheets and the scripts: they each had their own, which did not agree.
+
+### Not played yet
+
+SMIL (`<animate>`) is not played, nor the CSS animations inside a file shown by `<img>`. The arrow heads of a drawing (`marker`) are not drawn.
+
+Tests: `svg_motion.rs`, `animation_times.rs`, `declared_transitions.rs`, `script_animations.rs`, `structure.rs` (host), `transform_animation.rs`,
+`svg_values.rs`, `animated_values.rs`, `changed_values.rs` (compiler), `old_names.rs` (bridge), `mask_targets.rs` (FrogLight), `draw.rs` (clips),
 `css_transform.rs`, `ink.rs` (lilyframe-svg). Those of the first three files were seen to fail on the program before.
 
 ### Names with capitals

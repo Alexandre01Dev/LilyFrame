@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><title>percent</title><style>body{margin:0;width:1000px;position:relative;height:400px}
+.r{height:20px;position:relative}.r i{display:block;height:20px;background:#08f}
+.a{animation:x 10s linear -3s paused both}
+@keyframes w{0%{width:calc(10px + 10%)}100%{width:80%}}@keyframes ml{0%{margin-left:0}100%{margin-left:10%}}
+@keyframes pl{0%{padding-left:0}100%{padding-left:10%}}@keyframes t{0%{left:0}100%{left:10%}}@keyframes ins{0%{inset:0px}100%{inset:0 0 0 10%}}
+@keyframes px{0%{width:0}100%{width:100px}}</style>
+<div class=r><i id=w class=a style="animation-name:w"></i></div><div class=r><i id=ml class=a style="animation-name:ml"></i></div>
+<div class=r><i id=pl class=a style="animation-name:pl;width:50px"></i></div><div class=r><i id=t class=a style="animation-name:t;position:relative"></i></div>
+<div class=r><i id=ins class=a style="animation-name:ins;position:absolute"></i></div><div class=r><i id=px class=a style="animation-name:px"></i></div>
+<div class=r><i id=js style="width:20px"></i></div><div class=r><i id=js2 style="width:20px;margin-left:0"></i></div>

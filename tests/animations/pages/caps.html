@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><style>
+body{background:#246;margin:0} div{height:20px;width:50px;background:#dda;margin:4px}
+@keyframes growWide{from{width:100px}to{width:300px}} @keyframes growlow{from{width:100px}to{width:300px}}
+@-webkit-keyframes oldWide{from{width:100px}to{width:300px}}
+#a{animation:growWide 10s linear -5s paused} #b{animation-name:growWide;animation-duration:10s;animation-timing-function:linear;animation-delay:-5s;animation-play-state:paused}
+#c{-webkit-animation:growWide 10s linear -5s paused} #d{animation:growlow 10s linear -5s paused} #e{-webkit-animation:oldWide 10s linear -5s paused;animation:oldWide 10s linear -5s paused}
+#f{animation:10s linear -5s paused growWide} #g{animation:growWide 10s infinite linear;} #h::before{content:"";display:block;height:5px;background:red;animation:growWide 10s linear -5s paused}
+</style><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div><div id=g></div><div id=h></div>
