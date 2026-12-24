@@ -2631,7 +2631,10 @@ fn cluster_length(text: &str) -> usize {
     const JOINER: char = '\u{200D}';
     let mut before = JOINER;
     for (at, ch) in text.char_indices() {
-        let joined = crate::unicode_classes::is_combining_mark(ch)
+        // (So do the vowels and the finals of a decomposed Hangul syllable, after its leading consonant.)
+        let jamo = matches!(ch, '\u{1160}'..='\u{11FF}') && matches!(before, '\u{1100}'..='\u{11FF}' | '\u{AC00}'..='\u{D7A3}');
+        let joined = jamo
+            || crate::unicode_classes::is_combining_mark(ch)
             || matches!(ch, JOINER | '\u{200C}' | '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0100}'..='\u{E01EF}');
         if before != JOINER && !joined {
             return at;

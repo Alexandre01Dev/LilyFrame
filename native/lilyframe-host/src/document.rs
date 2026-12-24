@@ -858,7 +858,9 @@ impl Document {
         let glyph_face = face.split_once('\u{1}').map_or(face.as_str(), |(glyph, _)| glyph);
         self.fonts.learn(glyph_face);
         let Some(file) = self.fonts.face_file(glyph_face).map(str::to_owned) else { return Some(text.to_owned()) };
-        let shaped = crate::clusters::shaped(&file, text);
+        let font = self.fonts.metrics(glyph_face);
+        let text = crate::marks::composed(text, |c| font.as_ref().is_some_and(|font| font.advance(c as u32, 1.0).is_some()));
+        let shaped = crate::clusters::shaped(&file, &text);
         let style = &page.nodes[n].text_style;
         if style.unligated || style.letter_spacing != 0.0 || !crate::clusters::joins() {
             return Some(shaped);
