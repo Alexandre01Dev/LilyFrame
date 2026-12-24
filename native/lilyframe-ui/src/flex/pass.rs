@@ -888,6 +888,10 @@ pub(crate) struct Workspace {
     /// `share_columns` to its `position_absolute`: the index in `statics`, and the column's left from the content box's,
     /// what the single column's static block position moves by, the column's width (`multicol::OwnStatic`).
     static_columns: Vec<(usize, [f64; 3])>,
+    /// The absolute boxes in a multi-column container's runs whose containing block is an inline box, from its
+    /// `place_pieces` to its `share_absolutes`: each one's placed record, sorted, and where its parent's border box is
+    /// from the border box of the box among the columns' that holds it (`multicol::Pass::detach_run_absolutes`).
+    run_absolute_origins: Vec<(u32, (f64, f64))>,
     /// The multi-column containers nested in another's columns that go on in them in rows, while the outer one is laid
     /// out (`multicol::Band`); their places by the nested container's node and by the outer one's, sorted, so that a
     /// lookup is no walk over all of them (`Workspace::index_bands`).
@@ -1178,6 +1182,7 @@ impl Workspace {
         self.static_xs = Vec::new();
         self.static_columns = Vec::new();
         self.contained_areas = Default::default();
+        self.run_absolute_origins = Vec::new();
         self.bands = Vec::new();
         self.band_nodes = Vec::new();
         self.band_outers = Vec::new();
@@ -1342,6 +1347,7 @@ impl Workspace {
     /// children start at `to` (`Pass::resolve_below`): the rooms of its lines beside floats, and how the columns
     /// broke it. `to` is past every identity given so far, so the lists sorted by it stay sorted.
     fn share_painter_tables(&mut self, from: u32, to: u32) -> Result<(), PassError> {
+        self.share_inline_block(from, to)?;
         fn share<T: Copy>(list: &mut Vec<T>, of: impl Fn(&T) -> bool, renamed: impl Fn(T) -> T) -> Result<(), PassError> {
             for index in 0..list.len() {
                 if of(&list[index]) {
@@ -1364,16 +1370,21 @@ impl Workspace {
             }
             Ok(())
         }
-        // (In the order of their children, so found without a walk; the copy's are after every other's.)
-        let at = self.inline_blocks.partition_point(|of| of.children < from);
-        if let Some(&of) = self.inline_blocks.get(at).filter(|of| of.children == from) {
-            push(&mut self.inline_blocks, inline_run::InlineBlock { children: to, ..of })?;
-        }
         share(&mut self.float_lines, |of| of.children == from, |of| float::FloatLines { children: to, ..of })?;
         share(&mut self.column_lines, |of| of.children == from, |of| multicol::ColumnLines { children: to, ..of })?;
         share(&mut self.column_runs, |of| of.children == from, |of| multicol::ColumnRun { children: to, ..of })?;
         share(&mut self.column_rows, |of| of.children == from, |of| multicol::ColumnRows { children: to, ..of })?;
         share_sorted(&mut self.box_fragments, from, |of| of.children, |of| multicol::BoxFragments { children: to, ..of })
+    }
+
+    /// `share_painter_tables` for an inline box: the containing block it is (`inline_blocks`), found without a walk.
+    pub(super) fn share_inline_block(&mut self, from: u32, to: u32) -> Result<(), PassError> {
+        // (In the order of their children, so found without a walk; the copy's are after every other's.)
+        let at = self.inline_blocks.partition_point(|of| of.children < from);
+        if let Some(&of) = self.inline_blocks.get(at).filter(|of| of.children == from) {
+            push(&mut self.inline_blocks, inline_run::InlineBlock { children: to, ..of })?;
+        }
+        Ok(())
     }
 
     /// The containing block an inline box is for the absolute boxes in it, physical, from its border box's corner
@@ -1579,6 +1590,7 @@ impl Workspace {
         self.run_statics.clear();
         self.static_xs.clear();
         self.static_columns.clear();
+        self.run_absolute_origins.clear();
         self.bands.clear();
         self.band_nodes.clear();
         self.band_outers.clear();

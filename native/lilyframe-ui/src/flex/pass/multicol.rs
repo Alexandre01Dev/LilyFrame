@@ -2697,7 +2697,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     && self.plain_run((index..own.end as usize).filter_map(|at| moved(self, at)))
                 {
                     let records = (index..own.end as usize).filter_map(|at| moved(self, at));
-                    self.push_run(records, (NONE, (0.0, 0.0)), own, content_top, 0, (style.orphans, style.widows), &mut boxes, &mut items, &mut runs)
+                    let lists = (&mut boxes, &mut items, &mut runs);
+                    self.push_run(records, (NONE, (0.0, 0.0)), own, content_top, 0, (style.orphans, style.widows), lists, broken.then_some(&mut absolutes))
                         .map_err(|error| self.fail(node, error))?;
                     last_top = NONE;
                     index = own.end as usize;
@@ -2890,10 +2891,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let band_rows = BandRows { lift: band.room - band.height, pitch: band.pitch, first: band.room, down: 0.0 };
             let last_row = content_row;
             let placed = Placed { columns, content_top, content_left, per_row: count, row_pitch: 0.0, last_row, band: Some(band_rows), parts: &[] };
-        // The containing blocks of its absolute boxes as laid out, before their copies take their places (`Pass::share_absolutes`).
-        let mut holders: Vec<BoxRecord> = Vec::new();
-        holders.try_reserve(absolutes.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
-        holders.extend(absolutes.iter().map(|&(index, _)| self.containing_record(&boxes, index)));
+            let origins = self.ws.run_absolute_origins.len();
+            // The containing blocks of its absolute boxes as laid out, before their copies take their places (`Pass::share_absolutes`).
+            let mut holders: Vec<BoxRecord> = Vec::new();
+            holders.try_reserve(absolutes.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+            holders.extend(absolutes.iter().map(|&(index, _)| self.containing_record(&boxes, index)));
             let own = self.place_pieces(&mut boxes, (&items, &mut runs), &placement, &tops, &[plan], &placed, (&parallels.orders, &mut own_statics))?;
             self.note_own_statics(node, &own_statics)?;
             let baselines = self
@@ -2909,6 +2911,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let placed = Placed { last_row, ..placed };
                 self.share_absolutes(node, &boxes, &items, (&absolutes, &holders), (&placement, &tops), plan, &placed)?;
             }
+            self.ws.run_absolute_origins.truncate(origins);
             let own = (!own.is_empty()).then(|| OwnRuns { frame: [0.0, 0.0, columns.width, band.room], runs: own });
             let extent = if rows == 1 { last } else { band.room + f64::from(rows - 2) * band.height + last };
             return Ok((extent, u16::try_from(filled).unwrap_or(u16::MAX), None, own, baselines));
@@ -3148,6 +3151,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         let (per_row, row_pitch, last_row) = (u32::MAX, 0.0, (u32::MAX, 0.0));
         let placed = Placed { columns, content_top, content_left, per_row, row_pitch, last_row, band: None, parts: &[] };
+        let origins = self.ws.run_absolute_origins.len();
         // The containing blocks of its absolute boxes as laid out, before their copies take their places (`Pass::share_absolutes`).
         let mut holders: Vec<BoxRecord> = Vec::new();
         holders.try_reserve(absolutes.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
@@ -3163,6 +3167,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.share_absolutes(node, &boxes, &items, (&absolutes[from..to], &holders[from..to]), (&placement, &tops), rows[row], &placed)?;
             }
         }
+        self.ws.run_absolute_origins.truncate(origins);
         // (In an automatic height, as high as its row: `share_row`.) Filled in turn in another container's columns, as
         // high as its own content in them: its absolute boxes are broken in columns as high as the room there, but
         // make it no higher (Chromium 152, probed; WPT css-break
@@ -3272,9 +3277,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // (The area its lines name in the grid that contains it.)
         let area = self.rows_of(holder).filter(|_| self.own_style(holder.node).display == Display::Grid).and_then(|_| self.ws.contained_areas.get(&laid.node)).copied();
         let clips = |pass: &Self, at: u32| pass.own_style(pass.ws.records[boxes[at as usize].record as usize].node).overflow_y() == Overflow::Clip;
+        // (One whose containing block is an inline box, not among the columns' boxes: `run_absolutes`.)
+        if self.holds_run_absolutes(&boxes[laid_box.parent as usize]) {
+            return Ok(None);
+        }
         // (With neither inset it is where its parent has it: in its area, when the grid is its parent.)
         let child = self.ws.records[boxes[laid_box.parent as usize].record as usize].node == holder.node;
         if !(area.is_some() && child) && inset.top.is_auto() && inset.bottom.is_auto() || laid.flags & ESCAPING != 0 || self.placing_anchoring(laid.node).is_some() {
+            return Ok(None);
+        }
+        // (One of a run, whose containing block is an inline box, not a box among the columns': `run_absolutes`.)
+        if boxes.get(laid_box.parent as usize).is_some_and(|holder| self.holds_run_absolutes(holder)) {
             return Ok(None);
         }
         // Its containing block.
@@ -3513,7 +3526,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.place_pieces(&mut own_boxes, (&own_items, &mut own_runs), &own_placement, &own_tops, &[plan], placed, (&[], &mut []))?;
         // From its parent's border box, where the boxes it is in were placed, less their relative offsets (it was
         // broken where it would be without them, and moves with them: `relative_shift`).
-        let (mut x, mut y, mut at) = (origin.0, origin.1, laid_box.parent);
+        let (dx, dy) = self.run_absolute_origin(laid_box.record);
+        let (mut x, mut y, mut at) = (origin.0 + dx, origin.1 + dy, laid_box.parent);
         while at != NONE {
             let within = &self.ws.records[boxes[at as usize].record as usize];
             let (dx, dy) = if boxes[at as usize].spanner { (0.0, 0.0) } else { boxes[at as usize].span_shift };
@@ -3544,7 +3558,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut own_breaks: Vec<(u32, u32)> = Vec::new();
         let mut own_runs: Vec<RunPiece> = Vec::new();
         let lists = (&mut own_boxes, &mut own_items, &mut own_breaks, &mut own_runs);
-        self.collect_pieces(record, (content_top, (parent.x, parent.y), false, (bound, false)), lists.0, lists.1, lists.2, lists.3, (Some(inner), None))?;
+        // (From its parent's border box: for one of a run, an inline box in the box that holds it, `run_absolutes`.)
+        let own = &self.ws.records[record as usize];
+        let origin = if self.holds_run_absolutes(&parent) { (laid_box.x - own.x, laid_box.y - own.y) } else { (parent.x, parent.y) };
+        self.collect_pieces(record, (content_top, origin, false, (bound, false)), lists.0, lists.1, lists.2, lists.3, (Some(inner), None))?;
         if own_items.is_empty() || !own_breaks.is_empty() {
             return Ok(None);
         }
@@ -6404,9 +6421,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         content_top: f64,
         flags: u32,
         (orphans, widows): (u16, u16),
-        boxes: &mut Vec<ColumnBox>,
-        items: &mut Vec<ColumnItem>,
-        runs: &mut Vec<RunPiece>,
+        (boxes, items, runs): (&mut Vec<ColumnBox>, &mut Vec<ColumnItem>, &mut Vec<RunPiece>),
+        mut absolutes: Option<&mut Vec<(u32, u32)>>,
     ) -> Result<(), FlexError> {
         let lines = &self.ws.line_boxes[run.start as usize..run.start as usize + run.count as usize];
         let mut records = records.peekable();
@@ -6480,12 +6496,147 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 band: NONE,
                 row: NONE,
             });
+            if let Some(list) = absolutes.as_deref_mut()
+                && laid.child_count > 0
+                && matches!(self.inline_kind(laid.node), super::inline_run::InlineKind::Box)
+            {
+                self.run_absolutes(boxes.len() - 1, boxes, items.len(), list)?;
+            }
         }
         if let Some(holder) = boxes.get_mut(parent as usize) {
             holder.holds_runs = true;
         }
         runs.push(RunPiece { parent, first: base, count: run.count, lead: run.lead, origin: origin.1 + run.origin, lines: run.start });
         Ok(())
+    }
+
+    /// Pushes the absolute boxes that the inline boxes of a run laid out, their containing block (no [`PENDING`] box),
+    /// as boxes without pieces below the box `at` that holds them (an inline box of the run, or a block of its lines),
+    /// from where the single column put them, for `Pass::share_absolutes` to break on their own: Blink lays out the
+    /// absolute boxes of a fragmentation context in its fragmentainers whatever their containing block, an inline box
+    /// as a block (CSS Fragmentation 3 §2; WPT css-break `out-of-flow-in-multicolumn-056`: one 200 high, 200 above a
+    /// relative span after a block 200 high, in columns 100 high, is in the first two, not after the span). By inline
+    /// box from the outermost, in their order, as `detach_run_absolutes` finds them again; each record once. `first`:
+    /// where the pieces after them start.
+    fn run_absolutes(&self, at: usize, boxes: &mut Vec<ColumnBox>, first: usize, list: &mut Vec<(u32, u32)>) -> Result<(), FlexError> {
+        let holder = boxes[at];
+        let inline = |record: &BoxRecord| matches!(self.inline_kind(record.node), super::inline_run::InlineKind::Box);
+        // The records to look into, with where their border boxes are from the holder's; the holder's first.
+        let mut queue: Vec<(u32, f64, f64)> = Vec::new();
+        queue.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+        queue.push((holder.record, 0.0, 0.0));
+        let mut next = 0;
+        while let Some(&(record, dx, dy)) = queue.get(next) {
+            next += 1;
+            if next > self.ws.records.len() {
+                break;
+            }
+            let laid = self.ws.records[record as usize];
+            let holds = inline(&laid);
+            for &child in &self.ws.record_children[laid.children as usize..(laid.children + laid.child_count) as usize] {
+                let own = self.ws.records[child as usize];
+                if holds && self.laid_absolute(&own) {
+                    boxes.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                    list.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                    list.push((boxes.len() as u32, child));
+                    boxes.push(ColumnBox {
+                        record: child,
+                        parent: at as u32,
+                        x: holder.x + dx + own.x,
+                        y: holder.y + dy + own.y,
+                        first: first as u32,
+                        last: first as u32,
+                        end: boxes.len() as u32 + 1,
+                        split: false,
+                        after: 0,
+                        lines: NONE,
+                        width: own.width,
+                        height: own.height,
+                        spanner: false,
+                        span_top: 0.0,
+                        span_shift: (0.0, 0.0),
+                        inline: false,
+                        holds_runs: false,
+                        order: NONE,
+                        repeated: [NONE; 2],
+                        band: NONE,
+                        row: NONE,
+                    });
+                } else if own.child_count > 0 && inline(&own) {
+                    queue.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                    queue.push((child, dx + own.x, dy + own.y));
+                }
+            }
+        }
+        boxes[at].end = boxes.len() as u32;
+        Ok(())
+    }
+
+    /// The placed records of the absolute boxes `run_absolutes` gave below the box `at`, once it is placed: found again
+    /// in its records, in that order, and copied with the inline boxes around them (a list of children of their own,
+    /// whose painter tables they share), unless the copies `place_lines` made are there; and where each one's parent's
+    /// border box is from `at`'s (`Workspace::run_absolute_origins`), for `share_absolute`.
+    fn detach_run_absolutes(&mut self, boxes: &mut [ColumnBox], at: usize) -> Result<(), PassError> {
+        let end = (boxes[at].end as usize).min(boxes.len());
+        // (Below a block of lines `place_lines` placed again, every list on the way is a copy's.)
+        let copied = boxes[at].lines != NONE;
+        let inline = |pass: &Self, record: &BoxRecord| matches!(pass.inline_kind(record.node), super::inline_run::InlineKind::Box);
+        let mut queue: Vec<(u32, f64, f64)> = Vec::new();
+        queue.try_reserve(1).map_err(|_| allocation_failed())?;
+        queue.push((boxes[at].record, 0.0, 0.0));
+        let (mut next, mut found) = (0, at + 1);
+        while let Some(&(record, dx, dy)) = queue.get(next) {
+            next += 1;
+            if found >= end || next > self.ws.records.len() {
+                break;
+            }
+            let laid = self.ws.records[record as usize];
+            let holds = inline(self, &laid);
+            let (from, count) = (laid.children as usize, laid.child_count as usize);
+            let start = self.ws.record_children.len();
+            if start + count >= NONE as usize {
+                return Err(allocation_failed());
+            }
+            for index in 0..count {
+                let child = self.ws.record_children[from + index];
+                let own = self.ws.records[child as usize];
+                let target = holds && self.laid_absolute(&own) && found < end;
+                let nested = !target && own.child_count > 0 && inline(self, &own);
+                let placed = if (target || nested) && !copied { self.push_record(own)? } else { child };
+                if target {
+                    boxes[found].record = placed;
+                    found += 1;
+                    push(&mut self.ws.run_absolute_origins, (placed, (dx, dy)))?;
+                } else if nested {
+                    push(&mut queue, (placed, dx + own.x, dy + own.y))?;
+                }
+                if !copied {
+                    push(&mut self.ws.record_children, placed)?;
+                }
+            }
+            if !copied {
+                self.ws.records[record as usize].children = start as u32;
+                if holds {
+                    self.ws.share_inline_block(from as u32, start as u32)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the absolute boxes below a box among the columns' are those of its run (`run_absolutes`): a block of lines'
+    /// or an inline box's.
+    fn holds_run_absolutes(&self, laid_box: &ColumnBox) -> bool {
+        laid_box.lines != NONE
+            || !laid_box.split
+                && matches!(self.inline_kind(self.ws.records[laid_box.record as usize].node), super::inline_run::InlineKind::Box)
+    }
+
+    /// Where the parent of an absolute box of a run (its placed record `record`) has its border box from the box among
+    /// the columns' that holds it (`detach_run_absolutes`); nothing for any other.
+    fn run_absolute_origin(&self, record: u32) -> (f64, f64) {
+        let origins = &self.ws.run_absolute_origins;
+        origins.binary_search_by_key(&record, |&(own, _)| own).map_or((0.0, 0.0), |found| origins[found].1)
     }
 
     /// The boxes below a container's in-flow child `top` (a placed record) that the columns place, in document order
@@ -6525,7 +6676,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                          items: &mut Vec<ColumnItem>,
                          open: &mut Vec<Open>,
                          spanners: bool,
-                         found: Option<&mut Parallels>|
+                         (absolutes, found): (&mut Option<&mut Vec<(u32, u32)>>, Option<&mut Parallels>)|
          -> Result<(), FlexError> {
             reserve(boxes, items)?;
             let laid = pass.ws.records[record as usize];
@@ -6847,6 +6998,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 before.set(0);
                 boxes[index].last = items.len() as u32;
+                if let Some(list) = absolutes.as_deref_mut() {
+                    pass.run_absolutes(index, boxes, items.len(), list)?;
+                }
             } else if fragmentation == Fragmentation::Split {
                 if let Some(head) = pass.head_apart(&laid) {
                     items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
@@ -6997,9 +7151,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
                 boxes[index].end = boxes.len() as u32;
             }
+            // An inline box kept whole (one of no line): the absolute boxes it and the inline boxes in it laid out.
+            if fragmentation == Fragmentation::Whole
+                && laid.child_count > 0
+                && matches!(pass.inline_kind(laid.node), super::inline_run::InlineKind::Box)
+                && let Some(list) = absolutes.as_deref_mut()
+            {
+                pass.run_absolutes(index, boxes, items.len(), list)?;
+            }
             Ok(())
         };
-        visit(self, top, NONE, origin, boxes, items, &mut open, spanners, parallels.as_deref_mut())?;
+        visit(self, top, NONE, origin, boxes, items, &mut open, spanners, (&mut absolutes, parallels.as_deref_mut()))?;
         while let Some(&Open { index, next, spanners, plan, set, order, .. }) = open.last() {
             let laid = self.ws.records[boxes[index].record as usize];
             if next < laid.child_count {
@@ -7018,16 +7180,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let out = |at: usize| self.laid_absolute(&self.ws.records[self.ws.record_children[at] as usize]);
                     let (mut from, mut to) = (children + next as usize, children + run.end as usize);
                     while from < to && out(from) {
-                        visit(self, self.ws.record_children[from], index as u32, origin, boxes, items, &mut open, spanners, None)?;
+                        visit(self, self.ws.record_children[from], index as u32, origin, boxes, items, &mut open, spanners, (&mut absolutes, None))?;
                         from += 1;
                     }
                     while from < to && out(to - 1) {
                         to -= 1;
                     }
                     let records = self.ws.record_children[from..to].iter().copied();
-                    self.push_run(records, (index as u32, origin), run, content_top, before.replace(0), (holder.orphans, holder.widows), boxes, items, runs)?;
+                    let lists = (&mut *boxes, &mut *items, &mut *runs);
+                    self.push_run(records, (index as u32, origin), run, content_top, before.replace(0), (holder.orphans, holder.widows), lists, absolutes.as_deref_mut())?;
                     for at in to..children + run.end as usize {
-                        visit(self, self.ws.record_children[at], index as u32, origin, boxes, items, &mut open, spanners, None)?;
+                        visit(self, self.ws.record_children[at], index as u32, origin, boxes, items, &mut open, spanners, (&mut absolutes, None))?;
                     }
                     continue;
                 }
@@ -7139,7 +7302,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let scan = &mut open.last_mut().expect("an open box").grid;
                     self.empty_grid(&laid, (index, child), content_top, boxes, items, scan)?;
                 }
-                visit(self, child, index as u32, origin, boxes, items, &mut open, spanners, parallels.as_deref_mut())?;
+                visit(self, child, index as u32, origin, boxes, items, &mut open, spanners, (&mut absolutes, parallels.as_deref_mut()))?;
             } else {
                 open.pop();
                 if set != NONE
@@ -8006,7 +8169,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if boxes[index].lines != NONE {
                 // A block split between its lines (in one row: a spanner is never among its lines): its lines are
                 // broken again in its first fragment and moved.
-                if moved {
+                // (One that holds absolute boxes of its run is placed again unmoved: their copies, `run_absolutes`.)
+                if (moved || boxes[index].end as usize > index + 1) && !own.is_empty() {
                     let (row, first, _, _) = own[0];
                     let row = &rows[row as usize];
                     let top_of = |column: u32| top_in(row, column);
@@ -8193,7 +8357,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         }
         let row_of = |item: u32| rows[row_at(item)];
-        self.place_runs((boxes, &|laid_box| trimmed(laid_box)[0] != 0.0), pieces, &rects, (&spans, &runs), placement, (&shift, &row_of, &top_in, &y_in), content_top)
+        let own = self.place_runs((boxes, &|laid_box| trimmed(laid_box)[0] != 0.0), pieces, &rects, (&spans, &runs), placement, (&shift, &row_of, &top_in, &y_in), content_top)?;
+        // The absolute boxes of runs (`run_absolutes`): their placed records, sorted.
+        let origins = self.ws.run_absolute_origins.len();
+        for index in 0..boxes.len() {
+            if self.holds_run_absolutes(&boxes[index]) && boxes[index].end as usize > index + 1 {
+                self.detach_run_absolutes(boxes, index)?;
+            }
+        }
+        self.ws.run_absolute_origins[origins..].sort_unstable_by_key(|&(record, _)| record);
+        Ok(own)
     }
 
     /// Where the runs between blocks went (`runs`, from `Pass::push_run`), for the painter: a [`ColumnRun`] for each
