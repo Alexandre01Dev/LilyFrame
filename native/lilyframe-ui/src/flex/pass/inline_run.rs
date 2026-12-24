@@ -1010,6 +1010,10 @@ impl inline::Sink for RunSink<'_> {
         self.fit = fit;
     }
 
+    fn word_between(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64, (before, after): (f64, f64)) {
+        self.word(node, text, x - before, width + before - after, baseline);
+    }
+
     fn word(&mut self, node: u32, _text: &str, x: f64, width: f64, baseline: f64) {
         self.line_start = self.line_start.min(x);
         let line = self.line;

@@ -26435,6 +26435,9 @@ mod tab_stops;
 /// What a line broken at a soft hyphen ends with.
 mod hyphen_strings;
 
+/// Letters that kern across an inline box's edge.
+mod shared_kerning;
+
 /// Lines whose text grows or shrinks to their room.
 mod text_fit;
 /// Boxes painted from a whole device pixel.

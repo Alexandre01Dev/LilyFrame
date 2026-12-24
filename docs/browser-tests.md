@@ -418,6 +418,29 @@ before the last tab.
 
 The one left: with `white-space: break-spaces`, a tab past its line's start is as wide as one at it. **Not mended yet.**
 
+### Letters that kern across an inline box's edge
+
+`P<span>A</span>`: the two letters are nearer to one another than their widths say, and the `span` starts somewhere between
+them. Where depends on the font. HarfBuzz, which Chromium shapes text with, takes half of a pair's kerning off the first
+letter and half off the second when the font keeps its pairs in an old `kern` or `kerx` table (`hb_kern_machine_t`); all of it
+off the first one when they are in `GPOS`. On macOS, Times, Helvetica and Helvetica Neue have the old tables only; Arial,
+Verdana, Avenir and most web fonts have `GPOS` or no pairs.
+
+The engine knew of the halves (`FontTraits::split_kerning`) and moved the box's edge by one, but not the word in it, and a
+box is as wide as both: the change never showed, and no test had it on. Now a word that kerns with another text's is told with
+the two shares (`Sink::word_between`), for the boxes, for what is painted and for the lines a script reads.
+
+- Method: four pages of small lines (`P<span>A</span>` and their like, nested boxes, spaces before and after the edge, collapsed
+  and kept, `letter-spacing`, right-to-left blocks, `<bdo>`, lines broken between the two letters) in Times, Helvetica, Arial and
+  Avenir, laid out by Chromium 152 and by the engine; each element's rectangle compared to within 0.02 px.
+  MacBook Pro M1 Pro, macOS 27.0, window 1000 px wide, scale 1. One run: layout has no noise.
+- Boxes that differ, of 159: 4 (47 of the 132 of the first three pages before the change).
+- Those left: one in Avenir (1.08 px, not looked into), and three at the start of a line that a break put there: Chromium sets
+  the first word of such a line again by itself, so it kerns no more with what follows it in another element either. Ours only
+  drops what it shared with the line before.
+- WPT: seven pages of css-display and one of CSS2 pass with it, none of the 4,679 pages of text and of the 963 that failed is
+  lost.
+
 ### What a hyphenated line ends with
 
 `hyphenate-character` says what is drawn where a line breaks at a soft hyphen. Our `@supports` answered that it was known, and

@@ -2946,6 +2946,10 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
         self.cover(node, x, width, baseline);
     }
 
+    fn word_between(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64, (before, after): (f64, f64)) {
+        self.word(node, text, x - before, width + before - after, baseline);
+    }
+
     /// (The background of kept spaces is their text's.)
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
         self.cover(node, x, width, baseline);
@@ -4447,7 +4451,8 @@ fn lay_out_in_frame<Source: inline::Source>(
 
 /// A piece of a line `MirrorSink` holds until the line ends.
 enum Mirrored {
-    Word { node: u32, text: String, x: f64, width: f64, baseline: f64 },
+    /// (With `Sink::word_between`'s shares.)
+    Word { node: u32, text: String, x: f64, width: f64, baseline: f64, shares: (f64, f64) },
     Space { node: u32, x: f64, width: f64, baseline: f64 },
     Hyphen { node: u32, text: String, x: f64, width: f64, baseline: f64 },
     Atomic { node: u32, x: f64, top: f64, width: f64 },
@@ -4480,7 +4485,10 @@ impl Sink for MirrorSink<'_> {
         self.inner.fit(fit);
     }
     fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
-        self.held.push(Mirrored::Word { node, text: text.to_string(), x, width, baseline });
+        self.word_between(node, text, x, width, baseline, (0.0, 0.0));
+    }
+    fn word_between(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64, shares: (f64, f64)) {
+        self.held.push(Mirrored::Word { node, text: text.to_string(), x, width, baseline, shares });
     }
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
         self.held.push(Mirrored::Space { node, x, width, baseline });
@@ -4519,8 +4527,8 @@ impl Sink for MirrorSink<'_> {
         let width = self.width;
         for piece in self.held.drain(..).rev() {
             match piece {
-                Mirrored::Word { node, text, x, width: own, baseline } => {
-                    self.inner.word(node, &text, width - x - own, own, baseline);
+                Mirrored::Word { node, text, x, width: own, baseline, shares: (before, after) } => {
+                    self.inner.word_between(node, &text, width - x - own, own, baseline, (-after, -before));
                 }
                 Mirrored::Space { node, x, width: own, baseline } => self.inner.space(node, width - x - own, own, baseline),
                 Mirrored::Hyphen { node, text, x, width: own, baseline } => self.inner.hyphen(node, &text, width - x - own, own, baseline),
@@ -4580,6 +4588,9 @@ impl Sink for ShiftSink<'_> {
     }
     fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
         self.inner.word(node, text, x + self.dx, width, baseline + self.dy);
+    }
+    fn word_between(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64, shares: (f64, f64)) {
+        self.inner.word_between(node, text, x + self.dx, width, baseline + self.dy, shares);
     }
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
         self.inner.space(node, x + self.dx, width, baseline + self.dy);
