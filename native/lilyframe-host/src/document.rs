@@ -2404,6 +2404,15 @@ impl Document {
         self.node_of(hit)
     }
 
+    /// Whether a node whose rectangle in the scene holds a point is there: an inline box or a text on one of its lines (the
+    /// rectangle of a wrapped link holds the text beside it too).
+    pub fn is_at(&self, id: NodeId, x: f64, y: f64) -> bool {
+        let mut there = 1;
+        // SAFETY: a live document, and one value to fill.
+        let status = unsafe { core::lf_ui_document_is_at(self.doc, id, x, y, &mut there) };
+        status != core::OK || there != 0
+    }
+
     /// The cursor at a point of the document (its coordinates: the view's scroll added), as the core resolves it:
     /// the box's `cursor`, `auto` worked out as a browser does (the I-beam over text and over what a page says is
     /// text, the hand over what is clickable), from every box, painted or not. None where nothing is hit or the core

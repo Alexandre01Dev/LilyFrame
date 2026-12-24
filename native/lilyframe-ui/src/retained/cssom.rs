@@ -411,6 +411,13 @@ impl UiDocument {
         around(corners)
     }
 
+    /// A placed box's content box, its padding as its layout resolved it; None for one that is not shown.
+    pub(super) fn content_box_of(&self, slot: u32) -> Option<super::paint::PaintRect> {
+        let rect = self.slots.get(slot as usize)?.node.as_ref()?.rect?;
+        let (_, padding) = self.used_edges(slot, rect.width);
+        self.content_box_within(slot, padding)
+    }
+
     fn committed_boxes(&self) -> Boxes<'_> {
         Boxes {
             slots: &self.slots,

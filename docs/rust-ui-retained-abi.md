@@ -1669,6 +1669,29 @@ absolute child with all its insets 0, 40 cases, all equal here: over one, two an
 `vertical-rl` and both; with borders and padding and without), it goes from the first fragment's start padding edge to the
 last one's end; when the last one ends before the first one starts, it is 0 wide at the first one's start, never negative.
 
+### Boxes on several lines
+
+The rectangle of an inline box or of a text over several lines (`lf_ui_document_read_boxes`) is what surrounds them all, as
+`getBoundingClientRect`'s. It also holds what is beside the box on its first and last lines, and what is between its lines:
+a press there is not on it. `UiDocument::hit_test`, and all that searches as it does, asks the lines for a point in such a
+rectangle (`retained/lines.rs`). Nothing is kept at a layout for it: the painter's own walk of a container's lines
+(`FragmentPainter`, `RunPainter`) says instead of drawing where each box is, once for the container a point falls in, and the
+last eight containers asked for are kept (16,384 boxes in all, the last one's however many) until the scene changes. A box no
+higher than one line of its font and edges is on one line and asks nothing.
+
+`lf_ui_document_is_at(document, node, x, y, out)` says so of one node: 1 when its box is at the point as laid out (its
+rounded corners aside), 0 otherwise; for a host that looks for the point itself, as `lilyframe-host` does in a page scrolled
+under a fixed box. A new call alone (absent from older libraries of ABI 52); the C# interop does not have it. `out` is
+written for `LF_UI_OK` alone; its errors are those of `lf_ui_document_inline_containing_block`, a coordinate that is not
+finite being `LF_UI_INVALID_ARGUMENT`.
+
+Measured on 2026-12-24 against Chromium 152: 37 pages, `elementFromPoint` at 3,870 points of each (450 by 129 px, every 5 by
+3), and the same pages scrolled under a fixed box. On the 34 of them without columns (131,580 points) the element told
+was another one than Chromium's at 6,563 points before, at 49 now; scrolled, at 6,606 before and at 101 now, 52 of these on two
+pages whose box starts above the page, which the scrolled page draws and the other cuts.
+Known differences: Chromium's point is a rectangle of 1 px by 1, so that a box that starts at 87.906 is hit at 87, and here
+its edges are exact; a text under `display: contents` ends before its trailing space.
+
 The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
 `stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is
 placed by its containing block, an ancestor of every anchor it may read, so a containing block answered from the cache is

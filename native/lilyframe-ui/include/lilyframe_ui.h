@@ -1684,6 +1684,17 @@ uint32_t lf_ui_document_read_boxes(lf_ui_document *document, const lf_ui_node_id
                                    lf_ui_pointer_result *out_result);
 
 /*
+ * Whether a node's box is at a point, both as laid out (lf_ui_scene_item's coordinates; additive to document ABI 52:
+ * absent from older libraries, resolve it explicitly): *out is 1 when its rectangle holds the point and, for an inline
+ * box or a text that goes over several lines, one of them does, else 0. The rectangle of a wrapped link holds the text
+ * beside its first and last lines too: a host that looks for a point in the scene asks this of the ones that hold it.
+ * *out is written for LF_UI_OK alone. LF_UI_INVALID_ARGUMENT for a null or overlapping pointer or a point that is not
+ * finite; LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an identifier that names no live node of the document;
+ * LF_UI_STALE_REVISION while changes wait for their layout (lf_ui_document_hold_layout).
+ */
+uint32_t lf_ui_document_is_at(lf_ui_document *document, lf_ui_node_id node, double x, double y, uint32_t *out);
+
+/*
  * Where each node's box is (additive to document ABI 51: absent from older libraries, resolve it explicitly): the
  * record of lf_ui_document_read_boxes with its flags, its border box as laid out and as drawn, its border widths and
  * its client size, every other member zero. For a host that asks thousands of boxes a frame: the rest of the record

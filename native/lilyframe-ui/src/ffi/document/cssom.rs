@@ -239,6 +239,53 @@ pub unsafe extern "C" fn lf_ui_document_read_places(
     }
 }
 
+/// Whether a node's box is at a point, both as laid out (`lf_ui_scene_item`'s coordinates): `out` is 1 when its rectangle
+/// holds the point and, for an inline box or a text that goes over several lines, one of them does, else 0. What a host that
+/// looks for a point in the scene asks of the rectangles that hold it: that of a wrapped link holds the text beside it too.
+/// Additive to document ABI 52.
+///
+/// `LF_UI_WRONG_DOCUMENT` or `LF_UI_STALE_ID` for an identifier naming no live node of the document, `LF_UI_STALE_REVISION`
+/// while changes wait for their layout (`lf_ui_document_hold_layout`): `out` is written for `LF_UI_OK` alone.
+///
+/// # Safety
+/// `document` is a live handle from `lf_ui_document_create`, `out` a writable `u32` apart from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_is_at(
+    document: *mut UiDocumentHandle,
+    node: RawNodeId,
+    x: f64,
+    y: f64,
+    out: *mut u32,
+) -> u32 {
+    let (Some(document_range), Some(range)) = (checked_range(document, 1), checked_range(out.cast_const(), 1)) else {
+        return INVALID_ARGUMENT;
+    };
+    if overlaps(&document_range, &range) || !x.is_finite() || !y.is_finite() {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    if handle.poisoned {
+        return DOCUMENT_POISONED;
+    }
+    let document = &handle.document;
+    let id = NodeId::from_parts(node.document, node.slot, node.generation);
+    if id.document() != document.epoch() {
+        return WRONG_DOCUMENT;
+    }
+    if !document.is_live(id) {
+        return STALE_ID;
+    }
+    if document.owes_layout() {
+        return STALE_REVISION;
+    }
+    // SAFETY: shape-checked writable slot, disjoint from the document.
+    unsafe { out.write(u32::from(document.is_at(id, x, y))) };
+    OK
+}
+
 /// Each node's committed style as the host sent it (document ABI 26), its text, label and grid ranges zero; all zero
 /// for an identifier naming no live node.
 ///
