@@ -283,6 +283,28 @@
    "top: load 2, length 2, there SecurityError, src OWN/first?c=a%20form%2C%20posted%20to%20another%20site"
   ]
  },
+ "a link, its page just loaded": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20link%2C%20its%20page%20just%20loaded, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20link%2C%20its%20page%20just%20loaded, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20link%2C%20its%20page%20just%20loaded",
+   "end: came /end, referrer OWN/first?c=a%20link%2C%20its%20page%20just%20loaded, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20link%2C%20its%20page%20just%20loaded"
+  ]
+ },
+ "a form, its page just loaded": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20form%2C%20its%20page%20just%20loaded, cookies lax+strict",
+   "POST, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20form%2C%20its%20page%20just%20loaded, origin OWN, cookies lax+strict, body field=a+b"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20form%2C%20its%20page%20just%20loaded",
+   "end: came /end, referrer OWN/first?c=a%20form%2C%20its%20page%20just%20loaded, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20form%2C%20its%20page%20just%20loaded"
+  ]
+ },
  "a form, in parts": {
   "asked": [
    "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20form%2C%20in%20parts, cookies lax+strict",
