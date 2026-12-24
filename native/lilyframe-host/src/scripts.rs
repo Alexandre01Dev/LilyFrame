@@ -85,6 +85,7 @@ use crate::json::{self, Json};
 use crate::record::Record;
 use crate::view::View;
 use lilyframe_compiler::compiler::UsedBox;
+use lilyframe_compiler::site::{asked_for, AskedFor};
 
 /// A world of the JS bridge, as a host binds it (FrogLight loads `lilyframe_jsbridge.dll`).
 pub trait JsWorld {
@@ -973,9 +974,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                     return None;
                 }
                 let file = match module {
-                    Some(_) => crate::electron::scheme_file(&file_asked(src, module)?)?,
+                    Some(_) => asked_for(AskedFor::Script, || crate::electron::scheme_file(&file_asked(src, module)?))?,
                     None if document.is_some() => crate::electron::document_file(&address)?,
-                    None => lilyframe_compiler::site::scheme_file(&address)?,
+                    None => asked_for(AskedFor::Script, || lilyframe_compiler::site::scheme_file(&address))?,
                 };
                 if own.is_some() && !kept_at_its_origin(&address, &file) {
                     return None;
@@ -1056,7 +1057,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 }
                 let (module, src) = crate::electron::module_of(src);
                 if let Some(address) = file_asked(src, module) {
-                    crate::electron::scheme_file_ahead(&address);
+                    asked_for(AskedFor::Script, || crate::electron::scheme_file_ahead(&address));
                     sent += 1;
                 }
             }
@@ -1103,8 +1104,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                         .map(crate::electron::module_of)
                         .and_then(|(module, src)| file_asked(src, module));
                     let coming = address.is_some_and(|a| {
-                        crate::electron::scheme_file_ahead(&a);
-                        !crate::electron::picture_come(&a) || view.page.live().is_some_and(|l| l.awaits_sheet(Some(&a)))
+                        let sheet = view.page.live().is_some_and(|l| l.awaits_sheet(Some(&a)));
+                        asked_for(if sheet { AskedFor::Style } else { AskedFor::Script }, || crate::electron::scheme_file_ahead(&a));
+                        !crate::electron::picture_come(&a) || sheet
                     });
                     if coming { "1" } else { "0" }
                 })
@@ -1381,9 +1383,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             let (address, name) = picture_asked(arg);
             let answer = if !arg.contains('\n') {
-                crate::electron::picture_file(&name)
+                asked_for(AskedFor::Image, || crate::electron::picture_file(&name))
             } else if crate::electron::answers(&address) {
-                crate::electron::picture_ahead(&name)
+                asked_for(AskedFor::Image, || crate::electron::picture_ahead(&name))
             } else {
                 return None;
             };
@@ -1422,7 +1424,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let (address, name) = picture_asked(arg);
             let file = if !address.starts_with("file:") && crate::electron::answers(&address) {
                 let web = crate::electron::web_address(&address);
-                let Some(file) = lilyframe_compiler::site::scheme_file(&name) else { return web.then(|| "0".into()) };
+                let Some(file) = asked_for(AskedFor::Image, || lilyframe_compiler::site::scheme_file(&name)) else { return web.then(|| "0".into()) };
                 let path = std::path::PathBuf::from(&*lilyframe_compiler::site::os_path(&file));
                 if web {
                     let Some(size) = crate::images::file_image_size(&path) else { return Some("0".into()) };
@@ -1459,7 +1461,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let (module, name) = crate::electron::module_of(arg);
             let address = file_asked(name, module).unwrap_or_else(|| name.to_owned());
             if !name.starts_with("file:") && crate::electron::answers(&address) {
-                let file = if module.is_some() { crate::electron::scheme_file(&address) } else { lilyframe_compiler::site::scheme_file(&address) };
+                let file = if module.is_some() { asked_for(AskedFor::Script, || crate::electron::scheme_file(&address)) } else { lilyframe_compiler::site::scheme_file(&address) };
                 let exists = file.is_some_and(|f| lilyframe_compiler::held::is_file(&f));
                 return Some(if exists { "1".into() } else { "0".into() });
             }
@@ -1680,7 +1682,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 if request.get("picture").and_then(Json::boolean) == Some(true)
                     && (!crate::electron::web_address(url) || crate::frames::origin_of(url) == asking_origin(view))
                     && let name = picture_asked(&format!("{url}\n{}", picture_mode(&request))).1
-                    && let Some(file) = lilyframe_compiler::site::scheme_file(&name)
+                    && let Some(file) = asked_for(AskedFor::Image, || lilyframe_compiler::site::scheme_file(&name))
                     && (!crate::electron::web_address(url) || crate::electron::picture_told(&name).readable)
                 {
                     let path = lilyframe_compiler::site::os_path(&file);

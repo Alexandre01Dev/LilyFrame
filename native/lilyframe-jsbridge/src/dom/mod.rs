@@ -97,7 +97,7 @@ pub mod serialize;
 pub mod treebuilder;
 pub mod wtf8;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub type Id = u32;
 pub const NONE: Id = 0;
@@ -206,6 +206,17 @@ pub struct Attr {
     pub prefix: u32,
     pub local: u32,
     pub value: Box<str>,
+}
+
+/// How many names of fields are kept (`Dom::field_names`), 8 bytes each: a page that makes one for each element it ever makes
+/// does not fill the memory with them.
+const FIELD_NAMES: usize = 1 << 16;
+
+fn name_hash(name: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Room for one more in a node's list and no more: most have one or two attributes, a list grown by doubling starts
@@ -363,6 +374,15 @@ pub struct Dom {
     bases: HashMap<Id, Bases>,
     /// The atom of `base`.
     base_atom: u32,
+    /// Every `id` and `name` (its hash) that an element a form gives by name ever had, kept once it has it no more: a name
+    /// that is not among them is no field's of any form (`form.className`), and nothing is looked for. Past `FIELD_NAMES`,
+    /// any may be one.
+    field_names: HashSet<u64>,
+    /// Bumped when the `id`, `name`, `form` or `type` of such an element changed, or a form's `id`.
+    pub fields_changed: u64,
+    /// The atoms of those elements' names, and of those attributes'.
+    field_tags: [u32; 9],
+    field_attrs: [u32; 4],
 }
 
 /// One document's `<base>` elements: in its tree, out of template contents and shadow trees.
@@ -436,7 +456,13 @@ impl Dom {
             id_atom: 0,
             bases: HashMap::new(),
             base_atom: 0,
+            field_names: HashSet::new(),
+            fields_changed: 0,
+            field_tags: [0; 9],
+            field_attrs: [0; 4],
         };
+        dom.field_tags = ["button", "fieldset", "form", "img", "input", "object", "output", "select", "textarea"].map(|t| dom.atoms.intern(t));
+        dom.field_attrs = ["id", "name", "form", "type"].map(|a| dom.atoms.intern(a));
         dom.id_atom = dom.atoms.intern("id");
         dom.base_atom = dom.atoms.intern("base");
         dom.main = dom.create_document();
@@ -795,6 +821,7 @@ impl Dom {
             }
         }
         self.id_after(id, before);
+        self.field_after(id, &name);
         self.changed_attr(id, &name, Some(value));
     }
 
@@ -816,6 +843,9 @@ impl Dom {
             None => push_one(self.attrs_mut(id), Attr { ns, uri, prefix: prefix_atom, local: local_atom, value: value.into() }),
         }
         self.id_after(id, before);
+        if ns == NS_NONE {
+            self.field_after(id, local);
+        }
         let qualified = if prefix.is_empty() { local.to_string() } else { format!("{prefix}:{local}") };
         self.changed_attr(id, &qualified, Some(value));
     }
@@ -827,6 +857,7 @@ impl Dom {
         let before = self.id_before(id, name == "id");
         self.attrs_mut(id).remove(i);
         self.id_after(id, before);
+        self.field_after(id, &name);
         self.changed_attr(id, &name, None);
         true
     }
@@ -841,6 +872,9 @@ impl Dom {
         let before = self.id_before(id, ns == NS_NONE && local_atom == self.id_atom);
         let a = self.attrs_mut(id).remove(i);
         self.id_after(id, before);
+        if ns == NS_NONE {
+            self.field_after(id, local);
+        }
         let qualified = self.qualified(&a).into_owned();
         self.changed_attr(id, &qualified, None);
         true
@@ -851,9 +885,51 @@ impl Dom {
         if !self.attrs(id).iter().any(|a| a.ns == attr.ns && a.local == attr.local) {
             // (An element already in its document's tree: the attributes a second <html> or <body> tag adds.)
             let before = self.id_before(id, attr.ns == NS_NONE && attr.local == self.id_atom);
+            let named = attr.ns == NS_NONE && self.field_attrs.contains(&attr.local);
             push_one(self.attrs_mut(id), attr);
             self.id_after(id, before);
+            if named {
+                self.note_field(id);
+            }
         }
+    }
+
+    // ---- What a form's fields are called (`form.name`). ----
+
+    /// Whether a form may give `e` by its name: a field, an image, an element of the page's own; or whether it is a form.
+    fn is_field(&self, e: Id) -> bool {
+        let n = &self.nodes[e as usize];
+        n.kind == ELEMENT && n.ns == NS_HTML && (self.field_tags.contains(&n.name) || self.atoms.get(n.name).contains('-'))
+    }
+
+    /// After a change of `e`'s attribute `name`.
+    fn field_after(&mut self, e: Id, name: &str) {
+        if matches!(name, "id" | "name" | "form" | "type") {
+            self.note_field(e);
+        }
+    }
+
+    /// `e` has its attributes, or others: its names are noted if a form may give it by them.
+    pub fn note_field(&mut self, e: Id) {
+        if !self.is_field(e) {
+            return;
+        }
+        self.fields_changed += 1;
+        let [id, name, ..] = self.field_attrs;
+        let names: [Option<u64>; 2] = [id, name].map(|atom| {
+            let found = self.attrs(e).iter().find(|a| a.ns == NS_NONE && a.local == atom);
+            found.filter(|a| !a.value.is_empty()).map(|a| name_hash(&a.value))
+        });
+        for hash in names.into_iter().flatten() {
+            if self.field_names.len() < FIELD_NAMES {
+                self.field_names.insert(hash);
+            }
+        }
+    }
+
+    /// Whether an element a form may give by name ever had `name` as its `id` or its `name`, as far as is known.
+    pub fn field_name(&self, name: &str) -> bool {
+        self.field_names.len() >= FIELD_NAMES || self.field_names.contains(&name_hash(name))
     }
 
     // ---- getElementById's index. ----
@@ -1583,6 +1659,7 @@ impl Dom {
                 }
                 let attrs = self.attrs(id).to_vec();
                 *self.attrs_mut(c) = attrs;
+                self.note_field(c);
                 c
             }
             TEXT | CDATA | COMMENT => {

@@ -814,6 +814,44 @@ error heard `load`, a module in error both, a `modulepreload` nothing, and a pic
 | V8 | 103 of 173 | 173 of 173 |
 | QuickJS | 103 of 173 | 173 of 173 |
 
+### What a form and a document give by name
+
+`document.login.user` is the field `user` of the form `login`: old pages read their forms so, and a script that found nothing
+there stopped. A form gives its fields by name, by id and by place, and its images by a name that is no field's; several of one
+name are a list that has a `value`; a field renamed is still given by its last name. A document gives its forms, images,
+iframes, embeds and objects. Each hides a member it has the name of, as `<input name=action>` hides the form's `action`.
+
+`a_form_and_a_document_give_what_the_page_names_as_chromium` (the bridge's tests, both engines) runs 75 cases of a page's
+script and compares each answer with Chromium 152's (`src/tests/named.json`, two runs alike): what is given, what `in`, the keys
+and the descriptors say, what an assignment and a `delete` do, and what changes as fields are put in, renamed, moved or
+taken out. Not compared: the keys that are symbols.
+
+A form's object is a Proxy for that, the document's names are accessors of its own, as Blink makes them. No name is kept up as the
+page changes: the DOM's core keeps the hashes of the names that fields ever had, so that a member's name (`className`)
+is known not to be one without a look at the form, and a form's fields are listed when one is read by name, once for as
+long as no field changes. `what_the_names_of_fields_cost`, in
+milliseconds, the middle one of three runs, the build before and the one after in turn, on a machine at a load of 124 to 150
+(Chromium 152's headless shell: the same lines, one run, a load of 110):
+
+| | QuickJS before | after | V8 before | after | Chromium |
+| --- | --- | --- | --- | --- | --- |
+| 1,000,000 `div.className` | 244 | 309 | 251 | 122 | 16 |
+| 1,000,000 `form.className` | 313 | 1,606 | 249 | 609 | 87 |
+| 1,000,000 `form.parentNode` | 352 | 2,007 | 34 | 379 | 100 |
+| 40,000 fields put in a form | 2,595 | 2,233 | 390 | 363 | 159,782 |
+| the first read by name | | 133 | | 80 | 32 |
+| each by name | | 146 | | 162 | 139 |
+| each by place, up to `form.length` | 402 | 187 | 89 | 49 | 50,792 |
+| `form.elements` gone through | 105 | 115 | 25 | 38 | 55 |
+| 1,000 fields renamed, a member read after each | 19 | 12 | 2 | 5 | 7,229 |
+| 20 fields renamed, one read by name after each | | 3,190 | | 2,344 | 116 |
+
+So a member of a form costs 0.4 µs more in V8 and 1.3 to 1.7 µs more in QuickJS, a form alone: no other element is a Proxy. And
+the fields are listed again after a rename: 0.1 s for 40,000 of them, where Chromium keeps a list by name.
+
+What is written in a `<form>` that a `<table>` splits is not in it here, nor sent with it: the parser gives such a field its
+form in Chromium.
+
 ### A window scrolled sideways
 
 `sideways.test.cjs`, 19 steps gone through at two places of a page of 3,000 by 3,000 pixels scrolled both ways, two runs of
@@ -1529,6 +1567,30 @@ These have tests that must fail if the protection goes:
 - A script cannot read the clipboard without the user's own paste.
 - Markup a script puts in a `<template>`, or parses with `DOMParser`, neither runs nor loads anything.
 - A module graph that fails to load leaves nothing of itself in use (QuickJS, below).
+
+### What a page's Content-Security-Policy would refuse
+
+FrogLight does not enforce these policies yet (`frame-ancestors` apart, which it does). It can say what one would refuse: with
+`UNBOUND_ELECTRON_TRACE_POLICY=1` in the environment of the app, the main process writes on its error stream the policies of
+each document and each request they would refuse, by which directive. Nothing is refused by it, no query string is written, and
+without the variable no policy is read. A request is judged by the policies of the document that asks, at every address it is
+sent on to, for what its page asked it for (`site::AskedFor`: a script, a sheet, a picture, a font, a film, an iframe's page).
+
+- **The matcher** (`lib/electron/csp.cjs`, `test/csp.test.cjs`): 96 lists of sources against 41 addresses for each of
+  `connect-src`, `frame-src` and `form-action`, 64 pages against `'self'`, 18 headers. The answers are Chromium 152's own, read
+  from the `securitypolicyviolation` events of pages of ours on this machine, and kept beside the test. `frame-src`,
+  `form-action` and `frame-ancestors` do not judge as the others do: Chromium reads them in another process, with stricter rules
+  for the ports and the paths.
+- **In a window** (`test/policy.test.cjs`): 34 files asked by a page, its sheets, its scripts and its iframe, under 7 policies,
+  beside what Chromium reports of the same page, in both JavaScript engines. Two requests are known not to be judged: those of
+  the bridge's own network (another site's answer, without credentials), which the main process never sees.
+- **On public sites**, 24 December 2026, French address, V8, first screen only, with the fidelity tool (one page at a time,
+  nothing enforced): 28 sites, 17 of which send a policy. FrogLight would have refused none of their requests, and Chromium,
+  read by its developer protocol on the same pages, refused no address. (It refused one `eval`, on Next.js's site: a page's
+  own text is not judged yet.) So that this zero means something, the same was done on three of them with a matcher that
+  refuses everything: every request is named but the page's own (83 of 84 on Wikipedia, 157 of 158 on Vercel, 216 of 218 on
+  GitLab, whose page is sent on once). Five sites refuse a browser they do not know and were left alone. Nothing was scrolled,
+  clicked or signed in to.
 
 ### Faults of safety found and mended
 

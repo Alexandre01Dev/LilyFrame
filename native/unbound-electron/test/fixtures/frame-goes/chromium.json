@@ -792,6 +792,36 @@
    "top: SecurityError"
   ]
  },
+ "javascript: that writes, by its own link": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=javascript%3A%20that%20writes%2C%20by%20its%20own%20link, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=javascript%3A%20that%20writes%2C%20by%20its%20own%20link",
+   "top: load 2, length 1, there /first, src OWN/first?c=javascript%3A%20that%20writes%2C%20by%20its%20own%20link",
+   "top: message written, from it true"
+  ]
+ },
+ "javascript: that writes, by its own link, of another site": {
+  "asked": [
+   "GET, other/first, from cross-site, as iframe, referrer OWN/, cookies "
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OTHER/first?c=javascript%3A%20that%20writes%2C%20by%20its%20own%20link%2C%20of%20another%20site",
+   "top: load 2, length 1, there SecurityError, src OTHER/first?c=javascript%3A%20that%20writes%2C%20by%20its%20own%20link%2C%20of%20another%20site",
+   "top: message written, from it true"
+  ]
+ },
+ "sandboxed: no script, a javascript: link": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sandboxed%3A%20no%20script%2C%20a%20javascript%3A%20link, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=sandboxed%3A%20no%20script%2C%20a%20javascript%3A%20link",
+   "top: ready",
+   "top: text keptfirst"
+  ]
+ },
  "data: in it": {
   "asked": [
    "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=data%3A%20in%20it, cookies lax+strict"
@@ -809,6 +839,34 @@
   "said": [
    "top: load 1, length 1, there /first, src OWN/first?c=data%3A%20around%20it",
    "first: still there"
+  ]
+ },
+ "data: in it, over 2 MB": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=data%3A%20in%20it%2C%20over%202%20MB, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=data%3A%20in%20it%2C%20over%202%20MB",
+   "top: load 2, length 2, there blank, src OWN/first?c=data%3A%20in%20it%2C%20over%202%20MB"
+  ]
+ },
+ "an address over 2 MB": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=an%20address%20over%202%20MB, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=an%20address%20over%202%20MB",
+   "top: load 2, length 2, there blank, src OWN/first?c=an%20address%20over%202%20MB"
+  ]
+ },
+ "written over 2 MB": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=written%20over%202%20MB, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=written%20over%202%20MB",
+   "first: wrote 3000001, length 2",
+   "first: back, 0, length 2"
   ]
  },
  "about:blank": {

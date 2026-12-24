@@ -5633,6 +5633,63 @@ fn frame_scripts_run_only_same_origin_unsandboxed_pages() {
     }
     assert_eq!(w.eval("ran.join()"), "srcdoc undefined");
 }
+/// What a form gives by its fields' names and places, and a document by its forms', images' and iframes', beside what Chromium
+/// 152 gives (named.json: two runs alike), as they hide the members of each and as the page changes.
+#[test]
+fn a_form_and_a_document_give_what_the_page_names_as_chromium() {
+    // What differs, with what is given here.
+    let ours = r#"{
+      // (The document's names are accessors of its object, none a data property as a Proxy would say it: the document is asked
+      // for its members too often to be one.)
+      'document: over its own': 'body | img.2 | form.3 | "accessor enumerable configurable"',
+      'document: `in` and its keys': 'true | true | false | ["qf" "qi" "qn"] | ["qf" "qi" "qn"] | "accessor enumerable configurable"',
+      'document: a value given': '"form.1" | "\\"set\\"" | "accessor enumerable configurable" | true | undefined',
+      // (An object that shows another object in its place names itself still.)
+      'document: an object with an object in it': 'object.1 | object.2',
+      // (An element that markup makes with `is` is not upgraded, a form or another; one that a script makes is, the next case.)
+      "by a class of the page's": 'undefined | undefined | input.1',
+    }"#;
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let said = w.eval(include_str!("tests/named.js"));
+    let differing = w.eval(&format!(
+        "(() => {{ const said = JSON.parse({}), wanted = Object.assign({}, {ours}); return Object.keys(wanted).filter((k) => said[k] !== wanted[k]).map((k) => `${{k}}\n  Chromium ${{wanted[k]}}\n      here ${{said[k]}}`).join('\\n'); }})()",
+        crate::json::quote(&said),
+        include_str!("tests/named.json"),
+    ));
+    assert_eq!(differing, "");
+}
+
+/// What the names of a form's fields cost: a member read a million times, a form of 40,000 fields made, read by name and
+/// by place, and gone through as it changes (`cargo test --release --lib what_the_names_of_fields_cost -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn what_the_names_of_fields_cost() {
+    let w = World::new();
+    unsafe { lfjs_set_budget(w.js, 120_000) };
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    for (what, code) in [
+        ("1,000,000 className of a div", "const e = document.body.appendChild(document.createElement('div')); let n = 0; for (let i = 0; i < 1e6; i++) n += e.className.length;"),
+        ("1,000,000 className of a form", "const e = document.body.appendChild(document.createElement('form')); let n = 0; for (let i = 0; i < 1e6; i++) n += e.className.length;"),
+        ("1,000,000 parentNode of a form", "const e = document.body.appendChild(document.createElement('form')); let n = 0; for (let i = 0; i < 1e6; i++) n += e.parentNode ? 1 : 0;"),
+        ("40,000 fields put in a form", "const e = globalThis.big = document.createElement('form'); document.body.appendChild(e); for (let i = 0; i < 40000; i++) { const f = document.createElement('input'); f.name = 'f' + i; e.appendChild(f); }"),
+        ("one of them by name", "const e = globalThis.big; if (!e.f39999) throw 1;"),
+        ("each by name", "const e = globalThis.big; let n = 0; for (let i = 0; i < 40000; i++) n += e['f' + i].name.length;"),
+        ("each by place, to form.length", "const e = globalThis.big; let n = 0; for (let i = 0; i < e.length; i++) n += e[i].name.length;"),
+        ("its elements gone through", "const e = globalThis.big; let n = 0; for (const f of e.elements) n += f.name.length;"),
+        ("1,000 fields renamed, a member read after each", "const e = globalThis.big; let n = 0; for (let i = 0; i < 1000; i++) { e.firstChild.name = 'g' + i; n += e.className.length; }"),
+        ("20 fields renamed, one read by name after each", "const e = globalThis.big; for (let i = 0; i < 20; i++) { e.lastChild.name = 'h' + i; if (!e['h' + i]) throw 1; }"),
+    ] {
+        let start = std::time::Instant::now();
+        w.eval(&format!("(() => {{ {code} }})()"));
+        println!("{what}: {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
+        // (The host takes what changed after each turn.)
+        w.call("__lily_mutations", "");
+    }
+}
+
 /// Opening another window (window.open, a link with a target): on a gesture only, one window a gesture, the host asked
 /// (which opens only web and mail addresses: lilyframe-host's external::allowed).
 #[test]

@@ -2,6 +2,7 @@
   // pending option in a temporary listbox. The original options are never moved.
   let selectPopup = null;
   let selectSerial = 0;
+  const makeElement = (tag) => wrap(createElementFor(mainDocument, HTML_NS, tag, null, true));
   function canPick(id) {
     return isConnected(id) && getA(id, 'hidden') === null && !isDisabledControl(id) && !isMultiple(id)
       && (parseNonNegative(getA(id, 'size') ?? '') || 1) === 1;
@@ -49,15 +50,15 @@
   function openSelectPopup(id) {
     if (selectPopup?.id === id) return;
     closeSelectPopup();
-    if (!canPick(id) || !documentObject.body || inDocument(id) !== mainDocument) return;
+    if (!canPick(id) || !bodyOf(mainDocument) || inDocument(id) !== mainDocument) return;
     const field = wrap(id);
     const rect = field.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const options = optionsOf(id).filter(optionVisible);
     if (!options.some(canChoose)) return;
     const selected = displayedOption(id);
-    const panel = documentObject.createElement('div');
-    do { panel.id = 'lf-options-' + (++selectSerial); } while (documentObject.getElementById(panel.id));
+    const panel = makeElement('div');
+    do { panel.id = 'lf-options-' + (++selectSerial); } while (N.elements(mainDocument, 3, panel.id).length);
     panel.setAttribute('role', 'listbox');
     const label = getA(id, 'aria-labelledby');
     if (label) panel.setAttribute('aria-labelledby', label);
@@ -71,14 +72,14 @@
     for (const option of options) {
       const group = N.parent(option);
       if (group !== id && group !== lastGroup && getA(group, 'label')) {
-        const heading = documentObject.createElement('div');
+        const heading = makeElement('div');
         heading.textContent = getA(group, 'label');
         heading.style.cssText = 'display:block;height:28px;line-height:28px;padding:0 12px;font-size:0.875em;font-weight:600;opacity:0.75';
         panel.append(heading);
         content += 28;
       }
       lastGroup = group;
-      const row = documentObject.createElement('div');
+      const row = makeElement('div');
       row.id = panel.id + '-' + entries.length;
       row.setAttribute('role', 'option');
       row.setAttribute('aria-selected', String(option === selected));
@@ -86,13 +87,13 @@
       if (!enabled) row.setAttribute('aria-disabled', 'true');
       row.style.cssText = 'display:flex;align-items:center;box-sizing:border-box;height:' + line + 'px;padding:0 12px;border-radius:5px;'
         + (enabled ? 'cursor:pointer' : 'opacity:0.55;cursor:default');
-      const text = documentObject.createElement('span');
+      const text = makeElement('span');
       text.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
       const source = wrap(option);
       text.textContent = source.label || source.text;
       row.append(text);
       if (option === selected) {
-        const tick = documentObject.createElement('span');
+        const tick = makeElement('span');
         tick.setAttribute('aria-hidden', 'true');
         tick.textContent = '✓';
         row.append(tick);
@@ -134,7 +135,7 @@
     focusElement(id, true);
     if (focused !== id || !canPick(id)) return;
     selectPopup = p;
-    documentObject.body.append(panel);
+    wrap(bodyOf(mainDocument)).append(panel);
     // (Over a modal dialog or a popover its select is in.)
     hostProperty(idOf(panel), 'topLayer', true);
     setA(id, 'aria-expanded', 'true');

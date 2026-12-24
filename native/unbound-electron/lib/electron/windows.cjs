@@ -198,6 +198,7 @@ class Page {
   constructor(wc, processId) {
     this.url = wc._url;
     this.referrerPolicy = wc._referrerPolicy;
+    this._policies = wc._policies;
     this.processId = processId;
     /** Whether it listens to one of its last events. */
     this.hears = false;
@@ -1100,8 +1101,18 @@ class BrowserWindow extends EventEmitter {
     // (What the page names is asked for as it comes, its window to take each answer: early.cjs.)
     const folder = lazy.protocol.documentFolder();
     // (Asked by that page, whose answer's policy is the one that holds: the window still has the one's before it.)
-    const early = new Early((address, _kind, page) =>
-      resolvePage(address, { webContents: wc, resourceType: resourceTypeOf(address), initiator: page, coming: page, referrerPolicy: network().referrerPolicyOf(early.headers), document: folder }),
+    let earlyPolicies;
+    const early = new Early((address, kind, page) =>
+      resolvePage(address, {
+        webContents: wc,
+        resourceType: resourceTypeOf(address),
+        asksFor: kind === 'sheet' ? 'style' : kind,
+        initiator: page,
+        coming: page,
+        referrerPolicy: network().referrerPolicyOf(early.headers),
+        policies: (earlyPolicies ??= lazy.protocol.policiesHeld(early.headers, page) || []),
+        document: folder,
+      }),
     );
     this._early = early;
     let loaded = await lazy.protocol.loadPage(
@@ -1172,6 +1183,7 @@ class BrowserWindow extends EventEmitter {
     // (Its `document.referrer`, and what its answer lets its own requests say of it.)
     wc._referrer = loaded.referrer || '';
     wc._referrerPolicy = network().referrerPolicyOf(loaded.headers);
+    wc._policies = lazy.protocol.policiesHeld(loaded.headers, loaded.url);
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
     if (!failed) {
@@ -1747,6 +1759,7 @@ class BrowserWindow extends EventEmitter {
             ...by,
             ...(msg.module ? { module: msg.module === 'include' ? 'include' : 'same-origin' } : {}),
             ...(msg.image ? { picture: ['include', 'same-origin'].includes(msg.image) ? msg.image : 'no-cors' } : {}),
+            asksFor: msg.document ? 'iframe' : msg.for,
           })
         ).then(
           (r) => answer(JSON.stringify(r ? { path: r.file, keep: !!r.keep, ...r.picture, ...(lazy.protocol.isNameless(r.file) ? { hold: true } : {}) } : { error: 'not found' })),
@@ -1883,6 +1896,8 @@ class BrowserWindow extends EventEmitter {
         referrer: asked ? asked.referrer : parent._opaque || msg.apart === true ? '' : parent.url,
         referrerPolicy: network().REFERRER_POLICIES.has(msg.policy) ? msg.policy : asked ? asked.referrerPolicy : (parent === wc.mainFrame ? wc : parent)._referrerPolicy || '',
         ancestors: originsAround(frame),
+        // (Whose policy says what is shown in it: the document it is in.)
+        heldBy: { policies: (parent === wc.mainFrame ? wc : parent)._policies, url: parent.url, opaque: !!parent._opaque },
         onRedirect: (to) => {
           if (gone()) return false;
           const e = Object.assign(cancelable(), details(to));
@@ -1905,6 +1920,7 @@ class BrowserWindow extends EventEmitter {
     }
     frame._url = loaded.url;
     frame._referrerPolicy = network().referrerPolicyOf(loaded.headers);
+    frame._policies = lazy.protocol.policiesHeld(loaded.headers, loaded.url);
     if (wc._askers.size >= MOST_ASKERS) wc._askers.delete(wc._askers.keys().next().value);
     wc._askers.set(frame.routingId, { url: loaded.url, policy: frame._referrerPolicy, opaque: !!frame._opaque });
     // (The folder that stands for its origin in the spool, as a page from the web's: its relative addresses its own.)
