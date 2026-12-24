@@ -11,7 +11,7 @@ hud.Define("price", (string item) => prices[item]);     // its `extern "app" fun
 hud.Define("use", bag.Use);
 hud.OnChange<int>("health", Console.WriteLine);         // when the page changes it
 hud.Set("health", 73);                                  // the `store` of the page
-hud.Set("items", bag.Items);                            // records, classes, or new { name = "Sword", count = 1 }
+hud.Set("items", bag.Items);                            // records, classes, or new { name = "Sword", count = 1, rank = "epic" }
 int now = hud.Call<int>("heal", 10);                    // its `export fun heal(amount: Int): Int`
 hud.SetStyle("color.accent", "#2f9e44");                // a MOSS token
 
@@ -45,8 +45,42 @@ or `Library.Open(frog: ...)`.
 **An HTML page** is bound the same way ([`Example/Menu.cs`](Example/Menu.cs)): `lilyframe.values`, `lilyframe.provide({ heal })`
 and `await lilyframe.app.price("Sword")` in its scripts, or `data-value="health"` and `data-call="use"` without a script.
 
+**A page of the web** opens with the same call ([`Example/Site.cs`](Example/Site.cs)):
+
+```csharp
+using Page site = Page.Open("https://example.com", new ViewOptions { Width = 900, Height = 600 });
+Console.WriteLine(site.Address);                        // whose page is in the picture: show it, at each EventKind.Address
+bool back = site.CanGoBack && site.Go(Step.Back);       // the user's buttons: Back, Forward, Reload, Stop
+site.Show("ui/menu.html");                              // a page of the application's own in its place: no address
+```
+
+**A site is bound** once it is named ([`Example/Bound.cs`](Example/Bound.cs)); any other has nothing of the application's:
+
+```csharp
+using var shop = new Page(new ViewOptions { Width = 900, Height = 600 });
+shop.Allow("https://shop.example.com", functions: ["buy"], values: ["gold"]);    // first: its scripts look for it as they start
+shop.Define("buy", (string item) => purse.Buy(item));   // its `await lilyframe.app.buy("Potion")`
+shop.Show("https://shop.example.com");
+shop.Set("gold", purse.Gold);                           // its `lilyframe.watch("gold", show)`; Show forgets those set before
+int changed = shop.Call<int>("discount", 25);           // what it gives with `lilyframe.provide({ discount })`
+string title = shop.Run<string>("document.title", "https://shop.example.com");   // JavaScript, in a page of that site only
+shop.Disallow("https://shop.example.com");              // all is taken back
+```
+
+`OnChange` and `Post` work as for an own page. Any script the site loads speaks for it: give it small functions, and check what
+they are given. A value it writes is as true as it wants: keep what counts, prices and purse, in the program. (What it writes
+that is no `int` is not told to an `OnChange<int>`.) When your function throws, the site hears `buy failed` and the program the
+reason, as an `EventKind.Console` of value 2. What you say goes to the page whose `Address` you polled last: do what an event
+asks for before you take the next one.
+
+A page of the web has a process of its own. It is shown on macOS with Apple silicon only, by the folder `web` beside
+`lilyframe_embed`, or the one that `Library.Open(pageHost: ...)` names. Elsewhere `Library.Machine.Web` is false, and the call
+throws an `EmbedException` of `Status.Unsupported` that says what is missing. What a site may do:
+[`../../docs/embedding.md`](../../docs/embedding.md).
+
 **What a shipped program holds**: the folder that `frog embed --release ui` makes, or the HTML page's own; `lilyframe_embed`; and
-`lilyframe_jsbridge` beside it when a page has JavaScript. No compiler.
+`lilyframe_jsbridge` beside it when a page has JavaScript. For pages of the web, the folder `web` beside them too, whole, its
+files still executable. No compiler.
 
 ## Values and functions
 
@@ -58,7 +92,8 @@ and `await lilyframe.app.price("Sword")` in its scripts, or `data-value="health"
 - `Define` takes a lambda whose parameters have types, or a method. What it throws is an error in the page. A `Task` answers
   later, where the page can wait: in JavaScript, not for a Froglet function with a result. `Define(name, null)` takes it back.
 - A function runs inside the page's turn: on the thread that calls `Update`, or, with `Threaded`, on the library's. There it
-  may `Set` and `Send`, but not `Call`, which would wait for the page that waits for it.
+  may `Set` and `Send`, but not `Call`, which would wait for the page that waits for it. `Disallow`, `Show`, `Define` and
+  `Dispose` wait for the end of one that runs: hold no lock that it wants.
 - `Call` waits 10 s at most. `CallAsync` does not hold the thread: its answer comes with the page's next turns.
 - A `Threaded` page may be given values and called from any thread. What it changes is told to `OnChange` on the thread that
   calls `Poll`.
@@ -87,19 +122,23 @@ dotnet run --project bindings/csharp/Example hud     # a health bar and a bag, F
 dotnet run --project bindings/csharp/Example rules   # the rules of a fight, Froglet, without a page
 dotnet run --project bindings/csharp/Example menu    # a settings menu, HTML: writes menu.png
 dotnet run --project bindings/csharp/Example plain   # a page only shown, used and heard: writes plain.png
+dotnet run --project bindings/csharp/Example site https://example.com   # a page of the web: writes site.png
+python3 bindings/site/serve.py dotnet run --project bindings/csharp/Example bound   # a shop, bound: writes bound.png
 bash bindings/csharp/check.sh                        # exit code 0 or 1, no window
 ```
 
-The first two need Froglet's compiler, as above; without it the check says so and leaves Froglet out.
+The first two need Froglet's compiler, as above; without it the check says so and leaves Froglet out. `serve.py` gives the shop
+of [`../site`](../site) to this machine alone while the example runs.
 
 In a program, reference `LilyFrame.Embed.csproj` (netstandard2.0 and net10.0), or copy `LilyFrameEmbed.cs` and `LilyFrameBound.cs`
 into it, as for Unity: they are C# 9 without unsafe code. The native library is looked for in the path given to `Library.Open`,
 `$LILYFRAME_EMBED`, beside the assembly, beside the program, `bindings/lib` when the program is in `bindings`, then where the
 runtime looks by itself: for a program of one's own, copy the libraries of `bindings/lib` beside it.
 
-**Unity.** C# 9 does not see the types of a method: write `hud.Define<string>("use", bag.Use)`. IL2CPP removes the members that
-no code names: put `[Preserve]` on the classes given to `Set`, `Get` and `Call`, on their constructor and their properties, or
-use the JSON members. Dispose every view before Unity reloads its scripts, or the library calls functions that are gone.
+**Unity.** C# 9 does not see the types of a method: write `hud.Define<string>("use", bag.Use)`, and `new[] { "buy" }` for
+`["buy"]`. IL2CPP removes the members that no code names: put `[Preserve]` on the classes given to `Set`, `Get` and `Call`, on
+their constructor and their properties, or use the JSON members. Dispose every view before Unity reloads its scripts, or the
+library calls functions that are gone.
 
 `check.sh` restores offline: it needs `netstandard.library` 2.0.3 in `~/.nuget/packages` (one `dotnet restore` of
 `LilyFrame.Embed.csproj` with a network puts it there).
@@ -107,9 +146,11 @@ use the JSON members. Dispose every view before Unity reloads its scripts, or th
 ## What was run
 
 On 2026-12-24, on a Mac (Apple silicon, macOS 27) with .NET 10, the library's release build and Froglet's compiler written in
-Froglet: `check.sh`, 389 checks for each of the two assemblies, none failed, and the four examples, whose pictures were looked
-at. The first listing above was compiled and run as it is written. A number set and its picture copied at each frame allocate
-0 bytes.
+Froglet: `check.sh`, 568 checks for each of the two assemblies, none failed, and the six examples, whose pictures were looked at.
+The .NET 10 assembly alone: 512 checks without the compiler, 409 with a library that shows no page of the web, none failed. The
+sites are small servers on 127.0.0.1, two of them for a site that is bound and one that is not: none of the internet was opened.
+The three listings above were compiled and run, with a site on 127.0.0.1 in the place of theirs. A number set and its picture
+copied at each frame allocate 0 bytes.
 
 Not run: Windows, Linux; Unity (the two files were compiled as Unity does, in C# 9, against stand-ins for its two types),
 IL2CPP, NativeAOT, 32-bit systems; `Fill` with D3D11; a page built with `--release`.

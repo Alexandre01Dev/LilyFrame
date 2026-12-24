@@ -13,6 +13,8 @@ let package = Package(
         .executableTarget(name: "Rules", dependencies: ["LilyFrameEmbed"]),
         .executableTarget(name: "Menu", dependencies: ["LilyFrameEmbed", "OffScreen"]),
         .executableTarget(name: "Example", dependencies: ["LilyFrameEmbed", "OffScreen"]),
+        .executableTarget(name: "Site", dependencies: ["LilyFrameEmbed", "OffScreen"]),
+        .executableTarget(name: "Bound", dependencies: ["LilyFrameEmbed", "OffScreen"]),
         .target(name: "OffScreen", dependencies: ["LilyFrameEmbed"]),
         .executableTarget(name: "Check", dependencies: ["LilyFrameEmbed"]),
     ]

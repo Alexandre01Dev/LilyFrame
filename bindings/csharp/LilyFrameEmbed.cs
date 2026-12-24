@@ -132,14 +132,15 @@ namespace LilyFrame.Embed
         Frame = 1,
         /// <summary>The page is there. Text: its title. Value: 1 when it is there again, its files saved.</summary>
         Loaded = 2,
-        /// <summary>Text: why.</summary>
+        /// <summary>Text: why. Or the process of a page of the web ended: its last picture stays.</summary>
         LoadFailed = 3,
         Title = 4,
         /// <summary>Text: the pointer's look as CSS names it ("default", "pointer", "text"...).</summary>
         Cursor = 5,
         /// <summary>Text: the JSON the page gave to lilyframe.postMessage.</summary>
         Message = 6,
-        /// <summary>Text: the address in its site the page goes to, by itself.</summary>
+        /// <summary>Text: the address in its site the page goes to, by itself; for a page of the web the whole
+        /// address.</summary>
         Navigate = 7,
         /// <summary>Text: a web or mail address the user asked to open. The application decides.</summary>
         Open = 8,
@@ -162,6 +163,20 @@ namespace LilyFrame.Embed
         /// <summary>What the build of a page says. Value: 1 warning, 2 error. Text: JSON with severity, code, message,
         /// file, line, column and help.</summary>
         Diagnostic = 16,
+        /// <summary>Text: the address of the page of the web in the picture: show it to the user. Empty: a page of the
+        /// application's own took its place. Value, bits: 1 <see cref="View.Go"/> can go back, 2 forward.</summary>
+        Address = 17,
+    }
+
+    /// <summary>The user's buttons for pages of the web (<see cref="View.Go"/>).</summary>
+    public enum Step : uint
+    {
+        Back = 1,
+        Forward = 2,
+        /// <summary>The page there is asked for again, also when its process ended.</summary>
+        Reload = 3,
+        /// <summary>The page on its way is given up; the one there stays.</summary>
+        Stop = 4,
     }
 
     /// <summary>Something the page says. What each field means is told by its <see cref="EventKind"/>.</summary>
@@ -329,7 +344,7 @@ namespace LilyFrame.Embed
         private int _maxSide;
         private long _maxPixels;
         private int _maxViews;
-        private uint _reserved;
+        private uint _web;
 
         internal static Machine Ask()
         {
@@ -340,6 +355,8 @@ namespace LilyFrame.Embed
 
         /// <summary>False: pages are shown and do not run (lilyframe_jsbridge was not found).</summary>
         public bool Scripts => _scripts != 0;
+        /// <summary>False: no page of the web is shown here. <see cref="Page.Show"/> of an address says why.</summary>
+        public bool Web => _web != 0;
         /// <summary>The longest side of a picture, in its pixels.</summary>
         public int MaxSide => _maxSide;
         public long MaxPixels => _maxPixels;
@@ -369,17 +386,20 @@ namespace LilyFrame.Embed
         /// <param name="dataFolder">Where pages granted <see cref="Grants.Storage"/> keep it; else in memory.</param>
         /// <param name="frog">Froglet's compiler, which builds the pages that changed while a program is made. Else
         /// $LILYFRAME_FROG, then the PATH's; "": none, as in a program that is shipped.</param>
+        /// <param name="pageHost">The folder of the program that shows pages of the web, absolute; else <c>web</c>,
+        /// beside the library.</param>
         /// <exception cref="DllNotFoundException">It is in none of these places.</exception>
         /// <exception cref="EmbedException"><see cref="Status.AlreadySet"/>: it is open already and keeps its settings,
         /// also from before Unity reloaded its scripts. Views can be made.</exception>
         public static void Open(string? path = null, string? scriptsLibrary = null, string? dataFolder = null,
-            string? frog = null)
+            string? frog = null, string? pageHost = null)
         {
             lock (GATE)
             {
                 if (_open)
                 {
-                    if (path != null || scriptsLibrary != null || dataFolder != null || frog != null)
+                    if (path != null || scriptsLibrary != null || dataFolder != null || frog != null
+                        || pageHost != null)
                     {
                         throw new EmbedException(Status.AlreadySet, "the library is open already, with its settings");
                     }
@@ -391,9 +411,9 @@ namespace LilyFrame.Embed
                 {
                     throw new EmbedException(Status.AbiMismatch, $"lilyframe_embed is ABI {abi}, not ABI {ABI}");
                 }
-                Status status = scriptsLibrary == null && dataFolder == null && frog == null
+                Status status = scriptsLibrary == null && dataFolder == null && frog == null && pageHost == null
                     ? Status.Ok
-                    : Initialize(scriptsLibrary, dataFolder, frog);
+                    : Initialize(scriptsLibrary, dataFolder, frog, pageHost);
                 _open = status == Status.Ok || status == Status.AlreadySet;
                 if (status != Status.Ok)
                 {
@@ -478,11 +498,12 @@ namespace LilyFrame.Embed
             return places;
         }
 
-        private static Status Initialize(string? scriptsLibrary, string? dataFolder, string? frog)
+        private static Status Initialize(string? scriptsLibrary, string? dataFolder, string? frog, string? pageHost)
         {
             GCHandle scripts = GCHandle.Alloc(Utf8.Name(scriptsLibrary), GCHandleType.Pinned);
             GCHandle data = GCHandle.Alloc(Utf8.Name(dataFolder), GCHandleType.Pinned);
             GCHandle compiler = GCHandle.Alloc(Utf8.Name(frog), GCHandleType.Pinned);
+            GCHandle host = GCHandle.Alloc(Utf8.Name(pageHost), GCHandleType.Pinned);
             try
             {
                 var options = new Native.LibraryOptions
@@ -491,6 +512,7 @@ namespace LilyFrame.Embed
                     ScriptsLibrary = scripts.AddrOfPinnedObject(),
                     DataFolder = data.AddrOfPinnedObject(),
                     Frog = compiler.AddrOfPinnedObject(),
+                    PageHost = host.AddrOfPinnedObject(),
                 };
                 return Native.lfe_init(ABI, ref options);
             }
@@ -499,6 +521,7 @@ namespace LilyFrame.Embed
                 scripts.Free();
                 data.Free();
                 compiler.Free();
+                host.Free();
             }
         }
     }
@@ -565,6 +588,9 @@ namespace LilyFrame.Embed
     /// </remarks>
     public class View : IDisposable
     {
+        /// <summary>As many events as the library keeps for an application that does not poll.</summary>
+        private protected const int KEPT = 4096;
+
         private static readonly Native.Wake ON_WAKE = OnWake;
 
         private readonly ulong _id;
@@ -572,6 +598,9 @@ namespace LilyFrame.Embed
         private GCHandle _self;
         private Exception? _fault;
         private volatile bool _ended;
+        private volatile string _address = "";
+        /// <summary>Where <see cref="Go"/> can go, as bits: 1 back, 2 forward.</summary>
+        private volatile int _ways;
 
         /// <summary>A view without a page yet.</summary>
         public View(ViewOptions options)
@@ -651,23 +680,47 @@ namespace LilyFrame.Embed
 
         // ---- The page. ----
 
+        /// <summary>The address of the page of the web in the picture, as the last <see cref="EventKind.Address"/> taken
+        /// says: show it to the user. Empty for a page of the application's own.</summary>
+        public string Address => _address;
+
+        /// <summary>Whether <see cref="Go"/> has a page of the web to go back to. It changes with <see cref="Address"/>.
+        /// </summary>
+        public bool CanGoBack => (_ways & 1) != 0;
+
+        /// <summary>The same, forward.</summary>
+        public bool CanGoForward => (_ways & 2) != 0;
+
+        /// <summary>Goes to another page of the web, as the user's buttons do. How it went is told later, as for any
+        /// page.</summary>
+        /// <returns>False when there is nowhere to go.</returns>
+        public bool Go(Step where) => Did(Native.lfe_view_go(_id, where));
+
         /// <summary>Shows a page of a folder, which is all of the disk that it reads.</summary>
         /// <param name="folder">Absolute.</param>
         /// <param name="page">"index.html", "docs/a.html?x=1#y".</param>
-        /// <remarks>How it went is told later: <see cref="EventKind.Loaded"/> or <see cref="EventKind.LoadFailed"/>.
-        /// </remarks>
-        public void LoadFolder(string folder, string page = "index.html") =>
+        /// <remarks>How it went, for the last one asked for, is told later: <see cref="EventKind.Loaded"/> or
+        /// <see cref="EventKind.LoadFailed"/>.</remarks>
+        public void LoadFolder(string folder, string page = "index.html")
+        {
             Did(Native.lfe_view_load_folder(_id, Utf8.Name(folder), Utf8.Name(page)));
+            Left();
+        }
 
         /// <summary>Shows an HTML file; its own folder is the site.</summary>
         /// <param name="path">Absolute.</param>
-        public void LoadFile(string path) => Did(Native.lfe_view_load_file(_id, Utf8.Name(path)));
+        public void LoadFile(string path)
+        {
+            Did(Native.lfe_view_load_file(_id, Utf8.Name(path)));
+            Left();
+        }
 
         /// <summary>Shows a page given as text, which has no folder.</summary>
         public void LoadHtml(string html)
         {
             byte[] text = Utf8.Bytes(html, out uint length);
             Did(Native.lfe_view_load_html(_id, text, length));
+            Left();
         }
 
         /// <summary>
@@ -684,33 +737,24 @@ namespace LilyFrame.Embed
         }
 
         /// <summary>Takes the oldest thing the page said; false when there is none.</summary>
-        public virtual bool Poll(out PageEvent pageEvent)
-        {
-            ThrowFault();
-            byte[] text = Utf8.Buffer(0);
-            while (true)
-            {
-                var native = new Native.Event { Size = Native.EVENT_SIZE };
-                Status status = Native.lfe_view_poll(_id, ref native, text, (uint)text.Length);
-                if (status == Status.BufferTooSmall)
-                {
-                    text = Utf8.Buffer(checked((int)native.TextLength + 1));
-                    continue;
-                }
-                bool taken = Did(status);
-                pageEvent = taken
-                    ? new PageEvent(native, Encoding.UTF8.GetString(text, 0, checked((int)native.TextLength)))
-                    : default;
-                return taken;
-            }
-        }
+        /// <remarks>What the application says goes to the page whose <see cref="EventKind.Address"/> it took last: do what
+        /// an event asks for before the next one is taken. A threaded page may never stop: a loop over this has an end of
+        /// its own, as <see cref="Poll(Action{PageEvent})"/> has.</remarks>
+        public virtual bool Poll(out PageEvent pageEvent) => Take(out pageEvent);
 
         /// <summary>Gives all that the page said, in order. <paramref name="handle"/> may dispose the view.</summary>
+        /// <remarks>A threaded page may say more meanwhile, and one that never stops would hold the application here: what
+        /// comes after 4096 events waits for the next call, for which this one wakes the application.</remarks>
         public void Poll(Action<PageEvent> handle)
         {
-            while (!_ended && Poll(out PageEvent pageEvent))
+            for (int left = KEPT; !_ended && Poll(out PageEvent pageEvent); left--)
             {
                 handle(pageEvent);
+                if (left == 1)
+                {
+                    _wake?.Invoke();
+                    return;
+                }
             }
         }
 
@@ -942,6 +986,44 @@ namespace LilyFrame.Embed
             }
         }
 
+        /// <summary>Another page is asked for: nothing more comes from the site that was there.</summary>
+        private protected virtual void Left()
+        {
+        }
+
+        /// <summary>Takes the library's oldest event. <paramref name="butAddress"/>: unless it tells the address of a page of
+        /// the web, which stays.</summary>
+        private protected bool Take(out PageEvent pageEvent, bool butAddress = false)
+        {
+            ThrowFault();
+            byte[] text = Utf8.Buffer(0);
+            // (Without room, an event that has a text is seen and stays.)
+            int room = butAddress ? 0 : text.Length;
+            while (true)
+            {
+                var native = new Native.Event { Size = Native.EVENT_SIZE };
+                Status status = Native.lfe_view_poll(_id, ref native, text, (uint)room);
+                if (status == Status.BufferTooSmall && !(butAddress && native.Kind == EventKind.Address))
+                {
+                    text = Utf8.Buffer(checked((int)native.TextLength + 1));
+                    room = text.Length;
+                    continue;
+                }
+                if (status == Status.BufferTooSmall || !Did(status))
+                {
+                    pageEvent = default;
+                    return false;
+                }
+                pageEvent = new PageEvent(native, Encoding.UTF8.GetString(text, 0, checked((int)native.TextLength)));
+                if (pageEvent.Kind == EventKind.Address)
+                {
+                    _address = pageEvent.Text;
+                    _ways = pageEvent.Value;
+                }
+                return true;
+            }
+        }
+
         private void ThrowFault()
         {
             if (_fault != null && Interlocked.Exchange(ref _fault, null) is Exception fault)
@@ -1107,8 +1189,8 @@ namespace LilyFrame.Embed
         public struct LibraryOptions
         {
             public uint Size, Flags;
-            public IntPtr ScriptsLibrary, DataFolder, Frog;
-            public IntPtr Reserved0, Reserved1, Reserved2, Reserved3;
+            public IntPtr ScriptsLibrary, DataFolder, Frog, PageHost;
+            public IntPtr Reserved0, Reserved1, Reserved2;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -1336,6 +1418,15 @@ namespace LilyFrame.Embed
 
         [DllImport(LIBRARY, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern Status lfe_view_style(ulong view, byte[] name, byte[]? value);
+
+        [DllImport(LIBRARY, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern Status lfe_view_allow(ulong view, byte[]? origin, byte[]? functions, byte[]? values);
+
+        [DllImport(LIBRARY, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern Status lfe_view_run(ulong view, byte[]? origin, byte[] script, uint length, out uint call);
+
+        [DllImport(LIBRARY, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern Status lfe_view_go(ulong view, Step where);
 
         [DllImport(LIBRARY, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern Status lfe_view_describe(ulong view, byte[] json, uint capacity, out uint length);

@@ -16,9 +16,12 @@ use std::time::{Duration, Instant};
 use crate::bound::Bound;
 use crate::describe::Description;
 use crate::error::{Answer, Failure, Status, panic_text};
+use crate::guest::{Known, MOST_ANSWERS, Tells};
 use crate::own::{Kind, Own};
 use crate::page::{Next, Runner};
 use crate::picture::{Format, Gallery};
+use crate::watch::Edited;
+use crate::web::{self, Ways};
 
 /// The most views at once, commands and bytes of them waiting for a page, events and bytes of them for the application.
 pub const MAX_VIEWS: usize = 256;
@@ -68,6 +71,8 @@ pub enum Source {
     Html(String),
     /// A page of the application's own, bound to it: built first when it is Froglet's and its files changed.
     Own(Arc<Own>),
+    /// A page of the web, by its address: in a process of its own (`web`).
+    Web(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +97,12 @@ pub enum Command {
         value: String,
     },
     /// A message to the page's bridge: its channel, and its payload in JSON.
-    Tell(&'static str, String),
+    Tell(Known, &'static str, String),
+    /// The answer to a question of the page's bridge, for the page that asked and no other (`Bound::speaker`).
+    Answer {
+        page: u64,
+        payload: String,
+    },
     Resize {
         width: u32,
         height: u32,
@@ -122,6 +132,9 @@ pub enum Command {
         key: i32,
         mods: i32,
         text: String,
+        /// The key's place, a shortcut's by its letter (`keys::shortcut`), asked on the thread that gave it: macOS answers the
+        /// main one alone, and another process takes this key.
+        place: i32,
     },
     Text(String),
     /// `from`, `count`: the selection in it, in UTF-16 units.
@@ -131,22 +144,40 @@ pub enum Command {
         count: u32,
     },
     Clipboard(String),
-    Post(String),
+    Post(Known, String),
+    /// Among the pages of the web shown: back (below 0), forward, or the one there again; which load it is.
+    Step {
+        by: i32,
+        load: u64,
+    },
+    /// The page of the web on its way is given up.
+    Stop,
 }
 
 impl Command {
+    /// Whether it is something said to the page, which a page that does not listen leaves waiting.
+    fn is_said(&self) -> bool {
+        matches!(self, Command::Post(..) | Command::Set { .. } | Command::Tell(..) | Command::Answer { .. })
+    }
+
+    /// Whether it opens a page the engine lays out here.
     fn opens_a_page(&self) -> bool {
-        matches!(self, Command::Load { source, .. } if !matches!(source, Source::Own(own) if own.kind == Kind::Script))
+        match self {
+            Command::Load { source: Source::Own(own), .. } => own.kind != Kind::Script,
+            Command::Load { source, .. } => !matches!(source, Source::Web(_)),
+            _ => false,
+        }
     }
 
     fn bytes(&self) -> usize {
         match self {
             Command::Load { source: Source::Folder { folder, page }, .. } => folder.len() + page.len(),
-            Command::Load { source: Source::Html(t), .. }
+            Command::Load { source: Source::Html(t) | Source::Web(t), .. }
             | Command::Text(t)
             | Command::Clipboard(t)
-            | Command::Post(t)
-            | Command::Tell(_, t) => t.len(),
+            | Command::Post(_, t)
+            | Command::Answer { payload: t, .. }
+            | Command::Tell(_, _, t) => t.len(),
             Command::Set { name, value } => name.len() + value.len(),
             Command::Key { text, .. } | Command::Compose { text, .. } => text.len(),
             _ => 0,
@@ -201,6 +232,7 @@ pub enum EventKind {
     Called = 14,
     Returned = 15,
     Diagnostic = 16,
+    Address = 17,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -210,15 +242,29 @@ pub struct Event {
     /// x, y, width, height.
     pub place: [f32; 4],
     pub text: String,
+    /// What the application knows of the page of the web once it takes this one.
+    pub tells: Option<Box<Tells>>,
+    /// The site that said it (`guest`), by its origin: it is taken away with what the site is given.
+    pub from: Option<Arc<str>>,
+    /// Loaded and LoadFailed: the load that ended so (`Progress::asked`). Message: the one that opened the own page it is of.
+    pub load: u64,
+}
+
+/// What is not told while another page is asked for, and is when that one does not come: where the page there is, which nobody
+/// took yet, and that it is there.
+#[derive(Default)]
+pub struct Untold {
+    pub address: Option<Event>,
+    pub loaded: Option<Event>,
 }
 
 impl Event {
     pub fn text(kind: EventKind, text: impl Into<String>) -> Event {
-        Event { kind, value: 0, place: [0.0; 4], text: text.into() }
+        Event { kind, value: 0, place: [0.0; 4], text: text.into(), tells: None, from: None, load: 0 }
     }
 
     pub fn value(kind: EventKind, value: i32) -> Event {
-        Event { kind, value, place: [0.0; 4], text: String::new() }
+        Event { value, ..Event::text(kind, "") }
     }
 }
 
@@ -232,16 +278,41 @@ pub struct Progress {
     pub idle: bool,
 }
 
+/// How much waits.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Much {
+    pub count: usize,
+    pub bytes: usize,
+}
+
+impl Much {
+    pub fn more(&mut self, bytes: usize) {
+        (self.count, self.bytes) = (self.count + 1, self.bytes + bytes);
+    }
+
+    pub fn less(&mut self, bytes: usize) {
+        (self.count, self.bytes) = (self.count - 1, self.bytes - bytes);
+    }
+}
+
 pub struct State {
     commands: VecDeque<Command>,
-    command_bytes: usize,
+    /// Of these, what is said to the page, and the rest: loads, steps, input and the view's own changes, which a page that
+    /// does not listen does not keep from being asked.
+    said: Much,
+    rest: Much,
+    /// And the answers to the page's own calls: however many it makes, what the application says keeps its place.
+    replies: Much,
     events: VecDeque<Event>,
     event_bytes: usize,
     events_lost: bool,
+    pub untold: Untold,
     pub gallery: Gallery,
     /// The page draws in a picture of its own (`Shared::lend`).
     apart: bool,
     pub progress: Progress,
+    /// The last load that opened nothing, as the application is told.
+    pub missed: u64,
     /// Why the last load failed; None when it did not.
     pub failed: Option<String>,
     /// Why the page ended for good.
@@ -253,12 +324,14 @@ pub struct State {
     holding: bool,
     /// How many threads stand waiting for the answer of a call.
     answers: usize,
-    /// Files of the page's changed (watch.rs).
-    pub edited: bool,
+    /// Files of its pages changed.
+    pub edited: Edited,
     /// Pages that are not the application's own run their scripts here.
     pub others: bool,
-    /// Messages the page's thread has taken and its scripts have not.
-    pub kept: usize,
+    /// A page of the web is there: its process draws at the pace of the view (`Window::hz`), and is not slowed again here.
+    pub web: bool,
+    /// What the application said that the page's thread has taken and its scripts have not. (The bytes: a page of the web's.)
+    kept: Much,
     pub bound: Bound,
 }
 
@@ -268,13 +341,17 @@ impl State {
             return Err(Failure::new(Status::Panic, format!("the page has ended: {why}")));
         }
         let bytes = command.bytes();
-        if self.commands.len() + self.kept >= MAX_COMMANDS || self.command_bytes + bytes > MAX_COMMAND_BYTES {
-            return Err(Failure::new(
-                Status::TooMany,
-                "too much is waiting for the page: it is not updated, or it does not answer",
-            ));
+        let said = "too much is waiting for the page: it is not updated, or it does not answer";
+        let (waits, kept, most, why) = if matches!(command, Command::Answer { .. }) {
+            (self.replies, Much::default(), 3 * MAX_COMMANDS, said)
+        } else if command.is_said() {
+            (self.said, self.kept, MAX_COMMANDS, said)
+        } else {
+            (self.rest, Much::default(), MAX_COMMANDS, "too much is asked of the view: it is not updated")
+        };
+        if waits.count + kept.count >= most || waits.bytes + kept.bytes + bytes > MAX_COMMAND_BYTES {
+            return Err(Failure::new(Status::TooMany, why));
         }
-        self.progress.idle = false;
         if let Command::Set { name, value } = &command {
             // (Among the values set since anything else was asked, one of each name goes.)
             let mut last = self
@@ -284,15 +361,50 @@ impl State {
                 .map_while(|c| if let Command::Set { name, value } = c { Some((name, value)) } else { None });
             if let Some((_, waiting)) = last.find(|(n, _)| *n == name) {
                 let before = std::mem::replace(waiting, value.clone()).len();
-                self.command_bytes = self.command_bytes + value.len() - before;
+                self.said.bytes = self.said.bytes + value.len() - before;
+                self.progress.idle = false;
                 return Ok(());
             }
         }
+        self.push(command);
+        Ok(())
+    }
+
+    /// `queue`, for what the library itself says: it has its own limits.
+    pub fn push(&mut self, command: Command) {
+        self.progress.idle = false;
         if !self.commands.back_mut().is_some_and(|last| last.takes(&command)) {
-            self.command_bytes += bytes;
+            self.counts(&command);
             self.commands.push_back(command);
         }
-        Ok(())
+    }
+
+    /// What the page's thread has taken and its scripts have not: nothing that counts once another page is asked for.
+    pub fn keeps(&mut self, kept: Much) {
+        let leaves = self.commands.iter().any(|c| matches!(c, Command::Load { .. }));
+        self.kept = if leaves { Much::default() } else { kept };
+    }
+
+    fn counts(&mut self, command: &Command) {
+        let among = match command {
+            Command::Answer { .. } => &mut self.replies,
+            said if said.is_said() => &mut self.said,
+            _ => &mut self.rest,
+        };
+        among.more(command.bytes());
+    }
+
+    fn count(&mut self) {
+        (self.said, self.rest, self.replies) = Default::default();
+        let commands = std::mem::take(&mut self.commands);
+        commands.iter().for_each(|command| self.counts(command));
+        self.commands = commands;
+    }
+
+    /// Whether so many answers wait for the page there, which another being built keeps from it, that it is not heard until it
+    /// has some of them.
+    pub fn is_behind(&self) -> bool {
+        self.replies.count >= MOST_ANSWERS.count || self.replies.bytes >= MOST_ANSWERS.bytes
     }
 
     /// Whether something is asked of the page.
@@ -306,7 +418,7 @@ impl State {
     }
 
     /// Takes away the events that say nothing any more.
-    pub fn forget(&mut self, gone: impl Fn(&Event) -> bool) {
+    pub fn forget(&mut self, mut gone: impl FnMut(&Event) -> bool) {
         let bytes = &mut self.event_bytes;
         self.events.retain(|e| {
             let stays = !gone(e);
@@ -315,15 +427,75 @@ impl State {
             }
             stays
         });
+        // (Once for each time that it lags behind, and not for each event it takes meanwhile.)
+        self.events_lost &= !self.events.is_empty();
     }
 
-    /// Tells the application, in order; what would only repeat is told once, by its last value.
-    pub fn tell(&mut self, event: Event) {
-        let latest_only = matches!(event.kind, EventKind::Frame | EventKind::Title | EventKind::Cursor | EventKind::Caret);
-        if latest_only && let Some(at) = self.events.iter().position(|e| e.kind == event.kind) {
+    /// Another load is asked for, `load`: what the application is told from now on is how that one goes. That the one there is
+    /// there is told if it does not come.
+    pub fn asks_for(&mut self, load: u64) {
+        self.progress.asked = load;
+        if let Some(at) = self.events.iter().rposition(|e| e.kind == EventKind::Loaded) {
+            self.untold.loaded = Some(self.events[at].clone());
+        }
+        self.forget(|e| matches!(e.kind, EventKind::Loaded | EventKind::LoadFailed));
+    }
+
+    /// Whether another load was asked for since the load `load`, and may come.
+    pub fn is_overtaken(&self, load: u64) -> bool {
+        load < self.progress.asked && self.missed != self.progress.asked
+    }
+
+    /// Tells the application, in order; what would only repeat is told once, by its last value. False: there was no room.
+    pub fn tell(&mut self, mut event: Event) -> bool {
+        match event.kind {
+            EventKind::Address => {
+                let late = event.tells.as_ref().is_some_and(|tells| self.is_late(tells));
+                self.untold.address = late.then(|| event.clone());
+                if late {
+                    return true;
+                }
+            }
+            EventKind::Loaded | EventKind::LoadFailed => {
+                let late = self.is_overtaken(event.load);
+                if event.kind == EventKind::Loaded {
+                    self.untold.loaded = late.then(|| event.clone());
+                } else if !late {
+                    self.missed = self.progress.asked;
+                    event.tells = self.tells();
+                }
+                if late {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        let failed = event.kind == EventKind::LoadFailed;
+        let had_room = self.put(event);
+        if failed {
+            // (The page there, or what is left of it in the picture, is the one the application has again.)
+            let Untold { address, loaded } = std::mem::take(&mut self.untold);
+            address.into_iter().chain(loaded).for_each(|event| _ = self.put(event));
+        }
+        had_room
+    }
+
+    /// `tell`, whatever was asked for since.
+    fn put(&mut self, event: Event) -> bool {
+        let latest_only =
+            matches!(event.kind, EventKind::Frame | EventKind::Title | EventKind::Cursor | EventKind::Caret | EventKind::Address);
+        // (What a page of the web said was said from the address told before it: that one stays.)
+        let said =
+            |e: &Event| matches!(e.kind, EventKind::Message | EventKind::Value | EventKind::Called | EventKind::LoadFailed);
+        let last = self
+            .events
+            .iter()
+            .rposition(|e| e.kind == event.kind)
+            .filter(|at| event.kind != EventKind::Address || !self.events.iter().skip(at + 1).any(said));
+        if latest_only && let Some(at) = last {
             if event.kind == EventKind::Frame {
                 self.events[at] = event;
-                return;
+                return true;
             }
             self.event_bytes -= self.events[at].text.len();
             self.events.remove(at);
@@ -354,10 +526,11 @@ impl State {
                 self.event_bytes += said.text.len();
                 self.events.push_back(said);
             }
-            return;
+            return false;
         }
         self.event_bytes += event.text.len();
         self.events.push_back(event);
+        true
     }
 
     /// Whether the application has something to take.
@@ -374,7 +547,7 @@ pub type WakeFn = unsafe extern "C" fn(*mut c_void, u64);
 pub struct Lent<'v>(&'v Shared);
 
 impl Lent<'_> {
-    pub fn back(self, canvas: Arc<Vec<u32>>, size: (u32, u32), scale: f32, dirty: &[crate::picture::Rect]) {
+    pub fn back(self, canvas: Arc<crate::picture::Pixels>, size: (u32, u32), scale: f32, dirty: &[crate::picture::Rect]) {
         self.0.state().gallery.take_back(canvas, size, scale, dirty);
     }
 }
@@ -410,7 +583,7 @@ thread_local! {
     static ME: Cell<u64> = const { Cell::new(0) };
 }
 
-fn this_thread() -> u64 {
+pub fn this_thread() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     ME.with(|me| {
         if me.get() == 0 {
@@ -493,15 +666,24 @@ impl Driven {
 }
 
 // SAFETY: a runner is used and dropped on its home thread alone (`Shared::at_home` checks it at each entry), and forgotten,
-// never dropped, by any other.
+// never dropped, by any other (`forget`), but for its page of the web, which is Send.
 unsafe impl Send for Driven {}
 
 impl Drop for Driven {
     fn drop(&mut self) {
-        if !self.is_home() {
-            std::mem::forget(self.runner.take());
+        if !self.is_home()
+            && let Some(runner) = self.runner.take()
+        {
+            forget(runner);
         }
     }
+}
+
+/// A runner whose thread is gone, or going, with what its page kept there: nothing of it may be touched from here, but the
+/// process of a page of the web, which would go on without anybody.
+fn forget(mut runner: Box<Runner>) {
+    runner.end_site();
+    std::mem::forget(runner);
 }
 
 static VIEWS: RwLock<Option<HashMap<u64, Arc<Shared>>>> = RwLock::new(None);
@@ -542,22 +724,27 @@ pub fn create(options: Options, call: Option<WakeFn>, context: *mut c_void) -> A
         id,
         state: Mutex::new(State {
             commands: VecDeque::new(),
-            command_bytes: 0,
+            said: Much::default(),
+            replies: Much::default(),
+            rest: Much::default(),
             events: VecDeque::new(),
             event_bytes: 0,
             events_lost: false,
+            untold: Untold::default(),
             gallery: Gallery::new(options.format),
             apart: false,
             progress: Progress { idle: true, ..Progress::default() },
+            missed: 0,
             failed: None,
             dead: None,
             news: false,
             quit: false,
             holding: false,
             answers: 0,
-            edited: false,
+            edited: Edited::default(),
             others: false,
-            kept: 0,
+            web: false,
+            kept: Much::default(),
             bound: Bound::default(),
         }),
         changed: Condvar::new(),
@@ -607,10 +794,9 @@ pub fn destroy(id: u64) -> Answer {
         remove(id)?;
         if let Some(runner) = driven.runner.take() {
             if !driven.is_home() {
-                // (Its thread is gone, or going, with what the page kept there: nothing of it may be touched from here.)
-                std::mem::forget(runner);
+                forget(runner);
                 crate::library::remove_folders(id);
-                crate::watch::set(id, Vec::new());
+                crate::watch::end(id);
             } else {
                 let _ = catch_unwind(AssertUnwindSafe(|| runner.end()));
             }
@@ -678,20 +864,41 @@ impl Shared {
         }
     }
 
-    /// Asks for a page, in the place of the one there: what was shared with that one is forgotten from now on.
-    /// `description`: what it is known to give, when it is known already.
+    /// Asks for a page, in the place of the one there: what was shared with that one is forgotten from now on, and no site
+    /// that was there is heard any more once this returns. `description`: what it is known to give, when it is known already.
     pub fn load(&self, source: Source, description: Option<Arc<Description>>) -> Answer {
-        {
+        let runs = {
             let mut s = self.state();
             let epoch = s.progress.asked + 1;
-            let others = self.options.scripts && !matches!(source, Source::Own(_));
+            let others = self.options.scripts && !matches!(source, Source::Own(_) | Source::Web(_));
             let froglet = matches!(&source, Source::Own(own) if own.kind != Kind::Html);
+            // (What is said from now on is for this page.)
+            let (known, ways) = match &source {
+                Source::Web(address) => {
+                    let ways = Ways { gone: 0, reload: true, stop: true, ..s.bound.ways };
+                    (Known::Load(epoch, web::allow::origin(address).map(Arc::from)), ways)
+                }
+                _ => (Known::Own, Ways::default()),
+            };
             s.queue(Command::Load { source, epoch })?;
+            (s.bound.known, s.bound.ways) = (known, ways);
+            // (What a site said and nobody took yet would pass for the word of the page that comes, also when its process ended
+            // meanwhile. What waited for the page left is not what waits for this one.)
+            s.forget(|e| e.from.is_some());
+            // (Nor is it told where that one was, as if it were the one asked for: if that does not come, it is told then.)
+            if let Some(at) = s.events.iter().rposition(|e| e.kind == EventKind::Address) {
+                s.untold.address = Some(s.events[at].clone());
+                s.forget(|e| e.kind == EventKind::Address);
+            }
+            s.kept = Much::default();
             s.others |= others;
-            s.progress.asked = epoch;
+            s.asks_for(epoch);
             s.bound.renew(epoch, froglet, description);
-        }
+            s.bound.runs(|running| running.site)
+        };
         self.nudge();
+        // (From inside another function of the application's, the one that runs goes on: the header says so.)
+        let _ = self.ends(runs);
         Ok(())
     }
 
@@ -702,11 +909,11 @@ impl Shared {
     }
 
     /// Whether something is asked of the page (nothing is while it `waits` for another to be built), and whether that takes
-    /// the engine: a page to open, now when a `script` is there, which has what comes before.
-    pub fn asks(&self, waits: bool, script: bool) -> (bool, bool) {
+    /// the engine: a page to open, now when what is there does without the engine (`alone`), which has what comes before.
+    pub fn asks(&self, waits: bool, alone: bool) -> (bool, bool) {
         let s = self.state();
-        let page = !waits && s.commands.iter().take(if script { 1 } else { usize::MAX }).any(Command::opens_a_page);
-        (!waits && !s.commands.is_empty() || s.edited, page)
+        let page = !waits && s.commands.iter().take(if alone { 1 } else { usize::MAX }).any(Command::opens_a_page);
+        (!waits && !s.commands.is_empty() || s.edited != Edited::default(), page)
     }
 
     /// The state, for who reads a picture: where the page draws in the front one, once it is whole. That happens once: an
@@ -731,14 +938,14 @@ impl Shared {
         Some(Lent(self))
     }
 
-    /// A turn begins: it looks for what there is, whoever told of it.
-    pub fn look(&self) {
-        self.state().news = false;
+    /// A turn begins: it looks for what there is, whoever told of it. Whether somebody did.
+    pub fn look(&self) -> bool {
+        std::mem::take(&mut self.state().news)
     }
 
     /// The page's turn: what was asked since the last one, and whether files of the page's changed. Nothing is taken while
     /// the page `waits`, and only what comes before a page when the engine is not at hand (`alone`).
-    pub fn take_commands(&self, waits: bool, alone: bool) -> (VecDeque<Command>, bool) {
+    pub fn take_commands(&self, waits: bool, alone: bool) -> (VecDeque<Command>, Edited) {
         let mut s = self.state();
         s.news = false;
         let edited = std::mem::take(&mut s.edited);
@@ -749,7 +956,7 @@ impl Shared {
         let count = if alone { s.commands.iter().position(Command::opens_a_page) } else { None };
         let rest = count.map(|at| s.commands.split_off(at)).unwrap_or_default();
         let taken = std::mem::replace(&mut s.commands, rest);
-        s.command_bytes = s.commands.iter().map(Command::bytes).sum();
+        s.count();
         if !taken.is_empty() {
             s.progress.idle = false;
         }
@@ -759,9 +966,9 @@ impl Shared {
     /// Gives back what is left of the commands taken, first in the line again. `holding`: until a page is built.
     pub fn give_back(&self, mut commands: VecDeque<Command>, holding: bool) {
         let mut s = self.state();
-        s.command_bytes += commands.iter().map(Command::bytes).sum::<usize>();
         commands.append(&mut s.commands);
         s.commands = commands;
+        s.count();
         s.holding = holding;
     }
 
@@ -774,7 +981,11 @@ impl Shared {
         if taken {
             let gone = s.events.pop_front().expect("the event just seen");
             s.event_bytes -= gone.text.len();
-            s.events_lost = false;
+            // (Once for each time that it lags behind, and not for each event it takes meanwhile.)
+            s.events_lost &= !s.events.is_empty();
+            if let Some(tells) = gone.tells {
+                s.knows(gone.kind, *tells);
+            }
         }
         Ok(answer)
     }
@@ -947,6 +1158,7 @@ impl Shared {
                     // (Not oftener than asked, whatever comes: moves and sizes wait for the next picture together. A call that
                     // somebody stands waiting for does not.)
                     let shortest = if asked && s.answers > 0 { Duration::ZERO } else { shortest };
+                    let shortest = if s.web { Duration::from_millis(1) } else { shortest };
                     let wait = wait.map(|w| w.max((last + shortest).saturating_duration_since(now)));
                     match wait {
                         Some(w) if w.is_zero() => break,

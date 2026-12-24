@@ -99,8 +99,29 @@ puts the page over its finished picture, after its tone mapping.
 the game's values and the styles it gave (`lfe_view_style`). A mistake is told on the standard error, with its file, line and
 column, and the page stays.
 
+**A page of the web** is on the engine's screen by the same call, `lfe_view_open(hud, "https://example.com")`: a texture like the
+hud's, with the same input. `build/gl --page https://example.com` and `build/metal --page https://example.com` show one in the
+hud's place, and its address, which `LFE_EVENT_ADDRESS` tells, as the window's title. Here it is a rectangle over the scene. On a
+mesh of the scene, the texture is the mesh's, and `lfe_view_pointer` takes the point the ray meets, in the page's CSS pixels. On a
+Mac with Apple silicon only.
+
+The page has nothing of the game's until the game binds its site, for its pages and no other's:
+
+```c
+lfe_view_open(hud, "https://shop.example.com");                        /* then bind it, before the next lfe_view_update */
+lfe_view_define(hud, "buy", buy, &game);                               /* in its scripts: await lilyframe.app.buy("Potion") */
+lfe_view_set_int(hud, "gold", 100);                                    /* lilyframe.values.gold */
+lfe_view_allow(hud, "https://shop.example.com", "buy", "gold");        /* names with a space between; NULL takes them back */
+lfe_view_call(hud, "discount", "[25]", 4, NULL);                       /* its lilyframe.provide({discount}) */
+```
+
+`lfe_view_run` runs a script there, `lfe_view_go` goes back, forward, or loads again. Any script the site loads speaks for it: give it
+small functions, and check what they are given; what counts stays in the game. What the game says goes to the page whose
+`LFE_EVENT_ADDRESS` it took last: take one event at a time, as `gl.c` does, and never a list of them ahead.
+
 **What ships**: the folder that `frog embed --release ui` makes of the pages, the library `lilyframe_embed`, and
-`lilyframe_jsbridge` beside it for pages that have JavaScript. No compiler, and no `LFE_VIEW_WATCH`.
+`lilyframe_jsbridge` beside it for pages that have JavaScript, and the folder `web` for pages of the web. No compiler, and no
+`LFE_VIEW_WATCH`.
 
 ## Run
 
@@ -111,17 +132,20 @@ program, in `bindings/lib`. The commands for other systems are at the top of eac
 
 The check compares every pixel of a frame with page + scene * (1 - alpha), at scales 1 and 2. It uses items by clicks, and looks
 at the game, at the page's values and at the bar's colour. It starts a drag on each side and through the page, saves a style,
-then opens `menu.html` in the same view for the keys, the text, a composition, the wheel and a new size. It ends with a folder
-that does not exist and a view that is gone. OpenGL has no error; Metal runs with its validation.
+then opens `menu.html` in the same view for the keys, the text, a composition, the wheel and a new size, a folder that does not
+exist, and a view that is gone. It ends with a page of the web, from a small server of its own ([`check_site.h`](../c/check_site.h)),
+where the library shows one. OpenGL has no error; Metal runs with its validation.
 
 ## Run where
 
-`check.sh` passed on 2026-12-23 on an M1 Pro, macOS 27, clang 21, SDL 3.4, with Froglet's compiler written in Froglet; the
-pictures it leaves were looked at, and the listing above was compiled and run. Not run, on any system: the windows themselves, so
-a real mouse, trackpad, keyboard and input method, the display link, the clipboard, the cursors on the screen, and a change of
-theme. In `metal.mm` the check gives text to AppKit's `insertText:` and presses only Backspace: a letter's key was not tried. Not
-compiled: Windows and Linux, for which `gl.c` was only written with care (MSVC needs 17.9, for `__typeof__`). A page built with
-`--release` was not tried.
+`check.sh` passed on 2026-12-24 on an M1 Pro, macOS 27, clang 21, SDL 3.4, with Froglet's compiler written in Froglet; the
+pictures it leaves were looked at. The listing above was compiled and run on 2026-12-23. The lines that bind a site are in neither
+program, and not in the check: they were run once, on 2026-12-24, by `lilyframe_load.h` with the shop of [`../site`](../site). Not
+run, on any system: a site of the internet, a page on a mesh of the scene, the windows themselves, with `--page` or without, so a
+real mouse, trackpad, keyboard and input method, the display link, the clipboard, the cursors on the screen, and a change of theme.
+In `metal.mm` the check gives text to AppKit's `insertText:` and presses only Backspace: a letter's key was not tried. Not compiled:
+Windows and Linux, for which `gl.c` was only written with care (MSVC needs 17.9, for `__typeof__`). A page built with `--release`
+was not tried.
 
 ## Limits
 

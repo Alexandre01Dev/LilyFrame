@@ -12,6 +12,7 @@ export extern "lilyframe_embed" {
     const LFE_BUTTON_MIDDLE: UInt32 = 2
     const LFE_BUTTON_RIGHT: UInt32 = 1
     const LFE_CALL_FAILED: UInt32 = 14
+    const LFE_EVENT_ADDRESS: UInt32 = 17
     const LFE_EVENT_CALL: UInt32 = 14
     const LFE_EVENT_CARET: UInt32 = 10
     const LFE_EVENT_CLIPBOARD: UInt32 = 9
@@ -30,6 +31,10 @@ export extern "lilyframe_embed" {
     const LFE_EVENT_VALUE: UInt32 = 13
     const LFE_FORMAT_BGRA: UInt32 = 0
     const LFE_FORMAT_RGBA: UInt32 = 1
+    const LFE_GO_BACK: UInt32 = 1
+    const LFE_GO_FORWARD: UInt32 = 2
+    const LFE_GO_RELOAD: UInt32 = 3
+    const LFE_GO_STOP: UInt32 = 4
     const LFE_GRANT_CLIPBOARD_WRITE: UInt32 = 2
     const LFE_GRANT_NATIVE_LOGIC: UInt32 = 8
     const LFE_GRANT_NETWORK: UInt32 = 1
@@ -81,6 +86,7 @@ export extern "lilyframe_embed" {
     fun lfe_status_text(status: UInt32): String?
     fun lfe_version(): String?
     fun lfe_view_acquire(view: UInt64, ref frame: List<UInt32>): UInt32
+    fun lfe_view_allow(view: UInt64, origin: String?, functions: String?, values: String?): UInt32
     fun lfe_view_alpha_at(view: UInt64, x: Float32, y: Float32, ref alpha: List<UInt32>): UInt32
     fun lfe_view_answer(view: UInt64, ask: UInt32, json: String?, length: UInt32, error: String?): UInt32
     fun lfe_view_call(view: UInt64, function: String?, arguments: String?, length: UInt32, ref call: List<UInt32>): UInt32
@@ -93,6 +99,7 @@ export extern "lilyframe_embed" {
     fun lfe_view_fill(view: UInt64, ref target: List<UInt32>, ref frame: List<UInt32>): UInt32
     fun lfe_view_focus(view: UInt64, focused: UInt32): UInt32
     fun lfe_view_get(view: UInt64, name: String?, ref json: List<UInt32>, capacity: UInt32, ref length: List<UInt32>): UInt32
+    fun lfe_view_go(view: UInt64, where: UInt32): UInt32
     fun lfe_view_key(view: UInt64, action: UInt32, key: UInt32, mods: UInt32, text: String?): UInt32
     fun lfe_view_load_file(view: UInt64, path: String?): UInt32
     fun lfe_view_load_folder(view: UInt64, folder: String?, page: String?): UInt32
@@ -104,6 +111,7 @@ export extern "lilyframe_embed" {
     fun lfe_view_release(token: UInt64): UInt32
     fun lfe_view_resize(view: UInt64, width: UInt32, height: UInt32, scale: Float32): UInt32
     fun lfe_view_result(view: UInt64, call: UInt32, milliseconds: UInt32, ref json: List<UInt32>, capacity: UInt32, ref length: List<UInt32>): UInt32
+    fun lfe_view_run(view: UInt64, origin: String?, script: String?, length: UInt32, ref call: List<UInt32>): UInt32
     fun lfe_view_set(view: UInt64, name: String?, json: String?, length: UInt32): UInt32
     fun lfe_view_set_int(view: UInt64, name: String?, value: Int64): UInt32
     fun lfe_view_set_text(view: UInt64, name: String?, text: String?, length: UInt32): UInt32

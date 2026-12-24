@@ -51,6 +51,13 @@ namespace LilyFrame
         private const string Frog = "";
 #endif
 
+        /// <summary>Where a player has the program that shows pages of the web, in its StreamingAssets.</summary>
+        internal const string SHIPPED_WEB = "LilyFrame/web";
+
+        /// <summary>The same in the package, whose name Unity's importer passes over: its libraries are not the game's.
+        /// macOS alone has one so far.</summary>
+        internal const string WEB = "Packages/com.lilyframe.embed/Runtime/Plugins/macOS/web~";
+
         private static bool _open;
 
         /// <summary>
@@ -65,14 +72,17 @@ namespace LilyFrame
             }
 #if UNITY_EDITOR
             string file = Path.GetFullPath("Packages/com.lilyframe.embed/Runtime/Plugins/" + FILE);
+            string web = Path.GetFullPath(WEB);
 #else
             string file = Path.Combine(Application.dataPath, FILE);
+            string web = Path.Combine(Application.streamingAssetsPath, SHIPPED_WEB);
 #endif
             bool told = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LILYFRAME_EMBED"));
             try
             {
+                // (A library kept elsewhere has its folder web beside it.)
                 Library.Open(told ? null : file, dataFolder: Path.Combine(Application.persistentDataPath, "LilyFrame"),
-                    frog: Frog);
+                    frog: Frog, pageHost: told ? null : web);
             }
             catch (EmbedException e) when (e.Status == Status.AlreadySet)
             {

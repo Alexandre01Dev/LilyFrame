@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::error::{Error, Status};
@@ -20,7 +20,8 @@ const ANSWERING: Duration = Duration::from_secs(10);
 /// The most events kept for an application that does not take them.
 const MOST_EVENTS: usize = 4096;
 
-/// A page of the application's own, bound to it: a `.fletx` file with its `.moss` styles, or an `.html` one.
+/// A page of the application's own, bound to it: a `.fletx` file with its `.moss` styles, or an `.html` one. Or a page of the
+/// web, which has what [`Page::allow`] gives its site.
 ///
 /// It is a [`View`], with the values, the functions and the styles it shares. Names and types of a Froglet page are checked at
 /// each call: the error names the nearest one. Values go as JSON: [`ToJson`] and [`FromJson`] for Rust's own, `…_json` for
@@ -32,12 +33,29 @@ pub struct Page<D: Driver = Driven> {
     heard: Mutex<Heard>,
 }
 
-/// What the page said and the application has not taken.
+/// Where [`Page::go`] goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum Go {
+    Back = 1,
+    Forward = 2,
+    Reload = 3,
+    /// The page on its way is given up, and the one there stays.
+    Stop = 4,
+}
+
 #[derive(Default)]
 struct Heard {
+    /// What `update` and the waits took, for `poll`.
     said: VecDeque<Event>,
     /// A listener is being told.
     telling: bool,
+    /// The application calls `poll`.
+    polls: bool,
+    /// `"https://example.com"`, of the address taken last; `""`: a page of the application's own.
+    site: String,
+    /// A build failed, and its mistakes were told.
+    mistaken: bool,
 }
 
 impl<D: Driver> Deref for Page<D> {
@@ -51,6 +69,9 @@ impl<D: Driver> Deref for Page<D> {
 impl Page {
     /// The page of a file, or of a folder, there and drawn; built first when it is Froglet's and it changed. The application
     /// runs it, on this thread. The error says why it cannot be there, with the file, the line and the column.
+    ///
+    /// Or a page of the web, by its address, `"https://example.com"`: it runs in a process of its own and has nothing of the
+    /// application's but by [`Page::allow`]. [`Event::Address`] says whose page it is.
     pub fn open(path: impl AsRef<Path>, options: ViewOptions) -> Result<Page, Error> {
         let page = Page::new(options)?;
         page.show(path)?;
@@ -106,14 +127,18 @@ impl<D: Driver> Page<D> {
         Page { view, watch, listeners: Shelf::new(), heard: Mutex::default() }
     }
 
-    /// Shows the page of a file or of a folder in the place of this one. The functions given stay.
+    /// Shows the page of a file, of a folder or of an address in the place of this one. The functions given stay.
     pub fn show(&self, path: impl AsRef<Path>) -> Result<(), Error> {
-        self.handle.open(path.as_ref())
+        self.handle.open(path.as_ref())?;
+        self.forget_site(None);
+        Ok(())
     }
 
     /// The same from texts, the page first.
     pub fn show_sources(&self, files: &[(&str, &str)]) -> Result<(), Error> {
-        self.handle.open_sources(files)
+        self.handle.open_sources(files)?;
+        self.forget_site(None);
+        Ok(())
     }
 
     // ---- Values. ----
@@ -140,7 +165,8 @@ impl<D: Driver> Page<D> {
     }
 
     /// Calls `listener` with the value when the page changes it: from `update`, `poll` and the waits. What the application
-    /// sets itself is not told; a value of another type goes to the standard error.
+    /// sets itself is not told; a value of another type goes to the standard error. (For a page of the web, an application
+    /// that uses `poll` is told from there alone: it polls at each turn.)
     pub fn on_change<T: FromJson + 'static, F: FnMut(T) + 'static>(&self, name: &str, listener: F)
     where
         D: Takes<(String, F)>,
@@ -234,6 +260,89 @@ impl<D: Driver> Page<D> {
         self.handle.api.answer(self.handle.id, ask, answer)
     }
 
+    // ---- Pages of the web. ----
+
+    /// Binds a site, `"https://docs.example.com"` or `"https://*.example.com"`: its pages have the `lilyframe` object of an own
+    /// page for these functions (given by [`Page::define`]) and these values (given by [`Page::set`]), and for messages and
+    /// styles; any other site has nothing. The last call for a site counts.
+    ///
+    /// Any script the site loads speaks for it: give it small functions, and check what they are given. What it writes in a
+    /// value is read by `get` while its page is there: what counts stays in the application.
+    ///
+    /// What the application says goes to the page of the last [`Event::Address`] it took. One that never calls `poll` speaks to
+    /// whatever page is there.
+    pub fn allow(&self, origin: &str, functions: &[&str], values: &[&str]) -> Result<(), Error> {
+        let given = (&*names(functions)?, &*names(values)?);
+        self.handle.allow(origin, Some(given))?;
+        if self.has_kept_of(origin) {
+            self.forget_site(Some(given));
+        }
+        Ok(())
+    }
+
+    /// Takes all of it back: once this returns, no function runs for the site, and nothing of it comes any more. (Hold no lock
+    /// that a function of a threaded page wants.)
+    pub fn disallow(&self, origin: &str) -> Result<(), Error> {
+        self.handle.allow(origin, None)?;
+        if self.has_kept_of(origin) {
+            self.forget_site(None);
+        }
+        Ok(())
+    }
+
+    /// Whether `update` and the waits took events, of a site that this origin names. (The library knows each spelling of it.)
+    fn has_kept_of(&self, origin: &str) -> bool {
+        let heard = lock(&self.heard);
+        let (kept, same) = (!heard.said.is_empty() && !heard.site.is_empty(), heard.site == origin);
+        drop(heard);
+        kept && (same || !matches!(self.handle.run("", Some(origin)), Err(why) if why.status() == Status::Nothing))
+    }
+
+    /// The library has forgotten what the site there is not given any more, and so do these events. A call among them is
+    /// refused. `still`: the names of its functions and of its values now; None: nothing, and no message either.
+    fn forget_site(&self, still: Option<(&str, &str)>) {
+        let mut heard = lock(&self.heard);
+        if heard.site.is_empty() {
+            return;
+        }
+        let (functions, values) = still.unwrap_or_default();
+        let has = |given: &str, name: &str| given.split(' ').any(|one| one == name);
+        let mut refused = Vec::new();
+        heard.said.retain(|event| match event {
+            Event::Message(_) => still.is_some(),
+            Event::Value { name, .. } => has(values, name),
+            Event::Call { name, ask, .. } => {
+                let stays = has(functions, name);
+                refused.extend(ask.filter(|_| !stays));
+                stays
+            }
+            _ => true,
+        });
+        drop(heard);
+        for ask in refused {
+            // (The page may have left: nobody waits any more.)
+            let _ = self.answer(ask, Err("it is not given to this site any more"));
+        }
+    }
+
+    /// Runs a script in the page of the web there and gives its last value, awaited:
+    /// `page.run::<String>("document.title", None)`. It needs no `allow`. With an origin it runs in no other site's page: an
+    /// error [`Status::Nothing`]. The page can read the script.
+    pub fn run<T: FromJson>(&self, script: &str, origin: Option<&str>) -> Result<T, Error> {
+        read("the script", &self.run_json(script, origin)?)
+    }
+
+    /// The same in JSON.
+    pub fn run_json(&self, script: &str, origin: Option<&str>) -> Result<String, Error> {
+        self.result(self.handle.run(script, origin)?, ANSWERING)
+    }
+
+    /// Back, forward, again, or stop, for pages of the web; false: there is nowhere to go. [`Event::Address`] says which way
+    /// leads somewhere.
+    pub fn go(&self, place: Go) -> Result<bool, Error> {
+        self.handle.go(place as u32)
+    }
+
     // ---- Styles, and what the page is. ----
 
     /// Changes a MOSS token (`"color.accent"`) or a CSS custom property (`"--accent"`); `""` gives it back its own value.
@@ -250,8 +359,14 @@ impl<D: Driver> Page<D> {
 
     /// The oldest event not taken yet; None: there is none.
     pub fn poll(&self) -> Result<Option<Event>, Error> {
-        self.hear()?;
-        Ok(lock(&self.heard).said.pop_front())
+        let mut heard = lock(&self.heard);
+        heard.polls = true;
+        // (While a listener is told, whoever tells it goes on with what is new.)
+        while heard.said.is_empty() && !heard.telling {
+            let Some(event) = self.view.poll()? else { break };
+            heard = self.keep(heard, event);
+        }
+        Ok(heard.said.pop_front())
     }
 
     /// Waits as [`View::wait_loaded`].
@@ -264,43 +379,59 @@ impl<D: Driver> Page<D> {
         self.view.wait_idle(time).and(self.hear())
     }
 
-    /// Takes what the page said: its listeners are told on this thread, one at a time.
+    /// Takes what the page said, for its listeners, and keeps it for `poll`. What the application says goes to the page of the
+    /// last address taken: so one that polls takes itself each address, and all that comes while a site is there, one at a time.
     fn hear(&self) -> Result<(), Error> {
         let mut heard = lock(&self.heard);
         // (A listener that asks something of the page comes back here: whoever tells it goes on with what is new.)
-        if heard.telling {
-            return Ok(());
-        }
-        let mut mistaken = false;
-        while let Some(event) = self.view.poll()? {
-            match &event {
-                Event::Value { name, json } => {
-                    heard.telling = true;
-                    drop(heard);
-                    let tell = || self.listeners.named(name).iter().for_each(|listener| lock(listener)(json));
-                    let told = catch_unwind(AssertUnwindSafe(tell));
-                    heard = lock(&self.heard);
-                    heard.telling = false;
-                    if let Err(panic) = told {
-                        drop(heard);
-                        resume_unwind(panic);
-                    }
-                }
-                Event::Diagnostic(said) if self.watch => {
-                    mistaken |= said.error;
-                    eprintln!("{said}");
-                }
-                // (A build that fails is told by its mistakes, then as a whole.)
-                Event::LoadFailed { why } if self.watch && !mistaken => eprintln!("{why}"),
-                Event::Console { level: Level::Error, text } if self.watch => eprintln!("{text}"),
-                _ => {}
+        while !heard.telling {
+            if heard.polls && !heard.site.is_empty() {
+                break;
             }
-            if heard.said.len() == MOST_EVENTS {
-                heard.said.pop_front();
-            }
-            heard.said.push_back(event);
+            let Some(event) = self.view.take(if heard.polls { Event::ADDRESS } else { 0 })? else { break };
+            heard = self.keep(heard, event);
         }
         Ok(())
+    }
+
+    /// Keeps an event for `poll`. Its listeners are told on this thread, one at a time, without the lock.
+    fn keep<'a>(&'a self, mut heard: MutexGuard<'a, Heard>, event: Event) -> MutexGuard<'a, Heard> {
+        match &event {
+            Event::Address { address, .. } => {
+                let name = address.find("://").map_or(0, |at| at + 3);
+                let end = address[name..].find(['/', '?', '#']).map_or(address.len(), |at| name + at);
+                if heard.site != address[..end] {
+                    address[..end].clone_into(&mut heard.site);
+                    // (Nobody has read what was told of the page before it, and an answer would go to this one.)
+                    heard.said.retain(|before| !before.is_of_a_page());
+                }
+            }
+            Event::Value { name, json } => {
+                heard.telling = true;
+                drop(heard);
+                let tell = || self.listeners.named(name).iter().for_each(|listener| lock(listener)(json));
+                let told = catch_unwind(AssertUnwindSafe(tell));
+                heard = lock(&self.heard);
+                heard.telling = false;
+                if let Err(panic) = told {
+                    drop(heard);
+                    resume_unwind(panic);
+                }
+            }
+            Event::Diagnostic(said) if self.watch => {
+                heard.mistaken |= said.error;
+                eprintln!("{said}");
+            }
+            // (A build that fails is told by its mistakes, then as a whole.)
+            Event::LoadFailed { why } if self.watch && !std::mem::take(&mut heard.mistaken) => eprintln!("{why}"),
+            Event::Console { level: Level::Error, text } if self.watch => eprintln!("{text}"),
+            _ => {}
+        }
+        if heard.said.len() == MOST_EVENTS {
+            heard.said.pop_front();
+        }
+        heard.said.push_back(event);
+        heard
     }
 }
 
@@ -329,6 +460,14 @@ impl Deref for Script {
 
     fn deref(&self) -> &Page {
         &self.0
+    }
+}
+
+/// Names with a space between. (So one that has a space would be two.)
+fn names(given: &[&str]) -> Result<String, Error> {
+    match given.iter().find(|name| name.is_empty() || name.contains(|c: char| c.is_ascii_whitespace())) {
+        Some(name) => Err(Error::new(Status::InvalidArgument, format!("{name:?} is not a name: one text for each"))),
+        None => Ok(given.join(" ")),
     }
 }
 

@@ -12,11 +12,13 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "../../c/check_site.h"
+
 using namespace std::chrono_literals;
 
 // The header this was written for.
-static_assert(sizeof(lfe_source) == 24 && offsetof(lfe_library_options, frog) == 24 && sizeof(lfe_library_options) == 64);
-static_assert(sizeof(lfe_view_options) == 88 && sizeof(lfe_event) == 32 && sizeof(lfe_frame) == 208 && LFE_EVENT_DIAGNOSTIC == 16);
+static_assert(sizeof(lfe_source) == 24 && offsetof(lfe_library_options, page_host) == 32 && sizeof(lfe_library_options) == 64);
+static_assert(sizeof(lfe_view_options) == 88 && sizeof(lfe_event) == 32 && sizeof(lfe_frame) == 208 && LFE_EVENT_ADDRESS == 17);
 
 /** (A busy machine is slow, not wrong.) */
 static constexpr auto Patience = 60s;
@@ -205,10 +207,21 @@ public:
 	/** Calls a function of the page's: its answer, or "error: " and why there is none. */
 	std::string Call(const std::string& Name, const std::string& Arguments = {})
 	{
+		return Answered([&](const FLilyFrameView::FThen& Then, FLilyFrameError& Refused) { View->Call(Name, Arguments, Then, Refused); });
+	}
+
+	/** Runs a script in the page of the web there: its last value, as Call says it. */
+	std::string Run(const std::string& Script, const std::string& Origin = {})
+	{
+		return Answered([&](const FLilyFrameView::FThen& Then, FLilyFrameError& Refused) { View->RunScript(Script, Origin, Then, Refused); });
+	}
+
+	template <class FAsk>
+	std::string Answered(FAsk Ask)
+	{
 		std::string Answer;
 		FLilyFrameError Refused;
-		const auto Then = [&](const std::string& Json, const FLilyFrameError& Error) { Answer = Error ? "error: " + Error.Text : Json; };
-		View->Call(Name, Arguments, Then, Refused);
+		Ask([&](const std::string& Json, const FLilyFrameError& Error) { Answer = Error ? "error: " + Error.Text : Json; }, Refused);
 		if (Refused)
 		{
 			return "error: " + Refused.Text;
@@ -240,6 +253,8 @@ public:
 	FRenderer Renderer;
 	std::unique_ptr<FLilyFrameView> View;
 	lfe_frame Last = {};
+	/** The value of the last address: 1 back, 2 forward. */
+	int32_t Ways = 0;
 	std::atomic<int> Wakes = 0;
 	std::atomic<bool> bElsewhere = false;
 
@@ -268,6 +283,7 @@ private:
 		while (View->Poll(Event, Text))
 		{
 			Said.emplace_back(Event.kind, Text);
+			Ways = Event.kind == LFE_EVENT_ADDRESS ? Event.value : Ways;
 		}
 		lfe_frame Frame;
 		const FLilyFrameError Error = View->Acquire(Last.number, Frame);
@@ -786,6 +802,163 @@ static void Elsewhere(const FLilyFrameLibrary& Library)
 	EXPECT(View->Resize(60, 60, 1).Status == LFE_INVALID_VIEW);
 }
 
+/** A page of the web, from this program's own server, then one of the program's in the same view. */
+static void Web(const FLilyFrameLibrary& Library, bool bThere, const std::string& Folder, const std::string& Pictures)
+{
+	const std::string Address = site_open();
+	FGame Game(Library, true);
+	FLilyFrameView& View = *Game.View;
+	if (const FLilyFrameError Error = View.Open(Address))
+	{
+		EXPECT(!bThere);
+		std::printf("a page of the web: not checked, %s\n", Error.Text.c_str());
+		return;
+	}
+	std::printf("a page of the web\n");
+	EXPECT(bThere);
+	EXPECT(Game.Until(LFE_EVENT_ADDRESS) == "http" + Address.substr(4));
+	EXPECT(Game.Until(LFE_EVENT_LOADED) == "Shop");
+	EXPECT(Game.UntilPicture(480, 400));
+	Game.UntilColour(150, 100, 0xC80000, __LINE__);
+	Game.Save(Pictures + "/site.bmp");
+	Game.Click(150, 100);
+	Game.UntilColour(150, 100, 0x00C800, __LINE__);
+
+	// Nothing of the program's reaches it.
+	EXPECT(Game.Until([] { return site_was_asked("/clicked") != 0; }) && !site_was_asked("/given"));
+	WELL(View.SetInt("secret", 1));
+	EXPECT(Game.Until(LFE_EVENT_CONSOLE, "nothing of the application's") != "nothing");
+	EXPECT(Game.Call("heal", "[1]").find("error: a page of the web") == 0);
+
+	WELL(View.Open(Folder + "/index.html"));
+	EXPECT(Game.Until(LFE_EVENT_LOADED, "LilyFrame anywhere") != "nothing");
+	Game.UntilColour(58, 132, 0x2F6FDE, __LINE__);
+	WELL(View.Open("http://127.0.0.1:1/"));
+	EXPECT(Game.Until(LFE_EVENT_LOAD_FAILED, "127.0.0.1:1") != "nothing");
+}
+
+/** A site that is given something of the program's, and another: two servers of this program's own. */
+static void BoundSite(const FLilyFrameLibrary& Library, bool bThreaded)
+{
+	std::printf("a site bound to the program, %s\n", bThreaded ? "on a thread of its own" : "on the game thread");
+	const std::string First = "http" + std::string(site_open()).substr(4), Second = "http" + std::string(site_open()).substr(4);
+	const std::string Site = First.substr(0, First.find("/shop")), Other = Second.substr(0, Second.find("/shop"));
+	FGame Game(Library, bThreaded, 300, 200);
+	FLilyFrameView& View = *Game.View;
+	int Bought = 0;
+	WELL(View.Define("buy", [&](const std::string&, const std::string& Arguments, const FLilyFrameReply& Reply) {
+		if (Arguments != "[\"Potion\"]")
+		{
+			WELL(Reply.Fail("nothing in /secret/stock"));
+			return;
+		}
+		++Bought;
+		WELL(Reply.Give("\"Sold\""));
+	}));
+	WELL(View.Define("sell", [&](const std::string&, const std::string&, const FLilyFrameReply&) { Bought = -1; }));
+	View.Otherwise = [&](const std::string& Name, const std::string&, const FLilyFrameReply& Reply) {
+		EXPECT(Name == "absent");
+		WELL(Reply.Give("3"));
+	};
+
+	// An own page before it, and one after it, call the same function.
+	const std::string Own = "<title>Own</title><script>lilyframe.app.buy('Potion').then(lilyframe.postMessage)</script>";
+	WELL(View.OpenSources({ { "own.html", Own } }));
+	EXPECT(Game.Until(LFE_EVENT_MESSAGE) == "\"Sold\"" && Bought == 1);
+	WELL(View.Allow(Site, "buy absent", "gold"));
+	EXPECT(View.Allow("docs.example.com", "", "").Status == LFE_INVALID_ARGUMENT);
+	WELL(View.Open(First));
+	WELL(View.SetInt("gold", 100));
+	EXPECT(Game.Until(LFE_EVENT_ADDRESS) == First && Game.Ways == 0);
+	EXPECT(Game.Until(LFE_EVENT_LOADED) == "Shop");
+	bool bWent = true;
+	WELL(View.Go(LFE_GO_BACK, bWent));
+	EXPECT(!bWent);
+
+	// Functions both ways, a value, a message.
+	EXPECT(Game.Run("lilyframe.app.buy('Potion')", Site) == "\"Sold\"" && Bought == 2);
+	EXPECT(Game.Run("lilyframe.app.buy('Sword').catch((e) => e.message)") == "\"buy failed\"");
+	EXPECT(Game.Until(LFE_EVENT_CONSOLE, "/secret/stock") != "nothing");
+	EXPECT(Game.Run("lilyframe.app.sell().catch(() => 'refused')") == "\"refused\"" && Bought == 2);
+	EXPECT(Game.Run("lilyframe.app.absent()") == "3");
+	EXPECT(Game.Run("lilyframe.values.gold") == "100" && Game.Run("lilyframe.values.gold = 88") == "88");
+	EXPECT(Game.Until(LFE_EVENT_VALUE) == "gold=88");
+	Game.Run("lilyframe.onmessage = (m) => lilyframe.postMessage([m]); lilyframe.provide({discount: (n) => n + 1}); 0");
+	WELL(View.Post("1"));
+	EXPECT(Game.Until(LFE_EVENT_MESSAGE) == "[1]");
+	EXPECT(Game.Call("discount", "[25]") == "26");
+	FLilyFrameError Error;
+	EXPECT(View.RunScript("1", Other, nullptr, Error) == 0 && Error.Status == LFE_NOTHING && !Error.Text.empty());
+
+	// The user goes to the other site, which has functions too. Until the program takes its address, nothing it says goes there.
+	WELL(View.Allow(Other, "buy", ""));
+	Game.Run("document.body.innerHTML = `<a href='" + Second + "' style='position:absolute;inset:0'>there</a>`; 0");
+	Game.Click(50, 50);
+	for (const auto End = std::chrono::steady_clock::now() + Patience; Error && std::chrono::steady_clock::now() < End;)
+	{
+		View.Wait(LFE_WAIT_IDLE, 50);
+		View.RunScript("1", Other, nullptr, Error);
+	}
+	std::string Json;
+	EXPECT(!Error && View.CallNow("discount", "[1]", 10000, Json).Text.find("has not taken the event that says by which one") != std::string::npos);
+	EXPECT(Game.Until(LFE_EVENT_ADDRESS) == Second && Game.Ways == 1);
+	EXPECT(Game.Run("typeof lilyframe.app.buy", Other) == "\"function\"");
+	WELL(View.Disallow(Other));
+	WELL(View.Go(LFE_GO_RELOAD, bWent));
+	EXPECT(bWent && Game.Until([&] { return Game.Run("typeof lilyframe") == "\"undefined\""; }));
+
+	// Back. A call that waits for the program as all is taken back is not made any more, nor is one after it.
+	WELL(View.Go(LFE_GO_BACK, bWent));
+	EXPECT(bWent && Game.Until(LFE_EVENT_ADDRESS, First) == First && Game.Ways == 2);
+	EXPECT(Game.Run("lilyframe.app.buy('Potion')") == "\"Sold\"" && Bought == 3);
+	const auto Wrote = [&](const char* Gold) {
+		std::string Now;
+		for (const auto End = std::chrono::steady_clock::now() + Patience; Now != Gold && std::chrono::steady_clock::now() < End; View.Get("gold", Now))
+		{
+			View.Wait(LFE_WAIT_IDLE, 50);
+		}
+		return Now == Gold;
+	};
+	View.RunScript("lilyframe.app.buy('Potion'); lilyframe.values.gold = 5", Site, nullptr, Error);
+	WELL(Error);
+	EXPECT(Wrote("5"));
+	WELL(View.Disallow(Site));
+	EXPECT(Game.Run("lilyframe.app.buy('Potion').catch(() => 'refused')") == "\"refused\"" && Bought == 3);
+
+	// A page of the program's that does not come: the site there goes on. Then one that does.
+	WELL(View.Allow(Site, "buy", "gold"));
+	WELL(View.LoadFolder("/no/such/folder", "index.html"));
+	EXPECT(Game.Until(LFE_EVENT_LOAD_FAILED) != "nothing");
+	EXPECT(Game.Run("lilyframe.app.buy('Potion')", Site) == "\"Sold\"" && Bought == 4);
+	WELL(View.OpenSources({ { "own.html", Own } }));
+	EXPECT(Game.Until(LFE_EVENT_ADDRESS).empty() && Game.Ways == 0);
+	EXPECT(Game.Until(LFE_EVENT_MESSAGE) == "\"Sold\"" && Bought == 5);
+
+	// What is taken back is so for the call a site makes as it starts too, before its address was taken. (On the game thread it was made at once.)
+	const char* const Page = std::exchange(site_page, "<script>lilyframe.app.buy('Potion'); lilyframe.values.gold = 7</script>");
+	WELL(View.Open(First));
+	EXPECT(Wrote("7"));
+	WELL(View.Disallow(Site));
+	EXPECT(Game.Run("typeof lilyframe") == "\"undefined\"" || Game.Run("lilyframe.app.buy('Potion').catch(() => 0)") == "0");
+	EXPECT(Bought == (bThreaded ? 5 : 6));
+
+	// The same where it keeps something else: it is told that this is refused. What another site is given changes nothing for it.
+	site_page = "<script>lilyframe.app.buy('Potion').catch(() => 'refused').then(lilyframe.postMessage); lilyframe.values.gold = 8</script>";
+	for (const bool bOther : { false, true })
+	{
+		Bought = 0;
+		WELL(View.OpenSources({ { "own.html", "" } }));
+		WELL(View.Allow(Site, "buy", "gold"));
+		WELL(View.Open(First));
+		EXPECT(Wrote("8"));
+		WELL(View.Allow(bOther ? Other : Site, "sell", "gold"));
+		WELL(View.Disallow(Other));
+		const bool bBuys = bOther || !bThreaded;
+		EXPECT(Game.Until(LFE_EVENT_MESSAGE) == (bBuys ? "\"Sold\"" : "\"refused\"") && Bought == bBuys);
+	}
+	site_page = Page;
+}
+
 int main(int Count, char** Arguments)
 {
 	if (Count != 6)
@@ -824,6 +997,15 @@ int main(int Count, char** Arguments)
 	Bound(Library, false);
 	Two(Library);
 	SharedMenu(Library, Pages, Pictures);
+	lfe_machine Machine = {};
+	Machine.size = sizeof(Machine);
+	EXPECT(reinterpret_cast<decltype(&lfe_machine_info)>(dlsym(File, "lfe_machine_info"))(&Machine) == LFE_OK);
+	Web(Library, Machine.web != 0, Arguments[2], Pictures);
+	if (Machine.web)
+	{
+		BoundSite(Library, true);
+		BoundSite(Library, false);
+	}
 	if (Frog.empty())
 	{
 		std::printf("the page and the script in Froglet: not checked, there is no frog here ($LILYFRAME_FROG, or on the PATH)\n");

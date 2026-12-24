@@ -22,25 +22,36 @@ namespace LilyFrame.Embed
 {
     /// <summary>
     /// A page of the application's own, bound to it: a .fletx file with its .moss styles, an .html file, or a folder.
-    /// It is a <see cref="View"/> that also has the page's values, functions and styles.
+    /// It is a <see cref="View"/> that also has the page's values, functions and styles. Or a page of the web, by its
+    /// address: it is bound to what <see cref="Allow"/> names for its site, and to nothing else.
     /// </summary>
     /// <remarks>
     /// A wrong name or a wrong type is an <see cref="EmbedException"/> at the call, for a Froglet page. The members
     /// here take JSON; <see cref="PageValues"/> has the same with C#'s own values. What the page changed is told from
     /// inside Update, Poll, the waits and the calls into the page, on their thread; but a threaded page that is called from
-    /// another thread than the one that polls leaves it to that one.
+    /// another thread than the one that polls leaves it to that one. To an application that polls, a page of the web tells
+    /// it from Poll alone, in turn with its address: so the application knows whose page it speaks to.
     /// </remarks>
     public class Page : View
     {
         private const int OPENING = 60_000;
         private const int ANSWER = 10_000;
-        /// <summary>As many events as the library keeps for an application that does not poll.</summary>
-        private const int KEPT = 4096;
+        /// <summary>The characters of the events kept: a site may say eight million at a time.</summary>
+        private const int KEPT_TEXT = 16 * 1024 * 1024;
+        /// <summary>How the origin that stands for all the sites under a name begins.</summary>
+        private const string UNDER = "https://*";
 
         private static readonly Native.Function ON_CALL = OnCall;
 
         private readonly Action<string>? _report;
-        private readonly Queue<PageEvent> _said = new Queue<PageEvent>();
+        /// <summary>What was read ahead of the application's Poll, each with the site that said it: "" for a page of its own.
+        /// Its lock is also that of the two after it.</summary>
+        private readonly Queue<(PageEvent Event, string Site)> _said = new Queue<(PageEvent, string)>();
+        private long _saidText;
+        private readonly Dictionary<string, (string[] Functions, string[] Values)> _allowed =
+            new Dictionary<string, (string[], string[])>();
+        /// <summary>The site of the last address read ahead.</summary>
+        private string _site = "";
         private readonly Dictionary<string, Func<string, Task<string>>> _functions =
             new Dictionary<string, Func<string, Task<string>>>();
         /// <summary>Who waits for the answer of a call; nobody any more, when it came too late.</summary>
@@ -58,11 +69,11 @@ namespace LilyFrame.Embed
 
         /// <summary>The page of a file or a folder, loaded; one of Froglet's is built first when it changed.</summary>
         /// <param name="path">"ui/hud.fletx", "ui/menu.html", or a folder with an app.fletx, index.fletx or
-        /// index.html.</param>
+        /// index.html. Or an address, "https://example.com".</param>
         /// <param name="options">None: 800 by 600, at scale 1.</param>
         /// <param name="milliseconds">How long it may take.</param>
         /// <exception cref="EmbedException">Why it is not there: for a mistake in it, the file, the line and the
-        /// column.</exception>
+        /// column. <see cref="Status.Unsupported"/>: no page of the web is shown here, and what is missing.</exception>
         public static Page Open(string path, ViewOptions? options = null, int milliseconds = OPENING) =>
             Started(new Page(options ?? new ViewOptions()), page => page.Show(path), milliseconds);
 
@@ -71,9 +82,20 @@ namespace LilyFrame.Embed
             Started(new Page(options), page => page.ShowSources(files), OPENING);
 
         /// <summary>Shows another page in this one's place, at its next turns. The functions stay defined.</summary>
-        /// <remarks>How it went is told later: <see cref="EventKind.Loaded"/> or <see cref="EventKind.LoadFailed"/>.
-        /// What is set or called meanwhile waits for it.</remarks>
-        public void Show(string path) => Did(Native.lfe_view_open(Handle, Utf8.Name(Path.GetFullPath(path))));
+        /// <remarks>How it went, for the last one asked for, is told later: <see cref="EventKind.Loaded"/> or
+        /// <see cref="EventKind.LoadFailed"/>. What is set or called meanwhile waits for it; what was set before is forgotten.
+        /// When it does not come, the page there stays, with all of it.</remarks>
+        public void Show(string path)
+        {
+            Did(Native.lfe_view_open(Handle, Utf8.Name(IsAddress(path) ? path : Path.GetFullPath(path))));
+            Left();
+        }
+
+        /// <summary>Whether <see cref="Show"/> takes a text for an address of the web, and not for a path: it begins with
+        /// https:// or http://.</summary>
+        public static bool IsAddress(string text) =>
+            text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>The same from texts, the page first.</summary>
         public void ShowSources(params (string Name, string Text)[] files)
@@ -95,6 +117,7 @@ namespace LilyFrame.Embed
                     sources[i].Length = (uint)text.Length;
                 }
                 Did(Native.lfe_view_open_sources(Handle, sources, (uint)sources.Length));
+                Left();
             }
             finally
             {
@@ -105,6 +128,11 @@ namespace LilyFrame.Embed
         public override void Dispose()
         {
             base.Dispose();
+            lock (_said)
+            {
+                _said.Clear();
+                _saidText = 0;
+            }
             TaskCompletionSource<string>?[] calls;
             lock (_calls)
             {
@@ -170,6 +198,12 @@ namespace LilyFrame.Embed
         {
             byte[] text = Utf8.Bytes(arguments, out uint length);
             Did(Native.lfe_view_call(Handle, Utf8.Key(function), text, length, out uint call));
+            return Awaited(call, function, milliseconds);
+        }
+
+        /// <summary>Waits here for the answer of a call.</summary>
+        private string Awaited(uint call, string name, int milliseconds)
+        {
             string? answer;
             try
             {
@@ -190,7 +224,7 @@ namespace LilyFrame.Embed
                 Hear();
             }
             return answer
-                ?? throw new EmbedException(Status.Timeout, $"{function} did not answer in {milliseconds} ms");
+                ?? throw new EmbedException(Status.Timeout, $"{name} did not answer in {milliseconds} ms");
         }
 
         /// <summary>Calls a function of the page's; its answer comes with the page's next turns. For a function that
@@ -202,10 +236,15 @@ namespace LilyFrame.Embed
             lock (_calls)
             {
                 Did(Native.lfe_view_call(Handle, Utf8.Key(function), text, length, out uint call));
-                var answer = new TaskCompletionSource<string>();
-                _calls.Add(call, answer);
-                return answer.Task;
+                return Answered(call);
             }
+        }
+
+        private Task<string> Answered(uint call)
+        {
+            var answer = new TaskCompletionSource<string>();
+            _calls.Add(call, answer);
+            return answer.Task;
         }
 
         /// <summary>Calls a function of the page's without waiting. A failure is told on its console.</summary>
@@ -251,15 +290,139 @@ namespace LilyFrame.Embed
         }
 
         /// <summary>Answers a call that nothing defines, by the Value of its <see cref="EventKind.Call"/>.</summary>
-        public void AnswerJson(int ask, string json)
+        /// <returns>False when nobody waits for it: the page left, or has its answer.</returns>
+        public bool AnswerJson(int ask, string json)
         {
             byte[] text = Utf8.Bytes(json, out uint length);
-            Did(Native.lfe_view_answer(Handle, (uint)ask, text, length, null));
+            Status status = Native.lfe_view_answer(Handle, (uint)ask, text, length, null);
+            if (status != Status.InvalidArgument)
+            {
+                return Did(status);
+            }
+            EmbedException why = EmbedException.Last(status);
+            // (When it waits still, what is wrong is the answer.)
+            return AnswerError(ask, why.Message) ? throw why : false;
         }
 
         /// <summary>The same with an error, thrown where the page called.</summary>
-        public void AnswerError(int ask, string why) =>
-            Did(Native.lfe_view_answer(Handle, (uint)ask, null, 0, Utf8.Name(Sentence(why))));
+        public bool AnswerError(int ask, string why)
+        {
+            Status status = Native.lfe_view_answer(Handle, (uint)ask, null, 0, Utf8.Name(Sentence(why)));
+            return status != Status.InvalidArgument && Did(status);
+        }
+
+        // ---- A page of the web. ----
+
+        /// <summary>
+        /// Binds a site to the application: its pages have the lilyframe object of an own page for what is named here, for
+        /// messages and for styles, and any other site has nothing. It counts for the page there and for those to come;
+        /// the last call for a site counts.
+        /// </summary>
+        /// <param name="origin">"https://docs.example.com", "http://localhost:5173", or "https://*.example.com" for all
+        /// that is under it.</param>
+        /// <param name="functions">The names of functions it may call, of those that DefineJson and Define give.</param>
+        /// <param name="values">The names of values it is given, and may write. <see cref="ValueChanged"/> tells what it
+        /// writes, and <see cref="GetJson"/> reads that while its page is there; its next page is given what the
+        /// application set.</param>
+        /// <remarks>Any script that the site loads speaks for it: give it small functions, and check what they are given.
+        /// Of one that fails it is told no more than that; why is an <see cref="EventKind.Console"/>.</remarks>
+        /// <exception cref="EmbedException"><see cref="Status.InvalidArgument"/>: that is no site, or no name;
+        /// <see cref="Status.Unsupported"/>: no page of the web is shown here; <see cref="Status.Busy"/>: done, but a
+        /// function taken back still runs on another thread, and this one runs a function too.</exception>
+        public void Allow(string origin, IEnumerable<string>? functions = null, IEnumerable<string>? values = null) =>
+            Give(origin, (Names(functions), Names(values)));
+
+        /// <summary>Takes back all that <see cref="Allow"/> gave a site: once this returns, nothing it says comes and no
+        /// function runs for it. (One that runs on another thread is waited for, here as in every call that takes something
+        /// back: hold no lock that it wants.)</summary>
+        public void Disallow(string origin) => Give(origin, null);
+
+        private void Give(string origin, (string[] Functions, string[] Values)? given)
+        {
+            Status status = Native.lfe_view_allow(Handle, Utf8.Name(origin), Listed(given?.Functions),
+                Listed(given?.Values));
+            if (status is Status.Ok or Status.Busy)
+            {
+                List<int> asked;
+                lock (_said)
+                {
+                    _allowed.Remove(SiteOf(origin));
+                    if (given != null)
+                    {
+                        _allowed.Add(SiteOf(origin), given.Value);
+                    }
+                    asked = Drop((said, site) => IsOfASite(said, site) && !IsGiven(said, site));
+                }
+                byte[]? why = Utf8.Name("the application does not allow it any more");
+                asked.ForEach(ask => Native.lfe_view_answer(Handle, (uint)ask, null, 0, why));
+            }
+            Did(status);
+        }
+
+        /// <summary>The site an address or an origin is of, written in one way. (A star is no name to Uri.)</summary>
+        private static string SiteOf(string address)
+        {
+            string star = address.StartsWith(UNDER + ".", StringComparison.OrdinalIgnoreCase) ? "*." : "";
+            return Uri.TryCreate(address.Replace("://*.", "://"), UriKind.Absolute, out Uri? one)
+                ? $"{one.Scheme}://{star}{one.Host.TrimEnd('.')}:{one.Port}" : address;
+        }
+
+        /// <summary>Whether a site is still given what it said: by its own name, else by the longest it is under.</summary>
+        private bool IsGiven(in PageEvent said, string site)
+        {
+            if (!_allowed.TryGetValue(site, out (string[] Functions, string[] Values) given))
+            {
+                string? under = _allowed.Keys.Where(name => name.StartsWith(UNDER, StringComparison.Ordinal)
+                        && site.StartsWith("https://", StringComparison.Ordinal)
+                        && site.EndsWith(name.Substring(UNDER.Length), StringComparison.Ordinal))
+                    .OrderBy(name => name.Length).LastOrDefault();
+                if (under == null)
+                {
+                    return false;
+                }
+                given = _allowed[under];
+            }
+            return said.Kind == EventKind.Message
+                || (said.Kind == EventKind.Value ? given.Values : given.Functions).Contains(said.Text.Split('=')[0]);
+        }
+
+        /// <summary>The names of a list. (The library's has a space between two: one with a space in it would be two.)</summary>
+        private static string[] Names(IEnumerable<string>? names)
+        {
+            string[] all = names?.ToArray() ?? Array.Empty<string>();
+            string? wrong = Array.Find(all, name => name == "" || name.Any(char.IsWhiteSpace));
+            return wrong == null ? all : throw new EmbedException(Status.InvalidArgument, $"no name: \"{wrong}\"");
+        }
+
+        private static byte[]? Listed(string[]? names) => names == null ? null : Utf8.Name(string.Join(" ", names));
+
+        /// <summary>Runs JavaScript in the page of the web there, and waits for its last value as <see cref="CallJson"/>
+        /// does. No <see cref="Allow"/> is needed.</summary>
+        /// <param name="script">The page can read it.</param>
+        /// <param name="origin">The site it is for, as in <see cref="Allow"/>: in a page of another it is not run. None:
+        /// whatever page is there.</param>
+        /// <param name="milliseconds">How long it may take.</param>
+        /// <returns>JSON, as untrue as the site wants.</returns>
+        /// <exception cref="EmbedException"><see cref="Status.Nothing"/>: no page of that site is there;
+        /// <see cref="Status.CallFailed"/>: it failed, and why; <see cref="Status.Timeout"/>.</exception>
+        public string RunJson(string script, string? origin = null, int milliseconds = ANSWER) =>
+            Awaited(Ran(script, origin), "the script", milliseconds);
+
+        /// <summary>The same; its answer comes with the page's next turns, as that of <see cref="CallJsonAsync"/>.</summary>
+        public Task<string> RunJsonAsync(string script, string? origin = null)
+        {
+            lock (_calls)
+            {
+                return Answered(Ran(script, origin));
+            }
+        }
+
+        private uint Ran(string script, string? origin)
+        {
+            byte[] text = Utf8.Bytes(script, out uint length);
+            Status status = Native.lfe_view_run(Handle, Utf8.Name(origin), text, length, out uint call);
+            return Did(status) ? call : throw EmbedException.Last(status);
+        }
 
         // ---- Styles, and what the page is. ----
 
@@ -285,12 +448,32 @@ namespace LilyFrame.Embed
         public override bool Poll(out PageEvent pageEvent)
         {
             _hears = Environment.CurrentManagedThreadId;
-            Hear();
-            lock (_said)
+            while (true)
             {
-                bool any = _said.Count > 0;
-                pageEvent = any ? _said.Dequeue() : default;
-                return any;
+                lock (_said)
+                {
+                    if (_said.Count > 0)
+                    {
+                        pageEvent = Kept().Event;
+                        return true;
+                    }
+                }
+                if (!Take(out pageEvent))
+                {
+                    return false;
+                }
+                if (pageEvent.Kind != EventKind.Return)
+                {
+                    Tell(pageEvent);
+                    return true;
+                }
+                // (Who waited for it may make a call now, which reads on: what that kept comes before the library's next.)
+                Returned((uint)pageEvent.Value);
+                if (Ended)
+                {
+                    pageEvent = default;
+                    return false;
+                }
             }
         }
 
@@ -335,44 +518,116 @@ namespace LilyFrame.Embed
             }
         }
 
-        /// <summary>Takes what the page said, for Poll, and tells who asked for it.</summary>
+        /// <summary>
+        /// Tells what the page said to who asked for it, and keeps it for Poll. When the application polls, this stops at the
+        /// address of a page of the web, and leaves what that page says to Poll: else the application would speak to a page
+        /// that it has not heard of.
+        /// </summary>
         private void Hear()
         {
-            while (base.Poll(out PageEvent said))
+            while (!Ended)
             {
+                bool polls = _hears != 0;
+                PageEvent said;
+                // (Taken and kept at once: what is taken back meanwhile finds it here, or in the library.)
+                lock (_said)
+                {
+                    if (polls && Address != "" || !Take(out said, butAddress: polls))
+                    {
+                        return;
+                    }
+                    if (said.Kind != EventKind.Return)
+                    {
+                        Keep(said);
+                    }
+                }
                 if (said.Kind == EventKind.Return)
                 {
                     Returned((uint)said.Value);
-                    continue;
                 }
-                lock (_said)
+                else
                 {
-                    if (_said.Count == KEPT)
-                    {
-                        _said.Dequeue();
-                    }
-                    _said.Enqueue(said);
-                }
-                int end = said.Kind == EventKind.Value ? said.Text.IndexOf('=') : -1;
-                if (end > 0)
-                {
-                    ValueChanged?.Invoke(said.Text.Substring(0, end), said.Text.Substring(end + 1));
-                }
-                else if (said.Kind == EventKind.Dead)
-                {
-                    uint[] calls;
-                    lock (_calls)
-                    {
-                        calls = _calls.Keys.ToArray();
-                    }
-                    Array.ForEach(calls, Returned);
-                }
-                Report(said);
-                if (Ended)
-                {
-                    return;
+                    Tell(said);
                 }
             }
+        }
+
+        private void Keep(in PageEvent said)
+        {
+            if (said.Kind == EventKind.Address)
+            {
+                // (A page that moves inside itself tells its address too: what it said stays.)
+                string site = SiteOf(said.Text);
+                if (site != _site)
+                {
+                    Drop((kept, of) => IsOfASite(kept, of) || of != "" && kept.Kind == EventKind.Address);
+                }
+                _site = site;
+            }
+            while (_said.Count == KEPT || _said.Count > 0 && _saidText + said.Text.Length > KEPT_TEXT)
+            {
+                Kept();
+            }
+            _said.Enqueue((said, Address == "" ? "" : _site));
+            _saidText += said.Text.Length;
+        }
+
+        /// <summary>The oldest that is kept, and is no more.</summary>
+        private (PageEvent Event, string Site) Kept()
+        {
+            (PageEvent Event, string Site) one = _said.Dequeue();
+            _saidText -= one.Event.Text.Length;
+            return one;
+        }
+
+        private void Tell(in PageEvent said)
+        {
+            int end = said.Kind == EventKind.Value ? said.Text.IndexOf('=') : -1;
+            if (end > 0)
+            {
+                ValueChanged?.Invoke(said.Text.Substring(0, end), said.Text.Substring(end + 1));
+            }
+            else if (said.Kind == EventKind.Dead)
+            {
+                uint[] calls;
+                lock (_calls)
+                {
+                    calls = _calls.Keys.ToArray();
+                }
+                Array.ForEach(calls, Returned);
+            }
+            Report(said);
+        }
+
+        private protected override void Left()
+        {
+            lock (_said)
+            {
+                Drop(IsOfASite);
+            }
+        }
+
+        private static bool IsOfASite(PageEvent said, string site) =>
+            site != "" && said.Kind is EventKind.Message or EventKind.Value or EventKind.Call;
+
+        /// <summary>Drops some of what was read ahead of Poll. The calls among it, by the numbers of their answers.</summary>
+        private List<int> Drop(Func<PageEvent, string, bool> isGone)
+        {
+            var asked = new List<int>();
+            for (int left = _said.Count; left > 0; left--)
+            {
+                (PageEvent Event, string Site) one = Kept();
+                if (!isGone(one.Event, one.Site))
+                {
+                    _said.Enqueue(one);
+                    _saidText += one.Event.Text.Length;
+                }
+                else if (one.Event.Kind == EventKind.Call && one.Event.Value != 0)
+                {
+                    asked.Add(one.Event.Value);
+                }
+            }
+            return asked;
         }
 
         /// <summary>The answer of a call is there, or never will be.</summary>
@@ -468,7 +723,7 @@ namespace LilyFrame.Embed
             }
             catch (Exception e)
             {
-                // (Nobody waits any more when the page is gone, and this call says so: there is no one to tell.)
+                // (The view may be closed by now: there is no one to tell.)
                 Native.lfe_view_answer(Handle, (uint)ask, null, 0, Utf8.Name(Sentence(e)));
             }
         }
@@ -498,6 +753,9 @@ namespace LilyFrame.Embed
             }
             return why.Replace('\0', ' ');
         }
+
+        /// <summary>Tells the developer, when the page is watched.</summary>
+        internal void Complain(string why) => _report?.Invoke(why);
 
         /// <summary>Tells the developer of a watched page what is wrong with it, once.</summary>
         private void Report(in PageEvent said)
@@ -593,14 +851,27 @@ namespace LilyFrame.Embed
         /// List&lt;object&gt; or Dictionary&lt;string, object&gt;.</summary>
         public static T Get<T>(this Page page, string name) => Json.Parse(page.GetJson(name)).To<T>();
 
-        /// <summary>Calls <paramref name="listener"/> when the page changes the value.</summary>
+        /// <summary>Calls <paramref name="listener"/> when the page changes the value. What a page of the web writes that is
+        /// no T is not told, but to the developer of a watched page.</summary>
         public static void OnChange<T>(this Page page, string name, Action<T> listener) =>
             page.ValueChanged += (changed, json) =>
             {
-                if (changed == name)
+                if (changed != name)
                 {
-                    listener(Json.Parse(json).To<T>());
+                    return;
                 }
+                T value;
+                try
+                {
+                    value = Json.Parse(json).To<T>();
+                }
+                catch (Exception e) when (page.Address != "")
+                {
+                    // (Thrown, it would come out of Poll: a site could end the application's loop.)
+                    page.Complain($"{name}: {e.Message}");
+                    return;
+                }
+                listener(value);
             };
 
         /// <summary>Calls a function of the page's and gives its answer: <see cref="Page.CallJson"/>.</summary>
@@ -613,6 +884,15 @@ namespace LilyFrame.Embed
         /// <summary>Its answer comes with the page's next turns: <see cref="Page.CallJsonAsync"/>.</summary>
         public static async Task<T> CallAsync<T>(this Page page, string function, params object?[]? arguments) =>
             Json.Parse(await page.CallJsonAsync(function, Packed(arguments))).To<T>();
+
+        /// <summary>Runs JavaScript in the page of the web there and gives its last value: <see cref="Page.RunJson"/>.
+        /// </summary>
+        public static T Run<T>(this Page page, string script, string? origin = null) =>
+            Json.Parse(page.RunJson(script, origin)).To<T>();
+
+        /// <summary>Its answer comes with the page's next turns: <see cref="Page.RunJsonAsync"/>.</summary>
+        public static async Task<T> RunAsync<T>(this Page page, string script, string? origin = null) =>
+            Json.Parse(await page.RunJsonAsync(script, origin)).To<T>();
 
         /// <summary>Calls a function of the page's without waiting. A failure is told on its console.</summary>
         public static void Send(this Page page, string function, params object?[]? arguments) =>

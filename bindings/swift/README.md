@@ -41,9 +41,11 @@ try hud.refresh(&picture)                          // what changed is in picture
 
 - **Values** are `Codable`. The methods that say `json` take and give the text itself.
 - **A function given to the page** takes any number of parameters and returns a value or nothing. The error it throws is thrown in
-  the page where it called. With `await` in it, the page has its answer later.
+  the page where it called (a site hears only `open failed`; the event `.console` has the reason). With `await` in it, the page has
+  its answer later.
 - **Threads**: a view's page runs on a thread of the library's, and the functions given to it are called there: they are
-  `@Sendable`, and `await` brings them to the main actor. Listeners and `onEvent` are called on the main thread.
+  `@Sendable`, and `await` brings them to the main actor (`DispatchQueue.main.sync` does not: the main thread may be waiting for
+  them, in `disallow` or `close`). Listeners and `onEvent` are called on the main thread.
 
 **Froglet without a page**, for rules, tools and mods: `let rules = try Script(file: file)`, then `define`, `set`, `get` and `call`
 as above ([`Sources/Rules/main.swift`](Sources/Rules/main.swift)).
@@ -62,7 +64,39 @@ size, the screen's scale and the dark appearance, and its layer shows the page's
 (`Surface.surface`, for Metal), or `refresh(_:)` for a copy in memory. `close()`, or letting the object go on any thread, ends the
 page.
 
-A page that is not the application's own is shown by `LilyFramePage(folder:page:)` or `LilyFrame.load`, and talks by messages
+**A page of the web** opens with the same view, by its address:
+
+```swift
+@State var address = ""
+LilyFramePage(file: URL(string: "https://example.com")!, address: $address)    // `address` says whose page it is: show it
+```
+
+In AppKit, `view.page.open(url)`, and `view.address`, which can be observed; without a view, `open`, `address` and the event
+`.address`. Where no page of the web can be shown, the error says what is missing (`.unsupported`; in SwiftUI,
+`.loadFailed` to `onEvent`): for now they are shown on Apple silicon only, and need the folder `web` beside the library.
+[`Sources/Site/SiteApp.swift`](Sources/Site/SiteApp.swift) is a window with an address bar.
+
+It runs in a process of its own and has nothing of the application's but what `allow` gives its site:
+
+```swift
+LilyFramePage(file: docs, address: $address, canGoBack: $canGoBack) { page in
+    try page.set("theme", theme)                                                     // there: lilyframe.values.theme
+} bind: { page in
+    try page.define("open") { (sample: String) in try await editor.open(sample) }    // there: await lilyframe.app.open("Ball")
+    try page.allow("https://docs.example.com", functions: ["open"], values: ["theme"])
+}
+// Later, with the page that `bind` was given:
+try page.send("highlight", 12)                                                       // what the site gives to lilyframe.provide
+let title: String = try await page.run("document.title", origin: "https://docs.example.com")    // a script, for that site alone
+try page.go(.back)                                                                   // false: nowhere to go
+try page.disallow("https://docs.example.com")                                        // all is taken back
+```
+
+Any script the site loads speaks for it: give it small functions, and check what they are given. A value it writes is as true as it
+wants: what counts stays in the application ([`Sources/Bound/BoundApp.swift`](Sources/Bound/BoundApp.swift)). What the application
+says goes to the page whose `.address` it was given last: one that calls `nextEvent` does it at each turn (a view sees to it).
+
+A folder of plain pages is shown by `LilyFramePage(folder:page:)` or `LilyFrame.load`, and talks by messages
 ([`Sources/Example/ExampleApp.swift`](Sources/Example/ExampleApp.swift)).
 
 ## Run
@@ -72,11 +106,13 @@ swift run Hud       # Froglet over a game's scene, in a window
 swift run Menu      # HTML
 swift run Rules     # a Froglet script, in the terminal
 swift run Example   # a plain page
+swift run Site https://example.com    # a page of the web, under an address bar
+swift run Bound     # a site bound to the application, after python3 ../site/serve.py
 swift run Check     # the check, without a visible window: 0 or 1
 ```
 
-`Hud`, `Menu` and `Example` run without a window with `--check picture.png`: the example is used, its picture is written, 0 or 1.
-Without a frog, `Check` says what it did not check.
+`Hud`, `Menu`, `Example`, `Site` and `Bound` run without a window with `--check picture.png`: the example is used, its picture is
+written, 0 or 1. Without a frog, `Check` says what it did not check.
 
 ## What a shipped application holds
 
@@ -84,6 +120,8 @@ Without a frog, `Check` says what it did not check.
   the application. They are looked for in the file given to `LilyFrame.setUp(library:)`, then `$LILYFRAME_EMBED`, then the
   application's `Contents/Frameworks`, the program's folder, and, in a debug build only, `bindings/lib` of this repository, which
   `bash bindings/build.sh` fills.
+- For pages of the web, the folder `web` of `bindings/lib`, whole, beside the first library or where
+  `LilyFrame.setUp(pageHost:)` says.
 - For Froglet, what `frog embed --release ui` makes beside the pages. No compiler: `LilyFrame.setUp(frog: .none)`.
 
 The package reads the C header from `native/`: outside this repository, put `lilyframe_embed.h` in
@@ -91,10 +129,13 @@ The package reads the C header from `native/`: outside this repository, put `lil
 
 ## What was run
 
-On 2026-12-23, on a Mac (Apple silicon, macOS 27), with the library's release build and Froglet's compiler written in Froglet:
-`Check` with Swift 6.4.2 in debug, in release and under the thread sanitizer, with a frog and without. It gives `LilyFrameView`
-AppKit's own events in a window that is never shown, and draws the view in a bitmap. `Rules` was run, and `Hud`, `Menu` and
-`Example` with `--check`, whose pictures were looked at; their windows were not opened. Not run: a page built with `--release`.
+On 2026-12-24, on a Mac (Apple silicon, macOS 27), with the library's release build and Froglet's compiler written in Froglet:
+`Check` with Swift 6.4.2 in debug: 251 checks, none failed; 224 without a `frog`, 138 with a library that shows no page of the
+web. The sites of these checks are on the machine itself: no page of the internet was opened. On 2026-12-23, before pages of the
+web: in release and under the thread sanitizer as well, with a frog and without. The check gives `LilyFrameView` AppKit's own
+events in a window that is never shown, and draws the view in a bitmap. `Rules` was run, and `Hud`, `Menu`, `Example`, `Site`
+and `Bound` with `--check`, whose pictures were looked at; their windows were not opened. Not run: a page built with
+`--release`.
 
 ## Limits
 

@@ -17,7 +17,8 @@
     X(view_focus) X(view_visible) X(view_color_scheme) X(view_copy_pixels) X(view_acquire) X(view_release)                 \
     X(view_alpha_at) X(view_poll) X(view_wait) X(view_pointer) X(view_wheel) X(view_key) X(view_text) X(view_compose)      \
     X(view_clipboard) X(view_post) X(view_open) X(view_open_sources) X(view_set) X(view_get) X(view_call) X(view_result)   \
-    X(view_define) X(view_answer) X(view_style) X(view_describe) X(reply_json) X(reply_error) X(reply_later)
+    X(view_define) X(view_answer) X(view_style) X(view_describe) X(reply_json) X(reply_error) X(reply_later)               \
+    X(view_allow) X(view_run) X(view_go)
 
 /* The library's functions, without their prefix, each of the type the header gives it. */
 typedef struct lilyframe_functions {

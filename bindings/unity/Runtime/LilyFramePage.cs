@@ -1,13 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using LilyFrame.Embed;
 using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
+using UnityEngine.Events;
 
 namespace LilyFrame
 {
     /// <summary>
-    /// A page in Froglet or HTML, bound to the game, and its picture, a texture kept up to date.
+    /// A page in Froglet or HTML, bound to the game, and its picture, a texture kept up to date; or a page of the web,
+    /// by its address, which has nothing of the game's but what <see cref="Sites"/> or Page.Allow gives its site.
     /// <see cref="LilyFrameRawImage"/> shows it in a Canvas, <see cref="LilyFrameMesh"/> on a mesh. The page opens
     /// when the component is first enabled, before the Start of any script, is hidden while it is disabled, and ends
     /// with it.
@@ -28,7 +31,8 @@ namespace LilyFrame
 
         [Header("The page")]
         [Tooltip("A .fletx or .html file, or a folder. \"ui/hud.fletx\" is in Assets/StreamingAssets, which a build "
-            + "holds. In the editor \"Assets/UI/hud.fletx\" opens too. A whole path is taken as it is.")]
+            + "holds. In the editor \"Assets/UI/hud.fletx\" opens too. A whole path is taken as it is, and so is an "
+            + "address, \"https://example.com\".")]
         public string File = "";
         [Tooltip("In the editor, a page whose files are saved is loaded again, with its values. A mistake in them is "
             + "told in the Console, with its file, line and column.")]
@@ -51,12 +55,30 @@ namespace LilyFrame
         public ColorScheme ColorScheme;
         [Tooltip("What the page may reach beyond its folder.")]
         public Grants Grants;
+        [Tooltip("What sites of the web have of the game. Any other has nothing.")]
+        public List<LilyFrameSite> Sites = new List<LilyFrameSite>();
 
         [Header("When the page changes a value")]
         public List<LilyFrameValue> Values = new List<LilyFrameValue>();
 
+        [Header("When a page of the web is shown")]
+        [Tooltip("The address of the page in the picture, for a Text: the user sees by it whose page this is. Empty "
+            + "for a page of the game's own. Told too when only CanGoBack or CanGoForward changed.")]
+        public UnityEvent<string> AddressChanged = new UnityEvent<string>();
+
         private Frame _picture;
         private (int, int, float) _size;
+
+        /// <summary>What the library does on this machine, asked at any time: `LilyFramePage.Machine.Web` says whether pages
+        /// of the web are shown. (Library.Machine finds the package's library only once a page was opened.)</summary>
+        public static Machine Machine
+        {
+            get
+            {
+                LilyFramePlugin.Open();
+                return Library.Machine;
+            }
+        }
 
         /// <summary>All that the page says, in order.</summary>
         public event Action<PageEvent> Said;
@@ -67,12 +89,35 @@ namespace LilyFrame
         /// <summary>The page's picture, always the same object, whatever its size. Null while none is open.</summary>
         public Texture2D Texture { get; private set; }
 
+        /// <summary>The address of the page of the web in the picture; empty for a page of the game's own.</summary>
+        public string Address => Page?.Address ?? "";
+
+        /// <summary>Whether <see cref="GoBack"/> has a use, for the user's button: <see cref="AddressChanged"/> tells when
+        /// it changes.</summary>
+        public bool CanGoBack => Page?.CanGoBack ?? false;
+
+        /// <summary>The same of <see cref="GoForward"/>.</summary>
+        public bool CanGoForward => Page?.CanGoForward ?? false;
+
         /// <summary>Shows another page, now or when the component is enabled.</summary>
+        /// <param name="file">As for <see cref="File"/>.</param>
+        /// <exception cref="EmbedException">Why it cannot be shown.</exception>
         public void Show(string file)
         {
             File = file;
             Page?.Show(LilyFrameFiles.PathOf(file));
         }
+
+        // For the On Click of the user's buttons, in the inspector. (Page.Go says whether there was somewhere to go.)
+
+        public void GoBack() => Page?.Go(Step.Back);
+
+        public void GoForward() => Page?.Go(Step.Forward);
+
+        public void Reload() => Page?.Go(Step.Reload);
+
+        /// <summary>Gives up the page on its way: the one there stays.</summary>
+        public void Stop() => Page?.Go(Step.Stop);
 
         private void OnEnable()
         {
@@ -108,6 +153,8 @@ namespace LilyFrame
                 Report = text => Debug.LogError($"LilyFrame: {Line(text)}", this),
             });
             Page.ValueChanged += Changed;
+            // From here on what a site says waits for LateUpdate, also when a Start calls it before the first one.
+            Page.Poll(out _);
 #if UNITY_EDITOR
             // Unity reloads its scripts without destroying their objects: nothing may outlive them in the library.
             UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += Close;
@@ -122,6 +169,17 @@ namespace LilyFrame
             Texture.SetPixel(0, 0, Color.clear);
             Texture.Apply(false, false);
             _picture = default;
+            foreach (LilyFrameSite site in Sites)
+            {
+                try
+                {
+                    Page.Allow(site.Origin, site.Functions, site.Values);
+                }
+                catch (EmbedException e)
+                {
+                    Debug.LogError($"LilyFrame: the site {site.Origin} is not bound: {e.Message}", this);
+                }
+            }
             if (string.IsNullOrEmpty(File))
             {
                 return;
@@ -145,7 +203,16 @@ namespace LilyFrame
 #if UNITY_EDITOR
             UnityEditor.AssemblyReloadEvents.beforeAssemblyReload -= Close;
 #endif
-            Page.Dispose();
+            Page page = Page;
+            try
+            {
+                page.Dispose();
+            }
+            catch (EmbedException e) when (e.Status == Status.Busy && SynchronizationContext.Current != null)
+            {
+                // (DestroyImmediate, in a function that the page is calling: the page ends once that is over.)
+                SynchronizationContext.Current.Post(_ => page.Dispose(), null);
+            }
             Page = null;
             Destroy(Texture);
             Texture = null;
@@ -178,7 +245,7 @@ namespace LilyFrame
             {
                 // Each frame would fail as this one did.
                 Debug.LogException(e, this);
-                Close();
+                End();
             }
             catch (EmbedException e) when (e.Status == Status.Panic)
             {
@@ -227,6 +294,9 @@ namespace LilyFrame
             bool reported = Watch && Application.isEditor;
             switch (said.Kind)
             {
+                case EventKind.Address:
+                    AddressChanged.Invoke(said.Text);
+                    break;
                 case EventKind.LoadFailed when !reported:
                     Debug.LogError($"LilyFrame: the page cannot be shown: {Line(said.Text)}", this);
                     break;
@@ -249,7 +319,18 @@ namespace LilyFrame
             Said?.Invoke(said);
             if (said.Kind == EventKind.Dead)
             {
-                Close();
+                End();
+            }
+        }
+
+        /// <summary>The page cannot go on: there is none any more.</summary>
+        private void End()
+        {
+            bool web = Address != "";
+            Close();
+            if (web)
+            {
+                AddressChanged.Invoke("");
             }
         }
 

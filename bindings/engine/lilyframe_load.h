@@ -46,7 +46,8 @@
     F(view_get) F(view_get_int) F(view_get_number) F(view_get_text) F(view_call) F(view_result) \
     F(view_define) F(reply_json) F(reply_error) F(reply_later) F(view_answer) F(view_style) F(view_describe) \
     F(view_copy_pixels) F(view_acquire) F(view_release) F(view_fill) F(view_alpha_at) F(view_poll) F(view_wait) \
-    F(view_pointer) F(view_wheel) F(view_key) F(view_text) F(view_compose) F(view_clipboard) F(key_from_name) F(view_post)
+    F(view_pointer) F(view_wheel) F(view_key) F(view_text) F(view_compose) F(view_clipboard) F(key_from_name) F(view_post) \
+    F(view_allow) F(view_run) F(view_go)
 
 static struct {
 #define LFE_FIELD(name) LFE_TYPE(lfe_##name) *name;

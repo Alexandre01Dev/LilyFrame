@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Input;
+using Avalonia.Threading;
 using LilyFrame.Embed;
 using static Checks;
 
@@ -47,6 +48,7 @@ static class Bound
             Again(threaded);
         }
         Elsewhere();
+        Endless();
         Forgotten();
         Menu(pictures);
         if (Frog() is not string frog)
@@ -95,8 +97,16 @@ static class Bound
         {
             ready++;
             Is(page == view.Page && page.Get<int>("health") == 10, "the page has the values as it starts");
-            page.Define("price", (string item) => item.Length);
+            if (!threaded)
+            {
+                page.Define("price", (string item) => item.Length);
+            }
         };
+        if (threaded)
+        {
+            // (Its first script may run before Ready is told.)
+            view.Bindings.Add(new Define { Name = "price", Function = (string item) => item.Length });
+        }
         shown.Open();
         Is(shown.Until(() => model.Worth == 2) && ready == 1, $"a value that the page works out: {model.Worth}, {ready}");
         Page page = view.Page!;
@@ -148,7 +158,7 @@ static class Bound
         Is(Reported() == "", "nor once the window is closed");
     }
 
-    private static void Put(LilyFrameView view, string name, object model, string path,
+    public static void Put(LilyFrameView view, string name, object model, string path,
         BindingMode mode = BindingMode.Default)
     {
         var value = new Bind { Name = name };
@@ -226,6 +236,47 @@ static class Bound
             Is(Refused(() => page.Set("health", 1)) == Status.InvalidView, "whose view is ended after");
         }
         shown.Close();
+    }
+
+    // ---- A page run by the library that never stops: Avalonia has its own turns meanwhile. ----
+
+    private static void Endless()
+    {
+        const int MANY = 20_000;
+        var view = new LilyFrameView
+        {
+            IsThreaded = true,
+            Html = """
+                <script>
+                const next = new MessageChannel();
+                next.port1.onmessage = () => {
+                  // (It is refused while 1024 wait, and goes on.)
+                  try { for (let i = 0; i < 200; i++) lilyframe.postMessage(i); } catch { }
+                  next.port2.postMessage(0);
+                };
+                next.port2.postMessage(0);
+                </script>
+                """,
+        };
+        var window = new Window { Width = 100, Height = 100, Content = view };
+        int most = 0, heard = 0;
+        view.MessageReceived += (_, _) =>
+        {
+            Thread.SpinWait(2000);
+            most = Math.Max(most, ++heard);
+            if (heard == MANY)
+            {
+                window.Close();
+            }
+        };
+        var turns = new DispatcherTimer(TimeSpan.FromMilliseconds(5), DispatcherPriority.Render, (_, _) => heard = 0);
+        window.Show();
+        turns.Start();
+        OffScreen.Rest(2);
+        turns.Stop();
+        Is(most is > 0 and < MANY, $"a page that never stops leaves Avalonia its turns: {most} messages between two");
+        window.Close();
+        Reported();
     }
 
     // ---- A page run by the library, called from a thread that is not Avalonia's. ----

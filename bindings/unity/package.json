@@ -26,6 +26,16 @@
       "path": "Samples~/Rules"
     },
     {
+      "displayName": "Site",
+      "description": "A page of the web under an address bar.",
+      "path": "Samples~/Site"
+    },
+    {
+      "displayName": "Bound",
+      "description": "A shop on a site, bound to the game: its prices and its purse are the game's.",
+      "path": "Samples~/Bound"
+    },
+    {
       "displayName": "Page",
       "description": "A page that is not the game's own: messages both ways.",
       "path": "Samples~/Page"

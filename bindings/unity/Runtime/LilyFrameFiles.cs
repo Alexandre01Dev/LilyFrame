@@ -22,9 +22,14 @@ namespace LilyFrame
                 new ViewOptions { Width = 1, Height = 1, Watch = Application.isEditor });
         }
 
-        /// <summary>The whole path of a page: under StreamingAssets, or, in the editor, from "Assets/".</summary>
+        /// <summary>The whole path of a page: under StreamingAssets, or, in the editor, from "Assets/". An address of
+        /// the web is itself.</summary>
         public static string PathOf(string file)
         {
+            if (Page.IsAddress(file))
+            {
+                return file;
+            }
             const string SHIPPED = "Assets/StreamingAssets/";
             if (file.StartsWith(SHIPPED, StringComparison.Ordinal))
             {

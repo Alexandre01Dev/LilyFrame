@@ -30,7 +30,7 @@
 	DO(view_get_int) DO(view_get_number) DO(view_get_text) DO(view_call) DO(view_result) DO(view_define) DO(view_answer) \
 	DO(view_style) DO(view_describe) DO(reply_json) DO(reply_error) DO(reply_later) DO(view_acquire) DO(view_release) \
 	DO(view_alpha_at) DO(view_poll) DO(view_pointer) DO(view_wheel) DO(view_key) DO(view_text) DO(view_compose) \
-	DO(view_clipboard) DO(view_post) DO(key_from_name)
+	DO(view_clipboard) DO(view_post) DO(view_allow) DO(view_run) DO(view_go) DO(key_from_name)
 
 /** What a call that failed says; false when it did not fail. */
 struct FLilyFrameError
@@ -75,10 +75,11 @@ struct FLilyFrameLibrary
 	/** What the last call of this thread says, when Status is a failure. */
 	FLilyFrameError Say(uint32_t Status) const
 	{
-		if (Status == LFE_OK || Status == LFE_NOTHING)
-		{
-			return {};
-		}
+		return Status == LFE_OK || Status == LFE_NOTHING ? FLilyFrameError() : Failed(Status);
+	}
+
+	FLilyFrameError Failed(uint32_t Status) const
+	{
 		// (Cut there: a build may have a lot to say, and LFE_EVENT_LOAD_FAILED says it all.)
 		char Sentence[4096] = {};
 		last_error(Sentence, sizeof(Sentence), nullptr);
@@ -302,8 +303,24 @@ public:
 
 	// ---- Which page. ----
 
-	/** A page or a script of the program's own, bound to it: a .fletx, .html or .flet file, or a folder. Path is absolute. */
-	FLilyFrameError Open(const std::string& Path) { return Asked(Library.view_open(Number, Path.c_str())); }
+	/**
+	 * A page or a script of the program's own, bound to it: a .fletx, .html or .flet file, or a folder, by its absolute path. Or a
+	 * page of the web, by its address (https://example.com), which has nothing of the program's but by Allow.
+	 */
+	FLilyFrameError Open(const std::string& Path)
+	{
+		const bool bAddress = IsAddress(Path);
+		// (An own page that is there has them until the site takes its place.)
+		GiveFunctions(!bAddress || (bGiven && bAsked));
+		return Asked(Library.view_open(Number, Path.c_str()), bAddress);
+	}
+
+	static bool IsAddress(const std::string& Path)
+	{
+		std::string Start = Path.substr(0, 8);
+		std::transform(Start.begin(), Start.end(), Start.begin(), [](char Letter) { return Letter >= 'A' && Letter <= 'Z' ? char(Letter + 32) : Letter; });
+		return Start.rfind("http://", 0) == 0 || Start == "https://";
+	}
 
 	/** The same from texts, a name and a text each, the page first. */
 	FLilyFrameError OpenSources(const std::vector<std::pair<std::string, std::string>>& Files)
@@ -313,16 +330,26 @@ public:
 		{
 			Sources.push_back({ Name.c_str(), Text.data(), Length(Text), 0 });
 		}
+		GiveFunctions(true);
 		return Asked(Library.view_open_sources(Number, Sources.data(), static_cast<uint32_t>(Sources.size())));
 	}
 
 	/** Folder is absolute, and all the page may read; Page is in it: "index.html", "docs/a.html?x=1#y". */
 	FLilyFrameError LoadFolder(const std::string& Folder, const std::string& Page)
 	{
+		GiveFunctions(true);
 		return Asked(Library.view_load_folder(Number, Folder.c_str(), Page.c_str()));
 	}
-	FLilyFrameError LoadFile(const std::string& File) { return Asked(Library.view_load_file(Number, File.c_str())); }
-	FLilyFrameError LoadHtml(std::string_view Html) { return Asked(Library.view_load_html(Number, Html.data(), Length(Html))); }
+	FLilyFrameError LoadFile(const std::string& File)
+	{
+		GiveFunctions(true);
+		return Asked(Library.view_load_file(Number, File.c_str()));
+	}
+	FLilyFrameError LoadHtml(std::string_view Html)
+	{
+		GiveFunctions(true);
+		return Asked(Library.view_load_html(Number, Html.data(), Length(Html)));
+	}
 
 	// ---- What the page and the program share. ----
 
@@ -360,11 +387,7 @@ public:
 	{
 		uint32_t Asking = 0;
 		OutError = Say(Library.view_call(Number, Name.c_str(), Arguments.data(), Length(Arguments), Then ? &Asking : nullptr));
-		if (Asking != 0)
-		{
-			Waiting.emplace(Asking, std::move(Then));
-		}
-		return Asking;
+		return Awaits(Asking, std::move(Then));
 	}
 
 	/** The same, and waits for the answer. For a page or a script this thread runs. */
@@ -396,7 +419,7 @@ public:
 		}
 		if (Names.count(Name) == 0)
 		{
-			if (FLilyFrameError Error = Announce(Name))
+			if (FLilyFrameError Error = bGiven ? Announce(Name) : FLilyFrameError())
 			{
 				return Error;
 			}
@@ -420,6 +443,54 @@ public:
 	/** Answers a call by the number of its FLilyFrameReply. */
 	FLilyFrameError Answer(uint32_t Ask, const std::string& Json) { return FLilyFrameReply(Host, { {}, {}, Ask, nullptr }).Give(Json); }
 	FLilyFrameError AnswerError(uint32_t Ask, const std::string& Why) { return FLilyFrameReply(Host, { {}, {}, Ask, nullptr }).Fail(Why); }
+
+	// ---- Pages of the web. ----
+
+	/**
+	 * Binds a site, "https://docs.example.com" ("*." before a name is all that is under it): its pages have the lilyframe object of
+	 * an own page for these functions of the program's and these values, names with a space between, and for messages and styles.
+	 * Any other site has nothing. The last call for a site counts.
+	 */
+	FLilyFrameError Allow(const std::string& Origin, const std::string& InFunctions, const std::string& Values)
+	{
+		const FLilyFrameError Error = Say(Library.view_allow(Number, Origin.c_str(), InFunctions.c_str(), Values.c_str()));
+		if (!Error && HasCallsOf(Origin))
+		{
+			ForgetSite(InFunctions);
+		}
+		return Error;
+	}
+	/** Takes all of it back: from here on no function runs for the site, and nothing of it comes. */
+	FLilyFrameError Disallow(const std::string& Origin)
+	{
+		const FLilyFrameError Error = Say(Library.view_allow(Number, Origin.c_str(), nullptr, nullptr));
+		if (!Error && HasCallsOf(Origin))
+		{
+			ForgetSite();
+		}
+		return Error;
+	}
+
+	/**
+	 * Runs a script in the page of the web there; Then has its last value, awaited, as Call's has an answer. With an Origin it runs
+	 * in no other site's page: LFE_NOTHING is the error.
+	 */
+	uint32_t RunScript(std::string_view Script, const std::string& Origin, FThen Then, FLilyFrameError& OutError)
+	{
+		uint32_t Asking = 0;
+		const uint32_t Status =
+			Library.view_run(Number, Origin.empty() ? nullptr : Origin.c_str(), Script.data(), Length(Script), Then ? &Asking : nullptr);
+		OutError = Status == LFE_OK ? FLilyFrameError() : Library.Failed(Status);
+		return Awaits(Asking, std::move(Then));
+	}
+
+	/** LFE_GO_BACK, _FORWARD, _RELOAD or _STOP. bOutWent is false when there is nowhere to go. */
+	FLilyFrameError Go(uint32_t Where, bool& bOutWent)
+	{
+		const uint32_t Status = Library.view_go(Number, Where);
+		bOutWent = Status == LFE_OK;
+		return Say(Status);
+	}
 
 	/** A MOSS token ("color.accent") or a CSS custom property ("--accent"); an empty value gives it back its own. */
 	FLilyFrameError Style(const std::string& Name, const std::string& Value)
@@ -501,6 +572,12 @@ public:
 		{
 			const auto [Name, Arguments] = Split(OutText);
 			Run({ Name, Arguments, static_cast<uint32_t>(OutEvent.value), nullptr });
+		}
+		else if (bTaken && OutEvent.kind == LFE_EVENT_ADDRESS)
+		{
+			bSite = !OutText.empty();
+			// (An own page that was opened since has them from its first turn.)
+			GiveFunctions(!bSite || !bWeb);
 		}
 		else if (bTaken && OutEvent.kind == LFE_EVENT_DEAD)
 		{
@@ -615,10 +692,78 @@ private:
 
 	FLilyFrameError Say(uint32_t Status) const { return Library.Say(Status); }
 
-	FLilyFrameError Asked(uint32_t Status)
+	FLilyFrameError Asked(uint32_t Status, bool bAddress = false)
 	{
 		bAsked = true;
+		if (Status == LFE_OK)
+		{
+			ForgetSite();
+			bWeb = bAddress;
+		}
 		return Say(Status);
+	}
+
+	/** Whether calls wait here, of a site that this origin names. (The library knows each spelling of it.) */
+	bool HasCallsOf(const std::string& Origin)
+	{
+		{
+			const std::lock_guard<std::mutex> Lock(Host->Mutex);
+			if (Host->Calls.empty())
+			{
+				return false;
+			}
+		}
+		return Library.view_run(Number, Origin.c_str(), "", 0, nullptr) != LFE_NOTHING;
+	}
+
+	/**
+	 * The library has forgotten what the site said, but for the functions it has Still. Its calls may also wait here: the first ones,
+	 * from before its address was taken. They are refused.
+	 */
+	void ForgetSite(const std::string& Still = {})
+	{
+		std::vector<uint32_t> Asked;
+		if (bWeb || bSite)
+		{
+			const std::lock_guard<std::mutex> Lock(Host->Mutex);
+			std::erase_if(Host->Calls, [&](const FLilyFrameHost::FCall& Call) {
+				const bool bGone = !Call.Held && (" " + Still + " ").find(" " + Call.Name + " ") == std::string::npos;
+				if (bGone)
+				{
+					Asked.push_back(Call.Ask);
+				}
+				return bGone;
+			});
+		}
+		for (const uint32_t Ask : Asked)
+		{
+			Library.view_answer(Number, Ask, nullptr, 0, "it is not given to this site any more");
+		}
+	}
+
+	uint32_t Awaits(uint32_t Asking, FThen Then)
+	{
+		if (Asking != 0)
+		{
+			Waiting.emplace(Asking, std::move(Then));
+		}
+		return Asking;
+	}
+
+	/**
+	 * The library has the program's functions for the program's own pages. A site's calls are events, which Poll takes in order with
+	 * its address, and which the library forgets when the site has nothing any more. (Nothing is waited for here: only an own page
+	 * stands in a call.)
+	 */
+	void GiveFunctions(bool bOwn)
+	{
+		if (std::exchange(bGiven, bOwn) != bOwn)
+		{
+			for (const std::string& Name : Names)
+			{
+				Library.view_define(Number, Name.c_str(), bOwn ? &FLilyFrameHost::Called : nullptr, Host.get());
+			}
+		}
 	}
 
 	/** A text the library writes in a buffer. */
@@ -740,9 +885,14 @@ private:
 	const std::shared_ptr<FLilyFrameHost> Host;
 	lfe_view Number = 0;
 	bool bAsked = false;
+	/** What was opened last is an address. */
+	bool bWeb = false;
+	/** The address taken last is a site's: its page is there. */
+	bool bSite = false;
+	bool bGiven = true;
 
 	std::map<std::string, FFunction> Functions;
-	/** The functions the library knows of. One taken back stays there: Run finds it gone. */
+	/** The functions the library knows of, while bGiven. One taken back stays there: Run finds it gone. */
 	std::set<std::string> Names;
 	std::map<uint32_t, FThen> Waiting;
 

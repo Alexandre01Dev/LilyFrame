@@ -206,7 +206,7 @@ impl<D: Driver> View<D> {
     // ---- The page. ----
 
     /// Shows a page of the site in `folder`: it reads that folder and nothing above it. `page`: "index.html",
-    /// "docs/a.html?x=1#y". [`Event::Loaded`] or [`Event::LoadFailed`] tells how it went.
+    /// "docs/a.html?x=1#y". [`Event::Loaded`] or [`Event::LoadFailed`] tells how it went, for the last one asked for.
     pub fn load_folder(&self, folder: impl AsRef<Path>, page: &str) -> Result<(), Error> {
         self.handle.load_folder(folder.as_ref(), page)
     }
@@ -248,11 +248,21 @@ impl<D: Driver> View<D> {
 
     /// The oldest event not taken yet; None: there is none.
     pub fn poll(&self) -> Result<Option<Event>, Error> {
+        self.take(0)
+    }
+
+    /// The same, but an event of the kind `stays` is left there; 0: none is.
+    pub(crate) fn take(&self, stays: u32) -> Result<Option<Event>, Error> {
         let mut buffer = [0u8; 1024];
-        let (mut status, mut event) = self.handle.poll(&mut buffer);
+        // (Without room for its text an event is seen, and stays. One that has no text is taken.)
+        let room = if stays == 0 { buffer.len() } else { 0 };
+        let (mut status, mut event) = self.handle.poll(&mut buffer[..room]);
         let mut long = Vec::new();
         // (More than once: another thread may take the event this one made room for.)
         while status == BUFFER_TOO_SMALL {
+            if event.kind == stays {
+                return Ok(None);
+            }
             long.resize(event.text_length as usize + 1, 0);
             (status, event) = self.handle.poll(&mut long);
         }

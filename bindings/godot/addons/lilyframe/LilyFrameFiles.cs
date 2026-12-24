@@ -27,9 +27,14 @@ public static class LilyFrameFiles
     }
 
     /// <summary>The whole path of a page: from res://, from user://, or as it is. An exported game has no res:// on the
-    /// disk: the page is looked for beside the game (macOS: in the application's Resources).</summary>
+    /// disk: the page is looked for beside the game (macOS: in the application's Resources). An address of the web is
+    /// itself.</summary>
     public static string PathOf(string file)
     {
+        if (Page.IsAddress(file))
+        {
+            return file;
+        }
         const string PROJECT = "res://";
         if (!file.StartsWith(PROJECT, StringComparison.Ordinal) || OS.HasFeature("editor"))
         {
