@@ -6724,28 +6724,55 @@ fn match_media_reads_math_as_the_compiler_does() {
 fn a_long_native_walk_stops_at_the_scripts_budget() {
     // The audit's counter-check of 2026-11-25: of the native operations only the selector queries looked at the scripts'
     // budget. A tree's text, its serialisations, a deep copy, its elements and a parse walk all of it: on a tree of a
-    // quarter of a million nodes each stops past the budget (1 ms here) and the script is stopped, instead of running on.
-    let w = World::new();
+    // quarter of a million nodes or more each stops past the budget (1 ms here) and the script is stopped, instead of
+    // running on.
+    let w = World::with_memory(1 << 30);
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
-    // A quarter of a million nodes, built by copies (each one native; 30 s for them).
-    unsafe { lfjs_set_budget(w.js, 30_000) };
-    w.eval("globalThis.big = document.createElement('div'); big.innerHTML = '<p>x</p>'; for (let i = 0; i < 17; i++) big.appendChild(big.cloneNode(true)); document.body.appendChild(big); big.getElementsByTagName('p').length");
-    let html = w.eval("big.innerHTML.length > 1000 ? 'ok' : 'small'");
-    assert_eq!(html, "ok");
-    unsafe { lfjs_set_budget(w.js, 1) };
+    // The tree is built by copies, out of the page, whose steps for each element put in are the bridge's own JavaScript.
+    const AMPLE: u32 = 30_000;
+    unsafe { lfjs_set_budget(w.js, AMPLE) };
+    let mut doublings = 17;
+    w.eval(&format!("globalThis.many = 2 ** {doublings}; globalThis.big = document.createElement('div'); big.innerHTML = '<p>x</p>'; for (let i = 0; i < {doublings}; i++) big.appendChild(big.cloneNode(true)); ''"));
+    let walk = |code: &str, budget: u32| {
+        // (One element more each time: what a collection counted is kept as long as no element comes or goes.)
+        unsafe { lfjs_set_budget(w.js, AMPLE) };
+        w.eval("big.append(document.createElement('i')); ''");
+        unsafe { lfjs_set_budget(w.js, budget) };
+        let t = std::time::Instant::now();
+        let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"walk.js".as_ptr(), 0) };
+        (status, t.elapsed())
+    };
     for code in [
         "big.textContent.length",
         "big.innerHTML.length",
         "big.outerHTML.length",
         "big.cloneNode(true) ? 1 : 0",
         "big.getElementsByTagName('p').length",
-        "document.createElement('div').innerHTML = '<b>x</b>'.repeat(2000000)",
+        "document.createElement('div').innerHTML = '<b>x</b>'.repeat(many)",
     ] {
-        let t = std::time::Instant::now();
-        let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"walk.js".as_ptr(), 0) };
-        assert_ne!(status, LFJS_OK, "{code}: ran to its end ({})", w.text());
-        assert!(t.elapsed() < std::time::Duration::from_secs(3), "{code}: {:?}", t.elapsed());
+        // (The best of three: a busy machine makes any walk look long.)
+        let best = |budget: u32, ends: bool| {
+            let took = (0..3).map(|_| {
+                let (status, took) = walk(code, budget);
+                assert_eq!(status == LFJS_OK, ends, "{code}, a budget of {budget} ms: {} {} in {took:?}", w.text(), w.error());
+                took
+            });
+            took.min().unwrap()
+        };
+        // A walk that ends about its budget proves nothing (V8's in release went through this tree's elements in less than the
+        // millisecond): the tree is doubled, four times at most, until it takes five times as long on this machine.
+        let mut whole = best(AMPLE, true);
+        while whole < std::time::Duration::from_millis(5) {
+            assert!(doublings < 21, "{code}: {whole:?}, too quick on this machine for a budget of 1 ms, 2^{doublings} paragraphs");
+            unsafe { lfjs_set_budget(w.js, AMPLE) };
+            w.eval("many *= 2; big.appendChild(big.cloneNode(true)); ''");
+            doublings += 1;
+            whole = best(AMPLE, true);
+        }
+        // The script is stopped once the call is back, however long that took: the walk itself must have stopped.
+        let stopped = best(1, false);
+        assert!(stopped < whole / 2, "{code}: {stopped:?} with a budget of 1 ms, {whole:?} without");
     }
     unsafe { lfjs_set_budget(w.js, 2000) };
     assert_eq!(w.eval("1 + 1"), "2");
