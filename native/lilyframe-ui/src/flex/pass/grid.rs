@@ -1154,17 +1154,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         extra_width: f64,
         extra_height: f64,
     ) -> [(Option<f64>, Option<f64>); 2] {
-        let inner = |length: Length, reference: Option<f64>, extra: f64| {
-            dimension(length, reference, extra, style).map(|value| (value - extra).max(0.0))
+        // (`stretch`: its containing block's size less its margins. Edge 159, WPT css-grid
+        // `grid-container-auto-fill-max-width-stretch-orthogonal-002`.)
+        let margins = style.margin.resolve(cb_width);
+        let inner = |length: Length, reference: Option<f64>, extra: f64, margins: f64| {
+            let filled = reference.filter(|_| length == Length::Stretch).map(|room| room - margins);
+            filled.or_else(|| dimension(length, reference, extra, style)).map(|value| (value - extra).max(0.0))
         };
+        let (across, down) = (margins.horizontal(), margins.vertical());
         let mut limits = [
             (
-                inner(style.min_width, cb_width, extra_width),
-                inner(style.max_width, cb_width, extra_width),
+                inner(style.min_width, cb_width, extra_width, across),
+                inner(style.max_width, cb_width, extra_width, across),
             ),
             (
-                inner(style.min_height, cb_height, extra_height),
-                inner(style.max_height, cb_height, extra_height),
+                inner(style.min_height, cb_height, extra_height, down),
+                inner(style.max_height, cb_height, extra_height, down),
             ),
         ];
         // A ratio transfers the other axis's minimum to an axis without one (CSS Sizing 4 §5.2.1; Edge 158, WPT

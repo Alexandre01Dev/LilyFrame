@@ -12594,6 +12594,32 @@ fn a_column_is_as_wide_as_its_rows_height_makes_a_ratio_item() {
     assert_eq!(widths("min-content 10px", Align::FlexStart, 36.0), 0.0);
 }
 
+/// A `stretch` minimum or maximum counts an automatic repeat as the size it is of: its containing block's, less the grid's
+/// margins (Edge 159, probed on 96 cases; WPT css-grid `grid-container-auto-fill-max-width-stretch-orthogonal-002`): a float
+/// 200 at most repeats 30 px columns six times, five with margins of 15, not once.
+#[test]
+fn a_stretch_limit_counts_an_automatic_repeat() {
+    use crate::flex::Float;
+    use crate::retained::grid_part;
+    let width = |minimum: Length, maximum: Length, margin: f64| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut around = sized(200.0, 100.0);
+        around.layout.display = Display::FlowRoot;
+        let parts = [(grid_part::TEMPLATE_COLUMNS, "repeat(auto-fill, 30px)")];
+        let mut grid = grid_container(&mut text, 0.0, (0.0, 0.0), &parts);
+        grid.layout.float = Float::Left;
+        (grid.layout.width, grid.layout.min_width, grid.layout.max_width) = (Length::Auto, minimum, maximum);
+        (grid.layout.margin.left, grid.layout.margin.right) = (Length::Points(margin), Length::Points(margin));
+        let ids = apply(&mut document, &[insert(None, around), insert(Some(0), grid), insert(Some(1), sized(5.0, 5.0))], &text);
+        rects_of(&document, &ids)[1].2
+    };
+    assert_eq!(width(Length::Auto, Length::Auto, 0.0), 30.0);
+    assert_eq!(width(Length::Auto, Length::Stretch, 0.0), 180.0);
+    assert_eq!(width(Length::Auto, Length::Stretch, 15.0), 150.0);
+    assert_eq!(width(Length::Stretch, Length::Auto, 0.0), 210.0);
+}
+
 /// The tracks of an axis whose list is `subgrid` in a box that is no subgrid (no grid around it) are `auto` whatever
 /// `grid-auto-rows` says, and as large as their items' minimum contributions, not their content, when nothing stretches
 /// them (Edge 159, probed on 600 cases; WPT css-grid `row-auto-placed-subgrid-standalone-columns-001`): a row around an
