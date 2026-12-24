@@ -643,11 +643,11 @@ ranges overlap: the first round of the shared one was slow). That is the price o
 scripts, and it stays. Fonts: no difference seen.
 
 The price of the second is a file asked again by an iframe of another site than its page's. Four pages of the web,
-visited once each on the same day: YouTube's home, a film's page there, lemonde.fr and 20minutes.fr asked for 35, 308,
-492 and 288 files, and none twice. A limit of that count: the consent these sites ask for was not given, and most of
-their iframes come after it. To be counted again: a test of 2026-12-24 (a page on one server of this Mac, its pictures on
-another) finds that an `<img>` of another origin is asked for twice, once to draw it and once to tell the page's scripts its
-size, where Chromium asks once. The count above did not see it, and it is not mended yet.
+visited once each on the same day: YouTube's home, a film's page there, lemonde.fr and 20minutes.fr made 35, 308, 492 and
+288 requests to the HTTP cache (repeats included), and no file was kept for two sites. A limit of that count: the consent
+these sites ask for was not given, and most of their iframes come after it. Nor does it see a file asked for twice by one
+page: a test of 2026-12-24 (a page on one server of this Mac, its pictures on another) finds that an `<img>` of another
+origin is, once to draw it and once to tell the page's scripts its size, where Chromium asks once. Not mended yet.
 
 ## Pictures and fonts that come after the page
 
