@@ -1578,6 +1578,30 @@ dropped, and the line stayed where it had been a moment before. A person who dra
 before. The last place is now told as the button is let go (Unbound `1345a0f`). The check lets go at once: seen failing on
 the old page, 3 passes of 3 on the new one.
 
+### A page's font lost until the program ended (Windows)
+
+One page of the tests (WPT css-text `text-transform-capitalize-014`) passed or failed from one count to the next, twice in
+thirty (2026-12-24). Alone it never changed; opened by several processes at once, one process in twenty or thirty drew some of
+its letters in Arial instead of the page's own font, and went on so until it ended.
+
+A page's font, once decoded, is kept on the disk, in a folder all processes share, and was marked as used by its time of
+change. A process that opened the font as another marked it did not get it, and the engine's fallback kept that answer.
+
+| Ten processes at once, one page each | Font lost |
+| --- | --- |
+| Before | 91 of 2,000 |
+| The font not marked at all | 0 of 2,000 |
+| Marked by its time of access (`0b9d91b1`) | 0 of 3,000 |
+| Before, but the engine opening a font that failed again, twice at most | 0 of 2,000 (104 of 2,000 without, the same hour) |
+
+That DirectWrite refuses a file whose time of change moved between being named and being opened is a guess that fits these
+counts; it was not read anywhere, nor shown apart. The second attempt is the engine's (FrogEngine-CPP, `file()` in
+`engine_font_fallback.cpp`): tried on a copy, not in it yet.
+
+The time of access is written by the program, not left to the system. It was read back on this machine's disk, where Windows
+keeps those times by itself; not on a disk where that is turned off, nor on a network share. If it cannot be written, nothing
+is: a font may then be thrown away sooner than it should, and is decoded again.
+
 ## Not tested, or only by hand
 
 - Real macOS full screen, and the sound itself (that it is heard).
