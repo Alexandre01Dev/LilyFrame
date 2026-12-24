@@ -461,6 +461,15 @@ tree; the pointer moved off and let go elsewhere; what is pressed taken out; a p
 `pointerdown` to before `pointerup`, a label's control with it. Before, nothing was for a script, only for the style sheets:
 10 of the 22 alike (the steps when nothing is pressed), both engines; now all 22, both engines (three runs).
 
+### The indent of a text directly in a flex or a grid box
+
+`native/lilyframe-host/tests/item_text.rs`: the text of a flex or a grid box is an item of its own, whose first line follows the
+box's `text-indent`. 17 boxes (a length, a percentage, `-9999px`, inline ones as wide as their text, several lines, texts beside
+an element, columns, right to left, `display: contents`) with the size of each box and the ends of each line, as
+`getClientRects()` gives them in Chromium 152. Before: such a text was never indented when it was alone, so a flex link that puts
+its label away by `text-indent: -9999px` showed it. The compiler's `flex_text.rs`, `incremental.rs` and `changing_boxes.rs` check
+the same page compiled in place when the indent comes and goes, by the box's own value, an inherited one, or a width.
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first

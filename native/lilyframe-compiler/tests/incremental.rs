@@ -209,6 +209,29 @@ fn a_line_break_takes_its_parents_line() {
     }
 }
 
+/// The text of a flex or a grid box is in a block of its lines while its first line is indented, by its own value or by
+/// the one it inherits.
+#[test]
+fn a_text_that_is_an_item_has_its_lines_block_while_it_is_indented() {
+    let sheet = "<style>.in { text-indent: 20px } .no { text-indent: 0 } .none { display: none }</style>";
+    for display in ["flex", "inline-grid"] {
+        for held in ["abc", "abc<i id=i>x</i>def", "<s style='display: contents'>abc</s>", "abc<br>def"] {
+            let markup = |out: &str, own: &str| format!("{sheet}<div id=out class='{out}'><div id=e class='{own}' style='display: {display}'>{held}</div></div>");
+            for (out, own) in [("", ""), ("in", ""), ("", "in"), ("in", "no")] {
+                for (name, class) in [("out", "in"), ("out", "no"), ("e", "in"), ("e", "no"), ("e", "none")] {
+                    same(&markup(out, own), |dom| attributes(&[set(dom, name, "class", Some(class))]));
+                }
+                same(&markup(out, own), |dom| {
+                    let e = id(dom, "e");
+                    let added = element(dom, "b", &[], Some("y"));
+                    dom.add(e, added);
+                    parents(&[e])
+                });
+            }
+        }
+    }
+}
+
 fn parents(list: &[ElementId]) -> DomChanges {
     DomChanges { parents: list.iter().copied().collect(), ..Default::default() }
 }

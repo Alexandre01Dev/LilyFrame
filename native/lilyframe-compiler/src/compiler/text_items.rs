@@ -1,6 +1,7 @@
 //! The anonymous items of a flex or a grid container's texts (CSS Flexbox 1 §4, CSS Grid 2 §6): the texts next to each
 //! other are one item, past what makes no box between them (a `display: none` element, a script) and through
-//! `display: contents`. A text alone needs no box of ours: the core lays it out as an item.
+//! `display: contents`. A text alone needs no box of ours: the core lays it out as an item. (But where its first line is
+//! indented: the core indents the lines of a box.)
 use super::build::{anonymous_style, text_align_of};
 use super::Compilation;
 use crate::computed::Computed;
@@ -43,10 +44,11 @@ impl Compilation {
             texts += (is_text(node) || node.line_break || node.style.display == UiDisplay::Contents) as usize;
             passed |= node.line_break || matches!(node.style.display, UiDisplay::None | UiDisplay::Contents);
         }
-        if !passed || texts == 0 {
+        let indented = !contents && !matches!(self.tree[node].style.text_indent, UiLength::Auto | UiLength::Zero);
+        if !(passed || indented) || texts == 0 {
             return;
         }
-        let Some(runs) = self.text_runs(ids, children, preserves) else { return };
+        let Some(runs) = self.text_runs(ids, children, preserves, indented) else { return };
         // From the last, so that the places before stay what they are.
         for run in runs.into_iter().rev() {
             let (first, last) = (run[0].at, run[run.len() - 1].at);
@@ -81,9 +83,9 @@ impl Compilation {
         }
     }
 
-    /// The runs of more than one text among an element's children (of one line break too), each child by its place in
-    /// `nodes`. None when a child's node is not found.
-    fn text_runs(&self, ids: &[ElementId], nodes: &[NodeId], preserves: bool) -> Option<Vec<Vec<Piece>>> {
+    /// The runs of more than one text among an element's children (of one line break too, or of one text when `alone`), each
+    /// child by its place in `nodes`. None when a child's node is not found.
+    fn text_runs(&self, ids: &[ElementId], nodes: &[NodeId], preserves: bool, alone: bool) -> Option<Vec<Vec<Piece>>> {
         let mut runs = Vec::new();
         let mut run: Vec<Piece> = Vec::new();
         let (mut space, mut at, mut k) = (false, 0, 0);
@@ -100,7 +102,7 @@ impl Compilation {
                 space |= texts.starts;
                 continue;
             }
-            let several = texts.count > 1 || self.tree[nodes[at - 1]].line_break;
+            let several = alone || texts.count > 1 || self.tree[nodes[at - 1]].line_break;
             run.push(Piece { at: at - 1, spaced: !run.is_empty() && (space || texts.starts), several });
             space = texts.ends;
         }
