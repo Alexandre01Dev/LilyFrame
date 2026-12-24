@@ -241,10 +241,6 @@ pub trait Host: Textures {
     fn svg_overflow(&self, _address: &str, _width: f32, _height: f32) -> Option<[f64; 4]> {
         None
     }
-    /// Whether an SVG has no view box (`Images::svg_without_view_box`): an area of it can be drawn alone.
-    fn svg_without_view_box(&self, _address: &str) -> bool {
-        false
-    }
     fn clipboard_set(&mut self, text: &str);
     fn clipboard_get(&mut self) -> Option<String>;
     /// The picture of an iframe's page when the host shows that iframe itself (the web view module; later a nested view
@@ -379,6 +375,10 @@ pub fn system_caret_blink() -> Duration {
 /// The most pixels a slanted or round gradient without an edge is drawn with, one for each it covers (4 MB): larger, a
 /// small picture of it is stretched (`Gradient::coarse_size`).
 const MOST_GRADIENT_PIXELS: u64 = 1 << 20;
+
+/// The most pixels of a drawing that reaches past its box (`svg_overflow`) drawn whole, 16 MB; of a larger one, what is in
+/// the window: a thing a drawing keeps far away until it is needed makes it as large as the way there.
+const MOST_PAST_PIXELS: f32 = 4_194_304.0;
 
 // Chromium's form controls as Edge 158 draws them on Windows 11.
 const CONTROL_BORDER: u32 = 0x767676FF;
@@ -7270,6 +7270,7 @@ impl View {
                 let (ox, oy, kx, ky) = (x, y, w / cw, h / ch);
                 // The part of its user space it draws: its box, or with its overflow visible what it draws past it.
                 let mut drawn = [0.0, 0.0, f64::from(cw), f64::from(ch)];
+                let mut is_past = false;
                 // An inline svg whose overflow is visible (the compiler writes it on its root): what it draws past its box
                 // drawn too, its raster covering that area and not cut at the box (Tadpole's graph draws its wires in an
                 // svg of 1×1 px). Its ancestors' clips still cut it.
@@ -7279,12 +7280,15 @@ impl View {
                     && !repeat_y
                     && let Some(a) = host.svg_overflow(&image.address, cw, ch)
                 {
-                    drawn = a;
+                    (drawn, is_past) = (a, true);
                     let (ax, ay) = (x + a[0] as f32 * kx, y + a[1] as f32 * ky);
                     let (aw, ah) = ((a[2] - a[0]) as f32 * kx, (a[3] - a[1]) as f32 * ky);
                     let (apw, aph) = (round(aw * density).max(1.0) as u32, round(ah * density).max(1.0) as u32);
                     let past = format!("{}|{apw}x{aph}|{cw}x{ch}|@{},{},{},{}", image.address, a[0], a[1], a[2], a[3]);
-                    if apw <= 8192 && aph <= 8192 && host.has_image(&past) {
+                    // (Past `MOST_PAST_PIXELS`: what of it is in the window, below; under a turn, where that is not known, a few
+                    // times more, or its box alone.)
+                    let most = if list.has_matrix() { 4.0 * MOST_PAST_PIXELS } else { MOST_PAST_PIXELS };
+                    if apw <= 8192 && aph <= 8192 && apw as f32 * aph as f32 <= most && host.has_image(&past) {
                         at_size = past;
                         (x, y, w, h) = (ax, ay, aw, ah);
                         (start_x, start_y, end_x, end_y) = (ax, ay, ax + aw, ay + ah);
@@ -7297,7 +7301,7 @@ impl View {
                 const LARGEST: f32 = 8192.0;
                 const STEP: f64 = 512.0;
                 let (full_w, full_h) = ((drawn[2] - drawn[0]) as f32 * kx * density, (drawn[3] - drawn[1]) as f32 * ky * density);
-                if (full_w > LARGEST || full_h > LARGEST)
+                if (full_w > LARGEST || full_h > LARGEST || is_past && full_w * full_h > MOST_PAST_PIXELS)
                     && !image.is_background
                     && !mask
                     && !repeat_x
@@ -7305,16 +7309,17 @@ impl View {
                     && !list.has_matrix()
                     && kx > 0.0
                     && ky > 0.0
-                    && host.svg_without_view_box(&image.address)
                 {
                     stays = false;
                     let view = self.bounds;
                     let unit = |p: f32, o: f32, k: f32| f64::from((p - o) / k);
+                    // (A drawing that moves out of its box is drawn again at each of its moments: no more than is seen.)
+                    let (step, around) = if is_past { (STEP / 4.0, 0.0) } else { (STEP, STEP) };
                     let a = [
-                        drawn[0].max((unit(view.x, ox, kx) / STEP).floor() * STEP - STEP),
-                        drawn[1].max((unit(view.y, oy, ky) / STEP).floor() * STEP - STEP),
-                        drawn[2].min((unit(view.x + view.w, ox, kx) / STEP).ceil() * STEP + STEP),
-                        drawn[3].min((unit(view.y + view.h, oy, ky) / STEP).ceil() * STEP + STEP),
+                        drawn[0].max((unit(view.x, ox, kx) / step).floor() * step - around),
+                        drawn[1].max((unit(view.y, oy, ky) / step).floor() * step - around),
+                        drawn[2].min((unit(view.x + view.w, ox, kx) / step).ceil() * step + around),
+                        drawn[3].min((unit(view.y + view.h, oy, ky) / step).ceil() * step + around),
                     ];
                     let (ax, ay) = (ox + a[0] as f32 * kx, oy + a[1] as f32 * ky);
                     let (aw, ah) = ((a[2] - a[0]) as f32 * kx, (a[3] - a[1]) as f32 * ky);

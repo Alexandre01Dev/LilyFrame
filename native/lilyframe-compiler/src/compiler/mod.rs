@@ -8,6 +8,7 @@ pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod combine;
 mod compute;
+pub use compute::svg_values;
 mod containers;
 #[doc(hidden)]
 pub use compute::{matched_hits, set_matched_cache};
