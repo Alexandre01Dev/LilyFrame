@@ -1414,7 +1414,7 @@ impl Workspace {
         }
         // (The fragments' list, sorted by children as it is pushed (each box in several fragments has an identity past
         // every other's, `place_pieces`): theirs found by a binary search, not a walk over every box's, which made
-        // sharing grow with the square of the boxes broken between columns: wptfix/probe/stat/nest-own.html. The rows'
+        // sharing grow with the square of the boxes broken between columns, on a page of thousands of them. The rows'
         // and runs' lists hold entries still open while a container shares its columns, out of that order.)
         fn share_sorted<T: Copy>(list: &mut Vec<T>, from: u32, children: impl Fn(&T) -> u32, renamed: impl Fn(T) -> T) -> Result<(), PassError> {
             #[cfg(test)]
@@ -3144,8 +3144,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && cb_height.is_none()
                 && self.style(node).margin_trim & margin_trim::FILLS != 0);
         // A box that holds a multi-column container, in a container that nests them: its layouts are those of the
-        // container's layout under way (`band_stamp`).
-        let band = if self.band_stamp != 0 && self.holds_columns(node, 0) { self.band_stamp } else { 0 };
+        // container's layout under way (`band_stamp`). Not a flex item's base-size variant: a measure of what it holds
+        // as in one column, the same in each of those layouts (each laid it out again, and all it holds, at each level).
+        let band = if self.band_stamp != 0 && node & VARIANT == 0 && self.holds_columns(node, 0) { self.band_stamp } else { 0 };
         if !around && let Some(cached) = self.lookup_layout(node, bits, present, held, band) {
             if present & HELD != 0 {
                 self.take_held(node, cached);
@@ -3761,8 +3762,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // A multi-column container that holds another in its flow: its first layout is tentative for those nested in
         // it (`multicol::Band`), its second, when there is one, is not. (Not under `MAX_BAND_LEVELS` others: the ones
-        // there stay as in one column, laid out as many times as those levels, however deep.)
-        let nests = self.columns_depth < multicol::MAX_BAND_LEVELS && self.nests_columns(node);
+        // there stay as in one column, laid out as many times as those levels, however deep.) Not a flex item's base-size
+        // variant: Chromium 152 measures one unbroken (probed: an item of nested columns flexed to its unbroken height,
+        // 190, then broken 100 and 90).
+        let nests = node & VARIANT == 0 && self.columns_depth < multicol::MAX_BAND_LEVELS && self.nests_columns(node);
         let mut banded = false;
         let record = loop {
             let (gutter_width, gutter_height) = gutters;
@@ -3793,6 +3796,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if nests {
                 self.ws.band_stamps = self.ws.band_stamps.wrapping_add(1).max(1);
                 self.band_stamp = self.ws.band_stamps;
+            } else if node & VARIANT != 0 {
+                // (What it holds is measured so too, outside the layouts of the containers around.)
+                self.band_stamp = 0;
             }
             let laid = self.lay_out_box(
                 node,

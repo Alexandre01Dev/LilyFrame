@@ -3207,7 +3207,7 @@ fn an_anchored_box_takes_the_lengths_of_a_try() {
 }
 
 /// `anchor-center` (CSS Anchor Positioning 1 §4.1; rules 6 and 7, `Pass::anchor_centered`) as Chromium 152 places it,
-/// probed with 31 boxes (wptfix/probe/ac1 to ac3.html): in a relative block 100 square, an anchor 50 square at 40, 40
+/// probed with 31 boxes in three pages: in a relative block 100 square, an anchor 50 square at 40, 40
 /// (its center at 65), a box below it (`top: anchor(bottom)`) with `justify-self: anchor-center`. The 5 in
 /// right-to-left blocks are the view's (a pass with writing modes leaves anchors to the host): lilyframe-host's
 /// `the_view_centers_boxes_in_a_right_to_left_block_on_their_anchors`. An `auto` inset is 0; the box is sized in its
@@ -3240,7 +3240,7 @@ fn anchor_center_places_a_box_as_chromium_does() {
         expected,
     };
     let rows = [
-        // ac1.html
+        // The first page probed.
         row(None, (0.0, 100.0)),
         Row { max_width: Some(60.0), ..row(None, (35.0, 60.0)) },
         row(Some(30.0), (50.0, 30.0)),
@@ -3251,7 +3251,7 @@ fn anchor_center_places_a_box_as_chromium_does() {
         Row { insets: [Some(10.0), Some(10.0)], ..row(Some(140.0), (0.0, 140.0)) },
         Row { overflow: (false, true), ..row(Some(30.0), (50.0, 30.0)) },
         Row { overflow: (true, false), ..row(Some(80.0), (25.0, 80.0)) },
-        // ac2.html
+        // The second.
         Row { insets: [Some(10.0), Some(60.0)], ..row(Some(50.0), (40.0, 50.0)) },
         Row { insets: [Some(30.0), Some(0.0)], ..row(Some(50.0), (40.0, 50.0)) },
         Row { insets: [Some(60.0), Some(0.0)], ..row(Some(50.0), (40.0, 50.0)) },
@@ -3262,7 +3262,7 @@ fn anchor_center_places_a_box_as_chromium_does() {
         Row { margins: [0.0, 20.0], ..row(Some(30.0), (40.0, 30.0)) },
         Row { insets: [Some(60.0), None], ..row(None, (60.0, 40.0)) },
         Row { found: false, ..row(Some(30.0), (35.0, 30.0)) },
-        // ac3.html
+        // The third.
         Row { overflow: (false, true), ..row(Some(80.0), (25.0, 80.0)) },
         Row { overflow: (false, true), ..row(Some(140.0), (-5.0, 140.0)) },
         Row { overflow: (true, false), ..row(Some(140.0), (0.0, 140.0)) },
@@ -3333,7 +3333,7 @@ fn anchor_center_places_a_box_as_chromium_does() {
             assert_eq!(rect.y, 90.0, "row {index}");
         }
     }
-    // ac1.html's eleventh: in y, from 65 less half its 60, inside its block (0 to 100).
+    // The first page's eleventh: in y, from 65 less half its 60, inside its block (0 to 100).
     let rect = lay_out(&row(None, (0.0, 0.0)), true);
     assert_eq!((rect.x, rect.y, rect.width, rect.height), (90.0, 35.0, 20.0, 60.0));
 }

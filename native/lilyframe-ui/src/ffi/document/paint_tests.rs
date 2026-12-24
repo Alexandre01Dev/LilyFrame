@@ -2178,7 +2178,7 @@ fn abi44_column_rules_stay_within_the_documents_size() {
 /// budget (its nodes and 256). Flagged boxes that are not the container's in-flow block children do not span (the
 /// verification of 939d3e4, C4): one in 97 absolute and one in 89 floated, each laid out in its column, 3 high and
 /// narrower than the content box. A grandchild in one block of 83 spans (the block lets it through, its fragments
-/// empty, the block the last one, below the spanner in its column: Chromium 152, wptfix/probe/span/s1.html): the
+/// empty, the block the last one, below the spanner in its column: Chromium 152, probed): the
 /// spanners across the content box are exactly the in-flow children and the grandchildren.
 #[test]
 fn abi44_spanner_rows_stay_within_bounds() {
