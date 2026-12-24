@@ -2622,34 +2622,55 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// Whether `node` is a multi-column container or holds one in the flow that columns around it split, through its
     /// in-flow block-level children: one those columns may lay out again in rows that go on in them (`multicol::Band`).
     fn holds_columns(&mut self, node: u32, depth: usize) -> bool {
-        let slot = self.source_of(node);
-        match self.ws.sources[slot as usize].columns {
-            1 => return false,
-            2 => return true,
-            _ => {}
-        }
-        let mut holds = self.multicol_of(slot).is_some();
-        let source = self.source;
-        let mut child = source.first_child(slot);
-        while let (false, Some(index)) = (holds, child) {
-            holds = depth < MAX_FLEX_DEPTH && self.flows_columns(index, depth + 1);
-            child = source.next_sibling(index);
-        }
-        self.ws.sources[slot as usize].columns = if holds { 2 } else { 1 };
-        holds
+        self.columns_held(node, depth) > 1
     }
 
-    /// Whether a child is a block in its parent's flow that holds a multi-column container (`holds_columns`), or a
-    /// container that stacks its children as blocks (`multicol::stacks_blocks`).
-    fn flows_columns(&mut self, child: u32, depth: usize) -> bool {
-        self.in_flow(child)
-            && !self.floating(child)
-            && !self.inline_level(child)
-            && multicol::stacks_blocks(self.own_style(child))
-            && self.holds_columns(child, depth)
+    /// `holds_columns` as a source keeps it: 1 for none, 2 for one through blocks alone, 3 for some through items of flex rows
+    /// or grids only (`multicol::stacks_blocks`).
+    fn columns_held(&mut self, node: u32, depth: usize) -> u8 {
+        let slot = self.source_of(node);
+        let known = self.ws.sources[slot as usize].columns;
+        if known > 0 {
+            return known;
+        }
+        let mut held = if self.multicol_of(slot).is_some() { 2 } else { 1 };
+        let source = self.source;
+        let mut child = source.first_child(slot).filter(|_| depth < MAX_FLEX_DEPTH);
+        while let (true, Some(index)) = (held != 2, child) {
+            held = match self.flowing_columns(index, depth + 1) {
+                1 => held,
+                own => own,
+            };
+            child = source.next_sibling(index);
+        }
+        self.ws.sources[slot as usize].columns = held;
+        held
+    }
+
+    /// What a child that is a block in its parent's flow, a flex container or a grid holds of multi-column containers
+    /// (`columns_held`).
+    fn flowing_columns(&mut self, child: u32, depth: usize) -> u8 {
+        if !self.in_flow(child) || self.floating(child) || self.inline_level(child) || !multicol::passes_columns(self.own_style(child)) {
+            return 1;
+        }
+        let held = self.columns_held(child, depth);
+        if held > 1 && self.multicol_of(child).is_none() && !multicol::stacks_blocks(self.own_style(child)) { 3 } else { held }
+    }
+
+    /// Whether an item `style` of an automatic height is given one by the flex container or grid `parent`: its base size in a
+    /// column's, its line's or its row's when it is stretched in it.
+    fn sized_unbroken(&self, parent: &Style, style: &Style) -> bool {
+        let align = if matches!(style.align_self, Align::Auto) { parent.align_items } else { style.align_self };
+        let stretched = matches!(align, Align::Stretch | Align::Normal | Align::Auto) && !style.margin.top.is_auto() && !style.margin.bottom.is_auto();
+        match parent.display {
+            Display::Flex => !is_row(parent) || stretched,
+            Display::Grid => stretched,
+            _ => false,
+        }
     }
 
     /// Whether `node` is a multi-column container that holds another in the flow its columns split.
+    /// (In items of flex rows and grids, not under `MAX_ITEM_BAND_LEVELS` others.)
     fn nests_columns(&mut self, node: u32) -> bool {
         if self.source.multicol(self.source_of(node)).is_none() || self.multicol_of(node).is_none() {
             return false;
@@ -2657,7 +2678,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let source = self.source;
         let mut child = source.first_child(self.source_of(node));
         while let Some(index) = child {
-            if self.flows_columns(index, 1) {
+            let held = self.flowing_columns(index, 1);
+            if held == 2 || held == 3 && self.columns_depth < multicol::MAX_ITEM_BAND_LEVELS {
                 return true;
             }
             child = source.next_sibling(index);
@@ -3702,6 +3724,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             height = Some(value);
         }
+        // An item of a column flex container, or one stretched in a row's line or a grid's row, of an automatic height that holds a multi-column container whose rows go on in the columns around
+        // (`multicol::Band`) is no less high than unbroken, however less those rows take (Edge 159, probed; Chromium measures it so).
+        let mut measured = None;
+        let unbroken = height.is_none()
+            && self.band_stamp != 0
+            && !self.ws.bands.is_empty()
+            && node & VARIANT == 0
+            && self.columns_depth > 0
+            && self.measuring != node
+            && self.in_flow(node)
+            && self.source.parent(self.source_of(node)).is_some_and(|parent| self.sized_unbroken(self.own_style(parent), &style))
+            && self.holds_columns(node, 0);
+        if unbroken {
+            let stamp = std::mem::replace(&mut self.band_stamp, 0);
+            let laid = self.compute_core(node, depth, cb_width, cb_height, width, None, limit_width, limit_height, collapse, indefinite_height);
+            self.band_stamp = stamp;
+            measured = Some(self.ws.records[laid? as usize].height);
+        }
         // Scrollbars (CSS Overflow 3 §3): `scroll` reserves both; `auto` lays the box out without them, then again
         // with a vertical bar when its content is taller than its content box, and a horizontal one when wider.
         // Each axis by its own value (Blink: `PaintLayerScrollableArea::ComputeScrollbarExistence`,
@@ -3772,7 +3812,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     gutter_width,
                     gutter_height,
                     indefinite_height,
-                    given_height: forced_height.is_some(),
+                    given_height: forced_height.is_some() || unbroken && height.is_some(),
                 },
                 limit_width,
                 limit_height,
@@ -3793,6 +3833,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     banded = true;
                     continue;
                 }
+            }
+            if let Some(least) = measured.take().filter(|&least| self.ws.records[record as usize].height < least - EPSILON) {
+                (height, indefinite_height) = (Some(least), true);
+                continue;
             }
             // Size containment: an automatic block size is the contained content's, known before what overflows it asks for
             // scrollbars (Edge 159, probed: `overflow: auto` around 100 x 100 in a contained inline-block is 0 x 0 inside,
