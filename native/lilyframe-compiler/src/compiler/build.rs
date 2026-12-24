@@ -1479,6 +1479,14 @@ impl Compilation {
     /// A <button>'s content in one anonymous block, centred in it from top to bottom (from its top when it is taller).
     fn button_content(&mut self, node: NodeId, c: &Computed, children: &[NodeId]) {
         let on_line = self.tree[node].style.display == UiDisplay::InlineBlock;
+        let empty = children.iter().all(|&n| self.tree[n].text.as_ref().is_some_and(|t| is_collapsible(t)));
+        // An empty one that is on no line has no baseline: a flex or a grid container takes its border box's bottom (Edge
+        // 159, probed; WPT css-grid `stretch-grid-item-button-overflow`).
+        if empty && !on_line {
+            self.tree[node].style.display = UiDisplay::FlowRoot;
+            self.tree.add(node, children);
+            return;
+        }
         let s = &mut self.tree[node].style;
         s.display = if on_line { UiDisplay::InlineFlex } else { UiDisplay::Flex };
         s.direction = UiFlexDirection::Column;
@@ -1495,7 +1503,6 @@ impl Compilation {
         // An empty button has no line box: Blink's HTMLButtonElement::AdjustStyle puts its baseline at the bottom of
         // its content box (InlineBlockBaselineEdge kContentBox). Its empty content fills that box, whose bottom is the
         // baseline the flex box synthesizes from it.
-        let empty = children.iter().all(|&n| self.tree[n].text.as_ref().is_some_and(|t| is_collapsible(t)));
         if empty {
             content.style.grow = 1.0;
         }
