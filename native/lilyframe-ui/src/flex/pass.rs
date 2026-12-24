@@ -881,8 +881,11 @@ pub(crate) struct Workspace {
     /// what the single column's static block position moves by, the column's width (`multicol::OwnStatic`).
     static_columns: Vec<(usize, [f64; 3])>,
     /// The multi-column containers nested in another's columns that go on in them in rows, while the outer one is laid
-    /// out (`multicol::Band`).
+    /// out (`multicol::Band`); their places by the nested container's node and by the outer one's, sorted, so that a
+    /// lookup is no walk over all of them (`Workspace::index_bands`).
     bands: Vec<multicol::Band>,
+    band_nodes: Vec<(u32, u32)>,
+    band_outers: Vec<(u32, u32)>,
     /// The anchor boxes of the containing blocks laying out anchored absolute boxes (`anchor::AnchorScope`), the
     /// absolute boxes placed before theirs were found, and the walk that finds them (`anchor.rs`).
     anchor_boxes: Vec<anchor::AnchorBox>,
@@ -1237,6 +1240,8 @@ impl Workspace {
         self.static_xs = Vec::new();
         self.static_columns = Vec::new();
         self.bands = Vec::new();
+        self.band_nodes = Vec::new();
+        self.band_outers = Vec::new();
         self.anchor_boxes = Vec::new();
         self.anchor_scopes = Vec::new();
         self.anchor_placed = Vec::new();
@@ -1406,6 +1411,20 @@ impl Workspace {
             }
             Ok(())
         }
+        // (The fragments' list, sorted by children as it is pushed (each box in several fragments has an identity past
+        // every other's, `place_pieces`): theirs found by a binary search, not a walk over every box's, which made
+        // sharing grow with the square of the boxes broken between columns: wptfix/probe/stat/nest-own.html. The rows'
+        // and runs' lists hold entries still open while a container shares its columns, out of that order.)
+        fn share_sorted<T: Copy>(list: &mut Vec<T>, from: u32, children: impl Fn(&T) -> u32, renamed: impl Fn(T) -> T) -> Result<(), PassError> {
+            #[cfg(test)]
+            debug_assert!(list.is_sorted_by_key(&children), "fragments out of the order of their children");
+            let start = list.partition_point(|of| children(of) < from);
+            let end = start + list[start..].partition_point(|of| children(of) == from);
+            for index in start..end {
+                push(list, renamed(list[index]))?;
+            }
+            Ok(())
+        }
         // (In the order of their children, so found without a walk; the copy's are after every other's.)
         let at = self.inline_blocks.partition_point(|of| of.children < from);
         if let Some(&of) = self.inline_blocks.get(at).filter(|of| of.children == from) {
@@ -1415,7 +1434,7 @@ impl Workspace {
         share(&mut self.column_lines, |of| of.children == from, |of| multicol::ColumnLines { children: to, ..of })?;
         share(&mut self.column_runs, |of| of.children == from, |of| multicol::ColumnRun { children: to, ..of })?;
         share(&mut self.column_rows, |of| of.children == from, |of| multicol::ColumnRows { children: to, ..of })?;
-        share(&mut self.box_fragments, |of| of.children == from, |of| multicol::BoxFragments { children: to, ..of })
+        share_sorted(&mut self.box_fragments, from, |of| of.children, |of| multicol::BoxFragments { children: to, ..of })
     }
 
     /// The containing block an inline box is for the absolute boxes in it, physical, from its border box's corner
@@ -1622,6 +1641,8 @@ impl Workspace {
         self.static_xs.clear();
         self.static_columns.clear();
         self.bands.clear();
+        self.band_nodes.clear();
+        self.band_outers.clear();
         self.anchor_boxes.clear();
         self.anchor_scopes.clear();
         self.anchor_placed.clear();
@@ -3801,10 +3822,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // Columns that cut a multi-column container nested in them, or hold one that would have laid its own
             // content out again in this first layout, lay their content out again, once: the nested ones in rows that
             // go on in them (`multicol::Band`). Inside another container's first layout, that one does.
-            if !banded && (wanted || (!self.ws.bands.is_empty() && self.ws.bands.iter().any(|band| band.outer == node))) {
+            if !banded && (wanted || self.ws.holds_bands(node)) {
                 if self.band_tentative > 0 {
                     self.band_deferred = true;
-                    self.ws.bands.retain(|band| band.outer != node);
+                    self.ws.drop_bands(node).map_err(|error| self.fail(node, error))?;
                 } else {
                     banded = true;
                     continue;
@@ -3840,7 +3861,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         // (Its rows are its own layout's: those of the containers nested in it go with it.)
         if banded {
-            self.ws.bands.retain(|band| band.outer != node);
+            self.ws.drop_bands(node).map_err(|error| self.fail(node, error))?;
         }
         // The room before its content: `both-edges`, as much as after it; and in a vertical writing mode, the bars being at
         // the box's right and bottom whatever it is, that of one at the start of its lines or of its blocks (Edge 159,
@@ -11858,6 +11879,8 @@ impl Workspace {
                     + vec(&self.results)
                     + vec(&self.statics)
                     + vec(&self.bands)
+                    + vec(&self.band_nodes)
+                    + vec(&self.band_outers)
                     + vec(&self.unfrozen)
                     + vec(&self.computed_stamp)
                     + vec(&self.computed),

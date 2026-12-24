@@ -70,6 +70,49 @@ pub(crate) struct Band {
     pub(crate) pushed: bool,
 }
 
+impl Workspace {
+    /// Sorts the bands' places by their nested containers' nodes and by their outer ones' (`band_nodes`, `band_outers`),
+    /// after bands were asked for or dropped: each lookup is then a binary search (10,000 nested containers in one
+    /// outer's columns, each looking its band up in a walk over all, grew with their square: wptfix/probe/stat/
+    /// nest-own.html).
+    pub(super) fn index_bands(&mut self) -> Result<(), FlexError> {
+        let count = self.bands.len();
+        for list in [&mut self.band_nodes, &mut self.band_outers] {
+            list.clear();
+            list.try_reserve(count).map_err(|_| FlexError::AllocationFailed)?;
+        }
+        for (at, band) in self.bands.iter().enumerate() {
+            self.band_nodes.push((band.node, at as u32));
+            self.band_outers.push((band.outer, at as u32));
+        }
+        self.band_nodes.sort_unstable();
+        self.band_outers.sort_unstable();
+        Ok(())
+    }
+
+    /// The last band asked for of the container `node` nested in columns (in `outer`'s when given).
+    pub(super) fn band_of_node(&self, node: u32, outer: Option<u32>) -> Option<usize> {
+        let start = self.band_nodes.partition_point(|&(of, _)| of < node);
+        let end = start + self.band_nodes[start..].partition_point(|&(of, _)| of == node);
+        self.band_nodes[start..end].iter().rev().map(|&(_, at)| at as usize).find(|&at| outer.is_none_or(|outer| self.bands[at].outer == outer))
+    }
+
+    /// Whether the columns of `outer` asked for bands.
+    pub(super) fn holds_bands(&self, outer: u32) -> bool {
+        let at = self.band_outers.partition_point(|&(of, _)| of < outer);
+        self.band_outers.get(at).is_some_and(|&(of, _)| of == outer)
+    }
+
+    /// Drops the bands `outer`'s columns asked for (their rows are its own layout's).
+    pub(super) fn drop_bands(&mut self, outer: u32) -> Result<(), FlexError> {
+        if !self.holds_bands(outer) {
+            return Ok(());
+        }
+        self.bands.retain(|band| band.outer != outer);
+        self.index_bands()
+    }
+}
+
 /// The most multi-column containers around one that lays those nested in it out in rows (`Band`, `Pass::compute_core`):
 /// each of its layouts is a pass of its own for the boxes in it that hold columns (`Pass::band_stamp`), so a box under
 /// k of them may be laid out 2^k times as often as elsewhere; deeper ones stay as in one column (Chromium has no such
@@ -2350,7 +2393,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // nested in them lay it out again in rows that go on in them (`Band`): the first time, it is cut where it
         // reaches a column's end.
         // (Not one laid out in such rows itself.)
-        let banded = self.ws.bands.iter().rposition(|band| band.node == node);
+        let banded = self.ws.band_of_node(node, None);
         // (Not one under `MAX_BAND_LEVELS` others: it is laid out once.)
         let band_height = definite.filter(|_| {
             banded.is_none()
@@ -2361,7 +2404,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 && self.columns_mode == WritingMode::HorizontalTb
                 && style.text_direction == crate::flex::Direction::Ltr
         });
-        let probe = band_height.is_some() && !self.ws.bands.iter().any(|band| band.outer == node);
+        let probe = band_height.is_some() && !self.ws.holds_bands(node);
         let banding = band_height.map(|_| (node, probe));
         self.trims_columns = style.text_box & text_box::BOTH != 0;
         // In such rows with spanners, in an automatic height, its spanners' pieces too (`Pass::share_banded_spans`),
@@ -3803,7 +3846,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.ws.bands.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
             self.ws.bands.push(Band { outer: node, node: laid.node, room, height, pitch: columns.width + columns.gap, rows: 0, last: 0.0, pushed: false });
         }
-        Ok(())
+        self.ws.index_bands().map_err(|error| self.fail(node, error))
     }
 
     /// What a box of the columns collecting their pieces (`Pass::banding`) is to them as a multi-column container
@@ -3816,7 +3859,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if laid.node & VARIANT != 0 || !self.bands_in_columns(laid.node) || !self.flows_from(outer, laid.node) {
             return NONE;
         }
-        match self.ws.bands.iter().rposition(|band| band.outer == outer && band.node == laid.node) {
+        match self.ws.band_of_node(laid.node, Some(outer)) {
             Some(at) if self.ws.bands[at].rows > 0 => at as u32,
             Some(_) => NONE,
             None if probe => BAND_PROBE,
@@ -7519,6 +7562,35 @@ mod tests {
         assert_eq!(ws.column_rows(era, 4, 2), None, "a later committed era");
         assert_eq!(ws.column_lines(era, 7), None, "a later committed era");
         assert_eq!(ws.box_fragments(era, 9), None, "a later committed era");
+    }
+
+    /// The bands' places (`Workspace::index_bands`): the last asked for of a nested container, in any outer one's
+    /// columns or in a given one's, whether an outer one's columns asked for any, and dropped with that one's rows;
+    /// a box's fragments shared with its copy's identity by a binary search (`Workspace::share_painter_tables`), the
+    /// list staying sorted by its children.
+    #[test]
+    fn bands_and_fragments_are_found_without_a_walk() {
+        let mut ws = Workspace::default();
+        let band = |outer, node, room| Band { outer, node, room, height: 100.0, pitch: 50.0, rows: 0, last: 0.0, pushed: false };
+        ws.bands.extend([band(3, 8, 10.0), band(1, 5, 20.0), band(3, 5, 30.0), band(1, 9, 40.0)]);
+        ws.index_bands().unwrap();
+        assert_eq!(ws.band_of_node(5, None), Some(2), "the last asked for");
+        assert_eq!(ws.band_of_node(5, Some(1)), Some(1));
+        assert_eq!(ws.band_of_node(8, Some(1)), None);
+        assert_eq!(ws.band_of_node(7, None), None);
+        assert!(ws.holds_bands(1) && ws.holds_bands(3) && !ws.holds_bands(2) && !ws.holds_bands(4));
+        ws.drop_bands(3).unwrap();
+        assert_eq!(ws.bands.iter().map(|band| band.room).collect::<Vec<_>>(), [20.0, 40.0]);
+        assert_eq!((ws.band_of_node(5, None), ws.band_of_node(9, None), ws.band_of_node(8, None)), (Some(0), Some(1), None));
+        assert!(!ws.holds_bands(3) && ws.holds_bands(1));
+
+        for (children, start) in [(2, 0), (6, 1), (6, 2), (11, 3)] {
+            ws.box_fragments.push(BoxFragments { children, start, count: 1 });
+        }
+        ws.share_painter_tables(6, 20).unwrap();
+        ws.share_painter_tables(4, 21).unwrap();
+        let shared = ws.box_fragments.iter().map(|of| (of.children, of.start)).collect::<Vec<_>>();
+        assert_eq!(shared, [(2, 0), (6, 1), (6, 2), (11, 3), (20, 1), (20, 2)]);
     }
 
     fn item(top: f64, height: f64) -> ColumnItem {
