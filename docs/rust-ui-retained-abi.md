@@ -1429,6 +1429,14 @@ absolute box 150 high two and three containers down is 100 and 50 high in their 
 D, E: Chromium's columns 70 high after 30), and a balanced container between, which balances them with its own
 content (a6.html B: four pieces 37.5 high; here they stay whole).
 
+Nested columns whose pieces those rows cannot take yet (absolute boxes broken on their own, pieces broken in parallel,
+a box of a definite height broken between their columns) are as high as the room left in the outer column once the
+second layout gives it, the content past it in columns beside them: Chromium 152's first row (probed on 2026-12-24:
+wptfix/probe/oof/a8.html, a block 400 high in nested columns of outer ones 100 high is in four columns 100 high; WPT
+css-break `out-of-flow-in-multicolumn-053`, css-multicol `multicol-fill-balance-030`). Its next rows start at the next
+outer columns' tops in Chromium, and what follows after its last; here beside it, from its top, and what follows below
+its first (a8.html D).
+
 Two bounds keep that from growing with depth. Each layout of a container that nests others is a pass of its own for
 the boxes in it that hold columns: the layout cache keeps theirs for that layout only, once for each key
 (`LayoutEntry::band`, `Pass::band_stamp`), and everything else as before. And only containers under fewer than three

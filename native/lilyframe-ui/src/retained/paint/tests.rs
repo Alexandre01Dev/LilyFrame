@@ -20334,6 +20334,42 @@ fn nested_columns_filled_in_turn_are_no_higher_for_their_absolute_boxes() {
     assert_eq!(lay_out(false, 0.0, 150.0)[0], (0.0, 0.0, 100.0, 150.0));
 }
 
+/// Columns nested in outer ones of a definite height filled in turn, whose pieces cannot go on in rows there (a box of a
+/// definite height broken between their columns: `OWN_HEIGHT`), are as high as the room left there, the content past it
+/// in columns beside them, as Chromium 152 lays out their first row (probed 2026-12-24: wptfix/probe/oof/a8.html; WPT
+/// css-break `out-of-flow-in-multicolumn-053`). In two columns 100 wide in all, 100 high, no gap, filled in turn, two of
+/// their own 50 wide, around a block 25 wide of blocks 100 high: 400 high, in columns filled in turn and balanced, 300
+/// high, and 400 high after a block 30 high. Rects: the nested container (its first fragment in Chromium), the block
+/// (the union of its fragments; not after the block 30 high, where Chromium's next rows start at the next outer
+/// column's top).
+#[test]
+fn nested_columns_whose_pieces_cannot_go_on_in_rows_are_as_high_as_the_room_left() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let lay_out = |fill_auto: bool, blocks: usize, before: f64| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), nest_columns(100.0, Some(100.0), true))];
+        if before > 0.0 {
+            operations.push(insert(Some(1), column_block(Some(before))));
+        }
+        let at = operations.len();
+        operations.push(insert(Some(1), nest_columns(0.0, None, fill_auto)));
+        let mut block = column_block(Some(100.0 * blocks as f64));
+        block.layout.width = Length::Points(25.0);
+        operations.push(insert(Some(at), block));
+        for _ in 0..blocks {
+            operations.push(insert(Some(at + 1), column_block(Some(100.0))));
+        }
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[at..at + 2].to_vec()
+    };
+    let first = (0.0, 0.0, 50.0, 100.0);
+    assert_eq!(lay_out(true, 4, 0.0), [first, (0.0, 0.0, 100.0, 100.0)], "filled in turn");
+    assert_eq!(lay_out(false, 4, 0.0), [first, (0.0, 0.0, 100.0, 100.0)], "balanced");
+    assert_eq!(lay_out(true, 3, 0.0), [first, (0.0, 0.0, 75.0, 100.0)], "300 high");
+    assert_eq!(lay_out(true, 4, 30.0)[0], (0.0, 30.0, 50.0, 70.0), "after a block 30 high");
+}
+
 /// The absolute boxes in columns nested two or three containers down, of automatic heights and filled in turn, are broken
 /// in the innermost one's columns, as high as the outer columns' room, the containers no higher for them, as Chromium 152
 /// lays them out (probed 2026-12-24: wptfix/probe/oof/a5.html, a6.html F; WPT css-break `out-of-flow-in-multicolumn-028`,

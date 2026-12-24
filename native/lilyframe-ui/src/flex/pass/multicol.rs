@@ -2321,14 +2321,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // nested ones holding 200 of content and absolute boxes 350 high are 100 high); once the outer columns' first
         // layout gave it (`Band`), by the room left below what is before it there (probed: wptfix/probe/oof/a1.html U,
         // after a block 10 high, columns 90 high).
+        // Laid out in such rows (`Band`) but here (`share_banded` takes no piece broken in parallel, nor a box's own
+        // height), in its first row's room all the same, its content past it in columns beside it, where those rows
+        // go when it starts at an outer column's top (Chromium 152 goes on in rows, probed: wptfix/probe/oof/a7.html A,
+        // C: a block 400 high in nested columns of outer ones 100 high; WPT css-break `out-of-flow-in-multicolumn-053`).
+        let unbanded = banded.filter(|_| self.columns_depth > 1).map(|at| self.ws.bands[at].room);
         let nested_room = if self.columns_depth > 1 && !absolutes.is_empty() {
-            banded.map(|at| self.ws.bands[at].room).or_else(|| self.outer_column_room(node))
+            unbanded.or_else(|| self.outer_column_room(node))
         } else {
-            None
+            unbanded
         };
         let bounded = |limit: Option<f64>, flows: &[AbsoluteFlow]| match (limit, nested_room) {
-            (Some(limit), Some(room)) if !flows.is_empty() => Some(limit.min(room)),
-            (None, room) if !flows.is_empty() => room,
+            (Some(limit), Some(room)) if unbanded.is_some() || !flows.is_empty() => Some(limit.min(room)),
+            (None, room) if unbanded.is_some() || !flows.is_empty() => room,
             (limit, _) => limit,
         };
         let mut start = 0usize;
