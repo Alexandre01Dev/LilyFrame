@@ -312,6 +312,77 @@ fn a_caret_scrolled_out_of_its_box_is_cut() {
     assert!(caret.is_none_or(|c| c.clip >= 0 && list.clips[c.clip as usize].bottom() <= c.rect.y), "{caret:?}");
 }
 
+/// The character of a text control nearest a point, for the page's own press in it: by its rank, on the line the point is
+/// on, the text scrolled as it is; its text is never given.
+#[test]
+fn a_point_is_at_a_character_of_a_field() {
+    let mut o = Open::new(
+        "field",
+        "<style>input, textarea { display: block; width: 100px; height: 20px; margin: 0; padding: 0; border: 0; font: inherit } textarea { height: 60px }</style>\
+         <input id=i value='abcdef'><textarea id=t>one two three four</textarea><input id=p type=password value='secret'>\
+         <input id=h placeholder=hint><input id=l value='abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz'>\
+         <textarea id=b>ab&#10;cd</textarea><p id=none>text</p>",
+    );
+    let at = |o: &mut Open, id: &str, x: f64, y: f64| {
+        let id = o.id(id);
+        o.ask("edit.field", format!("[{x},{y},{id}]"))
+    };
+    let rank = |v: Option<String>| v.unwrap().parse::<usize>().unwrap();
+    let mut before = 0;
+    for x in 0..12 {
+        let now = rank(at(&mut o, "i", 10.0 + 10.0 * x as f64, 15.0));
+        assert!(now >= before && now <= 6, "{now} after {before} at {x}");
+        before = now;
+    }
+    assert_eq!(before, 6, "past its end");
+    // (Above its text is its start and below it its end on macOS; elsewhere, its nearest line.)
+    let mac = cfg!(target_os = "macos");
+    assert_eq!(rank(at(&mut o, "i", -50.0, 500.0)), if mac { 6 } else { 0 }, "below it");
+    assert_eq!(rank(at(&mut o, "i", 500.0, 0.0)), if mac { 0 } else { 6 }, "above it");
+    let (first, second) = (rank(at(&mut o, "t", 10.0, 35.0)), rank(at(&mut o, "t", 10.0, 55.0)));
+    assert!(first == 0 && second > 4 && second <= 14, "the second line starts at {second}");
+    assert_eq!(rank(at(&mut o, "p", 500.0, 98.0)), 6, "bullets are counted, the text is not told");
+    assert_eq!(rank(at(&mut o, "h", 500.0, 118.0)), 0, "a placeholder is no text");
+    assert!(rank(at(&mut o, "l", 60.0, 138.0)) < 20);
+    assert_eq!(rank(at(&mut o, "b", 500.0, 158.0)), 2, "past the end of a line is before its break");
+    assert_eq!(rank(at(&mut o, "b", 10.0, 178.0)), 3);
+    assert_eq!(rank(at(&mut o, "b", 10.0, 200.0)), if mac { 5 } else { 3 }, "below its last line");
+    assert_eq!(at(&mut o, "none", 10.0, 10.0), None);
+    for odd in ["", "[]", "[1]", "[1,2]", "[1,2,99999999999]", "[1,2,-4]", "[1e39,-1e39,3]", "{}", "[\"a\",1,2]"] {
+        let _ = o.ask("edit.field", odd.into());
+    }
+}
+
+/// What a script selects is in the DOM's units: past an emoji the field's caret was one character too far for each.
+#[test]
+fn a_fields_selection_is_counted_in_the_doms_units() {
+    let mut o = Open::new("units", "<input id=i value='a\u{1F600}b\u{1F600}c'>");
+    let id = o.id("i");
+    let n = *o.view.fields.keys().next().expect("a field");
+    for (start, end, ranks) in [(0, 0, (0, 0)), (1, 3, (1, 2)), (4, 4, (3, 3)), (6, 7, (4, 5)), (7, 1, (5, 1)), (2, 99, (1, 5))] {
+        o.record(format!("{{\"o\":\"sel\",\"i\":{id},\"s\":{start},\"e\":{end}}}"));
+        let f = &o.view.fields[&n];
+        assert_eq!((f.anchor, f.caret), ranks, "{start},{end}");
+    }
+}
+
+/// A press in a text control the scripts placed the caret in is theirs: the view's own went nowhere the page knew of.
+#[test]
+fn a_press_the_scripts_placed_in_a_field_is_not_the_views() {
+    let mut o = Open::new("pressed", "<input id=i value='abcdef' style='display:block;width:200px;margin:0;padding:0;border:0;font:inherit'>");
+    let id = o.id("i");
+    let n = *o.view.fields.keys().next().expect("a field");
+    o.record(format!("{{\"o\":\"sel\",\"i\":{id},\"s\":2,\"e\":2}}"));
+    for (answer, caret) in [("editing", 2), ("", 6)] {
+        o.page.borrow_mut().answer = answer.into();
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            script_input(&mut o.world, &mut o.scripts, &mut o.view, Input::Button(kind, (150.0, 15.0), 0, 0));
+            o.view.pointer(&mut FakeHost, Pointer { kind, x: 150.0, y: 15.0, button: 0, notches: 0.0, shift: false });
+        }
+        assert_eq!(o.view.fields[&n].caret, caret, "answered {answer:?}");
+    }
+}
+
 #[test]
 fn what_the_user_selects_is_told_to_the_scripts() {
     let mut o = Open::new("user", "<p id=t>some words here</p><div id=e contenteditable>edited</div>");

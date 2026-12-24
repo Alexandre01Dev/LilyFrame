@@ -78,9 +78,23 @@ const PAGE: &str = "
     </section>
     <div style='height: 1500px; background: #0000ff'>End</div>";
 
+/// A sticky box in another: it moves with it, and by itself.
+const NESTED: &str = "
+    <div style='height: 260px; background: #445566'>Top</div>
+    <section style='height: 700px; background: #778899'>
+      <main style='display: contents'><div style='position: sticky; top: 10px; height: 200px; background: #aabbcc'>
+        <h2 style='position: sticky; top: 60px; height: 20px; margin: 0; background: #ddeeff'>Kept</h2></div></main>
+    </section>
+    <div style='height: 1500px; background: #445566'>End</div>";
+
 #[test]
 fn a_picture_moved_is_the_page_drawn_there() {
-    let (mut o, _folder) = opened("moved", PAGE);
+    moved_as_drawn("moved", PAGE);
+    moved_as_drawn("nested", NESTED);
+}
+
+fn moved_as_drawn(tag: &str, page: &str) {
+    let (mut o, _folder) = opened(tag, page);
     let v = &mut o.view;
     frame(v);
     v.set_scroll_y(500.0);
@@ -117,7 +131,7 @@ fn a_cell_and_a_row_stick_within_their_table() {
         let kept = v.sticky_boxes[0];
         let table = v.page.nodes.iter().position(|n| n.style.display() == crate::style::DISPLAY_TABLE).unwrap();
         let top = v.doc.box_of(table).unwrap().y as f32;
-        assert_eq!((kept.y - top, kept.container_top - top, kept.container_bottom - top), (200.0, 0.0, 400.0), "{row}{cell}");
+        assert_eq!((kept.y - top, kept.before, kept.after), (200.0, 200.0, 100.0), "{row}{cell}");
     }
 }
 

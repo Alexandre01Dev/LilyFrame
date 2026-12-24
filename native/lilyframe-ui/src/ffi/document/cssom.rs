@@ -339,3 +339,52 @@ pub unsafe extern "C" fn lf_ui_document_inline_containing_block(
     unsafe { out.cast::<[f64; 4]>().write(block) };
     OK
 }
+
+/// What a sticky box may move by as the window scrolls, for a host that scrolls it itself: `out` is, across then down,
+/// where the flow puts its border box (2), how far its margin box is from its containing block's edge before it (2) and
+/// after it (2), then its left, top, right and bottom insets in pixels, a percentage taken of the root's box, NaN for
+/// `auto` (4); in `lf_ui_document_read_boxes`' coordinates at a scroll of 0. Additive to document ABI 52.
+///
+/// `LF_UI_INVALID_REFERENCE` for a node that is no sticky box or has no box; the other errors are
+/// `lf_ui_document_inline_containing_block`'s: `out` is written for `LF_UI_OK` alone.
+///
+/// # Safety
+/// `document` is a live handle from `lf_ui_document_create`, `out` ten writable doubles apart from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_sticky_room(
+    document: *mut UiDocumentHandle,
+    node: RawNodeId,
+    out: *mut f64,
+) -> u32 {
+    let (Some(document_range), Some(range)) = (checked_range(document, 1), checked_range(out.cast_const(), 10)) else {
+        return INVALID_ARGUMENT;
+    };
+    if overlaps(&document_range, &range) {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    if handle.poisoned {
+        return DOCUMENT_POISONED;
+    }
+    let document = &handle.document;
+    let id = NodeId::from_parts(node.document, node.slot, node.generation);
+    if id.document() != document.epoch() {
+        return WRONG_DOCUMENT;
+    }
+    if !document.is_live(id) {
+        return STALE_ID;
+    }
+    if document.owes_layout() {
+        return STALE_REVISION;
+    }
+    let Some(room) = document.sticky_room(id) else {
+        return INVALID_REFERENCE;
+    };
+    let ([x, y], [left, top], [right, bottom], [a, b, c, d]) = (room.origin, room.before, room.after, room.inset);
+    // SAFETY: shape-checked writable range, disjoint from the document.
+    unsafe { out.cast::<[f64; 10]>().write([x, y, left, top, right, bottom, a, b, c, d]) };
+    OK
+}

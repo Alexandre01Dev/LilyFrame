@@ -1222,20 +1222,23 @@ pub fn with_metrics(file: &str, metrics: crate::cascade::FaceMetrics) -> Option<
     }
     let sfnt = std::fs::read(file).ok()?;
     let part = |p: Option<f64>| p.map_or("n".to_string(), |p| format!("{:.0}", p * 1e4));
-    let suffix = format!("fitted-{:.0}-{}-{}-{}", metrics.size * 1e4, part(metrics.ascent), part(metrics.descent), part(metrics.gap));
+    let suffix = format!("fitted2-{:.0}-{}-{}-{}", metrics.size * 1e4, part(metrics.ascent), part(metrics.descent), part(metrics.gap));
     let path = instance_path(file, crate::woff::fnv1a(&sfnt), &suffix)?;
     if cached(&path) { Some(path) } else { write_made(path, &fitted(&sfnt, metrics)?) }
 }
 
 /// `with_metrics`' font. An override is a part of the font size, which `size-adjust` scales too (Blink,
 /// `SimpleFontData::PlatformInit`: the size is adjusted first): in the file's units, which are then another part of the em.
+/// The head says that em in whole units, which is up to a 2000th too large or too small, and a table of our own to a
+/// fraction, which texts are measured with (`lilyframe_truetype::EM`).
 fn fitted(sfnt: &[u8], metrics: crate::cascade::FaceMetrics) -> Option<Vec<u8>> {
     let all = tables(sfnt)?;
     let mut head = table(&all, b"head")?.to_vec();
     let mut hhea = table(&all, b"hhea")?.to_vec();
     let mut os2 = table(&all, b"OS/2").map(<[u8]>::to_vec);
-    let units = f64::from(u16_at(&head, 18)?);
-    let scaled = (units / metrics.size).round();
+    let units = lilyframe_truetype::exact_em(table(&all, lilyframe_truetype::EM), u16_at(&head, 18)? as u16);
+    let exact = units / metrics.size;
+    let scaled = exact.round();
     if !(16.0..=16384.0).contains(&scaled) {
         return None;
     }
@@ -1268,7 +1271,9 @@ fn fitted(sfnt: &[u8], metrics: crate::cascade::FaceMetrics) -> Option<Vec<u8>> 
             os2[76..78].copy_from_slice(&(lines[1].unsigned_abs()).to_be_bytes());
         }
     }
-    let made = all.iter().filter(|(tag, _)| !matches!(tag, b"hdmx" | b"VDMX" | b"LTSH")).map(|(tag, data)| {
+    let em = ((exact * 65536.0).round() as u32).to_be_bytes();
+    let kept = all.iter().filter(|(tag, _)| !matches!(tag, b"hdmx" | b"VDMX" | b"LTSH") && tag != lilyframe_truetype::EM);
+    let made = kept.map(|(tag, data)| {
         let data = match tag {
             b"head" => std::borrow::Cow::Borrowed(&head[..]),
             b"hhea" => std::borrow::Cow::Borrowed(&hhea[..]),
@@ -1277,6 +1282,7 @@ fn fitted(sfnt: &[u8], metrics: crate::cascade::FaceMetrics) -> Option<Vec<u8>> 
         };
         (*tag, data)
     });
+    let made = made.chain([(*lilyframe_truetype::EM, std::borrow::Cow::Borrowed(&em[..]))]);
     let mut out = write_sfnt(made.collect())?;
     // (A font of CFF outlines keeps its kind.)
     out[..4].copy_from_slice(sfnt.get(..4)?);
@@ -1941,7 +1947,7 @@ pub fn adjusted_face(face: &str, basis: SizeBasis, part: f64) -> Option<String> 
         let sfnt = one_face(&file)?;
         let (ascent, descent, gap) = crate::fallback::stand_in_lines(face).map_or((None, None, None), |l| (Some(l.0), Some(l.1), Some(l.2)));
         let metrics = crate::cascade::FaceMetrics { size, ascent, descent, gap };
-        let path = instance_path(&file, crate::woff::fnv1a(&sfnt), &format!("size-{:.0}{}", size * 1e5, if ascent.is_some() { "-stand-in" } else { "" }))?;
+        let path = instance_path(&file, crate::woff::fnv1a(&sfnt), &format!("size2-{:.0}{}", size * 1e5, if ascent.is_some() { "-stand-in" } else { "" }))?;
         if cached(&path) {
             return Some(path);
         }

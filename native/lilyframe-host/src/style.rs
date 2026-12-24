@@ -481,6 +481,10 @@ impl Style {
     pub fn vertical_align(&self) -> u32 {
         self.u32_at(588)
     }
+    /// How its lines are aligned, its `text-align-last` and the rest left out.
+    pub fn text_align(&self) -> lilyframe_compiler::ui::UiTextAlign {
+        lilyframe_compiler::ui::UiTextAlign(self.u32_at(core::mem::offset_of!(lilyframe_compiler::ui::UiStyle, text_align)) & 0xff)
+    }
     /// Its writing mode (`LF_UI_WRITING_MODE_*`, 0 where its lines are horizontal).
     pub fn writing_mode(&self) -> u32 {
         self.u32_at(core::mem::offset_of!(lilyframe_compiler::ui::UiStyle, writing_mode))

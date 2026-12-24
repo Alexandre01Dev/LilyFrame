@@ -209,6 +209,56 @@ fn a_line_break_takes_its_parents_line() {
     }
 }
 
+/// An empty button that is on no line has no baseline of its own (Edge 159, probed on 225 cases): it is a plain block
+/// until it is given a text, whose block centres it.
+#[test]
+fn a_button_on_no_line_is_centred_once_it_has_a_text() {
+    let content = |body: &str| {
+        let page = page_of(body);
+        let node = page.element_nodes().unwrap().of(id(&page.dom, "e"));
+        page.tree[node].children.iter().any(|&n| page.tree[n].name.as_deref() == Some("#button-content"))
+    };
+    for around in ["display: flex", "display: inline-grid"] {
+        let empty = format!("<div style='{around}'><button id=e> </button></div>");
+        let full = format!("<div style='{around}'><button id=e>a</button></div>");
+        assert_eq!((content(&empty), content(&full)), (false, true), "{around}");
+        same(&empty, |dom| {
+            let e = id(dom, "e");
+            let letter = dom.create(Element { tag: "#text".into(), text: Some("a".into()), ..Default::default() });
+            dom.add(e, letter);
+            parents(&[e])
+        });
+        same(&full, |dom| {
+            let e = id(dom, "e");
+            let letter = dom[e].children[0];
+            dom.detach(letter);
+            parents(&[e])
+        });
+    }
+    // On a line it keeps its content box's bottom as its baseline.
+    assert!(content("<div>a<button id=e></button></div>"));
+}
+
+#[test]
+fn a_lone_text_of_a_flex_container_follows_its_indent() {
+    let sheet = "<style>.in { text-indent: 10px } .t { display: flex } #h:hover { text-indent: 10px }</style>";
+    for body in ["<div id=e><div class=t>a<i>b</i></div></div>", "<div id=e class=t>a<i>b</i></div>"] {
+        same(&format!("{sheet}{body}"), |dom| attributes(&[set(dom, "e", "style", Some("text-indent: 10px"))]));
+        let set_already = body.replace("id=e", "id=e style='text-indent: 10px'");
+        same(&format!("{sheet}{set_already}"), |dom| attributes(&[set(dom, "e", "style", None)]));
+    }
+    let mut page = page_of(&format!("{sheet}<div id=h class=t>a<i>b</i></div>"));
+    page.set_restructures(true);
+    let host = id(&page.dom, "h");
+    let before = records(&page);
+    let node = page.element_nodes().unwrap().of(host);
+    page.apply_states(Some(node), None, None, false);
+    let hovered = &page.tree[page.element_nodes().unwrap().of(host)];
+    assert_eq!(page.tree[hovered.children[0]].name.as_deref(), Some("#text-item"));
+    page.apply_states(None, None, None, false);
+    assert_eq!(records(&page), before);
+}
+
 fn parents(list: &[ElementId]) -> DomChanges {
     DomChanges { parents: list.iter().copied().collect(), ..Default::default() }
 }

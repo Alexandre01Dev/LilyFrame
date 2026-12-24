@@ -108,6 +108,8 @@ struct HostState {
     /// 'canvas' (in base64), which a host that refuses the first is given (`refuse_canvas_bytes`, as an older one).
     canvases: Vec<ShownCanvas>,
     refuse_canvas_bytes: bool,
+    /// The canvases it was told left the page ('canvas.gone').
+    canvases_gone: Vec<String>,
     /// An envelope (and its script's source) the host tries to give the world inside each of its calls, as a host
     /// answering script.load with a marker does; and what each try gave: (the realm that asked, lfjs_load_bytecode's
     /// status, lfjs_give_cached_script's).
@@ -270,11 +272,14 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             }
             false
         } => None,
+        // (One the host keeps where it is.)
         "navigate" => {
             state.navigated.push(arg.to_string());
-            None
+            Some(if arg.contains("kept.html") { "1" } else { "goes" }.to_string())
         }
         "fs.available" => Some("1".to_string()),
+        // (A text control's characters, each 10 px wide.)
+        "edit.field" => crate::json::Json::parse(arg).ok().and_then(|a| a.array().first()?.num()).map(|x| ((x / 10.0).round() as i64).to_string()),
         // (Taken, as lilyframe-host takes them: frames.rs carries them to the other world; dropped, as it drops one
         // whose target origin is not the other window's.)
         "frame.post" | "frame.up" if arg.contains("\nhttps://refused.example\n") => Some("0".to_string()),
@@ -432,6 +437,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             }
             state.console.push(arg.to_string());
             None
+        }
+        "canvas.gone" => {
+            state.canvases_gone.push(arg.to_string());
+            Some("1".to_string())
         }
         "canvas" => {
             state.canvases.push(shown_canvas("canvas", arg.as_bytes()));
@@ -4047,6 +4056,77 @@ fn a_navigation_outside_the_app_waits_for_the_users_gesture_or_open_external() {
     assert_eq!((w.host.navigated.len(), w.host.opened.len()), (1, 1));
 }
 
+/// `window.location = address`, the way most scripts send their page elsewhere, goes there as `location.href` does; a
+/// script cannot put something else in its place. (It was written over as any global: the page stayed, without its
+/// `location`.)
+#[test]
+fn a_window_goes_where_its_location_is_written() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let ways = ["window.location = 'A'", "location = 'A'", "self.location = 'A'", "document.location = 'A'", "var location = 'A'", "location.href = 'A'"];
+    for (n, way) in ways.iter().enumerate() {
+        w.eval(&way.replace("'A'", &format!("'a{n}.html'")));
+        assert_eq!(w.host.navigated.len(), n + 1, "{way}");
+        assert!(w.host.navigated[n].contains(&format!("a{n}.html")), "{way}: {:?}", w.host.navigated[n]);
+        assert_eq!(w.eval("Object.prototype.toString.call(window.location) + (location === document.location)"), "[object Location]true", "{way}");
+    }
+    w.eval("window.location = '#part'");
+    assert_eq!(w.eval("location.hash"), "#part");
+    assert_eq!(w.eval("(() => { try { Object.defineProperty(window, 'location', { value: 1 }); } catch (e) { return e.name } })()"), "TypeError");
+    assert_eq!(w.eval("String(Reflect.deleteProperty(window, 'location'))"), "false");
+    let before = w.host.navigated.len();
+    // What is no text is no address.
+    for way in ["window.location = Symbol()", "location.href = Symbol()", "location.assign(Symbol())", "location.replace(Symbol())", "location.hash = Symbol()"] {
+        assert_eq!(w.eval(&format!("(() => {{ try {{ {way}; }} catch (e) {{ return e.name }} }})()")), "TypeError", "{way}");
+    }
+    for way in ["window.location = 'http://['", "location.assign('http://[')", "location.replace('http://[')", "document.location = 'http://['"] {
+        assert_eq!(w.eval(&format!("(() => {{ try {{ {way}; }} catch (e) {{ return e.name }} }})()")), "SyntaxError", "{way}");
+    }
+    // A script runs in this page, in a task of its own, and sends it nowhere.
+    w.eval("globalThis.ran = ''; window.location = 'javascript:ran%20+=%20document.title%20+%20\"!\"'; ran += 'first '");
+    w.call("__lily_pump", "1000");
+    assert_eq!(w.eval("ran.startsWith('first ') && ran.endsWith('!')"), "true");
+    assert_eq!(w.host.navigated.len(), before);
+    // To the web, on the user's gesture only, as the others.
+    w.eval("window.location = 'https://attacker.example/c?d=1'");
+    assert_eq!(w.host.navigated.len(), before);
+}
+
+/// A page that sends itself elsewhere as it is read is read no further: the scripts after that one do not run, it is
+/// `complete` there and then, and neither DOMContentLoaded nor `load` comes; its timers go on (Chromium 152,
+/// test/fixtures/window-location). An address of its own, a fragment's, stops nothing.
+#[test]
+fn a_page_on_its_way_elsewhere_is_read_no_further() {
+    let page = |first: &str| {
+        let script = |i: u32, code: &str| format!(r#"{{"i":{i},"t":"script","a":{{}},"r":{}}}"#, crate::json::quote(code));
+        let watch = "globalThis.log = []; for (const e of ['readystatechange', 'DOMContentLoaded']) document.addEventListener(e, () => log.push(e + ' ' + document.readyState)); \
+            addEventListener('load', () => log.push('load')); setTimeout(() => log.push('a timer'), 5);";
+        let text = format!(
+            r##"{{"href":"file:///site/m.html","document":{{"i":0,"t":"#document","c":[{{"i":1,"t":"html","a":{{}},"c":[{{"i":2,"t":"body","a":{{}},"c":[{},{},{{"i":5,"t":"p","a":{{"id":"after"}},"c":[]}}]}}]}}]}}}}"##,
+            script(3, &format!("{watch} {first}; log.push('its rest')")),
+            script(4, "log.push('the next script')"),
+        );
+        let w = World::new();
+        w.call("__lily_load", &text);
+        w.call("__lily_run", "");
+        w.call("__lily_pump", "100");
+        w
+    };
+    const WHOLE: &str = "its rest,the next script,readystatechange interactive,DOMContentLoaded interactive,readystatechange complete,load,a timer";
+    for way in ["window.location = 'a.html'", "location.assign('a.html')", "location.reload()"] {
+        let w = page(way);
+        assert_eq!(w.eval("log.join()"), "readystatechange complete,its rest,a timer", "{way}");
+        assert_eq!(w.host.asked.iter().filter(|(op, _)| op == "navigate").count(), 1, "{way}");
+        // (Its elements are there, as the host draws them.)
+        assert_eq!(w.eval("String(document.getElementById('after') !== null) + document.readyState"), "truecomplete");
+    }
+    // (Nor one that stays: the same page's part, what the host keeps it from.)
+    for way in ["window.location = '#part'", "window.location = 'https://example.test/'", "window.location = 'javascript:0'", "window.location = 'kept.html'", "location.assign('kept.html')"] {
+        assert_eq!(page(way).eval("log.join()"), WHOLE, "{way}");
+    }
+}
+
 /// The Web Crypto audit's four abuses of `__lily_load` by a page (2026-11-25), each refused: the host's entries are not
 /// the page's to call (09-host.js, lilyjs.c's __lily_entries), so a page cannot rewrite its origin, set cookies through
 /// the load, turn frameScripts on (an iframe's realm caught before it loads), nor replace its document and empty the
@@ -6273,6 +6353,10 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
 mod composition;
 #[path = "tests_editing.rs"]
 mod editing;
+#[path = "tests_pressed.rs"]
+mod pressed;
+#[path = "tests_field_caret.rs"]
+mod field_caret;
 #[path = "tests_fields.rs"]
 mod fields;
 #[path = "tests_slider.rs"]

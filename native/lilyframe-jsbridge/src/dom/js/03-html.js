@@ -960,18 +960,17 @@
       focused = id;
       focusShadowed = shadowRoots.has(N.root(id));
       N.setState(id, STATE_FOCUS, true);
-      // (Where a press puts the caret, the window's field alone knows yet: at the end for the page.)
-      if (by === 'press' && isTextField(id)) selectionOf(id, true);
       const edited = isEdited(id), ring = by !== 'press' && (!focusRing.pressed || focusRing.keyed);
       if (edited || ring) N.setState(id, STATE_FOCUS_VISIBLE, true);
       const h = N.hostId(id);
       // (A field always shows it: for the host, `visible` is one that Tab reached, whose text it selects.)
       if (!numberIsNaN(h)) hostCall('focus', (edited ? by === 'tab' : ring) ? `${h} visible` : String(h));
-      // (Tab selects what an input holds; the caret of a text area, or of what a script focuses, is where it was.)
-      if (by !== 'press' && isTextField(id)) {
-        if (by === 'tab' && isHtml(id, 'input')) control(id).selection = [0, inputValue(id).length, 'none'];
-        const [start, end] = selectionOf(id);
-        hostSelection(id, start, end);
+      // (Tab selects what an input holds; the caret of a text area, or of what a script or a press focuses, is where it was.)
+      if (isTextField(id)) {
+        if (by === 'tab' && isHtml(id, 'input')) selectInField(id, 0, inputValue(id).length, 'none', SELECT);
+        else showSelection(id);
+        // (Told each time, moved or not.)
+        tellSelection(id, MOVED);
       }
       fireFocus(id, 'focus', old);
       fireFocus(id, 'focusin', old);
@@ -1156,7 +1155,7 @@
       const old = inputValue(id);
       c.value = sanitize(type, v, id);
       c.dirty = true;
-      if (old !== c.value) c.selection = [c.value.length, c.value.length, 'none'];
+      if (old !== c.value) caretToEnd(id, c.value.length);
       if (!fromUser) hostProperty(id, 'value', c.value);
     } else if (mode === 'default' || mode === 'default/on') setA(id, 'value', v);
     else if (v === '') control(id).files = [];
@@ -1267,7 +1266,9 @@
   cloningSteps = (from, to) => {
     const c = controls.get(from);
     if (c) {
-      controls.set(to, { ...c });
+      const { selection, ...copied } = c;
+      void selection;
+      controls.set(to, copied);
       if (c.checkedDirty || c.selectedDirty) {
         N.setState(to, STATE_CHECKED_DIRTY, true);
         N.setState(to, STATE_CHECKED, !!(c.checked ?? c.selected));
@@ -2798,18 +2799,24 @@
       valueAsDate: { get() { const n = this.valueAsNumber; return ['date', 'month', 'week', 'time'].includes(this.type) && !Number.isNaN(n) ? new Date(n) : null; }, set(d) { this.value = d ? d.toISOString().slice(0, 10) : ''; }, configurable: true },
       files: { get() { return inputType(this[ID]) === 'file' ? control(this[ID]).files || [] : null; }, set(v) { if (inputType(this[ID]) === 'file') control(this[ID]).files = v; }, configurable: true },
       list: { get() { const l = getA(this[ID], 'list'); if (!l) return null; const e = N.elements(N.root(this[ID]), 3, l)[0]; return e && isHtml(e, 'datalist') ? wrap(e) : null; }, configurable: true },
-      selectionStart: { get() { return selectionOf(this[ID])[0]; }, set(v) { const s = selectionOf(this[ID]); this.setSelectionRange(v, Math.max(v, s[1])); }, configurable: true },
-      selectionEnd: { get() { return selectionOf(this[ID])[1]; }, set(v) { const s = selectionOf(this[ID]); this.setSelectionRange(s[0], v); }, configurable: true },
-      selectionDirection: { get() { return selectionOf(this[ID])[2]; }, set(v) { const s = selectionOf(this[ID]); this.setSelectionRange(s[0], s[1], v); }, configurable: true },
+      ...Object.fromEntries(['selectionStart', 'selectionEnd', 'selectionDirection'].map((name, i) => [name, {
+        // (None in an address or a number, though the user selects in one.)
+        get() { return SELECTABLE_INPUTS.has(inputType(this[ID])) ? selectionOf(this[ID])[i] : null; },
+        set(v) {
+          if (!SELECTABLE_INPUTS.has(inputType(this[ID]))) throw noSelection(this[ID], `Failed to set the '${name}' property on`);
+          const s = [...selectionOf(this[ID])];
+          s[i] = v;
+          if (i === 0) s[1] = Math.max(v, s[1]);
+          selectByScript(this[ID], ...s);
+        },
+        configurable: true,
+      }])),
     });
     Object.assign(c.prototype, {
-      select() { const v = inputValue(this[ID]); control(this[ID]).selection = [0, v.length, 'none']; hostSelection(this[ID], 0, v.length); fireSimple(this[ID], 'select', { bubbles: true }); },
+      select() { if (isTextField(this[ID])) selectInField(this[ID], 0, inputValue(this[ID]).length, 'none', SELECT); },
       setSelectionRange(start, end, direction = 'none') {
-        const len = inputValue(this[ID]).length;
-        start = Math.min(Number(start) >>> 0, len);
-        end = Math.min(Number(end) >>> 0, len);
-        control(this[ID]).selection = [Math.min(start, end), end, ['forward', 'backward'].includes(direction) ? direction : 'none'];
-        hostSelection(this[ID], Math.min(start, end), end);
+        if (!SELECTABLE_INPUTS.has(inputType(this[ID]))) throw noSelection(this[ID], "Failed to execute 'setSelectionRange' on");
+        selectByScript(this[ID], start, end, direction);
       },
       setRangeText(text, start, end) {
         const v = inputValue(this[ID]);
@@ -2831,15 +2838,57 @@
       showPicker() {},
     });
   });
-  // The controls the user types text in.
+  // The controls the user types text in, and the inputs whose selection a script may ask or set.
   const isTextField = (id) => isElementId(id) && (isHtml(id, 'textarea') || (isHtml(id, 'input') && TEXT_INPUTS.has(inputType(id))));
-  // A text control's selection: [start, end, direction]. At its start until something moves it (`end`: at its end): only a
-  // value a script sets, or what is typed, takes the caret there.
-  function selectionOf(id, end = false) {
-    const c = control(id), length = (isHtml(id, 'textarea') ? textareaValue(id) : inputValue(id)).length;
-    if (!c.selection) c.selection = end ? [length, length, 'none'] : [0, 0, 'none'];
+  const SELECTABLE_INPUTS = new Set(['text', 'search', 'tel', 'url', 'password']);
+  const noSelection = (id, what) => fail('InvalidStateError', `${what} 'HTMLInputElement': The input element's type ('${inputType(id)}') does not support selection.`);
+  const fieldText = (id) => (isHtml(id, 'textarea') ? textareaValue(id) : inputValue(id));
+  // A text control's selection: [start, end, direction]. At its start until something moves it: only a value a script
+  // sets, or what is typed, takes the caret to its end.
+  function selectionOf(id) {
+    const c = control(id), length = fieldText(id).length;
+    if (!c.selection) c.selection = [0, 0, 'none'];
     else if (c.selection[1] > length) c.selection = [Math.min(c.selection[0], length), length, c.selection[2]];
     return c.selection;
+  }
+  // The control's own events of it, in a task, once for all that moved it meanwhile: `select` (what a script selected, or
+  // the user) and `selectionchange`, as Blink's.
+  const SELECT = 1, MOVED = 2;
+  const selectionsToTell = new Map();
+  function tellSelection(id, what) {
+    const before = selectionsToTell.get(id);
+    selectionsToTell.set(id, before | what);
+    if (before !== undefined) return;
+    const el = wrap(id);
+    queueTask(() => {
+      const all = selectionsToTell.get(id);
+      selectionsToTell.delete(id);
+      if (all & SELECT) fireEvent(el, new Event('select', { bubbles: true }));
+      if (all & MOVED) fireEvent(el, new Event('selectionchange', { bubbles: true }));
+    });
+  }
+  // Moves it, the host's field with it. `back`: the end that moves on, which the field keeps in sight, is its start.
+  function selectInField(id, start, end, direction = 'none', what = 0, back = direction === 'backward') {
+    const [s, e, d] = selectionOf(id);
+    control(id).selection = [start, end, direction];
+    showSelection(id, back);
+    if (s !== start || e !== end || d !== direction) tellSelection(id, what | MOVED);
+  }
+  function showSelection(id, back = selectionOf(id)[2] === 'backward') {
+    const [start, end] = selectionOf(id);
+    hostSelection(id, ...(back ? [end, start] : [start, end]));
+  }
+  function selectByScript(id, start, end, direction) {
+    const length = fieldText(id).length;
+    end = Math.min(Number(end) >>> 0, length);
+    start = Math.min(Number(start) >>> 0, end);
+    selectInField(id, start, end, ['forward', 'backward'].includes(direction) ? direction : 'none', SELECT);
+  }
+  // (The host's field does the same with the value it is given.)
+  function caretToEnd(id, length) {
+    const [s, e, d] = selectionOf(id);
+    control(id).selection = [length, length, 'none'];
+    if (s !== length || e !== length || d !== 'none') tellSelection(id, MOVED);
   }
   iface('HTMLButtonElement', 'button', (c) => {
     reflect(c, 'disabled:b formAction:u:formaction formNoValidate:b:formnovalidate formTarget:s:formtarget name value popoverTargetAction:s:popovertargetaction');
@@ -2981,7 +3030,7 @@
       defaultValue: { get() { return N.string(this[ID], 4); }, set(v) { this.textContent = v; }, enumerable: true, configurable: true },
       value: {
         get() { return textareaValue(this[ID]); },
-        set(v) { const s = control(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; s.selection = [s.value.length, s.value.length, 'none']; hostProperty(this[ID], 'value', s.value); },
+        set(v) { const s = control(this[ID]), old = textareaValue(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; hostProperty(this[ID], 'value', s.value); if (old !== s.value) caretToEnd(this[ID], s.value.length); },
         enumerable: true, configurable: true,
       },
       textLength: { get() { return textareaValue(this[ID]).length; }, configurable: true },
@@ -2990,14 +3039,8 @@
       selectionDirection: { get() { return selectionOf(this[ID])[2]; }, configurable: true },
     });
     Object.assign(c.prototype, {
-      select() { const n = textareaValue(this[ID]).length; control(this[ID]).selection = [0, n, 'none']; hostSelection(this[ID], 0, n); },
-      setSelectionRange(start, end, direction = 'none') {
-        const len = textareaValue(this[ID]).length;
-        start = Math.min(Number(start) >>> 0, len);
-        end = Math.min(Number(end) >>> 0, len);
-        control(this[ID]).selection = [Math.min(start, end), end, direction];
-        hostSelection(this[ID], Math.min(start, end), end);
-      },
+      select() { selectInField(this[ID], 0, textareaValue(this[ID]).length, 'none', SELECT); },
+      setSelectionRange(start, end, direction = 'none') { selectByScript(this[ID], start, end, direction); },
       setRangeText(text, start, end) {
         const v = textareaValue(this[ID]);
         const [s0, e0] = selectionOf(this[ID]);

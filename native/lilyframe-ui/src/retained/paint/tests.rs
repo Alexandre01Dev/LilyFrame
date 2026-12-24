@@ -7404,6 +7404,31 @@ fn a_quirks_mode_html_element_and_body_fill_the_viewport() {
         insert(Some(2), child),
     ]);
     assert_eq!((rects[1].3, rects[2].3), (988.0, 20.0));
+    // A flex or grid body fills too, its margins apart from its child's, and within its maximum (Edge 159, probed; WPT
+    // css-flexbox `flexbox_quirks_body`): they were as tall as their content.
+    for display in [Display::Flex, Display::Grid] {
+        let body = block(display, None, 8.0, 8.0, true);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), body), insert(Some(2), child)]);
+        assert_eq!((rects[1].3, rects[2].1, rects[2].3), (988.0, 11.0, 972.0), "{display:?}");
+        let mut bounded = body;
+        bounded.layout.max_height = Length::Points(100.0);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), bounded), insert(Some(2), child)]);
+        assert_eq!((rects[1].3, rects[2].3), (988.0, 100.0), "{display:?}");
+        // Its content overflows a row, and makes a grid taller.
+        let tall = block(Display::Block, Some(1500.0), 0.0, 0.0, false);
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), body), insert(Some(2), tall)]);
+        let height = if display == Display::Flex { 972.0 } else { 1500.0 };
+        assert_eq!((rects[2].3, rects[3].3), (height, 1500.0), "{display:?}");
+    }
+    // A column's items do not grow in the room it fills, nor does it cut its content.
+    let mut column = block(Display::Flex, None, 8.0, 8.0, true);
+    column.layout.direction = FlexDirection::Column;
+    for (content, height) in [(20.0, 972.0), (1500.0, 1500.0)] {
+        let mut item = block(Display::Block, Some(content), 0.0, 0.0, false);
+        item.layout.grow = 1.0;
+        let rects = lay_out(&[insert(None, viewport), insert(Some(0), html), insert(Some(1), column), insert(Some(2), item)]);
+        assert_eq!((rects[2].3, rects[3].3), (height, content));
+    }
     // A shorter viewport: both laid out again, not taken from the cache.
     let (mut document, _) = document();
     let ids = apply(
@@ -12567,6 +12592,166 @@ fn a_subgrid_in_a_subgrid_of_the_other_direction_keeps_its_own() {
     assert_eq!(rects[2], (90.0, 0.0, 60.0, 10.0));
     assert_eq!(rects[3], (90.0, 0.0, 30.0, 10.0));
     assert_eq!(rects[4], (120.0, 0.0, 30.0, 10.0));
+}
+
+/// The names of a `subgrid` list in a box that is no subgrid (no grid around it) name lines of the subgrids in it, and none
+/// of its own (Edge 159, probed; WPT css-grid `column-line-names-012` and `-017` of `grid-lanes/subgrid`): in four
+/// columns of 75, a subgrid on lines 2 to 5 has `a` at 75 and `b` at 150.
+#[test]
+fn a_subgrid_list_without_a_parent_grid_names_the_lines_of_the_subgrids_in_it() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line { number, named: false };
+    let place = |list: &str, name: &str, nested: bool| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let outer = grid_container(&mut text, 300.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, list)]);
+        let mut inner = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "subgrid")]);
+        inner.layout.width = Length::Auto;
+        (inner.layout.grid.column_start, inner.layout.grid.column_end) = (line(2), line(5));
+        let mut item =
+            grid_item(10.0, (GridLine::Line { number: 1, named: true }, GridLine::Auto), (line(1), GridLine::Auto));
+        item.grid = grid_text(&mut text, &[(grid_part::COLUMN_START, name)]);
+        let operations = if nested {
+            vec![insert(None, outer), insert(Some(0), inner), insert(Some(1), item)]
+        } else {
+            vec![insert(None, outer), insert(Some(0), item)]
+        };
+        let ids = apply(&mut document, &operations, &text);
+        let rect = *rects_of(&document, &ids).last().unwrap();
+        (rect.0, rect.2)
+    };
+    for list in ["subgrid [] [a] [b]", "subgrid [] repeat(1, [a] [b])"] {
+        assert_eq!(place(list, "a", true), (75.0, 75.0), "{list}");
+        assert_eq!(place(list, "b", true), (150.0, 75.0), "{list}");
+        // Its own item does not see them: as a name no line has.
+        assert_eq!(place(list, "b", false), place("subgrid", "b", false), "{list}");
+    }
+}
+
+/// A vertical subgrid that takes its rows from the columns of a horizontal grid gives them its item's lines at the length
+/// its own columns have, down the page (Edge 159, probed on 424 cases; WPT css-grid `subgrid/orthogonal-writing-mode-001`):
+/// two boxes of 10 are on one line, in a column 10 wide, not on two in one of 20.
+#[test]
+fn a_vertical_subgrids_lines_are_measured_down_its_own_columns() {
+    use crate::flex::{FlexWrap, JustifyContent, WritingMode};
+    use crate::retained::grid_part;
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[]);
+    grid.layout.justify_content = JustifyContent::FlexStart;
+    let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_ROWS, "subgrid")]);
+    subgrid.layout.width = Length::Auto;
+    subgrid.layout.align_self = Align::Auto;
+    subgrid.layout.writing_mode = WritingMode::VerticalRl;
+    let mut item = sized(0.0, 0.0);
+    (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+    item.layout.writing_mode = WritingMode::VerticalRl;
+    item.layout.wrap = FlexWrap::Wrap;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), subgrid),
+            insert(Some(1), item),
+            insert(Some(2), sized(10.0, 10.0)),
+            insert(Some(2), sized(10.0, 10.0)),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    let sizes: Vec<_> = rects[1..3].iter().map(|rect| (rect.2, rect.3)).collect();
+    assert_eq!(sizes, [(10.0, 20.0); 2]);
+    assert_eq!((rects[3].0, rects[3].1, rects[4].0, rects[4].1), (0.0, 0.0, 0.0, 10.0));
+}
+
+/// A column takes from an item of a preferred ratio the width its row's height gives it, `align-self: normal` as with
+/// `stretch` (Edge 159, probed on 432 cases): in a row of 50, a square makes an `auto` column 50 wide beside one of 10. It
+/// was as wide as what the grid had left, or nothing.
+#[test]
+fn a_column_is_as_wide_as_its_rows_height_makes_a_ratio_item() {
+    use crate::retained::grid_part;
+    let widths = |columns: &str, align: Align, width: f64| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let parts = [(grid_part::TEMPLATE_COLUMNS, columns), (grid_part::TEMPLATE_ROWS, "50px")];
+        let grid = grid_container(&mut text, width, (0.0, 0.0), &parts);
+        let mut item = sized(0.0, 0.0);
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.display = Display::Block;
+        item.layout.aspect_ratio = Some(1.0);
+        item.layout.align_self = align;
+        let mut other = item;
+        other.layout.aspect_ratio = None;
+        let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item), insert(Some(0), other)], &text);
+        rects_of(&document, &ids)[2].0
+    };
+    for columns in ["auto 10px", "1fr 10px", "min-content 10px"] {
+        for align in [Align::Normal, Align::Stretch] {
+            assert_eq!(widths(columns, align, 36.0), 50.0, "{columns} {align:?}");
+        }
+    }
+    assert_eq!(widths("min-content 10px", Align::FlexStart, 36.0), 0.0);
+}
+
+/// A `stretch` minimum or maximum counts an automatic repeat as the size it is of: its containing block's, less the grid's
+/// margins (Edge 159, probed on 96 cases; WPT css-grid `grid-container-auto-fill-max-width-stretch-orthogonal-002`): a float
+/// 200 at most repeats 30 px columns six times, five with margins of 15, not once.
+#[test]
+fn a_stretch_limit_counts_an_automatic_repeat() {
+    use crate::flex::Float;
+    use crate::retained::grid_part;
+    let width = |minimum: Length, maximum: Length, margin: f64| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut around = sized(200.0, 100.0);
+        around.layout.display = Display::FlowRoot;
+        let parts = [(grid_part::TEMPLATE_COLUMNS, "repeat(auto-fill, 30px)")];
+        let mut grid = grid_container(&mut text, 0.0, (0.0, 0.0), &parts);
+        grid.layout.float = Float::Left;
+        (grid.layout.width, grid.layout.min_width, grid.layout.max_width) = (Length::Auto, minimum, maximum);
+        (grid.layout.margin.left, grid.layout.margin.right) = (Length::Points(margin), Length::Points(margin));
+        let ids = apply(&mut document, &[insert(None, around), insert(Some(0), grid), insert(Some(1), sized(5.0, 5.0))], &text);
+        rects_of(&document, &ids)[1].2
+    };
+    assert_eq!(width(Length::Auto, Length::Auto, 0.0), 30.0);
+    assert_eq!(width(Length::Auto, Length::Stretch, 0.0), 180.0);
+    assert_eq!(width(Length::Auto, Length::Stretch, 15.0), 150.0);
+    assert_eq!(width(Length::Stretch, Length::Auto, 0.0), 210.0);
+}
+
+/// The tracks of an axis whose list is `subgrid` in a box that is no subgrid (no grid around it) are `auto` whatever
+/// `grid-auto-rows` says, and as large as their items' minimum contributions, not their content, when nothing stretches
+/// them (Edge 159, probed on 600 cases; WPT css-grid `row-auto-placed-subgrid-standalone-columns-001`): a row around an
+/// item 10 high is 10 high, and 0 with `min-height: 0`, where one of no list is 10.
+#[test]
+fn the_tracks_of_a_lone_subgrid_list_are_their_items_minimums() {
+    use crate::retained::grid_part;
+    let row = |list: &str, auto: &str, minimum: Length, height: Option<f64>| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let mut parts = vec![(grid_part::AUTO_ROWS, auto)];
+        if !list.is_empty() {
+            parts.insert(0, (grid_part::TEMPLATE_ROWS, list));
+        }
+        let mut grid = grid_container(&mut text, 100.0, (0.0, 0.0), &parts);
+        grid.layout.height = length(height);
+        grid.layout.align_content = flex::AlignContent::Stretch;
+        let mut item = sized(0.0, 0.0);
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.display = Display::Block;
+        item.layout.min_height = minimum;
+        let ids =
+            apply(&mut document, &[insert(None, grid), insert(Some(0), item), insert(Some(1), sized(10.0, 10.0))], &text);
+        rects_of(&document, &ids)[0].3
+    };
+    for (minimum, high) in [(Length::Auto, 10.0), (Length::Points(0.0), 0.0), (Length::Points(4.0), 4.0)] {
+        assert_eq!(row("subgrid", "auto", minimum, None), high, "{minimum:?}");
+        assert_eq!(row("subgrid [a]", "30px", minimum, None), high, "{minimum:?}");
+        assert_eq!(row("subgrid", "30px", minimum, Some(50.0)), 50.0, "{minimum:?}");
+        assert_eq!(row("", "auto", minimum, None), 10.0, "{minimum:?}");
+    }
+    assert_eq!(row("", "30px", Length::Auto, None), 30.0);
 }
 
 /// A vertical-rl subgrid in both axes of a horizontal grid lies across it (CSS Grid 2 §9; Edge 158, WPT css-grid
@@ -17888,6 +18073,41 @@ fn column_fill_auto_fills_columns_in_turn_and_overflows() {
     assert_eq!(rects[2], (6.0, 6.0, 300.0, height));
 }
 
+/// An outlined box is broken between the columns as another is, a whole outline around each of its fragments (Chromium 152, by
+/// a picture). An outline stays paint only there.
+#[test]
+fn a_box_broken_between_columns_has_an_outline_around_each_fragment() {
+    use crate::flex::{Multicol, multicol_flags};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(320.0, 100.0);
+    container.layout.column_gap = Length::Points(10.0);
+    container.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let outlined = |height: f64| Style { outline: true, rgba: 0x0000_ffff, ..static_block(20.0, height) };
+    let operations = [insert(None, root), insert(Some(0), container), insert(Some(1), outlined(230.0)), insert(Some(1), outlined(30.0))];
+    let ids = apply(&mut document, &operations, "");
+    let outlines = |document: &UiDocument, index: usize| -> Vec<(f64, f64, f64, f64)> {
+        let commands = document.display_list().commands;
+        let of = commands.iter().filter_map(|command| match *command {
+            PaintCommand::Outline { node, rect } if node == ids[index] => Some((rect.x, rect.y, rect.width, rect.height)),
+            _ => None,
+        });
+        of.collect()
+    };
+    let fragments = [(0.0, 0.0, 20.0, 100.0), (110.0, 0.0, 20.0, 100.0), (220.0, 0.0, 20.0, 30.0)];
+    assert_eq!(rects_of(&document, &ids)[2], (0.0, 0.0, 240.0, 100.0));
+    assert_eq!(outlines(&document, 2), fragments);
+    assert_eq!(outlines(&document, 3), [(220.0, 30.0, 20.0, 30.0)]);
+    // Taken off and put back, layout not run.
+    let invocations = document.layout_invocations;
+    apply(&mut document, &[patch(ids[2], fields::RGBA, Style { rgba: 0x0000_ffff, ..Style::default() })], "");
+    assert!(outlines(&document, 2).is_empty());
+    apply(&mut document, &[patch(ids[2], fields::RGBA, Style { outline: true, rgba: 0x0000_ffff, ..Style::default() })], "");
+    assert_eq!(outlines(&document, 2), fragments);
+    assert_eq!(document.layout_invocations, invocations);
+}
+
 /// An empty block with a ratio is no replaced element: the columns cut it as any empty block (Edge 158, WPT
 /// css-sizing `aspect-ratio/block-aspect-ratio-054`: `aspect-ratio: 1/16; width: 25px` in four columns 25 wide and
 /// 100 high, `column-fill: auto`, is four fragments of 25 x 100, their union 100 x 100; it was kept whole, 25 x 400).
@@ -17911,7 +18131,7 @@ fn an_empty_block_with_a_ratio_breaks_across_columns() {
 /// columns that hold content, as tall as its content box: three 92 wide columns 12 apart with content in all three
 /// give two rules 2 wide centred at 98 and 202 (mirrored in `rtl`); two empty blocks 30 high with 10 below each run
 /// into the third column, cut at the columns' ends (Edge 158, probed: 26.67 high columns), two rules too; two blocks
-/// of a background (kept whole), 90 and 40 high, in two columns give one; a `none` rule none.
+/// that hide their overflow (kept whole), 90 and 40 high, in two columns give one; a `none` rule none.
 #[test]
 fn column_rules_are_painted_between_columns_with_content() {
     use crate::flex::{Direction, Multicol, column_rule};
@@ -17941,15 +18161,15 @@ fn column_rules_are_painted_between_columns_with_content() {
             ..Multicol::default()
         });
         let mut operations = vec![insert(None, root), insert(Some(0), container)];
-        // "Four": two whole blocks with an outline, 90 and 40 high, in two of the three columns (90 high).
+        // "Four": two whole blocks, 90 and 40 high, in two of the three columns (90 high).
         let (count, height) = if children == 4 { (2, 40.0) } else { (children, if children == 2 { 30.0 } else { 20.0 }) };
         for index in 0..count {
             let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
             child.layout.margin.bottom = Length::Points(10.0);
             if children == 4 {
-                // Outlined, so kept whole (step 2c splits a box with a background).
-                child.outline = true;
+                // Clipped, so kept whole (step 2c splits a box with a background).
+                child.layout.overflow = Overflow::Hidden;
                 child.layout.height = Length::Points(if index == 0 { 90.0 } else { 40.0 });
             }
             operations.push(insert(Some(1), child));
@@ -18020,8 +18240,8 @@ fn column_rules_follow_the_columns_layout_filled() {
         for &(margin, left, height) in &children {
             let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
-            // Outlined, so kept whole: the columns would cut an empty block (step 2a), one with a background too (2c).
-            child.outline = true;
+            // Clipped, so kept whole: the columns would cut an empty block (step 2a), one with a background too (2c).
+            child.layout.overflow = Overflow::Hidden;
             child.layout.margin.left = Length::Points(margin);
             if left != 0.0 {
                 child.layout.position = Position::Relative;
@@ -18181,12 +18401,11 @@ fn blocks_are_split_between_columns_as_edge_splits_them() {
     }
 }
 
-/// The columns keep whole a box with an outline (drawn once, not in each fragment; steps 2a and 2c) and lay out again
-/// when it gains or loses one: a block of three 30 high blocks, then one 30 high, in three columns is split while
-/// transparent (40 high), split with a background (drawn in each of its three fragments, step 2c), whole with an
-/// outline (90 high), split again without.
+/// An outline or a background changes nothing to how the columns split a box, nor lays them out again: a block of three 30
+/// high blocks, then one 30 high, in three columns (40 high) is split whatever it is painted with, its background drawn
+/// in each of its three fragments (step 2c; Chromium 152: `a_box_broken_between_columns_has_an_outline_around_each_fragment`).
 #[test]
-fn an_outlined_block_stays_whole_and_its_outline_lays_columns_out_again() {
+fn an_outline_leaves_the_columns_a_block_is_split_in_as_they_are() {
     use crate::flex::Multicol;
     let (mut document, _) = document();
     let mut root = sized(1000.0, 600.0);
@@ -18210,16 +18429,13 @@ fn an_outlined_block_stays_whole_and_its_outline_lays_columns_out_again() {
     assert_eq!(rects_of(&document, &ids)[1].3, 40.0);
     // The background and the outline go under one mask.
     let style = |rgba: u32, outline: bool| Style { rgba, outline, ..Style::default() };
-    for (rgba, outline, height, outer_rect) in [
-        (0x3366_99ff, false, 40.0, (0.0, 0.0, 300.0, 40.0)),
-        (0x0000_0000, true, 90.0, (0.0, 0.0, 92.0, 90.0)),
-        (0x0000_0000, false, 40.0, (0.0, 0.0, 300.0, 40.0)),
-        (0x3366_99ff, true, 90.0, (0.0, 0.0, 92.0, 90.0)),
-    ] {
+    let invocations = document.layout_invocations;
+    for (rgba, outline) in [(0x3366_99ff, false), (0x0000_0000, true), (0x0000_0000, false), (0x3366_99ff, true)] {
         apply(&mut document, &[patch(ids[2], fields::RGBA, style(rgba, outline))], "");
+        assert_eq!(document.layout_invocations, invocations, "{rgba:#x} {outline}");
         let rects = rects_of(&document, &ids);
-        assert_eq!(rects[1].3, height, "{rgba:#x} {outline}");
-        assert_eq!(rects[2], outer_rect, "{rgba:#x} {outline}");
+        assert_eq!(rects[1].3, 40.0, "{rgba:#x} {outline}");
+        assert_eq!(rects[2], (0.0, 0.0, 300.0, 40.0), "{rgba:#x} {outline}");
         let fills: Vec<(f64, f64, f64, f64)> = document
             .display_list()
             .commands
@@ -18229,11 +18445,8 @@ fn an_outlined_block_stays_whole_and_its_outline_lays_columns_out_again() {
                 _ => None,
             })
             .collect();
-        let expected: &[(f64, f64, f64, f64)] = match (rgba != 0, outline) {
-            (false, _) => &[],
-            (true, false) => &[(0.0, 0.0, 92.0, 40.0), (104.0, 0.0, 92.0, 40.0), (208.0, 0.0, 92.0, 10.0)],
-            (true, true) => &[(0.0, 0.0, 92.0, 90.0)],
-        };
+        let expected: &[(f64, f64, f64, f64)] =
+            if rgba != 0 { &[(0.0, 0.0, 92.0, 40.0), (104.0, 0.0, 92.0, 40.0), (208.0, 0.0, 92.0, 10.0)] } else { &[] };
         assert_eq!(fills, expected, "{rgba:#x} {outline}");
     }
 }
@@ -26652,6 +26865,61 @@ fn an_empty_editing_host_is_a_line_high() {
     }
 }
 
+/// The margin above an empty editing host, whose line the compiler marks (`margin_trim::LINE_IF_EMPTY` on its text), stays
+/// pending below it, as through an empty box, though it takes its line's height; so through a block with nothing else in
+/// it. One of a height of its own ends it, and one of no height is an empty box (Edge 159, probed on 172 cases).
+#[test]
+fn margins_pass_an_empty_editing_host() {
+    use crate::flex::margin_trim;
+    let line = margin_trim::LINE_IF_EMPTY;
+    // The host's height, and how far below it the next box is, after a box with a bottom margin of 16.
+    let gap = |bit: u8, height: Length, minimum: f64, wrapped: bool, margin: f64| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let block = |height: Length, top: f64, bottom: f64| {
+            let mut block = sized(100.0, 0.0);
+            block.layout.display = Display::Block;
+            block.layout.height = height;
+            block.layout.margin.top = Length::Points(top);
+            block.layout.margin.bottom = Length::Points(bottom);
+            block
+        };
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "\u{200B}"));
+        leaf.layout.margin_trim = bit;
+        let mut host = block(height, 0.0, 0.0);
+        host.layout.min_height = Length::Points(minimum);
+        let mut operations =
+            vec![insert(None, formatting_context()), insert(Some(0), block(Length::Points(10.0), 0.0, 16.0))];
+        let mut parent = 0;
+        if wrapped {
+            operations.push(insert(Some(0), block(Length::Auto, 0.0, 0.0)));
+            parent = 2;
+        }
+        let at = operations.len();
+        operations.extend([
+            insert(Some(parent), host),
+            insert(Some(at as _), leaf),
+            insert(Some(0), block(Length::Points(10.0), margin, 0.0)),
+        ]);
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let (host, next) = (rects[at], rects[at + 2]);
+        assert_eq!(host.1, 26.0);
+        (host.3, next.1 - host.1 - host.3)
+    };
+    let auto = Length::Auto;
+    let high = gap(0, auto, 0.0, false, 0.0).0;
+    assert!(high > 0.0);
+    for wrapped in [false, true] {
+        assert_eq!(gap(0, auto, 0.0, wrapped, 0.0), (high, 0.0));
+        assert_eq!(gap(line, auto, 0.0, wrapped, 0.0), (high, 16.0));
+        assert_eq!(gap(line, auto, 0.0, wrapped, 16.0), (high, 16.0));
+        assert_eq!(gap(line, auto, high + 5.0, wrapped, 0.0), (high + 5.0, 0.0));
+        assert_eq!(gap(line, Length::Points(15.0), 0.0, wrapped, 0.0), (15.0, 0.0));
+        assert_eq!(gap(line, Length::Points(0.0), 0.0, wrapped, 16.0), (0.0, 0.0));
+    }
+}
+
 /// White space after a list item's marker (`contain::SPACED`) collapses as at the line's start, in an inline box too (WPT
 /// CSS2 `c16-descendant-001`), whether the line wraps or not; after another atomic inline of no advance it stays.
 #[test]
@@ -27418,6 +27686,56 @@ fn baselines_are_shared_through_two_subgrids() {
         let rects = rects_of(&document, &ids);
         assert_eq!((rects[2 + levels].1, rects[3 + levels].1), (20.0, 0.0), "{levels} subgrids");
     }
+}
+
+/// A subgrid's items share the baseline of the outer grid's columns, as of its rows; in a vertical subgrid of a horizontal
+/// grid, by their alignment along its own axes, with a baseline synthesized as it does (their middle), so that one alone
+/// stays where it is (Edge 159, probed; WPT css-grid `subgrid/subgrid-baseline-002`, `-004`, `-009` and `-012`).
+#[test]
+fn a_subgrids_items_share_baselines_in_both_axes() {
+    use crate::flex::{GridLine, Justify, JustifyAlign, WritingMode};
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let cell = (line(1), line(2));
+    let start = JustifyAlign { value: Justify::Start, safe: false };
+    let baseline = JustifyAlign { value: Justify::Baseline, safe: false };
+    // An outer item (its size, left margin and alignments), if any, and one of 10 x 10 in the subgrid: the outer one's and
+    // that one's places.
+    let place = |outer: Option<(f64, f64, Align, JustifyAlign)>, mode: WritingMode, (align, justify): (Align, JustifyAlign)| {
+        let mut text = String::new();
+        let item = |size: f64, margin: f64, align: Align, justify: JustifyAlign| {
+            let mut item = grid_item(size, cell, cell);
+            item.layout.width = Length::Points(size);
+            item.layout.margin.left = Length::Points(margin);
+            (item.layout.align_self, item.layout.justify_self) = (align, justify);
+            item
+        };
+        let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[]);
+        grid.layout.justify_content = flex::JustifyContent::FlexStart;
+        let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "subgrid")]);
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::FlexStart;
+        subgrid.layout.justify_self = start;
+        subgrid.layout.writing_mode = mode;
+        (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = cell;
+        (subgrid.layout.grid.row_start, subgrid.layout.grid.row_end) = cell;
+        let mut operations =
+            vec![insert(None, grid), insert(Some(0), subgrid), insert(Some(1), item(10.0, 0.0, align, justify))];
+        if let Some((size, margin, align, justify)) = outer {
+            operations.push(insert(Some(0), item(size, margin, align, justify)));
+        }
+        let (mut document, _) = document();
+        let ids = apply(&mut document, &operations, &text);
+        rects_of(&document, &ids)[2..].iter().map(|rect| (rect.0, rect.1)).collect::<Vec<_>>()
+    };
+    let (across, down) = ((Align::FlexStart, baseline), (Align::Baseline, start));
+    let indented = Some((30.0, 12.0, Align::FlexStart, baseline));
+    assert_eq!(place(indented, WritingMode::HorizontalTb, across), [(12.0, 0.0), (12.0, 0.0)]);
+    let high = Some((30.0, 0.0, Align::Baseline, start));
+    assert_eq!(place(high, WritingMode::VerticalRl, across), [(0.0, 25.0), (0.0, 0.0)]);
+    assert_eq!(place(high, WritingMode::VerticalRl, down), [(0.0, 0.0), (0.0, 0.0)]);
+    assert_eq!(place(None, WritingMode::VerticalRl, across), [(0.0, 0.0)]);
+    assert_eq!(place(None, WritingMode::VerticalRl, down), [(0.0, 0.0)]);
 }
 
 /// A patch of every field leaves none of the old style's: the flags that go with a field (`safe`, `unsafe`, a gutter, a

@@ -67,7 +67,7 @@ test('a page that listens to its last events is ended once it had them, another 
 test('a page is asked to go before the next is asked for, by its script or by its window', () => {
   const out = probe(`${PLAYED}
     const first = page('http://127.0.0.1:9/', true);
-    // (Nothing answers there: the page stays.)
+    // (Nothing answers there: the page stays where the app asked for it, and is left for an empty one where it went by itself.)
     await win.loadURL('http://127.0.0.1:9/next').catch(() => {});
     first.emit('frame', FROM_WINDOW.REQUEST, Buffer.concat([Buffer.alloc(8), Buffer.from(JSON.stringify({ t: 'navigate', url: 'http://127.0.0.1:9/link' }))]));
     await later(50);
@@ -75,7 +75,7 @@ test('a page is asked to go before the next is asked for, by its script or by it
     await win.loadURL('http://127.0.0.1:9/next').catch(() => {});
     return { first: first.did.filter((d) => d !== 'closed'), deaf: deaf.did };`);
   assert.equal(out.error, undefined, out.error);
-  assert.deepEqual(out, { first: ['beforeunload', 'beforeunload in its iframes'], deaf: [] });
+  assert.deepEqual(out, { first: ['beforeunload', 'beforeunload in its iframes', 'leave'], deaf: [] });
 });
 
 test("a window's page has its last events between its `close` and its `closed`; destroyed, it has none", () => {

@@ -842,6 +842,7 @@ impl Compilation {
         elements.push(CompiledElement { element, tag: tag.clone(), node, unsupported: own_sorted, not_drawn: paint_sorted });
         if has_field {
             let leaf = self.field_text(node, &c);
+            self.align_field_text(element, node, leaf, &c);
             self.tree.add(node, &[leaf]);
             return Err(Opened::Done(node));
         }
@@ -1314,6 +1315,8 @@ impl Compilation {
         {
             let line = self.text_leaf("\u{200B}", &Computed { selectable: false, ..c.clone() });
             self.tree[line].name = Some(shared_name("::empty-line"));
+            // (Margins pass it: the core knows it by this.)
+            self.tree[line].style.margin_trim |= UiMarginTrim::LineIfEmpty;
             children.push(line);
         }
         // Table parts out of place get the anonymous boxes CSS gives them (CSS 2.1 §17.2.1), hidden ones too: the core
@@ -1596,6 +1599,14 @@ impl Compilation {
     /// A <button>'s content in one anonymous block, centred in it from top to bottom (from its top when it is taller).
     fn button_content(&mut self, node: NodeId, c: &Computed, children: &[NodeId]) {
         let on_line = self.tree[node].style.display == UiDisplay::InlineBlock;
+        let empty = children.iter().all(|&n| self.tree[n].text.as_ref().is_some_and(|t| is_collapsible(t)));
+        // An empty one that is on no line has no baseline: a flex or a grid container takes its border box's bottom (Edge
+        // 159, probed; WPT css-grid `stretch-grid-item-button-overflow`).
+        if empty && !on_line {
+            self.tree[node].style.display = UiDisplay::FlowRoot;
+            self.tree.add(node, children);
+            return;
+        }
         let s = &mut self.tree[node].style;
         s.display = if on_line { UiDisplay::InlineFlex } else { UiDisplay::Flex };
         s.direction = UiFlexDirection::Column;
@@ -1614,7 +1625,6 @@ impl Compilation {
         // An empty button has no line box: Blink's HTMLButtonElement::AdjustStyle puts its baseline at the bottom of
         // its content box (InlineBlockBaselineEdge kContentBox). Its empty content fills that box, whose bottom is the
         // baseline the flex box synthesizes from it.
-        let empty = children.iter().all(|&n| self.tree[n].text.as_ref().is_some_and(|t| is_collapsible(t)));
         if empty {
             content.style.grow = 1.0;
         }
@@ -2154,6 +2164,57 @@ impl Compilation {
             }
         }
         hint
+    }
+
+    /// Where a one-line field's text goes when `text-align` sends it elsewhere than to its line's start: its leaf is as wide
+    /// as the field, less the room of the button Blink keeps after the text, and aligns its line itself. (It was as wide as
+    /// its text, at the start whatever the alignment.) A text wider than the field still begins at its start.
+    /// Its `text-indent` is a margin at that start: the core indents the lines of a box, not a leaf laid out alone.
+    fn align_field_text(&mut self, element: ElementId, node: NodeId, leaf: NodeId, c: &Computed) {
+        use crate::node::FieldKind;
+        let kind = self.tree[node].field.as_ref().map_or(FieldKind::TextArea, |f| f.kind);
+        if kind == FieldKind::TextArea {
+            return;
+        }
+        if let Some(indent) = text_indent_of(c).filter(|&v| v != UiLength::Auto) {
+            let margin = &mut self.tree[leaf].style.margin;
+            *if c.direction == "rtl" { &mut margin.right } else { &mut margin.left } = indent;
+        }
+        if !matches!(align_of(&c.text_align, &c.direction), UiTextAlign::Center | UiTextAlign::End) {
+            return;
+        }
+        // The inner spin button, the search field's cancel button and the 4 px before it (Blink's
+        // AdjustSearchFieldCancelButtonStyle): their room is kept drawn or not, also with `appearance: textfield`.
+        let (button, room, bare) = match kind {
+            FieldKind::Number => ("-webkit-inner-spin-button", SPIN_BUTTON_WIDTH * c.zoom as f64, 0.0),
+            FieldKind::Search => {
+                let gap = 4.0 * c.zoom as f64;
+                ("-webkit-search-cancel-button", (c.font_size * 9.0 / 13.0).clamp(5.0, 21.0).round() + gap, gap)
+            }
+            _ => ("", 0.0, 0.0),
+        };
+        let mut look = c.clone();
+        look.display = "block".into();
+        look.appearance = "auto".into();
+        if room > 0.0 && let Some(pseudo) = self.pseudo_of.get(&element).cloned() {
+            let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
+            for (name, cascaded) in pseudo.iter() {
+                if name.as_str() == button && matches!(cascaded.declaration.property.as_str(), "display" | "appearance" | "-webkit-appearance") {
+                    self.apply(&mut look, c, &cascaded.declaration, &mut sink, &mut not_drawn, false);
+                }
+            }
+        }
+        let room = if look.display == "none" { 0.0 } else if look.appearance == "none" { bare } else { room };
+        let (style, rtl) = (&mut self.tree[leaf].style, c.direction == "rtl");
+        style.grow = 1.0;
+        // (A leaf laid out alone has its line's start at its left, whatever its direction.)
+        if rtl && align_of(&c.text_align, &c.direction) == UiTextAlign::End {
+            style.text_align = UiTextAlign::Start;
+        }
+        if room > 0.0 {
+            let end = if rtl { &mut style.margin.left } else { &mut style.margin.right };
+            *end = UiLength::Points(room);
+        }
     }
 
     /// The element's values computed again with the focus on it (`:focus` and the like then match).
@@ -3541,28 +3602,32 @@ impl Compilation {
             let mut fields = field::NONE;
             // The lengths its keyframes move, in the order of their kinds (a SortedSet in the C#).
             let mut lengths: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
-            let mut frame = |this: &mut Self,
-                             offset: f64,
-                             declarations: &[crate::css_parser::Declaration],
-                             fields: &mut u32,
-                             lengths: &mut std::collections::BTreeSet<u8>|
-             -> Keyframe {
+            // What each keyframe gives.
+            let mut keys: Vec<(f64, u64)> = Vec::new();
+            let mut frame = |this: &mut Self, offset: f64, declarations: &[crate::css_parser::Declaration]| -> Keyframe {
                 let easing = keyframe_easing(declarations, timing.easing.clone(), not_drawn);
                 let declarations: Vec<&crate::css_parser::Declaration> =
                     declarations.iter().filter(|d| d.property != "animation-timing-function").collect();
-                this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, fields, lengths, &dependents, &important)
+                let (mut own, mut moved) = (field::NONE, std::collections::BTreeSet::new());
+                let made =
+                    this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, &mut own, &mut moved, &dependents, &important);
+                let key = (offset, crate::motion::given(own, moved.iter().copied()));
+                keys.insert(if offset > 0.0 { keys.len() } else { 0 }, key);
+                fields |= own;
+                lengths.extend(moved);
+                made
             };
             let mut frames: Vec<Keyframe> = Vec::new();
             for (offset, declarations) in &by_offset {
-                frames.push(frame(self, *offset, declarations, &mut fields, &mut lengths));
+                frames.push(frame(self, *offset, declarations));
             }
             // The implicit first and last keyframes: the element's own values (§4).
             if frames.is_empty() || frames[0].offset > 0.0 {
-                let first = frame(self, 0.0, &[], &mut fields, &mut lengths);
+                let first = frame(self, 0.0, &[]);
                 frames.insert(0, first);
             }
             if frames[frames.len() - 1].offset < 1.0 {
-                let last = frame(self, 1.0, &[], &mut fields, &mut lengths);
+                let last = frame(self, 1.0, &[]);
                 frames.push(last);
             }
             let discrete = self.custom_keys(element, &rules, &timing.easing);
@@ -3585,6 +3650,7 @@ impl Compilation {
                 end_delay: 0.0,
                 easing: Easing::linear(),
                 discrete,
+                gaps: crate::motion::gaps_of(&keys),
             });
         }
         result
@@ -3699,6 +3765,7 @@ impl Compilation {
                 end_delay: 0.0,
                 easing: Easing::linear(),
                 discrete: Vec::new(),
+                gaps: Vec::new(),
             });
         }
         (!out.is_empty()).then_some(out)
@@ -3975,23 +4042,31 @@ impl Compilation {
             let mut fields = field::NONE;
             let mut lengths: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
             let mut frames: Vec<crate::motion::Keyframe> = Vec::new();
+            // What each keyframe gives.
+            let mut keys: Vec<(f64, u64)> = Vec::new();
             for k in keyframes {
                 let declarations = group_declarations(k, &names);
                 if declarations.is_empty() {
                     continue;
                 }
                 let refs: Vec<&crate::css_parser::Declaration> = declarations.iter().collect();
-                let frame = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), k.offset, &refs, k.easing.clone(), &mut fields, &mut lengths, &[], &important);
+                let (mut own, mut moved) = (field::NONE, std::collections::BTreeSet::new());
+                let frame = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), k.offset, &refs, k.easing.clone(), &mut own, &mut moved, &[], &important);
+                keys.push((k.offset, crate::motion::given(own, moved.iter().copied())));
+                fields |= own;
+                lengths.extend(moved);
                 frames.push(frame);
             }
             // The neutral keyframes: the element's own values (Blink's synthetic keyframes, eased linearly).
             if frames.first().is_none_or(|f| f.offset > 0.0) {
                 let first = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 0.0, &[], Easing::linear(), &mut fields, &mut lengths, &[], &important);
                 frames.insert(0, first);
+                keys.insert(0, (0.0, 0));
             }
             if frames.last().is_none_or(|f| f.offset < 1.0) {
                 let last = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[], &important);
                 frames.push(last);
+                keys.push((1.0, 0));
             }
             if !transformable {
                 fields &= !field::TRANSFORM;
@@ -4015,6 +4090,7 @@ impl Compilation {
                 end_delay: timing.end_delay,
                 easing: timing.easing.clone(),
                 discrete: Vec::new(),
+                gaps: crate::motion::gaps_of(&keys),
             });
         }
         Ok(effect)

@@ -1,0 +1,22 @@
+{
+  "window.location, once it is read": {"asked":["page","end"],"said":["came, referrer /page"]},
+  "in a function": {"asked":["page","end"],"said":["came, referrer /page"]},
+  "a var at the top": {"asked":["page","end"],"said":["came, referrer /page"]},
+  "a var never written": {"asked":["page"],"said":["still true"]},
+  "itself, a reload": {"asked":["page","page"],"said":["again, 0 steps more"]},
+  "its address with a fragment": {"asked":["page"],"said":["now #part","hashchange #part"]},
+  "as it is read": {"asked":["page","end"],"said":["the rest of the script, complete, readystatechange complete","a timer, readystatechange complete","came, referrer /page"]},
+  "as it is read, to nothing": {"asked":["page","nothing"],"said":["a timer, complete"]},
+  "in DOMContentLoaded": {"asked":["page","end"],"said":["DOMContentLoaded, complete","came, referrer /page"]},
+  "in DOMContentLoaded, a picture on its way": {"asked":["page","nothing"],"said":["DOMContentLoaded, complete","a timer, complete"]},
+  "by a link as it is read": {"asked":["page","end"],"said":["clicked, complete","came, referrer /page"]},
+  "a reload as it is read": {"asked":["page","page"],"said":["asked, complete","the next script 1"]},
+  "as it is read, by a deferred script": {"asked":["page","end"],"said":["deferred","came, referrer /page"]},
+  "twice": {"asked":["page","never","end"],"said":["came, referrer /page"]},
+  "a script": {"asked":["page"],"said":["written","ran in page"]},
+  "a script for another site’s page": {"asked":["page","inner"],"said":["inner","SecurityError"]},
+  "from another site’s iframe": {"asked":["page","inner"],"said":["parent SecurityError","top SecurityError"]},
+  "from a sandboxed one": {"asked":["page","inner"],"said":["parent SecurityError","top SecurityError"]},
+  "from a sandboxed one of our origin": {"asked":["page","inner"],"said":["parent SecurityError","top SecurityError"]},
+  "to a script, from another site’s iframe": {"asked":["page","inner"],"said":["parent SecurityError"]}
+}

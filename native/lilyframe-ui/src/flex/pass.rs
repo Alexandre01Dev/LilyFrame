@@ -122,7 +122,7 @@ pub(crate) trait LayoutSource {
         None
     }
     /// Whether a box paints something the columns would have to paint in each of its fragments, which the display
-    /// list cannot yet (an outline, a transformation other than a translation): they keep it whole (document ABI 44, steps 2a and 2c;
+    /// list cannot yet (a transformation other than a translation): they keep it whole (document ABI 44, steps 2a and 2c;
     /// `FlexTree::set_unbreakable`). A background and a border are drawn in each fragment (`Workspace::box_fragments`).
     fn unbreakable(&self, _node: u32) -> bool {
         false
@@ -418,6 +418,9 @@ pub(crate) struct Collapse {
     /// The box's bottom margin adjoins its last in-flow child's (`bottom` holds both): a block-end `margin-trim`
     /// of an ancestor reaches the margins inside it (`Pass::trim_nested_end`).
     pub adjoins_end: bool,
+    /// The box is an empty editing host, as high as the line its caret goes on: the margins above it stay pending below it,
+    /// as through an empty box, but it takes its height (Edge 159, probed). So is a block with nothing else in it.
+    pub passes: bool,
     /// A table cell's laid out in its rows' height: where what it holds ends then, its bottom padding and border with it; 0
     /// for any other box.
     pub content: f64,
@@ -948,6 +951,13 @@ pub(crate) struct Workspace {
     /// Blink, as tall as its lines (`pending_runs`: those of the blocks being laid out, which their records complete).
     run_extents: Vec<multicol::RunExtent>,
     pending_runs: Vec<multicol::RunExtent>,
+    /// The rows of the grids laid out inside columns (`multicol::GridRows`, era-scoped, by the grid's record's children, in
+    /// their order), and where those of each of their items start and end.
+    grid_rows: Vec<multicol::GridRows>,
+    row_areas: Vec<multicol::RowArea>,
+    /// The placed cells inside columns whose content is lower than their top for their alignment, in order, each with its
+    /// record with that content at its top (`Pass::at_top`).
+    top_cells: Vec<(u32, u32)>,
     /// The blocks the columns broke between lines (`multicol::ColumnLines`, era-scoped, by their placed record's
     /// children, in their order) and where each line went: what the painter moves their lines with.
     column_lines: Vec<multicol::ColumnLines>,
@@ -1068,6 +1078,9 @@ impl Workspace {
         self.line_boxes.clear();
         self.run_extents.clear();
         self.pending_runs.clear();
+        self.grid_rows.clear();
+        self.row_areas.clear();
+        self.top_cells.clear();
         self.column_lines.clear();
         self.column_shifts.clear();
         self.column_runs.clear();
@@ -1281,6 +1294,9 @@ impl Workspace {
         fit(&mut self.line_sets);
         fit(&mut self.line_boxes);
         fit(&mut self.run_extents);
+        fit(&mut self.grid_rows);
+        fit(&mut self.row_areas);
+        fit(&mut self.top_cells);
         fit(&mut self.column_lines);
         fit(&mut self.column_shifts);
         fit(&mut self.column_runs);
@@ -2672,8 +2688,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// Whether the height of `node`, a block container, is its layout's and not a sum of its children's: it holds floats,
-    /// or blocks whose margins can meet (two list items `margin: 12px 0` are 12 apart, not 24), or its lines are trimmed or
-    /// clamped.
+    /// or blocks whose margins can meet (two list items `margin: 12px 0` are 12 apart, not 24), or a block whose ratio
+    /// takes its height from the width it is given, or its lines are trimmed or clamped.
     fn sums_wrong(&mut self, node: u32, depth: usize) -> bool {
         let style = self.style(node);
         style.text_box & text_box::BOTH != 0
@@ -2696,7 +2712,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// How many boxes with a margin above or below there are in the block formatting context that `node`, a block
-    /// container, would be the root of, at most 2: one box's meet no other's, but through itself where it is empty (2).
+    /// container, would be the root of, at most 2: one box's meet no other's, but through itself where it is empty (2). A
+    /// block as wide as it is given, with a preferred ratio, counts as 2: a sum does not know its width.
     fn margins_in(&mut self, node: u32, depth: usize) -> u8 {
         let slot = self.source_of(node) as usize;
         if self.ws.sources[slot].margins > 0 {
@@ -2711,6 +2728,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let none = |length: Length| length.is_auto() || length == Length::ZERO;
                 let own = !none(style.margin.top) || !none(style.margin.bottom);
                 let (block, avoids) = (style.display.is_block(), self.avoids_floats(index));
+                if style.aspect_ratio.is_some()
+                    && matches!(style.width, Length::Auto | Length::Stretch)
+                    && !self.source.is_replaced(self.source_of(index))
+                {
+                    count = 2;
+                    break;
+                }
                 if own {
                     count += if source.first_child(self.source_of(index)).is_none() && !self.is_measured(index) { 2 } else { 1 };
                 }
@@ -3860,14 +3884,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let own = self.style(node);
             own.min_height == Length::Stretch || own.max_height == Length::Stretch
         };
-        if limited
-            && height.is_none()
-            && room_height.is_some()
-            && style.display != Display::Table
-            && self.measuring != node
-        {
+        let limited = limited && room_height.is_some() && style.display != Display::Table;
+        // The body of a quirks-mode document (`margin_trim::FILLS`) fills its room as a flex or grid container too; a
+        // block does so as it is laid out (`fill_room`). Its content makes a grid or a column taller than that, not a
+        // row; and a column's items stay where its content's height puts them (Edge 159, probed).
+        let filled = (style.margin_trim & margin_trim::FILLS != 0
+            && matches!(style.display, Display::Flex | Display::Grid)
+            && style.height.is_auto()
+            && !self.frame.is_vertical())
+            .then_some(cb_height.or(self.filled))
+            .flatten();
+        if (limited || filled.is_some()) && height.is_none() && self.measuring != node {
             let laid = self.ws.records[record as usize].height;
-            let limited = clamp_dimension(laid, &style, false, cb_height, extra_height);
+            let column = style.display == Display::Flex && !is_row(&style);
+            let least = if column || style.display == Display::Grid { laid } else { extra_height };
+            let kept = filled.is_some() && column;
+            let filled = filled.map_or(laid, |room| {
+                least.max(room - style.margin.resolve(self.edge_basis(node, cb_width)).vertical())
+            });
+            let limited = clamp_dimension(filled, &style, false, cb_height, extra_height);
+            if kept && limited >= laid {
+                self.ws.records[record as usize].height = limited;
+                return Ok(record);
+            }
             if limited != laid {
                 if roomed == node {
                     self.room = (node, room_width, room_height);
@@ -8297,6 +8336,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut first = MarginSet::ZERO;
         let mut collapsing_first = true;
         let mut all_through = true;
+        // All that is in it is the line of an empty editing host.
+        let mut empty_line = false;
         // The children since a cleared one all collapse through: their margins stay in this box (see the loop).
         let mut after_clearance = false;
         let statics = self.ws.statics.len();
@@ -8706,6 +8747,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         first = first.join(top);
                     }
                     collapsing_first = false;
+                    // (Nothing after it: a box that follows says it again.)
+                    empty_line = all_through
+                        && end - index == 1
+                        && self.own_style(self.ws.children[child_base + index]).margin_trim & margin_trim::LINE_IF_EMPTY != 0;
                     all_through = false;
                     after_clearance = false;
                     let trimmed = match last_in_flow {
@@ -9176,10 +9221,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     after_clearance = true;
                     static_y = committed + active.resolve();
                 } else {
+                    empty_line = all_through && child_collapse.passes && !cleared;
                     all_through = false;
                     after_clearance = false;
                     committed += laid_out.height + offset;
-                    active = bottom;
+                    active = if child_collapse.passes && !cleared { active.join(top).join(bottom) } else { bottom };
                     static_y = committed + active.resolve();
                 }
                 break;
@@ -9334,6 +9380,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     None => content,
                 };
                 let used = clamp_dimension(natural, &style, false, cb_height, extra_height);
+                empty_line &= used == natural;
                 if own_bottom && used != natural {
                     // A minimum or maximum height that changes the box's height drops its last child's bottom
                     // margin: the margins no longer adjoin, and it does not count inside either (LayoutNG drops the
@@ -9356,7 +9403,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 MarginSet::of(margin.bottom)
             },
-            through: all_through
+            through: (all_through || empty_line && height == 0.0)
                 && !independent_context(&style)
                 && self.multicol_of(node).is_none()
                 && !style.position.out_of_flow()
@@ -9364,6 +9411,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // A body that fills its room has a height.
                 && !(fill_room.is_some() && height > 0.0),
             adjoins_end: own_bottom,
+            passes: empty_line
+                && sizes.height.is_none()
+                && height > 0.0
+                && !edged(&style, padding)
+                && style.display == Display::Block
+                && !independent_context(&style)
+                && !style.position.out_of_flow(),
             content: 0.0,
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
@@ -9966,7 +10020,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // In a block container: where the box would have been in the flow, after the in-flow boxes before
             // it and the margins they leave pending.
             (None, None, Some(block_y)) => {
-                block_y + margins.top + block_static_shift(style, laid_out.height, margins, frame.inline_x)
+                let shift = block_static_shift(style, laid_out.height, margins, frame.inline_x);
+                // (`safe`: no further back than its containing block, as across a flex container.)
+                let least = match style.align_self {
+                    _ if !style.align_self_safe || shift == 0.0 => f64::NEG_INFINITY,
+                    Align::Center => {
+                        let point = block_y + shift + (laid_out.height + margins.vertical()) / 2.0;
+                        point - point.min(cb_height - point)
+                    }
+                    _ => 0.0,
+                };
+                f64::max(block_y + shift, least) + margins.top
             }
             (None, None, None) => safe_static_start(
                 parent_style,
@@ -10994,7 +11058,9 @@ fn safe_static_start(
     // In a grid, in both axes: its static position rectangle is its area (WPT css-grid
     // `abspos/grid-abspos-staticpos-align-self-safe-001`: a 21 box `safe end` in a 20 wide area starts at its start).
     let grid = parent.display == Display::Grid;
-    if !grid && (parent.display != Display::Flex || is_row(parent) == horizontal) {
+    // In a block container, along its lines, that rectangle is its content box, for a block-level box (Edge 159, probed).
+    let block = parent.display.is_block() && horizontal && !child.inline;
+    if !grid && !block && (parent.display != Display::Flex || is_row(parent) == horizontal) {
         return None;
     }
     let center = || {
@@ -11002,7 +11068,7 @@ fn safe_static_start(
         let half = point.min(cb_size - point);
         (point - half, 2.0 * half)
     };
-    if grid && horizontal {
+    if (grid || block) && horizontal {
         let justify = justification(parent, child);
         let (start, room) = match justify.value {
             _ if !justify.safe => return None,
@@ -11282,6 +11348,11 @@ fn scrolls_along(style: &Style, row: bool) -> bool {
     if row { style.overflow.scrollable() } else { style.overflow_y().scrollable() }
 }
 
+/// Whether a box has vertical padding or a border: its top and bottom margins are apart.
+fn edged(style: &Style, padding: Edges) -> bool {
+    padding.top > 0.0 || padding.bottom > 0.0 || style.border.top > 0.0 || style.border.bottom > 0.0
+}
+
 /// Styles that keep a block box's top and bottom margins apart: vertical padding or border, or a height or
 /// minimum height above zero (`height` is the used border-box height, when definite).
 fn blocks_collapse_through(
@@ -11290,10 +11361,7 @@ fn blocks_collapse_through(
     height: Option<f64>,
     cb_height: Option<f64>,
 ) -> bool {
-    padding.top > 0.0
-        || padding.bottom > 0.0
-        || style.border.top > 0.0
-        || style.border.bottom > 0.0
+    edged(style, padding)
         || height.is_some_and(|height| height > 0.0)
         || style
             .min_height
