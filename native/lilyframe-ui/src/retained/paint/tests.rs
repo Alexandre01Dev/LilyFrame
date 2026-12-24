@@ -21341,6 +21341,120 @@ fn a_nested_multicol_container_s_own_absolute_boxes_are_broken_in_the_outer_colu
     assert_eq!(lay_out(0.0, (20.0, 120.0), Some(300.0)), [(0.0, 20.0, 50.0, 80.0), (50.0, 0.0, 50.0, 40.0)], "in rows");
 }
 
+/// Columns nested in another container's whose first content is lines that a break in their first row would leave
+/// fewer than `orphans` or `widows` of go whole to the next outer column, the break before them the better one, as
+/// Chromium 152 lays them out (probed 2026-12-24, the case below; WPT css-multicol `multicol-nested-007`); not when
+/// they avoid a break before them. In two columns 200 wide, 100 high, filled in turn,
+/// 70 below a block, two of their own 100 wide, filled in turn, around a block of two lines 20 high (a word 80 wide
+/// each): in the second outer column, the lines in their first; with `break-before: avoid`, where they are, a line in
+/// each of their columns. Rects from the outer container's origin: the nested columns', the block's.
+#[test]
+fn nested_columns_whose_lines_a_break_would_leave_too_few_of_go_to_the_next_outer_column() {
+    use crate::flex::{Multicol, multicol_flags};
+    let lay_out = |avoid: bool| {
+        let (mut page, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let (block, leaf) = column_paragraph(font, &mut text, 2);
+        let mut inner = nest_columns(200.0, None, true);
+        if avoid {
+            inner.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO | multicol_flags::AVOID_BREAK_BEFORE, ..Multicol::default() });
+        }
+        let operations = [
+            insert(None, root),
+            insert(Some(0), nest_columns(400.0, Some(100.0), true)),
+            insert(Some(1), static_block(200.0, 70.0)),
+            insert(Some(1), inner),
+            insert(Some(3), block),
+            insert(Some(4), leaf),
+        ];
+        let ids = apply(&mut page, &operations, &text);
+        rects_of(&page, &ids)[3..5].to_vec()
+    };
+    assert_eq!(lay_out(false), [(200.0, 0.0, 200.0, 40.0), (200.0, 0.0, 100.0, 40.0)], "in the next outer column");
+    assert_eq!(lay_out(true), [(0.0, 70.0, 200.0, 30.0), (0.0, 70.0, 200.0, 30.0)], "avoiding a break before them");
+}
+
+/// Columns nested in another container's whose content is one run of lines (their own, `share_own_lines`) go on in
+/// rows in the outer columns, as their blocks do, as Chromium 152 lays them out (probed 2026-12-24, the cases below; WPT
+/// css-multicol `multicol-breaking-002`): in two columns 200 wide, 100 high, filled in turn, two
+/// of their own 100 wide, balanced, around twelve lines 20 high, a word 80 wide each: five lines a column in the first
+/// row, the last two in the first column of the second (orphans and widows 2); 30 below a block, three lines a column
+/// in the first row's 70, then three and three; 300 high, five lines three and two in the first row, fourteen five and
+/// five, then two and two (the row their content ends in balanced). Lines' lefts and tops from the nested columns' top
+/// (their first fragment's; the outer container's left); the nested columns' rect from the outer container's origin.
+#[test]
+fn nested_columns_of_their_own_lines_go_on_in_rows() {
+    let lay_out = |above: f64, height: Option<f64>, lines: usize| {
+        let (mut page, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let (block, leaf) = column_paragraph(font, &mut text, lines);
+        let mut inner = nest_columns(200.0, height, false);
+        inner.strut = block.strut;
+        let mut operations = vec![insert(None, root), insert(Some(0), nest_columns(400.0, Some(100.0), true))];
+        if above > 0.0 {
+            operations.push(insert(Some(1), static_block(200.0, above)));
+        }
+        let at = operations.len();
+        operations.extend([insert(Some(1), inner), insert(Some(at), leaf)]);
+        let ids = apply(&mut page, &operations, &text);
+        (drawn_lines(&page, ids[at + 1]), rects_of(&page, &ids)[at])
+    };
+    let column = |x: f64, tops: &[f64]| tops.iter().map(move |&y| (x, y)).collect::<Vec<_>>();
+    let full = [0.0, 20.0, 40.0, 60.0, 80.0];
+    let rows = [column(0.0, &full), column(100.0, &full), column(200.0, &[0.0, 20.0])].concat();
+    assert_eq!(lay_out(0.0, None, 12), (rows, (0.0, 0.0, 400.0, 100.0)), "at the outer columns' top");
+    let rows = [column(0.0, &[0.0, 20.0, 40.0]), column(100.0, &[0.0, 20.0, 40.0]), column(200.0, &[-30.0, -10.0, 10.0]), column(300.0, &[-30.0, -10.0, 10.0])].concat();
+    assert_eq!(lay_out(30.0, None, 12), (rows, (0.0, 0.0, 400.0, 100.0)), "30 below a block");
+    assert_eq!(lay_out(0.0, Some(300.0), 5).0, [column(0.0, &[0.0, 20.0, 40.0]), column(100.0, &[0.0, 20.0])].concat(), "300 high");
+    let rows = [column(0.0, &full), column(100.0, &full), column(200.0, &[0.0, 20.0]), column(300.0, &[0.0, 20.0])].concat();
+    assert_eq!(lay_out(0.0, Some(300.0), 14).0, rows, "300 high, in its second row");
+}
+
+/// Balanced columns of a definite height nested in another container's, in rows that go on in the outer columns,
+/// balance the row their content ends in, within that row's height, as Chromium 152 lays them out (probed 2026-12-24,
+/// the cases below; WPT css-multicol `multicol-breaking-000`, `-001`): in two columns 200
+/// wide, 100 high, filled in turn, two of their own 100 wide, 300 high: a block of five lines 20 high (a word 80 wide
+/// each) is three and two in the first row; of fourteen, five and five, then two and two in the second; five blocks
+/// 20 high, the third broken 10 and 10 at 50. Lines' lefts and tops from their block's; rects from the outer
+/// container's origin.
+#[test]
+fn nested_balanced_columns_of_a_definite_height_balance_the_row_their_content_ends_in() {
+    let page_with = |children: &dyn Fn(u32, &mut String) -> Vec<(usize, Style)>| {
+        let (mut page, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let own = children(font, &mut text);
+        let mut operations = vec![insert(None, root), insert(Some(0), nest_columns(400.0, Some(100.0), true)), insert(Some(1), nest_columns(200.0, Some(300.0), false))];
+        operations.extend(own.into_iter().map(|(parent, child)| insert(Some(parent), child)));
+        let ids = apply(&mut page, &operations, &text);
+        (page, ids)
+    };
+    let lines_of = |count: usize| {
+        let (page, ids) = page_with(&|font, text| {
+            let (block, leaf) = column_paragraph(font, text, count);
+            vec![(2, block), (3, leaf)]
+        });
+        (drawn_lines(&page, ids[4]), rects_of(&page, &ids)[3])
+    };
+    let column = |x: f64, tops: &[f64]| tops.iter().map(move |&y| (x, y)).collect::<Vec<_>>();
+    let rows = [column(0.0, &[0.0, 20.0, 40.0]), column(100.0, &[0.0, 20.0])].concat();
+    assert_eq!(lines_of(5), (rows, (0.0, 0.0, 200.0, 60.0)), "in the first row");
+    let full = [0.0, 20.0, 40.0, 60.0, 80.0];
+    let rows = [column(0.0, &full), column(100.0, &full), column(200.0, &[0.0, 20.0]), column(300.0, &[0.0, 20.0])].concat();
+    assert_eq!(lines_of(14).0, rows, "in the second row");
+    let (page, ids) = page_with(&|_, _| vec![(2, column_block(Some(20.0))); 5]);
+    assert_eq!(
+        rects_of(&page, &ids)[3..],
+        [(0.0, 0.0, 100.0, 20.0), (0.0, 20.0, 100.0, 20.0), (0.0, 0.0, 200.0, 50.0), (100.0, 10.0, 100.0, 20.0), (100.0, 30.0, 100.0, 20.0)],
+        "blocks"
+    );
+}
+
 /// Columns nested in another container's whose content takes more columns than they have, as high as the room left
 /// in the outer ones (for the absolute boxes they break) or by forced breaks, go on in rows in the outer columns, as
 /// Chromium 152 lays them out (probed 2026-12-24; WPT css-break
@@ -22749,6 +22863,52 @@ fn a_fill_past_its_budget_leaves_what_is_left_in_its_column() {
     };
     assert_eq!(lay_out(None), [(0.0, 0.0), (0.0, 40.0), (100.0, 0.0), (100.0, 40.0), (200.0, 0.0)]);
     assert_eq!(lay_out(Some(3)), [(0.0, 0.0), (0.0, 40.0), (100.0, 0.0), (100.0, 40.0), (100.0, 80.0)]);
+}
+
+/// Floats beside one another, all a box holds, are broken in the columns side by side, each from where their band
+/// starts, as Chromium 152 breaks them (probed 2026-12-24, the cases below; WPT CSS2 `floats-clear-multicol-000`,
+/// `-002`, `-003`): in three columns 100 wide, 100 high, no gap, filled in turn, a box of no height around a float 15
+/// wide and 250 high on the left and one on the right: each in the three columns (215 x 100), the box where its last
+/// fragment is, at the third one's top, a block 3 high that clears them 50 down the third; after a block 10 high,
+/// floats 240 high: the same; a block 30 high that does not clear them goes on from the box's end, at the first
+/// column's top. Rects from the columns' origin: the box's, the floats', the block's after them.
+#[test]
+fn floats_beside_one_another_all_a_box_holds_are_broken_in_the_columns() {
+    use crate::flex::{Clear, Float, Multicol, multicol_flags};
+    let lay_out = |above: f64, clear: bool| {
+        let (mut page, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 100.0);
+        container.layout.column_gap = Length::Points(0.0);
+        container.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let float = |side: Float| {
+            let mut float = static_block(15.0, 250.0 - above);
+            float.layout.float = side;
+            float
+        };
+        let mut after = column_block(Some(if clear { 3.0 } else { 30.0 }));
+        if clear {
+            after.layout.clear = Clear::Both;
+        }
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        if above > 0.0 {
+            operations.push(insert(Some(1), column_block(Some(above))));
+        }
+        let at = operations.len();
+        operations.extend([
+            insert(Some(1), column_block(None)),
+            insert(Some(at), float(Float::Left)),
+            insert(Some(at), float(Float::Right)),
+            insert(Some(1), after),
+        ]);
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[at..].to_vec()
+    };
+    let floats = [(200.0, 0.0, 100.0, 0.0), (0.0, 0.0, 215.0, 100.0), (85.0, 0.0, 215.0, 100.0)];
+    assert_eq!(lay_out(0.0, true), [&floats[..], &[(200.0, 50.0, 100.0, 3.0)]].concat(), "a block that clears them");
+    assert_eq!(lay_out(10.0, true), [&floats[..], &[(200.0, 50.0, 100.0, 3.0)]].concat(), "after a block 10 high");
+    assert_eq!(lay_out(0.0, false), [&floats[..], &[(0.0, 0.0, 100.0, 30.0)]].concat(), "a block that does not clear them");
 }
 
 /// A float kept whole fits in a column only with its block-end margin, which Blink 158 does not truncate at a break as a

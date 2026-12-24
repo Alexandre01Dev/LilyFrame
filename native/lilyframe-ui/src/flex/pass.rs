@@ -8275,7 +8275,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 columns,
                 (&lines, &trims, [style.text_box, ends]),
                 breaks,
-                inner_height,
+                (inner_height, content_top),
                 maximum,
             )?;
             self.move_run_boxes(result_base..result_base + child_count, &lines, &own, content_top);
