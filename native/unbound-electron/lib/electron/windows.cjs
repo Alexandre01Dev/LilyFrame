@@ -1432,6 +1432,8 @@ class BrowserWindow extends EventEmitter {
       disk: this._disk(),
       preload: text,
       show: this._visible,
+      // (A page host whose view is to be seen in a window: told how it is shown there in a moment, `_showRemote`.)
+      ...(this._remote && this._hostWindow && this._hostWindow._sees(this) ? { inWindow: true } : {}),
       title: this._title,
       width: this._openingSize().width,
       height: this._openingSize().height,
@@ -1483,6 +1485,13 @@ class BrowserWindow extends EventEmitter {
     // (A page host started again, its view in a window: shown there.)
     if (this._remote && this._hostWindow) this._hostWindow._showRemote(this);
     devtools.attached(this);
+  }
+  /** Whether this window shows the view of `host`'s page: the window, the view and every one around it visible, of some size. */
+  _sees(host) {
+    let view = host.webContents._view;
+    if (!this._link || !this._visible || !this._contentView || !view || !(view._bounds.width > 0 && view._bounds.height > 0)) return false;
+    while (view && view !== this._contentView && view._visible !== false) view = view._parent;
+    return view === this._contentView && view._visible !== false;
   }
   /**
    * A page host's page shown in this window: its FrogLight told to connect to the page host's (`viewRemote`), once both

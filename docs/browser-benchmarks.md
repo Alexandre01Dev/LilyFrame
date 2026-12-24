@@ -325,6 +325,20 @@ What was changed since, each measured alone before and after:
 "Before" in the first row is the whole page's first frame in the same three runs. Quote: **no** for the second row (one
 run before).
 
+A page is drawn before its scripts start, also when its window says how it shows it only while the first frame is being
+laid out (2026-12-24). That frame was laid out for nobody and not drawn, and the page's scripts started at the next turn, before
+anything was: 0.4 s on GitHub. It is a race between two programs, so it is counted, not timed. Of the 96 visits of a round of
+eight sites (two builds, load 6 to 20), 12 lost it: the second visit of Hacker News 6 times out of 6, of GitHub 2 out of 6; of 135
+visits with the machine under load (86 to 130), none did. In a window of ours whose word is held back until the page has begun
+(`native/unbound-electron/test/first-frame.test.cjs`), 0 frames were drawn before the scripts in 8 runs out of 8 (`d291107e`,
+`6908e4bb`, `12689016`), and 1 in 3 out of 3 with the change. Quote: **no**, what it gains on a real visit was not timed.
+
+When the first frame is laid out and the window has still said nothing, a page to be seen in it waits for that before its scripts
+start, 100 ms at most, and no longer than until it says anything, that nobody sees the page too. A page in the background or in no
+window does not wait. With the word given only once the frame was laid out (the same test's page, changed by hand), nothing was on
+screen before the scripts in 3 runs out of 3 without the wait, and the page was in 3 out of 3 with it, 11 to 30 ms after the frame
+was laid out (machine under load). The price: a window that says nothing holds a page's scripts back 100 ms, once. Quote: **no**.
+
 A page is shown before its iframes' documents have come. Until `dc8d76f0` its first frame waited for each of them, one
 after the other: an advertisement's slow server held the whole page. From the page opened to its first picture, median of
 3 first visits each, builds of `6d112ab1` and `4e79c071` in turn (2026-12-22):
