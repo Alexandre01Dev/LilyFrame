@@ -6114,6 +6114,49 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 before.set(0);
                 boxes[index].last = items.len() as u32;
             }
+            // A multi-column container's own absolute boxes (it laid them out, their containing block): broken in these
+            // columns on their own, from where its pieces are, not in its columns (Chromium 152, probed:
+            // wptfix/probe/oof/b1.html; WPT css-break `out-of-flow-in-multicolumn-046`: one 200 high in nested columns
+            // of no content is in two outer columns, 100 high each).
+            if fragmentation == Fragmentation::Whole
+                && pass.multicol_of(laid.node).is_some()
+                && let Some(list) = absolutes.as_deref_mut()
+            {
+                let children = laid.children as usize..(laid.children + laid.child_count) as usize;
+                for &child in &pass.ws.record_children[children] {
+                    let own = pass.ws.records[child as usize];
+                    if !pass.laid_absolute(&own) {
+                        continue;
+                    }
+                    reserve(boxes, items)?;
+                    list.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+                    list.push((boxes.len() as u32, child));
+                    boxes.push(ColumnBox {
+                        record: child,
+                        parent: index as u32,
+                        x: boxes[index].x + own.x,
+                        y: boxes[index].y + own.y,
+                        first: items.len() as u32,
+                        last: items.len() as u32,
+                        end: boxes.len() as u32 + 1,
+                        split: false,
+                        after: 0,
+                        lines: NONE,
+                        width: own.width,
+                        height: own.height,
+                        spanner: false,
+                        span_top: 0.0,
+                        span_shift: (0.0, 0.0),
+                        inline: false,
+                        holds_runs: false,
+                        order: NONE,
+                        repeated: [NONE; 2],
+                        band: NONE,
+                        row: NONE,
+                    });
+                }
+                boxes[index].end = boxes.len() as u32;
+            }
             Ok(())
         };
         visit(self, top, NONE, origin, boxes, items, &mut open, spanners, parallels.as_deref_mut())?;
@@ -7107,8 +7150,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 if start + count >= NONE as usize || from + count > start {
                     return Err(allocation_failed());
                 }
+                // (Its own absolute boxes these columns break, `collect_pieces`, after it in the order of its children:
+                // theirs, as they place them.)
+                let own_absolutes = &boxes[index + 1..(boxes[index].end as usize).clamp(index + 1, boxes.len())];
+                let mut next_absolute = 0;
                 for at in from..from + count {
-                    let child = self.ws.records[self.ws.record_children[at] as usize];
+                    let record = self.ws.record_children[at];
+                    if own_absolutes.get(next_absolute).is_some_and(|own| own.record == record) {
+                        next_absolute += 1;
+                        push(&mut self.ws.record_children, record)?;
+                        continue;
+                    }
+                    let child = self.ws.records[record as usize];
                     let copy = self.push_record(BoxRecord { x: child.x + dx, y: child.y + dy, ..child })?;
                     push(&mut self.ws.record_children, copy)?;
                 }

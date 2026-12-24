@@ -21221,6 +21221,44 @@ fn nested_columns_in_a_column_flex_item_go_on_in_rows_as_in_a_block() {
     );
 }
 
+/// A multi-column container's own absolute boxes, whose containing block it is, are broken in the columns around it,
+/// not in its own, from where its pieces are there, as Chromium 152 breaks them (probed 2026-12-24:
+/// wptfix/probe/oof/b1.html; WPT css-break `out-of-flow-in-multicolumn-046`, `-047`): in two columns 50 wide, 100
+/// high, filled in turn, a relative container of two columns of its own, filled in turn. Empty, its box 200 high is in
+/// both outer columns; 100 down, before a block 200 high its columns share, it is in the second; after a block 30 high,
+/// 10 down and 150 high, it is 60 and 90 high; 20 down and 120 high in nested columns around a block 300 high, which go
+/// on in rows, 80 and 40 high. The absolute box's fragments, from the outer container's origin.
+#[test]
+fn a_nested_multicol_container_s_own_absolute_boxes_are_broken_in_the_outer_columns() {
+    use crate::flex::{EdgeLengths, Position};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let lay_out = |before: f64, (top, high): (f64, f64), after: Option<f64>| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), nest_columns(100.0, Some(100.0), true))];
+        if before > 0.0 {
+            operations.push(insert(Some(1), column_block(Some(before))));
+        }
+        let mut inner = nest_columns(50.0, None, true);
+        inner.layout.position = Position::Relative;
+        let at = operations.len();
+        operations.push(insert(Some(1), inner));
+        let mut absolute = sized(50.0, high);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inset = EdgeLengths { top: Length::Points(top), ..EdgeLengths::AUTO };
+        absolute.rgba = 0x00ff_00ff;
+        operations.push(insert(Some(at), absolute));
+        operations.extend(after.map(|block| insert(Some(at), column_block(Some(block)))));
+        let ids = apply(&mut page, &operations, "");
+        fills_of_node(&page, ids[at + 1])
+    };
+    assert_eq!(lay_out(0.0, (0.0, 200.0), None), [(0.0, 0.0, 50.0, 100.0), (50.0, 0.0, 50.0, 100.0)], "of no content");
+    assert_eq!(lay_out(0.0, (100.0, 100.0), Some(200.0)), [(50.0, 0.0, 50.0, 100.0)], "past its columns");
+    assert_eq!(lay_out(30.0, (10.0, 150.0), None), [(0.0, 40.0, 50.0, 60.0), (50.0, 0.0, 50.0, 90.0)], "below a block");
+    assert_eq!(lay_out(0.0, (20.0, 120.0), Some(300.0)), [(0.0, 20.0, 50.0, 80.0), (50.0, 0.0, 50.0, 40.0)], "in rows");
+}
+
 /// Columns nested in another container's whose first piece does not fit the room left in the outer column go whole to
 /// the next one, as Chromium 152 breaks before them (probed 2026-12-23: wptfix/probe/nest/n3.html, n4.html, n5.html;
 /// WPT css-multicol `multicol-nested-008`, `-012`, `-022`): in two columns 100 high filled in turn, after a block 70
