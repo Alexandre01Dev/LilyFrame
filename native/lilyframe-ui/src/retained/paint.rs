@@ -2310,6 +2310,10 @@ struct OpenBox {
     to: f64,
     /// Its end border edge, when it has one on the line and goes on to the next.
     end: Option<f64>,
+    /// Its baseline where its start edge is (NaN on the lines after), and how much lower than the line's it is: it is moved so
+    /// on each of its lines (`vertical-align`).
+    baseline: f64,
+    lower: f64,
 }
 
 impl OpenBox {
@@ -2321,6 +2325,8 @@ impl OpenBox {
         from: f64::INFINITY,
         to: f64::NEG_INFINITY,
         end: None,
+        baseline: f64::NAN,
+        lower: 0.0,
     };
 }
 
@@ -2826,7 +2832,7 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
         }
         let layout = &self.document.styles[self.look(node) as usize].layout;
         let left = x + logical_edges(layout.margin.resolve(Some(self.containing)), self.frame).left;
-        self.open[self.depth] = OpenBox { node, order: self.order, left, first: true, from: left, to: x + width, end: None };
+        self.open[self.depth] = OpenBox { node, order: self.order, left, first: true, from: left, to: x + width, end: None, baseline, lower: 0.0 };
         self.within = (u32::MAX, 0);
         self.depth += 1;
         self.order += 1;
@@ -2844,6 +2850,7 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
             open.to = open.to.max(x + width);
         } else {
             open.left = x + logical_edges(layout.margin.resolve(Some(self.containing)), self.frame).left;
+            open.baseline = baseline;
             (open.first, open.from, open.to) = (true, open.left, x + width);
         }
     }
@@ -2877,6 +2884,9 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
         self.flush_text(false);
         // The boxes still open go on to the next line: their fragments here end with what they hold on this one.
         for index in 0..self.depth {
+            if !self.open[index].baseline.is_nan() {
+                self.open[index].lower = self.open[index].baseline - baseline;
+            }
             let open = self.open[index];
             if open.from <= open.to {
                 self.push(Fragment {
@@ -2884,13 +2894,13 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
                     order: open.order,
                     left: if open.first { open.left } else { open.from },
                     right: open.end.unwrap_or(open.to),
-                    baseline,
+                    baseline: baseline + open.lower,
                     first: open.first,
                     last: open.end.is_some(),
                 });
             }
             let next = &mut self.open[index];
-            (next.first, next.from, next.to, next.end) = (false, f64::INFINITY, f64::NEG_INFINITY, None);
+            (next.first, next.from, next.to, next.end, next.baseline) = (false, f64::INFINITY, f64::NEG_INFINITY, None, f64::NAN);
         }
         // A first line's own background, behind all it holds: as an inline box around it (Chromium 152
         // `line_box_fragment_painter.cc`, `PaintBackgroundBorderShadow`).
