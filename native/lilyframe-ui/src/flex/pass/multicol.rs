@@ -7569,7 +7569,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // The pieces not to be cut that overflow their columns: each with its column, where it ends, and the innermost box of a
         // block size of its own it is in, which ends there whatever overflows it.
         let mut overflows: Vec<(u32, u32, f64, u32)> = Vec::new();
-        for (piece, item) in items.iter().enumerate().filter(|(_, item)| !item.sliceable && item.height > 0.0 && item.group == NONE) {
+        for (piece, _) in items.iter().enumerate().filter(|(_, item)| !item.sliceable && item.height > 0.0 && item.group == NONE) {
             let (row, column) = (&rows[row_at(piece as u32)], placement[piece].0);
             let down = piece_end(row, column, piece as u32);
             if down > row_box(row, column).1 + 1e-6 {

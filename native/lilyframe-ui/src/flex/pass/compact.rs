@@ -137,6 +137,7 @@ macro_rules! of_each_pool {
             $what($ws.line_rooms.len(), size_of::<LineRoom>()),
             $what($ws.held_layouts.len(), size_of::<HeldLayout>()),
             $what($ws.top_cells.len(), size_of::<(u32, u32)>()),
+            $what($ws.contained_areas.len(), size_of::<(u32, [[f64; 2]; 2])>()),
             $what($ws.float_lines.len(), size_of::<float::FloatLines>()),
             $what($ws.float_rooms.len(), size_of::<float::Room>()),
             $what($ws.line_sets.len(), size_of::<multicol::LineSet>()),
@@ -408,6 +409,8 @@ impl Workspace {
         add(self.held_layouts.iter().filter(|held| scratch.layouts.has(held.entry)).count(), size_of::<HeldLayout>());
         add(self.line_rooms.iter().filter(|room| scratch.records.has(room.record)).count(), size_of::<LineRoom>());
         add(self.top_cells.iter().filter(|cell| scratch.records.has(cell.0)).count(), size_of::<(u32, u32)>());
+        let areas = self.contained_areas.keys().filter(|of| variant_of(**of).is_none_or(|variant| scratch.variants.has(variant)));
+        add(areas.count(), size_of::<(u32, [[f64; 2]; 2])>());
         macro_rules! entries {
             ($table:expr) => {
                 add($table.iter().filter(|entry| scratch.starts.has(entry.children)).count(), $table.first().map_or(0, size_of_val));
@@ -476,6 +479,13 @@ impl Workspace {
         for wrapper in &mut self.line_wrappers {
             *wrapper = variant(*wrapper);
         }
+        // (Those of the variants that go go with them. Without the room for the others, none is kept.)
+        let mut areas = std::collections::HashMap::new();
+        if areas.try_reserve(self.contained_areas.len()).is_ok() {
+            let kept = self.contained_areas.iter().filter(|(of, _)| variant_of(**of).is_none_or(|variant| variants.has(variant)));
+            areas.extend(kept.map(|(&of, &area)| (node(of), area)));
+        }
+        self.contained_areas = areas;
         if self.live_measures() < self.measures.len() && !self.compact_measures() {
             for slots in &mut self.sources {
                 (slots.measures, slots.measure_count) = (NONE, 0);
@@ -534,7 +544,7 @@ impl Workspace {
         let Workspace {
             // By node, and what a compaction moves (`slide_all`).
             sources, records, record_children, variants, line_wrappers, layout_entries, intrinsic_entries, collapses, last_baselines, measures,
-            held_layouts, line_rooms, top_cells,
+            held_layouts, line_rooms, top_cells, contained_areas,
             float_lines, line_sets, run_extents, grid_rows, column_lines, column_runs, column_rows, inline_blocks, box_fragments,
             float_rooms, line_boxes, row_areas, column_shifts, row_boxes, fragment_runs,
             // What a layout works in: nothing of it is read by the next one.
@@ -563,7 +573,7 @@ impl Workspace {
             ($($pool:ident)*) => { [$((stringify!($pool), $pool.len())),*] };
         }
         let seen = seen!(records record_children variants layout_entries intrinsic_entries collapses last_baselines measures held_layouts line_rooms
-            top_cells float_lines line_sets run_extents grid_rows column_lines column_runs column_rows inline_blocks box_fragments
+            top_cells contained_areas float_lines line_sets run_extents grid_rows column_lines column_runs column_rows inline_blocks box_fragments
             float_rooms line_boxes row_areas column_shifts row_boxes fragment_runs line_wrappers);
         MOVED.with_borrow_mut(|moved| seen.iter().for_each(|&(pool, len)| *moved.entry(pool).or_default() += len));
         let within = |index: u32, len: usize| index == NONE || (index as usize) < len;
@@ -577,6 +587,7 @@ impl Workspace {
         for VariantRecord { source, heads: of, style: _, frame: _, run: _ } in variants {
             assert!(heads(*of) && (*source as usize) < sources.len());
         }
+        assert!(contained_areas.keys().all(|&of| variant_of(of).is_none_or(|variant| (variant as usize) < variants.len()) && node(of)), "contained_areas");
         assert!(line_wrappers.iter().all(|&variant| (variant as usize) < variants.len()));
         for at in 0..records.len() {
             let BoxRecord { node: of, children, child_count, x: _, y: _, width: _, height: _, padding: _, margins: _, baseline: _, last, collapse, flags: _, columns: _, marks: _ } = records[at];
@@ -617,4 +628,24 @@ impl Workspace {
         assert!(inline_blocks.iter().all(|inline_run::InlineBlock { children: _, child_count: _, rect: _ }| true));
         assert!(box_fragments.iter().all(|multicol::BoxFragments { children: _, start, count }| list(*start, *count, fragment_runs.len())));
     }
+}
+
+/// The areas of the absolute boxes a grid contains are by node: a variant's goes where the variant goes, and with it when
+/// nothing reaches it. (Left where it was, it was another box's.)
+#[test]
+fn the_area_of_an_absolute_box_goes_with_its_variant() {
+    let mut ws = Workspace { sources: vec![SourceSlots::EMPTY], line_wrappers: vec![1, 2], ..Workspace::default() };
+    for _ in 0..3 {
+        ws.variants.push(VariantRecord { source: 0, heads: Heads::EMPTY, style: Style::default(), frame: Default::default(), run: NO_RUN });
+    }
+    let area = |at: f64| [[at, 1.0], [at, at + 1.0]];
+    ws.contained_areas.extend([(0, area(9.0)), (VARIANT, area(10.0)), (VARIANT | 1, area(11.0)), (VARIANT | 2, area(12.0))]);
+    let mut scratch = Compaction::default();
+    assert!(ws.reach(&mut scratch, usize::MAX));
+    for kept in [&mut scratch.records, &mut scratch.children, &mut scratch.starts, &mut scratch.variants, &mut scratch.layouts, &mut scratch.intrinsics, &mut scratch.collapses, &mut scratch.baselines] {
+        kept.settle();
+    }
+    ws.slide_all(&mut scratch);
+    ws.verify_links();
+    assert_eq!(ws.contained_areas, [(0, area(9.0)), (VARIANT, area(11.0)), (VARIANT | 1, area(12.0))].into());
 }
