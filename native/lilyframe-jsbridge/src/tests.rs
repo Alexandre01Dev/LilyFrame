@@ -6421,6 +6421,8 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
 }
 
 // Modal dialogs and popovers: focus, Escape, light dismiss, what is inert.
+#[path = "tests_autofocus.rs"]
+mod autofocus;
 #[path = "tests_composition.rs"]
 mod composition;
 #[path = "tests_editing.rs"]

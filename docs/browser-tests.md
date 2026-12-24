@@ -593,6 +593,19 @@ waits for the processor in them).
 | 10,000 | 16 to 22 ms | 3 ms | 72 to 82 ms | 3 ms |
 | 40,000 | 108 to 141 ms | 12 ms | 439 to 622 ms | 12 to 14 ms |
 
+### `autofocus`
+
+`autofocus.test.cjs`, 29 pages, two runs of Chromium. The first element put in the page with the attribute that can take
+the focus has it at the first frame, before that frame's callbacks, once for the page. Nothing does when something had the
+focus before, or when the address names a place of the page (`#part`). One hidden or disabled then is passed over; the
+attribute set later says nothing. It is the order in which they were put in that counts, not that of the page. Before, the
+attribute did nothing: 3 of 29 pages alike, both engines; now 28 of 29.
+
+In one of Chromium's two runs its window had no focus yet for the page that gives a field the focus and takes it back at
+once: it heard fewer events there. The fuller answer is the one kept.
+
+Not as Chromium: an iframe's page gives itself no focus.
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first

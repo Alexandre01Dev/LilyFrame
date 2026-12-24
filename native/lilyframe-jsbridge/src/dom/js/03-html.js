@@ -935,14 +935,8 @@
   // (`still`: the page is not scrolled to it. `by`: 'press' or 'tab' when the user moves the focus; a script does otherwise.)
   function focusElement(id, still = false, by) {
     if (id) {
-      const sr = shadowOf.get(id);
-      if (sr && shadowRoots.get(sr).delegatesFocus && !isFocusable(id)) {
-        const inner = N.elements(sr, 0, '').find(isFocusable);
-        if (inner) id = inner;
-      }
-      if (!isFocusable(id)) return;
-      // (What does not show takes no focus from a script; a press or Tab found it shown.)
-      if (!by && id !== focused && !canShow(id)) return;
+      id = focusedFor(id, by);
+      if (!id) return;
     }
     if (id === focused) return;
     if (by) focusRing.pressed = by === 'press';
@@ -1010,6 +1004,42 @@
   // page is laid out with it: no layout is made for it at each letter.
   function showTyped(id, moved = false) {
     if (id && id === focused && !commanded && inDocument(id) === N.main()) hostCall('field.show', moved ? 'moved' : 'typed');
+  }
+  // What has the focus once it is given to `id`: itself, or what its shadow tree leaves it to; 0 where nothing takes it.
+  function focusedFor(id, by) {
+    const sr = shadowOf.get(id);
+    if (sr && shadowRoots.get(sr).delegatesFocus && !isFocusable(id)) {
+      const inner = N.elements(sr, 0, '').find(isFocusable);
+      if (inner) id = inner;
+    }
+    // (What does not show takes no focus from a script; a press or Tab found it shown.)
+    return isFocusable(id) && (by || id === focused || canShow(id)) ? id : 0;
+  }
+
+  // ---- The attribute `autofocus`: what a page gives the focus as it first shows. ----
+
+  // The elements put in the page with it, the last put in last; the next frame looks at them (07-window.js), until one
+  // takes the focus or something else had it first: null from then on, for good. (An iframe's page: none yet.)
+  let autofocused = realmParent ? null : new Set();
+  function autofocusInserted(id) {
+    if (frameWorld) autofocused = null;
+    if (!autofocused || inDocument(id) !== N.main()) return;
+    const e = wrap(id);
+    autofocused.delete(e);
+    autofocused.add(e);
+    queueRenderingStep();
+  }
+  function flushAutofocus() {
+    // (An address that names a place of the page is where the user goes.)
+    if (focused || targetElement) { autofocused = null; return; }
+    for (const e of autofocused) {
+      autofocused.delete(e);
+      const id = inDocument(e[ID]) === N.main() ? focusedFor(e[ID]) : 0;
+      if (!id) continue;
+      autofocused = null;
+      focusElement(id);
+      return;
+    }
   }
   // Whether what a script focuses shows: as Blink, which lays the page out for it (Element::focus). True where the host
   // cannot say. (An area shows by its picture, a canvas' content by the canvas.)
@@ -2536,7 +2566,12 @@
   }
   {
     const previousConnected = connectedSteps;
-    connectedSteps = (id) => { previousConnected(id); if (N.kind(id) === 1) mediaInserted(id); };
+    connectedSteps = (id) => {
+      previousConnected(id);
+      if (N.kind(id) !== 1) return;
+      mediaInserted(id);
+      if (autofocused && N.getAttr(id, 'autofocus') !== null) autofocusInserted(id);
+    };
     const previousDisconnected = disconnectedSteps;
     disconnectedSteps = (id) => { previousDisconnected(id); if (mediaApi && (isHtml(id, 'video') || isHtml(id, 'audio'))) mediaApi.removed(id); };
     const previousAttribute = attributeSteps;

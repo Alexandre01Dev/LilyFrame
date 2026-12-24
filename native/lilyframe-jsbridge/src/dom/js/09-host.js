@@ -1610,7 +1610,7 @@
   };
   const parseInsertedByScript = [];
   // What the attributes of the element `buildNode` made ask for besides being set (buildChildren): a name the window
-  // gives (1), pictures (2), a handler's text (4), a customized built-in (8).
+  // gives (1), pictures (2), a handler's text (4), a customized built-in (8), the focus (16).
   let modelAsks = 0;
   // The page's body in its model, and its element when a script of the head opened it by what it wrote, before the
   // model's was reached (openBody), with what its attributes ask for.
@@ -1645,6 +1645,7 @@
       else if (k === 'style') modelAsks |= 2;
       else if (k === 'is') modelAsks |= 8;
       else if (k.charCodeAt(0) === 111 && k.charCodeAt(1) === 110) modelAsks |= 4;
+      else if (k === 'autofocus') modelAsks |= 16;
       if (elementNs === HTML_NS && k.charCodeAt(0) !== 120) N.setAttr(e, k, String(v));
       else if (elementNs === SVG_NS && SVG_ATTR_CASE.has(k)) N.setAttrNS(e, '', SVG_ATTR_CASE.get(k), String(v));
       else if (k.startsWith('xlink:')) N.setAttrNS(e, XLINK_NS, k, String(v));
@@ -1726,6 +1727,7 @@
         // (Scanned otherwise as the element is first wrapped.)
         if (asks & 4) materializeHandlersOf(id);
         if (asks & 1) trackNamed(id);
+        if (asks & 16) autofocusInserted(id);
         const more = BUILT_WITH_MORE.has(tag), custom = tag.includes('-') || (asks & 8) !== 0;
         if (more || custom) quieten(false);
         if (more && isHtml(id, 'img')) updateImageData(id);
