@@ -21340,6 +21340,41 @@ fn a_nested_multicol_container_s_own_absolute_boxes_are_broken_in_the_outer_colu
     assert_eq!(lay_out(0.0, (20.0, 120.0), Some(300.0)), [(0.0, 20.0, 50.0, 80.0), (50.0, 0.0, 50.0, 40.0)], "in rows");
 }
 
+/// Columns nested in another container's whose first content is lines that a break in their first row would leave
+/// fewer than `orphans` or `widows` of go whole to the next outer column, the break before them the better one, as
+/// Chromium 152 lays them out (probed 2026-12-24, the case below; WPT css-multicol `multicol-nested-007`); not when
+/// they avoid a break before them. In two columns 200 wide, 100 high, filled in turn,
+/// 70 below a block, two of their own 100 wide, filled in turn, around a block of two lines 20 high (a word 80 wide
+/// each): in the second outer column, the lines in their first; with `break-before: avoid`, where they are, a line in
+/// each of their columns. Rects from the outer container's origin: the nested columns', the block's.
+#[test]
+fn nested_columns_whose_lines_a_break_would_leave_too_few_of_go_to_the_next_outer_column() {
+    use crate::flex::{Multicol, multicol_flags};
+    let lay_out = |avoid: bool| {
+        let (mut page, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let (block, leaf) = column_paragraph(font, &mut text, 2);
+        let mut inner = nest_columns(200.0, None, true);
+        if avoid {
+            inner.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO | multicol_flags::AVOID_BREAK_BEFORE, ..Multicol::default() });
+        }
+        let operations = [
+            insert(None, root),
+            insert(Some(0), nest_columns(400.0, Some(100.0), true)),
+            insert(Some(1), static_block(200.0, 70.0)),
+            insert(Some(1), inner),
+            insert(Some(3), block),
+            insert(Some(4), leaf),
+        ];
+        let ids = apply(&mut page, &operations, &text);
+        rects_of(&page, &ids)[3..5].to_vec()
+    };
+    assert_eq!(lay_out(false), [(200.0, 0.0, 200.0, 40.0), (200.0, 0.0, 100.0, 40.0)], "in the next outer column");
+    assert_eq!(lay_out(true), [(0.0, 70.0, 200.0, 30.0), (0.0, 70.0, 200.0, 30.0)], "avoiding a break before them");
+}
+
 /// Columns nested in another container's whose content takes more columns than they have, as high as the room left
 /// in the outer ones (for the absolute boxes they break) or by forced breaks, go on in rows in the outer columns, as
 /// Chromium 152 lays them out (probed 2026-12-24: wptfix/probe/fix/g1.html; WPT css-break

@@ -3340,8 +3340,28 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // (Chromium 152, probed: wptfix/probe/nest/n2.html, with a block-start border or padding too; WPT css-multicol
         // `multicol-nested-008`: a block 100 high with `break-inside: avoid` 60 down outer columns 160 high is in the
         // second, `-012`: a line 32 high, 8 down). Once: the room is then the whole column's.
-        if let Some(index) = pushed
-            && items[..index].iter().all(|item| item.height <= 1e-9)
+        // Lines that are its first content, broken in its first row only where their `orphans` or `widows` are not kept
+        // (`fill`'s verdict on the pieces of that row and the next one's first): the break goes before it, a better one,
+        // as Blink 158 breaks them (WPT css-multicol `multicol-nested-007`: two lines 50 high, `orphans` and `widows`
+        // 2, in nested columns 60 above an outer column's end, both in the next outer column); not when a break before it
+        // is avoided, a worse one (`-019`: they stay where they are).
+        let violated = pushed.is_none()
+            && breaks
+            && room < height - head.max(0.0) - 1e-9
+            && self.break_flags(node) & multicol_flags::AVOID_BREAK_BEFORE == 0
+            && {
+                let start = items.iter().position(|item| item.height > 1e-9);
+                if start.is_some_and(|start| items[start].group != NONE) {
+                    let end = placement.iter().position(|&(first, _)| first >= count).map_or(items.len(), |end| (end + 1).min(items.len()));
+                    let mut own: Vec<(u32, u32)> = Vec::new();
+                    own.try_reserve(end).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+                    own.resize(end, (0, 0));
+                    fill(&items[..end], first, &mut own, None).map_err(|error| self.fail(node, error))?.2
+                } else {
+                    false
+                }
+            };
+        if (violated || pushed.is_some_and(|index| items[..index].iter().all(|item| item.height <= 1e-9)))
             && room < height - head.max(0.0) - 1e-9
         {
             tops.clear();
