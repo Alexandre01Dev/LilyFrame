@@ -1479,17 +1479,39 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
     // The mirror replay in `Doc::apply_at` allocates on the test side; disable it while measuring.
     let mirror = std::mem::take(&mut doc.mirror);
     let commands_before = doc.commands.len();
-    let before = allocations();
-    for _ in 0..50 {
-        let mut result = RawBatchResult::default();
-        for batch in &batches {
-            // SAFETY: distinct live buffers used only by this call.
+    let turns = |doc: &mut Doc| {
+        for _ in 0..50 {
+            let mut result = RawBatchResult::default();
+            for batch in &batches {
+                // SAFETY: distinct live buffers used only by this call.
+                let status = unsafe {
+                    lf_ui_document_apply(
+                        doc.handle,
+                        doc_revision(doc),
+                        batch.as_ptr(),
+                        batch.len() as u32,
+                        std::ptr::null(),
+                        0,
+                        doc.inserted.as_mut_ptr(),
+                        doc.inserted.len() as u32,
+                        doc.commands.as_mut_ptr(),
+                        commands_before as u32,
+                        None,
+                        null_mut(),
+                        &mut result,
+                    )
+                };
+                assert_eq!(status, OK);
+            }
+            let inserted = doc.inserted[0];
+            let remove = [remove_op(existing(inserted))];
+            // SAFETY: as above.
             let status = unsafe {
                 lf_ui_document_apply(
                     doc.handle,
-                    doc_revision(&mut doc),
-                    batch.as_ptr(),
-                    batch.len() as u32,
+                    doc_revision(doc),
+                    remove.as_ptr(),
+                    1,
                     std::ptr::null(),
                     0,
                     doc.inserted.as_mut_ptr(),
@@ -1502,49 +1524,32 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
                 )
             };
             assert_eq!(status, OK);
+            let stale = [color_op(existing(root), 1)];
+            // SAFETY: as above.
+            let status = unsafe {
+                lf_ui_document_apply(
+                    doc.handle,
+                    0,
+                    stale.as_ptr(),
+                    1,
+                    std::ptr::null(),
+                    0,
+                    doc.inserted.as_mut_ptr(),
+                    doc.inserted.len() as u32,
+                    doc.commands.as_mut_ptr(),
+                    commands_before as u32,
+                    None,
+                    null_mut(),
+                    &mut result,
+                )
+            };
+            assert_eq!(status, STALE_REVISION);
         }
-        let inserted = doc.inserted[0];
-        let remove = [remove_op(existing(inserted))];
-        // SAFETY: as above.
-        let status = unsafe {
-            lf_ui_document_apply(
-                doc.handle,
-                doc_revision(&mut doc),
-                remove.as_ptr(),
-                1,
-                std::ptr::null(),
-                0,
-                doc.inserted.as_mut_ptr(),
-                doc.inserted.len() as u32,
-                doc.commands.as_mut_ptr(),
-                commands_before as u32,
-                None,
-                null_mut(),
-                &mut result,
-            )
-        };
-        assert_eq!(status, OK);
-        let stale = [color_op(existing(root), 1)];
-        // SAFETY: as above.
-        let status = unsafe {
-            lf_ui_document_apply(
-                doc.handle,
-                0,
-                stale.as_ptr(),
-                1,
-                std::ptr::null(),
-                0,
-                doc.inserted.as_mut_ptr(),
-                doc.inserted.len() as u32,
-                doc.commands.as_mut_ptr(),
-                commands_before as u32,
-                None,
-                null_mut(),
-                &mut result,
-            )
-        };
-        assert_eq!(status, STALE_REVISION);
-    }
+    };
+    // (Those too, which no refused batch comes between: the pools are compacted at other moments of a turn.)
+    turns(&mut doc);
+    let before = allocations();
+    turns(&mut doc);
     let allocated = allocations() - before;
     doc.mirror = mirror;
     assert_eq!(

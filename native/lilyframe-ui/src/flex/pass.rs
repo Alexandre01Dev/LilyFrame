@@ -747,8 +747,13 @@ struct Baseline {
     measures: usize,
     /// The era's slack (see `ERA_SLACK_MIN`).
     slack: usize,
-    /// What the era may hold, in bytes and in entries (`Workspace::era_limit`).
+    /// What the era might hold when it began, in bytes and in entries (`Workspace::era_limit`; now: `most_held`).
     limit: [usize; 2],
+    /// What the pools held when it began, and how many nodes the tree had.
+    held: [usize; 2],
+    nodes: usize,
+    /// The most boxes the tree was found to have since (`Workspace::grow`).
+    grown: usize,
     /// With how much a compaction is tried: two thirds of that at first.
     full: [usize; 2],
 }
@@ -761,6 +766,12 @@ struct Baseline {
 /// the tree for every pool made a page of 2,400 nodes reserve 9 times the layout entries it used and 270 KB of flex
 /// variants it had none of.
 const ERA_FACTOR: usize = 3;
+
+/// A tree that grew may hold more, for each box it has over its nodes when the era began (`Workspace::most_held`): as much as
+/// one of those held, at most this, in bytes and in entries (two records and an entry of each kind: a few dear boxes
+/// make no room for many cheap ones).
+const MOST_A_BOX: [usize; 2] = [512, 8];
+
 const ERA_SLACK_MIN: usize = 4;
 const ERA_SLACK_MAX: usize = 1024;
 
@@ -1017,7 +1028,7 @@ pub(crate) struct Workspace {
     laid_out: usize,
 }
 
-/// An era ends once the tree holds this many times fewer nodes than its opening layout had boxes (beyond a chunk's
+/// An era ends once the tree holds this many times fewer nodes than it had boxes, at its opening or since (beyond a chunk's
 /// worth): a page that shrank, most of it taken out (offscreen dormancy left 6,800 of 57,000 nodes), gives back the
 /// pools sized for it at the next layout, which lays out the whole tree as it is now.
 const SPARSE_FACTOR: usize = 4;
@@ -1633,7 +1644,7 @@ impl Workspace {
             self.clear();
         }
         // (What the layouts can still take up is moved together before, `compact`: here it is too much itself.)
-        let sparse = |baseline: Baseline| self.live_nodes > 0 && baseline.records > SPARSE_FACTOR * self.live_nodes + CHUNK;
+        let sparse = |baseline: Baseline| self.live_nodes > 0 && baseline.records.max(baseline.grown) > SPARSE_FACTOR * self.live_nodes + CHUNK;
         if self.outgrown() || self.baseline.is_some_and(sparse) {
             self.clear();
         }
@@ -1675,6 +1686,9 @@ impl Workspace {
             measures: self.measures.len(),
             slack: self.sources.len().clamp(ERA_SLACK_MIN, ERA_SLACK_MAX),
             limit,
+            held: self.held(),
+            nodes: self.live_nodes,
+            grown: self.live_nodes,
             full: limit.map(|limit| limit / 3 * 2),
         };
         self.baseline = Some(baseline);

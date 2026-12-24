@@ -604,12 +604,42 @@ thing is given another width at each turn. No time is quoted; the machine was bu
 | after | 145 M | 2,060 M, once | **11,288 M** | 6,005, 42,003 once | 36.1 MB |
 
 The large table still had one whole layout of the sixty: it was made by pieces, a thousand rows at a time, and had grown
-threefold since the last one. A page that grows is laid out whole again now and then, as before. What a turn costs at its
-median did not move: it still goes through every row and every block, changed or not.
+threefold since the last one. (No longer: the next section.) What a turn costs at its median did not move: it still goes
+through every row and every block, changed or not.
 
 A first try compacted later, when the lists together held their old ceiling: as fast, but 54.9 MB instead of 36.1 on the large
 table and 45.0 instead of 40.0 on the blocks. It was not kept. Quote: **with its method**, as a measure of the layout, not of a page
 in the browser.
+
+### A page that grows (2026-12-24)
+
+What a page's layouts may keep was set by the first of them, so a page made by pieces was laid out whole again each time it
+had grown threefold: at 100 comments, the 20 that came next cost the layout of the 100 too. Now a page that has more boxes than
+it began with may keep more, for each of them as much as one of the first held, three times, and never more than 512 bytes and 8
+entries, three times: few boxes that hold much make no room for many. Boxes taken out make none.
+
+The same method as above, before being `04cdaecd` and after the same with the change. The comments are made boxes (18 of them
+to a comment), 20 added at a time.
+
+| | | Before | After |
+|---|---|---|---|
+| 20 more comments, 100 there | instructions | 150.5 M | **34.7 M** |
+| | boxes computed | 1,803 | **363** |
+| 20 more, 40 to 2,000 there | instructions | not measured | 31.8 to 38.1 M |
+| A table of 6,000 rows made by pieces | instructions | 3,037 M | 2,763 M |
+| Then one thing changed, 60 turns | the worst turn | 2,060 M | **210 M** |
+| | all of them | 11,288 M | 9,963 M |
+| | the lists at most | 36.1 MB | 27.9 MB |
+| A table of 1,500 rows, 60 turns | the worst turn | 53 M | 52 M |
+| | all of them | 2,341 M | 2,480 M |
+| | the lists at most | 9.0 MB | 7.0 MB |
+| 40,000 blocks made by pieces | instructions | 6,470 M | 4,736 M |
+| Then one thing changed, 30 turns | the worst turn | 224 M | 223 M |
+| | all of them | 4,668 M | 4,581 M |
+| | the lists at most | 40.0 MB | 44.6 MB |
+
+The price: the 40,000 blocks' lists reach 4.6 MB more before they are compacted, and the small table's turns cost 6 % more
+together, compacted oftener. Quote: **with its method**, as a measure of the layout, not of a page in the browser.
 
 ### A grid of tens of thousands of items (2026-12-24)
 
