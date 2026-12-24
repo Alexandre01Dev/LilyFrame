@@ -1,0 +1,28 @@
+# The cases that are not as in Chromium 152 (chromium.txt), each with why.
+# Files a style sheet names (site::rebase_urls writes their addresses in the page's own): the page says them, by its own policy; Chromium has the sheet
+# say them, by its answer's. A sheet of another site so tells the servers of its fonts and pictures the page's origin, more than Chromium does.
+a sheet's own files, its answer's policy | OTHER/here.png OWN/; OWN/files.css the page; OWN/imported.css the page; OWN/same.png the page
+a sheet's own files | OTHER/files-there.css OWN/; OTHER/here.png OWN/; OTHER/imported-there.css OWN/; OTHER/same-there.png OWN/; OTHER/there.png OWN/; OWN/files.css the page; OWN/imported.css the page; OWN/same.png the page
+a sheet's own files, its link's policy | OTHER/here.png OWN/; OWN/files.css nobody; OWN/imported.css the page; OWN/same.png the page
+a sheet's own files, its answer says more | OTHER/here.png nobody; OWN/files.css nobody; OWN/imported.css nobody; OWN/same.png nobody
+a sheet's own files, its page's policy | OTHER/here.png nobody; OWN/files.css nobody; OWN/imported.css nobody; OWN/same.png nobody
+# What a module imports is said by the page, by the module's policy; Chromium has the module say it.
+a module's imports, nothing said | OWN/imported.js the page, origin OWN; OWN/importer.js the page, origin OWN
+# What a worker asks for is said by its page, by its page's policy; Chromium has the worker say it, by its script's answer's.
+a worker and what it asks for | OWN/worker-fetch.txt OWN/; OWN/worker-script.js OWN/; OWN/worker.js OWN/
+a worker that asks another site, of a page of "" | OTHER/worker-said.js.txt OWN/, origin OWN; OTHER/worker-there.js.txt OWN/, origin OWN; OWN/worker-said.js the page; OWN/worker-there.js the page
+a worker that asks another site, of a page of "unsafe-url" | OTHER/worker-said.js.txt the page, origin OWN; OTHER/worker-there.js.txt the page, origin OWN; OWN/worker-said.js the page; OWN/worker-there.js the page
+a worker that asks another site, of a page of "no-referrer" | OTHER/worker-said.js.txt nobody, origin OWN; OTHER/worker-there.js.txt nobody, origin OWN; OWN/worker-said.js nobody; OWN/worker-there.js nobody
+# A style's picture goes by the page's policy, as CSS's standard has it; Chromium says the page's origin whatever the page's policy.
+a style's picture, of a page of "no-referrer" | OTHER/style.png nobody
+a style's picture, of a page of "same-origin" | OTHER/style.png nobody
+a style's picture, of a page of "unsafe-url" | OTHER/style.png the page
+# A picture asked for ahead (`rel=preload as=image`) is not.
+a picture asked for ahead, "" | nothing asked
+a picture asked for ahead, "no-referrer" | nothing asked
+a picture asked for ahead, "unsafe-url" | nothing asked
+# A lazy image goes by the policy of when it is asked for; Chromium by that of when it was put in.
+a lazy image, asked for after a meta of a script | OTHER/img.png nobody
+# A form with `rel=noreferrer` says nothing, and its page is not told; Chromium does not read a form's `rel` for it. (Ours says less.)
+a form that posts to another site, rel=noreferrer | OTHER/next.html nobody, origin null | document.referrer nobody
+a form, rel=noreferrer | OWN/next.html nobody | document.referrer nobody

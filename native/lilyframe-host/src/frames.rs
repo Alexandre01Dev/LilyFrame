@@ -770,9 +770,14 @@ impl View {
         let iframe = &f.iframe;
         // Who its page asks as: the frame made for its document; without one (a srcdoc's, a data: URL's), as the page
         // around it does, but from no origin when its own is opaque.
+        // (What it says of itself, its own `<meta name=referrer>`'s to say: without an answer, what the page around it does.)
         let asker = match &f.web {
-            Some(web) => crate::electron::Asker { frame: Some(web.frame.clone()), apart: false },
-            None => crate::electron::Asker { frame: self.asker.frame.clone(), apart: is_opaque(f.opaque) || self.asker.apart },
+            Some(web) => crate::electron::Asker { frame: Some(web.frame.clone()), apart: false, says: Some(Default::default()) },
+            None => crate::electron::Asker {
+                frame: self.asker.frame.clone(),
+                apart: is_opaque(f.opaque) || self.asker.apart,
+                says: Some(crate::electron::asked_by(&self.asker, crate::electron::Says::within)),
+            },
         };
         let live = crate::electron::asked_by(&asker, || match &f.web {
             Some(web) => {

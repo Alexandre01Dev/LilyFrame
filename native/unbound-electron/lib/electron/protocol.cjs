@@ -934,6 +934,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
     else if (isWeb) requestHeaders['User-Agent'] = ses.getUserAgent();
   }
   let referrer = '';
+  let policy = '';
+  let first = '';
+  let posts;
   if (isWeb) {
     // (What a browser adds: what it accepts, its languages, where the request comes from, the session's cookies.)
     if (!has('accept') && !browser) requestHeaders['Accept'] = network.ACCEPT[resourceType] || '*/*';
@@ -947,16 +950,18 @@ async function respondOnce(url, init = {}, redirects = 0) {
     // (The document's own policy, unless the request has one; a document of an opaque origin says nothing of itself.)
     const document = mode === 'navigate' ? null : (context && context.frame) || wc;
     const page = context && context.page && !context.frame ? context.page : null;
-    const policy = init.referrerPolicy || (context && context.coming ? context.referrerPolicy : page ? page.referrerPolicy : document && document._referrerPolicy) || '';
+    policy = network.policyFor(context && context.coming ? { _referrerPolicy: context.referrerPolicy } : page || document, init.referrerPolicy || (context ? context.said : undefined));
+    first = init.firstPolicy ?? policy;
     const from = init.referrer !== undefined ? init.referrer : context && context.opaque ? '' : initiator;
     referrer = (from && network.referrerFor(from, url, policy)) || '';
     if (referrer) requestHeaders['Referer'] = referrer;
     // (A font's and a module's say it to their page's own site too, as Blink's.)
     const says = cors || (!!subresource && mode === 'cors') || (fromPage && upper !== 'GET' && upper !== 'HEAD');
     if (pageOrigin && says) requestHeaders['Origin'] = pageOrigin;
-    // (A navigation that posts: its initiator's origin, `null` for the browser's own (navigation_request.cc,
-    // AddAdditionalRequestHeaders).)
-    if (mode === 'navigate' && upper !== 'GET' && upper !== 'HEAD' && !has('origin')) requestHeaders['Origin'] = pageOrigin || 'null';
+    // (A navigation that posts: its initiator's origin; `null` for the browser's own (navigation_request.cc,
+    // AddAdditionalRequestHeaders) and where it has no referrer to say. Sent on, it says the same whatever the policy of
+    // the answer that sends it on, and `null` from the first that sends it to another origin.)
+    if (mode === 'navigate' && upper !== 'GET' && upper !== 'HEAD' && !has('origin')) requestHeaders['Origin'] = posts = init.posts ?? ((referrer && pageOrigin) || 'null');
     if (withCookies) {
       const cookie = ses.cookies.header(url, { site });
       // (The store's cookies in place of a Cookie header the request was given, as URLRequestHttpJob sets it.)
@@ -1021,8 +1026,10 @@ async function respondOnce(url, init = {}, redirects = 0) {
     }
     // (Its chain of addresses goes with it: Sec-Fetch-Site is the furthest of them from the initiator.)
     const urlChain = [...(Array.isArray(init.urlChain) ? init.urlChain : []), url];
-    // (What it said it came from is what it goes on saying, or less.)
-    const answer = await respond(to, { ...init, ...(isWeb ? { referrer } : {}), ...next, id: details.id, urlChain }, redirects + 1);
+    // (What it said it came from is what it goes on saying, or less, by the policy of the answer that sends it on when that
+    // one has its own.)
+    const said = isWeb ? { referrer, referrerPolicy: network.referrerPolicyOf(responseHeaders) || policy, firstPolicy: first, posts: posts && network.originOf(to) === parsed.origin ? posts : posts && 'null' } : {};
+    const answer = await respond(to, { ...init, ...said, ...next, id: details.id, urlChain }, redirects + 1);
     if (answer && !answer.blocked && !answer.failed) answer.redirected = true;
     return answer;
   };
@@ -1223,7 +1230,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
   if (answer.stream && fromPage) answer.ended = (e) => (e ? web._notify('errorOccurred', { ...details, fromCache: false, error: `net::${network.netError(e).code}` }) : web._notify('completed', done));
   else web._notify('completed', done);
   answer.url = url;
-  answer.referrer = referrer;
+  // (A page's `document.referrer`: never more than its navigation was asked with, whatever the answers that sent it on said
+  // of the request itself.)
+  answer.referrer = (referrer && network.referrerFor(referrer, url, first)) || '';
   return answer;
 }
 

@@ -520,6 +520,8 @@ pub struct Compilation {
     /// The document is in quirks mode; its lines are as high as what they hold (`html::has_line_quirk`).
     pub(crate) quirks: bool,
     pub(crate) line_quirk: bool,
+    /// What the page's requests say of it, by the place of the element that asks.
+    pub(crate) referrer: PageReferrer,
     /// The body's colour, which the tables of a page in quirks mode take (`quirks::BODY_COLOR`), whether one took it, and
     /// whether it changed after: the page is then compiled again.
     pub(super) body_color: Option<(u32, bool)>,
@@ -806,7 +808,11 @@ impl Compilation {
         }
         let mut linked_sheets = HashMap::new();
         let mut shadow_sheets = Vec::new();
-        files_ahead(&options, &dom, &linked_sheets, options.scripting);
+        // (Its scripts, once they run, say it themselves: what they put in the page is asked for as it says then.)
+        let opened = options.cascade_seed.as_ref().is_none_or(|seed| seed.borrow().is_new());
+        let referrer = if opened { PageReferrer::of(&dom) } else { PageReferrer::default() };
+        referrer.last().into_iter().for_each(crate::site::page_says);
+        files_ahead(&options, &dom, &linked_sheets, options.scripting, &referrer);
         let started = std::time::Instant::now();
         let (inputs, unsupported, trees) = sheet_inputs(&options, &dom, &mut linked_sheets, None, &mut shadow_sheets);
         let read = started.elapsed();
@@ -827,6 +833,7 @@ impl Compilation {
         let quirks = in_quirks_mode(&options, &dom);
         let line_quirk = quirks || options.standards_mode.is_none() && !options.xhtml && html::has_line_quirk(&dom);
         Compilation {
+            referrer,
             quirks,
             line_quirk,
             viewport_width: options.viewport_width,
@@ -1098,29 +1105,83 @@ fn font_preload(e: &crate::html::Element) -> bool {
         && e.attr("rel").is_some_and(|r| r.split_ascii_whitespace().any(|r| r.eq_ignore_ascii_case("preload")))
 }
 
-pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<String, Rc<str>>, scripts: bool) {
+/// The policies a page's `<meta name=referrer>`s say of it as it is opened, each with its element: what each lets a request
+/// say holds from where it is, to the next that says one (Chromium 152: what is before it is asked for by the one before).
+/// Nothing for a page without any, and for one its scripts have changed: what they put in is asked for as the page says then
+/// (`electron::set_page_policy`).
+#[derive(Default)]
+pub(crate) struct PageReferrer {
+    said: Vec<(ElementId, u8)>,
+    /// The first element that is not of the page as it was opened.
+    end: ElementId,
+}
+
+impl PageReferrer {
+    fn of(dom: &Dom) -> PageReferrer {
+        let said = |id: ElementId| {
+            let e = &dom[id];
+            (e.tag == "meta" && e.tree == 0 && e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case("referrer")))
+                .then(|| (id, crate::node::meta_referrer_policy(e.attr("content").unwrap_or_default())))
+                .filter(|said| said.1 != 0)
+        };
+        if !crate::site::asks_ahead() {
+            return PageReferrer::default();
+        }
+        // (In the order they were read, which is their numbers': one a table does not take is put before it, and holds after
+        // those of its cells before.)
+        let mut said: Vec<(ElementId, u8)> = dom.descendants_and_self(DOCUMENT).into_iter().filter_map(said).collect();
+        said.sort_unstable();
+        PageReferrer { said, end: dom.nodes.len() }
+    }
+
+    /// The last one, the page's once it is read.
+    fn last(&self) -> Option<u8> {
+        self.said.last().map(|said| said.1)
+    }
+
+    /// What a request of `element`'s says for itself (`site::saying`): its `referrerpolicy`, else the page's where it is; None
+    /// for what the page says as it is asked.
+    pub(crate) fn of_element(&self, dom: &Dom, element: ElementId) -> Option<u8> {
+        let e = &dom[element];
+        let own = e.attr("referrerpolicy").map_or(0, |word| match &*e.tag {
+            // (The words of older pages, in these two alone.)
+            "img" | "iframe" => crate::node::meta_referrer_policy(word),
+            _ => crate::node::referrer_policy(word),
+        });
+        if own != 0 {
+            return Some(own);
+        }
+        if self.said.is_empty() || element >= self.end {
+            return None;
+        }
+        let before = self.said.partition_point(|said| said.0 < element);
+        Some(before.checked_sub(1).map_or(crate::node::ANSWERS_POLICY, |at| self.said[at].1))
+    }
+}
+
+pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<String, Rc<str>>, scripts: bool, referrer: &PageReferrer) {
     let Some((root, directory)) = options.site.as_ref().filter(|_| crate::site::asks_ahead()) else { return };
-    let mut later: Vec<(&str, &str)> = Vec::new();
+    let mut later: Vec<(ElementId, &str, &str)> = Vec::new();
     for element in dom.descendants_and_self(DOCUMENT) {
         let e = &dom[element];
         if let Some(href) = sheet_link(e) {
             if !linked.contains_key(href) {
-                crate::site::resolve_ahead(root, directory, href);
+                crate::site::saying(referrer.of_element(dom, element), || crate::site::resolve_ahead(root, directory, href));
             }
         } else if e.tag == "link" && font_preload(e) {
             // (The fonts the page says it is about to draw with.)
-            later.extend(e.attr("href").map(|href| (href, "")));
+            later.extend(e.attr("href").map(|href| (element, href, "")));
         } else if scripts && e.tag == "script" && e.tree == 0 && e.attr("nomodule").is_none() {
             let ty = e.attr("type").map_or(String::new(), |t| t.trim().lower_invariant());
             if matches!(ty.as_str(), "" | "text/javascript" | "application/javascript" | "module") {
                 let cookies = e.attr("crossorigin").is_some_and(|c| c.trim().eq_ignore_ascii_case("use-credentials"));
                 let mark = if ty != "module" && e.attr("crossorigin").is_none() { "" } else if cookies { "module+\n" } else { "module\n" };
-                later.extend(e.attr("src").map(|src| (src, mark)));
+                later.extend(e.attr("src").map(|src| (element, src, mark)));
             }
         }
     }
-    for (src, mark) in later {
-        crate::site::script_ahead(root, directory, src, mark);
+    for (element, src, mark) in later {
+        crate::site::saying(referrer.of_element(dom, element), || crate::site::script_ahead(root, directory, src, mark));
     }
 }
 

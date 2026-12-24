@@ -168,6 +168,15 @@ const REFERRER_POLICIES = new Set([
   'strict-origin-when-cross-origin',
   'unsafe-url',
 ]);
+/** The policy `word` is, as markup writes it; '' for none. `older`: the words older pages have for some count too, in a
+ *  `<meta name=referrer>` and in an img's and an iframe's `referrerpolicy` (Chromium 152; in no other element's). */
+function policyNamed(word, older = false) {
+  const named = String(word ?? '').toLowerCase();
+  const policy = (older && OLDER_WORDS[named]) || named;
+  return REFERRER_POLICIES.has(policy) ? policy : '';
+}
+const OLDER_WORDS = { __proto__: null, never: 'no-referrer', default: 'strict-origin-when-cross-origin', always: 'unsafe-url', 'origin-when-crossorigin': 'origin-when-cross-origin' };
+
 /** The policy an answer's Referrer-Policy header gives its document: the last of its words that is one, else ''. */
 function referrerPolicyOf(headers) {
   let policy = '';
@@ -176,6 +185,15 @@ function referrerPolicyOf(headers) {
     for (const word of String(value).split(',')) if (REFERRER_POLICIES.has(word.trim().toLowerCase())) policy = word.trim().toLowerCase();
   }
   return policy;
+}
+
+/**
+ * The policy a request goes by: `said`, what its element or its page's `<meta name=referrer>` says (the window's host tells
+ * which, electron.rs's `policy_of`); else what the answer of `asker` said, a WebContents, a frame or a page that was left
+ * (its Referrer-Policy). A word that is no policy counts for nothing.
+ */
+function policyFor(asker, said) {
+  return REFERRER_POLICIES.has(said) ? said : (asker && asker._referrerPolicy) || '';
 }
 
 /**
@@ -989,6 +1007,8 @@ module.exports = {
   originOf,
   referrerFor,
   referrerPolicyOf,
+  policyFor,
+  policyNamed,
   REFERRER_POLICIES,
   corsCheck,
   exposedHeaders,

@@ -338,7 +338,7 @@
     alreadyStarted.add(id);
     if (!isHtml(id, 'script')) {
       // An SVG script: its text, as a classic script.
-      try { evalScript(N.string(id, 4), currentURL() + ' (inline script)', false); } catch (e) { reportException(e); }
+      try { evalScript(N.string(id, 4), importsSay(id, inlineName(id), false), false); } catch (e) { reportException(e); }
       return;
     }
     const module = scriptKind(id) === 'module';

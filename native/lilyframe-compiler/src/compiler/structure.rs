@@ -209,7 +209,7 @@ impl Compilation {
     /// sheets changed.
     fn reload_sheets(&mut self) -> (Invalidation, Vec<ElementId>) {
         let t0 = std::time::Instant::now();
-        super::files_ahead(&self.options, &self.dom, &self.linked_sheets, false);
+        super::files_ahead(&self.options, &self.dom, &self.linked_sheets, false, &self.referrer);
         self.coming_sheets.clear();
         let (inputs, unsupported, trees) =
             super::sheet_inputs(&self.options, &self.dom, &mut self.linked_sheets, Some(&mut self.coming_sheets), &mut self.shadow_sheets);

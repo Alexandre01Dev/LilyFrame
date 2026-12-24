@@ -5,6 +5,7 @@
 // asked until the whole page had come and its window had read it.
 
 const zlib = require('node:zlib');
+const { policyNamed } = require('./network.cjs');
 
 // (A head's worth: past them the page's own parser asks.)
 const MOST_TEXT = 1024 * 1024;
@@ -35,16 +36,19 @@ function address(value) {
     .trim();
 }
 
-/** Reads a page's head as its text comes (`read`): `found(address, kind)` for each file it names, in order, `kind` a
- * `sheet` or a `font`, the address against the page's base. `read` returns false once the head is over. */
+/** Reads a page's head as its text comes (`read`): `found(address, kind, said)` for each file it names, in order, `kind` a
+ * `sheet` or a `font`, the address against the page's base, `said` its request's own word for what it says of the page
+ * (network.cjs, `policyFor`): its `referrerpolicy`, else the last `<meta name=referrer>` before it, undefined for neither.
+ * `read` returns false once the head is over. */
 function headReader(url, found) {
   let rest = '';
   let raw = null;
   let base = null;
+  let said;
   let taken = 0;
   let files = 0;
   let over = false;
-  const name = (href, kind) => {
+  const name = (href, kind, own) => {
     let to;
     try {
       to = new URL(address(href), base || url);
@@ -54,7 +58,7 @@ function headReader(url, found) {
     if (/[^\x00-\x7f]/.test(href) || (to.protocol !== 'https:' && to.protocol !== new URL(url).protocol)) return;
     to.hash = '';
     files++;
-    found(to.href, kind);
+    found(to.href, kind, policyNamed(own) || said);
   };
   const tag = (closing, what, inside) => {
     if (closing) return what === 'head';
@@ -67,13 +71,16 @@ function headReader(url, found) {
           base = new URL(address(href), url).href;
         } catch {}
       }
+    } else if (what === 'meta') {
+      const a = attributes(inside);
+      if ((a.get('name') || '').toLowerCase() === 'referrer') said = policyNamed(a.get('content'), true) || said;
     } else if (what === 'link') {
       const a = attributes(inside);
       const rel = (a.get('rel') || '').toLowerCase().split(/\s+/);
       const href = a.get('href');
       if (!href) return false;
-      if (rel.includes('stylesheet') && !rel.includes('alternate') && !a.has('disabled')) name(href, 'sheet');
-      else if (rel.includes('preload') && (a.get('as') || '').trim().toLowerCase() === 'font') name(href, 'font');
+      if (rel.includes('stylesheet') && !rel.includes('alternate') && !a.has('disabled')) name(href, 'sheet', a.get('referrerpolicy'));
+      else if (rel.includes('preload') && (a.get('as') || '').trim().toLowerCase() === 'font') name(href, 'font', a.get('referrerpolicy'));
     }
     return false;
   };
@@ -149,7 +156,7 @@ function decoder(encoding) {
 
 /**
  * What hears a page's answer as it comes (network.cjs, `heard`): `head(url, status, headers)`, its headers by lower-case
- * name, then `body(chunk)`, the bytes as the server sent them. `ask(address, kind, page)` starts a file's request and gives its
+ * name, then `body(chunk)`, the bytes as the server sent them. `ask(address, kind, page, said)` starts a file's request and gives its
  * promise. `take(address, page)`: that promise, once; nothing for a file not asked, or another page's.
  */
 class Early {
@@ -169,9 +176,9 @@ class Early {
     if ((status >= 300 && status < 400) || status === 204 || !/^\s*text\/html\b/i.test(String(headers['content-type'] || ''))) return;
     const decode = decoder(headers['content-encoding']);
     if (decode === null) return;
-    this._read = headReader(url, (address, kind) => {
+    this._read = headReader(url, (address, kind, said) => {
       if (this._files.has(address)) return;
-      const asked = this._ask(address, kind, url);
+      const asked = this._ask(address, kind, url, said);
       // (Taken or not, a failure is the window's own request's to say.)
       asked.catch(() => {});
       this._files.set(address, asked);

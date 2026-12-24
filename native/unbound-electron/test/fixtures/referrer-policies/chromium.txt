@@ -1,0 +1,150 @@
+nothing said | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "no-referrer" | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OWN/own.js nobody; OWN/own.png nobody; OWN/own.txt nobody
+a meta, "no-referrer-when-downgrade" | OTHER/fetch.txt the page, origin OWN; OTHER/frame.html the page; OTHER/img.png the page; OTHER/script.js the page; OTHER/sheet.css the page; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "same-origin" | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "origin" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js OWN/; OWN/own.png OWN/; OWN/own.txt OWN/
+a meta, "strict-origin" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js OWN/; OWN/own.png OWN/; OWN/own.txt OWN/
+a meta, "origin-when-cross-origin" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "strict-origin-when-cross-origin" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "unsafe-url" | OTHER/fetch.txt the page, origin OWN; OTHER/frame.html the page; OTHER/img.png the page; OTHER/script.js the page; OTHER/sheet.css the page; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "never" | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OWN/own.js nobody; OWN/own.png nobody; OWN/own.txt nobody
+a meta, "default" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "always" | OTHER/fetch.txt the page, origin OWN; OTHER/frame.html the page; OTHER/img.png the page; OTHER/script.js the page; OTHER/sheet.css the page; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "origin-when-crossorigin" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "nonsense" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "No-Referrer" | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OWN/own.js nobody; OWN/own.png nobody; OWN/own.txt nobody
+a meta, " no-referrer " | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a meta, "origin, no-referrer" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+the page's header, "no-referrer" | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OWN/own.js nobody; OWN/own.png nobody; OWN/own.txt nobody
+the page's header, "no-referrer-when-downgrade" | OTHER/fetch.txt the page, origin OWN; OTHER/frame.html the page; OTHER/img.png the page; OTHER/script.js the page; OTHER/sheet.css the page; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+the page's header, "same-origin" | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+the page's header, "origin" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js OWN/; OWN/own.png OWN/; OWN/own.txt OWN/
+the page's header, "strict-origin" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js OWN/; OWN/own.png OWN/; OWN/own.txt OWN/
+the page's header, "origin-when-cross-origin" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+the page's header, "strict-origin-when-cross-origin" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+the page's header, "unsafe-url" | OTHER/fetch.txt the page, origin OWN; OTHER/frame.html the page; OTHER/img.png the page; OTHER/script.js the page; OTHER/sheet.css the page; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+the page's header, "nonsense" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+the page's header, "origin, nonsense" | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OWN/own.js OWN/; OWN/own.png OWN/; OWN/own.txt OWN/
+the page's header, "No-Referrer" | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OWN/own.js nobody; OWN/own.png nobody; OWN/own.txt nobody
+a header, then a meta that says more | OTHER/fetch.txt the page, origin OWN; OTHER/frame.html the page; OTHER/img.png the page; OTHER/script.js the page; OTHER/sheet.css the page; OWN/own.js the page; OWN/own.png the page; OWN/own.txt the page
+a header, then a meta that says less | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OWN/own.js nobody; OWN/own.png nobody; OWN/own.txt nobody
+a header, then a meta of no policy | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OWN/own.js nobody; OWN/own.png nobody; OWN/own.txt nobody
+two metas | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OWN/own.js nobody; OWN/own.png nobody; OWN/own.txt nobody
+two metas, the last of no policy | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OWN/own.js nobody; OWN/own.png nobody; OWN/own.txt nobody
+a meta after a picture and a script | OTHER/after.js nobody; OTHER/after.png nobody; OTHER/before.js OWN/; OTHER/before.png OWN/
+a meta in the body, of another case | OTHER/img.png nobody
+a meta in a template | OTHER/img.png OWN/
+a meta of a name with spaces | OTHER/img.png OWN/
+a meta a script puts in | OTHER/fetch.txt nobody, origin OWN; OTHER/img.png nobody
+a meta a script changes, then takes out | OWN/changed.txt nobody; OWN/emptied.txt nobody; OWN/first.txt OWN/; OWN/gone.txt the page; OWN/more.txt the page; OWN/named-again.txt the page; OWN/named-otherwise.txt the page
+a meta taken out, and put in again | OWN/first-again.txt OWN/; OWN/gone.txt OWN/; OWN/made.txt OWN/; OWN/second.txt nobody
+a lazy image, asked for after a meta of a script | OTHER/img.png OWN/
+a policy said before the page's meta | OTHER/after.png the page; OTHER/after.txt the page, origin OWN; OTHER/before.png nobody; OTHER/before.txt nobody, origin OWN
+the elements' own, "no-referrer" | OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/module.js nobody, origin OWN; OTHER/modulepreload.js nobody, origin OWN; OTHER/script.js nobody; OTHER/sheet.css nobody; OTHER/srcset.png nobody; OWN/own.html nobody; OWN/own.png nobody
+the elements' own, "no-referrer-when-downgrade" | OTHER/frame.html the page; OTHER/img.png the page; OTHER/module.js the page, origin OWN; OTHER/modulepreload.js the page, origin OWN; OTHER/script.js the page; OTHER/sheet.css the page; OTHER/srcset.png the page; OWN/own.html the page; OWN/own.png the page
+the elements' own, "same-origin" | OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/module.js nobody, origin OWN; OTHER/modulepreload.js nobody, origin OWN; OTHER/script.js nobody; OTHER/sheet.css nobody; OTHER/srcset.png nobody; OWN/own.html the page; OWN/own.png the page
+the elements' own, "origin" | OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/module.js OWN/, origin OWN; OTHER/modulepreload.js OWN/, origin OWN; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OTHER/srcset.png OWN/; OWN/own.html OWN/; OWN/own.png OWN/
+the elements' own, "strict-origin" | OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/module.js OWN/, origin OWN; OTHER/modulepreload.js OWN/, origin OWN; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OTHER/srcset.png OWN/; OWN/own.html OWN/; OWN/own.png OWN/
+the elements' own, "origin-when-cross-origin" | OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/module.js OWN/, origin OWN; OTHER/modulepreload.js OWN/, origin OWN; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OTHER/srcset.png OWN/; OWN/own.html the page; OWN/own.png the page
+the elements' own, "strict-origin-when-cross-origin" | OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/module.js OWN/, origin OWN; OTHER/modulepreload.js OWN/, origin OWN; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OTHER/srcset.png OWN/; OWN/own.html the page; OWN/own.png the page
+the elements' own, "unsafe-url" | OTHER/frame.html the page; OTHER/img.png the page; OTHER/module.js the page, origin OWN; OTHER/modulepreload.js the page, origin OWN; OTHER/script.js the page; OTHER/sheet.css the page; OTHER/srcset.png the page; OWN/own.html the page; OWN/own.png the page
+the elements' own, "" | OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/module.js OWN/, origin OWN; OTHER/modulepreload.js OWN/, origin OWN; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OTHER/srcset.png OWN/; OWN/own.html the page; OWN/own.png the page
+the elements' own, "nonsense" | OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/module.js OWN/, origin OWN; OTHER/modulepreload.js OWN/, origin OWN; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OTHER/srcset.png OWN/; OWN/own.html the page; OWN/own.png the page
+the elements' own, "No-Referrer" | OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/module.js nobody, origin OWN; OTHER/modulepreload.js nobody, origin OWN; OTHER/script.js nobody; OTHER/sheet.css nobody; OTHER/srcset.png nobody; OWN/own.html nobody; OWN/own.png nobody
+the elements' own, " no-referrer " | OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/module.js OWN/, origin OWN; OTHER/modulepreload.js OWN/, origin OWN; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OTHER/srcset.png OWN/; OWN/own.html the page; OWN/own.png the page
+the elements' own, "never" | OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/module.js OWN/, origin OWN; OTHER/modulepreload.js OWN/, origin OWN; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OTHER/srcset.png nobody; OWN/own.html nobody; OWN/own.png nobody
+the elements' own says more than the page's | OTHER/frame.html the page; OTHER/img.png the page; OTHER/module.js the page, origin OWN; OTHER/modulepreload.js the page, origin OWN; OTHER/script.js the page; OTHER/sheet.css the page; OTHER/srcset.png the page; OWN/own.html the page; OWN/own.png the page
+the elements' own says less than the page's | OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/module.js nobody, origin OWN; OTHER/modulepreload.js nobody, origin OWN; OTHER/script.js nobody; OTHER/sheet.css nobody; OTHER/srcset.png nobody; OWN/own.html nobody; OWN/own.png nobody
+the elements' own, of no policy, in a page that says none | OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/module.js nobody, origin OWN; OTHER/modulepreload.js nobody, origin OWN; OTHER/script.js nobody; OTHER/sheet.css nobody; OTHER/srcset.png nobody; OWN/own.html nobody; OWN/own.png nobody
+elements a script makes | OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/module.js nobody, origin OWN; OTHER/script.js nobody; OTHER/sheet.css nobody
+elements a script makes, of the page that says less | OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/module.js OWN/, origin OWN; OTHER/script.js OWN/; OTHER/sheet.css OWN/
+an img's own, given later | OTHER/img.png OWN/
+an img's own, given later, the same | OTHER/img.png OWN/
+two imgs of one picture | OTHER/img.png nobody
+a module's imports | OTHER/inline.js OWN/, origin OWN; OWN/imported.js nobody, origin OWN; OWN/importer.js nobody, origin OWN
+a module's imports, nothing said | OWN/imported.js OWN/importer.js, origin OWN; OWN/importer.js the page, origin OWN
+a module's imports, of a page that says none | OWN/imported.js nobody, origin OWN; OWN/importer.js nobody, origin OWN
+import() | OWN/dynamic.js OWN/, origin OWN; OWN/dynamic2.js nobody, origin OWN
+a style's picture, of a page of "" | OTHER/style.png OWN/
+a style's picture, of a page of "no-referrer" | OTHER/style.png OWN/
+a style's picture, of a page of "same-origin" | OTHER/style.png OWN/
+a style's picture, of a page of "origin" | OTHER/style.png OWN/
+a style's picture, of a page of "unsafe-url" | OTHER/style.png OWN/
+a picture asked for ahead, "" | OTHER/preload.png OWN/
+a picture asked for ahead, "no-referrer" | OTHER/preload.png nobody
+a picture asked for ahead, "unsafe-url" | OTHER/preload.png the page
+a sheet's own files | OTHER/files-there.css OWN/; OTHER/here.png OWN/; OTHER/imported-there.css OTHER/files-there.css; OTHER/same-there.png OTHER/files-there.css; OTHER/there.png OTHER/files-there.css; OWN/files.css the page; OWN/imported.css OWN/files.css; OWN/same.png OWN/files.css
+a sheet's own files, its answer's policy | OTHER/here.png nobody; OWN/files.css the page; OWN/imported.css nobody; OWN/same.png nobody
+a sheet's own files, its answer says more | OTHER/here.png OWN/files.css?policy=unsafe-url; OWN/files.css nobody; OWN/imported.css OWN/files.css?policy=unsafe-url; OWN/same.png OWN/files.css?policy=unsafe-url
+a sheet's own files, its link's policy | OTHER/here.png OWN/; OWN/files.css nobody; OWN/imported.css OWN/files.css; OWN/same.png OWN/files.css
+a sheet's own files, its page's policy | OTHER/here.png OWN/; OWN/files.css nobody; OWN/imported.css nobody; OWN/same.png OWN/files.css
+sent on, "" said on the way | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OTHER/to OWN/; OWN/back.png OWN/; OWN/to the page + the page + the page + the page + the page
+sent on, "no-referrer" said on the way | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OTHER/to OWN/; OWN/back.png nobody; OWN/to the page + the page + the page + the page + the page
+sent on, "origin" said on the way | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OTHER/to OWN/; OWN/back.png OWN/; OWN/to the page + the page + the page + the page + the page
+sent on, "unsafe-url" said on the way | OTHER/fetch.txt the page, origin OWN; OTHER/frame.html the page; OTHER/img.png the page; OTHER/script.js the page; OTHER/sheet.css the page; OTHER/to OWN/; OWN/back.png OWN/; OWN/to the page + the page + the page + the page + the page
+sent on, "nonsense" said on the way | OTHER/fetch.txt OWN/, origin OWN; OTHER/frame.html OWN/; OTHER/img.png OWN/; OTHER/script.js OWN/; OTHER/sheet.css OWN/; OTHER/to OWN/; OWN/back.png OWN/; OWN/to the page + the page + the page + the page + the page
+sent on, "unsafe-url, no-referrer" said on the way | OTHER/fetch.txt nobody, origin OWN; OTHER/frame.html nobody; OTHER/img.png nobody; OTHER/script.js nobody; OTHER/sheet.css nobody; OTHER/to OWN/; OWN/back.png nobody; OWN/to the page + the page + the page + the page + the page
+sent on, more said on the way than the img's own | OTHER/img.png nobody; OWN/to nobody
+sent on, less said on the way than the img's own | OTHER/img.png nobody; OWN/to the page
+a meta that is put before its table, after one in it | OTHER/after.png nobody; OTHER/within.png the page
+a meta that is put before its table, and says nothing | OTHER/after.png the page
+fetch's own | OTHER/client.txt OWN/, origin OWN; OTHER/elsewhere-whole.txt OWN/other/page?of=mine, origin OWN; OTHER/elsewhere.txt OWN/, origin OWN; OTHER/empty.txt OWN/, origin OWN; OTHER/foreign.txt OWN/, origin OWN; OTHER/nobody.txt nobody, origin OWN; OTHER/none.txt nobody, origin OWN; OTHER/whole.txt the page, origin OWN; OWN/client.txt OWN/; OWN/elsewhere-whole.txt OWN/other/page?of=mine; OWN/elsewhere.txt OWN/; OWN/empty.txt OWN/; OWN/foreign.txt OWN/; OWN/nobody.txt nobody; OWN/none.txt nobody; OWN/whole.txt the page
+XMLHttpRequest and sendBeacon | OWN/beacon.txt OWN/, origin OWN; OWN/xhr.txt OWN/
+posts, of a page of "" | OTHER/beacon.txt OWN/, origin OWN; OTHER/cors.txt OWN/, origin OWN; OTHER/no-cors.txt OWN/, origin OWN; OWN/cors.txt the page, origin OWN; OWN/no-cors.txt the page, origin OWN
+posts, of a page of "no-referrer" | OTHER/beacon.txt nobody, origin OWN; OTHER/cors.txt nobody, origin OWN; OTHER/no-cors.txt nobody, origin OWN; OWN/cors.txt nobody, origin OWN; OWN/no-cors.txt nobody, origin OWN
+posts, of a page of "same-origin" | OTHER/beacon.txt nobody, origin OWN; OTHER/cors.txt nobody, origin OWN; OTHER/no-cors.txt nobody, origin OWN; OWN/cors.txt the page, origin OWN; OWN/no-cors.txt the page, origin OWN
+posts, of a page of "origin" | OTHER/beacon.txt OWN/, origin OWN; OTHER/cors.txt OWN/, origin OWN; OTHER/no-cors.txt OWN/, origin OWN; OWN/cors.txt OWN/, origin OWN; OWN/no-cors.txt OWN/, origin OWN
+posts, of a page of "unsafe-url" | OTHER/beacon.txt the page, origin OWN; OTHER/cors.txt the page, origin OWN; OTHER/no-cors.txt the page, origin OWN; OWN/cors.txt the page, origin OWN; OWN/no-cors.txt the page, origin OWN
+a worker and what it asks for | OWN/worker-fetch.txt OWN/worker.js; OWN/worker-script.js OWN/worker.js; OWN/worker.js OWN/
+a worker that asks another site, of a page of "" | OTHER/worker-said.js.txt nobody, origin OWN; OTHER/worker-there.js.txt OWN/, origin OWN; OWN/worker-said.js the page; OWN/worker-there.js the page
+a worker that asks another site, of a page of "no-referrer" | OTHER/worker-said.js.txt nobody, origin OWN; OTHER/worker-there.js.txt OWN/, origin OWN; OWN/worker-said.js nobody; OWN/worker-there.js nobody
+a worker that asks another site, of a page of "unsafe-url" | OTHER/worker-said.js.txt nobody, origin OWN; OTHER/worker-there.js.txt OWN/, origin OWN; OWN/worker-said.js the page; OWN/worker-there.js the page
+XMLHttpRequest to another site, of a page of "no-referrer" | OTHER/xhr.txt nobody, origin OWN
+an iframe's own page, whose answer says none | OTHER/inside-there.html the page; OTHER/inside-there.html-there.txt OTHER/inside-there.html; OTHER/inside-there.html.png OTHER/inside-there.html; OTHER/inside-there.html.txt OTHER/inside-there.html; OTHER/inside.html-there.txt nobody, origin OWN; OTHER/inside.html.png nobody; OWN/inside.html the page; OWN/inside.html.txt nobody
+an iframe of the page's text | OTHER/inner.png OWN/; OWN/inner.png OWN/
+an iframe of the page's text, with a meta of its own | OWN/inner.png nobody; OWN/outer.png OWN/
+a link | OTHER/next.html OWN/ | document.referrer OWN/
+a link of the same site | OWN/next.html the page | document.referrer the page
+a link, "no-referrer" | OTHER/next.html nobody | document.referrer nobody
+a link, "no-referrer-when-downgrade" | OTHER/next.html the page | document.referrer the page
+a link, "same-origin" | OTHER/next.html nobody | document.referrer nobody
+a link, "origin" | OTHER/next.html OWN/ | document.referrer OWN/
+a link, "strict-origin" | OTHER/next.html OWN/ | document.referrer OWN/
+a link, "origin-when-cross-origin" | OTHER/next.html OWN/ | document.referrer OWN/
+a link, "strict-origin-when-cross-origin" | OTHER/next.html OWN/ | document.referrer OWN/
+a link, "unsafe-url" | OTHER/next.html the page | document.referrer the page
+a link, "nonsense" | OTHER/next.html OWN/ | document.referrer OWN/
+an area, "no-referrer" | OTHER/next.html nobody | document.referrer nobody
+an area, rel=noreferrer | OTHER/next.html nobody | document.referrer nobody
+a link, rel=noreferrer | OWN/next.html nobody | document.referrer nobody
+a link, rel=noreferrer and a policy that says more | OWN/next.html nobody | document.referrer nobody
+a link, rel=noopener | OWN/next.html the page | document.referrer the page
+a link of a page that says less | OTHER/next.html nobody | document.referrer nobody
+a link that says more than its page | OTHER/next.html the page | document.referrer the page
+a link, sent on with "no-referrer" | OTHER/next.html nobody; OWN/to the page | document.referrer nobody
+a link, sent on with "unsafe-url" | OTHER/next.html the page; OWN/to the page | document.referrer OWN/
+location, of a page that says less | OTHER/next.html nobody | document.referrer nobody
+a form | OTHER/next.html OWN/ | document.referrer OWN/
+a form that posts | OWN/next.html the page, origin OWN | document.referrer the page
+a form that posts to another site | OTHER/next.html OWN/, origin OWN | document.referrer OWN/
+a form that posts, of a page of "no-referrer" | OWN/next.html nobody, origin null | document.referrer nobody
+a form that posts to another site, of a page of "no-referrer" | OTHER/next.html nobody, origin null | document.referrer nobody
+a form that posts, of a page of "same-origin" | OWN/next.html the page, origin OWN | document.referrer the page
+a form that posts to another site, of a page of "same-origin" | OTHER/next.html nobody, origin null | document.referrer nobody
+a form that posts, of a page of "origin" | OWN/next.html OWN/, origin OWN | document.referrer OWN/
+a form that posts to another site, of a page of "origin" | OTHER/next.html OWN/, origin OWN | document.referrer OWN/
+location.reload(), of a page that says less | OWN/next.html OWN/ | document.referrer OWN/
+location.replace(), of a page that says less | OTHER/next.html nobody | document.referrer nobody
+a form of a page that says less | OTHER/next.html nobody | document.referrer nobody
+a form, "no-referrer" | OWN/next.html the page | document.referrer the page
+a form that posts here, sent on here with "no-referrer" | OWN/next.html nobody, origin OWN; OWN/to the page, origin OWN | document.referrer nobody
+a form that posts here, sent on there with "no-referrer" | OTHER/next.html nobody, origin null; OWN/to the page, origin OWN | document.referrer nobody
+a form that posts there, sent on here with "no-referrer" | OTHER/to OWN/, origin OWN; OWN/next.html nobody, origin null | document.referrer nobody
+a form that posts there, sent on there with "no-referrer" | OTHER/next.html nobody, origin OWN; OTHER/to OWN/, origin OWN | document.referrer nobody
+a form that posts here, sent on here with "unsafe-url" | OWN/next.html the page, origin OWN; OWN/to the page, origin OWN | document.referrer the page
+a form that posts here, sent on there with "unsafe-url" | OTHER/next.html the page, origin null; OWN/to the page, origin OWN | document.referrer OWN/
+a form that posts there, sent on here with "unsafe-url" | OTHER/to OWN/, origin OWN; OWN/next.html OWN/, origin null | document.referrer OWN/
+a form that posts there, sent on there with "unsafe-url" | OTHER/next.html OWN/, origin OWN; OTHER/to OWN/, origin OWN | document.referrer OWN/
+a form that posts to another site, rel=noreferrer | OTHER/next.html OWN/, origin OWN | document.referrer OWN/
+a form, rel=noreferrer | OWN/next.html the page | document.referrer the page

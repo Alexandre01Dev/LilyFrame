@@ -813,16 +813,20 @@ pub const REFERRER_POLICIES: [&str; 8] = [
     "unsafe-url",
 ];
 
-/// The number `name` has in `REFERRER_POLICIES`, from 1; 0 for none of them.
+/// What a request says that its page's answer has the last word on what it says of the page, whatever its `<meta
+/// name=referrer>` does: one of an element before the first of them.
+pub const ANSWERS_POLICY: u8 = 9;
+
+/// The number `name` has in `REFERRER_POLICIES`, from 1; 0 for none of them. (As it is written: with spaces around it, it is
+/// none, in Chromium 152.)
 pub fn referrer_policy(name: &str) -> u8 {
-    let name = name.trim();
     REFERRER_POLICIES.iter().position(|p| p.eq_ignore_ascii_case(name)).map_or(0, |i| i as u8 + 1)
 }
 
-/// The number of the policy a `<meta name=referrer>`'s `content` says, the words older pages use for some included (HTML's
-/// standard metadata names); 0 for none.
+/// The number of the policy a `<meta name=referrer>`'s `content` says, or an img's or an iframe's `referrerpolicy`, the words
+/// older pages use for some included (HTML's standard metadata names); 0 for none.
 pub fn meta_referrer_policy(content: &str) -> u8 {
-    let content = content.trim().to_ascii_lowercase();
+    let content = content.to_ascii_lowercase();
     referrer_policy(match content.as_str() {
         "never" => "no-referrer",
         "default" => "strict-origin-when-cross-origin",

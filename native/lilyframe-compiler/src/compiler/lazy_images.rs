@@ -91,7 +91,8 @@ impl CompiledPage {
             }
             // (`image_source` has none to give for an image that still waits.)
             let source = c.image_choice_from(image).0.map(|(source, _)| source);
-            let known = source.as_deref().is_none_or(|s| c.options.resolve_image.clone().is_some_and(|resolve| resolve(s).is_some()));
+            let says = c.referrer.of_element(&c.dom, image);
+            let known = source.as_deref().is_none_or(|s| c.options.resolve_image.clone().is_some_and(|resolve| crate::site::saying(says, || resolve(s)).is_some()));
             if known || !crate::site::picture_coming() {
                 had.push(image);
             } else {
@@ -123,7 +124,8 @@ impl CompiledPage {
             }
             lazy.near.borrow_mut().insert(image);
             let Some(source) = c.image_source(image) else { continue };
-            let known = c.options.resolve_image.clone().is_some_and(|resolve| resolve(&source).is_some());
+            let says = c.referrer.of_element(&c.dom, image);
+            let known = c.options.resolve_image.clone().is_some_and(|resolve| crate::site::saying(says, || resolve(&source)).is_some());
             if !known && crate::site::picture_coming() {
                 c.note_coming(image);
             } else {

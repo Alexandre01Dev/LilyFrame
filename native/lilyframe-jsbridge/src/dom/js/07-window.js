@@ -1526,13 +1526,30 @@
     },
   };
   const requestState = new WeakMap();
+  // Who a request says it comes from, `given` by a script: nobody (''), an address of the page's own origin, or the page
+  // (about:client, and any address that is not its to give).
+  function referrerGiven(given) {
+    if (given === '') return '';
+    let url;
+    try { url = new URL(given, documentBaseURL(N.main())); } catch { throw new TypeError(`Failed to construct 'Request': Referrer '${given}' is not a valid URL.`); }
+    return url.protocol === 'about:' || originOfAddress(url.href) !== ownOrigin() ? 'about:client' : url.href;
+  }
+  // What the host is told of a request's referrer: by the policy its script gives it, else by the page's as the script asks
+  // (`pageSays`): it goes out a little later, when another `<meta name=referrer>` may have been read.
+  const referrerSaid = (s) => {
+    const policy = s.referrerPolicy === '' ? pageSays : s.referrerPolicy;
+    return { ...(policy === null ? {} : { policy }), ...(s.referrer === 'about:client' ? {} : { referrer: s.referrer }) };
+  };
   class Request {
     constructor(input, init = {}) {
       let url, method = 'GET', headers, body = null, signal = null, credentials = 'same-origin', mode = 'cors', cache = 'default', redirect = 'follow', keepalive = false;
+      let referrer = 'about:client', referrerPolicy = '';
       let inputStream;
       if (input instanceof Request) {
         const s = requestState.get(input);
         ({ url, method, credentials, mode, cache, redirect, keepalive } = s);
+        // (Made again with anything else, it comes from this page again, by its policy.)
+        if (Object.keys(init).length === 0) ({ referrer, referrerPolicy } = s);
         headers = new Headers(s.headers);
         body = bodies.get(input).bytes;
         inputStream = bodies.get(input).stream;
@@ -1552,6 +1569,13 @@
       if (init.cache !== undefined) cache = init.cache;
       if (init.redirect !== undefined) redirect = init.redirect;
       if (init.keepalive !== undefined) keepalive = !!init.keepalive;
+      if (init.referrer !== undefined) referrer = referrerGiven(String(init.referrer));
+      if (init.referrerPolicy !== undefined) {
+        referrerPolicy = String(init.referrerPolicy);
+        if (referrerPolicy !== '' && !POLICIES.has(referrerPolicy)) {
+          throw new TypeError(`Failed to construct 'Request': Failed to read the 'referrerPolicy' property from 'RequestInit': The provided value '${referrerPolicy}' is not a valid enum value of type ReferrerPolicy.`);
+        }
+      }
       let b = { bytes: body, stream: inputStream, type: null };
       if (init.body !== undefined && init.body !== null) {
         if (method === 'GET' || method === 'HEAD') throw new TypeError('A GET or HEAD request cannot have a body.');
@@ -1560,7 +1584,7 @@
         b = extractBody(init.body);
         if (b.type && !headers.has('content-type')) headers.set('content-type', b.type);
       }
-      requestState.set(this, { url, method, headers, signal: signal || new AbortController().signal, credentials, mode, cache, redirect, keepalive });
+      requestState.set(this, { url, method, headers, signal: signal || new AbortController().signal, credentials, mode, cache, redirect, keepalive, referrer, referrerPolicy });
       bodies.set(this, { bytes: b.bytes, used: false, stream: b.stream });
     }
     get url() { return requestState.get(this).url; }
@@ -1572,7 +1596,8 @@
     get cache() { return requestState.get(this).cache; }
     get redirect() { return requestState.get(this).redirect; }
     get keepalive() { return requestState.get(this).keepalive; }
-    get referrer() { return 'about:client'; }
+    get referrer() { return requestState.get(this).referrer; }
+    get referrerPolicy() { return requestState.get(this).referrerPolicy; }
     get destination() { return ''; }
     clone() {
       const b = bodies.get(this);
@@ -1729,6 +1754,8 @@
     try { request = new Request(input, init); } catch (e) { return Promise.reject(e); }
     const s = requestState.get(request);
     if (s.signal.aborted) return Promise.reject(s.signal.reason);
+    // Another origin over the network, when the host granted it (076-net.js): from the page as it is now, not once its body is read.
+    const overNet = netRoute(s.url, s), from = overNet ? asksFrom(s) : null;
     return new Promise((resolve, reject) => {
       let done = false;
       abortAlgorithms(s.signal).push(() => { if (!done) { done = true; reject(s.signal.reason); } });
@@ -1743,10 +1770,9 @@
           resolve = then(resolve);
           reject = then(reject);
         }
-        // Another origin over the network, when the host granted it (076-net.js).
-        if (!done && netRoute(s.url, s)) {
+        if (!done && overNet) {
           done = true;
-          netFetch(s, bytes).then(resolve, reject);
+          netFetch(s, bytes, from).then(resolve, reject);
           return;
         }
         if (done) return;
@@ -1758,7 +1784,7 @@
         }
         queueTask(() => fetchFromHost(bytes));
       }, (e) => { if (!done) { done = true; reject(e); } });
-      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }), ...(s.keepalive ? { keepalive: true } : {}) };
+      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }), ...(s.keepalive ? { keepalive: true } : {}), ...referrerSaid(s) };
       const fetchFromHost = (bytes) => {
         if (done) return;
         done = true;
@@ -2292,7 +2318,8 @@
   // The document on its way elsewhere is read no further (09-host.js): once the host answered that it `goes`. One it
   // keeps is read to its end, as if nothing had been asked.
   let stopReading = () => {};
-  function navigate(url, replace) {
+  // `how.policy`: what the link that is followed says of this page to where it goes (`referrerpolicy`, `rel=noreferrer`).
+  function navigate(url, replace, how = {}) {
     // (As a USVString is made: a Symbol is a TypeError.)
     url = `${url}`;
     // (A document that goes goes nowhere else.)
@@ -2328,7 +2355,7 @@
     // (An address of the web opened from an app's own page is another program's to show: this page stays.)
     if (!/^mailto:/i.test(target.href) && (!/^https?:/i.test(target.href) || /^https?:/i.test(currentURL()))) askedToGo();
     try {
-      if (hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}') === 'goes') stopReading();
+      if (hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + (how.policy ? ',"policy":' + hostString(how.policy) : '') + '}') === 'goes') stopReading();
     } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
   }
   // A javascript: address of this page's, or given to it by one that may (its text, percent-decoded, a script of the page).
@@ -2354,7 +2381,8 @@
       if (!scriptless(N.owner(id))) runScriptAddress(href);
       return;
     }
-    navigate(href, false);
+    // (`rel=noreferrer` over what `referrerpolicy` says, as in Chromium: nobody.)
+    navigate(href, false, { policy: /(^|[\t\n\f\r ])noreferrer([\t\n\f\r ]|$)/i.test(N.getAttr(id, 'rel') ?? '') ? 'no-referrer' : policyOf(id) });
   };
   // :target follows the URL's fragment.
   let targetElement = 0;
