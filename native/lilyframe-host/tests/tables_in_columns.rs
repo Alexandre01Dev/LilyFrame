@@ -795,3 +795,44 @@ fn what_overflows_a_column_takes_of_its_boxs_height() {
         ],
     );
 }
+
+/// Balanced columns of a `column-height` hold no more than their container is high, or may be, and their rows are as far apart as
+/// that height puts them: 100 in three columns, 20 to each, goes on in a second row 40 down. So do those before a spanner, balanced
+/// whatever `column-fill` says (Edge 159; not compared with Chromium 152).
+#[test]
+fn balanced_columns_of_a_height_hold_no_more_than_their_container() {
+    check(
+        "column-height-bound",
+        "body{margin:0;font:10px/10px Arial} section{width:540px;height:100px;margin:0 0 30px} b{display:block;padding:0} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;row-gap:0;height:20px"><b id=b style="height:100px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 20.0], [0.0, 0.0, 170.0, 53.344]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;height:30px;row-gap:10px"><b id=b style="height:250px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 30.0], [0.0, 0.0, 170.0, 123.344]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;row-gap:0;max-height:10px"><b id=b style="height:60px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 10.0], [0.0, 0.0, 170.0, 50.0]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;row-gap:0;height:20px;column-fill:auto"><b id=b style="height:100px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 20.0], [0.0, 0.0, 170.0, 40.0]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;row-gap:0;height:20px"><b id=b style="height:130px"></b><b id=c style="height:10px;column-span:all"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 20.0], [0.0, 0.0, 170.0, 83.344], [0.0, 83.34400000000005, 170.0, 10.0]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;height:10px;row-gap:10px"><b id=b style="height:60px"></b><b id=c style="height:10px;column-span:all"></b><b id=d style="height:60px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 10.0], [0.0, 0.0, 170.0, 60.0], [0.0, 60.0, 170.0, 10.0], [0.0, 70.0, 170.0, 40.0]],
+            ),
+            (
+                r#"<section><div id=a style="columns:3;column-gap:20px;width:170px;column-height:40px;row-gap:0;height:20px;column-fill:auto"><b id=b style="height:100px"></b><b id=c style="height:10px;column-span:all"></b><b id=d style="height:100px"></b></div></section>"#,
+                &[[0.0, 0.0, 170.0, 20.0], [0.0, 0.0, 170.0, 53.344], [0.0, 53.34400000000005, 170.0, 10.0], [0.0, 63.34400000000005, 170.0, 56.656]],
+            ),
+        ],
+    );
+}

@@ -2979,6 +2979,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let extent = if rows == 1 { last } else { band.room + f64::from(rows - 2) * band.height + last };
             return Ok((extent, u16::try_from(filled).unwrap_or(u16::MAX), None, own, baselines));
         }
+        // (Balanced columns hold no more than the content box is high, or may be, their rows as far apart: Edge 159, probed on 320
+        // cases, and on 100 with spanners.)
+        let most = definite.or(maximum).filter(|&most| most >= crate::text::unit());
+        let balanced_most = most.map_or(f64::INFINITY, |most| column_room(most).1);
         // `column-height` and `column-wrap` (CSS Multi-column 2, Chromium 152), without spanners: columns that high (or
         // as high as the content box's definite height, for `column-wrap: wrap` without one), in rows of `count`
         // columns `row-gap` apart, one under the other, when they wrap (`auto` wraps with a column height; WPT
@@ -2993,6 +2997,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let mut tops: Vec<Tops> = Vec::new();
             let lists = (&mut items[..], &mut placement[..], &mut tops);
             let balance = !multicol.fills_sequentially();
+            let room = if balance { room.min(balanced_most) } else { room };
             let (plan, rows, last, last_height) = self.share_wrapped(node, lists, (columns.count.max(1), per_row, room), balance)?;
             let gap = style.row_gap.resolve_gap(definite).max(0.0);
             let row_pitch = height + gap;
@@ -3027,7 +3032,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let count = columns.count.max(1);
             let lists = (&mut boxes[..], &mut items[..], &mut placement[..], &mut tops);
             let balance = !multicol.fills_sequentially();
-            let (rows, tracks, filled, used) = self.share_wrapped_spans(node, lists, &breaks, count, (room, pitch), (content_top, available, definite), balance)?;
+            let (rows, tracks, filled, used) = self.share_wrapped_spans(node, lists, &breaks, count, (room, pitch), (content_top, available, definite), (balance, balanced_most))?;
             let mut entry: Option<usize> = None;
             for (row, used) in &rows {
                 let Some(own) = row.band.filter(|_| row.first < row.end) else { continue };
@@ -3960,7 +3965,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         count: u32,
         (height, pitch): (f64, f64),
         (content_top, available, definite): (f64, f64, Option<f64>),
-        balance: bool,
+        // Whether its last columns are balanced, as those before a spanner are, and the most each of such columns holds.
+        (balance, most): (bool, f64),
     ) -> Result<(Vec<(RowPlan, u32)>, u32, u32, f64), PassError> {
         let mut rows: Vec<(RowPlan, u32)> = Vec::new();
         rows.try_reserve(breaks.len() + 1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
@@ -3971,6 +3977,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (mut after, mut previous): (Option<(usize, f64, f64)>, Option<(usize, f64)>) = (None, None);
         for segment in 0..=breaks.len() {
             let end = breaks.get(segment).map_or(items.len(), |&(at, _)| at as usize);
+            // (Filled in turn, those before a spanner that nothing follows are balanced, but hold as much as any.)
+            let most = if balance || end < items.len() || segment + 1 < breaks.len() { most } else { f64::INFINITY };
+            let balance = balance || segment < breaks.len();
             if let Some(own) = after.take()
                 && start < end
                 && let Some(top) = self.row_after_spanner(boxes, items, own, start)
@@ -3980,16 +3989,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if start < end && height - used < crate::text::unit() {
                 (track, used) = (track + 1, 0.0);
             }
-            let room = (height - used).max(0.0);
+            let room = (height - used).max(0.0).min(most);
             for item in &mut items[start..end] {
                 item.top -= flow_top;
             }
             let content = items[start..end].iter().map(ColumnItem::bottom).fold(0.0, f64::max);
             let mut own_tops: Vec<Tops> = Vec::new();
             let (own_rows, last, own_filled, own_room, _) = if start < end {
-                let band = Band { outer: NONE, node, room, height, pitch: 0.0, rows: 0, last: 0.0, pushed: false };
+                let band = Band { outer: NONE, node, room, height: height.min(most), pitch: 0.0, rows: 0, last: 0.0, pushed: false };
                 let lists = (&mut items[start..end], &mut placement[start..end], &mut own_tops, &mut [][..]);
-                self.share_banded(node, lists, count, band, 0.0, None, (balance || segment < breaks.len(), &mut []))?
+                self.share_banded(node, lists, count, band, 0.0, None, (balance, &mut []))?
             } else {
                 (1, 0.0, 0, room, (0, 0.0))
             };
