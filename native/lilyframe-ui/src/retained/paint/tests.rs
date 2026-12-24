@@ -21375,6 +21375,47 @@ fn nested_columns_whose_lines_a_break_would_leave_too_few_of_go_to_the_next_oute
     assert_eq!(lay_out(true), [(0.0, 70.0, 200.0, 30.0), (0.0, 70.0, 200.0, 30.0)], "avoiding a break before them");
 }
 
+/// Balanced columns of a definite height nested in another container's, in rows that go on in the outer columns,
+/// balance the row their content ends in, within that row's height, as Chromium 152 lays them out (probed 2026-12-24,
+/// the cases below; WPT css-multicol `multicol-breaking-000`, `-001`): in two columns 200
+/// wide, 100 high, filled in turn, two of their own 100 wide, 300 high: a block of five lines 20 high (a word 80 wide
+/// each) is three and two in the first row; of fourteen, five and five, then two and two in the second; five blocks
+/// 20 high, the third broken 10 and 10 at 50. Lines' lefts and tops from their block's; rects from the outer
+/// container's origin.
+#[test]
+fn nested_balanced_columns_of_a_definite_height_balance_the_row_their_content_ends_in() {
+    let page_with = |children: &dyn Fn(u32, &mut String) -> Vec<(usize, Style)>| {
+        let (mut page, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let own = children(font, &mut text);
+        let mut operations = vec![insert(None, root), insert(Some(0), nest_columns(400.0, Some(100.0), true)), insert(Some(1), nest_columns(200.0, Some(300.0), false))];
+        operations.extend(own.into_iter().map(|(parent, child)| insert(Some(parent), child)));
+        let ids = apply(&mut page, &operations, &text);
+        (page, ids)
+    };
+    let lines_of = |count: usize| {
+        let (page, ids) = page_with(&|font, text| {
+            let (block, leaf) = column_paragraph(font, text, count);
+            vec![(2, block), (3, leaf)]
+        });
+        (drawn_lines(&page, ids[4]), rects_of(&page, &ids)[3])
+    };
+    let column = |x: f64, tops: &[f64]| tops.iter().map(move |&y| (x, y)).collect::<Vec<_>>();
+    let rows = [column(0.0, &[0.0, 20.0, 40.0]), column(100.0, &[0.0, 20.0])].concat();
+    assert_eq!(lines_of(5), (rows, (0.0, 0.0, 200.0, 60.0)), "in the first row");
+    let full = [0.0, 20.0, 40.0, 60.0, 80.0];
+    let rows = [column(0.0, &full), column(100.0, &full), column(200.0, &[0.0, 20.0]), column(300.0, &[0.0, 20.0])].concat();
+    assert_eq!(lines_of(14).0, rows, "in the second row");
+    let (page, ids) = page_with(&|_, _| vec![(2, column_block(Some(20.0))); 5]);
+    assert_eq!(
+        rects_of(&page, &ids)[3..],
+        [(0.0, 0.0, 100.0, 20.0), (0.0, 20.0, 100.0, 20.0), (0.0, 0.0, 200.0, 50.0), (100.0, 10.0, 100.0, 20.0), (100.0, 30.0, 100.0, 20.0)],
+        "blocks"
+    );
+}
+
 /// Columns nested in another container's whose content takes more columns than they have, as high as the room left
 /// in the outer ones (for the absolute boxes they break) or by forced breaks, go on in rows in the outer columns, as
 /// Chromium 152 lays them out (probed 2026-12-24: wptfix/probe/fix/g1.html; WPT css-break
