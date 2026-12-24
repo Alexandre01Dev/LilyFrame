@@ -251,6 +251,8 @@ pub struct State {
     quit: bool,
     /// What is asked waits for a page being built.
     holding: bool,
+    /// How many threads stand waiting for the answer of a call.
+    answers: usize,
     /// Files of the page's changed (watch.rs).
     pub edited: bool,
     /// Pages that are not the application's own run their scripts here.
@@ -552,6 +554,7 @@ pub fn create(options: Options, call: Option<WakeFn>, context: *mut c_void) -> A
             news: false,
             quit: false,
             holding: false,
+            answers: 0,
             edited: false,
             others: false,
             kept: 0,
@@ -909,6 +912,20 @@ impl Shared {
         }
     }
 
+    /// As `until`, for the answer of a call: a page on its own thread does not keep the call for its next picture.
+    pub fn answered<R>(
+        &self,
+        until: Instant,
+        late: &'static str,
+        there: impl FnMut(&mut State) -> Option<Answer<R>>,
+    ) -> Answer<R> {
+        self.state().answers += 1;
+        self.changed.notify_all();
+        let answer = self.until(until, late, there);
+        self.state().answers -= 1;
+        answer
+    }
+
     // ---- A page on its own thread. ----
 
     fn live(&self) {
@@ -924,9 +941,12 @@ impl Shared {
                         break;
                     }
                     let now = Instant::now();
-                    let ready = s.dead.is_none() && (!s.commands.is_empty() && !s.holding || s.news);
+                    let asked = !s.commands.is_empty() && !s.holding;
+                    let ready = s.dead.is_none() && (asked || s.news);
                     let wait = if ready { Some(Duration::ZERO) } else { next.wait(now) };
-                    // (Not oftener than asked, whatever comes: moves and sizes wait for the next picture together.)
+                    // (Not oftener than asked, whatever comes: moves and sizes wait for the next picture together. A call that
+                    // somebody stands waiting for does not.)
+                    let shortest = if asked && s.answers > 0 { Duration::ZERO } else { shortest };
                     let wait = wait.map(|w| w.max((last + shortest).saturating_duration_since(now)));
                     match wait {
                         Some(w) if w.is_zero() => break,

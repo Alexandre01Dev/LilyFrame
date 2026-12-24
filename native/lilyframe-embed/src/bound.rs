@@ -246,7 +246,7 @@ impl Shared {
         if time.is_zero() {
             return Err(Failure::new(Status::Timeout, "the page has not answered yet"));
         }
-        self.until(Instant::now() + time, "the page has not answered in the time given", take)
+        self.answered(Instant::now() + time, "the page has not answered in the time given", take)
     }
 
     /// The application's answer to a question of the page's (LFE_EVENT_CALL).

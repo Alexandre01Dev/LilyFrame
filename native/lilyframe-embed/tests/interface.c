@@ -978,6 +978,16 @@ static void bound(const char *scratch, uint32_t flags) {
     IS(lfe_view_result(view, call, 0, json, sizeof json, &length), LFE_INVALID_ARGUMENT);
     IS(lfe_view_get_int(view, "health", &whole), LFE_OK);
     CHECK(whole == 15);
+    /* One after the other, none waits for the next picture, 16.7 ms away. (The least of them: a busy machine is slow, not wrong.) */
+    double least = 1e9;
+    for (int n = 0; n < 40; n++) {
+        double start = now();
+        IS(lfe_view_call(view, "heal", "[0]", 3, &call), LFE_OK);
+        IS(lfe_view_result(view, call, 10000, json, sizeof json, &length), LFE_OK);
+        if (n && now() - start < least) least = now() - start;
+    }
+    if (least >= 0.008) printf("  the fastest of 39 calls took %.1f ms\n", least * 1000);
+    CHECK(least < 0.008);
     IS(lfe_view_call(view, "nothing", "", 0, &call), LFE_OK);
     CHECK(event_of(view, LFE_EVENT_RETURN, &e, text, sizeof text));
     IS(lfe_view_result(view, call, 0, json, sizeof json, &length), LFE_OK);
