@@ -81,6 +81,7 @@ pub fn logical_to_physical(property: &str) -> &str {
         // Chromium's alias of the decoration shorthand.
         "-webkit-text-decoration" => "text-decoration",
         "-webkit-text-emphasis" => "text-emphasis",
+        "-webkit-hyphenate-character" => "hyphenate-character",
         "-webkit-text-emphasis-style" => "text-emphasis-style",
         "-webkit-text-emphasis-color" => "text-emphasis-color",
         "-webkit-text-emphasis-position" => "text-emphasis-position",

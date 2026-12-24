@@ -581,6 +581,7 @@ impl Compilation {
             None => "auto".into(),
         });
         put!("text-underline-offset", tidy(&other("text-underline-offset", "auto"), c.color));
+        put!("hyphenate-character", c.text_other.get("hyphenate-character").map_or_else(|| "auto".into(), |string| quoted(&unquoted(string))));
         put!("text-emphasis-style", other("text-emphasis-style", "none"));
         put!("text-emphasis-color", color(c.text_other.get("text-emphasis-color").and_then(|v| super::paint::try_color(v)).flatten()));
         put!("text-emphasis-position", match other("text-emphasis-position", "over") {

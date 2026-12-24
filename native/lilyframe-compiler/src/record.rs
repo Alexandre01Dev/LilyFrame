@@ -190,6 +190,9 @@ pub mod prop {
     /// box, each a length and a fraction of the box's side (doubles). Its own functions are TRANSFORM_SOURCE's. Skipped by
     /// older readers (all then flat). 68 is EMPHASIS.
     pub const DEPTH: u16 = 69;
+    /// After TEXT_STYLE: what its lines broken at a soft hyphen end with (`node::TextStyle::hyphen`), a string. Skipped by
+    /// older readers (the font's hyphen then). 73 is left for another change under way.
+    pub const HYPHEN: u16 = 74;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -314,6 +317,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         }
         if let Some(thickness) = n.text_style.decoration_thickness {
             add(prop::DECORATION_THICKNESS, &|b| b.f32(thickness as f32));
+        }
+        if let Some(hyphen) = n.text_style.hyphen.as_deref() {
+            add(prop::HYPHEN, &|b| b.str(Some(hyphen)));
         }
     }
     if let Some(strut) = &n.strut {
@@ -812,7 +818,9 @@ fn write_iframe(b: &mut Writer, f: &crate::node::Iframe) {
     present |= (f.suspend_after.is_some() as u8) << 6 | (f.unload_after.is_some() as u8) << 7;
     b.u8(present);
     // Flags: 1 scripts, 2 no scrolling, 4 lazy, 8 web view, 16 kept alive, 32 its sandbox read (always, from
-    // this compiler: a record without it is an older one, its origin unknown), 64 an opaque origin.
+    // this compiler: a record without it is an older one, its origin unknown), 64 an opaque origin, 128 a last byte: its
+    // referrer policy, and above it what its sandbox keeps its page from.
+    let last = f.referrer_policy | f.kept << 4;
     b.u8(
         (f.scripts as u8)
             | (f.no_scrolling as u8) << 1
@@ -821,7 +829,7 @@ fn write_iframe(b: &mut Writer, f: &crate::node::Iframe) {
             | (f.keep_alive as u8) << 4
             | (f.sandbox_known as u8) << 5
             | (f.opaque_origin as u8) << 6
-            | ((f.referrer_policy != 0) as u8) << 7,
+            | ((last != 0) as u8) << 7,
     );
     for s in strings.into_iter().flatten() {
         b.str(Some(s));
@@ -830,8 +838,8 @@ fn write_iframe(b: &mut Writer, f: &crate::node::Iframe) {
         b.f64(v);
     }
     // (With flag 128 only.)
-    if f.referrer_policy != 0 {
-        b.u8(f.referrer_policy);
+    if last != 0 {
+        b.u8(last);
     }
 }
 

@@ -98,6 +98,7 @@ impl View {
 mod tests {
     use super::way;
     use crate::draw::{DrawList, Rect};
+    use crate::input::{Pointer, PointerKind};
     use crate::view::View;
 
     fn opened(name: &str, body: &str) -> crate::Opened {
@@ -107,6 +108,8 @@ mod tests {
         std::fs::write(dir.join("index.html"), format!("<!doctype html><html><head><style>{style}</style></head><body>{body}</body></html>")).unwrap();
         let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
         std::fs::remove_dir_all(&dir).ok();
+        // (Before its first frame, as a host gives it: an iframe that starts without shows nothing.)
+        opened.view.frame_site = Some(crate::frames::FrameSite { root: ".".into(), directory: ".".into() });
         frame(&mut opened.view);
         opened
     }
@@ -146,6 +149,100 @@ mod tests {
         let (_, top, bottom) = view.caret_place(n).unwrap();
         let line = view.box_shown(n).unwrap()[1] as f32;
         assert!(bottom - top > 8.0 && (top - line - (line + 20.0 - bottom)).abs() <= 1.0, "{top} to {bottom} in {line}");
+    }
+
+    /// A press, a drag, an iframe, an input method and the places given to a window are where they show: a window scrolled both
+    /// ways has them as one where the same things are at its start. (Scrolled sideways, a press found the start of each
+    /// line, and an iframe brought in from the right was not drawn.)
+    #[test]
+    fn a_window_scrolled_both_ways_finds_what_it_shows() {
+        let found = |across: f32, down: f32| {
+            let at = |left: f32, top: f32| format!("left: {}px; top: {}px", left + across, top + down);
+            let inner = "<body style='margin: 0; width: 900px; height: 900px'><input value='abcdefghijklmnopqrst' style='border: 0; padding: 0; margin: 0; width: 200px; height: 20px; font: 10px/20px monospace'>";
+            let body = format!(
+                "<input value='abcdefghijklmnopqrst' style='{}; width: 200px'><p style='{}; width: 200px'>one two three four</p><iframe srcdoc=\"{inner}\" style='{}; width: 220px; height: 60px'></iframe>\
+                 <div style='{}; -webkit-app-region: drag'></div><input type=date value=2026-12-24 style='{}; width: 200px'><input value='abcdefghijklmnopqrst' style='position: fixed; left: 150px; top: 200px'>",
+                at(10.0, 10.0), at(10.0, 40.0), at(10.0, 70.0), at(20.0, 140.0), at(10.0, 170.0)
+            );
+            let mut opened = opened(&format!("both-{across}"), &body);
+            let view = &mut opened.view;
+            view.set_scroll_x(across);
+            view.set_scroll_y(down);
+            let settle = |view: &mut View| (0..3).for_each(|_| frame(view));
+            settle(view);
+            assert_eq!((view.scroll_x(), view.scroll_y()), (across, down));
+            let to = |view: &mut View, kind: PointerKind, x: f32, y: f32| {
+                view.pointer(&mut crate::test_host::FakeHost, Pointer { kind, x, y, button: 0, notches: 0.0, shift: false });
+                frame(view);
+            };
+            let drag = |view: &mut View, from: f32, end: f32, y: f32| {
+                to(view, PointerKind::Move, from, y);
+                to(view, PointerKind::Down, from, y);
+                to(view, PointerKind::Move, end, y);
+                to(view, PointerKind::Up, end, y);
+            };
+            let caret = |view: &mut View| {
+                let (n, place) = (view.editing, view.text_caret().map(|c| (c.place.x, c.place.y)));
+                (n.map(|n| (view.fields[&n].anchor, view.fields[&n].caret)), place)
+            };
+            let mut said = Vec::new();
+            drag(view, 34.0, 70.0, 20.0);
+            said.push(format!("a field {:?}", caret(view)));
+            drag(view, 164.0, 190.0, 210.0);
+            said.push(format!("a fixed one {:?}", caret(view)));
+            drag(view, 34.0, 80.0, 50.0);
+            said.push(format!("a text {:?}, {:?}", view.selection.anchor.map(|p| p.offset), view.selection.focus.map(|p| p.offset)));
+            drag(view, 34.0, 70.0, 80.0);
+            said.push(format!("an iframe's field, its caret in this window {:?}", view.text_caret().map(|c| (c.place.x, c.place.y))));
+            let iframe = view.iframes.values_mut().next().unwrap();
+            said.push(format!("shown at {:?}", iframe.place.map(|p| (p.origin, p.visible))));
+            said.push(format!("{:?}", caret(iframe.view.as_mut().unwrap()).0));
+            let date = (0..view.page.nodes.len()).find(|&n| view.page.nodes[n].date_input.is_some()).unwrap();
+            view.open_date_picker_for(date);
+            frame(view);
+            said.push(format!("a date's picker {:?}", view.date_picker.as_ref().map(|p| p.rect)));
+            said.push(format!("{:?}", view.app_regions().iter().map(|r| r.rect).collect::<Vec<_>>()));
+            said
+        };
+        let here = found(0.0, 0.0);
+        assert!(here[0].starts_with("a field (Some((") && !here[0].contains("Some((0, 0))"), "{here:#?}");
+        assert_eq!(found(1000.0, 500.0), here);
+    }
+
+    /// What a window or an iframe's page draws once it is scrolled sideways is what it draws of the same at its start, a box
+    /// that cuts what it holds and a fixed one among it. (The clips around the page stayed where they were as the page moved: a
+    /// box brought in from the right was cut to nothing.)
+    #[test]
+    fn a_page_scrolled_sideways_draws_what_it_shows() {
+        let cut = |at: f32, top: f32, more: &str, outer: &str, inner: &str| {
+            format!("<div style='{more}; left: {at}px; top: {top}px; width: 100px; height: 20px; overflow: hidden; background: {outer}'><p style='margin: 0; width: 300px; height: 10px; background: {inner}'></p></div>")
+        };
+        for framed in [false, true] {
+            let drawn = |across: f32| {
+                let boxes = cut(20.0 + across, 5.0, "position: absolute", "#112233", "#445566") + &cut(60.0, 30.0, "position: fixed", "#778899", "#aabbcc");
+                let page = format!("<body style='margin: 0; width: 900px; height: 40px'>{boxes}");
+                let body = if framed { format!("<iframe srcdoc=\"{page}\" style='left: 10px; top: 10px; width: 220px; height: 60px'></iframe>") } else { boxes };
+                let mut opened = opened(&format!("across-{framed}-{across}"), &body);
+                frame(&mut opened.view);
+                let scrolled = |view: &mut View| {
+                    view.set_scroll_x(across);
+                    assert_eq!(view.scroll_x(), across);
+                };
+                match opened.view.iframes.values_mut().next() {
+                    Some(f) => scrolled(f.view.as_mut().unwrap()),
+                    None => scrolled(&mut opened.view),
+                }
+                let mut list = DrawList::new();
+                opened.view.frame(&mut crate::test_host::FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+                let shows = |i: &crate::draw::Item| usize::try_from(i.clip).map_or(i.rect, |at| i.rect.intersect(&list.clips[at]));
+                list.items.iter().filter(|i| [0x112233FF, 0x445566FF, 0x778899FF, 0xAABBCCFF].contains(&i.rgba)).map(|i| format!("{:08x} {:?}", i.rgba, shows(i))).collect::<Vec<_>>()
+            };
+            let here = drawn(0.0);
+            assert_eq!(here.len(), 4, "{here:#?}");
+            let at = if framed { "Rect { x: 30.0, y: 15.0, w: 100.0, h: 10.0 }" } else { "Rect { x: 20.0, y: 5.0, w: 100.0, h: 10.0 }" };
+            assert!(here[1].ends_with(at), "{here:#?}");
+            assert_eq!(drawn(400.0), here);
+        }
     }
 
     #[test]

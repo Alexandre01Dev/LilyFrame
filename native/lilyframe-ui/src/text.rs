@@ -428,6 +428,8 @@ pub struct TextStyle {
     /// CSS `text-fit` (document ABI 52): a block container's, how its lines' text is scaled to their room; and of a text's
     /// letter and word spacings, whether they are percentages of its font size, scaled with it.
     pub fit: TextFit,
+    /// CSS `hyphenate-character`: what a line that breaks at a soft hyphen ends with.
+    pub hyphen: Hyphen,
 }
 
 /// CSS `text-fit` (CSS Text 5): the text of a container's lines grows or shrinks until they fill their room, once they
@@ -1723,6 +1725,11 @@ pub(crate) fn hyphen_width(font: &Font, style: &TextStyle) -> f64 {
     Setter::new(font, style).hyphen()
 }
 
+/// `style` for the hyphen: its letters are not spaced (Chromium 152).
+pub(crate) fn hyphen_style(style: &TextStyle) -> TextStyle {
+    TextStyle { letter_spacing: 0.0, word_spacing: 0.0, ..*style }
+}
+
 impl<'a> Setter<'a> {
     fn new(font: &'a Font, style: &'a TextStyle) -> Self {
         let scale = style.font_size / font.metrics.pixel_size;
@@ -1772,9 +1779,17 @@ impl<'a> Setter<'a> {
         if self.style.letter_spacing != 0.0 && justify::cursive(character) { 0.0 } else { self.style.letter_spacing }
     }
 
-    /// The hyphen at a line's end: no letter spacing after it (Chromium 152).
+    /// The hyphen at a line's end, its letters not spaced (`hyphen_style`): a whole number of layout units, as Blink's
+    /// (`HyphenResult`, snapped apart from its text).
     fn hyphen(&self) -> f64 {
-        self.character('-') - self.style.letter_spacing
+        ceil_unit(match self.style.hyphen.text() {
+            "-" => self.character('-') - self.style.letter_spacing,
+            text => word_width(self.font, &hyphen_style(self.style), text),
+        })
+    }
+
+    fn place_hyphen(&self, x: &mut f64, sink: &mut impl LineSink) {
+        Setter::new(self.font, &hyphen_style(self.style)).place(self.style.hyphen.text(), x, sink);
     }
 
     /// A tab's advance `x` from its line's start: to the next tab stop, or the one after it when that is nearer than half
@@ -2021,7 +2036,7 @@ impl<'a> Setter<'a> {
                     });
                 }
                 if hyphen {
-                    self.place("-", &mut x, sink);
+                    self.place_hyphen(&mut x, sink);
                 }
             } else
             // A line with right-to-left text goes where the bidi algorithm puts it; any other, or one too long or
@@ -2036,7 +2051,7 @@ impl<'a> Setter<'a> {
                     self.place(word.text, &mut x, sink);
                 }
                 if hyphen {
-                    self.place("-", &mut x, sink);
+                    self.place_hyphen(&mut x, sink);
                 }
             }
             sink.end_line(offset, if share > 0.0 { limit } else { width });
@@ -2349,6 +2364,8 @@ impl<'a> Setter<'a> {
 }
 
 pub(crate) mod autospace;
+mod hyphen;
+pub use hyphen::Hyphen;
 mod ideographs;
 mod justify;
 mod line_break;

@@ -91,6 +91,47 @@ fn hyphens_writes_or_drops_the_soft_hyphens() {
     }
 }
 
+/// What a text's lines broken at a soft hyphen end with (`hyphenate-character`): inherited, a string with its escapes read, and
+/// `auto` for what is none (Chromium 152).
+#[test]
+fn hyphenate_character_is_the_texts_string() {
+    let page = compile(
+        r#"<!doctype html><style>
+        #string { hyphenate-character: "/-/" } #empty { hyphenate-character: '' } #alias { -webkit-hyphenate-character: "=" }
+        #escaped { hyphenate-character: "\2014 \"" } #capital { hyphenate-character: "Aé" } #variable { --h: "~"; hyphenate-character: var(--h) }
+        #initial, #invalid, #twice, #none { hyphenate-character: "x" }
+        #string > i { hyphenate-character: initial } #string > b { hyphenate-character: inherit }
+        #auto { hyphenate-character: "x"; hyphenate-character: AUTO }
+        #invalid { hyphenate-character: x } #twice { hyphenate-character: "a" "b" } #none { hyphenate-character: none }
+        </style><p id=string>a<i>b</i><b>c</b></p><p id=empty>a</p><p id=alias>a</p><p id=escaped>a</p><p id=capital>a</p>
+        <p id=variable>a</p><p id=auto>a</p><p id=invalid>a</p><p id=twice>a</p><p id=none>a</p>"#,
+        CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() },
+    );
+    let strings = |id: &str| -> Vec<Option<String>> {
+        let at = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).expect("the paragraph");
+        let leaves = page.tree.descendants_and_self(at).into_iter().filter(|&n| page.tree[n].text.is_some());
+        leaves.map(|n| page.tree[n].text_style.hyphen.as_deref().map(str::to_owned)).collect()
+    };
+    let one = |text: &str| Some(text.to_string());
+    assert_eq!(strings("string"), [one("/-/"), None, one("/-/")]);
+    for (id, string) in [("empty", ""), ("alias", "="), ("escaped", "\u{2014}\""), ("capital", "Aé"), ("variable", "~"), ("invalid", "x"), ("twice", "x"), ("none", "x")] {
+        assert_eq!(strings(id), [one(string)], "{id}");
+    }
+    assert_eq!(strings("auto"), [None]);
+}
+
+#[test]
+fn hyphenate_character_is_told_to_scripts_as_written() {
+    use lilyframe_compiler::html::{self, DOCUMENT};
+    let mut page = lilyframe_compiler::compiler::compile_dom(
+        html::parse_with(r#"<!doctype html><p style='hyphenate-character: "/-/"'><b></b></p><p style="-webkit-hyphenate-character: ''"></p><p style='hyphenate-character: "\A x"'></p><p></p>"#, false, true),
+        CompileOptions { best_effort: true, keep_compilation: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() },
+    );
+    let all: Vec<_> = page.dom.descendants_and_self(DOCUMENT).into_iter().filter(|&e| matches!(page.dom[e].tag.as_str(), "p" | "b")).collect();
+    let told: Vec<String> = all.into_iter().map(|e| page.resolved_style(e, None, None, Some("hyphenate-character")).unwrap().pop().unwrap().1).collect();
+    assert_eq!(told, ["\"/-/\"", "\"/-/\"", "\"\"", "\"\\a x\"", "auto"]);
+}
+
 /// A generated box's text keeps its white space as its `white-space` says, line breaks included, and collapses it
 /// otherwise (Chromium 152, WPT CSS2 `content-white-space-001`: `content: "a\A b"` with `white-space: pre-line` is two
 /// lines).

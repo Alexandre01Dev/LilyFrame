@@ -593,6 +593,11 @@ pub(crate) trait Sink {
     fn fit(&mut self, _fit: f64) {}
     /// A word of a text run: its glyphs start at `x` on the line, on `baseline` (from the run's top).
     fn word(&mut self, _node: u32, _text: &str, _x: f64, _width: f64, _baseline: f64) {}
+    /// `word`, one whose first or last letter kerns with another text's: its glyphs start at `x` all the same, but its own
+    /// room starts `before` sooner and ends `after` sooner (either may be negative: `Font::second_share`).
+    fn word_between(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64, (_before, _after): (f64, f64)) {
+        self.word(node, text, x, width, baseline);
+    }
     /// White space of a text run the line keeps, `width` wide from `x`, on `baseline` (the piece's before it, the line's
     /// first): the painter's text run covers it, so a decoration is drawn under it as Edge draws it (an underline under
     /// a code line's indent and between its tokens). Not given in a line the bidi algorithm reorders.
@@ -605,8 +610,8 @@ pub(crate) trait Sink {
     fn hang(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
         self.space(node, x, width, baseline);
     }
-    /// The hyphen drawn after a soft one the line breaks at, in its text.
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+    /// The hyphen `text` drawn after a soft one the line breaks at, in its text.
+    fn hyphen(&mut self, node: u32, _text: &str, x: f64, width: f64, baseline: f64) {
         self.hang(node, x, width, baseline);
     }
     /// An atomic inline's margin box, its top-left corner at (`x`, `top`).
@@ -783,6 +788,8 @@ struct BidiSink<'a> {
     /// A paragraph starts on the line held.
     starts: bool,
     held: Vec<Held>,
+    /// Of its words that kern with another text's across an edge, by their place in `held`: `Sink::word_between`'s.
+    shares: Vec<(usize, (f64, f64))>,
     /// The kept spaces that end the line, past its content: their text, place, width and baseline.
     hanging: Option<(u32, f64, f64, f64)>,
     embeddings: crate::bidi::Embeddings,
@@ -909,6 +916,7 @@ impl BidiSink<'_> {
                 self.give(piece);
             }
         }
+        self.shares.clear();
     }
 
     /// Reorders `held` and gives it to `inner`; `None`, nothing given, when a vector could not be allocated.
@@ -1188,7 +1196,7 @@ impl BidiSink<'_> {
         }
         // A line the algorithm leaves in its order, its words whole, is given as it was laid out; a word at an odd
         // (right-to-left) level in visual order (`visual_word`).
-        if !split && order.iter().enumerate().all(|(at, &unit)| at == unit) {
+        if !split && self.shares.is_empty() && order.iter().enumerate().all(|(at, &unit)| at == unit) {
             let mut right_to_left: Vec<bool> = with_room(held.len())?;
             right_to_left.resize(held.len(), false);
             for (run, &level) in runs.iter().zip(&run_levels) {
@@ -1252,13 +1260,26 @@ impl BidiSink<'_> {
         closing.sort_unstable_by_key(|&index| (last[index], std::cmp::Reverse(rank[index])));
         let (mut next_opening, mut next_closing) = (0, 0);
         let mut cursor = start;
+        // Where a unit and the one at its right, in the line's frame, meet.
+        let (shares, mirrored) = (std::mem::take(&mut self.shares), self.mirrored);
+        let meet_at = |place: usize| {
+            let (Some(&before), Some(&after)) = (order.get(place), order.get(place + 1)) else { return 0.0 };
+            let level = run_levels[before] % 2;
+            if shares.is_empty() || level != run_levels[after] % 2 {
+                return 0.0;
+            }
+            meets(&shares, (units[before].piece, units[after].piece), (level == 1) == mirrored)
+        };
+        let mut met;
+        let mut meet = 0.0;
         for (place, &unit) in order.iter().enumerate() {
+            (met, meet) = (meet, meet_at(place));
             while next_opening < opening.len() && first[opening[next_opening]] == place {
                 let index = opening[next_opening];
                 next_opening += 1;
                 match boxes[index].open.map(|open| &held[open]) {
                     Some(&Held::Open { node, baseline, width, .. }) => {
-                        self.inner.open_sized(node, cursor, baseline, width);
+                        self.inner.open_sized(node, cursor - met, baseline, width);
                         cursor += width;
                     }
                     Some(&Held::Again { node, baseline, width, end, .. }) => {
@@ -1273,11 +1294,9 @@ impl BidiSink<'_> {
                     // A run of the word, or the whole word (as wide as the line breaker set it).
                     let (from, to) = units[unit].range.unwrap_or((0, text.len()));
                     let run_width = if (from, to) == (0, text.len()) { *width } else { units[unit].width };
-                    if run_levels[unit] % 2 == 1 {
-                        self.inner.word(*node, &visual_word(&text[from..to]), cursor, run_width, *baseline);
-                    } else {
-                        self.inner.word(*node, &text[from..to], cursor, run_width, *baseline);
-                    }
+                    let turned = (run_levels[unit] % 2 == 1).then(|| visual_word(&text[from..to]));
+                    let text = turned.as_deref().unwrap_or(&text[from..to]);
+                    self.inner.word_between(*node, text, cursor, run_width, *baseline, (met, meet));
                 }
                 Some(Held::Atomic { node, top, width, .. }) => self.inner.atomic_sized(*node, cursor, *top, *width),
                 Some(Held::Place { node, .. }) => self.inner.place(*node, cursor, Some(run_levels[unit] % 2 == 1)),
@@ -1290,7 +1309,7 @@ impl BidiSink<'_> {
                 next_closing += 1;
                 match boxes[index].close.map(|close| &held[close]) {
                     Some(&Held::Close { node, baseline, width, .. }) => {
-                        self.inner.close_sized(node, cursor, baseline, width);
+                        self.inner.close_sized(node, cursor - meet, baseline, width);
                         cursor += width;
                     }
                     Some(&Held::Again { node, baseline, width, end, .. }) => {
@@ -1345,6 +1364,18 @@ impl BidiSink<'_> {
     }
 }
 
+/// How much sooner than the first one's advance ends two of a line's pieces beside one another meet, their texts kerning
+/// (`shares`, `BidiSink::shares`): the later one has its share of it, on the side they are set in (`forward`: it comes after
+/// the other).
+fn meets(shares: &[(usize, (f64, f64))], (before, after): (Option<usize>, Option<usize>), forward: bool) -> f64 {
+    let (first, second) = if forward { (before, after) } else { (after, before) };
+    let of = |piece: Option<usize>| shares.binary_search_by_key(&piece?, |(at, _)| *at).ok().map(|found| shares[found].1);
+    match (of(first), of(second)) {
+        (Some((_, end)), Some((start, _))) if end == start && first < second => if forward { end } else { -end },
+        _ => 0.0,
+    }
+}
+
 impl Held {
     /// Where it is on its line; a forced break has no place of its own.
     fn start(&self) -> Option<f64> {
@@ -1388,6 +1419,14 @@ impl Sink for BidiSink<'_> {
         }
         held.push_str(text);
         self.hold(Held::Word { node, text: held, x, width, baseline });
+    }
+
+    fn word_between(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64, shares: (f64, f64)) {
+        // (Without the memory for it, the two texts meet where the first one's advance ends.)
+        if self.shares.try_reserve(1).is_ok() {
+            self.shares.push((self.held.len(), shares));
+        }
+        self.word(node, text, x, width, baseline);
     }
 
     fn atomic(&mut self, node: u32, x: f64, top: f64) {
@@ -1442,8 +1481,8 @@ impl Sink for BidiSink<'_> {
     }
 
     /// (After the last word: where that word's text goes on.)
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.word(node, "-", x, width, baseline);
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.word(node, text, x, width, baseline);
     }
 
     fn line(&mut self, top: f64, height: f64, baseline: f64) {
@@ -1628,6 +1667,11 @@ impl Sink for ColumnLine<'_> {
         self.sink.word(node, text, x, width, baseline);
     }
 
+    fn word_between(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64, shares: (f64, f64)) {
+        self.holds();
+        self.sink.word_between(node, text, x, width, baseline, shares);
+    }
+
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
         self.holds();
         self.sink.space(node, x, width, baseline);
@@ -1638,9 +1682,9 @@ impl Sink for ColumnLine<'_> {
         self.sink.hang(node, x, width, baseline);
     }
 
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
         self.holds();
-        self.sink.hyphen(node, x, width, baseline);
+        self.sink.hyphen(node, text, x, width, baseline);
     }
 
     fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
@@ -1748,8 +1792,8 @@ impl Sink for StretchedLine<'_> {
         self.sink.hang(node, x + self.moved, width, baseline);
     }
 
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.sink.hyphen(node, x + self.moved, width, baseline);
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.sink.hyphen(node, text, x + self.moved, width, baseline);
     }
 
     fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
@@ -1879,9 +1923,9 @@ impl Sink for EllipsizedLine<'_> {
         self.end = x + width;
     }
 
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
         if !self.trimmed && self.room(self.text_node(node), x) + FIT_EPSILON >= width {
-            self.sink.hyphen(node, x, width, baseline);
+            self.sink.hyphen(node, text, x, width, baseline);
             self.end = x + width;
         }
     }
@@ -2949,6 +2993,19 @@ impl<'s, S: Source> Cursor<'s, S> {
                 self.reading = None;
                 self.finish(node);
                 if kept_space.is_some() || empty.is_some() {
+                    let mut kept_space = kept_space;
+                    // (A kept space kerns with the next text's first letter as a collapsible one does, below.)
+                    if let Some(Piece::Space { width, tabs: "", .. }) = &mut kept_space
+                        && !self.peeking
+                        && after_kept.is_none()
+                        && empty.is_none()
+                        && style.kerning != text::FontKerning::None
+                        && font.kerns_after(' ')
+                    {
+                        let after = self.kern_after(' ', font, style, place, reversed);
+                        *width += after;
+                        self.late = later_share(font, after, reversed);
+                    }
                     return give(&mut self.queued, [lead, kept_space, after_kept, empty]);
                 }
                 if trailing {
@@ -3438,7 +3495,7 @@ impl Sink for FittedText<'_> {
         }
     }
 
-    fn hyphen(&mut self, _node: u32, _x: f64, width: f64, _baseline: f64) {
+    fn hyphen(&mut self, _node: u32, _text: &str, _x: f64, width: f64, _baseline: f64) {
         self.text += width;
     }
 
@@ -3922,6 +3979,10 @@ impl<'s, S: Source> Breaker<'s, S> {
         // White space and opportunities at a line's start take no room, but kept spaces after a forced break (or at
         // the run's start) indent it.
         loop {
+            // (A line that ends between two texts: they do not kern. What a word or a space not taken yet has is its own.)
+            if !cursor.queued.iter().flatten().any(|piece| matches!(piece, Piece::Word { .. } | Piece::Space { .. })) {
+                cursor.late = 0.0;
+            }
             let mark = cursor.mark();
             let mut piece = cursor.next()?;
             if let Piece::Space { kept, .. } = &mut piece {
@@ -4916,6 +4977,10 @@ impl<'s, S: Source> Breaker<'s, S> {
         let (mut x, mut snap) = (x, snap);
         // The baseline of the last piece that has one: a space's (its piece does not know its place).
         let mut last_baseline = line.baseline;
+        // The kerning with the text before that is in the next one's first letter: the edges between them are before it.
+        let mut shared = 0.0;
+        // (A sink that puts them in another order finds where they meet there.)
+        let places = !sink.reorders();
         for _ in 0..pieces {
             match cursor.next() {
                 Some(Piece::Word {
@@ -4927,10 +4992,16 @@ impl<'s, S: Source> Breaker<'s, S> {
                 }) => {
                     x += snap.before(Some(node), width);
                     last_baseline = line.baseline_of(place);
-                    sink.word(node, text, x, width, last_baseline);
+                    match (std::mem::take(&mut shared), cursor.late * self.run.fit) {
+                        (0.0, 0.0) => sink.word(node, text, x, width, last_baseline),
+                        shares => sink.word_between(node, text, x, width, last_baseline, shares),
+                    }
                     x += width;
-                    if hyphen > 0.0 && text.ends_with(text::SOFT_HYPHEN) {
-                        sink.hyphen(node, x, hyphen, last_baseline);
+                    if hyphen > 0.0
+                        && text.ends_with(text::SOFT_HYPHEN)
+                        && let Item::Text { style, .. } = given_item(self.source, node)
+                    {
+                        sink.hyphen(node, style.hyphen.text(), x, hyphen, last_baseline);
                         x += hyphen;
                     }
                 }
@@ -4946,7 +5017,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     x += width;
                 }
                 Some(Piece::Open { node, mark: true, .. }) => {
-                    sink.place(node, x - if sink.reorders() { 0.0 } else { cursor.late * self.run.fit }, None);
+                    sink.place(node, x - if places { cursor.late * self.run.fit } else { 0.0 }, None);
                 }
                 Some(Piece::Close { mark: true, .. }) => {}
                 Some(Piece::Open {
@@ -4954,7 +5025,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                 }) => {
                     x += snap.before(None, width);
                     last_baseline = line.baseline_of(place);
-                    sink.open_sized(node, x - if sink.reorders() { 0.0 } else { cursor.late * self.run.fit }, last_baseline, width);
+                    shared = cursor.late * self.run.fit;
+                    sink.open_sized(node, x - if places { shared } else { 0.0 }, last_baseline, width);
                     x += width;
                 }
                 Some(Piece::Close {
@@ -4962,7 +5034,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                 }) => {
                     x += snap.before(None, width);
                     last_baseline = line.baseline_of(place);
-                    sink.close_sized(node, x - if sink.reorders() { 0.0 } else { cursor.late * self.run.fit }, last_baseline, width);
+                    shared = cursor.late * self.run.fit;
+                    sink.close_sized(node, x - if places { shared } else { 0.0 }, last_baseline, width);
                     x += width;
                 }
                 Some(Piece::Space { node, width, tabs, .. }) => {
@@ -5094,6 +5167,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 },
                 starts: false,
                 held: Vec::new(),
+                shares: Vec::new(),
             hanging: None,
                 embeddings: crate::bidi::Embeddings::default(),
                 embedding: &|node| self.source.embedding(node),

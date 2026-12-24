@@ -926,6 +926,25 @@
     const h = N.hostId(focused);
     if (!numberIsNaN(h)) hostCall('focus', `${h} visible`);
   }
+  // The focus and the pages in pages. What an iframe shows has it or has not (`pageFocus`; a window's own page has it, but
+  // from when an iframe that held it is taken out to the next thing that takes it: Blink has no focused frame then): its
+  // window hears `focus` and `blur` for it, and so does the window around, as the focus goes into the iframe or leaves it;
+  // the iframe element hears of it only from a script that focuses it (Blink's FocusController, asked of Chromium 152).
+  let pageFocus = true;
+  let frameHeard = false;
+  const showsPage = (id) => id !== 0 && isHtml(id, 'iframe');
+  function windowFocus(on) { fireEvent(G, new FocusEvent(on ? 'focus' : 'blur')); }
+  // The host's word: the page around gave the focus to this page's iframe, or took it.
+  function givePageFocus(on) {
+    if (on) {
+      if (!pageFocus) { pageFocus = true; windowFocus(true); }
+      return;
+    }
+    // (With it in an iframe of its own, its window has heard already.)
+    const further = showsPage(focused);
+    if (further) focusDropped(focused); else if (focused) focusElement(0);
+    if (pageFocus) { pageFocus = false; if (!further) windowFocus(false); }
+  }
   // `preventScroll` of a FocusOptions.
   function focusedStill(options) {
     if (options === undefined || options === null) return false;
@@ -939,27 +958,39 @@
       if (!id) return;
     }
     if (id === focused) return;
-    if (by) focusRing.pressed = by === 'press';
+    if (by && by !== 'gone') focusRing.pressed = by === 'press';
     if (selectPopup && selectPopup.id !== id) closeSelectPopup();
     invalidateLayoutCache();
     settleComposition();
-    const old = focused;
+    const old = focused, enters = showsPage(id), left = showsPage(old), told = !left || frameHeard;
+    // (From one iframe to another, moved there by the user: the focus is never in this window. A script's goes through it.)
+    const across = left && enters && !!by;
+    // (A page that takes it itself, its script's or a press's: the page around is told by the host.)
+    const lost = !pageFocus && !frameWorld;
+    if (id && !pageFocus) { pageFocus = true; if (!lost || !enters) windowFocus(true); }
     if (old) {
       N.setState(old, STATE_FOCUS | STATE_FOCUS_VISIBLE, false);
       focused = 0;
-      focusStart = { at: wrap(old), gone: false };
+      // (Not an iframe whose page took it, or that Tab came to: this page's own focus had been elsewhere.)
+      if (told) focusStart = { at: wrap(old), gone: false };
       // (The host's focus goes too, its :focus and :focus-within with it: before the events, whose handlers may focus
       // something else. Nothing to say when another element of the host's takes it.)
       if (!id || numberIsNaN(N.hostId(id))) hostCall('blur', '');
       commitTyped(old);
-      fireFocus(old, 'blur', id);
-      fireFocus(old, 'focusout', id);
+      if (left && by !== 'gone' && !across) windowFocus(true);
+      if (told) {
+        // (Where the focus goes or comes from is said of an iframe that a script focused alone.)
+        const to = enters && by ? 0 : id;
+        fireFocus(old, 'blur', to);
+        fireFocus(old, 'focusout', to);
+      }
     }
     if (id) {
       focused = id;
       focusShadowed = shadowRoots.has(N.root(id));
-      N.setState(id, STATE_FOCUS, true);
-      const edited = isEdited(id), ring = by !== 'press' && (!focusRing.pressed || focusRing.keyed);
+      // (An iframe is never `:focus`: its page has it.)
+      if (!enters) N.setState(id, STATE_FOCUS, true);
+      const edited = isEdited(id), ring = !enters && by !== 'press' && (!focusRing.pressed || focusRing.keyed);
       if (edited || ring) N.setState(id, STATE_FOCUS_VISIBLE, true);
       const h = N.hostId(id);
       // (A field always shows it: for the host, `visible` is one that Tab reached, whose text it selects.)
@@ -973,8 +1004,15 @@
       }
       // (Before its events: their handlers find the page where it goes.)
       if (!still) showFocused(id);
-      fireFocus(id, 'focus', old);
-      fireFocus(id, 'focusin', old);
+      if (enters) {
+        frameHeard = !by;
+        if (by === 'press') focusStart = { at: wrap(id), gone: false };
+        if (!across && !lost) windowFocus(false);
+      }
+      if (!enters || !by) {
+        fireFocus(id, 'focus', told ? old : 0);
+        fireFocus(id, 'focusin', told ? old : 0);
+      }
       selectionFollowsFocus(id, by);
     }
   }
@@ -1065,8 +1103,11 @@
     if (!within && !before) before = N.parent(node);
     else if (!within) while (N.last(before)) before = N.last(before);
     while (before && N.kind(before) !== 1) before = N.prev(before) || N.parent(before);
-    focusElement(0);
-    focusStart = before ? { at: wrap(before), gone: true } : null;
+    const shown = showsPage(focused);
+    focusElement(0, null, 'gone');
+    const at = focusStart ? idOf(focusStart.at) : 0;
+    if (!shown || (at && (N.contains(node, at) || hostIncludingInclusiveAncestor(node, at)))) focusStart = before ? { at: wrap(before), gone: true } : null;
+    if (shown && !focused && !frameWorld) pageFocus = false;
     return true;
   };
   focusDropped = (node, within) => {
@@ -1316,6 +1357,8 @@
   let hostSelection = () => {};
   // A remote or blob <img> whose bytes have arrived in the host's image store: restyled so its picture shows.
   let hostImageReady = () => {};
+  // Something the window's `load` may wait for came, or is awaited no more (09-host.js).
+  let loadMayCome = () => {};
   function validityOf(id) {
     void id;
     return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
@@ -1477,7 +1520,9 @@
   const submitting = new Set();
   // A form that goes: told to the host, and to the script the host put before the page's own (a browser's preload, which
   // sends it: `lilyframe:form`, at the window, trusted as no event of the page is).
+  let sendsForm = () => false; // 0863-goes.js's: a form of an iframe's page, or one aimed at an iframe
   function sendForm(form, submitter, action, method) {
+    if (sendsForm(form, submitter)) return;
     hostCall('submit', JSON.stringify({ action, method }));
     fireEvent(G, new CustomEvent('lilyframe:form', { detail: { form: wrap(form), submitter: submitter ? wrap(submitter) : null } }));
   }
@@ -2196,6 +2241,9 @@
     const srcset = N.getAttr(id, 'srcset');
     const before = imageStates.get(id), had = before ? before.rec ?? before.had : null;
     forgetImage(id);
+    // (Its picture on its way is no longer awaited, by its own events nor by the window's `load`: Chromium 152's, for a src
+    // taken away. An address in its place is asked for below.)
+    if (imageRequests.delete(id)) loadMayCome();
     if (src === null && srcset === null && !pictureOf(id)) return;
     const [chosen, density] = chosenImage(id);
     // (A picture whose sources are none for this window yet, a srcset of nothing, and no src: no image, no event.)
@@ -2259,6 +2307,7 @@
       state.waiters = [];
       for (const [resolve, reject] of waiting) settleDecode(state, resolve, reject);
       fireLoadOrError(id, rec ? 'load' : 'error', pin);
+      loadMayCome();
     };
     // Another origin's, answered later by the host (its record in a task of its own), this realm running meanwhile: a
     // page from the web's asked of its network first (an Electron app's main process, as a renderer's go through its
@@ -2281,6 +2330,12 @@
       settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, crossOrigin));
     };
     queueTask(request);
+  }
+  // Whether the window's `load` waits for a picture still: an img asked for and not come, in the page or not, but for the
+  // lazy ones (asked for at once here).
+  function picturesHoldLoad() {
+    for (const id of imageRequests.keys()) if ((N.getAttr(id, 'loading') ?? '').toLowerCase() !== 'lazy') return true;
+    return false;
   }
   // Whether an image of the web is still to come: the host asks for it (an Electron app's main process, for a page from
   // the web) and answers at once, "1" while it has no answer. Asked for without it, its size kept the whole page

@@ -220,7 +220,7 @@ impl Fingerprint {
     }
 
     fn text(&mut self, style: &TextStyle) {
-        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, justify, indent, kerning, wrap, bidi, orientation, combine_upright, autospace, hollow, fit } = style;
+        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, justify, indent, kerning, wrap, bidi, orientation, combine_upright, autospace, hollow, fit, hyphen } = style;
         self.number(*font_size);
         self.variant(line_height);
         match *line_height {
@@ -257,6 +257,7 @@ impl Fingerprint {
                 | u64::from(words) << 4
                 | (scale as u64) << 5
                 | (lines as u64) << 7
+                | u64::from(hyphen.number()) << 16
                 | u64::from(limit.to_bits()) << 32,
         );
     }

@@ -816,6 +816,31 @@ impl DrawList {
         !(rect.right() + margin < clip.x || rect.x - margin > clip.right() || rect.bottom() + above < clip.y || rect.y - below > clip.bottom())
     }
 
+    /// For a page drawn `by` to the right of where it shows, moved back once drawn (its window's sideways scroll): the clip in
+    /// force, which stays where it is, is moved with the page from here on. That clip and the one that stands for it now; None
+    /// without a clip.
+    pub(crate) fn move_clip(&mut self, by: f32) -> Option<(i32, i32)> {
+        let still = self.current;
+        let at = usize::try_from(still).ok()?;
+        let (mut rect, mut round) = (self.clips[at], self.clip_rounds[at]);
+        (rect.x, round.rect.x) = (rect.x + by, round.rect.x + by);
+        if let Some(raw) = self.raw_clips.as_mut() {
+            raw.push((rect, still));
+        }
+        self.clips.push(rect);
+        self.clip_rounds.push(round);
+        self.current = self.clips.len() as i32 - 1;
+        Some((still, self.current))
+    }
+
+    /// When the clip in force is one of such a pair (`move_clip`), the one of the two that what comes next is drawn in: the
+    /// first for what does not move (`still`).
+    pub(crate) fn clip_for(&mut self, pairs: &[(i32, i32)], still: bool) {
+        if let Some(&(first, moved)) = pairs.iter().rev().find(|b| self.current == b.0 || self.current == b.1) {
+            self.current = if still { first } else { moved };
+        }
+    }
+
     pub fn pop_clip(&mut self) {
         if let Some(previous) = self.stack.pop() {
             self.current = previous;

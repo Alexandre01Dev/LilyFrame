@@ -1014,6 +1014,15 @@ impl Filling<'_, '_> {
             at.top = known;
             let up = known + self.items[target].clone_head - from;
             at.shift = if floats { at.shift.max(up) } else { up };
+            // (Below floats that go on in the columns after it, in the one that clearance reaches: WPT CSS2
+            // `floats-clear-multicol-002`, a box that clears floats 250 high in columns 100 high is 50 down the third.)
+            while floats && self.height > 0.0 && from + at.shift - at.top >= self.height - 1e-9 {
+                let Some((next, _)) = self.known_top(at.column + 1) else {
+                    break;
+                };
+                (at.column, at.top) = (at.column + 1, next);
+                at.shift = at.shift.max(next + self.items[target].clone_head - from);
+            }
         } else {
             // (Below the block-start border and padding of the `clone` boxes the break is inside.)
             at.top = from + at.shift - self.items[target].clone_head;
@@ -1955,11 +1964,12 @@ fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f6
 }
 
 /// Where a container's own lines move, each to its column (`placement`, a line's column first), from where the first
-/// column has it: a shift where the column changes, `shift` giving a column's offset across.
+/// column has it: a shift where the column changes, `shift` giving a column's offset across and `lift` how far below
+/// the first row its row is (`Placed::lift`).
 fn line_shifts(
     placement: &[(u32, u32)],
     tops: &[Tops],
-    shift: &impl Fn(u32) -> f64,
+    (shift, lift): (&impl Fn(u32) -> f64, &impl Fn(u32) -> f64),
 ) -> Result<Vec<LineShift>, std::collections::TryReserveError> {
     let mut shifts: Vec<LineShift> = Vec::new();
     let mut previous = 0u32;
@@ -1969,7 +1979,7 @@ fn line_shifts(
             shifts.push(LineShift {
                 from: line as u32,
                 dx: shift(column) - shift(0),
-                dy: -top_of(tops, column),
+                dy: lift(column) - top_of(tops, column),
             });
             previous = column;
         }
@@ -2400,8 +2410,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// `block_layout_algorithm.cc` @158.0.8127.100). A piece a line when `breaks` (`run_breaks_between_lines`), else
     /// the run whole; filled and balanced as blocks' pieces are (`share_row`: the same passes and bounds), `orphans`
     /// and `widows` kept. `trims`: what `text-box-trim` takes over and under each line, none on a container that has none; `own`
-    /// its own (`trim_costs`), `ends` what its first and last lines have. Returns the columns' height, how many hold content,
-    /// and what the painter breaks and moves the lines with (`OwnLines`).
+    /// its own (`trim_costs`), `ends` what its first and last lines have; `head` its block-start border and padding.
+    /// Nested in columns that its end cut, in rows that go on in them (`Band`), as its blocks would be. Returns the
+    /// columns' height (its rows' extent), how many hold content, and what the painter breaks and moves the lines with
+    /// (`OwnLines`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn share_own_lines(
         &mut self,
@@ -2411,7 +2423,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         columns: Columns,
         (lines, trims, [own, ends]): (&[[f64; 2]], &[[f64; 2]], [u8; 2]),
         breaks: bool,
-        definite: Option<f64>,
+        (definite, head): (Option<f64>, f64),
         maximum: Option<f64>,
     ) -> Result<(f64, u16, OwnLines), PassError> {
         let failed = |pass: &Self| pass.fail(node, FlexError::AllocationFailed);
@@ -2467,6 +2479,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         placement.try_reserve(items.len()).map_err(|_| failed(self))?;
         placement.resize(items.len(), (0u32, 0u32));
         let mut tops: Vec<Tops> = Vec::new();
+        let pitch = columns.width + columns.gap;
+        let bottom = lines.last().map_or(0.0, |last| last[0] + last[1]);
+        // In rows that go on in the columns around (`share_banded`, as `share_columns` shares its blocks there; Chromium
+        // 152, WPT css-multicol `multicol-breaking-000`: its lines balanced in its first row, its height 300 in three
+        // outer columns 100 high, the second and third empty), each row's columns to the right of the one before.
+        if let Some(at) = self.ws.band_of_node(node, None).filter(|_| self.bands_in_columns(node)) {
+            let band = self.ws.bands[at];
+            let count = columns.count.max(1);
+            let lists = (&mut items[..], &mut placement[..], &mut tops, &mut [][..]);
+            let (rows, last, filled, room, _) =
+                self.share_banded(node, lists, count, band, head, definite, (!multicol.fills_sequentially(), &mut []))?;
+            let band = Band { rows, last, room, pushed: band.pushed || room > band.room + 1e-9, ..band };
+            self.ws.bands[at] = band;
+            let shift = |column: u32| f64::from(column % count) * pitch + f64::from(column / count) * band.pitch;
+            let lift = |column: u32| if column >= count { band.room - band.height } else { 0.0 };
+            let shifts =
+                if items.len() == lines.len() { line_shifts(&placement, &tops, (&shift, &lift)).map_err(|_| failed(self))? } else { Vec::new() };
+            let extent = if rows == 1 { last } else { band.room + f64::from(rows - 2) * band.height + last };
+            let filled = u16::try_from(filled).unwrap_or(u16::MAX);
+            return Ok((extent, filled, OwnLines { frame: [shift(0), 0.0, columns.width, bottom.max(0.0)], shifts }));
+        }
         let limit = definite.or(maximum).map(|limit| limit.max(0.0));
         // `column-fill: auto` fills the columns one after the other: in a definite height, that high; in an automatic
         // one, as high as the lines (within the maximum), all of them in the first column, as Blink's `LayoutLine`
@@ -2482,16 +2515,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let lists = (&mut items[..], &mut placement[..], &mut tops);
         let (plan, filled) = self.share_row(node, lists, 0..end, columns.count, (0.0, 0.0, limit), sequential, (Flows::default(), None, &mut []))?;
         let height = sequential.unwrap_or(plan.height);
-        let pitch = columns.width + columns.gap;
         // In the container's frame, from its inline start (a right-to-left or vertical frame's turned onto the page
         // as every record is, and for the painter where made: `painted`).
         let shift = |column: u32| f64::from(column) * pitch;
         let shifts = if items.len() == lines.len() {
-            line_shifts(&placement, &tops, &shift).map_err(|_| failed(self))?
+            line_shifts(&placement, &tops, (&shift, &|_| 0.0)).map_err(|_| failed(self))?
         } else {
             Vec::new()
         };
-        let bottom = lines.last().map_or(0.0, |last| last[0] + last[1]);
         Ok((height, filled, OwnLines { frame: [shift(0), 0.0, columns.width, bottom.max(0.0)], shifts }))
     }
 
@@ -2912,7 +2943,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 Vec::new()
             };
             let lists = (&mut items[..], &mut placement[..], &mut tops, &mut shifts[..]);
-            let (rows, last, filled, room) =
+            let (rows, last, filled, room, content_row) =
                 self.share_banded(node, lists, count, band, content_top, definite, (balance, &mut flows_of_absolutes))?;
             if !shifts.is_empty() {
                 shift_pieces(&mut items, &mut boxes, &shifts);
@@ -2923,7 +2954,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let tops_end = u32::try_from(tops.len()).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
             let plan = RowPlan { first: 0, end: items.len() as u32, tops_start: 0, tops_end, row_top: 0.0, height: band.height, delta: 0.0, band: None, parts: 0 };
             let band_rows = BandRows { lift: band.room - band.height, pitch: band.pitch, first: band.room, down: 0.0 };
-            let last_row = (rows - 1, last);
+            let last_row = content_row;
             let placed = Placed { columns, content_top, content_left, per_row: count, row_pitch: 0.0, last_row, band: Some(band_rows), parts: &[] };
         // The containing blocks of its absolute boxes as laid out, before their copies take their places (`Pass::share_absolutes`).
         let mut holders: Vec<BoxRecord> = Vec::new();
@@ -3757,9 +3788,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// `tops`, and what the fills move each piece by in `shifts` (empty without: a box's own height, `OWN_HEIGHT`; one
     /// whose first piece is in a row before its last ends at its place). Balanced in its first row over `absolutes` too
     /// (not yet in a last row after it). `head`: its block-start border and padding.
-    /// Returns how many rows (one at least), the last's height, how many columns hold content and how high its first
-    /// row is.
-    #[allow(clippy::too_many_arguments)]
+    /// Returns how many rows (one at least), the last's height, how many columns hold content, how high its first
+    /// row is, and the row its content ends in with how high its columns are (the last, but for a row balanced before it
+    /// in a definite height: `Placed::last_row`).
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn share_banded(
         &mut self,
         node: u32,
@@ -3769,7 +3801,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         head: f64,
         definite: Option<f64>,
         (balance, absolutes): (bool, &mut [AbsoluteFlow]),
-    ) -> Result<(u32, f64, u32, f64), PassError> {
+    ) -> Result<(u32, f64, u32, f64, (u32, f64)), PassError> {
         let count = count.max(1);
         let (room, height) = (band.room.max(0.0), band.height.max(crate::text::unit()));
         // In a definite height, its rows by that height.
@@ -3784,7 +3816,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         if items.is_empty() {
             let rows = definite.map_or(1, rows_of);
-            return Ok((rows, definite.map_or(0.0, |definite| last_of(definite, rows)), 0, room));
+            let last = definite.map_or(0.0, |definite| last_of(definite, rows));
+            return Ok((rows, last, 0, room, (rows - 1, last)));
         }
         // A definite height within the room: one row that high (WPT css-multicol `multicol-nested-008`: 100 high, in
         // outer columns 160 high, its line after a block 100 high in its second column).
@@ -3811,8 +3844,28 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // (Chromium 152, probed: with a block-start border or padding too; WPT css-multicol
         // `multicol-nested-008`: a block 100 high with `break-inside: avoid` 60 down outer columns 160 high is in the
         // second, `-012`: a line 32 high, 8 down). Once: the room is then the whole column's.
-        if let Some(index) = pushed
-            && items[..index].iter().all(|item| item.height <= 1e-9)
+        // Lines that are its first content, broken in its first row only where their `orphans` or `widows` are not kept
+        // (`fill`'s verdict on the pieces of that row and the next one's first): the break goes before it, a better one,
+        // as Blink 158 breaks them (WPT css-multicol `multicol-nested-007`: two lines 50 high, `orphans` and `widows`
+        // 2, in nested columns 60 above an outer column's end, both in the next outer column); not when a break before it
+        // is avoided, a worse one (`-019`: they stay where they are).
+        let violated = pushed.is_none()
+            && breaks
+            && room < height - head.max(0.0) - 1e-9
+            && self.break_flags(node) & multicol_flags::AVOID_BREAK_BEFORE == 0
+            && {
+                let start = items.iter().position(|item| item.height > 1e-9);
+                if start.is_some_and(|start| items[start].group != NONE) {
+                    let end = placement.iter().position(|&(first, _)| first >= count).map_or(items.len(), |end| (end + 1).min(items.len()));
+                    let mut own: Vec<(u32, u32)> = Vec::new();
+                    own.try_reserve(end).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
+                    own.resize(end, (0, 0));
+                    fill(&items[..end], first, &mut own, None).map_err(|error| self.fail(node, error))?.2
+                } else {
+                    false
+                }
+            };
+        if (violated || pushed.is_some_and(|index| items[..index].iter().all(|item| item.height <= 1e-9)))
             && room < height - head.max(0.0) - 1e-9
         {
             tops.clear();
@@ -3837,7 +3890,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     })?;
                 }
             }
-            return Ok((rows, last, filled(&placement[..]), room));
+            // Balanced, the row its content ends in is, within that row's height (Chromium 152, WPT css-multicol
+            // `multicol-breaking-000`: 100 of content balanced in its first row, its height 300; `-001`: in its second,
+            // the first full).
+            let reached = placement.iter().map(|&(_, last)| last).max().unwrap_or(0) / count;
+            let mut content_row = (rows - 1, last);
+            if balance && reached < rows {
+                let within = if reached == 0 { first } else if reached + 1 == rows { last } else { height }.max(crate::text::unit());
+                let balanced = if reached == 0 {
+                    let moves = (!shifts.is_empty()).then_some(&mut *shifts);
+                    balanced_height_flows(&items[..], Flows::default(), count, Some(within), &mut placement[..], &mut *tops, moves, absolutes)
+                        .map_err(|error| self.fail(node, error))?
+                } else {
+                    let lists = (&mut *items, &mut *placement, &mut *tops);
+                    self.refill(node, lists, (count.saturating_mul(reached), None), shifts, |(tail, own, own_tops), (flows, moves)| {
+                        balanced_height_flows(tail, flows, count, Some(within), own, own_tops, moves, &mut [])
+                    })?
+                    .unwrap_or(within)
+                };
+                content_row = (reached, balanced);
+            }
+            return Ok((rows, last, filled(&placement[..]), room, content_row));
         }
         if used <= count && pushed.is_none() {
             // In its first row: balanced, or as high as its content in one column, the room in more.
@@ -3850,7 +3923,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             } else {
                 room
             };
-            return Ok((1, last, filled(&placement[..]), room));
+            return Ok((1, last, filled(&placement[..]), room, (0, last)));
         }
         // The rows after its first, every one full but the last.
         let shared = self.refill(node, (&mut *items, &mut *placement, &mut *tops), (count, pushed), shifts, |(tail, own, own_tops), (flows, moves)| {
@@ -3869,7 +3942,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         } else {
             height
         };
-        Ok((rows, last, filled(&placement[..]), room))
+        Ok((rows, last, filled(&placement[..]), room, (rows - 1, last)))
     }
 
     /// Shares the pieces of a container whose rows of columns wrap (`column-height`, `column-wrap: wrap`) out around its
@@ -3913,12 +3986,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             let content = items[start..end].iter().map(ColumnItem::bottom).fold(0.0, f64::max);
             let mut own_tops: Vec<Tops> = Vec::new();
-            let (own_rows, last, own_filled, own_room) = if start < end {
+            let (own_rows, last, own_filled, own_room, _) = if start < end {
                 let band = Band { outer: NONE, node, room, height, pitch: 0.0, rows: 0, last: 0.0, pushed: false };
                 let lists = (&mut items[start..end], &mut placement[start..end], &mut own_tops, &mut [][..]);
                 self.share_banded(node, lists, count, band, 0.0, None, (balance || segment < breaks.len(), &mut []))?
             } else {
-                (1, 0.0, 0, room)
+                (1, 0.0, 0, room, (0, 0.0))
             };
             // (Its first piece did not fit that room.)
             if own_room > room + 1e-9 {
@@ -4270,14 +4343,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             let mut own_tops: Vec<Tops> = Vec::new();
             let at_start = outer == 0 && used <= 0.0;
-            let (own_rows, last, own_filled, own_room) = if start < end {
+            let (own_rows, last, own_filled, own_room, _) = if start < end {
                 let own = Band { room, ..band };
                 let lists = (&mut items[start..end], &mut placement[start..end], &mut own_tops, &mut [][..]);
                 // (Only the last row is filled in turn: `share_columns`.)
                 let balance = balance || segment < breaks.len();
                 self.share_banded(node, lists, count, own, if at_start { content_top } else { 0.0 }, None, (balance, &mut []))?
             } else {
-                (1, 0.0, 0, room)
+                (1, 0.0, 0, room, (0, 0.0))
             };
             // (Its first piece did not fit that room: it starts in the next outer column; the container, its first.)
             if own_room > room + 1e-9 {
@@ -4990,6 +5063,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut loose = matches!(style.display, Display::Table | Display::TableRow);
         // (Inline absolute boxes an ancestor lays out, `inline_placeholder`: on the lines, which they move with.)
         let mut on_lines = 0usize;
+        // Floats beside another box in their band (`float_stands_alone`), and its children that are no floats.
+        let (mut beside, mut others) = (0usize, 0usize);
         for &index in &self.ws.record_children[children.clone()] {
             let child = &self.ws.records[index as usize];
             if self.placeholder(child) {
@@ -5009,14 +5084,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             // A float in a block, alone in its band: a piece as a block child (`float_stands_alone`).
             let float = self.floating(child.node);
-            if child.flags & PENDING != 0
-                || !self.in_flow(child.node)
-                || float
-                    && (parallel.is_some()
-                        || !self.float_stands_alone(index, self.ws.record_children[children.clone()].iter().copied(), &mut budget))
-            {
+            if child.flags & PENDING != 0 || !self.in_flow(child.node) || float && parallel.is_some() {
                 return Fragmentation::Whole;
             }
+            if float && !self.float_stands_alone(index, self.ws.record_children[children.clone()].iter().copied(), &mut budget) {
+                beside += 1;
+                continue;
+            }
+            others += usize::from(!float);
             // A table's columns run along all its rows (`Pass::columns_along`). (Its header and footer groups are repeated
             // in each of its fragments when they avoid breaks: `repeat_costs`.)
             if matches!(self.own_style(child.node).display, Display::TableColumn | Display::TableColumnGroup) {
@@ -5027,6 +5102,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             loose &= !self.is_table_part(child) && self.own_style(child.node).display != Display::TableCaption;
             inline += usize::from(self.inline_level(child.node));
+        }
+        // Floats beside one another, all a block holds: broken side by side, each from where its band starts, as a
+        // row's items are (`ParallelSet`; Chromium 152: two floats 250 high, left and right, in a box of no height,
+        // each in three columns 100 high; WPT CSS2 `floats-clear-multicol-000`). Beside anything else, kept whole.
+        if beside > 0 {
+            return if others == 0 && inline == 0 && hidden == 0 && on_lines == 0 { Fragmentation::Parallel(false) } else { Fragmentation::Whole };
         }
         // (What an anonymous cell alone in its row or its table holds, whose children are that box's: as a block's.)
         if let Some(lines) = parallel
@@ -8764,8 +8845,10 @@ impl Parallels {
             }
         }
         items[first].flags |= before;
+        // (Floats' set, all a block holds: its end is theirs, below which what clears them goes on: `IN_FLOAT`.)
+        let floats = if items[first..].iter().all(|item| item.flags & IN_FLOAT != 0) { IN_FLOAT } else { 0 };
         items.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-        items.push(ColumnItem { tail: false, ..ColumnItem::tail(end, 0.0, 0.0, after) });
+        items.push(ColumnItem { tail: false, flags: (after & AFTER) | floats, ..ColumnItem::tail(end, 0.0, 0.0, after) });
         let (join, inner) = (items.len() - 1, self.sets.len() - set - 1);
         let (Ok(join), Ok(inner)) = (u32::try_from(join), u32::try_from(inner)) else {
             return Err(FlexError::AllocationFailed);

@@ -125,9 +125,38 @@ each once:
 | Browser, driven as a user would, with V8 and then with QuickJS | 41 and 41 | 1 and 1 | |
 
 The browser's two are two different checks, once each. With V8, a page was shown and its tab still said "loading" 20 s later
-("pages déjà vues"): it passed 8 times of 8 alone, as on 0.3.17, and in the whole 42 run again. **Its cause is not known yet; the whole
-is being repeated on both versions.** With QuickJS, "relief" read the page's heights 0.1 s after the move had ended, before the
+("pages déjà vues"): it passed 8 times of 8 alone, as on 0.3.17. The whole 42 were then run twelve times more, six on this version
+and six on 0.3.17, in turn (07:31 to 07:56, V8): no failure in any. **It was not reproduced and its cause is not known.** With QuickJS, "relief" read the page's heights 0.1 s after the move had ended, before the
 page had the last of them (-0.6 px of more than -1): the check's own wait is too short for a machine that busy.
+
+And on the engine after that (the Electron side and both bridges on `12689016`, the rest on `f700785d`, whose layout, compiler
+and host are the same; 2026-12-24, 08:25 to 09:43, the machine as busy: 30 to 196 programs waiting), each once:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,182 | 0 | |
+| Compiler | 1,110 | 0 | |
+| Host | 1,408 | 0 | |
+| FrogLight | 242 | 0 | |
+| Fonts | 33 | 0 | |
+| HTML parser | 15 | 0 | |
+| V8 bridge | 790 | 0 | |
+| QuickJS bridge | 774 | 0 | |
+| Electron side | 720 | 3 | 14 |
+| Browser, driven as a user would, with V8 and then with QuickJS (`f700785d`) | 42 and 42 | 0 | |
+
+What these runs found, first and last:
+
+- **A regression of this lot, mended before it was pushed.** A module written in the page (`<script type="module"
+  crossorigin="use-credentials">`) asked for what it imports without the cookies its element says. The `foreign-modules` test
+  failed 11 times of 11 with it, and passed 24 times of 24 since, with V8 and with QuickJS, 30 to 196 programs waiting.
+- **The page of an iframe asked for twice.** Two of the three above, the third is the test that holds them: an iframe that leaves
+  right after its load. It failed now and then, by who came first. Mended after this run (`949251f7`); the whole test, 86 cases,
+  was then run six times. V8: 3 of 3. QuickJS: 2 of 3; the case that failed, once, with 166 programs waiting, had its two pages
+  asked for as they should, and what the second one says of itself had not come. That is another matter, and not explained.
+- **A fault of a test.** `page-caches` counted as used by a site the fonts of the system, which every site touches.
+- **Not explained.** A worker of the `foreign-modules` test was said "unheard" in the first runs, about 08:40. It answered each
+  time since (35 runs).
 
 Known: one V8 test fails now and then on a busy machine
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
@@ -186,6 +215,7 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 22 more won, none lost) | 29,803 | 96.69 % |
 | tab stops and the room between texts of two scripts, spanners among nested rows by a Windows PC, what columns moved told where it is (`70e3a872`; 25 won, none lost) | 29,828 | 96.78 % |
 | nested columns that go on in rows, the edges of boxes, grids and fieldsets cut between columns, empty rows of a cut grid (`41bda1e6`; 31 won, none lost) | 29,859 | 96.88 % |
+| floats beside one another cut between columns, the string a hyphenated line ends with, letters that kern across a box's edge; rows of flex containers and grids whose breaks are bad ones, by a Windows PC (`8d5535ae`; 46 won, none lost) | 29,905 | 97.02 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
 row before: the last three won 129 pages together and lost none.
@@ -441,6 +471,48 @@ before the last tab.
 
 The one left: with `white-space: break-spaces`, a tab past its line's start is as wide as one at it. **Not mended yet.**
 
+### Letters that kern across an inline box's edge
+
+`P<span>A</span>`: the two letters are nearer to one another than their widths say, and the `span` starts somewhere between
+them. Where depends on the font. HarfBuzz, which Chromium shapes text with, takes half of a pair's kerning off the first
+letter and half off the second when the font keeps its pairs in an old `kern` or `kerx` table (`hb_kern_machine_t`); all of it
+off the first one when they are in `GPOS`. On macOS, Times, Helvetica and Helvetica Neue have the old tables only; Arial,
+Verdana, Avenir and most web fonts have `GPOS` or no pairs.
+
+The engine knew of the halves (`FontTraits::split_kerning`) and moved the box's edge by one, but not the word in it, and a
+box is as wide as both: the change never showed, and no test had it on. Now a word that kerns with another text's is told with
+the two shares (`Sink::word_between`), for the boxes, for what is painted and for the lines a script reads.
+
+- Method: four pages of small lines (`P<span>A</span>` and their like, nested boxes, spaces before and after the edge, collapsed
+  and kept, `letter-spacing`, right-to-left blocks, `<bdo>`, lines broken between the two letters) in Times, Helvetica, Arial and
+  Avenir, laid out by Chromium 152 and by the engine; each element's rectangle compared to within 0.02 px.
+  MacBook Pro M1 Pro, macOS 27.0, window 1000 px wide, scale 1. One run: layout has no noise.
+- Boxes that differ, of 159: 4 (47 of the 132 of the first three pages before the change).
+- Those left: one in Avenir (1.08 px, not looked into), and three at the start of a line that a break put there: Chromium sets
+  the first word of such a line again by itself, so it kerns no more with what follows it in another element either. Ours only
+  drops what it shared with the line before.
+- WPT: seven pages of css-display and one of CSS2 pass with it, none of the 4,679 pages of text and of the 963 that failed is
+  lost.
+
+### What a hyphenated line ends with
+
+`hyphenate-character` says what is drawn where a line breaks at a soft hyphen. Our `@supports` answered that it was known, and
+nothing read it. Against Chromium 152 (2026-12-24, one run, Retina scale 1, 36 texts of one soft hyphen: 16 in their least
+width, 20 in a given one), 17 differed, 2 do now. What was probed, and is ours:
+
+- the string is as wide as its letters in the text's own font, with no letter spacing, not even between them, and a whole
+  number of layout units (1/64 px);
+- it is counted where the line breaks and in the least width; one with no room for it goes past the line's end;
+- `auto` is the font's hyphen (U+2010), or its hyphen-minus when it has none (Monaco);
+- it is inherited, `-webkit-hyphenate-character` is the same property, and `getComputedStyle` answers it as a string.
+
+The two left: a string of a letter the text's font lacks is as wide as that font's empty box (Chromium takes another font's
+letter), and a line break in a string is as wide as a space of the text's font (Chromium: 5 px for 5.56).
+
+**Not mended yet**, `hyphens: auto` on a word broken twice: Chromium hyphenates again what is left of the word at each line's
+start (`im-ple-men-tation`, as `tation` has no hyphen of its own), ours hyphenates the word once (`im-ple-men-ta-tion`).
+46 of 162 boxes of nine long words, 2 to 10.5 letters wide, have another number of lines for it.
+
 ### The room between ideographs and letters
 
 `text-autospace: normal` puts an eighth of an em between an ideograph and a letter or a digit. Against Chromium 152, on 343
@@ -482,16 +554,17 @@ types a letter: what `document.activeElement` is, the events in their order, the
 
 | Steps as in Chromium | 0.3.10 | now |
 |---|---|---|
-| V8 | 37 of 188 | 180 of 188 |
-| QuickJS | 37 of 188 | 180 of 188 |
+| V8 | 37 of 188 | 188 of 188 |
+| QuickJS | 37 of 188 | 188 of 188 |
 
 **A fault of 0.3.10 and of the versions after it, until this**: Tab in a text field moved the window's focus and not the
 page's. The letters that followed went on into the field left, under a focus drawn on the next one: a password typed after
 Tab was written in clear in the field of the name. The key events of the system gave the same (15 steps in a hidden window,
 both engines: every letter in the first field; since, each in the field that has the focus, or in none).
 
-Not as Chromium, and written in the test as it is: Tab goes neither into an iframe's page nor out of it (6 steps); an
-iframe that has the focus hears `focus` and `blur` itself, where Chromium's windows do (2 steps).
+The 8 answers left then were those of an iframe: Tab went neither into its page nor out of it (6 steps), and the iframe's
+element heard `focus` and `blur` itself, where Chromium's windows do (2 steps). All 188 are Chromium's in both engines since
+the focus goes from page to page ("The focus among a page and its iframes").
 
 What a removal costs, now that what has the focus is told first: nothing is looked for in the nodes removed (it is asked,
 once a removal, whether what has the focus is in them, up from it). Each time in milliseconds, the least of 7 on a busy
@@ -686,6 +759,61 @@ In one of Chromium's two runs its window had no focus yet for the page that give
 once: it heard fewer events there. The fuller answer is the one kept.
 
 Not as Chromium: an iframe's page gives itself no focus.
+
+### The focus among a page and its iframes
+
+`focus-frames.test.cjs`, 43 steps, two runs of Chromium, the same each time. Tab goes into an iframe's page and out of it on
+the other side, through one within another, past one with nothing to stop at, and into one that runs no script; a press and
+`focus()` do too. `document.activeElement` of the page around is the iframe, `document.hasFocus()` is true in both, and it is
+the windows that hear `focus` and `blur`, not the iframe's element. Before, Tab stopped at the iframe's element and its page
+was reached by a press alone, of which no window heard.
+
+Not in the steps, and not as Chromium: past the page's last stop Chromium gives the focus to its toolbar for one Tab, and
+here it goes round to the first; and a window heard no `focus` of its own as it opens.
+
+| Steps as in Chromium | before | now |
+|---|---|---|
+| V8 | 1 of 43 | 43 of 43 |
+| QuickJS | 1 of 43 | 43 of 43 |
+
+### What an element is told of its answer
+
+`answers-in-error.test.cjs`: a style sheet, a script, a module, the three kinds of preload, an iframe and a picture, written
+in the page or put in by a script, each with 11 answers (whole, 404 or 500 with a body and without, 204, another type, empty,
+cut in the middle, nobody there, another site's 404). Two runs of Chromium, the same. An element hears `load` or `error` once,
+before the window's `load`. Before, a style sheet nobody answered, another site's in error and any preload in
+error heard `load`, a module in error both, a `modulepreload` nothing, and a picture that came with a 404 was not shown.
+
+| Answers told as in Chromium | before | now |
+|---|---|---|
+| V8 | 103 of 173 | 173 of 173 |
+| QuickJS | 103 of 173 | 173 of 173 |
+
+### A window scrolled sideways
+
+`sideways.test.cjs`, 19 steps gone through at two places of a page of 3,000 by 3,000 pixels scrolled both ways, two runs of
+Chromium, the same: where things are for a script, and what a press or a drag finds in a field, a text area, an editing host,
+a text, a box that scrolls, something moved, a slider, what is fixed and an iframe. Everything drawn is moved left once drawn,
+and what looks for a place did not know it: a press found the start of the line, a script was given a text's boxes and
+`caretRangeFromPoint` where they are without that scroll, and an iframe brought in from the right was neither drawn nor
+pressed. An input method's window and a date's picker opened beside their field too; Chromium's answers do not tell of those:
+`a_window_scrolled_both_ways_finds_what_it_shows` (host) compares such a window with one at its start.
+
+| Steps as in Chromium | before | now |
+|---|---|---|
+| V8 | 5 of 38 | 36 |
+| QuickJS | 5 of 38 | 36 |
+
+Not as Chromium: a text's box is as high as its line, not as its font (2 steps), scrolled or not.
+
+What is drawn there was cut as well: the window's own clip, and the one an iframe's page is drawn in, stayed where they were as
+the page moved, so that a box with `overflow: hidden` or a field's text that was out of the window before the scroll showed
+only the part that was in it, or nothing. They move with the page now (`a_page_scrolled_sideways_draws_what_it_shows`, host: a
+window and an iframe scrolled by 400 px draw what they draw of the same at their start).
+
+Lazy iframes a script puts in a page scrolled 10,000 px both ways, 20 px each and 50 px apart: asked for up to 2,495 px from the
+window's edge on its four sides, as Chromium (none was asked for); below a box that scrolls, up to 2,995 where Chromium stops at
+2,495: ours are measured to the window's edge, not to the box's.
 
 ### The time of a page's first scripts
 
@@ -896,6 +1024,50 @@ and left out: that first opening then took 79, 88 and 92 ms, against 57, 61 and 
 
 Tests: `a_lazy_image_is_asked_for_as_it_comes_near` (compiler), `pictures_pace.rs` and `view_lazy.rs` (host),
 `an_image_is_told_as_its_picture_comes` (bridge), `lazy_images.rs` (host, through the bridge).
+
+### What a page's `load` waits for
+
+`frames-load.test.cjs`, three runs of Chromium, the same each time. A window's `load` waits for its iframes, those of
+another site, those not shown and those that are missing included, for the pictures and the iframes in them, and for its
+own pictures, a `new Image()` in no document included. It does not wait for a lazy iframe, for a `fetch`, nor for an iframe
+that was taken out. One sent to another address while it loads says `load` once, for the page that came.
+
+Before, a window's `load` came before all its iframes and its pictures (it waited for its sheets and its scripts), and
+an iframe's 1 ms after it was put in, whatever its server did: a page that reads its frame in either found nothing.
+Captures on a virtual clock are unchanged: they draw what is there. An iframe the page's window does not know is taken
+for loaded after 3 s.
+
+Each document an iframe loads has its `load`, also one that goes elsewhere as soon as it has loaded: the next one is shown
+once the scripts of the page around had their turn. (On a machine at 80 to 130 tasks waiting for 8 cores, 2 of the 82 cases of
+`frame-goes.test.cjs` lost the first `load` so.) A picture whose `src` is taken away as it comes holds nothing any more, and
+has no event. In a page held by a style sheet the pictures are asked for once it has come (563 ms after the start for a sheet
+of 500 ms, its `async` script at 177 ms): Chromium asks for them at once, and they come before that script there, after it
+here.
+
+The page goes on meanwhile. Beside one iframe of its own site whose server answers after 4 s (a hidden window, times from the
+app's start, the median of three runs with V8, one engine then the other on the same busy machine; before, a sample of the
+process had all of the wait in `frame.document`):
+
+| | Before | Now |
+|---|---|---|
+| its first script | 507 ms | 518 ms |
+| `DOMContentLoaded` | 4,496 ms | 519 ms |
+| its first animation frame | 4,506 ms | 529 ms |
+| `load` | 4,496 ms | 4,627 ms |
+
+Every page from the web with an iframe of its own origin waited so, for each of them in turn; those of other sites were not
+waited for. `slow`, in the same test, has what a page reaches of such an iframe before its document, and of one sent
+elsewhere: what it showed until the next has come, by the same `contentWindow` all along.
+
+An address that no document is asked at (`mailto:`, `tel:`, another app's scheme, `file:` from a page of the web) leaves an
+iframe the page it has, without a `load`, and holds nobody's (`nowhere`, in the same test; 18 kinds of address, each written
+in the page, put in by a script and gone to from a page, asked of Chromium for it). Such an iframe had a `load` before.
+
+A page that holds itself in an iframe is shown once in itself and no more (`frame-within.test.cjs`, six pages, three runs of
+Chromium, the same each time): by its own address, whatever its fragment, by another's that holds it, by a redirect, or by a
+script that sends the iframe there. Each went on in the last for ever: 403 requests in 12 s, no `load`. A window has 1,000
+iframes with a page at most, as Chromium's. One difference: an address that redirects to such a page is known by where it led,
+once more asked for than by Chromium, which stops before the last request.
 
 ## One HTML parser, Chromium's tree
 

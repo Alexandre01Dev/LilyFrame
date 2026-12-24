@@ -1,0 +1,903 @@
+{
+ "href": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=href, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=href, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=href",
+   "end: came /end, referrer OWN/first?c=href, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=href"
+  ]
+ },
+ "href as it is read": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=href%20as%20it%20is%20read, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=href%20as%20it%20is%20read, cookies lax+strict"
+  ],
+  "said": [
+   "end: came /end, referrer OWN/first?c=href%20as%20it%20is%20read, length 1, name f, top false",
+   "top: load 1, length 1, there /end, src OWN/first?c=href%20as%20it%20is%20read"
+  ]
+ },
+ "assign": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=assign, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=assign, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=assign",
+   "end: came /end, referrer OWN/first?c=assign, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=assign"
+  ]
+ },
+ "replace": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=replace, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=replace, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=replace",
+   "end: came /end, referrer OWN/first?c=replace, length 1, name f, top false",
+   "top: load 2, length 1, there /end, src OWN/first?c=replace"
+  ]
+ },
+ "reload": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=reload, cookies lax+strict",
+   "GET, own/first, from same-origin, as iframe, referrer OWN/first?c=reload, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=reload",
+   "end: came /first, referrer OWN/first?c=reload, length 1, name f, top false",
+   "top: load 2, length 1, there /first, src OWN/first?c=reload"
+  ]
+ },
+ "hash": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=hash, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=hash",
+   "first: hashchange #there, length 2"
+  ]
+ },
+ "window.location": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=window.location, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=window.location, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=window.location",
+   "end: came /end#part, referrer OWN/first?c=window.location, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=window.location"
+  ]
+ },
+ "to another site": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=to%20another%20site, cookies lax+strict",
+   "GET, other/end, from cross-site, as iframe, referrer OWN/, cookies "
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=to%20another%20site",
+   "end: came /end, referrer OWN/, length 2, name f, top false",
+   "top: load 2, length 2, there SecurityError, src OWN/first?c=to%20another%20site"
+  ]
+ },
+ "from another site": {
+  "asked": [
+   "GET, other/first, from cross-site, as iframe, referrer OWN/, cookies ",
+   "GET, other/end, from same-origin, as iframe, referrer OTHER/first?c=from%20another%20site, cookies "
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OTHER/first?c=from%20another%20site",
+   "end: came /end, referrer OTHER/first?c=from%20another%20site, length 2, name f, top false",
+   "top: load 2, length 2, there SecurityError, src OTHER/first?c=from%20another%20site"
+  ]
+ },
+ "from another site to ours": {
+  "asked": [
+   "GET, other/first, from cross-site, as iframe, referrer OWN/, cookies ",
+   "GET, own/end, from cross-site, as iframe, referrer OTHER/, cookies "
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OTHER/first?c=from%20another%20site%20to%20ours",
+   "end: came /end, referrer OTHER/, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OTHER/first?c=from%20another%20site%20to%20ours"
+  ]
+ },
+ "through another site": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=through%20another%20site, cookies lax+strict",
+   "GET, other/round, from cross-site, as iframe, referrer OWN/, cookies ",
+   "GET, own/end, from cross-site, as iframe, referrer OWN/, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=through%20another%20site",
+   "end: came /end, referrer OWN/, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=through%20another%20site"
+  ]
+ },
+ "twice at once": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=twice%20at%20once, cookies lax+strict",
+   "GET, own/slow, from same-origin, as iframe, referrer OWN/first?c=twice%20at%20once, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=twice%20at%20once, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=twice%20at%20once",
+   "end: came /end, referrer OWN/first?c=twice%20at%20once, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=twice%20at%20once"
+  ]
+ },
+ "then taken out": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=then%20taken%20out, cookies lax+strict",
+   "GET, own/slow, from same-origin, as iframe, referrer OWN/first?c=then%20taken%20out, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=then%20taken%20out",
+   "top: message going, from it true"
+  ]
+ },
+ "its last events": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=its%20last%20events, cookies lax+strict",
+   "GET, own/slow, from same-origin, as iframe, referrer OWN/first?c=its%20last%20events, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=its%20last%20events",
+   "first: beforeunload",
+   "first: still there",
+   "first: pagehide",
+   "first: unload",
+   "end: came /slow, referrer OWN/first?c=its%20last%20events, length 2, name f, top false",
+   "top: load 2, length 2, there /slow, src OWN/first?c=its%20last%20events"
+  ]
+ },
+ "its name": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=its%20name, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=its%20name, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=its%20name",
+   "end: came /end, referrer OWN/first?c=its%20name, length 2, name another, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=its%20name"
+  ]
+ },
+ "a link": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20link, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20link, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20link",
+   "end: came /end, referrer OWN/first?c=a%20link, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20link"
+  ]
+ },
+ "a link that says nothing": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20link%20that%20says%20nothing, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer , cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20link%20that%20says%20nothing",
+   "end: came /end, referrer , length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20link%20that%20says%20nothing"
+  ]
+ },
+ "a link to _self": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20link%20to%20_self, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20link%20to%20_self, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20link%20to%20_self",
+   "end: came /end, referrer OWN/first?c=a%20link%20to%20_self, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20link%20to%20_self"
+  ]
+ },
+ "a link to _parent": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20link%20to%20_parent, cookies lax+strict",
+   "GET, own/end, from same-origin, as document, referrer OWN/first?c=a%20link%20to%20_parent, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20link%20to%20_parent",
+   "end: came /end, referrer OWN/first?c=a%20link%20to%20_parent, length 2, name , top true"
+  ]
+ },
+ "a link to _top": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20link%20to%20_top, cookies lax+strict",
+   "GET, own/end, from same-origin, as document, referrer OWN/first?c=a%20link%20to%20_top, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20link%20to%20_top",
+   "end: came /end, referrer OWN/first?c=a%20link%20to%20_top, length 2, name , top true"
+  ]
+ },
+ "a link to a name": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20link%20to%20a%20name, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20link%20to%20a%20name, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20link%20to%20a%20name",
+   "end: came /end, referrer OWN/first?c=a%20link%20to%20a%20name, length 1, name g, top false"
+  ]
+ },
+ "a link, clicked": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20link%2C%20clicked, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, by the user, referrer OWN/first?c=a%20link%2C%20clicked, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20link%2C%20clicked",
+   "first: ready",
+   "end: came /end, referrer OWN/first?c=a%20link%2C%20clicked, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20link%2C%20clicked"
+  ]
+ },
+ "a javascript: link": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20javascript%3A%20link, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20javascript%3A%20link",
+   "first: ran in first"
+  ]
+ },
+ "a form": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20form, cookies lax+strict",
+   "GET, own/end?field=a b, from same-origin, as iframe, referrer OWN/first?c=a%20form, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20form",
+   "end: came /end, referrer OWN/first?c=a%20form, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20form"
+  ]
+ },
+ "a form, posted": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20form%2C%20posted, cookies lax+strict",
+   "POST, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20form%2C%20posted, origin OWN, cookies lax+strict, body field=a+b"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20form%2C%20posted",
+   "end: came /end, referrer OWN/first?c=a%20form%2C%20posted, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20form%2C%20posted"
+  ]
+ },
+ "a form, posted to another site": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20form%2C%20posted%20to%20another%20site, cookies lax+strict",
+   "POST, other/end, from cross-site, as iframe, referrer OWN/, origin OWN, cookies , body field=a+b"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20form%2C%20posted%20to%20another%20site",
+   "end: came /end, referrer OWN/, length 2, name f, top false",
+   "top: load 2, length 2, there SecurityError, src OWN/first?c=a%20form%2C%20posted%20to%20another%20site"
+  ]
+ },
+ "a link, its page just loaded": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20link%2C%20its%20page%20just%20loaded, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20link%2C%20its%20page%20just%20loaded, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20link%2C%20its%20page%20just%20loaded",
+   "end: came /end, referrer OWN/first?c=a%20link%2C%20its%20page%20just%20loaded, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20link%2C%20its%20page%20just%20loaded"
+  ]
+ },
+ "a form, its page just loaded": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20form%2C%20its%20page%20just%20loaded, cookies lax+strict",
+   "POST, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20form%2C%20its%20page%20just%20loaded, origin OWN, cookies lax+strict, body field=a+b"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20form%2C%20its%20page%20just%20loaded",
+   "end: came /end, referrer OWN/first?c=a%20form%2C%20its%20page%20just%20loaded, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20form%2C%20its%20page%20just%20loaded"
+  ]
+ },
+ "a form, in parts": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20form%2C%20in%20parts, cookies lax+strict",
+   "POST, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20form%2C%20in%20parts, origin OWN, cookies lax+strict, body --PART|Content-Disposition: form-data; name=\"field\"||a b|--PART--|"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20form%2C%20in%20parts",
+   "end: came /end, referrer OWN/first?c=a%20form%2C%20in%20parts, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20form%2C%20in%20parts"
+  ]
+ },
+ "a form's own policy": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20form%27s%20own%20policy, cookies lax+strict",
+   "POST, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20form%27s%20own%20policy, origin OWN, cookies lax+strict, body field=a+b"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20form's%20own%20policy",
+   "end: came /end, referrer OWN/first?c=a%20form%27s%20own%20policy, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20form's%20own%20policy"
+  ]
+ },
+ "a form to _top": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20form%20to%20_top, cookies lax+strict",
+   "POST, own/end, from same-origin, as document, referrer OWN/first?c=a%20form%20to%20_top, origin OWN, cookies lax+strict, body field=a+b"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20form%20to%20_top",
+   "end: came /end, referrer OWN/first?c=a%20form%20to%20_top, length 2, name , top true"
+  ]
+ },
+ "a refresh": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20refresh, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20refresh, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20refresh",
+   "end: came /end, referrer OWN/first?c=a%20refresh, length 1, name f, top false",
+   "top: load 2, length 1, there /end, src OWN/first?c=a%20refresh"
+  ]
+ },
+ "a refresh, later": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20refresh%2C%20later, cookies lax+strict",
+   "GET, other/end, from cross-site, as iframe, referrer OWN/, cookies "
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20refresh%2C%20later",
+   "end: came /end, referrer OWN/, length 1, name f, top false",
+   "top: load 2, length 1, there SecurityError, src OWN/first?c=a%20refresh%2C%20later"
+  ]
+ },
+ "back": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=back, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=back, cookies lax+strict",
+   "GET, own/first, from same-origin, as iframe, by the user, referrer OWN/top?c=back, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=back",
+   "end: came /end, referrer OWN/first?c=back, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=back",
+   "top: load 3, length 2, there /first, src OWN/first?c=back",
+   "first: back, length 2"
+  ]
+ },
+ "forward": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=forward, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=forward, cookies lax+strict",
+   "GET, own/first, from same-origin, as iframe, by the user, referrer OWN/top?c=forward, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, by the user, referrer OWN/first?c=forward, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=forward",
+   "end: came /end, referrer OWN/first?c=forward, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=forward",
+   "top: load 3, length 2, there /first, src OWN/first?c=forward",
+   "end: came /end, referrer OWN/first?c=forward, length 2, name f, top false",
+   "top: load 4, length 2, there /end, src OWN/first?c=forward"
+  ]
+ },
+ "back to a form posted": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=back%20to%20a%20form%20posted, cookies lax+strict",
+   "POST, own/end, from same-origin, as iframe, referrer OWN/first?c=back%20to%20a%20form%20posted, origin OWN, cookies lax+strict, body field=a+b",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/end?then=away&c=back%20to%20a%20form%20posted, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=back%20to%20a%20form%20posted",
+   "end: came /end, referrer OWN/first?c=back%20to%20a%20form%20posted, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=back%20to%20a%20form%20posted",
+   "end: came /end, referrer OWN/end?then=away&c=back%20to%20a%20form%20posted, length 3, name f, top false",
+   "top: load 3, length 3, there /end, src OWN/first?c=back%20to%20a%20form%20posted",
+   "top: load 4, length 3, there SecurityError, src OWN/first?c=back%20to%20a%20form%20posted"
+  ]
+ },
+ "a form posted, then reloaded": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20form%20posted%2C%20then%20reloaded, cookies lax+strict",
+   "POST, own/end, from same-origin, as iframe, referrer OWN/first?c=a%20form%20posted%2C%20then%20reloaded, origin OWN, cookies lax+strict, body field=a+b",
+   "POST, own/end, from same-origin, as iframe, referrer OWN/end?then=again&c=a%20form%20posted,%20then%20reloaded, origin OWN, cookies lax+strict, body field=a+b"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20form%20posted%2C%20then%20reloaded",
+   "end: came /end, referrer OWN/first?c=a%20form%20posted%2C%20then%20reloaded, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20form%20posted%2C%20then%20reloaded",
+   "end: came /end, referrer OWN/end?then=again&c=a%20form%20posted,%20then%20reloaded, length 2, name f, top false",
+   "top: load 3, length 2, there /end, src OWN/first?c=a%20form%20posted%2C%20then%20reloaded"
+  ]
+ },
+ "back, by the page around": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=back%2C%20by%20the%20page%20around, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=back%2C%20by%20the%20page%20around, cookies lax+strict",
+   "GET, own/first, from same-origin, as iframe, by the user, referrer OWN/top?c=back%2C%20by%20the%20page%20around, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=back%2C%20by%20the%20page%20around",
+   "end: came /end, referrer OWN/first?c=back%2C%20by%20the%20page%20around, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=back%2C%20by%20the%20page%20around",
+   "top: load 3, length 2, there /first, src OWN/first?c=back%2C%20by%20the%20page%20around",
+   "first: back, length 2"
+  ]
+ },
+ "src": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=src, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=src, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=src",
+   "end: came /end, referrer OWN/top?c=src, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src /end?c=src"
+  ]
+ },
+ "the same src": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=the%20same%20src, cookies lax+strict",
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=the%20same%20src, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=the%20same%20src",
+   "end: came /first, referrer OWN/top?c=the%20same%20src, length 1, name f, top false",
+   "top: load 2, length 1, there /first, src OWN/first?c=the%20same%20src"
+  ]
+ },
+ "src as it is read": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=src%20as%20it%20is%20read, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=src%20as%20it%20is%20read, cookies lax+strict"
+  ],
+  "said": [
+   "end: came /end, referrer OWN/top?c=src%20as%20it%20is%20read, length 1, name f, top false",
+   "top: load 1, length 1, there /end, src /end?c=src as it is read"
+  ]
+ },
+ "srcdoc": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=srcdoc, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=srcdoc",
+   "top: load 2, length 2, there srcdoc, src OWN/first?c=srcdoc",
+   "top: message srcdoc, about:srcdoc, from it true"
+  ]
+ },
+ "its location": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=its%20location, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=its%20location, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=its%20location",
+   "end: came /end, referrer OWN/top?c=its%20location, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=its%20location"
+  ]
+ },
+ "its location.href": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=its%20location.href, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=its%20location.href, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=its%20location.href",
+   "end: came /end, referrer OWN/top?c=its%20location.href, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=its%20location.href"
+  ]
+ },
+ "its location.replace": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=its%20location.replace, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=its%20location.replace, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=its%20location.replace",
+   "end: came /end, referrer OWN/top?c=its%20location.replace, length 1, name f, top false",
+   "top: load 2, length 1, there /end, src OWN/first?c=its%20location.replace"
+  ]
+ },
+ "its location.reload": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=its%20location.reload, cookies lax+strict",
+   "GET, own/first, from same-origin, as iframe, referrer OWN/first?c=its%20location.reload, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=its%20location.reload",
+   "end: came /first, referrer OWN/first?c=its%20location.reload, length 1, name f, top false",
+   "top: load 2, length 1, there /first, src OWN/first?c=its%20location.reload"
+  ]
+ },
+ "the location of another site's": {
+  "asked": [
+   "GET, other/first, from cross-site, as iframe, referrer OWN/, cookies ",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=the%20location%20of%20another%20site%27s, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OTHER/first?c=the%20location%20of%20another%20site's",
+   "end: came /end, referrer OWN/top?c=the%20location%20of%20another%20site%27s, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OTHER/first?c=the%20location%20of%20another%20site's"
+  ]
+ },
+ "the location.replace of another site's": {
+  "asked": [
+   "GET, other/first, from cross-site, as iframe, referrer OWN/, cookies ",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=the%20location.replace%20of%20another%20site%27s, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OTHER/first?c=the%20location.replace%20of%20another%20site's",
+   "end: came /end, referrer OWN/top?c=the%20location.replace%20of%20another%20site%27s, length 1, name f, top false",
+   "top: load 2, length 1, there /end, src OTHER/first?c=the%20location.replace%20of%20another%20site's"
+  ]
+ },
+ "the location of an empty one": {
+  "asked": [
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=the%20location%20of%20an%20empty%20one, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there blank, src null",
+   "end: came /end, referrer OWN/top?c=the%20location%20of%20an%20empty%20one, length 1, name f, top false",
+   "top: load 2, length 1, there /end, src null"
+  ]
+ },
+ "the same window": {
+  "asked": [
+   "GET, other/first, from cross-site, as iframe, referrer OWN/, cookies ",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=the%20same%20window, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OTHER/first?c=the%20same%20window",
+   "end: came /end, referrer OWN/top?c=the%20same%20window, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OTHER/first?c=the%20same%20window",
+   "top: the same window true"
+  ]
+ },
+ "the same window, ours": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=the%20same%20window%2C%20ours, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=the%20same%20window%2C%20ours, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=the%20same%20window%2C%20ours",
+   "end: came /end, referrer OWN/top?c=the%20same%20window%2C%20ours, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=the%20same%20window%2C%20ours",
+   "top: the same window true"
+  ]
+ },
+ "a link into it": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20link%20into%20it, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=a%20link%20into%20it, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20link%20into%20it",
+   "end: came /end, referrer OWN/top?c=a%20link%20into%20it, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=a%20link%20into%20it"
+  ]
+ },
+ "a form into it": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20form%20into%20it, cookies lax+strict",
+   "POST, other/end, from cross-site, as iframe, referrer OWN/, origin OWN, cookies , body field=a+b"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20form%20into%20it",
+   "end: came /end, referrer OWN/, length 2, name f, top false",
+   "top: load 2, length 2, there SecurityError, src OWN/first?c=a%20form%20into%20it"
+  ]
+ },
+ "a page put in it goes on": {
+  "asked": [
+   "GET, own/end, from same-origin, as iframe, referrer OWN/top?c=a%20page%20put%20in%20it%20goes%20on, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there srcdoc, src null",
+   "end: came /end, referrer OWN/top?c=a%20page%20put%20in%20it%20goes%20on, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src null"
+  ]
+ },
+ "the page around, from ours": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=the%20page%20around%2C%20from%20ours, cookies lax+strict",
+   "GET, own/end, from same-origin, as document, referrer OWN/first?c=the%20page%20around%2C%20from%20ours, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=the%20page%20around%2C%20from%20ours",
+   "end: came /end, referrer OWN/first?c=the%20page%20around%2C%20from%20ours, length 2, name , top true"
+  ]
+ },
+ "the page around, from another site": {
+  "asked": [
+   "GET, other/first, from cross-site, as iframe, referrer OWN/, cookies "
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OTHER/first?c=the%20page%20around%2C%20from%20another%20site",
+   "first: SecurityError"
+  ]
+ },
+ "the page around, from another site to its own": {
+  "asked": [
+   "GET, other/first, from cross-site, as iframe, referrer OWN/, cookies ",
+   "GET, own/end, from cross-site, as document, referrer OTHER/, cookies lax"
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OTHER/first?c=the%20page%20around%2C%20from%20another%20site%20to%20its%20own",
+   "first: set",
+   "end: came /end, referrer OTHER/, length 2, name , top true"
+  ]
+ },
+ "the page around, from another site, clicked": {
+  "asked": [
+   "GET, other/first, from cross-site, as iframe, referrer OWN/, cookies ",
+   "GET, other/end, from same-origin, as document, by the user, referrer OTHER/first?c=the%20page%20around%2C%20from%20another%20site%2C%20clicked, cookies "
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OTHER/first?c=the%20page%20around%2C%20from%20another%20site%2C%20clicked",
+   "first: ready",
+   "end: came /end, referrer OTHER/first?c=the%20page%20around%2C%20from%20another%20site%2C%20clicked, length 2, name , top true"
+  ]
+ },
+ "a frame beside, from another site": {
+  "asked": [
+   "GET, other/first, from cross-site, as iframe, referrer OWN/, cookies ",
+   "GET, own/plain, from same-origin, as iframe, referrer OWN/top?c=a%20frame%20beside%2C%20from%20another%20site, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OTHER/first?c=a%20frame%20beside%2C%20from%20another%20site",
+   "first: SecurityError"
+  ]
+ },
+ "sandboxed: itself": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sandboxed%3A%20itself, cookies lax+strict",
+   "GET, own/end, from cross-site, as iframe, referrer , cookies "
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OWN/first?c=sandboxed%3A%20itself",
+   "end: came /end, referrer , length 2, name f, top false",
+   "top: load 2, length 2, there SecurityError, src OWN/first?c=sandboxed%3A%20itself"
+  ]
+ },
+ "sandboxed: a form": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sandboxed%3A%20a%20form, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OWN/first?c=sandboxed%3A%20a%20form",
+   "first: went on"
+  ]
+ },
+ "sandboxed: a form, allowed": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sandboxed%3A%20a%20form%2C%20allowed, cookies lax+strict",
+   "POST, own/end, from cross-site, as iframe, referrer , origin null, cookies , body field=a+b"
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OWN/first?c=sandboxed%3A%20a%20form%2C%20allowed",
+   "end: came /end, referrer , length 2, name f, top false",
+   "top: load 2, length 2, there SecurityError, src OWN/first?c=sandboxed%3A%20a%20form%2C%20allowed"
+  ]
+ },
+ "sandboxed: the page around": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sandboxed%3A%20the%20page%20around, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=sandboxed%3A%20the%20page%20around",
+   "first: SecurityError"
+  ]
+ },
+ "sandboxed: the page around, allowed": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sandboxed%3A%20the%20page%20around%2C%20allowed, cookies lax+strict",
+   "GET, own/end, from same-origin, as document, referrer OWN/first?c=sandboxed%3A%20the%20page%20around%2C%20allowed, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=sandboxed%3A%20the%20page%20around%2C%20allowed",
+   "end: came /end, referrer OWN/first?c=sandboxed%3A%20the%20page%20around%2C%20allowed, length 2, name , top true"
+  ]
+ },
+ "sandboxed: the page around, allowed, no origin": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sandboxed%3A%20the%20page%20around%2C%20allowed%2C%20no%20origin, cookies lax+strict",
+   "GET, own/end, from cross-site, as document, referrer , cookies lax"
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OWN/first?c=sandboxed%3A%20the%20page%20around%2C%20allowed%2C%20no%20origin",
+   "first: set",
+   "end: came /end, referrer , length 2, name , top true"
+  ]
+ },
+ "sandboxed: the page around, by the user": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sandboxed%3A%20the%20page%20around%2C%20by%20the%20user, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=sandboxed%3A%20the%20page%20around%2C%20by%20the%20user",
+   "first: SecurityError"
+  ]
+ },
+ "sandboxed: the page around, by the user, clicked": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sandboxed%3A%20the%20page%20around%2C%20by%20the%20user%2C%20clicked, cookies lax+strict",
+   "GET, own/end, from same-origin, as document, by the user, referrer OWN/first?c=sandboxed%3A%20the%20page%20around%2C%20by%20the%20user%2C%20clicked, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=sandboxed%3A%20the%20page%20around%2C%20by%20the%20user%2C%20clicked",
+   "first: ready",
+   "end: came /end, referrer OWN/first?c=sandboxed%3A%20the%20page%20around%2C%20by%20the%20user%2C%20clicked, length 2, name , top true"
+  ]
+ },
+ "sandboxed: a link to _top": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sandboxed%3A%20a%20link%20to%20_top, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=sandboxed%3A%20a%20link%20to%20_top",
+   "first: went on"
+  ]
+ },
+ "sandboxed: no script, a refresh": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sandboxed%3A%20no%20script%2C%20a%20refresh, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OWN/first?c=sandboxed%3A%20no%20script%2C%20a%20refresh"
+  ]
+ },
+ "javascript: of its own": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=javascript%3A%20of%20its%20own, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=javascript%3A%20of%20its%20own",
+   "first: ran in first"
+  ]
+ },
+ "javascript: from around": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=javascript%3A%20from%20around, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=javascript%3A%20from%20around",
+   "top: message ran in first, from it true"
+  ]
+ },
+ "javascript: that writes": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=javascript%3A%20that%20writes, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=javascript%3A%20that%20writes",
+   "top: load 2, length 1, there /first, src javascript:'<p>written</p>'",
+   "top: text written"
+  ]
+ },
+ "javascript: in another site's": {
+  "asked": [
+   "GET, other/first, from cross-site, as iframe, referrer OWN/, cookies "
+  ],
+  "said": [
+   "top: load 1, length 1, there SecurityError, src OTHER/first?c=javascript%3A%20in%20another%20site's",
+   "top: SecurityError"
+  ]
+ },
+ "data: in it": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=data%3A%20in%20it, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=data%3A%20in%20it",
+   "top: load 2, length 2, there SecurityError, src OWN/first?c=data%3A%20in%20it",
+   "top: message data, null, from it true"
+  ]
+ },
+ "data: around it": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=data%3A%20around%20it, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=data%3A%20around%20it",
+   "first: still there"
+  ]
+ },
+ "about:blank": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=about%3Ablank, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=about%3Ablank",
+   "top: load 2, length 2, there blank, src OWN/first?c=about%3Ablank"
+  ]
+ },
+ "a scheme of nobody": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=a%20scheme%20of%20nobody, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=a%20scheme%20of%20nobody",
+   "first: still there"
+  ]
+ },
+ "refused by its answer": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=refused%20by%20its%20answer, cookies lax+strict",
+   "GET, own/denied, from same-origin, as iframe, referrer OWN/first?c=refused%20by%20its%20answer, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=refused%20by%20its%20answer",
+   "top: load 2, length 2, there SecurityError, src OWN/first?c=refused%20by%20its%20answer"
+  ]
+ },
+ "refused by its policy": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=refused%20by%20its%20policy, cookies lax+strict",
+   "GET, other/ancestors, from cross-site, as iframe, referrer OWN/, cookies "
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=refused%20by%20its%20policy",
+   "top: load 2, length 2, there SecurityError, src OWN/first?c=refused%20by%20its%20policy"
+  ]
+ },
+ "sent to one that refuses": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=sent%20to%20one%20that%20refuses, cookies lax+strict",
+   "GET, own/round, from same-origin, as iframe, referrer OWN/first?c=sent%20to%20one%20that%20refuses, cookies lax+strict",
+   "GET, own/denied, from same-origin, as iframe, referrer OWN/first?c=sent%20to%20one%20that%20refuses, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=sent%20to%20one%20that%20refuses",
+   "top: load 2, length 2, there SecurityError, src OWN/first?c=sent%20to%20one%20that%20refuses"
+  ]
+ },
+ "nothing to show": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=nothing%20to%20show, cookies lax+strict",
+   "GET, own/nothing, from same-origin, as iframe, referrer OWN/first?c=nothing%20to%20show, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=nothing%20to%20show",
+   "first: still there"
+  ]
+ },
+ "cut": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=cut, cookies lax+strict",
+   "GET, own/cut, from same-origin, as iframe, referrer OWN/first?c=cut, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=cut",
+   "top: load 2, length 2, there SecurityError, src OWN/first?c=cut"
+  ]
+ },
+ "nobody there": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=nobody%20there, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=nobody%20there",
+   "top: load 2, length 2, there SecurityError, src OWN/first?c=nobody%20there"
+  ]
+ },
+ "the one in it, to _parent": {
+  "asked": [
+   "GET, own/first, from same-origin, as iframe, referrer OWN/top?c=the%20one%20in%20it%2C%20to%20_parent, cookies lax+strict",
+   "GET, own/end, from same-origin, as iframe, referrer OWN/first?c=the%20one%20in%20it%2C%20to%20_parent, cookies lax+strict"
+  ],
+  "said": [
+   "top: load 1, length 1, there /first, src OWN/first?c=the%20one%20in%20it%2C%20to%20_parent",
+   "end: came /end, referrer OWN/first?c=the%20one%20in%20it%2C%20to%20_parent, length 2, name f, top false",
+   "top: load 2, length 2, there /end, src OWN/first?c=the%20one%20in%20it%2C%20to%20_parent"
+  ]
+ }
+}
