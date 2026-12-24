@@ -1311,6 +1311,16 @@ async function loadPage(url, context = {}, options = {}) {
   return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {}, referrer };
 }
 
+/** The page put where one of the web did not answer (Chromium's error page, which Electron leaves empty): nothing at the
+ *  address `url`, as loadPage gives a page; none of it kept for that address. null when it cannot be written. */
+function emptyPage(url) {
+  const folder = documentFolder();
+  const file = spool(url, Buffer.from('<!doctype html>'), { within: folder });
+  if (file) return { file, folder, url, status: 0, statusText: '', headers: { 'cache-control': 'no-store' }, referrer: '', empty: true };
+  dropDocument(folder);
+  return null;
+}
+
 /** The session that options name (`webPreferences`, a request's): `session`, else `partition`, else the default one
  *  (web_contents.cc, net-client-request.ts). */
 function sessionNamed({ session: given, partition } = {}) {
@@ -1342,6 +1352,7 @@ module.exports = {
   resolveToFile,
   sameSiteOf,
   loadPage,
+  emptyPage,
   documentFolder,
   filesOf,
   dropDocument,

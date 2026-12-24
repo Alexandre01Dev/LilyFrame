@@ -208,6 +208,8 @@ struct HostData {
     reads: bool,
     /// It listens to one of the events a page that is left gets (`page.last-events`).
     hears_leaving: bool,
+    /// `View::opens_pages`.
+    opens_pages: bool,
     /// The site's folder (a page compiled in the process): a module the scripts import is read from it.
     site_root: Option<String>,
     /// The page's own folder in it.
@@ -1412,6 +1414,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // {url, replace} or {url, reload}: the host opens it after the call (the page is replaced). A web or mail
             // address leaves the app: to the system's browser or mail client (`external`), on the user's gesture or with
             // the `open-external` capability only (a page sending what it read to a site of its choice, unasked).
+            // "goes" only when this page is certain to be left: it is read no further then (07-window.js), and one kept
+            // after all would stay half read.
             let request = json::parse(arg)?;
             let url = request.get("url").and_then(Json::str).map(str::to_owned)?;
             let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
@@ -1428,13 +1432,29 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 }
                 return Some("1".into());
             }
-            // (A page from the web in an Electron app's window going to another page of the web, or reloading: the main
-            // process's to load, as Electron's will-navigate and loadURL; the window is started again on it.)
-            if page && !data.frame && crate::electron::network_page() && (matches!(scheme.as_str(), "http" | "https") || request.get("reload").is_some()) {
-                if !crate::electron::navigate(arg) {
-                    eprintln!("navigate: {url}: the main process did not answer");
+            // (A page in an Electron app's window going to another: the main process's to load, as Electron's will-navigate
+            // and loadURL; the window is started again on it. One from the web to the web alone; one of the app's own to a
+            // file or to a scheme, which it judges (`_mayGo`) once the app has heard of it. Alone, the window left with its
+            // page: the main process closed it.)
+            if page && !data.frame && crate::electron::active() {
+                let web = matches!(scheme.as_str(), "http" | "https");
+                let known = request.get("reload").is_some()
+                    || if crate::electron::network_page() {
+                        web
+                    } else {
+                        !web && !matches!(scheme.as_str(), "mailto" | "about" | "blob" | "data" | "javascript")
+                    };
+                if known {
+                    let goes = crate::electron::navigate(arg);
+                    if goes.is_none() {
+                        eprintln!("navigate: {url}: the main process did not answer");
+                    }
+                    return Some(if goes == Some(true) { "goes" } else { "1" }.into());
                 }
-                return Some("1".into());
+                if !web && scheme != "mailto" {
+                    eprintln!("navigate: {url}: not a page of this one's");
+                    return Some("1".into());
+                }
             }
             if matches!(scheme.as_str(), "http" | "https" | "mailto") {
                 if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
@@ -1444,8 +1464,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 }
                 return Some("1".into());
             }
+            let opened = data.opens_pages && data.site_root.as_deref().is_some_and(|root| crate::files::site_page(root, url.split(['?', '#']).next().unwrap_or("")).is_some());
             data.navigation = Some(url);
-            Some("1".into())
+            Some(if opened { "goes" } else { "1" }.into())
         }
         "fetch" => {
             // The site's own files (Edge fetches no file: address at all), and with the `fs` capability its folders:
@@ -2147,6 +2168,7 @@ impl Scripts {
         let mut scripts = Scripts {
             data: Rc::new(RefCell::new(HostData {
                 browser: None,
+                opens_pages: view.opens_pages,
                 sources: dom.sources.clone(),
                 reads: false,
                 hears_leaving: false,

@@ -122,6 +122,48 @@ test('what a page asks as it goes is judged from what it was, not from the page 
   });
 });
 
+test('a page that sends itself elsewhere is heard to the end of its script', () => {
+  const out = probe(`${PLAYED}
+    const told = {};
+    for (const way of ['the app', 'the page', 'a reload', 'refused']) {
+      const win = new BrowserWindow({ show: false });
+      win._navigate = async () => {};
+      if (way === 'refused') win.webContents.on('will-navigate', (e) => e.preventDefault());
+      const old = page(win, own + '/old');
+      said = [];
+      if (way !== 'the app') {
+        old.frame(FROM_WINDOW.REQUEST, Buffer.concat([Buffer.alloc(8), Buffer.from(JSON.stringify({ t: 'navigate', request: { url: own + '/new', reload: way === 'a reload' } }))]));
+        await later(20);
+      }
+      leave(win, own + '/new');
+      page(win, own + '/new');
+      const before = !!old.closed;
+      if (!before) old.asks(own + '/word');
+      old.event({ ev: 'left' });
+      const after = !!old.closed;
+      await later(100);
+      told[way] = [before, after, said.map(([path]) => path).join()];
+    }
+    // (One whose script does not end holds nothing.)
+    const win = new BrowserWindow({ show: false });
+    win._navigate = async () => {};
+    const old = page(win, own + '/old');
+    old.frame(FROM_WINDOW.REQUEST, Buffer.concat([Buffer.alloc(8), Buffer.from(JSON.stringify({ t: 'navigate', request: { url: own + '/new' } }))]));
+    await later(20);
+    leave(win, own + '/new');
+    await later(150);
+    told['no end'] = [old.closed];
+    return told;`);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out, {
+    'the app': [true, true, ''],
+    'the page': [false, true, '/word'],
+    'a reload': [false, true, '/word'],
+    refused: [true, true, ''],
+    'no end': [true],
+  });
+});
+
 test("an iframe's last words are the iframe's, one of no origin's nobody's", () => {
   const out = probe(`${PLAYED}
     const win = new BrowserWindow({ show: false }), wc = win.webContents;

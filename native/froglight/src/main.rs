@@ -5657,6 +5657,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                             format!("try {{\n{}\n}} catch (e) {{ console.error('inspector: ' + e); }}\n{p}", inspector::PANELS),
                         )),
                     };
+                    view.opens_pages = true;
                     let s = lilyframe_host::scripts::Scripts::start_with_preload(
                         w,
                         &mut view,

@@ -1,0 +1,15 @@
+{
+  "window.location = '#A'": {"goes":true,"stays":"[object Location] true"},
+  "location = '#A'": {"goes":true,"stays":"[object Location] true"},
+  "self.location = '#A'": {"goes":true,"stays":"[object Location] true"},
+  "globalThis.location = '#A'": {"goes":true,"stays":"[object Location] true"},
+  "document.location = '#A'": {"goes":true,"stays":"[object Location] true"},
+  "var location = '#A'": {"goes":true,"stays":"[object Location] true"},
+  "'use strict'; window.location = '#A'": {"goes":true,"stays":"[object Location] true"},
+  "Reflect.set(window, 'location', '#A')": {"goes":true,"stays":"[object Location] true"},
+  "window.location = { toString: () => '#A' }": {"goes":true,"stays":"[object Location] true"},
+  "window.location = new URL('#A', location.href)": {"goes":true,"stays":"[object Location] true"},
+  "location.href = '#A'": {"goes":true,"stays":"[object Location] true"},
+  "location.assign('#A')": {"goes":true,"stays":"[object Location] true"},
+  "property": {"is":"[\"get location\",\"set location\",{\"enumerable\":true,\"configurable\":false}]","deleted":"false","defined":"TypeError","no address":"SyntaxError","a symbol":"TypeError","in an iframe":"function,function,false"}
+}

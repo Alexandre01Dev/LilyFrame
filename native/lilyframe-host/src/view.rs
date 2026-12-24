@@ -733,6 +733,9 @@ pub struct View {
     /// The window of a site shown as an installed app (`open_app`): its display mode, and with a Window Controls
     /// Overlay the buttons drawn over the page and the title bar regions the host gives the window.
     pub app_window: Option<crate::app_window::AppWindow>,
+    /// Its host opens another page of its site in its place when its scripts ask (`Scripts::take_navigation`): said before
+    /// its scripts start. Else that is the host's to decide, later: the page goes on being read meanwhile.
+    pub opens_pages: bool,
     /// The main document's title as its scripts say it (the JS bridge's `title`), for the window's title.
     pub document_title: Option<String>,
     /// The main document's icons as its scripts say them (the JS bridge's `icons`): a JSON array of addresses.
@@ -1248,7 +1251,7 @@ impl View {
         #[rustfmt::skip]
         let View {
             // Who the page is, and what it may: its origin, who it asks as, its sandbox, what the user granted it, the caps it shares.
-            origin, asker, sandboxed, froglet_worlds, math_budget, math_budget_key, media_wanted,
+            origin, asker, sandboxed, opens_pages, froglet_worlds, math_budget, math_budget_key, media_wanted,
             // Its place among the pages around it and its iframes, what each is told of the others, their messages.
             parent_origin, ancestors, referrer, frame_withheld, frame_place, top_view, siblings, outer, far, frame_list,
             frame_serials, frames_ahead, frame_posts, frame_messages, frame_site, worlds, nested, retired_frames,
@@ -1286,7 +1289,7 @@ impl View {
             text_corrected: _, shown_rasters: _, twin_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _,
         } = old;
-        (self.origin, self.asker, self.sandboxed) = (origin, asker, sandboxed);
+        (self.origin, self.asker, self.sandboxed, self.opens_pages) = (origin, asker, sandboxed, opens_pages);
         self.froglet_worlds = froglet_worlds;
         (self.math_budget, self.math_budget_key) = (math_budget, math_budget_key);
         self.media_wanted = media_wanted;
@@ -1619,6 +1622,7 @@ impl View {
             restyled_at_rest: false,
             refusal_said: false,
             app_window: None,
+            opens_pages: false,
             document_title: None,
             document_icons: None,
             screen: None,
@@ -8296,7 +8300,16 @@ impl View {
         if lines.is_empty() {
             let b = self.settled_box(leaf)?;
             let top = self.bounds.y + b.y as f32 + self.shift(Some(leaf)) + self.field_offset_y(Some(leaf));
-            return Some((self.bounds.x + b.x as f32, top, top + b.height as f32));
+            // (Where its first letter comes: the leaf of a field aligned elsewhere is as wide as the field.)
+            let (align, rtl) = (self.page.nodes[leaf].style.text_align(), self.page.nodes[n].style.text_direction_rtl());
+            let along = match align {
+                lilyframe_compiler::ui::UiTextAlign::Center => b.width / 2.0,
+                lilyframe_compiler::ui::UiTextAlign::End => b.width - 1.0,
+                // (Right to left at its line's start, the leaf has no width: at the right edge.)
+                _ if rtl && b.width == 0.0 => -1.0,
+                _ => 0.0,
+            };
+            return Some((self.bounds.x + (b.x + along) as f32, top, top + b.height as f32));
         }
         let caret = if field.shows_placeholder() { 0 } else { field.caret };
         let line = lines
@@ -8305,8 +8318,16 @@ impl View {
             .or_else(|| lines.iter().rev().find(|l| caret >= l.start))
             .unwrap_or(&lines[0]);
         let i = caret.saturating_sub(line.start).min(line.starts.len());
-        let x =
-            (if i < line.starts.len() { line.starts[i] } else { line.end }) - self.field_scroll.get(&n).copied().unwrap_or(0.0);
+        let mut x = if i < line.starts.len() { line.starts[i] } else { line.end };
+        // (After a text that ends at the field's own edge, inside it as Blink's: the text does not move for its caret.)
+        if !field.multiline()
+            && let Some(inner) = self.field_inner(n, true)
+            && *line.starts.first().unwrap_or(&line.end) >= inner.x - 0.5
+            && line.end <= inner.x + inner.w + 0.5
+        {
+            x = x.min(inner.x + inner.w - 1.0);
+        }
+        let x = x - self.field_scroll.get(&n).copied().unwrap_or(0.0);
         // The page's own font at the leaf's size, as the C# host measures the caret (its descent may come negative).
         let style = crate::page::TextStyle { face: String::new(), ..(*self.page.nodes[leaf].text_style).clone() };
         let (ascent, descent) = self.doc.line_metrics(&style);
@@ -8412,10 +8433,12 @@ impl View {
             field.set_value(v);
         }
         if let Some((start, end)) = selection {
-            // (The DOM counts UTF-16 units, the field characters: the same but past the BMP.)
-            let len = field.value.len();
-            field.anchor = start.min(len);
-            field.caret = end.min(len);
+            // (The DOM counts UTF-16 units, the field characters.)
+            let rank = |units: usize| {
+                let mut left = units;
+                field.value.iter().take_while(|c| left >= c.len_utf16() && { left -= c.len_utf16(); true }).count()
+            };
+            (field.anchor, field.caret) = (rank(start), rank(end));
         }
         self.field_changed(n);
     }
@@ -8504,7 +8527,11 @@ impl View {
         }
         let leaf = self.fields[&n].spec.leaf;
         let end = leaf.map(|l| self.selection.lines_of(l).iter().map(|l| l.end).fold(left, f32::max)).unwrap_or(left);
-        self.field_scroll.insert(n, scroll.clamp(0.0, (end + 1.0 - right).max(0.0)));
+        // (A text wider than its field right to left begins at the right: it goes on past the left.)
+        let start = leaf.map(|l| self.selection.lines_of(l).iter().flat_map(|l| l.starts.iter().copied()).fold(left, f32::min)).unwrap_or(left);
+        // (One that fits its field does not move, for its caret either.)
+        let scroll = if end - start <= right - left + 0.5 { 0.0 } else { scroll.clamp((start - left).min(0.0), (end + 1.0 - right).max(0.0)) };
+        self.field_scroll.insert(n, scroll);
     }
 }
 

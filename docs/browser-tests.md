@@ -378,8 +378,8 @@ types a letter: what `document.activeElement` is, the events in their order, the
 
 | Steps as in Chromium | 0.3.10 | now |
 |---|---|---|
-| V8 | 37 of 188 | 174 of 188 |
-| QuickJS | 37 of 188 | 174 of 188 |
+| V8 | 37 of 188 | 180 of 188 |
+| QuickJS | 37 of 188 | 180 of 188 |
 
 **A fault of 0.3.10 and of the versions after it, until this**: Tab in a text field moved the window's focus and not the
 page's. The letters that followed went on into the field left, under a focus drawn on the next one: a password typed after
@@ -387,8 +387,7 @@ Tab was written in clear in the field of the name. The key events of the system 
 both engines: every letter in the first field; since, each in the field that has the focus, or in none).
 
 Not as Chromium, and written in the test as it is: Tab goes neither into an iframe's page nor out of it (6 steps); an
-iframe that has the focus hears `focus` and `blur` itself, where Chromium's windows do (2 steps); a number's and a check
-box's `selectionStart` is a number, not `null` (6 steps).
+iframe that has the focus hears `focus` and `blur` itself, where Chromium's windows do (2 steps).
 
 What a removal costs, now that what has the focus is told first: nothing is looked for in the nodes removed (it is asked,
 once a removal, whether what has the focus is in them, up from it). Each time in milliseconds, the least of 7 on a busy
@@ -407,6 +406,83 @@ bridge's tests).
 | `textContent = ''`, QuickJS | 10.3 / 10.1 / 9.9 | 20.2 / 20.1 / 21.2 | 41.1 / 43.2 / 43.9 |
 
 (*) Measured again, alone: 98.4 / 155.3 / 184.0 the first time, with some 40 programs waiting for the 8 cores.
+
+### The text of a one-line field, aligned
+
+`field_align.rs` (host) and `field_align.rs` (compiler): `text-align` and `text-indent` in one-line inputs, 88 fields measured in Chromium
+152 (`start`, `end`, `left`, `right`, `center`, left to right and right to left, a placeholder, a number, a search, a text
+wider than its field). A text wider than its field starts at its start, whatever the alignment; a number keeps 15 pixels
+for its buttons and a search the width of its cross. Before, every text started at the left.
+
+Not as Chromium (two of the 88): `text-align` on `::placeholder` itself is not followed; the field's is. A text area's
+`text-indent` is not followed either.
+
+### A page that writes its `location`
+
+`window-location.test.cjs`; what a page written `location = …`, `location.href = …`, `assign`, `replace` and a link do,
+then which addresses stop its reading.
+
+- `window.location = address` goes there and leaves `location` what it was. Before, the page kept the string in its place
+  and went nowhere.
+- A page that goes elsewhere is read no further: no script after that one runs, `DOMContentLoaded` and `load` do not
+  come. **It stops only once the window has said that the page goes.** One that is kept is read to its end, as if nothing
+  had been asked: an address of the same document (`#part`), one the app's `will-navigate` prevents, one this engine
+  refuses. The last of two addresses written in a row wins.
+- An address nobody answers (connection refused, host not found, a port browsers never ask) empties the window, which is
+  at that address; the page before it is not left half drawn. One answered with nothing to show (204, 205) leaves the
+  window at its page, read no further, as Chromium does; it showed an empty page.
+
+Not as Chromium:
+
+- After the stop, the elements that were already in the page's text are all drawn, where Chromium has not put in those
+  after the script.
+- `mailto:`, `tel:`, a scheme nobody handles, `about:blank` and `blob:` do not stop the page; Chromium stops there. For
+  the first three it then stays half read for good.
+- A page address then a `mailto:`, or then `stop()`: the page goes; Chromium gives the first up.
+- What a page in a sandbox or of another site may not reach comes to nothing, without the `SecurityError`.
+- `will-redirect` prevented by the app leaves the page as it stopped.
+
+### Where a press puts the caret of a field
+
+`field-caret.test.cjs`, 119 steps, two runs of Chromium, the same each time: a press, a drag, a double press, Shift and a
+press, in a one-line field, a textarea with wrapped lines, a password field and a contenteditable, then a letter or a
+deletion; `selectionStart`, `selectionEnd`, `selectionchange` and the text after each. A script that sets the selection in
+`mousedown`, `focus` or `mouseup` has the last word, as in Chromium. A password's text never leaves its field for this.
+
+The window drew a caret where the press was, and the page's scripts, which type, were not told: a letter typed after a
+press went where the caret had been before it.
+
+| Steps like Chromium's | 0.3.10 | now |
+|---|---|---|
+| V8 | 12 of 119 | 115 of 119 |
+| QuickJS | 7 of 119 | 115 of 119 |
+
+Not as Chromium (the four left): `selectionchange` on the document comes once more where a script sets the selection in
+`mousedown`, and once less for a press on a field's `label`; a press in an iframe whose page has no script, and what is
+typed there, are not told to the page around it.
+
+### A local page that goes to another
+
+`local-pages.test.cjs`, an Electron app whose window shows a file, then a page of the app's own scheme. By `location`, a
+link or a reload the window goes to the other page, with the same preload, the same session and storage, and the same
+folder served. Before (0.3.10, both engines), the first of them closed the window.
+
+The page may go to a file of the folder its first page was served from, links on the way resolved, and to a scheme the
+app answers. A page of the app's scheme never reaches a file, and a page of the web neither a file nor the app's scheme.
+The app hears of each address in `will-navigate` first, but for those of a page of the web, and what is refused leaves
+the page as it was, read to its end.
+
+Not as Electron: a file out of that folder is not opened, a folder is not listed, and a file that is not there leaves the
+page in place (`did-fail-load` with `ERR_FILE_NOT_FOUND`) where Chromium shows its error page. `did-navigate` is still sent
+for pages of the web alone.
+
+### What is pressed, for a page's scripts
+
+`pressed.test.cjs`, 22 steps, three runs of Chromium, the same each time: what `querySelectorAll(':active')` finds in each
+event of a press and between them, on a text, a button (disabled too), a label, a check box, a link, a field and in a shadow
+tree; the pointer moved off and let go elsewhere; what is pressed taken out; a press the page takes. It is so from before
+`pointerdown` to before `pointerup`, a label's control with it. Before, nothing was for a script, only for the style sheets:
+10 of the 22 alike (the steps when nothing is pressed), both engines; now all 22, both engines (three runs).
 
 ### The time of a page's first scripts
 
