@@ -1466,7 +1466,10 @@ impl View {
         const MOST_AHEAD: usize = 32;
         let ask = || crate::electron::ask_frame(address, name, false, policy).and_then(crate::electron::ComingFrame::wait);
         let shown = |f: &&mut Frame| f.web.is_some() || f.coming.is_some() || f.started;
-        let same = |f: &&mut Frame| f.iframe.source.as_deref().unwrap_or("").trim() == source && f.sent.is_none();
+        // (One on its way shows that document still, unless a new `src` sends it: a page that left in the turn of its `load`
+        // was asked for a second time here, for nobody, 4 times of 8.)
+        let new_source = |f: &Frame| f.sent.as_ref().is_some_and(|go| go.record);
+        let same = |f: &&mut Frame| f.iframe.source.as_deref().unwrap_or("").trim() == source && !new_source(f);
         if let Some(f) = node.and_then(|n| self.iframes.get_mut(&n)).filter(same).filter(shown) {
             // (It is on its way to another: that one, shown at its next turn.)
             if let Some(next) = f.next.as_mut() {
@@ -2471,6 +2474,35 @@ mod data_tests {
                 assert_eq!(view.frame_loads(n, "child.html", false), "1");
                 assert!(!draw(view).1);
             }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The page around an iframe reads the document that iframe shows, asked for once for both, also when its own page has
+    /// sent it elsewhere since (in the turn of its `load`); a new `src` alone makes it another.
+    #[test]
+    fn a_document_on_its_way_out_is_not_asked_for_again() {
+        let dir = std::env::temp_dir().join(format!("lf-asked-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><body><iframe src='child.html' width=200 height=100></iframe>").unwrap();
+        std::fs::write(dir.join("child.html"), "<!doctype html><body>child").unwrap();
+        let folder = dir.to_string_lossy().into_owned();
+        let mut opened = crate::open_site(&folder, "index.html", 400.0, 300.0, None).unwrap();
+        let view = &mut opened.view;
+        view.frame_site = Some(super::FrameSite { root: folder.clone(), directory: folder.clone() });
+        view.frame(&mut crate::test_host::FakeHost, &mut crate::draw::DrawList::new(), crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+        let n = *view.iframes.keys().next().unwrap();
+        let address = "https://page.test/child.html";
+        let frame = crate::electron::WebFrame { id: 7, url: address.into(), root: folder.clone(), policy: 0 };
+        let shown = crate::electron::LoadedFrame { frame, file: "child.html".into(), root: folder.clone(), base: folder.clone(), status: 200, referrer: String::new(), posted: false };
+        for (record, once) in [(None, true), (Some(false), true), (Some(true), false)] {
+            let f = view.iframes.get_mut(&n).unwrap();
+            (f.web, f.opaque, f.read) = (Some(shown.clone()), Some(false), false);
+            f.sent = record.map(|record| super::Go { url: "https://page.test/next".into(), record, ..Default::default() });
+            // (Asked for, it is refused here: no main process answers.)
+            let read = view.frame_document(Some(n), address, "child.html", "", 0).expect("an answer");
+            assert_eq!(read.map(|w| w.frame.id).ok(), once.then_some(7), "{record:?}");
+            assert_eq!(view.iframes[&n].read, once, "{record:?}");
         }
         std::fs::remove_dir_all(&dir).ok();
     }

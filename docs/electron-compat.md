@@ -953,8 +953,8 @@ events and the network are the Electron layer's.
   session as a `subFrame` request, and its requests and cookies asked as that frame's, through the main process.
 
 **An iframe goes elsewhere** (sign-in, payment and film embeds do it all the time; until 2026-12-23 such an iframe stayed
-where it was, but for its `src` written by the page around it). `test/frame-goes.test.cjs` plays 82 cases on localhost and
-compares, for each, what the server was asked and what each page said with what Chromium 152 did: 69 are the same in V8 and
+where it was, but for its `src` written by the page around it). `test/frame-goes.test.cjs` plays 84 cases on localhost and
+compares, for each, what the server was asked and what each page said with what Chromium 152 did: 71 are the same in V8 and
 in QuickJS (7 of the 79 there were at first, before), and the 13 others are written in the test, each with why (nine count the
 window's own history from each page it opens; the others are a request asked for once the script that asks has ended, a form
 not sent again, and a document written by a `javascript:` address).
@@ -974,6 +974,9 @@ not sent again, and a document written by a `javascript:` address).
 - **The page around does not wait for it**: until the document has come, what it reaches is what the iframe showed, its
   `about:blank` at first, as in Chromium. (A page from the web asked for each iframe's document of its own origin as it was
   read, and stood still until the answer: "What a page's `load` waits for" in docs/browser-tests.md has the times.)
+- **Each document is asked for once**, whichever of the two reads it first. An iframe whose page left in the turn of its
+  `load` was an exception until 2026-12-24: the page around, told of that `load`, found it on its way elsewhere, took that for
+  a new `src`, and asked for the document again, for nobody (4 times of 8 here). A server saw the page asked for twice.
 - **Its address** is the one its redirects ended at, for the page around too (`contentDocument.URL`, what its links are read
   against): it was the one asked for.
 - **Where there is no document to ask for** (`mailto:`, an app's scheme that nothing here serves) it stays as it is, without a
