@@ -190,6 +190,9 @@ pub mod prop {
     /// box, each a length and a fraction of the box's side (doubles). Its own functions are TRANSFORM_SOURCE's. Skipped by
     /// older readers (all then flat). 68 is EMPHASIS.
     pub const DEPTH: u16 = 69;
+    /// After TEXT_STYLE: what its lines broken at a soft hyphen end with (`node::TextStyle::hyphen`), a string. Skipped by
+    /// older readers (the font's hyphen then). 73 is left for another change under way.
+    pub const HYPHEN: u16 = 74;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -314,6 +317,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         }
         if let Some(thickness) = n.text_style.decoration_thickness {
             add(prop::DECORATION_THICKNESS, &|b| b.f32(thickness as f32));
+        }
+        if let Some(hyphen) = n.text_style.hyphen.as_deref() {
+            add(prop::HYPHEN, &|b| b.str(Some(hyphen)));
         }
     }
     if let Some(strut) = &n.strut {

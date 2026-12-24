@@ -862,6 +862,29 @@ impl Document {
         Some(if groups.is_empty() { shaped } else { crate::clusters::joined(&file, &shaped, &groups) })
     }
 
+    // What the lines of a text leaf that break at its soft hyphens end with; None without one. `auto` is the font's hyphen
+    // (U+2010), or a hyphen-minus when it has none (Blink's `ComputedStyle::HyphenString`).
+    fn hyphen_of(&mut self, page: &Page, n: usize) -> Option<String> {
+        let node = &page.nodes[n];
+        node.text.as_deref().filter(|text| text.contains('\u{AD}'))?;
+        if let Some(hyphen) = node.text_style.hyphen.as_deref() {
+            // (A line break in it is as wide as a space, and breaks nothing.)
+            return Some(hyphen.replace(['\n', '\r', '\t', '\u{C}'], " "));
+        }
+        let (face, ..) = Self::text_key(page, n);
+        let glyph_face = face.split_once('\u{1}').map_or(face.as_str(), |(glyph, _)| glyph);
+        self.fonts.learn(glyph_face);
+        let own = self.fonts.metrics(glyph_face).is_some_and(|font| font.advance(0x2010, 1.0).is_some());
+        Some(if own { "\u{2010}" } else { "-" }.to_owned())
+    }
+
+    // The characters a text leaf's font needs: its text's, and its hyphen's.
+    fn drawn_characters(&mut self, page: &Page, n: usize) -> Vec<u32> {
+        let mut text = self.core_text(page, n).unwrap_or_default();
+        text.push_str(&self.hyphen_of(page, n).unwrap_or_default());
+        text.chars().map(|c| c as u32).collect()
+    }
+
     // The face of the element a text is in: its nearest box with a font of its own (a strut).
     fn element_face(page: &Page, n: usize) -> Option<String> {
         let mut at = page.nodes[n].parent;
@@ -1052,6 +1075,10 @@ impl Document {
         let text = self.core_text(page, n);
         let text_style = node.text_style.clone();
         let unit = node.style.line_height_unit();
+        let hyphen = self.hyphen_of(page, n).map_or(0, |hyphen| {
+            // SAFETY: the string's own bytes, which live through the call.
+            unsafe { core::lf_ui_hyphen(hyphen.as_ptr(), hyphen.len() as u32) }
+        });
         let (lo, ll) = match label {
             Some(l) => self.append_text(&l),
             None => (0, 0),
@@ -1081,7 +1108,7 @@ impl Document {
             style.set_u32(460, text_style.rgba);
             let (o, l) = self.append_text(&t);
             style.set_u32(440, CONTENT_TEXT);
-            style.set_u32(448, 0);
+            style.set_u32(448, hyphen);
             style.set_u32(452, 0);
             style.set_u32(496, number);
             style.set_u32(500, o);
@@ -1190,7 +1217,7 @@ impl Document {
             let nodes = groups.remove(&key).unwrap();
             let mut used: Vec<u32> = Vec::new();
             for &n in &nodes {
-                used.extend(self.core_text(page, n).unwrap_or_default().chars().map(|c| c as u32));
+                used.extend(self.drawn_characters(page, n));
             }
             self.create_font(&key, used.into_iter())?;
         }
@@ -1490,13 +1517,13 @@ impl Document {
     /// A text leaf's text or look changed: sent again (with a new font when it has a character the old one lacks).
     pub fn text_changed(&mut self, page: &Page, n: usize) {
         let key = Self::text_key(page, n);
-        let text = self.core_text(page, n).unwrap_or_default();
+        let used = self.drawn_characters(page, n);
         let missing = match self.by_size.get(&key) {
-            Some(entry) => text.chars().any(|c| !entry.characters.contains(&(c as u32))),
+            Some(entry) => used.iter().any(|c| !entry.characters.contains(c)),
             None => true,
         };
         if missing {
-            let _ = self.create_font(&key, text.chars().map(|c| c as u32));
+            let _ = self.create_font(&key, used.into_iter());
         }
         self.pending_for(n).fields |= field::CONTENT | field::TEXT_RGBA;
     }
@@ -1569,8 +1596,8 @@ impl Document {
             match (&n.text, &n.strut) {
                 // (As the core is given it: a stand-in its font does not have would take no room.)
                 (Some(_), _) => {
-                    let text = self.core_text(page, p).unwrap_or_default();
-                    wanted.entry(Self::text_key(page, p)).or_default().extend(text.chars().map(|c| c as u32));
+                    let used = self.drawn_characters(page, p);
+                    wanted.entry(Self::text_key(page, p)).or_default().extend(used);
                 }
                 (None, Some(s)) => { wanted.entry(Self::key_of(s)).or_default(); }
                 _ => {}

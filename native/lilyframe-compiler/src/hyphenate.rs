@@ -23,6 +23,16 @@ pub(crate) fn limits(value: &str) -> Option<Limits> {
     (count > 0).then(|| Limits { word: word.unwrap_or(5), before: before.unwrap_or(2), after: after.unwrap_or(2) })
 }
 
+/// A `hyphenate-character` (CSS Text 4 §6.3.1): its string, or None for `auto`. None for anything else.
+pub(crate) fn character(value: &str) -> Option<Option<String>> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("auto") {
+        return Some(None);
+    }
+    let mut text = String::new();
+    (value.starts_with(['"', '\'']) && crate::compiler::pseudo::read_string(value, 0, &mut text) >= value.len()).then_some(Some(text))
+}
+
 /// `text` with a soft hyphen at each place its words may be hyphenated in `language`; None when it has none.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn soft_hyphens(_text: &str, _language: &str, _limits: Limits) -> Option<String> {

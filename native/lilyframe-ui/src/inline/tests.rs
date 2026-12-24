@@ -39,6 +39,7 @@ const STYLE: TextStyle = TextStyle {
     wrap: crate::text::TextWrap::NORMAL,
     bidi: crate::text::UnicodeBidi::Normal,
     fit: crate::text::TextFit::NONE,
+    hyphen: crate::text::Hyphen::DASH,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
     align_last: crate::text::TextAlignLast::Auto,
@@ -1287,6 +1288,7 @@ fn text_kerns_across_inline_boxes_that_take_no_room() {
         wrap: crate::text::TextWrap::NORMAL,
         bidi: crate::text::UnicodeBidi::Normal,
         fit: crate::text::TextFit::NONE,
+        hyphen: crate::text::Hyphen::DASH,
         ..STYLE
     };
     for (first, second) in [(UNKERNED, STYLE), (STYLE, UNKERNED), (UNKERNED, UNKERNED)] {

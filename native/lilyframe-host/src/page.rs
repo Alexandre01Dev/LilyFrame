@@ -35,6 +35,8 @@ pub struct TextStyle {
     pub decoration_thickness: Option<f32>,
     /// Its emphasis marks (bundle prop EMPHASIS), drawn by the host; None for none.
     pub emphasis: Option<Box<lilyframe_compiler::node::Emphasis>>,
+    /// What its lines broken at a soft hyphen end with (bundle prop HYPHEN); None for the font's hyphen.
+    pub hyphen: Option<Box<str>>,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
 }
@@ -60,6 +62,7 @@ impl TextStyle {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        hyphen: None,
         face: String::new(),
     };
 }
@@ -705,6 +708,7 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        hyphen: None,
         face: r.str()?,
     })
 }
@@ -1334,6 +1338,7 @@ impl Node {
             // After TEXT_STYLE too: where its underline goes.
             prop::UNDERLINE_OFFSET => self.text_style.underline_offset = Some(r.f32()?),
             prop::DECORATION_THICKNESS => self.text_style.decoration_thickness = Some(r.f32()?),
+            prop::HYPHEN => self.text_style.hyphen = Some(r.str()?.into()),
             prop::EMPHASIS => {
                 let flags = r.u8()?;
                 let mark = char::from_u32(r.u32()?)?;

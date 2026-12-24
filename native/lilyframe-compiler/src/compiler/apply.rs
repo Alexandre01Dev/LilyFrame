@@ -644,24 +644,26 @@ impl Compilation {
             return true;
         }
 
-        // Inherited: the marks of open-quote and close-quote as written (`pseudo::quote_mark`), auto not recorded.
-        if property == "quotes" {
-            let mut quotes = d.value.trim().to_string();
-            if has_substitution(&quotes) {
-                quotes = self.substitute(&quotes, &c.custom, 0).unwrap_or_else(|| "unset".into());
+        // Inherited: the marks of open-quote and close-quote (`pseudo::quote_mark`), and what a line broken at a soft hyphen
+        // ends with (`build::text_leaf_split`), as written, auto not recorded.
+        if matches!(property, "quotes" | "hyphenate-character") {
+            let mut value = d.value.trim().to_string();
+            if has_substitution(&value) {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
             }
-            let kept = match lower_invariant(quotes.trim()).as_str() {
+            let kept = match lower_invariant(value.trim()).as_str() {
                 "auto" | "initial" => None,
-                "none" => Some("none".to_string()),
-                "inherit" | "unset" | "revert" | "revert-layer" | "match-parent" => parent.text_other.get("quotes").cloned(),
-                _ if quotes.trim_start().starts_with(['"', '\'']) => Some(quotes),
+                "none" if property == "quotes" => Some("none".to_string()),
+                "inherit" | "unset" | "revert" | "revert-layer" | "match-parent" => parent.text_other.get(property).cloned(),
+                _ if property == "hyphenate-character" && crate::hyphenate::character(&value).is_none() => return true,
+                _ if value.trim_start().starts_with(['"', '\'']) => Some(value),
                 _ => return true,
             };
-            if c.text_other.get("quotes") != kept.as_ref() {
+            if c.text_other.get(property) != kept.as_ref() {
                 let map = Rc::make_mut(&mut c.text_other);
                 match kept {
-                    Some(kept) => map.insert("quotes".into(), kept),
-                    None => map.remove("quotes"),
+                    Some(kept) => map.insert(property.into(), kept),
+                    None => map.remove(property),
                 };
             }
             return true;

@@ -605,8 +605,8 @@ pub(crate) trait Sink {
     fn hang(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
         self.space(node, x, width, baseline);
     }
-    /// The hyphen drawn after a soft one the line breaks at, in its text.
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+    /// The hyphen `text` drawn after a soft one the line breaks at, in its text.
+    fn hyphen(&mut self, node: u32, _text: &str, x: f64, width: f64, baseline: f64) {
         self.hang(node, x, width, baseline);
     }
     /// An atomic inline's margin box, its top-left corner at (`x`, `top`).
@@ -1442,8 +1442,8 @@ impl Sink for BidiSink<'_> {
     }
 
     /// (After the last word: where that word's text goes on.)
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.word(node, "-", x, width, baseline);
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.word(node, text, x, width, baseline);
     }
 
     fn line(&mut self, top: f64, height: f64, baseline: f64) {
@@ -1638,9 +1638,9 @@ impl Sink for ColumnLine<'_> {
         self.sink.hang(node, x, width, baseline);
     }
 
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
         self.holds();
-        self.sink.hyphen(node, x, width, baseline);
+        self.sink.hyphen(node, text, x, width, baseline);
     }
 
     fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
@@ -1748,8 +1748,8 @@ impl Sink for StretchedLine<'_> {
         self.sink.hang(node, x + self.moved, width, baseline);
     }
 
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.sink.hyphen(node, x + self.moved, width, baseline);
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.sink.hyphen(node, text, x + self.moved, width, baseline);
     }
 
     fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
@@ -1879,9 +1879,9 @@ impl Sink for EllipsizedLine<'_> {
         self.end = x + width;
     }
 
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
         if !self.trimmed && self.room(self.text_node(node), x) + FIT_EPSILON >= width {
-            self.sink.hyphen(node, x, width, baseline);
+            self.sink.hyphen(node, text, x, width, baseline);
             self.end = x + width;
         }
     }
@@ -3438,7 +3438,7 @@ impl Sink for FittedText<'_> {
         }
     }
 
-    fn hyphen(&mut self, _node: u32, _x: f64, width: f64, _baseline: f64) {
+    fn hyphen(&mut self, _node: u32, _text: &str, _x: f64, width: f64, _baseline: f64) {
         self.text += width;
     }
 
@@ -4929,8 +4929,11 @@ impl<'s, S: Source> Breaker<'s, S> {
                     last_baseline = line.baseline_of(place);
                     sink.word(node, text, x, width, last_baseline);
                     x += width;
-                    if hyphen > 0.0 && text.ends_with(text::SOFT_HYPHEN) {
-                        sink.hyphen(node, x, hyphen, last_baseline);
+                    if hyphen > 0.0
+                        && text.ends_with(text::SOFT_HYPHEN)
+                        && let Item::Text { style, .. } = given_item(self.source, node)
+                    {
+                        sink.hyphen(node, style.hyphen.text(), x, hyphen, last_baseline);
                         x += hyphen;
                     }
                 }

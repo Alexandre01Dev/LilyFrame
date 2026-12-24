@@ -48,6 +48,7 @@ const SET: TextStyle = TextStyle {
     autospace: false,
     hollow: false,
     fit: crate::text::TextFit::NONE,
+    hyphen: crate::text::Hyphen::DASH,
     font_size: 16.0,
     line_height: crate::text::LineHeight::Normal,
     letter_spacing: 0.0,
@@ -26254,6 +26255,9 @@ mod rows_of_atomics;
 
 /// Tab stops, in the font of the block that lays its lines out.
 mod tab_stops;
+
+/// What a line broken at a soft hyphen ends with.
+mod hyphen_strings;
 
 /// Lines whose text grows or shrinks to their room.
 mod text_fit;

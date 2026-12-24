@@ -177,6 +177,8 @@ pub struct TextStyle {
     pub decoration_thickness: Option<f64>,
     /// Its emphasis marks, drawn by the host (a box's strut has them for the boxes on its lines).
     pub emphasis: Option<Box<Emphasis>>,
+    /// What its lines broken at a soft hyphen end with (`hyphenate-character`), None for auto: the font's hyphen.
+    pub hyphen: Option<Box<str>>,
 }
 
 /// A value most of its owners have at its first value (`none`): they hold nothing then, the others a box of it.
@@ -440,6 +442,7 @@ impl TextStyle {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        hyphen: None,
     };
 
     /// A quick hash of what tells most looks apart.

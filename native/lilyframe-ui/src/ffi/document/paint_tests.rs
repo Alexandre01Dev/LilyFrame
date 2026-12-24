@@ -71,6 +71,7 @@ fn text_style(font: u32, start: u32, length: u32) -> Style {
                 autospace: false,
                 hollow: false,
                 fit: crate::text::TextFit::NONE,
+                hyphen: crate::text::Hyphen::DASH,
                 font_size: 16.0,
                 line_height: crate::text::LineHeight::Normal,
                 letter_spacing: 0.0,

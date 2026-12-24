@@ -3222,11 +3222,19 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
         }
     }
 
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.word(node, "-", x, width, baseline);
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.set(node, text, x, width, baseline, true);
     }
 
     fn word(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64) {
+        self.set(node, word, x, width, baseline, false);
+    }
+}
+
+impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
+    /// A word's glyphs, or those of the hyphen its line ends with.
+    #[inline]
+    fn set(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64, hyphen: bool) {
         let document = self.document;
         if self.turn.is_some() {
             // Set in its frame: placed by the first leaf that has a box (`Turn::anchor`).
@@ -3261,9 +3269,10 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
         {
             let shift = self.shifts.at(document, node);
             let dx = self.turn.map_or(shift, |turn| turn.along(shift)).0;
+            let set_in = leaf.style.fitted(self.fit);
             text::place_word(
                 font,
-                &leaf.style.fitted(self.fit),
+                &if hyphen { text::hyphen_style(&set_in) } else { set_in },
                 word,
                 self.left + x + dx,
                 &mut GlyphsOut(&mut *self.out, if self.turn.is_some() { leaf.style.orientation } else { text::TextOrientation::Mixed }),
@@ -4432,7 +4441,8 @@ fn lay_out_in_frame<Source: inline::Source>(
 /// A piece of a line `MirrorSink` holds until the line ends.
 enum Mirrored {
     Word { node: u32, text: String, x: f64, width: f64, baseline: f64 },
-    Space { node: u32, x: f64, width: f64, baseline: f64, hyphen: bool },
+    Space { node: u32, x: f64, width: f64, baseline: f64 },
+    Hyphen { node: u32, text: String, x: f64, width: f64, baseline: f64 },
     Atomic { node: u32, x: f64, top: f64, width: f64 },
     Block { node: u32, x: f64, top: f64 },
     Open { node: u32, x: f64, baseline: f64, width: f64 },
@@ -4466,10 +4476,10 @@ impl Sink for MirrorSink<'_> {
         self.held.push(Mirrored::Word { node, text: text.to_string(), x, width, baseline });
     }
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.held.push(Mirrored::Space { node, x, width, baseline, hyphen: false });
+        self.held.push(Mirrored::Space { node, x, width, baseline });
     }
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.held.push(Mirrored::Space { node, x, width, baseline, hyphen: true });
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.held.push(Mirrored::Hyphen { node, text: text.to_string(), x, width, baseline });
     }
     fn atomic(&mut self, node: u32, x: f64, top: f64) {
         self.held.push(Mirrored::Atomic { node, x, top, width: 0.0 });
@@ -4505,8 +4515,8 @@ impl Sink for MirrorSink<'_> {
                 Mirrored::Word { node, text, x, width: own, baseline } => {
                     self.inner.word(node, &text, width - x - own, own, baseline);
                 }
-                Mirrored::Space { node, x, width: own, baseline, hyphen: false } => self.inner.space(node, width - x - own, own, baseline),
-                Mirrored::Space { node, x, width: own, baseline, hyphen: true } => self.inner.hyphen(node, width - x - own, own, baseline),
+                Mirrored::Space { node, x, width: own, baseline } => self.inner.space(node, width - x - own, own, baseline),
+                Mirrored::Hyphen { node, text, x, width: own, baseline } => self.inner.hyphen(node, &text, width - x - own, own, baseline),
                 Mirrored::Atomic { node, x, top, width: own } => self.inner.atomic_sized(node, width - x - own, top, own),
                 Mirrored::Block { node, x, top } => self.inner.block(node, x, top),
                 Mirrored::Open { node, x, baseline, width: own } => {
@@ -4567,8 +4577,8 @@ impl Sink for ShiftSink<'_> {
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
         self.inner.space(node, x + self.dx, width, baseline + self.dy);
     }
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.inner.hyphen(node, x + self.dx, width, baseline + self.dy);
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.inner.hyphen(node, text, x + self.dx, width, baseline + self.dy);
     }
     fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
         self.inner.atomic_sized(node, x + self.dx, top + self.dy, width);

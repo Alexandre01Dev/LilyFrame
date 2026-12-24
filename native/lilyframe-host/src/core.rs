@@ -726,6 +726,8 @@ unsafe extern "C" {
     /// The containing block an inline box is for the absolute boxes in it: x, y, width and height, written for `OK` alone.
     pub fn lf_ui_document_inline_containing_block(document: *mut Document, node: NodeId, out: *mut f64) -> u32;
     pub fn lf_ui_document_sticky_room(document: *mut Document, node: NodeId, out: *mut f64) -> u32;
+    /// The number a text leaf's `content` says a hyphen by (`hyphenate-character`), 0 for `-`.
+    pub fn lf_ui_hyphen(text: *const u8, length: u32) -> u32;
     pub fn lf_ui_document_add_font(document: *mut Document, font: *const TextFont, out: *mut u32) -> u32;
     pub fn lf_ui_document_key_events(
         document: *mut Document,

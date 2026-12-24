@@ -497,3 +497,21 @@ pub unsafe extern "C" fn lf_ui_document_sticky_room(
     unsafe { out.cast::<[f64; 10]>().write([x, y, left, top, right, bottom, a, b, c, d]) };
     OK
 }
+
+/// The number of the string `text` (UTF-8, `length` bytes) as a text leaf's `content` says it: what its lines that break at a
+/// soft hyphen end with (CSS `hyphenate-character`), 0 for `-`. The process keeps 1,024 strings of 64 bytes: a longer one is
+/// cut, and one more is `-`. Additive to document ABI 52.
+///
+/// # Safety
+/// `text` is `length` readable bytes, or null with a length of 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_hyphen(text: *const u8, length: u32) -> u32 {
+    let bytes = if length == 0 {
+        &[][..]
+    } else {
+        let Some(range) = checked_range(text, length as usize) else { return 0 };
+        // SAFETY: shape-checked; the caller guarantees the bytes are readable.
+        unsafe { std::slice::from_raw_parts(text, range.len()) }
+    };
+    std::str::from_utf8(bytes).map_or(0, |text| u32::from(crate::text::Hyphen::of(text).number()))
+}

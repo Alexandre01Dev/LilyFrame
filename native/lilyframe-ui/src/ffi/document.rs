@@ -45,7 +45,7 @@ mod tree;
 pub use accessibility::lf_ui_document_read_accessibility;
 pub use tree::lf_ui_document_read_tree;
 pub use cssom::{
-    lf_ui_document_inline_containing_block, lf_ui_document_sticky_room, lf_ui_document_read_boxes, lf_ui_document_read_places, lf_ui_document_read_styles,
+    lf_ui_document_inline_containing_block, lf_ui_document_sticky_room, lf_ui_hyphen, lf_ui_document_read_boxes, lf_ui_document_read_places, lf_ui_document_read_styles,
 };
 pub use cssom::{lf_ui_document_is_at, lf_ui_document_read_client_rects};
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
@@ -2542,6 +2542,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             autospace: raw.text_flags & TEXT_FLAGS_AUTOSPACE != 0,
             hollow: raw.text_flags & TEXT_FLAGS_HOLLOW != 0,
             fit: text_fit(raw.text_flags, raw.text_align)?,
+            hyphen: if leaf { crate::text::Hyphen::numbered(raw.content)? } else { crate::text::Hyphen::DASH },
         })
     };
     field!(
@@ -2560,7 +2561,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 style.content = Some(raw.content);
                 layout.replaced = true;
             }
-            CONTENT_TEXT if raw.content == 0 => {
+            CONTENT_TEXT => {
                 style.text = Some(Text {
                     font: raw.font,
                     style: text_style(true)?,
@@ -3589,7 +3590,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             CONTENT_NONE
         },
         justify_items: justify_bits(layout.justify_items),
-        content: style.content.unwrap_or(0),
+        content: style.content.or(style.text.map(|text| u64::from(text.style.hyphen.number()))).unwrap_or(0),
         border_rgba: style.border_rgba,
         text_rgba: style.text_rgba,
         radii: RawCorners {

@@ -1768,6 +1768,7 @@ impl Compilation {
             underline_offset: if underline { underline_offset_of(c) } else { None },
             decoration_thickness: if underline || overline || line_through { decoration_thickness_of(c) } else { None },
             emphasis: self.emphasis_of(c),
+            hyphen: c.text_other.get("hyphenate-character").and_then(|value| crate::hyphenate::character(value)).flatten().map(Into::into),
         };
         let make = |part: &str, part_face: Option<String>, small: bool| -> Node {
             let size = if small { super::small_caps::size(size) } else { size };

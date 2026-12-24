@@ -1757,6 +1757,28 @@ fn text_flags_round_trip_through_the_abi() {
     }
 }
 
+/// A text leaf's `content` says what its lines broken at a soft hyphen end with (`lf_ui_hyphen`, additive to document ABI
+/// 52), 0 for `-`; a number the process never gave is malformed.
+#[test]
+fn a_texts_hyphen_round_trips_through_the_abi() {
+    let hyphen = "~>";
+    // SAFETY: the string's own bytes.
+    let number = unsafe { lf_ui_hyphen(hyphen.as_ptr(), hyphen.len() as u32) };
+    assert_ne!(number, 0);
+    let leaf = |content| RawStyle { content_kind: CONTENT_TEXT, font: 1, font_size: 16.0, content, ..fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0) };
+    for (content, shown) in [(0, "-"), (u64::from(number), hyphen)] {
+        let style = decode_style(&leaf(content), FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!(style.text.unwrap().style.hyphen.text(), shown);
+        assert_eq!(raw_style(&style).content, content);
+    }
+    for content in [u64::from(u16::MAX), 1 << 16, 1 << 32 | u64::from(number)] {
+        assert!(decode_style(&leaf(content), FIELD_ALL, semantic_fields::ALL).is_none(), "{content:#x}");
+    }
+    // What is no text, or names no bytes, is `-`.
+    // SAFETY: readable bytes, then none.
+    assert_eq!(unsafe { [lf_ui_hyphen([0xFF_u8].as_ptr(), 1), lf_ui_hyphen("-".as_ptr(), 1), lf_ui_hyphen(std::ptr::null(), 5)] }, [0; 3]);
+}
+
 /// Elliptical corners' vertical radii (document ABI 45, `radii_y` at 944) decode under the radii's mask beside the
 /// horizontal ones and encode back; set without that mask, the style is malformed.
 #[test]

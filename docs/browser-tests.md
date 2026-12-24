@@ -418,6 +418,25 @@ before the last tab.
 
 The one left: with `white-space: break-spaces`, a tab past its line's start is as wide as one at it. **Not mended yet.**
 
+### What a hyphenated line ends with
+
+`hyphenate-character` says what is drawn where a line breaks at a soft hyphen. Our `@supports` answered that it was known, and
+nothing read it. Against Chromium 152 (2026-12-24, one run, Retina scale 1, 36 texts of one soft hyphen: 16 in their least
+width, 20 in a given one), 17 differed, 2 do now. What was probed, and is ours:
+
+- the string is as wide as its letters in the text's own font, with no letter spacing, not even between them, and a whole
+  number of layout units (1/64 px);
+- it is counted where the line breaks and in the least width; one with no room for it goes past the line's end;
+- `auto` is the font's hyphen (U+2010), or its hyphen-minus when it has none (Monaco);
+- it is inherited, `-webkit-hyphenate-character` is the same property, and `getComputedStyle` answers it as a string.
+
+The two left: a string of a letter the text's font lacks is as wide as that font's empty box (Chromium takes another font's
+letter), and a line break in a string is as wide as a space of the text's font (Chromium: 5 px for 5.56).
+
+**Not mended yet**, `hyphens: auto` on a word broken twice: Chromium hyphenates again what is left of the word at each line's
+start (`im-ple-men-tation`, as `tation` has no hyphen of its own), ours hyphenates the word once (`im-ple-men-ta-tion`).
+46 of 162 boxes of nine long words, 2 to 10.5 letters wide, have another number of lines for it.
+
 ### The room between ideographs and letters
 
 `text-autospace: normal` puts an eighth of an em between an ideograph and a letter or a digit. Against Chromium 152, on 343
