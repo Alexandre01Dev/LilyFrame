@@ -2410,8 +2410,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .column_baselines(&boxes, (&items, &runs), (&placement, &tops), &rows, &placed)
                 .map_err(|error| self.fail(node, error))?;
             let own = (!own.is_empty()).then(|| OwnRuns { frame: [0.0, 0.0, columns.width, height], runs: own });
-            // (A spanner taller than its row may end in the gap under it.)
-            let extent = f64::from(tracks - 1) * pitch + if used > room + 1e-9 { used } else { height };
+            // (A spanner taller than its row may end in the gap under it: the row's end, but at the next one's start.)
+            let extent = f64::from(tracks - 1) * pitch + if used > pitch - 1e-9 { pitch } else { height };
             return Ok((extent, u16::try_from(filled).unwrap_or(u16::MAX), entry, own, baselines));
         }
         // Rows of columns between spanners, as Blink's column rows: each balanced on its own, a spanner below the row

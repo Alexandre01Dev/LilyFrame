@@ -20227,7 +20227,8 @@ fn a_spanner_may_take_several_rows_and_a_row_may_have_no_height() {
     // Rows 20 high: 45 of a spanner end 5 down the third; 15 of the block there, 5 in the second column.
     let rects = lay_out(20.0, 0.0, Some(45.0), 1);
     assert_eq!((rects[0].3, rects[2]), (60.0, (0.0, 45.0, 300.0, 15.0)));
-    // One that ends in a gap: the container ends with it.
+    // One that ends in a gap: the container ends with its row; where the next row starts, there.
+    assert_eq!(lay_out(40.0, 10.0, Some(45.0), 0)[0].3, 40.0);
     assert_eq!(lay_out(40.0, 10.0, Some(50.0), 0)[0].3, 50.0);
     // Two pixels of a block 20 high to a row: ten rows, 10 apart.
     let rects = lay_out(1.0 / 1024.0, 10.0, None, 1);
