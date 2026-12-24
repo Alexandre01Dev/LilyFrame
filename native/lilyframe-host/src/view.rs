@@ -10209,7 +10209,7 @@ mod anchor_tests {
     }
 
     /// A fixed box centered on its anchor (`anchor-center`, rule properties 6 and 7) is placed as Chromium 152
-    /// places it (probed, wptfix/tw/acf.html: an anchor 100 × 30 at 200, 0; boxes 40 × 60 at 230, then 0 `safe`, -15
+    /// places it (probed: an anchor 100 × 30 at 200, 0; boxes 40 × 60 at 230, then 0 `safe`, -15
     /// `unsafe`, 0 by default, moved back inside the viewport; one with `left: 240px; top: 100px` at 240, 100, kept
     /// inside its inset-modified containing block), and placed once: the insets it was given stay its own.
     #[test]
@@ -10241,7 +10241,7 @@ mod anchor_tests {
     }
 
     /// Boxes centered on their anchors (`justify-self: anchor-center`) in right-to-left containing blocks are placed as Chromium 152 places
-    /// them (probed: wptfix/probe/ac1.html and ac3.html): in relative blocks 100 square, an anchor 50 square at `left:
+    /// them (probed): in relative blocks 100 square, an anchor 50 square at `left:
     /// 40px; top: 40px` (90 to 140), a box below it with content 180 wide: `max-width: 60px` at 40, 80 wide at 20, 140
     /// wide at -40, 50 wide between insets 10 and 60 at 50, 30 wide with a left margin of 10 at 70.
     #[test]
