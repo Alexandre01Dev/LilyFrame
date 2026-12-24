@@ -673,9 +673,10 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             .filter_map(|l| {
                 let element = element_of(&view.page, &data.node_element, l.node)?;
                 Some(format!(
-                    r#"{{"u":{},"k":"{}","i":{element},"n":{},"x":{},"g":{},"t":{{"d":{},"de":{},"n":{},"di":"{}","fi":"{}"}},"s":{{"st":{},"h":{},"r":{}}},"c":{}}}"#,
+                    r#"{{"u":{},"k":"{}","i":{element},"p":"{}","n":{},"x":{},"g":{},"t":{{"d":{},"de":{},"n":{},"di":"{}","fi":"{}"}},"s":{{"st":{},"h":{},"r":{}}},"c":{}}}"#,
                     json::quote(&l.uid),
                     if l.animation { 'a' } else { 't' },
+                    pseudo_of(&view.page, l.node),
                     json::quote(&l.name),
                     l.index,
                     time(Some(l.generation), !l.animation),
@@ -710,6 +711,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         view.reflow();
         scripts.sync_view_rebase(view);
         return Some("1".into());
+    }
+    if matches!(op, "layout" | "layouts" | "box" | "rects" | "computed" | "hit" | "window.size") {
+        let asked = arg.split(|c: char| !c.is_ascii_digit()).next().and_then(|id| id.parse::<i32>().ok());
+        let node = asked.filter(|_| !matches!(op, "layouts" | "hit" | "window.size")).and_then(|id| data.borrow().element_node.get(&id).copied());
+        view.send_held_motion(node);
     }
     if matches!(op, "layout" | "layouts" | "window.size") {
         // A native resize handler can read a client size before making any changes, in which case there are no records to

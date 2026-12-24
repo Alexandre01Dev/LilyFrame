@@ -336,3 +336,95 @@ fn a_script_measures_what_the_clock_it_set_gives() {
     assert_eq!(world.told, ["[36,0,60,40] 60px 12px 24px", "[60,0,100,40] 100px 20px 40px", "[0,0,0,40] 0px 0px 0px"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A world that asks for the page's animations at its first frame.
+struct Asks(Option<String>);
+
+impl JsWorld for Asks {
+    fn call(&mut self, name: &str, _: &str) -> Result<String, String> {
+        if name == "__lily_pump" && self.0.is_none() {
+            self.0 = host_op("anim.list", "{}");
+        }
+        Ok(if name == "__lily_mutations" { "[]".into() } else { String::new() })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        false
+    }
+}
+
+/// An animation of a pseudo-element is listed as its, not as one more of its element's.
+#[test]
+fn an_animation_of_a_pseudo_element_is_told_as_its() {
+    let page = "<!doctype html><html><head><style>@keyframes turnRound{to{transform:rotate(360deg)}} div,div::before{animation:turnRound 9s linear infinite}\
+        div::before{content:'';display:block;width:5px;height:5px}</style></head><body><div style=\"width:50px;height:40px\"></div><script>1</script></body></html>";
+    let dir = site("pseudo", page);
+    let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    opened.view.motion_virtual_clock = true;
+    let dom = opened.dom.take().unwrap();
+    draw(&mut opened.view);
+    let mut world = Asks(None);
+    let mut scripts = Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    scripts.frame(&mut world, &mut opened.view);
+    let list = world.0.expect("a list");
+    let of = |pseudo: &str| list.matches(&format!(r#""p":"{pseudo}","n":"turnRound""#)).count();
+    assert_eq!((of(""), of("::before")), (1, 1), "{list}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A world that asks where some elements are at each frame.
+struct Places {
+    elements: Vec<i32>,
+    told: Vec<String>,
+}
+
+impl JsWorld for Places {
+    fn call(&mut self, name: &str, _: &str) -> Result<String, String> {
+        if name == "__lily_pump" {
+            self.told = self.elements.iter().map(|e| host_op("box", &e.to_string()).unwrap_or_default()).collect();
+        }
+        Ok(if name == "__lily_mutations" { "[]".into() } else { String::new() })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        false
+    }
+}
+
+/// Boxes that move far under the window, not sent to the layout while nobody sees them, are where they should be when a
+/// script asks: as their twins in the window, the one that grows, the one after it, the one that is scaled and the one in it.
+#[test]
+fn a_box_moving_out_of_view_is_measured_as_it_is() {
+    let boxes = "<i class=t></i><i></i><i class=b><i style=\"width:10px;height:10px\"></i></i>";
+    let page = format!(
+        "<!doctype html><html><head><style>body{{margin:0}} i{{display:block;width:40px;height:40px}}\
+        @keyframes tall{{from{{height:40px}}to{{height:1240px}}}} @keyframes big{{from{{transform:scale(1)}}to{{transform:scale(31)}}}}\
+        .t{{animation:tall 1s linear}} .b{{animation:big 1s linear;transform-origin:0 0}} div{{height:3000px}}</style></head>\
+        <body><div>{boxes}</div><div></div>{boxes}<script>1</script></body></html>"
+    );
+    let dir = site("far", &page);
+    let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    opened.view.motion_virtual_clock = true;
+    let dom = opened.dom.take().unwrap();
+    let width = |n: i32| opened.view.page.nodes[n as usize].style.length_of(lilyframe_compiler::motion::length::WIDTH);
+    let points = lilyframe_compiler::ui::UiLength::Points;
+    let mut boxes: Vec<(i32, i32)> = dom.map.iter().filter(|&&(_, n)| n >= 0 && [points(40.0), points(10.0)].contains(&width(n))).map(|&(e, n)| (n, e)).collect();
+    boxes.sort();
+    assert_eq!(boxes.len(), 8);
+    let mut world = Places { elements: boxes.into_iter().map(|b| b.1).collect(), told: Vec::new() };
+    let mut scripts = Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    for _ in 0..10 {
+        scripts.frame(&mut world, &mut opened.view);
+        draw(&mut opened.view);
+    }
+    let told: Vec<Vec<f64>> = world.told.iter().map(|b| b.trim_matches(['[', ']']).split(',').map(|n| n.parse().unwrap()).collect()).collect();
+    assert!(told[0][3] > 100.0 && told[2][2] > 100.0 && told[3][2] > 25.0, "they move: {told:?}");
+    for (seen, far) in told[..4].iter().zip(&told[4..]) {
+        assert_eq!([seen[0], seen[1] + 6000.0, seen[2], seen[3]], far[..], "{told:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

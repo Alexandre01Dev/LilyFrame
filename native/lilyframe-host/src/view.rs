@@ -380,6 +380,13 @@ const MOST_GRADIENT_PIXELS: u64 = 1 << 20;
 /// the window: a thing a drawing keeps far away until it is needed makes it as large as the way there.
 const MOST_PAST_PIXELS: f32 = 4_194_304.0;
 
+/// What a motion changes of a box that moves no other box: its transformation (sent as its position), whether it is a
+/// group (its opacity), its colours and its corners.
+const MOVES_ALONE: u32 = {
+    use crate::style::field::{BORDER_RGBA, DISPLAY, POSITION, RADII, RGBA, TEXT_RGBA};
+    POSITION | DISPLAY | RGBA | BORDER_RGBA | TEXT_RGBA | RADII
+};
+
 // Chromium's form controls as Edge 158 draws them on Windows 11.
 const CONTROL_BORDER: u32 = 0x767676FF;
 const CONTROL_BORDER_HOVER: u32 = 0x4F4F4FFF;
@@ -1068,6 +1075,8 @@ pub struct View {
     /// What transitions and animations moved out of the window and the core does not have yet, by node: sent once it
     /// comes near the window (a spinner scrolled away does not lay the page out at every frame).
     motion_stale: HashMap<usize, u32>,
+    /// Whether some of it may move other boxes.
+    motion_stale_lays: bool,
     /// For a node whose transformation waits there and became transformed or stopped being so: whether the core has it
     /// transformed (what the paint order reads, so that its stacking contexts are the core's).
     motion_core_transformed: HashMap<usize, bool>,
@@ -1545,7 +1554,7 @@ impl View {
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
             sticky_for: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
-            animations_started: _, clocks_set: _, late_moments: _, motion_stale: _, motion_core_transformed: _, frame_step: _,
+            animations_started: _, clocks_set: _, late_moments: _, motion_stale: _, motion_stale_lays: _, motion_core_transformed: _, frame_step: _,
             text_corrected: _, shown_rasters: _, twin_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _,
         } = old;
@@ -2274,6 +2283,7 @@ impl View {
             motion_epoch: now,
             svg_motion_epoch: None,
             motion_stale: HashMap::new(),
+            motion_stale_lays: false,
             motion_core_transformed: HashMap::new(),
             motion_virtual_clock: false,
             frame_step: None,
@@ -2460,6 +2470,7 @@ impl View {
         let any = shown || declared || !moved.is_empty();
         for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
+            self.motion_stale_lays |= fields & !MOVES_ALONE != 0;
             // Becoming transformed or no longer: until it is sent, the core still has it as it was (what the paint order
             // reads); back as the core has it, nothing to remember.
             if toggled {
@@ -2553,7 +2564,8 @@ impl View {
     /// `UpdateAnimationTimingIfNeeded`). `MOST_LATE`: how much of it is done between two frames; past it, a script that sets
     /// and measures thousands of them in turn reads what the last frame had.
     pub(crate) fn bring_clocks(&mut self) {
-        const MOST_LATE: usize = 1 << 18;
+        // (A tool that stops each of a page's 600 animations at four instants and measures it: 1.6 million.)
+        const MOST_LATE: usize = 1 << 22;
         if !std::mem::take(&mut self.clocks_set) || self.late_moments > MOST_LATE {
             return;
         }
@@ -2598,6 +2610,26 @@ impl View {
     /// A script animation's values at a local time, as `Animation.commitStyles` writes them (`Animations::script_values`).
     pub fn script_animation_values(&self, uid: &str, local: f64) -> Option<Vec<(String, String)>> {
         self.animations.script_values(uid, local)
+    }
+
+    /// What was not sent of the boxes that move out of view (`motion_stale`), sent before a script's question is answered:
+    /// what may move other boxes and, of those that move alone (transformed, faded, coloured), what `asked` is in.
+    pub(crate) fn send_held_motion(&mut self, asked: Option<usize>) {
+        if self.motion_stale.is_empty() {
+            return;
+        }
+        let mut held: Vec<(usize, u32)> = Vec::new();
+        if std::mem::take(&mut self.motion_stale_lays) {
+            held.extend(self.motion_stale.iter().filter(|(_, f)| **f & !MOVES_ALONE != 0).map(|(&n, &f)| (n, f)));
+        }
+        let mut at = asked;
+        while let Some(n) = at {
+            held.extend(self.motion_stale.get(&n).map(|&f| (n, f)));
+            at = self.page.nodes.get(n).and_then(|node| node.parent);
+        }
+        for (n, fields) in held {
+            self.send_motion(n, fields);
+        }
     }
 
     /// Whether a node's box, where it is laid out or where its transformation draws it, is within a screen of the window
