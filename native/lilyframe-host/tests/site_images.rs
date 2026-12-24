@@ -776,11 +776,16 @@ fn pictures_ahead_take_the_room_the_others_leave() {
     let dir = std::env::temp_dir().join(format!("lilyframe-site-images-ahead-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("p.png"), large_png(64)).unwrap();
     let address: Vec<String> = (0..3000)
         .map(|n| {
             let file = dir.join(format!("{n}.png"));
-            std::fs::hard_link(dir.join("p.png"), &file).unwrap();
+            // (A file has at most 1,024 links on NTFS.)
+            let first = dir.join(format!("{}.png", n / 1000 * 1000));
+            if n % 1000 == 0 {
+                std::fs::write(&first, large_png(64)).unwrap();
+            } else {
+                std::fs::hard_link(&first, &file).unwrap();
+            }
             file.to_string_lossy().into_owned()
         })
         .collect();
@@ -811,7 +816,8 @@ fn pictures_ahead_take_the_room_the_others_leave() {
             }
             assert!(store.raster_texture_pixels <= store.most_raster_pixels);
             // (Some more, for one too many to come.)
-            if n > 20 && there.len() >= want {
+            // (Those in view among them: a picture ahead may still have the place of one that is being decoded.)
+            if n > 20 && there.len() >= want && seen.iter().all(|k| there.contains(k)) {
                 return there;
             }
             assert!(n < 10_000, "{there:?} there of {want}");

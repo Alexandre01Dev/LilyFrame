@@ -687,6 +687,17 @@ impl Compilation {
         put!("grid-column-end", grid_line(&c.grid_column_end));
         put!("column-count", if c.column_count == 0 { "auto".into() } else { c.column_count.to_string() });
         put!("column-width", if c.column_width == 0.0 { "auto".into() } else { px(c.column_width) });
+        put!("column-height", match c.column_height {
+            0.0 => "auto".into(),
+            // (What stands for a height of 0, at any zoom: `UiMulticol::LEAST_HEIGHT`.)
+            height if height <= crate::ui::UiMulticol::LEAST_HEIGHT * f64::from(c.zoom).max(1.0) => "0px".into(),
+            height => px(height),
+        });
+        let has = |bits: u32| c.multicol_flags & bits != 0;
+        use crate::ui::multicol_flags as columns;
+        put!("column-wrap", if has(columns::WRAP_WRAP) { "wrap" } else if has(columns::WRAP_NOWRAP) { "nowrap" } else { "auto" }.into());
+        put!("column-fill", if has(columns::FILL_AUTO) { "auto" } else { "balance" }.into());
+        put!("column-span", if has(columns::SPAN_ALL) { "all" } else { "none" }.into());
         put!("table-layout", if UiTableLayout(s.table_layout.0 & 0xff) == UiTableLayout::Fixed { "fixed" } else { "auto" }.into());
         put!("border-collapse", if c.border_collapse { "collapse" } else { "separate" }.into());
         // (In 64ths of the screen's pixels, as it is used: Edge 159 says 0.390625px for 0.4px.)

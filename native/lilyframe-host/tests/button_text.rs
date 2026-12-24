@@ -43,7 +43,12 @@ fn a_controls_words_are_where_chromium_draws_them() {
             let [left, right] = lines(&mut view, at)[0];
             found.extend([left - b.x, right - b.x]);
         }
-        let told: Vec<f64> = row[1..].iter().map(number).collect();
+        let mut told: Vec<f64> = row[1..].iter().map(number).collect();
+        // (Measured on macOS, whose Helvetica has lines a pixel higher than Arial's, which Windows has in its place: a list is
+        // as high as its line, and a pixel lower in Edge there.)
+        if cfg!(windows) && view.page.nodes[n].tag.as_deref() == Some("select") {
+            told[1] -= 1.0;
+        }
         // (Half a pixel: the engine sets its glyphs on their own advances.)
         if found.len() != told.len() || found.iter().zip(&told).any(|(a, b)| (a - b).abs() > 0.6) {
             wrong.push(format!("{name}: {found:.2?}, Chromium {told:?}"));

@@ -441,6 +441,7 @@ mod mac {
             font_metrics: Some(Rc::new(site::font_metrics)),
             ..site::desktop_options(800.0, 600.0)
         };
+        let installed = site::platform_families();
         // (family, size, `size`, Edge's content width), measured with no padding nor border.
         let fields = [
             ("Segoe UI", 12.5, 30, 206.0),
@@ -453,17 +454,23 @@ mod mac {
             ("Consolas", 13.333, 30, 228.0),
             ("Courier New", 12.0, 10, 74.0),
             ("Calibri", 10.0, 30, 143.0),
+            // Families Blink does not trust, which Windows has under another name; as they are written.
+            ("Helvetica", 16.0, 20, 178.0),
+            ("Helvetica", 13.333, 20, 149.0),
+            ("Times", 16.0, 20, 160.0),
+            ("Courier", 16.0, 20, 193.0),
+            ("monaco", 16.0, 20, 194.0),
+            ("Monaco", 16.0, 20, 160.0),
         ];
-        let installed = site::platform_families();
-        let mut body = String::new();
-        let mut css = String::new();
-        for (i, (family, size, n, _)) in fields.iter().enumerate().filter(|(_, f)| installed.contains(&f.0.to_lowercase())) {
+        let there = |family: &str| matches!(family, "Helvetica" | "Times" | "Courier" | "monaco" | "Monaco") || installed.contains(&family.to_lowercase());
+        let (mut body, mut css) = (String::new(), String::new());
+        for (i, (family, size, n, _)) in fields.iter().enumerate().filter(|(_, f)| there(f.0)) {
             body += &format!("<input id=f{i} size={n}>");
             css += &format!("#f{i} {{ font: {size}px \"{family}\" }} ");
         }
         let p = compile(&format!("<!doctype html><html><head><style>{css}</style></head><body>{body}</body></html>"), options);
         let mut checked = 0;
-        for (i, (family, size, n, edge)) in fields.iter().enumerate().filter(|(_, f)| installed.contains(&f.0.to_lowercase())) {
+        for (i, (family, size, n, edge)) in fields.iter().enumerate().filter(|(_, f)| there(f.0)) {
             assert_eq!(intrinsic(&p, &format!("f{i}")), *edge, "{family} {size} px, size {n}");
             checked += 1;
         }

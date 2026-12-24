@@ -307,6 +307,8 @@ pub(crate) struct GridRows {
     pub children: u32,
     pub start: u32,
     pub count: u32,
+    /// How many rows with no item in them come after those, from the top (`Pass::keep_empty_rows`).
+    pub empty: u32,
 }
 
 /// Where the rows of a grid item start and end (NaN for a child in none), and whether what breaks make it taller by makes
@@ -4609,6 +4611,36 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (own.children == record.children && own.count == record.child_count).then(|| &self.ws.row_areas[own.start as usize..][..own.count as usize])
     }
 
+    /// The rows of a grid laid out inside columns that no item is in, from the top, as `rows_of`.
+    fn empty_rows_of(&self, record: &BoxRecord) -> &[RowArea] {
+        if self.own_style(record.node).display != Display::Grid || record.child_count == 0 {
+            return &[];
+        }
+        let known = &self.ws.grid_rows;
+        match known.get(known.partition_point(|rows| rows.children < record.children)) {
+            Some(own) if own.children == record.children && own.count == record.child_count => {
+                &self.ws.row_areas[(own.start + own.count) as usize..][..own.empty as usize]
+            }
+            _ => &[],
+        }
+    }
+
+    /// The rows of a grid that no item is in after its last piece so far and above `until`, a piece each, cut as an empty
+    /// block, so that what a break moved moves them with it, and with them the rows below and the grid's end (Edge 159 and
+    /// Chromium 152, probed: a grid of four rows 40 high in columns 100 high, its second item 70 high, ends 20 into the
+    /// third). `origin`: its border box's top in the single column. Whether there are any.
+    fn push_empty_rows(&self, record: &BoxRecord, origin: f64, until: f64, items: &mut Vec<ColumnItem>) -> Result<bool, FlexError> {
+        let Some(from) = items.last().map(|item| item.bottom() - origin) else {
+            return Ok(false);
+        };
+        let rows = self.empty_rows_of(record);
+        let rows = &rows[rows.partition_point(|row| row.top < from - 1e-6)..];
+        let rows = &rows[..rows.partition_point(|row| row.top < until - 1e-6)];
+        items.try_reserve(rows.len()).map_err(|_| FlexError::AllocationFailed)?;
+        items.extend(rows.iter().map(|row| ColumnItem { top: origin + row.top, height: row.bottom - row.top, ..rest_piece() }));
+        Ok(!rows.is_empty())
+    }
+
     /// `plan_parallel` for a grid whose rows are known: its items by the rows they start in, a set of those whose rows, or
     /// what overflows them, overlap. Its marks are in `found`; where the order they are visited in starts there, when it
     /// is not theirs (an item in an earlier row than one before it: the boxes out of flow first). None when it has no known
@@ -4932,6 +4964,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         record.flags & (PENDING | STATIC_X) == PENDING
     }
 
+    /// Whether a box stands for an absolute child (`placeholder`) of the grid `parent` that an ancestor lays out.
+    fn grid_placeholder(&self, record: &BoxRecord, parent: u32) -> bool {
+        self.placeholder(record) && self.own_style(self.ws.records[parent as usize].node).display == Display::Grid
+    }
+
     /// Whether a box on a block's lines stands for an inline absolute box an ancestor lays out ([`PENDING`] on a line:
     /// [`STATIC_X`]): no piece of the content, it moves with the line its static position is on (`Pass::place_lines`).
     fn inline_placeholder(&self, record: &BoxRecord) -> bool {
@@ -5016,13 +5053,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// The breaks to avoid a box kept whole carries from its first and last in-flow descendants, as their container
     /// carries them (CSS Fragmentation 3 §3.1; WPT css-break `break-between-avoid-009`: a block with `break-before:
-    /// avoid` first in a box with `break-inside: avoid`): none from inside a scroll container.
-    fn carried_avoids(&self, record: &BoxRecord) -> u32 {
+    /// avoid` first in a box with `break-inside: avoid`): none from inside a scroll container. With `forced`, their forced
+    /// breaks too, whatever its overflow, but not from columns of its own: those of a box with no height, which has no break
+    /// inside it, and of a grid's or a flex line's item (Edge 159, probed; WPT css-break
+    /// `grid/grid-item-fragmentation-045`: `break-after: column` on the empty child of an empty block; not a block's child
+    /// kept whole, `monolithic-content-with-forced-break-001`).
+    fn carried_breaks(&self, record: &BoxRecord, forced: bool) -> u32 {
+        use multicol_flags::{AVOID_BREAK_AFTER, AVOID_BREAK_BEFORE, BREAK_AFTER, BREAK_BEFORE};
         let mut carried = 0;
-        for (bit, last) in [(multicol_flags::AVOID_BREAK_BEFORE, false), (multicol_flags::AVOID_BREAK_AFTER, true)] {
+        for (bit, last) in [(AVOID_BREAK_BEFORE, false), (AVOID_BREAK_AFTER, true), (BREAK_BEFORE, false), (BREAK_AFTER, true)] {
+            let force = matches!(bit, BREAK_BEFORE | BREAK_AFTER);
+            if force && !forced {
+                continue;
+            }
             let mut at = *record;
             for _ in 0..MAX_CARRIED_DEPTH {
-                if at.node & VARIANT != 0 || !matches!(self.style(at.node).overflow_y(), Overflow::Visible | Overflow::Clip) {
+                let within = if force { self.multicol_of(at.node).is_some() } else { !matches!(self.style(at.node).overflow_y(), Overflow::Visible | Overflow::Clip) };
+                if at.node & VARIANT != 0 || within {
                     break;
                 }
                 let children = &self.ws.record_children[at.children as usize..(at.children + at.child_count) as usize];
@@ -5954,8 +6001,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let mut flags = pass.break_flags(laid.node) | pass.spanner_edges(&laid);
             // A forced break before an empty box that only empty ones precede in its parent: none, as they are at no place
             // to break at yet (Chromium 152, probed; WPT css-break `grid/grid-lanes/overflow-clip-003`).
+            let mut leads = false;
             if let Some(around) = open.last_mut() {
                 let hollow = pass.is_hollow(&laid);
+                leads = around.led == Some(true) && laid.height <= 0.0;
                 if hollow && around.led == Some(true) {
                     flags &= !multicol_flags::BREAK_BEFORE;
                 }
@@ -6028,6 +6077,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     None => {}
                 }
             }
+            // Whether it carries its content's forced breaks when it is kept whole.
+            let carries = laid.height <= 0.0
+                || open.last().is_some_and(|own| {
+                    own.plan != NONE
+                        && matches!(pass.own_style(pass.ws.records[boxes[own.index].record as usize].node).display, Display::Grid | Display::Flex)
+                });
             // (Split with `break-inside: avoid`: taller than the columns, its first piece pushed on: `TALL_AVOID`.)
             let tall_avoid = if fragmentation != Fragmentation::Whole && flags & multicol_flags::AVOID_BREAK_INSIDE != 0 { TALL_AVOID } else { 0 };
             // A multi-column container nested in these columns (`Band`): in rows that go on in them, once they are known.
@@ -6210,7 +6265,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     margin_after: laid.margins.bottom,
                     flags: before.get()
                         | (flags & AFTER)
-                        | if fragmentation == Fragmentation::Whole { pass.carried_avoids(&laid) } else { tall_avoid }
+                        | if fragmentation == Fragmentation::Whole { pass.carried_breaks(&laid, carries) & if leads { !multicol_flags::BREAK_BEFORE } else { !0 } } else { tall_avoid }
                         // (A float of no children is one piece, its own: `IN_FLOAT` here, not when it closes.)
                         | match (fragmentation, pass.floating(laid.node)) {
                             (Fragmentation::Whole, true) => MARGIN_FITS | IN_FLOAT,
@@ -6272,10 +6327,24 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     if mark & SET_STARTS != 0 {
                         if set != NONE {
                             found.close(items, boxes, set as usize, bottom)?;
+                            // (No break after a grid's first rows when the next one is at its top all the same: nothing is above it.)
+                            let at = if order == NONE { next } else { found.orders[(order + next) as usize] };
+                            if self.rows_of(&laid).is_some_and(|rows| rows[at as usize].top <= self.head_of(&laid) + 1e-6)
+                                && let Some(join) = items.last_mut()
+                            {
+                                join.flags &= !multicol_flags::BREAK_AFTER;
+                            }
                         }
                         // The room above a grid's first row with an item, as above.
                         let at = if order == NONE { next } else { found.orders[(order + next) as usize] };
-                        if boxes[index].first as usize + usize::from(self.head_apart(&laid).is_some()) == items.len()
+                        // (After its edges, when they are a piece of their own.)
+                        let starts = boxes[index].first as usize + usize::from(self.head_apart(&laid).is_some()) == items.len();
+                        if !starts
+                            && let Some(row) = self.rows_of(&laid).map(|rows| rows[at as usize])
+                        {
+                            self.push_empty_rows(&laid, boxes[index].y - content_top, row.top, items)?;
+                        }
+                        if starts
                             && let Some(row) = self.rows_of(&laid).map(|rows| rows[at as usize])
                             && let head = self.head_of(&laid)
                             && row.top > head + 1e-6
@@ -6357,6 +6426,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     found.close(items, boxes, set as usize, bottom)?;
                 }
                 let in_parallel = open.last().is_some_and(|own| own.plan != NONE);
+                let emptied = plan != NONE
+                    && items.len() as u32 != boxes[index].first
+                    && self.push_empty_rows(&laid, boxes[index].y - content_top, f64::INFINITY, items)?;
                 // A box whose children are all absolute boxes broken on their own: cut as an empty block, its forced
                 // breaks its own.
                 if items.len() as u32 == boxes[index].first {
@@ -6409,7 +6481,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let resumed = parallels
                     .as_deref()
                     .and_then(|found| found.resumes.last().filter(|&&(item, ..)| item as usize == items.len()))
-                    .map(|&(_, from, _)| from);
+                    .map(|&(_, from, _)| from)
+                    .or_else(|| items.last().filter(|_| emptied).map(ColumnItem::bottom));
                 let mut at_end = false;
                 let content = items.len() - 1;
                 let rest = match resumed {
@@ -6808,6 +6881,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // fragmentainer its parent's layout reached it in).
                 let first = laid_box.first as usize;
                 let (index, column) = match boxes.get(laid_box.parent as usize) {
+                    // (A grid's is in the grid's box, whatever is before it: where the grid starts.)
+                    Some(parent) if self.grid_placeholder(&laid, parent.record) && (parent.first as usize) < placement.len() => {
+                        (row_at(parent.first), placement[parent.first as usize].0)
+                    }
                     Some(parent) if laid.flags & PENDING != 0 && first > parent.first as usize && first <= placement.len() => {
                         (row_at(laid_box.first - 1), placement[first - 1].1)
                     }
@@ -6820,7 +6897,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 runs.push((from, from));
                 rects.push(Rect {
                     x: layout_unit(laid_box.x + shift(row, column)),
-                    y: y_in(row, column, laid_box.y),
+                    y: y_in(row, column, match boxes.get(laid_box.parent as usize) {
+                        Some(parent) if self.grid_placeholder(&laid, parent.record) => parent.y + laid.y,
+                        _ => laid_box.y,
+                    }),
                     width: laid.width,
                     height: laid.height,
                 });
@@ -7180,13 +7260,29 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // a column, `COLUMN_X`.)
                     let (flags, width) =
                         if self.placeholder(&laid) { (laid.flags | COLUMN_X, boxes[index].width) } else { (laid.flags, own.width) };
+                    // (A grid's: its height too, and the columns it goes on in, `COLUMN_X`.)
+                    let (mut width, mut height, mut padding) = (width, own.height, laid.padding);
+                    if self.grid_placeholder(&laid, boxes[index].record) {
+                        let first = boxes[index].first;
+                        let row = &rows[row_at(first)];
+                        let column = placement.get(first as usize).map_or(0, |place| place.0);
+                        let room = placed.row_height(row, column, row.height);
+                        let top = own.y - row_box(row, column).0;
+                        // (Down to where its last piece ends: what breaks pushed on made it higher.)
+                        let last = boxes[index].last - 1;
+                        let end = placement.get(last as usize).map_or(column, |place| place.1);
+                        let down = f64::from(end - column) * room + piece_end(row, end, last) - row_box(row, end).0 - (top - laid.y);
+                        (width, height) = if column_x(laid.flags) { (laid.width, laid.height) } else { (width, down) };
+                        padding = Edges { left: pitch, top, right: 0.0, bottom: room };
+                    }
                     // (Moved by its relative offset, from where the columns put it: `relative_shift`.)
                     let (dx, dy) = if boxes[child].spanner { (0.0, 0.0) } else { boxes[child].span_shift };
                     let copy = self.push_record(BoxRecord {
                         x: own.x - rect.x + dx,
                         y: own.y - rect.y + dy,
                         width,
-                        height: own.height,
+                        height,
+                        padding,
                         flags,
                         ..laid
                     })?;

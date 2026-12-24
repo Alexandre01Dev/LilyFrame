@@ -255,7 +255,8 @@ pub(crate) const STATIC_END: u8 = 128;
 /// that the columns placed in the column its static position is in (`multicol::place_pieces`): its `x` is how far
 /// right of its parent's border-box left (the union of its fragments) that column puts it, which its static inline
 /// position adds, and its `width` its parent's border-box width in a column, its static frame's. A grid's child: the same
-/// of the area its lines name, down too (`keep_fixed_areas`).
+/// of the area its lines name, down too (`keep_fixed_areas`); from the columns, its `height` is the grid's in the single
+/// column, and its `padding` says the columns: how far apart, how high (`bottom`), and how far down the first `y` is.
 pub(crate) const COLUMN_X: u8 = 128;
 
 /// Whether a record's flags hold [`COLUMN_X`] (not [`STATIC_END`], the same bit with [`STATIC_X`]).
@@ -10219,6 +10220,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     }
                     None => self.absolute_box(child_record.node, depth, cb.width, cb.height, &parent_style, frame)?,
                 };
+                // In a grid the columns broke: in the column its static position reaches down the grid.
+                let (mut box_x, mut box_y) = (box_x, box_y);
+                let columns = child_record.padding;
+                if in_area && own.is_none() && columns.bottom > 0.0 && self.static_axes(child_record.node, self.frame).1 {
+                    let down = columns.top + border.top + padding.top + box_y - frame.y;
+                    let past = (down / columns.bottom + 1e-9).floor().max(0.0);
+                    (box_x, box_y) = (box_x + past * columns.left, box_y - past * columns.bottom);
+                }
                 let laid_out = self.ws.records[laid as usize];
                 let in_cb = BoxRecord {
                     x: box_x + cb.left - x,

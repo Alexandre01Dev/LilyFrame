@@ -316,6 +316,25 @@ fn what_a_column_height_of_zero_is_sent_as_is_not_told() {
     let a = p.dom.find_by_id(lilyframe_compiler::html::DOCUMENT, "a").unwrap();
     let told = p.resolved_style(a, None, None, None).unwrap();
     assert!(told.iter().any(|(name, value)| *name == "column-count" && value == "2"));
-    // (`column-height` is not told yet: 0px when it is.)
-    assert!(told.iter().all(|(name, value)| !value.contains("0.0009") && !value.contains("9.765") && (*name != "column-height" || value == "0px")), "{told:?}");
+    assert!(told.iter().all(|(_, value)| !value.contains("0.0009") && !value.contains("9.765")), "{told:?}");
+    assert!(told.iter().any(|(name, value)| *name == "column-height" && value == "0px"), "{told:?}");
+}
+
+/// The computed values of a container's columns, as Edge 159 tells them.
+#[test]
+fn a_containers_column_values_are_told() {
+    let mut p = compile(
+        "<!DOCTYPE html><div id=a></div><div id=b style='column-height: 50px; column-wrap: wrap; column-fill: auto; column-span: all'></div><div id=c style='zoom: 2; column-height: 0; column-wrap: nowrap'></div><div id=d style='font-size: 10px; column-height: 2em'></div><div id=e style='column-height: 7px; columns: 3'></div>",
+        CompileOptions { best_effort: true, states: true, keep_compilation: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() },
+    );
+    let mut told = |id: &str| {
+        let node = p.dom.find_by_id(lilyframe_compiler::html::DOCUMENT, id).unwrap();
+        let all = p.resolved_style(node, None, None, None).unwrap();
+        ["column-height", "column-wrap", "column-fill", "column-span"].map(|name| all.iter().find(|(n, _)| *n == name).unwrap().1.to_string()).join(" ")
+    };
+    assert_eq!(told("a"), "auto auto balance none");
+    assert_eq!(told("b"), "50px wrap auto all");
+    assert_eq!(told("c"), "0px nowrap balance none");
+    assert_eq!(told("d"), "20px auto balance none");
+    assert_eq!(told("e"), "auto auto balance none");
 }
