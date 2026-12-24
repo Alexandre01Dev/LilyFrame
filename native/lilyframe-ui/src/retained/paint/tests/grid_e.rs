@@ -204,7 +204,7 @@ fn a_grid_item_s_minimum_width_keyword_or_percentage_sizes_its_column() {
 #[test]
 fn items_locked_to_rows_grow_the_columns() {
     for against_items in [false, true] {
-        crate::flex::pass::PLACE_AGAINST_ITEMS.with(|force| force.set(against_items));
+        crate::flex::pass::MOST_CELLS.set(if against_items { 0 } else { 1 << 20 });
         let (mut document, _) = document();
         let mut text = String::new();
         let grid = grid_container(
@@ -230,7 +230,7 @@ fn items_locked_to_rows_grow_the_columns() {
             ],
             &text,
         );
-        crate::flex::pass::PLACE_AGAINST_ITEMS.with(|force| force.set(false));
+        crate::flex::pass::MOST_CELLS.set(1 << 20);
         assert_eq!(
             rects_of(&document, &ids)[1..],
             [

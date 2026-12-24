@@ -5218,6 +5218,7 @@ fn grid_item(
 mod grid_a;
 mod grid_e;
 mod grid_edges;
+mod grid_many;
 
 fn rects_of(document: &UiDocument, ids: &[NodeId]) -> Vec<(f64, f64, f64, f64)> {
     let rects = document.snapshot().rects.to_vec();
@@ -6346,9 +6347,9 @@ fn repeats_lay_out_as_their_tracks_written_out() {
                 }
                 operations.push(insert(Some(0), item));
             }
-            crate::flex::pass::PLACE_AGAINST_ITEMS.with(|force| force.set(against_items));
+            crate::flex::pass::MOST_CELLS.set(if against_items { 0 } else { 1 << 20 });
             let ids = apply(&mut document, &operations, &text);
-            crate::flex::pass::PLACE_AGAINST_ITEMS.with(|force| force.set(false));
+            crate::flex::pass::MOST_CELLS.set(1 << 20);
             rects_of(&document, &ids)
         };
         let repeated = lay(&compact, false);

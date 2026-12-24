@@ -41,7 +41,7 @@ mod table;
 use float::FloatSpace;
 
 #[cfg(test)]
-pub(crate) use grid::PLACE_AGAINST_ITEMS;
+pub(crate) use grid::{GRID_STEPS, MOST_CELLS};
 
 const EPSILON: f64 = 1e-8;
 const INFINITY: f64 = f64::INFINITY;
