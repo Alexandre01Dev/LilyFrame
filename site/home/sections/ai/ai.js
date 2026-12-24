@@ -139,7 +139,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
     })
   }
   const page = () => (real.classList.contains('on') ? real : draft).contentDocument
-  function point(target) { goal = target ? (typeof target === 'string' ? page()?.querySelector(target) : target) : null; room = 3 + (goal?.ownerSVGElement ? thick(goal) : 0) }
+  function point(target) { goal = target ? (typeof target === 'string' ? page()?.querySelector(target) : target) : null; room = 3 + (goal?.ownerSVGElement ? thick(goal) : 0); settle = Math.max(settle, performance.now() + 400); wake() }
   /** The box of a drawing knows where its lines pass, not how thick they are: half of the thickest is added around it. */
   const thick = e => Math.max(0, ...[e, ...e.querySelectorAll('*')].map(x => { const s = getComputedStyle(x); return s.stroke === 'none' ? 0 : parseFloat(s.strokeWidth) / 2 })) * e.getScreenCTM().a
 
@@ -277,9 +277,9 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
 
   // ---- time
   function tick(time) {
-    frame = 0; const dt = Math.min(50, time - (last || time)); last = time
+    frame = 0; const gone = time - (last || time), dt = Math.min(50, gone); last = time
     if (playing && story) { now = Math.min(story.length, now + dt); draw(); if (now >= story.length) finish() }
-    follow(dt); if (hint && time > hint) { hint = 0; point(null) } if (busy() || (awake() && time < settle)) frame = requestAnimationFrame(tick); else last = 0
+    follow(gone); if (hint && time > hint) { hint = 0; point(null) } if (busy() || (awake() && time < settle)) frame = requestAnimationFrame(tick); else last = 0
   }
   const awake = () => seen && !held && !document.hidden, busy = () => awake() && playing, wake = () => { if (!frame && awake()) frame = requestAnimationFrame(tick) }
   /** Once the application is the visitor's, its own clock is the real one: it wakes for its next beat only, and only while it is seen. */
@@ -342,7 +342,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
     else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); $('.play').click() }
   })
   new ResizeObserver(() => { if (story && !over) { measure(); draw() } }).observe(stream)
-  new ResizeObserver(() => { settle = Math.max(settle, performance.now() + 100); wake() }).observe(sheet)
+  new ResizeObserver(() => { settle = Math.max(settle, performance.now() + 400); wake() }).observe(sheet)
   new IntersectionObserver((es, o) => { if (es.some(e => e.isIntersecting)) { o.disconnect(); if (!load) pick(apps[0], { wait: true }) } }, { rootMargin: '900px 0px' }).observe(root)
   new IntersectionObserver(es => { const e = es.at(-1); seen = e.isIntersecting; if (!begun && (e.intersectionRatio > .55 || e.intersectionRect.height > innerHeight * .6)) { begun = true; if (!story) { if (!load) pick(apps[0]) } else if (!still.matches) go(true) } wake(); arm(); leave() }, { threshold: [0, .2, .3, .4, .56, .8] }).observe(desk)
   document.addEventListener('visibilitychange', () => { wake(); arm(); leave() }); still.addEventListener('change', () => { if (still.matches && playing) finish() })

@@ -40,7 +40,7 @@ const put = async (id, load) => { const root = $('#' + id); try { root.hidden = 
 // ?draft shows the work under way: each section is taken from its folder of work when it loads there, from the live one otherwise. Its links stay in the draft (all/draft.js)
 const draft = new URLSearchParams(location.search).has('draft')
 if (draft) { import('../all/draft.js').then(d => d.tag()); $('.site-bar nav a').href = '../all/docs.html'; for (const a of document.querySelectorAll('.site-foot ul a[href="#"]')) if (a.closest('div').querySelector('h3').textContent === t.foot.learn[0]) a.href = '../all/docs.html' }
-const DRAFT = { embed: './sections/embed/next/', game: './sections/game/pc/trial-all/', ai: './sections/ai/next/', froglet: './sections/froglet/next/' }
+const DRAFT = { game: './sections/game/pc/trial-all/' }
 const sheetOf = href => new Promise((ok, no) => document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL(href, import.meta.url).href, onload: ok, onerror: no })))
 const section = async (id, live, css) => { if (draft && DRAFT[id]) try { const m = await import(`${DRAFT[id]}${id}.js`); await sheetOf(`${DRAFT[id]}${id}.css`); return m[id] } catch (e) { console.warn(`${id}: no draft,`, e) } if (css) await sheetOf(css); return (await import(live))[id] }
 const pause = ms => new Promise(ok => setTimeout(ok, ms)), quiet = () => new Promise(ok => window.requestIdleCallback ? requestIdleCallback(ok, { timeout: 700 }) : setTimeout(ok, 60))

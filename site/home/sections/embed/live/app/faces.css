@@ -1,8 +1,5 @@
-/* What the site adds inside the page, and nothing else: the face its sheet names, the ring of the keyboard, the finger.
-   `asks`: beside the page, one points at the line that hears the switch. */
+/* What the site adds inside the page, and nothing else: the face its sheet names, the ring of the keyboard, the finger. */
 @font-face{font-family:Fira;src:url(../../../../../polices/FiraSans-Medium.woff2);font-weight:500}
 html{-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
-button:focus{outline:none}button:focus-visible,.asks button{outline:3px solid #10262E;outline-offset:3px;box-shadow:0 0 0 3px #EFF7F2}
+button:focus{outline:none}button:focus-visible{outline:3px solid #10262E;outline-offset:3px;box-shadow:0 0 0 3px #EFF7F2}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}
-/* A mouse pulls the light from anywhere on the lamp, even where the page is as narrow as a phone; a finger, from its edge, and scrolls elsewhere. */
-@media(pointer:fine){.moss-hand{width:100%!important}}

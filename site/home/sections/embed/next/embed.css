@@ -8,10 +8,12 @@
 .embed output{font-weight:500}
 
 /* ---- the switch, in the colour of the lamp, and the two sides, laid one over the other: the lamp is at the same place on both */
-.embed-switch{position:relative;display:flex;width:max-content;max-width:100%;margin-top:28px;margin-left:max(0px,calc(50% - 552px));padding:5px;border-radius:15px;background:#12303A}
-.embed-switch[hidden]{display:none}.embed-switch::before{content:"";position:absolute;left:0;top:5px;bottom:5px;width:var(--wide,0);border-radius:10px;background:var(--lamp);transform:translateX(var(--at,0));transition:transform .28s cubic-bezier(.3,0,.1,1),width .28s cubic-bezier(.3,0,.1,1),background-color .3s}
+.embed-choice{display:flex;flex-wrap:wrap;align-items:center;gap:10px 26px;margin-top:28px}.embed-choice[hidden]{display:none}
+.embed-switch{position:relative;display:flex;width:max-content;max-width:100%;padding:5px;border-radius:15px;background:#12303A}
+.embed-switch::before{content:"";position:absolute;left:0;top:5px;bottom:5px;width:var(--wide,0);border-radius:10px;background:var(--lamp);transform:translateX(var(--at,0));transition:transform .28s cubic-bezier(.3,0,.1,1),width .28s cubic-bezier(.3,0,.1,1),background-color .3s}
 .embed-switch label{position:relative;border-radius:10px}.embed-switch label:has(:focus-visible){border-radius:10px;outline-offset:0}
 .embed-switch span{display:block;padding:0 22px;height:46px;font-weight:500;font-size:19px;line-height:45px;white-space:nowrap;color:#C9DEDB;transition:color .2s}.embed-switch label:hover span{color:#FFFFFF}.embed-switch :checked+span,.embed-switch label:hover :checked+span{color:#0B2129}
+.embed-with{flex:1 1 320px;font-size:16.5px;line-height:1.5;text-wrap:balance;color:var(--soft);cursor:pointer}.embed-with span{white-space:nowrap}.embed-with span:hover{color:var(--ink);text-decoration:underline;text-decoration-color:#F78BB6;text-decoration-thickness:2px;text-underline-offset:5px}.embed[data-side=others] .embed-with{visibility:hidden}
 .embed-sides{display:grid;grid-template-columns:minmax(0,1fr);margin-top:16px}.embed-own,.embed-others{grid-area:1/1;min-width:0}
 .embed-sides>[inert]{visibility:hidden}.embed-sides>.leaves .embed-window{visibility:visible}.embed-sides>:not([inert]){position:relative;z-index:1}
 .embed-say{height:38px;line-height:36px;font-size:17.5px;color:#DCEBE8}
@@ -72,6 +74,6 @@ button.embed-bead{width:22px;height:22px;margin-left:calc(var(--gut)/2 - 11px);b
 @container (max-width:919px){.embed-others .embed-window{display:block;height:auto}.embed-page{height:260px}.embed-host{height:auto}}
 @container (max-width:767.98px){.embed-own iframe{height:min(520px,140vw)}}
 @media(max-width:760px){
-  .embed{padding-top:80px;padding-bottom:80px}.embed-sides>[inert]{display:none}.embed-switch{width:100%;margin-left:0}.embed-switch label:last-child{flex:1}.embed-switch span{padding:0 clamp(8px,3.4vw,14px);font-size:clamp(13px,4.1vw,16.5px);text-align:center}.embed-say{height:auto;line-height:1.4}.embed-names{gap:2px 18px}.embed-engines{margin-left:0}.embed-names span,.embed-tabs span{height:40px;line-height:40px}
+  .embed{padding-top:80px;padding-bottom:80px}.embed-sides>[inert]{display:none}.embed-switch{width:100%}.embed[data-side=others] .embed-with{display:none}.embed-switch label:last-child{flex:1}.embed-switch span{padding:0 clamp(8px,3.4vw,14px);font-size:clamp(13px,4.1vw,16.5px);text-align:center}.embed-say{height:auto;line-height:1.4}.embed-names{gap:2px 18px}.embed-engines{margin-left:0}.embed-names span,.embed-tabs span{height:40px;line-height:40px}
 }
 @media(prefers-reduced-motion:reduce){.embed *,.embed ::before,.embed ::after{transition:none!important;animation:none!important}}

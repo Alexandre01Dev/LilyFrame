@@ -8,12 +8,18 @@ style words { position: static; variant lit { color: color.night } }
 style figure {
     position: absolute; left: 5.4%; bottom: 25%; margin: 0
     font: 500 min(25vw, 46vh) .72 Fira; letter-spacing: -.05em
-    @compact { font-size: min(40vw, 46vh) }
+    @compact { font-size: min(34vw, 46vh, 140px) }
 }
 style name { position: absolute; left: 6%; bottom: 8%; margin: 0; font: 500 max(2.2vw, 24px) 1.1 Fira; letter-spacing: -.02em; white-space: nowrap }
 
+// Sur un téléphone, le doigt fait défiler sur le reste de la lampe.
 style hand {
     position: absolute; right: 0; top: 0; width: 100%; height: 100%; cursor: ns-resize
     :focus { outline: 3px solid #F3F6FF; outline-offset: -6px }
-    @compact { width: 104px }
+    @mobile { width: 104px }
+}
+// Ce que l’on tient : un trait au-dessus du bord de la lumière, un autre au-dessous.
+style grip {
+    position: absolute; right: 32px; width: 40px; height: 4px; margin: -5px 0 0; pointer-events: none
+    border-top: 3px solid currentColor; border-bottom: 3px solid color.night
 }

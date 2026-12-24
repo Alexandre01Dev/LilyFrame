@@ -1,10 +1,10 @@
-// Ce que la maison a et que personne ne touche : ses murs, son toit, deux arbres, et le chat du salon.
+// Ce que la maison a et que personne ne touche : ses murs, son toit, deux arbres, et le chat du salon.
 include std.dom
 
 export fun Walls(): Node {
     return <svg viewBox="-130 -20 690 250" width="100%" height="100%" aria-hidden="true">
         <path fill="#122A66" d="M-68 230v-44a42 42 0 1 1 12 0v44zM478 230v-14h-34l24-44h-14l22-42h-12l20-40 20 40h-12l22 42h-14l24 44h-34v14z"/>
-        <path fill="#0D1C48" d="M16 230V76h388v154zM300 12v-26h28v26z"/>
+        <path fill="#0D1C48" d="M16 230V76h388v154zM300 12v-17h28v17z"/>
         <path fill="#091433" d="M-2 82 46 8h328l48 74z"/>
     </svg>
 }
