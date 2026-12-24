@@ -1096,6 +1096,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 bottom: content_top + top + height,
                 grows: !fixed && entry.lines[1].1 - entry.lines[1].0 == 1,
                 line: false,
+                gap: if entry.lines[1].0 > 0 { (top - self.line_end(frame, 1, entry.lines[1].0)).max(0.0) } else { 0.0 },
             };
             self.ws.row_areas[start + entry.index as usize] = area;
         }
@@ -1176,7 +1177,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 };
                 match self.ws.row_areas[start..].last_mut() {
                     Some(before) if top <= before.bottom + 1e-6 => before.bottom = top + own,
-                    _ => self.ws.row_areas.push(super::multicol::RowArea { top, bottom: top + own, grows: false, line: false }),
+                    _ => self.ws.row_areas.push(super::multicol::RowArea { top, bottom: top + own, grows: false, line: false, gap: 0.0 }),
                 }
                 top += own + range.step;
             }

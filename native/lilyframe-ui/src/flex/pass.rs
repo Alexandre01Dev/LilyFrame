@@ -7259,7 +7259,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for position in start as usize..(start + count) as usize {
             let item = self.ws.line_items[position] as usize;
             let index = self.ws.items[item].index as usize;
-            self.ws.row_areas[areas + index] = multicol::RowArea { top, bottom: top + cross_size, grows: true, line: true };
+            self.ws.row_areas[areas + index] = multicol::RowArea { top, bottom: top + cross_size, grows: true, line: true, gap: 0.0 };
         }
     }
 
