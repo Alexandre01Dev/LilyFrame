@@ -65,8 +65,8 @@ addEventListener('load', async () => {
 /// The main process: HELLO answered with INIT (a page from the web), each picture with its file or its bytes; the
 /// pictures asked for so far, in their order.
 ///
-/// The one named "held" is answered after 1.6 s, and that said: an image asked again by itself after 50 ms, then twice as
-/// long each time, up to 800 ms.
+/// The one named "held" is answered after 1.95 s, and that said: an image asks again by itself after 50 ms, then twice as
+/// long each time, up to 800 ms, so 1.55 s and 2.35 s after it first did.
 fn main_process(mut main: UnixStream, folder: String) -> (Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
     let (asked, answered) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
     let (log, held) = (asked.clone(), answered.clone());
@@ -84,7 +84,7 @@ fn main_process(mut main: UnixStream, folder: String) -> (Arc<Mutex<Vec<String>>
                 log.lock().unwrap().push(name.clone());
             }
             if name.as_deref() == Some("held") {
-                std::thread::sleep(std::time::Duration::from_millis(1600));
+                std::thread::sleep(std::time::Duration::from_millis(1950));
                 held.store(true, Ordering::SeqCst);
             }
             if name.is_some() && text.contains(r#""t":"protocol-fetch""#) {
@@ -115,11 +115,14 @@ fn a_page_of_the_web_asks_for_its_far_lazy_images_once_it_is_scrolled_near_them(
     let (asked, answered) = main_process(main, plain(&dir));
     connect_streams(Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", 1).unwrap();
     lilyframe_host::electron::show_before_pictures();
+    // (The page's address, and not its folder's: an image a script makes is then one of the web, still to come.)
+    lilyframe_compiler::site::set_scheme_site(&lilyframe_compiler::site::full_path(&plain(&dir)), "https://page.test");
     let host = LfhHost::new();
     let view = open(&dir, "index.html", Some(&bridge), "");
-    let (mut got, mut steps, mut waited) = (String::new(), Vec::new(), 0);
+    let (mut got, mut steps, mut waited, mut waiting) = (String::new(), Vec::new(), 0, 0);
     for _ in 0..8000 {
         waited += u32::from(answered.load(Ordering::SeqCst));
+        waiting += u32::from(asked.lock().unwrap().iter().any(|a| a == "held") && !answered.load(Ordering::SeqCst));
         frames(view, &host, 1);
         let title = title(view);
         // What was asked for by each step of the page's.
@@ -140,8 +143,9 @@ fn a_page_of_the_web_asks_for_its_far_lazy_images_once_it_is_scrolled_near_them(
         got,
         "open eager,near,edge; scrolled eager,near,edge,far,farcdn,chosen; moved eager,near,edge,far,farcdn,chosen,last other.png; told 111001111 false; held"
     );
-    // (Told as it comes: before, some 300 of these frames later.)
-    assert!(waited < 40, "its load {waited} frames after its answer");
+    // (The page runs while its picture is on its way, and has it as it comes: not some 100 of these frames later, once the
+    // image asks again by itself.)
+    assert!(waiting > 40 && waited < 40, "{waiting} frames without it, its load {waited} frames after its answer");
     // (Another site's is asked for twice, lazy or not, once to be drawn and once for its script's `load`. Chromium asks once:
     // a fault known, docs/browser-tests.md.)
     assert_eq!(steps[..3], ["eager edge edge near", "far farcdn farcdn source", "other"], "asked for, and when");
