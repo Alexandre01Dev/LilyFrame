@@ -2000,10 +2000,7 @@ impl Compilation {
         }
         let measure = self.options.text_width.as_ref()?;
         let (face, size) = (self.face_of(c), c.font_size);
-        // The family the page names first, whether or not it is installed. Blink matches it case-sensitively (a page's
-        // `helvetica` is trusted); the computed value here is in lower case already, so in any case.
-        let first = c.font_family.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']).trim();
-        if first.starts_with('.') || INVALID_AVERAGE_WIDTH_FAMILIES.iter().any(|f| f.eq_ignore_ascii_case(first)) {
+        if self.untrusted_width(c) {
             return Some((measure(&face, size, "0")?, 0.0));
         }
         let x = measure(&face, size, "x")?;
@@ -2012,19 +2009,32 @@ impl Compilation {
         Some((x.max(x.round()), ascent.round()))
     }
 
+    /// Whether Blink does not trust the average character width of a text's font: by the family the page names first,
+    /// whether or not it is installed, as the page writes it (`helvetica` is trusted; a page that writes a list in both
+    /// cases has the first one: `family_names`).
+    fn untrusted_width(&self, c: &Computed) -> bool {
+        let list = self.family_names.get(&*c.font_family).map_or(&*c.font_family, String::as_str);
+        let first = list.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']).trim();
+        first.starts_with('.') || INVALID_AVERAGE_WIDTH_FAMILIES.contains(&first)
+    }
+
     /// A text field's character widths on Windows, as Edge 158 sizes one by its `size`: its `x`'s width (DirectWrite gives
     /// Skia no average width there, so Blink's average is the `x`), rounded when that rounds it up (`max(x, roundf(x))`,
     /// layout_text_control.cc), and the width of the box every glyph of the face fits in (head's xMax - xMin), rounded
     /// (simple_font_data.cc). The field is `ceil(A × (size - 1) + M)` wide: measured in Edge 158 on Windows 11, 9 families
     /// (Segoe UI, Arial, Times New Roman, Georgia, Verdana, Tahoma, Consolas, Courier New, Calibri) at 10 to 20 px, sizes
     /// 1, 10 and 30, all 162 exact. None on another platform, or when the face cannot be measured. In the screen's pixels,
-    /// `scale` a CSS pixel, as the page is zoomed (Edge 159 at 90, 110, 125, 150 and 200 %).
+    /// `scale` a CSS pixel, as the page is zoomed (Edge 159 at 90, 110, 125, 150 and 200 %). A family Blink does not trust,
+    /// installed or not, has the width of its font's `0` for both (`untrusted_width`; Edge 159: Helvetica, Times, Courier).
     fn windows_field_char_widths(&self, c: &Computed, scale: f64) -> Option<(f64, f64)> {
         if !self.is_on("windows") {
             return None;
         }
         let measure = self.options.text_width.as_ref()?;
         let (face, size) = (self.face_of(c), c.font_size * scale);
+        if self.untrusted_width(c) {
+            return measure(&face, size, "0").filter(|zero| *zero > 0.0).map(|zero| (zero, zero));
+        }
         let x = measure(&face, size, "x")?;
         let widest = crate::site::font_box_width(&face, size)?;
         (x > 0.0 && widest > 0.0).then(|| (x.max(x.round()), widest.round()))
@@ -4466,8 +4476,8 @@ pub(crate) fn text_indent_of(c: &Computed) -> Option<UiLength> {
 }
 
 /// The families whose average character width Blink does not trust (`kFontFamiliesWithInvalidCharWidth`,
-/// layout_text_control.cc): a field in one is `size` widths of its `0`, with no room for a wide character. Matched in
-/// any case against the first family a page lists (Blink: as written). All but the four `#` names measured in Brave on
+/// layout_text_control.cc): a field in one is `size` widths of its `0`, with no room for a wide character. Matched
+/// against the first family a page lists, as written. All but the four `#` names measured in Brave on
 /// macOS, where those 30 are installed (and 19 families not listed are trusted).
 const INVALID_AVERAGE_WIDTH_FAMILIES: [&str; 34] = [
     "American Typewriter", "Arial Hebrew", "Chalkboard", "Cochin", "Corsiva Hebrew", "Courier", "Euphemia UCAS", "Geneva",
