@@ -966,6 +966,9 @@ pub(crate) struct Workspace {
     /// their order), and where those of each of their items start and end.
     grid_rows: Vec<multicol::GridRows>,
     row_areas: Vec<multicol::RowArea>,
+    /// The areas of the absolute boxes that grids laid out inside columns contain, by their nodes, as their lines name them:
+    /// where each starts down and across the grid's border box, and where it ends (`Pass::absolute_in_broken`).
+    contained_areas: std::collections::HashMap<u32, [[f64; 2]; 2]>,
     /// The placed cells inside columns whose content is lower than their top for their alignment, in order, each with its
     /// record with that content at its top (`Pass::at_top`).
     top_cells: Vec<(u32, u32)>,
@@ -1093,6 +1096,7 @@ impl Workspace {
         self.pending_runs.clear();
         self.grid_rows.clear();
         self.row_areas.clear();
+        self.contained_areas.clear();
         self.top_cells.clear();
         self.column_lines.clear();
         self.column_shifts.clear();
@@ -1173,6 +1177,7 @@ impl Workspace {
         self.statics = Vec::new();
         self.static_xs = Vec::new();
         self.static_columns = Vec::new();
+        self.contained_areas = Default::default();
         self.bands = Vec::new();
         self.band_nodes = Vec::new();
         self.band_outers = Vec::new();
@@ -10151,6 +10156,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let cb = match grid {
                     Some(grid) if !fixed => {
                         let area = self.absolute_area(&grid, child_record.node);
+                        self.keep_contained_area(child_record.node, area, (cb.left, cb.top));
                         ContainingBlock {
                             width: area[0].1,
                             height: area[1].1,
