@@ -56,7 +56,7 @@
     pick(...points);
     const s = pickedState();
     const host = s && editingHost(s.sn);
-    if (host && focused !== host && !(focused && N.contains(host, focused)) && isFocusable(host)) focusElement(host);
+    if (host && focused !== host && !(focused && N.contains(host, focused)) && isFocusable(host)) focusElement(host, true);
   }
   function selectionPoint(node, offset) {
     const id = rangeNode(node);
@@ -744,29 +744,22 @@
     ev.initTextEvent('textInput', true, true, G, text);
     return ev;
   }
-  // The caret brought into view in the boxes that scroll around it.
+  // The caret brought into view in the boxes that scroll around it, once the user edited there (a script's execCommand scrolls
+  // nothing, in Chromium).
   function showCaret() {
-    const s = pickedState();
+    const s = commanded ? null : pickedState();
     if (!s) return;
     const [, , fn, fo] = pickedEnds(s);
-    let r = caretRect(fn, fo, picked.up);
-    if (!r) return;
-    let { top, bottom, left } = r;
-    for (let n = N.kind(fn) === 1 ? fn : N.parent(fn); n && N.kind(n) === 1; n = N.parent(n)) {
-      if (scrollsViewport(n)) break;
-      const l = layoutOf(n);
-      if (!l || !(l.flags & 1)) continue;
-      const { port } = drawnPort(l);
-      const down = bottom > port[3] ? bottom - port[3] : top < port[1] ? top - port[1] : 0;
-      const across = left + 1 > port[2] ? left + 1 - port[2] : left < port[0] ? left - port[0] : 0;
-      if (!down && !across) continue;
-      const el = wrap(n), [x, y] = [el.scrollLeft, el.scrollTop];
-      scrollTo(n, x + across, y + down);
-      const [dx, dy] = [el.scrollLeft - x, el.scrollTop - y];
-      [top, bottom, left] = [top - dy, bottom - dy, left - dx];
-    }
-    if (bottom > viewport[1]) scrollWindow(windowScroll.x, windowScroll.y + bottom - viewport[1], false);
-    else if (top < 0) scrollWindow(windowScroll.x, windowScroll.y + top, false);
+    const r = caretRect(fn, fo, picked.up);
+    const e = r && (N.kind(fn) === 1 ? fn : flatParent(fn));
+    if (e) bringIntoView(e, e, caretArea(r), 'nearest', 'nearest');
+  }
+  // (As wide as a pixel of the screen.)
+  const caretArea = ({ x, y, height }) => new DOMRect(x, y, 1 / (finite(G.devicePixelRatio) || 1), height);
+  // Where the caret is in an editing host that takes the focus: where it was, or its first place.
+  function caretInHost(host) {
+    const s = pickedState();
+    return caretRect(...(s && editingHost(s.sn) === host ? pickedEnds(s).slice(2) : firstPlace(host)));
   }
 
   const newElement = (host, local) => N.createElement(N.owner(host), HTML_NS, local);

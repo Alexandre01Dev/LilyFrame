@@ -188,6 +188,7 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
         Ret::Str(bytes_of(p, n))
     }),
     ("version", Place::Dom, |w, _| Ret::Num(unsafe { dom::lfdom_version(w.dom) })),
+    ("moved", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_moved(w.dom, a.u32(0)) })),
     ("userAgent", Place::Dom, |w, _| {
         let mut n = 0usize;
         let p = unsafe { dom::lfdom_user_agent(w.dom, &mut n) };

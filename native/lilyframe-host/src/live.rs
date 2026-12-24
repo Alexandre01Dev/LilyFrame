@@ -1570,6 +1570,7 @@ impl Reopen {
             return;
         }
         view.recompile_wanted = false;
+        view.read_again = true;
         let area = view.app_window.as_ref().and_then(|a| a.titlebar_area());
         let compiled = LiveSite::open(&self.folder, &self.page, view.bounds.w as f64, view.bounds.h as f64).and_then(|mut site| {
             site.set_titlebar_area(area);
@@ -4525,6 +4526,195 @@ mod tests {
         assert_eq!((view.ancestors.as_slice(), view.referrer.as_str()), (&["https://around.test".to_owned()][..], "https://around.test/"));
         assert_eq!((view.frame_place, view.top_view), (Some(place), Some((seen, false))));
         assert_eq!(view.retired_frames.len(), 1);
+    }
+
+    /// A page of `body`, laid out in a window of 400 by 300; its elements by node, and the node of the element of each id.
+    fn laid_out(body: &str) -> (LiveSite, crate::view::View, HashMap<usize, i32>) {
+        let html = format!("<!doctype html><style>body {{ margin: 0 }} .box {{ width: 100px; height: 40px; overflow: auto }}</style><body>{body}");
+        let url = "https://page.test/a".into();
+        let mut live = LiveSite::from_html(desktop_options(400.0, 300.0), String::new(), String::new(), url, &html, None, 400.0, 300.0);
+        let opened = crate::open_bundle(live.compile().unwrap(), None).unwrap();
+        let elements = opened.dom.unwrap().map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        let mut view = opened.view;
+        view.bounds = crate::draw::Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 };
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        (live, view, elements)
+    }
+
+    fn named(view: &crate::view::View, id: &str) -> usize {
+        view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"))
+    }
+
+    /// A page compiled again keeps its screen's pixel ratio, its zoom's too: at 1 until its next frame, its scripts were told
+    /// of another screen before it and loaded that one's pictures.
+    #[test]
+    fn a_page_compiled_again_keeps_its_pixel_ratio() {
+        let (mut live, mut view, elements) = laid_out("<p>a");
+        view.pixel_ratio = 2.5;
+        recompile_into(&mut live, &mut view, &elements).unwrap();
+        assert_eq!(view.device_pixel_ratio(), 2.5);
+    }
+
+    /// Its boxes stay scrolled where they were, as soon as a script has it laid out again, with no scroll event; one a script
+    /// scrolls meanwhile is not taken back by the frame that follows.
+    #[test]
+    fn a_page_compiled_again_keeps_its_boxes_scrolled() {
+        let tall = "<div style='width: 900px; height: 900px'></div>";
+        let body = format!("<div class=box id=a>{tall}</div><div class=box id=b>{tall}</div><div class=box id=c>{tall}</div>");
+        let (mut live, mut view, mut elements) = laid_out(&body);
+        let at = |view: &crate::view::View, id: &str| view.doc.scroll_state(named(view, id)).map(|s| (s.x, s.y)).unwrap();
+        let (a, b) = (named(&view, "a"), named(&view, "b"));
+        view.doc.scroll(a, 30.0, 50.0);
+        view.doc.scroll(b, 0.0, 70.0);
+        view.doc.take_scrolled();
+        // Twice, the second time before it is laid out.
+        for _ in 0..2 {
+            let dom = recompile_into(&mut live, &mut view, &elements).unwrap().unwrap();
+            elements = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        }
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!((at(&view, "a"), at(&view, "b"), at(&view, "c")), ((30.0, 50.0), (0.0, 70.0), (0.0, 0.0)));
+        assert_eq!(view.doc.take_scrolled(), Vec::<usize>::new());
+        let b = named(&view, "b");
+        view.doc.scroll(b, 0.0, 10.0);
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!((at(&view, "a"), at(&view, "b")), ((30.0, 50.0), (0.0, 10.0)));
+        // Laid out for a script that scrolls one, then compiled again, all before a frame: each is where it was last.
+        for to in [20.0, 35.0, 5.0] {
+            let dom = recompile_into(&mut live, &mut view, &elements).unwrap().unwrap();
+            elements = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
+            view.lay_out_as_shown(400.0, 300.0).unwrap();
+            let b = named(&view, "b");
+            view.doc.scroll(b, 0.0, to);
+        }
+        recompile_into(&mut live, &mut view, &elements).unwrap();
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!((at(&view, "a"), at(&view, "b"), at(&view, "c")), ((30.0, 50.0), (0.0, 5.0), (0.0, 0.0)));
+    }
+
+    /// A page of forty thousand boxes, each scrolled, compiled again: how long until its first frame. (Run by hand, in
+    /// release: `--release -- --ignored forty_thousand --nocapture`.)
+    #[test]
+    #[ignore = "a time"]
+    fn a_page_of_forty_thousand_boxes_scrolled_is_compiled_again() {
+        let count = 40_000;
+        let (mut live, mut view, elements) = laid_out(&"<div class=box><div style='height: 90px'></div></div>".repeat(count));
+        // (Not the page itself, which scrolls with its window.)
+        let boxes: Vec<usize> = (1..view.page.nodes.len()).filter(|&n| view.page.nodes[n].style.scroll_container()).collect();
+        let since = |from: std::time::Instant| from.elapsed().as_secs_f64() * 1000.0;
+        let from = std::time::Instant::now();
+        let scrolled = boxes.iter().filter(|&&n| view.doc.scroll(n, 0.0, 1.0 + (n % 40) as f64).is_some_and(|s| s.y != 0.0)).count();
+        eprintln!("{scrolled} boxes scrolled one after the other: {:.0} ms", since(from));
+        assert_eq!(scrolled, count);
+        view.doc.take_scrolled();
+        let where_they_are = |view: &crate::view::View| {
+            let mut all: Vec<_> = view.doc.scroll_offsets().collect();
+            all.sort_by_key(|o| o.0);
+            all
+        };
+        let before = where_they_are(&view);
+        for _ in 0..3 {
+            let mut times = Vec::new();
+            let from = std::time::Instant::now();
+            recompile_into(&mut live, &mut view, &elements).unwrap();
+            times.push(since(from));
+            // (A script reads a box, twice.)
+            for _ in 0..2 {
+                let from = std::time::Instant::now();
+                view.lay_out_as_shown(400.0, 300.0).unwrap();
+                times.push(since(from));
+            }
+            let (from, bounds) = (std::time::Instant::now(), view.bounds);
+            view.frame(&mut crate::test_host::Glyphless, &mut crate::draw::DrawList::new(), bounds, 1.0).unwrap();
+            times.push(since(from));
+            eprintln!("compiled again, laid out, laid out, drawn: {times:.0?} ms, {:.0} in all", times.iter().sum::<f64>());
+            assert_eq!(where_they_are(&view), before);
+        }
+        assert_eq!(view.doc.take_scrolled(), Vec::<usize>::new());
+    }
+
+    /// What the user is in the middle of goes on on its elements: the text typed, its caret and what it undoes, a selection
+    /// being dragged, a press, the wheel's turn and the pinch of the window.
+    #[test]
+    fn a_page_compiled_again_keeps_what_the_user_is_in_the_middle_of() {
+        let (mut live, mut view, elements) =
+            laid_out("<input id=typed value=a><input id=left value=b><p id=text>one <b>two</b> three</p><button id=press>c</button><div style='height: 900px'>");
+        // (What the window can scroll is known once it is drawn.)
+        let bounds = view.bounds;
+        view.frame(&mut crate::test_host::Glyphless, &mut crate::draw::DrawList::new(), bounds, 1.0).unwrap();
+        let typed = named(&view, "typed");
+        let field = view.fields.get_mut(&typed).unwrap();
+        field.type_text("bc");
+        (field.caret, field.anchor) = (1, 1);
+        view.field_scroll.insert(typed, 3.0);
+        let texts = |view: &crate::view::View| {
+            let p = named(view, "text");
+            let of: Vec<usize> = view.page.nodes[p].children.iter().copied().filter(|&c| view.page.nodes[c].text.is_some()).collect();
+            (of[0], of[of.len() - 1])
+        };
+        let ends = |view: &crate::view::View| {
+            let place = |leaf: usize, offset: usize| Some(crate::selection::Place { leaf, offset });
+            let (first, last) = texts(view);
+            (place(first, 1), place(last, 3))
+        };
+        (view.selection.anchor, view.selection.focus) = ends(&view);
+        (view.selecting, view.held, view.presses) = (true, true, 1);
+        (view.pressed, view.states_active) = (Some(named(&view, "press")), Some(named(&view, "press")));
+        view.scroll_by(100.0, false);
+        view.pinch(2.0, 10.0, 10.0, crate::input::pinch_phase::BEGAN);
+        let pinched = view.pinch_scale();
+        recompile_into(&mut live, &mut view, &elements).unwrap();
+        let typed = named(&view, "typed");
+        let field = view.fields.get_mut(&typed).unwrap();
+        assert_eq!((field.value_string().as_str(), field.caret), ("abc", 1));
+        assert!(field.undo() && field.value_string() == "a", "what it undoes");
+        assert_eq!(view.field_scroll.get(&typed), Some(&3.0));
+        assert_eq!(view.fields[&named(&view, "left")].value_string(), "b");
+        assert_eq!((view.selection.anchor, view.selection.focus), ends(&view));
+        assert!(view.selecting && view.held && view.presses == 1);
+        let press = Some(named(&view, "press"));
+        assert_eq!((view.pressed, view.states_active), (press, press));
+        assert!(view.motion.running && view.motion.target() == 100.0, "the window's scroll goes on");
+        assert_eq!(view.pinch_scale(), pinched);
+    }
+
+    /// The animations of its svgs go on from where they were, as its own do: they began again at each compilation.
+    #[test]
+    fn a_page_compiled_again_keeps_its_svgs_clock() {
+        let (mut live, mut view, elements) = laid_out("<svg><rect width=9 height=9><animate attributeName=x to=9 dur=1s /></rect></svg>");
+        view.motion_virtual_clock = true;
+        let drawn = |view: &mut crate::view::View| {
+            let bounds = view.bounds;
+            view.frame(&mut crate::test_host::Glyphless, &mut crate::draw::DrawList::new(), bounds, 1.0).unwrap();
+            crate::test_host::SVG_TIME.get()
+        };
+        let first: Vec<f64> = (0..3).map(|_| drawn(&mut view)).collect();
+        assert_eq!(first[0], 0.0);
+        recompile_into(&mut live, &mut view, &elements).unwrap();
+        let step = first[2] - first[1];
+        assert!(step > 0.0 && (drawn(&mut view) - (first[2] + step)).abs() < 1e-6, "{first:?}, a step of {step}");
+    }
+
+    /// Without scripts, a page read again from its file has nothing of what the user did of its controls: the view gives it.
+    #[test]
+    fn a_page_read_again_keeps_its_controls_as_the_user_left_them() {
+        let (mut live, mut view, elements) = laid_out(
+            "<input id=box type=checkbox><input id=one type=radio name=r checked><input id=two type=radio name=r><input id=day type=date>",
+        );
+        view.read_again = true;
+        for id in ["box", "two"] {
+            let n = named(&view, id);
+            view.activate(n);
+        }
+        let day = named(&view, "day");
+        view.page.nodes[day].date_input.as_mut().unwrap().fields[0].value = Some(7);
+        view.dates_touched.push(day);
+        recompile_into(&mut live, &mut view, &elements).unwrap();
+        let checked = ["box", "one", "two"].map(|id| view.page.nodes[named(&view, id)].checked);
+        assert_eq!(checked, [true, false, true]);
+        let day = named(&view, "day");
+        assert_eq!(view.page.nodes[day].date_input.as_ref().unwrap().fields[0].value, Some(7));
+        assert_eq!(view.dates_touched, [day]);
     }
 
     #[test]

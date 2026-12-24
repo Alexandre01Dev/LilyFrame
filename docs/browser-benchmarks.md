@@ -169,7 +169,19 @@ sight and was never seen, so its page was never told to rest; thirty seconds aft
 window's process aside, and with a load of 110 to 146 on eight cores it had no processor time at all: three of the
 page's four surfaces, 15.2 MB each, were on their way to it and none came back. App Nap's own log agrees with every run
 from 02:18 to 03:00: the windows it took and did not let go are those of the runs that jumped. Such a window now counts
-as covered after 20 seconds. The same runs before and after that change: not measured yet.
+as covered after 20 seconds.
+
+The same page before and after that change, ten pairs in turn (`FROGLIGHT_OCCLUDED=0` in the same build for "before"; six
+blocks of 700 nodes, five seconds of rest after each; the page's process, dirty + swapped; `kit-opt-y`, with bench switches
+in the kit). App Nap put the window aside once in each of the twenty runs. The load was high, 26 to 137 on eight cores: it
+is what made the jump, and no time is quoted.
+
+| | Runs that jumped | The page at its most | The page at the end |
+|---|---|---|---|
+| before | 7 of 10 | **86.8 to 95.3 MB** (43.5 to 61.7 in the three others) | 42.7, 47.5 and 61.7 MB in those three |
+| after | **0 of 10** | 41.4 to 47.6 MB | **25.0 to 29.8 MB** |
+
+(A run that jumps stops there: it has no end to compare.) A comparison with a build of before has to set `FROGLIGHT_OCCLUDED=0`.
 
 A covered window keeps the last picture of its page, for the moment it is seen again: without it there was the page's
 colour alone until the next frame, 2 to 45 ms on a page of one line and 15 to 140 ms on Wikipedia's "Web browser" (ten
@@ -672,8 +684,9 @@ The price of the second is a file asked again by an iframe of another site than 
 visited once each on the same day: YouTube's home, a film's page there, lemonde.fr and 20minutes.fr made 35, 308, 492 and
 288 requests to the HTTP cache (repeats included), and no file was kept for two sites. A limit of that count: the consent
 these sites ask for was not given, and most of their iframes come after it. Nor does it see a file asked for twice by one
-page: a test of 2026-12-24 (a page on one server of this Mac, its pictures on another) finds that an `<img>` of another
-origin is, once to draw it and once to tell the page's scripts its size, where Chromium asks once. Not mended yet.
+page: a test of 2026-12-24 (a page on one server of this Mac, its pictures on another) found that an `<img>` of another
+origin was, once to draw it and once to tell the page's scripts its size, where Chromium asks once. Mended the same day
+(`692c6943`): asked for once ("One request for an image of another site" in browser-tests.md).
 
 ## Pictures and fonts that come after the page
 

@@ -713,13 +713,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // to a fixed box), and by the window's; none without a box.
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
             view.ensure_viewport_layout();
-            let dy = view.shift(Some(node)) as f64;
+            let (left, dy) = (view.across(node) as f64, view.shift(Some(node)) as f64);
             let mut out = None;
             view.read_places(&[Some(node)], |b| {
                 out = b.map(|b| {
                     let mut text = String::with_capacity(48);
                     text.push('[');
-                    push_numbers(&mut text, [b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
+                    push_numbers(&mut text, [b.drawn_x - left, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
                     text.push(']');
                     text
                 });
@@ -770,16 +770,16 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 let mut edges = b.split(',').map(|e| e.trim().parse::<f64>().ok().filter(|e| e.is_finite()));
                 Some([edges.next()??, edges.next()??, edges.next()??, edges.next()??])
             });
-            let out_of = |[left, top, right, bottom]: [f64; 4], b: &crate::core::LayoutBox, dy: f64| {
-                let y = b.drawn_y + dy;
-                b.drawn_x > right || b.drawn_x + b.drawn_width < left || y > bottom || y + b.drawn_height < top
+            let out_of = |[left, top, right, bottom]: [f64; 4], b: &crate::core::LayoutBox, (dx, dy): (f64, f64)| {
+                let (x, y) = (b.drawn_x - dx, b.drawn_y + dy);
+                x > right || x + b.drawn_width < left || y > bottom || y + b.drawn_height < top
             };
             let node_of = |id: &str| id.trim().parse::<i32>().ok().and_then(|id| data.element_node.get(&id).copied());
             let asked = |ids: &str| if ids.is_empty() { Vec::new() } else { ids.split(',').map(node_of).collect::<Vec<_>>() };
             let mut nodes = asked(whole);
             let first_around = nodes.len();
             nodes.extend(asked(around));
-            let shifts: Vec<f64> = nodes.iter().map(|&n| if n.is_some() { view.shift(n) as f64 } else { 0.0 }).collect();
+            let shifts: Vec<(f64, f64)> = nodes.iter().map(|&n| n.map_or((0.0, 0.0), |node| (view.across(node) as f64, view.shift(n) as f64))).collect();
             let mut out = String::with_capacity(1024 + if band.is_some() { nodes.len() * 4 } else { first_around * 64 + (nodes.len() - first_around) * 4 });
             out.push('[');
             let mut at = 0;
@@ -790,18 +790,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 match b {
                     None => out.push_str("null"),
                     Some(b) => {
-                        let (bits, dy) = (box_bits(b.flags), shifts[at]);
+                        let (bits, (left, dy)) = (box_bits(b.flags), shifts[at]);
                         if at >= first_around && bits & 3 == 0 {
                             out.push('0');
-                        } else if at < first_around && band.is_some_and(|band| out_of(band, b, dy)) {
+                        } else if at < first_around && band.is_some_and(|band| out_of(band, b, shifts[at])) {
                             out.push('1');
                         } else {
                             out.push('[');
-                            push_numbers(&mut out, [b.x, b.y + dy, b.width, b.height, bits as f64]);
+                            push_numbers(&mut out, [b.x - left, b.y + dy, b.width, b.height, bits as f64]);
                             out.push(',');
                             push_numbers(&mut out, b.border);
                             out.push(',');
-                            push_numbers(&mut out, [b.client_width, b.client_height, b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
+                            push_numbers(&mut out, [b.client_width, b.client_height, b.drawn_x - left, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
                             out.push(']');
                         }
                     }
@@ -825,7 +825,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 eprintln!("trace: layout of node {node} answered in {:.1} ms ({} nodes)", asked.elapsed().as_secs_f64() * 1000.0, view.page.nodes.len());
             }
             let Some((b, parent)) = read else { return Some("[]".into()) };
-            let dy = view.shift(Some(node)) as f64;
+            let (left, dy) = (view.across(node) as f64, view.shift(Some(node)) as f64);
             // The root as an offset parent: the window's box around the page has no element; its html element (which the DOM
             // reads as body) stands for it.
             let parent = parent
@@ -839,13 +839,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // (Its bar's room on its left, `clientLeft` and its scrollport say.)
             let bar_left = b.client_width + b.border[0] + b.border[2] < b.width && view.page.nodes[node].style.bar_on_left();
             let bits = box_bits(b.flags) as u32 | if bar_left { 8 } else { 0 };
-            let values = [b.x, b.y + dy, b.width, b.height, bits as f64]
+            let values = [b.x - left, b.y + dy, b.width, b.height, bits as f64]
                 .into_iter()
                 .chain(b.margin)
                 .chain(b.border)
                 .chain(b.padding)
                 .chain([b.client_width, b.client_height, b.scroll_width, b.scroll_height, b.scroll_x, b.scroll_y, parent as f64, b.offset_x, b.offset_y])
-                .chain([b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
+                .chain([b.drawn_x - left, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
             let mut out = String::with_capacity(192);
             out.push('[');
             push_numbers(&mut out, values);
@@ -1083,6 +1083,20 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 .collect();
             Some(format!("[{}]", coming.join(",")))
         }
+        "field.caret" => {
+            // Where the caret of a text field is drawn in the viewport: [x, y, height]; none for what is no field shown.
+            let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
+            view.measure_current_lines();
+            let (x, top, bottom) = view.caret_place(node)?;
+            Some(format!("[{},{},{}]", x - view.bounds.x - view.across(node), top - view.bounds.y, bottom - top))
+        }
+        "field.show" => {
+            // The user typed in the field that has the focus ('typed'), or a key moved its caret ('moved'): the caret is
+            // brought in view once the page is laid out with it.
+            view.seen = Some(if arg.trim() == "typed" { crate::in_view::Seen::Typed } else { crate::in_view::Seen::Moved });
+            view.wake_now();
+            None
+        }
         "textrects" => {
             // A text range's boxes, one for each line it is on (`Range.getClientRects`): the element's id, and the range's
             // start and end in the element's text (the characters of its text leaves in order). [x, y, width, height]
@@ -1092,7 +1106,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let (start, end) = (parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<usize>().ok()?);
             let node = *data.element_node.get(&element)?;
             view.measure_current_lines();
-            let (ox, oy) = (view.bounds.x, view.bounds.y);
+            let (ox, oy) = (view.bounds.x + view.across(node), view.bounds.y);
             let mut rects: Vec<String> = Vec::new();
             let mut at = 0usize;
             for leaf in text_leaves(&view.page, node) {
@@ -1301,11 +1315,17 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // The bytes `image.put` keeps for an address, in base64, for a canvas to draw them (its decoded pixels are the
         // bridge's); nothing once they are gone (the bridge fetches them again). Those of an img's answer (`fetch.answers`)
         // by its address, resolved, and on the next line `cors` or `no-cors`: what CORS let this page read, or what it did
-        // not, which taints the canvas.
+        // not, which taints the canvas; or the file the main process named, when the page was built with that one.
         "image.bytes" => {
             let bytes = match arg.split_once('\n') {
                 Some((address, mode)) if page || CALLER.with(|c| c.get()) == REALM_FRAME => {
-                    crate::images::web_image_bytes(&crate::images::answered_image_key(address, mode == "cors", &view.origin))
+                    let kept = crate::images::web_image_bytes(&crate::images::answered_image_key(address, mode == "cors", &view.origin));
+                    if kept.is_none() && page {
+                        let file = crate::electron::file_kept(&picture_asked(arg).1)?;
+                        let bytes = lilyframe_compiler::held::read(&lilyframe_compiler::site::os_path(&file)).ok()?;
+                        return Some(crate::files::base64_encode(&bytes));
+                    }
+                    kept
                 }
                 None if page => crate::images::put_image_bytes(arg.trim()),
                 _ => None,
@@ -1313,17 +1333,34 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             bytes.map(|bytes| crate::files::base64_encode(&bytes))
         }
         // Whether an image of the web is still to come ("1"), asked now if it was not (`electron::picture_file`): its img
-        // waits for it, not its page.
+        // waits for it, not its page. One that says how it is asked for (`picture_asked`) may be another origin's: nothing
+        // when the main process does not fetch it, its page's bridge then asking by itself. It is the request the page was
+        // built with: asked for by the bridge too, each picture of another origin was downloaded twice, once to be drawn
+        // and once for its `load`.
         "image.coming" => {
             if !page {
                 return None;
             }
-            let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
-            let coming = crate::electron::picture_file(&address) == lilyframe_compiler::site::PictureAnswer::Coming;
+            let (address, name) = picture_asked(arg);
+            let answer = if !arg.contains('\n') {
+                crate::electron::picture_file(&name)
+            } else if crate::electron::answers(&address) {
+                crate::electron::picture_ahead(&name)
+            } else {
+                return None;
+            };
+            let coming = answer == lilyframe_compiler::site::PictureAnswer::Coming;
             if coming {
-                data.images_wait.insert(arg.to_owned(), address);
+                data.images_wait.insert(arg.to_owned(), name);
             }
             Some(if coming { "1".into() } else { "0".into() })
+        }
+        // An image of the web that no img of the page has any more, whose server says not to store it: the next one asks again.
+        "image.forget" => {
+            if page {
+                crate::electron::forget_file(&picture_asked(arg).1);
+            }
+            None
         }
         // Whether the page's lazy images wait to be near the window ("1"): told by `__lily_images_near` once they are.
         "images.wait" => (page && view.page.live().is_some_and(|l| l.lazy_images_wait())).then(|| "1".into()),
@@ -1338,15 +1375,28 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // An image file's size as it shows (`images::file_image_size`: "[w,h]", turned by its EXIF orientation;
         // "[w,h,1]" for an SVG; "0" for no file or no image): its img's naturalWidth and naturalHeight, the file found
         // as `resource.exists` finds it. Nothing for an address the main process answers with bytes (the bridge then
-        // fetches it, and reads its size itself).
+        // fetches it, and reads its size itself). One of the web has two numbers more, "[w,h,svg,readable,passing]": 1 when
+        // the page's scripts may read it, 1 when its server says not to store it (`electron::picture_told`).
         "image.size" => {
             if !page {
                 return None;
             }
-            let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
+            let (address, name) = picture_asked(arg);
             let file = if !address.starts_with("file:") && crate::electron::answers(&address) {
-                let file = lilyframe_compiler::site::scheme_file(&address)?;
-                Some(std::path::PathBuf::from(&*lilyframe_compiler::site::os_path(&file)))
+                let web = crate::electron::web_address(&address);
+                let Some(file) = lilyframe_compiler::site::scheme_file(&name) else { return web.then(|| "0".into()) };
+                let path = std::path::PathBuf::from(&*lilyframe_compiler::site::os_path(&file));
+                if web {
+                    let Some(size) = crate::images::file_image_size(&path) else { return Some("0".into()) };
+                    let told = crate::electron::picture_told(&name);
+                    let size = size.trim_end_matches(']');
+                    let svg = if size.matches(',').count() < 2 { ",0" } else { "" };
+                    return Some(format!("{size}{svg},{},{}]", u8::from(told.readable), u8::from(told.passing)));
+                }
+                Some(path)
+            } else if arg.contains('\n') {
+                // (How it is asked for says nothing of a file of the site: asked again by its path.)
+                return None;
             } else {
                 let root = data.site_root.as_deref()?;
                 crate::files::within_site_granted(root, arg, &granted_fs)
@@ -1506,8 +1556,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 // the network again and its bytes carried back in base64 (a second a texture on webglsamples' aquarium).
                 if request.get("picture").and_then(Json::boolean) == Some(true)
                     && (!crate::electron::web_address(url) || crate::frames::origin_of(url) == asking_origin(view))
-                    && let Some(file) = lilyframe_compiler::site::scheme_file(url)
-                    && kept_at_its_origin(url, &file)
+                    && let name = picture_asked(&format!("{url}\n{}", picture_mode(&request))).1
+                    && let Some(file) = lilyframe_compiler::site::scheme_file(&name)
+                    && (!crate::electron::web_address(url) || crate::electron::picture_told(&name).readable)
                 {
                     let path = lilyframe_compiler::site::os_path(&file);
                     if lilyframe_compiler::held::is_file(&path) {
@@ -1781,6 +1832,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 .filter(|l| wy >= l.top && wy < l.bottom)
                 .min_by(|a, b| {
                     let d = |l: &crate::selection::Line| {
+                        let wx = wx + view.across(l.leaf);
                         let gap = if wx < l.left() { l.left() - wx } else if wx > l.end { wx - l.end } else { 0.0 };
                         (!within(l.leaf) as u8, gap)
                     };
@@ -1795,7 +1847,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 .take_while(|&l| l != line.leaf)
                 .map(|l| view.page.nodes.get(l).and_then(|x| x.text.as_deref()).map_or(0, |t| t.chars().count()))
                 .sum();
-            let offset = before + line.start + crate::selection::TextSelection::index_at(&line, wx);
+            let offset = before + line.start + crate::selection::TextSelection::index_at(&line, wx + view.across(line.leaf));
             Some(format!("[{element},{offset}]"))
         }
         "scroll" => {
@@ -1803,7 +1855,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // got, which the bridge keeps (the next frame does not report it again).
             let a = json::parse(arg)?;
             let v = a.array();
-            let (x, y) = (v.get(1)?.num()?, v.get(2)?.num()?);
+            let (x, y) = (view.on_screen(v.get(1)?.num()?), view.on_screen(v.get(2)?.num()?));
             // Before the page is first laid out (an iframe's scripts start with its view): where it asked, kept and
             // scrolled at the first frame, then reported; no answer meanwhile (the bridge keeps what it asked).
             let laid_out = view.frames > 0;
@@ -1879,6 +1931,30 @@ fn is_opaque(answer: &str) -> bool {
 
 fn is_image(request: &Json) -> bool {
     request.get("destination").and_then(Json::str) == Some("image")
+}
+
+/// How the picture `request` is of was asked for, as `picture_asked` reads it.
+fn picture_mode(request: &Json) -> &'static str {
+    let says = |member: &str, value: &str| request.get(member).and_then(Json::str) == Some(value);
+    match (says("mode", "cors"), says("credentials", "include")) {
+        (false, _) => "no-cors",
+        (true, false) => "cors",
+        (true, true) => "cors+",
+    }
+}
+
+/// The picture an img of the page names to the host: its address, resolved, and the name the main process's answer is kept
+/// under. A second line says how it is asked for: `cors`, `cors+` with the user's cookies, `no-cors` as without one.
+fn picture_asked(arg: &str) -> (String, String) {
+    let (address, mode) = arg.split_once('\n').unwrap_or((arg, ""));
+    let address = crate::electron::network_address(address).unwrap_or_else(|| address.to_owned());
+    let mark = match mode {
+        "cors" => lilyframe_compiler::site::IMAGE_CORS,
+        "cors+" => lilyframe_compiler::site::IMAGE_COOKIES,
+        _ => lilyframe_compiler::site::IMAGE,
+    };
+    let name = format!("{mark}{address}");
+    (address, name)
 }
 
 /// Keeps the image an opaque answer brought (`body`, or its text's own `body64`) for the page of `origin` to draw, by the
@@ -2623,7 +2699,8 @@ impl Scripts {
             let come = crate::electron::picture_come(address);
             if come {
                 came.push_str(asked);
-                came.push('\n');
+                // (No address has a tab: each is what `image.coming` was asked, its mode on a line of its own.)
+                came.push('\t');
             }
             !come
         });

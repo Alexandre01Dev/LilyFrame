@@ -647,6 +647,36 @@ pub fn script_ahead(root: &str, directory: &str, href: &str, mark: &str) {
     }
 }
 
+/// Before the address of a picture, what the authority is asked for: a picture whatever its address ends with, as an img and
+/// a style's `url()` ask (no CORS, with the user's cookies); or as an img with a `crossorigin` attribute asks, under CORS,
+/// its cookies only for `use-credentials`. The three are never the same answer: what CORS let a page read is not what it was
+/// only let show.
+pub const IMAGE: &str = "image\n";
+pub const IMAGE_CORS: &str = "image cors\n";
+pub const IMAGE_COOKIES: &str = "image cors+\n";
+
+/// How a picture's source is asked for (`IMAGE` for one that does not say), and the source.
+pub fn image_asked(source: &str) -> (&'static str, &str) {
+    let marked = [IMAGE, IMAGE_CORS, IMAGE_COOKIES].into_iter().find_map(|mark| Some((mark, source.strip_prefix(mark)?)));
+    marked.unwrap_or((IMAGE, source))
+}
+
+/// An img's source, and the mark its `crossorigin` attribute asks it with; as it is for one without, and for the bytes
+/// an address holds itself.
+pub(crate) fn image_with_cors(source: String, crossorigin: Option<&str>) -> String {
+    let local = |s: &str| ["data:", "blob:"].iter().any(|l| s.trim_start().get(..5).is_some_and(|s| s.eq_ignore_ascii_case(l)));
+    match crossorigin {
+        Some(c) if !source.trim().is_empty() && !local(&source) => format!("{}{source}", if c.eq_ignore_ascii_case("use-credentials") { IMAGE_COOKIES } else { IMAGE_CORS }),
+        _ => source,
+    }
+}
+
+/// `resolve_ahead` for a picture, asked for as it will be taken.
+pub(crate) fn image_ahead(root: &str, directory: &str, source: &str) {
+    let (mark, source) = image_asked(source);
+    script_ahead(root, directory, source, mark);
+}
+
 /// What the authority on addresses says of a picture's address now (`set_scheme_pictures`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PictureAnswer {
@@ -709,14 +739,16 @@ pub fn picture_coming() -> bool {
     LAST_COMING.with(std::cell::Cell::get)
 }
 
-/// The file a picture's address is (`scheme_file`), not waited for while a page is built (`LatePictures`).
-fn scheme_picture(address: &str) -> Option<String> {
-    let late = COMING.with(|c| c.borrow().is_some());
-    let Some(pictures) = SCHEME_PICTURES.get().filter(|_| late) else { return scheme_file(address) };
+/// The file a picture's address is (`scheme_file`), asked for with `mark`, not waited for while a page is built
+/// (`LatePictures`).
+fn scheme_picture(mark: &str, address: &str) -> Option<String> {
     let address = address.trim();
     if !has_scheme(address) {
         return None;
     }
+    let address = &format!("{mark}{address}");
+    let late = COMING.with(|c| c.borrow().is_some());
+    let Some(pictures) = SCHEME_PICTURES.get().filter(|_| late) else { return scheme_file(address) };
     match pictures(address) {
         PictureAnswer::Known(file) => file.map(|f| answered(&f)),
         PictureAnswer::Coming => {
@@ -901,7 +933,7 @@ pub fn show_late_texts() -> bool {
 pub fn scheme_file(address: &str) -> Option<String> {
     let files = SCHEME_FILES.get()?;
     let address = address.trim();
-    if !has_scheme(address) {
+    if !has_scheme(image_asked(address).1) {
         return None;
     }
     Some(answered(&files(address)?))
@@ -1180,6 +1212,7 @@ fn data_font(root: &str, address: &str) -> Option<String> {
 /// (offline, or to come: `picture_coming`).
 pub fn image_address(root: &str, directory: &str, src: &str) -> Option<String> {
     LAST_COMING.with(|l| l.set(false));
+    let (mark, src) = image_asked(src);
     let mut address = src.trim().to_string();
     if is_data_url(&address) {
         return Some(address);
@@ -1193,10 +1226,10 @@ pub fn image_address(root: &str, directory: &str, src: &str) -> Option<String> {
     }
     let lower = address.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        return scheme_picture(&address);
+        return scheme_picture(mark, &address);
     }
     match resolve_to(root, directory, &address)? {
-        Resolved::Address(address) => scheme_picture(&address),
+        Resolved::Address(address) => scheme_picture(mark, &address),
         Resolved::File(file) => Some(file),
     }
 }
@@ -2978,6 +3011,7 @@ mod tests {
     /// The authority the tests install (one a process: `set_scheme_files` keeps the first): `app-y://h/…` is
     /// /srv/…, and `app-z://site/…` the address itself in /spooled/, its query kept.
     fn test_authority(address: &str) -> Option<String> {
+        let address = image_asked(address).1;
         if let Some(rest) = address.strip_prefix("app-z://site/") {
             return Some(format!("/spooled/{rest}"));
         }
