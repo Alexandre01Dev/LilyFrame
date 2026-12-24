@@ -836,3 +836,27 @@ fn balanced_columns_of_a_height_hold_no_more_than_their_container() {
         ],
     );
 }
+
+/// A grid laid out at a width, then at another, then at the first again, which its cached layout answers: the area of the absolute
+/// box it contains is that layout's, not the last one's.
+#[test]
+fn the_area_of_an_absolute_box_is_of_the_layout_the_columns_take() {
+    let html = "<!doctype html><style>body{margin:0} section{columns:3;column-gap:0;column-fill:auto;width:60vw;height:20vh} \
+        .g{display:grid;position:relative;grid-template-columns:50% 50%;grid-template-rows:60px 60px 60px} b{height:60px} \
+        #a{position:absolute;grid-area:2/2/4/3;inset:0;height:auto}</style>\
+        <section><div class=g><b></b><b></b><b></b><b></b><b></b><b></b><div id=a></div></div></section>";
+    let dir = std::env::temp_dir().join(format!("lf-area-of-a-layout-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), html).unwrap();
+    let open = || -> View { lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 600.0, 500.0, None).unwrap().view };
+    let area = |view: &mut View, (width, height): (f64, f64)| {
+        view.resize_viewport(width, height);
+        view.reflow();
+        view.box_shown(view.page.nodes.iter().position(|node| node.name.as_deref() == Some("a")).unwrap()).unwrap()
+    };
+    let mut view = open();
+    for size in [(600.0, 500.0), (900.0, 500.0), (600.0, 450.0), (900.0, 450.0), (600.0, 400.0)] {
+        assert_eq!(area(&mut view, size), area(&mut open(), size), "{size:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

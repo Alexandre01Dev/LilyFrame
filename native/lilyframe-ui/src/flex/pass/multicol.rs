@@ -372,6 +372,16 @@ pub(crate) struct GridRows {
     pub empty: u32,
 }
 
+/// The area an absolute box takes in the grid laid out inside columns that contains it, as its lines name it: the grid's record's
+/// children (its layout identity), the box's node, and where the area starts across the grid's border box and its width, then
+/// where it starts and ends down it (`Pass::absolute_in_broken`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ContainedArea {
+    pub children: u32,
+    pub node: u32,
+    pub area: [[f64; 2]; 2],
+}
+
 /// Where the rows of a grid item start and end (NaN for a child in none), and whether what breaks make it taller by makes
 /// them higher: not rows whose heights are lengths, nor those of an item that spans several (Chromium 152, probed).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3341,7 +3351,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (style.inset, style.grid)
         };
         // (The area its lines name in the grid that contains it.)
-        let area = self.rows_of(holder).filter(|_| self.own_style(holder.node).display == Display::Grid).and_then(|_| self.ws.contained_areas.get(&laid.node)).copied();
+        let known = &self.ws.contained_areas;
+        let of = (holder.children, laid.node);
+        let area = self.rows_of(holder).filter(|_| self.own_style(holder.node).display == Display::Grid).and_then(|_| known.get(known.partition_point(|area| (area.children, area.node) < of)));
+        let area = area.filter(|area| (area.children, area.node) == of).map(|area| area.area);
         let clips = |pass: &Self, at: u32| pass.own_style(pass.ws.records[boxes[at as usize].record as usize].node).overflow_y() == Overflow::Clip;
         // (With neither inset it is where its parent has it: in its area, when the grid is its parent.)
         let child = self.ws.records[boxes[laid_box.parent as usize].record as usize].node == holder.node;
