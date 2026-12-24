@@ -86,6 +86,27 @@ The compiler's two are bounds on time (`deep_parentheses_in_any_property_compile
 one was not named by the script that ran it, a fault of the script; all 42 passed when run again. Repeated six more times it
 failed once and was named: a fault of the browser's own page, not of the machine's load ("A line that stayed behind" below).
 
+And on the engine after that (`2008e333`, 2026-12-24, 04:35 to 05:18, the machine busy: 40 to 100 programs waiting for its 8
+cores), each once:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,156 | 1 | |
+| Compiler | 1,100 | 0 | |
+| Host | 1,363 | 1 | |
+| FrogLight | 241 | 0 | |
+| Fonts | 33 | 0 | |
+| HTML parser | 15 | 0 | |
+| V8 bridge | 756 | 0 | |
+| QuickJS bridge | 740 | 0 | |
+| Electron side | 629 | 0 | 14 |
+| Its security files with QuickJS | 18 | 0 | |
+| Browser, driven as a user would, with V8 and then with QuickJS | 42 and 42 | 0 | |
+
+The two are bounds on time: `abi44_spanner_rows_stay_within_bounds` took 24.9 s of the 20 it has, and
+`an_overlay_bar_at_rest_wakes_its_view_when_it_fades_and_does_not_animate_until_then` 1.164 s. Both passed when run alone. The
+first takes no longer than on the version before: 3.6, 3.8 and 3.8 s of processor here, 3.9, 3.9 and 4.1 there.
+
 Known: one V8 test fails now and then on a busy machine
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
 time in turn on two versions (2026-12-23, 192 runs of each): 15 failures on `7d09b5a4`, 21 on `57bdcfaa`; alone, none in 6.
