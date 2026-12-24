@@ -755,6 +755,14 @@ impl Textures for EngineHost<'_> {
 }
 
 impl EngineHost<'_> {
+    /// The images of a page that is gone, in a window that goes on: none, their textures deleted.
+    pub fn let_go_images(&mut self) {
+        let mut none = ImageStore::new(Default::default());
+        none.displayed = self.images.displayed;
+        let gone = std::mem::replace(&mut self.images, none);
+        Host::drop_images(self, gone);
+    }
+
     /// Gives the faces back to the engine (their atlas pages with them) and forgets their glyphs.
     fn unload_faces(&mut self, gone: Vec<(String, u32)>, unload: unsafe extern "C" fn(i32, i32)) {
         if gone.is_empty() {

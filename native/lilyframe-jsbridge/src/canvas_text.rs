@@ -409,8 +409,9 @@ pub unsafe extern "C" fn lfcanvas_text(spec: *const u8, spec_len: usize, outline
     // SAFETY: as the caller says.
     let (spec, out) = unsafe { (std::slice::from_raw_parts(spec, spec_len), std::slice::from_raw_parts_mut(out, out_len)) };
     let spec = String::from_utf8_lossy(spec);
-    let Some((font, s)) = parse_spec(&spec) else { return 0 };
-    let Some(v) = text(&font, s, outline != 0) else { return 0 };
+    let numbers = || parse_spec(&spec).and_then(|(font, s)| text(&font, s, outline != 0)).unwrap_or_default();
+    let mut v = Vec::new();
+    crate::panics::kept("lfcanvas_text", || v = numbers(), || {});
     if v.len() > out.len() {
         return -(v.len() as i64);
     }

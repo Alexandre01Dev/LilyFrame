@@ -2224,7 +2224,8 @@ fn stand_ins_wanted() -> bool {
 fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
     static FONTS: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<TrueType>>>>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = fonts.lock().unwrap();
+    // (Poisoned by a font whose reading panicked: the fonts read before it are whole.)
+    let mut map = fonts.lock().unwrap_or_else(|e| e.into_inner());
     map.entry(path.to_string()).or_insert_with(|| TrueType::load(path).map(std::sync::Arc::new)).clone()
 }
 

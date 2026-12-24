@@ -69,7 +69,10 @@ $env:UNBOUND_WEBVIEW2_FROGLIGHT = "C:\...\froglight.exe"                        
 - The later interfaces (`ICoreWebView2_2`…`_27`, `Environment2`…, `Settings2`…, `Profile`): an app that needs one gets
   `E_NOINTERFACE`. wry asks for most of them with a fallback; `ICoreWebView2_2` to `_4` are implemented (Tauri asks for `_4`
   when it builds a web view).
-- `ProcessFailed` (not raised), DevTools, `CapturePreview`, host objects, printing, the
+- `ProcessFailed` is not raised: neither when a page failed and its FrogLight goes on without it (the window shows "This
+  page has stopped working.", [froglight](froglight.md#a-page-that-fails); its link says `render-process-gone`), nor when
+  the FrogLight itself ended.
+- DevTools, `CapturePreview`, host objects, printing, the
   default context menus and script dialogs' settings (kept, not applied), `SetParentWindow` to another window.
 - x86 and ARM64 runtimes: the folder holds `EBWebView\x64` only.
 
