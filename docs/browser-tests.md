@@ -145,9 +145,26 @@ and host are the same; 2026-12-24, 08:25 to 09:43, the machine as busy: 30 to 19
 | Electron side | 720 | 3 | 14 |
 | Browser, driven as a user would, with V8 and then with QuickJS (`f700785d`) | 42 and 42 | 0 | |
 
-What these runs found, first and last:
+And on the engine after that (`a42cd2cf`; 2026-12-24, 12:41 to 13:18, the machine busy: 20 to 250 programs waiting), each once:
 
-- **A regression of this lot, mended before it was pushed.** A module written in the page (`<script type="module"
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,198 | 0 | 9 |
+| Compiler | 1,125 | 0 | 4 |
+| Host | 1,439 | 0 | 6 |
+| FrogLight | 244 | 0 | 2 |
+| Fonts | 33 | 0 | |
+| HTML parser | 15 | 0 | |
+| Drawings (`lilyframe-svg`) | 47 | 0 | |
+| V8 bridge | 808 | 0 | 17 |
+| QuickJS bridge | 792 | 0 | 14 |
+| Electron side | 749 | 0 | 14 |
+| Its security files with QuickJS | 18 | 0 | |
+| Browser, driven as a user would, with V8 and then with QuickJS | 42 and 42 | 0 | |
+
+What the runs before the last found, first and last:
+
+- **A regression of that lot, mended before it was pushed.** A module written in the page (`<script type="module"
   crossorigin="use-credentials">`) asked for what it imports without the cookies its element says. The `foreign-modules` test
   failed 11 times of 11 with it, and passed 24 times of 24 since, with V8 and with QuickJS, 30 to 196 programs waiting.
 - **The page of an iframe asked for twice.** Two of the three above, the third is the test that holds them: an iframe that leaves
@@ -216,6 +233,7 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | tab stops and the room between texts of two scripts, spanners among nested rows by a Windows PC, what columns moved told where it is (`70e3a872`; 25 won, none lost) | 29,828 | 96.78 % |
 | nested columns that go on in rows, the edges of boxes, grids and fieldsets cut between columns, empty rows of a cut grid (`41bda1e6`; 31 won, none lost) | 29,859 | 96.88 % |
 | floats beside one another cut between columns, the string a hyphenated line ends with, letters that kern across a box's edge; rows of flex containers and grids whose breaks are bad ones, by a Windows PC (`8d5535ae`; 46 won, none lost) | 29,905 | 97.02 % |
+| absolute boxes in columns and down broken flex containers, what overflows a column and the heights and gaps of their rows, by a Windows PC and here; animated `::before` and `::after`, the drawings of an SVG past its box; boxes found under a turned clip (`a42cd2cf`; 53 won, none lost) | 29,958 | 97.20 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
 row before: the last three won 129 pages together and lost none.
