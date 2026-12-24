@@ -63,6 +63,20 @@ pub const LFJS_DOM: u32 = 1;
 /// The emulated DOM, run first in a world created with `LFJS_DOM`: its JavaScript surface (src/dom/js, one scope) over
 /// the native DOM (src/dom, reached through `__dom`). QuickJS's has the Intl of 015-intl.js (QuickJS has none; V8 has
 /// ICU's).
+///
+/// (Before its end, in the build of this crate's own tests alone: src/tests/hooks.js.)
+#[cfg(test)]
+macro_rules! test_hooks {
+    () => {
+        include_str!("tests/hooks.js")
+    };
+}
+#[cfg(not(test))]
+macro_rules! test_hooks {
+    () => {
+        ""
+    };
+}
 macro_rules! dom_source {
     ($($intl:tt)*) => {
         concat!(
@@ -102,6 +116,7 @@ macro_rules! dom_source {
             include_str!("dom/js/0899-fonts.js"),
             include_str!("dom/js/0899-formatting.js"),
             include_str!("dom/js/09-host.js"),
+            test_hooks!(),
             include_str!("dom/js/99-end.js"),
             "\0"
         )

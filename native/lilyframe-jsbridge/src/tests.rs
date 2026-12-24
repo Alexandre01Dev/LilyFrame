@@ -781,6 +781,94 @@ fn a_templates_scripts_run_once_put_in_the_page() {
     }
 }
 
+/// The files of `module_scripts.js`: each says that it ran, and gives how many times it has.
+fn module_files(w: &mut World) {
+    let counts = |n: &str| (n.to_owned(), format!("globalThis.times_{0} = (globalThis.times_{0} ?? 0) + 1; ran.push('{n}'); export const times = globalThis.times_{0};", &n[..1]));
+    let files = ["m.js", "o.js", "p.js", "q.js", "slow.js"].map(counts).into_iter().chain([
+        ("n.js".to_owned(), "import './p.js'; ran.push('n.js');".to_owned()),
+        ("bad.js".to_owned(), "ran.push('bad.js'); throw new Error('bad');".to_owned()),
+        ("lone.js".to_owned(), "import './nothing.js'; ran.push('lone.js');".to_owned()),
+        ("upper.js".to_owned(), "import './good.js'; import './lower.js'; ran.push('upper.js');".to_owned()),
+        ("lower.js".to_owned(), "import './nothing2.js'; ran.push('lower.js');".to_owned()),
+        ("good.js".to_owned(), "ran.push('good.js');".to_owned()),
+    ]);
+    for (name, text) in files {
+        for query in ["", "?2"] {
+            for address in [format!("/site/{name}{query}"), format!("/app/{name}{query}"), format!("https://net.test/app/{name}{query}")] {
+                w.host.web_scripts.insert(address, (text.clone(), false));
+            }
+        }
+    }
+}
+
+const MODULE_PAGE: &str = r##"{"href":"HREF"FLAG,"viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[SCRIPTS]}]}]}}"##;
+
+/// A module runs once in a page, however many scripts and imports name it, and is asked for once, there or not; an inline
+/// one runs after the insertion, of the text it had then, without a `load`.
+#[test]
+fn a_module_runs_once_whatever_names_it() {
+    let script = include_str!("tests/module_scripts.js");
+    let script = script[script.find("(async").unwrap()..].trim_end();
+    for (href, flag) in [("https://net.test/app/page", r#","network":true"#), ("file:///site/page.html", "")] {
+        let mut w = World::new();
+        module_files(&mut w);
+        w.call("__lily_load", &MODULE_PAGE.replace("HREF", href).replace("FLAG", flag).replace("SCRIPTS", ""));
+        w.call("__lily_run", "");
+        let said = settle(&w, &format!("return await {script};"));
+        let said = w.eval(&format!("JSON.parse({})", crate::json::quote(&said)));
+        let chromium = include_str!("tests/module_scripts.txt");
+        let differing: Vec<_> = chromium.lines().zip(said.lines()).filter(|(want, got)| want != got).map(|(want, got)| format!("Chromium {want}\n    here {got}")).collect();
+        assert!(differing.is_empty() && said.lines().count() == chromium.lines().count(), "{href}:\n{}\n{:?}", differing.join("\n"), w.host.console);
+        // (By its address. In a folder's page a file is asked for as its script names it too, before.)
+        let asked = |name: &str| w.host.asked.iter().filter(|(op, arg)| op == "script.load" && arg.ends_with(&format!("/{name}"))).count();
+        assert_eq!(["m.js", "m.js?2", "o.js", "p.js", "q.js", "bad.js"].map(asked), [2, 1, 1, 1, 1, 1], "{href}: `m.js` and `m.js#here`");
+        let mut missing: Vec<_> = w.host.asked.iter().filter(|(op, arg)| op == "script.load" && arg.contains("missing")).collect();
+        let all = missing.len();
+        missing.sort();
+        missing.dedup();
+        assert_eq!(missing.len(), all, "{href}: {missing:?}");
+    }
+}
+
+/// The module scripts of a page's own markup: an inline one has no `load`, one that imports a module that is not there does
+/// not run and has an `error` (Chromium 152: "ran | no dep error | data | data load").
+#[test]
+fn the_module_scripts_of_the_markup_tell_what_became_of_them() {
+    let inline = |i: usize, text: &str| format!(r#"{{"i":{i},"t":"script","a":{{"type":"module","onload":"said.push('{i} load')","onerror":"said.push('{i} error')"}},"r":"{text}"}}"#);
+    let of = |i: usize, src: &str| format!(r#"{{"i":{i},"t":"script","a":{{"type":"module","src":"{src}","onload":"said.push('{i} load')","onerror":"said.push('{i} error')"}},"c":[]}}"#);
+    let scripts = [r#"{"i":4,"t":"script","a":{},"r":"globalThis.said = []; globalThis.ran = said;"}"#.to_owned(), inline(5, "said.push('5')"), inline(6, "import './nothing.js'; said.push('6')"), of(7, "m.js"), of(8, "lone.js"), of(9, "missing.js"), of(10, "m.js")];
+    let mut w = World::new();
+    module_files(&mut w);
+    w.call("__lily_load", &MODULE_PAGE.replace("HREF", "file:///site/page.html").replace("FLAG", "").replace("SCRIPTS", &scripts.join(",")));
+    w.call("__lily_run", "");
+    w.call("__lily_pump", "50");
+    let mut said: Vec<_> = w.eval("said.join()").split(',').map(str::to_owned).collect();
+    // (An error's event is a task later than a load's.)
+    said.sort();
+    assert_eq!(said.join(","), "10 load,5,6 error,7 load,8 error,9 error,m.js", "{:?}", w.host.console);
+}
+
+/// The scripts that say `async = false` run in the order they were put in: an inline module waits for the file before it.
+#[test]
+fn an_inline_module_waits_for_the_ordered_file_before_it() {
+    let mut w = World::new();
+    module_files(&mut w);
+    w.call("__lily_load", &MODULE_PAGE.replace("HREF", "https://net.test/app/page").replace("FLAG", r#","network":true"#).replace("SCRIPTS", ""));
+    w.call("__lily_run", "");
+    let on_its_way = |w: &mut World, yes: bool| w.host.web_scripts.iter_mut().filter(|(n, _)| n.ends_with("slow.js")).for_each(|(_, s)| s.1 = yes);
+    on_its_way(&mut w, true);
+    w.eval(
+        "globalThis.ran = []; for (const [src, async, text] of [['slow.js', false], [null, false, 'in order'], [null, true, 'any time']]) {
+           const s = document.createElement('script'); s.type = 'module'; s.async = async; if (src) s.src = src; else s.textContent = `ran.push('${text}')`; document.body.append(s); }",
+    );
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("ran.join()"), "any time");
+    on_its_way(&mut w, false);
+    w.call("__lily_pump", "200");
+    w.call("__lily_pump", "300");
+    assert_eq!(w.eval("ran.join()"), "any time,slow.js,in order");
+}
+
 /// A handler attribute (`onclick`) is a text until its element is in a document with a window.
 #[test]
 fn security_the_handler_attributes_of_inert_nodes_are_not_compiled() {

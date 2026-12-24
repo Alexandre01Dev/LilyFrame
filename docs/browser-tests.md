@@ -700,6 +700,28 @@ after how long the timer came (a hidden window, this machine under a load of abo
 | a deferred one | 700 ms, 700 ms | 0 ms, 709 ms | 700 ms, 718 ms | 700 ms, 718 ms |
 | the `load` event | 700 ms, 401 ms | 0 ms, 9 ms | 700 ms, 409 ms | 700 ms, 416 ms |
 
+### When a script put in the page runs, and how often
+
+The same steps in Chromium 152 (headless, the files served from this machine, two runs alike) and in the bridge, on a page
+of the web and on one of a folder: 10 lines on the scripts a `<template>` holds, 38 on modules and `blob:` files. The tests
+hold Chromium's lines: `a_templates_scripts_run_once_put_in_the_page`, `a_module_runs_once_whatever_names_it` and the two
+after it. Seven more pages import a graph that lacks a file, which is put there after the first import failed: Chromium
+answers `TypeError` still, and asked for it once (`src/tests/module_graph.rs`).
+
+| | Chromium 152 | before |
+| --- | --- | --- |
+| a script that a `<template>` of the page holds | runs when it, or a copy, is put in the page | ran as the page was read, never after |
+| a module file that two scripts name, or a script and an `import` | runs once, asked for once | ran once for each script |
+| one that throws | its error told for each script | the same, run again each time |
+| a module file that is not there | asked for once, an `error` for each script; missing for the page's life, though it comes | asked for each time |
+| a script, a module or not, of a `blob:` address | runs, also when the page lets go of the address right after | an `error`, never run |
+| an inline module that a script puts in | runs in a later task, of the text it had | ran inside the insertion |
+| an inline module | no `load` event | had one when it was in the page's markup |
+| a module that imports one that is not there | does not run, `error` on its script | the window's `error` |
+
+A module is known by its address, its fragment included: `m.js#here` is another one than `m.js`, in Chromium too. In a
+real window (V8, hidden, one run, 24 December 2026) the 38 lines are Chromium's too.
+
 ### Pictures ready before they come into view
 
 A picture was decoded as it came within 128 px of the window, whatever the page's speed, and drawn by the frame after its
