@@ -786,6 +786,7 @@ fn fill_flows(
         shortage: None,
         violating: false,
         lead_avoids: false,
+        taken: Vec::new(),
         own_tops: Vec::new(),
         ahead: None,
         reached: 0,
@@ -831,6 +832,9 @@ struct Filling<'a, 'b> {
     violating: bool,
     /// Whether the break before the flow filled next is one to avoid: its set's, or its row's in a grid.
     lead_avoids: bool,
+    /// The columns that something not to be cut overflows, in order (not in a flow): each with how much it and those before it
+    /// are overflowed by, and where what overflows it ends.
+    taken: Vec<(u32, f64, f64)>,
     /// What each item placed so far moved by, with parallel sets or a box's own height (for `OWN_HEIGHT`; empty
     /// without), and the top of the column it starts in.
     moved: Vec<f64>,
@@ -916,6 +920,34 @@ impl Filling<'_, '_> {
 
     fn short(&mut self, short: f64) {
         self.shortage = Some(self.shortage.map_or(short, |known: f64| known.min(short)));
+    }
+
+    /// Something not to be cut goes down to `bottom` in `column`, whose top is `top`: past its end, as `took` counts it.
+    fn take(&mut self, column: u32, top: f64, bottom: f64) -> Result<(), FlexError> {
+        let more = bottom - top - self.height;
+        if more <= 1e-9 {
+            return Ok(());
+        }
+        let same = self.taken.last().is_some_and(|last| last.0 >= column);
+        let before = self.taken.len().checked_sub(1 + usize::from(same)).and_then(|at| self.taken.get(at)).map_or(0.0, |last| last.1);
+        if same {
+            let last = self.taken.last_mut().expect("one");
+            if last.0 == column {
+                (last.1, last.2) = (last.1.max(before + more), last.2.max(bottom));
+            }
+        } else {
+            self.taken.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+            self.taken.push((column, before + more, bottom));
+        }
+        Ok(())
+    }
+
+    /// How much lower than their ends what is not to be cut went in the columns from `from` to before `to`, one after the other:
+    /// a box of a height of its own that goes on after them has as much less of it left (Edge 159, probed: in columns 100 high, a
+    /// box 180 high around one 150 high ends 30 down the second).
+    fn took(&self, from: u32, to: u32) -> f64 {
+        let until = |column: u32| self.taken[..self.taken.partition_point(|taken| taken.0 < column)].last().map_or(0.0, |taken| taken.1);
+        (until(to) - until(from)).max(0.0)
     }
 
     /// The latest break before piece `index`, after the column's first piece (`start`) and the first of the pieces
@@ -1052,6 +1084,8 @@ impl Filling<'_, '_> {
             }
             let item = &items[index];
             let sliced = item.sliceable && self.cuts;
+            let mut within = false;
+            let mut began: Option<(u32, f64)> = None;
             // A box's own height ends no further below its first piece than it is high: the room its content took
             // more is taken from it (`OWN_HEIGHT`).
             // (Not a table's border spacing, right under its last row wherever that goes.)
@@ -1089,7 +1123,9 @@ impl Filling<'_, '_> {
                     // (Consumed whole before this column, its height past its content ends at its top: Chromium 152,
                     // probed: a block 100 high in columns 100 high whose second child a
                     // forced break puts in the second, what follows at that one's top.)
-                    let end = (from + item.top - items[first].top - (f64::from(at.column) - column) * height)
+                    // (What is not to be cut and overflowed those columns took of it as far as it goes: `took`.)
+                    let took = self.took(self.placement[first].0, at.column);
+                    let end = (from + item.top - items[first].top - (f64::from(at.column) - column) * height - took)
                         .max(if most { 0.0 } else { -item.height });
                     let over = item.top + at.shift - at.top - end;
                     at.shift -= if most { over.max(0.0) } else { over.min(least) };
@@ -1098,8 +1134,30 @@ impl Filling<'_, '_> {
                 // past the columns before, as Blink's fragments of it fill each column (Chromium 152, probed:
                 // a box 180 high in columns 50 high whose second child goes on in the
                 // second, the margin 30 above it truncated at the break, ends 30 into the fourth).
+                // (Past what overflowed this one, its height goes on at the next one's top; from there, when it starts above.)
+                if !parallel
+                    && !most
+                    && !self.spent
+                    && self.ahead.is_none()
+                    && let Some(&(column, _, bottom)) = self.taken.last()
+                    && column == at.column
+                    && item.top + item.height + at.shift > bottom + 1e-9
+                {
+                    self.record(Tops { column: at.column + 1, top: bottom, step: 0.0 })?;
+                    began = (item.top + at.shift < bottom - 1e-9).then_some((at.column, at.top));
+                    if began.is_none() {
+                        at.shift = at.shift.max(bottom - item.top);
+                    }
+                    (at.column, at.top) = (at.column + 1, bottom);
+                    self.reached = self.reached.max(at.column);
+                    (at.start, at.open) = (index, index);
+                }
+                // (Ended by what overflows this column: it ends there with it, and what follows it is in the next one.)
+                within = !parallel
+                    && self.ahead.is_none()
+                    && self.taken.last().is_some_and(|&(column, _, bottom)| column == at.column && item.top + item.height + at.shift <= bottom + 1e-9);
                 let past = item.top + at.shift - at.top;
-                if !most && !self.spent && height > 0.0 && (parallel || self.ahead.is_none()) && past > height + 1e-9 {
+                if !within && !most && !self.spent && height > 0.0 && (parallel || self.ahead.is_none()) && past > height + 1e-9 {
                     let more = (((past - 1e-9) / height).floor() as u32).min(MAX_SLICED_COLUMNS.saturating_sub(at.column));
                     if more > 0 {
                         if !parallel {
@@ -1131,7 +1189,7 @@ impl Filling<'_, '_> {
             }
             // The block-end border and padding of the `clone` boxes it is in, which end its column too.
             let reserve = item.clone_tail;
-            if (index > at.start || at.above && !broke_first && index == range.start && index == at.start) && !self.spent {
+            if !within && (index > at.start || at.above && !broke_first && index == range.start && index == at.start) && !self.spent {
                 let forced = item.flags & multicol_flags::BREAK_BEFORE != 0
                     || if index == range.start { after } else { items[index - 1].flags & multicol_flags::BREAK_AFTER != 0 }
                     || item.flags & TALL_AVOID != 0 && top > at.top + 1e-9;
@@ -1146,7 +1204,9 @@ impl Filling<'_, '_> {
                     // (Nor one beside the edges above it, a legend in its fieldset's border: nothing is above it; WPT css-break
                     // `fieldset-003`.)
                     let beside = item.flags & UNDER_EDGES != 0 && index == at.start + 1 && item.top < items[index - 1].bottom() - 1e-6;
-                    forced || used > height + 1e-9 && !(item.tail && item.clone_end > 0.0) && !item.stays(top, at.top + height) && !beside
+                    // (Nor when it is at the column's top, below empty boxes alone: the next one has no more room.)
+                    let placed = top <= at.top + item.clone_head + 1e-9;
+                    forced || !placed && used > height + 1e-9 && !(item.tail && item.clone_end > 0.0) && !item.stays(top, at.top + height) && !beside
                 };
                 if breaks {
                     // A line of a split block may take lines before it along (`orphans`, `widows`): the column starts
@@ -1208,8 +1268,8 @@ impl Filling<'_, '_> {
             }
             // The item the column goes on with (an earlier line, when the break went back).
             let item = &items[index];
-            let sliced = item.sliceable && self.cuts;
-            let (first, first_top) = (at.column, at.top);
+            let sliced = item.sliceable && self.cuts && !within;
+            let (first, first_top) = began.unwrap_or((at.column, at.top));
             // What follows it in a flow moves by more than it does (its cuts' `clone` costs).
             let mut grown = 0.0;
             if sliced {
@@ -1252,6 +1312,9 @@ impl Filling<'_, '_> {
                 }
             }
             self.placement[index] = (first, at.column);
+            if !parallel && !item.sliceable && height > 0.0 {
+                self.take(at.column, at.top, item.bottom() + at.shift)?;
+            }
             if let Some(shifts) = self.shifts.as_deref_mut() {
                 shifts[index] = at.shift;
             }
@@ -1320,7 +1383,7 @@ impl Filling<'_, '_> {
                 if !forced && used > height + 1e-9 {
                     self.short(used - height);
                 }
-                breaks |= forced || used > height + 1e-9 && !item.stays(top, at.top + height);
+                breaks |= forced || top > at.top + item.clone_head + 1e-9 && used > height + 1e-9 && !item.stays(top, at.top + height);
             }
             // (An item of one piece that fits: with its margin.)
             let used = top + item.height - at.top;
@@ -1687,6 +1750,9 @@ impl Filling<'_, '_> {
         }
         if let Some(moved) = self.moved.get_mut(join) {
             *moved = shift;
+        }
+        if over && !parallel && height > 0.0 {
+            self.take(column, top, end)?;
         }
         // (The column it ends in, its first item before it when the set began in it.)
         let open = if column == at.column { at.open } else { join };
@@ -7430,6 +7496,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 overflows.push((piece as u32, column, down, NONE));
             }
         }
+        let rows_of = rows;
         if !overflows.is_empty() {
             for (index, own) in boxes.iter().enumerate().filter(|(_, own)| own.last > own.first) {
                 let from = overflows.partition_point(|&(piece, ..)| piece < own.first);
@@ -7440,7 +7507,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let record = &self.ws.records[own.record as usize];
                     let holds = self.holds_height(record).is_some();
                     let rows = matches!(self.own_style(record.node).display, Display::Grid | Display::Flex);
-                    let ends = |piece: u32| holds || rows && items[piece as usize].flags & OVER_ROW != 0;
+                    // (One that ends lower goes on in the next column: it is as high as that piece here.)
+                    let bottom = own.y + own.height - content_top;
+                    let ends = |piece: u32| {
+                        let row = &rows_of[row_at(piece)];
+                        let item = &items[piece as usize];
+                        holds && bottom - row.row_top + row.delta < item.bottom() - 1e-6 || rows && item.flags & OVER_ROW != 0
+                    };
                     overflows[from..].iter_mut().take_while(|(piece, ..)| *piece < own.last).filter(|(piece, ..)| ends(*piece)).for_each(|piece| piece.3 = index as u32);
                 }
             }
@@ -7832,7 +7905,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     } else {
                         piece_end(row, end, piece)
                     };
-                    let last_bottom = if piece != NONE && ends_cut(row, end, piece, last_bottom) { row_bottom - below } else { last_bottom };
+                    let told = own_end.is_some() && Some(index) == last_span;
+                    let last_bottom = if piece != NONE && !told && ends_cut(row, end, piece, last_bottom) { row_bottom - below } else { last_bottom };
                     // (Its last fragment empty, at the top of the column a forced break starts: left out, `union_of`.)
                     let bare = if above > 0.0 { row_top + above } else { row_top };
                     let (end, last_bottom, b) = if end > start && laid.width > 0.0 && last_bottom <= bare + 1e-9 && (end > start + 1 || first_top < row_bottom) {

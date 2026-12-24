@@ -745,3 +745,53 @@ fn a_box_is_as_high_as_what_overflows_its_columns() {
         ],
     );
 }
+
+/// What is not to be cut and overflows a column takes as much of the height of the box around it, when that has one of its own:
+/// one 180 high around 150 in columns 100 high ends 30 down the second, one 120 high ends in the first and what follows is at the
+/// second's top. At a column's top nothing goes on to the next one for want of room, empty boxes above it or not (Edge 159; not
+/// compared with Chromium 152).
+#[test]
+fn what_overflows_a_column_takes_of_its_boxs_height() {
+    check(
+        "overflow-taken",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;contain:size} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:block;height:120px"><b id=b style="height:150px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 100.0, 120.0], [0.0, 0.0, 100.0, 150.0], [110.0, 0.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:block;height:180px"><b id=b style="height:150px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 150.0], [0.0, 0.0, 100.0, 150.0], [110.0, 30.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:block;height:180px"><b id=b style="height:150px"></b><b id=c style="height:40px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 150.0], [0.0, 0.0, 100.0, 150.0], [110.0, 0.0, 100.0, 40.0], [110.0, 30.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:block;height:350px"><b id=b style="height:40px"></b><b id=c style="height:150px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 320.0, 150.0], [0.0, 0.0, 100.0, 40.0], [110.0, 0.0, 100.0, 150.0], [330.0, 0.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:30px"></div><div id=a style="display:block;height:250px"><b id=b style="height:40px"></b><b id=c style="height:150px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 320.0, 150.0], [0.0, 30.0, 100.0, 40.0], [110.0, 0.0, 100.0, 150.0], [220.0, 30.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:grid;height:180px"><b id=b style="height:150px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 150.0], [0.0, 0.0, 100.0, 150.0], [110.0, 30.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:30px"></div><div id=a style="display:grid;height:120px"><b id=b style="height:250px"></b></div><p id=d></p></section>"#,
+                &[[110.0, 0.0, 100.0, 120.0], [110.0, 0.0, 100.0, 250.0], [220.0, 0.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:flex;align-items:start;height:250px"><b id=b style="height:150px"></b><b id=c style="height:30px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 150.0], [0.0, 0.0, 0.0, 150.0], [0.0, 0.0, 0.0, 30.0], [220.0, 0.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div style="height:0px"></div><div id=a style="display:flex;flex-direction:column;height:250px"><b id=b style="height:250px"></b></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 100.0, 250.0], [0.0, 0.0, 100.0, 250.0], [110.0, 0.0, 100.0, 5.0]],
+            ),
+        ],
+    );
+}
