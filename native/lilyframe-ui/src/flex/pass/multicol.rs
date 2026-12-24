@@ -4941,6 +4941,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         record.flags & (PENDING | STATIC_X) == PENDING
     }
 
+    /// Whether a box stands for an absolute child (`placeholder`) of the grid `parent` that an ancestor lays out.
+    fn grid_placeholder(&self, record: &BoxRecord, parent: u32) -> bool {
+        self.placeholder(record) && self.own_style(self.ws.records[parent as usize].node).display == Display::Grid
+    }
+
     /// Whether a box on a block's lines stands for an inline absolute box an ancestor lays out ([`PENDING`] on a line:
     /// [`STATIC_X`]): no piece of the content, it moves with the line its static position is on (`Pass::place_lines`).
     fn inline_placeholder(&self, record: &BoxRecord) -> bool {
@@ -6703,6 +6708,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // fragmentainer its parent's layout reached it in).
                 let first = laid_box.first as usize;
                 let (index, column) = match boxes.get(laid_box.parent as usize) {
+                    // (A grid's is in the grid's box, whatever is before it: where the grid starts.)
+                    Some(parent) if self.grid_placeholder(&laid, parent.record) && (parent.first as usize) < placement.len() => {
+                        (row_at(parent.first), placement[parent.first as usize].0)
+                    }
                     Some(parent) if laid.flags & PENDING != 0 && first > parent.first as usize && first <= placement.len() => {
                         (row_at(laid_box.first - 1), placement[first - 1].1)
                     }
@@ -6715,7 +6724,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 runs.push((from, from));
                 rects.push(Rect {
                     x: layout_unit(laid_box.x + shift(row, column)),
-                    y: y_in(row, column, laid_box.y),
+                    y: y_in(row, column, match boxes.get(laid_box.parent as usize) {
+                        Some(parent) if self.grid_placeholder(&laid, parent.record) => parent.y + laid.y,
+                        _ => laid_box.y,
+                    }),
                     width: laid.width,
                     height: laid.height,
                 });
@@ -7074,13 +7086,29 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // a column, `COLUMN_X`.)
                     let (flags, width) =
                         if self.placeholder(&laid) { (laid.flags | COLUMN_X, boxes[index].width) } else { (laid.flags, own.width) };
+                    // (A grid's: its height too, and the columns it goes on in, `COLUMN_X`.)
+                    let (mut width, mut height, mut padding) = (width, own.height, laid.padding);
+                    if self.grid_placeholder(&laid, boxes[index].record) {
+                        let first = boxes[index].first;
+                        let row = &rows[row_at(first)];
+                        let column = placement.get(first as usize).map_or(0, |place| place.0);
+                        let room = placed.row_height(row, column, row.height);
+                        let top = own.y - row_box(row, column).0;
+                        // (Down to where its last piece ends: what breaks pushed on made it higher.)
+                        let last = boxes[index].last - 1;
+                        let end = placement.get(last as usize).map_or(column, |place| place.1);
+                        let down = f64::from(end - column) * room + piece_end(row, end, last) - row_box(row, end).0 - (top - laid.y);
+                        (width, height) = if column_x(laid.flags) { (laid.width, laid.height) } else { (width, down) };
+                        padding = Edges { left: pitch, top, right: 0.0, bottom: room };
+                    }
                     // (Moved by its relative offset, from where the columns put it: `relative_shift`.)
                     let (dx, dy) = if boxes[child].spanner { (0.0, 0.0) } else { boxes[child].span_shift };
                     let copy = self.push_record(BoxRecord {
                         x: own.x - rect.x + dx,
                         y: own.y - rect.y + dy,
                         width,
-                        height: own.height,
+                        height,
+                        padding,
                         flags,
                         ..laid
                     })?;

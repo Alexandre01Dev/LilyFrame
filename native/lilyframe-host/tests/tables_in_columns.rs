@@ -429,3 +429,26 @@ fn a_broken_grid_keeps_its_empty_rows() {
         ],
     );
 }
+
+/// An absolute child of a grid in columns, whose containing block is further out, is aligned in the grid's box, as high as
+/// the columns made it, and is in the column it reaches down there: not where a grid of no height would have it (Edge 159).
+#[test]
+fn a_grid_s_absolute_child_is_aligned_in_its_height_in_columns() {
+    check(
+        "absolute",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} .g{display:grid} i{position:absolute;width:20px;height:30px} p{margin:0;height:60px;contain:size}",
+        &[
+            (r#"<section style="height:300px"><div class=g style="height:250px;align-items:center"><i id=a></i></div></section>"#, &[[0.0, 110.0, 20.0, 30.0]]),
+            (r#"<section><div class=g style="height:250px;align-items:center"><i id=a></i></div></section>"#, &[[110.0, 10.0, 20.0, 30.0]]),
+            (r#"<section><div class=g style="height:250px;align-items:end"><i id=a></i></div></section>"#, &[[220.0, 20.0, 20.0, 30.0]]),
+            (
+                r#"<section><div class=g style="align-items:end;grid-template-rows:50px 80px"><p id=a style="grid-row:2;break-before:column"></p><i id=b style="grid-row:2"></i></div></section>"#,
+                &[[110.0, 20.0, 100.0, 60.0], [110.0, 50.0, 20.0, 30.0]],
+            ),
+            (
+                r#"<section><div class=g style="align-items:start;grid-template-rows:50px 80px"><p id=a style="grid-row:2;break-before:column"></p><i id=b style="grid-row:2"></i></div></section>"#,
+                &[[110.0, 0.0, 100.0, 60.0], [0.0, 0.0, 20.0, 30.0]],
+            ),
+        ],
+    );
+}
