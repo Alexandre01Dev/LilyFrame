@@ -296,6 +296,12 @@ const TALL_AVOID: u32 = 1 << 30;
 /// third column and the padding in the second; with that box at the first one's top, in the second and the first).
 const UNDER_EDGES: u32 = 1 << 24;
 
+/// A piece that ends below the rows its item is in: the grid ends with its rows, whatever overflows them.
+const OVER_ROW: u32 = 1 << 23;
+
+/// A piece that a box with `overflow: clip` ends sooner than the boxes in it (`clip_overflow`): those are as high as before.
+const CLIPPED: u32 = 1 << 22;
+
 /// A float kept whole (`Pass::float_stands_alone`), which fits in a column only with its block-end margin: Blink 158
 /// lays out a float with its margins, not truncated at a break as a block's (WPT css-break `float-013`: a float 100
 /// high with a margin of 1, 100 down columns 200 high, is at the second one's top).
@@ -1450,6 +1456,9 @@ impl Filling<'_, '_> {
         let over = line.over && spanned.is_none();
         if over {
             (column, end, content) = (line.column, line.end, line.end);
+            for flow in 0..set.count as usize {
+                self.end_stretched(set.flows as usize + flow, join, column);
+            }
         }
         if spanned.is_some() && end < self.items[join].top + at.shift {
             // A row whose cells all span: as high as it is.
@@ -1464,6 +1473,18 @@ impl Filling<'_, '_> {
             column = column.max(at.column + self.columns_past(at.top, end));
         }
         Ok((self.end_set(join, at, (column, end, content), parallel, over)?, pushed))
+    }
+
+    /// Ends the stretched item of flow `flow` in `column` at the latest, where its line or its row does (`LineEnd::over`); the
+    /// set's closing piece is `join`.
+    fn end_stretched(&mut self, flow: usize, join: usize, column: u32) {
+        let base = self.flows.base as usize;
+        let start = self.flows.starts[flow] as usize - base;
+        let stop = self.flows.starts.get(flow + 1).map_or(join, |&next| (next as usize).saturating_sub(base)).min(join);
+        if start < stop && self.flows.naturals.get(flow).is_some_and(|natural| natural.is_finite()) && !self.items[stop - 1].tail {
+            let (first, last) = &mut self.placement[stop - 1];
+            *last = (*last).min(column.max(*first));
+        }
     }
 
     /// Where flow `flow` of a line or a row ends, its pieces `pieces` filled from `at` to `out`: its last column, and where in
@@ -1614,6 +1635,9 @@ impl Filling<'_, '_> {
                 (furthest, column) = (furthest.max(line.column), column.max(line.column));
                 (end, content) = (end.max(line.end), content.max(line.end));
                 shrunk = true;
+                for flow in flows.clone() {
+                    self.end_stretched(set.flows as usize + flow, join, line.column);
+                }
                 let within = line.end.min(at.top + f64::from(line.column - at.column + 1) * height);
                 for (own, row) in moved.iter_mut().zip(rows).skip(flows.start).take(flows.len()) {
                     *own = within - row.bottom;
@@ -1721,9 +1745,10 @@ fn clip_overflow(items: &mut [ColumnItem], bottom: f64) {
         if item.top >= bottom {
             (item.top, item.height, item.margin_after, item.head, item.sliceable) = (bottom, 0.0, 0.0, 0.0, false);
             item.lead = 0.0;
-            item.flags &= !(BEFORE | AFTER);
+            item.flags = item.flags & !(BEFORE | AFTER) | CLIPPED;
         } else if item.bottom() > bottom {
             (item.height, item.margin_after) = (bottom - item.top, 0.0);
+            item.flags |= CLIPPED;
         }
     }
 }
@@ -7394,6 +7419,37 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let top = layout_unit(content_top + row.row_top + lift(row, column));
             (top, top + placed.row_height(row, column, row.height))
         };
+        // The pieces not to be cut that overflow their columns: each with its column, where it ends, and the innermost box of a
+        // block size of its own it is in, which ends there whatever overflows it.
+        let mut overflows: Vec<(u32, u32, f64, u32)> = Vec::new();
+        for (piece, item) in items.iter().enumerate().filter(|(_, item)| !item.sliceable && item.height > 0.0 && item.group == NONE) {
+            let (row, column) = (&rows[row_at(piece as u32)], placement[piece].0);
+            let down = piece_end(row, column, piece as u32);
+            if down > row_box(row, column).1 + 1e-6 {
+                overflows.try_reserve(1).map_err(|_| allocation_failed())?;
+                overflows.push((piece as u32, column, down, NONE));
+            }
+        }
+        if !overflows.is_empty() {
+            for (index, own) in boxes.iter().enumerate().filter(|(_, own)| own.last > own.first) {
+                let from = overflows.partition_point(|&(piece, ..)| piece < own.first);
+                if overflows.get(from).is_some_and(|&(piece, ..)| piece < own.last)
+                    && (own.split || own.lines != NONE)
+                {
+                    // (Nor does a grid or a line count what overflows its rows: `OVER_ROW`.)
+                    let record = &self.ws.records[own.record as usize];
+                    let holds = self.holds_height(record).is_some();
+                    let rows = matches!(self.own_style(record.node).display, Display::Grid | Display::Flex);
+                    let ends = |piece: u32| holds || rows && items[piece as usize].flags & OVER_ROW != 0;
+                    overflows[from..].iter_mut().take_while(|(piece, ..)| *piece < own.last).filter(|(piece, ..)| ends(*piece)).for_each(|piece| piece.3 = index as u32);
+                }
+            }
+        }
+        // Whether a box whose last piece is `piece` ends with `column`, though it would go down to `bottom`: a piece that may be
+        // cut goes no further than its column.
+        let ends_cut = |row: &RowPlan, column: u32, piece: u32, bottom: f64| {
+            items[piece as usize].sliceable && items[piece as usize].flags & CLIPPED == 0 && placement[piece as usize].1 == column && bottom > row_box(row, column).1 + 1e-6
+        };
         // What of a box `text-box-trim` takes: over its first line when that starts a column, under its last one when it
         // ends one it does not fit in whole (`trim_costs`).
         let trimmed = |laid_box: &ColumnBox| {
@@ -7438,6 +7494,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             spanners_before.push(count);
         }
         for (index, laid_box) in boxes.iter().enumerate() {
+            let box_index = index as u32;
             let laid = self.ws.records[laid_box.record as usize];
             let from = spans.len() as u32;
             // The rows a box that holds spanners is in, from the one it starts in to the one after its last spanner.
@@ -7713,13 +7770,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     return Err(allocation_failed());
                 };
                 let row = &rows[index as usize];
-                rects.push(Rect {
-                    x: layout_unit(laid_box.x + shift(row, column)),
-                    y: y_in(row, column, laid_box.y) + over,
-                    width: laid.width,
-                    // (A table is as high as its rows and the border spacing its column's end leaves it: `SPACING`.)
-                    height: if table_part { laid_box.height } else { laid.height } - over - under,
-                });
+                let y = y_in(row, column, laid_box.y) + over;
+                // (A table is as high as its rows and the border spacing its column's end leaves it: `SPACING`.)
+                let height = if table_part { laid_box.height } else { laid.height } - over - under;
+                // (One that ends with its line or its row, which what is not to be cut overflows: `Filling::end_stretched`.)
+                let height = if ends_cut(row, column, last - 1, y + height) { row_box(row, column).1 - y } else { height };
+                rects.push(Rect { x: layout_unit(laid_box.x + shift(row, column)), y, width: laid.width, height });
                 continue;
             }
             // The spacing of a row group's table, or a column's.
@@ -7776,6 +7832,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     } else {
                         piece_end(row, end, piece)
                     };
+                    let last_bottom = if piece != NONE && ends_cut(row, end, piece, last_bottom) { row_bottom - below } else { last_bottom };
                     // (Its last fragment empty, at the top of the column a forced break starts: left out, `union_of`.)
                     let bare = if above > 0.0 { row_top + above } else { row_top };
                     let (end, last_bottom, b) = if end > start && laid.width > 0.0 && last_bottom <= bare + 1e-9 && (end > start + 1 || first_top < row_bottom) {
@@ -7795,6 +7852,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // grid container's, a piece of their own.
                     if at == 0 && several && !self.head_apart(&laid).is_some_and(|head| head.sliceable) {
                         bottom = bottom.max(first_top + head);
+                    }
+                    // And what of it is not to be cut and overflows a column before its last (WPT css-break
+                    // `grid/monolithic-overflow-005`, `-006`).
+                    if several {
+                        let from = overflows.partition_point(|&(piece, ..)| piece < first);
+                        for &(piece, column, down, within) in overflows[from..].iter().take_while(|&&(piece, ..)| piece < last) {
+                            if (start..end).contains(&column) && (within == NONE || within < box_index) && row_at(piece) == index as usize {
+                                bottom = bottom.max(down);
+                            }
+                        }
                     }
                     union_of(&mut union, [a.min(b), a.max(b), top, bottom], laid.width);
                 }
@@ -8574,6 +8641,9 @@ impl Parallels {
                 let stop = self.open.get(at + 1).map_or(items.len(), |next| next.start as usize);
                 let lowest = items[flow.start as usize..stop].iter().map(ColumnItem::bottom).fold(f64::NEG_INFINITY, f64::max);
                 self.rows[rows + at - from].grows &= !(lowest > flow.held + 1e-6);
+                if lowest > flow.row.bottom + 1e-6 {
+                    items[flow.start as usize..stop].iter_mut().filter(|item| item.bottom() > flow.row.bottom + 1e-6).for_each(|item| item.flags |= OVER_ROW);
+                }
             }
         }
         for flow in self.open.drain(from..) {

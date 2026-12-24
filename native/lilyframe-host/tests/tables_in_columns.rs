@@ -704,3 +704,44 @@ fn an_absolute_box_follows_the_rows_its_lines_name() {
         ],
     );
 }
+
+/// A box is as high as what is not to be cut goes below any of its columns, not what overflows a box or a row of a height of
+/// its own; one that ends with a piece the columns cut goes no lower than its column, its last child's margin cut there too
+/// (Edge 159; not compared with Chromium 152).
+#[test]
+fn a_box_is_as_high_as_what_overflows_its_columns() {
+    check(
+        "overflowed-columns",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;contain:size} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section><div id=a class=g style="grid-template-columns:50px 50px;"><div id=b><b style="height:150px"></b></div><div id=c><div style="height:250px"></div></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 320.0, 150.0], [0.0, 0.0, 270.0, 150.0], [50.0, 0.0, 270.0, 100.0], [220.0, 50.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=g style="grid-template-columns:50px 50px;"><div id=b><b style="height:150px"></b></div><div id=c><div style="height:20px"></div></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 100.0, 150.0], [0.0, 0.0, 50.0, 150.0], [50.0, 0.0, 50.0, 100.0], [110.0, 0.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=g style="grid-template-columns:50px 50px;"><div id=b><b style="height:150px"></b><b style="height:150px"></b></div><div id=c><div style="height:20px"></div></div></div><p id=d></p></section>"#,
+                &[[0.0, 0.0, 210.0, 150.0], [0.0, 0.0, 160.0, 150.0], [50.0, 0.0, 160.0, 100.0], [220.0, 0.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a class=g style="grid-template-columns:50px;grid-template-rows:20px 100px"><b id=b style="height:150px"></b><div id=c style="break-before:column"></div></div></section>"#,
+                &[[0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 50.0, 150.0], [110.0, 0.0, 50.0, 100.0]],
+            ),
+            (
+                r#"<section><div id=a><div id=b style="height:25px"><b id=c style="height:150px"></b></div><div id=d style="height:200px"></div></div></section>"#,
+                &[[0.0, 0.0, 320.0, 100.0], [0.0, 0.0, 100.0, 25.0], [0.0, 0.0, 100.0, 150.0], [0.0, 0.0, 320.0, 100.0]],
+            ),
+            (
+                r#"<section><div id=a style="display:flow-root"><div id=b style="height:90px;margin-bottom:30px"></div></div><p id=c></p></section>"#,
+                &[[0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 90.0], [110.0, 0.0, 100.0, 5.0]],
+            ),
+            (
+                r#"<section><div id=a style="overflow:clip;height:80px"><div id=b style="height:300px"></div></div></section>"#,
+                &[[0.0, 0.0, 100.0, 80.0], [0.0, 0.0, 100.0, 300.0]],
+            ),
+        ],
+    );
+}
