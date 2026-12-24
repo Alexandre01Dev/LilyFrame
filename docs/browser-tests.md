@@ -2019,3 +2019,12 @@ is: a font may then be thrown away sooner than it should, and is decoded again.
   On the second (MacBook Air M2), the package made on 2026-12-23 at about 10:30 (before 0.3.13) ended the user's session when
   YouTube was opened: the system's window server stopped in its own Metal code. Metal 4 is used from macOS 27 on only since, Metal 3 below; that this mends it has
   not been confirmed on such a Mac.
+
+### Lot 23, counted after it was pushed (24 December 2026)
+
+The 30,822 pages with LilyFrame 30ac5e0d (release runner, viewport 1000, MacBook Pro M1 Pro, macOS 27.0), against the 29,958 of
+version 0.3.20: 23 won, 1 lost. The lost one, `css/css-borders/border-radius-dynamic-from-no-radius.html`, was a fault of the lot:
+a corner of `calc(100% - 1px)`, read since, is below zero until its box is known, and the core refused the whole page for it. A
+style's radii are now bounded before the core is given them (`Style::bound_radii`, test `lilyframe-host/tests/corner_sums.rs`,
+seen failing without it). The core's own tests: 1,198 passed, 1 failed, `abi44_spanner_rows_stay_within_bounds`, a time limit, on
+a machine at a load of about 100.
