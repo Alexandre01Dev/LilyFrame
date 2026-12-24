@@ -348,6 +348,16 @@ def froglet_script(folder):
         except Error as error:
             check(says(error, "broken.flet", "2", "below zero"), f"so has one while it runs: {error}")
         check(script.call("half", 4) == 2, "and it goes on")
+    # (An endless loop is ended the same way after 100,000,000 turns: some seven seconds, not spent here.)
+    broken.write_text("export fun swell(): Int {\n    var text = \"0123456789abcdef\";\n    while (true) { text = \"${text}${text}\"; }\n"
+                      "    return text.length;\n}\nexport fun fine(): Int { return 7; }\n")
+    with Script.open(broken) as script:
+        try:
+            script.call("swell")
+            check(False, "a script that takes all the memory there is")
+        except Error as error:
+            check(says(error, "broken.flet:3", "FLET5007"), f"what would take all the memory is ended, with its line: {error}")
+        check(script.call("fine") == 7, "and the next call is answered")
 
 
 def froglet_saved(folder):

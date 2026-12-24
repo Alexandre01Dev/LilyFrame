@@ -43,9 +43,16 @@ anything runs.
 **Froglet without a page.** `lilyframe.Script.open("rules.flet")` loads a module as a program would load a Lua script: its
 functions are called, its `store` values read and set, and it calls the program's functions. No picture, no view.
 
+**By the names it has.** `frog embed --types python,csharp,cpp,rust hud.fletx` writes the page as a type of the language's: `page.set("health",
+73)` becomes `page.health = 73`, an enum of the page's an enum of the program's, and a wrong name or a wrong type an error of your
+compiler's. [`bindings/typed`](../bindings/typed) is one program in the four languages. A page in HTML says no types, and has none of this.
+
 **Edit and see.** With `watch=True` (`LFE_VIEW_WATCH`), a `.fletx`, a `.moss`, a `.flet` or an HTML page that is saved is there
 again in the running program, the values of its `store` and the styles the program gave kept (the state of its components and the
 scroll are not). A build that fails leaves the page there and says why, with the file, the line and the column.
+A call that never ends is ended after 100,000,000 turns of its loops (6 to 13 s here), one that would hold more than 512 MB at once,
+with the file and the line; the next call is answered. (`$FLETVM_STEPS` and `$FLETVM_MEMORY` set other bounds, 0 none. Pages built
+with `--release` are native code and have none.)
 
 **What ships.** `frog embed --release ui` builds the pages of a folder ahead. The shipped program holds that folder,
 `lilyframe_embed`, and `lilyframe_jsbridge` when a page has JavaScript: no compiler. A program without Froglet needs none of this.
@@ -54,9 +61,22 @@ scroll are not). A build that fails leaves the page there and says why, with the
 
 | Language or engine | State | How | Limits |
 |---|---|---|---|
-| C, C++ | Run on macOS | the header; [below](#in-your-own-engine) | |
+| C, C++ | Run on macOS | the header, and [`lilyframe.hpp`](../bindings/c) for a bound page; [below](#in-your-own-engine) | |
+| An engine of one's own | Run on macOS, in Metal and in OpenGL | [`bindings/engine`](../bindings/engine): a page over a 3D scene | D3D and Vulkan: pixels, not tried |
+| Python | Run on macOS | [`bindings/python`](../bindings/python), and a tkinter widget | |
+| Rust | Run on macOS | [`bindings/rust`](../bindings/rust): a safe crate, no dependency | |
+| C# | Run on macOS | [`bindings/csharp`](../bindings/csharp): two source files, .NET Standard 2.0 and later | |
+| Avalonia 11.2 | Run on macOS | [`bindings/avalonia`](../bindings/avalonia): a control, bound to a view model | The whole control is drawn again at each picture |
+| Godot 4.8 | Run on macOS, .NET edition | [`bindings/godot`](../bindings/godot): a node, for C# and GDScript | Not the edition without .NET; no exported game tried |
+| Unity 2021.3 and later | **Not run in Unity**: compiled against a player's assemblies, its logic run on stand-ins | [`bindings/unity`](../bindings/unity): a package, for a Canvas or a mesh | |
+| Unreal Engine 5.3 and later | **Not run in Unreal**, nor compiled by it: its logic run on stand-in headers | [`bindings/unreal`](../bindings/unreal): a plugin, for the viewport, UMG and a screen in the world | |
+| Java | Run on macOS | [`bindings/java`](../bindings/java), and a Swing component | |
+| Node, Deno | Run on macOS | [`bindings/node`](../bindings/node) | Node's own FFI is still an option to turn on |
+| Swift | Run on macOS | [`bindings/swift`](../bindings/swift): SwiftUI and AppKit | |
 | Froglet | Run on macOS | [`bindings/froglet`](../bindings/froglet): the package `lilyframe.embed` | No callback: the program calls `update` |
-| Python, Rust, C#, Avalonia, Unity, Godot, Unreal Engine 5, Java, Node, Swift | Being written | | |
+
+**Windows and Linux: nothing was compiled nor run there yet**, the library included. `bash bindings/run.sh` lists the examples and
+starts one. In each folder, "What was run" and "Limits" say the rest.
 
 ## What the library does
 
@@ -275,8 +295,9 @@ runs. The first run after a build is not kept.
 | Swing (Java 25, its start included) | 338 to 439 ms | 0.66 to 0.91 ms | 73 to 74 MB | 3,237 |
 
 LilyFrame draws again only what changed, and says where. The number and the bar alone, 544 by 64 pixels, take 0.12 ms with
-Froglet built ahead, 0.15 to 0.24 ms with JavaScript, and 2.1 ms in development, where Froglet's bytecode is interpreted and the
-whole page function runs again. A turn when nothing changes takes less than a microsecond.
+Froglet built ahead, 0.15 to 0.24 ms with JavaScript, and 0.41 to 0.44 ms in development, where Froglet's bytecode is interpreted
+and the whole page function runs again (taken on 2026-12-24 at a load of 47; 3.6 to 3.9 ms in the same minutes with the library of the day before,
+which let Froglet's collector look at every value after each call: it now waits until enough of them may be cycles). A turn when nothing changes takes less than a microsecond.
 
 What these figures do not say:
 
