@@ -188,10 +188,12 @@ test("location.reload() and webContents.reload() are the navigation again, its c
     const { BrowserWindow, WebContents } = require(${WINDOWS});
     const calls = [];
     const _navigate = (url, reload, options, how) => { calls.push({ url, reload, options, how }); return Promise.resolve(); };
+    // (Which of the window's pages asks: the window's own, for a message that names no iframe.)
+    const asks = { _askedBy: WebContents.prototype._askedBy };
     // The page's location.reload(): its address the initiator and the referrer.
-    BrowserWindow.prototype._pageNavigation.call({ id: 1, webContents: { _url: 'https://a.test/x' }, _navigate }, { url: 'https://a.test/x', reload: true });
+    BrowserWindow.prototype._pageNavigation.call({ id: 1, webContents: { ...asks, _url: 'https://a.test/x' }, _navigate }, { url: 'https://a.test/x', reload: true });
     // The page going elsewhere: its address the initiator.
-    BrowserWindow.prototype._pageNavigation.call({ id: 1, webContents: { _url: 'https://a.test/x', mainFrame: {}, emit: () => {} }, _navigate }, { url: 'https://a.test/y' });
+    BrowserWindow.prototype._pageNavigation.call({ id: 1, webContents: { ...asks, _url: 'https://a.test/x', mainFrame: {}, emit: () => {} }, _navigate }, { url: 'https://a.test/y' });
     // The app's reload of a page it loaded itself, and reloadIgnoringCache: the navigation's own initiator (none).
     const wc = { _url: 'https://a.test/x', _entry: { initiator: undefined, referrer: '' }, _win: { _navigate }, _reload: WebContents.prototype._reload };
     WebContents.prototype.reload.call(wc);

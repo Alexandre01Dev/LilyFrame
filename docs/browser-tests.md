@@ -125,8 +125,8 @@ each once:
 | Browser, driven as a user would, with V8 and then with QuickJS | 41 and 41 | 1 and 1 | |
 
 The browser's two are two different checks, once each. With V8, a page was shown and its tab still said "loading" 20 s later
-("pages déjà vues"): it passed 8 times of 8 alone, as on 0.3.17, and in the whole 42 run again. **Its cause is not known yet; the whole
-is being repeated on both versions.** With QuickJS, "relief" read the page's heights 0.1 s after the move had ended, before the
+("pages déjà vues"): it passed 8 times of 8 alone, as on 0.3.17. The whole 42 were then run twelve times more, six on this version
+and six on 0.3.17, in turn (07:31 to 07:56, V8): no failure in any. **It was not reproduced and its cause is not known.** With QuickJS, "relief" read the page's heights 0.1 s after the move had ended, before the
 page had the last of them (-0.6 px of more than -1): the check's own wait is too short for a machine that busy.
 
 Known: one V8 test fails now and then on a busy machine
@@ -186,6 +186,7 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 22 more won, none lost) | 29,803 | 96.69 % |
 | tab stops and the room between texts of two scripts, spanners among nested rows by a Windows PC, what columns moved told where it is (`70e3a872`; 25 won, none lost) | 29,828 | 96.78 % |
 | nested columns that go on in rows, the edges of boxes, grids and fieldsets cut between columns, empty rows of a cut grid (`41bda1e6`; 31 won, none lost) | 29,859 | 96.88 % |
+| floats beside one another cut between columns, the string a hyphenated line ends with, letters that kern across a box's edge; rows of flex containers and grids whose breaks are bad ones, by a Windows PC (`8d5535ae`; 46 won, none lost) | 29,905 | 97.02 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
 row before: the last three won 129 pages together and lost none.
@@ -1711,6 +1712,30 @@ The line between the two pages follows the pointer by a timer of 8 ms; let go be
 dropped, and the line stayed where it had been a moment before. A person who drags fast meets it too: it was in 0.3.16 and
 before. The last place is now told as the button is let go (Unbound `1345a0f`). The check lets go at once: seen failing on
 the old page, 3 passes of 3 on the new one.
+
+### A page's font lost until the program ended (Windows)
+
+One page of the tests (WPT css-text `text-transform-capitalize-014`) passed or failed from one count to the next, twice in
+thirty (2026-12-24). Alone it never changed; opened by several processes at once, one process in twenty or thirty drew some of
+its letters in Arial instead of the page's own font, and went on so until it ended.
+
+A page's font, once decoded, is kept on the disk, in a folder all processes share, and was marked as used by its time of
+change. A process that opened the font as another marked it did not get it, and the engine's fallback kept that answer.
+
+| Ten processes at once, one page each | Font lost |
+| --- | --- |
+| Before | 91 of 2,000 |
+| The font not marked at all | 0 of 2,000 |
+| Marked by its time of access (`0b9d91b1`) | 0 of 3,000 |
+| Before, but the engine opening a font that failed again, twice at most | 0 of 2,000 (104 of 2,000 without, the same hour) |
+
+That DirectWrite refuses a file whose time of change moved between being named and being opened is a guess that fits these
+counts; it was not read anywhere, nor shown apart. The second attempt is the engine's (FrogEngine-CPP, `file()` in
+`engine_font_fallback.cpp`): tried on a copy, not in it yet.
+
+The time of access is written by the program, not left to the system. It was read back on this machine's disk, where Windows
+keeps those times by itself; not on a disk where that is turned off, nor on a network share. If it cannot be written, nothing
+is: a font may then be thrown away sooner than it should, and is decoded again.
 
 ## Not tested, or only by hand
 
