@@ -64,6 +64,27 @@ two of the four picture tests had been failing since `0c5955c7` (22 December), w
 the network brings them: such a picture was drawn, but told the page's scripts that it was 0 by 0. No installed version
 had it. It was found by running the same test on older commits, one after the other.
 
+And on the engine after that (`b1c30339`, 2026-12-24, 02:50 to 03:34, the machine very busy: up to 166 programs waiting for
+its 8 cores), each once:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,144 | 0 | |
+| Compiler | 1,093 | 2 | |
+| Host | 1,359 | 0 | |
+| FrogLight | 238 | 0 | |
+| Fonts | 33 | 0 | |
+| HTML parser | 15 | 0 | |
+| V8 bridge | 753 | 0 | |
+| QuickJS bridge | 738 | 0 | |
+| Electron side | 628 | 0 | 14 |
+| Its security files with QuickJS | 18 | 0 | |
+| Browser, driven as a user would, with V8 and then with QuickJS | 41 and 42 | 1 | |
+
+The compiler's two are bounds on time (`deep_parentheses_in_any_property_compile_on_a_small_stack`, 164.7 s for 120;
+`refused_and_shorthand_expansions_count_in_the_budget`): both passed when run alone, with 90 programs waiting. The browser's
+one was not named by the script that ran it, a fault of the script; all 42 passed when run again.
+
 Known: one V8 test fails now and then on a busy machine
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
 time in turn on two versions (2026-12-23, 192 runs of each): 15 failures on `7d09b5a4`, 21 on `57bdcfaa`; alone, none in 6.
@@ -117,9 +138,11 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | namespaces in selectors, vertical captions, zoomed pages, font features (`eb4bb7dc`; 22 won, 3 lost) | 29,692 | 96.3 % |
 | keyword sizes against a maximum, baselines of flex and grid containers that scroll, absolute boxes past their columns (`470cea23`; 5 won, none lost) | 29,697 | 96.35 % |
 | what is on a line before a float, breaks at the edges of inline boxes, a closed `<details>`, times without their unit, fonts' sizes on a Retina screen (`0afa3114`; `css/CSS2/floats` 1 and `css/CSS2/floats-clear` 1 won, none lost) | 29,699 | 96.36 % |
+| tables and grids cut between columns by their rows, columns in columns, stacked grids' subgrids (`0426d549`; 82 won, none lost) | 29,781 | 96.62 % |
+| rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 22 more won, none lost) | 29,803 | 96.69 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
-row before: the last won 2 pages and lost none.
+row before: the last two won 104 pages together and lost none.
 
 Three things about the measure itself, found on the way and mended:
 
