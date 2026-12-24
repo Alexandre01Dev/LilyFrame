@@ -113,8 +113,10 @@ fn state_in<N>(context: &Context<N>, scripting: bool) -> State {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ended {
     Done,
-    /// The input is used up, or the sink waits.
+    /// The input is used up.
     Paused,
+    /// The sink waits.
+    Waits,
     Stopped,
 }
 
@@ -147,7 +149,7 @@ fn run<S: Sink>(tokens: &mut Tokenizer, builder: &mut Builder<S>, source: &str, 
         tokens.foreign = tokens.foreign_next;
         tokens.text = builder.p.in_text();
         if builder.sink.waits() {
-            return if builder.p.done { Ended::Done } else { Ended::Paused };
+            return if builder.p.done { Ended::Done } else { Ended::Waits };
         }
     }
     Ended::Done
@@ -242,11 +244,13 @@ impl<N: Copy + Eq, V> Stream<N, V> {
         if read * 2 >= self.input.len() {
             self.input.drain(..read);
             self.tokens.dropped();
-            references::shorten(&mut self.input);
+        }
+        if ended == Ended::Paused {
+            references::shorten(&mut self.input, self.tokens.at);
         }
         let streamed = match ended {
             Ended::Done => Streamed::Done,
-            Ended::Paused => Streamed::Open,
+            Ended::Paused | Ended::Waits => Streamed::Open,
             Ended::Stopped => Streamed::Stopped,
         };
         self.progress = Some(builder.p);

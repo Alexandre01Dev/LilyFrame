@@ -94,10 +94,11 @@ fn numeric(b: &[u8], at: usize, last: bool) -> Reference {
     Reference::Numeric(character(value), end)
 }
 
-/// A numeric reference cut by the end of a chunk, its digits made as few as say the same number: a script that writes a
-/// page a character at a time, a reference of a million zeros in it, has them read once each and not a million times.
-pub(crate) fn shorten(tail: &mut String) {
-    let b = tail.as_bytes();
+/// A numeric reference cut by the end of a chunk, from `at` on in `input`, its digits made as few as say the same number: a
+/// script that writes a page a character at a time, a reference of a million zeros in it, has them read once each and not a
+/// million times.
+pub(crate) fn shorten(input: &mut String, at: usize) {
+    let b = input.as_bytes().get(at..).unwrap_or(&[]);
     if b.len() < 32 || !b.starts_with(b"&#") {
         return;
     }
@@ -108,7 +109,9 @@ pub(crate) fn shorten(tail: &mut String) {
         return;
     }
     let value = digits.iter().fold(0u32, |v, &c| (v * radix + (c as char).to_digit(radix).unwrap_or(0)).min(0x11_0000));
-    *tail = if hex { format!("&#x{value:x}") } else { format!("&#{value}") };
+    let short = if hex { format!("&#x{value:x}") } else { format!("&#{value}") };
+    input.truncate(at);
+    input.push_str(&short);
 }
 
 // Windows-1252's characters where a number names 0x80-0x9F (the standard's table; 0 where it keeps the number).
@@ -184,7 +187,7 @@ mod tests {
             ("&#0065".to_string(), "&#0065".to_string()),
         ] {
             let mut t = tail.clone();
-            shorten(&mut t);
+            shorten(&mut t, 0);
             assert_eq!(t, short);
             assert_eq!(decode(&format!("{tail};"), false), decode(&format!("{t};"), false));
         }
