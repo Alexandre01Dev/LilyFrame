@@ -70,3 +70,29 @@ fn what_is_too_high_under_its_box_s_edges_goes_on_without_them() {
         ],
     );
 }
+
+/// A column may end between the block-start edges of a grid, or of a flex container in columns, and their first item.
+#[test]
+fn the_edges_of_a_grid_and_of_a_flex_container_in_columns_are_left_behind() {
+    check(
+        "apart",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px} p{margin:0;width:20px} .r{break-inside:avoid} .w{contain:size;height:90px} .e{padding-top:20px} .c{display:flex;flex-direction:column} .g{display:grid} table{border-spacing:0} td{padding:0}",
+        &[
+            (r#"<section><p id=a style="height:85px"></p><div id=b class="g e"><p id=c class=r style="height:50px"></p></div><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 85.0], [0.0, 0.0, 210.0, 100.0], [110.0, 5.0, 20.0, 50.0], [110.0, 55.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:70px"></p><div id=b class="g e"><p id=c class=r style="height:50px"></p><p id=d class=r style="height:50px"></p></div><p id=e style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 70.0], [0.0, 0.0, 210.0, 100.0], [110.0, 0.0, 20.0, 50.0], [110.0, 50.0, 20.0, 50.0], [220.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:50px"></p><div id=b class=g style="padding-top:120px"><p id=c class=r style="height:60px"></p></div><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 50.0], [0.0, 0.0, 320.0, 100.0], [220.0, 0.0, 20.0, 60.0], [220.0, 60.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:100px"></p><div id=b class="g e"><p id=c class=r style="height:60px"></p></div><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 100.0], [110.0, 0.0, 100.0, 80.0], [110.0, 20.0, 20.0, 60.0], [110.0, 80.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:50px"></p><div id=b class="g e" style="grid-template-rows:15px 60px"><p id=c class=r style="height:60px;grid-row:2"></p></div><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 50.0], [0.0, 0.0, 210.0, 100.0], [110.0, 0.0, 20.0, 60.0], [110.0, 60.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><div id=b class="g e"><p id=c style="height:30px;break-before:column"></p></div><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [110.0, 0.0, 210.0, 100.0], [220.0, 0.0, 20.0, 30.0], [220.0, 30.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:50px"></p><div id=b style="padding-top:30px"><div id=c class=g style="padding-top:5px"><p id=d class=r style="height:60px"></p></div></div><p id=e style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 50.0], [0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 210.0, 100.0], [110.0, 0.0, 20.0, 60.0], [110.0, 60.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:50px"></p><div id=b class="c e"><p id=c class=r style="height:60px"></p></div><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 50.0], [0.0, 0.0, 210.0, 100.0], [110.0, 0.0, 20.0, 60.0], [110.0, 60.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:85px"></p><div id=b class="c e"><p id=c class=r style="height:60px"></p></div><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 85.0], [110.0, 0.0, 100.0, 80.0], [110.0, 20.0, 20.0, 60.0], [110.0, 80.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:50px"></p><div id=b class="c e" style="flex-direction:column-reverse"><p id=c class=r style="height:60px"></p><p id=d class=r style="height:50px"></p></div><p id=e style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 50.0], [0.0, 0.0, 320.0, 100.0], [220.0, 0.0, 20.0, 60.0], [110.0, 0.0, 20.0, 50.0], [220.0, 60.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:50px"></p><div id=b class="c" style="padding-top:120px"><p id=c class=r style="height:60px"></p></div><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 50.0], [110.0, 0.0, 210.0, 120.0], [220.0, 0.0, 20.0, 60.0], [220.0, 60.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><div id=b class="c e"><p id=c style="height:30px;break-before:column"></p></div><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [110.0, 0.0, 210.0, 100.0], [220.0, 0.0, 20.0, 30.0], [220.0, 30.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:50px"></p><div id=b class="c e"><div id=c class=c style="padding-top:5px"><p id=d class=r style="height:60px"></p></div></div><p id=e style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 50.0], [0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 210.0, 100.0], [110.0, 0.0, 20.0, 60.0], [110.0, 60.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:50px"></p><div id=b class="g e" style="break-inside:avoid"><p id=c class=r style="height:60px"></p></div><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 50.0], [110.0, 0.0, 100.0, 80.0], [110.0, 20.0, 20.0, 60.0], [110.0, 80.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><div id=b class=e><div id=c class=g><p id=d class=w></p></div></div><p id=e style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [110.0, 0.0, 210.0, 100.0], [220.0, 0.0, 100.0, 90.0], [220.0, 0.0, 20.0, 90.0], [220.0, 90.0, 20.0, 10.0]]),
+        ],
+    );
+}
