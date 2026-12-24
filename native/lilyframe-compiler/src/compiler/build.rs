@@ -976,6 +976,7 @@ impl Compilation {
         {
             *block_size(&mut self.tree[leaf].style) = UiLength::Points(height);
         }
+        self.place_alone(leaf, c);
         self.tree.add(node, &[leaf]);
         for option in descendants(&self.dom, element) {
             let mut n = Node::new(UiStyle { display: UiDisplay::None, ..UiStyle::initial() });
@@ -1190,7 +1191,8 @@ impl Compilation {
         self.tree[node].date_input = Some(Box::new(date));
     }
 
-    /// An input button's box: a flex box centring its label (its value, or the default of its type).
+    /// An input button's label (its value, or the default of its type) in a `<button>`'s own block, whatever its `display`: its
+    /// `text-align` and its `text-indent` are those of any block's lines (the browser's rule centres them).
     fn input_button_label(&mut self, element: ElementId, node: NodeId, c: &Computed) {
         let e = &self.dom[element];
         let ty = e.attr("type").unwrap_or("").trim().lower_invariant();
@@ -1199,18 +1201,13 @@ impl Compilation {
             "reset" => "Reset".into(),
             _ => String::new(),
         });
-        let mut text = c.clone();
-        text.text_align = "center".into();
         let s = &mut self.tree[node].style;
         let on_line = matches!(s.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex);
-        s.display = if on_line { UiDisplay::InlineFlex } else { UiDisplay::Flex };
+        s.display = if on_line { UiDisplay::InlineBlock } else { UiDisplay::Block };
         super::finish::inline_box_only(s);
-        super::finish::on_last_line(s);
-        s.justify_content = UiJustifyContent::Center;
-        s.align_items = UiAlign::Center;
         // (One without a label is as high as a line of its text all the same.)
-        let leaf = self.text_leaf(if label.is_empty() { "\u{200B}" } else { &label }, &text);
-        self.tree.add(node, &[leaf]);
+        let leaf = self.text_leaf(if label.is_empty() { "\u{200B}" } else { &label }, c);
+        self.button_content(node, c, &[leaf]);
     }
 
     /// Blink's alternative text tree (HTMLImageFallbackHelper::CreateAltTextShadowTree): the broken image icon, 16 by 16
@@ -1603,8 +1600,16 @@ impl Compilation {
         // auto margins). YouTube's player: icons of 40 px on a line of 64, in buttons of 40.
         s.justify_content = UiJustifyContent(UiJustifyContent::Center.0 | UiAlign::Safe.0);
         s.align_items = UiAlign::Stretch;
-        let (writing_mode, text_flags) = (s.writing_mode, super::finish::anonymous_text_flags(s));
-        let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: text_align_of(c), text_flags, shrink: 0.0, writing_mode, ..anonymous_style() });
+        let mut content = Node::new(UiStyle {
+            display: UiDisplay::Block,
+            writing_mode: s.writing_mode,
+            text_direction: s.text_direction,
+            text_align: text_align_of(c),
+            text_indent: s.text_indent,
+            text_flags: super::finish::anonymous_text_flags(s),
+            shrink: 0.0,
+            ..anonymous_style()
+        });
         content.style.contain |= UiContain::Anonymous;
         // (Its lines are trimmed there: Chromium 152, WPT css-inline `text-box-trim-on-button`.)
         content.style.margin_trim.0 |= u32::from(c.text_box) << 8;
@@ -2155,21 +2160,33 @@ impl Compilation {
         hint
     }
 
-    /// Where a one-line field's text goes when `text-align` sends it elsewhere than to its line's start: its leaf is as wide
-    /// as the field, less the room of the button Blink keeps after the text, and aligns its line itself. (It was as wide as
-    /// its text, at the start whatever the alignment.) A text wider than the field still begins at its start.
+    /// Where a text laid out alone in its control's box goes, a one-line field's or a drop-down list's: where `text-align`
+    /// sends it elsewhere than to its line's start, its leaf is as wide as that box and aligns its line itself. (It was as
+    /// wide as its text, at the start whatever the alignment.) A text wider than the box still begins at its start.
     /// Its `text-indent` is a margin at that start: the core indents the lines of a box, not a leaf laid out alone.
+    /// Whether it fills the box.
+    fn place_alone(&mut self, leaf: NodeId, c: &Computed) -> bool {
+        let (style, rtl) = (&mut self.tree[leaf].style, c.direction == "rtl");
+        if let Some(indent) = text_indent_of(c).filter(|&v| v != UiLength::Auto) {
+            *if rtl { &mut style.margin.right } else { &mut style.margin.left } = indent;
+        }
+        let align = align_of(&c.text_align, &c.direction);
+        if !matches!(align, UiTextAlign::Center | UiTextAlign::End) {
+            return false;
+        }
+        style.grow = 1.0;
+        // (A leaf laid out alone has its line's start at its left, whatever its direction.)
+        if rtl && align == UiTextAlign::End {
+            style.text_align = UiTextAlign::Start;
+        }
+        true
+    }
+
+    /// The same for a one-line field, less the room of the button Blink keeps after its text.
     fn align_field_text(&mut self, element: ElementId, node: NodeId, leaf: NodeId, c: &Computed) {
         use crate::node::FieldKind;
         let kind = self.tree[node].field.as_ref().map_or(FieldKind::TextArea, |f| f.kind);
-        if kind == FieldKind::TextArea {
-            return;
-        }
-        if let Some(indent) = text_indent_of(c).filter(|&v| v != UiLength::Auto) {
-            let margin = &mut self.tree[leaf].style.margin;
-            *if c.direction == "rtl" { &mut margin.right } else { &mut margin.left } = indent;
-        }
-        if !matches!(align_of(&c.text_align, &c.direction), UiTextAlign::Center | UiTextAlign::End) {
+        if kind == FieldKind::TextArea || !self.place_alone(leaf, c) {
             return;
         }
         // The inner spin button, the search field's cancel button and the 4 px before it (Blink's
@@ -2194,15 +2211,9 @@ impl Compilation {
             }
         }
         let room = if look.display == "none" { 0.0 } else if look.appearance == "none" { bare } else { room };
-        let (style, rtl) = (&mut self.tree[leaf].style, c.direction == "rtl");
-        style.grow = 1.0;
-        // (A leaf laid out alone has its line's start at its left, whatever its direction.)
-        if rtl && align_of(&c.text_align, &c.direction) == UiTextAlign::End {
-            style.text_align = UiTextAlign::Start;
-        }
         if room > 0.0 {
-            let end = if rtl { &mut style.margin.left } else { &mut style.margin.right };
-            *end = UiLength::Points(room);
+            let margin = &mut self.tree[leaf].style.margin;
+            *if c.direction == "rtl" { &mut margin.left } else { &mut margin.right } = UiLength::Points(room);
         }
     }
 

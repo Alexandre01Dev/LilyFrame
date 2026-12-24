@@ -394,6 +394,18 @@ for its buttons and a search the width of its cross. Before, every text started 
 Not as Chromium (two of the 88): `text-align` on `::placeholder` itself is not followed; the field's is. A text area's
 `text-indent` is not followed either.
 
+### The words of a button and of a drop-down list
+
+`button_text.rs` (host): 76 controls measured in Chromium 152, each `<input type=submit>` beside a `<button>` of the same
+styles: `text-align`, `text-indent` (a length, a percentage, below zero, `-9999px`), right to left, a label wider than its
+button, on one line or several, `display: flex` and `grid`; then lists. An input's button is now built as a `<button>` is.
+
+Before: `text-indent` was followed in none of them, so a button that hides its words under its picture by
+`text-indent: -9999px` showed both; an input's button centred its words whatever its `text-align`, and past both its edges
+when they were wider than it; a list began its text at its start.
+
+Not as Chromium: `text-indent` of a date's fields and of a file input is not followed.
+
 ### A page that writes its `location`
 
 `window-location.test.cjs`; what a page written `location = …`, `location.href = …`, `assign`, `replace` and a link do,
