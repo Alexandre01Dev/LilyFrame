@@ -39,7 +39,7 @@ const LAUNCHER = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
 // (What the space left must keep after the unpacking: the app and its new profile have to fit, and the machine too.)
 const SPARE = 512 * MIB;
 
-const shortPath = (p) => String(p || '').split('/').filter(Boolean).slice(-2).join('/');
+const shortPath = (p) => String(p || '').split(path.sep).filter(Boolean).slice(-2).join('/');
 const mb = (bytes) => (bytes / MIB).toFixed(1);
 
 // ---- asar archives ----
@@ -353,6 +353,17 @@ function makeHome(dir, base = homeBase()) {
 }
 
 /**
+ * What makes `home` a run's home folder: HOME; on Windows, where a process reads its own from USERPROFILE and an app keeps
+ * its data by APPDATA and LOCALAPPDATA, those too (each run was in the user's own folders there).
+ */
+function homeEnv(home, platform = process.platform) {
+  if (platform !== 'win32') return { HOME: home };
+  const { root } = path.win32.parse(home);
+  const [roaming, local] = ['Roaming', 'Local'].map((name) => path.win32.join(home, 'AppData', name));
+  return { HOME: home, USERPROFILE: home, HOMEDRIVE: root.replace(/\\$/, ''), HOMEPATH: `\\${home.slice(root.length)}`, APPDATA: roaming, LOCALAPPDATA: local };
+}
+
+/**
  * The environment of a run: this one's, less what belongs to the process starting it, with the run's own, and what its
  * settings pass (tools/scalpel-run-settings.cjs's runOf: { args, env }): their variables, set even when empty, and
  * their FrogLight arguments after any UNBOUND_ELECTRON_FROGLIGHT_ARGS already has, as a JSON array. The user agent is
@@ -446,10 +457,11 @@ async function start({ id, bundle, settings = null, vscode = false }, dispatch, 
     const made = makeHome(run.dir);
     const home = made.home;
     if (made.own) run.home = home;
+    for (const name of ['APPDATA', 'LOCALAPPDATA']) if (homeEnv(home)[name]) fs.mkdirSync(homeEnv(home)[name], { recursive: true });
     const heaps = path.join(run.dir, 'heaps');
     fs.mkdirSync(heaps);
     const isolated = vscode ? vscodeIsolation(run.dir) : { env: {}, args: [] };
-    const childEnv = runEnv(env, { ...binaries, HOME: home, UNBOUND_ELECTRON_HEAP_STATS: heaps, FROGLIGHT_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1', ...isolated.env }, settings);
+    const childEnv = runEnv(env, { ...binaries, ...homeEnv(home), UNBOUND_ELECTRON_HEAP_STATS: heaps, FROGLIGHT_STATS: heaps, UNBOUND_ELECTRON_RESOURCES: resources, UNBOUND_ELECTRON_PACKAGED: '1', ...isolated.env }, settings);
     if (settings && (settings.args.length || Object.keys(settings.env).length)) say(`its settings: ${runSettings.describe(settings)}`);
     if (vscode) say(`VS Code isolated: portable, its own user data, extensions and shared data, in ${shortPath(path.join(run.dir, 'vscode'))}; no updates, no telemetry`);
     const child = spawn(process.execPath, [LAUNCHER, app, ...isolated.args], { cwd: home, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -507,4 +519,4 @@ function running() {
   return [...runs.values()].map(({ id, pid, dir }) => ({ id, pid, dir }));
 }
 
-module.exports = { readAsar, asarEntries, asarSize, extractAsar, probe, freeBytes, runEnv, vscodeIsolation, VSCODE_SETTINGS, homeBase, makeHome, logsBase, makeLogFolder, keepLines, KEPT_LOGS, start, stop, stopAll, running };
+module.exports = { readAsar, asarEntries, asarSize, extractAsar, probe, freeBytes, runEnv, vscodeIsolation, VSCODE_SETTINGS, homeBase, homeEnv, makeHome, logsBase, makeLogFolder, keepLines, KEPT_LOGS, start, stop, stopAll, running };

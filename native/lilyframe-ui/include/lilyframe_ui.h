@@ -755,8 +755,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * the fallback alignments (start, end) and no line count until theirs land. */
 #define LF_UI_ALIGN_SAFE 0x100u
 /* CSS unsafe, written, or-ed into align_self and justify_self (document ABI 52): an absolute box that overflows between
- * its insets stays where it is aligned, instead of being moved back into its containing block. Or-ed into align_content
- * too: a block container's content higher than it goes out above it as aligned, instead of starting at its top. */
+ * its insets stays where it is aligned, instead of being moved back into its containing block. Or-ed into a block
+ * container's align_content: a content higher than the container goes over its start. */
 #define LF_UI_ALIGN_UNSAFE 0x200u
 /* Lot 48. float_side above its low byte: CSS initial-letter on a ::first-letter's box, its size in 64ths of a line in
  * bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines of the size, raise is
@@ -834,6 +834,10 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* Nor this one (document ABI 51, added to it): an anonymous block a compiler puts around a box's content; percentage
  * heights in it refer to its own containing block's height. */
 #define LF_UI_CONTAIN_ANONYMOUS (1u << 9)
+/* Nor this one (document ABI 52, added to it): a box painted from a whole device pixel: its border box's corner is rounded
+ * there (lf_ui_document_set_paint_scale) and all that is in it is painted from the rounded one, as Chromium paints a box of
+ * paint containment, of content-visibility, or whose will-change names a transformation. Its layout does not change. */
+#define LF_UI_CONTAIN_SETTLES (1u << 10)
 #define LF_UI_TEXT_DIRECTION_LTR 0u
 #define LF_UI_TEXT_DIRECTION_RTL 1u
 #define LF_UI_WRITING_MODE_HORIZONTAL_TB 0u
@@ -1012,7 +1016,8 @@ typedef struct lf_ui_corners {
  * fields are zero for MEASURED. For NONE, the text range is empty (offset and length 0) and the other
  * text fields are the container's strut and line alignment (ABI 13): font 0 (with every other field
  * zero, the usual case) is no strut, else a document font set with font_size (>= 0) and line_height
- * as for TEXT; letter_spacing and white_space are kept but change nothing. reserved is zero.
+ * as for TEXT; letter_spacing is kept but changes nothing, white_space
+ * says whether a line breaks between the boxes it holds (not of LF_UI_WHITE_SPACE_NOWRAP and PRE). reserved is zero.
  * Paint: rgba is the background, border_rgba colors every side of the border (its widths are the
  * layout's), radii round the border box, text_rgba colors a text leaf's glyphs.
  * Semantics (lf_ui_op.semantics, not lf_ui_op.fields): focus (LF_UI_FOCUS_*) with tab_index, as
@@ -1132,7 +1137,8 @@ typedef struct lf_ui_style {
     double transform[10];       /* offset 824: a b c d e f ew fw eh fh (ABI 37, FIELD_POSITION); zero for none
                                    (ABI 43: the identity is a transformation) */
     /* ABI 38, FIELD_CONTENT */
-    lf_ui_length text_indent;   /* offset 904: a block container's text-indent: AUTO for none, POINTS or PERCENT */
+    lf_ui_length text_indent;   /* offset 904: a block container's text-indent: AUTO for none, POINTS or PERCENT, or CALC
+                                   (additive in ABI 52) */
     double word_spacing;        /* offset 920: TEXT: added after each space and no-break space, any sign */
     /* ABI 39, FIELD_CONTENT */
     uint32_t font_kerning;      /* offset 928: TEXT: LF_UI_FONT_KERNING_* */
@@ -1183,6 +1189,19 @@ typedef struct lf_ui_style {
 /* A strut's, additive in ABI 52: the box gives its lines nothing of its own font's line box where they hold none of its
  * text (Quirks Mode 3.1, the line height calculation quirk). */
 #define LF_UI_TEXT_FLAGS_HOLLOW (1u << 8)
+/* text-fit, additive in ABI 52, on a block container: its lines are broken at the text's own size, then the text grows or
+ * shrinks to fill their room: as the line that allows the least (neither of the two next bits), each line by itself but the
+ * last one and those a forced break ends (PER_LINE), or each line (PER_LINE_ALL). Both bits of a pair are malformed. How far
+ * it goes is in text_align's bits 16 to 31, in thousandths of the font size (0: no limit). A LF_UI_PAINT_TEXT's font_size is
+ * then its line's. LETTER_PERCENT and WORD_PERCENT, on a text: its letter or word spacing is a percentage of its font size,
+ * and follows it. */
+#define LF_UI_TEXT_FLAGS_FIT_GROW (1u << 9)
+#define LF_UI_TEXT_FLAGS_FIT_SHRINK (2u << 9)
+#define LF_UI_TEXT_FLAGS_FIT_PER_LINE (1u << 11)
+#define LF_UI_TEXT_FLAGS_FIT_PER_LINE_ALL (2u << 11)
+#define LF_UI_TEXT_FLAGS_LETTER_PERCENT (1u << 13)
+#define LF_UI_TEXT_FLAGS_WORD_PERCENT (1u << 14)
+#define LF_UI_TEXT_FIT_LIMIT_SHIFT 16u
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_MIXED 0u
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_UPRIGHT (1u << 16)
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS (2u << 16)
@@ -1812,7 +1831,7 @@ typedef struct lf_ui_font_metrics {
     double pixel_size;      /* offset 0: > 0 */
     double ascent;          /* offset 8: >= 0 */
     double descent;         /* offset 16: <= 0 */
-    double line_gap;        /* offset 24: >= 0 */
+    double line_gap;        /* offset 24: >= descent - ascent (a few fonts have a negative one) */
     double missing_advance; /* offset 32: >= 0, for a character with no glyph (0: FrogEngine skips it) */
     double x_height;        /* offset 40: >= 0, the lowercase x's height (text ABI 3; 0: unknown) */
     double cap_height;      /* offset 48: >= 0, the capitals' height (text ABI 4, 56 bytes; 0: unknown) */
@@ -2040,6 +2059,11 @@ uint32_t lf_ui_document_read_paint(lf_ui_document *document, lf_ui_paint_command
  * vertically bounds it. A band not finite, or upside down, paints everything. */
 uint32_t lf_ui_document_set_paint_window(lf_ui_document *document, uint32_t enabled, double top,
                                          double bottom);
+
+/* The device pixels a point covers (1 in a new document): where the boxes of LF_UI_CONTAIN_SETTLES are painted from, and
+ * hit, by the next lf_ui_document_read_paint and hit tests. INVALID_ARGUMENT, the scale unchanged, for one that is not
+ * finite or not above 0. Added in version 52, no member changes. */
+uint32_t lf_ui_document_set_paint_scale(lf_ui_document *document, double scale);
 
 /* Leaves the layout of the next batches to the first after them that does not (held 1, then 0): a change
  * made of several batches is laid out once, by the last one or, held back to 0, by an empty one. Until

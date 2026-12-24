@@ -947,6 +947,11 @@ impl ImageStore {
         (textures, freed)
     }
 
+    /// `release_undrawn` for a system short of memory: the raster images' textures too (`release_rasters`).
+    pub fn release_undrawn_rasters(&mut self, max: u64) -> (Vec<u32>, u64) {
+        self.release_rasters(max, self.frame)
+    }
+
     /// The textures of raster images not drawn since the frame `since` began, the one drawn longest ago first, until `max`
     /// bytes. Such an image is decoded again when it is drawn again, on a worker (nothing is shown of it meanwhile), so
     /// only those whose file is still to be read go, and none once a page has spent half its decodes. An animated one
@@ -2561,7 +2566,8 @@ mod tests {
         const RED: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=";
         let folder = std::env::temp_dir().join(format!("lily-svg-images-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let folder = std::fs::canonicalize(&folder).unwrap();
+        // (Windows's canonical paths start with `\\?\`, which no page's address does.)
+        let folder = if cfg!(windows) { folder } else { std::fs::canonicalize(&folder).unwrap() };
         std::fs::write(folder.join("blue.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect width='2' height='2' fill='#00f'/></svg>").unwrap();
         let blue = folder.join("blue.svg").to_string_lossy().into_owned();
         let holder = |name: &str, right: &str| {

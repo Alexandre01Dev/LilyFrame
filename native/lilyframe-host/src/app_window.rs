@@ -157,7 +157,8 @@ impl AppManifest {
 /// The manifest a page links (`<link rel="manifest" href>`, the first), read from the page's folder `directory`: a file
 /// of the site `root` only (`files::inside_site`: no `..` above it, no other drive, share or web address).
 pub fn manifest_of(dom: &Dom, directory: &str, root: &str) -> Option<AppManifest> {
-    let href = dom.nodes.iter().find_map(|e| {
+    let href = dom.descendants_and_self(0).into_iter().find_map(|e| {
+        let e = &dom[e];
         let rel = e.attr("rel")?;
         (e.tag == "link" && rel.split_ascii_whitespace().any(|r| r.eq_ignore_ascii_case("manifest"))).then(|| e.attr("href")).flatten()
     })?;
@@ -314,13 +315,13 @@ pub fn viewport_of(dom: &Dom) -> Option<lilyframe_compiler::device::ViewportMeta
 }
 
 /// The title a page's markup gives its document, as `document.title` reads it before any script runs: the text of the
-/// first `<title>` in document order that is the document's own (not an SVG's, which describes a shape, nor one inside
-/// a `<template>`, which is no part of the document), made a window's title (`window_title`). None without one, or
-/// for one that says nothing. Read as the page opens, so that its window is titled before its first frame.
+/// first `<title>` in document order that is the document's own (not an SVG's, which describes a shape; a template's is
+/// no part of it), made a window's title (`window_title`). None without one, or for one that says nothing. Read as the
+/// page opens, so that its window is titled before its first frame.
 pub fn document_title_of(dom: &Dom) -> Option<String> {
     let own = |mut id: usize| {
         while let Some(parent) = dom[id].parent {
-            if matches!(dom[parent].tag.as_str(), "svg" | "template") {
+            if dom[parent].tag == "svg" {
                 return false;
             }
             id = parent;
@@ -751,7 +752,8 @@ mod tests {
             let mut dom = Dom::default();
             let mut link = lilyframe_compiler::html::Element::new("link");
             link.attributes = vec![("rel".into(), "manifest".into()), ("href".into(), href.into())];
-            dom.nodes.push(link);
+            let link = dom.create(link);
+            dom.add(0, link);
             manifest_of(&dom, &directory, &root)
         };
         assert!(with("inside.json").is_some());
@@ -850,7 +852,8 @@ mod tests {
         let mut dom = Dom::default();
         let mut link = lilyframe_compiler::html::Element::new("link");
         link.attributes = vec![("rel".into(), "manifest".into()), ("href".into(), "manifest.json".into())];
-        dom.nodes.push(link);
+        let link = dom.create(link);
+        dom.add(0, link);
         let (root, directory) = (site.to_string_lossy().into_owned(), site.join("app").to_string_lossy().into_owned());
         let manifest = manifest_of(&dom, &directory, &root).unwrap();
         let file = |i: usize| manifest.icons[i].file.as_deref().map(|f| f.replace('\\', "/"));

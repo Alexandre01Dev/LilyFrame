@@ -1,0 +1,10949 @@
+#data
+Test
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "Test"
+
+#data
+<p>One<p>Two
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "One"
+|     <p>
+|       "Two"
+
+#data
+Line1<br>Line2<br>Line3<br>Line4
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "Line1"
+|     <br>
+|     "Line2"
+|     <br>
+|     "Line3"
+|     <br>
+|     "Line4"
+
+#data
+<html>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<head>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<body>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<html><head>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<html><head></head>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<html><head></head><body>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<html><head></head><body></body>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<html><head><body></body></html>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<html><head></body></html>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<html><head><body></html>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<html><body></html>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<body></html>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<head></html>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+</head>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+</body>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+</html>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<b><table><td><i></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               <i>
+
+#data
+<b><table><td></b><i></table>X
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               <i>
+|       "X"
+
+#data
+<h1>Hello<h2>World
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|       "Hello"
+|     <h2>
+|       "World"
+
+#data
+<a><p>X<a>Y</a>Z</p></a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|     <p>
+|       <a>
+|         "X"
+|       <a>
+|         "Y"
+|       "Z"
+
+#data
+<b><button>foo</b>bar
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|     <button>
+|       <b>
+|         "foo"
+|       "bar"
+
+#data
+<!DOCTYPE html><span><button>foo</span>bar
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <span>
+|       <button>
+|         "foobar"
+
+#data
+<p><b><div><marquee></p></b></div>X
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <b>
+|     <div>
+|       <b>
+|         <marquee>
+|           <p>
+|           "X"
+
+#data
+<script><div></script></div><title><p></title><p><p>
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "<div>"
+|     <title>
+|       "<p>"
+|   <body>
+|     <p>
+|     <p>
+
+#data
+<!--><div>--<!-->
+#quirks
+#document
+| <!--  -->
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "--"
+|       <!--  -->
+
+#data
+<p><hr></p>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <hr>
+|     <p>
+
+#data
+<select><b><option><select><option></b></select>X
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <b>
+|         <option>
+|     <b>
+|       <option>
+|     "X"
+
+#data
+<a><table><td><a><table></table><a></tr><a></table><b>X</b>C<a>Y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       <a>
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               <a>
+|                 <table>
+|               <a>
+|     <a>
+|       <b>
+|         "X"
+|       "C"
+|     <a>
+|       "Y"
+
+#data
+<a X>0<b>1<a Y>2
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       x=""
+|       "0"
+|       <b>
+|         "1"
+|     <b>
+|       <a>
+|         y=""
+|         "2"
+
+#data
+<!-----><font><div>hello<table>excite!<b>me!<th><i>please!</tr><!--X-->
+#quirks
+#document
+| <!-- - -->
+| <html>
+|   <head>
+|   <body>
+|     <font>
+|       <div>
+|         "helloexcite!"
+|         <b>
+|           "me!"
+|         <table>
+|           <tbody>
+|             <tr>
+|               <th>
+|                 <i>
+|                   "please!"
+|             <!-- X -->
+
+#data
+<!DOCTYPE html><li>hello<li>world<ul>how<li>do</ul>you</body><!--do-->
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <li>
+|       "hello"
+|     <li>
+|       "world"
+|       <ul>
+|         "how"
+|         <li>
+|           "do"
+|       "you"
+|   <!-- do -->
+
+#data
+<!DOCTYPE html>A<option>B<optgroup>C<select>D</option>E
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     "A"
+|     <option>
+|       "B"
+|     <optgroup>
+|       "C"
+|       <select>
+|         "DE"
+
+#data
+<
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "<"
+
+#data
+<#
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "<#"
+
+#data
+</
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "</"
+
+#data
+</#
+#quirks
+#document
+| <!-- # -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+<?
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<?#
+#quirks
+#document
+| <!-- ?# -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!
+#quirks
+#document
+| <!--  -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!#
+#quirks
+#document
+| <!-- # -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+<?COMMENT?>
+#quirks
+#document
+| <?COMMENT >
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!COMMENT>
+#quirks
+#document
+| <!-- COMMENT -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+</ COMMENT >
+#quirks
+#document
+| <!--  COMMENT  -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+<?COM--MENT?>
+#quirks
+#document
+| <?COM--MENT >
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!COM--MENT>
+#quirks
+#document
+| <!-- COM--MENT -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+</ COM--MENT >
+#quirks
+#document
+| <!--  COM--MENT  -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!DOCTYPE html><style> EOF
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     <style>
+|       " EOF"
+|   <body>
+
+#data
+<!DOCTYPE html><script> <!-- </script> --> </script> EOF
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     <script>
+|       " <!-- "
+|     " "
+|   <body>
+|     "-->  EOF"
+
+#data
+<b><p></b>TEST
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|     <p>
+|       <b>
+|       "TEST"
+
+#data
+<p id=a><b><p id=b></b>TEST
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       id="a"
+|       <b>
+|     <p>
+|       id="b"
+|       "TEST"
+
+#data
+<b id=a><p><b id=b></p></b>TEST
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       id="a"
+|       <p>
+|         <b>
+|           id="b"
+|       "TEST"
+
+#data
+<!DOCTYPE html><title>U-test</title><body><div><p>Test<u></p></div></body>
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     <title>
+|       "U-test"
+|   <body>
+|     <div>
+|       <p>
+|         "Test"
+|         <u>
+
+#data
+<!DOCTYPE html><font><table></font></table></font>
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <font>
+|       <table>
+
+#data
+<font><p>hello<b>cruel</font>world
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <font>
+|     <p>
+|       <font>
+|         "hello"
+|         <b>
+|           "cruel"
+|       <b>
+|         "world"
+
+#data
+<b>Test</i>Test
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "TestTest"
+
+#data
+<b>A<cite>B<div>C
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "A"
+|       <cite>
+|         "B"
+|         <div>
+|           "C"
+
+#data
+<b>A<cite>B<div>C</cite>D
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "A"
+|       <cite>
+|         "B"
+|         <div>
+|           "CD"
+
+#data
+<b>A<cite>B<div>C</b>D
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "A"
+|       <cite>
+|         "B"
+|     <div>
+|       <b>
+|         "C"
+|       "D"
+
+#data
+<!DOCTYPE html><h1></h1>x</h2>
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|     "x"
+
+#data
+<DIV>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+
+#data
+<DIV> abc
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc"
+
+#data
+<DIV> abc <B>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+
+#data
+<DIV> abc <B> def
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+|         " def"
+
+#data
+<DIV> abc <B> def <I>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+|         " def "
+|         <i>
+
+#data
+<DIV> abc <B> def <I> ghi
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+|         " def "
+|         <i>
+|           " ghi"
+
+#data
+<DIV> abc <B> def <I> ghi <P>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+|         " def "
+|         <i>
+|           " ghi "
+|           <p>
+
+#data
+<DIV> abc <B> def <I> ghi <P> jkl
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+|         " def "
+|         <i>
+|           " ghi "
+|           <p>
+|             " jkl"
+
+#data
+<DIV> abc <B> def <I> ghi <P> jkl </B>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+|         " def "
+|         <i>
+|           " ghi "
+|       <i>
+|         <p>
+|           <b>
+|             " jkl "
+
+#data
+<DIV> abc <B> def <I> ghi <P> jkl </B> mno
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+|         " def "
+|         <i>
+|           " ghi "
+|       <i>
+|         <p>
+|           <b>
+|             " jkl "
+|           " mno"
+
+#data
+<DIV> abc <B> def <I> ghi <P> jkl </B> mno </I>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+|         " def "
+|         <i>
+|           " ghi "
+|       <i>
+|       <p>
+|         <i>
+|           <b>
+|             " jkl "
+|           " mno "
+
+#data
+<DIV> abc <B> def <I> ghi <P> jkl </B> mno </I> pqr
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+|         " def "
+|         <i>
+|           " ghi "
+|       <i>
+|       <p>
+|         <i>
+|           <b>
+|             " jkl "
+|           " mno "
+|         " pqr"
+
+#data
+<DIV> abc <B> def <I> ghi <P> jkl </B> mno </I> pqr </P>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+|         " def "
+|         <i>
+|           " ghi "
+|       <i>
+|       <p>
+|         <i>
+|           <b>
+|             " jkl "
+|           " mno "
+|         " pqr "
+
+#data
+<DIV> abc <B> def <I> ghi <P> jkl </B> mno </I> pqr </P> stu
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " abc "
+|       <b>
+|         " def "
+|         <i>
+|           " ghi "
+|       <i>
+|       <p>
+|         <i>
+|           <b>
+|             " jkl "
+|           " mno "
+|         " pqr "
+|       " stu"
+
+#data
+<test attribute---------------------------------------------------------------------------------------------------------->
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <test>
+|       attribute----------------------------------------------------------------------------------------------------------=""
+
+#data
+<a href="blah">aba<table><a href="foo">br<tr><td></td></tr>x</table>aoe
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       href="blah"
+|       "aba"
+|       <a>
+|         href="foo"
+|         "br"
+|       <a>
+|         href="foo"
+|         "x"
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|     <a>
+|       href="foo"
+|       "aoe"
+
+#data
+<a href="blah">aba<table><tr><td><a href="foo">br</td></tr>x</table>aoe
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       href="blah"
+|       "abax"
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               <a>
+|                 href="foo"
+|                 "br"
+|       "aoe"
+
+#data
+<table><a href="blah">aba<tr><td><a href="foo">br</td></tr>x</table>aoe
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       href="blah"
+|       "aba"
+|     <a>
+|       href="blah"
+|       "x"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             <a>
+|               href="foo"
+|               "br"
+|     <a>
+|       href="blah"
+|       "aoe"
+
+#data
+<a href=a>aa<marquee>aa<a href=b>bb</marquee>aa
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       href="a"
+|       "aa"
+|       <marquee>
+|         "aa"
+|         <a>
+|           href="b"
+|           "bb"
+|       "aa"
+
+#data
+<wbr><strike><code></strike><code><strike></code>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <wbr>
+|     <strike>
+|       <code>
+|     <code>
+|       <code>
+|         <strike>
+
+#data
+<!DOCTYPE html><spacer>foo
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <spacer>
+|       "foo"
+
+#data
+<title><meta></title><link><title><meta></title>
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "<meta>"
+|     <link>
+|     <title>
+|       "<meta>"
+|   <body>
+
+#data
+<style><!--</style><meta><script>--><link></script>
+#quirks
+#document
+| <html>
+|   <head>
+|     <style>
+|       "<!--"
+|     <meta>
+|     <script>
+|       "--><link>"
+|   <body>
+
+#data
+<head><meta></head><link>
+#quirks
+#document
+| <html>
+|   <head>
+|     <meta>
+|     <link>
+|   <body>
+
+#data
+<table><tr><tr><td><td><span><th><span>X</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|         <tr>
+|           <td>
+|           <td>
+|             <span>
+|           <th>
+|             <span>
+|               "X"
+
+#data
+<body><body><base><link><meta><title><p></title><body><p></body>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <base>
+|     <link>
+|     <meta>
+|     <title>
+|       "<p>"
+|     <p>
+
+#data
+<textarea><p></textarea>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <textarea>
+|       "<p>"
+
+#data
+<p><image></p>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <img>
+
+#data
+<a><table><a></table><p><a><div><a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       <a>
+|       <table>
+|     <p>
+|       <a>
+|     <div>
+|       <a>
+
+#data
+<head></p><meta><p>
+#quirks
+#document
+| <html>
+|   <head>
+|     <meta>
+|   <body>
+|     <p>
+
+#data
+<head></html><meta><p>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <meta>
+|     <p>
+
+#data
+<b><table><td><i></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               <i>
+
+#data
+<h1><h2>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|     <h2>
+
+#data
+<a><p><a></a></p></a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|     <p>
+|       <a>
+|       <a>
+
+#data
+<b><button></b></button></b>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|     <button>
+|       <b>
+
+#data
+<p><b><div><marquee></p></b></div>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <b>
+|     <div>
+|       <b>
+|         <marquee>
+|           <p>
+
+#data
+<script></script></div><title></title><p><p>
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|     <title>
+|   <body>
+|     <p>
+|     <p>
+
+#data
+<select><b><option><select><option></b></select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <b>
+|         <option>
+|     <b>
+|       <option>
+
+#data
+<html><head><title></title><body></body></html>
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|   <body>
+
+#data
+<a><table><td><a><table></table><a></tr><a></table><a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       <a>
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               <a>
+|                 <table>
+|               <a>
+|     <a>
+
+#data
+<ul><li></li><div><li></div><li><li><div><li><address><li><b><em></b><li></ul>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       <li>
+|       <div>
+|         <li>
+|       <li>
+|       <li>
+|         <div>
+|       <li>
+|         <address>
+|       <li>
+|         <b>
+|           <em>
+|       <li>
+
+#data
+<ul><li><ul></li><li>a</li></ul></li></ul>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       <li>
+|         <ul>
+|           <li>
+|             "a"
+
+#data
+<frameset><frame><frameset><frame></frameset><noframes></noframes></frameset>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+|     <frameset>
+|       <frame>
+|     <noframes>
+
+#data
+<h1><table><td><h3></table><h3></h1>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               <h3>
+|     <h3>
+
+#data
+<table><colgroup><col><colgroup><col><col><col><colgroup><col><col><thead><tr><td></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <colgroup>
+|         <col>
+|       <colgroup>
+|         <col>
+|         <col>
+|         <col>
+|       <colgroup>
+|         <col>
+|         <col>
+|       <thead>
+|         <tr>
+|           <td>
+
+#data
+<table><col><tbody><col><tr><col><td><col></table><col>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <colgroup>
+|         <col>
+|       <tbody>
+|       <colgroup>
+|         <col>
+|       <tbody>
+|         <tr>
+|       <colgroup>
+|         <col>
+|       <tbody>
+|         <tr>
+|           <td>
+|       <colgroup>
+|         <col>
+
+#data
+<table><colgroup><tbody><colgroup><tr><colgroup><td><colgroup></table><colgroup>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <colgroup>
+|       <tbody>
+|       <colgroup>
+|       <tbody>
+|         <tr>
+|       <colgroup>
+|       <tbody>
+|         <tr>
+|           <td>
+|       <colgroup>
+
+#data
+</strong></b></em></i></u></strike></s></blink></tt></pre></big></small></font></select></h1></h2></h3></h4></h5></h6></body></br></a></img></title></span></style></script></table></th></td></tr></frame></area></link></param></hr></input></col></base></meta></basefont></bgsound></embed></spacer></p></dd></dt></caption></colgroup></tbody></tfoot></thead></address></blockquote></center></dir></div></dl></fieldset></listing></menu></ol></ul></li></nobr></wbr></form></button></marquee></object></html></frameset></head></iframe></image></isindex></noembed></noframes></noscript></optgroup></option></plaintext></textarea>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <br>
+|     <p>
+
+#data
+<table><tr></strong></b></em></i></u></strike></s></blink></tt></pre></big></small></font></select></h1></h2></h3></h4></h5></h6></body></br></a></img></title></span></style></script></table></th></td></tr></frame></area></link></param></hr></input></col></base></meta></basefont></bgsound></embed></spacer></p></dd></dt></caption></colgroup></tbody></tfoot></thead></address></blockquote></center></dir></div></dl></fieldset></listing></menu></ol></ul></li></nobr></wbr></form></button></marquee></object></html></frameset></head></iframe></image></isindex></noembed></noframes></noscript></optgroup></option></plaintext></textarea>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <br>
+|     <table>
+|       <tbody>
+|         <tr>
+|     <p>
+
+#data
+<frameset>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+
+#data
+<!DOCTYPE html>Test
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     "Test"
+
+#data
+<!doctype html>x
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!DOCTYPE HTML>x
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!DOCTYPE>x
+#quirks
+#document
+| <!DOCTYPE >
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!DOCTYPE >x
+#quirks
+#document
+| <!DOCTYPE >
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!DOCTYPE potato>Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato >Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato taco>Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato taco "ddd>Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato sYstEM>Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato sYstEM    >Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE   potato       sYstEM  ggg>Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato SYSTEM taco  >Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato SYSTEM 'taco"'>Hello
+#quirks
+#document
+| <!DOCTYPE potato "" "taco"">
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato SYSTEM "taco">Hello
+#quirks
+#document
+| <!DOCTYPE potato "" "taco">
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato SYSTEM "tai'co">Hello
+#quirks
+#document
+| <!DOCTYPE potato "" "tai'co">
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato SYSTEMtaco "ddd">Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato grass SYSTEM taco>Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato pUbLIc>Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato PUBLIC goof>Hello
+#quirks
+#document
+| <!DOCTYPE potato>
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato PUBLIC "go'of">Hello
+#quirks
+#document
+| <!DOCTYPE potato "go'of" "">
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato PUBLIC 'go'of'>Hello
+#quirks
+#document
+| <!DOCTYPE potato "go" "">
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato PUBLIC 'go:hh   of' >Hello
+#quirks
+#document
+| <!DOCTYPE potato "go:hh   of" "">
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE potato PUBLIC "W3C-//dfdf" SYSTEM ggg>Hello
+#quirks
+#document
+| <!DOCTYPE potato "W3C-//dfdf" "">
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd"><p><table>
+#document
+| <!DOCTYPE html "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <table>
+
+#data
+<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd"><p><table>
+#document
+| <!DOCTYPE html "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <table>
+
+#data
+<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"><p><table>
+#quirks
+#document
+| <!DOCTYPE html "-//W3C//DTD HTML 4.01 Transitional//EN" "">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <table>
+
+#data
+<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN" "x"><p><table>
+#quirks
+#document
+| <!DOCTYPE html "-//W3C//DTD HTML 4.0 Transitional//EN" "x">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <table>
+
+#data
+<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 3.2//EN"><p><table>
+#quirks
+#document
+| <!DOCTYPE html "-//W3C//DTD HTML 3.2//EN" "">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <table>
+
+#data
+<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 3.2 Final//EN"><p><table>
+#quirks
+#document
+| <!DOCTYPE html "-//W3C//DTD HTML 3.2 Final//EN" "">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <table>
+
+#data
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"><p><table>
+#document
+| <!DOCTYPE html "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <table>
+
+#data
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><p><table>
+#document
+| <!DOCTYPE html "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <table>
+
+#data
+<!DOCTYPE html SYSTEM "about:legacy-compat"><p><table>
+#document
+| <!DOCTYPE html "" "about:legacy-compat">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <table>
+
+#data
+<!DOCTYPE html SYSTEM "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd"><p><table>
+#quirks
+#document
+| <!DOCTYPE html "" "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <table>
+
+#data
+<!DOCTYPE html SYSTEM "x"><p><table>
+#document
+| <!DOCTYPE html "" "x">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <table>
+
+#data
+<!DOCTYPE html PUBLIC "html"><p><table>
+#quirks
+#document
+| <!DOCTYPE html "html" "">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <table>
+
+#data
+<!DOCTYPE html PUBLIC "" ""><p><table>
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <table>
+
+#data
+<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN"><p><table>
+#document
+| <!DOCTYPE html "-//W3C//DTD HTML 4.01//EN" "">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <table>
+
+#data
+<!DOCTYPE html PUBLIC '-//W3C//DTD HTML 4.01 Frameset//EN' ''><p><table>
+#quirks
+#document
+| <!DOCTYPE html "-//W3C//DTD HTML 4.01 Frameset//EN" "">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <table>
+
+#data
+<!DOCTYPE HTML PUBLIC "-//SoftQuad Software//DTD HoTMetaL PRO 6.0::19990601::extensions to HTML 4.0//EN"><p><table>
+#quirks
+#document
+| <!DOCTYPE html "-//SoftQuad Software//DTD HoTMetaL PRO 6.0::19990601::extensions to HTML 4.0//EN" "">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <table>
+
+#data
+<!DOCTYPE html [ <!ENTITY x "y"> ]><p>x
+#quirks
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     "]>"
+|     <p>
+|       "x"
+
+#data
+<!-- c --><!DOCTYPE html><p><table>
+#document
+| <!--  c  -->
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <table>
+
+#data
+ \n <!DOCTYPE html><p><table>
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <table>
+
+#data
+x<!DOCTYPE html><p><table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+|     <p>
+|       <table>
+
+#data
+<p><table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <table>
+
+#data
+<!DOCTYPE html><p><table>
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|     <table>
+
+#data
+<!DOCTYPE html><!DOCTYPE foo><html><!DOCTYPE bar><head><!DOCTYPE baz><body><!DOCTYPE qux>x
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!DOCTYPE html \0><p><table>
+#quirks
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <table>
+
+#data
+<!DOCTYPE h\0tml><p><table>
+#quirks
+#document
+| <!DOCTYPE h�tml>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <table>
+
+#data
+<!DOCTYPE html PUBLIC "a\0b" 'c\0d'>
+#document
+| <!DOCTYPE html "a�b" "c�d">
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!DOCTYPE
+#quirks
+#document
+| <!DOCTYPE >
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!DOCTYPE htm
+#quirks
+#document
+| <!DOCTYPE htm>
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!DOCTYPE html PUBLIC "a
+#quirks
+#document
+| <!DOCTYPE html "a" "">
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!DOCTYPE html PUBLIC "a" "b
+#quirks
+#document
+| <!DOCTYPE html "a" "b">
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!DOCTYPEhtml>x
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!DOCTYPE html PUBLIC"a""b">x
+#document
+| <!DOCTYPE html "a" "b">
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!DOCTYPE html SYSTEM"a"b>x
+#document
+| <!DOCTYPE html "" "a">
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+FOO<!-- BAR -->BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!--  BAR  -->
+|     "BAZ"
+
+#data
+FOO<!-- BAR --!>BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!--  BAR  -->
+|     "BAZ"
+
+#data
+FOO<!-- BAR --! >BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!--  BAR --! >BAZ -->
+
+#data
+FOO<!-- BAR --!\n>BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!--  BAR --!
+>BAZ -->
+
+#data
+FOO<!-- BAR --   >BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!--  BAR --   >BAZ -->
+
+#data
+FOO<!-- BAR -- <QUX> -- MUX -->BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!--  BAR -- <QUX> -- MUX  -->
+|     "BAZ"
+
+#data
+FOO<!-- BAR -- <QUX> -- MUX --!>BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!--  BAR -- <QUX> -- MUX  -->
+|     "BAZ"
+
+#data
+FOO<!-- BAR -- <QUX> -- MUX -- >BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!--  BAR -- <QUX> -- MUX -- >BAZ -->
+
+#data
+FOO<!---->BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!--  -->
+|     "BAZ"
+
+#data
+FOO<!--->BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!--  -->
+|     "BAZ"
+
+#data
+FOO<!-->BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!--  -->
+|     "BAZ"
+
+#data
+<?xml version="1.0">Hi
+#quirks
+#document
+| <!-- ?xml version="1.0" -->
+| <html>
+|   <head>
+|   <body>
+|     "Hi"
+
+#data
+<?xml version="1.0">
+#quirks
+#document
+| <!-- ?xml version="1.0" -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+<?xml version
+#quirks
+#document
+| <!-- ?xml version -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+FOO<!----->BAZ
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "FOO"
+|     <!-- - -->
+|     "BAZ"
+
+#data
+<html><!-- comment --><title>Comment before head</title>
+#quirks
+#document
+| <html>
+|   <!--  comment  -->
+|   <head>
+|     <title>
+|       "Comment before head"
+|   <body>
+
+#data
+<!-- a --><html><!-- b --><head><!-- c --></head><!-- d --><body><!-- e --></body><!-- f --></html><!-- g -->
+#quirks
+#document
+| <!--  a  -->
+| <html>
+|   <!--  b  -->
+|   <head>
+|     <!--  c  -->
+|   <!--  d  -->
+|   <body>
+|     <!--  e  -->
+|   <!--  f  -->
+| <!--  g  -->
+
+#data
+<!-- a <!-- b --> c -->
+#quirks
+#document
+| <!--  a <!-- b  -->
+| <html>
+|   <head>
+|   <body>
+|     "c -->"
+
+#data
+<!--a<!-->b-->c
+#quirks
+#document
+| <!-- a<! -->
+| <html>
+|   <head>
+|   <body>
+|     "b-->c"
+
+#data
+<!--a<!--->b-->c
+#quirks
+#document
+| <!-- a<!- -->
+| <html>
+|   <head>
+|   <body>
+|     "b-->c"
+
+#data
+<!--<!---->x
+#quirks
+#document
+| <!-- <!-- -->
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!-- a--b -->x
+#quirks
+#document
+| <!--  a--b  -->
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!-- a---->x
+#quirks
+#document
+| <!--  a-- -->
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!--\0-->x
+#quirks
+#document
+| <!-- � -->
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!--a
+#quirks
+#document
+| <!-- a -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!--a-
+#quirks
+#document
+| <!-- a -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!--a--
+#quirks
+#document
+| <!-- a -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!--a--!
+#quirks
+#document
+| <!-- a -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+</-- a -->x
+#quirks
+#document
+| <!-- -- a -- -->
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!-a->x
+#quirks
+#document
+| <!-- -a- -->
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<!a--b>x
+#quirks
+#document
+| <!-- a--b -->
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<p><!--x--></p><!--y--><table><!--z--><tr><!--w--><td><!--v--></table><!--u-->
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <!-- x -->
+|     <!-- y -->
+|     <table>
+|       <!-- z -->
+|       <tbody>
+|         <tr>
+|           <!-- w -->
+|           <td>
+|             <!-- v -->
+|     <!-- u -->
+
+#data
+<?pi data?>x
+#quirks
+#document
+| <?pi data>
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<?pi data>x
+#quirks
+#document
+| <?pi data>
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<p><?pi  data more ??>x</p>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <?pi data more ?>
+|       "x"
+
+#data
+<?php echo "a > b"; ?>x
+#quirks
+#document
+| <?php echo "a >
+| <html>
+|   <head>
+|   <body>
+|     "b"; ?>x"
+
+#data
+<?xml-stylesheet href="x"?>x
+#quirks
+#document
+| <!-- ?xml-stylesheet href="x"? -->
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<title>a</title><meta charset=utf-8><link rel=x><base href=x><style>b</style><script>c</script>text
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "a"
+|     <meta>
+|       charset="utf-8"
+|     <link>
+|       rel="x"
+|     <base>
+|       href="x"
+|     <style>
+|       "b"
+|     <script>
+|       "c"
+|   <body>
+|     "text"
+
+#data
+<head><title>a<b>c</title></head>x
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "a<b>c"
+|   <body>
+|     "x"
+
+#data
+<head> <title>a</title> </head> <body> x
+#quirks
+#document
+| <html>
+|   <head>
+|     " "
+|     <title>
+|       "a"
+|     " "
+|   " "
+|   <body>
+|     " x"
+
+#data
+<head> x
+#quirks
+#document
+| <html>
+|   <head>
+|     " "
+|   <body>
+|     "x"
+
+#data
+<html> <head> </head> <body> </body> </html>
+#quirks
+#document
+| <html>
+|   <head>
+|     " "
+|   " "
+|   <body>
+|     "  "
+
+#data
+\n<html>\n<head>\n<title>t</title>\n</head>\n<body>\n<p>x</p>\n</body>\n</html>\n
+#quirks
+#document
+| <html>
+|   <head>
+|     "
+"
+|     <title>
+|       "t"
+|     "
+"
+|   "
+"
+|   <body>
+|     "
+"
+|     <p>
+|       "x"
+|     "
+
+
+"
+
+#data
+<head></head><link rel=x><title>t</title><p>x<link>
+#quirks
+#document
+| <html>
+|   <head>
+|     <link>
+|       rel="x"
+|     <title>
+|       "t"
+|   <body>
+|     <p>
+|       "x"
+|       <link>
+
+#data
+<head></head> <!-- c --> <link> <p>x
+#quirks
+#document
+| <html>
+|   <head>
+|     <link>
+|   " "
+|   <!--  c  -->
+|   "  "
+|   <body>
+|     <p>
+|       "x"
+
+#data
+<head><p>x</p><title>t</title></head><body class=b>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     class="b"
+|     <p>
+|       "x"
+|     <title>
+|       "t"
+|     "y"
+
+#data
+<head><div><link></div></head><body>z
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <link>
+|     "z"
+
+#data
+<head></head><style>a</style><script>b</script><noframes>c</noframes><template>d</template>x
+#quirks
+#document
+| <html>
+|   <head>
+|     <style>
+|       "a"
+|     <script>
+|       "b"
+|     <noframes>
+|       "c"
+|     <template>
+|       content
+|         "d"
+|   <body>
+|     "x"
+
+#data
+<head><noscript><link><style>a</style><meta></noscript><p>x
+#quirks
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       "<link><style>a</style><meta>"
+|   <body>
+|     <p>
+|       "x"
+
+#data
+<head><noscript><link><style>a</style><meta></noscript><p>x
+#quirks
+#script-off
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       <link>
+|       <style>
+|         "a"
+|       <meta>
+|   <body>
+|     <p>
+|       "x"
+
+#data
+<head><noscript><p>x</p></noscript><p>y
+#quirks
+#script-off
+#document
+| <html>
+|   <head>
+|     <noscript>
+|   <body>
+|     <p>
+|       "x"
+|     <p>
+|       "y"
+
+#data
+<head><noscript>x</noscript>y
+#quirks
+#script-off
+#document
+| <html>
+|   <head>
+|     <noscript>
+|   <body>
+|     "xy"
+
+#data
+<head><noscript> <!--c--> <basefont><bgsound><noframes>a</noframes></noscript>y
+#quirks
+#script-off
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       " "
+|       <!-- c -->
+|       " "
+|       <basefont>
+|       <bgsound>
+|       <noframes>
+|         "a"
+|   <body>
+|     "y"
+
+#data
+<head><noscript></br></noscript>y
+#quirks
+#script-off
+#document
+| <html>
+|   <head>
+|     <noscript>
+|   <body>
+|     <br>
+|     "y"
+
+#data
+<head><noscript></p><head><noscript><link></noscript>y
+#quirks
+#script-off
+#document
+| <html>
+|   <head>
+|     <noscript>
+|     <noscript>
+|       <link>
+|   <body>
+|     "y"
+
+#data
+<head><noscript><html a=b><title>x</title></noscript>
+#quirks
+#script-off
+#document
+| <html>
+|   a="b"
+|   <head>
+|     <noscript>
+|     <title>
+|       "x"
+|   <body>
+
+#data
+<noscript><b>x</b></noscript>
+#quirks
+#script-off
+#document
+| <html>
+|   <head>
+|     <noscript>
+|   <body>
+|     <b>
+|       "x"
+
+#data
+<p><noscript><b>x</b></noscript>y
+#quirks
+#script-off
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <noscript>
+|         <b>
+|           "x"
+|       "y"
+
+#data
+<noscript><b>x</b></noscript>
+#quirks
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       "<b>x</b>"
+|   <body>
+
+#data
+<p><noscript><b>x</b></noscript>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <noscript>
+|         "<b>x</b>"
+|       "y"
+
+#data
+<p>a<noscript><img src=x></noscript>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|       <noscript>
+|         "<img src=x>"
+|       "b"
+
+#data
+<body><noscript><p>x</noscript></body>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <noscript>
+|       "<p>x"
+
+#data
+<head><title>a</head>b
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "a</head>b"
+|   <body>
+
+#data
+<head><meta></head></head><p>
+#quirks
+#document
+| <html>
+|   <head>
+|     <meta>
+|   <body>
+|     <p>
+
+#data
+<head><head a=b><p>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+
+#data
+<html a=b><html a=c d=e><body f=g><body f=h i=j>x
+#quirks
+#document
+| <html>
+|   a="b"
+|   d="e"
+|   <head>
+|   <body>
+|     f="g"
+|     i="j"
+|     "x"
+
+#data
+<p>a<html b=c>d<body e=f>g<head h=i>j
+#quirks
+#document
+| <html>
+|   b="c"
+|   <head>
+|   <body>
+|     e="f"
+|     <p>
+|       "adgj"
+
+#data
+</head><p>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x"
+
+#data
+</p><p>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x"
+
+#data
+<head></p>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<head></br>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <br>
+|     "x"
+
+#data
+</br>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <br>
+|     "x"
+
+#data
+<title>&amp;<!--</title>-->
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "&<!--"
+|   <body>
+|     "-->"
+
+#data
+<title>a</titlex></title >b
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "a</titlex>"
+|   <body>
+|     "b"
+
+#data
+<title/>a</title>b
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "a"
+|   <body>
+|     "b"
+
+#data
+<style/>a</style>b
+#quirks
+#document
+| <html>
+|   <head>
+|     <style>
+|       "a"
+|   <body>
+|     "b"
+
+#data
+<script/>a</script>b
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a"
+|   <body>
+|     "b"
+
+#data
+<meta/><link/><base/>x
+#quirks
+#document
+| <html>
+|   <head>
+|     <meta>
+|     <link>
+|     <base>
+|   <body>
+|     "x"
+
+#data
+<body></body><title>x</title>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <title>
+|       "x"
+
+#data
+<body>x</body>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "xy"
+
+#data
+<body>x</body> <!--a--> y<!--b-->
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x  y"
+|     <!-- b -->
+|   <!-- a -->
+
+#data
+<body>x</html>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "xy"
+
+#data
+<body>x</html> <!--a--> y<!--b-->
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x  y"
+|     <!-- b -->
+| <!-- a -->
+
+#data
+<body>x</body></html><p>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+|     <p>
+|       "y"
+
+#data
+<p>x</body> <b>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x "
+|       <b>
+|         "y"
+
+#data
+<body><p>x</body></p>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x"
+|     "y"
+
+#data
+<div></body>x</div>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "x"
+|     "y"
+
+#data
+<table></body>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+|     <table>
+
+#data
+<body a=b></body><body c=d>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     a="b"
+|     c="d"
+
+#data
+<!DOCTYPE html><html><head></head><body></body></html>\n\n
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     "
+
+"
+
+#data
+<head></head>\0<p>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x"
+
+#data
+\0
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+a\0b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "ab"
+
+#data
+<p>\0a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+
+#data
+<table>\0a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "a"
+|     <table>
+
+#data
+<table>\0
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+
+#data
+<table><td>\0a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "a"
+
+#data
+\u{feff}x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "﻿x"
+
+#data
+ x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+\n\n  x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+\u{a0}<p>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     " "
+|     <p>
+|       "x"
+
+#data
+<title>t</title>\u{a0}<p>x
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "t"
+|   <body>
+|     " "
+|     <p>
+|       "x"
+
+#data
+<body> x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     " x"
+
+#data
+<div> <p> x </p> </div>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       " "
+|       <p>
+|         " x "
+|       " "
+
+#data
+<a>1<p>2</a>3</p>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "1"
+|     <p>
+|       <a>
+|         "2"
+|       "3"
+
+#data
+<a>1<button>2</a>3</button>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "1"
+|     <button>
+|       <a>
+|         "2"
+|       "3"
+
+#data
+<a>1<b>2</a>3</b>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "1"
+|       <b>
+|         "2"
+|     <b>
+|       "3"
+
+#data
+<a>1<div>2<div>3</a>4</div>5</div>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "1"
+|     <div>
+|       <a>
+|         "2"
+|       <div>
+|         <a>
+|           "3"
+|         "4"
+|       "5"
+
+#data
+<table><a>1<p>2</a>3</p>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "1"
+|     <p>
+|       <a>
+|         "2"
+|       "3"
+|     <table>
+
+#data
+<b><b><a><p></a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <b>
+|         <a>
+|         <p>
+|           <a>
+
+#data
+<b><a><b><p></a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <a>
+|         <b>
+|       <b>
+|         <p>
+|           <a>
+
+#data
+<a><b><b><p></a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       <b>
+|         <b>
+|     <b>
+|       <b>
+|         <p>
+|           <a>
+
+#data
+<p>1<s id="A">2<b id="B">3</p>4</s>5</b>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "1"
+|       <s>
+|         id="A"
+|         "2"
+|         <b>
+|           id="B"
+|           "3"
+|     <s>
+|       id="A"
+|       <b>
+|         id="B"
+|         "4"
+|     <b>
+|       id="B"
+|       "5"
+
+#data
+<table><a>1<td>2</td>3</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "1"
+|     <a>
+|       "3"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "2"
+
+#data
+<table>A<td>B</td>C</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "AC"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "B"
+
+#data
+<a><svg><tr><input></a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       <svg svg>
+|         <svg tr>
+|           <svg input>
+
+#data
+<div><a><b><div><div><div><div><div><div><div><div><div><div></a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <a>
+|         <b>
+|       <b>
+|         <div>
+|           <a>
+|           <div>
+|             <a>
+|             <div>
+|               <a>
+|               <div>
+|                 <a>
+|                 <div>
+|                   <a>
+|                   <div>
+|                     <a>
+|                     <div>
+|                       <a>
+|                       <div>
+|                         <a>
+|                           <div>
+|                             <div>
+
+#data
+<div><a><b><u><i><code><div></a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <a>
+|         <b>
+|           <u>
+|             <i>
+|               <code>
+|       <u>
+|         <i>
+|           <code>
+|             <div>
+|               <a>
+
+#data
+<b><b><b><b>x</b></b></b></b>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <b>
+|         <b>
+|           <b>
+|             "x"
+|     "y"
+
+#data
+<p><b><b><b><b><p>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <b>
+|         <b>
+|           <b>
+|             <b>
+|     <p>
+|       <b>
+|         <b>
+|           <b>
+|             "x"
+
+#data
+<b><em><foo><foob><fooc><aside></b></em>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <em>
+|         <foo>
+|           <foob>
+|             <fooc>
+|     <aside>
+|       <b>
+
+#data
+<b><em><foo><foob><fooc><foob><aside></b></em>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <em>
+|         <foo>
+|           <foob>
+|             <fooc>
+|               <foob>
+|     <aside>
+|       <b>
+
+#data
+<b><em><foo><foob><fooc><aside></b></em></foob></foo>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <em>
+|         <foo>
+|           <foob>
+|             <fooc>
+|     <aside>
+|       <b>
+|       "x"
+
+#data
+<b>1<i>2<p>3</b>4
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "1"
+|       <i>
+|         "2"
+|     <i>
+|       <p>
+|         <b>
+|           "3"
+|         "4"
+
+#data
+<a><div><style></style><address><a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|     <div>
+|       <a>
+|         <style>
+|       <address>
+|         <a>
+|         <a>
+
+#data
+<b>1<i>2</b>3</i>4
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "1"
+|       <i>
+|         "2"
+|     <i>
+|       "3"
+|     "4"
+
+#data
+<b>1<div>2</b>3</div>4
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "1"
+|     <div>
+|       <b>
+|         "2"
+|       "3"
+|     "4"
+
+#data
+<i>1<b>2<u>3<s>4<div>5</i>6</div>7
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <i>
+|       "1"
+|       <b>
+|         "2"
+|         <u>
+|           "3"
+|           <s>
+|             "4"
+|     <b>
+|       <u>
+|         <s>
+|           <div>
+|             <i>
+|               "5"
+|             "6"
+|           "7"
+
+#data
+<b><p>1</b>2</p>3
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|     <p>
+|       <b>
+|         "1"
+|       "2"
+|     "3"
+
+#data
+<b><i><p>1</b>2</i>3</p>4
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <i>
+|     <i>
+|     <p>
+|       <i>
+|         <b>
+|           "1"
+|         "2"
+|       "3"
+|     "4"
+
+#data
+<b class=a><b class=a><b class=a><b class=a><b class=a><p>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       class="a"
+|       <b>
+|         class="a"
+|         <b>
+|           class="a"
+|           <b>
+|             class="a"
+|             <b>
+|               class="a"
+|               <p>
+|                 "x"
+
+#data
+<b class=a><b class=b><b class=a><b class=a><b class=a><p>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       class="a"
+|       <b>
+|         class="b"
+|         <b>
+|           class="a"
+|           <b>
+|             class="a"
+|             <b>
+|               class="a"
+|               <p>
+|                 "x"
+
+#data
+<b a=1 b=2><b b=2 a=1><b a=1 b=2><b a=1 b=2><p>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       a="1"
+|       b="2"
+|       <b>
+|         a="1"
+|         b="2"
+|         <b>
+|           a="1"
+|           b="2"
+|           <b>
+|             a="1"
+|             b="2"
+|             <p>
+|               "x"
+
+#data
+<a href=1>a<a href=2>b<a href=3>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       href="1"
+|       "a"
+|     <a>
+|       href="2"
+|       "b"
+|     <a>
+|       href="3"
+|       "c"
+
+#data
+<a><b><a>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       <b>
+|     <b>
+|       <a>
+|         "x"
+
+#data
+<a>a<div>b<a>c</div>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "a"
+|     <div>
+|       <a>
+|         "b"
+|       <a>
+|         "c"
+|     <a>
+|       "d"
+
+#data
+<a>a<table><tr><td><a>b</a></td></tr></table>c</a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "a"
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               <a>
+|                 "b"
+|       "c"
+
+#data
+<nobr>a<nobr>b<nobr>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <nobr>
+|       "a"
+|     <nobr>
+|       "b"
+|     <nobr>
+|       "c"
+
+#data
+<nobr>a<p>b<nobr>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <nobr>
+|       "a"
+|     <p>
+|       <nobr>
+|         "b"
+|       <nobr>
+|         "c"
+
+#data
+<b><nobr>1<nobr></b><i><nobr>2<nobr></i>3
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <nobr>
+|         "1"
+|       <nobr>
+|     <nobr>
+|       <i>
+|     <i>
+|       <nobr>
+|         "2"
+|       <nobr>
+|     <nobr>
+|       "3"
+
+#data
+<b><nobr>1<table><nobr></b><i><nobr>2<nobr></i>3
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <nobr>
+|         "1"
+|         <nobr>
+|           <i>
+|         <i>
+|           <nobr>
+|             "2"
+|           <nobr>
+|         <nobr>
+|           "3"
+|         <table>
+
+#data
+<b><nobr>1<table><tr><td><nobr></b><i><nobr>2<nobr></i>3
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <nobr>
+|         "1"
+|         <table>
+|           <tbody>
+|             <tr>
+|               <td>
+|                 <nobr>
+|                   <i>
+|                 <i>
+|                   <nobr>
+|                     "2"
+|                   <nobr>
+|                 <nobr>
+|                   "3"
+
+#data
+<b><nobr>1<div><nobr></b><i><nobr>2<nobr></i>3
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <nobr>
+|         "1"
+|     <div>
+|       <b>
+|         <nobr>
+|         <nobr>
+|       <nobr>
+|         <i>
+|       <i>
+|         <nobr>
+|           "2"
+|         <nobr>
+|       <nobr>
+|         "3"
+
+#data
+<p><code x</code></p>\n
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <code>
+|         code=""
+|         x<=""
+|     <code>
+|       code=""
+|       x<=""
+|       "
+"
+
+#data
+<font><font><font><font color=x><font color=x><font><p>x</font></font></font></font>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <font>
+|       <font>
+|         <font>
+|           <font>
+|             color="x"
+|             <font>
+|               color="x"
+|               <font>
+|         <p>
+|           <font>
+|             <font>
+|               color="x"
+|               <font>
+|                 color="x"
+|                 <font>
+|                   "x"
+|           "y"
+
+#data
+<b><li>a</b><li>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|     <li>
+|       <b>
+|         "a"
+|     <li>
+|       "c"
+
+#data
+<ul><b><li>a<li>b</b></ul>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       <b>
+|         <li>
+|           "a"
+|       <li>
+|         <b>
+|           "b"
+|     "c"
+
+#data
+<ul><li><b>a<li>c</ul>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       <li>
+|         <b>
+|           "a"
+|       <li>
+|         <b>
+|           "c"
+|     <b>
+|       "d"
+
+#data
+<div><b><p>a</p></b></div>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <b>
+|         <p>
+|           "a"
+|     "c"
+
+#data
+<b><h1>a</b></h1>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|     <h1>
+|       <b>
+|         "a"
+|     "c"
+
+#data
+<h1><b>a</h1>c</b>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|       <b>
+|         "a"
+|     <b>
+|       "c"
+|     "d"
+
+#data
+<em><p>a<em>b</p>c</em>d</em>e
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <em>
+|       <p>
+|         "a"
+|         <em>
+|           "b"
+|       <em>
+|         "c"
+|       "d"
+|     "e"
+
+#data
+<b><section>a<b>c</section>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <section>
+|         "a"
+|         <b>
+|           "c"
+|       <b>
+|         "d"
+
+#data
+<strong><ul><li>a</strong><li>c</ul>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <strong>
+|     <ul>
+|       <strong>
+|       <li>
+|         <strong>
+|           "a"
+|       <li>
+|         "c"
+|     "d"
+
+#data
+<b><i></b></i>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <i>
+|     "x"
+
+#data
+<b><i><u></b>a</i>c</u>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <i>
+|         <u>
+|     <i>
+|       <u>
+|         "a"
+|     <u>
+|       "c"
+|     "d"
+
+#data
+<b></b><i></i>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|     <i>
+|     "x"
+
+#data
+<b><i>a</b></i>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <i>
+|         "a"
+|     "c"
+
+#data
+<a></p>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       <p>
+|       "x"
+
+#data
+<a><p></a></p>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|     <p>
+|       <a>
+
+#data
+<b><div></b></b>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|     <div>
+|       <b>
+|       "x"
+
+#data
+<b></i></b>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|     "x"
+
+#data
+<b>x</b></b>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "x"
+|     "y"
+
+#data
+<code><pre>a</code>b</pre>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <code>
+|     <pre>
+|       <code>
+|         "a"
+|       "b"
+|     "c"
+
+#data
+<b><center>x</b>y</center>z
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|     <center>
+|       <b>
+|         "x"
+|       "y"
+|     "z"
+
+#data
+<b>1<object>2</b>3</object>4
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "1"
+|       <object>
+|         "23"
+|       "4"
+
+#data
+<b>1<applet>2</b>3</applet>4
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "1"
+|       <applet>
+|         "23"
+|       "4"
+
+#data
+<b>1<marquee><i>2</marquee>3</i>4
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "1"
+|       <marquee>
+|         <i>
+|           "2"
+|       "34"
+
+#data
+<div><b>1<object><i>2</div>3</object>4
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <b>
+|         "1"
+|         <object>
+|           <i>
+|             "23"
+|         "4"
+
+#data
+<p><b>a<div>c</b>d</div>e</p>f
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <b>
+|         "a"
+|     <div>
+|       <b>
+|         "c"
+|       "d"
+|     "e"
+|     <p>
+|     "f"
+
+#data
+<small><p>a</small>b<p>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <small>
+|     <p>
+|       <small>
+|         "a"
+|       "b"
+|     <p>
+|       "c"
+
+#data
+<tt><blockquote>a</tt>b</blockquote>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <tt>
+|     <blockquote>
+|       <tt>
+|         "a"
+|       "b"
+|     "c"
+
+#data
+<b><table><tr><td>a</b>c</td></tr></table>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               "ac"
+|       "d"
+
+#data
+<b><select><option>a</b>c</select>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <select>
+|         <option>
+|           "ac"
+|       "d"
+
+#data
+<!DOCTYPE html><b><p>a<table><tr><td>b</table>c</b>d
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <p>
+|         "a"
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               "b"
+|       "c"
+|     "d"
+
+#data
+<table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+
+#data
+<table><tr><td>x</table>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+|     "y"
+
+#data
+<table>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+|     <table>
+
+#data
+<table> x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     " x"
+|     <table>
+
+#data
+<table> <tr> <td> x </td> </tr> </table> y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       " "
+|       <tbody>
+|         <tr>
+|           " "
+|           <td>
+|             " x "
+|           " "
+|         " "
+|     " y"
+
+#data
+<table>x<tr>y<td>z</td>w</tr>v</table>u
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "xywv"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "z"
+|     "u"
+
+#data
+<table><tr>x</tr></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+|     <table>
+|       <tbody>
+|         <tr>
+
+#data
+<table><tbody>x</tbody></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+|     <table>
+|       <tbody>
+
+#data
+<table> \n <b>x</b> </table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "x"
+|     <table>
+|       " 
+  "
+
+#data
+<table><b>x</b><i>y</i></table>z
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "x"
+|     <i>
+|       "y"
+|     <table>
+|     "z"
+
+#data
+<table><div>x</div></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "x"
+|     <table>
+
+#data
+<table><p>x</p><tr><td>y</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "y"
+
+#data
+<p><table><p>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <p>
+|         "x"
+|       <table>
+
+#data
+<table><div><tr><td>x</td></tr></div></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><span>a<tr><td>b</span>c</table>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <span>
+|       "a"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "bc"
+|     "d"
+
+#data
+<div><table><b>a</div>b</table>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <b>
+|         "ab"
+|       <table>
+|       <b>
+|         "c"
+
+#data
+<table><tr><div>a</div><td>b</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "a"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "b"
+
+#data
+<table><td>a<table>b<td>c</table>d</table>e
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "ab"
+|             <table>
+|               <tbody>
+|                 <tr>
+|                   <td>
+|                     "c"
+|             "d"
+|     "e"
+
+#data
+<table><table>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|     "x"
+|     <table>
+
+#data
+<table><tr><table><tr><td>x</table>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+|     "y"
+
+#data
+<table><td><table><td>a</table></td><td>b</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             <table>
+|               <tbody>
+|                 <tr>
+|                   <td>
+|                     "a"
+|           <td>
+|             "b"
+
+#data
+<table><caption>a<tr><td>b</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <caption>
+|         "a"
+|       <tbody>
+|         <tr>
+|           <td>
+|             "b"
+
+#data
+<table><caption><b>a</caption>b<tr><td>c</table>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "b"
+|     <table>
+|       <caption>
+|         <b>
+|           "a"
+|       <tbody>
+|         <tr>
+|           <td>
+|             "c"
+|     "d"
+
+#data
+<table><caption>a<table><caption>b</table>c</caption></table>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <caption>
+|         "a"
+|         <table>
+|           <caption>
+|             "b"
+|         "c"
+|     "d"
+
+#data
+<table><caption><p>a</table>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <caption>
+|         <p>
+|           "a"
+|     "b"
+
+#data
+<table><caption>a</tbody></td>b</caption></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <caption>
+|         "ab"
+
+#data
+<table><caption>a<caption>b</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <caption>
+|         "a"
+|       <caption>
+|         "b"
+
+#data
+<table></caption><tr><td>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><colgroup>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+|     <table>
+|       <colgroup>
+
+#data
+<table><colgroup> x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+|     <table>
+|       <colgroup>
+|         " "
+
+#data
+<table><colgroup> <col> <col></colgroup> <tr><td>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <colgroup>
+|         " "
+|         <col>
+|         " "
+|         <col>
+|       " "
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><colgroup><p>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x"
+|     <table>
+|       <colgroup>
+
+#data
+<table><colgroup><template>a<col></template><col></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <colgroup>
+|         <template>
+|           content
+|             "a"
+|             <col>
+|         <col>
+
+#data
+<table><col></col><col>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+|     <table>
+|       <colgroup>
+|         <col>
+|         <col>
+
+#data
+<table><colgroup></col></colgroup><tr><td>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <colgroup>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><colgroup><!--c--><b>x</b></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       "x"
+|     <table>
+|       <colgroup>
+|         <!-- c -->
+
+#data
+<table><thead><tr><th>a<tfoot><tr><td>b<tbody><tr><td>c</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <thead>
+|         <tr>
+|           <th>
+|             "a"
+|       <tfoot>
+|         <tr>
+|           <td>
+|             "b"
+|       <tbody>
+|         <tr>
+|           <td>
+|             "c"
+
+#data
+<table><tbody></tbody></tbody></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+
+#data
+<table><tr></tbody><td>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><tr></table></tr>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|     "x"
+
+#data
+<table><tr><td></tr><td>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><tr><td><b>x</td><td>y</table>z
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             <b>
+|               "x"
+|           <td>
+|             "y"
+|     "z"
+
+#data
+<table><tr><td><p>x</td>y</tr></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "y"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             <p>
+|               "x"
+
+#data
+<table><td></table></td>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|     "x"
+
+#data
+<table><tr><td>x</th></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><tr></td></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+
+#data
+<table></td></tr></tbody>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+|     <table>
+
+#data
+<table><style>a</style><script>b</script><template>c</template><tr><td>d</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <style>
+|         "a"
+|       <script>
+|         "b"
+|       <template>
+|         content
+|           "c"
+|       <tbody>
+|         <tr>
+|           <td>
+|             "d"
+
+#data
+<table><input type=hidden><input type=HIDDEN><input type=text><input></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <input>
+|       type="text"
+|     <input>
+|     <table>
+|       <input>
+|         type="hidden"
+|       <input>
+|         type="HIDDEN"
+
+#data
+<table><input type="hidden "><tr><td>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <input>
+|       type="hidden "
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><form><tr><td><input></form></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <form>
+|       <tbody>
+|         <tr>
+|           <td>
+|             <input>
+
+#data
+<table><form><form><tr><td>x</table>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <form>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+|     "y"
+
+#data
+<form><table><form><tr><td>x</table></form>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <form>
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               "x"
+
+#data
+<table><form></form><form></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <form>
+|       <form>
+
+#data
+<table><select><option>a</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <option>
+|         "a"
+|     <table>
+
+#data
+<table><select><tr><td>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><tr><select><option>a<td>b</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <option>
+|         "a"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "b"
+
+#data
+<table><tr><td><select><option>a</td><td>b</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             <select>
+|               <option>
+|                 "a"
+|           <td>
+|             "b"
+
+#data
+<table><select></select>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|     "x"
+|     <table>
+
+#data
+<table><td><select><table></table>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             <select>
+|               <table>
+|               "x"
+
+#data
+<table><svg><g>a</g></svg></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg g>
+|         "a"
+|     <table>
+
+#data
+<table><tr><svg><desc><td>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg desc>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><math><mi>a</mi></math></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math mi>
+|         "a"
+|     <table>
+
+#data
+<table><hr></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <hr>
+|     <table>
+
+#data
+<table><br></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <br>
+|     <table>
+
+#data
+<table><img></table>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <img>
+|     <table>
+|     "x"
+
+#data
+<table><li>a<li>b</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <li>
+|       "a"
+|     <li>
+|       "b"
+|     <table>
+
+#data
+<table><h1>a</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|       "a"
+|     <table>
+
+#data
+<table><title>a</title></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <title>
+|       "a"
+|     <table>
+
+#data
+<table><link><meta></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <link>
+|     <meta>
+|     <table>
+
+#data
+<table><textarea>a</textarea></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <textarea>
+|       "a"
+|     <table>
+
+#data
+<table><plaintext>a</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <plaintext>
+|       "a</table>"
+|     <table>
+
+#data
+<table><a>a</table>b</a>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "a"
+|     <table>
+|     <a>
+|       "b"
+|     "c"
+
+#data
+<table><tr><a>a</tr></table>b</a>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "a"
+|     <table>
+|       <tbody>
+|         <tr>
+|     <a>
+|       "b"
+|     "c"
+
+#data
+<table><tbody><a>a<tr>b</a>c</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "a"
+|     <a>
+|       "b"
+|     "c"
+|     <table>
+|       <tbody>
+|         <tr>
+
+#data
+<table><a>a<b>b<table>c</table>d</a>e</table>f
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       "a"
+|       <b>
+|         "b"
+|     <table>
+|     <a>
+|       <b>
+|         "c"
+|     <table>
+|     <a>
+|       <b>
+|         "d"
+|     <b>
+|       "ef"
+
+#data
+<table><button>a</table>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <button>
+|       "a"
+|     <table>
+|     "b"
+
+#data
+<table><frameset></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+
+#data
+<table></table></table>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|     "x"
+
+#data
+<table><tr><td></body></table>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|     "x"
+
+#data
+<table><tr></body></html><td>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><tr><td></html>y</table>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "y"
+|     "x"
+
+#data
+<td>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<tr><td>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<tbody>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<caption>x</caption>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<col>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<div><td>x</td></div>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "x"
+
+#data
+<center><table><tr><td>a</center>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <center>
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               "ab"
+
+#data
+<center><font><table><tr><td><font>a</font></center></table></font></center>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <center>
+|       <font>
+|         <table>
+|           <tbody>
+|             <tr>
+|               <td>
+|                 <font>
+|                   "a"
+|     "b"
+
+#data
+<b><table><i>a<u>b<tr><td>c</table>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <i>
+|         "a"
+|         <u>
+|           "b"
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               "c"
+|       <i>
+|         <u>
+|           "d"
+
+#data
+<table><tr><td>a<div>b</td></tr></table>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "a"
+|             <div>
+|               "b"
+|     "c"
+
+#data
+<table><tr><td><div><table><tr></div><td>a</table>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             <div>
+|               <table>
+|                 <tbody>
+|                   <tr>
+|                     <td>
+|                       "a"
+|               "b"
+
+#data
+<table><tr> <!-- a --> <td>b</td> \n </tr> c </table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     " c "
+|     <table>
+|       <tbody>
+|         <tr>
+|           " "
+|           <!--  a  -->
+|           " "
+|           <td>
+|             "b"
+|           " 
+ "
+
+#data
+<table> a<!-- b --> c </table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     " a c "
+|     <table>
+|       <!--  b  -->
+
+#data
+<table>a<br>b</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "a"
+|     <br>
+|     "b"
+|     <table>
+
+#data
+<table>&nbsp;<tr><td>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     " "
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table>&#32;<tr><td>x</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       " "
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table><td>a</td> b <td>c</td></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     " b "
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "a"
+|           <td>
+|             "c"
+
+#data
+<!DOCTYPE html><p>a<table><td>b</table>c
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "b"
+|     "c"
+
+#data
+<p>a<table><td>b</table>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               "b"
+|       "c"
+
+#data
+<table align=center>\n<tr>\n<td>a</td>\n</tr>\n</table>\n
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       align="center"
+|       "
+"
+|       <tbody>
+|         <tr>
+|           "
+"
+|           <td>
+|             "a"
+|           "
+"
+|         "
+"
+|     "
+"
+
+#data
+<form><form>x</form>y</form>z
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <form>
+|       "x"
+|     "yz"
+
+#data
+<form a><div><form b>x</form></div>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <form>
+|       a=""
+|       <div>
+|         "x"
+|     "y"
+
+#data
+<form><div></form>x</div>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <form>
+|       <div>
+|         "x"
+|     "y"
+
+#data
+<div><form></div><input></form>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <form>
+|     <input>
+|     "x"
+
+#data
+<form><p></form>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <form>
+|       <p>
+|     "x"
+
+#data
+<form><template><form>x</form></template></form>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <form>
+|       <template>
+|         content
+|           <form>
+|             "x"
+
+#data
+<form>a</form><form>b</form>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <form>
+|       "a"
+|     <form>
+|       "b"
+
+#data
+<p>a<form>b</form>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <form>
+|       "b"
+|     "c"
+
+#data
+</form>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<button>a<button>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <button>
+|       "a"
+|     <button>
+|       "b"
+
+#data
+<button><p>a</button>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <button>
+|       <p>
+|         "a"
+|     "b"
+
+#data
+<button><div>a<button>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <button>
+|       <div>
+|         "a"
+|     <button>
+|       "b"
+
+#data
+<p><button><p>a</p></button></p>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <button>
+|         <p>
+|           "a"
+
+#data
+<button></p>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <button>
+|       <p>
+|       "a"
+
+#data
+<p><button></p>a</button>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <button>
+|         <p>
+|         "a"
+
+#data
+<select>a<b>c</b><div>d</div></select>e
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       "a"
+|       <b>
+|         "c"
+|       <div>
+|         "d"
+|     "e"
+
+#data
+<select><option>a<option>b<optgroup label=x><option>c<optgroup label=y>d</select>e
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <option>
+|         "a"
+|       <option>
+|         "b"
+|       <optgroup>
+|         label="x"
+|         <option>
+|           "c"
+|       <optgroup>
+|         label="y"
+|         "d"
+|     "e"
+
+#data
+<select><optgroup><option>a</optgroup>b</select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <optgroup>
+|         <option>
+|           "a"
+|       "b"
+
+#data
+<select><option>a</select><option>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <option>
+|         "a"
+|     <option>
+|       "b"
+
+#data
+<select><input>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|     <input>
+
+#data
+<select><textarea>a</textarea>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <textarea>
+|         "a"
+
+#data
+<select><keygen>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <keygen>
+|       "a"
+
+#data
+<select><p>a<option>b</select>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <p>
+|         "a"
+|       <option>
+|         "b"
+|     "c"
+
+#data
+<select><option><p>a<option>b</select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <option>
+|         <p>
+|           "a"
+|       <option>
+|         "b"
+
+#data
+<select><option><b>a<option>c</select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <option>
+|         <b>
+|           "a"
+|           <option>
+|             "c"
+
+#data
+<select><hr><option>a<hr></select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <hr>
+|       <option>
+|         "a"
+|       <hr>
+
+#data
+<select><optgroup><option>a<hr><option>b</select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <optgroup>
+|         <option>
+|           "a"
+|       <hr>
+|       <option>
+|         "b"
+
+#data
+<select><select>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|     "x"
+
+#data
+<select><button>a</button><option>b</select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <button>
+|         "a"
+|       <option>
+|         "b"
+
+#data
+<select><div><option>a</div><option>b</select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <div>
+|         <option>
+|           "a"
+|       <option>
+|         "b"
+
+#data
+<select><script>a</script><template>b</template></select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <script>
+|         "a"
+|       <template>
+|         content
+|           "b"
+
+#data
+<select><svg><g/></svg></select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <svg svg>
+|         <svg g>
+
+#data
+<select><table><tr><td>x</table></select>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               "x"
+|     "y"
+
+#data
+<select></p>x</select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <p>
+|       "x"
+
+#data
+<select><li>a<li>b</select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <li>
+|         "a"
+|       <li>
+|         "b"
+
+#data
+<select>\0a</select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       "a"
+
+#data
+<select><!--c--></select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <!-- c -->
+
+#data
+<select><img><br><span>a</span></select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <img>
+|       <br>
+|       <span>
+|         "a"
+
+#data
+<select><option>a</option></optgroup></select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <option>
+|         "a"
+
+#data
+<select><option value=1 selected>a</select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <option>
+|         selected=""
+|         value="1"
+|         "a"
+
+#data
+<div><select></div>a</select>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <select>
+|         "a"
+|       "b"
+
+#data
+<option><option>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <option>
+|     <option>
+|       "a"
+
+#data
+<option>a<optgroup>b<option>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <option>
+|       "a"
+|     <optgroup>
+|       "b"
+|       <option>
+|         "c"
+
+#data
+<option><p>a<option>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <option>
+|       <p>
+|         "a"
+|         <option>
+|           "b"
+
+#data
+<option><b>a<option>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <option>
+|       <b>
+|         "a"
+|         <option>
+|           "b"
+
+#data
+<optgroup>a<optgroup>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <optgroup>
+|       "a"
+|       <optgroup>
+|         "b"
+
+#data
+<option><i></option>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <option>
+|       <i>
+|     <i>
+|       "a"
+
+#data
+<div><option>a</div>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <option>
+|         "a"
+|     "b"
+
+#data
+<textarea>\na
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <textarea>
+|       "a"
+
+#data
+<textarea>\n\na</textarea>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <textarea>
+|       "
+a"
+
+#data
+<textarea>a<b>c&amp;</textarea>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <textarea>
+|       "a<b>c&"
+|     "d"
+
+#data
+<textarea>a</textarea/>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <textarea>
+|       "a"
+|     "b"
+
+#data
+<textarea></textarea x>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <textarea>
+|     "b"
+
+#data
+<textarea>\r\na</textarea>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <textarea>
+|       "a"
+
+#data
+<input>a</input>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <input>
+|     "ab"
+
+#data
+<input type=hidden><frameset>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+
+#data
+<input><frameset>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <input>
+
+#data
+<label>a<label>b</label>c</label>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <label>
+|       "a"
+|       <label>
+|         "b"
+|       "c"
+
+#data
+<fieldset><legend>a</fieldset>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <fieldset>
+|       <legend>
+|         "a"
+|     "b"
+
+#data
+<datalist><option>a<option>b</datalist>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <datalist>
+|       <option>
+|         "a"
+|       <option>
+|         "b"
+
+#data
+<object><param><embed></object>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <object>
+|       <param>
+|       <embed>
+
+#data
+<keygen>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <keygen>
+|     "a"
+
+#data
+<isindex>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <isindex>
+
+#data
+<command><menuitem>a</menuitem>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <command>
+|       <menuitem>
+|         "a"
+
+#data
+<details><summary>a<p>b</summary>c</details>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <details>
+|       <summary>
+|         "a"
+|         <p>
+|           "b"
+|       "c"
+
+#data
+<dialog><p>a</dialog>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <dialog>
+|       <p>
+|         "a"
+|     "b"
+
+#data
+<p>a<dialog>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <dialog>
+|       "b"
+
+#data
+<search><p>a</search>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <search>
+|       <p>
+|         "a"
+|     "b"
+
+#data
+<p>a<search>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <search>
+|       "b"
+
+#data
+<p>a<div>b</p>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <div>
+|       "b"
+|       <p>
+|       "c"
+
+#data
+<p>a<p>b</p></p>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <p>
+|       "b"
+|     <p>
+|     "c"
+
+#data
+<p><span>a<div>b</span>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <span>
+|         "a"
+|     <div>
+|       "bc"
+
+#data
+<p><span>a<p>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <span>
+|         "a"
+|     <p>
+|       "b"
+
+#data
+<p><b>a<p>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <b>
+|         "a"
+|     <p>
+|       <b>
+|         "b"
+
+#data
+<p>a<ul><li>b</ul>c</p>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <ul>
+|       <li>
+|         "b"
+|     "c"
+|     <p>
+|     "d"
+
+#data
+<p>a<pre>\nb</pre>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <pre>
+|       "b"
+|     "c"
+
+#data
+<pre>\n\na
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <pre>
+|       "
+a"
+
+#data
+<pre>\r\na
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <pre>
+|       "a"
+
+#data
+<listing>\na
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <listing>
+|       "a"
+
+#data
+<pre><b>\na
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <pre>
+|       <b>
+|         "
+a"
+
+#data
+<pre>&#10;a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <pre>
+|       "a"
+
+#data
+<pre>\na<pre>\nb
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <pre>
+|       "a"
+|       <pre>
+|         "b"
+
+#data
+<h1>a<h2>b</h1>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|       "a"
+|     <h2>
+|       "b"
+|     "c"
+
+#data
+<h1>a</h2>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|       "a"
+|     "b"
+
+#data
+<h1><p>a</h1>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|       <p>
+|         "a"
+|     "b"
+
+#data
+<h1><div>a<h2>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|       <div>
+|         "a"
+|         <h2>
+|           "b"
+
+#data
+<h1><b>a<h2>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|       <b>
+|         "a"
+|         <h2>
+|           "b"
+
+#data
+</h1>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "a"
+
+#data
+<div>a</span>b</div>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "ab"
+|     "c"
+
+#data
+<span>a</div>b</span>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <span>
+|       "ab"
+|     "c"
+
+#data
+<div><span>a</div>b</span>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <span>
+|         "a"
+|     "bc"
+
+#data
+<ul><li>a<li>b</li></li><li>c</ul>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       <li>
+|         "a"
+|       <li>
+|         "b"
+|       <li>
+|         "c"
+|     "d"
+
+#data
+<li>a<ul><li>b</li>c<li>d</ul>e<li>f
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <li>
+|       "a"
+|       <ul>
+|         <li>
+|           "b"
+|         "c"
+|         <li>
+|           "d"
+|       "e"
+|     <li>
+|       "f"
+
+#data
+<li>a<p>b<li>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <li>
+|       "a"
+|       <p>
+|         "b"
+|     <li>
+|       "c"
+
+#data
+<li><div>a<li>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <li>
+|       <div>
+|         "a"
+|     <li>
+|       "b"
+
+#data
+<li><section>a<li>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <li>
+|       <section>
+|         "a"
+|         <li>
+|           "b"
+
+#data
+<li><address>a<li>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <li>
+|       <address>
+|         "a"
+|     <li>
+|       "b"
+
+#data
+<li><button>a<li>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <li>
+|       <button>
+|         "a"
+|         <li>
+|           "b"
+
+#data
+<li><b>a</b><li>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <li>
+|       <b>
+|         "a"
+|     <li>
+|       "b"
+
+#data
+<ol><li>a</ul>b</ol>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ol>
+|       <li>
+|         "ab"
+|     "c"
+
+#data
+<ul></li>a</ul>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       "a"
+
+#data
+<ul><li></ul></li>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       <li>
+|     "a"
+
+#data
+<dl><dt>a<dd>b<dt>c<dd>d</dl>e
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <dl>
+|       <dt>
+|         "a"
+|       <dd>
+|         "b"
+|       <dt>
+|         "c"
+|       <dd>
+|         "d"
+|     "e"
+
+#data
+<dl><dt>a<dl><dd>b</dl><dd>c</dl>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <dl>
+|       <dt>
+|         "a"
+|         <dl>
+|           <dd>
+|             "b"
+|       <dd>
+|         "c"
+
+#data
+<dl><dd><div>a<dt>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <dl>
+|       <dd>
+|         <div>
+|           "a"
+|       <dt>
+|         "b"
+
+#data
+<dl><dt><p>a</dd>b</dt>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <dl>
+|       <dt>
+|         <p>
+|           "ab"
+|       "c"
+
+#data
+<dd>a<li>b<dd>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <dd>
+|       "a"
+|       <li>
+|         "b"
+|         <dd>
+|           "c"
+
+#data
+<dt>a</dl>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <dt>
+|       "ab"
+
+#data
+<address>a<p>b</address>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <address>
+|       "a"
+|       <p>
+|         "b"
+|     "c"
+
+#data
+<blockquote><p>a</blockquote>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <blockquote>
+|       <p>
+|         "a"
+|     "b"
+
+#data
+<center><p>a</center>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <center>
+|       <p>
+|         "a"
+|     "b"
+
+#data
+<article><p>a<article>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <article>
+|       <p>
+|         "a"
+|       <article>
+|         "b"
+
+#data
+<hr>a<p>b<hr>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <hr>
+|     "a"
+|     <p>
+|       "b"
+|     <hr>
+|     "c"
+
+#data
+<p>a<hr/>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <hr>
+|     "b"
+
+#data
+<p/>a<div/>b<br/>c<span/>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <div>
+|       "b"
+|       <br>
+|       "c"
+|       <span>
+|         "d"
+
+#data
+<br/>a</br>b<br></br>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <br>
+|     "a"
+|     <br>
+|     "b"
+|     <br>
+|     <br>
+|     "c"
+
+#data
+</p>a</p>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "a"
+|     <p>
+|     "b"
+
+#data
+<div></p>a</div>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <p>
+|       "a"
+
+#data
+<ruby>a<rt>b<rp>c<rt>d</ruby>e
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ruby>
+|       "a"
+|       <rt>
+|         "b"
+|       <rp>
+|         "c"
+|       <rt>
+|         "d"
+|     "e"
+
+#data
+<ruby>a<rb>b<rtc>c<rt>d<rp>e<rb>f</ruby>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ruby>
+|       "a"
+|       <rb>
+|         "b"
+|       <rtc>
+|         "c"
+|         <rt>
+|           "d"
+|         <rp>
+|           "e"
+|       <rb>
+|         "f"
+
+#data
+<ruby><rtc>a<rt>b<rtc>c</ruby>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ruby>
+|       <rtc>
+|         "a"
+|         <rt>
+|           "b"
+|       <rtc>
+|         "c"
+
+#data
+<ruby><p>a<rt>b</ruby>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ruby>
+|       <p>
+|         "a"
+|       <rt>
+|         "b"
+
+#data
+<div><rt>a<rt>b</div>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <rt>
+|         "a"
+|         <rt>
+|           "b"
+
+#data
+<ruby><div><rt>a<rt>b</div></ruby>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ruby>
+|       <div>
+|         <rt>
+|           "a"
+|         <rt>
+|           "b"
+
+#data
+<p>a<plaintext>b</p></plaintext><c>&amp;
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <plaintext>
+|       "b</p></plaintext><c>&amp;"
+
+#data
+<plaintext>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <plaintext>
+|       "a"
+
+#data
+<plaintext>\0a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <plaintext>
+|       "�a"
+
+#data
+<xmp><p>a</xmp>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <xmp>
+|       "<p>a"
+|     "b"
+
+#data
+<p>a<xmp>b</p></xmp>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <xmp>
+|       "b</p>"
+|     "c"
+
+#data
+<xmp>a\0b</xmp>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <xmp>
+|       "a�b"
+
+#data
+<iframe><p>a</iframe>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <iframe>
+|       "<p>a"
+|     "b"
+
+#data
+<noembed><p>a</noembed>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <noembed>
+|       "<p>a"
+|     "b"
+
+#data
+<noframes><p>a</noframes>b
+#quirks
+#document
+| <html>
+|   <head>
+|     <noframes>
+|       "<p>a"
+|   <body>
+|     "b"
+
+#data
+<iframe>a</IFRAME >b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <iframe>
+|       "a"
+|     "b"
+
+#data
+<image src=x>a</image>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <img>
+|       src="x"
+|     "ab"
+
+#data
+<foo-bar>a<p>b</foo-bar>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <foo-bar>
+|       "a"
+|       <p>
+|         "bc"
+
+#data
+<foo/>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <foo>
+|       "a"
+
+#data
+<nav><nav>a</nav>b</nav>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <nav>
+|       <nav>
+|         "a"
+|       "b"
+|     "c"
+
+#data
+<marquee>a<p>b</marquee>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <marquee>
+|       "a"
+|       <p>
+|         "b"
+|     "c"
+
+#data
+<p><marquee><p>a</p></marquee></p>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <marquee>
+|         <p>
+|           "a"
+
+#data
+<menu><li>a<li>b</menu>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <menu>
+|       <li>
+|         "a"
+|       <li>
+|         "b"
+
+#data
+<dir><li>a</dir>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <dir>
+|       <li>
+|         "a"
+|     "b"
+
+#data
+<main><p>a<main>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <main>
+|       <p>
+|         "a"
+|       <main>
+|         "b"
+
+#data
+<p>a<table>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "ab"
+|       <table>
+
+#data
+<body><p><a><b>x</p>y
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <a>
+|         <b>
+|           "x"
+|     <a>
+|       <b>
+|         "y"
+
+#data
+<span><p>a</span>b</p>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <span>
+|       <p>
+|         "ab"
+|       "c"
+
+#data
+<div><p>a</div>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <p>
+|         "a"
+|     "b"
+
+#data
+<div>a<div>b</div>c</div></div>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "a"
+|       <div>
+|         "b"
+|       "c"
+|     "d"
+
+#data
+<video><source><track></video>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <video>
+|       <source>
+|       <track>
+|     "a"
+
+#data
+<p>a<source>b<track>c<param>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|       <source>
+|       "b"
+|       <track>
+|       "c"
+|       <param>
+|       "d"
+
+#data
+<area><wbr><embed>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <area>
+|     <wbr>
+|     <embed>
+|     "a"
+
+#data
+<b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<b a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<b a=
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<b a="
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<b a="x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<b a="x"
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<b a=x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<b/
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+</b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+</b a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<b a=x>y<i
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       a="x"
+|       "y"
+
+#data
+<p>a&
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a&"
+
+#data
+<p>a&am
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a&am"
+
+#data
+<p>a&amp
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a&"
+
+#data
+<p>a&#
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a&#"
+
+#data
+<p>a&#x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a&#x"
+
+#data
+<p>a&#x4
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+
+#data
+<p>a</
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a</"
+
+#data
+<p>a<
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a<"
+
+#data
+<p>a<!
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|       <!--  -->
+
+#data
+<p>a<!-
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|       <!-- - -->
+
+#data
+<title>a
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "a"
+|   <body>
+
+#data
+<title>a</title
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "a</title"
+|   <body>
+
+#data
+<title>a</
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "a</"
+|   <body>
+
+#data
+<title>a<
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "a<"
+|   <body>
+
+#data
+<textarea>a</texta
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <textarea>
+|       "a</texta"
+
+#data
+<style>a</style
+#quirks
+#document
+| <html>
+|   <head>
+|     <style>
+|       "a</style"
+|   <body>
+
+#data
+<script>a</script
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a</script"
+|   <body>
+
+#data
+<script>a<!--
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a<!--"
+|   <body>
+
+#data
+<script>a<!--<script>b</script>c
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a<!--<script>b</script>c"
+|   <body>
+
+#data
+<script>a<!--<script>b</script>c</script>d
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a<!--<script>b</script>c"
+|   <body>
+|     "d"
+
+#data
+<script>a<!-- <script > b</script >-->c</script>d
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a<!-- <script > b</script >-->c"
+|   <body>
+|     "d"
+
+#data
+<script>a<!--<scriptx>b</script>c
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a<!--<scriptx>b"
+|   <body>
+|     "c"
+
+#data
+<script><!--<script/</script>x</script>y
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "<!--<script/</script>x"
+|   <body>
+|     "y"
+
+#data
+<script><!--<script></scriptx></script>y</script>z
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "<!--<script></scriptx></script>y"
+|   <body>
+|     "z"
+
+#data
+<script>a<!-->b<!--</script>c
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a<!-->b<!--"
+|   <body>
+|     "c"
+
+#data
+<script>'<!--' <b</script>c
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "'<!--' <b"
+|   <body>
+|     "c"
+
+#data
+<script>a</SCRIPT\n>b
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a"
+|   <body>
+|     "b"
+
+#data
+<script>a</script/>b
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a"
+|   <body>
+|     "b"
+
+#data
+<script>a\0b</script>
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a�b"
+|   <body>
+
+#data
+<style>a<!--</style>-->b
+#quirks
+#document
+| <html>
+|   <head>
+|     <style>
+|       "a<!--"
+|   <body>
+|     "-->b"
+
+#data
+<iframe>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <iframe>
+|       "a"
+
+#data
+<div
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<p a=1 A=2 b=3>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="1"
+|       b="3"
+|       "x"
+
+#data
+<p a = "1" b = '2' c = 3 d>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="1"
+|       b="2"
+|       c="3"
+|       d=""
+|       "x"
+
+#data
+<p a="1"b="2">x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="1"
+|       b="2"
+|       "x"
+
+#data
+<p a='1'/b>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="1"
+|       b=""
+|       "x"
+
+#data
+<p a=b/c>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="b/c"
+|       "x"
+
+#data
+<p a=b/>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="b/"
+|       "x"
+
+#data
+<p =a=b>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       =a="b"
+|       "x"
+
+#data
+<p a==b>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="=b"
+|       "x"
+
+#data
+<p "a"='b'c"d>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"="b"
+|       c"d=""
+|       "x"
+
+#data
+<p a<b=c>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a<b="c"
+|       "x"
+
+#data
+<p a\0=b\0c>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a�="b�c"
+|       "x"
+
+#data
+<p\0q>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p�q>
+|       "x"
+
+#data
+<p a="&lt;&copy=1&copy;&amp=2&notit;">x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="<&copy=1©&amp=2&notit;"
+|       "x"
+
+#data
+<p a='&copy' b=&copy>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="©"
+|       b="©"
+|       "x"
+
+#data
+<p a=&quot;b&quot;>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a=""b""
+|       "x"
+
+#data
+<p a="\n\r\n\rb">x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="
+
+
+b"
+|       "x"
+
+#data
+<p a=\u{e9}\u{c9} \u{c9}=x>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="éÉ"
+|       É="x"
+|       "x"
+
+#data
+<P CLASS=X>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       class="X"
+|       "x"
+
+#data
+<svg:path>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg:path>
+|       "x"
+
+#data
+<a:b c:d=e>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a:b>
+|       c:d="e"
+|       "x"
+
+#data
+&amp;&lt;&gt;&quot;&apos;&nbsp;x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "&<>"' x"
+
+#data
+&ampx &ltx &copyx &notin; &notit; &not x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "&x <x ©x ∉ ¬it; ¬ x"
+
+#data
+&unknown; &; & &#; &#x;
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "&unknown; &; & &#; &#x;"
+
+#data
+&#0;&#x80;&#x9f;&#xd800;&#x110000;&#99999999999;&#x1F600;&#13;&#10;
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "�€Ÿ���😀
+"
+
+#data
+&#65&#66 &#x43
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "AB C"
+
+#data
+&NotEqualTilde;&fjlig;&bne;
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "≂̸fj=⃥"
+
+#data
+<title>&lt;b&gt;</title>
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "<b>"
+|   <body>
+
+#data
+<style>&lt;</style><script>&lt;</script>
+#quirks
+#document
+| <html>
+|   <head>
+|     <style>
+|       "&lt;"
+|     <script>
+|       "&lt;"
+|   <body>
+
+#data
+<xmp>&lt;</xmp>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <xmp>
+|       "&lt;"
+
+#data
+&\n&\t&<b>&</b>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "&
+&	&"
+|     <b>
+|       "&"
+
+#data
+a\rb\r\nc\n\rd
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "a
+b
+c
+
+d"
+
+#data
+<p\na\n=\nb\n>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a="b"
+|       "x"
+
+#data
+<p/a/b=c/>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       a=""
+|       b="c/"
+|       "x"
+
+#data
+<div a=1 a=2 a=3>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       a="1"
+|       "x"
+
+#data
+<br a=b/>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <br>
+|       a="b/"
+|     "x"
+
+#data
+<br/a>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <br>
+|       a=""
+|     "x"
+
+#data
+<a href=x/>y</a>z
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       href="x/"
+|       "y"
+|     "z"
+
+#data
+</p a=b>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+</div/>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+</ b>x
+#quirks
+#document
+| <!--  b -->
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+</>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "<>x"
+
+#data
+<1>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "<1>x"
+
+#data
+<_a>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "<_a>x"
+
+#data
+<a.b>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a.b>
+|       "x"
+
+#data
+<a_b c.d=e>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a_b>
+|       c.d="e"
+|       "x"
+
+#data
+<\u{e9}>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "<é>x"
+
+#data
+<a\u{e9}>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <aé>
+|       "x"
+
+#data
+<template>Hello</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         "Hello"
+|   <body>
+
+#data
+<template></template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|   <body>
+
+#data
+<div><template>Hello</template></div>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <template>
+|         content
+|           "Hello"
+
+#data
+<template><div>a</div></template>b
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <div>
+|           "a"
+|   <body>
+|     "b"
+
+#data
+<template><tr><td>a</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <tr>
+|           <td>
+|             "a"
+|   <body>
+
+#data
+<template><td>a</td><td>b</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <td>
+|           "a"
+|         <td>
+|           "b"
+|   <body>
+
+#data
+<template><td>a<tr>b</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <td>
+|           "a"
+|         "b"
+|   <body>
+
+#data
+<template><tbody><tr><td>a</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <tbody>
+|           <tr>
+|             <td>
+|               "a"
+|   <body>
+
+#data
+<template><col><col></template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <col>
+|         <col>
+|   <body>
+
+#data
+<template><col>a</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <col>
+|   <body>
+
+#data
+<template><caption>a</caption><tr><td>b</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <caption>
+|           "a"
+|         <tbody>
+|           <tr>
+|             <td>
+|               "b"
+|   <body>
+
+#data
+<template>a<tr><td>b</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         "a"
+|         <tr>
+|           <td>
+|             "b"
+|   <body>
+
+#data
+<template><tr></tr>a<div>b</div></template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <tr>
+|         "a"
+|         <div>
+|           "b"
+|   <body>
+
+#data
+<template><tr></tr><td></td><tbody></tbody></template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <tr>
+|         <tr>
+|           <td>
+|   <body>
+
+#data
+<template><td></td>a</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <td>
+|         "a"
+|   <body>
+
+#data
+<template><option>a<option>b</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <option>
+|           "a"
+|         <option>
+|           "b"
+|   <body>
+
+#data
+<template><html a=b><head><body c=d>x</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         "x"
+|   <body>
+
+#data
+<template><title>a</title><style>b</style><script>c</script></template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <title>
+|           "a"
+|         <style>
+|           "b"
+|         <script>
+|           "c"
+|   <body>
+
+#data
+<template><template>a</template>b</template>c
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <template>
+|           content
+|             "a"
+|         "b"
+|   <body>
+|     "c"
+
+#data
+<template><template>a</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <template>
+|           content
+|             "a"
+|   <body>
+
+#data
+<template>a
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         "a"
+|   <body>
+
+#data
+<template><b>a</template>b
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <b>
+|           "a"
+|   <body>
+|     "b"
+
+#data
+<b><template><i>a</b>b</template>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <template>
+|         content
+|           <i>
+|             "ab"
+|       "c"
+
+#data
+<table><template><tr><td>a</template></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <template>
+|         content
+|           <tr>
+|             <td>
+|               "a"
+
+#data
+<table><tr><template><td>a</template><td>b</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <template>
+|             content
+|               <td>
+|                 "a"
+|           <td>
+|             "b"
+
+#data
+<table><tr><td><template>a</td></template>b</table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             <template>
+|               content
+|                 "a"
+|             "b"
+
+#data
+<table><template>a</table>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <template>
+|         content
+|           "ab"
+
+#data
+<select><template><option>a</template></select>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <template>
+|         content
+|           <option>
+|             "a"
+
+#data
+<head><template>a</template></head>b
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         "a"
+|   <body>
+|     "b"
+
+#data
+<template></template><p>a
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|   <body>
+|     <p>
+|       "a"
+
+#data
+<head></head><template>a</template>b
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         "a"
+|   <body>
+|     "b"
+
+#data
+<body><template a=b><p>x<p>y</template>z
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <template>
+|       a="b"
+|       content
+|         <p>
+|           "x"
+|         <p>
+|           "y"
+|     "z"
+
+#data
+</template>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<p>a<template>b</p>c</template>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|       <template>
+|         content
+|           "bc"
+|       "d"
+
+#data
+<template></p>a</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         "a"
+|   <body>
+
+#data
+<template></div>a</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         "a"
+|   <body>
+
+#data
+<template><form><form>a</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <form>
+|           <form>
+|             "a"
+|   <body>
+
+#data
+<frameset><template><frame></template></frameset>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<template><frameset>a</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         "a"
+|   <body>
+
+#data
+<template><svg><template>a</template></svg></template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <svg svg>
+|           <svg template>
+|             "a"
+|   <body>
+
+#data
+<svg><template><desc>a</template></svg>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg template>
+|         <svg desc>
+|           "a"
+|     "b"
+
+#data
+<html><template><html b=c></template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|   <body>
+
+#data
+<template><tr><div>a</div></template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <tr>
+|         <div>
+|           "a"
+|   <body>
+
+#data
+<template><thead><tr><td>a</thead>b</template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <thead>
+|           <tr>
+|             <td>
+|               "a"
+|         "b"
+|   <body>
+
+#data
+<div><template shadowrootmode=foo>a</template>b</div>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <template>
+|         shadowrootmode="foo"
+|         content
+|           "a"
+|       "b"
+
+#data
+<table><colgroup><template><tbody></template></table>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <colgroup>
+|         <template>
+|           content
+|             <tbody>
+
+#data
+<template><a><table><a></template>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|         <a>
+|           <a>
+|           <table>
+|   <body>
+
+#data
+<svg></svg>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+
+#data
+<svg></svg><![CDATA[a]]>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <!-- [CDATA[a]] -->
+
+#data
+<svg><![CDATA[a]]></svg>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       "a"
+
+#data
+<svg><![CDATA[a]b]]c]]>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       "a]b]]cd"
+
+#data
+<svg><![CDATA[a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       "a"
+
+#data
+<svg><![CDATA[a]]
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       "a]]"
+
+#data
+<svg><![CDATA[\0a]]>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       "�a"
+
+#data
+<svg><![CDATA[<b>&amp;]]>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       "<b>&amp;"
+
+#data
+<div><![CDATA[a]]></div>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <!-- [CDATA[a]] -->
+
+#data
+<math><mi>a</mi><mo><b>c</b></mo></math>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math mi>
+|         "a"
+|       <math mo>
+|         <b>
+|           "c"
+
+#data
+<math><mi><svg><g>a</svg></mi></math>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math mi>
+|         <svg svg>
+|           <svg g>
+|             "a"
+
+#data
+<math><mi><mglyph><malignmark></mi></math>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math mi>
+|         <math mglyph>
+|           <math malignmark>
+
+#data
+<math><annotation-xml><svg><u>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math annotation-xml>
+|         <svg svg>
+|     <u>
+|       "a"
+
+#data
+<math><annotation-xml><b>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math annotation-xml>
+|     <b>
+|       "a"
+
+#data
+<math><annotation-xml encoding=text/html><b>a</annotation-xml>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math annotation-xml>
+|         encoding="text/html"
+|         <b>
+|           "ac"
+
+#data
+<math><annotation-xml encoding="TEXT/HTML"><p>a</annotation-xml>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math annotation-xml>
+|         encoding="TEXT/HTML"
+|         <p>
+|           "ac"
+
+#data
+<math><annotation-xml encoding=application/xhtml+xml><div>a</math>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math annotation-xml>
+|         encoding="application/xhtml+xml"
+|         <div>
+|           "ac"
+
+#data
+<math><annotation-xml encoding=x><div>a</math>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math annotation-xml>
+|         encoding="x"
+|     <div>
+|       "ac"
+
+#data
+<svg><foreignObject><div>a</foreignObject>c</svg>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg foreignObject>
+|         <div>
+|           "acd"
+
+#data
+<svg><foreignobject><p>a<svg><g></p>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg foreignObject>
+|         <p>
+|           "a"
+|           <svg svg>
+|             <svg g>
+|         "b"
+
+#data
+<svg><desc><p>a</desc><title><b>c</title></svg>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg desc>
+|         <p>
+|           "a"
+|           <title>
+|             "<b>c"
+|           "d"
+
+#data
+<svg><title><rect><p>a</title></svg>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg title>
+|         <rect>
+|           <p>
+|             "ab"
+
+#data
+<svg><g><p>a</g>b</svg>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg g>
+|     <p>
+|       "abc"
+
+#data
+<svg><g/><path d=x /><circle>a</svg>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg g>
+|       <svg path>
+|         d="x"
+|       <svg circle>
+|         "a"
+|     "c"
+
+#data
+<svg><font>a</font><font color=x>b</font></svg>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg font>
+|         "a"
+|     <font>
+|       color="x"
+|       "b"
+
+#data
+<svg><font face=x>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <font>
+|       face="x"
+|       "b"
+
+#data
+<svg><b>a</b></svg>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <b>
+|       "a"
+|     "c"
+
+#data
+<svg><div></svg>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <div>
+|       "a"
+
+#data
+<svg></p>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <p>
+|     "a"
+
+#data
+<svg></br>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <br>
+|     "a"
+
+#data
+<svg></div>a</svg>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       "a"
+
+#data
+<svg><g></svg>a</g>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg g>
+|     "ab"
+
+#data
+<svg><G></g>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg g>
+|       "a"
+
+#data
+<svg viewbox="0 0 1 1" preserveaspectratio=x attributename=y>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       attributeName="y"
+|       preserveAspectRatio="x"
+|       viewBox="0 0 1 1"
+|       "a"
+
+#data
+<svg xlink:href=a xml:lang=b xmlns=c xmlns:xlink=d xml:base=e xlink:foo=f>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       xlink href="a"
+|       xlink:foo="f"
+|       xml lang="b"
+|       xml:base="e"
+|       xmlns xlink="d"
+|       xmlns xmlns="c"
+|       "a"
+
+#data
+<math definitionurl=a viewbox=b xlink:href=c>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       definitionURL="a"
+|       viewbox="b"
+|       xlink href="c"
+|       "a"
+
+#data
+<svg definitionurl=a>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       definitionurl="a"
+
+#data
+<svg><lineargradient><clippath><textpath><feblend><FEGAUSSIANBLUR>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg linearGradient>
+|         <svg clipPath>
+|           <svg textPath>
+|             <svg feBlend>
+|               <svg feGaussianBlur>
+|                 "a"
+
+#data
+<svg><script>a<b></script></svg>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg script>
+|         "a"
+|     <b>
+|       "c"
+
+#data
+<svg><style>a<b></style></svg>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg style>
+|         "a"
+|     <b>
+|       "c"
+
+#data
+<svg><title/>a</svg>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg title>
+|       "a"
+|     "c"
+
+#data
+<svg/>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     "a"
+
+#data
+<math/>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|     "a"
+
+#data
+<svg>\0a</svg>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       "�a"
+
+#data
+<svg> a <!--b--> </svg>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       " a "
+|       <!-- b -->
+|       " "
+
+#data
+<p><svg><g><p>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <svg svg>
+|         <svg g>
+|     <p>
+|       "a"
+
+#data
+<p><svg></p>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <svg svg>
+|     "a"
+
+#data
+<svg><p><g>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <p>
+|       <g>
+|         "a"
+
+#data
+<b><svg><b>a</svg>c</b>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <svg svg>
+|       <b>
+|         "ac"
+|       "d"
+
+#data
+<a><svg><a>a</a></svg>c</a>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       <svg svg>
+|         <svg a>
+|           "a"
+|       "c"
+|     "d"
+
+#data
+<svg><a><p>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg a>
+|     <p>
+|       "a"
+
+#data
+<table><tr><td><svg><desc><td>a</table>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             <svg svg>
+|               <svg desc>
+|           <td>
+|             "a"
+|     "b"
+
+#data
+<svg><tr><td>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg tr>
+|         <svg td>
+|           "a"
+
+#data
+<svg><select><option>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg select>
+|         <svg option>
+|           "a"
+
+#data
+<svg><desc><svg><foreignObject><p>a</svg>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg desc>
+|         <svg svg>
+|           <svg foreignObject>
+|             <p>
+|               "ab"
+
+#data
+<svg><br>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <br>
+|     "a"
+
+#data
+<svg><img>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <img>
+|     "a"
+
+#data
+<svg><table>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     "a"
+|     <table>
+
+#data
+<svg><span>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <span>
+|       "a"
+
+#data
+<svg><h1>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <h1>
+|       "a"
+
+#data
+<svg><title>a<p>b</p></title>c</svg>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg title>
+|         "a"
+|         <p>
+|           "b"
+|       "c"
+|     "d"
+
+#data
+<svg><desc>a</p>b</desc>c</svg>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg desc>
+|         "a"
+|         <p>
+|         "b"
+|       "c"
+
+#data
+<svg><foreignObject></p>a</foreignObject></svg>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg foreignObject>
+|         <p>
+|         "a"
+
+#data
+<svg><foreignObject><table><tr>a</foreignObject>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg foreignObject>
+|         "ab"
+|         <table>
+|           <tbody>
+|             <tr>
+
+#data
+<math><mtext><table><mi>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math mtext>
+|         <mi>
+|           "a"
+|         <table>
+
+#data
+<math><mi></p>a</mi></math>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math mi>
+|         <p>
+|         "a"
+
+#data
+<math><mi><p>a<mi>b</math>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math mi>
+|         <p>
+|           "a"
+|           <mi>
+|             "bc"
+
+#data
+<math><ms><mglyph>a<p>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math ms>
+|         <math mglyph>
+|           "a"
+|         <p>
+|           "b"
+
+#data
+<math><mn>a<table><tr><td><mo><tr>b
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math mn>
+|         "ab"
+|         <table>
+|           <tbody>
+|             <tr>
+|               <td>
+|                 <mo>
+|             <tr>
+
+#data
+<svg><body><html><head>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     "a"
+
+#data
+<svg><frameset>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg frameset>
+|         "a"
+
+#data
+<svg></svg></svg>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     "a"
+
+#data
+<math></svg>a</math>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       "a"
+
+#data
+<svg></math>a</svg>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       "a"
+
+#data
+<div><svg></div>a</svg>c
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <svg svg>
+|     "ac"
+
+#data
+<svg><image href=x></svg>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg image>
+|         href="x"
+
+#data
+<image><svg><image>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <img>
+|     <svg svg>
+|       <svg image>
+
+#data
+<svg><g><foreignObject><body a=b>x</svg>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     a="b"
+|     <svg svg>
+|       <svg g>
+|         <svg foreignObject>
+|           "x"
+
+#data
+<svg><noscript><b>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg noscript>
+|     <b>
+|       "a"
+
+#data
+<svg><iframe>a</iframe><textarea>b</textarea><xmp>c</xmp>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg iframe>
+|         "a"
+|       <svg textarea>
+|         "b"
+|       <svg xmp>
+|         "c"
+|       "d"
+
+#data
+<math><title>a<b>c</title></math>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math title>
+|         "a"
+|     <b>
+|       "cd"
+
+#data
+<math><mi><title>a<b>c</title></math>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math mi>
+|         <title>
+|           "a<b>c"
+|     "d"
+
+#data
+<svg><g>a<template>b</template>c</svg>d
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg g>
+|         "a"
+|         <svg template>
+|           "b"
+|         "c"
+|     "d"
+
+#data
+<svg><ruby>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <ruby>
+|       "a"
+
+#data
+<svg><sub>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <sub>
+|       "a"
+
+#data
+<svg><nobr>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|     <nobr>
+|       "a"
+
+#data
+<math><mtd><td>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <math math>
+|       <math mtd>
+|         <math td>
+|           "a"
+
+#data
+<frameset></frameset>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+
+#data
+<frameset></frameset>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+
+#data
+<frameset></frameset></html>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+
+#data
+<frameset></frameset></html> \n<!--a-->x<noframes>b</noframes>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|   " 
+"
+|   <noframes>
+|     "b"
+| <!-- a -->
+
+#data
+<frameset> a b <frame> </frameset> c d
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     "   "
+|     <frame>
+|     " "
+|   "  "
+
+#data
+<frameset><noframes>a</noframes><p>x</frameset>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <noframes>
+|       "a"
+
+#data
+<frameset><frameset></frameset></frameset></frameset>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frameset>
+
+#data
+<frameset>\0a\0</frameset>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+
+#data
+<p>a</p><frameset><frame></frameset>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+
+#data
+<p><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<p> <frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<div><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<br><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <br>
+
+#data
+<b></b><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<svg></svg><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<svg>a</svg><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       "a"
+
+#data
+<svg> </svg><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<table></table><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+
+#data
+<ul><li></ul><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       <li>
+
+#data
+<pre></pre><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <pre>
+
+#data
+<select></select><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+
+#data
+<button></button><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <button>
+
+#data
+<img><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <img>
+
+#data
+<input type=hidden><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<title>a</title><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|     <title>
+|       "a"
+|   <frameset>
+|     <frame>
+
+#data
+<script>a</script><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|     <script>
+|       "a"
+|   <frameset>
+|     <frame>
+
+#data
+<body><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!--a--><frameset><frame>
+#quirks
+#document
+| <!-- a -->
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<head></head><frameset><frame></frameset><body>x
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<frame>a
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     "a"
+
+#data
+<frameset></body></html>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+
+#data
+<frameset></frameset><frameset>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+
+#data
+<html><frameset a=b></frameset><html c=d>
+#quirks
+#document
+| <html>
+|   c="d"
+|   <head>
+|   <frameset>
+|     a="b"
+
+#data
+<frameset></frameset><p>a</p><!--b-->
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|   <!-- b -->
+
+#data
+<template></template><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|     <template>
+|       content
+|   <frameset>
+|     <frame>
+
+#data
+<form></form><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<noframes>a</noframes><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|     <noframes>
+|       "a"
+|   <frameset>
+|     <frame>
+
+#data
+\0<frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+<p>\0<frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <frameset>
+|     <frame>
+
+#data
+&nbsp;<frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     " "
+
+#data
+<table><tr><frameset><frame>
+#quirks
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+
+#data
+<p>a<p>b
+#document-fragment
+div
+#document
+| <p>
+|   "a"
+| <p>
+|   "b"
+
+#data
+<td>a</td>b
+#document-fragment
+td
+#document
+| "ab"
+
+#data
+<td>a</td>b<tr>c
+#document-fragment
+tr
+#document
+| <td>
+|   "a"
+| "bc"
+
+#data
+<tr><td>a<tbody>b
+#document-fragment
+tbody
+#document
+| <tr>
+|   <td>
+|     "a"
+| "b"
+
+#data
+<tr><td>a</table>b
+#document-fragment
+table
+#document
+| <tbody>
+|   <tr>
+|     <td>
+|       "ab"
+
+#data
+a<b>c
+#document-fragment
+table
+#document
+| "a"
+| <b>
+|   "c"
+
+#data
+<col>a<col>
+#document-fragment
+colgroup
+#document
+| <col>
+| <col>
+
+#data
+<caption>a</caption><tr>b
+#document-fragment
+caption
+#document
+| "ab"
+
+#data
+<option>a<option>b<input>c<select>d
+#document-fragment
+select
+#document
+| <option>
+|   "a"
+| <option>
+|   "b"
+|   <input>
+|   "cd"
+
+#data
+<div>a</div><textarea>b</textarea>
+#document-fragment
+select
+#document
+| <div>
+|   "a"
+| <textarea>
+|   "b"
+
+#data
+<option>a
+#document-fragment
+option
+#document
+| <option>
+|   "a"
+
+#data
+<tr><td>a
+#document-fragment
+template
+#document
+| <tr>
+|   <td>
+|     "a"
+
+#data
+<td>a</td>b
+#document-fragment
+template
+#document
+| <td>
+|   "a"
+| "b"
+
+#data
+<b>a</title>b
+#document-fragment
+title
+#document
+| "<b>a</title>b"
+
+#data
+<b>a</textarea>b
+#document-fragment
+textarea
+#document
+| "<b>a</textarea>b"
+
+#data
+<b>a</style>b
+#document-fragment
+style
+#document
+| "<b>a</style>b"
+
+#data
+<b>a</script>b
+#document-fragment
+script
+#document
+| "<b>a</script>b"
+
+#data
+<b>a</noscript>b
+#document-fragment
+noscript
+#document
+| "<b>a</noscript>b"
+
+#data
+<b>a</noscript>b
+#document-fragment
+noscript
+#script-off
+#document
+| <b>
+|   "ab"
+
+#data
+<b>a</xmp>b
+#document-fragment
+xmp
+#document
+| "<b>a</xmp>b"
+
+#data
+<b>a</plaintext>
+#document-fragment
+plaintext
+#document
+| "<b>a</plaintext>"
+
+#data
+<head><title>a</title></head><body>b
+#document-fragment
+html
+#document
+| <head>
+|   <title>
+|     "a"
+| <body>
+|   "b"
+
+#data
+<body a=b>c<body d=e>
+#document-fragment
+html
+#document
+| <head>
+| <body>
+|   a="b"
+|   d="e"
+|   "c"
+
+#data
+<frameset><frame></frameset>
+#document-fragment
+html
+#document
+| <head>
+| <frameset>
+|   <frame>
+
+#data
+</html><!--a-->b
+#document-fragment
+html
+#document
+| <head>
+| <body>
+|   "b"
+| <!-- a -->
+
+#data
+<body a=b>c</body>d
+#document-fragment
+body
+#document
+| "cd"
+
+#data
+<title>a</title><p>b
+#document-fragment
+head
+#document
+| <title>
+|   "a"
+| <p>
+|   "b"
+
+#data
+<frame><frame></frameset><frame>
+#document-fragment
+frameset
+#document
+| <frame>
+| <frame>
+| <frame>
+
+#data
+<form>a</form>
+#document-fragment
+form
+#document
+| "a"
+
+#data
+<button>a</button>
+#document-fragment
+button
+#document
+| <button>
+|   "a"
+
+#data
+<p>a<div>b
+#document-fragment
+p
+#document
+| <p>
+|   "a"
+| <div>
+|   "b"
+
+#data
+<a>b</a>c
+#document-fragment
+a
+#document
+| <a>
+|   "b"
+| "c"
+
+#data
+<g/><p>a
+#document-fragment
+svg svg
+#document
+| <svg g>
+| <p>
+|   "a"
+
+#data
+<![CDATA[a]]>
+#document-fragment
+svg svg
+#document
+| <!-- [CDATA[a]] -->
+
+#data
+<p>a<g/>
+#document-fragment
+svg foreignObject
+#document
+| <p>
+|   "a"
+|   <g>
+
+#data
+<p>a</desc>b
+#document-fragment
+svg desc
+#document
+| <p>
+|   "ab"
+
+#data
+</g><b>a
+#document-fragment
+svg g
+#document
+| <b>
+|   "a"
+
+#data
+<mi>a</mi><b>c
+#document-fragment
+math math
+#document
+| <math mi>
+|   "a"
+| <b>
+|   "c"
+
+#data
+<b>a</b><mglyph>
+#document-fragment
+math mi
+#document
+| <b>
+|   "a"
+| <math mglyph>
+
+#data
+<svg><b>a
+#document-fragment
+math annotation-xml
+#document
+| <svg svg>
+| <b>
+|   "a"
+
+#data
+<b>a
+#document-fragment
+math annotation-xml
+#document
+| <b>
+|   "a"
+
+#data
+<!DOCTYPE html><html a=b><head><body c=d>x
+#document-fragment
+div
+#document
+| "x"
+
+#data
+</div>a</body>b
+#document-fragment
+div
+#document
+| "ab"
+
+#data
+<b>a</iframe>b
+#document-fragment
+iframe
+#document
+| "<b>a</iframe>b"
+
+#data
+<li>a<li>b
+#document-fragment
+li
+#document
+| <li>
+|   "a"
+| <li>
+|   "b"
+
+#data
+<li>a</ul><li>b
+#document-fragment
+ul
+#document
+| <li>
+|   "a"
+| <li>
+|   "b"
+

@@ -1,11 +1,12 @@
-//! The HTML reader, ported from the C# `Html/HtmlDocument.cs` (`HtmlReader`, `HtmlElement`): elements, attributes,
-//! text with character references, comments, raw text for `script` and `style`, the table parts and the implied
-//! `html`, `head` and `body` the HTML parser makes. The tree is an arena: an element is its index, the document 0.
+//! A page's tree (the C# `HtmlElement`), as `lilyframe_html`, the one HTML parser of the compiler and of the page's
+//! scripts, builds it (`tree`), or `crate::xhtml` for an XML page. The tree is an arena: an element is its index, the
+//! document 0.
 
 use crate::casing::InvariantCase;
 use crate::node::{Apart, OrNone};
+use lilyframe_html::{Doctype, Mode};
 pub(crate) mod prepared;
-use crate::entities::{ENTITIES, LONGEST};
+mod tree;
 
 pub type ElementId = usize;
 
@@ -54,11 +55,18 @@ pub struct RareElement {
     pub fullscreen: bool,
     /// An element of the top layer (a modal dialog, an open popover, one in full screen): the order it was opened in, from 1; 0 out of it.
     pub top_layer: u32,
+    /// What a `<template>` was written with: the children of its contents, a document fragment of a document of its own
+    /// (HTML §4.12.3), and none of its `children`, so that no style, selector, sheet, script nor picture in there is the
+    /// page's. Their `parent` is the template all the same, which holds them (`Element::held`, `Dom::detach`).
+    pub contents: Vec<ElementId>,
+    /// Its id and its `class` in lower case, in a page where they match in any case (`Dom::any_case`): those of them
+    /// that have a capital.
+    lower: Option<Box<[Option<String>; 2]>>,
 }
 
 impl OrNone for RareElement {
     fn none() -> &'static RareElement {
-        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, fullscreen: false, top_layer: 0 };
+        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, fullscreen: false, top_layer: 0, contents: Vec::new(), lower: None };
         &NONE
     }
 }
@@ -127,8 +135,26 @@ impl Element {
         self.attr("id")
     }
 
+    /// The id as the cascade matches it: in lower case in a page where ids match in any case, as its selectors have it
+    /// there (`Dom::any_case`).
+    pub fn id_name(&self) -> Option<&str> {
+        self.lower.as_ref().and_then(|l| l[0].as_deref()).or_else(|| self.id())
+    }
+
+    /// The `class` as the cascade matches it (`id_name`).
+    pub fn class_names(&self) -> Option<&str> {
+        self.lower.as_ref().and_then(|l| l[1].as_deref()).or_else(|| self.attr("class"))
+    }
+
+    /// All it holds, in order: a template's contents, then its children. For what goes over the whole source, as the
+    /// page's scripts are given it; what styles, draws or searches the page goes over `children`.
+    pub fn held(&self) -> impl DoubleEndedIterator<Item = ElementId> + '_ {
+        self.contents.iter().chain(&self.children).copied()
+    }
+
+    /// Whether it has the class `name`, as the cascade matches it (`id_name`).
     pub fn has_class(&self, name: &str) -> bool {
-        self.attr("class").is_some_and(|classes| has_word(classes.as_bytes(), name.as_bytes()))
+        self.class_names().is_some_and(|classes| has_word(classes.as_bytes(), name.as_bytes()))
     }
 }
 
@@ -164,6 +190,10 @@ pub struct Dom {
     /// (React finds the bounds of a streamed Suspense boundary by its `<!--$-->` and `<!--/$-->`, and draws the whole
     /// page again when they are missing).
     pub comments: std::sync::Arc<Vec<Comment>>,
+    /// Whether classes and ids match whatever their case, as in quirks mode (Selectors 4 §4.1, ASCII letters only):
+    /// each element then has the names the cascade matches in lower case (`Element::id_name`), and the cascade its
+    /// selectors' (`selector::lower_names`), so that its indexes hash one form of each. Said by `match_in_any_case`.
+    any_case: bool,
 }
 
 /// A comment of the source and its place: before the node `before`, or after `parent`'s last child.
@@ -176,7 +206,7 @@ pub struct Comment {
 
 impl Default for Dom {
     fn default() -> Self {
-        Dom { nodes: Nodes(vec![std::sync::Arc::new(Element::new("#document"))]), comments: Default::default() }
+        Dom { nodes: Nodes(vec![std::sync::Arc::new(Element::new("#document"))]), comments: Default::default(), any_case: false }
     }
 }
 
@@ -342,7 +372,38 @@ impl Dom {
     /// A new element, not yet in the tree.
     pub fn create(&mut self, element: Element) -> ElementId {
         self.nodes.push(element);
-        self.nodes.len() - 1
+        let id = self.nodes.len() - 1;
+        self.name(id);
+        id
+    }
+
+    /// Whether classes and ids match in any case (`any_case`).
+    pub fn matches_in_any_case(&self) -> bool {
+        self.any_case
+    }
+
+    /// Makes classes and ids match in any case, or as written: every element's names made what that wants.
+    pub fn match_in_any_case(&mut self, any_case: bool) {
+        if self.any_case != any_case {
+            self.any_case = any_case;
+            for id in 0..self.nodes.len() {
+                self.name(id);
+            }
+        }
+    }
+
+    /// To be called once `id`'s attributes changed: the names the cascade matches made again (`Element::id_name`).
+    pub fn name(&mut self, id: ElementId) {
+        let e = &self.nodes.0[id];
+        if !self.any_case && e.lower.is_none() {
+            return;
+        }
+        let lower = |v: Option<&str>| v.filter(|v| self.any_case && v.bytes().any(|b| b.is_ascii_uppercase())).map(str::to_ascii_lowercase);
+        let names = [lower(e.id()), lower(e.attr("class"))];
+        let names = names.iter().any(Option::is_some).then(|| Box::new(names));
+        if e.lower != names {
+            self.nodes[id].lower = names;
+        }
     }
 
     /// Appends `child` to `parent`'s children.
@@ -366,6 +427,18 @@ impl Dom {
     pub fn detach(&mut self, child: ElementId) {
         if let Some(parent) = self.nodes[child].parent.take() {
             self.nodes[parent].children.retain(|&c| c != child);
+            if !self.nodes[parent].contents.is_empty() {
+                self.nodes[parent].contents.retain(|&c| c != child);
+            }
+        }
+    }
+
+    /// What a parser put in a page's HTML `templates` made their contents (`RareElement::contents`), once the page is
+    /// read: Chromium's two put it there (HTMLConstructionSite::InsertionLocation, XMLDocumentParser::StartElementNs).
+    pub(crate) fn part(&mut self, templates: impl IntoIterator<Item = ElementId>) {
+        for id in templates {
+            let template = &mut self.nodes[id];
+            template.contents = std::mem::take(&mut template.children);
         }
     }
 
@@ -426,10 +499,6 @@ impl Dom {
         }
         None
     }
-
-    fn text_node(&mut self, text: String) -> ElementId {
-        self.create(Element { tag: "#text".into(), text: Some(text), ..Default::default() })
-    }
 }
 
 /// Whether the page has a `<template shadowrootmode>`: one that may declare a shadow root (`flat_tree`).
@@ -444,7 +513,7 @@ pub fn has_declarative_shadows(dom: &Dom) -> bool {
 /// parser attaches the shadow root in its place. (The XML parser attaches none: an HTML page's only.)
 pub fn declarative_shadow_templates(dom: &Dom) -> Vec<(ElementId, ElementId)> {
     fn declared(dom: &Dom, at: ElementId, hosts: &mut std::collections::HashSet<ElementId>, found: &mut Vec<(ElementId, ElementId)>) {
-        for &c in &dom[at].children {
+        for c in dom[at].held() {
             let e = &dom[c];
             if e.is_text() {
                 continue;
@@ -509,17 +578,15 @@ pub fn flat_tree(dom: &Dom) -> Option<Dom> {
     let mut out: Vec<ElementId> = Vec::new();
     for &(host, template) in &attached {
         tree += 1;
-        // Its tree (not a template's content in it, its own or a shadow root's) and its slots, in tree order.
+        // Its tree (what a template in it holds is not) and its slots, in tree order.
         let mut slots = Vec::new();
-        let mut stack: Vec<ElementId> = dom[template].children.iter().rev().copied().collect();
+        let mut stack: Vec<ElementId> = dom[template].contents.iter().rev().copied().collect();
         while let Some(n) = stack.pop() {
             flat[n].tree = tree;
             if dom[n].tag == "slot" {
                 slots.push(n);
             }
-            if dom[n].tag != "template" {
-                stack.extend(dom[n].children.iter().rev().copied());
-            }
+            stack.extend(dom[n].children.iter().rev().copied());
         }
         let mut assigned: Vec<Vec<ElementId>> = vec![Vec::new(); slots.len()];
         for &c in dom[host].children.iter().filter(|&&c| c != template) {
@@ -536,7 +603,8 @@ pub fn flat_tree(dom: &Dom) -> Option<Dom> {
             }
         }
         out.push(template);
-        lists.push((host, dom[template].children.clone()));
+        lists.push((host, dom[template].contents.clone()));
+        flat[template].contents = Vec::new();
         flat[host].shadow = tree;
     }
     for n in out {
@@ -552,7 +620,6 @@ pub fn flat_tree(dom: &Dom) -> Option<Dom> {
 }
 
 pub(crate) const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
-const HEAD_ELEMENTS: &[&str] = &["title", "meta", "link", "style", "script", "base", "noscript", "template"];
 
 /// How deep the parser builds the tree, as Chromium's (html_construction_site.h `kMaximumHTMLParserDOMTreeDepth`,
 /// 158.0.8127.100): an element parsed where the current node is deeper (html at 1) is added beside it, to its parent
@@ -646,22 +713,32 @@ pub fn cap_depth(dom: &mut Dom, top: ElementId) {
     }
 }
 
-thread_local! {
-    /// How many elements of a page are read (`top_of`), and whether one had more.
-    static TOP: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((usize::MAX, false)) };
+/// Where a page read for its top ends (`top_of`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TopEnd {
+    /// The least nodes it has, the texts among them, and how many of them follow the first text of a paragraph.
+    pub nodes: usize,
+    pub after: usize,
+    /// The most nodes it has, wherever its paragraphs are, and the most bytes of text.
+    pub most_nodes: usize,
+    pub most_text: usize,
 }
 
-/// Runs `open` with the pages read on this thread ended after `most` elements, as if the rest had not come yet; and
-/// whether one was: the top of a long page, shown while the whole of it is compiled, as a browser shows a page that is
-/// still arriving.
-pub fn top_of<T>(most: usize, open: impl FnOnce() -> T) -> (T, bool) {
-    struct Back((usize, bool));
+thread_local! {
+    /// Where the pages read end (`top_of`), and whether one had more.
+    static TOP: std::cell::Cell<(Option<TopEnd>, bool)> = const { std::cell::Cell::new((None, false)) };
+}
+
+/// Runs `open` with the pages read on this thread ended at `end`, as if the rest had not come yet; and whether one was:
+/// the top of a long page, shown while the whole of it is compiled, as a browser shows a page that is still arriving.
+pub fn top_of<T>(end: TopEnd, open: impl FnOnce() -> T) -> (T, bool) {
+    struct Back((Option<TopEnd>, bool));
     impl Drop for Back {
         fn drop(&mut self) {
             TOP.set(self.0);
         }
     }
-    let _back = Back(TOP.replace((most, false)));
+    let _back = Back(TOP.replace((Some(end), false)));
     let opened = open();
     (opened, TOP.get().1)
 }
@@ -676,505 +753,10 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
     if xml {
         return crate::xhtml::parse(html);
     }
-    let mut dom = Dom::default();
-    let mut open: Vec<ElementId> = vec![DOCUMENT];
-    let b = html.as_bytes();
-    let n = b.len();
-    let mut i = 0usize;
-    let mut text: Vec<u8> = Vec::new();
-    // The comments read: their parent, how many children it had then, and their text.
-    let mut comments: Vec<(ElementId, usize, String)> = Vec::new();
-    let most = TOP.get().0;
-    while i < n {
-        if b[i] != b'<' || i + 1 >= n || !(b[i + 1].is_ascii_alphabetic() || matches!(b[i + 1], b'/' | b'!' | b'?')) {
-            text.push(b[i]);
-            i += 1;
-            continue;
-        }
-        flush_text(&mut dom, &mut open, &mut text);
-        if b[i..].starts_with(b"<!--") {
-            // (`<!-->` and `<!--->` are empty comments; `--!>` ends one too, HTML's comment end bang state: WPT css-shadow
-            // `interaction-with-placeholder`.)
-            let start = i + 4;
-            // (A `--!>` looked for only before the `-->`: no page is read twice.)
-            let closed = find(b, b"-->", i + 2);
-            let banged = find(&b[..closed.map_or(n, |end| end + 3)], b"--!>", start);
-            let (end, next) = match (closed, banged) {
-                (_, Some(end)) => (end, end + 4),
-                (Some(end), None) => (end.max(start), end + 3),
-                (None, None) => (n, n),
-            };
-            let top = *open.last().unwrap();
-            comments.push((top, dom[top].children.len(), html[start.min(end)..end].to_string()));
-            i = next;
-            continue;
-        }
-        if dom.nodes.len() > most {
-            TOP.set((most, true));
-            break;
-        }
-        let Some(close) = tag_end(b, i) else { break };
-        let mut tag = &html[i + 1..close];
-        i = close + 1;
-        if tag.len() >= 8 && tag.as_bytes()[..8].eq_ignore_ascii_case(b"!doctype") {
-            dom[DOCUMENT].try_add_attr("#doctype", tag[8..].trim().to_string());
-            continue;
-        }
-        if tag.starts_with('!') || tag.starts_with('?') {
-            continue;
-        }
-        if let Some(rest) = tag.strip_prefix('/') {
-            let name = rest.trim().lower_invariant();
-            // A `</p>` with no paragraph open in button scope makes an empty one (HTML's "in body" end tag "p": a list
-            // or a block closed the paragraph before it, WPT css-text `anonymous-flex-item-001`).
-            if name == "p" && !in_button_scope(&dom, &open, "p") {
-                let empty = dom.create(Element::new("p"));
-                let top = *open.last().unwrap();
-                dom.add(parent_for(&dom, top), empty);
-                continue;
-            }
-            end_tag(&dom, &mut open, &name);
-            continue;
-        }
-        let self_closing = tag.ends_with('/');
-        if self_closing {
-            tag = &tag[..tag.len() - 1];
-        }
-        let (element, name) = parse_tag(tag, false);
-        // A column group ends at any start tag but a <col> or a <template> (and an <html>, which only adds its
-        // attributes): the tag is then read as in the table, a row getting its implied <tbody> there.
-        if !matches!(name.as_str(), "col" | "template" | "html") && in_column_group(&dom, &open) {
-            open.pop();
-        }
-        // A second <html> or <body> start tag adds its attributes to the one already there (those it does not have), a
-        // second <head> is ignored: no element of its own (HTML's "in body" rules).
-        if matches!(name.as_str(), "html" | "body" | "head") && merged_into_existing(&mut dom, &open, &name, &element) {
-            continue;
-        }
-        if name == "script" || name == "style" || (scripting && name == "noscript") {
-            // Raw text up to the closing tag: not markup.
-            let (raw, next) = raw_text(html, i, &name);
-            i = next;
-            let mut with_text = Element::new(&name);
-            with_text.text = Some(raw);
-            with_text.attributes = element.attributes;
-            let id = dom.create(with_text);
-            let top = *open.last().unwrap();
-            dom.add(parent_for(&dom, top), id);
-            continue;
-        }
-        // A paragraph ends where a block starts, as HTML's parser closes it.
-        if dom[*open.last().unwrap()].tag == "p" && closes_paragraph(&name) {
-            open.pop();
-        }
-        end_implied(&dom, &mut open, &name);
-        // A table's implied parts, as HTML's parser adds them.
-        if matches!(name.as_str(), "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "caption" | "colgroup" | "col") {
-            table_parts(&mut dom, &mut open, &name);
-        }
-        let id = dom.create(element);
-        let top = *open.last().unwrap();
-        dom.add(parent_for(&dom, top), id);
-        // Raw text up to its end tag, its one child: no markup in it (HTML's "in body" <xmp>, <noembed> and
-        // <noframes>, read by the generic raw text algorithm, a self-closing flag ignored; WPT css-tables
-        // `table-minmax`).
-        if matches!(name.as_str(), "xmp" | "noembed" | "noframes") {
-            let (raw, next) = raw_text(html, i, &name);
-            i = next;
-            if !raw.is_empty() {
-                let raw = dom.text_node(raw);
-                dom.add(id, raw);
-            }
-            continue;
-        }
-        if !self_closing && !VOID.contains(&name.as_str()) {
-            open.push(id);
-        }
-    }
-    flush_text(&mut dom, &mut open, &mut text);
-    // Placed by the node that follows them, before the implied elements move any.
-    let placed = comments
-        .into_iter()
-        .map(|(parent, at, text)| Comment { parent, before: dom[parent].children.get(at).copied(), text })
-        .collect();
-    dom.comments = std::sync::Arc::new(placed);
-    imply_html_head_and_body(&mut dom);
+    let (building, _) = lilyframe_html::parse_document(tree::Building::new(html, scripting), html, scripting);
+    let mut dom = building.finish();
+    dom.match_in_any_case(is_quirks_mode(&dom));
     dom
-}
-
-/// The text read since the last tag, decoded, added to the current node. In a column group only white space stays:
-/// other text ends the group, the white space before it staying, and is the table's.
-fn flush_text(dom: &mut Dom, open: &mut Vec<ElementId>, text: &mut Vec<u8>) {
-    if text.is_empty() {
-        return;
-    }
-    let s = String::from_utf8(std::mem::take(text)).unwrap_or_default();
-    let mut s = decode(&s);
-    if in_column_group(dom, open) {
-        let lead = s.len() - s.trim_start_matches(is_html_space).len();
-        if lead < s.len() {
-            if lead > 0 {
-                let space = dom.text_node(s[..lead].to_string());
-                let top = *open.last().unwrap();
-                dom.add(top, space);
-            }
-            open.pop();
-            s = s[lead..].to_string();
-        }
-    }
-    let t = dom.text_node(s);
-    let top = *open.last().unwrap();
-    dom.add(top, t);
-}
-
-/// An end tag (its name in lower case): the open elements closed up to the one it names, if one is open.
-fn end_tag(dom: &Dom, open: &mut Vec<ElementId>, name: &str) {
-    // A column group ends at any end tag but a </col> (ignored) or a </template>; its own closes it below.
-    if !matches!(name, "colgroup" | "col" | "template") && in_column_group(dom, open) {
-        open.pop();
-    }
-    // What follows </body> or </html> still belongs to the body (HTML's "after body" insertion modes).
-    if name == "body" || name == "html" {
-        return;
-    }
-    if open.iter().any(|&e| dom[e].tag == name) {
-        while open.len() > 1 && dom[*open.last().unwrap()].tag != name {
-            open.pop();
-        }
-        if open.len() > 1 {
-            open.pop();
-        }
-    }
-}
-
-/// A second `<html>` or `<body>` start tag adds its attributes to the one already there (those it does not have), a
-/// second `<head>` is ignored (HTML's "in body" rules): true when there was one already, the tag then making no element.
-fn merged_into_existing(dom: &mut Dom, open: &[ElementId], name: &str, element: &Element) -> bool {
-    let already = if name == "html" {
-        dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html")
-    } else if let Some(&in_stack) = open.iter().rev().find(|&&e| dom[e].tag == name) {
-        Some(in_stack)
-    } else if name == "head" {
-        dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html").and_then(|h| dom.elements(h).find(|&e| dom[e].tag == "head"))
-    } else {
-        None
-    };
-    let Some(already) = already else { return false };
-    if name != "head" {
-        for (key, value) in element.attributes.iter() {
-            dom[already].try_add_attr(key, value.clone());
-        }
-    }
-    true
-}
-
-/// Raw text (a script's, a style's) from `i` up to the closing tag of `name`: not markup. The text, and where reading
-/// goes on (past the closing tag's `>`, or the end).
-fn raw_text(html: &str, i: usize, name: &str) -> (String, usize) {
-    let b = html.as_bytes();
-    let n = b.len();
-    let pattern = format!("</{name}");
-    let end = find_ignore_case(b, pattern.as_bytes(), i);
-    let raw = match end {
-        Some(end) => html[i..end].to_string(),
-        None => html[i..].to_string(),
-    };
-    let next = match end {
-        Some(end) => match b[end..].iter().position(|&c| c == b'>') {
-            Some(gt) => end + gt + 1,
-            None => n,
-        },
-        None => n,
-    };
-    (raw, next)
-}
-
-/// What a start tag ends without its end tag being written: an `<li>` the one before it in the same list, a `<dt>` or a
-/// `<dd>` the ones before it, an `<option>` an option, an `<optgroup>` an option and a group, ruby's parts one another
-/// (HTML's "in body" and "in select" rules). The search for an item stops at an element that holds others (the list, a
-/// table cell): HTML's special elements but address, div and p.
-fn end_implied(dom: &Dom, open: &mut Vec<ElementId>, name: &str) {
-    let ends: &[&str] = match name {
-        "li" => &["li"],
-        "dt" | "dd" => &["dt", "dd"],
-        "option" => &["option"],
-        "optgroup" => &["option", "optgroup"],
-        "rt" | "rp" => &["rb", "rt", "rp"],
-        "rb" | "rtc" => &["rb", "rt", "rp", "rtc"],
-        _ => return,
-    };
-    if !matches!(name, "li" | "dt" | "dd") {
-        while open.len() > 1 && ends.contains(&dom[*open.last().unwrap()].tag.as_str()) {
-            open.pop();
-        }
-        return;
-    }
-    for at in (1..open.len()).rev() {
-        let tag = dom[open[at]].tag.as_str();
-        if ends.contains(&tag) {
-            open.truncate(at);
-            return;
-        }
-        if holds_items(tag) {
-            return;
-        }
-    }
-}
-
-/// HTML's special elements but `address`, `div` and `p`: where the search for an open item ends.
-fn holds_items(tag: &str) -> bool {
-    matches!(
-        tag,
-        "applet" | "article" | "aside" | "blockquote" | "body" | "button" | "caption" | "center" | "col" | "colgroup" | "dd" | "details"
-            | "dir" | "dl" | "dt" | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "frameset" | "h1" | "h2" | "h3" | "h4"
-            | "h5" | "h6" | "head" | "header" | "hgroup" | "html" | "iframe" | "li" | "listing" | "main" | "marquee" | "menu" | "nav"
-            | "object" | "ol" | "pre" | "search" | "section" | "select" | "summary" | "table" | "tbody" | "td" | "template"
-            | "textarea" | "tfoot" | "th" | "thead" | "tr" | "ul" | "svg" | "math"
-    )
-}
-
-/// HTML's "has an element in button scope": an open `name` above the scope's markers (a table, a cell, a caption, an
-/// applet, a marquee, an object, a template, a button, the html element, an svg or a math root).
-fn in_button_scope(dom: &Dom, open: &[ElementId], name: &str) -> bool {
-    for &e in open.iter().rev() {
-        let tag = dom[e].tag.as_str();
-        if tag == name {
-            return true;
-        }
-        if matches!(tag, "applet" | "caption" | "html" | "table" | "td" | "th" | "marquee" | "object" | "template" | "button" | "svg" | "math") {
-            return false;
-        }
-    }
-    false
-}
-
-/// A block's start tag: it ends an open paragraph, as HTML's parser closes it.
-fn closes_paragraph(name: &str) -> bool {
-    matches!(
-        name,
-        "div" | "p" | "section" | "ul" | "ol" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "footer"
-            | "article" | "aside" | "nav" | "main" | "blockquote" | "pre" | "form" | "hr" | "figure" | "dl" | "address" | "center"
-            | "details" | "dialog" | "dir" | "fieldset" | "figcaption" | "hgroup" | "menu" | "search" | "summary" | "li" | "dt" | "dd"
-            | "listing" | "plaintext" | "xmp"
-    )
-}
-
-/// HTML's "in column group" insertion mode: the current node is a table's `<colgroup>`, written or implied around a
-/// `<col>`. Only `<col>`s, `<template>`s, white space and comments stay in it: any other start tag, end tag or text ends
-/// it first and is then read as in the table (https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-incolgroup;
-/// as Blink: third_party/blink/renderer/core/html/parser/html_tree_builder.cc, kInColumnGroupMode in ProcessStartTag,
-/// ProcessEndTag and ProcessCharacterBuffer, and ProcessColgroupEndTagForInColumnGroup, @158.0.8127.100). The C#
-/// HtmlReader's InColumnGroup.
-fn in_column_group(dom: &Dom, open: &[ElementId]) -> bool {
-    dom[*open.last().unwrap()].tag == "colgroup" && open.iter().any(|&e| dom[e].tag == "table")
-}
-
-/// HTML's white space (tab, line feed, form feed, carriage return, space): what stays in a column group.
-fn is_html_space(c: char) -> bool {
-    matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' ')
-}
-
-/// A table's parts as HTML's parser places them (see the C# `TableParts`). An open column group has ended before a row,
-/// a cell or a group comes here (`in_column_group`).
-fn table_parts(dom: &mut Dom, open: &mut Vec<ElementId>, name: &str) {
-    if !open.iter().rev().any(|&e| dom[e].tag == "table") {
-        return;
-    }
-    // (A column group that is the current node has ended already, `in_column_group`: what it still is on the stack is
-    // under a <template>, whose content is its own and is not closed from outside: the walk stops at a template as at
-    // the table. Two fixes of the same defect met at the merge, 6c72151 adding "colgroup" here and 70f56e3 the
-    // insertion mode; the second is HTML's rule, and `<colgroup><template><tbody>` closed the template with the first.)
-    let closes: &[&str] = match name {
-        "td" | "th" => &["td", "th"],
-        "tr" => &["td", "th", "tr"],
-        "col" => &["td", "th", "tr", "tbody", "thead", "tfoot", "caption"],
-        _ => &["td", "th", "tr", "tbody", "thead", "tfoot", "caption", "colgroup"],
-    };
-    while let Some(closing) = open_table_part(dom, open, closes) {
-        while *open.last().unwrap() != closing {
-            open.pop();
-        }
-        open.pop();
-    }
-    let imply = |dom: &mut Dom, open: &mut Vec<ElementId>, tag: &str| {
-        let implied = dom.create(Element::new(tag));
-        let top = *open.last().unwrap();
-        dom.add(parent_for(dom, top), implied);
-        open.push(implied);
-    };
-    if matches!(name, "tr" | "td" | "th") && dom[*open.last().unwrap()].tag == "table" {
-        imply(dom, open, "tbody");
-    }
-    if matches!(name, "td" | "th") && matches!(dom[*open.last().unwrap()].tag.as_str(), "tbody" | "thead" | "tfoot") {
-        imply(dom, open, "tr");
-    }
-    if name == "col" && dom[*open.last().unwrap()].tag == "table" {
-        imply(dom, open, "colgroup");
-    }
-}
-
-/// The innermost open element of the table (or of a template in it) that is one of `closes`.
-fn open_table_part(dom: &Dom, open: &[ElementId], closes: &[&str]) -> Option<ElementId> {
-    for &e in open.iter().rev() {
-        if dom[e].tag == "table" || dom[e].tag == "template" {
-            return None;
-        }
-        if closes.contains(&dom[e].tag.as_str()) {
-            return Some(e);
-        }
-    }
-    None
-}
-
-fn is_blank_text(dom: &Dom, e: ElementId) -> bool {
-    dom[e].is_text() && dom[e].text.as_deref().is_none_or(|t| t.chars().all(char::is_whitespace))
-}
-
-/// HTML's implied elements: a page without `html`, `head` or `body` tags gets them where the HTML parser puts them.
-fn imply_html_head_and_body(dom: &mut Dom) {
-    let html = html_element(dom);
-    let head = dom.elements(html).find(|&e| dom[e].tag == "head");
-    if let Some(head) = head {
-        move_stray_head_content(dom, html, head);
-    }
-    if dom.elements(html).any(|e| dom[e].tag == "body") {
-        move_content_before_body(dom, html);
-        // A body of its own: the metadata before it still goes into a head, which the parser always makes.
-        if head.is_none() {
-            imply_head_before_body(dom, html);
-        }
-        return;
-    }
-    let body = dom.create(Element::new("body"));
-    let children = std::mem::take(&mut dom[html].children);
-    let mut in_body = false;
-    let implicit_head = head.unwrap_or_else(|| dom.create(Element::new("head")));
-    for child in children {
-        if Some(child) == head {
-            continue;
-        }
-        if !in_body && (is_blank_text(dom, child) || HEAD_ELEMENTS.contains(&dom[child].tag.as_str())) {
-            if !dom[child].is_text() {
-                dom.add(implicit_head, child);
-            }
-            continue;
-        }
-        in_body = true;
-        dom.add(body, child);
-    }
-    dom.add(html, implicit_head);
-    dom.add(html, body);
-}
-
-/// The document's `<html>`, made around all its children when the page has none.
-fn html_element(dom: &mut Dom) -> ElementId {
-    if let Some(found) = dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html") {
-        return found;
-    }
-    let html = dom.create(Element::new("html"));
-    let top = std::mem::take(&mut dom[DOCUMENT].children);
-    for child in top {
-        dom.add(html, child);
-    }
-    dom.add(DOCUMENT, html);
-    html
-}
-
-/// Text that is not white space, or an element that is not metadata, ends the head (HTML's "in head" anything else):
-/// it and what follows it in the head go to the start of the body, an explicit <body> tag only adding its attributes.
-fn move_stray_head_content(dom: &mut Dom, html: ElementId, head: ElementId) {
-    let children = dom[head].children.clone();
-    let stray = children.iter().position(|&c| {
-        if dom[c].is_text() {
-            !dom[c].text.as_deref().unwrap_or("").chars().all(is_white)
-        } else {
-            !HEAD_ELEMENTS.contains(&dom[c].tag.as_str())
-        }
-    });
-    let Some(stray) = stray else { return };
-    let moved: Vec<ElementId> = children[stray..].to_vec();
-    // The white space before the text stays in the head.
-    if dom[moved[0]].is_text()
-        && let Some(first) = dom[moved[0]].text.clone()
-    {
-        let trimmed = first.trim_start_matches(is_white);
-        if trimmed.len() < first.len() {
-            dom[moved[0]].text = Some(trimmed.to_string());
-        }
-    }
-    let body = dom.elements(html).find(|&e| dom[e].tag == "body");
-    let (parent, before) = match body {
-        Some(existing) => (existing, dom[existing].children.first().copied()),
-        None => {
-            // Right after the head, where the implied body takes them.
-            let at = dom[html].children.iter().position(|&c| c == head).unwrap();
-            (html, dom[html].children.get(at + 1).copied())
-        }
-    };
-    for child in moved {
-        dom.insert_before(parent, child, before);
-    }
-}
-
-/// Content before an explicit `<body>` tag that is not metadata (text that is not white space, an element that does
-/// not go into a head) began the body there: HTML's "after head" implies the body at it, and the `<body>` tag then only
-/// adds its attributes ("in body"). It and all that follows it up to the tag, metadata included, go to the start of the
-/// body (WPT css-sizing `flex-aspect-ratio-027`: its `<p>` and `<style>` before `</head><body>`).
-fn move_content_before_body(dom: &mut Dom, html: ElementId) {
-    let children = dom[html].children.clone();
-    let Some(at_body) = children.iter().position(|&c| dom[c].tag == "body") else { return };
-    let stray = children[..at_body].iter().position(|&c| {
-        if dom[c].is_text() {
-            !is_blank_text(dom, c)
-        } else {
-            dom[c].tag != "head" && !HEAD_ELEMENTS.contains(&dom[c].tag.as_str())
-        }
-    });
-    let Some(stray) = stray else { return };
-    let body = children[at_body];
-    let first = dom[body].children.first().copied();
-    for &child in &children[stray..at_body] {
-        dom.insert_before(body, child, first);
-    }
-}
-
-/// A page with a `<body>` and no `<head>`: the metadata before the body goes into an implied head, the blank text
-/// before the body dropped.
-fn imply_head_before_body(dom: &mut Dom, html: ElementId) {
-    let implied = dom.create(Element::new("head"));
-    let before = std::mem::take(&mut dom[html].children);
-    let mut reached_body = false;
-    let mut rest = Vec::new();
-    for child in before {
-        reached_body |= dom[child].tag == "body";
-        if !reached_body && HEAD_ELEMENTS.contains(&dom[child].tag.as_str()) {
-            dom.add(implied, child);
-        } else if !is_blank_text(dom, child) || reached_body {
-            rest.push(child);
-        }
-    }
-    dom.add(html, implied);
-    for child in rest {
-        dom.add(html, child);
-    }
-}
-
-/// The end of the tag starting at `start`, skipping a `>` inside a quoted value (a quote right after `=`).
-fn tag_end(b: &[u8], start: usize) -> Option<usize> {
-    let mut quote = 0u8;
-    for i in start + 1..b.len() {
-        let c = b[i];
-        if quote != 0 {
-            if c == quote {
-                quote = 0;
-            }
-        } else if (c == b'"' || c == b'\'') && i > 0 && b[i - 1] == b'=' {
-            quote = c;
-        } else if c == b'>' {
-            return Some(i);
-        }
-    }
-    None
 }
 
 /// .NET's `char.IsWhiteSpace`.
@@ -1182,9 +764,9 @@ pub fn is_white(c: char) -> bool {
     c.is_whitespace()
 }
 
-/// A start tag's name, in lower case, and its attributes (the first of a name wins); `xml`, their values normalized as
-/// XML does (a tab or a line break is a space; a character reference stays what it names).
-pub(crate) fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
+/// An XML start tag's name, in lower case, and its attributes (the first of a name wins), their values normalized as XML
+/// does (a tab or a line break is a space; a character reference stays what it names).
+pub(crate) fn parse_tag(tag: &str) -> (Element, String) {
     let b = tag.as_bytes();
     let mut i = past(tag, 0, |i| white_at(tag, i) == 0);
     let name = tag[..i].lower_invariant();
@@ -1202,11 +784,7 @@ pub(crate) fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
         if i < b.len() && b[i] == b'=' {
             (value, i) = attribute_value(tag, i + 1);
         }
-        if xml {
-            element.try_add_attr(&attribute, decode_with(&value.replace(['\t', '\n', '\r'], " "), true));
-        } else {
-            element.try_add_attr(&attribute, decode_with(value, true));
-        }
+        element.try_add_attr(&attribute, decode_with(&value.replace(['\t', '\n', '\r'], " "), true));
     }
     // (No room for more: a list grows by four, 192 bytes, and most elements have one or two.)
     element.attributes.shrink_to_fit();
@@ -1256,62 +834,31 @@ fn attribute_value(tag: &str, i: usize) -> (&str, usize) {
 /// they hold (Quirks Mode §3.1, the line height calculation quirk). An XML document is in neither (Chromium 152, an XHTML
 /// 1.0 Transitional page read as XML).
 pub fn has_line_quirk(dom: &Dom) -> bool {
-    if is_quirks_mode(dom) {
-        return true;
-    }
-    let Some(doctype) = dom[DOCUMENT].attr("#doctype") else { return true };
-    let text = doctype.lower_invariant();
-    let Some(public_at) = text.find("public") else { return false };
-    let public_id = text[public_at + 6..].trim_start().trim_start_matches(['"', '\'']);
-    // (An HTML 4.01 one without a system identifier is in quirks mode.)
-    ["-//w3c//dtd xhtml 1.0 frameset//", "-//w3c//dtd xhtml 1.0 transitional//", "-//w3c//dtd html 4.01 frameset//", "-//w3c//dtd html 4.01 transitional//"]
-        .iter()
-        .any(|prefix| public_id.starts_with(prefix))
+    mode(dom) != Mode::NoQuirks
 }
 
 /// Whether a page is laid out in quirks mode, as the HTML Standard decides it from the doctype (see the C#).
 pub fn is_quirks_mode(dom: &Dom) -> bool {
-    let Some(doctype) = dom[DOCUMENT].attr("#doctype") else { return true };
-    let text = doctype.lower_invariant();
-    let name = text.split([' ', '\t', '\n', '\r']).find(|w| !w.is_empty()).unwrap_or("");
-    if name != "html" {
-        return true;
-    }
-    let has_system = text.contains("http://")
-        || text.chars().filter(|&c| c == '"').count() >= 4
-        || text.chars().filter(|&c| c == '\'').count() >= 4;
-    let Some(public_at) = text.find("public") else {
-        return text.contains("system")
-            && !text.contains("about:legacy-compat")
-            && text.contains("http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd");
-    };
-    let public_id = text[public_at + 6..].trim().trim_matches(['"', '\'']);
-    const QUIRKS: &[&str] = &["-//w3o//dtd w3 html strict 3.0//en//", "-/w3c/dtd html 4.0 transitional/en", "html"];
-    if QUIRKS.contains(&public_id) {
-        return true;
-    }
-    const PREFIXES: &[&str] = &[
-        "+//silmaril//dtd html pro v0r11 19970101//", "-//as//dtd html 3.0 aswedit + extensions//",
-        "-//advasoft ltd//dtd html 3.0 aswedit + extensions//", "-//ietf//dtd html 2.0", "-//ietf//dtd html 3",
-        "-//ietf//dtd html level", "-//ietf//dtd html strict", "-//ietf//dtd html//", "-//metrius//dtd metrius presentational//",
-        "-//microsoft//dtd internet explorer", "-//netscape comm. corp.//dtd", "-//o'reilly and associates//dtd html",
-        "-//softquad", "-//spyglass//dtd html 2.0 extended//", "-//sq//dtd html 2.0 hotmetal + extensions//",
-        "-//sun microsystems corp.//dtd hotjava", "-//w3c//dtd html 3 1995-03-24//", "-//w3c//dtd html 3.2",
-        "-//w3c//dtd html 4.0 frameset//", "-//w3c//dtd html 4.0 transitional//", "-//w3c//dtd html experimental",
-        "-//w3c//dtd w3 html//", "-//w3o//dtd w3 html 3.0//", "-//webtechs//dtd mozilla html",
-    ];
-    if PREFIXES.iter().any(|p| public_id.starts_with(p)) {
-        return true;
-    }
-    !has_system
-        && (public_id.starts_with("-//w3c//dtd html 4.01 frameset//")
-            || public_id.starts_with("-//w3c//dtd html 4.01 transitional//"))
+    mode(dom) == Mode::Quirks
 }
 
-/// HTML character references as the HTML Standard reads them (§13.2.5.72-80; the C# `HtmlReader.Decode`, 500e0526): every
-/// name of its table (2 231, not .NET's 253 of HTML 4: `&lcub;`, `&check;`…), the longest that matches; the legacy names
-/// without their semicolon (`&copy 2020`); decimal and hex numbers, their semicolon optional, with Windows-1252's
-/// characters for 0x80-0x9F and U+FFFD for 0, surrogates and past U+10FFFF.
+/// The doctype's name, public and system identifiers, as `document.doctype` has them; None for a page without one. (Of
+/// one that the page's end cuts, the name is lost: `tree::Building::doctype`.)
+pub fn doctype(dom: &Dom) -> Option<[String; 3]> {
+    let doctype = Doctype::read(dom[DOCUMENT].attr("#doctype")?, true);
+    Some([doctype.name, doctype.public, doctype.system].map(Option::unwrap_or_default))
+}
+
+/// The mode the parser gives a page of that doctype.
+fn mode(dom: &Dom) -> Mode {
+    match dom[DOCUMENT].attr("#doctype") {
+        None => Mode::Quirks,
+        Some(doctype) if doctype.eq_ignore_ascii_case("html") => Mode::NoQuirks,
+        Some(doctype) => Doctype::read(doctype, true).mode(),
+    }
+}
+
+/// The character references of a text as the HTML Standard reads them (§13.2.5.72-80).
 pub fn decode(text: &str) -> String {
     decode_with(text, false)
 }
@@ -1319,113 +866,7 @@ pub fn decode(text: &str) -> String {
 /// As `decode`, `attribute`: in an attribute's value, where a legacy name that a letter, a digit or `=` follows stays as
 /// it is (`?a=1&copy=2`).
 pub fn decode_with(text: &str, attribute: bool) -> String {
-    let Some(first) = text.find('&') else { return text.to_string() };
-    let b = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    out.push_str(&text[..first]);
-    let mut i = first;
-    while i < b.len() {
-        if b[i] != b'&' {
-            let next = text[i..].find('&').map_or(b.len(), |p| p + i);
-            out.push_str(&text[i..next]);
-            i = next;
-            continue;
-        }
-        let end = if i + 1 < b.len() && b[i + 1] == b'#' { numeric(text, i + 2, &mut out) } else { named(text, i + 1, attribute, &mut out) };
-        if end > 0 {
-            i = end;
-        } else {
-            out.push('&');
-            i += 1;
-        }
-    }
-    out
-}
-
-/// A name of the table, as written (with its semicolon when it has one).
-fn entity(name: &str) -> Option<&'static str> {
-    ENTITIES.binary_search_by(|(k, _)| k.as_bytes().cmp(name.as_bytes())).ok().map(|at| ENTITIES[at].1)
-}
-
-// A named reference at `at` (after the ampersand): the longest name of the table there, appended; where it ends, or 0
-// (nothing matched, or a legacy name in an attribute that a letter, a digit or = follows: the text stays as it is).
-fn named(text: &str, at: usize, attribute: bool, out: &mut String) -> usize {
-    let b = text.as_bytes();
-    if at >= b.len() || !b[at].is_ascii_alphanumeric() {
-        return 0;
-    }
-    // A name of the table is letters and digits, then its semicolon if it has one: none is longer than this run (each of
-    // the thirty lengths was looked up for every `&amp;` of the page).
-    let run = b[at..].iter().take(LONGEST).take_while(|c| c.is_ascii_alphanumeric()).count();
-    let longest = if b.get(at + run) == Some(&b';') { run + 1 } else { run };
-    for length in (1..=longest).rev() {
-        let after = at + length;
-        // Names are ASCII: a run that cuts a character in two is no name.
-        let Some(name) = text.get(at..after) else { continue };
-        let Some(value) = entity(name) else { continue };
-        if attribute && b[after - 1] != b';' && after < b.len() && (b[after] == b'=' || b[after].is_ascii_alphanumeric()) {
-            return 0;
-        }
-        out.push_str(value);
-        return after;
-    }
-    0
-}
-
-// Windows-1252's characters where a numeric reference names 0x80-0x9F (the HTML Standard's table; 0 where it keeps the
-// number).
-const WINDOWS_1252: [u32; 32] = [
-    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0, 0,
-    0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
-];
-
-// A numeric reference at `at` (after "&#"): decimal, or hex after x or X, its semicolon optional; where it ends, or 0
-// when no digit follows (the text stays as it is).
-fn numeric(text: &str, at: usize, out: &mut String) -> usize {
-    let b = text.as_bytes();
-    let hex = at < b.len() && (b[at] == b'x' || b[at] == b'X');
-    let radix: u32 = if hex { 16 } else { 10 };
-    let mut i = if hex { at + 1 } else { at };
-    let start = i;
-    let mut value: u64 = 0;
-    while i < b.len() && (if hex { b[i].is_ascii_hexdigit() } else { b[i].is_ascii_digit() }) {
-        value = (value * radix as u64 + (b[i] as char).to_digit(radix).unwrap_or(0) as u64).min(0x110000);
-        i += 1;
-    }
-    if i == start {
-        return 0;
-    }
-    if i < b.len() && b[i] == b';' {
-        i += 1;
-    }
-    out.push(char::from_u32(referenced_code(value as u32)).unwrap_or('\u{FFFD}'));
-    i
-}
-
-/// The character a numeric reference's number stands for: a C1 control as Windows-1252 reads it, the replacement
-/// character for 0, a surrogate or past Unicode.
-fn referenced_code(code: u32) -> u32 {
-    if (0x80..=0x9F).contains(&code) && WINDOWS_1252[(code - 0x80) as usize] != 0 {
-        WINDOWS_1252[(code - 0x80) as usize]
-    } else if code == 0 || code > 0x10FFFF || (0xD800..=0xDFFF).contains(&code) {
-        0xFFFD
-    } else {
-        code
-    }
-}
-
-fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if from > hay.len() {
-        return None;
-    }
-    hay[from..].windows(needle.len()).position(|w| w == needle).map(|p| p + from)
-}
-
-fn find_ignore_case(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if from > hay.len() {
-        return None;
-    }
-    hay[from..].windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle)).map(|p| p + from)
+    lilyframe_html::decode(text, attribute)
 }
 
 #[cfg(test)]
@@ -1441,11 +882,11 @@ mod tests {
         }
     }
 
-    /// The tags read a character at a time before, kept as they were read: white space of any script, quotes, slashes.
+    /// An XML page's tags, as they were read a character at a time: white space of any script, quotes, slashes.
     #[test]
     fn a_tag_is_read_whatever_its_white_space_and_characters() {
         let read = |tag: &str| {
-            let (element, name) = parse_tag(tag, false);
+            let (element, name) = parse_tag(tag);
             (name, element.attributes.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("|"))
         };
         let is = |name: &str, attributes: &str| (name.to_string(), attributes.to_string());
@@ -1461,25 +902,41 @@ mod tests {
     }
 
     #[test]
-    fn the_top_of_a_page_ends_after_so_many_elements() {
+    fn the_top_of_a_page_ends_after_so_many_nodes() {
+        let top_of = |nodes, open: &dyn Fn() -> Dom| super::top_of(TopEnd { nodes, after: 0, most_nodes: nodes, most_text: usize::MAX }, open);
         let page = format!("<!DOCTYPE html><body><ul>{}</ul><p>after", "<li><b>x</b></li>".repeat(100));
         let count = |dom: &Dom| dom.nodes.len();
-        let (whole, cut) = top_of(1000, || parse(&page, false));
+        let (whole, cut) = top_of(1000, &|| parse(&page, false));
         assert!(!cut, "a page of fewer is whole");
         assert_eq!(count(&whole), count(&parse(&page, false)));
-        let (top, cut) = top_of(50, || parse(&page, false));
+        let (top, cut) = top_of(50, &|| parse(&page, false));
         assert!(cut);
         assert!((50..60).contains(&count(&top)), "{}", count(&top));
         assert_eq!(count(&parse(&page, false)), count(&whole), "read whole again after it");
     }
 
     #[test]
-    fn entities_are_sorted() {
-        assert!(ENTITIES.windows(2).all(|w| w[0].0.as_bytes() < w[1].0.as_bytes()));
-        assert_eq!(ENTITIES.len(), 2231);
-        assert_eq!(ENTITIES.iter().map(|e| e.0.len()).max(), Some(LONGEST));
-        // What `named` reads them by.
-        assert!(ENTITIES.iter().all(|e| !e.0.is_empty() && e.0.strip_suffix(';').unwrap_or(e.0).bytes().all(|c| c.is_ascii_alphanumeric())));
+    fn the_top_of_a_page_goes_on_to_its_paragraphs() {
+        let end = TopEnd { nodes: 100, after: 50, most_nodes: 2000, most_text: 100_000 };
+        let read = |end, body: &str| {
+            let (dom, cut) = top_of(end, || parse(&format!("<!DOCTYPE html><body>{body}"), false));
+            assert!(cut);
+            let text: usize = dom.nodes.iter().filter(|e| e.tag == "#text").map(|e| e.text.as_deref().unwrap_or_default().len()).sum();
+            (dom.nodes.len(), text)
+        };
+        // (Three nodes each: 600 before the first paragraph that has a text.)
+        let menu = "<li><a href=x>an entry of the menu</a></li>".repeat(200);
+        let page = format!("<p> </p><ul>{menu}</ul>{}", "<p><i>Ten</i> <b>words</b> of text.</p>".repeat(2000));
+        assert!((650..665).contains(&read(end, &page).0), "{:?}", read(end, &page));
+        // Paragraphs there before its least nodes, too far, or nowhere.
+        assert!((100..110).contains(&read(end, &"<p>x</p>".repeat(5000)).0));
+        assert!((2000..2010).contains(&read(end, &format!("{}<p>x", "<b>x</b>".repeat(5000))).0));
+        assert!((2000..2010).contains(&read(end, &"<b>x</b>".repeat(5000)).0));
+        // One box of text is not read whole.
+        for open in ["<div>", "<p>"] {
+            let (_, text) = read(TopEnd { most_text: 3001, ..end }, &format!("{open}{}", "é ".repeat(100_000)));
+            assert!((2990..=3001).contains(&text), "{open} {text}");
+        }
     }
 
     // The C# HtmlCharacterReferenceTests (500e0526), case for case.

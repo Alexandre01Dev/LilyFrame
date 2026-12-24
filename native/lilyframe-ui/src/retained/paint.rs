@@ -288,6 +288,9 @@ pub(super) struct Map {
     pub(super) sy: f64,
     pub(super) tx: f64,
     pub(super) ty: f64,
+    /// Of `tx` and `ty`, what came of settling the boxes on the way on whole device pixels (`UiDocument::settled`), in
+    /// their own space: what the next one's place is counted with.
+    pub(super) settled: (f64, f64),
 }
 
 impl Map {
@@ -296,6 +299,7 @@ impl Map {
         sy: 1.0,
         tx: 0.0,
         ty: 0.0,
+        settled: (0.0, 0.0),
     };
 
     /// What is inside a box scrolled by `(x, y)`: drawn that much up and left (in the box's own space).
@@ -314,6 +318,7 @@ impl Map {
             sy: self.sy * sy,
             tx: self.sx * tx + self.tx,
             ty: self.sy * ty + self.ty,
+            settled: self.settled,
         }
     }
 
@@ -673,6 +678,42 @@ impl UiDocument {
     /// 60,000 rows painted every one of them, its glyphs and their commands kept and walked at each frame.
     pub fn set_paint_window(&self, window: Option<(f64, f64)>) {
         self.paint_window.set(window.filter(|(top, bottom)| top <= bottom));
+    }
+
+    /// The device pixels a point covers (1 at first), for the boxes painted from a whole one (`settled`).
+    pub fn set_paint_scale(&self, scale: f64) {
+        if scale.is_finite() && scale > 0.0 {
+            self.paint_scale.set(scale);
+        }
+    }
+
+    /// How much further than where it is laid out `slot` is painted, with all that is in it: `by`, what those it is in
+    /// were moved by, and for a box that settles (`flex::Style::settles`) what takes its corner so moved to the nearest device
+    /// pixel, a half down the page, as `draw::snap` rounds a box's edges in the host. Chromium does so where it paints a
+    /// box apart (its paint offset's translation): the fraction of the box's place is dropped for its contents, whose own
+    /// fractions then round from a whole pixel. Measured in Edge 159, at scales 1 and 2 (paint/tests/settled.rs): paint
+    /// containment, content-visibility, and `will-change` naming transform, rotate, scale, perspective or transform-style,
+    /// one in another each rounding again; not `translate`, a transformation, a scroll, a layer or a fixed box.
+    pub(super) fn settled(&self, slot: u32, by: (f64, f64)) -> (f64, f64) {
+        if self.settling == 0 || !super::settles(&self.styles[slot as usize]) {
+            return by;
+        }
+        let Some(rect) = self.slots[slot as usize].node.and_then(|node| node.rect) else {
+            return by;
+        };
+        let scale = self.paint_scale.get();
+        let whole = |v: f64| f64::from(((v as f32) * scale as f32 + 0.5).floor()) / scale;
+        (whole(rect.x + by.0) - rect.x, whole(rect.y + by.1) - rect.y)
+    }
+
+    /// `map`, what is around `slot`, moved by what settles it (`settled`).
+    fn settled_map(&self, slot: u32, map: Map) -> Map {
+        if self.settling == 0 {
+            return map;
+        }
+        let settled = self.settled(slot, map.settled);
+        let (x, y) = (settled.0 - map.settled.0, settled.1 - map.settled.1);
+        Map { settled, ..map.scrolled(-x, -y) }
     }
 
     /// Each slot's extent (`Extent`), found again when the scene or the document changed since.
@@ -1079,7 +1120,7 @@ impl UiDocument {
         let geometry = self.geometry(slot, containing);
         // The box and everything inside it are drawn through its transformation (document ABI 37), about its border
         // box as laid out.
-        let caller = out.shift;
+        let caller = if placed { out.shift } else { self.settled_map(slot, out.shift) };
         let mut outer = if placed { Map::IDENTITY } else { self.transformed(slot, caller, geometry.as_ref().map(|g| g.border_box)) };
         let mut pushed = placed;
         // Rotated, skewed or flipped: the whole map so far pushed as a matrix, the box and what is inside it drawn as
@@ -1102,7 +1143,7 @@ impl UiDocument {
                     m.sy * f + m.ty,
                 ],
             });
-            outer = Map::IDENTITY;
+            outer = Map { settled: caller.settled, ..Map::IDENTITY };
             pushed = true;
         }
         let mut frame = Frame {
@@ -1620,6 +1661,7 @@ impl UiDocument {
             document: self,
             containing: inline_size,
             annotated: self.annotated(),
+            clones: self.cloned_boxes > 0,
             columned: self.ruby_columns > 0
                 && boxes.parent(slot).is_some_and(|column| self.styles[column as usize].layout.contain & crate::flex::contain::RUBY_COLUMN != 0),
             frame,
@@ -1696,6 +1738,7 @@ impl UiDocument {
                     container: slot,
                     first,
                     end,
+                    fit: 1.0,
                 },
                 width: inline_size,
                 shape: replay
@@ -1709,6 +1752,7 @@ impl UiDocument {
                 em,
                 rtl: frame.rtl,
                 bidi: strut.map_or(Default::default(), |strut| strut.style.bidi),
+                fit: strut.map_or(Default::default(), |strut| strut.style.fit),
                 // As the layout indents it: the run that starts the container's content.
                 indent: match strut {
                     Some(strut) if starts == Some(first) && !lettered => {
@@ -1767,6 +1811,7 @@ impl UiDocument {
                     seed: None,
                     placed: None,
                     middle: None,
+                    fit: 1.0,
                 };
                 lay_out_in_frame(&breaker, &mut sink, shifts, mirror.is_some());
                 sink.end();
@@ -1789,6 +1834,7 @@ impl UiDocument {
                 held: [None; TURNED_PER_LINE],
                 holding: 0,
                 middle: 0.0,
+                fit: 1.0,
             };
             lay_out_moved(&breaker, &mut sink, shifts, mirror, clamped as usize);
             sink.end();
@@ -1857,15 +1903,21 @@ impl UiDocument {
 
     /// The font a box's inline-level children align to (its strut's), as the pass reads it; `None` without a font.
     fn em(&self, slot: u32) -> Option<Em> {
+        self.fitted_em(slot, 1.0)
+    }
+
+    /// `em`, on a line whose text is `fit` times as large (`text-fit`).
+    fn fitted_em(&self, slot: u32, fit: f64) -> Option<Em> {
         let strut = self.styles[slot as usize].strut?;
         let font = self.font(strut.font)?;
-        let (ascent, descent) = text::content_area(font, &strut.style);
+        let style = strut.style.fitted(fit);
+        let (ascent, descent) = text::content_area(font, &style);
         Some(Em {
-            size: strut.style.font_size,
-            x_height: text::x_height(font, &strut.style),
+            size: style.font_size,
+            x_height: text::x_height(font, &style),
             ascent,
             descent,
-            em_ascent: text::scaled_traits(font, &strut.style).em_ascent,
+            em_ascent: text::scaled_traits(font, &style).em_ascent,
         })
     }
 
@@ -1873,16 +1925,15 @@ impl UiDocument {
         self.em(slot).unwrap_or_default()
     }
 
-    /// An inline box's own font's line box and content area (its strut), as the pass reads them.
-    fn inline_font(&self, slot: u32) -> (Option<text::LineMetrics>, (f64, f64)) {
+    /// An inline box's own font's line box and content area (its strut), as the pass reads them, on a line whose text is
+    /// `fit` times as large (`text-fit`).
+    fn inline_font(&self, slot: u32, fit: f64) -> (Option<text::LineMetrics>, (f64, f64)) {
         let Some(strut) = self.styles[slot as usize].strut else {
             return (None, (0.0, 0.0));
         };
+        let style = strut.style.fitted(fit);
         match self.font(strut.font) {
-            Some(font) => (
-                Some(text::line_metrics(font, &strut.style)),
-                text::content_area(font, &strut.style),
-            ),
+            Some(font) => (Some(text::line_metrics(font, &style)), text::content_area(font, &style)),
             None => (None, (0.0, 0.0)),
         }
     }
@@ -1937,6 +1988,8 @@ struct PaintSource<'d> {
     document: &'d UiDocument,
     /// The document holds ruby columns or fonts with emphasis marks.
     annotated: bool,
+    /// The document holds boxes that have their edges on each of their lines.
+    clones: bool,
     /// The run's container is in a ruby column.
     columned: bool,
     /// The container's writing mode and direction, in whose terms its lines are set, and how they hold what is on them.
@@ -1966,7 +2019,7 @@ impl PaintSource<'_> {
 
     /// The line box of an inline box's own font about the lines' baseline.
     fn strut(&self, node: u32) -> Option<text::LineMetrics> {
-        let (metrics, area) = self.document.inline_font(node);
+        let (metrics, area) = self.document.inline_font(node, 1.0);
         metrics.map(|metrics| self.mode.metrics(metrics, area))
     }
 
@@ -2002,9 +2055,9 @@ impl PaintSource<'_> {
             bar,
         );
         // (Without a font of its own, a percentage `vertical-align` refers to its parent's line height, which it inherits.)
-        let line = match document.inline_font(node).0 {
+        let line = match document.inline_font(node, 1.0).0 {
             None if matches!(own.vertical_align, crate::flex::VerticalAlign::Percent(_)) => {
-                document.boxes().parent(node).and_then(|parent| document.inline_font(parent).0)
+                document.boxes().parent(node).and_then(|parent| document.inline_font(parent, 1.0).0)
             }
             line => line,
         };
@@ -2029,6 +2082,18 @@ impl inline::Source for PaintSource<'_> {
 
     fn annotated(&self) -> bool {
         self.annotated
+    }
+
+    fn clones(&self) -> bool {
+        self.clones
+    }
+
+    fn unwrapped(&self, node: u32) -> bool {
+        super::unwrapped(&self.document.styles[node as usize])
+    }
+
+    fn cloned(&self, node: u32) -> bool {
+        self.document.styles[node as usize].multicol.as_ref().is_some_and(crate::flex::Multicol::clones)
     }
 
     fn columned(&self) -> bool {
@@ -2074,6 +2139,11 @@ impl inline::Source for PaintSource<'_> {
 
     fn text_area(&self, font: &Font, style: &text::TextStyle) -> (f64, f64) {
         self.mode.area(text::content_area(font, style))
+    }
+
+    fn fitted(&self, node: u32, fit: f64) -> (Option<text::LineMetrics>, Option<Em>) {
+        let (metrics, area) = self.document.inline_font(node, fit);
+        (metrics.map(|metrics| self.mode.metrics(metrics, area)), self.document.fitted_em(node, fit).map(|em| self.settled(em)))
     }
 
     fn first_line(&self) -> Option<(Option<text::LineMetrics>, Em)> {
@@ -2148,6 +2218,7 @@ impl inline::Source for PaintSource<'_> {
                     height: height + margins.vertical(),
                     margins: [margins.top, margins.bottom],
                     baselines: [f64::NAN; 2],
+                    through: false,
                 }
             }
             InlineKind::Other | InlineKind::First => Item::Skip,
@@ -2160,6 +2231,12 @@ impl inline::Source for PaintSource<'_> {
 
     fn right_to_left(&self, container: u32) -> bool {
         self.document.styles.get(container as usize).is_some_and(|style| style.layout.text_direction == crate::flex::Direction::Rtl)
+    }
+
+    fn floating(&self, node: u32) -> bool {
+        self.document.styles.get(node as usize).map(|style| &style.layout).is_some_and(|style| {
+            style.display != Display::None && !style.position.out_of_flow() && style.float != crate::flex::Float::None
+        })
     }
 
     fn hollow(&self, node: u32) -> bool {
@@ -2209,6 +2286,8 @@ struct OpenBox {
     /// From where to where what it holds reaches on the line.
     from: f64,
     to: f64,
+    /// Its end border edge, when it has one on the line and goes on to the next.
+    end: Option<f64>,
 }
 
 impl OpenBox {
@@ -2219,6 +2298,7 @@ impl OpenBox {
         first: false,
         from: f64::INFINITY,
         to: f64::NEG_INFINITY,
+        end: None,
     };
 }
 
@@ -2255,21 +2335,19 @@ impl Fragment {
 #[derive(Clone, Copy)]
 struct Shifts {
     container: u32,
-    width: f64,
+    width: Option<f64>,
     height: Option<f64>,
 }
 
 impl Shifts {
     fn of(document: &UiDocument, container: u32, content_box: PaintRect) -> Shifts {
+        // A percentage across the lines is of the container's size there when that is its own, not one of what it holds.
+        let across = document.slots[container as usize].node.is_some_and(|node| node.definite);
+        let vertical = document.styles[container as usize].layout.writing_mode.is_vertical();
         Shifts {
             container,
-            width: content_box.width,
-            // Vertical percentages refer to the content height only when it is a length (as the layout does).
-            height: matches!(
-                document.styles[container as usize].layout.height,
-                crate::flex::Length::Points(_)
-            )
-            .then_some(content_box.height),
+            width: (across || !vertical).then_some(content_box.width),
+            height: (across || vertical).then_some(content_box.height),
         }
     }
 
@@ -2283,7 +2361,7 @@ impl Shifts {
             }
             let layout = &document.styles[current as usize].layout;
             if layout.inline && layout.display == Display::Block {
-                let (dx, dy) = layout.relative_offset(Some(self.width), self.height);
+                let (dx, dy) = layout.relative_offset(self.width, self.height);
                 x += dx;
                 y += dy;
             }
@@ -2460,6 +2538,8 @@ struct FragmentPainter<'d, 'a, 'b, S: PaintSink> {
     seed: Seed,
     placed: Option<f64>,
     middle: Option<f64>,
+    /// The current line's (`inline::Run::fit`).
+    fit: f64,
 }
 
 impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
@@ -2597,10 +2677,10 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
             Some(leaf) => (
                 document
                     .font(leaf.font)
-                    .map_or((0.0, 0.0), |font| text::content_area(font, &leaf.style)),
+                    .map_or((0.0, 0.0), |font| text::content_area(font, &leaf.style.fitted(self.fit))),
                 Edges::default(),
             ),
-            None => (document.inline_font(fragment.node).1, insets(layout, self.containing)),
+            None => (document.inline_font(fragment.node, self.fit).1, insets(layout, self.containing)),
         };
         let area = self.mode.area(area);
         // Turned: its edges and moves in the run's frame (`Turn`).
@@ -2680,6 +2760,10 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
 }
 
 impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
+    fn fit(&mut self, fit: f64) {
+        self.fit = fit;
+    }
+
     fn word(&mut self, node: u32, _text: &str, x: f64, width: f64, baseline: f64) {
         self.anchor_at(node, baseline);
         self.cover(node, x, width, baseline);
@@ -2720,10 +2804,26 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
         }
         let layout = &self.document.styles[self.look(node) as usize].layout;
         let left = x + logical_edges(layout.margin.resolve(Some(self.containing)), self.frame).left;
-        self.open[self.depth] = OpenBox { node, order: self.order, left, first: true, from: left, to: x + width };
+        self.open[self.depth] = OpenBox { node, order: self.order, left, first: true, from: left, to: x + width, end: None };
         self.within = (u32::MAX, 0);
         self.depth += 1;
         self.order += 1;
+    }
+
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.anchor_at(node, baseline);
+        self.flush_text(false);
+        self.hold(node, x, x + width);
+        let Some(index) = self.open[..self.depth].iter().rposition(|open| open.node == node) else { return };
+        let layout = &self.document.styles[self.look(node) as usize].layout;
+        let open = &mut self.open[index];
+        if end {
+            open.end = Some(x + logical_edges(insets(layout, self.containing), self.frame).right);
+            open.to = open.to.max(x + width);
+        } else {
+            open.left = x + logical_edges(layout.margin.resolve(Some(self.containing)), self.frame).left;
+            (open.first, open.from, open.to) = (true, open.left, x + width);
+        }
     }
 
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
@@ -2761,14 +2861,14 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
                     node: self.look(open.node),
                     order: open.order,
                     left: if open.first { open.left } else { open.from },
-                    right: open.to,
+                    right: open.end.unwrap_or(open.to),
                     baseline,
                     first: open.first,
-                    last: false,
+                    last: open.end.is_some(),
                 });
             }
             let next = &mut self.open[index];
-            (next.first, next.from, next.to) = (false, f64::INFINITY, f64::NEG_INFINITY);
+            (next.first, next.from, next.to, next.end) = (false, f64::INFINITY, f64::NEG_INFINITY, None);
         }
         // A first line's own background, behind all it holds: as an inline box around it (Chromium 152
         // `line_box_fragment_painter.cc`, `PaintBackgroundBorderShadow`).
@@ -2810,6 +2910,8 @@ struct RunPainter<'d, 'a, 'b, S: PaintSink> {
     held: [Option<PaintCommand>; TURNED_PER_LINE],
     holding: usize,
     middle: f64,
+    /// The current line's (`inline::Run::fit`).
+    fit: f64,
 }
 
 impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
@@ -2867,11 +2969,12 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
         if !visible(style.text_rgba) {
             return;
         }
-        let metrics = text::line_metrics(font, &leaf.style);
+        let set_in = leaf.style.fitted(self.fit);
+        let metrics = text::line_metrics(font, &set_in);
         let shift = self.shifts.at(document, slot);
         let (dx, dy) = self.turn.map_or(shift, |turn| turn.along(shift));
         // Its glyphs' own baseline, which is not the lines' where that is the central one.
-        let area = text::content_area(font, &leaf.style);
+        let area = text::content_area(font, &set_in);
         let set = baseline + anchor + area.0 - self.mode.area(area).0;
         let baseline = set + dy;
         let glyphs = self.out.counts.glyphs;
@@ -2885,7 +2988,7 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
             },
             baseline,
             font: leaf.font,
-            font_size: leaf.style.font_size,
+            font_size: set_in.font_size,
             rgba: style.text_rgba,
             first_glyph: saturate(first_glyph),
             glyph_count: saturate(glyphs - first_glyph),
@@ -2909,6 +3012,10 @@ impl<S: PaintSink> LineSink for GlyphsOut<'_, '_, S> {
 }
 
 impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
+    fn fit(&mut self, fit: f64) {
+        self.fit = fit;
+    }
+
     /// A line ends its text: a `Text` command is one line of a text leaf, even where the next line sits on the same
     /// baseline (the lines of a block the columns broke, each at the top of its column).
     fn line(&mut self, top: f64, height: f64, _baseline: f64) {
@@ -2976,7 +3083,7 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
             let dx = self.turn.map_or(shift, |turn| turn.along(shift)).0;
             text::place_word(
                 font,
-                &leaf.style,
+                &leaf.style.fitted(self.fit),
                 word,
                 self.left + x + dx,
                 &mut GlyphsOut(&mut *self.out, if self.turn.is_some() { leaf.style.orientation } else { text::TextOrientation::Mixed }),
@@ -4010,7 +4117,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
         let outer =
             self.document
-                .transformed(slot, self.frames[above].inner, Some(geometry.border_box));
+                .transformed(slot, self.document.settled_map(slot, self.frames[above].inner), Some(geometry.border_box));
         let (own_x, own_y) = self.document.scroll_of(slot);
         let band = self.frames[above].band;
         self.frames[depth + 1] = Frame {
@@ -4156,6 +4263,7 @@ enum Mirrored {
     Block { node: u32, x: f64, top: f64 },
     Open { node: u32, x: f64, baseline: f64, width: f64 },
     Close { node: u32, x: f64, baseline: f64, width: f64 },
+    Again { node: u32, x: f64, baseline: f64, width: f64, end: bool },
     Break { node: u32, x: f64, baseline: f64, flat: bool },
 }
 
@@ -4176,6 +4284,10 @@ impl<'a> MirrorSink<'a> {
 }
 
 impl Sink for MirrorSink<'_> {
+    // (Told between two lines: nothing of the one before is held.)
+    fn fit(&mut self, fit: f64) {
+        self.inner.fit(fit);
+    }
     fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
         self.held.push(Mirrored::Word { node, text: text.to_string(), x, width, baseline });
     }
@@ -4206,6 +4318,9 @@ impl Sink for MirrorSink<'_> {
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
         self.held.push(Mirrored::Close { node, x, baseline, width });
     }
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.held.push(Mirrored::Again { node, x, baseline, width, end });
+    }
     fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
         self.held.push(Mirrored::Break { node, x, baseline, flat });
     }
@@ -4225,6 +4340,9 @@ impl Sink for MirrorSink<'_> {
                 }
                 Mirrored::Close { node, x, baseline, width: own } => {
                     self.inner.open_sized(node, width - x - own, baseline, own);
+                }
+                Mirrored::Again { node, x, baseline, width: own, end } => {
+                    self.inner.again(node, width - x - own, baseline, own, !end);
                 }
                 Mirrored::Break { node, x, baseline, flat } => self.inner.line_break(node, width - x, baseline, flat),
             }
@@ -4266,6 +4384,9 @@ impl<'a> ShiftSink<'a> {
 }
 
 impl Sink for ShiftSink<'_> {
+    fn fit(&mut self, fit: f64) {
+        self.inner.fit(fit);
+    }
     fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
         self.inner.word(node, text, x + self.dx, width, baseline + self.dy);
     }
@@ -4286,6 +4407,9 @@ impl Sink for ShiftSink<'_> {
     }
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
         self.inner.close_sized(node, x + self.dx, baseline + self.dy, width);
+    }
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.inner.again(node, x + self.dx, baseline + self.dy, width, end);
     }
     fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
         self.inner.line_break(node, x + self.dx, baseline + self.dy, flat);

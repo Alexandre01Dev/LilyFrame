@@ -432,7 +432,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let spacing = if style.table.collapse {
             0.0
         } else {
-            whole_spacing(style.table.spacing_x)
+            used_spacing(style.table.spacing_x)
         };
         let mut grid = Grid {
             groups: self.ws.table_groups.len(),
@@ -511,7 +511,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     loose = NONE;
                     // The table is at least as wide as its captions' min-content.
                     let caption = self.intrinsic(child, depth + 1, true, true, None, None)?;
-                    let margins = self.source.style(child).margin.resolve(None);
+                    let margins = self.style(child).margin.resolve(None);
                     captions_min = captions_min.max(caption + margins.horizontal());
                 }
                 // White space between table parts is nothing (CSS 2.1 §17.2.1).
@@ -1928,7 +1928,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (spacing_x, spacing_y) = if grid.collapsed.is_some() {
             (0.0, 0.0)
         } else {
-            (whole_spacing(style.table.spacing_x), whole_spacing(style.table.spacing_y))
+            (used_spacing(style.table.spacing_x), used_spacing(style.table.spacing_y))
         };
         let (border, padding, extra_width, extra_height) = match grid.collapsed {
             Some(border) => (
@@ -1967,7 +1967,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // The fixed layout needs the table's width; without one, the table is laid out as auto.
         let fixed_layout = style.table.fixed && width.is_some();
         let mut used_width = match width {
-            Some(width) if fixed_layout => width,
+            Some(width) if fixed_layout => width.max(grid.captions),
             Some(width) => width.max(outer_min),
             None => {
                 // What its columns' percentages ask: Blink's layout pass always takes them (Edge 158, WPT css-tables
@@ -2058,8 +2058,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child = self.ws.children[child_base + index];
             let child_style = self.source.style(child);
             if child_style.display == Display::TableCaption && !child_style.table.caption_bottom {
-                let record = self.table_caption(child, depth, used_width)?;
-                let margins = child_style.margin.resolve(Some(used_width));
+                let (record, margins) = self.table_caption(child, depth, used_width)?;
                 top_captions += self.ws.records[record as usize].height + margins.vertical();
             }
         }
@@ -2231,8 +2230,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child = self.ws.children[child_base + index];
             let child_style = self.source.style(child);
             if child_style.display == Display::TableCaption && child_style.table.caption_bottom {
-                let record = self.table_caption(child, depth, used_width)?;
-                let margins = child_style.margin.resolve(Some(used_width));
+                let (record, margins) = self.table_caption(child, depth, used_width)?;
                 bottom_captions += self.ws.records[record as usize].height + margins.vertical();
             }
         }
@@ -2342,7 +2340,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let Group { first_row, row_count, empty, .. } = self.ws.table_groups[group];
             if row_count == 0 {
                 self.ws.table_groups[group].empty.0 = y;
-                y += empty.1 as f64 / 64.0;
+                y += crate::flex::of_units(empty.1 as f64);
                 continue;
             }
             y += place_y;
@@ -2405,8 +2403,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child_style = self.source.style(child);
             let placed = match child_style.display {
                 Display::TableCaption => {
-                    let record = self.table_caption(child, depth, used_width)?;
-                    let margins = child_style.margin.resolve(Some(used_width));
+                    let (record, margins) = self.table_caption(child, depth, used_width)?;
                     let height = self.ws.records[record as usize].height + margins.vertical();
                     let top = if child_style.table.caption_bottom {
                         let top = caption_bottom;
@@ -2655,12 +2652,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     continue;
                 }
                 let share = mul_div(give, deficit(row), deficits);
-                row.height += share as f64 / 64.0;
+                row.height += crate::flex::of_units(share as f64);
                 total = total.saturating_add(share);
                 left -= share;
                 last = index;
             }
-            self.ws.table_rows[last].height += left as f64 / 64.0;
+            self.ws.table_rows[last].height += crate::flex::of_units(left as f64);
             room -= give;
             if room <= 0 {
                 return;
@@ -2673,7 +2670,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (0, EMPTY | CONSTRAINED, Some(loose_height), loose)
         } else if empty > 0 && spanning && empty == count {
             // All of it to the last row.
-            self.ws.table_rows[rows.end - 1].height += room as f64 / 64.0;
+            self.ws.table_rows[rows.end - 1].height += crate::flex::of_units(room as f64);
             return;
         } else if empty > 0 && !spanning && empty + held == count {
             if loose_empty > 0 {
@@ -2696,12 +2693,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 Some(weights) if weights > 0 => mul_div(room, units(row.height), weights),
                 _ => room / among as i64,
             };
-            row.height += share as f64 / 64.0;
+            row.height += crate::flex::of_units(share as f64);
             left -= share;
             last = Some(index);
         }
         if let Some(last) = last {
-            self.ws.table_rows[last].height += left as f64 / 64.0;
+            self.ws.table_rows[last].height += crate::flex::of_units(left as f64);
         }
     }
 
@@ -2758,7 +2755,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let gap = units(spacing);
         // (A spacing beside each, those without rows too: Edge 159, probed.)
         let room = units(height).saturating_sub(gap.saturating_mul(grid.group_count as i64 + 1)).max(0);
-        let wanted = |percent: f64, size: i64| size.max(truncated(percent * (room as f64 / 64.0) / 100.0));
+        let wanted = |percent: f64, size: i64| size.max(truncated(percent * crate::flex::of_units(room as f64) / 100.0));
         // The groups by kind: without a height, with a length, with a percentage; then the bodies among each.
         let kind = |body: bool, percent: f64, constrained: bool| {
             let kind = if !percent.is_nan() {
@@ -2864,26 +2861,38 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             else {
                 continue;
             };
-            let grown = grown as f64 / 64.0;
+            let grown = crate::flex::of_units(grown as f64);
             self.distribute_rows(rows, grown, spacing, false, Some(grown));
         }
     }
 
-    /// A caption laid out at the table's inner width.
-    fn table_caption(&mut self, caption: u32, depth: usize, width: f64) -> Result<u32, PassError> {
-        let margins = self.source.style(caption).margin.resolve(Some(width));
-        self.compute(
+    /// A caption laid out as a block in the table's border box, and its margins: as wide as it when it has no width of its
+    /// own, its automatic margins sharing what it leaves (Chromium 152, probed: `width: 100px; margin: 0 auto` in the
+    /// middle of a table of 230; WPT CSS2 `floats-wrap-bfc-006`).
+    fn table_caption(&mut self, caption: u32, depth: usize, width: f64) -> Result<(u32, Edges), PassError> {
+        // (In the table's writing mode: a caption `width: 20px` in a vertical table is 20 px thick, and as long as the table.)
+        let style = self.style(caption);
+        let margins = style.margin.resolve(Some(width));
+        let room = (width - margins.horizontal()).max(0.0);
+        let fills = style.width.is_auto() && (style.aspect_ratio.is_none() || style.height.is_auto());
+        let record = self.compute(
             caption,
             depth + 1,
             Some(width),
             None,
-            Some((width - margins.horizontal()).max(0.0)),
+            fills.then_some(room),
             None,
-            None,
+            (!fills).then_some(room),
             None,
             false,
             false,
-        )
+        )?;
+        let free = width - self.ws.records[record as usize].width - margins.horizontal();
+        let auto = super::auto_count(&style.margin, true);
+        if auto == 0 || free <= 0.0 {
+            return Ok((record, margins));
+        }
+        Ok((record, super::auto_margins(margins, &style.margin, true, unit_div(free, auto))))
     }
 
     /// A row's record, its cells placed in it at their columns, aligned in their rows.
@@ -3259,7 +3268,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let (first, last) = (self.ws.table_rows[first], self.ws.table_rows[last]);
                 (first.y, last.y + last.height)
             }
-            _ if grid.row_count > 0 && !entry.empty.0.is_nan() => (entry.empty.0, entry.empty.0 + entry.empty.1 as f64 / 64.0),
+            _ if grid.row_count > 0 && !entry.empty.0.is_nan() => (entry.empty.0, entry.empty.0 + crate::flex::of_units(entry.empty.1 as f64)),
             _ => {
                 let top = self.empty_group_top(entry.node, entry.first_row as usize, &grid);
                 (top, top)
@@ -3464,11 +3473,11 @@ fn cell_percentage_base(inner_width: f64, spacing_x: f64) -> f64 {
     (inner_width - 2.0 * spacing_x).max(0.0)
 }
 
-/// A table's `border-spacing` as Blink keeps it: whole pixels, the fraction dropped (`css_properties.json5`
-/// @158.0.8127.100, BSD: `HorizontalBorderSpacing` and `VerticalBorderSpacing` are `short`, converted by
-/// `ConvertComputedLength<short>`; Edge 158, WPT CSS2 `border-spacing-036`: `1cm` spaces cells 37 px apart).
-fn whole_spacing(spacing: f64) -> f64 {
-    spacing.trunc().clamp(0.0, f64::from(i16::MAX))
+/// A table's `border-spacing` as Edge 159 uses it, and CSS 2 §17.6.1 has it: a length, its fraction kept to the layout unit
+/// (1.5 px are 1.5, `1cm` spaces cells 37.78125 px apart). Chromium 152 and Edge 158 kept whole pixels of the screen (a
+/// `short`: WPT CSS2 `border-spacing-036`, 37 px).
+fn used_spacing(spacing: f64) -> f64 {
+    crate::flex::style::layout_unit(spacing).clamp(0.0, f64::from(i16::MAX))
 }
 
 /// The spacing a table's columns take from its width: one before each column that is not mergeable and one after the
@@ -3727,12 +3736,12 @@ fn specified_height(style: &Style) -> Option<f64> {
 /// (the verification of e7b8b37, R2: a table 1e18 px wide of cells 2e17 wide overflowed them, a panic in a debug
 /// build).
 fn units(value: f64) -> i64 {
-    (value * 64.0).round() as i64
+    crate::flex::in_units(value).round() as i64
 }
 
 /// A length in 64ths cut towards zero, as Chromium makes a layout unit of a float product.
 fn truncated(value: f64) -> i64 {
-    (value * 64.0) as i64
+    crate::flex::in_units(value) as i64
 }
 
 /// `value * weight / weights` in 64ths, cut towards zero (`LayoutUnit::MulDiv`); nothing when nothing weighs.
@@ -3776,6 +3785,6 @@ impl Dealer {
             self.room / self.count as i64
         };
         self.dealt = self.dealt.saturating_add(share);
-        share as f64 / 64.0
+        crate::flex::of_units(share as f64)
     }
 }

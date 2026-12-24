@@ -24,6 +24,7 @@ pub mod bytecode;
 pub mod clusters;
 mod cold;
 pub mod core;
+mod culled;
 pub mod desktop;
 pub mod decode;
 mod date_picker;
@@ -99,7 +100,7 @@ pub mod view;
 
 /// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.
 pub use lilyframe_compiler::fallback as font_fallback;
-pub use lilyframe_compiler::html::top_of;
+pub use lilyframe_compiler::html::{TopEnd, top_of};
 pub use lilyframe_compiler::site::late_fonts;
 pub use lilyframe_compiler::prepared;
 /// A page's files whose names are gone, read as the others are.
@@ -118,6 +119,21 @@ pub fn set_screen_scale(scale: f64) {
     lilyframe_truetype::set_screen_scale(scale);
     lilyframe_ui::text::set_screen_scale(lilyframe_truetype::screen_scale());
     lilyframe_compiler::device::set_pixel_ratio(scale);
+}
+/// This thread measures for a page zoomed so much until the value is dropped (`Document::zoomed`): its lines' heights and
+/// their baselines are rounded to the pixels its zoom gives it on the screen, as in a browser, which lays a zoomed page out
+/// in them. (The screen's scale alone rounded them: at 110 % most lines were a pixel off Edge's.)
+pub(crate) struct Zoomed(f64, f64);
+impl Zoomed {
+    pub(crate) fn new(zoom: f64) -> Zoomed {
+        Zoomed(lilyframe_truetype::set_zoom(zoom), lilyframe_ui::text::set_zoom(zoom))
+    }
+}
+impl Drop for Zoomed {
+    fn drop(&mut self) {
+        lilyframe_truetype::set_zoom(self.0);
+        lilyframe_ui::text::set_zoom(self.1);
+    }
 }
 /// Whether pages are styled dark (`set_color_scheme`, or the platform's scheme): the host evaluates media queries with it.
 pub use lilyframe_compiler::site::platform_dark;

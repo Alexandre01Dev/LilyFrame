@@ -370,6 +370,11 @@ impl Style {
         self.u32_at(784) & 3 != 0
     }
 
+    /// Whether it is painted from a whole device pixel, with all that is in it (`LF_UI_CONTAIN_SETTLES`).
+    pub fn settles(&self) -> bool {
+        self.u32_at(784) & crate::core::CONTAIN_SETTLES != 0
+    }
+
     /// Whether the node is for its block's first line only (`LF_UI_CONTAIN_FIRST_LINE`): no box of its own.
     pub fn first_line(&self) -> bool {
         self.display() == DISPLAY_NONE && self.u32_at(784) & crate::core::CONTAIN_FIRST_LINE != 0
@@ -412,9 +417,10 @@ impl Style {
     pub fn word_spacing(&self) -> f64 {
         self.f64_at(920)
     }
-    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent).
+    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent), nor white space.
     pub fn clear_text_indent(&mut self) {
         self.set_length(904, Length::Auto);
+        self.set_u32(568, 0);
     }
     /// `overflow-x` (`LF_UI_OVERFLOW_*`): the word's low byte (document ABI 48: its bits 8 to 11 are `overflow-y`).
     pub fn overflow(&self) -> u32 {
@@ -435,6 +441,10 @@ impl Style {
     /// Whether either axis is not visible: the box clips (and may scroll).
     pub fn clips(&self) -> bool {
         self.overflow() != OVERFLOW_VISIBLE || self.overflow_y() != OVERFLOW_VISIBLE
+    }
+    /// Whether it is a scroll container: hidden, auto or scroll on an axis (CSS Overflow 3 §3.1; `clip` makes none).
+    pub fn scroll_container(&self) -> bool {
+        [self.overflow(), self.overflow_y()].iter().any(|&axis| !matches!(axis, OVERFLOW_VISIBLE | OVERFLOW_CLIP))
     }
     /// Whether the reader scrolls it on either axis (auto or scroll).
     pub fn user_scrolls(&self) -> bool {
@@ -466,6 +476,10 @@ impl Style {
     /// Whether its direction is right to left (CSS direction, the word at offset 636, document ABI 27).
     pub fn text_direction_rtl(&self) -> bool {
         self.u32_at(636) == 1
+    }
+    /// Where an inline box is on its line (`LF_UI_VERTICAL_ALIGN_*`, 0 on the baseline).
+    pub fn vertical_align(&self) -> u32 {
+        self.u32_at(588)
     }
     /// Its writing mode (`LF_UI_WRITING_MODE_*`, 0 where its lines are horizontal).
     pub fn writing_mode(&self) -> u32 {

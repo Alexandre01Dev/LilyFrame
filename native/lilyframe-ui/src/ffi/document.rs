@@ -31,7 +31,7 @@ use crate::retained::{
     access, cursor, extras, fields, pointer_flags, semantic_fields, user_select,
 };
 use crate::text::{
-    FontKerning, LineHeight, OverflowWrap, TextAlign, TextAlignLast, TextIndent, TextJustify, TextOrientation, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
+    FitLines, FitScale, FontKerning, LineHeight, OverflowWrap, TextAlign, TextAlignLast, TextFit, TextIndent, TextJustify, TextOrientation, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
     WordBreak,
 };
 
@@ -731,7 +731,8 @@ pub struct RawStyle {
     pub text_indent: RawLength,
     pub word_spacing: f64,
     /// A text's `font-kerning` (`LF_UI_FONT_KERNING_*`, document ABI 39) and its `LF_UI_TEXT_FLAGS_*` (document ABI
-    /// 41: `overflow-wrap` and `word-break`), under `LF_UI_FIELD_CONTENT`.
+    /// 41: `overflow-wrap` and `word-break`), under `LF_UI_FIELD_CONTENT`. Document ABI 52: `text-fit` in bits 9 to 14, its
+    /// limit in `text_align`'s high half.
     pub font_kerning: u32,
     pub text_flags: u32,
     /// A block container's `orphans` and `widows` (0 for their initial 2) and how an inline-level box finds its
@@ -1805,6 +1806,24 @@ pub unsafe extern "C" fn lf_ui_document_set_paint_window(
     OK
 }
 
+/// The device pixels a point covers from now on (1 in a new document): `UiDocument::set_paint_scale`. One that is not
+/// finite or not above 0 is `LF_UI_INVALID_ARGUMENT` and changes nothing. Added in version 52, no member changes.
+///
+/// # Safety
+/// `document` is a live handle from `lf_ui_document_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_set_paint_scale(document: *mut UiDocumentHandle, scale: f64) -> u32 {
+    if checked_range(document, 1).is_none() || !(scale.is_finite() && scale > 0.0) {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    handle.document.set_paint_scale(scale);
+    OK
+}
+
 /// Whether the next batches leave their layout to the first after them that does not (`held` 1, then 0):
 /// `UiDocument::hold_layout`. A change made of several batches is laid out once, by the last one or, `held` back to 0,
 /// by an empty one; until then the new nodes have no box, and the boxes and the paint are not to be read.
@@ -2240,6 +2259,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             layout.contain = contain_bits(raw.contain)?;
             layout.compressible = raw.contain & CONTAIN_COMPRESSIBLE != 0;
             layout.anonymous = raw.contain & CONTAIN_ANONYMOUS != 0;
+            layout.settles = raw.contain & CONTAIN_SETTLES != 0;
             layout.contain_intrinsic_width = intrinsic_size(&raw.contain_intrinsic_width)?;
             layout.contain_intrinsic_height = intrinsic_size(&raw.contain_intrinsic_height)?;
             layout.line_clamp = raw.line_clamp;
@@ -2504,8 +2524,8 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 _ => return None,
             },
             align_last: *TEXT_ALIGN_LASTS.get((raw.text_align >> TEXT_ALIGN_LAST_SHIFT & 0xf) as usize)?,
-            // Bits 12 to 15; a bit above them, or a value past the last one, is refused.
-            justify: *TEXT_JUSTIFIES.get((raw.text_align >> TEXT_JUSTIFY_SHIFT) as usize)?,
+            // Bits 12 to 15; a value past the last one is refused.
+            justify: *TEXT_JUSTIFIES.get((raw.text_align >> TEXT_JUSTIFY_SHIFT & 0xf) as usize)?,
             indent: text_indent(&raw.text_indent)?,
             kerning: *FONT_KERNINGS.get(raw.font_kerning as usize)?,
             wrap: text_wrap(raw.text_flags)?,
@@ -2514,6 +2534,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             combine_upright: raw.text_flags & TEXT_FLAGS_COMBINE_UPRIGHT != 0,
             autospace: raw.text_flags & TEXT_FLAGS_AUTOSPACE != 0,
             hollow: raw.text_flags & TEXT_FLAGS_HOLLOW != 0,
+            fit: text_fit(raw.text_flags, raw.text_align)?,
         })
     };
     field!(
@@ -2695,21 +2716,48 @@ fn size(raw: &RawLength) -> Option<Length> {
     (raw.value.to_bits() == 0).then_some(keyword)
 }
 
-/// `text-indent`: auto (value zero) for none, else points or a percentage of the container's width (any sign).
+/// `text-indent`: auto (value zero) for none, else points, a percentage of the container's width, or both (any sign).
 fn text_indent(raw: &RawLength) -> Option<TextIndent> {
     match length(raw)? {
-        Length::Auto => Some(TextIndent::default()),
-        Length::Points(value) => Some(TextIndent {
-            value,
-            percent: false,
-        }),
-        Length::Percent(value) => Some(TextIndent {
-            value,
-            percent: true,
-        }),
+        Length::Auto => Some(TextIndent::NONE),
+        Length::Points(px) => Some(TextIndent { px, ..TextIndent::NONE }),
+        Length::Percent(percent) => Some(TextIndent { percent, ..TextIndent::NONE }),
+        Length::Calc { px, percent, .. } => Some(TextIndent { px: px.into(), percent: percent.into() }),
         _ => None,
     }
 }
+
+/// `text-fit`: how and on which lines from the text flags, how far from `text_align`'s high half (a thousandth each, 0 for no
+/// limit).
+fn text_fit(flags: u32, align: u32) -> Option<TextFit> {
+    Some(TextFit {
+        scale: *FIT_SCALES.get((flags >> TEXT_FIT_SHIFT & 0b11) as usize)?,
+        lines: *FIT_LINES.get((flags >> TEXT_FIT_LINES_SHIFT & 0b11) as usize)?,
+        limit: (align >> TEXT_FIT_LIMIT_SHIFT) as f32 / 1000.0,
+        letters: flags & TEXT_FLAGS_LETTER_PERCENT != 0,
+        words: flags & TEXT_FLAGS_WORD_PERCENT != 0,
+    })
+}
+
+/// `text_fit`'s part of the text flags.
+fn text_fit_flags(fit: TextFit) -> u32 {
+    let scale = FIT_SCALES.iter().position(|scale| *scale == fit.scale).unwrap_or(0) as u32;
+    let lines = FIT_LINES.iter().position(|lines| *lines == fit.lines).unwrap_or(0) as u32;
+    scale << TEXT_FIT_SHIFT
+        | lines << TEXT_FIT_LINES_SHIFT
+        | if fit.letters { TEXT_FLAGS_LETTER_PERCENT } else { 0 }
+        | if fit.words { TEXT_FLAGS_WORD_PERCENT } else { 0 }
+}
+
+const FIT_SCALES: [FitScale; 3] = [FitScale::None, FitScale::Grow, FitScale::Shrink];
+const FIT_LINES: [FitLines; 3] = [FitLines::Consistent, FitLines::PerLine, FitLines::PerLineAll];
+/// Document ABI 52: `text-fit` in bits 9 to 12, and whether the letter and the word spacing are percentages of the font size.
+const TEXT_FIT_SHIFT: u32 = 9;
+const TEXT_FIT_LINES_SHIFT: u32 = 11;
+const TEXT_FLAGS_LETTER_PERCENT: u32 = 1 << 13;
+const TEXT_FLAGS_WORD_PERCENT: u32 = 1 << 14;
+const TEXT_FLAGS_FIT: u32 = 0b1111 << TEXT_FIT_SHIFT | TEXT_FLAGS_LETTER_PERCENT | TEXT_FLAGS_WORD_PERCENT;
+const TEXT_FIT_LIMIT_SHIFT: u32 = 16;
 
 /// `LF_UI_TEXT_FLAGS_*` (document ABI 41): `overflow-wrap` in bits 0 and 1, `word-break` in bits 2 and 3, an inline
 /// box's `unicode-bidi` in bits 4 to 6, the others zero.
@@ -2764,6 +2812,7 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
             | TEXT_FLAGS_UNICODE_BIDI
             | TEXT_FLAGS_AUTOSPACE
             | TEXT_FLAGS_HOLLOW
+            | TEXT_FLAGS_FIT
             | TEXT_FLAGS_ORIENTATION
             | TEXT_FLAGS_COMBINE_UPRIGHT
             | TEXT_FLAGS_WRAP_STYLE
@@ -2798,6 +2847,7 @@ fn text_flags(text: &TextStyle) -> u32 {
         | if text.combine_upright { TEXT_FLAGS_COMBINE_UPRIGHT } else { 0 }
         | if text.autospace { TEXT_FLAGS_AUTOSPACE } else { 0 }
         | if text.hollow { TEXT_FLAGS_HOLLOW } else { 0 }
+        | text_fit_flags(text.fit)
         | (WRAP_STYLES.iter().position(|value| *value == text.wrap.style).unwrap_or(0) as u32) << 19
         | (LINE_BREAKS.iter().position(|value| *value == text.wrap.line_break).unwrap_or(0) as u32) << 21
         | match text.wrap.tab {
@@ -3027,7 +3077,7 @@ fn wrap(value: u32) -> Option<FlexWrap> {
 /// bit of `LF_UI_JUSTIFY_SELF_SAFE`.
 const ALIGN_SAFE: u32 = 0x100;
 
-/// `LF_UI_ALIGN_UNSAFE`: or-ed into `align_self`, `justify_self` and `align_content`.
+/// `LF_UI_ALIGN_UNSAFE`: or-ed into `align_self` and `justify_self`, and into a block container's `align_content`.
 const ALIGN_UNSAFE: u32 = 0x200;
 
 const JUSTIFY_CONTENTS: [JustifyContent; 9] = [
@@ -3563,6 +3613,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             }) | (TEXT_ALIGN_LASTS.iter().position(|last| *last == text.align_last).unwrap() as u32)
                 << TEXT_ALIGN_LAST_SHIFT
                 | (TEXT_JUSTIFIES.iter().position(|justify| *justify == text.justify).unwrap() as u32) << TEXT_JUSTIFY_SHIFT
+                | ((text.fit.limit * 1000.0).round() as u32).min(0xffff) << TEXT_FIT_LIMIT_SHIFT
         }),
         line_height_unit: text.map_or(0, |(_, text)| match text.line_height {
             LineHeight::Normal => LINE_HEIGHT_NORMAL,
@@ -3649,27 +3700,23 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         ),
         contain: u32::from(layout.contain)
             | if layout.compressible { CONTAIN_COMPRESSIBLE } else { 0 }
-            | if layout.anonymous { CONTAIN_ANONYMOUS } else { 0 },
+            | if layout.anonymous { CONTAIN_ANONYMOUS } else { 0 }
+            | if layout.settles { CONTAIN_SETTLES } else { 0 },
         line_clamp: layout.line_clamp,
         contain_intrinsic_width: length(layout.contain_intrinsic_width),
         contain_intrinsic_height: length(layout.contain_intrinsic_height),
         transform: style.transform.map_or([0.0; 10], |t| {
             [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh]
         }),
-        text_indent: text.map_or(RawLength::default(), |(_, text)| match text.indent {
-            TextIndent {
-                value,
-                percent: false,
-            } if value.to_bits() == 0 => RawLength::default(),
-            TextIndent { value, percent } => RawLength {
-                unit: if percent {
-                    LENGTH_PERCENT
-                } else {
-                    LENGTH_POINTS
-                },
-                reserved: 0,
-                value,
-            },
+        text_indent: text.map_or(RawLength::default(), |(_, text)| {
+            length(match text.indent {
+                TextIndent { px, percent } if percent != 0.0 && px != 0.0 => {
+                    Length::Calc { px: px as f32, percent: percent as f32, nonnegative: false }
+                }
+                TextIndent { percent, .. } if percent != 0.0 => Length::Percent(percent),
+                TextIndent { px, .. } if px != 0.0 => Length::Points(px),
+                _ => Length::Auto,
+            })
         }),
         word_spacing: text.map_or(0.0, |(_, text)| text.word_spacing),
         font_kerning: text.map_or(0, |(_, text)| match text.kerning {
@@ -3718,7 +3765,7 @@ fn paint_flags(raw: u32) -> Option<(bool, bool)> {
 
 /// `LF_UI_CONTAIN_*` bits: any of the two, and of the six of document ABI 52.
 fn contain_bits(raw: u32) -> Option<u8> {
-    let raw = raw & !(CONTAIN_COMPRESSIBLE | CONTAIN_ANONYMOUS);
+    let raw = raw & !(CONTAIN_COMPRESSIBLE | CONTAIN_ANONYMOUS | CONTAIN_SETTLES);
     (raw & !u32::from(crate::flex::contain::ALL) == 0).then_some(raw as u8)
 }
 
@@ -3728,6 +3775,9 @@ pub(crate) const CONTAIN_COMPRESSIBLE: u32 = 1 << 8;
 /// The same word's `LF_UI_CONTAIN_ANONYMOUS` (document ABI 51 with it): an anonymous block, which percentage heights
 /// pass through (`flex::Style::anonymous`).
 pub(crate) const CONTAIN_ANONYMOUS: u32 = 1 << 9;
+/// The same word's `LF_UI_CONTAIN_SETTLES` (document ABI 52, added to it): a box painted from a whole device pixel
+/// (`flex::Style::settles`).
+pub(crate) const CONTAIN_SETTLES: u32 = 1 << 10;
 
 /// A `contain-intrinsic-size`: a finite nonnegative length in points, or auto for none.
 fn intrinsic_size(raw: &RawLength) -> Option<Length> {

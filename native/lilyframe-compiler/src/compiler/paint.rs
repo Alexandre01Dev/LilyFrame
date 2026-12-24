@@ -1812,6 +1812,10 @@ fn stacking_reason(property: &str, value: &str) -> Option<u32> {
                     "position" => context::WILL_CHANGE_POSITION,
                     _ => 0,
                 };
+                // (Edge 159 does not for `translate` and `offset-path`.)
+                if matches!(name.strip_prefix("-webkit-").unwrap_or(name), "transform" | "rotate" | "scale" | "perspective" | "transform-style") {
+                    set |= context::WILL_CHANGE_SETTLES;
+                }
                 if GROUPING.contains(&name.strip_prefix("-webkit-").unwrap_or(name)) {
                     set |= context::WILL_CHANGE_GROUP;
                 }

@@ -421,9 +421,10 @@ pub fn protected_folders() -> Vec<PathBuf> {
     out.iter().map(|p| resolved_folder(p)).collect()
 }
 
-/// Whether a resolved path is in one of LilyFrame's own folders (or is one).
+/// Whether a resolved path is in one of LilyFrame's own folders (or is one), however either is written
+/// (`site::refused_within`).
 pub fn protected(path: &Path) -> bool {
-    protected_folders().iter().any(|f| lilyframe_compiler::site::components_within(f, path))
+    lilyframe_compiler::site::refused_within(&protected_folders(), path)
 }
 
 /// Whether `path` is one of the granted folders itself.
@@ -468,7 +469,7 @@ pub fn loaded_as_code(path: &Path, code: &[PathBuf]) -> bool {
             return true;
         }
     }
-    code.iter().chain(program_folders().iter()).any(|f| lilyframe_compiler::site::components_within(f, path))
+    lilyframe_compiler::site::refused_within(code.iter().chain(program_folders().iter()), path)
 }
 
 /// Where `fs.*` goes: the folders it reads (all those granted), those it changes (`fs`'s, not `fs-read`'s), and the
@@ -484,7 +485,7 @@ impl FsScope<'_> {
     /// a folder granted for changes stays read-only), not loaded as code.
     fn may_change(&self, path: &Path) -> bool {
         let read_only = self.read.iter().filter(|r| !self.write.iter().any(|w| same(w, r)));
-        !read_only.into_iter().any(|r| lilyframe_compiler::site::components_within(r, path)) && !loaded_as_code(path, self.code)
+        !lilyframe_compiler::site::refused_within(read_only, path) && !loaded_as_code(path, self.code)
     }
 }
 
@@ -1072,6 +1073,26 @@ mod protected_tests {
         assert_eq!(operate(&roots, "fs.write", &format!("[{},\"aGk=\",true,true]", crate::json::quote(&s(&cache.join("js").join("planted"))))).unwrap(), "{\"e\":\"EACCES\"}");
         assert_eq!(operate(&roots, "fs.delete", &format!("[{},true]", crate::json::quote(&s(&cache)))).unwrap(), "{\"e\":\"EACCES\"}");
         assert!(crate::grants::Grants::parse_option(&format!("fs={}", cache.display())).is_err(), "not grantable itself");
+        // Whichever way it is named: in capitals, through `..`, with a prefix or as a share, through a junction; and by a path
+        // the host itself did not resolve.
+        let key = s(&cache.join("js").join("key"));
+        let mut ways = vec![s(&home.join("x").join("..").join("AppData").join("Local").join("LilyFrame").join("js").join("key"))];
+        if cfg!(windows) {
+            ways.extend([key.to_uppercase(), key.replace('\\', "/"), format!(r"\\?\{key}"), format!(r"\\localhost\{}", key.replacen(':', "$", 1))]);
+            let junction = home.join("way in");
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J", &s(&junction), &s(&cache)]).output();
+            if made.is_ok_and(|o| o.status.success()) {
+                ways.push(s(&junction.join("js").join("key")));
+            } else {
+                eprintln!("(no junction made: that case not run)");
+            }
+            assert!(protected(Path::new(&key)) && protected(Path::new(&format!(r"\\?\{key}"))) && protected(Path::new(&key.to_uppercase())));
+        }
+        for way in &ways {
+            assert_eq!(operate(&roots, "fs.read", way).unwrap(), "{\"e\":\"EACCES\"}", "{way}");
+        }
+        assert!(protected(Path::new("LilyFrame")), "a path that says nothing");
+        assert!(!protected(&roots[0].join("notes.txt")));
         // R3-bis (the counter-check 2): with LILYFRAME_CACHE elsewhere, the user's decisions, in LilyFrame's usual
         // folder, stay out of reach of a grant of the folder around them.
         let elsewhere = home.join("portable-cache");

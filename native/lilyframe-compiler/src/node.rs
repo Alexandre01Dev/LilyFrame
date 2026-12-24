@@ -819,6 +819,19 @@ pub fn referrer_policy(name: &str) -> u8 {
     REFERRER_POLICIES.iter().position(|p| p.eq_ignore_ascii_case(name)).map_or(0, |i| i as u8 + 1)
 }
 
+/// The number of the policy a `<meta name=referrer>`'s `content` says, the words older pages use for some included (HTML's
+/// standard metadata names); 0 for none.
+pub fn meta_referrer_policy(content: &str) -> u8 {
+    let content = content.trim().to_ascii_lowercase();
+    referrer_policy(match content.as_str() {
+        "never" => "no-referrer",
+        "default" => "strict-origin-when-cross-origin",
+        "always" => "unsafe-url",
+        "origin-when-crossorigin" => "origin-when-cross-origin",
+        other => other,
+    })
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outline {
     pub width: f64,

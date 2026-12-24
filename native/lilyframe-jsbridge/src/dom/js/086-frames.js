@@ -146,7 +146,7 @@
       get document() { return wrap(frames.get(iframe)?.doc || 0); },
       get frameElement() { return wrap(iframe); },
       get parent() { return G; },
-      get top() { return G; },
+      get top() { return G.top; },
       get opener() { return null; },
       get length() { return 0; },
       get closed() { return !frames.has(iframe); },
@@ -301,6 +301,22 @@
     const mine = origin((documents.get(owner) || mainState()).url);
     return mine !== 'null' && mine === origin(url);
   }
+  // The text of an iframe's document at `url`, of this page's origin: the one its frame shows in a page from the web, asked
+  // for once for both (`frame.document`); else, or when it is loaded again, asked as the page's files are.
+  function frameDocument(iframe, url) {
+    if (shared.network && isWebAddress(url)) {
+      // (Its whole address, which the host judges: a page may have replaced what `sitePath` reads, and was given its own
+      // site's file of that path as another site's document.)
+      const h = N.hostId(iframe), metas = [];
+      for (const m of N.elements(mainDocument, 1, 'meta')) {
+        if (/^\s*referrer\s*$/i.test(N.getAttr(m, 'name') ?? '')) metas[metas.length] = N.getAttr(m, 'content') ?? '';
+      }
+      const answer = hostCall('frame.document', hostStringify({ e: numberIsNaN(h) ? null : h, url, src: N.getAttr(iframe, 'src') ?? '', name: N.getAttr(iframe, 'name') ?? '', policy: N.getAttr(iframe, 'referrerpolicy') ?? '', metas }));
+      if (answer === '0') return undefined;
+      if (typeof answer === 'string' && answer !== '') return frameApply(frameSlice, answer, [1]);
+    }
+    return hostCall('script.load', (shared.network ? 'document\n' : '') + sitePath(url));
+  }
   function loadFrame(iframe, initial = false) {
     const srcdoc = N.getAttr(iframe, 'srcdoc');
     const src = N.getAttr(iframe, 'src');
@@ -345,10 +361,10 @@
       let url;
       try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
       const path = /\.(xml|svg|xhtml|xht)(\?|#|$)/i.exec(url);
-      // (`own`: the host's word that it is of this page's origin, where it was asked and where its redirects ended; a page
-      // may have replaced what says so here. Without it, another site's page, or the browser's own page for a request that
-      // failed: neither is this page's to reach.)
-      const text = hostCall('script.load', (shared.network ? 'own\n' : '') + sitePath(url));
+      // (`document`: the host's word that it is of this page's origin, where it was asked and where its redirects ended; a
+      // page may have replaced what says so here. Without it, another site's page, one the pages around may not show
+      // (X-Frame-Options, frame-ancestors), or the browser's own page for a request that failed: none is this page's to reach.)
+      const text = frameDocument(iframe, url);
       if (shared.network && typeof text !== 'string' && isWebAddress(url)) return loadCrossOrigin(iframe, false);
       // A page that is not there is still a document of its own (a browser's error page), in a realm of its own. Only a
       // page of the parent's origin gets one, by both rules (trust's sameOrigin, IndexedDB's sameOriginRealm): the
@@ -382,13 +398,13 @@
     entry.window = entry.proxy = frameWindow(iframe, doc, lazyUrl);
     documents.get(doc).readyState = 'complete';
     if (atOnce) {
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
       return;
     }
     addInternalTimer(() => {
       if (frames.get(iframe) !== entry) return;
       fireEvent(frameEventTargets.get(entry.proxy), new Event('DOMContentLoaded'));
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
     }, 1);
   }
   // An iframe whose page is of another origin, as this world has it: an empty document of no script that nobody here
@@ -402,12 +418,12 @@
     entry.window = crossOriginFrameWindow(iframe);
     documents.get(doc).readyState = 'complete';
     if (atOnce) {
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
       return;
     }
     addInternalTimer(() => {
       if (frames.get(iframe) !== entry) return;
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
     }, 1);
   }
   // An iframe's page in a realm of its own: its document is built and its scripts run there. Its secure context is
@@ -468,21 +484,19 @@
     frameApply(frameMapGet, documents, [doc]).readyState = 'complete';
     // (the message written here, of primitives: no toJSON is asked of anything)
     entries.__lily_load('{"href":' + frameJson('' + url) + ',"html":' + frameJson('' + (html ?? '')) + ',"viewport":[' + frameJson(+viewport[0]) + ',' +
-      frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"frameScripts":' + frameJson(!!frameScripts) + '}');
-    // (On a screen, its time goes on while its first scripts run too, before its first pump.)
+      frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"liveClock":' + frameJson(!!clockLive) + ',"frameScripts":' + frameJson(!!frameScripts) + '}');
+    // (Its time goes on while its first scripts run too, before its first pump.)
     if (pageHidden) entries.__lily_visibility('hidden');
-    if (frameStep) {
-      entries.__lily_frame_step('' + frameStep);
-      entries.__lily_clock('' + liveNow());
-    }
+    if (frameStep) entries.__lily_frame_step('' + frameStep);
+    if (frameStep || clockLive) entries.__lily_clock('' + liveNow());
     entries.__lily_run();
     if (atOnce) {
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
       return;
     }
     addInternalTimer(() => {
       if (frames.get(iframe) !== entry) return;
-      fireEvent(wrap(iframe), new Event('load'));
+      fireLoadOrError(iframe, 'load');
     }, 1);
   }
   // The realm of an iframe's about:blank or srcdoc page this world already holds (frameWindow's `lazyUrl`), made the
@@ -504,12 +518,10 @@
     frameDefine(realm, 'frameElement', { __proto__: null, value: wrap(iframe), configurable: true, writable: true });
     frameDefine(realm, 'name', { __proto__: null, value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
     entries.__lily_adopt('{"href":' + frameJson('' + url) + ',"name":' + frameJson('' + (N.getAttr(iframe, 'name') ?? '')) + ',"viewport":[' +
-      frameJson(+viewport[0]) + ',' + frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + ']}');
+      frameJson(+viewport[0]) + ',' + frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"liveClock":' + frameJson(!!clockLive) + '}');
     if (pageHidden) entries.__lily_visibility('hidden');
-    if (frameStep) {
-      entries.__lily_frame_step('' + frameStep);
-      entries.__lily_clock('' + liveNow());
-    }
+    if (frameStep) entries.__lily_frame_step('' + frameStep);
+    if (frameStep || clockLive) entries.__lily_clock('' + liveNow());
     return realm;
   }
   {

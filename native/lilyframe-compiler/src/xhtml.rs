@@ -57,6 +57,7 @@ pub fn parse(page: &str) -> Dom {
     let mut dom = Dom::default();
     let mut prefixes = HashMap::new();
     prefixes.insert("xml".to_string(), "http://www.w3.org/XML/1998/namespace".to_string());
+    let mut templates = Vec::new();
     let mut open = vec![Open { element: DOCUMENT, name: String::new(), prefixes: Rc::new(prefixes) }];
     let (mut decoded, mut raw) = (String::new(), String::new());
     let mut i = 0usize;
@@ -120,17 +121,20 @@ pub fn parse(page: &str) -> Dom {
         if self_closing {
             tag = &tag[..tag.len() - 1];
         }
-        start_element(&mut dom, &mut open, tag, self_closing);
+        if let Some(template) = start_element(&mut dom, &mut open, tag, self_closing) {
+            templates.push(template);
+        }
     }
     flush(&mut dom, &open, &mut decoded, &mut raw);
+    dom.part(templates);
     dom
 }
 
 /// A start tag's element (`tag` without its `<`, `>` and `/>`), in the namespace its prefix or `xmlns` gives, added to
-/// the open element and left open unless `self_closing` or an HTML void element.
-fn start_element(dom: &mut Dom, open: &mut Vec<Open>, tag: &str, self_closing: bool) {
+/// the open element and left open unless `self_closing` or an HTML void element. The element, when it is an HTML template.
+fn start_element(dom: &mut Dom, open: &mut Vec<Open>, tag: &str, self_closing: bool) -> Option<ElementId> {
     let qualified = &tag[..tag.find(char::is_whitespace).unwrap_or(tag.len())];
-    let (parsed, _) = parse_tag(tag, true);
+    let (parsed, _) = parse_tag(tag);
     let parent = open.last().unwrap();
     let mut scope = parent.prefixes.clone();
     for (key, value) in &parsed.attributes {
@@ -161,6 +165,7 @@ fn start_element(dom: &mut Dom, open: &mut Vec<Open>, tag: &str, self_closing: b
     if !self_closing && !(space == XHTML_NAMESPACE && VOID.contains(&local.as_str())) {
         open.push(Open { element: id, name: qualified.to_string(), prefixes: scope });
     }
+    (space == XHTML_NAMESPACE && local == "template").then_some(id)
 }
 
 /// An end tag: the open elements closed up to the one it names, if one is open.

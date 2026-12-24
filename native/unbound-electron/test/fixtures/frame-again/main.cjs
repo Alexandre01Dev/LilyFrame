@@ -1,6 +1,7 @@
 'use strict';
-// Who an iframe's page asks as once it is compiled again (here its `scrolling` changed by the page around): another site's
-// iframe and a sandboxed srcdoc each ask for a file of the window's site with their credentials, before and after.
+// Who an iframe's page asks as once it is compiled again: another site's iframe and a sandboxed srcdoc each ask for a file
+// of the window's site with their credentials, before and after. What has them compiled again, AGAIN's: `around` (the page
+// around changes their `scrolling`) or `itself` (each changes its own page, in a way that is not done in place).
 const { app, BrowserWindow } = require('electron');
 const { onLoopbacks } = require('../loopbacks.cjs');
 
@@ -11,7 +12,13 @@ const asks = (own, who) => `<body><p>${who}</p><script>
     try { got = 'read ' + await (await fetch('${own}/secret?' + when, { credentials: 'include' })).text(); } catch (e) { got = 'refused'; }
     parent.postMessage('${who} ' + when + ': ' + got, '*');
   };
-  addEventListener('message', (e) => ask(e.data));
+  addEventListener('message', async (e) => {
+    if (${process.env.AGAIN === 'itself'}) {
+      document.body.style.background = 'linear-gradient(white, silver)';
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    ask(e.data);
+  });
   ask('at first');
 </script>`;
 
@@ -32,7 +39,7 @@ app.whenReady().then(async () => {
         addEventListener('message', (e) => {
           said.push(e.data);
           if (said.length === 2) {
-            for (const f of frames) f.setAttribute('scrolling', 'no');
+            if (${process.env.AGAIN !== 'itself'}) for (const f of frames) f.setAttribute('scrolling', 'no');
             setTimeout(() => { for (const f of frames) f.contentWindow.postMessage('again', '*'); }, 800);
           }
           if (said.length === 4) fetch('/told', { method: 'POST', body: JSON.stringify(said) });

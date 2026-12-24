@@ -858,7 +858,7 @@ fn a_bundles_abi_41_and_43_fields_are_taken_and_out_of_domain_ones_refused_witho
     let view = frame(&ok).expect("taken");
     assert_eq!(view.doc.box_of(1).map(|b| b.width), Some(190.0));
     std::fs::remove_file(ok).ok();
-    for (width, paint, text) in [(calc(f32::NAN, 0.0), 0, 0), (calc(1.0, f64::INFINITY), 0, 0), (calc(50.0, 0.0), 1 << 31, 0), (calc(50.0, 0.0), 0, 1 << 9), (calc(50.0, 0.0), 0, 7 << 4)] {
+    for (width, paint, text) in [(calc(f32::NAN, 0.0), 0, 0), (calc(1.0, f64::INFINITY), 0, 0), (calc(50.0, 0.0), 1 << 31, 0), (calc(50.0, 0.0), 0, 1 << 15), (calc(50.0, 0.0), 0, 7 << 4)] {
         let bad = page(width, paint, text);
         assert!(frame(&bad).is_err(), "refused: paint {paint:#x}, text {text:#x}");
         std::fs::remove_file(bad).ok();
@@ -992,7 +992,8 @@ fn a_bundles_multicol_record_carries_its_column_height() {
 /// Runs `f` with the stack a page nested some hundreds deep takes. A debug build's frames go past a test thread's 2 MiB
 /// (measured on macOS arm64, 2026-12-21: 3 MiB are enough); a release build is held to those 2 MiB.
 fn on_a_deep_stack(f: fn()) {
-    let size = if cfg!(debug_assertions) { 4 << 20 } else { 2 << 20 };
+    // (An unoptimised build keeps every value of a function in its frame; an optimised one takes 1.1 MB at the deepest.)
+    let size = if cfg!(debug_assertions) { 16 << 20 } else { 2 << 20 };
     if let Err(panic) = std::thread::Builder::new().stack_size(size).spawn(f).unwrap().join() {
         std::panic::resume_unwind(panic);
     }

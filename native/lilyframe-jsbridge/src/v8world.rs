@@ -103,8 +103,8 @@ pub struct World {
     cache_hits: u32,
     /// The trim under way, in steps (`lilyjs_trim_step`).
     trimming: Option<Trimming>,
-    /// When the last trim was, and the bytes used after it.
-    trimmed: Option<(Instant, usize)>,
+    /// When the last trim was, the bytes used after it, and whether it was whole (`lilyjs_collect_soon`'s is not).
+    trimmed: Option<(Instant, usize, bool)>,
     isolate: v8::SharedIsolate,
 }
 
@@ -3472,15 +3472,19 @@ pub unsafe fn lilyjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
     unsafe { (*(js as *mut World)).budget = milliseconds };
 }
 
-/// A collection for a page that moves without rest (`lfjs_collect_soon`): moderate memory pressure starts an incremental
-/// marking that shrinks the heap, done on V8's threads and in small steps, not `lilyjs_trim`'s two full pauses.
-pub unsafe fn lilyjs_collect_soon(js: *mut Lfjs) {
+/// One collection for a page that moves (`lfjs_collect_soon`), when there is garbage enough: whether one is under way,
+/// which `lilyjs_trim_step` sees through. One asked again meanwhile goes on. (No code cache is taken with it: that is for
+/// a page at rest.)
+pub unsafe fn lilyjs_collect_soon(js: *mut Lfjs) -> bool {
     let w = unsafe { &mut *(js as *mut World) };
     if w.dead || w.depth > 0 {
-        return;
+        return false;
     }
-    isolate_of(w).memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+    if w.trimming.is_none() && garbage_enough(w) {
+        begin_trimming(w, 0);
+    }
     w.locker = None;
+    w.trimming.is_some()
 }
 
 /// The garbage a trim is worth: an eighth of the heap, or what half a minute left. (YouTube's page, still, works a little
@@ -3493,21 +3497,34 @@ fn worth_trimming(used: usize, kept: usize, since: Duration) -> bool {
     used >= kept.saturating_add(if since >= TRIM_AGAIN { GARBAGE_WORTH } else { GARBAGE_WORTH.max(kept / 8) })
 }
 
-/// Whether `lilyjs_trim` has something to give back: never trimmed, code caches to take, or garbage enough.
+/// Whether `lilyjs_trim` has something to give back: never trimmed whole, code caches to take, or garbage enough. (The one
+/// collection of a page that moved leaves its pages half empty: 8.2 MB for 5.4 used on an MDN page, 5.7 after two.)
 pub unsafe fn lilyjs_worth_trimming(js: *mut Lfjs) -> bool {
     let w = unsafe { &mut *(js as *mut World) };
     if w.dead || w.depth > 0 {
         return false;
     }
-    let Some((at, kept)) = w.trimmed.filter(|_| w.uncached.is_empty()) else { return true };
-    let used = isolate_of(w).get_heap_statistics().used_heap_size();
+    let whole = matches!(w.trimmed, Some((_, _, true)));
+    let worth = !whole || !w.uncached.is_empty() || garbage_enough(w);
     w.locker = None;
-    worth_trimming(used, kept, at.elapsed())
+    worth
+}
+
+/// Whether the world let go of enough since its heap was last trimmed, or never was.
+fn garbage_enough(w: &mut World) -> bool {
+    let Some((at, kept, _)) = w.trimmed else { return true };
+    worth_trimming(isolate_of(w).get_heap_statistics().used_heap_size(), kept, at.elapsed())
 }
 
 thread_local! {
     /// The full collections of this thread's isolate so far.
     static MARKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many (the tests').
+#[cfg(test)]
+pub fn collections() -> u32 {
+    MARKED.get()
 }
 
 unsafe extern "C" fn marked(_: v8::UnsafeRawIsolatePtr, _: v8::GCType, _: v8::GCCallbackFlags, _: *mut c_void) {
@@ -3516,9 +3533,10 @@ unsafe extern "C" fn marked(_: v8::UnsafeRawIsolatePtr, _: v8::GCType, _: v8::GC
 
 /// A trim in steps: its collections, each marked on V8's threads and in the tasks V8 posts to this one.
 struct Trimming {
-    /// The collections still to come after this one, and when the next may.
+    /// The collections still to come after this one, and when the next may; whether there were any.
     left: u8,
     next: Option<Instant>,
+    whole: bool,
     /// `MARKED` when this one was asked for.
     marked: u32,
     since: Instant,
@@ -3539,6 +3557,16 @@ const TRIMS_APART: Duration = Duration::from_millis(500);
 const MARKING: Duration = Duration::from_millis(50);
 /// A collection V8 has not ended by then is left to it.
 const TRIM_PATIENCE: Duration = Duration::from_secs(5);
+
+/// Asks V8 for a trim's first collection, with `left` to come after it: moderate memory pressure starts a marking that
+/// shrinks the heap, done on V8's threads and in small steps.
+fn begin_trimming(w: &mut World, left: u8) {
+    let isolate = isolate_of(w);
+    let before = isolate.get_heap_statistics().total_physical_size();
+    let t = Trimming { left, next: None, whole: left > 0, marked: MARKED.get(), since: Instant::now(), before, steps: 0, longest: Duration::ZERO };
+    isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+    w.trimming = Some(t);
+}
 
 /// `lilyjs_trim`, about `milliseconds` of it: how long to wait for the next step, None when none is left. (Its two full collections stop the page 240 to
 /// 280 ms for YouTube's 230 MB, two seconds after its last frame, when it may well be scrolled again.)
@@ -3573,42 +3601,36 @@ pub unsafe fn lilyjs_trim_step(js: *mut Lfjs, milliseconds: u32) -> Option<Durat
                 return None;
             }
             trim_doms(w);
-            let isolate = isolate_of(w);
-            let before = isolate.get_heap_statistics().total_physical_size();
-            let t = Trimming { left: 1, next: None, marked: MARKED.get(), since: begun, before, steps: 0, longest: Duration::ZERO };
-            isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
-            w.trimming = Some(t);
+            begin_trimming(w, 1);
             w.locker = None;
             return Some(MARKING);
         }
     };
     let w = unsafe { &mut *(js as *mut World) };
+    if MARKED.get() == t.marked && let Some(wait) = MARKING.checked_sub(t.since.elapsed()).filter(|wait| !wait.is_zero()) {
+        w.trimming = Some(t);
+        return Some(wait);
+    }
     let isolate = isolate_of(w);
     if let Some(platform) = PLATFORM.get() {
         while begun.elapsed() < budget && v8::Platform::pump_message_loop(platform, isolate, false) {}
     }
-    let mut asked = false;
     if MARKED.get() != t.marked && t.left > 0 {
         let next = *t.next.get_or_insert_with(|| Instant::now() + TRIMS_APART);
         if Instant::now() >= next {
             (t.left, t.next, t.marked, t.since) = (t.left - 1, None, MARKED.get(), Instant::now());
-            asked = true;
             isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
         }
     }
     t.steps += 1;
     t.longest = t.longest.max(begun.elapsed());
     let more = if MARKED.get() == t.marked { t.since.elapsed() < TRIM_PATIENCE } else { t.left > 0 };
-    let wait = match t.next {
-        Some(next) => next.saturating_duration_since(Instant::now()),
-        None if asked => MARKING,
-        None => TRIM_STEPS_APART,
-    };
+    let wait = t.next.map_or(TRIM_STEPS_APART, |next| next.saturating_duration_since(Instant::now()));
     if !more && trace_heap() {
         eprintln!("{}; trimmed in {} steps, the longest {:.1} ms", heap_report(isolate, js as usize, t.before), t.steps, t.longest.as_secs_f64() * 1000.0);
     }
     if !more {
-        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size()));
+        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size(), t.whole));
     }
     w.trimming = more.then_some(t);
     w.locker = None;
@@ -3656,7 +3678,7 @@ pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
         if let Some(before) = before {
             eprintln!("{}", heap_report(isolate, js as usize, before));
         }
-        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size()));
+        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size(), true));
     }
     w.locker = None;
 }

@@ -6,7 +6,7 @@
   /* global currentScript:writable, connectedSteps:writable, childrenChanged:writable, attributeSteps:writable */
   /* global documentWrite:writable, pointerCaptureChanged:writable, pointerCapture:writable, execClipboard:writable */
   /* global historyIndex:writable, viewport:writable, colorScheme:writable, reportedTitle:writable */
-  /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, pageLanguages:writable, readyState:writable, clock:writable */
+  /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, pageLanguages:writable, readyState:writable, clock:writable, clockLive:writable */
   /* global timeOrigin:writable, userClipboardKey:writable, pageHidden:writable, frameDue:writable, opaqueOrigin:writable */
 
   const mainDocument = N.main();
@@ -210,7 +210,8 @@
     focus() {}, blur() {}, close() {},
     closed: false, opener: null, frameElement: null,
   };
-  for (const k of ['window', 'self', 'parent', 'top', 'frames']) Object.defineProperty(pageAround, k, { get: () => frameParent, enumerable: true });
+  for (const k of ['window', 'self', 'frames']) Object.defineProperty(pageAround, k, { get: () => frameParent, enumerable: true });
+  Object.defineProperties(pageAround, { parent: { get: () => windowOut(2), enumerable: true }, top: { get: () => topWindow(), enumerable: true } });
   const frameCount = () => +hostCall('frame.count', '') || 1;
   Object.defineProperty(pageAround, 'length', { get: frameCount, enumerable: true });
   Object.freeze(pageAround);
@@ -262,7 +263,7 @@
       });
     }
     const members = {
-      window: self, self, frames: self, parent: around, top: around,
+      window: self, self, frames: self, parent: around, top: { get: () => topWindow() },
       location: { get: () => location, set: blockedNavigation },
       postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); post(message, targetOrigin, transfer); } },
       close: { value: function close() {} },
@@ -307,7 +308,7 @@
     let proxy;
     const self = { get: () => proxy };
     proxy = crossOriginObject('Window', {
-      window: self, self, frames: self, parent: self, top: self,
+      window: self, self, frames: self, parent: { get: () => windowOut(2) }, top: { get: () => topWindow() },
       location: { get: () => parentLocation, set: blockedNavigation },
       postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); frameParent.postMessage(message, targetOrigin, transfer); } },
       close: { value: function close() {} },
@@ -322,6 +323,72 @@
   })();
   // The page around as this world reaches it.
   const parentWindow = () => frameCrossOrigin ? crossOriginParent : frameParent;
+  // The pages further out (`top` and `parent.parent` in an iframe's iframe) and the iframes of iframes: each reached by the
+  // way to it, `up` pages out, then `way`, the serials of the iframes in from there (`frame.far`), which is how the host
+  // names who sent a message (__lily_far_message). (`top` was the page around: what a widget two iframes in posted to it
+  // reached the iframe between them, and the page never heard it was ready.)
+  const farWindows = { __proto__: null }; // way and relation -> its window
+  const windowOut = (up) => {
+    const out = up < pageAncestors.length ? up : pageAncestors.length || 1;
+    return out === 1 ? parentWindow() : farWindow(out, '', pageAncestors[out - 1] !== 'null' && pageAncestors[out - 1] === G.location.origin);
+  };
+  const topWindow = () => windowOut(pageAncestors.length);
+  // `element`: this page's iframe that the way begins in, when it goes in from here.
+  function farWindow(up, way, same, element) {
+    const key = up + '/' + way + (same ? '/same' : '');
+    if (farWindows[key]) return farWindows[key];
+    let proxy;
+    const self = { get: () => proxy };
+    const around = () => {
+      if (way === '') return windowOut(up + 1);
+      const first = S.apply(S.indexOf, way, [',']);
+      let last = first;
+      for (let i = first; i >= 0; i = S.apply(S.indexOf, way, [',', i + 1])) last = i;
+      if (last < 0) return up === 0 ? G : windowOut(up);
+      return last === first && up === 0 ? frameElementWindow(element) : farWindow(up, S.apply(S.slice, way, [0, last]), false, element);
+    };
+    const post = (message, targetOrigin, transfer) => {
+      const target = postTarget(targetOrigin, transfer);
+      const m = frameMessage(message, target.transfer);
+      let answer;
+      try { answer = hostCall('frame.far', up + '\n' + way + '\n' + target.origin + '\n' + m.text); } catch (e) { m.carried(undefined); throw e; }
+      m.carried(answer);
+    };
+    const farLocation = crossOriginObject('Location', {
+      href: { set: blockedNavigation },
+      replace: { value: function replace(url) { blockedNavigation(url); } },
+    });
+    // (Its iframes: known of the pages around this one alone.)
+    const child = (k) => {
+      const found = way === '' && k !== '' ? hostCall('frame.out', up + '\n' + k) : undefined;
+      if (typeof found !== 'string' || found === '') return undefined;
+      const nl = S.apply(S.indexOf, found, ['\n']), relation = S.apply(S.slice, found, [nl + 1]);
+      return relation === 'in' ? windowOut(up - 1) : farWindow(up, S.apply(S.slice, found, [0, nl]), relation === 'same');
+    };
+    const members = {
+      window: self, self, frames: self, parent: { get: around }, top: { get: () => frameWorld ? topWindow() : G },
+      location: { get: () => farLocation, set: blockedNavigation },
+      postMessage: { value: function postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); post(message, targetOrigin, transfer); } },
+      close: { value: function close() {} },
+      focus: { value: function focus() {} },
+      blur: { value: function blur() {} },
+      closed: { get: () => false },
+      length: { get: () => way === '' ? +hostCall('frame.out', up + '\n') || 0 : 0 },
+      opener: { get: () => null, set() {} },
+    };
+    if (same) {
+      const page = Object.freeze(Object.defineProperties({}, members));
+      proxy = new Proxy(page, {
+        get: (t, k) => typeof k !== 'string' || k in t ? t[k] : child(k),
+        has: (t, k) => k in t || typeof k === 'string' && child(k) !== undefined,
+      });
+    } else proxy = crossOriginObject('Window', members, child);
+    return (farWindows[key] = proxy);
+  }
+  const frameElementWindow = (id) => {
+    const element = id === '' || id === undefined ? 0 : N.byHostId(+id);
+    return element ? frames.get(element)?.window ?? null : null;
+  };
   // A message of another world's (the page around this iframe's, or an iframe's page's) as this window's message
   // event, from `source`, with its ports; a messageerror when it cannot be read.
   function fireFrameMessage(origin, text, source) {
@@ -409,7 +476,7 @@
     for (const name of ['parent', 'top']) {
       let own;
       Object.defineProperty(G, name, {
-        get: () => own !== undefined ? own : frameWorld ? parentWindow() : G,
+        get: () => own !== undefined ? own : !frameWorld ? G : name === 'top' ? topWindow() : parentWindow(),
         set: (v) => { own = v; },
         configurable: true, enumerable: false,
       });
@@ -438,8 +505,11 @@
   Object.defineProperty(G, 'origin', { get: () => new URL(currentURL()).origin, configurable: true });
   Object.defineProperty(G, 'length', { get: () => N.elements(mainDocument, 1, 'iframe').length, configurable: true });
   Object.defineProperty(G, 'event', { get: () => currentEvent, set(v) { Object.defineProperty(G, 'event', { value: v, writable: true, configurable: true }); }, configurable: true });
+  // A window's inner size is whole, as Edge 159 has a zoomed page's: to the nearest, but truncated where a CSS pixel is
+  // smaller than the screen's.
+  const wholeSize = (size) => (viewport[2] < 1 ? Math.trunc(size) : Math.round(size));
   for (const [name, index] of [['innerWidth', 0], ['innerHeight', 1], ['outerWidth', 0], ['outerHeight', 1], ['devicePixelRatio', 2]])
-    Object.defineProperty(G, name, { get: () => viewport[index], set(v) { Object.defineProperty(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
+    Object.defineProperty(G, name, { get: () => (name[0] === 'i' ? wholeSize(viewport[index]) : viewport[index]), set(v) { Object.defineProperty(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
   Object.defineProperty(G, 'name', { get: () => frameName, set: (v) => { frameName = String(v); }, configurable: true });
   // An application's own: the computer's files, when the host gives them to this page (a site of this computer, as
   // VsCompiled's 'file' scheme uses them). Synchronous, as the host answers; an error has the code Node gives it
@@ -1192,6 +1262,8 @@
   // and for what it imports (`withCookies`, by their names).
   const withCookies = new Set();
   const asksCookies = (id) => (N.getAttr(id, 'crossorigin') || '').toLowerCase() === 'use-credentials';
+  // (So is a script with a `crossorigin` attribute, whose errors its page reads.)
+  const underCors = (id, module) => module || N.getAttr(id, 'crossorigin') !== null;
   const asModule = (name, cookies) => (shared.network ? (cookies ? 'module+\n' : 'module\n') + name : name);
   const moduleSources = (url) => {
     // (A blob: module is the page's own bytes, a data: one its URL's: VS Code's import map of its style sheets gives
@@ -1202,7 +1274,8 @@
     if ((code === undefined || code === null) && url.startsWith('/') && !/^(https?|file):/i.test(currentURL())) {
       try { code = hostCall('script.load', new URL(url, currentURL()).href); } catch { /* not a URL */ }
     }
-    if (code === undefined || code === null) throw new TypeError(`Failed to fetch the module '${url}'.`);
+    // (Blink's words.)
+    if (code === undefined || code === null) throw new TypeError(`Failed to fetch dynamically imported module: ${url.startsWith('/') && /^https?:/i.test(currentURL()) ? new URL(url, currentURL()).href : url}`);
     return code;
   };
   // Scripts a page from the web will load soon, asked of the host now, all at once (`script.ahead`): its Electron main
@@ -1236,16 +1309,20 @@
     if (href === null || href.trim() === '' || inDocument(id) !== mainDocument) return;
     let url;
     try { url = new URL(href.trim(), documentBaseURL(mainDocument)).href; } catch { return; }
-    scriptsAhead([url], module, asksCookies(id));
+    scriptsAhead([url], underCors(id, module), asksCookies(id));
   }
   // An icon a script gave the loaded document (a page counting its messages on its icon): said anew.
   function iconMoved(id) {
     if (readyState !== 'loading' && /(^|\s)icon(\s|$)/i.test(N.getAttr(id, 'rel') || '') && inDocument(id) === mainDocument) reportIcons();
   }
-  function runScriptElement(id, module, errorNow) {
+  // `nested`: run from a script of the page (one it inserts, its text in it), which goes on after it: what it promised
+  // waits for the outermost one's end. Any other ends with its microtask checkpoint, still `document.currentScript`, and
+  // before its `load`, as HTML's "clean up after running script" is a part of running it: Next.js reads the address of
+  // its files from the element of the last of its chunks, in what that chunk's coming resolves.
+  function runScriptElement(id, module, errorNow, nested) {
     const previous = currentScript;
     currentScript = module || shadowRoots.has(N.root(id)) ? null : wrap(id);
-    let code, name, asked;
+    let code, name, asked, foreign = false;
     const src = N.getAttr(id, 'src');
     if (src !== null) {
       name = src;
@@ -1254,17 +1331,21 @@
         code = r ? new TextDecoderImpl().decode(r.bytes) : null;
       } else {
         // (A page from the web's by its address; as written, it is one of the folder the page is kept in.)
-        const first = module && shared.network ? asModule(comingName(src), asksCookies(id)) : networkPage ? comingName(src) : src;
+        // (Its text goes from the host to the engine through this one variable: nothing a page can replace is given it.)
+        const cors = shared.network === true && underCors(id, module);
+        const first = cors ? asModule(comingName(src), asksCookies(id)) : networkPage ? comingName(src) : src;
         code = hostCall('script.load', asked = first);
         const address = code === undefined || code === null ? scriptAddress(src) : null;
-        const again = address === null || (module && shared.network) ? null : networkPage ? src : sitePath(address);
+        const again = address === null || cors ? null : networkPage ? src : sitePath(address);
         if (again !== null && again !== first) code = hostCall('script.load', asked = again);
+        foreign = shared.network === true && !cors && typeof code === 'string' && hostCall('script.foreign', asked) === '1';
+        if (foreign) foreignScripts[name] = true;
       }
       if (code === undefined || code === null) {
         hostCall('console', ['error', `Failed to load the script ${src}.`]);
         currentScript = previous;
-        if (errorNow) fireEvent(wrap(id), new Event('error'));
-        else queueTask(() => fireEvent(wrap(id), new Event('error')));
+        if (errorNow) fireLoadOrError(id, 'error');
+        else queueTask(() => fireLoadOrError(id, 'error'));
         return false;
       }
     } else {
@@ -1278,22 +1359,26 @@
       if (address !== null) name = moduleName(address);
     }
     if (shared.network && asksCookies(id)) withCookies.add(name);
+    const outer = foreignRuns;
+    foreignRuns = foreign;
     try {
       // (`asked`: whose answer it is, whatever `src` the page gave it.)
       const evaluation = evalScript(code, name, module, asked);
       // A module evaluates to a promise: its rejection is the module script's error.
       if (module && evaluation && typeof evaluation.then === 'function') evaluation.then(undefined, reportException);
     } catch (e) { reportException(e); }
+    foreignRuns = outer;
+    if (!nested) checkpoint();
     currentScript = previous;
     return src !== null;
   }
   // The scripts with a src a page from the web inserted, their files on their way (`script.coming`): each runs in a task
   // of its own once its file is there, the page going on meanwhile, as in a browser; those the page made not `async`
   // in the order they were inserted. (Elsewhere a file is read at once: the script runs in the next task.)
-  const askedName = (id, src, module) => (module ? asModule(comingName(src), asksCookies(id)) : comingName(src));
+  const askedName = (id, src, module) => (underCors(id, module) ? asModule(comingName(src), asksCookies(id)) : comingName(src));
   const comingName = (src) => (src = src.trim(), src.startsWith('/') || /^https?:/i.test(src) ? src : sitePath(scriptAddress(src) || src));
   function runInsertedScript(id, module) {
-    const run = () => { if (runScriptElement(id, module)) fireEvent(wrap(id), new Event('load')); };
+    const run = () => { if (runScriptElement(id, module)) fireLoadOrError(id, 'load'); };
     const ordered = wrap(id).async === false;
     const src = N.getAttr(id, 'src').trim();
     if (/^https?:/i.test(currentURL()) && src !== '' && !/^(blob|data):/i.test(src)) {
@@ -1328,7 +1413,7 @@
       // workbench maps each style sheet it imports so); one with src is an error, as in a browser.
       if (kind === 'importmap') {
         alreadyStarted.add(id);
-        if (N.getAttr(id, 'src') !== null) queueTask(() => fireEvent(wrap(id), new Event('error')));
+        if (N.getAttr(id, 'src') !== null) queueTask(() => fireLoadOrError(id, 'error'));
         else addImportMap(N.string(id, 4));
         return;
       }
@@ -1336,7 +1421,7 @@
       alreadyStarted.add(id);
       if (kind === 'classic' && N.getAttr(id, 'nomodule') !== null) return;
       if (N.getAttr(id, 'src') !== null) runInsertedScript(id, kind === 'module');
-      else runScriptElement(id, kind === 'module');
+      else runScriptElement(id, kind === 'module', false, true);
     };
     const previousChildren = childrenChanged;
     childrenChanged = (parent) => {
@@ -1414,7 +1499,7 @@
       const come = () => {
         if (sheetRequests.get(id) !== n) return;
         sheetRequests.delete(id);
-        if (sheetLink(id)) fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));
+        if (sheetLink(id)) fireLoadOrError(id, !readNow(id) || sheetExists(href) ? 'load' : 'error');
       };
       const name = sheetComing(id, href);
       if (name === null) return queueTask(come);
@@ -1429,7 +1514,7 @@
         // (One a script changed meanwhile has asked for its event by itself.)
         const href = N.getAttr(id, 'href');
         if (href === null || href.trim() === '' || sheetRequests.has(id) || !sheetLink(id)) continue;
-        fireEvent(wrap(id), new Event(!readNow(id) || sheetExists(href) ? 'load' : 'error'));
+        fireLoadOrError(id, !readNow(id) || sheetExists(href) ? 'load' : 'error');
         checkpoint();
       }
     };
@@ -1507,9 +1592,7 @@
       return t;
     }
     let tag = String(n.t);
-    let elementNs = ns;
-    if (tag === 'svg') elementNs = SVG_NS;
-    else if (tag === 'math') elementNs = MATHML_NS;
+    const elementNs = parsedNs(ns, tag);
     if (elementNs === SVG_NS) tag = SVG_TAG_CASE.get(tag) || tag;
     const e = N.createElement(mainDocument, elementNs, tag);
     N.setHostId(e, n.i);
@@ -1530,10 +1613,23 @@
     if (n.r !== undefined && n.r !== '') N.insert(e, N.createText(mainDocument, 3, String(n.r)), 0);
     return e;
   }
+  // The model has the names alone: where an element's children are, as the HTML parser sees it (a namespace, or one of two
+  // places of MathML's), and the namespace it gives an element of that name there (the HTML Standard, 13.2.6 and
+  // 13.2.6.5: the children of a MathML text integration point are HTML's but for two, an annotation-xml's svg is SVG's).
+  const MATHML_TEXT = 'mathml text', MATHML_ANNOTATION = 'mathml annotation';
   const childNs = (e, ns) => {
-    if (ns === SVG_NS && ['foreignObject', 'desc', 'title'].includes(localNameOf(e))) return HTML_NS;
-    if (ns === MATHML_NS && localNameOf(e) === 'annotation-xml' && /^(text\/html|application\/xhtml\+xml)$/i.test(N.getAttr(e, 'encoding') || '')) return HTML_NS;
-    return N.ns(e) === 2 ? SVG_NS : N.ns(e) === 3 ? MATHML_NS : HTML_NS;
+    if (ns === HTML_NS) return ns;
+    const name = localNameOf(e);
+    if (ns === SVG_NS) return name === 'foreignObject' || name === 'desc' || name === 'title' ? HTML_NS : ns;
+    if (name === 'mi' || name === 'mo' || name === 'mn' || name === 'ms' || name === 'mtext') return MATHML_TEXT;
+    if (name !== 'annotation-xml') return ns;
+    return /^(text\/html|application\/xhtml\+xml)$/i.test(N.getAttr(e, 'encoding') || '') ? HTML_NS : MATHML_ANNOTATION;
+  };
+  const parsedNs = (place, tag) => {
+    if (place === MATHML_TEXT && (tag === 'mglyph' || tag === 'malignmark')) return MATHML_NS;
+    if (place === MATHML_ANNOTATION) return tag === 'svg' ? SVG_NS : MATHML_NS;
+    if (place === SVG_NS || place === MATHML_NS) return place;
+    return tag === 'svg' ? SVG_NS : tag === 'math' ? MATHML_NS : HTML_NS;
   };
   // A shadow root its host's template declares, attached where the parser reads the template (the scripts after it see
   // it); the host has the template as the page is written, and is told once the page is read.
@@ -1603,6 +1699,9 @@
         if (isHtml(id, 'link')) elementAhead(id);
         if (isHtml(id, 'link')) linkInserted(id);
         if (isHtml(id, 'script')) {
+          // (What a template holds is no script of the page, and stays as new: the parser prepares only one that is
+          // connected, as Chromium's does. It runs once a script puts it in the page, itself or a copy.)
+          if (inDocument(id) !== mainDocument) continue;
           parserInserted.add(id);
           const kind = scriptKind(id);
           if (kind === 'importmap') { addImportMap(N.string(id, 4)); continue; }
@@ -1632,7 +1731,7 @@
   // HTML's script end tag: a microtask checkpoint first (observers hear of what the parser put in).
   function runParsedScript(id) {
     checkpoint();
-    if (runScriptElement(id, false)) fireEvent(wrap(id), new Event('load'));
+    if (runScriptElement(id, false)) fireLoadOrError(id, 'load');
     checkpoint();
   }
   // The name of a script of the page whose file is on its way, null for one that is there: a page from the web is shown,
@@ -1693,7 +1792,7 @@
         else {
           // HTML's script end tag: a microtask checkpoint first (observers hear of what the parser put in).
           checkpoint();
-          if (runScriptElement(c, false)) fireEvent(wrap(c), new Event('load'));
+          if (runScriptElement(c, false)) fireLoadOrError(c, 'load');
         }
         checkpoint();
         continue;
@@ -1764,13 +1863,14 @@
   };
   function writeNodes(w, text) {
     const fragment = parseHtmlFragment(N.kind(w.parent) === 1 ? w.parent : N.createElement(mainDocument, HTML_NS, 'body'), text);
-    const ahead = [];
+    const ahead = [[], [], []]; // (Asked as a classic script, with CORS, and with CORS and the user's cookies.)
     for (const s of N.elements(fragment, 1, 'script')) {
       alreadyStarted.delete(s);
       const src = N.getAttr(s, 'src');
-      if (src !== null && src.trim() !== '') try { ahead.push(new URL(src.trim(), documentBaseURL(mainDocument)).href); } catch { /* not a URL */ }
+      const cors = underCors(s, scriptKind(s) === 'module'), how = cors ? (asksCookies(s) ? 2 : 1) : 0;
+      if (src !== null && src.trim() !== '') try { ahead[how].push(new URL(src.trim(), documentBaseURL(mainDocument)).href); } catch { /* not a URL */ }
     }
-    if (ahead.length) scriptsAhead(ahead);
+    for (let how = 0; how < 3; how++) if (ahead[how].length) scriptsAhead(ahead[how], how > 0, how === 2);
     placeWritten(w, childIds(fragment));
   }
   // What the parser leaves in the head ("in head" insertion mode): anything else written there ends it, and goes at the
@@ -1809,7 +1909,7 @@
   // A script written run; what it wrote in turn (after it) is then where the insertion point is.
   function runWritten(w, s) {
     if (scriptDepth === 0) checkpoint();
-    if (runScriptElement(s, false)) fireEvent(wrap(s), new Event('load'));
+    if (runScriptElement(s, false)) fireLoadOrError(s, 'load');
     const inner = writeState;
     if (inner && inner !== w && inner.parent === w.parent && N.parent(inner.last) === w.parent) w.last = inner.last;
     writeState = w;
@@ -1830,12 +1930,12 @@
   }
   {
     const run = runScriptElement;
-    runScriptElement = (id, module, errorNow) => {
+    runScriptElement = (id, module, errorNow, nested) => {
       const outer = scriptDepth === 0;
       if (outer) writeState = null;
       scriptDepth++;
       let r;
-      try { r = run(id, module, errorNow); } finally { scriptDepth--; }
+      try { r = run(id, module, errorNow, nested || !outer); } finally { scriptDepth--; }
       if (outer) finishWrites();
       return r;
     };
@@ -2117,7 +2217,11 @@
           const slides = button === 0 && pressSlider(target);
           let f = target;
           while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
-          focusElement(f && N.kind(f) === 1 ? f : 0, null, 'press');
+          if (f && N.kind(f) === 1) focusElement(f, null, 'press');
+          else {
+            focusElement(0, null, 'press');
+            focusStart = { at: wrap(target), gone: false };
+          }
           if (slides) captureSlider(m);
           editing = button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
         }
@@ -2377,7 +2481,14 @@
   }
   // Tab: the next (or previous) focusable element, those with a positive tabindex first, then document order.
   // Under a modal dialog, in it alone; what a popover holds just after the button that opened it; not what is not shown.
-  function focusNext(from, back) {
+  // On from what has the focus now, wherever the key's own handlers took it; from nothing, from where it was last or from
+  // the text pressed.
+  function focusNext(back) {
+    let from = focused, gone = false;
+    if (!from && focusStart && inDocument(idOf(focusStart.at)) === mainDocument) {
+      from = idOf(focusStart.at);
+      gone = focusStart.gone;
+    }
     const modal = modals.size ? activeModal(mainDocument) : 0;
     const elements = modal ? flatDescendants(modal) : N.elements(mainDocument, 0, '');
     for (const [popover, { invoker }] of popoverOpen) {
@@ -2395,10 +2506,10 @@
     if (at < 0) {
       // (From what Tab does not stop at, a dialog or a press's element: what follows it, or comes before.)
       const after = new Set(elements.slice(elements.indexOf(from) + 1));
-      at = elements.includes(from) ? all.findIndex((e) => after.has(e)) : 0;
+      at = elements.includes(from) ? all.findIndex((e) => tabIndexOf(e) === 0 && after.has(e)) : 0;
       if (at < 0) at = 0;
       if (!back) at += all.length - 1;
-    }
+    } else if (gone && back) at++;
     for (let i = 0; i < all.length; i++) {
       at = (at + step) % all.length;
       if (!isFocusable(all[at]) || !isRendered(all[at])) continue;
@@ -2438,10 +2549,11 @@
         return true;
       }
     }
-    // (From a text field too: what is open closes, and Tab stays in a modal dialog.)
+    // (From a text field too: what is open closes, and Tab goes on. The host moved its own focus at that Tab, and the
+    // page never heard of it: what was typed next, a password, went into the field left.)
     if (!ctrl && !i.altKey && !i.isComposing && !(selectPopup && selectPopup.id === id)) {
       if (key === 'Escape' && closeWatched()) return true;
-      if (key === 'Tab' && modals.size && editable(id)) { focusNext(id, shift); return true; }
+      if (key === 'Tab' && editable(id)) { focusNext(shift); return true; }
     }
     const host = editable(id) ? 0 : caretHost();
     if (host && editingKey(host, i)) return true;
@@ -2535,7 +2647,7 @@
       if (!isDisabledControl(id) && !i.repeat) wrap(id).click();
       return true;
     }
-    if (key === 'Tab' && !ctrl && !i.altKey) { focusNext(id, shift); return true; }
+    if (key === 'Tab' && !ctrl && !i.altKey) { focusNext(shift); return true; }
     if ((key === 'Enter' || key === ' ') && isElementId(id) && (isHtml(id, 'button') || (key === 'Enter' && isHtml(id, 'a') && getA(id, 'href') !== null))) {
       clickElement(wrap(id), true);
       return true;
@@ -2582,7 +2694,10 @@
         for (const n of nodes) N.adopt(n, mainDocument);
         moveChildren(nodes, mainDocument, later);
       } else {
-        N.insert(mainDocument, N.createDoctype(mainDocument, 'html', '', ''), 0);
+        // (Its doctype, null without one, and its mode; a host that says neither has a page in standards mode.)
+        const doctype = model.d === undefined ? ['html', '', ''] : model.d;
+        if (doctype) N.insert(mainDocument, N.createDoctype(mainDocument, ...doctype.map(String)), 0);
+        N.setQuirks(mainDocument, model.m === 1 || model.m === 2 ? model.m : 0);
         N.setHostId(mainDocument, model.i ?? 0);
         const root = model.t === 'html' ? model : (model.c || []).find((n) => n.t === 'html');
         bodyModel = (root && root.c || []).find((n) => n.t === 'body') ?? null;
@@ -2604,7 +2719,7 @@
     readyState = 'interactive';
     timePage('domInteractive');
     const run = (id, module) => {
-      if (runScriptElement(id, module) || module) fireEvent(wrap(id), new Event('load'));
+      if (runScriptElement(id, module) || module) fireLoadOrError(id, 'load');
       checkpoint();
     };
     for (const [id, module] of later) {
@@ -2676,6 +2791,7 @@
       hostLoaded = true;
       readyState = 'complete';
       clock = 0;
+      if (m.liveClock) runClock();
     },
     __lily_load(text) {
       const m = JSON.parse(text);
@@ -2739,6 +2855,7 @@
       hostLoaded = true;
       readyState = 'loading';
       clock = 0;
+      if (m.liveClock) runClock();
       delete documents.get(mainDocument).encoding;
       pageModel = m.document ?? null;
       pageSource = typeof m.html === 'string' ? m.html : null;
@@ -2766,6 +2883,8 @@
         if (k) { escapeFullscreen(); checkpoint(); return 'prevented'; }
       }
       if (k && k.key === 'Escape' && escapeFullscreen()) return '';
+      // (Taken out by what tells the focus nothing: no key goes to what is no more in the page.)
+      if (focused && !isConnected(focused)) focusDropped(focused);
       if (k) keyShowsFocus(k);
       const keyName = k ? String(k.key || '') : '', lowerKey = keyName.toLowerCase(), command = !!(k && (k.ctrlKey || k.metaKey));
       const clipboardKeyBefore = userClipboardKey;
@@ -2778,6 +2897,9 @@
         checkpoint();
         return r;
       }
+      // What has the focus shows no more, the host says of the layout it has just made.
+      // (Asked afresh: an animation or the window's size may have hidden it, nothing of the page changed.)
+      if (m.type === 'unshown') { invalidateLayoutCache(); keepFocus(true); checkpoint(); return ''; }
       // 'active': what has the focus (a key's target), the body when nothing has.
       const target = m.target === 'window' ? G : m.target === 'document' ? documentObject
         : m.target === 'active' ? (focused ? wrap(focused) : (documentObject.body || documentObject)) : wrap(N.byHostId(+m.target));
@@ -2872,9 +2994,24 @@
       const nl = S.apply(S.indexOf, text, ['\n']);
       const nl2 = nl < 0 ? -1 : S.apply(S.indexOf, text, ['\n', nl + 1]);
       if (nl2 < 0) return '';
-      const element = N.byHostId(+S.apply(S.slice, text, [0, nl]));
-      const source = element ? frames.get(element)?.window ?? null : null;
+      const source = frameElementWindow(S.apply(S.slice, text, [0, nl]));
       fireFrameMessage(S.apply(S.slice, text, [nl + 1, nl2]), S.apply(S.slice, text, [nl2 + 1]), source);
+      return '';
+    },
+    // A message from a page further than those (farWindow): the way to it, `up` and the serials in, the iframe element of
+    // this page the way begins in (or nothing), the origin of its page (the host's word), then the message.
+    __lily_far_message(text) { // NOSONAR: an entry point: the engine reads its answer as a string, empty here
+      let from = 0;
+      const line = () => {
+        const start = from, nl = S.apply(S.indexOf, text, ['\n', from]);
+        from = nl + 1;
+        return S.apply(S.slice, text, [start, nl]);
+      };
+      const up = +line(), way = line(), element = line(), origin = line();
+      const same = origin !== 'null' && origin === G.location.origin;
+      const near = way === '' || S.apply(S.indexOf, way, [',']) < 0;
+      const source = way === '' ? windowOut(up) : near && up === 0 ? frameElementWindow(element) : near && up === 1 ? siblingWindow(way, same ? 'same' : 'other') : farWindow(up, way, same, element);
+      fireFrameMessage(origin, S.apply(S.slice, text, [from]), source);
       return '';
     },
     __lily_mutations() {
@@ -2928,6 +3065,8 @@
       childRealms.each((r) => { if (r.__lily_visibility) r.__lily_visibility(hidden ? 'hidden' : 'visible'); });
       queueTask(() => fireEvent(documentObject, new Event('visibilitychange', { bubbles: true })));
     },
+    // The page is asked to go (`asked`), or goes: its last events (07-window.js).
+    __lily_leave(text) { if (text === 'asked') askedToGo(); else lastEvents(); return ''; },
   };
   hostFunctions.__lily_resolve = resolveModule;
   hostFunctions.__lily_module_source = moduleSources;

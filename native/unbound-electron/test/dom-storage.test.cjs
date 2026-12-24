@@ -99,7 +99,7 @@ test('in a FrogLight window, what a page wrote is there after a navigation, in a
     assert.deepEqual(first.read, ['é1', null, '2', 1]);
     assert.deepEqual(first.other, ['é1', null], "sessionStorage is its window's");
     assert.deepEqual(first.event, ['kept', 'é1', 'changed', '/read', true, 'changed']);
-    assert.deepEqual(first.files, ['600']);
+    assert.deepEqual(first.files, [process.platform === 'win32' ? '666' : '600'], 'its owner alone reads it (Windows has no such rights: its profile folder is the user\'s)');
     const again = await appReport('dom-storage', 'STORAGE', { ...env, DOM_STORAGE_AGAIN: '1' });
     assert.deepEqual(again.read, ['changed', null, null, 1]);
   }));

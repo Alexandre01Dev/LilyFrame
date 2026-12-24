@@ -809,6 +809,33 @@ fn pictures_out_of_sight_give_their_place_to_those_shown() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Short of memory, the pictures no longer drawn give their textures back, the one drawn longest ago first; one drawn
+/// again is decoded again, the one on screen stays, and one whose file is gone too.
+#[test]
+fn a_warning_takes_the_pictures_not_on_screen_and_they_come_back() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-site-images-warned-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let names = ["a.png", "b.png", "gone.png", "shown.png"];
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(dir.to_string_lossy().into_owned()));
+    let address = names.map(|n| {
+        std::fs::write(dir.join(n), large_png(64)).unwrap();
+        dir.join(n).to_string_lossy().into_owned()
+    });
+    let (mut made, mut dropped) = (0u32, Vec::new());
+    let texture = address.clone().map(|a| shown_at(&mut store, &a, 64.0, &mut made, &mut dropped));
+    std::fs::remove_file(dir.join("gone.png")).unwrap();
+    let one = 64 * 64 * 4;
+    assert_eq!(store.release_undrawn(u64::MAX), (vec![], 0), "kept while there is memory");
+    assert_eq!(store.release_undrawn_rasters(1), (vec![texture[0]], one));
+    assert_eq!(store.release_undrawn_rasters(u64::MAX), (vec![texture[1]], one));
+    assert_eq!((store.raster_texture_pixels, store.texture_bytes as u64), (2 * 64 * 64, 2 * one));
+    let again = shown_at(&mut store, &address[0], 64.0, &mut made, &mut dropped);
+    assert_eq!((again, store.raster_texture_pixels, dropped.len()), (5, 3 * 64 * 64, 0));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// N5 of the check of 2a70c60: a texture drawn in the frame being made is never given back in it. The probe's
 /// sequence: an image shown at 300 px; a decode at 500 px started, then ended; in one frame, 300 px drawn (its texture
 /// found), then 700 px asked for the first time (the ended decode's pixels given to it in that call, its `asked` now).

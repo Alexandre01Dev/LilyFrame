@@ -48,7 +48,8 @@ test('examples/hello: preload, contextBridge, invoke, send, sendSync, a MessageP
     assert.equal(seen.echoType, '[object Object]');
     assert.equal(seen.senderIsWindow, true);
     assert.equal(seen.executeJavaScript, 'Unbound Hello');
-    assert.deepEqual(seen.menu, { label: 'Greet', window: true });
+    // (FrogLight has a menu bar on macOS alone: desktop.rs's `menu_available`.)
+    if (process.platform === 'darwin') assert.deepEqual(seen.menu, { label: 'Greet', window: true });
     for (const e of ['did-finish-load', 'ready-to-show']) assert.ok(seen.events.includes(e), `event ${e}: ${seen.events}`);
     assert.equal(seen.ok, true);
     assert.equal(code, 0, stderr);

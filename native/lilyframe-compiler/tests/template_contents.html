@@ -1,0 +1,23 @@
+<template id=t><style>i { background-color: rgb(6, 0, 0) }</style><b id=in></b><u class=k><s></s></u><template><b id=deep></b></template></template>
+<svg><template><g id=foreign></g><style>.s { color: rgb(9, 0, 0) }</style></template></svg>
+<div class=c><template><u></u></template></div><p id=twice><q></q></p><template><p id=twice><em></em></p><p class=n></p></template><p class=n><i class=n></i></p>
+<table class=w><template><tr><td></template><tr><td><i class=x></i></table><select class=o><template><option></template></select>
+<style>
+i { color: rgb(1, 0, 0) }
+body:has(#in) .a { color: rgb(2, 0, 0) }
+body:has(#deep) .a { color: rgb(2, 0, 0) }
+body:has(#foreign) .b { color: rgb(3, 0, 0) }
+.c:has(u) ~ .e { color: rgb(4, 0, 0) }
+.c:has(> template:empty) ~ .f { color: rgb(5, 0, 0) }
+body:has(:not(svg) > template > *) .g { color: rgb(6, 0, 0) }
+body:has(:not(svg) > template *) .g { color: rgb(6, 0, 0) }
+body:has(svg > template > #foreign) .h { color: rgb(7, 0, 0) }
+#twice:has(em) ~ .j { color: rgb(8, 0, 0) }
+#twice:has(q) ~ .k { color: rgb(10, 0, 0) }
+.n ~ .n i { color: rgb(11, 0, 0) }
+.w:has(tr + tr) .x { color: rgb(12, 0, 0) }
+.w:has(template + tbody) .x { color: rgb(13, 0, 0) }
+.o:has(option) ~ .y { color: rgb(14, 0, 0) }
+template#t { display: block; width: 7px; height: 3px }
+</style>
+<i class=a></i><i class=b></i><i class=e></i><i class=f></i><i class=g></i><i class=h></i><i class=j></i><i class=k></i><i class=s></i><i class=y></i>

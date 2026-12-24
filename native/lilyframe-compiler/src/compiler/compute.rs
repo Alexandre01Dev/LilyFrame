@@ -47,6 +47,51 @@ const WEIGHT_NAMES: &[(&str, i32)] = &[
     ("w900", 900),
 ];
 
+/// A box on the baseline of its line put so that its content box's bottom less `above` is there, not its margin box's. (On
+/// a turned line it is left as it is.)
+fn stand_on_content(s: &mut UiStyle, above: f64) {
+    if s.vertical_align == UiVerticalAlign::Baseline && !super::build::is_turned(s) {
+        let below = super::build::points(s.margin.bottom) + s.border.bottom + super::build::points(s.padding.bottom) + above;
+        if below != 0.0 {
+            s.set_vertical_align(UiVerticalAlign::Length, -below);
+        }
+    }
+}
+
+/// A combining mark of the accents' block.
+fn is_accent(c: char) -> bool {
+    ('\u{300}'..='\u{36F}').contains(&c)
+}
+
+/// The runs of a text's fallback with each letter and the accents on it in one face: the letter's, or the text's own (None)
+/// when that has not all of them, as Chromium 152 shapes a cluster in one font (WPT css-counter-styles
+/// `counter-armenian-range`: an Armenian letter under a circumflex its font lacks). Letters that may be one character with
+/// their accent, Cyrillic ones the last, stay as they are.
+fn whole_clusters(parts: Vec<(String, Option<String>)>) -> Vec<(String, Option<String>)> {
+    let letters: Vec<(char, Option<&str>)> = parts.iter().flat_map(|(part, face)| part.chars().map(move |c| (c, face.as_deref()))).collect();
+    let mut whole: Vec<(String, Option<String>)> = Vec::new();
+    let mut from = 0;
+    while from < letters.len() {
+        let accents = letters[from + 1..].iter().take_while(|(c, _)| is_accent(*c)).count();
+        let (letter, face) = letters[from];
+        let torn = accents > 0
+            && letter >= '\u{530}'
+            && face.is_some_and(|face| {
+                let font = crate::site::face_font(face);
+                letters[from + 1..=from + accents].iter().any(|(c, _)| font.as_ref().is_none_or(|font| !font.has(*c as u32)))
+            });
+        for &(c, own) in &letters[from..=from + accents] {
+            let face = if letter < '\u{530}' { own } else { face.filter(|_| !torn) };
+            match whole.last_mut() {
+                Some(last) if last.1.as_deref() == face => last.0.push(c),
+                _ => whole.push((c.to_string(), face.map(str::to_string))),
+            }
+        }
+        from += accents + 1;
+    }
+    whole
+}
+
 /// Whether `face` is named as one of `family`'s: the family's own name, or with a weight's, italic or not.
 pub(super) fn is_weight_of(face: &str, family: &str) -> bool {
     let Some(rest) = face.strip_prefix(family) else { return false };
@@ -64,7 +109,7 @@ impl Compilation {
         // A single-line editor centres the font's ink in its available box.
         // Rounding both a custom line box and its inner leading moves odd-sized
         // fonts up a pixel. An auto-height field still needs the declared line box.
-        if !multiline && super::build::block_size(&mut self.tree[node].style).unit != UiLengthUnit::Auto {
+        if !multiline && (super::build::field_line(c).is_none() || super::build::block_size(&mut self.tree[node].style).unit != UiLengthUnit::Auto) {
             text.line_height_kind = crate::computed::LineHeightKind::Normal;
             text.line_height = 0.0;
         }
@@ -114,9 +159,10 @@ impl Compilation {
                     _ => UiLength::Points(extra + super::build::points(v)),
                 };
                 let z = c.zoom as f64;
+                let (before, after, over) = self.menu_room(z);
                 // (At its line's start and end, whichever way the line goes.)
-                let (mut start, mut end) = if (c.direction == "rtl") != (s.writing_mode == UiWritingMode::SidewaysLr) { (16.0 * z, 4.0 * z) } else { (4.0 * z, 16.0 * z) };
-                let (mut above, mut below) = (z, z);
+                let (mut start, mut end) = if (c.direction == "rtl") != (s.writing_mode == UiWritingMode::SidewaysLr) { (after, before) } else { (before, after) };
+                let (mut above, mut below) = (over, over);
                 let turned = super::build::is_turned(s);
                 // (A `contain-intrinsic-size` is of all that is inside the author's padding, this room too: Chromium 152.)
                 let axes = [
@@ -149,9 +195,10 @@ impl Compilation {
             };
             // The native control is one line of its font high, whatever its caption.
             let line = (c.appearance != "none").then(|| crate::site::caption_height(&face, c.font_size).unwrap_or_else(|| self.list_line_height(c)));
+            let scale = lilyframe_truetype::screen_scale();
             // (`field-sizing: content`: as wide as the option it shows, its caption's text.)
             let contained = s.contain;
-            super::build::intrinsic_size(s, widest.ceil(), line);
+            super::build::intrinsic_size(s, (widest * scale - 1e-4).ceil() / scale, line);
             if c.field_sizing && !contained.has(UiContain::InlineSize) && !super::build::is_turned(s) {
                 s.contain = UiContain(s.contain.0 & !UiContain::InlineSize.0);
             }
@@ -179,10 +226,7 @@ impl Compilation {
         if input.as_deref() == Some("color") {
             // Its baseline is its swatch wrapper's content bottom: 4 px above its own content box's (Edge 158); on a turned
             // line it has none, and its middle stands for it.
-            if s.vertical_align == UiVerticalAlign::Baseline && !super::build::is_turned(s) {
-                let below = super::build::points(s.margin.bottom) + s.border.bottom + super::build::points(s.padding.bottom) + 4.0;
-                s.set_vertical_align(UiVerticalAlign::Length, -below);
-            }
+            stand_on_content(s, 4.0);
             return None;
         }
         if is_toggle(&self.dom, element).is_some() {
@@ -776,6 +820,13 @@ impl Compilation {
             width || height
         };
         if replaced {
+            // Its baseline is the bottom of its content box, where the box of its alternative text stands (Chromium 152, WPT
+            // css-inline `alignment-baseline-horizontal-003`); a picture's is the bottom of its margin box, and so is that of
+            // an image no address was asked for.
+            let asked = e.attr("src").is_some() || e.attr("srcset").is_some();
+            if asked && width && style.height.unit == UiLengthUnit::Points && matches!(style.display, UiDisplay::Inline | UiDisplay::InlineBlock) {
+                stand_on_content(style, 0.0);
+            }
             return None;
         }
         // ImageRepresentsNothing: alt (else title) empty, or none without a src.
@@ -828,7 +879,7 @@ impl Compilation {
     }
 
     /// The natural size of the picture at an address, at its density; None where there is none.
-    fn natural_of(&mut self, source: &str, density: f64, c: &Computed) -> Option<Natural> {
+    pub(super) fn natural_of(&mut self, source: &str, density: f64, c: &Computed) -> Option<Natural> {
         match self.size_of_file(source) {
             // (An SVG's side may be 0, and is then its natural one.)
             Some(((w, h), stretched)) => {
@@ -1344,6 +1395,8 @@ impl Compilation {
                 "-webkit-font-smoothing" => true,
                 // Where the last line goes (document ABI 48, text_align's bits 8 to 11).
                 "text-align-last" | "text-justify" | "text-autospace" => true,
+                // How its lines are scaled (text_flags bits 9 to 14).
+                "text-fit" => true,
                 // What generated content writes (`pseudo::quote_mark`).
                 "quotes" | "image-orientation" => true,
                 // Where a ruby's annotations go (`ruby.rs`).
@@ -1384,7 +1437,7 @@ impl Compilation {
 
     /// `face`, larger or smaller as `font-size-adjust` says (`var_instance::adjusted_face`); `from-font` is the measure
     /// of `first`, the face of the text's family. None when it stays as it is.
-    fn size_adjusted(&self, face: &str, c: &Computed, first: &str) -> Option<String> {
+    pub(super) fn size_adjusted(&self, face: &str, c: &Computed, first: &str) -> Option<String> {
         let (basis, part) = crate::var_instance::size_adjust(c.text_other.get("font-size-adjust")?)?;
         let part = part.or_else(|| crate::var_instance::aspect(first, basis))?;
         crate::var_instance::adjusted_face(face, basis, part)
@@ -1554,7 +1607,10 @@ impl Compilation {
         let fallback = format!("{family}{}{}", if weight >= 600 { " bold" } else { "" }, if italic { " italic" } else { "" });
         let Some(faces) = &self.options.font_faces else { return (fallback, weight, italic) };
         // (A site's face is its family's alone: "Some Light" at 400 is not "Some" at 300.)
-        let own = |n: &str| faces.contains(n) && crate::site::site_family(n).is_none_or(|f| f == family);
+        // (Nor is a family whose own name ends in a weight the shorter one's: Chromium 152 on macOS draws Arial at 900 in its
+        // bold. DirectWrite does have Arial Black among Arial's.)
+        let apart = |n: &str| n != family && self.options.weight_matching == super::WeightMatching::Css && crate::site::names_a_family(n);
+        let own = |n: &str| faces.contains(n) && crate::site::site_family(n).is_none_or(|f| f == family) && !apart(n);
         let of = |italic: bool| -> Vec<(String, i32)> { WEIGHT_NAMES.iter().map(|&(s, w)| (name(s, italic), w)).filter(|(n, _)| own(n)).collect() };
         // (A face whose font no source gives is matched all the same: a browser then takes the list's next family,
         // `family_draws`, not another of this one's weights.)
@@ -1626,8 +1682,8 @@ impl Compilation {
         let Some(installed) = self.options.installed_families.as_ref().filter(|_| self.spaceless.get()) else { return out };
         let script = crate::fallback::script_of(c.lang.as_deref());
         for listed in c.font_family.split(',') {
-            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
-            if self.generic_family(&name, script).is_some() {
+            let Some((name, generic)) = self.listed_family(listed, script) else { continue };
+            if generic.is_some() {
                 break;
             }
             match installed.contains(&name).then(|| self.family_draws(&name, c)).flatten() {
@@ -1637,6 +1693,20 @@ impl Compilation {
             }
         }
         out
+    }
+
+    /// A family of a list, its name in lower case, and its font where it is a generic one; None for no name. (In quotes a name
+    /// is a font's own, whatever it says: Chromium 152 passes `"sans-serif"` over; a host that does not list its fonts has
+    /// the generic one.)
+    fn listed_family(&self, listed: &str, script: &str) -> Option<(String, Option<&'static str>)> {
+        let listed = listed.trim();
+        let name = super::lower_invariant(listed.trim_matches(['"', '\'']));
+        let quoted = listed.starts_with(['"', '\'']) && self.options.installed_families.is_some();
+        if name.is_empty() || quoted && matches!(name.as_str(), "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "math") {
+            return None;
+        }
+        let generic = self.generic_family(&name, script);
+        Some((name, generic))
     }
 
     /// A generic family's font for a script (`fallback::generic`); on a page compiled for macOS (`Platform::platforms`
@@ -1654,11 +1724,7 @@ impl Compilation {
     fn family_of(&self, c: &Computed) -> String {
         let script = crate::fallback::script_of(c.lang.as_deref());
         for listed in c.font_family.split(',') {
-            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
-            if name.is_empty() {
-                continue;
-            }
-            let generic = self.generic_family(&name, script);
+            let Some((name, generic)) = self.listed_family(listed, script) else { continue };
             let Some(installed) = &self.options.installed_families else {
                 return match generic {
                     Some(g) => g.to_string(),
@@ -1696,12 +1762,9 @@ impl Compilation {
         let mut first: Option<String> = None;
         let (mut past, mut monospace) = (false, false);
         for listed in c.font_family.split(',') {
-            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
-            if name.is_empty() {
-                continue;
-            }
+            let Some((name, generic)) = self.listed_family(listed, script) else { continue };
             monospace |= name == "monospace";
-            let resolved = self.generic_family(&name, script).map_or(name, str::to_string);
+            let resolved = generic.map_or(name, str::to_string);
             if first.is_none() {
                 first = Some(resolved.clone());
             }
@@ -1865,6 +1928,9 @@ impl Compilation {
         if at < units.len() {
             parts.push((String::from_utf16_lossy(&units[at..]), None));
         }
+        if text.chars().any(is_accent) {
+            parts = whole_clusters(parts);
+        }
         if parts.len() > 1 || parts[0].1.is_some() { Some(parts) } else { None }
     }
 
@@ -1997,7 +2063,7 @@ impl Compilation {
         let webkit_scrollbar = pseudo.read_by_element.then(|| webkit_scrollbar_width(&pseudo, sink)).flatten();
         let page_scrollbar = pseudo.iter().any(|(name, _)| *name == "-webkit-scrollbar");
         // HTML's presentational attributes: after the browser's style, under the page's.
-        let hints = self.hints(element);
+        let hints = declarations.hinted(self.hints(element));
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
         // The pass's cache (`MatchedCache`): an element matched as one before it, under a parent of the same values,
         // computes what that one computed. Not for what sets the root's font size or the viewport's overscroll, not for
@@ -2008,8 +2074,12 @@ impl Compilation {
         let visibility = (self.holds_visibility && self.pass.is_some()) || !self.visibility_held.is_empty() || !self.visibility_set.is_empty();
         // (Nor for one of the top layer, whose position its declarations alone do not say.)
         let layered = self.dom[element].top_layer != 0;
+        // (Of what a <details> holds, only its summary is an item: `Compilation::details_content`.)
+        let around = if parent.display == "contents" { parent.parent_display.as_ref().unwrap_or(&parent.display) } else { &parent.display };
+        let flows = matches!(around.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid") && self.in_details_content(element);
         let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&element) && !layered)
-            .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &lang, [self.root_font_size.to_bits(), (self.viewport_width - self.viewport_bars.0).to_bits(), (self.viewport_height - self.viewport_bars.1).to_bits()]));
+            // (That it flows there is in the sign of the width.)
+            .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &lang, [self.root_font_size.to_bits(), (self.viewport_width - self.viewport_bars.0).to_bits() ^ u64::from(flows) << 63, (self.viewport_height - self.viewport_bars.1).to_bits()]));
         // Even an element without declarations may compute registered custom
         // properties against its font. Keep the exact parent check in that case.
         let allow_resize = self.cascade.registered.is_empty() && !self.cascade.has_container_queries();
@@ -2034,6 +2104,9 @@ impl Compilation {
         }
         let mut c = Computed::inherit(parent);
         c.lang = lang;
+        if flows {
+            c.parent_display = Some("block".into());
+        }
         // (What only this element's declarations say is not drawn or not compiled, kept apart: a computation that says
         // anything is not cached, nor one that reads the viewport or warns.)
         let (outer_sink, outer_not_drawn) = (sink, not_drawn);
@@ -2078,6 +2151,18 @@ impl Compilation {
         }
         if let Some(declared) = self.content_declared.take() {
             c.content_image = self.element_image(&declared, &list, &c);
+        }
+        // An input's button in the theme's look, neither its border nor its background the page's, has its font's own lines
+        // whatever its line-height (Chromium 152); a <button> has those it is given.
+        if self.dom[element].tag == "input"
+            && super::build::is_button(&self.dom, element)
+            && !matches!(c.appearance.as_str(), "none" | "button")
+            && !declarations.iter().any(|d| {
+                let property = d.declaration.property.as_str();
+                (property.starts_with("border") || property.starts_with("background")) && !d.source.starts_with("the browser's defaults")
+            })
+        {
+            (c.line_height, c.line_height_kind) = (0.0, crate::computed::LineHeightKind::Normal);
         }
         if layered {
             layered_position(&mut c);
@@ -2629,16 +2714,6 @@ impl Compilation {
         sides.ratio.filter(|_| sides.width.is_none() && sides.height.is_none() && !sides.stretched)
     }
 
-    /// The size `content` shows the picture at `source` at: its file's at its density, in the zoom of `c`; none where it
-    /// does not load.
-    pub(super) fn content_image_size(&self, source: &str, c: &Computed) -> (f64, f64) {
-        let size = self.options.image_size.as_ref().and_then(|f| f(source)).filter(|&(w, h)| w > 0.0 && h > 0.0);
-        let scale = c.zoom as f64 / self.density_of(source);
-        let size = size.or_else(|| self.unsized_svg(source));
-        let size = size.map(|(w, h)| if self.unturned(source, c) { (h, w) } else { (w, h) });
-        size.map_or((0.0, 0.0), |(w, h)| (w * scale, h * scale))
-    }
-
     /// A replaced box of natural size `width` by `height` (the C# `Natural`): the core measures it by that size where
     /// the page leaves a side auto, and its natural ratio is its ratio unless the page gives one (below zero: of its
     /// content box, whatever its box-sizing); with a zero side, no ratio.
@@ -3160,6 +3235,8 @@ pub(crate) struct MatchedCache {
     pub(super) facts: crate::fast::HashMap<usize, (Rc<Declaration>, Rc<super::facts::Facts>)>,
     /// What each shorthand `expand` splits is split in, by its address (`Compilation::expand_shared`).
     pub(super) split: crate::fast::HashMap<usize, (Rc<Declaration>, Rc<[Rc<Declaration>]>)>,
+    /// The first <summary> of each <details> asked for (`Compilation::in_details_content`).
+    pub(super) summaries: crate::fast::HashMap<ElementId, Option<ElementId>>,
     pub(crate) hits: u32,
     pub(crate) misses: u32,
 }
@@ -3225,7 +3302,7 @@ impl MatchedCache {
 fn content_box(c: &Computed, cw: f64, ch: f64, sized: bool) -> (f64, f64) {
     let s = &c.style;
     let edge = |l: UiLength| l.resolve(cw).unwrap_or(0.0);
-    let border = |styled: bool, w: f64| if styled { w } else { 0.0 };
+    let border = |styled: bool, w: f64| if styled { super::build::line_width(w) } else { 0.0 };
     let across = edge(s.padding.left) + edge(s.padding.right) + border(c.styled_left, c.border_left) + border(c.styled_right, c.border_right);
     let down = edge(s.padding.top) + edge(s.padding.bottom) + border(c.styled_top, c.border_top) + border(c.styled_bottom, c.border_bottom);
     let border_box = s.box_sizing == UiBoxSizing::BorderBox;

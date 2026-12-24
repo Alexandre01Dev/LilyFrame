@@ -616,6 +616,14 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
         strut(&self.styles[node.0 as usize], self.fonts)
     }
 
+    fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
+        fitted_strut(&self.styles[node.0 as usize], self.fonts, fit)
+    }
+
+    fn unwrapped(&self, node: flex::NodeId) -> bool {
+        unwrapped(&self.styles[node.0 as usize])
+    }
+
     fn ellipsis(&self, node: flex::NodeId) -> f64 {
         ellipsis(&self.styles[node.0 as usize], self.fonts)
     }
@@ -655,9 +663,23 @@ fn ellipsis(style: &Style, fonts: &[Option<Arc<Font>>]) -> f64 {
     crate::inline::ellipsis_of(font, &plain).1
 }
 
+/// Whether the lines of a box of this style do not wrap.
+fn unwrapped(style: &Style) -> bool {
+    style.strut.is_some_and(|strut| !strut.style.white_space.wraps())
+}
+
 /// A container's strut and line alignment.
 fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
+    strut_of(style.strut?, fonts)
+}
+
+/// `strut`, its text `fit` times as large (`text-fit`).
+fn fitted_strut(style: &Style, fonts: &[Option<Arc<Font>>], fit: f64) -> Option<flex::Strut> {
     let strut = style.strut?;
+    strut_of(Strut { style: strut.style.fitted(fit), ..strut }, fonts)
+}
+
+fn strut_of(strut: Strut, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
     let font = font_at(fonts, strut.font);
     let traits = font.map_or(Default::default(), |font| text::scaled_traits(font, &strut.style));
     Some(flex::Strut {
@@ -679,6 +701,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
         indent: strut.style.indent,
         bidi: strut.style.bidi,
         hollow: strut.style.hollow,
+        fit: strut.style.fit,
         sideways: strut.style.orientation == text::TextOrientation::Sideways,
     })
 }
@@ -785,6 +808,7 @@ impl StylePatch {
             to.contain = from.contain;
             to.compressible = from.compressible;
             to.anonymous = from.anonymous;
+            to.settles = from.settles;
             to.contain_intrinsic_width = from.contain_intrinsic_width;
             to.contain_intrinsic_height = from.contain_intrinsic_height;
             // So does the line clamp (document ABI 32).
@@ -1243,7 +1267,9 @@ struct Node {
     /// A multi-column container's columns as its layout filled them (`BoxRecord::columns`), 0 for any other box: its
     /// rules go in the gaps between them (audit of 2026-11-25, A1).
     columns: u16,
-    /// Its `position-visibility` hides it, with all it holds (`BoxRecord::unseen`): neither drawn, hit nor told.
+    /// Its content box has a height of its own (`flex::pass::DEFINITE`), which its inline boxes' offsets are of.
+    definite: bool,
+    /// Its `position-visibility` hides it, with all it holds (`flex::pass::UNSEEN`): neither drawn, hit nor told.
     unseen: bool,
     /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
     fixed_inside: bool,
@@ -1567,9 +1593,19 @@ fn multicol_container(style: &Style) -> bool {
     style.multicol.is_some_and(|multicol| multicol.is_container())
 }
 
+/// A box painted from a whole device pixel (`flex::Style::settles`).
+pub(crate) fn settles(style: &Style) -> bool {
+    style.layout.settles
+}
+
 /// A ruby column on a line (`flex::contain::RUBY_COLUMN`).
 fn ruby_column(style: &Style) -> bool {
     style.layout.contain & flex::contain::RUBY_COLUMN != 0
+}
+
+/// A box with its edges on each of its fragments.
+fn cloned_box(style: &Style) -> bool {
+    style.multicol.is_some_and(|multicol| multicol.clones())
 }
 
 fn transformed(style: &Style) -> bool {
@@ -1716,6 +1752,11 @@ pub struct UiDocument {
     /// The band of the page painted, top and bottom in the page's space (`set_paint_window`): the in-flow boxes all
     /// of whose in-flow content is outside it are not painted. None: everything is.
     pub(crate) paint_window: std::cell::Cell<Option<(f64, f64)>>,
+    /// The device pixels a point covers (`set_paint_scale`).
+    pub(crate) paint_scale: std::cell::Cell<f64>,
+    /// Committed styles of boxes painted from a whole device pixel (`flex::Style::settles`; removed nodes' included):
+    /// none, and neither the painter nor hit-testing looks for them.
+    pub(crate) settling: usize,
     /// How far down and up each slot's subtree reaches, for the scene and document revisions it was found at.
     pub(crate) extents: std::cell::RefCell<paint::Extents>,
     /// How far the boxes asked about scroll (`scroll`), by slot, for one scene and document revision: a host asks at
@@ -1733,6 +1774,9 @@ pub struct UiDocument {
     /// Committed styles of ruby columns (`flex::contain::RUBY_COLUMN`; removed nodes' included): none, and the painter
     /// asks no line about them.
     pub(crate) ruby_columns: usize,
+    /// Committed styles of boxes with their edges on each of their fragments (`Multicol::clones`; removed nodes' included):
+    /// none, and the painter asks no line about them.
+    pub(crate) cloned_boxes: usize,
     /// The arena: one copy, which a batch edits in place (`slot_journal` keeps what it changed).
     slots: Vec<Slot>,
     /// Each slot's style, beside the arena so that moving or re-placing a node copies a small node, not
@@ -1874,12 +1918,15 @@ impl UiDocument {
             outlined: 0,
             paint_layers: std::cell::RefCell::new(Vec::new()),
             paint_window: std::cell::Cell::new(None),
+            paint_scale: std::cell::Cell::new(1.0),
+            settling: 0,
             extents: std::cell::RefCell::default(),
             scroll_rooms: std::cell::RefCell::new((u64::MAX, u64::MAX, Vec::new())),
             run_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
             ruby_columns: 0,
+            cloned_boxes: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
             free: Vec::new(),
@@ -3420,6 +3467,7 @@ impl UiDocument {
             staged.baseline = f64::NAN;
             staged.scroller = [0.0; 4];
             staged.columns = 0;
+            staged.definite = false;
             staged.unseen = false;
         }
         Ok(Placement {
@@ -3528,7 +3576,8 @@ impl UiDocument {
             && node.baseline.to_bits() == baseline.to_bits()
             && node.scroller == scroller
             && node.columns == laid_out.columns
-            && node.unseen == laid_out.unseen
+            && node.definite == laid_out.definite()
+            && node.unseen == laid_out.unseen()
             && node.record_index == record_index
         {
             return Ok(None);
@@ -3543,7 +3592,8 @@ impl UiDocument {
         staged.baseline = baseline;
         staged.scroller = scroller;
         staged.columns = laid_out.columns;
-        staged.unseen = laid_out.unseen;
+        staged.definite = laid_out.definite();
+        staged.unseen = laid_out.unseen();
         staged.record_index = record_index;
         Ok(Some(Placement {
             slot,
@@ -3638,6 +3688,10 @@ impl UiDocument {
                 self.multicols = (self.multicols + usize::from(new)).saturating_sub(usize::from(old));
                 let (old, new) = (ruby_column(self.committed_style(slot)), ruby_column(&self.styles[slot as usize]));
                 self.ruby_columns = (self.ruby_columns + usize::from(new)).saturating_sub(usize::from(old));
+                let (old, new) = (cloned_box(self.committed_style(slot)), cloned_box(&self.styles[slot as usize]));
+                self.cloned_boxes = (self.cloned_boxes + usize::from(new)).saturating_sub(usize::from(old));
+                let (old, new) = (settles(self.committed_style(slot)), settles(&self.styles[slot as usize]));
+                self.settling = (self.settling + usize::from(new)).saturating_sub(usize::from(old));
             }
         }
     }
@@ -3654,6 +3708,8 @@ impl UiDocument {
                 self.multicols =
                     (self.multicols + usize::from(multicol_container(&default))).saturating_sub(usize::from(multicol_container(&old)));
                 self.ruby_columns = self.ruby_columns.saturating_sub(usize::from(ruby_column(&old)));
+                self.cloned_boxes = self.cloned_boxes.saturating_sub(usize::from(cloned_box(&old)));
+                self.settling = self.settling.saturating_sub(usize::from(settles(&old)));
             }
         }
     }
@@ -3661,10 +3717,14 @@ impl UiDocument {
     /// Publish a staged batch. Infallible: everything that can fail happened while staging.
     pub(crate) fn commit_staged(&mut self) -> BatchSummary {
         let summary = self.commit_staged_batch();
-        // LF_TEST_REST: every batch followed by a rest (`trim_idle`), the whole suite run so once.
+        // LF_TEST_REST: every batch followed by a rest (`trim_idle`), the whole suite run so once. (Asked once: Windows
+        // allocates to read it, which the tests that count allocations counted.)
         #[cfg(test)]
-        if std::env::var_os("LF_TEST_REST").is_some() {
-            self.trim_idle();
+        {
+            static REST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("LF_TEST_REST").is_some());
+            if *REST {
+                self.trim_idle();
+            }
         }
         summary
     }
@@ -3686,6 +3746,8 @@ impl UiDocument {
                 self.outlined += self.styles.iter_from(committed_len).filter(|style| style.outline).count();
                 self.multicols += self.styles.iter_from(committed_len).filter(|style| multicol_container(style)).count();
                 self.ruby_columns += self.styles.iter_from(committed_len).filter(|style| ruby_column(style)).count();
+                self.cloned_boxes += self.styles.iter_from(committed_len).filter(|style| cloned_box(style)).count();
+                self.settling += self.styles.iter_from(committed_len).filter(|style| settles(style)).count();
                 self.recount_restyled(committed_len);
                 self.release_removed_styles();
                 self.texts.commit();
@@ -3961,6 +4023,7 @@ impl UiDocument {
             baseline: f64::NAN,
             scroller: [0.0; 4],
             columns: 0,
+            definite: false,
             unseen: false,
             fixed_inside: false,
             absolute_inside: false,
@@ -4246,6 +4309,8 @@ impl UiDocument {
         assert_eq!(self.outlined, self.styles.iter().filter(|style| style.outline).count());
         assert_eq!(self.multicols, self.styles.iter().filter(|style| multicol_container(style)).count());
         assert_eq!(self.ruby_columns, self.styles.iter().filter(|style| ruby_column(style)).count());
+        assert_eq!(self.cloned_boxes, self.styles.iter().filter(|style| cloned_box(style)).count());
+        assert_eq!(self.settling, self.styles.iter().filter(|style| settles(style)).count());
         assert!(self.slot_journal.is_empty() && self.style_journal.is_empty());
         self.texts.verify(self.slots.len());
         self.labels.verify(self.slots.len());
@@ -4452,6 +4517,15 @@ impl UiDocument {
             fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
                 let slot = *self.slots.get(node.0 as usize)? as usize;
                 strut(&self.document.styles[slot], &self.document.fonts)
+            }
+
+            fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
+                let slot = *self.slots.get(node.0 as usize)? as usize;
+                fitted_strut(&self.document.styles[slot], &self.document.fonts, fit)
+            }
+
+            fn unwrapped(&self, node: flex::NodeId) -> bool {
+                self.slots.get(node.0 as usize).is_some_and(|&slot| unwrapped(&self.document.styles[slot as usize]))
             }
 
             fn ellipsis(&self, node: flex::NodeId) -> f64 {

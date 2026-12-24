@@ -133,10 +133,9 @@ impl Cascade {
                 Some(entry) => entry.1 = descriptors.clone(),
                 None => self.counter_styles.push((name.clone(), descriptors.clone())),
             },
-            Other::PositionTry(name, declarations) => match self.position_tries.iter_mut().find(|(key, _)| key == name) {
-                Some(entry) => entry.1 = declarations.clone(),
-                None => self.position_tries.push((name.clone(), declarations.clone())),
-            },
+            Other::PositionTry(name, declarations) => {
+                self.position_tries.insert(name.clone(), declarations.clone());
+            }
             Other::Container => self.container_rules = true,
         }
         self.other_journal.push(other);

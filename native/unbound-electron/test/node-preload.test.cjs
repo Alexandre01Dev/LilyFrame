@@ -96,7 +96,9 @@ test('a sandbox:false preload reads with fs and exposes an API the page calls', 
   const seen = await appReport('node-preload', 'NODEPRELOAD', { UNBOUND_ELECTRON_FROGLIGHT_ARGS: '["--hidden"]' });
   assert.equal(seen.error, undefined, seen.error);
   assert.equal(seen.timedOut, undefined);
-  const text = 'read from the preload with fs\n';
+  // (As it is on this disk: git may have written it with Windows line endings.)
+  const text = require('node:fs').readFileSync(require('node:path').join(__dirname, 'fixtures', 'node-preload', 'data.txt'), 'utf8');
+  assert.match(text, /^read from the preload with fs\r?\n$/);
   assert.equal(seen.kind, 'object');
   assert.equal(seen.data, text);
   assert.equal(seen.readData, text);

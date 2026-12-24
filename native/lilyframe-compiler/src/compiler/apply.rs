@@ -412,7 +412,7 @@ impl Compilation {
             value = filled;
         }
         let mut cased = value;
-        value = lower_invariant(&cased);
+        value = lower_value(&property, &cased);
         // A gradient CSS refuses: the declaration dropped, or unset when a variable was put in it.
         if value.contains("gradient(") && crate::gradient_grammar::refused(&value) {
             if !substituted {
@@ -574,7 +574,7 @@ impl Compilation {
         if self.apply_in_place {
             if self.apply_one_resolved(c, parent, property, resolved) {
                 if property == "font-size" {
-                    font_size_kind(c, value);
+                    font_size_kind(c, parent, value);
                 }
             } else {
                 self.apply_refused = true;
@@ -584,7 +584,7 @@ impl Compilation {
         let mut attempt = c.clone();
         if self.apply_one_resolved(&mut attempt, parent, property, resolved) {
             if property == "font-size" {
-                font_size_kind(&mut attempt, value);
+                font_size_kind(&mut attempt, parent, value);
             }
             *c = attempt;
         } else {
@@ -1204,9 +1204,11 @@ impl Compilation {
                 set!(c.style.align_self, align(if value == "anchor-center" { "center" } else { value }, true))
             }
             "align-content" => {
-                let spills = value.starts_with("unsafe ");
+                let stays = value.starts_with("unsafe ");
                 let (safe, value) = overflow_position(value);
-                c.safe = c.safe & !(SAFE_CONTENT | UNSAFE_CONTENT) | if safe { SAFE_CONTENT } else { 0 } | if spills { UNSAFE_CONTENT } else { 0 };
+                c.safe = c.safe & !(SAFE_CONTENT | UNSAFE_CONTENT)
+                    | if safe { SAFE_CONTENT } else { 0 }
+                    | if stays { UNSAFE_CONTENT } else { 0 };
                 let r = match value {
                     "flex-start" | "flow-start" | "start" => Some(UiAlignContent::FlexStart),
                     "flex-end" | "flow-end" | "end" => Some(UiAlignContent::FlexEnd),
@@ -1709,21 +1711,13 @@ impl Compilation {
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift);
                     return true;
                 }
-                // (Its percentage is of the element's own line height, which is applied before.)
-                if let Some((shift, percent)) = crate::values::pixels_and_percent(value) {
-                    let line = match c.line_height_kind {
-                        LineHeightKind::Number => c.line_height * c.font_size,
-                        LineHeightKind::Length => c.line_height,
-                        LineHeightKind::Normal => self.list_line_height(c),
-                    };
-                    c.style.set_vertical_align(UiVerticalAlign::Length, shift + percent / 100.0 * line);
-                    return true;
-                }
-                // (A `min()` or a `max()` of the two.)
-                if let Some(sum) = crate::values::calc_length(value)
-                    && let Some(line) = px(&self.resolve_units("1lh", c.font_size, self.root_font_size, c))
-                    && let Some(shift) = sum.resolve(line)
-                {
+                // A calculation with a percentage: of the box's own line height (CSS 2.1 §10.8.1), known here.
+                let line = |c: &Computed| match c.line_height_kind {
+                    LineHeightKind::Number => c.line_height * c.font_size,
+                    LineHeightKind::Length => c.line_height,
+                    LineHeightKind::Normal => self.list_line_height(c),
+                };
+                if let Some(shift) = crate::values::calc_length(value).and_then(|sum| sum.resolve(line(c))) {
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift);
                     return true;
                 }
@@ -1753,6 +1747,8 @@ impl Compilation {
             // right are resolved with the direction where it is written (`build::text_align_of`).
             "text-align-last" => text(c, property, value, &["auto"]),
             "text-autospace" if matches!(value, "normal" | "no-autospace") => text(c, property, value, &["no-autospace"]),
+            // Inherited: how a block container's lines are scaled to their room (`build::text_fit_of`), none not recorded.
+            "text-fit" => text(c, property, value, &["none"]),
             "text-justify" if matches!(value, "auto" | "none" | "inter-word" | "inter-character" | "distribute") => text(c, property, value, &["auto"]),
             // Inherited: whether the system's font smoothing makes its strokes heavier (macOS), which auto and
             // subpixel-antialiased leave on (`build::unsmoothed`).
@@ -2060,6 +2056,31 @@ fn overflow_position(value: &str) -> (bool, &str) {
     }
 }
 
+/// A property's value in lower case, but for the tags of a font's axes and features, which tell capitals from small letters:
+/// `"FILL" 1, "GRAD" 0`.
+pub(super) fn lower_value(property: &str, value: &str) -> String {
+    match property {
+        "font-variation-settings" | "font-feature-settings" => lower_but_strings(value),
+        _ => lower_invariant(value),
+    }
+}
+
+/// A value in lower case but for what its quotes hold.
+fn lower_but_strings(value: &str) -> String {
+    let mut quote = None;
+    value
+        .chars()
+        .map(|ch| {
+            match quote {
+                Some(open) if ch == open => quote = None,
+                None if matches!(ch, '"' | '\'') => quote = Some(ch),
+                _ => {}
+            }
+            if quote.is_none() { ch.to_ascii_lowercase() } else { ch }
+        })
+        .collect()
+}
+
 /// Records an inherited text property; text then refuses what is not its initial value.
 fn text(c: &mut Computed, property: &str, value: &str, initial: &[&str]) -> bool {
     let map = Rc::make_mut(&mut c.text_other);
@@ -2097,8 +2118,10 @@ fn drop_anchor(c: &mut Computed, property: &str) {
     }
 }
 
-/// A font size's kind, from the value as written; a keyword's size in its family.
-fn font_size_kind(c: &mut Computed, value: &str) {
+/// A font size's kind, from the value as written; a keyword's size in its family. One relative to its parent's is given
+/// absolutely when that one is, a math function's always (Blink's `StyleBuilderConverterBase::ConvertFontSize`): `code
+/// { font-size: 90% }` in a page of 14 px is 12.6 px, not 13/16 of that.
+fn font_size_kind(c: &mut Computed, parent: &Computed, value: &str) {
     if let Some(k) = FONT_SIZE_KEYWORDS.iter().position(|w| *w == value) {
         let keyword = k as i32 + 1;
         c.font_size_keyword = keyword;
@@ -2106,9 +2129,9 @@ fn font_size_kind(c: &mut Computed, value: &str) {
         c.font_size = keyword_font_size(keyword, is_monospace(&c.font_family)) * c.zoom as f64;
         return;
     }
-    let relative = value == "smaller" || value == "larger" || value.contains('%') || has_relative_unit(value);
+    let relative = value == "smaller" || value == "larger" || !value.contains('(') && (value.contains('%') || has_relative_unit(value));
     c.font_size_keyword = 0;
-    c.font_size_absolute = !relative;
+    c.font_size_absolute = !relative || parent.font_size_absolute;
 }
 
 /// A change of generic family between monospace and another resizes what was not given absolutely, as Blink does.

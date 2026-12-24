@@ -12,12 +12,19 @@ use lilyframe_host::video::VideoPlayer;
 mod apple;
 #[cfg(target_os = "macos")]
 pub mod gl;
+#[cfg(windows)]
+mod foundation;
+#[cfg(windows)]
+mod wasapi;
 
-/// Gives the views this system's decoders (macOS: the media core of `lilyframe_host::media`, over VideoToolbox and
-/// AudioToolbox). None of them is loaded before a page plays something.
+/// Gives the views this system's decoders, for the media core of `lilyframe_host::media`: over VideoToolbox and
+/// AudioToolbox on macOS, over Media Foundation's transforms and WASAPI on Windows. None of them is loaded before a page
+/// plays something, or asks what is played.
 pub fn start() {
     #[cfg(target_os = "macos")]
     lilyframe_host::media::element::set_platform(std::sync::Arc::new(apple::Apple));
+    #[cfg(windows)]
+    lilyframe_host::media::element::set_platform(std::sync::Arc::new(foundation::Foundation));
 }
 
 /// Whether this host has a player at all.
@@ -135,12 +142,12 @@ mod windows {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    type Hresult = i32;
-    type Ptr = *mut c_void;
+    pub(super) type Hresult = i32;
+    pub(super) type Ptr = *mut c_void;
 
     #[repr(C)]
     #[derive(Clone, Copy, PartialEq, Eq)]
-    struct Guid(u32, u16, u16, [u8; 8]);
+    pub(super) struct Guid(pub(super) u32, pub(super) u16, pub(super) u16, pub(super) [u8; 8]);
 
     const IID_IUNKNOWN: Guid = Guid(0x0000_0000, 0x0000, 0x0000, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
     const CLSID_MF_MEDIA_ENGINE_CLASS_FACTORY: Guid =
@@ -201,7 +208,7 @@ mod windows {
     }
 
     /// A function of a system library, loaded at run time (so that FrogLight runs where Media Foundation is missing).
-    fn proc(library: &str, name: &std::ffi::CStr) -> Option<Ptr> {
+    pub(super) fn proc(library: &str, name: &std::ffi::CStr) -> Option<Ptr> {
         let wide: Vec<u16> = library.encode_utf16().chain(Some(0)).collect();
         // SAFETY: plain Win32 calls with null-terminated strings.
         unsafe {
@@ -215,14 +222,14 @@ mod windows {
     }
 
     /// A COM interface pointer, released when dropped.
-    struct Com(Ptr);
+    pub(super) struct Com(pub(super) Ptr);
 
     impl Com {
         /// The method at `index` of the interface's table.
         ///
         /// # Safety
         /// The pointer is a live COM object whose table has that method with the signature `F`.
-        unsafe fn method<F: Copy>(&self, index: usize) -> F {
+        pub(super) unsafe fn method<F: Copy>(&self, index: usize) -> F {
             // A function pointer, as the table's entries are (F3).
             const { assert!(size_of::<F>() == size_of::<Ptr>()) };
             // SAFETY: the caller's guarantee; a COM object starts with its table's address.
@@ -233,7 +240,7 @@ mod windows {
         }
 
         /// IUnknown::QueryInterface.
-        fn query(&self, iid: &Guid) -> Option<Com> {
+        pub(super) fn query(&self, iid: &Guid) -> Option<Com> {
             let mut out: Ptr = std::ptr::null_mut();
             // SAFETY: QueryInterface is method 0 of every interface.
             let hr = unsafe {
@@ -406,6 +413,41 @@ mod windows {
         }
     }
 
+    /// COM and Media Foundation, started once for the process at the first media. False: this system has none.
+    pub(super) fn started() -> bool {
+        type Startup = unsafe extern "system" fn(u32, u32) -> Hresult;
+        type CoInit = unsafe extern "system" fn(Ptr, u32) -> Hresult;
+        static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *STARTED.get_or_init(|| {
+            // COM's multithreaded apartment held by a thread of its own, parked for the process (F1): the window's
+            // thread stays in no apartment (free to enter a single-threaded one later, for a file dialog or a drag)
+            // and is in the MTA implicitly for the engine's calls. Then Media Foundation.
+            let (tx, rx) = std::sync::mpsc::channel::<Hresult>();
+            let keeper = std::thread::Builder::new().name("froglight-com-mta".into()).spawn(move || {
+                // SAFETY: COM on this thread, which never leaves it.
+                let hr = unsafe {
+                    match proc("ole32.dll", c"CoInitializeEx") {
+                        Some(init) => std::mem::transmute::<Ptr, CoInit>(init)(std::ptr::null_mut(), 0), // COINIT_MULTITHREADED
+                        None => -1,
+                    }
+                };
+                let _ = tx.send(hr);
+                loop {
+                    std::thread::park();
+                }
+            });
+            if keeper.is_err() || !rx.recv().is_ok_and(|hr| hr >= 0) {
+                return false;
+            }
+            // SAFETY: Media Foundation started once for the process.
+            unsafe {
+                let Some(startup) = proc("mfplat.dll", c"MFStartup") else { return false };
+                let startup: Startup = std::mem::transmute(startup);
+                startup(0x0002_0070, 0) >= 0
+            }
+        })
+    }
+
     pub struct MediaEngineVideo {
         engine: Com,
         notify: *mut Notify,
@@ -439,42 +481,11 @@ mod windows {
         const ON_VIDEO_STREAM_TICK: usize = 44;
 
         pub fn open(address: &str, muted: bool, looping: bool, autoplay: bool, hardware: bool) -> Option<MediaEngineVideo> {
-            type Startup = unsafe extern "system" fn(u32, u32) -> Hresult;
             type CreateAttributes = unsafe extern "system" fn(*mut Ptr, u32) -> Hresult;
-            type CoInit = unsafe extern "system" fn(Ptr, u32) -> Hresult;
             type CoCreate = unsafe extern "system" fn(*const Guid, Ptr, u32, *const Guid, *mut Ptr) -> Hresult;
             type AllocString = unsafe extern "system" fn(*const u16) -> *mut u16;
             type FreeString = unsafe extern "system" fn(*mut u16);
-            static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            let started = *STARTED.get_or_init(|| {
-                // COM's multithreaded apartment held by a thread of its own, parked for the process (F1): the window's
-                // thread stays in no apartment (free to enter a single-threaded one later, for a file dialog or a drag)
-                // and is in the MTA implicitly for the engine's calls. Then Media Foundation.
-                let (tx, rx) = std::sync::mpsc::channel::<Hresult>();
-                let keeper = std::thread::Builder::new().name("froglight-com-mta".into()).spawn(move || {
-                    // SAFETY: COM on this thread, which never leaves it.
-                    let hr = unsafe {
-                        match proc("ole32.dll", c"CoInitializeEx") {
-                            Some(init) => std::mem::transmute::<Ptr, CoInit>(init)(std::ptr::null_mut(), 0), // COINIT_MULTITHREADED
-                            None => -1,
-                        }
-                    };
-                    let _ = tx.send(hr);
-                    loop {
-                        std::thread::park();
-                    }
-                });
-                if keeper.is_err() || !rx.recv().is_ok_and(|hr| hr >= 0) {
-                    return false;
-                }
-                // SAFETY: Media Foundation started once for the process.
-                unsafe {
-                    let Some(startup) = proc("mfplat.dll", c"MFStartup") else { return false };
-                    let startup: Startup = std::mem::transmute(startup);
-                    startup(0x0002_0070, 0) >= 0
-                }
-            });
-            if !started {
+            if !started() {
                 return None;
             }
             // SAFETY: each call's arguments are live locals or objects made here; method indices are the SDK's.

@@ -122,7 +122,7 @@ pub(super) fn cursive(c: char) -> bool {
 
 /// Whether room goes on both sides of a character: Blink's `Character::IsCJKIdeographOrSymbol`, each one measured in
 /// Chromium 152 (`ideographs.rs`).
-fn ideograph(c: char) -> bool {
+pub(crate) fn ideograph(c: char) -> bool {
     let c = c as u32;
     c >= ideographs::RUNS[0].0 && {
         let at = ideographs::RUNS.partition_point(|&(_, last)| last < c);

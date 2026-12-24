@@ -1,7 +1,7 @@
 //! The style sheets a page from the web links and the scripts it runs are asked of the authority on its addresses at the
 //! same time (`files_ahead`), each answer then taken in turn, as a browser's preload scanner does. Before, each sheet
 //! was asked after the answer to the one before it: Discord's 275 took 28 s of a white window. Sheets first; not an
-//! alternate one, not a script no browser of modules runs, not data; nothing twice.
+//! alternate one, not a script no browser of modules runs, not data, not a template's; nothing twice.
 use std::sync::Mutex;
 
 use lilyframe_compiler::site::{compile_site, desktop_options, full_path, set_scheme_files, set_scheme_files_ahead, set_scheme_site};
@@ -32,7 +32,8 @@ fn a_page_from_the_webs_sheets_and_scripts_are_asked_at_once() {
          <link rel='alternate stylesheet' href=/other.css><link rel=icon href=/i.png>\
          <link rel='Stylesheet' href=https://cdn.test/b.css><link rel=stylesheet href=c.css>\
          <script nomodule src=/old.js></script><script type=text/template src=/no.js></script></head>\
-         <body><p>a</p><script defer src=https://cdn.test/d.js></script><script type=module src=m.js></script></body></html>",
+         <body><template><link rel=stylesheet href=/in.css><style>@import '/in2.css'</style><script src=/in.js></script></template>\
+         <p>a</p><script defer src=https://cdn.test/d.js></script><script type=module src=m.js></script></body></html>",
     )
     .unwrap();
     let root = full_path(&site.to_string_lossy());
@@ -58,5 +59,5 @@ fn a_page_from_the_webs_sheets_and_scripts_are_asked_at_once() {
     for sheet in ["https://app.test/a.css?v=1", "https://cdn.test/b.css", "https://app.test/c.css"] {
         assert!(asked.contains(&format!("file {sheet}")), "{sheet} read: {asked:?}");
     }
-    assert!(!asked.iter().any(|a| a.contains("other.css") || a.contains("old.js") || a.contains("no.js")), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.contains("other.css") || a.contains("old.js") || a.contains("no.js") || a.contains("/in")), "{asked:?}");
 }

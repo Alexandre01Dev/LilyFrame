@@ -32,3 +32,27 @@ functions, reached the page's global from one (`fn.constructor('return this')()`
 
 Not changed: a stack's text and its CallSites still name the other realm's frames (function name, file, line), as
 under V8. `Function.prototype.caller` and `arguments` are not supported by this engine (always `undefined`).
+
+## One hash seed a runtime (2026-12-23)
+
+Comments marked `LilyFrame (one hash seed a runtime)`. Tests: `a_collection_answers_the_methods_of_every_window` and
+`a_removed_iframe_inside_an_iframe_is_freed` (`src/tests.rs`).
+
+`Map`, `Set`, `WeakMap` and `WeakSet` hash their keys with a seed that upstream draws for each context. A world's realms
+are contexts of one runtime and their objects pass between them: an iframe's `Map.prototype.get` on the page's map
+looked in another bucket and found nothing, `Set.prototype.add` put in a second copy, and a table grown by an iframe's
+`add` was hashed again with the iframe's seed, where the page's own methods lost their keys. The bridge's own lists suffered
+too: an iframe inside an iframe was never freed, the iframe around it not finding in the page's Sets the WeakRefs it had to
+take out (`sameWeakList`, 086-frames.js).
+
+The seed is the runtime's: `JSRuntime.hash_seed`, drawn in `JS_NewRuntime2` from the source upstream draws a context's
+from (the time in microseconds, through `xorshift64star`). A worker has a runtime of its own, hence a seed of its own.
+`map_hash_key` was its one reader. Atoms, shapes and strings are hashed without a seed, upstream as here; `WeakRef` and
+`FinalizationRegistry` keep lists and hash nothing.
+
+The seed is not a protection, here or upstream: it is added by an exclusive or once the hash is made, so two keys that
+fall in one bucket do so whatever the seed. A page that picks colliding keys only slows itself, and its scripts already
+have a time budget. The seed is left as it is, random and not mixed into the hash.
+
+Cost: none measured. A `Map` of 100,000 keys filled then read takes 435.2 M instructions with a seed a context and 435.6 M
+with one a runtime (medians of 5 runs, release build, Apple M1 Pro; `cost_of_a_map_of_100_000_keys`, ignored by the suites).

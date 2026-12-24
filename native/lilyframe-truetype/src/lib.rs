@@ -8,6 +8,7 @@
 //! its own `truetype` module, with the `Measure` it measures by), so that a font from a page is parsed by one code
 //! whichever crate reads it. No dependency.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,18 +25,31 @@ use kept::{Kept, Map};
 /// descent are whole halves of a CSS pixel: an 11.5 px line was 11, and each row of a table a half pixel short.
 static SCREEN_SCALE: AtomicU64 = AtomicU64::new(1f64.to_bits());
 
+thread_local! {
+    /// The zoom of the page this thread measures for (`set_zoom`).
+    static ZOOM: Cell<f64> = const { Cell::new(1.0) };
+}
+
+/// The page this thread measures for from now on is zoomed so much (1 for 100 %; what is no zoom is 1): `screen_scale` is
+/// that many times the screen's, as Chromium lays a page out in the pixels its zoom gives it. The zoom before, to put back.
+/// A thread's own: the pages of a process each have theirs, a window's and its views'.
+pub fn set_zoom(zoom: f64) -> f64 {
+    ZOOM.replace(if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 })
+}
+
 /// The window's screen has this many pixels a CSS pixel from now on (`screen_scale`); 1 for a value that is no scale. One
 /// within a hundredth of the last is the same screen's (a window's pixels over its rounded size), whose lines stay.
 pub fn set_screen_scale(scale: f64) {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-    if (scale - screen_scale()).abs() >= 0.01 {
+    if (scale - f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed))).abs() >= 0.01 {
         SCREEN_SCALE.store(scale.to_bits(), Ordering::Relaxed);
     }
 }
 
-/// The screen's pixels a CSS pixel covers, as `set_screen_scale` last said.
+/// The screen's pixels a CSS pixel covers, as `set_screen_scale` last said, times the zoom of the page measured for
+/// (`set_zoom`).
 pub fn screen_scale() -> f64 {
-    f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed))
+    f64::from_bits(SCREEN_SCALE.load(Ordering::Relaxed)) * ZOOM.get()
 }
 
 /// What the crates that read fonts measure differently, a type of each: `Fractional` (the compiler, the SVG engine) and
@@ -428,10 +442,10 @@ impl<M: Measure> TrueType<M> {
         }
     }
 
-    /// How far from the start of `text`, on one line at `size` pixels in this font (loaded from `path`), its outlines are
-    /// on the left and on the right. None for a font of other outlines, a character without a glyph, or a text that draws
-    /// nothing.
-    pub fn ink(&self, path: &str, text: &str, size: f64) -> Option<(f64, f64)> {
+    /// The box of the outlines of `text`, on one line at `size` pixels in this font (loaded from `path`), from its start on
+    /// its baseline: its left, its bottom (negative below the baseline), its right and its top. None for a font of other
+    /// outlines, a character without a glyph, or a text that draws nothing.
+    pub fn ink(&self, path: &str, text: &str, size: f64) -> Option<[f64; 4]> {
         use std::io::{Read, Seek};
         let (file, face) = split_face(path);
         let mut file = std::fs::File::open(&*os_path(&file)).ok()?;
@@ -440,18 +454,19 @@ impl<M: Measure> TrueType<M> {
             file.read_exact(bytes).ok()
         };
         let unit = size / f64::from(self.units_per_em);
-        let (mut at, mut before, mut sides) = (0.0, None, None::<(f64, f64)>);
+        let (mut at, mut before, mut ink) = (0.0, None, None::<[f64; 4]>);
         for c in text.chars() {
             let glyph = self.glyph(c as u32)?;
             at += before.map_or(0.0, |before| self.glyph_kerning(before, glyph, size));
-            if let Some([left, _, right, _]) = glyph_box(face, glyph, &mut read) {
-                let (left, right) = (at + f64::from(left) * unit, at + f64::from(right) * unit);
-                sides = Some(sides.map_or((left, right), |(least, most)| (least.min(left), most.max(right))));
+            if let Some(outlines) = glyph_box(face, glyph, &mut read) {
+                let [left, bottom, right, top] = outlines.map(|edge| f64::from(edge) * unit);
+                let own = [at + left, bottom, at + right, top];
+                ink = Some(ink.map_or(own, |ink| [ink[0].min(own[0]), ink[1].min(own[1]), ink[2].max(own[2]), ink[3].max(own[3])]));
             }
             at += self.advance(c as u32, size)?;
             before = Some(glyph);
         }
-        sides
+        ink
     }
 
     pub fn parse(font: &[u8]) -> Option<Self> {
@@ -717,10 +732,10 @@ impl<M: Measure> TrueType<M> {
     }
 
     /// The font with the line metrics of another it stands in for: its ascent, descent (positive) and line gap, and how much
-    /// of the em is above its baseline, in ems.
+    /// of the em is above its baseline, in ems. Its vertical advances stay its own.
     pub fn with_lines(mut self, ascent: f64, descent: f64, gap: f64, em_ascent: f64) -> Self {
         let units = |ems: f64| (ems * f64::from(self.units_per_em)).round() as i32;
-        self.vertical = Vertical { hhea_ascender: units(ascent), hhea_descender: -units(descent), hhea_line_gap: units(gap), typo_ascender: units(em_ascent), typo_descender: units(em_ascent - 1.0), fixed: true, ..Vertical::default() };
+        self.vertical = Vertical { hhea_ascender: units(ascent), hhea_descender: -units(descent), hhea_line_gap: units(gap), typo_ascender: units(em_ascent), typo_descender: units(em_ascent - 1.0), fixed: true, advances: self.vertical.advances, ..Vertical::default() };
         self
     }
 
@@ -1889,6 +1904,16 @@ mod tests {
         }
     }
 
+    /// A font with another's lines (`with_lines`) keeps its own vertical advances: an upright character is an em high.
+    #[test]
+    fn another_s_lines_leave_a_font_its_vertical_advances() {
+        for file in ["/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf"] {
+            let Some(font) = TrueType::load(file) else { continue };
+            let own = font.vertical.advances;
+            assert_eq!(font.with_lines(0.9, 0.3, 0.0, 0.88).upright(40.0).0, if own { 40.0 } else { 48.0 }, "{file}");
+        }
+    }
+
     /// The spaces a face lacks are made from its own, as HarfBuzz makes them (parts of an em), but the ideographic one,
     /// which another font draws.
     #[test]
@@ -1914,6 +1939,20 @@ mod tests {
         assert_eq!(font.line_metrics(20.0), font.line_metrics_at(20.0, 1.0));
         let (ascent, descent, _) = font.line_metrics_at(20.0, 1.5);
         assert_eq!((ascent * 1.5, descent * 1.5), (29.0, 7.0));
+    }
+
+    /// A page zoomed is measured in the pixels its zoom gives it, on its thread alone; put back, the lines are what they were.
+    #[test]
+    fn a_zoomed_pages_line_metrics_are_rounded_to_its_pixels() {
+        let font = vertical_font(2048, (2000, -500, 0), (true, 2000, -500, 0, 2000, 500));
+        let still = font.line_metrics(20.0);
+        let before = set_zoom(1.1);
+        assert_eq!((before, screen_scale()), (1.0, 1.1));
+        assert_eq!(font.line_metrics(20.0), font.line_metrics_at(20.0, 1.1));
+        assert_ne!(font.line_metrics(20.0), still);
+        assert_eq!(std::thread::spawn(screen_scale).join().unwrap(), 1.0);
+        assert_eq!((set_zoom(f64::NAN), screen_scale()), (1.1, 1.0), "no zoom");
+        assert_eq!(font.line_metrics(20.0), still);
     }
 
     /// An `EBLC` of strikes (ppem x, ppem y, first glyph, last glyph).

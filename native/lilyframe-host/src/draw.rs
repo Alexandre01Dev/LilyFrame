@@ -822,6 +822,91 @@ impl DrawList {
         }
     }
 
+    /// Adds what `page`, a whole list of its own, draws, `s` times larger and its corner at (`x`, `y`): a page zoomed apart
+    /// from what is around it (a view's, `view_pages`), drawn in its own units from its own corner, as a zoomed window's page
+    /// is. In the clip in force here; drawn through no matrix of this list's, and in none of its rounded clips' masks.
+    pub fn append_zoomed(&mut self, mut page: DrawList, s: f32, (x, y): (f32, f32)) {
+        page.close_masks();
+        self.reach(Some(Rect::default()));
+        let sized = |r: Rect| Rect::new(r.x * s + x, r.y * s + y, r.w * s, r.h * s);
+        let base = |n: usize| n as u32;
+        let (clips, matrices, filters, shapes, items) =
+            (self.clips.len() as i32, base(self.matrices.len()), base(self.filters.len()), base(self.shapes.len()), base(self.items.len()));
+        let around = usize::try_from(self.current).ok().map(|at| (self.clips[at], self.clip_rounds[at]));
+        for (clip, round) in page.clips.iter().zip(&page.clip_rounds) {
+            let round = if round.is_round() { ClipRound { rect: sized(round.rect), radii: round.radii.map(|r| r * s) } } else { *round };
+            let clip = sized(*clip);
+            self.clips.push(around.map_or(clip, |(a, _)| clip.intersect(&a)));
+            self.clip_rounds.push(match around {
+                Some((_, outer)) if !round.is_round() => outer,
+                _ => round,
+            });
+        }
+        // (A point p of the page is at s·p + (x, y) here: a map of its space goes back from there first, and there after.)
+        self.matrices.extend(page.matrices.iter().map(|&[a, b, c, d, e, f]| [a, b, c, d, e * s + x - (a * x + c * y), f * s + y - (b * x + d * y)]));
+        let (k, x, y) = (f64::from(s), f64::from(x), f64::from(y));
+        let (there, back) = ([[k, 0.0, x], [0.0, k, y], [0.0, 0.0, 1.0]], [[1.0 / k, 0.0, -x / k], [0.0, 1.0 / k, -y / k], [0.0, 0.0, 1.0]]);
+        self.tilts.extend(page.tilts.iter().map(|(at, map)| (at + matrices, composed(&composed(&there, map), &back))));
+        let (x, y) = (x as f32, y as f32);
+        self.filters.extend(page.filters.iter().map(|f| f.scaled(s)));
+        self.shapes.extend(page.shapes.iter().map(|shape| Shape {
+            rx: shape.rx.map(|v| v * s),
+            ry: shape.ry.map(|v| v * s),
+            widths: shape.widths.map(|v| v * s),
+            arcs: shape.arcs.map(|v| v * s),
+            cut: match shape.cut {
+                [0.0, 0.0, 0.0, 0.0] => shape.cut,
+                [cx, cy, rx, ry] => [cx * s + x, cy * s + y, rx * s, ry * s],
+            },
+            image_rect: if shape.image_rect.is_empty() { shape.image_rect } else { sized(shape.image_rect) },
+            part: if shape.part.is_empty() { shape.part } else { sized(shape.part) },
+            ..*shape
+        }));
+        self.items.extend(page.items.iter().map(|item| {
+            let mut out = Item {
+                rect: sized(item.rect),
+                clip: if item.clip < 0 { self.current } else { item.clip + clips },
+                matrix: if item.matrix == 0 { 0 } else { item.matrix + matrices },
+                ..*item
+            };
+            match item.kind {
+                ItemKind::Rect | ItemKind::Ring | ItemKind::Image | ItemKind::Glyph => {
+                    (out.radius, out.bottom_radius, out.thickness) = (item.radius * s, item.bottom_radius * s, item.thickness * s);
+                }
+                // (Its thickness: which sides, in which line.)
+                ItemKind::Shape => out.texture = item.texture + shapes,
+                // (Its thickness: its alpha.)
+                ItemKind::LayerBegin if item.texture != 0 => out.texture = item.texture + filters,
+                ItemKind::Backdrop => {
+                    (out.radius, out.bottom_radius, out.texture) = (item.radius * s, item.bottom_radius * s, item.texture + filters);
+                    if item.uv.x >= 1.0 {
+                        out.uv.x = item.uv.x + shapes as f32;
+                    }
+                }
+                ItemKind::LayerBegin | ItemKind::LayerEnd | ItemKind::LayerMask => {}
+            }
+            out
+        }));
+        if self.track_owners {
+            self.owner_marks.extend(page.owner_marks.iter().map(|m| OwnerMark { item: m.item + items, ..*m }));
+        }
+        self.has_layers |= page.has_layers;
+        self.has_backdrops |= page.has_backdrops;
+        self.has_blends |= page.has_blends;
+        (self.dash_budget, self.corner_budget, self.mask_budget) = (page.dash_budget, page.corner_budget, page.mask_budget);
+        (self.small_mask_budget, self.blur_budget, self.stand_ins) = (page.small_mask_budget, page.blur_budget, page.stand_ins);
+    }
+
+    /// An empty list for a page to be added by `append_zoomed`: drawn by the same renderer, out of the same budgets.
+    pub fn for_zoomed(&self) -> DrawList {
+        let mut page = DrawList::new();
+        (page.round_shapes, page.cut_shapes, page.round_clips, page.track_owners) =
+            (self.round_shapes, self.cut_shapes, self.round_clips, self.track_owners);
+        (page.dash_budget, page.corner_budget, page.mask_budget) = (self.dash_budget, self.corner_budget, self.mask_budget);
+        (page.small_mask_budget, page.blur_budget, page.stand_ins) = (self.small_mask_budget, self.blur_budget, self.stand_ins);
+        page
+    }
+
     /// Everything drawn so far scaled by `s` about (`cx`, `cy`): a page pinched, drawn larger or smaller around the
     /// fingers until it is laid out at its new zoom.
     pub fn scale_about(&mut self, cx: f32, cy: f32, s: f32) {
@@ -1216,18 +1301,23 @@ impl DrawList {
         let straight = self.current_matrix < 0;
         // (A matrix that only moves what is drawn leaves it to the renderer's cut: `round_clips`.)
         let unturned = !self.is_turned();
-        let needs = |l: &Rounded| {
+        // (What a clip out of sight holds draws nothing: a row of turned pictures, most of them past the window's edge, spent
+        // the masks of those in it. react.dev's.)
+        let held = self.raw_clips.is_some();
+        let seen = |clips: &[Rect], l: &Rounded| held || usize::try_from(l.clip).ok().and_then(|at| clips.get(at)).is_none_or(|c| !c.is_empty());
+        let needs = |clips: &[Rect], l: &Rounded| {
             !(l.shader && unturned)
+                && seen(clips, l)
                 && bounds.is_none_or(|b| l.squares.iter().any(|s| s.w > 0.0 && s.h > 0.0 && overlaps(s, &b)) && !(straight && l.matrix < 0 && l.holds(&b)))
         };
         while let Some(&Some(id)) = self.open.last() {
-            if self.rounded.iter().find(|l| l.id == id).is_some_and(|l| needs(l)) {
+            if self.rounded.iter().find(|l| l.id == id).is_some_and(|l| needs(&self.clips, l)) {
                 break;
             }
             self.close_top_mask();
         }
         for level in 0..self.rounded.len() {
-            if !self.rounded[level].open && needs(&self.rounded[level]) {
+            if !self.rounded[level].open && needs(&self.clips, &self.rounded[level]) {
                 if trace_masks() {
                     let l = &self.rounded[level];
                     eprintln!(
@@ -1459,7 +1549,7 @@ fn corner_squares(rect: Rect, b: Corners) -> [(Rect, Rect); 4] {
 /// A rectangle on whole device pixels, as Chromium paints backgrounds and borders (the C# `SnapToPixels`): halves go up,
 /// as LayoutUnit rounds (to even would take 816.5 to 816, a pixel short).
 pub fn snap(rect: Rect, scale: f32) -> Rect {
-    let s = scale.max(1.0);
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     let half_up = |v: f32| (v + 0.5).floor();
     let left = half_up(rect.x * s);
     let top = half_up(rect.y * s);
@@ -1695,6 +1785,49 @@ mod tests {
         assert_eq!(fit_corners([f32::NAN, -3.0, f32::INFINITY, 4.0], 10.0, 10.0), [0.0, 0.0, 0.0, 4.0]);
         let k = fit_corners([30.0, 10.0, 0.0, 30.0], 20.0, 100.0);
         assert!((k[0] + k[1] - 20.0).abs() < 1e-4 && (k[0] / k[1] - 3.0).abs() < 1e-4);
+    }
+
+    /// A page's own list put in another (`append_zoomed`): each thing drawn where it would be were its points all taken
+    /// `s` times further from the corner given, its matrices, clips, shapes and filters its own still.
+    #[test]
+    fn a_zoomed_list_is_drawn_in_another_at_its_place() {
+        let mut list = DrawList::new();
+        list.push_clip(Rect::new(10.0, 10.0, 200.0, 100.0));
+        list.rect(Rect::new(0.0, 0.0, 5.0, 5.0), 1, 0.0, None);
+        list.push_matrix([1.0, 0.0, 0.0, 1.0, 3.0, 4.0]);
+        list.pop_matrix();
+        list.filters.push(NodeFilter::default());
+        list.shapes.push(Shape::default());
+        let mut page = list.for_zoomed();
+        page.push_clip(Rect::new(0.0, 0.0, 80.0, 60.0));
+        page.rect(Rect::new(4.0, 6.0, 10.0, 20.0), 2, 3.0, None);
+        let turn = [0.0, 1.0, -1.0, 0.0, 7.0, 9.0];
+        page.push_matrix(turn);
+        page.rect(Rect::new(1.0, 2.0, 3.0, 4.0), 3, 0.0, None);
+        page.pop_matrix();
+        page.push_layer_filtered(0.5, Some(&NodeFilter::new([FilterOp::blur(2.0)])));
+        page.pop_layer();
+        page.pop_clip();
+        let (s, at) = (1.5, (20.0, 30.0));
+        list.append_zoomed(page, s, at);
+        let there = |x: f32, y: f32| (x * s + at.0, y * s + at.1);
+        let item = |rgba: u32| list.items.iter().find(|i| i.rgba == rgba).unwrap();
+        let (plain, turned) = (item(2), item(3));
+        assert_eq!((plain.rect, plain.radius), (Rect::new(26.0, 39.0, 15.0, 30.0), 4.5));
+        assert_eq!(list.clips[plain.clip as usize], Rect::new(20.0, 30.0, 120.0, 80.0), "within the clip around it");
+        let m = list.matrices[turned.matrix as usize - 1];
+        for (x, y) in [(1.0f32, 2.0f32), (4.0, 6.0)] {
+            // (Where the page's own list has the corner, then taken there.)
+            let (own_x, own_y) = (x * turn[0] + y * turn[2] + turn[4], x * turn[1] + y * turn[3] + turn[5]);
+            let (qx, qy) = there(x, y);
+            let drawn = (qx * m[0] + qy * m[2] + m[4], qx * m[1] + qy * m[3] + m[5]);
+            assert_eq!(drawn, there(own_x, own_y));
+        }
+        assert_eq!((turned.rect.x, turned.rect.y), there(1.0, 2.0));
+        let layer = list.items.iter().find(|i| i.kind == ItemKind::LayerBegin).unwrap();
+        assert_eq!((layer.texture, layer.thickness), (2, 0.5));
+        assert_eq!(list.filters[1].ops[0].sigma, 3.0);
+        assert!(list.has_layers);
     }
 
     /// The kinds of a list's items, layers as letters: B begin, M mask, E end, I an isolated begin, d anything drawn.
@@ -2131,6 +2264,25 @@ mod tests {
         assert!(!marks(&list).contains('M'), "{}", marks(&list));
         let fill = list.items.iter().find(|i| i.kind == ItemKind::Rect).unwrap();
         assert_eq!(list.clip_rounds[fill.clip as usize], ClipRound { rect: dot, radii: [8.0; 4] });
+    }
+
+    /// What a clip out of the window holds takes no mask: a row of forty turned pictures, one of them in sight.
+    #[test]
+    fn a_rounded_clip_out_of_sight_takes_no_mask() {
+        let mut list = DrawList::new();
+        list.push_clip(Rect::new(0.0, 0.0, 200.0, 200.0));
+        for i in (0..40).rev() {
+            let at = Rect::new(20.0 + 300.0 * i as f32, 40.0, 100.0, 100.0);
+            list.push_matrix([0.99, 0.05, -0.05, 0.99, 0.0, 0.0]);
+            let rounded = list.push_rounded_clip(at, [20.0; 4], 1.0);
+            list.image(1, at, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
+            list.pop_rounded_clip(rounded);
+            list.pop_matrix();
+        }
+        list.pop_clip();
+        list.close_masks();
+        assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::LayerMask).count(), 1, "the one in sight");
+        assert_eq!(list.mask_budget, MAX_ROUNDED_MASKS - 1);
     }
 
     #[test]

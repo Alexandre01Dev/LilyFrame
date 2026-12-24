@@ -15,6 +15,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const scalpel = require('../tools/scalpel.cjs');
 const ui = require('../tools/scalpel-ui.cjs');
 const unbound = require('../tools/scalpel-unbound.cjs');
+const { noLinks } = require('./helpers.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const MB = 1048576;
@@ -152,7 +153,7 @@ test('FrogLight said as what it runs: native, or unbound-electron (FrogLight); o
   assert.equal(ui.view(state).process.label, 'unbound-electron (FrogLight) · JS bridge');
 });
 
-test('an asar archive unpacked: folders, files, the executable ones, links, the unpacked ones from beside it', () => {
+test('an asar archive unpacked: folders, files, the executable ones, links, the unpacked ones from beside it', { skip: noLinks }, () => {
   const dir = tmp('asar');
   try {
     const file = path.join(dir, 'app.asar');
@@ -290,10 +291,27 @@ test("x on VS Code: offered like any Electron app, the confirmation says how it 
   assert.equal(asked.find((e) => e.kind === 'unbound').vscode, undefined);
 });
 
-test("a run's home: under /tmp on macOS and Linux, short enough for a socket an app makes in its caches; <scratch>/home links to it", () => {
+test("a run's home folder is what a process there reads its own from, on each system", () => {
   assert.equal(unbound.homeBase('win32'), null);
   assert.equal(unbound.homeBase('darwin'), '/tmp');
   assert.equal(unbound.homeBase('linux'), '/tmp');
+  assert.deepEqual(unbound.homeEnv('/tmp/h', 'darwin'), { HOME: '/tmp/h' });
+  // (HOME alone: the app was in the user's own folders.)
+  assert.deepEqual(unbound.homeEnv('D:\\t\\home', 'win32'), {
+    HOME: 'D:\\t\\home', USERPROFILE: 'D:\\t\\home', HOMEDRIVE: 'D:', HOMEPATH: '\\t\\home', APPDATA: 'D:\\t\\home\\AppData\\Roaming', LOCALAPPDATA: 'D:\\t\\home\\AppData\\Local',
+  });
+  const dir = tmp('unbound-home');
+  try {
+    assert.deepEqual(unbound.makeHome(dir, null), { home: path.join(dir, 'home'), own: false });
+    const seen = JSON.parse(execFileSync(process.execPath, ['-p', "JSON.stringify([os.homedir(), process.env.APPDATA || ''])"], { encoding: 'utf8', env: { ...process.env, APPDATA: '', ...unbound.homeEnv(path.join(dir, 'home')) } }));
+    assert.equal(seen[0], path.join(dir, 'home'));
+    assert.ok(process.platform !== 'win32' || seen[1].startsWith(dir), seen[1]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a run's home: under /tmp on macOS and Linux, short enough for a socket an app makes in its caches; <scratch>/home links to it", { skip: process.platform === 'win32' && 'a run on Windows has its home in its own folder' }, () => {
   const dir = tmp('unbound-home');
   let made = null;
   try {

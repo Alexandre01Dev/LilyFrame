@@ -167,3 +167,53 @@ fn a_components_keyframes_restyle_its_instances_alone() {
     let differences = lilyframe_compiler::record::describe_differences(&section(&live), &section(&fresh), 8);
     assert!(differences.is_empty(), "{differences:?}");
 }
+
+/// What may follow `::slotted()` and `::part()`; another selector takes its whole rule with it.
+#[test]
+fn few_selectors_follow_slotted_and_part() {
+    for (selector, read) in [
+        ("::slotted(b)::before", true),
+        ("::slotted(b)::before::marker", true),
+        ("::slotted(b)::marker", true),
+        ("::slotted(b)::backdrop", true),
+        ("::slotted(b)::first-letter", false),
+        ("::slotted(b)::first-line", false),
+        ("::slotted(b)::selection", false),
+        ("::slotted(b)::-webkit-scrollbar", false),
+        ("::slotted(b)::before:hover", false),
+        ("::slotted(b):hover", false),
+        ("::slotted(b):first-child", false),
+        ("::slotted(b):is(b)", false),
+        ("::slotted(b):not(i)::before", false),
+    ] {
+        let p = compiled(flat(&format!(
+            "<!doctype html><x-a data-host=5 style='display:block'><style data-tree=5>{selector}, ::slotted(b) {{ width: 25px }}</style>
+               <slot data-tree=5><b id=child></b></slot></x-a>"
+        )));
+        assert_eq!(size(&p, "child").0 == 25.0, read, "{selector}");
+    }
+    for (selector, read) in [
+        ("::part(a):hover", true),
+        ("::part(a):lang(en)", true),
+        ("::part(a):is(b)", true),
+        ("::part(a)::before", true),
+        ("::part(a)::first-letter", true),
+        ("::part(a):not(:hover)", true),
+        ("::part(a)::first-line", false),
+        ("::part(a):first-child", false),
+        ("::part(a):nth-of-type(2)", false),
+        ("::part(a):empty", false),
+        ("::part(a):has(b)", false),
+        ("::part(a):root", false),
+        ("::part(a):not(:first-child)", false),
+        ("::part(a):not(b)", false),
+        ("::part(a).b", false),
+        ("::part(a) b", false),
+    ] {
+        let p = compiled(flat(&format!(
+            "<!doctype html><style>x-a{selector}, x-a::part(a) {{ width: 25px }}</style>
+             <x-a data-host=5 style='display:block'><b id=child part=a data-tree=5></b></x-a>"
+        )));
+        assert_eq!(size(&p, "child").0 == 25.0, read, "{selector}");
+    }
+}

@@ -14,6 +14,15 @@ pub(super) fn unboxed_contents(tag: &str) -> bool {
     )
 }
 
+/// The text flags a block container's lines are laid out by, all inherited: `text-fit`, `text-orientation` and
+/// `text-wrap-style`.
+const LINES_OF_BLOCKS: u32 = 0b11 << 19 | 0b11 << 16 | 0b11_1111 << 9;
+
+/// Those of an anonymous block, from the box it is in.
+pub(super) fn anonymous_text_flags(around: &UiStyle) -> UiTextFlags {
+    UiTextFlags(around.text_flags.0 & LINES_OF_BLOCKS)
+}
+
 /// What is left of a line break's style: Blink makes a `<br>` a text (`HTMLBRElement::CreateLayoutObject`), which has no
 /// position, no float, no edges and no alignment of its own.
 pub(super) fn break_style(s: &mut UiStyle) {
@@ -333,6 +342,19 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             }
         }
     };
+    // The lines the boxes around it draw on their text stop at a box out of the flow, one that floats, and one that is an
+    // atom of its line (CSS Text Decoration 3 §2; Edge 159, an item of a flex container that floats included). At a
+    // ruby's annotation too.
+    if floats
+        || tag == "rt"
+        || c.position == "absolute"
+        || c.position == "fixed"
+        || matches!(s.display, UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineGrid | UiDisplay::InlineTable)
+    {
+        (c.underline_inherited, c.overline_inherited, c.line_through_inherited) = (false, false, false);
+        c.decoration_inherited_rgba = 0;
+        c.decoration_inherited_style = None;
+    }
     let left_to_right_over = match c.unicode_bidi {
         UiTextFlags::UnicodeBidiBidiOverride | UiTextFlags::UnicodeBidiIsolateOverride => c.direction == "ltr",
         UiTextFlags::None => parent.left_to_right_over && matches!(display, "inline" | "contents"),
@@ -400,9 +422,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             s.inset = UiEdgeLengths::Auto;
         }
     }
-    // Border widths snapped as Edge 158 snaps them at a device pixel ratio of 1: over 0 and under 1 px is 1, more is
-    // floored.
-    let snap = |w: f64| if w <= 0.0 { 0.0 } else if w < 1.0 { 1.0 } else { (w + 1e-9).floor() };
+    let snap = super::build::line_width;
     s.border = UiEdges::new(
         snap(if c.styled_left { c.border_left } else { 0.0 }),
         snap(if c.styled_top { c.border_top } else { 0.0 }),
@@ -507,8 +527,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
         s.align_self.0 |= UiAlign::Unsafe.0;
     }
     s.align_content.0 |= safe(SAFE_CONTENT);
-    // (Written, it lets a block's content out above its start, where the default keeps it: `LF_UI_ALIGN_UNSAFE`. In a flex
-    // or a grid container it is the default.)
+    // Written on a block container, whose content is safe otherwise.
     let lines = matches!(s.display, UiDisplay::Flex | UiDisplay::InlineFlex | UiDisplay::Grid | UiDisplay::InlineGrid);
     if c.safe & crate::computed::UNSAFE_CONTENT != 0 && !lines {
         s.align_content.0 |= UiAlign::Unsafe.0;
@@ -545,12 +564,14 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // text-indent (document ABI 38), inherited: the core indents the first line of a block container's content by it.
     // It goes with the strut fields; a box sent without a font sends none (the host's document).
     s.text_indent = super::build::text_indent_of(c).unwrap_or(UiLength::Auto);
+    // white-space, with the strut fields too: whether a line breaks between the boxes it holds (two pictures side by side).
+    s.white_space = super::build::ui_white_space(&c.white_space);
     // unicode-bidi (document ABI 41): what an inline box opens for the bidi algorithm, in text_flags bits 4 to 6 with
     // its strut fields. Of the other boxes, an override is around their lines, and with `plaintext` each paragraph has its
     // own direction, which moves its lines unless `text-align` names a side (`inline_box_only` clears it where the box
     // stops being an inline one).
-    // text-wrap-style (bits 19 and 20) and text-orientation (bits 16 and 17), inherited: how a block container's lines
-    // are chosen, and the baseline of vertical ones, with its strut fields.
+    // text-wrap-style (bits 19 and 20), text-orientation (bits 16 and 17) and text-fit (bits 9 to 14), inherited: how a
+    // block container's lines are chosen, the baseline of vertical ones, how they are scaled, with its strut fields.
     s.text_flags = if s.display == UiDisplay::Inline {
         c.unicode_bidi
     } else {
@@ -561,7 +582,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             bidi @ (UiTextFlags::UnicodeBidiPlaintext | UiTextFlags::UnicodeBidiBidiOverride | UiTextFlags::UnicodeBidiIsolateOverride) => bidi,
             _ => UiTextFlags::None,
         };
-        UiTextFlags(super::build::text_wrap_of(c).0 & (0b11 << 19 | 0b11 << 16) | bidi.0)
+        UiTextFlags(super::build::text_wrap_of(c).0 & LINES_OF_BLOCKS | bidi.0)
     };
     // column-gap: normal is 1em in a multi-column container, a block container with a count or a width (document ABI 44:
     // the core takes the style's column gap; Blink: ComputedStyle::ColumnGap's normal, the font size).
@@ -748,8 +769,8 @@ impl super::Compilation {
         let own = self.cascade.cascade_shared(&self.dom, element, inline).0;
         let important: Vec<_> = own.iter().map(|d| d.declaration.clone()).filter(|d| d.important && accepted(&d.property)).collect();
         let mut out = Vec::new();
-        for (name, _) in &anchor.declared {
-            let rule = name.as_ref().and_then(|name| self.cascade.position_tries.iter().find(|(key, _)| key == name)).map(|(_, d)| d.clone());
+        for (name, _) in anchor.declared.iter().take(MOST_TRIES) {
+            let rule = name.as_ref().and_then(|name| self.cascade.position_tries.get(name)).cloned();
             out.push(rule.map(|declarations| {
                 let mut tried = c.clone();
                 let (mut sink, mut not_drawn) = Default::default();
@@ -770,12 +791,16 @@ impl super::Compilation {
     }
 }
 
+/// The options of `position-try-fallbacks` read, no more than the core tries in a layout (`MAX_ANCHOR_FALLBACKS`): each
+/// @position-try rule of a longer list would be computed for every element that has it.
+const MOST_TRIES: usize = 16;
+
 /// An element's fallbacks as its record holds them: its flips, and each @position-try rule as what it changes of `style`,
 /// the element's own (`Compilation::position_tries`).
 pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, around: crate::anchor::Flow, style: &UiStyle, tried: Vec<Option<(Computed, UiStyle)>>) {
     use crate::anchor::{AnchorTry, TRY};
     let mut tried = tried.into_iter();
-    for (name, flips) in std::mem::take(&mut spec.declared) {
+    for (name, flips) in std::mem::take(&mut spec.declared).into_iter().take(MOST_TRIES) {
         let found = tried.next().flatten();
         if name.is_none() {
             spec.fallbacks.push(flips);
@@ -882,7 +907,8 @@ fn containable(s: &UiStyle) -> bool {
 /// box but the root element's; a perspective, `transform-style: preserve-3d`, or `will-change` naming a transformation,
 /// where a transformation applies; layout and paint containment, and content-visibility, where they apply;
 /// `will-change: position`, of the absolute ones alone, as `offset-path` before it moves the box. And, for layout
-/// containment, no baseline.
+/// containment, no baseline; for paint containment, content-visibility and `will-change` naming a transformation (but
+/// `translate`), that it is painted from a whole device pixel (`LF_UI_CONTAIN_SETTLES`).
 pub(super) fn held_by(c: &Computed, s: &UiStyle, root: bool) -> UiContain {
     use crate::computed::context::*;
     if matches!(s.display, UiDisplay::None | UiDisplay::Contents) {
@@ -898,6 +924,12 @@ pub(super) fn held_by(c: &Computed, s: &UiStyle, root: bool) -> UiContain {
         && !matches!(s.display, UiDisplay::Inline | UiDisplay::TableColumn | UiDisplay::TableColumnGroup)
     {
         held |= both;
+        if reasons & WILL_CHANGE_SETTLES != 0 {
+            held |= UiContain::Settles;
+        }
+    }
+    if (c.paint_contained || reasons & CONTENT_VISIBILITY != 0) && containable(s) {
+        held |= UiContain::Settles;
     }
     if reasons & (CONTAIN_LAYOUT | CONTENT_VISIBILITY | WILL_CHANGE_CONTAIN) != 0 && containable(s) {
         held |= both;

@@ -64,6 +64,26 @@ fn a_weight_range_gives_a_face_for_each_weight_asked() {
     assert!(files[0] != files[1] && files[1] != files[2], "{files:?}");
     let widths: Vec<f64> = faces.iter().map(|f| text_width(f, 20.0, "Hamburgefonts").unwrap()).collect();
     assert!(widths[0] < widths[1] && widths[1] < widths[2], "{widths:?}");
+    // A block whose text is all in inline boxes has its lines' own font, a made one too: the text's. At 660, between two
+    // hundreds, or slanted, it had none, and its lines were as high as their inline boxes alone (GitLab's quote).
+    std::fs::write(
+        folder.join("struts.html"),
+        "<!DOCTYPE html><html><head><style>\n\
+         @font-face { font-family: 'Var'; font-weight: 100 900; src: url(var.woff2) format('woff2') }\n\
+         p { font-family: 'Var', serif; font-size: 20px }\n\
+         </style></head><body><p id=made style=\"font-weight: 600\"><b>Ham</b></p><p id=between style=\"font-weight: 660\"><b>Ham</b></p>\
+         <p id=light style=\"font-weight: 450; font-optical-sizing: none\"><b>Ham</b></p><p id=slanted style=\"font-style: italic\"><b>Ham</b></p>\
+         <p id=adjusted style=\"font-size-adjust: 0.7\"><b>Ham</b></p><style>b { font-weight: inherit }</style></body></html>",
+    )
+    .unwrap();
+    let page = compile_site(&folder.to_string_lossy(), "struts.html", desktop_options(800.0, 600.0)).unwrap();
+    let nodes = &page.tree.nodes;
+    let of_text = nodes.iter().filter(|n| n.text.is_some()).map(|n| n.text_style.face.clone().expect("the text's face"));
+    let of_block = ["made", "between", "light", "slanted", "adjusted"].map(|id| nodes.iter().find(|n| n.name.as_deref() == Some(id)).and_then(|n| n.strut.as_ref()?.face.clone()).unwrap_or_default());
+    let of_text = of_text.collect::<Vec<_>>();
+    assert_eq!(of_text.len(), 5, "{of_text:?}");
+    assert_eq!(of_text.iter().collect::<std::collections::HashSet<_>>().len(), 5, "{of_text:?}");
+    assert_eq!(of_text, of_block);
     // A rule that declares no weight has all its file's (`auto`: nodejs.org's Open Sans); beside one that does, it is
     // its family's normal face.
     let faces_with = |rules: &str| {

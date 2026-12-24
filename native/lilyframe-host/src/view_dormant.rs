@@ -323,7 +323,7 @@ impl View {
 
     /// The core's document made afresh (`Document::start_afresh`) once most of the page is dormant: what it kept for
     /// the nodes put aside given back, the focus put back after its next layout (`refocus`).
-    fn doc_afresh(&mut self) {
+    pub(crate) fn doc_afresh(&mut self) {
         let started = std::time::Instant::now();
         let (focused, visible) = self.doc.focused();
         if let Err(e) = self.doc.start_afresh() {

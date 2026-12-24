@@ -281,7 +281,7 @@ Every build of the library, whatever its engine (QuickJS, `bellard`, `v8`), carr
 `lfjs_source_stamp()` returns it, and the library's bytes hold it after `lilyframe-jsbridge-source-stamp:`, ended by a
 NUL, for a tool that does not load the library. It is one of three forms:
 
-- the 40 hex digits of the last commit that touched `native/lilyframe-jsbridge`;
+- the 40 hex digits of the last commit that touched `native/lilyframe-jsbridge`, or its HTML parser's `native/lilyframe-html`;
 - the same followed by `-dirty`, when that folder had changes not committed (`target/` is ignored, so a build never
   makes it dirty);
 - `unknown`, without git (a tarball, a package's build), outside a repository that tracks the folder, or when git
