@@ -617,6 +617,10 @@ pub struct Compilation {
     /// The elements built without a picture of theirs, asked and to come, with its address (their ::before's and ::after's,
     /// a background, a mask: each its own): built again once it has come (`CompiledPage::pictures_come`).
     pub(crate) coming: HashMap<ElementId, Vec<String>>,
+    /// The boxes that wait for a font in their strut, by its addresses, and whether it is the face their text would have
+    /// (`leaf_face`; else `box_face`): one that waits for nothing else is as it was once it comes, but for that
+    /// (`struts_again`).
+    pub(crate) coming_struts: HashMap<ElementId, (Vec<String>, bool)>,
     /// The addresses of the style sheets scripts added that are to come (`CompiledPage::sheet_come`).
     pub(crate) coming_sheets: Vec<String>,
     /// The counters last noted, and as they were (`pseudo::CountersNoted::after` compares with them).
@@ -739,6 +743,8 @@ pub struct Compilation {
     /// installed families as they were counted (both only grow: once either has, the memo starts again); with each, the
     /// place of its @font-face rule in the cascade's when that has settings of its own (`face_settings`).
     pub(crate) face_memo: FaceMemo,
+    /// What was asked for beside a family's first file (`ask_parts`), until a font comes.
+    pub(crate) parts_asked: RefCell<Vec<PartsAsked>>,
     /// Whether a text's list began with a family without the space, passed over for its first font (`family_of`).
     pub(crate) spaceless: std::cell::Cell<bool>,
     /// Whether a text's face came of an @font-face rule with settings of its own (`face_settings`).
@@ -755,6 +761,18 @@ pub(crate) type FoundFace = (String, Option<usize>);
 
 /// `Compilation::face_memo`.
 pub(crate) type FaceMemo = RefCell<((usize, usize), HashMap<String, Vec<(Option<String>, i32, (bool, bool, bool), FoundFace)>>)>;
+
+/// The characters whose files were asked for beside their family's first (`Compilation::ask_parts`), for the texts of one
+/// family list, weight and slant.
+pub(crate) struct PartsAsked {
+    of: (crate::atom::Atom, i32, bool),
+    /// The page's faces they may be set in, each with its rules' files; none when no rule is for some characters only.
+    faces: Vec<(String, Option<std::sync::Arc<Vec<crate::site::FaceSegment>>>)>,
+    /// The faces whose file is to come.
+    to_come: HashSet<String>,
+    ascii: u128,
+    others: HashSet<char>,
+}
 
 /// How many cascades a compilation keeps beside its own (`Compilation::set_aside`).
 pub(crate) const KEPT_CASCADES: usize = 4;
@@ -868,6 +886,7 @@ impl Compilation {
             beside: HashMap::new(),
             beside_of: Default::default(),
             coming: HashMap::new(),
+            coming_struts: HashMap::new(),
             coming_sheets: Vec::new(),
             last_note: Rc::new(pseudo::CountersNoted::empty()),
             last_counters: Vec::new(),
@@ -920,6 +939,7 @@ impl Compilation {
             around: Vec::new(),
             around_mark: 0,
             face_memo: Default::default(),
+            parts_asked: Default::default(),
             spaceless: Default::default(),
             rules_set: Default::default(),
             own_characters: Default::default(),

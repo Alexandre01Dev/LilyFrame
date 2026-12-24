@@ -696,6 +696,14 @@ pub(crate) fn take_coming() -> Vec<String> {
     COMING.with(|c| c.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
 }
 
+/// What `ask` gives, and the addresses it alone noted, told apart from those noted before.
+pub(crate) fn coming_in<T>(ask: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let before = take_coming();
+    let out = ask();
+    let asked = COMING.with(|c| c.borrow_mut().as_mut().map(|list| std::mem::replace(list, before)).unwrap_or_default());
+    (out, asked)
+}
+
 /// Whether the last picture this thread asked for (`image_address`) is to come: none for now, not a broken one.
 pub fn picture_coming() -> bool {
     LAST_COMING.with(std::cell::Cell::get)
@@ -761,6 +769,27 @@ pub(crate) fn with_lateness<T>(ask: impl FnOnce() -> T) -> (T, bool, bool) {
     (out, late, hides)
 }
 
+thread_local! {
+    /// Whether a font that is not there is not asked for either (`without_asking`).
+    static UNASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The fonts' addresses asked for since the page was opened (`font_there`).
+static FONTS_ASKED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Runs `look`; if `unasked`, a font it needs that nothing asked for yet is not asked for: it is one to come, taken if
+/// something else brings it.
+pub(crate) fn without_asking<T>(unasked: bool, look: impl FnOnce() -> T) -> T {
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            UNASKED.set(self.0);
+        }
+    }
+    let _before = Before(UNASKED.replace(unasked || UNASKED.get()));
+    look()
+}
+
 /// Whether a font asked since `with_lateness` began is to come: what comes after it in a list is not to be taken for it.
 pub(crate) fn font_is_late() -> bool {
     LATENESS.get().0
@@ -769,6 +798,7 @@ pub(crate) fn font_is_late() -> bool {
 /// A page is opened: its fonts are waited for a little (`FONT_PATIENCE`).
 pub(crate) fn wait_for_fonts_a_little() {
     FONT_PATIENCE.store(PATIENCE, std::sync::atomic::Ordering::Relaxed);
+    *FONTS_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Whether a font's source is there (or is not waited for by this thread's build); None for one that is not, the next of
@@ -784,6 +814,18 @@ pub(crate) fn font_there(root: &str, directory: &str, address: &str, hides: bool
     }
     let (Some(pictures), Some(Resolved::Address(address))) = (SCHEME_PICTURES.get(), resolve_to(root, directory, address)) else { return Some(true) };
     let address = address.trim();
+    {
+        let mut asked = FONTS_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        let asked = asked.get_or_insert_default();
+        if !asked.contains(address) {
+            if UNASKED.get() {
+                note_coming(address);
+                LATENESS.set((true, LATENESS.get().1));
+                return Some(false);
+            }
+            asked.insert(address.to_string());
+        }
+    }
     loop {
         match pictures(address) {
             PictureAnswer::Known(file) => return file.map(|_| true),

@@ -158,12 +158,7 @@ impl Compilation {
     fn note_coming(&mut self, element: ElementId) {
         let addresses = crate::site::take_coming();
         if !addresses.is_empty() {
-            let of = self.coming.entry(element).or_default();
-            for address in addresses {
-                if !of.contains(&address) {
-                    of.push(address);
-                }
-            }
+            wait_for(&mut self.coming, element, addresses);
         }
     }
 
@@ -388,6 +383,7 @@ impl Compilation {
             return Err(Opened::Done(kept));
         }
         self.coming.remove(&element);
+        self.coming_struts.remove(&element);
         if hidden {
             self.hidden_elements.insert(element);
         } else {
@@ -652,21 +648,22 @@ impl Compilation {
                 && field.is_none() && fallback.is_none() && !list_item
                 && !e.children.iter().any(|&child| self.dom[child].is_text())
             {
-                // A container with no text of its own needs vertical metrics only.
-                // Optical instancing preserves those, but builds every glyph in the
-                // font. Descendant text still selects its own exact optical size.
-                let face = self.options.font_faces.as_ref().and_then(|faces| {
-                    let face = self.weighted_face_of(&c);
-                    let face = self.size_adjusted(&face, &c, &face).unwrap_or(face);
-                    // (A face made of one there is, a weight between two hundreds or a slant: known by the one it is
-                    // made of, as `leaf_face`'s. Without a font its lines had only their inline boxes' metrics: GitLab's
-                    // quote, at 660, had each line 1 px too high.)
-                    let there = |faces: &HashSet<String>| faces.contains(&face) || faces.contains(&crate::var_instance::base_face(&face));
-                    (!self.options.best_effort || there(faces)).then_some(face)
-                });
+                let (face, late) = crate::site::coming_in(|| self.box_face(&c));
+                if !late.is_empty() {
+                    self.coming_struts.insert(element, (late, false));
+                }
                 Some(TextStyle { emphasis: self.emphasis_of(&c), ..Self::strut_with_face(&c, face) }.into())
             } else {
-                Some(self.strut_of(&c).into())
+                let (strut, late) = crate::site::coming_in(|| self.strut_of(&c));
+                if !late.is_empty() {
+                    // (An inline box's is read for its ruby's lines too.)
+                    if matches!(style.display, UiDisplay::Block | UiDisplay::Flex | UiDisplay::Grid) && strut.emphasis.is_none() {
+                        self.coming_struts.insert(element, (late, true));
+                    } else {
+                        wait_for(&mut self.coming, element, late);
+                    }
+                }
+                Some(strut.into())
             };
             // (A line break takes the line of the box it is in; in quirks mode its own, where the line holds no text.)
             if breaks && self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom)) {
@@ -1695,7 +1692,11 @@ impl Compilation {
         let text = unbroken.as_deref().unwrap_or(text);
         let size = c.font_size;
         let line_height = line_height_ratio(c);
-        let (face, _, unseen) = crate::site::with_lateness(|| self.leaf_face(c));
+        let (face, late, unseen) = crate::site::with_lateness(|| self.leaf_face(c));
+        if late {
+            // (Not what this element waits for: it is built again when the first comes.)
+            crate::site::coming_in(|| self.ask_parts(text, c));
+        }
         let own_face = self.face_of(c);
         let tracking = crate::var_instance::tracking(&own_face, size);
         let said = self.said;
@@ -1932,6 +1933,20 @@ impl Compilation {
             _ if tag == "meter" => Control::Meter,
             _ => Control::None,
         }
+    }
+
+    /// The face of the strut of a container with no text of its own, which needs vertical metrics only.
+    pub(super) fn box_face(&self, c: &Computed) -> Option<String> {
+        // Optical instancing preserves those, but builds every glyph in the
+        // font. Descendant text still selects its own exact optical size.
+        let faces = self.options.font_faces.as_ref()?;
+        let face = self.weighted_face_of(c);
+        let face = self.size_adjusted(&face, c, &face).unwrap_or(face);
+        // (A face made of one there is, a weight between two hundreds or a slant: known by the one it is
+        // made of, as `leaf_face`'s. Without a font its lines had only their inline boxes' metrics: GitLab's
+        // quote, at 660, had each line 1 px too high.)
+        let there = faces.contains(&face) || faces.contains(&crate::var_instance::base_face(&face));
+        (!self.options.best_effort || there).then_some(face)
     }
 
     /// The face of a leaf or a strut: None without the host's faces, or one it does not have in best effort.
@@ -2448,6 +2463,16 @@ pub(crate) fn is_turned(s: &UiStyle) -> bool {
 /// A box's size across its lines.
 pub(crate) fn block_size(s: &mut UiStyle) -> &mut UiLength {
     if is_turned(s) { &mut s.width } else { &mut s.height }
+}
+
+/// `element` is to be built again once one of these has come (`Compilation::coming`).
+fn wait_for(coming: &mut std::collections::HashMap<ElementId, Vec<String>>, element: ElementId, addresses: Vec<String>) {
+    let of = coming.entry(element).or_default();
+    for address in addresses {
+        if !of.contains(&address) {
+            of.push(address);
+        }
+    }
 }
 
 /// A box's size along its lines.
