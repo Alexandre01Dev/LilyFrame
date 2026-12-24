@@ -723,13 +723,17 @@
       const list = listItems(this, index);
       return index < list.length ? wrapItem(list[index]) : null;
     }
+    // (As Array.prototype's: up to the length there was, over the list as each call leaves it.)
     forEach(callback, thisArg) {
-      const list = listItems(this);
-      for (let i = 0; i < list.length; i++) callback.call(thisArg, wrapItem(list[i]), i, this);
+      const n = listItems(this).length;
+      for (let i = 0; i < n; i++) {
+        const list = listItems(this, i);
+        if (i < list.length) callback.call(thisArg, wrapItem(list[i]), i, this);
+      }
     }
-    *entries() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield [i, wrapItem(list[i])]; }
-    *keys() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield i; }
-    *values() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield wrapItem(list[i]); }
+    *entries() { let i = 0; for (const x of walked(this)) yield [i++, x]; }
+    *keys() { let i = 0; for (const _ of walked(this)) yield i++; }
+    values() { return walked(this); }
     [Symbol.iterator]() { return this.values(); }
   }
   class HTMLCollection {
@@ -741,7 +745,15 @@
       return index < list.length ? wrapItem(list[index]) : null;
     }
     namedItem(name) { return namedItem(listItems(this), String(name)); }
-    *[Symbol.iterator]() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield wrapItem(list[i]); }
+    [Symbol.iterator]() { return walked(this); }
+  }
+  /** A collection gone through by index, as the list is at each step: a live one changes under a loop over it. */
+  function* walked(collection) {
+    for (let i = 0; ; i++) {
+      const list = listItems(collection, i);
+      if (i >= list.length) return;
+      yield wrapItem(list[i]);
+    }
   }
   /** A collection's items: all of them, or at least those up to the index `last`. */
   function listItems(collection, last) {

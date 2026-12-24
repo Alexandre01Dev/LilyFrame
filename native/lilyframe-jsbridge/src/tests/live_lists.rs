@@ -214,6 +214,36 @@ fn a_live_list_read_on_after_changes_is_what_one_made_anew_holds() {
     assert!(read.is_some_and(|read| read.parse::<u32>().unwrap() > 20_000), "few items were read on");
 }
 
+/// A loop over a live list sees what its own steps change, as an array's iterator does (DOM's collections and Web IDL's
+/// iterables have Array.prototype's): taking out each item leaves every other one, and an item added is come to (Chromium
+/// 152, run: `for (const c of a.childNodes) c.remove()` on four children leaves two). forEach stops at the length there was.
+/// A static list stays as it is.
+#[test]
+fn a_loop_over_a_live_list_follows_it() {
+    let w = loaded();
+    let out = w.eval(
+        r#"(() => {
+        const make = () => { const u = document.createElement('ul'); u.innerHTML = '<li>0<li>1<li>2<li>3<li>4'; return u; };
+        const left = (u) => [...u.children].map((x) => x.textContent).join('');
+        const r = [];
+        const loops = {
+          childNodes: (u) => { for (const x of u.childNodes) x.remove(); },
+          children: (u) => { for (const x of u.children) x.remove(); },
+          entries: (u) => { for (const [, x] of u.childNodes.entries()) x.remove(); },
+          keys: (u) => { for (const k of u.childNodes.keys()) u.childNodes[k].remove(); },
+          forEach: (u) => u.childNodes.forEach((x) => x.remove()),
+          copy: (u) => { for (const x of [...u.children]) x.remove(); },
+          selected: (u) => { for (const x of u.querySelectorAll('li')) x.remove(); },
+          added: (u) => { let n = 0; for (const x of u.children) if (n++ < 2) u.append(x.cloneNode(true)); u.append('n' + n); },
+          addedInForEach: (u) => { let n = 0; u.childNodes.forEach((x) => { n++; u.append(x.cloneNode(true)); }); u.append('n' + n); },
+        };
+        for (const name in loops) { const u = make(); loops[name](u); r.push(name + ' ' + left(u) + (u.lastChild?.nodeType === 3 ? u.lastChild.data : '')); }
+        return r.join('|');
+    })()"#,
+    );
+    assert_eq!(out, "childNodes 13|children 13|entries 13|keys 13|forEach 13|copy |selected |added 0123401n7|addedInForEach 0123401234n5");
+}
+
 /// Loops many pages make over what a live list holds, and the last row a table is given or loses: the trees are walked
 /// about once for all their steps, never once for each. (A thousand items: 500,000 steps and more when it was.)
 #[test]
