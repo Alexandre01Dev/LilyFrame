@@ -1199,7 +1199,7 @@
   }
   const inlineNames = new Set(); // its inline modules, as the engine names them
   function resolveModule(specifier, base) {
-    const page = currentURL();
+    const page = currentURL(), asker = base;
     if (resolvedFor !== page) {
       resolvedModules.clear();
       moduleNames.clear();
@@ -1219,7 +1219,7 @@
       }
       resolvedModules.set(key, name);
     }
-    if (withCookies.size && withCookies.has(base)) withCookies.add(name);
+    if (withCookies.size && withCookies.has(asker)) withCookies.add(name);
     return name;
   }
   // Most of a module graph, exactly and without a URL parsed: a relative specifier of plain characters (nothing to

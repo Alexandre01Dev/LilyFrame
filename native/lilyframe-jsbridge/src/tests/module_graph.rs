@@ -195,6 +195,64 @@ fn a_pages_own_code_imports_from_its_documents_base() {
     }
 }
 
+/// What a worker's script imports by `import()` is read against that script's address, a module's or a classic one's, by a
+/// relative name or a whole address: it has no document, whose base URL a page's own
+/// code is read against.
+#[test]
+fn a_worker_imports_from_its_scripts_address() {
+    for kind in ["module", "classic"] {
+        let mut w = World::new();
+        for at in ["", "https://net.test"] {
+            w.host.web_scripts.insert(format!("{at}/app/in/x.js"), ("export const at = 'its folder';".into(), false));
+            w.host.web_scripts.insert(format!("{at}/app/x.js"), ("export const at = 'its parent';".into(), false));
+            w.host.web_scripts.insert(
+                format!("{at}/app/in/own%20worker.js"),
+                (
+                    "const say = (p) => p.then((m) => m.at, (e) => e.name);
+                     Promise.all([say(import('./x.js')), say(import('../x.js')), say(import('https://net.test/app/x.js')), say(import('./missing.js')), say(import('bare'))]).then((all) => postMessage(all.join()));"
+                        .into(),
+                    false,
+                ),
+            );
+        }
+        w.call("__lily_load", &PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1));
+        w.call("__lily_run", "");
+        let got = settle(
+            &w,
+            &format!(
+                "globalThis.out = null; const wk = new Worker('in/own worker.js', {{ type: '{kind}' }}); wk.onmessage = (e) => {{ out = e.data; }}; wk.onerror = (e) => {{ out = 'error ' + e.message; }};
+                 for (let i = 0; i < 300 && out === null; i++) await new Promise((r) => setTimeout(r, 10));
+                 wk.terminate(); return String(out);"
+            ),
+        );
+        assert_eq!(got, r#""its folder,its parent,its parent,TypeError,TypeError""#, "{kind}: {:?}", w.host.console);
+    }
+}
+
+/// What an inline module imports is asked for with the user's cookies when its element says
+/// `crossorigin="use-credentials"`, and what that imports in turn; not another inline module's of the same page.
+#[test]
+fn an_inline_modules_imports_go_with_the_cookies_its_element_asks_for() {
+    let mut w = World::new();
+    for (name, text) in [("with", "import './below.js';"), ("below", ""), ("without", "")] {
+        w.host.web_scripts.insert(format!("https://b.test/{name}.js"), (text.into(), false));
+    }
+    w.call("__lily_load", &PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1));
+    w.call("__lily_run", "");
+    settle(
+        &w,
+        "const run = (text, cookies) => new Promise((ok) => {
+           const s = document.createElement('script'); s.type = 'module'; if (cookies) s.crossOrigin = 'use-credentials';
+           globalThis.ran = ok; s.textContent = text + ' ran();'; document.body.append(s);
+         });
+         await run(\"import 'https://b.test/with.js';\", true); await run(\"import 'https://b.test/without.js';\", false); return true;",
+    );
+    let mut asked: Vec<String> = w.host.asked.iter().filter(|(op, arg)| op == "script.load" && arg.contains("b.test")).map(|(_, arg)| arg.replace('\n', " ").replace("https://b.test/", "")).collect();
+    asked.sort();
+    asked.dedup();
+    assert_eq!(asked, ["module without.js", "module+ below.js", "module+ with.js"], "{:?} {:?}", w.host.console, w.host.asked);
+}
+
 /// A page's module graph is asked of its host a module's imports at a time, as soon as that module is compiled and before
 /// any of them is loaded, a level of the graph before the next: they come together (`script.ahead`).
 #[test]
