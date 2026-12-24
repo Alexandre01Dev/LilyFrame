@@ -1024,8 +1024,10 @@ fn write_animation_custom(b: &mut Writer, animations: &[crate::motion::Animation
             for (offset, easing, value) in &d.keys {
                 b.f64(*offset);
                 easing_of(b, easing);
-                b.u8(value.is_some() as u8);
-                if let Some(value) = value {
+                // (2: a neutral keyframe, the element's own value with it, which a reader that does not move the property
+                // reads as the keyframe's.)
+                b.u8(if value.is_some() { 1 } else if d.own.is_some() { 2 } else { 0 });
+                if let Some(value) = value.as_ref().or(d.own.as_ref()) {
                     b.str(Some(value));
                 }
             }

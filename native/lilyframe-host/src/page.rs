@@ -651,13 +651,20 @@ fn animation_custom(r: &mut Reader) -> Option<Vec<Vec<lilyframe_compiler::motion
         let mut discrete = Vec::new();
         for _ in 0..count(r, 1024)? {
             let property = r.str()?;
-            let mut keys = Vec::new();
+            let (mut keys, mut own) = (Vec::new(), None);
             for _ in 0..count(r, 1024)? {
                 let (offset, easing) = (r.f64()?, easing(r)?);
-                let value = if r.u8()? != 0 { Some(r.str()?) } else { None };
+                let value = match r.u8()? {
+                    0 => None,
+                    2 => {
+                        own = Some(r.str()?);
+                        None
+                    }
+                    _ => Some(r.str()?),
+                };
                 keys.push((offset, easing, value));
             }
-            discrete.push(lilyframe_compiler::motion::Discrete { property, keys });
+            discrete.push(lilyframe_compiler::motion::Discrete { property, keys, own });
         }
         all.push(discrete);
     }

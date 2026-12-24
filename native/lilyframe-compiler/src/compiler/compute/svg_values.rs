@@ -204,20 +204,21 @@ pub fn between(property: &str, from: &str, to: &str, p: f64) -> Option<String> {
 
 /// Two paths' data between (SVG 2 §9.3.2: of the same commands, each number moves; an arc's flags take the nearer
 /// end's); None for others.
-fn path_between(from: &str, to: &str, p: f64) -> Option<String> {
+pub(crate) fn path_between(from: &str, to: &str, p: f64) -> Option<String> {
     let (a, b) = (commands(from)?, commands(to)?);
     if a.len() != b.len() || a.iter().zip(&b).any(|(a, b)| a.0 != b.0 || a.1.len() != b.1.len()) {
         return None;
     }
     let mut out = String::with_capacity(from.len().max(to.len()));
     for ((letter, x), (_, y)) in a.iter().zip(&b) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
         out.push(*letter);
         for (i, (x, y)) in x.iter().zip(y).enumerate() {
             let flag = letter.eq_ignore_ascii_case(&'a') && matches!(i % 7, 3 | 4);
             let v = if flag { if p < 0.5 { *x } else { *y } } else { x + (y - x) * p };
-            if i > 0 {
-                out.push(' ');
-            }
+            out.push(' ');
             out.push_str(&crate::values::format((v * 1e4).round() / 1e4));
         }
     }

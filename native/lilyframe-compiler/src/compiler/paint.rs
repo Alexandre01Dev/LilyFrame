@@ -1570,7 +1570,13 @@ impl Compilation {
         if token == "0" {
             return Some((0.0, 0.0));
         }
-        px(&p).filter(|&r| r >= 0.0).map(|r| (r.min(MAX_COORDINATE), 0.0))
+        if let Some(r) = px(&p) {
+            return (r >= 0.0).then_some((r.min(MAX_COORDINATE), 0.0));
+        }
+        // A sum of both (`calc(10px + 5%)`), one below zero in its box a square corner (`Node::radii_xy`).
+        let l = super::transform::compiled_length(&p).filter(|_| p.contains('('))?;
+        let within = |v: f64| v.clamp(-MAX_COORDINATE, MAX_COORDINATE);
+        Some((within(l.points), within(l.fraction * 100.0)))
     }
 
     /// The colour part of a border shorthand (left out: currentcolor).

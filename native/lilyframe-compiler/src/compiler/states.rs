@@ -379,17 +379,25 @@ impl Compilation {
     /// many nodes changed.
     fn animate_declarations(&mut self, node: NodeId, declarations: &[(String, String)], patched: &mut HashSet<NodeId>) -> usize {
         let Some(element) = self.element_of_node(Some(node)) else { return 0 };
+        // (Its own, or those of the pseudo-element whose box the node is.)
+        let key = (element, self.pseudo_of_node(element, node));
         let list: Vec<crate::css_parser::Declaration> =
             declarations.iter().map(|(p, v)| crate::css_parser::Declaration { property: p.clone(), value: v.clone(), important: false }).collect();
-        if self.animated.get(&element).map_or(list.is_empty(), |old| *old == list) {
+        let old = self.animated.get(&key);
+        if old.map_or(list.is_empty(), |old| *old == list) {
             return 0;
         }
+        // A custom property's value may be read by its other keyframes: these are compiled again with it.
+        let custom = old.into_iter().flatten().chain(&list).any(|d| d.property.starts_with("--"));
         if list.is_empty() {
-            self.animated.remove(&element);
+            self.animated.remove(&key);
         } else {
-            self.animated.insert(element, list);
+            self.animated.insert(key, list);
         }
-        self.rebuild(HashSet::from([element]), patched)
+        self.moment = (!custom).then_some(element);
+        let count = self.rebuild(HashSet::from([element]), patched);
+        self.moment = None;
+        count
     }
 
     /// The page for a viewport of this size: the rules whose media condition now answers otherwise, and the lengths in
@@ -796,6 +804,7 @@ impl Compilation {
         self.own_fonts.remove(&e);
         self.hidden_elements.remove(&e);
         self.viewport_elements.remove(&e);
+        self.forget_moments(e);
         self.visibility_held.remove(&e);
         self.state_rules.remove(&e);
         self.conditions_of.remove(&e);

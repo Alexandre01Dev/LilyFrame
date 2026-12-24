@@ -3658,6 +3658,10 @@ impl Compilation {
         use crate::motion::{field, Animation, Easing, Keyframe};
         let Animated { element, pseudo, tag } = of;
         let lists = before.motion.as_ref()?.animations.clone()?;
+        if let Some(kept) = self.animations_kept(&of) {
+            return Some(kept);
+        }
+        let read_viewport = std::mem::replace(&mut self.uses_viewport, false);
         let (dependents, important) = match pseudo {
             None => (self.var_dependents.get(&element).cloned().unwrap_or_default(), self.important_of(element)),
             Some(which) => self.pseudo_dependents(element, which),
@@ -3672,10 +3676,27 @@ impl Compilation {
             // `animation-duration: 0s` under reduced motion leaves what fades in shown.)
             let timing = lists.timing(i);
             let mut by_offset = keyframes_by_offset(&rules);
+            for (_, declarations) in &mut by_offset {
+                *declarations = self.keyframe_declarations(declarations, before);
+            }
             // Keyframes of registered custom properties alone: each interval sampled, as their values interpolate
             // (`registered_frames`).
             if let Some(sampled) = self.registered_frames(&by_offset, before, &timing.easing) {
                 by_offset = sampled;
+            }
+            // Those its host does not move by itself (`between.rs`), its corners among them where they are more than pixels.
+            let mut moving = Vec::new();
+            let mut corners = false;
+            if self.options.states {
+                let keys = super::moments::keys_of(&by_offset, &timing.easing);
+                corners = self.uneven_radii(of, before, parent, is_root, &keys);
+                moving = self.moving_values(of, before, parent, is_root, &keys, &timing.easing, corners);
+                if corners {
+                    by_offset.iter_mut().for_each(|k| k.1.retain(|d| !super::moments::is_corner(&d.property)));
+                }
+            } else {
+                let declared = by_offset.iter().flat_map(|k| &k.1).filter(|d| d.property != "animation-timing-function");
+                not_drawn.extend(declared.filter(|d| crate::motion::fields_of(&d.property) == field::NONE).map(|d| format!("animation of {} (not animated yet)", d.property)));
             }
             let mut fields = field::NONE;
             // The lengths its keyframes move, in the order of their kinds (a SortedSet in the C#).
@@ -3683,7 +3704,7 @@ impl Compilation {
             // What each keyframe gives.
             let mut keys: Vec<(f64, u64)> = Vec::new();
             let mut frame = |this: &mut Self, offset: f64, declarations: &[crate::css_parser::Declaration]| -> Keyframe {
-                let easing = keyframe_easing(declarations, timing.easing.clone(), not_drawn);
+                let easing = keyframe_easing(declarations, timing.easing.clone());
                 let declarations: Vec<&crate::css_parser::Declaration> =
                     declarations.iter().filter(|d| d.property != "animation-timing-function").collect();
                 let (mut own, mut moved) = (field::NONE, std::collections::BTreeSet::new());
@@ -3709,7 +3730,8 @@ impl Compilation {
                 frames.push(last);
             }
             // (Custom properties' values of the moment are an element's to be given, not a pseudo-element's.)
-            let discrete = if pseudo.is_none() { self.custom_keys(element, &rules, &timing.easing) } else { Vec::new() };
+            let mut discrete = if pseudo.is_none() { self.custom_keys(element, &rules, &timing.easing) } else { Vec::new() };
+            discrete.extend(moving);
             if fields == field::NONE && discrete.is_empty() {
                 continue;
             }
@@ -3732,6 +3754,8 @@ impl Compilation {
                 gaps: crate::motion::gaps_of(&keys),
             });
         }
+        self.keep_animations(&of, result.as_ref());
+        self.uses_viewport |= read_viewport;
         result
     }
 
@@ -3758,7 +3782,7 @@ impl Compilation {
             .into_iter()
             .map(|(offset, declarations)| crate::motion::ScriptKeyframe {
                 offset,
-                easing: keyframe_easing(&declarations, easing.clone(), &mut HashSet::new()),
+                easing: keyframe_easing(&declarations, easing.clone()),
                 declarations: declarations.into_iter().map(|d| (d.property, d.value)).collect(),
             })
             .collect();
@@ -3770,7 +3794,7 @@ impl Compilation {
                 if let Some(first) = keys.first_mut().filter(|k| k.2.is_none()) {
                     first.1 = easing.clone();
                 }
-                crate::motion::Discrete { property: name.to_string(), keys }
+                crate::motion::Discrete { property: name.to_string(), keys, own: None }
             })
             .collect()
     }
@@ -4116,8 +4140,29 @@ impl Compilation {
         let transformable = self.node_of.get(&element).is_none_or(|node| super::finish::transformable(&self.tree[node].style));
         let important = self.important_of(element);
         let mut effect = ScriptEffect::default();
+        // Their declarations as the properties they are of here (a logical side's, `font`'s longhands).
+        let keyframes: Vec<crate::motion::ScriptKeyframe> = keyframes
+            .iter()
+            .map(|k| {
+                let named = |(p, v): &(String, String)| crate::css_parser::Declaration { property: p.clone(), value: v.clone(), important: false };
+                let declarations = self.keyframe_declarations(&k.declarations.iter().map(named).collect::<Vec<_>>(), &before);
+                crate::motion::ScriptKeyframe { offset: k.offset, easing: k.easing.clone(), declarations: declarations.into_iter().map(|d| (d.property, d.value)).collect() }
+            })
+            .collect();
+        let keyframes = &keyframes[..];
         // The properties the keyframes name, in their order, and the fields each writes.
         let properties = keyframe_properties(keyframes);
+        // Those its host does not move by itself, as a CSS animation's.
+        let of = Animated { element, pseudo: None, tag: &tag };
+        let keys: Vec<super::moments::Key> = keyframes
+            .iter()
+            .map(|k| {
+                let named = |(p, v): &(String, String)| crate::css_parser::Declaration { property: p.clone(), value: v.clone(), important: false };
+                (k.offset, k.easing.clone(), k.declarations.iter().map(named).collect())
+            })
+            .collect();
+        let corners = self.uneven_radii(of, &before, &parent, is_root, &keys);
+        effect.discrete = self.moving_values(of, &before, &parent, is_root, &keys, &Easing::linear(), corners);
         let colours = field::RGBA | field::BORDER_RGBA | field::TEXT_RGBA | field::SHADOW;
         let writes = |p: &str| -> (u32, Vec<u8>) {
             let f = fields_of(p) & !field::LENGTH;
@@ -4130,9 +4175,12 @@ impl Compilation {
                 effect.ignored.push(p.clone());
                 continue;
             }
-            if fields_of(p) == field::NONE {
+            if p.starts_with("--") {
                 // Applied discretely: its keyframes, and neutral ones at 0 and 1 where it has none.
-                effect.discrete.push(Discrete { property: p.clone(), keys: discrete_keys(keyframes, p) });
+                effect.discrete.push(Discrete { property: p.clone(), keys: discrete_keys(keyframes, p), own: None });
+                continue;
+            }
+            if fields_of(p) == field::NONE || corners && super::moments::is_corner(p) {
                 continue;
             }
             let (f, l) = writes(p);
@@ -4199,16 +4247,10 @@ impl Compilation {
     }
 }
 
-/// A keyframe's easing (its animation-timing-function, else the animation's), its declarations of properties not
-/// animated yet reported.
-fn keyframe_easing(declarations: &[crate::css_parser::Declaration], mut easing: crate::motion::Easing, not_drawn: &mut HashSet<String>) -> crate::motion::Easing {
-    use crate::motion::{field, fields_of, Easing};
-    for d in declarations {
-        if d.property == "animation-timing-function" {
-            easing = Easing::parse(&d.value).unwrap_or(easing);
-        } else if fields_of(&d.property) == field::NONE {
-            not_drawn.insert(format!("animation of {} (not animated yet)", d.property));
-        }
+/// A keyframe's easing (its animation-timing-function, else the animation's).
+pub(super) fn keyframe_easing(declarations: &[crate::css_parser::Declaration], mut easing: crate::motion::Easing) -> crate::motion::Easing {
+    for d in declarations.iter().filter(|d| d.property == "animation-timing-function") {
+        easing = crate::motion::Easing::parse(&d.value).unwrap_or(easing);
     }
     easing
 }

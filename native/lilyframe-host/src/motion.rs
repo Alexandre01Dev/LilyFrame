@@ -573,6 +573,47 @@ impl Transitions {
         });
     }
 
+    /// What the transitions of this element give one of its properties now, as `getComputedStyle` says it (CSS Transitions
+    /// 1 §3: the computed value is the transition's), its percentages in a transformation those of a box of this `size`;
+    /// None for a property none of them moves.
+    pub fn computed_value(&self, now: f64, node: usize, property: &str, size: Option<[f64; 2]>) -> Option<String> {
+        let of = |kind: u8| {
+            self.running.iter().find(|r| r.kind == kind && (r.node == node || r.target == node) && !r.cancelled && !self.is_masked(node, kind))
+        };
+        let mut k = beneath(&Held::default());
+        let mut source = None;
+        let kinds = lilyframe_compiler::motion::lengths_of(property);
+        if !kinds.is_empty() {
+            // (All of them, or those that stay where they are are not known here.)
+            let mut lengths = vec![UiLength::Points(0.0); length::COUNT];
+            for &kind in kinds {
+                lengths[usize::from(kind - length::WIDTH)] = of(kind)?.at(now).length;
+            }
+            k.lengths = Some(lengths);
+        }
+        let text = |size: f64, line_height: f64, letter_spacing: f64| Some(KeyframeFont { size, line_height, letter_spacing });
+        match property {
+            _ if !kinds.is_empty() => {}
+            "background-color" => k.rgba = of(RGBA)?.at(now).rgba,
+            "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => k.border_rgba = of(BORDER)?.at(now).rgba,
+            "color" => k.text_rgba = of(TEXT)?.at(now).rgba,
+            "outline-color" => return Some(lilyframe_compiler::motion::css_color(of(OUTLINE)?.at(now).rgba)),
+            "opacity" => k.opacity = of(OPACITY)?.at(now).length.value,
+            "visibility" => k.visibility = of(VISIBILITY)?.at(now).length.value as u8,
+            "font-size" => k.font = text(of(FONT_SIZE)?.at(now).length.value, 0.0, 0.0),
+            "letter-spacing" => k.font = text(0.0, 0.0, of(LETTER_SPACING)?.at(now).length.value),
+            "line-height" => k.font = text(1.0, of(LINE_HEIGHT)?.at(now).length.value, 0.0),
+            "box-shadow" => k.shadows = of(SHADOW)?.shadows_at(now),
+            _ if lilyframe_compiler::motion::fields_of(property) & afield::TRANSFORM != 0 => {
+                let r = of(TRANSFORM)?;
+                source = r.source_at(now);
+                k.transform = ui(&r.at(now).transform);
+            }
+            _ => return None,
+        }
+        lilyframe_compiler::motion::css_value_in(property, &k, source.as_ref(), size)
+    }
+
     /// Whether one moves this node.
     pub fn moves(&self, node: usize) -> bool {
         self.running.iter().any(|r| r.node == node)
@@ -1525,13 +1566,15 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
     h
 }
 
-/// The declarations an animation's discrete properties give its node at a progress, over those before them.
+/// The declarations an animation gives its node at a progress for the properties it does not move by itself, over those
+/// before them.
 fn declare(declared: &mut HashMap<usize, Vec<(String, String)>>, node: usize, discrete: &[Discrete], progress: f64) {
     for d in discrete {
-        if let Some(value) = d.at(progress) {
+        let under = declared.get(&node).and_then(|list| list.iter().find(|(p, _)| p == &d.property)).map(|(_, value)| value.clone());
+        if let Some(value) = d.at(progress, under.as_deref()) {
             let list = declared.entry(node).or_default();
             list.retain(|(p, _)| p != &d.property);
-            list.push((d.property.clone(), value.to_string()));
+            list.push((d.property.clone(), value));
         }
     }
 }
@@ -1775,6 +1818,20 @@ impl Animations {
         }
     }
 
+    /// What the animations of this element gave one of its properties at the last frame, as `getComputedStyle` says it, its
+    /// percentages in a transformation those of a box of this `size`; None for a property none of them moves (or one that
+    /// they move by declarations, which its page's compilation knows).
+    pub fn computed_value(&self, node: usize, property: &str, size: Option<[f64; 2]>) -> Option<String> {
+        use lilyframe_compiler::motion::{css_value_in, fields_of, given, lengths_of};
+        let h = self.held.get(&node)?;
+        let asked = given(fields_of(property), lengths_of(property).iter().copied());
+        if asked == 0 || h.given & asked != asked {
+            return None;
+        }
+        let k = beneath(h);
+        css_value_in(property, &k, k.transform_source.as_deref(), size)
+    }
+
     /// A script animation's values at a local time (`Animation.commitStyles`, the bridge's `anim.values`), each property
     /// of its keyframes as CSS gives it computed where the runner interpolates it (`motion::css_value_of`), else as its
     /// keyframes give it (where the transformed progress is on a keyframe giving it, that keyframe's text; between two,
@@ -1812,7 +1869,13 @@ impl Animations {
             };
             let value = match on_key {
                 Some(text) => text,
-                None => interpolated().or_else(|| Discrete { property: p.to_string(), keys }.at(progress).map(str::to_string)),
+                None => interpolated().or_else(|| {
+                    // (What the declarations of the moment move, a shorthand's when they say all of it alike.)
+                    let of = |name: &str| s.discrete.iter().find(|d| d.property == name)?.at(progress, None);
+                    let mut parts = lilyframe_compiler::compiler::longhands(p).into_iter().map(of);
+                    let first = parts.next().flatten().filter(|first| parts.all(|part| part.as_ref() == Some(first)));
+                    first.or_else(|| Discrete { property: p.to_string(), keys, own: None }.at(progress, None))
+                }),
             };
             if let Some(v) = value {
                 values.push((p.to_string(), v));

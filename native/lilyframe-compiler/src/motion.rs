@@ -660,22 +660,39 @@ pub fn length_field(kind: u8) -> u32 {
     }
 }
 
-/// Whether two lengths move from one to the other: both pixels, or both percentages.
+/// Whether two lengths move from one to the other: pixels, percentages or sums of both.
 pub fn interpolable(a: &UiLength, b: &UiLength) -> bool {
-    a.unit == b.unit && (a.unit == UiLengthUnit::Points || a.unit == UiLengthUnit::Percent)
+    points_and_percent(a).is_some() && points_and_percent(b).is_some()
+}
+
+/// A length's pixels and its percentage; None for one that is not a sum of both (`auto`, a `min()`).
+fn points_and_percent(l: &UiLength) -> Option<(f64, f64)> {
+    match l.unit {
+        UiLengthUnit::Points => Some((l.value, 0.0)),
+        UiLengthUnit::Percent => Some((0.0, l.value)),
+        UiLengthUnit::Calc => Some((l.value, f64::from(l.calc_percent()))),
+        _ => None,
+    }
 }
 
 /// Between two lengths of a kind at an eased progress: by number when they move (not below zero but for margins and
 /// insets, when an easing overshoots), else the first before halfway and the second after.
 pub fn mix_length(kind: u8, a: &UiLength, b: &UiLength, p: f64) -> UiLength {
-    if !interpolable(a, b) {
+    let (Some(from), Some(to)) = (points_and_percent(a), points_and_percent(b)) else {
         return if p < 0.5 { *a } else { *b };
+    };
+    let least = if (length::MARGIN_TOP..=length::LEFT).contains(&kind) { f64::NEG_INFINITY } else { 0.0 };
+    let between = |a: f64, b: f64| a + (b - a) * p;
+    let (points, percent) = (between(from.0, to.0), between(from.1, to.1));
+    // (A percentage stays one at 0, which a height that is not given takes otherwise than 0px.)
+    if from.1 == 0.0 && to.1 == 0.0 && (a.unit != UiLengthUnit::Percent || b.unit != UiLengthUnit::Percent) {
+        UiLength::Points(points.max(least))
+    } else if from.0 == 0.0 && to.0 == 0.0 {
+        UiLength::Percent(percent.max(least))
+    } else {
+        // (What a sum comes to is kept from below zero where it is laid out.)
+        UiLength::Calc(points as f32, percent as f32)
     }
-    let mut v = a.value + (b.value - a.value) * p;
-    if v < 0.0 && !(length::MARGIN_TOP..=length::LEFT).contains(&kind) {
-        v = 0.0;
-    }
-    if a.unit == UiLengthUnit::Percent { UiLength::Percent(v) } else { UiLength::Points(v) }
 }
 
 /// A style's lengths, in the order of their kinds (an animation's keyframe keeps them).
@@ -691,7 +708,7 @@ pub fn fields_of(property: &str) -> u32 {
         "border-color" | "border" | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" | "border-top"
         | "border-right" | "border-bottom" | "border-left" => field::BORDER_RGBA,
         "color" => field::TEXT_RGBA,
-        "transform" | "translate" | "rotate" | "scale" | "-webkit-transform" | "offset" | "offset-path" | "offset-distance" | "offset-position"
+        "transform" | "transform-origin" | "translate" | "rotate" | "scale" | "-webkit-transform" | "offset" | "offset-path" | "offset-distance" | "offset-position"
         | "offset-rotate" | "offset-anchor" => field::TRANSFORM,
         "opacity" => field::OPACITY,
         "font-size" | "letter-spacing" | "line-height" => field::TEXT,
@@ -1234,35 +1251,58 @@ impl Default for ScriptTiming {
     }
 }
 
-/// A property of a script's keyframes that its runner does not interpolate, applied as Blink applies a property whose
-/// values do not interpolate (core/animation/css_default_interpolation_type.cc, a `DiscreteInterpolation`): the earlier
-/// keyframe's value until the eased halfway of each interval, the later one's from there. Its keyframes: offset, easing
-/// to the next, value (None: the element's own, a neutral keyframe the effect did not give).
+/// A property of an animation's keyframes that its host does not move by itself: its computed values as text, which move
+/// as its type says (`compiler::between`); of a pair that does not interpolate, and of a custom property, the earlier
+/// keyframe's value until the eased halfway of each interval, the later one's from there (Blink's
+/// core/animation/css_default_interpolation_type.cc, a `DiscreteInterpolation`). Its keyframes: offset, easing to the next,
+/// value (None: a neutral keyframe, one the animation does not give).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Discrete {
     pub property: String,
     pub keys: Vec<(f64, Easing, Option<String>)>,
+    /// The element's own value, which a neutral keyframe has; None where it is not known (a custom property's).
+    pub own: Option<String>,
 }
 
 impl Discrete {
-    /// Its value at a transformed progress (None: the element's own).
-    pub fn at(&self, progress: f64) -> Option<&str> {
+    /// Neutral keyframes at 0 and at 1 where it has none (CSS Animations 1 §4), the first eased as `neutral` says.
+    pub(crate) fn close(&mut self, neutral: &Easing) {
+        if self.keys.first().is_none_or(|k| k.0 > 0.0) {
+            self.keys.insert(0, (0.0, neutral.clone(), None));
+        }
+        if self.keys.last().is_none_or(|k| k.0 < 1.0) {
+            self.keys.push((1.0, neutral.clone(), None));
+        }
+    }
+
+    /// Its value at a transformed progress, over the one the animations before it give the element (`under`; Web
+    /// Animations 1 §5.3.3's neutral keyframes); None: what it has without this animation.
+    pub fn at(&self, progress: f64, under: Option<&str>) -> Option<String> {
         let k = &self.keys;
+        let whole = |value: &Option<String>| value.clone().filter(|v| under.is_some() || self.own.as_ref() != Some(v));
         if k.len() < 2 {
-            return k.first().and_then(|x| x.2.as_deref());
+            return k.first().and_then(|x| whole(&x.2));
         }
         let outside = !(0.0..=1.0).contains(&progress);
         if progress < k[0].0 && !outside {
-            return k[0].2.as_deref();
+            return whole(&k[0].2);
         }
         for i in 1..k.len() {
             if progress <= k[i].0 || i == k.len() - 1 {
                 let (a, b) = (&k[i - 1], &k[i]);
-                let p = interval_progress(a.0, b.0, progress, outside);
-                return if a.1.at(p) < 0.5 { a.2.as_deref() } else { b.2.as_deref() };
+                let p = a.1.at(interval_progress(a.0, b.0, progress, outside));
+                if a.2 != b.2 && !self.property.starts_with("--") {
+                    let value = |v: &'_ Option<String>| v.as_deref().or(under).or(self.own.as_deref()).map(str::to_string);
+                    if let (Some(from), Some(to)) = (value(&a.2), value(&b.2))
+                        && let Some(moved) = crate::compiler::between(&self.property, &from, &to, p)
+                    {
+                        return Some(moved);
+                    }
+                }
+                return whole(if p < 0.5 { &a.2 } else { &b.2 });
             }
         }
-        k[k.len() - 1].2.as_deref()
+        whole(&k[k.len() - 1].2)
     }
 }
 
@@ -1344,11 +1384,26 @@ pub(crate) fn css_length(l: &UiLength) -> Option<String> {
 /// one, of no percentage), the lengths, the font's size and letter spacing, visibility its keyword. None for what the
 /// keyframe keeps in no form CSS can be given back in (the caller takes the keyframes' own text).
 pub fn css_value_of(property: &str, k: &Keyframe) -> Option<String> {
+    css_value_in(property, k, k.transform_source.as_deref(), None)
+}
+
+/// `css_value_of`, a transformation from its functions there (`source`) and the percentages of it from the size of the box
+/// it is of, where that is known (`getComputedStyle`).
+pub fn css_value_in(property: &str, k: &Keyframe, source: Option<&crate::compiler::transform::TransformSource>, size: Option<[f64; 2]>) -> Option<String> {
     use crate::node::{COLLAPSE, HIDDEN};
+    if let Some(source) = source
+        && let Some(value) = crate::compiler::transform::css_value(property, source, size)
+    {
+        return Some(value);
+    }
     let lengths = lengths_of(property);
     if !lengths.is_empty() && fields_of(property) == field::LENGTH {
         let all = k.lengths.as_ref()?;
-        let parts: Option<Vec<String>> = lengths.iter().map(|&kind| all.get((kind - length::WIDTH) as usize).and_then(css_length)).collect();
+        let one = |&kind: &u8| match all.get((kind - length::WIDTH) as usize)? {
+            l if l.unit == UiLengthUnit::Auto && matches!(kind, length::MAX_WIDTH | length::MAX_HEIGHT) => Some("none".to_string()),
+            l => css_length(l),
+        };
+        let parts: Option<Vec<String>> = lengths.iter().map(one).collect();
         let parts = parts?;
         // A shorthand of four equal sides gives one.
         return Some(if parts.iter().all(|p| p == &parts[0]) { parts[0].clone() } else { parts.join(" ") });
@@ -1367,6 +1422,11 @@ pub fn css_value_of(property: &str, k: &Keyframe) -> Option<String> {
             format!("matrix({})", m.join(", "))
         }
         "font-size" => format!("{}px", css_number(k.font?.size)),
+        "line-height" => match k.font? {
+            font if font.line_height > 0.0 => format!("{}px", css_number(font.size * font.line_height)),
+            _ => "normal".into(),
+        },
+        "box-shadow" => crate::compiler::shadows_text(k.shadows.as_deref()?),
         "letter-spacing" => {
             let spacing = k.font?.letter_spacing;
             if spacing == 0.0 { "normal".into() } else { format!("{}px", css_number(spacing)) }
@@ -1689,9 +1749,9 @@ pub fn mix(from: u32, to: u32, p: f64) -> u32 {
     }
     let channel = |shift: u32| -> u32 {
         let (f, t) = (((from >> shift) & 0xFF) as f64 * fa, ((to >> shift) & 0xFF) as f64 * ta);
-        ((f + (t - f) * p) / a).round_ties_even().clamp(0.0, 255.0) as u32
+        ((f + (t - f) * p) / a).round().clamp(0.0, 255.0) as u32
     };
-    (channel(24) << 24) | (channel(16) << 16) | (channel(8) << 8) | (a * 255.0).round_ties_even().clamp(0.0, 255.0) as u32
+    (channel(24) << 24) | (channel(16) << 16) | (channel(8) << 8) | (a * 255.0).round().clamp(0.0, 255.0) as u32
 }
 
 /// Between two transformations known only as matrices (none as the identity), as Chromium's `Transform::Blend` mixes

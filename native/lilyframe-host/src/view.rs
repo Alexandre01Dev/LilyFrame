@@ -2454,6 +2454,12 @@ impl View {
         restyled
     }
 
+    /// What an animation or a transition gives a property of the element at `node` now (`Animations::computed_value`,
+    /// `Transitions::computed_value`): an animation's is over a transition's.
+    pub(crate) fn value_in_motion(&self, node: usize, property: &str, size: Option<[f64; 2]>) -> Option<String> {
+        self.animations.computed_value(node, property, size).or_else(|| self.transitions.computed_value(self.motion_now(), node, property, size))
+    }
+
     /// A script animation's values at a local time, as `Animation.commitStyles` writes them (`Animations::script_values`).
     pub fn script_animation_values(&self, uid: &str, local: f64) -> Option<Vec<(String, String)>> {
         self.animations.script_values(uid, local)

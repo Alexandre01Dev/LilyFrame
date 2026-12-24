@@ -2227,7 +2227,7 @@ impl Compilation {
         // (Of what a <details> holds, only its summary is an item: `Compilation::details_content`.)
         let around = if parent.display == "contents" { parent.parent_display.as_ref().unwrap_or(&parent.display) } else { &parent.display };
         let flows = matches!(around.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid") && self.in_details_content(element);
-        let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&element) && !layered)
+        let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&(element, 0)) && !layered)
             // (That it flows there is in the sign of the width.)
             .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &lang, [self.root_font_size.to_bits(), (self.viewport_width - self.viewport_bars.0).to_bits() ^ u64::from(flows) << 63, (self.viewport_height - self.viewport_bars.1).to_bits()]));
         // Even an element without declarations may compute registered custom
@@ -2277,7 +2277,7 @@ impl Compilation {
         ordered.splice(at..at, hints.into_iter().map(Rc::new));
         // What the host's animations give it discretely (`animate_declarations`): the animations origin (CSS Cascade 5
         // §6.1), over the normal declarations of every origin and under the important ones.
-        if let Some(animated) = self.animated.get(&element) {
+        if let Some(animated) = self.animated.get(&(element, 0)) {
             let at = ordered.iter().position(|d| d.important).unwrap_or(ordered.len());
             ordered.splice(at..at, animated.iter().cloned().map(Rc::new));
         }

@@ -462,16 +462,17 @@ fn asks_a_box(property: &str) -> bool {
         || property.starts_with("padding-")
 }
 
+/// An element's node, or its pseudo-element's, a child of it.
+fn styled_node(view: &View, node: Option<usize>, pseudo: Option<&str>) -> Option<usize> {
+    let Some(name) = pseudo else { return node };
+    let named = |c: &usize| view.page.nodes[*c].name.as_deref().is_some_and(|n| n.strip_prefix("::") == Some(name));
+    view.page.nodes.get(node?)?.children.iter().copied().find(named)
+}
+
 /// The box an element's node has in the layout (or its pseudo-element's, a child of it), as the resolved values read it.
 fn used_box(view: &mut View, node: Option<usize>, pseudo: Option<&str>) -> Option<UsedBox> {
     use crate::core::{BOX_INLINE, BOX_SCROLLS};
-    let node = match pseudo {
-        None => node?,
-        Some(name) => {
-            let named = |c: &usize| view.page.nodes[*c].name.as_deref().is_some_and(|n| n.strip_prefix("::") == Some(name));
-            view.page.nodes.get(node?)?.children.iter().copied().find(named)?
-        }
-    };
+    let node = styled_node(view, node, pseudo)?;
     view.ensure_viewport_layout();
     let (b, offset_parent) = view.doc.read_box(node)?;
     let scrollbar = |b: &crate::core::LayoutBox| {
@@ -927,6 +928,17 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             let used = if only.is_none_or(asks_a_box) { used_box(view, data.element_node.get(&id).copied(), pseudo) } else { None };
             let mut values = view.page.live_mut()?.resolved_style(element, pseudo, used.as_ref(), only)?;
+            // What an animation or a transition moves: as it is this moment (the compiler's is without it, or its end), but
+            // what is read of the box laid out, which moves with it.
+            if let Some(node) = styled_node(view, data.element_node.get(&id).copied(), pseudo) {
+                let boxed = used.as_ref().filter(|b| !b.inline);
+                for (name, value) in values.iter_mut() {
+                    let laid_out = boxed.is_some() && asks_a_box(name) && !name.starts_with("transform");
+                    if !laid_out && let Some(now) = view.value_in_motion(node, name, boxed.map(|b| b.size)) {
+                        *value = now;
+                    }
+                }
+            }
             // A track list a transition moves: as it is laid out this moment (the compiler's is its end).
             if let (Some(&node), None) = (data.element_node.get(&id), pseudo) {
                 for (name, value) in values.iter_mut() {

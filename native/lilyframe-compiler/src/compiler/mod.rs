@@ -2,6 +2,8 @@
 //! core's node tree. Each C# partial is a module here, each adding to `Compilation`'s `impl`.
 
 mod apply;
+mod between;
+pub(crate) use between::between;
 mod border_image;
 pub(crate) use apply::{computed_where_declared, siblings_counted};
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
@@ -25,9 +27,12 @@ mod lazy_images;
 pub mod motion_path;
 pub(crate) mod mathml;
 pub use mathml::MathBudget;
+mod moments;
+pub use moments::longhands;
 pub(crate) mod paint;
 pub(crate) mod pseudo;
 pub(crate) mod resolved;
+pub(crate) use resolved::shadows_text;
 mod ruby;
 pub(crate) mod scroll_parts;
 mod small_caps;
@@ -587,7 +592,14 @@ pub struct Compilation {
     /// The declarations the host's animations give an element at this moment, for properties its runner does not
     /// interpolate (a script animation's discrete ones): the cascade's animations origin, applied by `compute` over the
     /// element's normal declarations and under its important ones (`CompiledPage::animate_declarations`).
-    pub(crate) animated: HashMap<ElementId, Vec<crate::css_parser::Declaration>>,
+    pub(crate) animated: HashMap<moments::Moved, Vec<crate::css_parser::Declaration>>,
+    /// The animations that give declarations of the moment, by whose they are, as they were last compiled: a restyle
+    /// for another moment of them (`moment`: the element it is for) compiles none of their keyframes again. With each,
+    /// whether its keyframes read the viewport's size.
+    pub(crate) moving: HashMap<moments::Moved, (Vec<crate::motion::Animation>, bool)>,
+    pub(crate) moment: Option<ElementId>,
+    /// The keyframe's declarations whose computed values are being read (`moving_values`), over its element's own.
+    pub(crate) keyframe: Option<Vec<Rc<crate::css_parser::Declaration>>>,
     pub(crate) holds_visibility: bool,
     /// How many changes added or took out boxes.
     pub(crate) restructured: u32,
@@ -886,6 +898,9 @@ impl Compilation {
             visibility_held: HashMap::new(),
             visibility_set: HashSet::new(),
             animated: HashMap::new(),
+            moving: HashMap::new(),
+            moment: None,
+            keyframe: None,
             holds_visibility: false,
             restructured: 0,
             reparented: Vec::new(),

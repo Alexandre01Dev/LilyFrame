@@ -2146,6 +2146,7 @@ impl Compilation {
                 self.element_of.remove(&n);
             }
             self.computed.remove(&e);
+            self.forget_moments(e);
             self.own_fonts.remove(&e);
             self.pseudo_of.remove(&e);
             self.hidden_elements.remove(&e);
