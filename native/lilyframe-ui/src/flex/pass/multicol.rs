@@ -703,6 +703,7 @@ fn fill_flows(
         shifts,
         shortage: None,
         violating: false,
+        lead_avoids: false,
         own_tops: Vec::new(),
         ahead: None,
         reached: 0,
@@ -744,6 +745,8 @@ struct Filling<'a, 'b> {
     shifts: Option<&'b mut [f64]>,
     shortage: Option<f64>,
     violating: bool,
+    /// Whether the break before the flow filled next is one to avoid: its set's, or its row's in a grid.
+    lead_avoids: bool,
     /// What each item placed so far moved by, with parallel sets or a box's own height (for `OWN_HEIGHT`; empty
     /// without), and the top of the column it starts in.
     moved: Vec<f64>,
@@ -917,6 +920,8 @@ impl Filling<'_, '_> {
     ) -> Result<(At, bool), FlexError> {
         let (items, height, base) = (self.items, self.height, self.flows.base as usize);
         let filled = sets.start;
+        // (Of a flow: `lead_avoids`, which the sets in it change.)
+        let leads = self.lead_avoids;
         let mut broke_first = false;
         let mut index = range.start;
         while index < range.end {
@@ -1083,14 +1088,22 @@ impl Filling<'_, '_> {
                             };
                         }
                     }
-                    // One to avoid goes before an earlier piece of the column when one may take it.
-                    if !forced
-                        && target > at.start
-                        && avoids_break_before(items, target)
-                        && let Some(earlier) = self.earlier_break(target, at.open, range.clone())
-                    {
-                        target = earlier;
-                        self.back_to(target, &mut at, &mut sets, filled);
+                    // One to avoid goes before an earlier piece of the column when one may take it; else, when `orphans` or
+                    // `widows` took it to the block's first line, back before the line that does not fit: a break they do not
+                    // allow is better than one to avoid (Blink's `kBreakAppealViolatingOrphansAndWidows` over
+                    // `kBreakAppealViolatingBreakAvoid`; Edge 159, WPT css-break `grid/grid-item-fragmentation-035`, `-036`).
+                    if !forced && target > at.start && if parallel && target == range.start { leads } else { avoids_break_before(items, target) } {
+                        if let Some(earlier) = self.earlier_break(target, at.open, range.clone()) {
+                            target = earlier;
+                            self.back_to(target, &mut at, &mut sets, filled);
+                        } else if parallel && !leads && target > range.start && range.start > at.start {
+                            // (Before the flow, and so before the whole row it is in: its caller fills that again.)
+                            target = range.start;
+                            self.back_to(target, &mut at, &mut sets, filled);
+                        } else if items[index].group != NONE && items[index].line > 0 && target < index && items[target].group == items[index].group {
+                            target = index;
+                            self.violating = true;
+                        }
                     }
                     self.next_column(&mut at, target, parallel)?;
                     self.broke = (!parallel).then_some((target, at.column)).or(self.broke);
@@ -1289,12 +1302,14 @@ impl Filling<'_, '_> {
             self.next_column(&mut at, highest, parallel)?;
             (at.start, at.open) = (first, first);
         }
-        let before = first > at.start;
+        let mut before = first > at.start;
         let (mut column, mut end, mut content) = (at.column, f64::NEG_INFINITY, f64::NEG_INFINITY);
         let (mut nested, last) = (index + 1, index + 1 + set.inner as usize);
+        let known = (self.reached, self.violating);
         // The cells that span rows: the most one took more than its height, and the last column of any.
         let mut spanned: Option<(f64, u32)> = None;
-        for flow in 0..set.count as usize {
+        let mut flow = 0;
+        while flow < set.count as usize {
             let start = self.flows.starts[(set.flows as usize) + flow] as usize - base;
             let stop = if flow + 1 < set.count as usize {
                 self.flows.starts[set.flows as usize + flow + 1] as usize - base
@@ -1307,11 +1322,23 @@ impl Filling<'_, '_> {
             }
             if start < stop {
                 let from = At { start: if before { start - 1 } else { start }, ..at };
-                let (out, _) = self.run(start..stop, from, nested..inner, true, after && before)?;
+                self.lead_avoids = avoids_break_before(self.items, first);
+                let (out, broke) = self.run(start..stop, from, nested..inner, true, after && before)?;
+                // One of its flows breaks before its first piece after all: all of them do, from the next column. (Not one that
+                // starts in a later column than theirs.)
+                if broke && before && !self.spent && self.items[start].top + at.shift < at.top + height {
+                    (self.reached, self.violating) = known;
+                    self.next_column(&mut at, highest, parallel)?;
+                    (at.start, at.open) = (first, first);
+                    (pushed, before, flow, nested, spanned) = (true, false, 0, index + 1, None);
+                    (column, end, content) = (at.column, f64::NEG_INFINITY, f64::NEG_INFINITY);
+                    continue;
+                }
                 if spans(flow) {
                     let (grown, reached) = spanned.unwrap_or((0.0, at.column));
                     spanned = Some((grown.max(out.shift - at.shift), reached.max(out.column)));
                     nested = inner;
+                    flow += 1;
                     continue;
                 }
                 column = column.max(out.column);
@@ -1320,6 +1347,7 @@ impl Filling<'_, '_> {
                 content = content.max(piece.bottom() + out.shift);
             }
             nested = inner;
+            flow += 1;
         }
         if spanned.is_some() && end < self.items[join].top + at.shift {
             // A row whose cells all span: as high as it is.
@@ -1399,7 +1427,10 @@ impl Filling<'_, '_> {
                     self.reached = self.reached.max(row.column);
                 }
             }
-            for flow in flows.clone() {
+            // (As they are before this row, should it be filled again.)
+            let known = (self.reached, self.violating, nested, moved.len(), (furthest, column, end, content));
+            let mut own = flows.clone();
+            while let Some(flow) = own.next() {
                 let start = starts[flow] as usize - base;
                 let stop = starts.get(flow + 1).map_or(join, |&next| next as usize - base);
                 let mut inner = nested;
@@ -1411,7 +1442,29 @@ impl Filling<'_, '_> {
                 let mut needed = area.bottom + row.shift;
                 if start < stop {
                     let from = At { start: if before { start - 1 } else { start }, ..row };
-                    let (out, _) = self.run(start..stop, from, nested..inner, true, after && before && flows.start == 0)?;
+                    self.lead_avoids = avoids_break_before(self.items, starts[flows.start] as usize - base);
+                    let (out, broke) = self.run(start..stop, from, nested..inner, true, after && before && flows.start == 0)?;
+                    // An item breaks before its first piece after all: its row does, and those after it.
+                    if broke && before && !self.spent && self.items[start].top + row.shift < row.top + height {
+                        let rows_before = known.3;
+                        (self.reached, self.violating, nested, (furthest, column, end, content)) = (known.0, known.1, known.2, known.4);
+                        moved.truncate(rows_before);
+                        open.retain(|&std::cmp::Reverse((_, done))| done < rows_before);
+                        if flows.start == 0 {
+                            pushed = true;
+                            self.next_column_from(&mut at, first, rows[0].top, parallel)?;
+                            (at.start, at.open) = (first, first);
+                            row = at;
+                            (furthest, column) = (at.column, at.column);
+                        } else {
+                            row.shift += row.top + height - (rows[flows.start].top + row.shift);
+                            (row.column, row.top) = (row.column + 1, row.top + height);
+                            self.reached = self.reached.max(row.column);
+                        }
+                        before = false;
+                        own = flows.clone();
+                        continue;
+                    }
                     let piece = &self.items[stop - 1];
                     let bottom = piece.bottom() + piece.margin_after.max(0.0);
                     if area.grows {

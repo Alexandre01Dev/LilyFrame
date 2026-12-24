@@ -482,3 +482,29 @@ fn an_empty_box_hands_on_the_forced_breaks_in_it() {
         &contents,
     );
 }
+
+/// Before a row of a grid, a flex container or a table, when one of its items has no good place to break in: the whole row
+/// goes on in the next column (Edge 159). A break before the row that is to avoid is worse than one `orphans` do not allow.
+#[test]
+fn a_row_goes_on_whole_when_an_item_has_no_good_break() {
+    let style = "body{margin:0;font:10px/10px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px;orphans:2;widows:2} b{display:block;contain:size} .g{display:grid;grid-template-columns:50px 50px} .f{display:flex} .f>*{width:50px} table{border-spacing:0} td{padding:0;vertical-align:top;width:50px} .n{break-after:avoid;height:20px}";
+    let pair = r#"<div class=n></div><b id=a style="height:40px"></b>"#;
+    let short = r#"<b id=c style="height:20px"></b>"#;
+    let lines = "x<br>x<br>x";
+    let (whole, both) = (&[[110.0, 20.0, 50.0, 40.0], [160.0, 0.0, 50.0, 20.0]][..], &[[110.0, 0.0, 50.0, 30.0], [160.0, 0.0, 50.0, 20.0]][..]);
+    let kept = &[[0.0, 0.0, 160.0, 100.0]][..];
+    let rows = |above: u32, one: &str, two: &str| {
+        [
+            format!(r#"<section><div style="height:{above}px"></div><div class=g><div>{one}</div><div>{two}</div></div></section>"#),
+            format!(r#"<section><div style="height:{above}px"></div><div class=f><div>{one}</div><div>{two}</div></div></section>"#),
+            format!(r#"<section><div style="height:{above}px"></div><table><tr><td>{one}<td>{two}</table></section>"#),
+        ]
+    };
+    let mut contents = Vec::new();
+    contents.extend(rows(70, pair, short).map(|content| (content, whole)));
+    contents.extend(rows(85, &format!("<div id=a>{lines}</div>"), short).map(|content| (content, both)));
+    contents.push((format!(r#"<section><div style="height:85px"></div><div class=g><div id=a style="break-before:avoid">{lines}</div></div></section>"#), kept));
+    contents.push((format!(r#"<section><div style="height:85px"></div><div id=a style="break-before:avoid;width:50px">{lines}</div></section>"#), kept));
+    let contents: Vec<(&str, &[[f64; 4]])> = contents.iter().map(|(content, told)| (content.as_str(), *told)).collect();
+    check("whole-rows", style, &contents);
+}
