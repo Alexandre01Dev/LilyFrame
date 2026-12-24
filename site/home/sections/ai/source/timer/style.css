@@ -1,12 +1,12 @@
 @font-face { font-family: Inter; font-weight: 100 900;
   src: url(../../fonts/Inter.woff2) }
 
-/* Place: each step is a sheet as large as the window */
+/* Place: each step is a sheet. Its edges stay out of sight */
 body { margin: 0 }
 .board { position: relative; height: 100vh; overflow: hidden }
 .board { display: grid; place-items: center }
 .board { box-sizing: border-box; padding-bottom: 84px }
-.sheet { position: absolute; inset: 0 0 84px; translate: 0 100% }
+.sheet { position: absolute; inset: -2px -2px 82px; translate: 0 100% }
 .sheet { transition: translate 1.1s cubic-bezier(.3, .7, .2, 1) }
 @media (prefers-reduced-motion: reduce) {
   .sheet { transition: none } }

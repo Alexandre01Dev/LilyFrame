@@ -9,23 +9,24 @@
 
 /* ---- the switch, in the colour of the lamp, and the two sides, laid one over the other: the lamp is at the same place on both */
 .embed-switch{position:relative;display:flex;width:max-content;max-width:100%;margin-top:28px;margin-left:max(0px,calc(50% - 552px));padding:5px;border-radius:15px;background:#12303A}
-.embed-switch::before{content:"";position:absolute;left:0;top:5px;bottom:5px;width:var(--wide,0);border-radius:10px;background:var(--lamp);transform:translateX(var(--at,0));transition:transform .28s cubic-bezier(.3,0,.1,1),width .28s cubic-bezier(.3,0,.1,1),background-color .3s}
+.embed-switch[hidden]{display:none}.embed-switch::before{content:"";position:absolute;left:0;top:5px;bottom:5px;width:var(--wide,0);border-radius:10px;background:var(--lamp);transform:translateX(var(--at,0));transition:transform .28s cubic-bezier(.3,0,.1,1),width .28s cubic-bezier(.3,0,.1,1),background-color .3s}
 .embed-switch label{position:relative;border-radius:10px}.embed-switch label:has(:focus-visible){border-radius:10px;outline-offset:0}
 .embed-switch span{display:block;padding:0 22px;height:46px;font-weight:500;font-size:19px;line-height:45px;white-space:nowrap;color:#C9DEDB;transition:color .2s}.embed-switch label:hover span{color:#FFFFFF}.embed-switch :checked+span,.embed-switch label:hover :checked+span{color:#0B2129}
 .embed-sides{display:grid;grid-template-columns:minmax(0,1fr);margin-top:16px}.embed-own,.embed-others{grid-area:1/1;min-width:0}
-.embed-sides>[inert]{visibility:hidden}.embed-sides>.leaves{visibility:visible}.embed-sides>:not([inert]){position:relative;z-index:1}
+.embed-sides>[inert]{visibility:hidden}.embed-sides>.leaves .embed-window{visibility:visible}.embed-sides>:not([inert]){position:relative;z-index:1}
 .embed-say{height:38px;line-height:36px;font-size:17.5px;color:#DCEBE8}
 
-/* ---- Froglet: the window, and under each half of it the file that draws it (4 and 5, as in lamp.moss and lights.moss) */
+/* ---- Froglet: the window, and under each half of it the file that draws it */
+.embed-own{container-type:inline-size}
 .embed-window{position:relative;margin-top:14px;overflow:var(--window-overflow,hidden);border-radius:var(--window-radius,12px);background:var(--window-ground,#0D1C48);box-shadow:var(--window-shadow,0 0 0 1px #CFE9E41f,0 30px 80px #0008)}
 .embed-bar{position:relative;display:flex;align-items:center;gap:8px;height:28px;padding:0 10px;background:#0A1536}.embed-bar i{width:12px;height:12px;border-radius:50%;background:#FF5F57}.embed-bar i+i{background:#FEBC2E}.embed-bar i+i+i{background:#28C840}.embed-bar b{position:absolute;inset:0;display:grid;place-items:center;font:500 14px/1 Fira,sans-serif;color:#C9D6F5;pointer-events:none}
-.embed-own iframe{display:block;width:100%;height:302px;border:0;background:#14275C}
+.embed-own iframe{display:block;width:100%;height:302px;border:0;background:#14275C}.embed-own:not([data-lamp]) iframe{visibility:hidden}
 .embed-files{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--gut);padding-top:14px}
 .embed-tabs{display:flex;gap:20px}.embed-tabs span{display:block;height:32px;line-height:32px;font-size:16px;color:#8DB0AD}.embed-tabs label:hover span,.embed-tabs :checked+span{color:var(--ink)}
-.embed pre{margin:6px 0 0;font:400 13px/21px JB,monospace}
+.embed pre{margin:6px 0 0;font:400 clamp(12px,1.18cqw,13px)/21px JB,monospace}
 .embed-row{display:block;padding-left:var(--in);text-indent:calc(-1*var(--in));white-space:pre-wrap;overflow-wrap:anywhere}.embed-row.blank{height:.55em}
 .embed-own .embed-row{margin-left:-8px;padding-left:calc(var(--in) + 8px);border-radius:5px}
-.embed-tag{border-radius:4px;text-indent:0}.embed-own :is(.embed-tag,.embed-row[data-tag]){cursor:default;transition:background-color .15s,box-shadow .15s}.embed-own :is(.embed-tag,.embed-row[data-tag]):is(.on,:hover){background:#F78BB62b;box-shadow:0 0 0 2px #F78BB62b}
+.embed-tag{border-radius:4px;text-indent:0}.embed-own .embed-whole{white-space:nowrap}.embed-own :is(.embed-tag,.embed-row[data-tag]){cursor:default;transition:background-color .15s,box-shadow .15s}.embed-own :is(.embed-tag,.embed-row[data-tag]):is(.on,:hover){background:#F78BB62b;box-shadow:0 0 0 2px #F78BB62b}
 .embed-own output{margin-left:1.6ch;color:var(--lamp);white-space:nowrap;text-indent:0}
 /* the line that puts the lamp in the house is written, and its file wakes up */
 .embed-line{display:inline-block;vertical-align:bottom;overflow:hidden;white-space:pre;width:calc(var(--n)*1ch);background:color-mix(in srgb,var(--lamp) 20%,transparent);box-shadow:0 0 0 2px color-mix(in srgb,var(--lamp) 20%,transparent);transition:width .6s steps(31),background-color .15s}
@@ -52,19 +53,25 @@ button.embed-bead{width:22px;height:22px;margin-left:calc(var(--gut)/2 - 11px);b
 .embed-row.near .embed-thread{background:#5F8790}.embed-row.on .embed-thread,.embed-row.on i.embed-bead{background:var(--lamp)}.embed-program .on::after{opacity:1}.embed-program [data-tie]::after,.embed-thread,i.embed-bead{transition:opacity .18s,background-color .18s}
 .embed-program .on[data-way=in]::after{animation:embed-rise .42s ease-out}.embed-program .on[data-way=out]::after{animation:embed-fall .42s ease-in}@keyframes embed-rise{from{clip-path:inset(100% 0 0 0)}to{clip-path:inset(0)}}@keyframes embed-fall{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0)}}
 .embed-live{display:inline-block;color:#FFD58A;cursor:ew-resize;touch-action:pan-y;text-decoration:underline;text-decoration-color:#5CC582;text-decoration-thickness:2px;text-underline-offset:4px}button.embed-live{font:inherit;line-height:1.1;cursor:pointer}.embed-live:hover{color:#FFE9BF}.embed-beside{margin-left:1.4ch;font-weight:500}
-.embed-colour{color:var(--ink)}.embed-program .c-chip{background:var(--lamp)}.embed-code output{margin-left:1.6ch;color:var(--lamp)}
+.embed-colour{color:var(--ink)}.embed-program .c-chip{background:var(--lamp)}.embed-code output{margin-left:1.6ch;color:var(--lamp);text-indent:0}.embed-code output:empty{margin:0}
 .embed-foot{margin-top:24px;font-size:16px;line-height:1.45;color:var(--soft)}
 
-/* too narrow for two columns of code */
-@media(max-width:1039px){
-  .embed-files{grid-template-columns:minmax(0,1fr);row-gap:26px}.embed-side+.embed-side{order:-1}
-  .embed-code{display:flex;flex-direction:column;clip-path:none}.embed-program-name{order:1}.embed-program{order:2}.embed-file-name{order:3;margin-top:22px}.embed-file{order:4}
-  .embed-code pre{font-size:clamp(12px,3.1vw,14px)}.embed-code .embed-row{display:block;position:relative;height:auto;min-height:var(--row);white-space:pre-wrap;overflow-wrap:anywhere}.embed-code .embed-row:not([data-tie]):not(:has(.embed-text:not(:empty))),.embed-thread,.embed-program [data-tie]::before,.embed-program [data-tie]::after{display:none!important}
-  .embed-program .embed-row,.embed-program [data-tie]{padding-left:32px}.embed-bead,button.embed-bead{position:absolute;left:5px;top:7px;margin:0}button.embed-bead{left:-1px;top:1px}
+/* too narrow for two files side by side. A line that is cut goes on two letters further, and a tag, an attribute or a text is not cut */
+@container (max-width:859px){
+  .embed-files{grid-template-columns:minmax(0,1fr);row-gap:26px}.embed-side+.embed-side{order:-1}.embed-own pre{font-size:clamp(12px,3.1vw,14px)}
+  .embed-put{display:block;height:36px;margin:8px 0 8px -2ch;padding:0 12px;line-height:36px}.embed-more{height:40px}
 }
-/* the program's window needs 460 px beside the page: narrower, it goes under it */
-@container (max-width:919px){.embed-others .embed-window{display:block;height:auto}.embed-page{height:216px}.embed-host{height:auto}}
+/* too narrow for a program beside its page */
+@media(max-width:1039px){
+  .embed :is(.embed-whole,.c-st){white-space:nowrap}.embed-live{text-indent:0}
+  .embed-code{display:flex;flex-direction:column;clip-path:none}.embed-program-name{order:1}.embed-program{order:2}.embed-file-name{order:3;margin-top:22px}.embed-file{order:4}
+  .embed-code pre{font-size:clamp(12px,3.1vw,14px)}.embed-code .embed-row{display:block;position:relative;height:auto;min-height:var(--row);padding-left:var(--in);text-indent:calc(-1*var(--in));white-space:pre-wrap;overflow-wrap:anywhere}.embed-code .embed-row:not([data-tie]):not(:has(.embed-text:not(:empty))),.embed-thread,.embed-program [data-tie]::before,.embed-program [data-tie]::after{display:none!important}
+  .embed-program .embed-row,.embed-program [data-tie]{padding-left:calc(32px + var(--in))}.embed-program output{float:right;margin-bottom:calc(-1*var(--row))}.embed-bead,button.embed-bead{position:absolute;left:5px;top:7px;margin:0}button.embed-bead{left:-1px;top:1px}
+}
+/* the program's window needs 460 px beside the page: narrower, it goes under it; and under 768 px the house goes under its lamp (`@compact`) */
+@container (max-width:919px){.embed-others .embed-window{display:block;height:auto}.embed-page{height:260px}.embed-host{height:auto}}
+@container (max-width:767.98px){.embed-own iframe{height:min(520px,140vw)}}
 @media(max-width:760px){
-  .embed{padding-top:80px;padding-bottom:80px}.embed-own iframe{height:min(520px,140vw)}.embed-sides>[inert]{display:none}.embed-switch{width:100%;margin-left:0}.embed-switch label:last-child{flex:1}.embed-switch span{padding:0 14px;font-size:16.5px;text-align:center}.embed-say{height:auto;line-height:1.4}.embed-names{gap:2px 18px}.embed-engines{margin-left:0}.embed-names span,.embed-tabs span{height:40px;line-height:40px}.embed-put{height:28px;line-height:28px}
+  .embed{padding-top:80px;padding-bottom:80px}.embed-sides>[inert]{display:none}.embed-switch{width:100%;margin-left:0}.embed-switch label:last-child{flex:1}.embed-switch span{padding:0 clamp(8px,3.4vw,14px);font-size:clamp(13px,4.1vw,16.5px);text-align:center}.embed-say{height:auto;line-height:1.4}.embed-names{gap:2px 18px}.embed-engines{margin-left:0}.embed-names span,.embed-tabs span{height:40px;line-height:40px}
 }
 @media(prefers-reduced-motion:reduce){.embed *,.embed ::before,.embed ::after{transition:none!important;animation:none!important}}

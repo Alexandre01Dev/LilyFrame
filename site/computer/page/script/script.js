@@ -141,7 +141,7 @@ export function script(root, { lang = 'en' } = {}) {
     try { drawn = await engine.open({ place: stage, address: address(), code, presses, heard }); failed = 0 } catch (error) {
       if (mine !== turn) return null
       if (!failed++) return draw(presses)                             // (a machine that was too busy: once more)
-      able = false; console.info('Drawn by the browser.', error); return null
+      stopped(); console.info('Drawn by the browser.', error); return null
     }
     if (!near) engine.leave(stage)
     else if (drawn && !follows) drawn.close()

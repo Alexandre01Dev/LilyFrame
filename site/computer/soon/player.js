@@ -13,7 +13,7 @@ const FORMS = {
     ...BEATS.map((n, i) => [`    <b style="--at: ${n / RATE}s">~${i}~</b>`, i]), [''],
     ['.pizza { animation: turn 5s var(--slow) }', 'turn'], ['b { animation: pop .6s var(--at) both }']],
   Remotion: [
-    ['const frame = useCurrentFrame() // from 0', 'frame'], ['const turn = interpolate('], ['  frame, [0, 150], [480, 0], slow)', 'turn'], [''],
+    ['const frame = useCurrentFrame() // from 0', 'frame'], ['const turn = interpolate('], ['  frame, [0, 150], [480, 0], { easing: slow })', 'turn'], [''],
     ["<AbsoluteFill style={{ background: '~cloth~' }}>"], ['  <h1>~day~<br />~hour~</h1>'], ['  <Pizza style={{ rotate: `${turn}deg` }}>'],
     ...BEATS.map((n, i) => [`    <Name from={${n}}>~${i}~</Name>`, i])],
 }
@@ -91,12 +91,12 @@ export function player(root, t, lang, still) {
   walk($$('.cloths button'), i => { film.cloth = CLOTHS[i]; write(); const s = $('[data-word=cloth]'); s.textContent = film.cloth })
 
   // ---- time: it plays at its own pace, or it follows the hand
-  let going = 0
+  let going = 0, plays = false // plays: by itself, not let go by a hand
   const icon = () => { button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${going ? 'M8 6v12M16 6v12' : 'M8 5.5v13L18.5 12Z'}"/></svg>`; button.setAttribute('aria-label', going ? t.stop : t.play) }
-  function halt() { cancelAnimationFrame(going); going = 0; icon() }
+  function halt() { cancelAnimationFrame(going); going = 0; plays = false; icon() }
   /** Shows picture after picture: `where(ms)` says which, until it says none. */
   function run(where) { halt(); const from = performance.now(), step = now => { const n = where(max(0, now - from)); if (n === undefined || n < 0 || n >= COUNT) { show(n < 0 ? 0 : n >= COUNT ? COUNT - 1 : at); return halt() } if (n !== at) show(n); going = requestAnimationFrame(step) }; going = requestAnimationFrame(step); icon() }
-  function play() { const from = at === COUNT - 1 ? 0 : at; run(ms => from + floor(ms * RATE / 1000)) }
+  function play() { const from = at === COUNT - 1 ? 0 : at; run(ms => from + floor(ms * RATE / 1000)); plays = true }
   button.onclick = () => going ? halt() : play()
 
   /** The ruler goes to the picture under the finger; the film itself is pulled from where it is, and let go while moving it goes on a little. */
@@ -128,7 +128,7 @@ export function player(root, t, lang, still) {
   const scene = {
     /** The first time one really sees it, it plays once. */
     met() { if (met || still) return; wanted = !stage; if (stage) { met = true; if (!going && at === 0) play() } },
-    pause() { wanted = false; if (going) { left = true; halt() } }, resume() { if (left) { left = false; play() } }, show: n => { halt(); show(n) }, get at() { return at },
+    pause() { wanted = false; if (going) { left = plays; halt() } }, resume() { if (left) { left = false; play() } }, show: n => { halt(); show(n) }, get at() { return at },
   }
   return scene
 }
