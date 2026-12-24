@@ -9698,7 +9698,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // In a block container: where the box would have been in the flow, after the in-flow boxes before
             // it and the margins they leave pending.
             (None, None, Some(block_y)) => {
-                block_y + margins.top + block_static_shift(style, laid_out.height, margins, frame.inline_x)
+                let shift = block_static_shift(style, laid_out.height, margins, frame.inline_x);
+                // (`safe`: no further back than its containing block, as across a flex container.)
+                let least = match style.align_self {
+                    _ if !style.align_self_safe || shift == 0.0 => f64::NEG_INFINITY,
+                    Align::Center => {
+                        let point = block_y + shift + (laid_out.height + margins.vertical()) / 2.0;
+                        point - point.min(cb_height - point)
+                    }
+                    _ => 0.0,
+                };
+                f64::max(block_y + shift, least) + margins.top
             }
             (None, None, None) => safe_static_start(
                 parent_style,
@@ -10717,7 +10727,9 @@ fn safe_static_start(
     // In a grid, in both axes: its static position rectangle is its area (WPT css-grid
     // `abspos/grid-abspos-staticpos-align-self-safe-001`: a 21 box `safe end` in a 20 wide area starts at its start).
     let grid = parent.display == Display::Grid;
-    if !grid && (parent.display != Display::Flex || is_row(parent) == horizontal) {
+    // In a block container, along its lines, that rectangle is its content box, for a block-level box (Edge 159, probed).
+    let block = parent.display.is_block() && horizontal && !child.inline;
+    if !grid && !block && (parent.display != Display::Flex || is_row(parent) == horizontal) {
         return None;
     }
     let center = || {
@@ -10725,7 +10737,7 @@ fn safe_static_start(
         let half = point.min(cb_size - point);
         (point - half, 2.0 * half)
     };
-    if grid && horizontal {
+    if (grid || block) && horizontal {
         let justify = justification(parent, child);
         let (start, room) = match justify.value {
             _ if !justify.safe => return None,

@@ -7761,3 +7761,45 @@ fn a_column_item_is_as_high_as_the_ratio_boxes_in_it() {
         }
     }
 }
+
+/// `safe` keeps an absolute box at its static position in a block container from going back past its containing block's
+/// start, in both axes, whether that container is the containing block or a block in it (Edge 159, probed on 342 cases; WPT
+/// css-grid `column-grid-lanes-alignment-positioned-items-002`): 10 in and down, an `end` box 90 x 70 starts at 0, not 60
+/// above it; `unsafe`, or neither, leaves it there.
+#[test]
+fn safe_keeps_an_absolute_box_in_a_block_in_its_containing_block() {
+    let block = Style { display: Display::Block, ..Style::default() };
+    let place = |justify: Justify, align: Align, safe: bool, nested: bool, (width, height): (f64, f64)| {
+        let mut tree = FlexTree::new(Style { width: p(1000.0), ..block });
+        let padding = EdgeLengths { left: p(10.0), top: p(10.0), right: p(10.0), bottom: p(10.0) };
+        let around = tree
+            .add(NodeId::ROOT, Style { width: p(60.0), height: p(40.0), padding, position: Position::Relative, ..block })
+            .unwrap();
+        let parent =
+            if nested { tree.add(around, Style { position: Position::Static, ..block }).unwrap() } else { around };
+        let absolute = Style {
+            position: Position::Absolute,
+            width: p(width),
+            height: p(height),
+            justify_self: JustifyAlign { value: justify, safe },
+            align_self: align,
+            align_self_safe: safe,
+            ..block
+        };
+        let absolute = tree.add(parent, absolute).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        // (In its parent's border box: the block in the containing block is 10 in and down.)
+        let (within, inner) = (if nested { 10.0 } else { 0.0 }, bounds(&layout, absolute));
+        (within + inner.x, within + inner.y)
+    };
+    for nested in [false, true] {
+        let large = (90.0, 70.0);
+        assert_eq!(place(Justify::End, Align::FlexEnd, true, nested, large), (0.0, 0.0), "{nested}");
+        assert_eq!(place(Justify::End, Align::FlexEnd, false, nested, large), (-20.0, -60.0), "{nested}");
+        assert_eq!(place(Justify::Center, Align::Center, true, nested, large), (0.0, 0.0), "{nested}");
+        assert_eq!(place(Justify::Center, Align::Center, false, nested, large), (-5.0, -25.0), "{nested}");
+        // With room enough, where it is aligned.
+        assert_eq!(place(Justify::End, Align::FlexEnd, true, nested, (20.0, 10.0)), (50.0, 0.0), "{nested}");
+        assert_eq!(place(Justify::Center, Align::Center, true, nested, (20.0, 10.0)), (30.0, 5.0), "{nested}");
+    }
+}
