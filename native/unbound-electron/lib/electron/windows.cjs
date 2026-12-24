@@ -1706,20 +1706,23 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'protocol':
         // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type. `module`: a
-        // module's credentials. What was asked before the page came is the page's alone.)
-        ((!frame && !opaque && !msg.module && !msg.document && this._early && this._early.take(String(msg.url), initiator)) ||
+        // module's credentials. `image`: a picture, whatever its address ends with, `no-cors` or an img's credentials under
+        // CORS. What was asked before the page came is the page's alone, a sheet or a font: never the answer of a picture,
+        // whose own says whether the page may read it.)
+        ((!frame && !opaque && !msg.module && !msg.image && !msg.document && this._early && this._early.take(String(msg.url), initiator)) ||
           resolvePage(String(msg.url), {
             webContents: wc,
-            resourceType: msg.module ? 'script' : resourceTypeOf(String(msg.url)),
+            resourceType: msg.module ? 'script' : msg.image ? 'image' : resourceTypeOf(String(msg.url)),
             initiator,
             document: (frame && frame._document) || (this._site && this._site.network && wc._documents[0]),
             // (`document`: an iframe's of the page's own origin, which that page's script holds.)
             ...(msg.document ? { ancestors: [...(opaque ? ['null'] : []), (frame || wc.mainFrame).origin, ...originsAround(frame || wc.mainFrame)] } : {}),
             ...by,
             ...(msg.module ? { module: msg.module === 'include' ? 'include' : 'same-origin' } : {}),
+            ...(msg.image ? { picture: ['include', 'same-origin'].includes(msg.image) ? msg.image : 'no-cors' } : {}),
           })
         ).then(
-          (r) => answer(JSON.stringify(r ? { path: r.file, keep: !!r.keep, ...(lazy.protocol.isNameless(r.file) ? { hold: true } : {}) } : { error: 'not found' })),
+          (r) => answer(JSON.stringify(r ? { path: r.file, keep: !!r.keep, ...r.picture, ...(lazy.protocol.isNameless(r.file) ? { hold: true } : {}) } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
         );
         break;
@@ -2852,7 +2855,7 @@ async function resolvePage(url, context = null, folder = null) {
     const mirror = lazy.protocol.spoolSite(url);
     if (mirror && isInside(file, mirror.root)) {
       const page = path.relative(mirror.root, file).split(path.sep).join('/') + query + hash;
-      return { site: mirror.root, page, file, keep, schemeSite: { root: mirror.root, base: mirror.base } };
+      return { site: mirror.root, page, file, keep, picture: told.picture, schemeSite: { root: mirror.root, base: mirror.base } };
     }
   }
   // The folder served: UNBOUND_ELECTRON_SITE, else the app's folder when the page is in it (an Electron page reads the
@@ -2861,7 +2864,7 @@ async function resolvePage(url, context = null, folder = null) {
   let site = folder || (process.env.UNBOUND_ELECTRON_SITE ? path.resolve(process.env.UNBOUND_ELECTRON_SITE) : null);
   if (!site || !isInside(file, site)) site = isInside(file, appPath) ? appPath : path.dirname(file);
   const page = path.relative(site, file).split(path.sep).join('/') + query + hash;
-  return { site, page, file, keep };
+  return { site, page, file, keep, picture: told.picture };
 }
 
 /** The origins of the pages around `frame`, the nearest first, as WebFrameMain's `origin` says them ('null': an opaque one). */
@@ -3110,11 +3113,7 @@ async function fetchForPage({ url, method, headers, body, body64, credentials, m
   // (What the console of a browser says: CORS's refusal, the network's error; nothing of a request its page stopped.)
   const failed = (failure, why) => {
     if (raw && raw.signal.aborted) return;
-    const wc = context && context.webContents;
-    const said = why || `Failed to load resource: net::${failure.code}`;
-    const left = context && context.page && context.page.left;
-    if (wc && !wc._destroyed && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }, left && { frame: left }), 3, said, 0, String(url));
-    process.stderr.write(`unbound-electron: ${said}\n`);
+    lazy.protocol.toldFailed(url, { failed: failure, console: why }, context);
   };
   if (r.failed) {
     failed(r.failed, r.console);

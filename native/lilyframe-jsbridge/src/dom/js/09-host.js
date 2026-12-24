@@ -42,7 +42,7 @@
           scrollState.delete(id); alreadyStarted.delete(id); layoutCache.delete(id); boxCache.delete(id);
           computedDeclsCache.delete(id); manualAssigned.delete(id); controls.delete(id);
           popoverOpen.delete(id); modals.delete(id); dialogs.delete(id); queuedToggles.delete(id); targetElements.delete(id);
-          clicking.delete(id); submitting.delete(id); imageRequests.delete(id); imageNaturals.delete(id); imageStates.delete(id); imagesWereNear.delete(id);
+          clicking.delete(id); submitting.delete(id); imageRequests.delete(id); dropImage(id); imagesWereNear.delete(id);
           pendingToggles.delete(id); parserInserted.delete(id); streamOpenStyles.delete(id); registered.delete(id);
           assignedCache.delete(id); ceStates.delete(id); isValues.delete(id); opaqueOf.delete(id);
           handlersScanned.delete(id);
@@ -3128,9 +3128,9 @@
     __lily_images_near(text) {
       for (const h of JSON.parse(text)) { const id = N.byHostId(+h); if (id) imageNear(id); }
     },
-    // Pictures of the web came (their addresses, as `image.coming` gave them, one a line): the images that wait for them
+    // Pictures of the web came (what `image.coming` was asked for each, tabs between them): the images that wait for them
     // ask again, in a task.
-    __lily_pictures_come(text) { queueTask(() => askLateImages(text.split('\n'))); },
+    __lily_pictures_come(text) { queueTask(() => askLateImages(text.split('\t'))); },
     // The host laid the page out again (an image's size arrived, a transition or an animation moved a box): the
     // intersection and resize observers look again at the next frame, as a browser's do at each rendering.
     __lily_relaid() {

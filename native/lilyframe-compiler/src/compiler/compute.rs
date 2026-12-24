@@ -1036,8 +1036,15 @@ impl Compilation {
         }
     }
 
-    /// `image_choice`, and the `<source>` it is of (none for the image's own).
+    /// `image_choice`, and the `<source>` it is of (none for the image's own). Its source says how its `crossorigin` attribute
+    /// asks for it (`site::image_with_cors`).
     pub(super) fn image_choice_from(&mut self, image: ElementId) -> (Option<(String, f64)>, Option<ElementId>) {
+        let (chosen, of) = self.image_candidate(image);
+        let asked = |(source, density)| (crate::site::image_with_cors(source, self.dom[image].attr("crossorigin")), density);
+        (chosen.map(asked), of)
+    }
+
+    fn image_candidate(&mut self, image: ElementId) -> (Option<(String, f64)>, Option<ElementId>) {
         if let Some(picture) = self.dom[image].parent.filter(|&p| self.dom[p].tag == "picture") {
             let children = self.dom[picture].children.clone();
             for source in children {
@@ -1099,7 +1106,7 @@ impl Compilation {
         let followed = (!images.is_empty()).then(|| self.viewport_elements.clone());
         for image in images {
             if let Some(source) = self.image_source(image) {
-                crate::site::resolve_ahead(&site, &directory, &source);
+                crate::site::image_ahead(&site, &directory, &source);
             }
         }
         if let Some(followed) = followed {

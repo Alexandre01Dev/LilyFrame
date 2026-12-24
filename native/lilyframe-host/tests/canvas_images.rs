@@ -58,16 +58,19 @@ fn jpeg_oriented(width: u16, height: u16, orientation: u16) -> Vec<u8> {
     d.extend_from_slice(&[0xFF, 0xC0, 0, 11, 8]);
     d.extend_from_slice(&height.to_be_bytes());
     d.extend_from_slice(&width.to_be_bytes());
-    d.extend_from_slice(&[1, 1, 0x11, 0, 0xFF, 0xD9]);
+    d.extend_from_slice(&[1, 1, 0x11, 0]);
+    // (Its scan's header, where its data begin: one cut before is no picture.)
+    d.extend_from_slice(&[0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0x3F, 0, 0xFF, 0xD9]);
     d
 }
 
-/// A PNG's signature and header, declaring a size (what `image.size` reads; nothing is decoded).
+/// A PNG's signature, header and the start of its data, declaring a size (what `image.size` reads; nothing is decoded).
 fn png_head(width: u32, height: u32) -> Vec<u8> {
     let mut d = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
     d.extend_from_slice(&width.to_be_bytes());
     d.extend_from_slice(&height.to_be_bytes());
     d.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    d.extend_from_slice(b"\0\0\0\0IDAT");
     d
 }
 

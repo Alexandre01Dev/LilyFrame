@@ -1315,11 +1315,17 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // The bytes `image.put` keeps for an address, in base64, for a canvas to draw them (its decoded pixels are the
         // bridge's); nothing once they are gone (the bridge fetches them again). Those of an img's answer (`fetch.answers`)
         // by its address, resolved, and on the next line `cors` or `no-cors`: what CORS let this page read, or what it did
-        // not, which taints the canvas.
+        // not, which taints the canvas; or the file the main process named, when the page was built with that one.
         "image.bytes" => {
             let bytes = match arg.split_once('\n') {
                 Some((address, mode)) if page || CALLER.with(|c| c.get()) == REALM_FRAME => {
-                    crate::images::web_image_bytes(&crate::images::answered_image_key(address, mode == "cors", &view.origin))
+                    let kept = crate::images::web_image_bytes(&crate::images::answered_image_key(address, mode == "cors", &view.origin));
+                    if kept.is_none() && page {
+                        let file = crate::electron::file_kept(&picture_asked(arg).1)?;
+                        let bytes = lilyframe_compiler::held::read(&lilyframe_compiler::site::os_path(&file)).ok()?;
+                        return Some(crate::files::base64_encode(&bytes));
+                    }
+                    kept
                 }
                 None if page => crate::images::put_image_bytes(arg.trim()),
                 _ => None,
@@ -1327,17 +1333,34 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             bytes.map(|bytes| crate::files::base64_encode(&bytes))
         }
         // Whether an image of the web is still to come ("1"), asked now if it was not (`electron::picture_file`): its img
-        // waits for it, not its page.
+        // waits for it, not its page. One that says how it is asked for (`picture_asked`) may be another origin's: nothing
+        // when the main process does not fetch it, its page's bridge then asking by itself. It is the request the page was
+        // built with: asked for by the bridge too, each picture of another origin was downloaded twice, once to be drawn
+        // and once for its `load`.
         "image.coming" => {
             if !page {
                 return None;
             }
-            let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
-            let coming = crate::electron::picture_file(&address) == lilyframe_compiler::site::PictureAnswer::Coming;
+            let (address, name) = picture_asked(arg);
+            let answer = if !arg.contains('\n') {
+                crate::electron::picture_file(&name)
+            } else if crate::electron::answers(&address) {
+                crate::electron::picture_ahead(&name)
+            } else {
+                return None;
+            };
+            let coming = answer == lilyframe_compiler::site::PictureAnswer::Coming;
             if coming {
-                data.images_wait.insert(arg.to_owned(), address);
+                data.images_wait.insert(arg.to_owned(), name);
             }
             Some(if coming { "1".into() } else { "0".into() })
+        }
+        // An image of the web that no img of the page has any more, whose server says not to store it: the next one asks again.
+        "image.forget" => {
+            if page {
+                crate::electron::forget_file(&picture_asked(arg).1);
+            }
+            None
         }
         // Whether the page's lazy images wait to be near the window ("1"): told by `__lily_images_near` once they are.
         "images.wait" => (page && view.page.live().is_some_and(|l| l.lazy_images_wait())).then(|| "1".into()),
@@ -1352,15 +1375,28 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // An image file's size as it shows (`images::file_image_size`: "[w,h]", turned by its EXIF orientation;
         // "[w,h,1]" for an SVG; "0" for no file or no image): its img's naturalWidth and naturalHeight, the file found
         // as `resource.exists` finds it. Nothing for an address the main process answers with bytes (the bridge then
-        // fetches it, and reads its size itself).
+        // fetches it, and reads its size itself). One of the web has two numbers more, "[w,h,svg,readable,passing]": 1 when
+        // the page's scripts may read it, 1 when its server says not to store it (`electron::picture_told`).
         "image.size" => {
             if !page {
                 return None;
             }
-            let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
+            let (address, name) = picture_asked(arg);
             let file = if !address.starts_with("file:") && crate::electron::answers(&address) {
-                let file = lilyframe_compiler::site::scheme_file(&address)?;
-                Some(std::path::PathBuf::from(&*lilyframe_compiler::site::os_path(&file)))
+                let web = crate::electron::web_address(&address);
+                let Some(file) = lilyframe_compiler::site::scheme_file(&name) else { return web.then(|| "0".into()) };
+                let path = std::path::PathBuf::from(&*lilyframe_compiler::site::os_path(&file));
+                if web {
+                    let Some(size) = crate::images::file_image_size(&path) else { return Some("0".into()) };
+                    let told = crate::electron::picture_told(&name);
+                    let size = size.trim_end_matches(']');
+                    let svg = if size.matches(',').count() < 2 { ",0" } else { "" };
+                    return Some(format!("{size}{svg},{},{}]", u8::from(told.readable), u8::from(told.passing)));
+                }
+                Some(path)
+            } else if arg.contains('\n') {
+                // (How it is asked for says nothing of a file of the site: asked again by its path.)
+                return None;
             } else {
                 let root = data.site_root.as_deref()?;
                 crate::files::within_site_granted(root, arg, &granted_fs)
@@ -1520,8 +1556,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 // the network again and its bytes carried back in base64 (a second a texture on webglsamples' aquarium).
                 if request.get("picture").and_then(Json::boolean) == Some(true)
                     && (!crate::electron::web_address(url) || crate::frames::origin_of(url) == asking_origin(view))
-                    && let Some(file) = lilyframe_compiler::site::scheme_file(url)
-                    && kept_at_its_origin(url, &file)
+                    && let name = picture_asked(&format!("{url}\n{}", picture_mode(&request))).1
+                    && let Some(file) = lilyframe_compiler::site::scheme_file(&name)
+                    && (!crate::electron::web_address(url) || crate::electron::picture_told(&name).readable)
                 {
                     let path = lilyframe_compiler::site::os_path(&file);
                     if lilyframe_compiler::held::is_file(&path) {
@@ -1894,6 +1931,30 @@ fn is_opaque(answer: &str) -> bool {
 
 fn is_image(request: &Json) -> bool {
     request.get("destination").and_then(Json::str) == Some("image")
+}
+
+/// How the picture `request` is of was asked for, as `picture_asked` reads it.
+fn picture_mode(request: &Json) -> &'static str {
+    let says = |member: &str, value: &str| request.get(member).and_then(Json::str) == Some(value);
+    match (says("mode", "cors"), says("credentials", "include")) {
+        (false, _) => "no-cors",
+        (true, false) => "cors",
+        (true, true) => "cors+",
+    }
+}
+
+/// The picture an img of the page names to the host: its address, resolved, and the name the main process's answer is kept
+/// under. A second line says how it is asked for: `cors`, `cors+` with the user's cookies, `no-cors` as without one.
+fn picture_asked(arg: &str) -> (String, String) {
+    let (address, mode) = arg.split_once('\n').unwrap_or((arg, ""));
+    let address = crate::electron::network_address(address).unwrap_or_else(|| address.to_owned());
+    let mark = match mode {
+        "cors" => lilyframe_compiler::site::IMAGE_CORS,
+        "cors+" => lilyframe_compiler::site::IMAGE_COOKIES,
+        _ => lilyframe_compiler::site::IMAGE,
+    };
+    let name = format!("{mark}{address}");
+    (address, name)
 }
 
 /// Keeps the image an opaque answer brought (`body`, or its text's own `body64`) for the page of `origin` to draw, by the
@@ -2638,7 +2699,8 @@ impl Scripts {
             let come = crate::electron::picture_come(address);
             if come {
                 came.push_str(asked);
-                came.push('\n');
+                // (No address has a tab: each is what `image.coming` was asked, its mode on a line of its own.)
+                came.push('\t');
             }
             !come
         });

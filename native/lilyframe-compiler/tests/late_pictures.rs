@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges};
 use lilyframe_compiler::html::{self, DOCUMENT};
 use lilyframe_compiler::site::{
-    desktop_options, full_path, set_scheme_files, set_scheme_pictures, set_scheme_site, site_options, PictureAnswer,
+    desktop_options, full_path, image_asked, set_scheme_files, set_scheme_pictures, set_scheme_site, site_options, PictureAnswer,
 };
 
 #[path = "support/in_place.rs"]
@@ -18,6 +18,13 @@ use in_place::{element, id, records};
 
 /// The pictures' answers come so far, and the folder their files are in.
 static COME: Mutex<Option<(HashSet<String>, String)>> = Mutex::new(None);
+/// The names pictures were asked by.
+static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether what is asked by this name has come: its address, however it is asked for.
+fn has_come(name: &str) -> bool {
+    COME.lock().unwrap().as_ref().is_some_and(|c| c.0.contains(image_asked(name).1))
+}
 /// One test at a time: what the authority answers is the process's.
 static ONE: Mutex<()> = Mutex::new(());
 
@@ -28,8 +35,8 @@ fn file_of(address: &str) -> Option<String> {
 }
 
 fn pictures(address: &str) -> PictureAnswer {
-    let come = COME.lock().unwrap().as_ref().is_some_and(|c| c.0.contains(address));
-    if come { PictureAnswer::Known(file_of(address)) } else { PictureAnswer::Coming }
+    NAMES.lock().unwrap().push(address.to_owned());
+    if has_come(address) { PictureAnswer::Known(file_of(address)) } else { PictureAnswer::Coming }
 }
 
 /// A GIF of `w` by `h` pixels (its header is what a size is read from).
@@ -120,7 +127,7 @@ fn addresses() -> Vec<String> {
 }
 
 fn bring_in(page: &mut CompiledPage) -> usize {
-    let changes = page.pictures_come(&|a| COME.lock().unwrap().as_ref().unwrap().0.contains(a));
+    let changes = page.pictures_come(&|a: &str| has_come(a));
     let count = changes.attributes.len() + changes.struts.len();
     if count > 0 {
         page.restructure(&changes).expect("in place");
@@ -155,7 +162,7 @@ fn a_sheet_a_script_adds_is_taken_once_it_has_come() {
         page.dom.add(head, link);
         page.restructure(&DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }).expect("in place");
     };
-    let come = |address: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(address);
+    let come = |address: &str| has_come(address);
     let whole = |page: &CompiledPage| records(&compile_dom(page.dom.clone(), options.clone()));
     // As the page whose links are to something else than sheets. (Hidden elements have nodes here, the links theirs.)
     let without = |page: &CompiledPage| {
@@ -545,7 +552,7 @@ fn a_page_is_built_before_its_fonts_and_then_with_them() {
         let all = page.tree.descendants_and_self(node).into_iter().filter(|&n| page.tree[n].text.is_some());
         all.map(|n| (page.tree[n].text_style.face.clone().unwrap_or_default(), page.tree[n].text_style.rgba & 0xFF)).collect::<Vec<_>>()
     };
-    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    let come = |a: &str| has_come(a);
     let mut page = compiled();
     assert_eq!(late_fonts().unwrap().0.len(), 3);
     assert!(page.awaits_pictures());
@@ -592,7 +599,7 @@ fn a_lazy_image_is_asked_for_as_it_comes_near() {
     assert_eq!(page.ask_near_images(&near[..1]), (vec![], vec![]), "asked for once");
     assert!(records(&page) == as_it_was);
     // Its answer, among those awaited.
-    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    let come = |a: &str| has_come(a);
     assert!(!page.picture_came_for(&come, &mut |_| true));
     answer("https://app.test/plain.gif");
     let plain = page.element_nodes().unwrap().of(near[0]);
@@ -622,4 +629,29 @@ fn many_lazy_images_are_asked_for_together() {
     let (asked, had) = page.ask_near_images(&near);
     let of = |half: usize| near.iter().skip(half).step_by(2).copied().collect::<Vec<_>>();
     assert!(asked == of(0) && had == of(1), "{} asked for, {} had", asked.len(), had.len());
+}
+
+/// A picture is asked for as one, whatever its address ends with; an img's `crossorigin` attribute asks in its own way, a
+/// picture never the same as without it. Changed by a script, it asks again.
+#[test]
+fn a_picture_is_asked_for_by_what_its_img_says_of_cors() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_folder, options) = site("cors");
+    NAMES.lock().unwrap().clear();
+    let page = "<!doctype html><html><head><style>p { background: url(/plain) }</style></head><body id=body><p><img id=a src=/plain><img crossorigin src=/plain>\
+        <img crossorigin=use-credentials src=/plain><img crossorigin=Use-Credentials srcset='/sized 1x'><img crossorigin=anything src=/sized>\
+        <img crossorigin src=''><img crossorigin src='data:image/gif;base64,AA'></p></body></html>";
+    let mut page = compile_dom(html::parse_with(page, false, true), options);
+    let asked = || {
+        let names: std::collections::BTreeSet<String> = NAMES.lock().unwrap().drain(..).map(|n| n.replace("https://app.test/", "").replace('\n', ": ")).collect();
+        names.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(asked(), ["image cors+: plain", "image cors+: sized", "image cors: plain", "image cors: sized", "image: plain"]);
+    let img = id(&page.dom, "a");
+    page.dom[img].set_attr("crossorigin", "".into());
+    let mut changes = DomChanges::default();
+    changes.attributes.insert(img);
+    changes.note_previous(img, "crossorigin", None);
+    page.restructure(&changes).unwrap();
+    assert_eq!(asked(), ["image cors: plain"]);
 }
