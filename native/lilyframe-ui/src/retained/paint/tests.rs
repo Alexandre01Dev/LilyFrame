@@ -20791,7 +20791,7 @@ fn nested_columns_go_on_in_rows_with_their_absolute_boxes_and_boxes_of_their_own
     assert_eq!(balanced.0, [(0.0, 0.0, 250.0, 100.0), (0.0, 0.0, 250.0, 100.0), (0.0, 0.0, 210.0, 100.0)], "balanced");
     let pieces = [(0.0, 70.0, 10.0, 30.0), (50.0, 50.0, 10.0, 50.0), (150.0, 0.0, 10.0, 75.0), (200.0, 0.0, 10.0, 45.0)];
     assert_eq!(balanced.1, pieces, "its fragments");
-    // Without absolute boxes (a8.html): in two columns 100 wide in all, 100 high, no gap, filled in turn, two of their
+    // Without absolute boxes (probed): in two columns 100 wide in all, 100 high, no gap, filled in turn, two of their
     // own around a block 25 wide of blocks 100 high, 400 or 300 high, and after a block 30 high with one 10 high after
     // them; the nested container, the block and the one after.
     let alone = |fill_auto: bool, blocks: usize, before: f64| {
@@ -21529,7 +21529,7 @@ fn nested_columns_whose_first_piece_does_not_fit_go_to_the_next_column() {
         assert_eq!(rects_of(&page, &ids)[3..], [(50.0, 0.0, 50.0, 50.0 + border), (50.0, border, 25.0, 50.0)], "border {border}");
     }
     // 100 high after a block 100 high, in outer columns 160 high, its block 100 high kept whole: in the second outer
-    // column, its columns as high as it is, the block after that one in its second (n5.html; WPT css-multicol
+    // column, its columns as high as it is, the block after that one in its second (probed; WPT css-multicol
     // `multicol-nested-008`).
     let (mut page, _) = document();
     let operations = [
@@ -21949,7 +21949,7 @@ fn the_room_before_flex_items_is_looked_for_once_a_child() {
 /// flex container 180 high, `justify-content: space-between`, its items 50 and 40 high kept whole: the second 40 down
 /// the second column, the block after the container 80 down it; an item whose top margin of 130 starts it 80 down the
 /// second column goes on to the third's top. A block's child is not: its top margin is truncated at the break
-/// (f2.html). Rects from the columns' origin: the container's (the union of its fragments), its items', the block
+/// (probed). Rects from the columns' origin: the container's (the union of its fragments), its items', the block
 /// after it.
 #[test]
 fn flex_items_go_on_at_their_offsets_past_a_column_end() {
@@ -21990,7 +21990,7 @@ fn flex_items_go_on_at_their_offsets_past_a_column_end() {
     assert_eq!(lay_out(spaced, whole(40.0, 0.0)), [two, (0.0, 0.0, 20.0, 50.0), (50.0, 40.0, 20.0, 40.0), (50.0, 80.0, 50.0, 20.0)]);
     assert_eq!(lay_out(flex(None), whole(40.0, 130.0)), [all, (0.0, 0.0, 20.0, 50.0), (100.0, 0.0, 20.0, 40.0), (100.0, 40.0, 50.0, 20.0)]);
     assert_eq!(lay_out(column_block(None), whole(40.0, 130.0)), [two, (0.0, 0.0, 20.0, 50.0), (50.0, 0.0, 20.0, 40.0), (50.0, 40.0, 50.0, 20.0)]);
-    // A gap is truncated at the break (f3.html, f4.html): 130 after the first item, the second at the second column's
+    // A gap is truncated at the break (probed): 130 after the first item, the second at the second column's
     // top; 30, then 130 that `space-between` leaves in a container 250 high, the second 10 down the third column.
     let mut gap = flex(None);
     gap.layout.row_gap = Length::Points(130.0);
@@ -22000,7 +22000,7 @@ fn flex_items_go_on_at_their_offsets_past_a_column_end() {
     gap.layout.justify_content = crate::flex::JustifyContent::SpaceBetween;
     assert_eq!(lay_out(gap, whole(40.0, 0.0)), [all, (0.0, 0.0, 20.0, 50.0), (100.0, 10.0, 20.0, 40.0), (100.0, 50.0, 50.0, 20.0)]);
     // A single-line row is one line, an item `align-self: end` in a row 180 high 40 down the second column; in lines,
-    // a line's gap is truncated and an item's top margin is not (f4.html).
+    // a line's gap is truncated and an item's top margin is not (probed).
     let mut row = flex(Some(180.0));
     row.layout.direction = FlexDirection::Row;
     let mut end = whole(40.0, 0.0);

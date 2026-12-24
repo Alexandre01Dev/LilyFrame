@@ -1329,7 +1329,7 @@ impl Filling<'_, '_> {
         // in columns 100 high, an item 140 down a column flex container 180 high is 40 down
         // the second column; one whose top margin of 130 starts it 80 down that column goes on to the third; WPT
         // css-break `flexbox/single-line-column-flex-fragmentation-064`). A gap, a block's top margin or a grid row's
-        // gap is truncated at the break instead (f2.html, f3.html).
+        // gap is truncated at the break instead (probed).
         let top = self.items[highest].top + at.shift;
         let kept_from = self.items[first].top + at.shift - set.kept;
         if set.kept > 0.0
@@ -2717,7 +2717,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // the last's as the outer columns when filled in turn in an automatic height: they make it no higher
             // (Chromium 152, probed; WPT css-multicol `getclientrects-003`: an absolute box 170
             // high 160 down a relative block 350 high, in nested columns 50 down outer ones 100 high, is in three, 40,
-            // 100 and 30 high; balanced, its pieces in the last row as high as it, a9.html C).
+            // 100 and 30 high; balanced, its pieces in the last row as high as it, probed too).
             if !absolutes.is_empty() {
                 let last_row = if definite.is_none() && !balance { (u32::MAX, 0.0) } else { last_row };
                 let placed = Placed { last_row, ..placed };
@@ -3179,7 +3179,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// automatic height filled in turn, whose columns are as high as the room around them, the nearest one's above
     /// them (Chromium 152, probed: an absolute box 150 high two and three containers
     /// down columns 100 high is 100 and 50 high in their columns); none when it is not known before its columns are (a
-    /// balanced ancestor of an automatic height balances them with its own content: a6.html B). The room left there
+    /// balanced ancestor of an automatic height balances them with its own content, probed). The room left there
     /// below the nested container's start is not counted.
     fn outer_column_room(&self, node: u32) -> Option<f64> {
         let mut at = self.source.parent(self.source_of(node));
