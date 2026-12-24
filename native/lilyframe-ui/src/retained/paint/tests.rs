@@ -20201,6 +20201,51 @@ fn a_column_height_makes_rows_of_columns() {
     assert_eq!(rects[2..], placed);
 }
 
+/// Rows of columns that wrap go on around a spanner in tracks `column-height` high, `row-gap` apart (Edge 159, probed on
+/// 688 cases; WPT css-gaps `multicol-gap-decorations-002`): three blocks 20 high, balanced, are 30 high in the first of 40;
+/// a spanner 12 high does not fit under them and starts the second, 50 down, and three more take the 28 it leaves and go on in the third. A spanner taller than what
+/// its track has left starts the next one, whole, past its end when it is taller than a track. A rule in each row.
+#[test]
+fn a_column_height_makes_rows_around_a_spanner() {
+    use crate::flex::{Multicol, multicol_flags};
+    let lay_out = |before: usize, spanner: f64, after: usize, wrapped: bool| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = ruled_columns(2);
+        let multicol = container.multicol.unwrap_or_default();
+        container.multicol = Some(Multicol { count: 2, height: 40.0, flags: multicol_flags::FILL_AUTO, ..multicol });
+        container.layout.row_gap = Length::Points(10.0);
+        let mut across = column_block(Some(spanner));
+        across.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        let parent = if wrapped {
+            operations.push(insert(Some(1), column_block(None)));
+            2
+        } else {
+            1
+        };
+        operations.extend((0..before).map(|_| insert(Some(parent), column_block(Some(20.0)))));
+        operations.push(insert(Some(parent), across));
+        operations.extend((0..after).map(|_| insert(Some(parent), column_block(Some(20.0)))));
+        let (mut page, _) = document();
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        (rects[1].3, rects[parent as usize + 1 + before..].to_vec(), rules_of(&page, ids[1]))
+    };
+    for wrapped in [false, true] {
+        let (height, rects, rules) = lay_out(3, 12.0, 3, wrapped);
+        assert_eq!(height, 140.0, "{wrapped}");
+        let expected = [(0.0, 50.0, 300.0, 12.0), (0.0, 62.0, 144.0, 20.0), (0.0, 62.0, 300.0, 28.0), (0.0, 74.0, 300.0, 30.0)];
+        assert_eq!(rects, expected, "{wrapped}");
+        assert_eq!(rules, [(149.0, 0.0, 2.0, 30.0), (149.0, 62.0, 2.0, 28.0)], "{wrapped}");
+    }
+    let (height, rects, _) = lay_out(1, 50.0, 1, false);
+    assert_eq!((height, &rects[..]), (140.0, &[(0.0, 50.0, 300.0, 50.0), (0.0, 100.0, 144.0, 20.0)][..]));
+    // Nothing before it: at the first track's top.
+    let (height, rects, _) = lay_out(0, 12.0, 1, false);
+    assert_eq!((height, &rects[..]), (40.0, &[(0.0, 0.0, 300.0, 12.0), (0.0, 12.0, 144.0, 20.0)][..]));
+}
+
 /// An absolute box whose containing block the columns split is broken between them on its own, from where the single
 /// column put it (CSS Fragmentation 3, as Blink lays out a fragmentation context's absolute boxes in its
 /// fragmentainers; WPT css-break `out-of-flow-in-multicolumn-002`): in two columns 25 wide and 100 high filled in turn,
