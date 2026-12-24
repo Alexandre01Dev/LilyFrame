@@ -1782,7 +1782,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok((start, run))
     }
 
-    /// Lay the run out in lines `width` wide, its extents in `ws.inline_extents`.
+    /// Lay the run out in lines `width` wide, its extents in `ws.inline_extents`; when it only `measures` them, nothing is
+    /// put there.
     /// `floats`: the run's top and content box's left in the current block formatting context, to break its lines
     /// around the context's floats.
     fn break_run(
@@ -1791,6 +1792,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         run: Run,
         width: f64,
         floats: Option<(f64, f64)>,
+        measures: bool,
     ) -> inline::Lines {
         let base = self.floats.base;
         let owner = self.source_of(container);
@@ -1874,6 +1876,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             bidi: strut.map_or(Default::default(), |strut| strut.bidi),
             fit: strut.map_or(Default::default(), |strut| strut.fit),
         };
+        if measures {
+            return breaker.measure();
+        }
         let len = ws.inline_entries.len();
         ws.run_lines.clear();
         ws.run_baselines.clear();
@@ -2107,7 +2112,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             .widest_segment()
         } else {
-            self.break_run(container, run, INFINITY, None).widest
+            self.break_run(container, run, INFINITY, None, true).widest
         };
         self.end_run(start);
         self.ws.clamped_blocks.truncate(blocks);
@@ -2248,7 +2253,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // A run laid out in a block formatting context with floats is broken around them.
         let floats =
             (place && self.has_floats()).then_some((self.floats.x + left, self.floats.y + top));
-        let mut lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats);
+        let mut lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats, false);
         if place && self.split_run {
             self.settle_empty_blocks(start, inner_width);
         }

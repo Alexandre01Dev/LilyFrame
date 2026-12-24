@@ -205,6 +205,10 @@ pub(crate) const LAYOUT_UNIT_MAX: f64 = 33_554_431.984375;
 /// Edge 158 lays out `width: 33.999px` 33.984375 wide). Past that unit's range (2^25 px), and when it is not finite,
 /// it stays as it is: the core's coordinate limit is wider and refuses what is too far.
 pub(crate) fn layout_unit(value: f64) -> f64 {
+    // (Most margins, paddings and borders.)
+    if value == 0.0 {
+        return value;
+    }
     let screen = crate::text::screen();
     unit_of(value * screen) / screen
 }

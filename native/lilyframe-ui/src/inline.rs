@@ -589,6 +589,10 @@ pub(crate) struct Run {
 
 /// Where the line breaker puts things.
 pub(crate) trait Sink {
+    /// Whether it takes what is on the lines: else they are only measured, each read once.
+    fn takes(&self) -> bool {
+        true
+    }
     /// How many times its own size the text of the next line is set at. Only told by a run with a `text-fit`.
     fn fit(&mut self, _fit: f64) {}
     /// A word of a text run: its glyphs start at `x` on the line, on `baseline` (from the run's top).
@@ -1732,7 +1736,11 @@ impl Sink for ColumnLine<'_> {
 /// A line that nothing is made of (its shares are counted).
 struct Nowhere;
 
-impl Sink for Nowhere {}
+impl Sink for Nowhere {
+    fn takes(&self) -> bool {
+        false
+    }
+}
 
 /// A justified line that takes room in its words too (`text::Shares`): each of its pieces after the room before it, its
 /// words in parts, the room in the boxes of the characters it is taken at.
@@ -2304,8 +2312,16 @@ fn wrapping(style: &TextStyle) -> (text::TextWrap, bool) {
     (style.wrap, style.white_space == text::WhiteSpace::BreakSpaces)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many copies of a cursor a test's thread made.
+    static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<S: Source> Clone for Cursor<'_, S> {
     fn clone(&self) -> Self {
+        #[cfg(test)]
+        COPIES.with(|copies| copies.set(copies.get() + 1));
         Cursor {
             source: self.source,
             run: self.run,
@@ -2748,6 +2764,12 @@ impl<'s, S: Source> Cursor<'s, S> {
             && !text.is_empty()
             && !text.ends_with(text::SOFT_HYPHEN)
             && self.reading.as_ref().is_some_and(|reading| reading.node == node && reading.breaks && reading.words.goes_on())
+    }
+
+    /// Whether the text being read breaks between any two letters, in its min-content width too.
+    #[inline]
+    fn breaks_anywhere(&self) -> bool {
+        self.reading.as_ref().is_some_and(|reading| reading.style.wrap.breaks_anywhere())
     }
 
     /// Whether an absolute box's place comes next, from a cursor its next piece was put back in.
@@ -5151,6 +5173,11 @@ impl<'s, S: Source> Breaker<'s, S> {
         self.lay_out_with_clamp(sink, 0)
     }
 
+    /// The run's lines, measured and put nowhere.
+    pub(crate) fn measure(&self) -> Lines {
+        self.lay_out_into(&mut Nowhere, 0)
+    }
+
     /// Only text painting requests an ellipsis, on the line number `limit` (from
     /// 1; 0: none). Keep the same line breaks, geometry and subsequent overflow
     /// as layout and hit testing.
@@ -5797,7 +5824,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                 }
             };
             // (A block's line has no text of this run: the ellipsis is in the block.)
-            if limit == lines.count + 1 && line.block.is_none() {
+            if !sink.takes() {
+                // (Only measured.)
+            } else if limit == lines.count + 1 && line.block.is_none() {
                 let mut visible = EllipsizedLine {
                     source: self.source,
                     sink,
@@ -5889,6 +5918,19 @@ impl<'s, S: Source> Breaker<'s, S> {
                 tally.count(&piece);
             }
             match piece {
+                // Most pieces: a word, and white space its line may break at after it. It counts as below, without the copies
+                // of the cursor that takes.
+                Piece::Word { node, text, width: word, .. }
+                    if !(cursor.first || cloning) && indent == 0.0 && lead == 0.0 && cursor.alone(node, text) && !cursor.breaks_anywhere() =>
+                {
+                    if words.is_some_and(|(of, ..)| of != node) {
+                        widest = widest.max(settle(&mut words));
+                    }
+                    let mut snap = Snap::NONE;
+                    let width = snap.before(Some(node), word) + word + snap.gap();
+                    words = Some((node, words.map_or(width, |(_, wide, _)| wide.max(width)), 0.0));
+                    (last, spaced, left) = (Some(width), false, true);
+                }
                 Piece::Word { .. } | Piece::Atomic { .. } | Piece::Open { .. } | Piece::Close { .. } => {
                     cursor.unread(piece, mark);
                     let mut from = cursor;
