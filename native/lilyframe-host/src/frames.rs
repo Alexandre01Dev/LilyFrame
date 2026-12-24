@@ -2387,14 +2387,17 @@ mod data_tests {
         std::fs::write(folder.join("site/next.html"), "<p>next").unwrap();
         std::fs::write(folder.join("beside.html"), "<p>beside").unwrap();
         let root = std::fs::canonicalize(folder.join("site")).unwrap().to_string_lossy().into_owned();
-        let site = FrameSite { root: root.clone(), directory: root.clone() };
+        // (Windows says it `\\?\C:\…`, which no address is written as.)
+        let root = root.trim_start_matches(r"\\?\").to_owned();
+        let address = format!("file:///{}", root.replace('\\', "/").trim_start_matches('/'));
+        let site = FrameSite { root: root.clone(), directory: root };
         let sent = |url: &str, site: Option<&FrameSite>| sent_to(&Iframe { source: Some("first.html".into()), ..Default::default() }, url, site);
-        let next = format!("file://{root}/next.html?a#b");
+        let next = format!("{address}/next.html?a#b");
         let there = sent(&next, Some(&site));
         assert!(there.file.as_deref().is_some_and(|f| f.ends_with("next.html")) && is_native(&there), "{there:?}");
         assert_eq!(there.source.as_deref(), Some(&*next));
         assert_eq!(sent(&next, None).file, None);
-        for other in [format!("file://{root}/../beside.html"), format!("file://{root}/none.html"), "file:///etc/hosts".into(), "about:blank".into(), "data:text/html,x".into()] {
+        for other in [format!("{address}/../beside.html"), format!("{address}/none.html"), "file:///etc/hosts".into(), "about:blank".into(), "data:text/html,x".into()] {
             assert_eq!(sent(&other, Some(&site)).file, None, "{other}");
         }
         assert!(may_name("null", &next) && may_name("null", "app://host/x.html") && may_name("app://host", "app://host/x.html"));
