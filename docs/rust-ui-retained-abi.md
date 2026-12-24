@@ -1430,7 +1430,13 @@ high, nested ones around a relative block 30 high whose absolute box is 150 high
 two columns 100 high; WPT css-break `out-of-flow-in-multicolumn-021`); not nested, its absolute boxes make it as high
 as they reach. Below what comes before it in the outer column, they are broken in columns as high as the room left
 there (after a block 10 high in columns 100 high, 90): the outer columns' first layout asks for it (`Band`) when they
-reach past that column's end, and the second lays it out in that room. Two or more containers down, through
+reach past that column's end, and the second lays the container out in rows that go on in the outer columns, its
+absolute boxes broken in their columns, the first row's as high as that room, the next ones' as the outer columns
+(probed on 2026-12-24: wptfix/probe/oof/a9.html, an absolute box 170 high 160 down a relative block 350 high, in
+nested columns 50 down outer ones 100 high, is 40, 100 and 30 high; WPT css-multicol `getclientrects-003`); in its
+last row as high as that row when it is balanced or of a definite height (a9.html C: 75), else as the outer columns.
+A balanced first row is balanced over them too, as when not nested; not yet a balanced last row after it, balanced
+over its content alone. Two or more containers down, through
 containers of an automatic height filled in turn, they are broken in the innermost container's columns as high as
 the outer column's room, as Chromium 152 (probed on 2026-12-24: wptfix/probe/oof/a5.html, in columns 100 high, an
 absolute box 150 high two and three containers down is 100 and 50 high in their columns; WPT css-break
@@ -1438,13 +1444,15 @@ absolute box 150 high two and three containers down is 100 and 50 high in their 
 D, E: Chromium's columns 70 high after 30), and a balanced container between, which balances them with its own
 content (a6.html B: four pieces 37.5 high; here they stay whole).
 
-Nested columns whose pieces those rows cannot take yet (absolute boxes broken on their own, pieces broken in parallel,
-a box of a definite height broken between their columns) are as high as the room left in the outer column once the
-second layout gives it, the content past it in columns beside them: Chromium 152's first row (probed on 2026-12-24:
-wptfix/probe/oof/a8.html, a block 400 high in nested columns of outer ones 100 high is in four columns 100 high; WPT
-css-break `out-of-flow-in-multicolumn-053`, css-multicol `multicol-fill-balance-030`). Its next rows start at the next
-outer columns' tops in Chromium, and what follows after its last; here beside it, from its top, and what follows below
-its first (a8.html D).
+A box of a definite height broken between such rows' columns goes on in them too, from where the fills moved its
+pieces (`OWN_HEIGHT`; one whose first piece is in an earlier row ends at its place; probed on 2026-12-24:
+wptfix/probe/oof/a8.html, a block 400 high in nested columns of outer ones 100 high is in four columns 100 high, in two
+rows; WPT css-break `out-of-flow-in-multicolumn-053`, css-multicol `multicol-fill-balance-003`). Nested columns whose
+pieces those rows cannot take yet (pieces broken in parallel, spanners `share_banded_spans` does not take) are as
+high as the room left in the outer column once the second layout gives it, the content past it in columns beside
+them: Chromium 152's first row (wptfix/probe/oof/a10.html, a flex row of items 400 high; WPT css-break
+`flexbox/multi-line-column-flex-fragmentation-035`). Its next rows start at the next outer columns' tops in Chromium,
+and what follows after its last; here beside it, from its top, and what follows below its first (a10.html B).
 
 Two bounds keep that from growing with depth. Each layout of a container that nests others is a pass of its own for
 the boxes in it that hold columns: the layout cache keeps theirs for that layout only, once for each key
