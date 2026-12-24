@@ -17,10 +17,6 @@ a worker that asks another site, of a page of "no-referrer" | OTHER/worker-said.
 a style's picture, of a page of "no-referrer" | OTHER/style.png nobody
 a style's picture, of a page of "same-origin" | OTHER/style.png nobody
 a style's picture, of a page of "unsafe-url" | OTHER/style.png the page
-# A picture asked for ahead (`rel=preload as=image`) is not.
-a picture asked for ahead, "" | nothing asked
-a picture asked for ahead, "no-referrer" | nothing asked
-a picture asked for ahead, "unsafe-url" | nothing asked
 # A lazy image goes by the policy of when it is asked for; Chromium by that of when it was put in.
 a lazy image, asked for after a meta of a script | OTHER/img.png nobody
 # A form with `rel=noreferrer` says nothing, and its page is not told; Chromium does not read a form's `rel` for it. (Ours says less.)

@@ -15,10 +15,10 @@ an svg's use of another file, its address ending with another's | nothing asked
 a font a script makes, its address ending with nothing | /font [empty cors, accepts anything]
 a font a script makes, its address ending with its own | /font [empty cors, accepts anything]
 a font a script makes, its address ending with another's | /font [empty cors, accepts anything]
-# `rel=preload` is read for fonts and scripts alone.
-files asked for ahead, its address ending with nothing | /font [font cors, accepts anything] /script [script no-cors, accepts anything] /script-module [script cors, accepts anything]
-files asked for ahead, its address ending with its own | /font [font cors, accepts anything] /script [script no-cors, accepts anything] /script-module [script cors, accepts anything]
-files asked for ahead, its address ending with another's | /font [font cors, accepts anything] /script [script no-cors, accepts anything] /script-module [script cors, accepts anything]
+# `rel=preload` is not read for data (`as=fetch`).
+files asked for ahead, its address ending with nothing | /font [font cors, accepts anything] /image [image no-cors, accepts pictures] /script [script no-cors, accepts anything] /script-module [script cors, accepts anything] /sheet [style no-cors, accepts sheets]
+files asked for ahead, its address ending with its own | /font [font cors, accepts anything] /image [image no-cors, accepts pictures] /script [script no-cors, accepts anything] /script-module [script cors, accepts anything] /sheet [style no-cors, accepts sheets]
+files asked for ahead, its address ending with another's | /font [font cors, accepts anything] /image [image no-cors, accepts pictures] /script [script no-cors, accepts anything] /script-module [script cors, accepts anything] /sheet [style no-cors, accepts sheets]
 # A `<track>`'s file is not asked for.
 a film, its picture and its text, its address ending with nothing | /data-film [video no-cors, accepts anything] /image [image no-cors, accepts pictures]
 a film, its picture and its text, its address ending with its own | /data-film [video no-cors, accepts anything] /image [image no-cors, accepts pictures]

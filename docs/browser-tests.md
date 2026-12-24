@@ -830,7 +830,8 @@ real window (V8, hidden, one run, 24 December 2026) the 38 lines are Chromium's 
 None ran: not one that a page's markup holds, nor one that a script puts in. They are scripts as HTML's in Chromium, and go
 here through the same functions (`scriptSays` alone says what differs). A page of 18 lines as it is read, then 37 as a script
 steps through it (`src/tests/svg_scripts.html`), gives Chromium 152's 55 lines on a page of the web and on one of a folder
-(two runs of Chromium alike, 24 December 2026; `an_svgs_scripts_run_as_htmls`).
+(two runs of Chromium alike, 24 December 2026; `an_svgs_scripts_run_as_htmls`). In a real window (V8, hidden, one run) the 55
+lines are Chromium's too.
 
 - The file is named by `href`, by `xlink:href` without one; `src` says nothing, the text runs.
 - `type` counts (a module, an import map), and `async`. `defer`, `nomodule`, `language`, `crossorigin` and `referrerpolicy` say
@@ -1003,7 +1004,7 @@ every line in a real window, and the pages that still differ are listed with why
 
 | Pages whose every request is as in Chromium | |
 |---|---|
-| Before (V8, one run) | @BEFORE@ of 108 |
+| Before (V8, one run) | 52 of 108 |
 | Now (V8, one run) | 84 of 108 |
 
 (The real FrogLight, hidden windows; 24 December 2026, a Mac of 8 cores and 16 GB, macOS 27.) Two things change for a page.
@@ -1013,7 +1014,7 @@ worker's script says `worker`, `same-origin`.
 The 24 pages are 8 ways of asking, each the same whatever the address ends with: a style sheet with `crossorigin` and a
 mask's picture are asked for outside CORS; a script's `new FontFace` asks as its page's `fetch`; an `<object>` and an
 `<embed>` ask for a picture; and nothing is asked for a `<use>` of another file, a `<track>`, an `EventSource` (there is
-none), nor ahead for a style sheet, a picture or data (`rel=preload`).
+none), nor ahead for data (`rel=preload as=fetch`).
 
 ### How much of its address a page says
 
@@ -1030,7 +1031,7 @@ origin, without cookies, goes over the bridge's own network, which follows its r
 stops a page's navigation to load the address itself says who asked, and not by what policy, so a judgement made earlier would
 have been right in our tests and absent from the browser.
 
-The cases are 150 pages, each with two servers of its own on this machine, the page's and another site's. For each: every
+The cases are 184 pages, each with two servers of its own on this machine, the page's and another site's. For each: every
 request with its `Referer` and its `Origin`, and the `document.referrer` of the page a link leads to. Chromium 152 (headless)
 gave the same answers in two runs, kept in `test/fixtures/referrer-policies/chromium.txt`; the test
 (`referrer-policies.test.cjs`) compares every line in a real window, the navigations twice: left to the engine, and taken by the
@@ -1038,10 +1039,10 @@ app as a browser takes them.
 
 Lines as Chromium's, in the real FrogLight (a hidden window, V8, 24 December 2026, a Mac of 8 cores and 16 GB, one run each):
 
-| | First run, 138 pages | Now, 150 pages |
-|---|---|---|
-| What the page asks for, its navigations left to the engine | 68 of 117 | 112 of 129 |
-| Where its links and forms lead, taken by the app | 47 of 59 | 57 of 59 |
+| | First run, 138 pages | Then, 150 pages | Now, 184 pages |
+|---|---|---|---|
+| What the page asks for, its navigations left to the engine | 68 of 117 | 112 of 129 | 149 of 163 |
+| Where its links and forms lead, taken by the app | 47 of 59 | 57 of 59 | 91 of 93 |
 
 The first run found a fault that every narrower test had missed, since each looked at the main process's network alone: a
 `fetch` or an `XMLHttpRequest` of another origin that goes over the bridge's own network always said the page's origin, to a
@@ -1068,7 +1069,6 @@ Where we differ, on purpose or not yet done (`here.txt` holds the lines):
   or the worker's by that file's own answer. A font of a sheet of another site is so told the page's origin, where Chromium tells
   it the sheet's: more than it should know, and still to be mended.
 - A lazy picture goes by the policy the page has when it is asked for, not when its `<img>` was read.
-- `<link rel=preload as=image>` asks for nothing yet.
 - A form goes by the browser's preload; the engine alone does not send it yet.
 - An address of `https` that asks one of `http` for something is tested on the function alone: these servers have no TLS.
 
