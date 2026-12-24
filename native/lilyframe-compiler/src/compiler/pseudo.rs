@@ -317,7 +317,7 @@ impl Compilation {
     /// `::before { display: flex; content: url(…) }` makes it 37 high in Arial 16/20, as it makes a line).
     pub(super) fn add_generated_content(&mut self, node: NodeId, text: &str, images: &[(usize, ContentPicture)], which: &str, p: &Computed, sink: &mut HashSet<String>) {
         let of = node;
-        let node = if !images.is_empty() && matches!(self.tree[of].style.display, UiDisplay::Flex | UiDisplay::Grid) { self.generated_lines(of, p) } else { of };
+        let node = if !images.is_empty() && super::build::is_container(self.tree[of].style.display) { self.generated_lines(of, p) } else { of };
         let mut from = 0;
         for (at, source) in images {
             self.add_generated_text(node, &text[from..*at], p, sink);

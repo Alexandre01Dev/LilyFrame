@@ -327,6 +327,48 @@ const LETTERS: &str = "<!doctype html><html><head><style>
     <p id=late>In a font <b>of the page</b></p><p id=swapped>In another</p><p id=gone>In none</p><p id=plain>In the reader's</p>
     </body></html>";
 
+/// Texts before a child element, whose font their own element's strut does not ask for: of other characters than its
+/// family's first file has; in an element that is not shown.
+const PARTS: [&str; 2] = ["<p>za\u{17c}\u{f3}\u{142}\u{107} <b>after</b></p><p><b>before</b> \u{17c}</p>", "<div style='display: none'>ab <b>cd</b></div>"];
+
+/// A font that comes is brought in to the texts that asked for it, not only to the element after them. (The child built
+/// after a text took what the text had noted: the text stayed in the next font of its list for good.)
+#[test]
+fn a_text_before_an_element_has_its_font_once_it_comes() {
+    use lilyframe_compiler::site::fonts_came;
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let font = |name: &str| std::path::PathBuf::from(format!("/System/Library/Fonts/Supplemental/{name}.ttf"));
+    if !font("Arial").exists() || !font("Georgia").exists() {
+        return;
+    }
+    let (folder, options) = site("parts");
+    std::fs::copy(font("Arial"), folder.0.join("answers").join("latin.ttf")).unwrap();
+    std::fs::copy(font("Georgia"), folder.0.join("answers").join("more.ttf")).unwrap();
+    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    let mut stayed = Vec::new();
+    for body in PARTS {
+        let page = format!(
+            "<!doctype html><html><head><style>
+            @font-face {{ font-family: Parts; src: url(latin.ttf); unicode-range: U+0-FF }}
+            @font-face {{ font-family: Parts; src: url(more.ttf); unicode-range: U+100-17F }}
+            body {{ font-family: Parts, monospace }}</style></head><body>{body}</body></html>"
+        );
+        let whole = || compile_dom(html::parse_with(&page, false, true), options.clone());
+        COME.lock().unwrap().as_mut().unwrap().0.clear();
+        let mut page = whole();
+        // (The second file is asked for once the family's first is there.)
+        for name in ["latin.ttf", "more.ttf"] {
+            answer(&format!("https://app.test/{name}"));
+            fonts_came(&come);
+            bring_in(&mut page);
+            if records(&page) != records(&whole()) {
+                stayed.push(format!("{name}: {body}"));
+            }
+        }
+    }
+    assert!(stayed.is_empty(), "in place differs from compiled whole: {stayed:#?}");
+}
+
 /// A page's fonts to come are not waited for either: its texts are laid out in the next of their list, those of a font
 /// that does not say `swap` not seen, and set in theirs once it is there.
 #[test]
