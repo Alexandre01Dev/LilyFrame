@@ -114,16 +114,16 @@ impl Workspace {
     }
 }
 
-/// Whether a box's in-flow children stack in its block direction as blocks do: a block container's, or a single-line
-/// column flex container's items (`Pass::fragmentation` breaks them as blocks). Chromium 152 lets a multi-column
-/// container among them go on in rows in the columns around as in a block (probed; WPT
-/// css-break `flexbox/single-line-column-flex-fragmentation-012`).
 /// Whether the rows of a multi-column container nested in outer columns go on in them through this box of its ancestors
 /// (`Band`): a block, a flex container or a grid.
 pub(super) fn passes_columns(style: &Style) -> bool {
     stacks_blocks(style) || matches!(style.display, Display::Flex | Display::Grid) && style.writing_mode == WritingMode::HorizontalTb
 }
 
+/// Whether a box's in-flow children stack in its block direction as blocks do: a block container's, or a single-line
+/// column flex container's items (`Pass::fragmentation` breaks them as blocks). Chromium 152 lets a multi-column
+/// container among them go on in rows in the columns around as in a block (probed; WPT
+/// css-break `flexbox/single-line-column-flex-fragmentation-012`).
 pub(super) fn stacks_blocks(style: &Style) -> bool {
     style.display.is_block() || style.display == Display::Flex && style.direction == FlexDirection::Column && style.wrap == FlexWrap::NoWrap
 }

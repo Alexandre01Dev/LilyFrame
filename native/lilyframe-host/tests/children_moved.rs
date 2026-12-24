@@ -5,6 +5,7 @@
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::json;
 use lilyframe_host::view::{View, ViewOptions};
+use lilyframe_host::{Pointer, PointerKind};
 
 #[path = "support/fake_host.rs"]
 mod fake_host;
@@ -21,7 +22,8 @@ fn page() -> String {
         .collect();
     format!(
         "<!doctype html><html><head><style>.s {{ overflow: auto; height: 40px }} .tall {{ height: 200px }} b {{ display: block; height: 5px }}
-        @keyframes k {{ to {{ width: 300px }} }} .a {{ width: 10px; animation: k 100s linear }} i:hover {{ color: red }}</style></head><body><ul id=u>{items}</ul><script></script></body></html>"
+        @keyframes k {{ to {{ width: 300px }} }} .a {{ width: 10px; animation: k 100s linear; transition: margin-left 100s linear, filter 100s linear }}
+        ul:hover .a {{ margin-left: 50px; filter: blur(9px) }}</style></head><body><ul id=u>{items}</ul><script></script></body></html>"
     )
 }
 
@@ -35,16 +37,19 @@ fn node(view: &View, id: &str) -> usize {
 }
 
 /// What each item has under way, in the list's order: its number, the text typed in its field, whether that has the
-/// focus, how far its box is scrolled, which animation its bar runs.
-fn under_way(view: &View) -> Vec<(usize, Option<String>, bool, f64, Option<String>)> {
+/// focus, how far its box is scrolled, which animation its bar runs, and which transitions.
+#[allow(clippy::type_complexity)]
+fn under_way(view: &View) -> Vec<(usize, Option<String>, bool, f64, Option<String>, Vec<String>)> {
     let mut items: Vec<usize> = (0..ITEMS).collect();
     items.sort_by_key(|i| node(view, &format!("l{i}")));
     let of = |i: usize| {
         let (field, scrolled, bar) = (node(view, &format!("f{i}")), node(view, &format!("s{i}")), node(view, &format!("a{i}")));
         let y = view.doc.scroll_state(scrolled).map_or(0.0, |s| f64::from(s.y as f32));
         let typed = view.page.nodes[field].field.as_ref().and_then(|f| f.leaf).and_then(|leaf| view.page.nodes[leaf].text.clone());
-        let running = view.css_animation_list().into_iter().find(|a| a.animation && a.node == bar).map(|a| a.uid);
-        (i, typed, view.doc.focused().0 == Some(field), y, running)
+        let (animations, transitions): (Vec<_>, Vec<_>) = view.css_animation_list().into_iter().filter(|a| a.node == bar).partition(|a| a.animation);
+        let mut transitions: Vec<String> = transitions.into_iter().map(|t| format!("{} {}", t.name, t.uid)).collect();
+        transitions.sort();
+        (i, typed, view.doc.focused().0 == Some(field), y, animations.into_iter().next().map(|a| a.uid), transitions)
     };
     items.into_iter().map(of).collect()
 }
@@ -79,9 +84,11 @@ fn a_child_moved_leaves_the_others_what_they_have_under_way() {
         }
         let focused = node(view, "f2");
         view.focus_for_script(focused, false);
+        view.pointer(&mut FakeHost, Pointer { kind: PointerKind::Move, x: 100.0, y: 30.0, button: 0, notches: 0.0, shift: false });
+        draw(view);
         draw(view);
         let was = under_way(view);
-        assert_eq!(was[4].3, 50.0);
+        assert_eq!((was[4].3, was[4].5.len()), (50.0, 2), "{was:?}");
         world.batches.push(batch);
         scripts.frame(&mut world, view);
         draw(view);
@@ -98,6 +105,8 @@ fn a_child_moved_leaves_the_others_what_they_have_under_way() {
         let (item, was) = (now.iter().find(|i| i.0 == moved).unwrap(), &was[moved]);
         assert_eq!((&item.1, item.2, item.3), (&was.1, false, 0.0));
         assert!(item.4.is_some() && item.4 != was.4, "{:?} after {:?}", item.4, was.4);
+        // (Put in anew, it starts at its end: nothing to go from.)
+        assert_eq!(item.5, [""; 0]);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
