@@ -83,7 +83,8 @@ its 8 cores), each once:
 
 The compiler's two are bounds on time (`deep_parentheses_in_any_property_compile_on_a_small_stack`, 164.7 s for 120;
 `refused_and_shorthand_expansions_count_in_the_budget`): both passed when run alone, with 90 programs waiting. The browser's
-one was not named by the script that ran it, a fault of the script; all 42 passed when run again.
+one was not named by the script that ran it, a fault of the script; all 42 passed when run again. Repeated six more times it
+failed once and was named: a fault of the browser's own page, not of the machine's load ("A line that stayed behind" below).
 
 Known: one V8 test fails now and then on a busy machine
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
@@ -140,9 +141,10 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | what is on a line before a float, breaks at the edges of inline boxes, a closed `<details>`, times without their unit, fonts' sizes on a Retina screen (`0afa3114`; `css/CSS2/floats` 1 and `css/CSS2/floats-clear` 1 won, none lost) | 29,699 | 96.36 % |
 | tables and grids cut between columns by their rows, columns in columns, stacked grids' subgrids (`0426d549`; 82 won, none lost) | 29,781 | 96.62 % |
 | rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 22 more won, none lost) | 29,803 | 96.69 % |
+| tab stops and the room between texts of two scripts, spanners among nested rows by a Windows PC, what columns moved told where it is (`70e3a872`; 25 won, none lost) | 29,828 | 96.78 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
-row before: the last two won 104 pages together and lost none.
+row before: the last three won 129 pages together and lost none.
 
 Three things about the measure itself, found on the way and mended:
 
@@ -1209,7 +1211,9 @@ One page makes and drops 1,500 things of a kind seven times over; after each rou
   3,000 and 4,000 of them, against 43.8 to 48.1 for the same nodes without any (five runs). No leak.
 - In two of those ten runs the page went up by 47 MB at once and stayed there, with or without animations. macOS had put the
   window's process to sleep (App Nap, 30 s after a window nobody ever saw was opened, on an overloaded machine): three
-  pictures sent to it were not given back, 15 MB each. Seen again 5 times of 5, with macOS's own log beside. Being mended.
+  pictures sent to it were not given back, 15 MB each. Seen again 5 times of 5, with macOS's own log beside. Mended
+  (`f8b1e5f9`): a window nobody can see is sent no picture ("A window nobody ever saw" in browser-benchmarks.md). The jumps after the
+  mend were not counted yet.
 - The kinds were run one after the other in one page: a figure holds what the kinds before it left. Read the lines, not the
   columns.
 
@@ -1228,6 +1232,14 @@ It was first put down to the machine's load, wrongly. The bar of tabs said `flex
 content. Chromium 152 does not count such a basis in that width, and neither does the engine any more (22 boxes of 22 the
 same): the tabs came out as wide as their titles, 109 px in place of 157, and the press fell on the bar beside them. The
 browser counted on the engine's old fault. Its tabs now say `width: 210px; flex: 0 1 auto`.
+
+### A line that stayed behind
+
+The browser's check of two pages side by side failed once in six rounds of the 42 checks (2026-12-24, V8, a busy machine).
+The line between the two pages follows the pointer by a timer of 8 ms; let go before the timer, the last place was
+dropped, and the line stayed where it had been a moment before. A person who drags fast meets it too: it was in 0.3.16 and
+before. The last place is now told as the button is let go (Unbound `1345a0f`). The check lets go at once: seen failing on
+the old page, 3 passes of 3 on the new one.
 
 ## Not tested, or only by hand
 
