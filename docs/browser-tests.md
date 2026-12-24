@@ -554,6 +554,45 @@ of 1; its iframe heard as much. None now.
 
 An svg's animations began again at each compilation; they go on.
 
+### What takes the focus is brought in view
+
+`focus-scroll.test.cjs`, 115 steps in a window of 500 by 400 on a screen of 2, two runs of Chromium, the same each time: the
+window's scroll and that of two boxes after `focus()`, Tab, Shift and Tab, a press, a label, a dialog or a popover that opens
+or closes, and what is typed.
+
+- Out of view, it comes to the middle of the height; cut by an edge, just to that edge; sideways always just to the edge.
+  Every box around it scrolls, then the window; what is in a fixed box moves no page.
+- The page is where it goes before `focus` is heard. `preventScroll` is obeyed. A press moves nothing, a press on a label
+  does; giving the focus back when a dialog closes does not.
+- What is typed brings the caret just to the edge, a key that moves it to the middle. A letter that goes nowhere moves
+  nothing, nor does a value or a selection set by a script, or its `execCommand`.
+- A scroll rests on a whole pixel of the screen, a script's too: `scrollTo(10.3, 10.75)` is at 10.5 and 11 on a screen of 2.
+- A box of a window scrolled sideways is where it shows for a script: `getBoundingClientRect().x` was the same wherever the
+  window was scrolled across.
+
+| Steps as in Chromium | before | now |
+|---|---|---|
+| V8 | 25 of 115 | 115 of 115 |
+| QuickJS | 25 of 115 | 115 of 115 |
+
+It is one path with `scrollIntoView()`. A page not laid out yet scrolls after its next frame, unless the focus has moved.
+A letter makes no layout of its own: the window looks at the caret once the frame it makes anyway is laid out.
+
+**Stricter than Chromium, on purpose**: an iframe that takes the focus scrolls inside itself only. In Chromium `focus()` in an
+iframe of any site scrolls the page around it too.
+
+What Tab costs in a page of many fields, one in each row of a table, the least a page does (a `keydown` listener and a
+`focusin` one), from the key to the focus. Tab looked at every element of the page, several questions each, and sorted them;
+it looks from the one that has the focus to the next that takes it now. Before: the median of 7. Now: the quickest of 7, on
+a machine with much else to do (the medians of those runs, up to 118 ms with V8 and 45 with QuickJS in 40,000 fields, have
+waits for the processor in them).
+
+| Fields | V8, before | V8, now | QuickJS, before | QuickJS, now |
+|---|---|---|---|---|
+| 1,000 | 2 to 3 ms | 0.4 ms | 8 to 9 ms | 0.5 ms |
+| 10,000 | 16 to 22 ms | 3 ms | 72 to 82 ms | 3 ms |
+| 40,000 | 108 to 141 ms | 12 ms | 439 to 622 ms | 12 to 14 ms |
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first

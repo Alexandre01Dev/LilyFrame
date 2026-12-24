@@ -6431,6 +6431,8 @@ mod pressed;
 mod field_caret;
 #[path = "tests_fields.rs"]
 mod fields;
+#[path = "tests_focus_shown.rs"]
+mod focus_shown;
 #[path = "tests_slider.rs"]
 mod slider;
 #[path = "tests_top_layer.rs"]

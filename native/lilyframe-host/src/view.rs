@@ -772,6 +772,8 @@ pub struct View {
     /// The node with the page's focus, asked about before it was laid out: the frame that lays it out wakes the page when it
     /// does not show, or is none (`Scripts::report_focus`).
     pub(crate) focus_watch: Option<Option<usize>>,
+    /// What the next frame brings in view, once laid out, of what has the focus then (in_view.rs).
+    pub(crate) seen: Option<crate::in_view::Seen>,
     /// How many times the page changed its nodes: replaced by one compiled again (`replace_page`) or its scripts'
     /// changes compiled into it (`rebase`). What a host keeps by node, such as its iframes' web views, is read again
     /// when it changes.
@@ -1315,6 +1317,7 @@ impl View {
     /// style and layout). Before, the focus read past the end of the new document's nodes: a panic in Claude's
     /// claude.ai window.
     pub fn focus_for_script(&mut self, n: usize, visible: bool) {
+        self.seen = None;
         if self.doc.has_laid_out(n) {
             self.doc.focus(&self.page, Some(n), visible);
         } else {
@@ -1325,6 +1328,7 @@ impl View {
     /// The focus taken from what has it, by a script (`element.blur()`): the page's `:focus` and `:focus-within` leave
     /// with it, and what was to be focused after the next layout is not.
     pub fn blur_for_script(&mut self) {
+        self.seen = None;
         self.refocus = None;
         self.doc.focus(&self.page, None, false);
     }
@@ -1352,6 +1356,8 @@ impl View {
             frame_serials, frames_ahead, frame_posts, frame_messages, frame_site, worlds, nested, retired_frames,
             // Its window: size, scale, zoom, scroll, pointer, title.
             bounds, screen_bounds, screen, pixel_ratio, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
+            // What its next frame brings in view: what has the focus goes on with it.
+            seen,
             // Its clock, and what goes on on its elements' new nodes.
             frames, motion_epoch, svg_motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
             mut canvases, mut media, videos, retired_videos, page_serial, lazy,
@@ -1440,6 +1446,7 @@ impl View {
         self.pixel_ratio = pixel_ratio;
         (self.scroll_x, self.scroll_y) = (scroll_x, scroll_y);
         self.page_serial = page_serial + 1;
+        self.seen = seen;
         // (The zoom too: a page compiled again, its media queries answered anew, is shown at the zoom it had, a phone's
         // desktop-scaled fit or a Ctrl + kept, as Chromium keeps a tab's zoom over a reload.)
         self.set_zoom(zoom);
@@ -1944,6 +1951,7 @@ impl View {
             screen: None,
             refocus: None,
             focus_watch: None,
+            seen: None,
             page_serial: 0,
             selecting: false,
             held: false,
@@ -2200,8 +2208,7 @@ impl View {
     pub fn box_shown(&mut self, n: usize) -> Option<[f64; 4]> {
         let (b, _) = self.read_box(n)?;
         let up = self.shift(Some(n)) as f64;
-        let left = if self.scroll_x == 0.0 || self.fixed.as_ref().is_some_and(|f| f.contains(&n)) { 0.0 } else { self.scroll_x as f64 };
-        Some([b.drawn_x - left, b.drawn_y + up, b.drawn_width, b.drawn_height])
+        Some([b.drawn_x - self.across(n) as f64, b.drawn_y + up, b.drawn_width, b.drawn_height])
     }
 
     /// The page's animations started with its first frame, then the animated nodes and those transitions move given their
@@ -2988,6 +2995,18 @@ impl View {
             }
             _ => 0.0,
         }
+    }
+
+    /// How far a node is to the left of where it is read for the window scrolled sideways, which moves what is drawn once
+    /// drawn: for a question about where it shows.
+    pub(crate) fn across(&self, n: usize) -> f32 {
+        if n == self.page.root() || self.fixed.as_ref().is_some_and(|f| f.contains(&n)) { 0.0 } else { self.scroll_x }
+    }
+
+    /// A scroll on a whole pixel of the screen, as Blink has every one of them (Chromium 152, on screens of 1 and of 2).
+    pub(crate) fn on_screen(&self, scroll: f64) -> f64 {
+        let screen = self.doc.screen();
+        if screen > 0.0 { (scroll * screen + 0.5).floor() / screen } else { scroll }
     }
 
     /// position: sticky against the window's scroll (the core places sticky boxes as at a scroll of 0, document ABI 30):
@@ -4964,6 +4983,7 @@ impl View {
                 self.doc.scrolled.retain(|&m| m != n);
             }
         }
+        self.show_what_asked();
         self.snap();
         self.place_sticky();
         self.select_step();
@@ -8628,11 +8648,12 @@ impl View {
             x = x.min(inner.x + inner.w - 1.0);
         }
         let x = x - self.field_scroll.get(&n).copied().unwrap_or(0.0);
-        // The page's own font at the leaf's size, as the C# host measures the caret (its descent may come negative).
-        let style = crate::page::TextStyle { face: String::new(), ..(*self.page.nodes[leaf].text_style).clone() };
+        // As high as a line of its own font, on whole pixels of the screen, as an editing host's (`caret_box`). (It was the
+        // page's own font's, on whole CSS pixels: 11 px and not 12 at 10 px on a screen of 2, half a pixel off each way.)
+        let style = self.page.nodes[leaf].text_style.clone();
         let (ascent, descent) = self.doc.line_metrics(&style);
         let dy = self.field_offset_y(Some(leaf));
-        Some((x, line.baseline + dy - round(ascent.abs() as f32), line.baseline + dy + round(descent.abs() as f32)))
+        Some((x, line.baseline + dy - ascent.abs() as f32, line.baseline + dy + descent.abs() as f32))
     }
 
     /// Whether the caret is in the half of its blink where it shows; the view wakes for the other.
@@ -8745,6 +8766,7 @@ impl View {
 
     /// A field the user edited: shown as ield_changed does, and its value kept for the page's input handlers.
     pub fn field_edited(&mut self, n: usize) {
+        self.seen = Some(crate::in_view::Seen::Typed);
         self.field_changed(n);
         if let Some(value) = self.fields.get(&n).map(|f| f.value_string()) {
             if self.field_inputs.last() != Some(&(n, value.clone())) {
@@ -8800,6 +8822,12 @@ impl View {
         }
         let Some(n) = self.editing else { return };
         self.reveal_caret = false;
+        // (Its lines where the page is now: read before it scrolled to the field, they sent the text of a text area out of it.)
+        if let Some(leaf) = self.fields.get(&n).and_then(|f| f.spec.leaf) {
+            let origin = (self.bounds.x, self.bounds.y);
+            let dy = self.shift(Some(leaf));
+            self.selection.measure_leaf(&self.page, &mut self.doc, origin, leaf, dy);
+        }
         let multiline = self.fields.get(&n).is_some_and(|f| f.multiline());
         if multiline {
             let (Some(inner), Some(place)) = (self.field_inner(n, true), self.caret_place(n)) else { return };

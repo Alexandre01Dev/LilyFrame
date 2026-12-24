@@ -318,6 +318,7 @@
     const time = frameDue;
     lastFrame = time;
     frameDue = null;
+    if (focusOwed && focusOwed === focused) runTask(() => showFocused(focused, false));
     runScrollSteps();
     // HTML's "update animations and send events" (0867-animations.js).
     updateAnimations(time + PAGE_TIME_OFFSET);

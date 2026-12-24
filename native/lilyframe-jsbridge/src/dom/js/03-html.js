@@ -738,7 +738,7 @@
     }
     set tabIndex(v) { setA(this[ID], 'tabindex', String(toLong(v))); }
     click() { clickElement(this, false); }
-    focus(options) { focusElement(this[ID], options); }
+    focus(options) { focusElement(this[ID], focusedStill(options)); }
     blur() { if (focused === this[ID]) focusElement(0); }
     get isContentEditable() { return editMode(this[ID]) !== ''; }
     get contentEditable() {
@@ -926,9 +926,14 @@
     const h = N.hostId(focused);
     if (!numberIsNaN(h)) hostCall('focus', `${h} visible`);
   }
-  // (`by`: 'press' or 'tab' when the user moves the focus; a script does otherwise.)
-  function focusElement(id, options, by) {
-    void options;
+  // `preventScroll` of a FocusOptions.
+  function focusedStill(options) {
+    if (options === undefined || options === null) return false;
+    if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError("Failed to execute 'focus' on 'HTMLElement': The provided value is not of type 'FocusOptions'.");
+    return !!options.preventScroll;
+  }
+  // (`still`: the page is not scrolled to it. `by`: 'press' or 'tab' when the user moves the focus; a script does otherwise.)
+  function focusElement(id, still = false, by) {
     if (id) {
       const sr = shadowOf.get(id);
       if (sr && shadowRoots.get(sr).delegatesFocus && !isFocusable(id)) {
@@ -972,10 +977,39 @@
         // (Told each time, moved or not.)
         tellSelection(id, MOVED);
       }
+      // (Before its events: their handlers find the page where it goes.)
+      if (!still) showFocused(id);
       fireFocus(id, 'focus', old);
       fireFocus(id, 'focusin', old);
       selectionFollowsFocus(id, by);
     }
+  }
+  // What took the focus is brought in view, as Blink does it (Element::focus): its caret in a text area or an editing
+  // host, else all of it. Nothing scrolled before: Tab went on under the window's edge, and what was typed next with it.
+  // Not laid out yet, it is looked at once more at the next frame, if it has the focus still (`focusOwed`).
+  let focusOwed = 0;
+  function showFocused(id, again = true) {
+    focusOwed = 0;
+    if (!layoutCacheOn || inDocument(id) !== N.main()) return;
+    const l = layoutOf(id);
+    if (!l || l.none) {
+      if (again && layoutCacheOn) { focusOwed = id; queueRenderingStep(); }
+      return;
+    }
+    const area = isHtml(id, 'textarea'), host = !area && editingHost(id) === id;
+    const caret = area ? fieldCaret(id) : host ? caretInHost(id) : null;
+    // (An editing host may scroll itself; the lines of a text area the host's field moves.)
+    if (caret) bringIntoView(id, host ? id : flatParent(id), caretArea(caret), 'shown', 'nearest');
+    else scrollIntoViewOf(id, 'shown', 'nearest');
+  }
+  function fieldCaret(id) {
+    const r = hostJson('field.caret', String(N.hostId(id)));
+    return Array.isArray(r) ? new DOMRect(r[0], r[1], 0, r[2]) : null;
+  }
+  // The caret of the field the user types in, or moves it in with a key (`moved`), is brought in view by the host once the
+  // page is laid out with it: no layout is made for it at each letter.
+  function showTyped(id, moved = false) {
+    if (id && id === focused && !commanded && inDocument(id) === N.main()) hostCall('field.show', moved ? 'moved' : 'typed');
   }
   // Whether what a script focuses shows: as Blink, which lays the page out for it (Element::focus). True where the host
   // cannot say. (An area shows by its picture, a canvas' content by the canvas.)
@@ -1350,7 +1384,7 @@
           if (target && (target === control || N.contains(control, target))) return;
           if (target && interactiveInside(target, id)) return;
           // (The focus first: Blink's HTMLLabelElement::DefaultEventHandler.)
-          if (isFocusable(control)) focusElement(control, null, 'press');
+          if (isFocusable(control)) focusElement(control, false, 'press');
           wrap(control).click();
         },
       };
@@ -3189,7 +3223,7 @@
     get viewportElement() { return this.ownerSVGElement; }
     get tabIndex() { const n = parseInteger(getA(this[ID], 'tabindex') ?? ''); return n === null ? -1 : n; }
     set tabIndex(v) { setA(this[ID], 'tabindex', String(toLong(v))); }
-    focus() { focusElement(this[ID]); }
+    focus(options) { focusElement(this[ID], focusedStill(options)); }
     blur() { if (focused === this[ID]) focusElement(0); }
     get nonce() { return getA(this[ID], 'nonce') ?? ''; }
     set nonce(v) { setA(this[ID], 'nonce', String(v)); }
@@ -3271,7 +3305,7 @@
     set style(v) { styleOf(this[ID]).cssText = v; }
     get tabIndex() { const n = parseInteger(getA(this[ID], 'tabindex') ?? ''); return n === null ? -1 : n; }
     set tabIndex(v) { setA(this[ID], 'tabindex', String(toLong(v))); }
-    focus() { focusElement(this[ID]); }
+    focus(options) { focusElement(this[ID], focusedStill(options)); }
     blur() { if (focused === this[ID]) focusElement(0); }
   }
 

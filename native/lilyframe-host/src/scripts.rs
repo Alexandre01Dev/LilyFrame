@@ -713,13 +713,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // to a fixed box), and by the window's; none without a box.
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
             view.ensure_viewport_layout();
-            let dy = view.shift(Some(node)) as f64;
+            let (left, dy) = (view.across(node) as f64, view.shift(Some(node)) as f64);
             let mut out = None;
             view.read_places(&[Some(node)], |b| {
                 out = b.map(|b| {
                     let mut text = String::with_capacity(48);
                     text.push('[');
-                    push_numbers(&mut text, [b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
+                    push_numbers(&mut text, [b.drawn_x - left, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
                     text.push(']');
                     text
                 });
@@ -755,16 +755,16 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 let mut edges = b.split(',').map(|e| e.trim().parse::<f64>().ok().filter(|e| e.is_finite()));
                 Some([edges.next()??, edges.next()??, edges.next()??, edges.next()??])
             });
-            let out_of = |[left, top, right, bottom]: [f64; 4], b: &crate::core::LayoutBox, dy: f64| {
-                let y = b.drawn_y + dy;
-                b.drawn_x > right || b.drawn_x + b.drawn_width < left || y > bottom || y + b.drawn_height < top
+            let out_of = |[left, top, right, bottom]: [f64; 4], b: &crate::core::LayoutBox, (dx, dy): (f64, f64)| {
+                let (x, y) = (b.drawn_x - dx, b.drawn_y + dy);
+                x > right || x + b.drawn_width < left || y > bottom || y + b.drawn_height < top
             };
             let node_of = |id: &str| id.trim().parse::<i32>().ok().and_then(|id| data.element_node.get(&id).copied());
             let asked = |ids: &str| if ids.is_empty() { Vec::new() } else { ids.split(',').map(node_of).collect::<Vec<_>>() };
             let mut nodes = asked(whole);
             let first_around = nodes.len();
             nodes.extend(asked(around));
-            let shifts: Vec<f64> = nodes.iter().map(|&n| if n.is_some() { view.shift(n) as f64 } else { 0.0 }).collect();
+            let shifts: Vec<(f64, f64)> = nodes.iter().map(|&n| n.map_or((0.0, 0.0), |node| (view.across(node) as f64, view.shift(n) as f64))).collect();
             let mut out = String::with_capacity(1024 + if band.is_some() { nodes.len() * 4 } else { first_around * 64 + (nodes.len() - first_around) * 4 });
             out.push('[');
             let mut at = 0;
@@ -775,18 +775,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 match b {
                     None => out.push_str("null"),
                     Some(b) => {
-                        let (bits, dy) = (box_bits(b.flags), shifts[at]);
+                        let (bits, (left, dy)) = (box_bits(b.flags), shifts[at]);
                         if at >= first_around && bits & 3 == 0 {
                             out.push('0');
-                        } else if at < first_around && band.is_some_and(|band| out_of(band, b, dy)) {
+                        } else if at < first_around && band.is_some_and(|band| out_of(band, b, shifts[at])) {
                             out.push('1');
                         } else {
                             out.push('[');
-                            push_numbers(&mut out, [b.x, b.y + dy, b.width, b.height, bits as f64]);
+                            push_numbers(&mut out, [b.x - left, b.y + dy, b.width, b.height, bits as f64]);
                             out.push(',');
                             push_numbers(&mut out, b.border);
                             out.push(',');
-                            push_numbers(&mut out, [b.client_width, b.client_height, b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
+                            push_numbers(&mut out, [b.client_width, b.client_height, b.drawn_x - left, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
                             out.push(']');
                         }
                     }
@@ -810,7 +810,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 eprintln!("trace: layout of node {node} answered in {:.1} ms ({} nodes)", asked.elapsed().as_secs_f64() * 1000.0, view.page.nodes.len());
             }
             let Some((b, parent)) = read else { return Some("[]".into()) };
-            let dy = view.shift(Some(node)) as f64;
+            let (left, dy) = (view.across(node) as f64, view.shift(Some(node)) as f64);
             // The root as an offset parent: the window's box around the page has no element; its html element (which the DOM
             // reads as body) stands for it.
             let parent = parent
@@ -824,13 +824,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // (Its bar's room on its left, `clientLeft` and its scrollport say.)
             let bar_left = b.client_width + b.border[0] + b.border[2] < b.width && view.page.nodes[node].style.bar_on_left();
             let bits = box_bits(b.flags) as u32 | if bar_left { 8 } else { 0 };
-            let values = [b.x, b.y + dy, b.width, b.height, bits as f64]
+            let values = [b.x - left, b.y + dy, b.width, b.height, bits as f64]
                 .into_iter()
                 .chain(b.margin)
                 .chain(b.border)
                 .chain(b.padding)
                 .chain([b.client_width, b.client_height, b.scroll_width, b.scroll_height, b.scroll_x, b.scroll_y, parent as f64, b.offset_x, b.offset_y])
-                .chain([b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
+                .chain([b.drawn_x - left, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
             let mut out = String::with_capacity(192);
             out.push('[');
             push_numbers(&mut out, values);
@@ -1068,6 +1068,20 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 .collect();
             Some(format!("[{}]", coming.join(",")))
         }
+        "field.caret" => {
+            // Where the caret of a text field is drawn in the viewport: [x, y, height]; none for what is no field shown.
+            let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
+            view.measure_current_lines();
+            let (x, top, bottom) = view.caret_place(node)?;
+            Some(format!("[{},{},{}]", x - view.bounds.x - view.across(node), top - view.bounds.y, bottom - top))
+        }
+        "field.show" => {
+            // The user typed in the field that has the focus ('typed'), or a key moved its caret ('moved'): the caret is
+            // brought in view once the page is laid out with it.
+            view.seen = Some(if arg.trim() == "typed" { crate::in_view::Seen::Typed } else { crate::in_view::Seen::Moved });
+            view.wake_now();
+            None
+        }
         "textrects" => {
             // A text range's boxes, one for each line it is on (`Range.getClientRects`): the element's id, and the range's
             // start and end in the element's text (the characters of its text leaves in order). [x, y, width, height]
@@ -1077,7 +1091,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let (start, end) = (parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<usize>().ok()?);
             let node = *data.element_node.get(&element)?;
             view.measure_current_lines();
-            let (ox, oy) = (view.bounds.x, view.bounds.y);
+            let (ox, oy) = (view.bounds.x + view.across(node), view.bounds.y);
             let mut rects: Vec<String> = Vec::new();
             let mut at = 0usize;
             for leaf in text_leaves(&view.page, node) {
@@ -1766,6 +1780,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 .filter(|l| wy >= l.top && wy < l.bottom)
                 .min_by(|a, b| {
                     let d = |l: &crate::selection::Line| {
+                        let wx = wx + view.across(l.leaf);
                         let gap = if wx < l.left() { l.left() - wx } else if wx > l.end { wx - l.end } else { 0.0 };
                         (!within(l.leaf) as u8, gap)
                     };
@@ -1780,7 +1795,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 .take_while(|&l| l != line.leaf)
                 .map(|l| view.page.nodes.get(l).and_then(|x| x.text.as_deref()).map_or(0, |t| t.chars().count()))
                 .sum();
-            let offset = before + line.start + crate::selection::TextSelection::index_at(&line, wx);
+            let offset = before + line.start + crate::selection::TextSelection::index_at(&line, wx + view.across(line.leaf));
             Some(format!("[{element},{offset}]"))
         }
         "scroll" => {
@@ -1788,7 +1803,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // got, which the bridge keeps (the next frame does not report it again).
             let a = json::parse(arg)?;
             let v = a.array();
-            let (x, y) = (v.get(1)?.num()?, v.get(2)?.num()?);
+            let (x, y) = (view.on_screen(v.get(1)?.num()?), view.on_screen(v.get(2)?.num()?));
             // Before the page is first laid out (an iframe's scripts start with its view): where it asked, kept and
             // scrolled at the first frame, then reported; no answer meanwhile (the bridge keeps what it asked).
             let laid_out = view.frames > 0;
