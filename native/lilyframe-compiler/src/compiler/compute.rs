@@ -1676,17 +1676,27 @@ impl Compilation {
         crate::site::face_reads(&face).then(spaced)
     }
 
+    /// `family_draws` of the next family in a text's list, `late` whether one before it is to come: a browser asks for the
+    /// first alone, and sets the text meanwhile in the first that is there. (Before, each family's font was fetched, and
+    /// what was set in the first built once more when another's came.)
+    fn next_draws(&self, family: &str, c: &Computed, late: &mut bool) -> Option<bool> {
+        let (draws, to_come, _) = crate::site::with_lateness(|| crate::site::without_asking(*late, || self.family_draws(family, c)));
+        *late |= to_come;
+        draws
+    }
+
     /// The families without the space (`family_draws`) that come in a text's list before the one it is set in.
     fn spaceless_families(&self, c: &Computed) -> Vec<String> {
         let mut out = Vec::new();
         let Some(installed) = self.options.installed_families.as_ref().filter(|_| self.spaceless.get()) else { return out };
         let script = crate::fallback::script_of(c.lang.as_deref());
+        let mut late = false;
         for listed in c.font_family.split(',') {
             let Some((name, generic)) = self.listed_family(listed, script) else { continue };
             if generic.is_some() {
                 break;
             }
-            match installed.contains(&name).then(|| self.family_draws(&name, c)).flatten() {
+            match installed.contains(&name).then(|| self.next_draws(&name, c, &mut late)).flatten() {
                 Some(true) => break,
                 Some(false) => out.push(name),
                 None => {}
@@ -1723,6 +1733,7 @@ impl Compilation {
     /// language's (Edge: sans-serif is Yu Gothic in Japanese, Microsoft YaHei in simplified Chinese...; `fallback::generic`).
     fn family_of(&self, c: &Computed) -> String {
         let script = crate::fallback::script_of(c.lang.as_deref());
+        let mut late = false;
         for listed in c.font_family.split(',') {
             let Some((name, generic)) = self.listed_family(listed, script) else { continue };
             let Some(installed) = &self.options.installed_families else {
@@ -1735,7 +1746,7 @@ impl Compilation {
             if let Some(g) = generic {
                 return g.to_string();
             }
-            match installed.contains(&name).then(|| self.family_draws(&name, c)).flatten() {
+            match installed.contains(&name).then(|| self.next_draws(&name, c, &mut late)).flatten() {
                 Some(true) => return name,
                 Some(false) => self.spaceless.set(true),
                 None => {}

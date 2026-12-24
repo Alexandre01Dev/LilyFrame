@@ -429,7 +429,11 @@ fn a_box_without_text_has_its_strut_made_again_alone() {
             assert!(changes.struts.iter().all(|e| !changes.attributes.contains(e)));
             page.restructure(&changes).expect("in place");
             assert_eq!(bring_in(&mut page), 0, "{name} brought in twice");
-            let fresh = whole();
+            let mut fresh = whole();
+            // (A list's later font, there already but asked for by an element further on, is taken as here once looked at.)
+            if n + 1 < fonts.len() {
+                bring_in(&mut fresh);
+            }
             if records(&page) != records(&fresh) {
                 let x = lilyframe_compiler::record::node_section(&page.tree, page.root.unwrap());
                 let y = lilyframe_compiler::record::node_section(&fresh.tree, fresh.root.unwrap());
@@ -441,6 +445,54 @@ fn a_box_without_text_has_its_strut_made_again_alone() {
         bring_in(&mut page);
         assert!(!page.awaits_pictures() && late_fonts().is_none());
     }
+}
+
+/// The fonts of a list are asked for one after the other, each once those before it have failed; one that is
+/// there already is used meanwhile.
+#[test]
+fn a_font_is_not_asked_for_while_one_before_it_in_the_list_is_to_come() {
+    use lilyframe_compiler::site::{fonts_came, late_fonts};
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let arial = "/System/Library/Fonts/Supplemental/Arial.ttf";
+    if !std::path::Path::new(arial).exists() {
+        return;
+    }
+    let (folder, options) = site("lists");
+    std::fs::copy(arial, folder.0.join("answers").join("second.ttf")).unwrap();
+    let late = || late_fonts().map_or(String::new(), |l| l.0.iter().map(|a| a.rsplit('/').next().unwrap().trim_end_matches(".ttf")).collect::<Vec<_>>().join(" "));
+    let page = |body: &str, range: &str| {
+        let html = format!(
+            "<!doctype html><html><head><style>
+            @font-face {{ font-family: First; src: url(first.ttf); {range} }}
+            @font-face {{ font-family: Second; src: url(second.ttf) }}
+            p {{ font-family: First, Second, monospace }} b {{ font-family: Second, monospace }}</style></head><body>{body}</body></html>"
+        );
+        compile_dom(html::parse_with(&html, false, true), options.clone())
+    };
+    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    let face = |page: &CompiledPage| page.tree[page.element_nodes().unwrap().of(id(&page.dom, "text"))].strut.as_ref().unwrap().face.clone().unwrap_or_default();
+
+    // (The first is missing: the second is asked for then, and drawn in once it is there.)
+    let mut built = page("<p id=text>latin</p>", "");
+    assert_eq!(late(), "first");
+    for (name, then) in [("first", "second"), ("second", "")] {
+        answer(&format!("https://app.test/{name}.ttf"));
+        fonts_came(&come);
+        assert!(bring_in(&mut built) >= 1);
+        assert_eq!(late(), then);
+    }
+    assert!(face(&built).contains("second"), "{}", face(&built));
+
+    COME.lock().unwrap().as_mut().unwrap().0.clear();
+    // (Another element asks for the second: it is drawn in it, the first still to come.)
+    let mut built = page("<p id=text>latin</p><b>latin</b>", "");
+    assert_eq!(late(), "first second");
+    answer("https://app.test/second.ttf");
+    fonts_came(&come);
+    assert!(bring_in(&mut built) >= 2);
+    assert_eq!(late(), "first");
+    assert!(face(&built).contains("second"), "{}", face(&built));
+    fonts_came(&|_| true);
 }
 
 /// A page's fonts to come are not waited for either: its texts are laid out in the next of their list, those of a font
