@@ -1096,7 +1096,10 @@ impl View {
         // Set before its scripts run (`draw_frame`, its pump). In the draw list's space, as its clips are: where the box
         // lands through the transformations around it (a translation keeps its page's coordinates; a scale or a turn is
         // taken as the bounds of where it lands).
-        let (shown, bounds) = (list.on_screen(content), self.screen_bounds);
+        // (What this window and those around it are scrolled sideways moves it once it is drawn.)
+        let left = self.across(n);
+        let moved = |r: Rect| Rect::new(r.x - left - self.drawn_left, r.y, r.w, r.h);
+        let (shown, bounds) = (moved(list.on_screen(content)), self.screen_bounds);
         let top = self.frame_place.map_or(bounds, |p| p.top);
         // (Edges that touch meet, as the observers' intersection has it; None when they do not.)
         let meet = |a: Rect, b: Rect| {
@@ -1104,7 +1107,7 @@ impl View {
             (x1 >= x0 && y1 >= y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
         };
         // (A clip of no area hides it: nested clips that miss each other leave one, clamped where they would meet.)
-        let clip = Some(list.current_clip().unwrap_or(bounds)).filter(|c| c.w > 0.0 && c.h > 0.0).and_then(|c| meet(c, bounds));
+        let clip = Some(list.current_clip().map_or(bounds, moved)).filter(|c| c.w > 0.0 && c.h > 0.0).and_then(|c| meet(c, bounds));
         let place = crate::view::FramePlace {
             origin: (shown.x, shown.y),
             visible: clip.and_then(|clip| meet(shown, clip)).filter(|_| content.w > 0.0 && content.h > 0.0),
@@ -1112,9 +1115,10 @@ impl View {
         };
         // (None for one told nothing of the page around it: `withholds`.)
         let place = (!self.withholds(&f)).then_some(place);
-        self.place_frame(&mut f, place);
+        self.place_frame(n, &mut f, place);
         // Out of the view (scrolled away), or empty: not drawn.
-        let seen = content.intersect(&self.bounds);
+        let here = Rect::new(content.x - left, content.y, content.w, content.h);
+        let seen = here.intersect(&self.bounds);
         f.drawn = content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0;
         if f.drawn {
             self.go_on(n, &mut f);
@@ -1124,7 +1128,7 @@ impl View {
             self.exchange_messages(n, &mut f);
             self.draw_frame(host, list, n, &mut f, scale);
             self.exchange_messages(n, &mut f);
-        } else if f.started || content.w <= 0.0 || content.h <= 0.0 || !self.waits_to_be_near(&f.iframe, true, content) {
+        } else if f.started || content.w <= 0.0 || content.h <= 0.0 || !self.waits_to_be_near(&f.iframe, true, here) {
             // Just out of the view (within the paint's margin, so not undrawn either): it loads, and its scripts go on, as
             // an undrawn frame does (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them). Of
             // no size (0 by 0: a frame that only does work) too, nothing of it shown.
@@ -1382,7 +1386,8 @@ impl View {
                 view.frame_place = f.place;
                 view.pixel_ratio = self.pixel_ratio;
                 view.frame_withheld = self.withholds(f);
-                view.top_view = Some(self.top_view_for(!view.frame_withheld, &view.origin));
+                view.top_view = Some(self.top_view_for(n, !view.frame_withheld, &view.origin));
+                view.drawn_left = self.drawn_left + self.across(n);
                 // Its shadows' textures are given back by this page's frame, never in the middle of one.
                 view.shadow_textures.share_returns(&self.shadow_textures);
                 view.doc.fonts.share_loaded(&self.doc.fonts);
@@ -1513,6 +1518,7 @@ impl View {
                 }
                 None => Rect::new(self.bounds.x, self.bounds.y, 0.0, 0.0),
             };
+            let left = self.across(n);
             let mut f = match self.iframes.remove(&n) {
                 Some(f) => f,
                 None => {
@@ -1520,7 +1526,7 @@ impl View {
                     // (The scene has an item for one of `display: none`, at the page's corner: its boxes tell.)
                     // (One sent somewhere goes there at once.)
                     let sent = |v: &View| v.frame_serials.get(&n).is_some_and(|s| v.goes.iter().any(|r| r.up == 0 && r.down.first() == Some(s)));
-                    if iframe.lazy && !sent(self) && self.waits_to_be_near(iframe, self.doc.read_box(n).is_some(), content) {
+                    if iframe.lazy && !sent(self) && self.waits_to_be_near(iframe, self.doc.read_box(n).is_some(), Rect::new(content.x - left, content.y, content.w, content.h)) {
                         continue;
                     }
                     Frame::new(iframe.clone(), self.sandboxed)
@@ -1530,9 +1536,9 @@ impl View {
             f.drawn = false;
             // Not drawn: nothing of it shows in the top page (its observers with the implicit root see nothing), its own
             // viewport not taken for the top one's; none for one told nothing (`withholds`).
-            let place = crate::view::FramePlace { origin: (content.x, content.y), visible: None, top: self.frame_place.map_or(self.screen_bounds, |p| p.top) };
+            let place = crate::view::FramePlace { origin: (content.x - left - self.drawn_left, content.y), visible: None, top: self.frame_place.map_or(self.screen_bounds, |p| p.top) };
             let place = (!self.withholds(&f)).then_some(place);
-            self.place_frame(&mut f, place);
+            self.place_frame(n, &mut f, place);
             self.run_undrawn(n, &mut f, scale);
             self.tell_loaded(&mut f);
             self.iframes.insert(n, f);
@@ -1566,19 +1572,20 @@ impl View {
     }
 
     /// Where frame `f` is now, for its page's scripts (`place`) and for the lazy iframes in it (`View::top_view`).
-    fn place_frame(&self, f: &mut Frame, place: Option<crate::view::FramePlace>) {
+    fn place_frame(&self, n: usize, f: &mut Frame, place: Option<crate::view::FramePlace>) {
         f.place = place;
         let told = !self.withholds(f);
         if let Some(v) = f.view.as_mut() {
             v.frame_place = place;
-            v.top_view = Some(self.top_view_for(told, &v.origin));
+            v.top_view = Some(self.top_view_for(n, told, &v.origin));
+            v.drawn_left = self.drawn_left + self.across(n);
         }
     }
 
-    /// `View::top_view` of an iframe's page of this origin, `told` where it is or not (`withholds`).
-    fn top_view_for(&self, told: bool, origin: &str) -> (Rect, bool) {
+    /// `View::top_view` of the page of iframe `n`, of this origin, `told` where it is or not (`withholds`).
+    fn top_view_for(&self, n: usize, told: bool, origin: &str) -> (Rect, bool) {
         let (view, margin) = self.top_view.unwrap_or((self.bounds, true));
-        (view, margin && told && origin == self.origin)
+        (Rect::new(view.x + self.across(n), view.y, view.w, view.h), margin && told && origin == self.origin)
     }
 
     /// The turn of a frame that is not drawn: it loads, its scripts go on (their timers, what they change compiled), its
@@ -1646,7 +1653,7 @@ impl View {
         if target.is_none()
             && let Some(over) = self.deepest_at(local.0, local.1)
             && let Some(f) = self.iframes.get(&over)
-            && inside(f.content, e.x, e.y)
+            && inside(f.content, e.x + self.across(over), e.y)
         {
             target = Some(over);
         }
@@ -1656,6 +1663,8 @@ impl View {
             self.frame_left(left);
         }
         let Some(n) = target else { return false };
+        // (Where its page was drawn, before this window's sideways scroll moved it.)
+        let e = &Pointer { x: e.x + self.across(n), ..*e };
         let Some(f) = self.iframes.get_mut(&n) else { return false };
         let Some(mut view) = f.view.take() else { return false };
         let mut scripts = f.scripts.take();
@@ -1722,7 +1731,7 @@ impl View {
             return None;
         }
         self.pointer_frame.or_else(|| {
-            self.deepest_at(local.0, local.1).filter(|over| self.iframes.get(over).is_some_and(|f| inside(f.content, p.0, p.1)))
+            self.deepest_at(local.0, local.1).filter(|&over| self.iframes.get(&over).is_some_and(|f| inside(f.content, p.0 + self.across(over), p.1)))
         })
     }
 
@@ -1736,7 +1745,7 @@ impl View {
             .iframes
             .iter()
             .map(|(n, f)| {
-                let c = f.content;
+                let c = Rect { x: f.content.x - self.across(*n), ..f.content };
                 format!(
                     "iframe node {n} at {:.0},{:.0} {:.0}x{:.0}{}{}{}",
                     c.x,
@@ -1977,7 +1986,7 @@ impl View {
         let (n, mut view, scripts) = self.focused_frame()?;
         let caret = view.text_caret();
         self.put_frame(n, view, scripts);
-        Some((n, caret))
+        Some((n, caret.map(|c| c.moved(-self.across(n), 0.0))))
     }
 
     /// Whether the page of an iframe on screen moves on its own (its scrolling, a drag in it).

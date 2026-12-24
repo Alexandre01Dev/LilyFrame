@@ -917,6 +917,9 @@ pub struct View {
     /// pages, as the margin of an IntersectionObserver's root holds; another's once it is in view. None for the window's
     /// own page (its `bounds`).
     pub(crate) top_view: Option<(Rect, bool)>,
+    /// How far to the left of where it is drawn an iframe's page then shows: the sideways scrolls of the windows around it,
+    /// which move all they drew once it is drawn (`sideways`, in the painting).
+    pub(crate) drawn_left: f32,
     /// An iframe's page told nothing of the page around it (its scripts' `frame` is `[]`, no place): an iframe with a
     /// `sandbox` attribute, one whose host cannot read its attributes (a page opened from a bundle), and every iframe
     /// within such a one. An opaque origin learns nothing of the page that embeds it.
@@ -1374,7 +1377,8 @@ impl View {
             // Who the page is, and what it may: its origin, who it asks as, its sandbox, what the user granted it, the caps it shares.
             origin, asker, sandboxed, opens_pages, froglet_worlds, math_budget, math_budget_key, media_wanted,
             // Its place among the pages around it and its iframes, what each is told of the others, their messages.
-            parent_origin, ancestors, within, framed, referrer, frame_withheld, frame_place, top_view, siblings, outer, far, goes, joint, frames_went, frame_list,
+            parent_origin, ancestors, within, framed, referrer, frame_withheld, frame_place, top_view, drawn_left, siblings, outer, far, goes, joint, frames_went,
+            frame_list,
             frame_serials, frames_ahead, frame_posts, frame_messages, scripted, turns, focus_here, takes_focus, tab_left, tab_out, frame_site, worlds, nested, retired_frames,
             // Its window: size, scale, zoom, scroll, pointer, title.
             bounds, screen_bounds, screen, pixel_ratio, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
@@ -1419,7 +1423,7 @@ impl View {
         self.media_wanted = media_wanted;
         (self.parent_origin, self.ancestors, self.referrer) = (parent_origin, ancestors, referrer);
         (self.within, self.framed) = (within, framed);
-        (self.frame_withheld, self.frame_place, self.top_view) = (frame_withheld, frame_place, top_view);
+        (self.frame_withheld, self.frame_place, self.top_view, self.drawn_left) = (frame_withheld, frame_place, top_view, drawn_left);
         (self.siblings, self.outer, self.far) = (siblings, outer, far);
         (self.goes, self.joint, self.frames_went) = (goes, joint, frames_went);
         (self.frame_list, self.frame_serials, self.frames_ahead) = (frame_list, frame_serials, frames_ahead);
@@ -2048,6 +2052,7 @@ impl View {
             cursor_generation: 0,
             frame_place: None,
             top_view: None,
+            drawn_left: 0.0,
             frame_withheld: false,
             frame_posts: HashMap::new(),
             frame_messages: Vec::new(),
@@ -5211,6 +5216,12 @@ impl View {
         let sideways = if self.holds_scroll() { round(self.scroll_x * scale) / scale } else { 0.0 };
         let (first_item, first_clip) = (list.items.len(), list.clips.len());
         let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
+        // (The clips that stay where they are, the window's own and the one an iframe's page is drawn in, each with one that
+        // moves with the page: a box or a field's text brought in from the right was cut to nothing by them.)
+        let mut around: Vec<(i32, i32)> = Vec::new();
+        if sideways != 0.0 {
+            around.extend(list.move_clip(sideways));
+        }
         self.box_geometry.clear();
         // Each scrolling box's bars where its clip closes for the last time: over the positioned boxes it clips too.
         let mut clip_commands = std::mem::take(&mut self.clip_commands);
@@ -5387,8 +5398,9 @@ impl View {
                     rect = Rect::new(rect.x, rect.y, raw.w, raw.h);
                 }
             }
-            let fixed_here = sideways != 0.0
-                && owner.is_none_or(|n| n == self.page.root() || self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
+            let windows = sideways != 0.0 && owner.is_none_or(|n| n == self.page.root());
+            let fixed_here = windows || sideways != 0.0 && owner.is_some_and(|n| self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
+            list.clip_for(&around, fixed_here);
             let (items_before, clips_before) = (list.items.len(), list.clips.len());
             // A clip far from all that shows (a row of a list scrolled away, its picture's rounded corners): nothing it
             // holds can be seen, all passed over to where it closes. (As `shown`, a margin kept for the pictures about
@@ -5417,6 +5429,9 @@ impl View {
                 clips += 1;
                 if fixed_here {
                     still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                }
+                if windows {
+                    around.extend(list.move_clip(sideways));
                 }
                 continue;
             }
@@ -5511,6 +5526,9 @@ impl View {
             if fixed_here {
                 still.push((items_before, list.items.len(), clips_before, list.clips.len()));
             }
+            if windows && c.kind == core::PAINT_PUSH_CLIP {
+                around.extend(list.move_clip(sideways));
+            }
         }
         for _ in 0..clips {
             close_clip(list, &mut clip_masks);
@@ -5528,10 +5546,13 @@ impl View {
         self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps, clip_steps });
         list.mark_owner(None);
         self.mark_held(list, self.editing);
+        list.clip_for(&around, false);
         self.paint_caret(list, scale);
         self.mark_held(list, None);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
+        list.clip_for(&around, true);
         self.paint_scrollbar(host, list, scale);
+        list.clip_for(&around, false);
         let (bar_items_end, bar_clips_end) = (list.items.len(), list.clips.len());
         if let Some(h) = self.hold.as_mut() {
             h.bar = (bar_items, bar_items_end);
@@ -5566,8 +5587,12 @@ impl View {
         }
         // An open date picker over everything.
         self.mark_held(list, None);
+        let (picker_items, picker_clips) = (list.items.len(), list.clips.len());
+        list.clip_for(&around, true);
         self.paint_date_picker(host, list, scale);
         if sideways != 0.0 {
+            // (It is where it shows: it keeps to the window.)
+            still.push((picker_items, list.items.len(), picker_clips, list.clips.len()));
             // Everything drawn moves left but what stays (its ranges, in order).
             let (mut item, mut clip) = (first_item, first_clip);
             let mut shifted_shape = vec![false; list.shapes.len()];
@@ -5606,6 +5631,9 @@ impl View {
             let move_clips = |list: &mut DrawList, from: usize, to: usize| {
                 for k in from..to {
                     list.clips[k].x -= sideways;
+                    if let Some(raw) = list.raw_clips.as_mut() {
+                        raw[k].0.x -= sideways;
+                    }
                     if let Some(round) = list.clip_rounds.get_mut(k) && round.is_round() {
                         round.rect.x -= sideways;
                     }

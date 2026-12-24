@@ -694,7 +694,7 @@ impl View {
     fn over_text(&self, x: f32, y: f32) -> bool {
         let origin = (self.bounds.x, self.bounds.y);
         if self.selection.is_current(self.doc.paint_read(), origin) {
-            return self.selection.over(&self.page, x, y);
+            return self.selection.over(&self.page, (x, y), |leaf| self.across(leaf));
         }
         self.doc.paint.iter().any(|c| {
             if c.kind != crate::core::PAINT_TEXT {
@@ -702,7 +702,7 @@ impl View {
             }
             let leaf = self.doc.node_of(c.node).map(|n| self.page.stands_for(n).unwrap_or(n));
             let Some(leaf) = leaf.filter(|&n| self.page.nodes[n].selectable) else { return false };
-            let (left, top) = (origin.0 + c.rect.x, origin.1 + c.rect.y + self.shift(Some(leaf)));
+            let (left, top) = (origin.0 + c.rect.x - self.across(leaf), origin.1 + c.rect.y + self.shift(Some(leaf)));
             y >= top && y < top + c.rect.height && x >= left && x < left + c.rect.width
         })
     }
@@ -712,7 +712,7 @@ impl View {
         // Code says `text` over the whole surface of its editor, not only over the glyphs, and the host has no node
         // of its own for a box that paints nothing. Its answer wins whenever the page named a cursor (anything but
         // `auto` and `default`); the rest is worked out below, as before.
-        let (dx, dy) = ((p.0 - self.bounds.x) as f64, (p.1 - self.bounds.y + self.scroll_y()) as f64);
+        let (dx, dy) = ((p.0 - self.bounds.x + self.scroll_x()) as f64, (p.1 - self.bounds.y + self.scroll_y()) as f64);
         let from_core = self.doc.cursor_at(dx, dy).unwrap_or(0);
         static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *TRACE.get_or_init(|| std::env::var_os("FROG_TRACE_CURSOR").is_some()) {
@@ -1234,7 +1234,7 @@ impl View {
     fn position_for_point(&self, n: usize, p: (f32, f32)) -> Option<SelectionPoint> {
         let node = &self.page.nodes[n];
         if node.text.is_some() {
-            return in_lines(&self.page, &self.lines(n), p).or_else(|| self.place_after(n));
+            return self.in_lines(&self.lines(n), p).or_else(|| self.place_after(n));
         }
         if self.is_inline_level(n) && !self.is_atomic_inline(n) {
             return self.position_for_point(self.containing_block(n), p);
@@ -1258,7 +1258,7 @@ impl View {
             return self.place_after(block);
         }
         if children.len() == 1 && children[0].node.is_none() {
-            return in_lines(&self.page, &children[0].lines, p).or_else(|| self.place_after(block));
+            return self.in_lines(&children[0].lines, p).or_else(|| self.place_after(block));
         }
         let display = self.page.nodes[block].style.display();
         if matches!(
@@ -1285,9 +1285,14 @@ impl View {
         self.enter(children.last().unwrap(), p)
     }
 
+    /// `in_lines` at a point of the window: their lines are where they are without its sideways scroll.
+    fn in_lines(&self, lines: &[Line], (x, y): (f32, f32)) -> Option<SelectionPoint> {
+        in_lines(&self.page, lines, (x + self.across(lines.first()?.leaf), y))
+    }
+
     fn enter(&self, child: &Candidate, p: (f32, f32)) -> Option<SelectionPoint> {
         match child.node {
-            None => in_lines(&self.page, &child.lines, p),
+            None => self.in_lines(&child.lines, p),
             Some(n) => self.position_for_point(n, p),
         }
     }
@@ -1300,9 +1305,10 @@ impl View {
                 return;
             }
             let lines = std::mem::take(run);
-            let left = lines.iter().map(Line::left).fold(f32::MAX, f32::min);
+            let across = self.across(lines[0].leaf);
+            let left = lines.iter().map(Line::left).fold(f32::MAX, f32::min) - across;
             let top = lines.iter().map(|l| l.top).fold(f32::MAX, f32::min);
-            let right = lines.iter().map(|l| l.end).fold(f32::MIN, f32::max);
+            let right = lines.iter().map(|l| l.end).fold(f32::MIN, f32::max) - across;
             let bottom = lines.iter().map(|l| l.bottom).fold(f32::MIN, f32::max);
             out.push(Candidate { node: None, lines, left, top, right, bottom });
         };
@@ -1330,7 +1336,7 @@ impl View {
             }
             end_run(&mut run, &mut out);
             let b = self.doc.box_of(child).unwrap();
-            let left = self.bounds.x + b.x as f32;
+            let left = self.bounds.x + b.x as f32 - self.across(child);
             let top = self.bounds.y + b.y as f32 + self.shift(Some(child));
             out.push(Candidate {
                 node: Some(child),
@@ -1529,7 +1535,7 @@ impl View {
                 d(a).total_cmp(&d(b))
             })
             .unwrap();
-        let at = TextSelection::index_at(line, point.0 + self.field_scroll.get(&n).copied().unwrap_or(0.0));
+        let at = TextSelection::index_at(line, point.0 + self.across(n) + self.field_scroll.get(&n).copied().unwrap_or(0.0));
         // (Past the end of a line is before the break that ends it.)
         line.start + at.min(line.characters.len() - usize::from(line.characters.last() == Some(&'\n')))
     }

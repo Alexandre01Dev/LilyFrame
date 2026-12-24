@@ -1089,7 +1089,7 @@ impl Inspector {
     fn drawn_box(view: &mut View, p: usize) -> Option<(Rect, crate::core::LayoutBox)> {
         let (b, _) = view.doc.read_box(p)?;
         let dy = view.shift(Some(p));
-        let r = Rect::new(view.bounds.x + b.drawn_x as f32, view.bounds.y + b.drawn_y as f32 + dy, b.drawn_width as f32, b.drawn_height as f32);
+        let r = Rect::new(view.bounds.x + b.drawn_x as f32 - view.across(p), view.bounds.y + b.drawn_y as f32 + dy, b.drawn_width as f32, b.drawn_height as f32);
         Some((r, b))
     }
 

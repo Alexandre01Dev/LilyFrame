@@ -694,6 +694,32 @@ error heard `load`, a module in error both, a `modulepreload` nothing, and a pic
 | V8 | 103 of 173 | 173 of 173 |
 | QuickJS | 103 of 173 | 173 of 173 |
 
+### A window scrolled sideways
+
+`sideways.test.cjs`, 19 steps gone through at two places of a page of 3,000 by 3,000 pixels scrolled both ways, two runs of
+Chromium, the same: where things are for a script, and what a press or a drag finds in a field, a text area, an editing host,
+a text, a box that scrolls, something moved, a slider, what is fixed and an iframe. Everything drawn is moved left once drawn,
+and what looks for a place did not know it: a press found the start of the line, a script was given a text's boxes and
+`caretRangeFromPoint` where they are without that scroll, and an iframe brought in from the right was neither drawn nor
+pressed. An input method's window and a date's picker opened beside their field too; Chromium's answers do not tell of those:
+`a_window_scrolled_both_ways_finds_what_it_shows` (host) compares such a window with one at its start.
+
+| Steps as in Chromium | before | now |
+|---|---|---|
+| V8 | 5 of 38 | 36 |
+| QuickJS | 5 of 38 | 36 |
+
+Not as Chromium: a text's box is as high as its line, not as its font (2 steps), scrolled or not.
+
+What is drawn there was cut as well: the window's own clip, and the one an iframe's page is drawn in, stayed where they were as
+the page moved, so that a box with `overflow: hidden` or a field's text that was out of the window before the scroll showed
+only the part that was in it, or nothing. They move with the page now (`a_page_scrolled_sideways_draws_what_it_shows`, host: a
+window and an iframe scrolled by 400 px draw what they draw of the same at their start).
+
+Lazy iframes a script puts in a page scrolled 10,000 px both ways, 20 px each and 50 px apart: asked for up to 2,495 px from the
+window's edge on its four sides, as Chromium (none was asked for); below a box that scrolls, up to 2,995 where Chromium stops at
+2,495: ours are measured to the window's edge, not to the box's.
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first

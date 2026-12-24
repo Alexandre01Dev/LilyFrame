@@ -502,9 +502,9 @@ impl TextSelection {
         text
     }
 
-    /// Whether the point is over selectable text.
-    pub fn over(&self, page: &Page, x: f32, y: f32) -> bool {
-        self.lines.iter().any(|l| page.nodes[l.leaf].selectable && y >= l.top && y < l.bottom && x >= l.left() && x < l.end)
+    /// Whether the point of the window is over selectable text, `across` how far to the left of its line each leaf shows.
+    pub fn over(&self, page: &Page, (x, y): (f32, f32), across: impl Fn(usize) -> f32) -> bool {
+        self.lines.iter().any(|l| page.nodes[l.leaf].selectable && y >= l.top && y < l.bottom && (l.left()..l.end).contains(&(x + across(l.leaf))))
     }
 }
 
