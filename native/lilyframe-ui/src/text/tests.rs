@@ -1494,3 +1494,45 @@ fn a_font_with_traits_sets_the_same_lines() {
         }
     }
 }
+
+/// A zero width joiner, and the dashes a loose line starts with (Chromium 152 and Edge 159, the lines of boxes as narrow as may be).
+#[test]
+fn lines_break_at_joiners_and_dashes_as_chromium() {
+    let breaks = |text: &str, wrap: TextWrap| -> Vec<usize> {
+        let places = text.char_indices().skip(1).map(|(at, _)| at);
+        let letters = |at: usize| text[..at].chars().count();
+        places.filter(|&at| breaks_across((None, &text[..at]), &text[at..], wrap, false)).map(letters).collect()
+    };
+    let anywhere = TextWrap { line_break: LineBreak::Anywhere, ..TextWrap::NORMAL };
+    // Before the letter after a joiner, not before the joiner: four lines for `aa`, one or two joiners, `aa`.
+    assert_eq!(breaks("aa\u{200D}aa", anywhere), [1, 3, 4]);
+    assert_eq!(breaks("aa\u{200D}\u{200D}aa", anywhere), [1, 4, 5]);
+    assert_eq!((breaks("a\u{200D}", anywhere), breaks("\u{200D}aa", anywhere)), (vec![], vec![1, 2]));
+    // Emoji, and a consonant with its virama, are joined.
+    assert_eq!(breaks("a👨\u{200D}👩a", anywhere), [1, 4]);
+    assert_eq!(breaks("a❤\u{FE0F}\u{200D}🔥a", anywhere), [1, 5]);
+    assert_eq!(breaks("aक\u{94D}\u{200D}षa", anywhere), [1, 5]);
+    let wrap = |line_break: LineBreak, word_break: WordBreak| TextWrap { line_break, word_break, ..TextWrap::NORMAL };
+    use LineBreak::{Auto, Loose, LooseCjk};
+    use WordBreak::{BreakAll, Normal};
+    for (text, line_break, word_break, places) in [
+        // Before the dash, which the word after it holds to; an ideograph does not.
+        ("aa–a", Loose, BreakAll, vec![1, 2]),
+        ("aa–a", LooseCjk, BreakAll, vec![1, 2]),
+        ("ああ‐ああ", Loose, BreakAll, vec![1, 2, 3, 4]),
+        ("ああ–ああ", Loose, BreakAll, vec![1, 2, 3, 4]),
+        ("ああ‐ああ", LooseCjk, BreakAll, vec![1, 2, 3, 4]),
+        ("ああ‐ああ", LooseCjk, Normal, vec![1, 2, 3, 4]),
+        ("ああ‐a", LooseCjk, Normal, vec![1, 2]),
+        // Not without both, in no CJK language; nor after Hangul.
+        ("ああ‐ああ", Loose, Normal, vec![1, 3, 4]),
+        ("ああ–ああ", Loose, Normal, vec![1, 3, 4]),
+        ("aa–a", Auto, BreakAll, vec![1, 3]),
+        ("ああ‐ああ", Auto, BreakAll, vec![1, 3, 4]),
+        ("가‐a", Loose, BreakAll, vec![2]),
+        // A hyphen-minus that a line starts with holds to a letter past ASCII.
+        ("a-é", Auto, BreakAll, vec![1]),
+    ] {
+        assert_eq!(breaks(text, wrap(line_break, word_break)), places, "{text} {line_break:?} {word_break:?}");
+    }
+}

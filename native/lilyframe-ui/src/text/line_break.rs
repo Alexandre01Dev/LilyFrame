@@ -140,7 +140,50 @@ pub(super) fn breaks(before: &str, after: &str, wrap: TextWrap) -> bool {
     if wrap.keeps_all() && holds_whole(before) && holds_whole_start(next) {
         return false;
     }
-    allowed(before, after, last, next, wrap.line_break) || wrap.breaks_all() && breaks_letters(before, last, next)
+    // A hyphen that a line starts with holds to the word after it.
+    if starts_word(before, last, next, wrap) {
+        return false;
+    }
+    if wrap.breaks_all() && breaks_letters(before, last, next) || breaks_before_dash(before, last, next, wrap) {
+        return true;
+    }
+    allowed(before, after, last, next, wrap.line_break)
+}
+
+/// Whether `line-break: loose` breaks before a hyphen or an en dash: after an ideograph or a kana in a CJK language, with `word-break:
+/// break-all` in any one, and then after a letter or a digit too; not after Hangul, a sign or a bracket (Edge 159, probed: 845
+/// strings of three characters, each way; Chromium 152 for six of them).
+fn breaks_before_dash(before: &str, last: char, next: char, wrap: TextWrap) -> bool {
+    let (loose, cjk) = (matches!(wrap.line_break, LineBreak::Loose | LineBreak::LooseCjk), wrap.line_break == LineBreak::LooseCjk);
+    if !matches!(next, '\u{2010}' | '\u{2013}') || !loose || !cjk && !wrap.breaks_all() {
+        return false;
+    }
+    let class = match Class::of(last) {
+        Cm => before.chars().rev().map(Class::of).find(|&class| class != Cm),
+        class => Some(class),
+    };
+    class.is_some_and(|class| matches!(class, Id | IdW) || wrap.breaks_all() && (class.letter() || class == Nu))
+}
+
+/// Whether a line breaks before the hyphen that ends `before`, `last`, and `next` is a letter, which it then holds to (UAX #14, LB20a).
+fn starts_word(before: &str, last: char, next: char, wrap: TextWrap) -> bool {
+    let hyphen = matches!(last, '\u{2010}' | '\u{2013}') || last == '-' && wrap.breaks_all() && !next.is_ascii();
+    if !hyphen || !Class::of(next).letter() {
+        return false;
+    }
+    let earlier = &before[..before.len() - last.len_utf8()];
+    earlier.chars().next_back().is_some_and(|c| {
+        breaks_before_dash(earlier, c, last, wrap) || last == '-' && breaks_letters(earlier, c, last)
+    })
+}
+
+/// An emoji, or the stand-in of a cluster of them (`Class::of`): what a zero width joiner joins to another (UAX #29, GB11).
+pub(super) fn pictograph(c: char) -> bool {
+    c >= '\u{A9}'
+        && matches!(c as u32,
+            0xA9 | 0xAE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2194..=0x21AA | 0x231A..=0x23FF | 0x24C2 | 0x25AA..=0x25FE
+                | 0x2600..=0x27BF | 0x2934..=0x2935 | 0x2B05..=0x2B55 | 0x3030 | 0x303D | 0x3297 | 0x3299
+                | 0x1F000..=0x1F1E5 | 0x1F200..=0x1F3FA | 0x1F400..=0x1FAFF | 0x100000..=0x107FFF)
 }
 
 /// A letter or a digit for `word-break: keep-all`, but in a script that has a dictionary.

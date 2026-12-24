@@ -135,9 +135,12 @@ fn engine() -> Option<&'static Engine> {
 /// On macOS also a flag's letters, and the scripts whose marks and conjuncts CoreText places (combining marks, Indic,
 /// Thai, Lao, Tibetan, Myanmar and Khmer): set a code point at a time, Thonburi draws a dotted circle under each mark.
 pub fn may_shape(text: &str) -> bool {
+    let mut before = 0;
     text.chars().any(|c| {
         let c = c as u32;
-        matches!(c, 0x200D | 0x20E3 | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0xE0000..=0xE03FF)
+        // (A joiner between two letters joins nothing: the engine would make one cluster of them, which no line breaks in.)
+        let joined = std::mem::replace(&mut before, c) == 0x200D && matches!(c, 0x203C..=0x3299 | 0x1F000..);
+        joined || matches!(c, 0x20E3 | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0xE0000..=0xE03FF)
             || cfg!(target_os = "macos")
                 && matches!(c, 0x0300..=0x036F | 0x0900..=0x0DFF | 0x0E31..=0x0E4E | 0x0EB1..=0x0ECE | 0x0F00..=0x109F | 0x1780..=0x17FF | 0x1F1E6..=0x1F1FF)
     })

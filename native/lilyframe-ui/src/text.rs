@@ -1569,15 +1569,27 @@ pub(crate) fn ignorable(character: char) -> bool {
 }
 
 /// Whether no break may go between `last` and `character` inside a word: they are of one cluster (UAX #29), a character
-/// and its marks, the two consonants a virama joins, an emoji and its tone, what a zero-width joiner joins.
+/// and its marks, the two consonants a virama joins, an emoji and its tone. (After a zero width joiner: `joined`.)
 fn joins(last: char, character: char) -> bool {
-    if character < '\u{300}' {
-        return last == '\u{200D}';
+    character >= '\u{300}' && (line_break::holds_on(character) || character == '\u{200C}' || conjunct(last, character))
+}
+
+/// Whether `virama` is one, and joins the consonant before it to `character`, of the same script.
+fn conjunct(virama: char, character: char) -> bool {
+    matches!(virama, '\u{94D}' | '\u{9CD}' | '\u{ACD}' | '\u{B4D}' | '\u{C4D}' | '\u{D4D}' | '\u{17D2}') && character as u32 >> 7 == virama as u32 >> 7
+}
+
+/// `joins` between `before`, that `last` ends, and `character`. A zero width joiner joins an emoji to an emoji, a consonant and its
+/// virama to a consonant, and nothing else: `a`, a joiner and `a` are two clusters, the joiner with the first one (Chromium 152 and
+/// Edge 159, probed; WPT css-text `line-break-anywhere-overrides-uax-behavior-015`).
+fn joined(before: &str, last: char, character: char) -> bool {
+    if joins(last, character) {
+        return true;
     }
-    line_break::holds_on(character)
-        || last == '\u{200D}'
-        || matches!(last, '\u{94D}' | '\u{9CD}' | '\u{ACD}' | '\u{B4D}' | '\u{C4D}' | '\u{D4D}' | '\u{17D2}')
-            && character as u32 >> 7 == last as u32 >> 7
+    last == '\u{200D}'
+        && character >= '\u{A9}'
+        && (before.chars().rev().find(|&c| c != last).is_some_and(|virama| conjunct(virama, character))
+            || line_break::pictograph(character) && before.chars().rev().find(|&c| !line_break::holds_on(c)).is_some_and(line_break::pictograph))
 }
 
 fn collapsible(character: char) -> bool {
@@ -1618,7 +1630,7 @@ fn kept_break(letters: bool, character: char, next: char, wrap: TextWrap) -> Opt
 /// pairs are `breaks_after`'s) or as the style has it.
 fn breaks_touching(before: &str, after: &str, character: char, next: char, wrap: TextWrap) -> bool {
     if wrap.line_break == LineBreak::Anywhere {
-        return !collapsible(next) && next != ZERO_WIDTH_SPACE && !ignorable(next) && !joins(character, next);
+        return !collapsible(next) && next != ZERO_WIDTH_SPACE && !ignorable(next) && !joined(before, character, next);
     }
     // Most of a text: words of Latin letters.
     if character < '\u{250}' && next < '\u{250}' && !wrap.breaks_all() {
@@ -2083,7 +2095,7 @@ impl<'a> Setter<'a> {
         let (mut start, mut width, mut last) = (0, 0.0, None);
         let mut room = 0.0;
         for (at, character) in word.char_indices() {
-            let holds = last.is_some_and(|last| joins(last, character));
+            let holds = last.is_some_and(|last| joined(&word[..at], last, character));
             if !holds {
                 let (before, after) = shares.cluster(character);
                 // What comes before goes, up to the room between the two.
@@ -2238,7 +2250,7 @@ impl<'a> Setter<'a> {
         let mut width = self.character(last);
         let mut cut: Option<usize> = None;
         for (index, character) in characters {
-            if !joins(last, character) {
+            if !joined(&word.text[..index], last, character) {
                 if fits(width) || cut.is_none() {
                     cut = Some(index);
                 }
@@ -2271,9 +2283,9 @@ impl<'a> Setter<'a> {
     /// The widest of a word's clusters (`joins`), each on a line of its own.
     fn widest_cluster(&self, word: &str) -> f64 {
         let (mut widest, mut cluster, mut last) = (f64::NEG_INFINITY, 0.0, None);
-        for character in word.chars() {
+        for (at, character) in word.char_indices() {
             let width = self.character(character);
-            cluster = if last.is_some_and(|last| joins(last, character)) { cluster + width } else { width };
+            cluster = if last.is_some_and(|last| joined(&word[..at], last, character)) { cluster + width } else { width };
             widest = widest.max(cluster);
             last = Some(character);
         }
