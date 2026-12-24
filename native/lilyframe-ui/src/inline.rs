@@ -305,6 +305,10 @@ pub(crate) trait Source {
     fn cloned(&self, _node: u32) -> bool {
         false
     }
+    /// The tab stops of the container's lines (None: those of the font each tab is in).
+    fn stops(&self, _container: u32) -> Option<crate::text::Stops> {
+        None
+    }
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
@@ -499,8 +503,8 @@ struct Pending {
     width: f64,
     node: u32,
     kept: f64,
-    /// There is a tab in it.
-    tabbed: bool,
+    /// How many characters it is, when there is a tab in it: 0 without.
+    tabbed: usize,
 }
 
 /// A subtree aligned to its line's top or bottom, or by all it holds, on a line: its root, and how far above and below its
@@ -593,8 +597,8 @@ pub(crate) trait Sink {
     /// first): the painter's text run covers it, so a decoration is drawn under it as Edge draws it (an underline under
     /// a code line's indent and between its tokens). Not given in a line the bidi algorithm reorders.
     fn space(&mut self, _node: u32, _x: f64, _width: f64, _baseline: f64) {}
-    /// Kept white space with a tab in it, as `space`.
-    fn tab(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+    /// Kept white space of `count` characters, a tab among them, as `space`.
+    fn tab(&mut self, node: u32, x: f64, width: f64, baseline: f64, _count: usize) {
         self.space(node, x, width, baseline);
     }
     /// Kept white space that ends a line, as `space`: the boxes it is in reach past it, though it may hang.
@@ -1727,27 +1731,17 @@ impl Sink for StretchedLine<'_> {
     }
 
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        // Each kept space is one.
-        let count = match given_item(self.source, node) {
-            Item::Text { font, style, .. } => {
-                let style = &style.fitted(self.fit);
-                self.shares.of(style.justify);
-                if style.white_space.keeps_spaces() {
-                    (width / text::word_width(font, style, " ")).round().clamp(1.0, 10_000.0) as usize
-                } else {
-                    1
-                }
-            }
-            _ => 1,
-        };
-        let room: f64 = (0..count).map(|_| self.shares.cluster(' ').1).sum();
-        self.sink.space(node, x + self.moved, width + room, baseline);
-        self.moved += room;
+        self.tab(node, x, width, baseline, kept_spaces(&given_item(self.source, node), self.fit, width));
     }
 
-    fn tab(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.space(node, x, width, baseline);
-        self.shares.tab();
+    // (Each kept space and each tab is one: Chromium 152 widens the tabs too, once they are at their stops.)
+    fn tab(&mut self, node: u32, x: f64, width: f64, baseline: f64, count: usize) {
+        if let Item::Text { style, .. } = given_item(self.source, node) {
+            self.shares.of(style.justify);
+        }
+        let room: f64 = (0..count.min(MAX_KEPT_SPACES)).map(|_| self.shares.cluster(' ').1).sum();
+        self.sink.space(node, x + self.moved, width + room, baseline);
+        self.moved += room;
     }
 
     fn hang(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
@@ -1789,6 +1783,19 @@ impl Sink for StretchedLine<'_> {
 
     fn reorders(&self) -> bool {
         self.sink.reorders()
+    }
+}
+
+/// The most kept characters of one gap a justified line gives room to.
+const MAX_KEPT_SPACES: usize = 10_000;
+
+/// How many spaces of a text are `width` wide on a line of its size times `fit`: one where they collapse.
+fn kept_spaces(item: &Item<'_>, fit: f64, width: f64) -> usize {
+    match item {
+        Item::Text { font, style, .. } if style.white_space.keeps_spaces() => {
+            (width / text::word_width(font, &style.fitted(fit), " ")).round().clamp(1.0, MAX_KEPT_SPACES as f64) as usize
+        }
+        _ => 1,
     }
 }
 
@@ -3633,7 +3640,11 @@ impl<'s, S: Source> Breaker<'s, S> {
     #[inline(never)]
     fn tabs_width(&self, node: u32, tabs: &str, x: f64) -> f64 {
         match given_item(self.source, node) {
-            Item::Text { font, style, .. } => text::gap_width(font, &style.fitted(self.run.fit), tabs, x),
+            Item::Text { font, style, .. } => {
+                let fit = self.run.fit;
+                let stops = self.source.stops(self.run.container).map(|of| text::Stops { space: of.space * fit, letter: of.letter * fit });
+                text::gap_width(font, &style.fitted(fit), tabs, x, stops)
+            }
             _ => 0.0,
         }
     }
@@ -4007,7 +4018,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                             if tabs.is_empty() {
                                 sink.space(node, x, space, line.baseline);
                             } else {
-                                sink.tab(node, x, space, line.baseline);
+                                sink.tab(node, x, space, line.baseline, tabs.chars().count());
                             }
                         }
                         width += gap + space;
@@ -4019,11 +4030,17 @@ impl<'s, S: Source> Breaker<'s, S> {
                     pending = Some(match pending {
                         Some(before) if kept => {
                             let width = before.width + space;
-                            Pending { width, kept: width, tabbed: before.tabbed || !tabs.is_empty(), ..before }
+                            let tabbed = if before.tabbed == 0 && tabs.is_empty() {
+                                0
+                            } else {
+                                let count = |known: usize, node, width| if known > 0 { known } else { kept_spaces(&self.source.item(node), self.run.fit, width) };
+                                count(before.tabbed, before.node, before.width) + count(tabs.chars().count(), node, space)
+                            };
+                            Pending { width, kept: width, tabbed, ..before }
                         }
                         Some(before) if before.kept > 0.0 => Pending { width: before.width + space, ..before },
                         Some(before) => before,
-                        None => Pending { width: space, node, kept: if kept { space } else { 0.0 }, tabbed: !tabs.is_empty() },
+                        None => Pending { width: space, node, kept: if kept { space } else { 0.0 }, tabbed: tabs.chars().count() },
                     });
                 }
                 Piece::Opportunity { node, kern } => {
@@ -4129,8 +4146,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                                 if spaced && let Some(Pending { node, tabbed, .. }) = pending {
                                     let from = *offset + width + space_gap + *share * spaces as f64;
                                     if x > from {
-                                        let give = if tabbed { Sink::tab } else { Sink::space };
-                                        give(&mut **sink, node, from, x - from, line.baseline);
+                                        match tabbed {
+                                            0 => sink.space(node, from, x - from, line.baseline),
+                                            count => sink.tab(node, from, x - from, line.baseline, count),
+                                        }
                                     }
                                 }
                                 sink.word(node, text, x + gap, word, line.baseline_of(at));
@@ -4343,8 +4362,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                         if spaced && let Some(Pending { node, tabbed, .. }) = pending {
                             let from = *offset + width + space_gap + *share * spaces as f64;
                             if x > from {
-                                let give = if tabbed { Sink::tab } else { Sink::space };
-                                give(&mut **sink, node, from, x - from, line.baseline);
+                                match tabbed {
+                                    0 => sink.space(node, from, x - from, line.baseline),
+                                    count => sink.tab(node, from, x - from, line.baseline, count),
+                                }
                             }
                         }
                         // The edges that waited after the space: there, before what follows them.

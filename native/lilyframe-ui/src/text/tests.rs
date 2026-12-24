@@ -1442,8 +1442,9 @@ fn kept_tabs_go_to_the_next_tab_stop() {
     // Stops every eight spaces of 4.
     assert_eq!(width("a\tb", TabSize::default()), 32.0 + 8.0);
     assert_eq!(width("abcde\tb", TabSize::default()), 64.0 + 8.0);
-    assert_eq!(width("a\tb", TabSize::Spaces(4)), 16.0 + 8.0);
-    assert_eq!(width("a\t\tb", TabSize::Pixels(50)), 100.0 + 8.0);
+    assert_eq!(width("a\tb", TabSize::Spaces(4.0)), 16.0 + 8.0);
+    assert_eq!(width("a\t\tb", TabSize::Pixels(50.0)), 100.0 + 8.0);
+    assert_eq!(width("a\tb", TabSize::Spaces(2.5)), 10.0 + 8.0);
 }
 
 /// Where lines may break around the white space `white-space: break-spaces` keeps, and after the ogham space mark, as

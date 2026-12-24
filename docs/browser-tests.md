@@ -117,8 +117,8 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | namespaces in selectors, vertical captions, zoomed pages, font features (`eb4bb7dc`; 22 won, 3 lost) | 29,692 | 96.3 % |
 | keyword sizes against a maximum, baselines of flex and grid containers that scroll, absolute boxes past their columns (`470cea23`; 5 won, none lost) | 29,697 | 96.35 % |
 | what is on a line before a float, breaks at the edges of inline boxes, a closed `<details>`, times without their unit, fonts' sizes on a Retina screen (`0afa3114`; `css/CSS2/floats` 1 and `css/CSS2/floats-clear` 1 won, none lost) | 29,699 | 96.36 % |
-| tables and grids cut between columns by their rows, columns in columns, stacked grids' subgrids (`1a896f21`; 81 won, none lost) | 29,780 | 96.62 % |
-| rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 23 more won, none lost) | 29,803 | 96.69 % |
+| tables and grids cut between columns by their rows, columns in columns, stacked grids' subgrids (`0426d549`; 82 won, none lost) | 29,781 | 96.62 % |
+| rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 22 more won, none lost) | 29,803 | 96.69 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
 row before: the last two won 104 pages together and lost none.
@@ -362,6 +362,17 @@ script, a picture, an iframe and a lazy one; what counts is all the server was a
 | **The same as Chromium** | **3 of 17** | **17 of 17** |
 
 "Before" is one run with V8, "now" one with each engine.
+
+### Tab stops
+
+Where a tab goes, against Chromium 152, on 46 boxes of 22 lines (2026-12-24, one run, Retina scale 1): 14 were elsewhere, 1
+is now. The stops are counted in the spaces of the block whose lines they are on, with its letter and word spacing, whatever
+the text a tab is in has: a `<code>` of 13 px in a `<pre>` of 16 has the stops of 16. Ours were of the text's own font. A
+`tab-size` may be a fraction (2.5) or as large as one likes (400px): ours was a whole number up to 126, or pixels up to 127.
+On a justified line each tab is widened as each space is, once at its stop (21 lines probed): ours gave nothing to what came
+before the last tab.
+
+The one left: with `white-space: break-spaces`, a tab past its line's start is as wide as one at it. **Not mended yet.**
 
 ### What is typed, and what has the focus
 

@@ -2984,16 +2984,36 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
     }
     // line-break (bits 21 to 23) and tab-size (24 to 31: spaces and one, or pixels and 128).
     for (flags, line_break, tab) in [
-        (1u32 << 21, LineBreak::Loose, TabSize::Spaces(8)),
-        (4 << 21 | 5 << 24, LineBreak::Anywhere, TabSize::Spaces(4)),
-        (3 << 21 | 1 << 24, LineBreak::Strict, TabSize::Spaces(0)),
-        (1 << 31 | 40 << 24, LineBreak::Auto, TabSize::Pixels(40)),
+        (1u32 << 21, LineBreak::Loose, TabSize::Spaces(8.0)),
+        (4 << 21 | 5 << 24, LineBreak::Anywhere, TabSize::Spaces(4.0)),
+        (3 << 21 | 1 << 24, LineBreak::Strict, TabSize::Spaces(0.0)),
+        (1 << 31 | 40 << 24, LineBreak::Auto, TabSize::Pixels(40.0)),
     ] {
         let style = decode(&RawStyle { text_flags: flags, ..text }).unwrap();
         let wrap = style.strut.unwrap().style.wrap;
         assert_eq!((wrap.line_break, wrap.tab), (line_break, tab), "{flags:#x}");
         assert_eq!(raw_style(&style).text_flags, flags);
     }
+    // What the flags cannot say of a text's tab size (all their bits) is in its `text_indent`: pixels, or a percentage of a
+    // space. A box's own keeps its meaning.
+    let leaf = RawStyle { content_kind: CONTENT_TEXT, text_flags: 0xFF << 24, ..text };
+    let length = |unit, value| RawLength { unit, reserved: 0, value };
+    for (indent, tab) in [
+        (length(LENGTH_POINTS, 33.5), TabSize::Pixels(33.5)),
+        (length(LENGTH_POINTS, 400.0), TabSize::Pixels(400.0)),
+        (length(LENGTH_PERCENT, 250.0), TabSize::Spaces(2.5)),
+        (length(LENGTH_PERCENT, 20000.0), TabSize::Spaces(200.0)),
+    ] {
+        let style = decode(&RawStyle { text_indent: indent, ..leaf }).unwrap();
+        let set = style.text.as_ref().unwrap().style;
+        assert_eq!((set.wrap.tab, set.indent), (tab, crate::text::TextIndent::NONE));
+        let again = raw_style(&style);
+        assert_eq!((again.text_flags, again.text_indent.unit, again.text_indent.value), (0xFF << 24, indent.unit, indent.value));
+    }
+    assert!(decode(&RawStyle { text_indent: length(LENGTH_POINTS, -1.0), ..leaf }).is_none());
+    assert_eq!(decode(&leaf).unwrap().text.unwrap().style.wrap.tab, TabSize::Pixels(127.0));
+    let block = decode(&RawStyle { text_flags: 0xFF << 24, text_indent: length(LENGTH_POINTS, 33.5), ..text }).unwrap().strut.unwrap().style;
+    assert_eq!((block.wrap.tab, block.indent.px), (TabSize::Pixels(127.0), 33.5));
     for malformed in [3u32 << 19, 7 << 21] {
         assert!(decode(&RawStyle { text_flags: malformed, ..text }).is_none(), "{malformed:#x}");
     }

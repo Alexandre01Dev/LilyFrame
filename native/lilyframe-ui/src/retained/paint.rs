@@ -2247,6 +2247,10 @@ impl inline::Source for PaintSource<'_> {
         }
     }
 
+    fn stops(&self, container: u32) -> Option<text::Stops> {
+        super::stops(&self.document.styles[container as usize], &self.document.fonts)
+    }
+
     fn overrides(&self, container: u32) -> bool {
         inline::Source::embedding(self, container).is_some_and(|(bidi, rtl)| rtl && bidi.overrides())
     }

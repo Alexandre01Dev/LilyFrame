@@ -2509,7 +2509,13 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         && raw.word_spacing.to_bits() == 0
         && raw.font_kerning == 0
         && raw.text_flags == 0;
-    let text_style = || {
+    let text_style = |leaf: bool| {
+        // A text's tab size where the flags cannot say it: its own `text-indent` says nothing else.
+        let sized = leaf && raw.text_flags & TEXT_FLAGS_TAB_SIZE == TEXT_FLAGS_TAB_SIZE && !zero_length(&raw.text_indent);
+        let mut wrap = text_wrap(raw.text_flags)?;
+        if sized {
+            wrap.tab = tab_size(&raw.text_indent)?;
+        }
         Some(TextStyle {
             font_size: raw.font_size,
             line_height: line_height(raw.line_height_unit, raw.line_height)?,
@@ -2526,9 +2532,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             align_last: *TEXT_ALIGN_LASTS.get((raw.text_align >> TEXT_ALIGN_LAST_SHIFT & 0xf) as usize)?,
             // Bits 12 to 15; a value past the last one is refused.
             justify: *TEXT_JUSTIFIES.get((raw.text_align >> TEXT_JUSTIFY_SHIFT & 0xf) as usize)?,
-            indent: text_indent(&raw.text_indent)?,
+            indent: if sized { TextIndent::NONE } else { text_indent(&raw.text_indent)? },
             kerning: *FONT_KERNINGS.get(raw.font_kerning as usize)?,
-            wrap: text_wrap(raw.text_flags)?,
+            wrap,
             bidi: *UNICODE_BIDIS.get(((raw.text_flags & TEXT_FLAGS_UNICODE_BIDI) >> 4) as usize)?,
             orientation: TEXT_ORIENTATIONS[((raw.text_flags & TEXT_FLAGS_ORIENTATION) >> 16) as usize],
             combine_upright: raw.text_flags & TEXT_FLAGS_COMBINE_UPRIGHT != 0,
@@ -2545,7 +2551,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             CONTENT_NONE if raw.content == 0 && raw.text_offset == 0 && raw.text_length == 0 => {
                 style.strut = Some(Strut {
                     font: raw.font,
-                    style: text_style()?,
+                    style: text_style(false)?,
                 })
             }
             CONTENT_MEASURED if no_text => style.content = Some(raw.content),
@@ -2556,7 +2562,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             CONTENT_TEXT if raw.content == 0 => {
                 style.text = Some(Text {
                     font: raw.font,
-                    style: text_style()?,
+                    style: text_style(true)?,
                     start: raw.text_offset,
                     length: raw.text_length,
                 })
@@ -2567,7 +2573,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 if !no_text {
                     style.strut = Some(Strut {
                         font: raw.font,
-                        style: text_style()?,
+                        style: text_style(false)?,
                     });
                 }
             }
@@ -2829,8 +2835,8 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
         line_break: *LINE_BREAKS.get(((flags & TEXT_FLAGS_LINE_BREAK) >> 21) as usize)?,
         tab: match flags >> 24 {
             0 => crate::text::TabSize::default(),
-            spaces @ 1..=127 => crate::text::TabSize::Spaces(spaces as u8 - 1),
-            pixels => crate::text::TabSize::Pixels((pixels - 128) as u8),
+            spaces @ 1..=127 => crate::text::TabSize::Spaces((spaces - 1) as f32),
+            pixels => crate::text::TabSize::Pixels((pixels - 128) as f32),
         },
     })
 }
@@ -2852,9 +2858,26 @@ fn text_flags(text: &TextStyle) -> u32 {
         | (LINE_BREAKS.iter().position(|value| *value == text.wrap.line_break).unwrap_or(0) as u32) << 21
         | match text.wrap.tab {
             tab if tab == crate::text::TabSize::default() => 0,
-            crate::text::TabSize::Spaces(spaces) => u32::from(spaces.min(126) + 1) << 24,
-            crate::text::TabSize::Pixels(pixels) => (u32::from(pixels.min(127)) + 128) << 24,
+            crate::text::TabSize::Spaces(spaces) if whole(spaces, 126) => (spaces as u32 + 1) << 24,
+            crate::text::TabSize::Pixels(pixels) if whole(pixels, 127) => (pixels as u32 + 128) << 24,
+            _ => TEXT_FLAGS_TAB_SIZE,
         }
+}
+
+/// Whether the flags can say this tab size.
+fn whole(size: f32, most: u16) -> bool {
+    size.fract() == 0.0 && (0.0..=f32::from(most)).contains(&size)
+}
+
+/// A text's tab size as its `text-indent` says it: pixels, or a percentage of a space.
+fn tab_size(raw: &RawLength) -> Option<crate::text::TabSize> {
+    let size = match length(raw)? {
+        Length::Points(pixels) => crate::text::TabSize::Pixels(pixels as f32),
+        Length::Percent(percent) => crate::text::TabSize::Spaces((percent / 100.0) as f32),
+        _ => return None,
+    };
+    let (crate::text::TabSize::Spaces(value) | crate::text::TabSize::Pixels(value)) = size;
+    (value.is_finite() && value >= 0.0).then_some(size)
 }
 
 fn zero_length(raw: &RawLength) -> bool {
@@ -3710,6 +3733,10 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         }),
         text_indent: text.map_or(RawLength::default(), |(_, text)| {
             length(match text.indent {
+                _ if style.text.is_some() && text_flags(&text) & TEXT_FLAGS_TAB_SIZE == TEXT_FLAGS_TAB_SIZE => match text.wrap.tab {
+                    crate::text::TabSize::Spaces(spaces) => Length::Percent(f64::from(spaces) * 100.0),
+                    crate::text::TabSize::Pixels(pixels) => Length::Points(f64::from(pixels)),
+                },
                 TextIndent { px, percent } if percent != 0.0 && px != 0.0 => {
                     Length::Calc { px: px as f32, percent: percent as f32, nonnegative: false }
                 }

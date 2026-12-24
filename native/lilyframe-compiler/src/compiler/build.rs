@@ -1421,6 +1421,7 @@ impl Compilation {
             text_direction: s.text_direction,
             text_align: text_align_of(c),
             text_indent: s.text_indent,
+            word_spacing: s.word_spacing,
             white_space: s.white_space,
             text_flags: super::finish::anonymous_text_flags(s),
             ..anonymous_style()
@@ -1525,6 +1526,7 @@ impl Compilation {
             text_direction: s.text_direction,
             text_align: s.text_align,
             text_indent: s.text_indent,
+            word_spacing: s.word_spacing,
             white_space: s.white_space,
             text_flags: super::finish::anonymous_text_flags(s),
             direction: s.direction,
@@ -1616,6 +1618,7 @@ impl Compilation {
             text_direction: s.text_direction,
             text_align: text_align_of(c),
             text_indent: s.text_indent,
+            word_spacing: s.word_spacing,
             text_flags: super::finish::anonymous_text_flags(s),
             shrink: 0.0,
             ..anonymous_style()
@@ -1734,6 +1737,7 @@ impl Compilation {
             },
             // How its words break (document ABI 41): overflow-wrap (and its alias word-wrap) and word-break, inherited.
             text_flags: text_wrap_of(c),
+            text_indent: if tab_size_of(c) == Some(0xFF) { tab_length_of(c).unwrap_or(UiLength::Auto) } else { UiLength::Auto },
             ..UiStyle::initial()
         };
         // A size of 0 is sent as it is (document ABI 40): no advance but the letter and word spacing, lines of no
@@ -3279,6 +3283,7 @@ fn anonymous_part(tree: &Tree, node: NodeId, display: UiDisplay, name: &str) -> 
         text_direction: s.text_direction,
         text_align: s.text_align,
         text_indent: s.text_indent,
+        word_spacing: s.word_spacing,
         white_space: s.white_space,
         text_flags: super::finish::anonymous_text_flags(s),
         border_collapse: s.border_collapse,
@@ -4407,15 +4412,28 @@ fn cjk(c: &Computed) -> bool {
     ["zh", "ja", "ko"].iter().any(|known| primary.eq_ignore_ascii_case(known))
 }
 
-/// The element's `tab-size` as the core's `text_flags` bits 24 to 31: one more than its number of spaces (126 at most), or
-/// 128 more than its pixels (127 at most), whole; 0 for the initial 8 spaces, None for a value the core cannot take.
+/// The element's `tab-size` as the core's `text_flags` bits 24 to 31, one more than its number of spaces: 0 for the initial 8.
+/// All of them for the others, a fraction of a space or a length, which its text's leaf says (`tab_length_of`); None for a
+/// value the core cannot take.
 pub(crate) fn tab_size_of(c: &Computed) -> Option<u32> {
     let Some(value) = c.text_other.get("tab-size") else { return Some(0) };
-    if let Ok(spaces) = value.parse::<f64>() {
-        return (0.0..=126.0).contains(&spaces).then(|| if spaces.round() == 8.0 { 0 } else { spaces.round() as u32 + 1 });
+    match value.parse::<f64>() {
+        Ok(8.0) => Some(0),
+        Ok(spaces) if spaces.fract() == 0.0 && (0.0..=126.0).contains(&spaces) => Some(spaces as u32 + 1),
+        // (Without any room between them, a length is as good as a number.)
+        Err(_) if crate::values::px(value) == Some(0.0) => Some(1),
+        _ => tab_length_of(c).map(|_| 0xFF),
     }
-    let pixels = crate::values::px(value)?;
-    (0.0..=127.0).contains(&pixels).then(|| pixels.round() as u32 + 128)
+}
+
+/// A text's `tab-size` where the flags cannot say it: pixels, or a percentage of a space of its block's.
+fn tab_length_of(c: &Computed) -> Option<UiLength> {
+    let value = c.text_other.get("tab-size")?;
+    let size = match value.parse::<f64>() {
+        Ok(spaces) => UiLength::Percent(spaces * 100.0),
+        Err(_) => UiLength::Points(crate::values::px(value)?),
+    };
+    (size.value.is_finite() && size.value > 0.0).then_some(size)
 }
 
 /// A length of an element's text in pixels, a percentage in it one of the element's font size (CSS Text 4 §8.1, CSS Text
