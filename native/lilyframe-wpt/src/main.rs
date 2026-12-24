@@ -129,6 +129,34 @@ fn shape_as_the_engine() {
     }
 }
 
+/// The same on Windows, from the DLL that `FROG_ENGINE` names.
+#[cfg(windows)]
+fn shape_as_the_engine() {
+    use lilyframe_host::clusters::{AdvanceFn, ShapeFn};
+    use std::os::windows::ffi::OsStrExt;
+    unsafe extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: isize, flags: u32) -> isize;
+        fn GetProcAddress(module: isize, name: *const u8) -> *const std::ffi::c_void;
+    }
+    let Some(name) = std::env::var_os("FROG_ENGINE").filter(|p| !p.is_empty()) else { return };
+    // (Its own dependencies beside it: `LOAD_WITH_ALTERED_SEARCH_PATH`, for a full path, as `fallback.rs` loads it.)
+    let name = std::path::absolute(&name).unwrap_or_else(|_| name.into());
+    let name: Vec<u16> = name.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: NUL-terminated names; the library stays loaded for the process; the signatures are the engine's (engine_font.h).
+    unsafe {
+        let library = LoadLibraryExW(name.as_ptr(), 0, 0x0000_0008);
+        if library == 0 {
+            return;
+        }
+        let find = |name: &std::ffi::CStr| Some(GetProcAddress(library, name.as_ptr().cast())).filter(|p| !p.is_null());
+        lilyframe_host::clusters::install(
+            find(c"font_shape_clusters").map(|p| std::mem::transmute::<*const std::ffi::c_void, ShapeFn>(p)),
+            find(c"font_cluster_advance").map(|p| std::mem::transmute::<*const std::ffi::c_void, AdvanceFn>(p)),
+        );
+        lilyframe_host::clusters::install_sequence(find(c"font_shape_sequence").map(|p| std::mem::transmute::<*const std::ffi::c_void, ShapeFn>(p)));
+    }
+}
+
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
     let command = all.first().cloned().unwrap_or_default();
@@ -144,7 +172,7 @@ fn main() {
         }
         return;
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     shape_as_the_engine();
     match command.as_str() {
         "worker" => page::workers(args.need("--wpt"), args.value("--ahem")),
