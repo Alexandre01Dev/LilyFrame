@@ -3464,7 +3464,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         // What is left of its last row's height: up to the outer column's end, past it when a block-end border or padding
         // comes after it.
-        while parts.is_empty() || closed && left >= unit {
+        if parts.is_empty() || closed && left >= unit {
             if room_of(outer) - used < unit {
                 (outer, used) = (outer + 1, 0.0);
             }
@@ -3473,6 +3473,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 parts.push(RowPart { outer, top: used, height: part });
             }
             (used, left) = (used + part, left - part);
+        }
+        if closed && left >= unit {
+            // (The outer columns after are each `height` high: counted, for a page may ask for a row of millions of them.)
+            let whole = (left / height).floor();
+            let rest = left - whole * height;
+            let (more, last) = if rest >= unit { (whole + 1.0, rest) } else { (whole, height) };
+            (outer, used) = (outer.saturating_add(more.min(f64::from(MAX_SLICED_COLUMNS)) as u32), last);
         }
         let (outers, last) = match definite {
             Some(definite) if definite <= room + 1e-9 => (1, definite),

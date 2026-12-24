@@ -20376,6 +20376,33 @@ fn rows_of_a_column_height_go_on_in_the_columns_around_them() {
     // Its content in what 30 down leaves of a row 150 high: there; closed by padding, in the next column.
     assert_eq!(lay_out(30.0, 150.0, 1, 0.0)[1], (0.0, 30.0, 40.0, 20.0));
     assert_eq!(lay_out(30.0, 150.0, 1, 5.0)[1], (110.0, 0.0, 40.0, 20.0));
+    // (Closed, it takes the whole of its row's height: 100 in the second column, 50 in the third, then its padding.)
+    assert_eq!(lay_out(30.0, 150.0, 1, 5.0)[2], (220.0, 55.0, 100.0, 5.0));
+    // A row of millions of outer columns is counted, not gone over: a page that asks for it does not stop the program.
+    let started = std::time::Instant::now();
+    lay_out(0.0, 3.0e7, 1, 5.0);
+    let tiny = |above: f64| {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut outer = columns_of_count(3);
+        outer.layout.width = Length::Points(320.0);
+        outer.layout.height = Length::Points(0.02);
+        outer.multicol = Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut inner = columns_of_count(2);
+        inner.layout.width = Length::Auto;
+        inner.layout.padding.bottom = Length::Points(5.0);
+        inner.multicol = Some(Multicol { count: 2, height: 3.0e7, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), outer)];
+        for _ in 0..20 {
+            let parent = operations.len();
+            operations.push(insert(Some(1), inner.clone()));
+            operations.push(insert(Some(parent), column_block(Some(above))));
+        }
+        let (mut page, _) = document();
+        apply(&mut page, &operations, "");
+    };
+    tiny(0.01);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
 
 /// Rows of columns that wrap go on around a spanner in tracks `column-height` high, `row-gap` apart (Edge 159, probed on
