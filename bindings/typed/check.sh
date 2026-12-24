@@ -5,7 +5,7 @@ set -uo pipefail
 cd "$(dirname "$0")"
 here="$(pwd)"
 bindings="$(dirname "$here")"
-frog="${LILYFRAME_FROG:-$(command -v frog || true)}"
+frog="${LILYFRAME_FROG-$(command -v frog || true)}"
 [ -n "$frog" ] || { echo "Froglet: not checked: no frog here (\$LILYFRAME_FROG, or on the PATH)"; exit 0; }
 export LILYFRAME_FROG="$frog"
 work="$(mktemp -d)"
