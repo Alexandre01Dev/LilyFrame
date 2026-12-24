@@ -1145,10 +1145,6 @@ impl Host for EngineHost<'_> {
         self.images.svg_overflow(address, width, height)
     }
 
-    fn svg_without_view_box(&self, address: &str) -> bool {
-        self.images.svg_without_view_box(address)
-    }
-
     fn clipboard_set(&mut self, text: &str) {
         // SAFETY: the string lives through the call.
         unsafe { (self.e.glfw_set_clipboard)(self.window, c(text).as_ptr()) }

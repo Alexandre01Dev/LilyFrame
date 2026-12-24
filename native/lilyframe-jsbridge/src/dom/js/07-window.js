@@ -2151,16 +2151,17 @@
     if (def.stack.length === 0) {
       const doc = constructingDocument || N.main();
       const id = N.createElement(doc, HTML_NS, def.localName);
-      bind(self, id);
+      const element = bind(nodeObject(self, id), id);
       ceStates.set(id, { state: 'custom', definition: def });
+      if (def.formAssociated) formAssociations++;
       N.setState(id, STATE_DEFINED, true);
       if (def.name !== def.localName) isValues.set(id, def.name);
-      return self;
+      return element;
     }
     const top = def.stack[def.stack.length - 1];
     if (top === ALREADY_CONSTRUCTED) throw new TypeError('This element was already constructed.');
     def.stack[def.stack.length - 1] = ALREADY_CONSTRUCTED;
-    const element = liveWrapper(top) || bind(Object.create(newTarget.prototype), top);
+    const element = liveWrapper(top) || bind(nodeObject(Object.create(newTarget.prototype), top), top);
     Object.setPrototypeOf(element, newTarget.prototype);
     return element;
   };
@@ -2198,6 +2199,7 @@
     }
     def.stack.pop();
     ceStates.set(id, { state: 'custom', definition: def });
+    if (def.formAssociated) formAssociations++;
     N.setState(id, STATE_DEFINED, true);
     const element = wrap(id);
     if (def.callbacks.attributeChangedCallback) {
@@ -2331,9 +2333,10 @@
     try { code = decodeURIComponent(code); } catch { /* as it is written */ }
     try { text = evalScript(code, 'javascript: URL'); } catch (e) { reportException(e); return; }
     if (typeof text !== 'string') return;
-    documentObject.open();
-    documentObject.write(text);
-    documentObject.close();
+    const { open, write, close } = Document.prototype;
+    open.call(documentObject);
+    write.call(documentObject, text);
+    close.call(documentObject);
   }
   // The document on its way elsewhere is read no further (09-host.js): once the host answered that it `goes`. One it
   // keeps is read to its end, as if nothing had been asked.
@@ -2815,7 +2818,7 @@
     // The window's title is the top realm's document's: an iframe's realm (a frame's scripts in a realm of their own)
     // says nothing, whatever its document's title (the audit's N4).
     if (realmMain) return;
-    const t = documentObject.title;
+    const t = titleOf(mainDocument);
     if (t === reportedTitle) return;
     reportedTitle = t;
     hostCall('title', windowTitle(t));
@@ -3757,7 +3760,7 @@
 
   // What the window shows of the page: all of it, as the user cannot pinch it larger (09-host.js tells its resizes).
   // (The element whose client box is the window's without its scrollbars, CSSOM View's: the body in quirks mode.)
-  const shownBox = () => documentObject.compatMode === 'BackCompat' ? documentObject.body : documentObject.documentElement;
+  const shownBox = () => wrap((N.quirks(mainDocument) === 1 ? bodyOf : documentElementOf)(mainDocument));
   const visualViewportObject = platformObject('VisualViewport', {
     offsetLeft: 0, offsetTop: 0, scale: 1,
     get pageLeft() { return windowScroll.x; }, get pageTop() { return windowScroll.y; },
@@ -3843,13 +3846,50 @@
     namedCounts.delete(name);
     delete windowProperties[name];
   }
+  // The document's own (`document.login`), which hide its members: its forms, images, iframes, embeds and objects by name, an
+  // object by its id, an image too when it has a name. As Blink's (HTMLDocument::AddNamedItem), an accessor of the document's for each.
+  const documentNamed = new Map(); // name -> { ids, get }
+  function documentNamesOf(e) {
+    if (N.ns(e) !== 1 || !NAMED_BY_NAME.has(localNameOf(e))) return [];
+    const name = N.getAttrNS(e, '', 'name'), id = N.getAttrNS(e, '', 'id');
+    const out = id && (isHtml(e, 'object') || (name && isHtml(e, 'img'))) ? [id] : [];
+    if (name && name !== out[0]) out.push(name);
+    return out;
+  }
+  function nameDocument(e, names, had) {
+    for (const name of had) {
+      const kept = documentNamed.get(name);
+      if (!kept || !kept.ids.delete(e) || kept.ids.size) continue;
+      documentNamed.delete(name);
+      if (Object.getOwnPropertyDescriptor(documentObject, name)?.get === kept.get) delete documentObject[name];
+    }
+    for (const name of names) {
+      const kept = documentNamed.get(name);
+      if (kept) { kept.ids.add(e); continue; }
+      const ids = new Set([e]), listed = () => Array.from(ids).sort((a, b) => (N.compare(a, b) & 2 ? 1 : -1));
+      const get = () => {
+        if (ids.size > 1) return cachedCollection(mainDocument, '\u0007' + name, () => liveList(HTMLCollection.prototype, () => documentNamed.get(name)?.listed() ?? []));
+        const [only] = ids;
+        return isHtml(only, 'iframe') && N.getAttrNS(only, '', 'name') === name ? windowOf(only) : wrap(only);
+      };
+      documentNamed.set(name, { ids, listed, get });
+      // (What the page gives it is lost, and one the page takes out is out: Chromium 152.)
+      Object.defineProperty(documentObject, name, { get, set() {}, enumerable: true, configurable: true });
+    }
+  }
+  const documentNames = new Map(); // element id -> the names it gives the document
   function trackNamed(e) {
     const old = namedElements.get(e);
-    const now = N.kind(e) === 1 && inDocument(e) === N.main() ? namesOf(e) : [];
+    const inPage = N.kind(e) === 1 && inDocument(e) === N.main(), now = inPage ? namesOf(e) : [];
     if (old) for (const name of old) dropName(name);
     for (const name of now) addName(name);
     if (now.length) namedElements.set(e, now);
     else namedElements.delete(e);
+    const had = documentNames.get(e) ?? [], names = inPage ? documentNamesOf(e) : [];
+    if (!had.length && !names.length) return;
+    nameDocument(e, names.filter((name) => !had.includes(name)), had.filter((name) => !names.includes(name)));
+    if (names.length) documentNames.set(e, names);
+    else documentNames.delete(e);
   }
   {
     const previousConnected = connectedSteps;

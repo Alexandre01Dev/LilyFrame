@@ -1124,7 +1124,8 @@ impl Link {
     }
 }
 
-/// The request for the file an address of the app's own scheme is (`scheme_file`), as the page's (or its frame's).
+/// The request for the file an address of the app's own scheme is (`scheme_file`), as the page's (or its frame's), with
+/// what it is for (`site::asking`).
 fn protocol_request(url: &str) -> String {
     let (mark, url) = mark_of(url);
     let kind = match mark {

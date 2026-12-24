@@ -123,9 +123,8 @@ pub(crate) trait LayoutSource {
     fn multicol(&self, _node: u32) -> Option<&crate::flex::Multicol> {
         None
     }
-    /// Whether a box paints something the columns would have to paint in each of its fragments, which the display
-    /// list cannot yet (a transformation other than a translation): they keep it whole (document ABI 44, steps 2a and 2c;
-    /// `FlexTree::set_unbreakable`). A background and a border are drawn in each fragment (`Workspace::box_fragments`).
+    /// Whether a box is drawn once, on a plane seen in depth: the columns keep it whole (document ABI 44, steps 2a and 2c;
+    /// `FlexTree::set_unbreakable`). Any other is drawn in each of its fragments (`Workspace::box_fragments`).
     fn unbreakable(&self, _node: u32) -> bool {
         false
     }
@@ -747,8 +746,13 @@ struct Baseline {
     measures: usize,
     /// The era's slack (see `ERA_SLACK_MIN`).
     slack: usize,
-    /// What the era may hold, in bytes and in entries (`Workspace::era_limit`).
+    /// What the era might hold when it began, in bytes and in entries (`Workspace::era_limit`; now: `most_held`).
     limit: [usize; 2],
+    /// What the pools held when it began, and how many nodes the tree had.
+    held: [usize; 2],
+    nodes: usize,
+    /// The most boxes the tree was found to have since (`Workspace::grow`).
+    grown: usize,
     /// With how much a compaction is tried: two thirds of that at first.
     full: [usize; 2],
 }
@@ -761,6 +765,12 @@ struct Baseline {
 /// the tree for every pool made a page of 2,400 nodes reserve 9 times the layout entries it used and 270 KB of flex
 /// variants it had none of.
 const ERA_FACTOR: usize = 3;
+
+/// A tree that grew may hold more, for each box it has over its nodes when the era began (`Workspace::most_held`): as much as
+/// one of those held, at most this, in bytes and in entries (two records and an entry of each kind: a few dear boxes
+/// make no room for many cheap ones).
+const MOST_A_BOX: [usize; 2] = [512, 8];
+
 const ERA_SLACK_MIN: usize = 4;
 const ERA_SLACK_MAX: usize = 1024;
 
@@ -888,6 +898,10 @@ pub(crate) struct Workspace {
     /// `share_columns` to its `position_absolute`: the index in `statics`, and the column's left from the content box's,
     /// what the single column's static block position moves by, the column's width (`multicol::OwnStatic`).
     static_columns: Vec<(usize, [f64; 3])>,
+    /// The absolute boxes in a multi-column container's runs whose containing block is an inline box, from its
+    /// `place_pieces` to its `share_absolutes`: each one's placed record, sorted, and where its parent's border box is
+    /// from the border box of the box among the columns' that holds it (`multicol::Pass::detach_run_absolutes`).
+    run_absolute_origins: Vec<(u32, (f64, f64))>,
     /// The multi-column containers nested in another's columns that go on in them in rows, while the outer one is laid
     /// out (`multicol::Band`); their places by the nested container's node and by the outer one's, sorted, so that a
     /// lookup is no walk over all of them (`Workspace::index_bands`).
@@ -966,6 +980,9 @@ pub(crate) struct Workspace {
     /// their order), and where those of each of their items start and end.
     grid_rows: Vec<multicol::GridRows>,
     row_areas: Vec<multicol::RowArea>,
+    /// The areas of the absolute boxes that grids laid out inside columns contain, by their nodes, as their lines name them:
+    /// where each starts down and across the grid's border box, and where it ends (`Pass::absolute_in_broken`).
+    contained_areas: std::collections::HashMap<u32, [[f64; 2]; 2]>,
     /// The placed cells inside columns whose content is lower than their top for their alignment, in order, each with its
     /// record with that content at its top (`Pass::at_top`).
     top_cells: Vec<(u32, u32)>,
@@ -1017,7 +1034,7 @@ pub(crate) struct Workspace {
     laid_out: usize,
 }
 
-/// An era ends once the tree holds this many times fewer nodes than its opening layout had boxes (beyond a chunk's
+/// An era ends once the tree holds this many times fewer nodes than it had boxes, at its opening or since (beyond a chunk's
 /// worth): a page that shrank, most of it taken out (offscreen dormancy left 6,800 of 57,000 nodes), gives back the
 /// pools sized for it at the next layout, which lays out the whole tree as it is now.
 const SPARSE_FACTOR: usize = 4;
@@ -1093,6 +1110,7 @@ impl Workspace {
         self.pending_runs.clear();
         self.grid_rows.clear();
         self.row_areas.clear();
+        self.contained_areas.clear();
         self.top_cells.clear();
         self.column_lines.clear();
         self.column_shifts.clear();
@@ -1173,6 +1191,8 @@ impl Workspace {
         self.statics = Vec::new();
         self.static_xs = Vec::new();
         self.static_columns = Vec::new();
+        self.contained_areas = Default::default();
+        self.run_absolute_origins = Vec::new();
         self.bands = Vec::new();
         self.band_nodes = Vec::new();
         self.band_outers = Vec::new();
@@ -1337,6 +1357,7 @@ impl Workspace {
     /// children start at `to` (`Pass::resolve_below`): the rooms of its lines beside floats, and how the columns
     /// broke it. `to` is past every identity given so far, so the lists sorted by it stay sorted.
     fn share_painter_tables(&mut self, from: u32, to: u32) -> Result<(), PassError> {
+        self.share_inline_block(from, to)?;
         fn share<T: Copy>(list: &mut Vec<T>, of: impl Fn(&T) -> bool, renamed: impl Fn(T) -> T) -> Result<(), PassError> {
             for index in 0..list.len() {
                 if of(&list[index]) {
@@ -1359,16 +1380,21 @@ impl Workspace {
             }
             Ok(())
         }
-        // (In the order of their children, so found without a walk; the copy's are after every other's.)
-        let at = self.inline_blocks.partition_point(|of| of.children < from);
-        if let Some(&of) = self.inline_blocks.get(at).filter(|of| of.children == from) {
-            push(&mut self.inline_blocks, inline_run::InlineBlock { children: to, ..of })?;
-        }
         share(&mut self.float_lines, |of| of.children == from, |of| float::FloatLines { children: to, ..of })?;
         share(&mut self.column_lines, |of| of.children == from, |of| multicol::ColumnLines { children: to, ..of })?;
         share(&mut self.column_runs, |of| of.children == from, |of| multicol::ColumnRun { children: to, ..of })?;
         share(&mut self.column_rows, |of| of.children == from, |of| multicol::ColumnRows { children: to, ..of })?;
         share_sorted(&mut self.box_fragments, from, |of| of.children, |of| multicol::BoxFragments { children: to, ..of })
+    }
+
+    /// `share_painter_tables` for an inline box: the containing block it is (`inline_blocks`), found without a walk.
+    pub(super) fn share_inline_block(&mut self, from: u32, to: u32) -> Result<(), PassError> {
+        // (In the order of their children, so found without a walk; the copy's are after every other's.)
+        let at = self.inline_blocks.partition_point(|of| of.children < from);
+        if let Some(&of) = self.inline_blocks.get(at).filter(|of| of.children == from) {
+            push(&mut self.inline_blocks, inline_run::InlineBlock { children: to, ..of })?;
+        }
+        Ok(())
     }
 
     /// The containing block an inline box is for the absolute boxes in it, physical, from its border box's corner
@@ -1574,6 +1600,7 @@ impl Workspace {
         self.run_statics.clear();
         self.static_xs.clear();
         self.static_columns.clear();
+        self.run_absolute_origins.clear();
         self.bands.clear();
         self.band_nodes.clear();
         self.band_outers.clear();
@@ -1633,7 +1660,7 @@ impl Workspace {
             self.clear();
         }
         // (What the layouts can still take up is moved together before, `compact`: here it is too much itself.)
-        let sparse = |baseline: Baseline| self.live_nodes > 0 && baseline.records > SPARSE_FACTOR * self.live_nodes + CHUNK;
+        let sparse = |baseline: Baseline| self.live_nodes > 0 && baseline.records.max(baseline.grown) > SPARSE_FACTOR * self.live_nodes + CHUNK;
         if self.outgrown() || self.baseline.is_some_and(sparse) {
             self.clear();
         }
@@ -1675,6 +1702,9 @@ impl Workspace {
             measures: self.measures.len(),
             slack: self.sources.len().clamp(ERA_SLACK_MIN, ERA_SLACK_MAX),
             limit,
+            held: self.held(),
+            nodes: self.live_nodes,
+            grown: self.live_nodes,
             full: limit.map(|limit| limit / 3 * 2),
         };
         self.baseline = Some(baseline);
@@ -3794,8 +3824,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // The room before its content: `both-edges`, as much as after it; and in a vertical writing mode, the bars being at
         // the box's right and bottom whatever it is, that of one at the start of its lines or of its blocks (Edge 159,
-        // probed: an `overflow: scroll` `vertical-rl` box's first line is left of its bar).
-        let start = |reversed: bool, gutter: f64| self.frame.is_vertical() && reversed && gutter > 0.0;
+        // probed: an `overflow: scroll` `vertical-rl` box's first line is left of its bar), as a window's is.
+        let at_end = self.frame.is_vertical() || style.scrollbar_gutter.on_right;
+        let start = |reversed: bool, gutter: f64| at_end && reversed && gutter > 0.0;
         let across = if kept > scrollbar || start(self.frame.inline_reversed(), gutters.0) { scrollbar } else { 0.0 };
         let down = if start(self.frame.block_reversed(), gutters.1) { scrollbar } else { 0.0 };
         let record = if (across, down) == (0.0, 0.0) { record } else { self.shifted_whole(record, across, down)? };
@@ -4968,8 +4999,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     ) -> Result<u32, PassError> {
         crate::breaks::step();
         let placed = self.ws.records[record as usize];
-        let style = self.style(placed.node);
-        if style.position == Position::Relative {
+        if self.own_style(placed.node).position == Position::Relative {
+            let style = self.style(placed.node);
             x += style
                 .inset
                 .left
@@ -9677,15 +9708,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
-            let style = self.style(child);
-            let style = &*style;
-            let fixed = style.position == Position::Fixed;
-            if !style.position.out_of_flow()
-                || style.display == Display::None
-                || (fixed_only && !fixed)
-            {
+            let own = self.own_style(child);
+            let fixed = own.position == Position::Fixed;
+            if !own.position.out_of_flow() || own.display == Display::None || (fixed_only && !fixed) {
                 continue;
             }
+            let style = self.style(child);
+            let style = &*style;
             // In a multi-column container: the column its static position is in, its left from the content box's,
             // its width (`multicol::OwnStatic`).
             let column = statics
@@ -10150,6 +10179,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let cb = match grid {
                     Some(grid) if !fixed => {
                         let area = self.absolute_area(&grid, child_record.node);
+                        self.keep_contained_area(child_record.node, area, (cb.left, cb.top));
                         ContainingBlock {
                             width: area[0].1,
                             height: area[1].1,

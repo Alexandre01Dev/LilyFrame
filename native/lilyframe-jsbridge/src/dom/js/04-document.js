@@ -45,6 +45,15 @@
     for (let c = N.first(parent); c; c = N.next(c)) if (isHtml(c, local)) return c;
     return 0;
   };
+  function titleOf(doc) {
+    const root = documentElementOf(doc);
+    if (root && N.ns(root) === 2 && localNameOf(root) === 'svg') {
+      const t = childIds(root).find((c) => N.ns(c) === 2 && localNameOf(c) === 'title');
+      return t ? N.string(t, 4) : '';
+    }
+    const t = N.elements(doc, 1, 'title').find((e) => N.ns(e) === 1);
+    return t ? N.string(t, 4).replace(/[\t\n\f\r ]+/g, ' ').trim() : '';
+  }
   function bodyOf(doc) {
     const html = documentElementOf(doc);
     if (!html || !isHtml(html, 'html')) return 0;
@@ -356,15 +365,7 @@
       return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
     }
     get readyState() { return this[ID] === N.main() ? readyState : 'complete'; }
-    get title() {
-      const root = documentElementOf(this[ID]);
-      if (root && N.ns(root) === 2 && localNameOf(root) === 'svg') {
-        const t = childIds(root).find((c) => N.ns(c) === 2 && localNameOf(c) === 'title');
-        return t ? N.string(t, 4) : '';
-      }
-      const t = N.elements(this[ID], 1, 'title').find((e) => N.ns(e) === 1);
-      return t ? N.string(t, 4).replace(/[\t\n\f\r ]+/g, ' ').trim() : '';
-    }
+    get title() { return titleOf(this[ID]); }
     set title(v) {
       const doc = this[ID];
       const root = documentElementOf(doc);

@@ -214,7 +214,7 @@ macro_rules! held_lists {
 
 impl Workspace {
     /// What the era's pools hold, all together: in bytes, and in entries.
-    fn held(&self) -> [usize; 2] {
+    pub(super) fn held(&self) -> [usize; 2] {
         [of_each_pool!(self, |len: usize, size: usize| len * size), of_each_pool!(self, |len: usize, _| len)]
     }
 
@@ -233,12 +233,37 @@ impl Workspace {
     /// Whether the era's pools hold more than they may, all together: a few entries more of a small one weigh nothing.
     /// The era ends at its next layout, unless `compact` is done before.
     pub(crate) fn outgrown(&self) -> bool {
-        self.hold_over(|baseline| baseline.limit)
+        self.hold_over(|baseline| self.most_held(baseline))
     }
 
     /// Whether they hold enough for `compact` to be tried before the next layout.
     pub(crate) fn full(&self) -> bool {
-        self.hold_over(|baseline| baseline.full)
+        self.hold_over(|baseline| {
+            let most = self.most_held(baseline);
+            std::array::from_fn(|of| baseline.full[of].min(most[of]))
+        })
+    }
+
+    /// What the era may hold now, in bytes and in entries: what it might when it began, and for each box the tree has over
+    /// what it had then, `ERA_FACTOR` times what one of those held, `MOST_A_BOX` at most. (It stayed that of the first
+    /// layout: a page made by pieces was laid out whole again each time it had grown threefold.) A tree that shrinks back
+    /// may hold less at once.
+    fn most_held(&self, baseline: Baseline) -> [usize; 2] {
+        let more = baseline.grown.min(self.live_nodes).saturating_sub(baseline.nodes);
+        let a_box = |of: usize| baseline.held[of].checked_div(baseline.nodes).unwrap_or(0).min(MOST_A_BOX[of]);
+        std::array::from_fn(|of| baseline.limit[of] + ERA_FACTOR * more * a_box(of))
+    }
+
+    /// The tree has `boxes` now: true when that is the most it had in this era. A compaction is tried at two thirds of what
+    /// it may hold then.
+    fn grow(&mut self, boxes: usize) -> bool {
+        let boxes = boxes.min(self.live_nodes);
+        let Some(mut baseline) = self.baseline.filter(|baseline| boxes > baseline.grown) else { return false };
+        baseline.grown = boxes;
+        let most = self.most_held(baseline);
+        baseline.full = std::array::from_fn(|of| baseline.full[of].max(most[of] / 3 * 2));
+        self.baseline = Some(baseline);
+        true
     }
 
     fn hold_over(&self, most: impl Fn(Baseline) -> [usize; 2]) -> bool {
@@ -250,7 +275,7 @@ impl Workspace {
     /// What the era's pools hold, and may hold.
     #[cfg(test)]
     pub(crate) fn era_holds(&self) -> ([usize; 2], [usize; 2]) {
-        (self.held(), self.baseline.map_or([usize::MAX; 2], |baseline| baseline.limit))
+        (self.held(), self.baseline.map_or([usize::MAX; 2], |baseline| self.most_held(baseline)))
     }
 
     /// Between layouts: what nothing reaches any more taken out of the era's pools, the others moved down. Reached: the
@@ -269,13 +294,18 @@ impl Workspace {
         let mut scratch = std::mem::take(&mut self.compaction);
         scratch.committed.clear();
         scratch.committed.extend(committed);
+        if self.grow(scratch.committed.len()) && !at_rest && !self.full() {
+            self.compaction = scratch;
+            return false;
+        }
         let tries: &[usize] = if at_rest { &NEWEST[..1] } else { &NEWEST[..] };
         #[cfg(test)]
         let tries: &[usize] = if crate::retained::test_rest() == Some("few") { &[1] } else { tries };
         let done = tries.iter().any(|&newest| self.reach(&mut scratch, newest) && self.worth(&scratch, at_rest));
         let left = if done { self.left(&scratch) } else { [usize::MAX; 2] };
+        let most = self.baseline.map_or([0; 2], |baseline| self.most_held(baseline));
         if let Some(baseline) = self.baseline.as_mut().filter(|_| done || !at_rest) {
-            baseline.full = std::array::from_fn(|of| left[of].saturating_add(baseline.limit[of] / 3).min(baseline.limit[of]));
+            baseline.full = std::array::from_fn(|of| left[of].saturating_add(most[of] / 3).min(most[of]));
         }
         if done {
             for kept in [&mut scratch.records, &mut scratch.children, &mut scratch.starts, &mut scratch.variants, &mut scratch.layouts, &mut scratch.intrinsics, &mut scratch.collapses, &mut scratch.baselines] {
@@ -429,7 +459,7 @@ impl Workspace {
         if at_rest {
             cfg!(test) || self.held()[0].saturating_sub(left[0]) >= (CHUNK * size_of::<BoxRecord>()).max(self.held()[0] / 8)
         } else {
-            self.baseline.is_some_and(|baseline| std::iter::zip(left, baseline.limit).all(|(left, limit)| left <= limit / 3 * 2))
+            self.baseline.is_some_and(|baseline| std::iter::zip(left, self.most_held(baseline)).all(|(left, most)| left <= most / 3 * 2))
         }
     }
 
@@ -543,13 +573,13 @@ impl Workspace {
             grid_templates, grid_repeats, grid_tracks, grid_ranges, grid_items, grid_names, grid_areas, grid_cells, grid_order,
             grid_subgrids, grid_subgrid_lines, grid_carried, grid_carried_scratch,
             float_children, float_anchors, run_statics, nested_floats, line_blocks, clamped_blocks, pending_runs, spare_measures,
-            inline_extents: _, inline_rects: _, inline_slot: _, grid_area_scratch: _, exclusions: _, shapes: _, static_xs: _, static_columns: _, bands: _, split_bounds: _,
+            inline_extents: _, inline_rects: _, inline_slot: _, grid_area_scratch: _, exclusions: _, shapes: _, static_xs: _, static_columns: _, run_absolute_origins: _, bands: _, split_bounds: _,
             anchor_boxes: _, anchor_scopes: _, anchor_placed: _, anchor_walk: _, anchor_scrolled: _, anchor_maps: _, anchor_trying: _,
             run_lines: _, run_baselines: _, run_places: _, run_clamp: _, run_block_margins: _, run_through: _, run_block_clear: _, run_end_blocks: _,
             balance_costs: _, balance_breaks: _, balance_sums: _, runs_left: _, compaction: _, band_nodes: _, band_outers: _,
             // By node, or counts and stamps; and the tables of an era that ended, by its own numbers.
             computed: _, computed_stamp: _, annotated: _, era: _, baseline: _, pass: _, anchor_layouts: _, anchor_sorted: _,
-            committed: _, committed_era: _, room: _, room_stamp: _, band_stamps: _, live_nodes: _, content_walks: _, table_steps: _, laid_out: _,
+            committed: _, committed_era: _, room: _, room_stamp: _, contained_areas: _, band_stamps: _, live_nodes: _, content_walks: _, table_steps: _, laid_out: _,
         } = self;
         macro_rules! empty {
             ($($list:ident)*) => { $(assert!($list.is_empty(), concat!(stringify!($list), " is kept from one layout to the next"));)* };

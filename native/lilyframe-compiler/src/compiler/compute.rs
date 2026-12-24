@@ -2,6 +2,7 @@
 //! `HtmlCssCompiler.cs`, from `FieldText` to `LogicalBorder`).
 
 mod svg_motion;
+pub mod svg_values;
 
 use super::build::{is_toggle, option_texts, FILL_MARKER};
 use super::Compilation;
@@ -472,6 +473,9 @@ impl Compilation {
         walk.extend(referenced.iter().filter_map(|(_, target)| *target).filter(|&t| !is_inside(&self.dom, t, svg)));
         let mut page_styles: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
         let mut page_motion: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
+        let mut own_styles: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
+        // (What its lengths are of: the svg's font, the root's.)
+        let units = svg_values::Units { of: c, rem: self.root_font_size };
         // (The page's SVG properties on the svg itself, which its elements inherit: what an animation goes back to.)
         let root_page: Vec<String> = SVG_PAGE_PROPERTIES
             .iter()
@@ -510,7 +514,9 @@ impl Compilation {
             has_text |= self.dom[e].tag == "text";
             walk.extend(self.dom[e].children.iter().copied());
             // (Its rules known and none naming what is read below: nothing to resolve.)
-            let named = |p: &str| SVG_PAGE_PROPERTIES.contains(&p) || p.starts_with("animation") || p.eq_ignore_ascii_case("all");
+            let named = |p: &str| {
+                SVG_PAGE_PROPERTIES.contains(&p) || svg_values::OWN_PROPERTIES.contains(&p) || p.starts_with("animation") || p.eq_ignore_ascii_case("all")
+            };
             let declared = self.cascade.may_declare(e, named).then(|| self.cascade.cascade_shared(&self.dom, e, None).0);
             let cascaded = declared.as_deref().unwrap_or_default();
             let mut parts: Vec<String> = Vec::new();
@@ -521,6 +527,18 @@ impl Compilation {
                     parts.push(format!("{property}:{}", replace_current_color(&value, &color)));
                 }
             }
+            // What moves it and its own geometry, in px (CSS Transforms 1 §7, SVG 2 §8.12): only its attributes were read,
+            // so that a part of a drawing turned or moved by CSS, by a rule or by a script's `style.transform`, stood still.
+            // (The last valid value: a declaration that is not one is as if it were not there.)
+            for property in svg_values::OWN_PROPERTIES {
+                if !svg_values::is_of(property, &self.dom[e].tag) {
+                    continue;
+                }
+                let said: Vec<String> = cascaded.iter().rev().filter(|d| d.declaration.property == property).map(|d| resolved(d.declaration.value.trim(), custom).into_owned()).collect();
+                if let Some(value) = said.iter().find_map(|value| self.svg_own_value(property, value, units)) {
+                    parts.push(format!("{property}:{value}"));
+                }
+            }
             if !parts.is_empty() {
                 page_styles.insert(e, parts.join(";"));
             }
@@ -528,7 +546,23 @@ impl Compilation {
             // too, which the page's rules lose to). (Its ancestors' page styles are known: they were walked first.)
             let own = self.dom[e].attr("style").filter(|s| s.contains("animation")).map(str::to_string);
             let with_own = own.map(|own| self.cascade.cascade_shared(&self.dom, e, Some(&own)).0);
-            if let Some(motion) = self.svg_motion(e, with_own.as_deref().unwrap_or(cascaded), custom, &color, &page_styles, svg, &root_page) {
+            // Its own style's, which the markup has as written, once more in px where they are in other units.
+            if let Some(own) = self.dom[e].attr("style").filter(|s| svg_values::may_have_units(s)).map(str::to_string) {
+                let mut after: Vec<String> = Vec::new();
+                for property in svg_values::OWN_PROPERTIES {
+                    if svg_values::is_of(property, &self.dom[e].tag)
+                        && let Some(value) = svg_motion::last_declaration(&own, property)
+                        && let Some(value) = self.svg_own_value(property, &resolved(&value, custom), units)
+                    {
+                        after.push(format!("{property}:{value}"));
+                    }
+                }
+                if !after.is_empty() {
+                    page_styles.entry(e).or_default();
+                    own_styles.insert(e, after.join(";"));
+                }
+            }
+            if let Some(motion) = self.svg_motion(e, with_own.as_deref().unwrap_or(cascaded), custom, &color, &page_styles, svg, &root_page, units) {
                 // (A style written right before it, where the host puts the values of each moment.)
                 page_styles.entry(e).or_default();
                 page_motion.insert(e, motion);
@@ -582,6 +616,7 @@ impl Compilation {
             custom: PageValues,
             page_styles: &std::collections::HashMap<ElementId, String>,
             page_motion: &std::collections::HashMap<ElementId, String>,
+            own_styles: &std::collections::HashMap<ElementId, String>,
             pictures: &std::collections::HashMap<ElementId, Held>,
             undrawn: &std::collections::HashSet<ElementId>,
             markup: &mut String,
@@ -686,10 +721,14 @@ impl Compilation {
             if let Some(page) = page_style {
                 // The page's declarations, then the element's own style (which wins over them).
                 let own = el.attr("style").map(|s| replace_current_color(&resolved(s, custom), color).into_owned());
-                let style = match own {
+                let mut style = match own {
                     Some(own) => format!("{page};{own}"),
                     None => page.clone(),
                 };
+                if let Some(after) = own_styles.get(&e) {
+                    style.push(';');
+                    style.push_str(after);
+                }
                 markup.push_str(" style=\"");
                 markup.push_str(&html_encode(&style));
                 markup.push('"');
@@ -706,20 +745,20 @@ impl Compilation {
                 for (_, target) in referenced {
                     if let Some(target) = *target {
                         if !is_inside(dom, target, svg) {
-                            write(dom, target, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, undrawn, markup);
+                            write(dom, target, false, svg, color, root_style, referenced, custom, page_styles, page_motion, own_styles, pictures, undrawn, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, child, false, svg, color, root_style, referenced, custom, page_styles, page_motion, pictures, undrawn, markup);
+                write(dom, child, false, svg, color, root_style, referenced, custom, page_styles, page_motion, own_styles, pictures, undrawn, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, svg, true, svg, &color, &root_style, &referenced, custom, &page_styles, &page_motion, &pictures, &undrawn, &mut markup);
+        write(&self.dom, svg, true, svg, &color, &root_style, &referenced, custom, &page_styles, &page_motion, &own_styles, &pictures, &undrawn, &mut markup);
         if overflow_visible {
             // (First among its attributes: the page's rules win over its own overflow attribute.)
             const ROOT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"";

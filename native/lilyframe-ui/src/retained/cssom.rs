@@ -360,6 +360,33 @@ impl UiDocument {
     /// border box less the offsets alone) when nothing on the way transforms it. Each step is kept within
     /// ±[`DRAWN_LIMIT`], NaN as 0: finite transformations still compose to infinities (audit of 2026-11-25, F5).
     fn drawn_box(&self, slot: u32, rect: Rect, scrolled: crate::flex::Rect) -> crate::flex::Rect {
+        // (In several columns, through the transformation of a box drawn in parts: around where its pieces are drawn.)
+        if self.multicols > 0 && self.in_parts(slot) {
+            let (dx, dy) = (rect.x - scrolled.x, rect.y - scrolled.y);
+            // (An empty piece counts only when all are, the last of them then: Chromium 152, WPT css-break `transform-020`, a box
+            // that starts right at a column's end.)
+            let mut pieces = self.pieces_of(slot, rect);
+            let empty = |piece: &Rect| piece.width <= 0.0 || piece.height <= 0.0;
+            if pieces.iter().all(empty) {
+                pieces.drain(..pieces.len().saturating_sub(1));
+            } else {
+                pieces.retain(|piece| !empty(piece));
+            }
+            let drawn = pieces.into_iter().map(|part| {
+                let scrolled = crate::flex::Rect { x: part.x - dx, y: part.y - dy, width: part.width, height: part.height };
+                self.drawn_piece(slot, part, scrolled)
+            });
+            let ends = |rect: crate::flex::Rect| [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+            let both = |a: [f64; 4], b: [f64; 4]| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+            if let Some([left, top, right, bottom]) = drawn.map(ends).reduce(both) {
+                return crate::flex::Rect { x: left, y: top, width: right - left, height: bottom - top };
+            }
+        }
+        self.drawn_piece(slot, rect, scrolled)
+    }
+
+    /// `drawn_box` of a piece of the box: it is in one part at most of each box around it that is drawn in parts.
+    fn drawn_piece(&self, slot: u32, rect: Rect, scrolled: crate::flex::Rect) -> crate::flex::Rect {
         if let Some(corners) = self.drawn_in_depth(slot, rect) {
             return around(corners.map(|(x, y)| (drawn(x), drawn(y))));
         }
@@ -379,7 +406,8 @@ impl UiDocument {
                 }
             }
         };
-        through(&mut corners, slot, rect);
+        let own = self.slots[slot as usize].node.as_ref().and_then(|node| node.rect).unwrap_or(rect);
+        through(&mut corners, slot, self.drawn_about(slot, own, rect));
         let mut current = slot;
         let mut out = false;
         for _ in 0..MAX_DEPTH {
@@ -403,7 +431,7 @@ impl UiDocument {
                 (*x, *y) = (drawn(*x - dx), drawn(*y - dy));
             }
             if let Some(laid) = self.slots[parent as usize].node.as_ref().and_then(|node| node.rect) {
-                through(&mut corners, parent, laid);
+                through(&mut corners, parent, self.drawn_about(parent, laid, rect));
             }
             current = parent;
         }
@@ -416,7 +444,7 @@ impl UiDocument {
     /// Where `part` of the box of `slot`, laid out at `rect` and at `place`, is drawn.
     pub(super) fn part_drawn(&self, slot: u32, rect: Rect, part: Rect, place: &NodePlace) -> crate::flex::Rect {
         let (dx, dy) = (rect.x - place.border_box.x, rect.y - place.border_box.y);
-        self.drawn_box(slot, part, crate::flex::Rect { x: part.x - dx, y: part.y - dy, width: part.width, height: part.height })
+        self.drawn_piece(slot, part, crate::flex::Rect { x: part.x - dx, y: part.y - dy, width: part.width, height: part.height })
     }
 
     /// A placed box's content box, its padding as its layout resolved it; None for one that is not shown.

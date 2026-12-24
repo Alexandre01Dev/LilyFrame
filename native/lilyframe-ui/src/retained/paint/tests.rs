@@ -13,6 +13,7 @@ use crate::test_alloc::allocations;
 use crate::text::{Font, FontMetrics, TextStyle};
 
 mod nesting;
+mod turned_parts;
 mod wrapped_boxes;
 
 /// The text tests' font: 16 px, letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2 (lines of 18).
@@ -6659,7 +6660,7 @@ fn overflow_patches_carry_the_scrollbar_width() {
     // And the room `scrollbar-gutter` keeps, given then taken back.
     scrolling.layout.overflow = Overflow::Auto;
     for (both_edges, width) in [(true, 70.0), (false, 85.0)] {
-        scrolling.layout.scrollbar_gutter = crate::flex::ScrollbarGutter { stable: true, both_edges };
+        scrolling.layout.scrollbar_gutter = crate::flex::ScrollbarGutter { stable: true, both_edges, on_right: false };
         apply(&mut document, &[patch(ids[0], fields::OVERFLOW, scrolling)], "");
         assert_eq!(rects_of(&document, &ids[1..])[0].2, width);
     }
@@ -18464,13 +18465,12 @@ fn an_outline_leaves_the_columns_a_block_is_split_in_as_they_are() {
     }
 }
 
-/// The columns split a translated box as any other (a translation moves each fragment as it moves the whole box; WPT
-/// css-break `transform-000`, Chromium 152) and keep whole a scaled one (drawn once), laying out again when it goes from
-/// one to the other: the block of the outline test above, translated by (10, 5), is split (the container 40 high), its
-/// background drawn in its three fragments, each moved by the translation, and the box read moved (`drawn_box`); scaled
-/// by 2 from its corner, it is whole (90 high), drawn once at twice its size.
+/// The columns split a transformed box as any other (WPT css-break `transform-000` to `-009`, Chromium 152), its background
+/// drawn in its three fragments: the block of the outline test above, translated by (10, 5), each moved; scaled by 2 from
+/// its corner, each at twice its size from its own corner. The box read holds what is drawn (`drawn_box`), and a press is on
+/// it where a fragment is drawn.
 #[test]
-fn a_translated_block_is_split_by_columns_and_a_scaled_one_stays_whole() {
+fn a_transformed_block_is_split_by_columns_and_drawn_about_each_part() {
     use crate::flex::Multicol;
     use crate::retained::Transform;
     let (mut document, _) = document();
@@ -18496,11 +18496,13 @@ fn a_translated_block_is_split_by_columns_and_a_scaled_one_stays_whole() {
     let ids = apply(&mut document, &operations, "");
     let scaled = Transform { a: 2.0, d: 2.0, ..Transform::IDENTITY };
     let moved = [(10.0, 5.0, 92.0, 40.0), (114.0, 5.0, 92.0, 40.0), (218.0, 5.0, 92.0, 10.0)];
-    for (transform, height, fills) in [(translated, 40.0, &moved[..]), (scaled, 90.0, &[(0.0, 0.0, 184.0, 180.0)][..]), (translated, 40.0, &moved[..])] {
+    let larger = [(0.0, 0.0, 184.0, 80.0), (104.0, 0.0, 184.0, 80.0), (208.0, 0.0, 184.0, 20.0)];
+    let around = [(10.0, 5.0, 300.0, 40.0), (0.0, 0.0, 392.0, 80.0)];
+    for (transform, fills, around) in [(translated, moved, around[0]), (scaled, larger, around[1]), (translated, moved, around[0])] {
         // (The transformation goes with the position: `fields::POSITION`.)
         apply(&mut document, &[patch(ids[2], fields::POSITION, Style { transform: Some(transform), ..outer.clone() })], "");
         let rects = rects_of(&document, &ids);
-        assert_eq!(rects[1].3, height, "{transform:?}");
+        assert_eq!(rects[1].3, 40.0, "{transform:?}");
         let painted: Vec<(f64, f64, f64, f64)> = document
             .display_list()
             .commands
@@ -18511,10 +18513,10 @@ fn a_translated_block_is_split_by_columns_and_a_scaled_one_stays_whole() {
             })
             .collect();
         assert_eq!(painted, fills, "{transform:?}");
-        if transform == translated {
-            let drawn = document.node_boxes(ids[2]).unwrap().drawn_box;
-            assert_eq!((drawn.x, drawn.y, drawn.width, drawn.height), (10.0, 5.0, 300.0, 40.0));
-        }
+        let drawn = document.node_boxes(ids[2]).unwrap().drawn_box;
+        assert_eq!((drawn.x, drawn.y, drawn.width, drawn.height), around, "{transform:?}");
+        // Under the third fragment, in the second's twice as large (over it) or in none.
+        assert_eq!(document.hit_test(230.0, 60.0).is_some_and(|hit| ids[2..6].contains(&hit)), transform == scaled, "{transform:?}");
     }
 }
 
@@ -18651,6 +18653,85 @@ fn atomic_inlines_move_with_their_lines_between_columns() {
     assert_eq!((rects[2].0, rects[2].1, rects[2].2), (0.0, 0.0, 300.0), "the block in both columns");
     assert_eq!(rects[5], (first.0 + 156.0, first.1, 80.0, 20.0), "the third at the second column's top");
     assert_eq!(rects[6], (second.0 + 156.0, second.1, 80.0, 20.0), "the fourth below it");
+}
+
+/// An absolute box whose containing block is an inline box is broken between the columns on its own, from where its
+/// containing block puts it, as Chromium 152 breaks it (probed 2026-12-24, the cases below; WPT css-break
+/// `out-of-flow-in-multicolumn-048`, `-056`): in two columns 50 wide and 100 high, no gap, filled in turn, after a
+/// block 200 high, a relative span alone with an absolute box 50 by 200 at `top: -200`: the box in both columns; in a
+/// block 50 wide, after a block 100 high, a relative span of five inline-blocks 50 by 20 (`vertical-align: top`; at the
+/// baseline the span starts 20 lower, the box going on in a third column) and an absolute box 25 by 200 at
+/// `top: -100`: in both, 75 wide; a block of such a span alone, ten inline-blocks, the box 150 high at `bottom: 0`:
+/// the same; the box in a static span, after one inline-block, at `top: 10`: the same. Rects: the absolute box's.
+#[test]
+fn an_absolute_box_of_an_inline_box_is_broken_between_columns() {
+    use crate::flex::{Multicol, Position, VerticalAlign, multicol_flags};
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = static_block(100.0, 100.0);
+    columns.layout.column_gap = Length::Points(0.0);
+    columns.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut inline_block = sized(50.0, 20.0);
+    inline_block.layout.display = Display::FlowRoot;
+    inline_block.layout.inline = true;
+    inline_block.layout.position = Position::Static;
+    inline_block.layout.vertical_align = VerticalAlign::Top;
+    let span = |position: Position| {
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        span.layout.position = position;
+        span
+    };
+    let absolute = |width: f64, height: f64, top: Length, bottom: Length| {
+        let mut absolute = sized(width, height);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        (absolute.layout.inset.top, absolute.layout.inset.bottom) = (top, bottom);
+        absolute
+    };
+    let (auto, at) = (Length::Auto, Length::Points);
+    let mut block = column_block(None);
+    block.layout.width = Length::Points(50.0);
+    // (The absolute box's parent and where the span goes, what goes before the span, how many inline-blocks it holds
+    // and before the absolute box, and a static span around those.)
+    let lay_out = |above: Option<f64>, in_block: bool, (count, before): (usize, usize), nested: bool, own: Style| {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), columns.clone())];
+        let holder = if in_block {
+            operations.push(insert(Some(1), block.clone()));
+            operations.len() - 1
+        } else {
+            1
+        };
+        if let Some(above) = above {
+            operations.push(insert(Some(holder), column_block(Some(above))));
+        }
+        operations.push(insert(Some(holder), span(Position::Relative)));
+        let outer = operations.len() - 1;
+        for _ in 0..before {
+            operations.push(insert(Some(outer), inline_block.clone()));
+        }
+        let inner = if nested {
+            operations.push(insert(Some(outer), span(Position::Static)));
+            operations.len() - 1
+        } else {
+            outer
+        };
+        for _ in before..count {
+            operations.push(insert(Some(inner), inline_block.clone()));
+        }
+        operations.push(insert(Some(inner), own));
+        let ids = apply(&mut page, &operations, "");
+        rects_of(&page, &ids)[operations.len() - 1]
+    };
+    let rect = lay_out(Some(200.0), false, (0, 0), false, absolute(50.0, 200.0, at(-200.0), auto));
+    assert_eq!(rect, (0.0, 0.0, 100.0, 100.0), "a span alone after a block");
+    let rect = lay_out(Some(100.0), true, (5, 0), false, absolute(25.0, 200.0, at(-100.0), auto));
+    assert_eq!(rect, (0.0, 0.0, 75.0, 100.0), "a span of lines after a block");
+    let rect = lay_out(None, true, (10, 0), false, absolute(25.0, 150.0, auto, at(0.0)));
+    assert_eq!(rect, (0.0, 0.0, 75.0, 100.0), "a block of the span's lines");
+    let rect = lay_out(None, true, (9, 1), true, absolute(25.0, 150.0, at(10.0), auto));
+    assert_eq!(rect, (0.0, 0.0, 75.0, 100.0), "in a static span in it");
 }
 
 /// Lines in an inline box, or beside an absolute box an ancestor lays out or the inline box does, are broken between
@@ -19904,6 +19985,35 @@ fn spanners_split_the_columns_into_rows_as_edge_does() {
         let rects = rects_of(&document, &ids);
         assert_eq!(rects[1].3, height, "{children:?}");
         assert_eq!(rects[2..], expected[..], "{children:?}");
+    }
+}
+
+/// A box with a transformation, a translation too, holds the spanners in it, which are then blocks of its columns; it lets them out
+/// again without one (Chromium 152: a block 100 high in two columns is 50 high in them, as a spanner 100).
+#[test]
+fn a_transformed_box_lets_no_spanner_out() {
+    use crate::flex::{Multicol, multicol_flags};
+    use crate::retained::Transform;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(110.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(10.0);
+    container.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let mut plain = static_block(0.0, 0.0);
+    (plain.layout.width, plain.layout.height) = (Length::Auto, Length::Auto);
+    let mut spanner = static_block(0.0, 100.0);
+    spanner.layout.width = Length::Auto;
+    spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), container), insert(Some(1), plain.clone()), insert(Some(2), spanner)], "");
+    let found = |document: &UiDocument| (rects_of(document, &ids[1..2])[0].3, rects_of(document, &ids[3..])[0]);
+    assert_eq!(found(&document), (100.0, (0.0, 0.0, 110.0, 100.0)));
+    let moved = Transform { e: 3.0, f: 4.0, ..Transform::IDENTITY };
+    let larger = Transform { a: 2.0, d: 2.0, ..Transform::IDENTITY };
+    for (transform, height) in [(Some(moved), 50.0), (Some(larger), 50.0), (None, 100.0)] {
+        apply(&mut document, &[patch(ids[2], fields::POSITION, Style { transform, ..plain.clone() })], "");
+        assert_eq!(found(&document), (height, (0.0, 0.0, 110.0, height)), "{transform:?}");
     }
 }
 
@@ -26394,6 +26504,9 @@ fn glyphs_past_the_budget_reach_no_sink() {
         rules: 0,
         fragments: 0,
         tape: None,
+        part: None,
+        passes: 0,
+        parts_room: 0,
     };
     let glyph = PaintGlyph { character: 'a', x: 0.0, upright: false };
     out.glyph(glyph);
@@ -28340,7 +28453,7 @@ fn a_patch_of_every_field_carries_all_that_goes_with_them() {
     (layout.justify_content_safe, layout.justify_self_unsafe) = (true, true);
     (layout.wrap, layout.flex_line_count) = (FlexWrap::Wrap, 3);
     (layout.overflow, layout.scrollbar_width) = (Overflow::Auto, 15.0);
-    layout.scrollbar_gutter = ScrollbarGutter { stable: true, both_edges: true };
+    layout.scrollbar_gutter = ScrollbarGutter { stable: true, both_edges: true, on_right: false };
     for style in [full, plain] {
         apply(&mut document, &[patch(ids[1], fields::ALL, style)], "");
         assert_eq!(document.style_of(ids[1]).unwrap().layout, style.layout);

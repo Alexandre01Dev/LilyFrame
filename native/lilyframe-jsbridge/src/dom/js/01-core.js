@@ -552,7 +552,7 @@
   // (`inert`: the document of a template's contents that `id` is or is in, of one of this realm's.)
   const makeWrapper = (id, inert = 0) => {
     if (inert && !documents.has(inert)) inertDocumentMet(inert);
-    return bind(Object.create(prototypeOf(id)), id);
+    return bind(nodeObject(Object.create(prototypeOf(id)), id), id);
   };
   function wrap(id) {
     if (!id) return null;
@@ -596,7 +596,8 @@
   const anyChange = () => N.version(), nodesMoved = () => N.moved(0), elementsMoved = () => N.moved(1);
   // `compute` gives the list, or a walk that adds to it as far as it is read (its nth item is asked: n + 1 of them) and
   // says when it is at its end: a loop that takes the first item out until none is left goes through the list once.
-  function liveList(proto, compute, age = anyChange) {
+  // `byName`: { get(key): the object a name gives, undefined for none; keys(): the names, listed as its keys are }.
+  function liveList(proto, compute, age = anyChange, byName = null) {
     let cache = null;
     let walk = null;
     let version = -1;
@@ -611,6 +612,9 @@
       if (walk !== null && cache.length <= last && walk(cache, last)) walk = null;
       return cache;
     };
+    // An HTMLCollection's supported names: ids, then (HTML elements) names, in tree order, each once.
+    const elements = proto === HTMLCollection.prototype || proto === HTMLOptionsCollection.prototype;
+    const named = (key) => byName !== null ? byName.get(key) : elements ? namedItem(items(), key) ?? undefined : undefined;
     const target = Object.create(proto);
     collectionItems.set(target, items);
     const proxy = new Proxy(target, {
@@ -621,22 +625,20 @@
             const list = items(i);
             return i < list.length ? wrapItem(list[i]) : undefined;
           }
-          if (proto === HTMLCollection.prototype && !(key in t)) {
-            const named = namedItem(items(), key);
-            if (named) return named;
-          }
+          if ((elements || byName !== null) && !(key in t)) return named(key);
         }
         return Reflect.get(t, key, receiver === proxy ? t : receiver);
       },
       has(t, key) {
         if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) return +key < items(+key).length;
-        return Reflect.has(t, key);
+        return Reflect.has(t, key) || (typeof key === 'string' && named(key) !== undefined);
       },
       ownKeys(t) {
         const list = items();
         const keys = list.map((_, i) => String(i));
-        // An HTMLCollection's supported names: ids, then (HTML elements) names, in tree order, each once.
-        if (proto === HTMLCollection.prototype) {
+        if (byName !== null) {
+          for (const n of byName.keys()) if (!isIndex(n) && !(n in t)) keys.push(n);
+        } else if (elements) {
           const names = [];
           for (const x of list) {
             const id = typeof x === 'number' ? x : idOf(x);
@@ -655,20 +657,20 @@
           if (+key < list.length) return { value: wrapItem(list[+key]), writable: false, enumerable: true, configurable: true };
           return undefined;
         }
-        if (typeof key === 'string' && proto === HTMLCollection.prototype && !Object.prototype.hasOwnProperty.call(t, key) && !(key in Object.getPrototypeOf(t))) {
-          const named = namedItem(items(), key);
-          if (named) return { value: named, writable: false, enumerable: false, configurable: true };
+        if (typeof key === 'string' && (elements || byName !== null) && !(key in t)) {
+          const value = named(key);
+          if (value !== undefined) return { value, writable: false, enumerable: byName !== null || proto === HTMLOptionsCollection.prototype, configurable: true };
         }
         return Reflect.getOwnPropertyDescriptor(t, key);
       },
       set(t, key, value, receiver) {
         if (typeof key === 'string' && isIndex(key)) return false;
-        if (typeof key === 'string' && proto === HTMLCollection.prototype && !(key in t) && namedItem(items(), key)) return false;
+        if (typeof key === 'string' && !(key in t) && named(key) !== undefined) return false;
         return Reflect.set(t, key, value, receiver === proxy ? t : receiver);
       },
       deleteProperty(t, key) {
         if (typeof key === 'string' && isIndex(key)) return +key >= items(+key).length;
-        if (typeof key === 'string' && proto === HTMLCollection.prototype && !Object.prototype.hasOwnProperty.call(t, key) && namedItem(items(), key)) return false;
+        if (typeof key === 'string' && !Object.prototype.hasOwnProperty.call(t, key) && named(key) !== undefined) return false;
         return Reflect.deleteProperty(t, key);
       },
       defineProperty(t, key, d) {

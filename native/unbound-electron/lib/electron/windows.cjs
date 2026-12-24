@@ -198,6 +198,7 @@ class Page {
   constructor(wc, processId) {
     this.url = wc._url;
     this._referrerPolicy = wc._referrerPolicy;
+    this._policies = wc._policies;
     this.processId = processId;
     /** Whether it listens to one of its last events. */
     this.hears = false;
@@ -1131,8 +1132,17 @@ class BrowserWindow extends EventEmitter {
     // (What the page names is asked for as it comes, its window to take each answer: early.cjs.)
     const folder = lazy.protocol.documentFolder();
     // (Asked by that page, whose answer's policy is the one that holds: the window still has the one's before it.)
+    let earlyPolicies;
     const early = new Early((address, kind, page, said) =>
-      resolvePage(address, { webContents: wc, resourceType: TYPES[kind], initiator: page, coming: page, referrerPolicy: network().policyFor(null, said) || network().referrerPolicyOf(early.headers), document: folder }),
+      resolvePage(address, {
+        webContents: wc,
+        resourceType: TYPES[kind],
+        initiator: page,
+        coming: page,
+        referrerPolicy: network().policyFor(null, said) || network().referrerPolicyOf(early.headers),
+        policies: (earlyPolicies ??= lazy.protocol.policiesHeld(early.headers, page) || []),
+        document: folder,
+      }),
     );
     this._early = early;
     let loaded = await lazy.protocol.loadPage(
@@ -1204,6 +1214,7 @@ class BrowserWindow extends EventEmitter {
     wc._referrer = loaded.referrer || '';
     wc._referrerPolicy = network().referrerPolicyOf(loaded.headers);
     wc._pagePolicy = '';
+    wc._policies = lazy.protocol.policiesHeld(loaded.headers, loaded.url);
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
     if (!failed) {
@@ -1464,6 +1475,8 @@ class BrowserWindow extends EventEmitter {
       disk: this._disk(),
       preload: text,
       show: this._visible,
+      // (A page host whose view is to be seen in a window: told how it is shown there in a moment, `_showRemote`.)
+      ...(this._remote && this._hostWindow && this._hostWindow._sees(this) ? { inWindow: true } : {}),
       title: this._title,
       width: this._openingSize().width,
       height: this._openingSize().height,
@@ -1517,6 +1530,13 @@ class BrowserWindow extends EventEmitter {
     // (A page host started again, its view in a window: shown there.)
     if (this._remote && this._hostWindow) this._hostWindow._showRemote(this);
     devtools.attached(this);
+  }
+  /** Whether this window shows the view of `host`'s page: the window, the view and every one around it visible, of some size. */
+  _sees(host) {
+    let view = host.webContents._view;
+    if (!this._link || !this._visible || !this._contentView || !view || !(view._bounds.width > 0 && view._bounds.height > 0)) return false;
+    while (view && view !== this._contentView && view._visible !== false) view = view._parent;
+    return view === this._contentView && view._visible !== false;
   }
   /**
    * A page host's page shown in this window: its FrogLight told to connect to the page host's (`viewRemote`), once both
@@ -1911,6 +1931,8 @@ class BrowserWindow extends EventEmitter {
         referrer: asked ? asked.referrer : parent._opaque || msg.apart === true ? '' : parent.url,
         referrerPolicy: asked ? asked.referrerPolicy : network().policyFor(parent === wc.mainFrame ? wc : parent, msg.policy),
         ancestors: originsAround(frame),
+        // (Whose policy says what is shown in it: the document it is in.)
+        heldBy: { policies: (parent === wc.mainFrame ? wc : parent)._policies, url: parent.url, opaque: !!parent._opaque },
         onRedirect: (to) => {
           if (gone()) return false;
           const e = Object.assign(cancelable(), details(to));
@@ -1933,6 +1955,7 @@ class BrowserWindow extends EventEmitter {
     }
     frame._url = loaded.url;
     frame._referrerPolicy = network().referrerPolicyOf(loaded.headers);
+    frame._policies = lazy.protocol.policiesHeld(loaded.headers, loaded.url);
     if (wc._askers.size >= MOST_ASKERS) wc._askers.delete(wc._askers.keys().next().value);
     wc._askers.set(frame.routingId, { url: loaded.url, _referrerPolicy: frame._referrerPolicy, opaque: !!frame._opaque });
     // (The folder that stands for its origin in the spool, as a page from the web's: its relative addresses its own.)

@@ -253,6 +253,31 @@
 
   // ---- Element. ----
 
+  // (What a member uses of another is asked by the node's id: a form's fields may hide its members, `this.scrollLeft` one of
+  // that name.)
+  function setInnerHTML(id, html) {
+    replaceAll(parseHtmlFragment(id, html === null ? '' : String(html)), N.templateContent(id) || id);
+  }
+  function scrolledTop(id) {
+    if (scrollsViewport(id)) return windowScroll.y;
+    const s = scrollState.get(id);
+    if (s) return s.top;
+    const l = layoutOf(id);
+    return l ? l.scrollY : 0;
+  }
+  function scrolledLeft(id) {
+    if (scrollsViewport(id)) return windowScroll.x;
+    const s = scrollState.get(id);
+    if (s) return s.left;
+    const l = layoutOf(id);
+    return l ? l.scrollX : 0;
+  }
+  function clientSize(id, height) {
+    const w = windowSize(id, height);
+    if (w !== undefined) return w;
+    const l = layoutOf(id), size = height ? 'height' : 'width';
+    return Math.round(l ? (height ? l.clientHeight : l.clientWidth) : boxOf(id)[size]);
+  }
   class Element extends Node {
     get namespaceURI() { return N.string(this[ID], 2) || null; }
     get prefix() { return N.string(this[ID], 1) || null; }
@@ -263,7 +288,7 @@
     get className() { return N.getAttr(this[ID], 'class') ?? ''; }
     set className(v) { setAttributeValue(this[ID], 'class', v); }
     get classList() { return tokenListOf(this[ID], 'class'); }
-    set classList(v) { this.classList.value = v; }
+    set classList(v) { tokenListOf(this[ID], 'class').value = v; }
     get slot() { return N.getAttr(this[ID], 'slot') ?? ''; }
     set slot(v) { setAttributeValue(this[ID], 'slot', v); }
     hasAttributes() { return N.attrCount(this[ID]) > 0; }
@@ -350,7 +375,7 @@
     }
     webkitMatchesSelector(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'webkitMatchesSelector': 1 argument required, but only 0 present.");
-      return this.matches(selectors);
+      return Element.prototype.matches.call(this, selectors);
     }
     insertAdjacentElement(where, element) {
       if (!(element instanceof Element)) throw new TypeError("Failed to execute 'insertAdjacentElement': parameter 2 is not of type 'Element'.");
@@ -370,12 +395,7 @@
       insertAdjacent(id, position, parseHtmlFragment(context, String(text)));
     }
     get innerHTML() { return serializeChildren(this[ID]); }
-    set innerHTML(html) {
-      const id = this[ID];
-      const target = N.templateContent(id) || id;
-      const fragment = parseHtmlFragment(id, html === null ? '' : String(html));
-      replaceAll(fragment, target);
-    }
+    set innerHTML(html) { setInnerHTML(this[ID], html); }
     get outerHTML() { return N.string(this[ID], 6); }
     set outerHTML(html) {
       const id = this[ID];
@@ -386,41 +406,27 @@
       replaceChildId(id, parseHtmlFragment(context, html === null ? '' : String(html)), parent);
     }
     getHTML(options) { return serializeChildren(this[ID], options); }
-    setHTMLUnsafe(html) { this.innerHTML = html; }
+    setHTMLUnsafe(html) { setInnerHTML(this[ID], html); }
     getBoundingClientRect() { return boxOf(this[ID]); }
     getClientRects() { return rectsOf(this[ID]); }
-    get clientWidth() { const w = windowSize(this[ID], 0); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientWidth : boxOf(this[ID]).width); }
-    get clientHeight() { const w = windowSize(this[ID], 1); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientHeight : boxOf(this[ID]).height); }
+    get clientWidth() { return clientSize(this[ID], 0); }
+    get clientHeight() { return clientSize(this[ID], 1); }
     get clientTop() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(l.border[1]) : 0; }
     get clientLeft() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(clientStart(l)) : 0; }
-    get scrollWidth() { const w = windowSize(this[ID], 2); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollWidth) : this.clientWidth; }
-    get scrollHeight() { const w = windowSize(this[ID], 3); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollHeight) : this.clientHeight; }
+    get scrollWidth() { const w = windowSize(this[ID], 2); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollWidth) : clientSize(this[ID], 0); }
+    get scrollHeight() { const w = windowSize(this[ID], 3); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollHeight) : clientSize(this[ID], 1); }
     // Where a script or the user scrolled it last (the host answers and reports both); else where the layout has it.
     // The scrolling element (the root element, the body in quirks mode) gives the window's (CSSOM View).
-    get scrollTop() {
-      const id = this[ID];
-      if (scrollsViewport(id)) return windowScroll.y;
-      const s = scrollState.get(id);
-      if (s) return s.top;
-      const l = layoutOf(id);
-      return l ? l.scrollY : 0;
-    }
+    get scrollTop() { return scrolledTop(this[ID]); }
     set scrollTop(v) { scrollTo(this[ID], undefined, finite(v)); }
-    get scrollLeft() {
-      const id = this[ID];
-      if (scrollsViewport(id)) return windowScroll.x;
-      const s = scrollState.get(id);
-      if (s) return s.left;
-      const l = layoutOf(id);
-      return l ? l.scrollX : 0;
-    }
+    get scrollLeft() { return scrolledLeft(this[ID]); }
     set scrollLeft(v) { scrollTo(this[ID], finite(v), undefined); }
     scroll(x, y) { scrollTo(this[ID], typeof x === 'object' && x ? x.left : x, typeof x === 'object' && x ? x.top : y); }
-    scrollTo(x, y) { this.scroll(x, y); }
+    scrollTo(x, y) { scrollTo(this[ID], typeof x === 'object' && x ? x.left : x, typeof x === 'object' && x ? x.top : y); }
     scrollBy(x, y) {
       const left = typeof x === 'object' && x ? x.left || 0 : +x || 0;
       const top = typeof x === 'object' && x ? x.top || 0 : +y || 0;
-      scrollTo(this[ID], this.scrollLeft + left, this.scrollTop + top);
+      scrollTo(this[ID], scrolledLeft(this[ID]) + left, scrolledTop(this[ID]) + top);
     }
     scrollIntoView(arg) {
       const o = arg === false ? { block: 'end' } : arg !== null && typeof arg === 'object' ? arg : {};
@@ -445,7 +451,7 @@
       return animateElement(this, keyframes, options);
     }
     getAnimations(options = undefined) { return elementAnimations(this, options); }
-    checkVisibility() { return isConnected(this[ID]) && !this.closest('[hidden]'); }
+    checkVisibility() { return isConnected(this[ID]) && !N.closest(this[ID], '[hidden]'); }
     computedStyleMap() { return new Map(); }
   }
   mixin(Element, ParentNodeMixin, ChildNodeMixin, NonDocumentTypeChildNodeMixin);

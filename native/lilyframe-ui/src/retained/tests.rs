@@ -2250,8 +2250,8 @@ fn the_shared_fixtures_leave_as_many_layout_cache_entries_as_on_main() {
 /// absolute box aligned on its static position): 12, 12 and 11 entries more. The 39 fixtures before them still leave 322.
 /// The wrapped row in the short column adds 21 entries (whole and incremental), leaving the previous 357 unchanged.
 /// 58 more since the pools of a page that changes are compacted: the entries its boxes still have were dropped with the era,
-/// and are kept.
-const LAYOUT_ENTRIES_ON_MAIN: usize = 436;
+/// and are kept. 5 more since a page made box by box may hold more as it grows: its era goes on.
+const LAYOUT_ENTRIES_ON_MAIN: usize = 441;
 
 #[test]
 fn a_slot_does_not_carry_its_style() {

@@ -663,14 +663,27 @@ pub unsafe extern "C" fn lfdom_version(w: *mut DomWorld) -> f64 {
 }
 
 /// How many times an element (`elements` not 0), or any node, was put in or taken out of a tree: what a live collection
-/// that lists only those is as old as.
+/// that lists only those is as old as. 2: also how many times a form's fields may have changed, or their names (`Dom::note_field`).
 ///
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_moved(w: *mut DomWorld, elements: u32) -> f64 {
     let dom = &world!(w).dom;
-    (if elements != 0 { dom.elements_moved } else { dom.nodes_moved }) as f64
+    (match elements {
+        0 => dom.nodes_moved,
+        2 => dom.elements_moved + dom.fields_changed,
+        _ => dom.elements_moved,
+    }) as f64
+}
+
+/// Whether some form's field may have this name (`Dom::field_name`).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `name` has `n` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_field_name(w: *mut DomWorld, name: *const c_char, n: usize) -> u32 {
+    world!(w).dom.field_name(&unsafe { s(name, n) }) as u32
 }
 
 /// The user's own user agent for this process's pages: `LILYFRAME_USER_AGENT` (FrogLight's `--user-agent` sets it), as

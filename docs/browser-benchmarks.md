@@ -325,6 +325,20 @@ What was changed since, each measured alone before and after:
 "Before" in the first row is the whole page's first frame in the same three runs. Quote: **no** for the second row (one
 run before).
 
+A page is drawn before its scripts start, also when its window says how it shows it only while the first frame is being
+laid out (2026-12-24). That frame was laid out for nobody and not drawn, and the page's scripts started at the next turn, before
+anything was: 0.4 s on GitHub. It is a race between two programs, so it is counted, not timed. Of the 96 visits of a round of
+eight sites (two builds, load 6 to 20), 12 lost it: the second visit of Hacker News 6 times out of 6, of GitHub 2 out of 6; of 135
+visits with the machine under load (86 to 130), none did. In a window of ours whose word is held back until the page has begun
+(`native/unbound-electron/test/first-frame.test.cjs`), 0 frames were drawn before the scripts in 8 runs out of 8 (`d291107e`,
+`6908e4bb`, `12689016`), and 1 in 3 out of 3 with the change. Quote: **no**, what it gains on a real visit was not timed.
+
+When the first frame is laid out and the window has still said nothing, a page to be seen in it waits for that before its scripts
+start, 100 ms at most, and no longer than until it says anything, that nobody sees the page too. A page in the background or in no
+window does not wait. With the word given only once the frame was laid out (the same test's page, changed by hand), nothing was on
+screen before the scripts in 3 runs out of 3 without the wait, and the page was in 3 out of 3 with it, 11 to 30 ms after the frame
+was laid out (machine under load). The price: a window that says nothing holds a page's scripts back 100 ms, once. Quote: **no**.
+
 A page is shown before its iframes' documents have come. Until `dc8d76f0` its first frame waited for each of them, one
 after the other: an advertisement's slow server held the whole page. From the page opened to its first picture, median of
 3 first visits each, builds of `6d112ab1` and `4e79c071` in turn (2026-12-22):
@@ -604,12 +618,66 @@ thing is given another width at each turn. No time is quoted; the machine was bu
 | after | 145 M | 2,060 M, once | **11,288 M** | 6,005, 42,003 once | 36.1 MB |
 
 The large table still had one whole layout of the sixty: it was made by pieces, a thousand rows at a time, and had grown
-threefold since the last one. A page that grows is laid out whole again now and then, as before. What a turn costs at its
-median did not move: it still goes through every row and every block, changed or not.
+threefold since the last one. (No longer: the next section.) What a turn costs at its median did not move: it still goes
+through every row and every block, changed or not.
 
 A first try compacted later, when the lists together held their old ceiling: as fast, but 54.9 MB instead of 36.1 on the large
 table and 45.0 instead of 40.0 on the blocks. It was not kept. Quote: **with its method**, as a measure of the layout, not of a page
 in the browser.
+
+### A page that grows (2026-12-24)
+
+What a page's layouts may keep was set by the first of them, so a page made by pieces was laid out whole again each time it
+had grown threefold: at 100 comments, the 20 that came next cost the layout of the 100 too. Now a page that has more boxes than
+it began with may keep more, for each of them as much as one of the first held, three times, and never more than 512 bytes and 8
+entries, three times: few boxes that hold much make no room for many. Boxes taken out make none.
+
+The same method as above, before being `04cdaecd` and after the same with the change. The comments are made boxes (18 of them
+to a comment), 20 added at a time.
+
+| | | Before | After |
+|---|---|---|---|
+| 20 more comments, 100 there | instructions | 150.5 M | **34.7 M** |
+| | boxes computed | 1,803 | **363** |
+| 20 more, 40 to 2,000 there | instructions | not measured | 31.8 to 38.1 M |
+| A table of 6,000 rows made by pieces | instructions | 3,037 M | 2,763 M |
+| Then one thing changed, 60 turns | the worst turn | 2,060 M | **210 M** |
+| | all of them | 11,288 M | 9,963 M |
+| | the lists at most | 36.1 MB | 27.9 MB |
+| A table of 1,500 rows, 60 turns | the worst turn | 53 M | 52 M |
+| | all of them | 2,341 M | 2,480 M |
+| | the lists at most | 9.0 MB | 7.0 MB |
+| 40,000 blocks made by pieces | instructions | 6,470 M | 4,736 M |
+| Then one thing changed, 30 turns | the worst turn | 224 M | 223 M |
+| | all of them | 4,668 M | 4,581 M |
+| | the lists at most | 40.0 MB | 44.6 MB |
+
+The price: the 40,000 blocks' lists reach 4.6 MB more before they are compacted, and the small table's turns cost 6 % more
+together, compacted oftener. Quote: **with its method**, as a measure of the layout, not of a page in the browser.
+
+### What a new box costs (2026-12-24)
+
+How narrow and how wide a text may be was found by laying its lines out as if they were kept. Now they are only measured, and the
+plain words of the narrowest width are read once, without a copy of where the reading stands for each. Two smaller things: a walk
+that looks for a box's positioned children no longer works out the whole style of the others, and a margin of 0 is not rounded.
+
+The same method and pages as above, before being the build with the section above, one run.
+
+| | Before | After |
+|---|---|---|
+| 20 more comments, 40 there | 31.8 M | **24.1 M** |
+| 100 | 34.7 M | **27.0 M** |
+| 200 | 32.2 M | **24.3 M** |
+| 400 | 32.7 M | **24.9 M** |
+| 1,000 | 34.6 M | **26.7 M** |
+| 2,000 | 38.1 M | **29.9 M** |
+| A table of 6,000 rows made by pieces | 2,763 M | 2,482 M |
+| Then one thing changed, 60 turns | 9,963 M | 9,977 M |
+| 40,000 blocks made by pieces | 4,736 M | 4,528 M |
+| Then one thing changed, 30 turns | 4,581 M | 4,298 M |
+
+The boxes computed are the same (363 for 20 comments), and so is what the lists hold. Quote: **with its method**, as a measure of
+the layout, not of a page in the browser.
 
 ### A grid of tens of thousands of items (2026-12-24)
 

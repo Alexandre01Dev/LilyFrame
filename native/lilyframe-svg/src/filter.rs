@@ -265,6 +265,30 @@ fn composite(a: &Image, b: &Image, operator: &str, k: [f32; 4]) -> Image {
     Image { px: px.into_iter().map(|p| [p[0].min(p[3]), p[1].min(p[3]), p[2].min(p[3]), p[3]]).collect() }
 }
 
+/// A filter's region (its x, y, width and height) in the user space of an element whose box is `bbox` (Filter Effects 1
+/// §8.1: a tenth of the box around it by default); None when it is empty, or of an empty box: nothing is drawn.
+pub(crate) fn filter_region(f: &Element, bbox: Option<[f32; 4]>, viewport: V2) -> Option<[f64; 4]> {
+    let units_bbox = f.attr("filterUnits").map(str::trim) != Some("userSpaceOnUse");
+    let (vw, vh) = (viewport.x as f64, viewport.y as f64);
+    let value_of = |name: &str, default: f64, of: f64| -> f64 {
+        let t = f.attr(name).map(str::trim);
+        if units_bbox {
+            return t.and_then(|t| number(Some(t))).unwrap_or(default);
+        }
+        match t {
+            Some(t) if t.ends_with('%') => number(Some(t)).map_or(default * of, |v| v * of),
+            Some(t) => length(Some(t)).unwrap_or(default * of),
+            None => default * of,
+        }
+    };
+    let (mut x, mut y, mut w, mut h) = (value_of("x", -0.1, vw), value_of("y", -0.1, vh), value_of("width", 1.2, vw), value_of("height", 1.2, vh));
+    if units_bbox {
+        let b = bbox.filter(|b| b[2] > b[0] && b[3] > b[1])?.map(f64::from);
+        (x, y, w, h) = (b[0] + x * (b[2] - b[0]), b[1] + y * (b[3] - b[1]), w * (b[2] - b[0]), h * (b[3] - b[1]));
+    }
+    (w > 0.0 && h > 0.0).then_some([x, y, w, h])
+}
+
 impl Context<'_> {
     /// Draws `e` through the filter `value` names (its content drawn by `content` into a layer), composited at
     /// `opacity` within `clip`. False when `value` names no filter (the element is then drawn as it is).
@@ -286,33 +310,13 @@ impl Context<'_> {
         if f.name != "filter" {
             return false;
         }
-        // The filter region in user space.
-        let units_bbox = f.attr("filterUnits").map(str::trim) != Some("userSpaceOnUse");
         let primitive_bbox = f.attr("primitiveUnits").map(str::trim) == Some("objectBoundingBox");
-        let b = self.object_bbox(e, viewport, depth).map(|b| [b[0] as f64, b[1] as f64, (b[2] - b[0]) as f64, (b[3] - b[1]) as f64]);
-        if (units_bbox || primitive_bbox) && !b.is_some_and(|b| b[2] > 0.0 && b[3] > 0.0) {
+        let b = self.object_bbox(e, viewport, depth);
+        if primitive_bbox && !b.is_some_and(|b| b[2] > b[0] && b[3] > b[1]) {
             return true; // an empty box: the element is not drawn
         }
-        let bb = b.unwrap_or([0.0, 0.0, 1.0, 1.0]);
-        let (vw, vh) = (viewport.x as f64, viewport.y as f64);
-        let value_of = |name: &str, default: f64, of: f64| -> f64 {
-            let t = f.attr(name).map(str::trim);
-            if units_bbox {
-                return t.and_then(|t| number(Some(t))).unwrap_or(default);
-            }
-            match t {
-                Some(t) if t.ends_with('%') => number(Some(t)).map_or(default * of, |v| v * of),
-                Some(t) => length(Some(t)).unwrap_or(default * of),
-                None => default * of,
-            }
-        };
-        let (mut x, mut y, mut w, mut h) = (value_of("x", -0.1, vw), value_of("y", -0.1, vh), value_of("width", 1.2, vw), value_of("height", 1.2, vh));
-        if units_bbox {
-            (x, y, w, h) = (bb[0] + x * bb[2], bb[1] + y * bb[3], w * bb[2], h * bb[3]);
-        }
-        if !(w > 0.0 && h > 0.0) {
-            return true;
-        }
+        let bb = b.map_or([0.0, 0.0, 1.0, 1.0], |b| [b[0] as f64, b[1] as f64, (b[2] - b[0]) as f64, (b[3] - b[1]) as f64]);
+        let Some([x, y, w, h]) = filter_region(f, b, viewport) else { return true };
         // Its pixels on the canvas.
         let corners = [local.apply(v2(x as f32, y as f32)), local.apply(v2((x + w) as f32, y as f32)), local.apply(v2((x + w) as f32, (y + h) as f32)), local.apply(v2(x as f32, (y + h) as f32))];
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
