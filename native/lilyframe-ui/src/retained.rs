@@ -1580,12 +1580,12 @@ impl StagedTree<'_> {
 
 /// Whether a box has a transformation that makes it the containing block of its absolute and fixed descendants (CSS
 /// Transforms 1 §2); an inline box is not transformable (§3), its transformation does nothing.
-/// A box that paints something the display list draws once, not in each fragment (an outline, a transformation):
-/// columns keep it whole (`LayoutSource::unbreakable`, document ABI 44 steps 2a and 2c). Its background and border
-/// are drawn in each fragment (`Workspace::box_fragments`). A translation moves each fragment as it moves the whole
+/// A box that paints something the display list draws once, not in each fragment (a transformation):
+/// columns keep it whole (`LayoutSource::unbreakable`, document ABI 44 steps 2a and 2c). Its background, its border and
+/// its outline are drawn in each fragment (`Workspace::box_fragments`). A translation moves each fragment as it moves the whole
 /// box, so the columns split a translated box, as Blink splits any transformed one (WPT css-break `transform-000`).
 fn paints_itself(style: &Style) -> bool {
-    style.outline || style.transform.is_some_and(|transform| !transform.translates())
+    style.transform.is_some_and(|transform| !transform.translates())
 }
 
 /// A multi-column container (document ABI 44).
@@ -1769,7 +1769,7 @@ pub struct UiDocument {
     /// the painter's.
     pub(crate) hit_layers: std::cell::RefCell<Vec<pointer::GatheredHit>>,
     /// Committed styles of multi-column containers (document ABI 44; removed nodes' included): none, and a box that
-    /// starts or stops painting an outline or a transformation needs no layout (`paints_itself`).
+    /// starts or stops painting a transformation needs no layout (`paints_itself`).
     pub(crate) multicols: usize,
     /// Committed styles of ruby columns (`flex::contain::RUBY_COLUMN`; removed nodes' included): none, and the painter
     /// asks no line about them.

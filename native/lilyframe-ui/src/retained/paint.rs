@@ -1182,11 +1182,7 @@ impl UiDocument {
         // fragment, sliced (`box-decoration-break: slice`) or whole (`clone`: `paint_fragments`).
         // Past the list's budget (`Counting::fragments`), the union of them once, as a box in one piece (audit of step
         // 2c, C3: a later box drew nothing).
-        let fragments = self.slots[slot as usize]
-            .node
-            .and_then(|node| node.layout)
-            .and_then(|identity| self.engine.box_fragments(identity.era, identity.children))
-            .filter(|runs| runs.iter().fold(0usize, |all, run| all.saturating_add(run.count as usize)) <= out.fragments);
+        let fragments = self.fragments_of(slot, out.fragments);
         if let Some(fragments) = fragments {
             let fills = visible(style.rgba);
             let borders = bordered && visible(style.border_rgba);
@@ -1282,6 +1278,32 @@ impl UiDocument {
         }
         out.shift = caller;
         (frame, true)
+    }
+
+    /// The fragments of a box the columns placed over several (runs of them, `Workspace::box_fragments`), no more than `most`.
+    fn fragments_of(&self, slot: u32, most: usize) -> Option<&[crate::flex::pass::multicol::FragmentRun]> {
+        let identity = self.slots[slot as usize].node?.layout?;
+        let runs = self.engine.box_fragments(identity.era, identity.children)?;
+        (runs.iter().fold(0usize, |all, run| all.saturating_add(run.count as usize)) <= most).then_some(runs)
+    }
+
+    /// A box's outline, around each of its fragments when the columns placed it over several (Chromium 152, by a picture: a
+    /// whole ring around each, in both values of `box-decoration-break`).
+    fn paint_outline<S: PaintSink>(&self, slot: u32, border_box: PaintRect, out: &mut Counting<'_, S>) {
+        let node = self.id_of(slot);
+        let Some(runs) = self.fragments_of(slot, out.fragments) else {
+            return out.command(PaintCommand::Outline { node, rect: border_box });
+        };
+        for run in runs {
+            out.fragments = out.fragments.saturating_sub(run.count as usize);
+            for index in 0..run.count {
+                let [x, y, width, height] = run.fragment(index);
+                let rect = PaintRect { x: border_box.x + x, y: border_box.y + y, width, height };
+                if !rect.is_empty() {
+                    out.command(PaintCommand::Outline { node, rect });
+                }
+            }
+        }
     }
 
     /// The background and border of a box the columns placed over several columns (multicol step 2c), drawn in each
@@ -4005,10 +4027,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         if let Some(geometry) = self.document.geometry(current, containing) {
             self.flush();
             self.out.shift = self.document.transformed(current, self.frames[depth].inner, Some(geometry.border_box));
-            self.out.command(PaintCommand::Outline {
-                node: self.document.id_of(current),
-                rect: geometry.border_box,
-            });
+            self.document.paint_outline(current, geometry.border_box, &mut self.out);
         }
     }
 
@@ -4027,10 +4046,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             self.out.command(PaintCommand::PopClip { node });
         }
         self.out.shift = frame.outer;
-        self.out.command(PaintCommand::Outline {
-            node,
-            rect: geometry.border_box,
-        });
+        self.document.paint_outline(slot, geometry.border_box, &mut self.out);
         if reopen {
             self.out.command(PaintCommand::PushClip {
                 node,

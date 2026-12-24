@@ -493,6 +493,11 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             | UiDisplay::TableColumn
             | UiDisplay::TableColumnGroup
     );
+    if track {
+        // Nor does overflow, whatever it computes to, nor paint containment's clip (Chromium 152, probed: a row `overflow:
+        // hidden` cuts nothing, one that scrolls has no scrollbar and goes on in the next column).
+        s.overflow = UiOverflow::Visible;
+    }
     if track && !is_root {
         // (Its font keeps the orientation its declared mode gave it, for its cells' `ch` too: Blink's FontBuilder has set
         // it before StyleAdjuster comes.)
