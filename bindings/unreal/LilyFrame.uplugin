@@ -1,0 +1,18 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "LilyFrame",
+	"Description": "Interfaces in Froglet and MOSS, or in HTML, CSS and JavaScript, bound to the game: in Slate, UMG and 3D widgets.",
+	"Category": "Widgets",
+	"CreatedBy": "LilyFrame",
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "LilyFrame",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"PlatformAllowList": [ "Win64", "Mac", "Linux" ]
+		}
+	]
+}
