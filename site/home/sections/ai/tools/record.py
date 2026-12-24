@@ -1,6 +1,6 @@
 """Builds the three applications and keeps what the tools say about them.
 
-    python3 record.py [timer|crew|lamp|log …] [--lang en|fr] [--scratch <folder>]
+    python3 record.py [timer|table|snake …] [--lang en|fr] --scratch <folder>
 
 From source/<app>/ (one text for both languages, "[[English|French]]") it writes apps/<app>/<lang>/:
   index.html main.js froglet-vm.js style.css …   the page frog built, the one the visitor uses
@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 FROG = os.environ.get('FROG', os.path.expanduser('~/build/site-frog/frog')); RUNTIME = '/Applications/Unbound Browser.app/Contents/Resources/runtime'
 args = sys.argv[1:]; opt = lambda k, d: args[args.index(k) + 1] if k in args else d
 SCRATCH = opt('--scratch', os.environ.get('SCRATCH', '')) or sys.exit('--scratch <folder> is needed'); LANGS = [opt('--lang', '')] if '--lang' in args else ['en', 'fr']
-ALL = ('timer', 'crew', 'lamp', 'log'); APPS = [a for a in args if a in ALL] or ALL
+ALL = ('timer', 'table', 'snake'); APPS = [a for a in args if a in ALL] or ALL
 ENV = {**os.environ, 'PATH': '/opt/homebrew/opt/coreutils/libexec/gnubin:/opt/homebrew/bin:' + os.environ['PATH']}
 PAGE = {**ENV, 'HOME': SCRATCH + '/home', 'LILYFRAME_CACHE': SCRATCH + '/cache', 'FROG_TRACE': '0', 'FROG_JSBRIDGE': RUNTIME + '/v8/lilyframe_jsbridge.dylib', 'LILY_INSPECT_MOTION': '0', 'LILYFRAME': os.environ.get('LILYFRAME', os.path.expanduser('~/dev/alexandre/lilyframe'))}
 def run(cmd, cwd=None, env=ENV): r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=150); return r.stdout + r.stderr

@@ -1,4 +1,4 @@
-// Une lampe, pour n’importe quel écran : on lui donne une lumière, elle dit quand un doigt la change.
+// Une lampe, pour n’importe quel écran : on lui donne une lumière, elle dit quand un doigt la change.
 include std.dom
 include "lamp.moss" as s
 
@@ -21,7 +21,7 @@ export fun Lamp(light: fun(): Light, set: fun(Int): Void): Node {
     return lamp
 }
 
-// Montrés deux fois : dans le noir, et dans la lumière qui le couvre.
+// Montrés deux fois : dans le noir, et dans la lumière qui le couvre.
 fun Words(light: fun(): Light, lit: Bool = false): Node {
     return <div class={s.words(lit: lit)}>
         <p class={s.figure}>{light().level}</p>
@@ -32,7 +32,8 @@ fun Words(light: fun(): Light, lit: Bool = false): Node {
 // Un doigt, une souris ou les flèches tirent la lumière, en haut, en bas.
 fun Hand(light: fun(): Light, set: fun(Int): Void): Node {
     var held = false
-    const hand: Element = <div class={s.hand} role="slider" tabindex="0" style={{"touch-action": "none"}}></div>
+    const grip: Element = <i class={s.grip}></i>
+    const hand: Element = <div class={s.hand} role="slider" aria-orientation="vertical" tabindex="0" style={{"touch-action": "none"}}>{grip}</div>
     fun pull(e: Event) {
         const box = hand.getBoundingClientRect()
         if (held) { set(clamp(100 - (e.clientY - box.top) * 100 / box.height, 0, 100)) }
@@ -41,12 +42,13 @@ fun Hand(light: fun(): Light, set: fun(Int): Void): Node {
     window.addEventListener("pointermove", pull)
     window.addEventListener("pointerup", e -> { held = false })
     hand.addEventListener("keydown", e -> {
-        const step: Int = if (e.key == "ArrowUp") 5 else if (e.key == "ArrowDown") -5 else 0
+        const step: Int = if (e.key == "ArrowUp") 5 else if (e.key == "ArrowDown") -5 else if (e.key == "Home") -100 else if (e.key == "End") 100 else 0
         if (step != 0) { set(clamp(light().level + step, 0, 100)); e.preventDefault() }
     })
     effect {
         hand.setAttribute("aria-label", light().name)
         hand.setAttribute("aria-valuenow", "${light().level}")
+        grip.style.setProperty("top", "${100 - light().level}%")
     }
     return hand
 }

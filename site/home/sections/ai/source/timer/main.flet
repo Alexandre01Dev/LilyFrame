@@ -2,16 +2,16 @@ include std.dom;
 include "index.html" as page;
 include "style.css" as css;
 
-var left = 300;     // seconds before the start
+var left = 480;     // seconds before dinner
 var ticking = 0;    // the clock that runs, 0 when it waits
 
-fun signal(): BoardSignal {
-    return if (ticking == 0) BoardSignal.ready
-        else if (left > 240) BoardSignal.yellow
-        else if (left > 60) BoardSignal.peter
-        else if (left > 10) BoardSignal.last
-        else if (left > 0) BoardSignal.ten
-        else BoardSignal.race;
+fun step(): BoardStep {
+    return if (ticking == 0) BoardStep.ready
+        else if (left > 180) BoardStep.sauce
+        else if (left > 60) BoardStep.cheese
+        else if (left > 10) BoardStep.basil
+        else if (left > 0) BoardStep.ten
+        else BoardStep.table;
 }
 
 fun clock(s: Int): String {
@@ -19,24 +19,24 @@ fun clock(s: Int): String {
 }
 
 fun show(): Void {
-    const now = signal();
-    page.board.addStyle(css.board(signal: now));
+    const now = step();
+    page.board.addStyle(css.board(step: now));
     const s = if (left < 0) -left else left;
-    const text = if (now == BoardSignal.ten) "${s}" else clock(s);
+    const text = if (now == BoardStep.ten) "${s}" else clock(s);
     page.time.setText(text);
-    page.up.setText(match (now) {
-        .ready => "[[No flag is up|Aucun pavillon]]",
-        .yellow => "[[Class flag up|Pavillon de classe]]",
-        .peter => "[[Blue Peter up|Pavillon P hissé]]",
-        .race => "[[The race is on|La course est partie]]",
-        _ => "[[Blue Peter down|Pavillon P amené]]"
+    page.what.setText(match (now) {
+        .ready => "[[The oven is hot|Le four est chaud]]",
+        .sauce => "[[Dough and sauce|La pâte et la sauce]]",
+        .cheese => "[[The cheese|Le fromage]]",
+        .table => "[[Dinner!|À table !]]",
+        _ => "[[The basil|Le basilic]]"
     });
     page.next.setText(match (now) {
-        .ready => "[[First signal at 10:55|Premier signal à 10 h 55]]",
-        .yellow => "[[Blue Peter in|Pavillon P dans]] ${clock(left - 240)}",
-        .peter => "[[Down in|Amené dans]] ${clock(left - 60)}",
-        .race => "[[since the horn|depuis la corne]]",
-        _ => "[[The horn at zero|La corne à zéro]]"
+        .ready => "[[Dinner at 7:30|À table à 19 h 30]]",
+        .sauce => "[[Cheese in|Le fromage dans]] ${clock(left - 180)}",
+        .cheese => "[[Basil in|Le basilic dans]] ${clock(left - 60)}",
+        .table => "[[It is getting cold|Elle refroidit]]",
+        _ => "[[Call everybody|Appelez tout le monde]]"
     });
     page.start.setText(if (ticking == 0) "[[Start|Lancer]]" else "[[Reset|Remettre]]");
 }
@@ -50,12 +50,12 @@ fun jump(seconds: Int): Void {
 }
 
 page.start.onClick(fun(e: Event) {
-    if (ticking == 0) { jump(300); return; }
+    if (ticking == 0) { jump(480); return; }
     clearInterval(ticking);
-    ticking = 0; left = 300;
+    ticking = 0; left = 480;
     show();
 });
-page.five.onClick(fun(e: Event) { jump(300); });
-page.four.onClick(fun(e: Event) { jump(240); });
+page.eight.onClick(fun(e: Event) { jump(480); });
+page.three.onClick(fun(e: Event) { jump(180); });
 page.one.onClick(fun(e: Event) { jump(60); });
 page.ten.onClick(fun(e: Event) { jump(10); });

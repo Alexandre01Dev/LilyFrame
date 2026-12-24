@@ -26,6 +26,8 @@ button { border: 0; padding: 0; background: none; font: inherit; color: inherit;
 
 /* a telephone: the map, then the sheet. The water stays at the foot */
 h1 { position: absolute; left: 1rem; top: .7rem; font: 500 1.5rem / 1 News, serif; letter-spacing: -.02em; pointer-events: none; }
+/* (like a name on a map, the title keeps a little water around its letters: when one turns the map, a lily pad may pass under it) */
+h1 { text-shadow: 0 0 .1em var(--pond), 0 0 .1em var(--pond), 0 0 .15em var(--pond), 0 0 .15em var(--pond), 0 0 .3em var(--pond); }
 .map { --metre: calc(100vw / 71); position: relative; height: 16.4rem; overflow: hidden; cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
 main { position: relative; margin-top: -1.2rem; padding: 1rem 1rem 7.6rem; border-radius: 1.6rem 1.6rem 0 0; background: var(--paper); }
 footer { position: fixed; left: 0; right: 0; bottom: 0; height: calc(4.6rem + var(--water) * 1.2rem); color: #fff; }

@@ -9,7 +9,7 @@ const between = (v, a, b) => Math.min(b, Math.max(a, v)), bytes = s => new TextE
 export async function others(root, { lang, w, still, shade }) {
   const home = { at: 0, by: 10, said: [], program: PROGRAMS[0], lamps: LAMPS.map(([light, c]) => ({ light, colour: COLOURS[c], last: light || 60 })) }
   const lamp = () => home.lamps[home.at], say = text => { home.said = [...home.said, text].slice(-6) }
-  let host, call, fade = 0, rest = 0
+  let host, call, fade = 0, goal = 0, rest = 0
 
   root.innerHTML = `<div class="embed-names" role="radiogroup" aria-label="${w.names}">${PROGRAMS.map((p, i) => `<label${p.engine && !PROGRAMS[i - 1].engine ? ' class="embed-engines"' : ''}><input type="radio" name="embed-name" value="${i}"${i ? '' : ' checked'}><span>${i ? p.name : w.and}</span></label>`).join('')}</div>
     <div class="embed-window"><iframe class="embed-page" loading="lazy" src="${here(`app/${lang}/page.html`)}" title="${w.page}"></iframe><div class="embed-host"></div></div>
@@ -19,16 +19,16 @@ export async function others(root, { lang, w, still, shade }) {
 
   // ---- the lines. What one can change is underlined: a number is pulled, a name or a colour is pressed. A line that acts is run by its bead, or by a press anywhere on it.
   const number = key => `<span class="embed-live" data-pull="${key}" role="slider" tabindex="0" aria-label="${w[key]}"></span>`
-  const press = (key, chip = '') => `${chip}<button type="button" class="embed-live embed-${key}" data-run="${key}" aria-label="${w.run[key]}"></button>`
+  const press = (key, chip = '') => `${chip}<button type="button" class="embed-live embed-${key}" data-run="${key}"></button>`
   const LIVE = { room: press('room'), light: number('light'), colour: press('colour', '<i class="c-chip"></i>') }
   const program = text => colours(text, home.program.paint).replace(/(?<=>)73(?=<)/, LIVE.light).replace(/(?<=>)10(?=<)/, number('by')).replace(/(?<=&quot;|["'])Salon(?=["'])/, LIVE.room).replace(/(?<=["'])#F78BB6(?=["'])/, LIVE.colour)
     .replace(/"\[10\]"/, `"[${number('by')}]"`).replace(/(?<=>)(4|5)(?=<\/span>)/, (_, n) => `<span data-bytes="${n}"></span>`)
   function lines() {
-    const { lines, beside, answer = 9, name, file } = home.program, row = (i, inside) => `<span class="embed-row"${TIES[i] ? ` data-tie="${TIES[i]}"` : ''}>${inside}</span>`
+    const { lines, beside, answer = 9, name, file } = home.program, row = (i, text, inside) => `<span class="embed-row" style="--in:${text.search(/\S|$/) + 2}ch"${TIES[i] ? ` data-tie="${TIES[i]}"` : ''}>${inside}</span>`
     $('.embed-program').innerHTML = lines.map((text, i) => { const tie = TIES[i], run = w.run[tie]
       const bead = !tie ? '' : (run ? `<button type="button" class="embed-bead" data-run="${tie}" aria-label="${run}"></button>` : '<i class="embed-bead"></i>') + '<i class="embed-thread"></i>'
-      return row(i, bead + `<span class="embed-text">${text && program(text)}</span>` + (beside?.includes(tie) ? `<span class="embed-beside">${LIVE[tie]}</span>` : '') + (i === answer ? '<output></output>' : '')) }).join('')
-    $('.embed-file').innerHTML = PAGE.map((text, i) => row(i, `<span class="embed-text">${text && colours(text, 'froglet')}</span>` + (TIES[i] === 'set' ? '<output></output>' : '') + (TIES[i] ? '<i class="embed-thread"></i>' : ''))).join('')
+      return row(i, text, bead + `<span class="embed-text">${text && program(text)}</span>` + (beside?.includes(tie) ? `<span class="embed-beside">${LIVE[tie]}</span>` : '') + (i === answer ? '<output></output>' : '')) }).join('')
+    $('.embed-file').innerHTML = PAGE.map((text, i) => row(i, text, `<span class="embed-text">${text.split(/(<[A-Z].*\/>)/).map((part, k) => k % 2 ? `<span class="embed-whole">${colours(part, 'froglet')}</span>` : part && colours(part, 'froglet')).join('')}</span>` + (TIES[i] === 'set' ? '<output></output>' : '') + (TIES[i] ? '<i class="embed-thread"></i>' : ''))).join('')
     $('.embed-program-name').textContent = file; $('.embed-foot').textContent = `${w.same} ${w.needs[name]}. ${w.states[name] ?? w.state}`
   }
 
@@ -37,7 +37,7 @@ export async function others(root, { lang, w, still, shade }) {
     const { light, colour } = lamp(), room = w.rooms[home.at], held = { light, by: home.by }
     root.style.setProperty('--lamp', colour); shade(colour); host?.show(box, home)
     $$('.embed-program [data-pull]').forEach(node => { const key = node.dataset.pull; node.textContent = held[key]; for (const [name, v] of [['min', key === 'by' ? 1 : 0], ['max', key === 'by' ? 50 : 100], ['now', held[key]]]) node.setAttribute('aria-value' + name, v) })
-    $$('.embed-room').forEach(node => { node.textContent = room }); $$('.embed-colour').forEach(node => { node.textContent = colour })
+    for (const [key, value] of [['room', room], ['colour', colour]]) $$('.embed-' + key).forEach(node => { node.textContent = value; node.ariaLabel = `${value}. ${w.run[key]}` })
     $$('[data-bytes]').forEach(node => { node.textContent = bytes(node.dataset.bytes === '4' ? `[${home.by}]` : room) })
   }
   // The line that has just acted is lit, with its wire up to the window, the way the call goes; then, calm, the one that holds the light.
@@ -52,17 +52,18 @@ export async function others(root, { lang, w, still, shade }) {
   // ---- the gestures, as the program does them
   const give = () => { call?.('setRoom', w.rooms[home.at]); call?.('setLight', lamp().light); call?.('setColour', lamp().colour) }
   const set = value => { lamp().light = value; if (value) lamp().last = value; call?.('setLight', value); show() }, stop = () => { cancelAnimationFrame(fade); fade = 0 }
+  const finish = () => { if (fade) { stop(); set(goal) } } // a light on its way is there at once: what comes next begins from it
   function glide(to, time) {
-    stop(); if (still.matches) return set(to); const l = lamp(), { light: from, last } = l, start = performance.now()
+    stop(); goal = to; if (still.matches) return set(to); const l = lamp(), { light: from, last } = l, start = performance.now()
     const step = now => { const t = between((now - start) / time, 0, 1); set(Math.round(from + (to - from) * (1 - (1 - t) ** 3))); l.last = to || last; fade = t < 1 ? requestAnimationFrame(step) : 0 }; fade = requestAnimationFrame(step)
   }
-  const choose = i => { stop(); home.at = i; give(); say(`${w.rooms[i]} ${lamp().light}`); show(); light('room', 'in') }
+  const choose = i => { finish(); home.at = i; give(); say(`${w.rooms[i]} ${lamp().light}`); show(); light('room', 'in') }
   const paint = colour => { lamp().colour = colour; give(); say(colour); show(); light('colour', 'in') }
   const run = {
-    open() { const to = lamp().light; say('page.fletx'); light('open', 'in'); set(100); glide(to, 900) }, // opened again, the page has the light of its file, 100, and the program gives it its own
+    open() { finish(); const l = lamp(), { light: to, last } = l; say('page.fletx'); light('open', 'in'); set(100); l.last = last; glide(to, 900) }, // opened again, the page has the light of its file, 100, and the program gives it its own
     room: () => choose((home.at + 1) % 5), colour: () => paint(COLOURS[(COLOURS.indexOf(lamp().colour) + 1) % 4]),
-    dim() { if (!call) return; stop(); const left = call('dim', home.by); lamp().light = left; if (left) lamp().last = left; say(`dim(${home.by}) = ${left}`); show(); light('dim', 'in', { said: left }) },
-    turn() { const to = lamp().light ? 0 : lamp().last; say(`${w.rooms[home.at]} ${to}`); light('light', 'in'); glide(to, 380) },
+    dim() { if (!call) return; finish(); const left = call('dim', home.by); lamp().light = left; if (left) lamp().last = left; say(`dim(${home.by}) = ${left}`); show(); light('dim', 'in', { said: left }) },
+    turn() { finish(); const to = lamp().light ? 0 : lamp().last; say(`${w.rooms[home.at]} ${to}`); light('light', 'in'); glide(to, 380) },
   }
 
   // ---- pulled, with a finger, a mouse or the arrows: the slider of the program's window goes where one is; a number of its lines follows the distance
@@ -88,10 +89,11 @@ export async function others(root, { lang, w, still, shade }) {
   root.addEventListener('pointerover', e => { if (e.pointerType === 'mouse') { const tie = e.target.closest('.embed-row')?.dataset.tie; $$('.embed-row').forEach(row => row.classList.toggle('near', !!tie && row.dataset.tie === tie)) } })
 
   // ---- the window of a program comes with its own drawing, the first time one asks for it
+  let asked = 0
   const sheets = {}, sheet = name => sheets[name] ??= new Promise(done => { const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: here(`hosts/${name}.css`), onload: done, onerror: done }); document.head.append(link) })
   async function choosing(i) {
-    const next = PROGRAMS[i], [{ host: make }] = await Promise.all([import(`./hosts/${next.host}.js`), sheet(next.host)])
-    if (+root.querySelector('[name=embed-name]:checked').value !== i) return // (another was chosen while its files came)
+    const mine = ++asked, next = PROGRAMS[i], [{ host: make }] = await Promise.all([import(`./hosts/${next.host}.js`), sheet(next.host)])
+    if (mine !== asked) return // another name was pressed while this one was coming
     if (next.host !== home.program.host || !host) { host = make(w); if (frame.previousElementSibling) frame.previousElementSibling.remove(); frame.insertAdjacentHTML('beforebegin', host.frame); hostBox.innerHTML = host.html }
     home.program = next; home.said = ['page.fletx', `${w.rooms[home.at]} ${lamp().light}`]; root.dataset.host = next.host; lines(); show(); light('light')
   }
@@ -105,7 +107,7 @@ export async function others(root, { lang, w, still, shade }) {
   })
   await choosing(0)
   return {
-    pause: stop, take: () => { stop(); return { at: home.at, lamps: home.lamps.map(({ light, colour }) => ({ light, colour })) } },
+    pause: finish, take: () => { finish(); return { at: home.at, lamps: home.lamps.map(({ light, colour }) => ({ light, colour })) } },
     give({ at, lamps }) { stop(); home.at = at; lamps.forEach(({ light, colour }, i) => Object.assign(home.lamps[i], { light, colour, last: light || home.lamps[i].last })); give(); show(); light('light') },
   }
 }

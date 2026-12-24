@@ -7,6 +7,8 @@ const OWN = {
 }
 // The arrows go from line to line, as in any List.
 const arrows = e => { const line = e.target.closest('[data-room]'), to = { ArrowDown: line?.nextElementSibling, ArrowUp: line?.previousElementSibling }[e.key]; if (line && /^Arrow(Up|Down)$/.test(e.key)) { e.preventDefault(); if (to) { to.focus(); to.click() } } }
+// The mouse chooses a line as soon as it is pressed; a finger may be scrolling, so its line waits for the click.
+const pressed = e => { if (e.pointerType === 'mouse' && !e.button) e.target.closest('[data-room]')?.click() }
 
 export const host = w => {
   const lang = document.documentElement.lang === 'fr' ? 'fr' : 'en', own = OWN[lang]
@@ -25,7 +27,7 @@ export const host = w => {
     show(box, home) {
       box = box.closest('.embed-window') ?? box
       const $ = s => box.querySelector('.lights-swiftui' + s), { light, colour } = home.lamps[home.at], list = $('-list [role=listbox]'), slider = $('-slider'), toggle = $('-toggle')
-      list.onkeydown = arrows
+      list.onkeydown = arrows; list.onpointerdown = pressed
       ;[...list.children].forEach((line, i) => {
         const { light, colour } = home.lamps[i], [bulb, , badge] = line.children
         line.ariaSelected = i === home.at; line.tabIndex = i === home.at ? 0 : -1; bulb.style.setProperty('--c', colour); bulb.style.setProperty('--strength', light && 30 + light / 1.4 + '%')

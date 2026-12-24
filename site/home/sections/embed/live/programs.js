@@ -4,7 +4,7 @@ import { paint } from '../../../code.js'
 
 const safe = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;'), c = (k, s) => `<span class="c-${k}">${s}</span>`
 // What the shared painter does not know: Avalonia's markup, and the words of Swift it has not met.
-const xml = s => safe(s).replace(/("[^"]*")|(&lt;\/?)([\w:]+)|(\/?>)|([\w:.]+)(?==)/g, (m, text, open, tag, end, name) => text ? c('st', text) : tag ? c('pu', open) + c('tg', tag) : end ? c('pu', end) : c('at', name))
+const xml = s => safe(s).replace(/([\w:.]+)=("[^"]*")|(&lt;\/?)([\w:]+)|\/?>/g, (m, name, text, open, tag) => name ? `<span class="embed-whole">${c('at', name)}=${c('st', text)}</span>` : tag ? c('pu', open) + c('tg', tag) : c('pu', m))
 const swift = s => paint(s, 'js').replace(/\btry\b/g, c('kw', 'try')).replace(/\b(Int|Bool)\b/g, c('ty', '$1'))
 const gd = s => paint(s, 'python').replace(/@onready/, c('kw', '@onready')).replace(/\bvar\b/, c('kw', 'var')).replace(/\$\w+/, m => c('ty', m))
 export const colours = (s, language) => language === 'axaml' ? /^\s*</.test(s) ? xml(s) : paint(s, 'cs') : language === 'swift' ? swift(s) : language === 'gd' ? gd(s) : paint(s, language)
@@ -26,7 +26,7 @@ export const PROGRAMS = [
   },
   {
     name: 'Swift', paint: 'swift', host: 'swiftui', file: 'Home.swift', beside: ['room', 'light', 'colour'],
-    lines: row('import LilyFrameEmbed', { 0: 'LilyFramePage(file: lamp) { page in', 2: '    try page.set("room", home.room)', 3: '    try page.set("light", home.light)', 4: '    try page.set("colour", home.colour)', 5: '} bind: { page in', 6: '    try page.define("set") { (n: Int) in await home.set(n) }', 7: '}', 8: 'let left: Int = try await page.call("dim", 10)' }),
+    lines: row('import LilyFrameEmbed', { 0: 'LilyFramePage(file: lamp) { page in', 2: '    try page.set("room", home.room)', 3: '    try page.set("light", home.light)', 4: '    try page.set("colour", home.colour)', 5: '} bind: { page in home.page = page', 6: '    try page.define("set") { (n: Int) in await home.set(n) }', 7: '}', 8: 'let left: Int = try await home.page.call("dim", 10)' }),
   },
   {
     name: 'Java', paint: 'java', host: 'swing', file: 'Lights.java',
@@ -61,7 +61,7 @@ export const PROGRAMS = [
     lines: row('using LilyFrame; using LilyFrame.Embed;', { 0: 'Page lamp = GetComponent<LilyFramePage>().Page;', 2: 'lamp.Set("room", "Salon");', 3: 'lamp.Set("light", 73);', 4: 'lamp.Set("colour", "#F78BB6");', 6: 'lamp.Define("set", (int level) => home.Set(level));', 8: 'int left = lamp.Call<int>("dim", 10);' }),
   },
   {
-    name: 'Unreal Engine', paint: 'c', host: 'unreal', file: 'Lights.cpp', engine: true, ready: false,
+    name: 'Unreal Engine', paint: 'c', host: 'unreal', file: 'Lights.cpp', engine: true, ready: true,
     lines: row('#include "SLilyFrameView.h"', { 0: 'auto Lamp = FLilyFramePage::Open(TEXT("UI/page.fletx"));', 2: 'Lamp->SetText(TEXT("room"), TEXT("Salon"));', 3: 'Lamp->SetInt(TEXT("light"), 73);', 4: 'Lamp->SetText(TEXT("colour"), TEXT("#F78BB6"));', 6: 'Lamp->Define(TEXT("set"), SetLight);', 8: 'Lamp->Call(TEXT("dim"), LilyFrame::List(10), OnLeft);' }),
   },
 ].filter(program => program.ready !== false)
