@@ -15,7 +15,7 @@
 //! block-end border and padding of a split box (step 2c) after `fragmentation_utils.cc`'s `FinishFragmentation`.
 //!
 //! Not yet: lines of a run with an atomic inline inside an inline box (an inline-block, an image: painted from its own
-//! box, which would move line by line; one right in the run moves with its line) or a float, a box with an outline or a transformation other than a translation (it stays whole), `orphans` and `widows` other than 2 (`column-span: all` splits the columns into rows, `share_columns`, from a
+//! box, which would move line by line; one right in the run moves with its line) or a float, a box with a transformation other than a translation (it stays whole), `orphans` and `widows` other than 2 (`column-span: all` splits the columns into rows, `share_columns`, from a
 //! container's own children or deeper in the blocks they split), floats with content beside them (they stay where the single
 //! column puts them; one alone in its band moves as a block), absolute boxes in rows of columns between spanners or with `column-height` (they move with the box that laid them out;
 //! in one row, `Pass::share_absolutes` breaks them on their own), in a vertical writing mode the painter's part of a
@@ -3349,7 +3349,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// container's writing mode, `Pass::columns_mode`: a vertical one's in its frame as a horizontal one's), with no
     /// formatting context of its own (`overflow: clip` makes none and is split: Blink 158's `LayoutBox::IsMonolithic`,
     /// core/layout/layout_box.cc, keeps whole only `HasUnsplittableScrollingOverflow`, a scroll container), not to be
-    /// kept whole (`break-inside: avoid`, an outline or a transformation other than a translation),
+    /// kept whole (`break-inside: avoid`, a transformation other than a translation),
     /// not measured, replaced, size-contained or a multi-column container.
     /// `flow_root`: a `flow-root` too (a fieldset), which the columns split as a block (Blink 158 fragments any block
     /// flow that is not monolithic), and a single-line column flex container, whose items stack as blocks do (Blink
@@ -3552,7 +3552,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// Whether a multi-column container in columns may go on in them in rows (`Band`): a block in their block direction
     /// (horizontal, left to right, as theirs must be), in their flow, without `column-height` or `column-wrap`, and not
-    /// to be kept whole otherwise (`break-inside: avoid`, size containment, a scroll container, an outline or a
+    /// to be kept whole otherwise (`break-inside: avoid`, size containment, a scroll container, a
     /// transformation: `splits_by_style`).
     fn bands_in_columns(&self, node: u32) -> bool {
         let Some(multicol) = self.multicol_of(node) else {
@@ -3578,7 +3578,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// How the columns may break a box laid out in the single column (CSS Fragmentation 3 §4, as Edge 158 breaks
     /// them): between its children when they are all in-flow block-level boxes, between its lines when its content is
     /// one run of text and inline boxes, anywhere when it is an empty block, not at all otherwise; its border and padding
-    /// are sliced at the breaks (step 2c). Not split for now (Blink splits them): a box with an outline or a
+    /// are sliced at the breaks (step 2c). Not split for now (Blink splits them): a box with a
     /// transformation other than a translation ([`LayoutSource::unbreakable`]: drawn once, not in each fragment), `break-inside: avoid` (Blink breaks inside when nothing better fits),
     /// a scroll container, a flex or grid box (broken in parallel: `Fragmentation::Parallel`), a table (its rows broken
     /// as a grid's, its cells as blocks) or a MathML box, a multi-column container, replaced or measured content,

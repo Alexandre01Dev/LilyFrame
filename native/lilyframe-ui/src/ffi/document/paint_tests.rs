@@ -1192,9 +1192,9 @@ fn abi44_extreme_columns_lay_out_and_paint_within_bounds() {
             child.layout.display = flex::Display::Block;
             child.layout.width = Length::Auto;
             child.layout.position = crate::flex::Position::Static;
-            // Outlined, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c;
+            // Clipped, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c;
             // `abi44_sliced_*` cuts them).
-            child.outline = true;
+            child.layout.overflow = flex::Overflow::Hidden;
             operations.push(insert(Some(0), &child));
         }
         let (status, _) = doc.apply(&operations, b"");
@@ -1347,8 +1347,8 @@ fn abi44_offset_children_draw_fewer_rules_than_children() {
                     child.layout.display = flex::Display::Block;
                     child.layout.width = Length::Auto;
                     child.layout.position = Position::Static;
-                    // Outlined, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c).
-                    child.outline = true;
+                    // Clipped, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c).
+                    child.layout.overflow = flex::Overflow::Hidden;
                     if index % 2 == 0 {
                         if relative {
                             child.layout.position = Position::Relative;
@@ -2486,8 +2486,8 @@ fn abi44_columns_searched_past_2_47_px_end() {
         child.layout.display = flex::Display::Block;
         child.layout.width = Length::Auto;
         child.layout.position = crate::flex::Position::Static;
-        // Outlined, so kept whole.
-        child.outline = true;
+        // Clipped, so kept whole.
+        child.layout.overflow = flex::Overflow::Hidden;
         operations.push(insert(Some(0), &child));
     }
     let started = std::time::Instant::now();

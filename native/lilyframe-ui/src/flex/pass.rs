@@ -122,7 +122,7 @@ pub(crate) trait LayoutSource {
         None
     }
     /// Whether a box paints something the columns would have to paint in each of its fragments, which the display
-    /// list cannot yet (an outline, a transformation other than a translation): they keep it whole (document ABI 44, steps 2a and 2c;
+    /// list cannot yet (a transformation other than a translation): they keep it whole (document ABI 44, steps 2a and 2c;
     /// `FlexTree::set_unbreakable`). A background and a border are drawn in each fragment (`Workspace::box_fragments`).
     fn unbreakable(&self, _node: u32) -> bool {
         false

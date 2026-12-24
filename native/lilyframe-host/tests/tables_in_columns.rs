@@ -86,3 +86,17 @@ fn boxes_in_vertical_columns_have_their_edges_along_them() {
         ],
     );
 }
+
+/// An outline does not keep a box whole.
+#[test]
+fn an_outlined_box_is_broken_as_another() {
+    check(
+        "outlined",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px;margin:0 0 20px} p{margin:0;width:20px} .h{height:10px} .o{outline:3px solid} .r{break-inside:avoid}",
+        &[
+            (r#"<section><p id=a class=o style="height:150px"></p><p id=b class=h></p></section>"#, &[[0.0, 0.0, 130.0, 100.0], [110.0, 50.0, 20.0, 10.0]]),
+            (r#"<section><p id=a class=h></p><div id=b class=o><p id=c style="height:120px"></p><p id=d style="height:30px"></p></div><p id=e class=h></p></section>"#, &[[0.0, 0.0, 20.0, 10.0], [0.0, 0.0, 210.0, 100.0], [0.0, 0.0, 130.0, 100.0], [110.0, 30.0, 20.0, 30.0], [110.0, 60.0, 20.0, 10.0]]),
+            (r#"<section><div id=a class=o style="padding:5px;outline-offset:4px"><p id=b class=r style="height:70px"></p><p id=c class=r style="height:70px"></p></div><p id=d class=h></p></section>"#, &[[0.0, 0.0, 210.0, 100.0], [5.0, 5.0, 20.0, 70.0], [115.0, 0.0, 20.0, 70.0], [110.0, 75.0, 20.0, 10.0]]),
+        ],
+    );
+}
