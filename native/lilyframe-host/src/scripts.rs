@@ -1355,6 +1355,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let exists = found.is_some_and(|p| p.is_file());
             Some(if exists { "1".into() } else { "0".into() })
         }
+        // A canvas taken out of the page: its element's id. Its pixels and its texture go.
+        "canvas.gone" => {
+            view.forget_canvas(arg.parse().ok()?);
+            Some("1".into())
+        }
         "canvas" => {
             if !page {
                 return None;

@@ -6285,6 +6285,13 @@ impl View {
         self.wake = Some(Instant::now());
     }
 
+    /// The canvas element `id` left the page: its pixels go, and its texture at the next frame.
+    pub fn forget_canvas(&mut self, id: i32) {
+        if self.canvases.remove(&id).is_some() {
+            self.canvas_at.retain(|_, &mut existing| existing != id);
+        }
+    }
+
     /// Marks wheel/trackpad scroll activity handled by the page's scripts so `:hover` waits for scrolling to settle
     /// (`HOVER_AFTER_SCROLL`, as Chromium suppresses hover recalculations while scrolling).
     pub fn note_scroll_activity(&mut self) {

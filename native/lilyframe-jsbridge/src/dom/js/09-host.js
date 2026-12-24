@@ -3,7 +3,7 @@
   // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
   /* global hostProperty:writable, layoutCacheOn:writable, forceLayout:writable, hostSelection:writable */
   /* global hostImageReady:writable, hostAnimation:writable, allowConstruct:writable, frameName:writable */
-  /* global currentScript:writable, connectedSteps:writable, childrenChanged:writable, attributeSteps:writable */
+  /* global currentScript:writable, connectedSteps:writable, disconnectedSteps:writable, childrenChanged:writable, attributeSteps:writable */
   /* global documentWrite:writable, pointerCaptureChanged:writable, pointerCapture:writable, execClipboard:writable */
   /* global historyIndex:writable, viewport:writable, colorScheme:writable, reportedTitle:writable */
   /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, pageLanguages:writable, readyState:writable, clock:writable, clockLive:writable */
@@ -132,13 +132,37 @@
   // copied, then read back, some 6 MB a frame. A host that answers neither is not asked again.
   let canvasesShown = !realmParent;
   let canvasBytes = true;
+  // The canvases whose pixels the host has (id -> host id), and those of them taken out of the page during the call. One
+  // still out at its end is told gone ('canvas.gone': its host id): the host kept its pixels and its texture for as
+  // long as the page, a chart drawn again on a new canvas each time adding its own. One put in shows what was drawn on
+  // it before, its pixels given then: drawn while out of the page, it stayed empty.
+  const shownCanvases = new Map();
+  const canvasesOut = new Set();
   function flushCanvases() {
     takeCanvases(canvasesShown ? showCanvas : null);
+    if (canvasesOut.size === 0) return;
+    for (const id of canvasesOut) {
+      if (inDocument(id) === mainDocument) continue;
+      const h = N.hostId(id);
+      hostCall('canvas.gone', `${numberIsNaN(h) ? shownCanvases.get(id) : h}`);
+      shownCanvases.delete(id);
+    }
+    canvasesOut.clear();
+  }
+  {
+    const previousConnected = connectedSteps;
+    connectedSteps = (id) => {
+      previousConnected(id);
+      if (canvasesShown && !shownCanvases.has(id) && isHtml(id, 'canvas')) canvasPutIn(wrap(id));
+    };
+    const previousDisconnected = disconnectedSteps;
+    disconnectedSteps = (id) => { previousDisconnected(id); if (shownCanvases.size !== 0 && shownCanvases.has(id)) canvasesOut.add(id); };
   }
   function showCanvas(element, px, w, height) {
     const id = idOf(element);
     const h = id ? N.hostId(id) : Number.NaN;
     if (!canvasesShown || numberIsNaN(h) || !px || !w || !height || inDocument(id) !== mainDocument) return;
+    shownCanvases.set(id, h);
     if (canvasBytes) {
       if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}\n`, px) === '1') return;
       canvasBytes = false;

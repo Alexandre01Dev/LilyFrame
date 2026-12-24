@@ -108,6 +108,8 @@ struct HostState {
     /// 'canvas' (in base64), which a host that refuses the first is given (`refuse_canvas_bytes`, as an older one).
     canvases: Vec<ShownCanvas>,
     refuse_canvas_bytes: bool,
+    /// The canvases it was told left the page ('canvas.gone').
+    canvases_gone: Vec<String>,
     /// An envelope (and its script's source) the host tries to give the world inside each of its calls, as a host
     /// answering script.load with a marker does; and what each try gave: (the realm that asked, lfjs_load_bytecode's
     /// status, lfjs_give_cached_script's).
@@ -432,6 +434,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             }
             state.console.push(arg.to_string());
             None
+        }
+        "canvas.gone" => {
+            state.canvases_gone.push(arg.to_string());
+            Some("1".to_string())
         }
         "canvas" => {
             state.canvases.push(shown_canvas("canvas", arg.as_bytes()));
