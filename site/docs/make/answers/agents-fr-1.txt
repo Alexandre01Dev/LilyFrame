@@ -1,9 +1,9 @@
-$ froglight --site soup --size 720x420 --test soup.test.flet
-# 2026-12-24 03:11, exit 0, 2.3 s
+$ froglight --site pizza --size 720x420 --test pizza.test.flet
+# 2026-12-24 11:47, exit 0, 2.1 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/soup: compiled in the process in 55.8 ms (38 nodes), beside the engine's start
-froglight test: soup.test.flet (2 tests)
+…/pizza: compiled in the process in 66.0 ms (46 nodes), beside the engine's start
+froglight test: pizza.test.flet (2 tests)
 scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
 [MetalWindow] backend Metal actif : Metal 3 - Apple M2
 [ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
@@ -12,10 +12,9 @@ scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources
 [MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1440x840
 [WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
 [RT] engine_create_render_target(1440x840) fbo=268435459 tex=1610612741 depth=1610612742
-froglight: …/soup: 38 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 832 ms
+froglight: …/pizza: 46 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 846 ms
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  trois bols pris, il en reste trente (452 ms)
+  ok  une cinquième réponse, et on est cinq (134 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-script: Uncaught null
-  ok  personne ne prend un bol qui manque (578 ms)
-froglight test: 2 passed, 0 failed, 2 in all, 1030 ms
+  ok  personne ne répond deux fois (371 ms)
+froglight test: 2 passed, 0 failed, 2 in all, 521 ms

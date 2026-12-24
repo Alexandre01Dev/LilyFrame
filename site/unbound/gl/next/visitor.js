@@ -6,7 +6,7 @@ const held = mods => ({ shiftKey: !!(mods & 1), ctrlKey: !!(mods & 2), altKey: !
 
 export class Visitor {
   constructor(instance, world) {
-    Object.assign(this, { instance, world, target: 0, press: null, count: 0, buttons: 0, focus: 0, refused: false, composing: false });
+    Object.assign(this, { instance, world, target: 0, press: null, menu: null, count: 0, buttons: 0, focus: 0, refused: false, composing: false, scrolled: new Map() });
   }
 
   /** Tells the program, then gives the engine what it changed; true when it took the engine's part. */
@@ -19,7 +19,10 @@ export class Visitor {
     const records = this.world.flush?.();
     if (records?.length) this.instance.apply(records);
   }
-  at(x, y) { return this.target = this.instance.question(`at ${x} ${y}`) || 0; }
+  at(x, y) {
+    this.flush();                                // (what a timer changed since the last picture)
+    return this.target = this.instance.question(`at ${x} ${y}`) || 0;
+  }
 
   // ---- The pointer ----
   move(x, y, mods) {
@@ -33,7 +36,7 @@ export class Visitor {
     this.buttons |= [1, 2, 4][button];
     const e = { target, x, y, button: BUTTONS[button], buttons: this.buttons, detail: this.count, pointerType: 'mouse' };
     if (this.tell('pointerdown', e, mods)) api.taken(1, x, y); else api.pointer(1, x, y, button, 0, mods);
-    if (button === 1) this.tell('contextmenu', e, mods);
+    if (button === 1) this.menu = [e, mods];
   }
   up(x, y, button, mods) {
     const { api } = this.instance, target = this.at(x, y);
@@ -72,17 +75,24 @@ export class Visitor {
   }
 
   // ---- What the engine did ----
-  /** The events of `state`, then what came under the pointer without a move, then the keys gone from one element to another. */
-  hear(events, { target, focus, ring }, [x, y]) {
-    for (const { kind, ...e } of events) this.tell(kind, e);
-    if (x >= 0 && target !== this.target) {
+  /** The events of `state`; once a picture was made (`drawn`), what came under the pointer without a move, then the boxes that scrolled since
+   *  the last one; then the keys gone from one element to another, and the menu a press asked for: it comes after the keys. */
+  hear(events, { target, focus, ring }, [x, y], drawn) {
+    for (const { kind, ...e } of events) if (kind === 'scroll') this.scrolled.set(e.target, e); else this.tell(kind, e);
+    if (drawn && x >= 0 && target !== this.target) {
       this.target = target;
       this.tell('pointermove', { target, x, y, button: 0, buttons: this.buttons, detail: 0, pointerType: 'mouse', still: true });
     }
-    const before = this.focus;
-    if (focus === before) return;
+    if (drawn) {
+      const scrolled = [...this.scrolled.values()];
+      this.scrolled.clear();
+      for (const e of scrolled) this.tell('scroll', e);
+    }
+    const before = this.focus, { menu } = this;
     this.focus = focus;
-    if (before) this.tell('blur', { target: before, relatedTarget: focus });
-    if (focus) this.tell('focus', { target: focus, relatedTarget: before, ring });
+    if (before && before !== focus) this.tell('blur', { target: before, relatedTarget: focus });
+    if (focus && before !== focus) this.tell('focus', { target: focus, relatedTarget: before, ring });
+    this.menu = null;
+    if (menu) this.tell('contextmenu', ...menu);
   }
 }

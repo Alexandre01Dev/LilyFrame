@@ -10,7 +10,7 @@ test("getByRole, every role") {
     expect(page.getByRole("meter")).toHaveCount(1);
     expect(page.getByRole("link")).toHaveCount(2);
     expect(page.getByRole("heading")).toHaveCount(1);
-    expect(page.getByRole("img")).toHaveCount(1);
+    expect(page.getByRole("img")).toHaveCount(2);
     expect(page.getByRole("list")).toHaveCount(1);
     expect(page.getByRole("listitem")).toHaveCount(3);
     expect(page.getByRole("navigation")).toHaveCount(1);
@@ -26,12 +26,12 @@ test("getByRole, every role") {
 test("getByText, the innermost, case ignored") { expect(page.getByText("nothing YET")).toHaveText("Nothing yet"); }
 test("getByText exact") { expect(page.getByText("Nothing", { exact: true })).toHaveCount(0); expect(page.getByText("Nothing yet", { exact: true })).toHaveCount(1); }
 test("getByLabel, label for") { expect(page.getByLabel("Your name")).toHaveCount(1); }
-test("getByLabel, aria-label") { expect(page.getByLabel("Sail")).toHaveValue("tan"); }
+test("getByLabel, aria-label") { expect(page.getByLabel("Drink")).toHaveValue("water"); }
 test("getByPlaceholder") { expect(page.getByPlaceholder("Lily")).toHaveCount(1); }
 test("getByTestId reads the id") { expect(page.getByTestId("says")).toHaveText("Nothing yet"); }
 test("locator by id, tag, tag and id") { expect(page.locator("#says")).toBeVisible(); expect(page.locator("li")).toHaveCount(3); expect(page.locator("p#says")).toHaveCount(1); }
-test("locator by attribute") { expect(page.locator("[href=/tides]")).toHaveText("Tides"); expect(page.locator("[aria-label=Sail]")).toHaveCount(1); expect(page.locator("[placeholder=Lily]")).toHaveCount(1); expect(page.locator("[role=link]")).toHaveCount(2); expect(page.locator("[name=who]")).toHaveCount(1); }
-test("locator down the tree, text=") { expect(page.locator("ul li button")).toHaveCount(3); expect(page.locator("text=Reed Island")).toBeVisible(); }
+test("locator by attribute") { expect(page.locator("[href=/games]")).toHaveText("Games"); expect(page.locator("[aria-label=Drink]")).toHaveCount(1); expect(page.locator("[placeholder=Lily]")).toHaveCount(1); expect(page.locator("[role=link]")).toHaveCount(2); expect(page.locator("[name=who]")).toHaveCount(1); }
+test("locator down the tree, text=") { expect(page.locator("ul li button")).toHaveCount(3); expect(page.locator("text=See you there")).toBeVisible(); }
 test("locator with hasText, filter") { expect(page.locator("li", { hasText: "Inès" })).toHaveCount(1); expect(page.getByRole("listitem").filter({ hasText: "Basile" })).toHaveCount(1); }
 test("first, last, nth") { expect(page.getByRole("listitem").first()).toContainText("Nour"); expect(page.getByRole("listitem").last()).toContainText("Inès"); expect(page.getByRole("listitem").nth(1)).toContainText("Basile"); }
 test("one inside the other") { page.getByRole("listitem").filter({ hasText: "Basile" }).getByRole("button").click(); expect(page.locator("#says")).toHaveText("Called Basile"); }

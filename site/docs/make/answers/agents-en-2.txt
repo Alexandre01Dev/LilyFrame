@@ -1,8 +1,8 @@
-$ froglight --site soup --size 720x420 --capture wide.bmp
-# 2026-12-24 03:11, exit 0, 1.0 s
+$ froglight --site pizza --size 720x420 --capture wide.bmp
+# 2026-12-24 11:47, exit 0, 0.9 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/soup: compiled in the process in 216.1 ms (38 nodes), beside the engine's start
+…/pizza: compiled in the process in 130.9 ms (46 nodes), beside the engine's start
 scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
 [MetalWindow] backend Metal actif : Metal 3 - Apple M2
 [ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
@@ -11,7 +11,7 @@ scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources
 [MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1440x840
 [WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
 [RT] engine_create_render_target(1440x840) fbo=268435459 tex=1610612741 depth=1610612742
-froglight: …/soup: 38 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 800 ms
+froglight: …/pizza: 46 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 328 ms
 scripts: started (0 of 0 scripts' bytecode given)
 captured scrolled 0.0 px
 [CAPTURE] 1440x840 -> wide.bmp

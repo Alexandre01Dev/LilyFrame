@@ -1,0 +1,121 @@
+// The two lights of LilyFrame's documentation: the pond by day, and the pond at night, which is the one of the whole site.
+// Here are the colours and the faces, by their roles, and nothing else: the rules that read them are in web/site.css, since
+// the scripts of the pages draw the same blocks with the same classes. --lf-ink there is "ink" here.
+//
+// What stands above the water line is what one does (lit), what comes back lies under it (deep). Pink is a hand: the $ of a
+// command, the link one touches. The yellow of a lamp asks to keep something in mind. Every text meets WCAG AA on what is
+// behind it, in both lights.
+
+tokens {
+    textFont: Fira, system-ui, "Segoe UI", sans-serif
+    monoFont: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace
+    saidFont: News, Georgia, serif
+
+    ground: #F3F8F6
+    deep: #E6F0EE
+    lit: #D3E5E2
+    lead: #33504E
+    ink: #0B2329
+    words: #26413F
+    soft: #486664
+    faint: #4D6A67
+    thin: #0F3B4024
+    veil: #1E5A5E17
+    veilMore: #1E5A5E2B
+    bar: #F3F8F6E0
+    under: #0F3B401F
+    panel: #E6F0EE
+    choices: #FFFFFF
+    shade: #0B232933
+
+    pink: #B3246A
+    lamp: #8A5600
+    lampLight: #E09A00
+    good: #1A6F42
+    water: #1E7F7C
+    line: #2C8F8B80
+    glow: #2C8F8B1C
+    glowEnd: #2C8F8B00
+    link: #3F9693
+    leaf: #3C9B57
+    flower: #E8649D
+    pad: #7DA3A0
+    focus: #0B6E75
+
+    code: #1F3B3D
+    number: #52706C
+    codeWord: #6A3DBB
+    codeType: #17609F
+    codeCall: #7F5200
+    codeText: #1B6E40
+    codeNumber: #A6430C
+    codeNote: #4A6764
+    codeSign: #3C5B59
+    codePoint: #486764
+    codeMember: #9C2C68
+    codeTag: #B3246A
+
+    marked: #F2B5332B
+    comes: #35A56422
+    goes: #D98C1F26
+    gone: #6B5315
+
+    frame: #FFFFFF
+    frameBar: #C6DBD8
+    frameInk: #17363A
+}
+
+tokens @dark {
+    ground: #07161B
+    deep: #0A2129
+    lit: #12343D
+    lead: #C9DEDB
+    ink: #EFF7F2
+    words: #D6E4E1
+    soft: #A9C6C3
+    faint: #84A6A3
+    thin: #CFE9E422
+    veil: #CFE9E41C
+    veilMore: #CFE9E433
+    bar: #07161BD9
+    under: #FFFFFF14
+    panel: #0C2830
+    choices: #0F2A31
+    shade: #00000099
+
+    pink: #F78BB6
+    lamp: #FFC24D
+    lampLight: #FFC24D
+    good: #7FD6A0
+    water: #7BD5D2
+    line: #7BD5D25E
+    glow: #7BD5D21C
+    glowEnd: #7BD5D200
+    link: #5FA9A6
+    leaf: #4FB36B
+    flower: #F78BB6
+    pad: #5F8C8A
+    focus: #FFCF5C
+
+    code: #C9DAD7
+    number: #6F9592
+    codeWord: #C4A9F5
+    codeType: #7FC4EA
+    codeCall: #F2CB86
+    codeText: #95DDB0
+    codeNumber: #F5B07F
+    codeNote: #84A6A3
+    codeSign: #C3D6D3
+    codePoint: #87A6A4
+    codeMember: #F0A9CC
+    codeTag: #F78BB6
+
+    marked: #FFC24D1F
+    comes: #5CC58221
+    goes: #FFC24D17
+    gone: #D9C79B
+
+    frame: #0F2A31
+    frameBar: #1D4550
+    frameInk: #D6E4E1
+}

@@ -14,16 +14,16 @@ const here = new URL('.', import.meta.url), { min, max, abs, hypot, round } = Ma
 const STILL = 102
 /** The four sets of colours offered; each is a few properties of the page. (Behind white letters the glass is darker, behind dark ones paler.) */
 const LOOKS = {
-  pond: { '--deep': '#22154B', '--life': '#FF5C50', '--glow': '#FFC24D', '--sea': '#2F6BEA', '--text': '#FFFFFF', '--light': '.6' },
-  lotus: { '--deep': '#5A1140', '--life': '#E2558E', '--glow': '#FFE3A6', '--sea': '#B0337A', '--text': '#FFFFFF', '--light': '.6' },
-  sea: { '--deep': '#0B4A55', '--life': '#16C1C6', '--glow': '#FFE066', '--sea': '#0E8FA0', '--text': '#FFFFFF', '--light': '.6' },
-  paper: { '--deep': '#FCEBCB', '--life': '#FF8A6B', '--glow': '#F0483E', '--sea': '#7CC4F2', '--text': '#2B2838', '--light': '3.5' },
+  pond: { '--deep': '#22154B', '--life': '#FF5C50', '--glow': '#FFC24D', '--pond': '#2F6BEA', '--text': '#FFFFFF', '--light': '.6' },
+  lotus: { '--deep': '#5A1140', '--life': '#E2558E', '--glow': '#FFE3A6', '--pond': '#B0337A', '--text': '#FFFFFF', '--light': '.6' },
+  sky: { '--deep': '#0B4A55', '--life': '#16C1C6', '--glow': '#FFE066', '--pond': '#0E8FA0', '--text': '#FFFFFF', '--light': '.6' },
+  paper: { '--deep': '#FCEBCB', '--life': '#FF8A6B', '--glow': '#F0483E', '--pond': '#7CC4F2', '--text': '#2B2838', '--light': '3.5' },
 }
 /** The pieces: what to look for in the page, which rule of hud.css says most about it, and which one puts it in space. */
-const LEFT = '.task, .health {\n', RIGHT = '.map, .news {\n', PIECES = { health: ['.health', '.health .level, .health img {\n', LEFT], task: ['.task', '.task .sea {\n', '.glass {\n'], map: ['.map', '.map .ground {\n', RIGHT], bag: ['.bag', '.bag .on {\n', '.near {\n'], news: ['.news', '.glass {\n', RIGHT], aim: ['.aim', '.aim .part {\n', '.far {\n'] }
+const LEFT = '.task, .health {\n', RIGHT = '.map, .news {\n', PIECES = { health: ['.health', '.health .level, .health img {\n', LEFT], task: ['.task', '.task .water {\n', '.glass {\n'], map: ['.map', '.map .ground {\n', RIGHT], bag: ['.bag', '.bag .on {\n', '.near {\n'], news: ['.news', '.glass {\n', RIGHT], aim: ['.aim', '.aim .part {\n', '.far {\n'] }
 
 export function game(root, { lang = 'en' } = {}) {
-  const t = strings[lang] ?? strings.en, calm = matchMedia('(prefers-reduced-motion: reduce)').matches, P = t.panel, narrow = matchMedia('(max-width:860px)').matches, first = { look: 'paper', size: narrow ? 1 : 0.8, clear: 12, bend: narrow ? 10 : 12, swing: 0.65 } // (as hud.css sets them)
+  const t = strings[lang] ?? strings.en, calm = matchMedia('(prefers-reduced-motion: reduce)').matches, P = t.panel, narrow = matchMedia('(max-width:934px)').matches, first = { look: 'paper', size: narrow ? 1 : 0.8, clear: 12, bend: narrow ? 10 : 12, swing: 0.65 } // (as hud.css sets them; its page is narrower than this one by two margins, so its 860 pixels are 934 here)
   root.classList.add('game-section')
   root.innerHTML = `<header class="words"><h2>${t.title}</h2><p class="lead">${t.lead}</p></header>
 <div class="stage"><div class="deck"><canvas class="picture" tabindex="0" role="application" aria-label="${t.frame}"></canvas></div><canvas class="sheet" hidden></canvas><iframe title="HUD" tabindex="-1" aria-hidden="true" loading="lazy" src="${here}hud/hud.html"></iframe><div class="spots"></div><iframe class="signs" title="" tabindex="-1" aria-hidden="true" loading="lazy" src="${here}hud/signs.html"></iframe>
@@ -137,7 +137,7 @@ export function game(root, { lang = 'en' } = {}) {
   const open = async () => {
     if (opened) return; opened = true; world = await slowly(build({ things }))
     try { picture = new Picture(canvas, world) } catch (e) { console.warn('game:', e.message); stage.classList.add('still'); say() }
-    while (!frame.contentWindow?.program) await new Promise((r) => { frame.addEventListener('load', r, { once: true }); setTimeout(r, 400) })
+    while (!frame.contentWindow?.program || frame.contentDocument.readyState === 'loading') await new Promise((r) => { frame.addEventListener('load', r, { once: true }); setTimeout(r, 400) }) // (the whole HUD, not only its first script)
     page = frame.contentWindow.program; visor = new Visor(stage, $('.deck'), frame, $('.sheet')); visor.open(); new MutationObserver(() => { if (!id) { still = performance.now() + 600; follow() } }).observe(frame.contentDocument.querySelector('.news'), { childList: true, subtree: true, attributeFilter: ['class'] }); page.set('until', t.game.until); page.set('task', t.game.task); page.define('answer', (what, n) => play.answer(what, n)); page.define('again', () => { if (mode === 'yours') play.begin(); else take() })
     if (picture) slowly(world.lighten()).then(() => { picture.relight(); paint() })
     signs = new Signs($('.signs'), t.game.aim.lamp, calm); picture?.extras.push(signs); play = new Play(world, page, t.game); play.calm = calm; play.step(1 / 60); if (calm || !picture) for (let i = 0; i < STILL; i++) play.step(1 / 30); fit(); paint(); wake()
@@ -145,8 +145,9 @@ export function game(root, { lang = 'en' } = {}) {
     sheet = await (await fetch(`${here}hud/hud.css`)).text(); root.dispatchEvent(new CustomEvent('ready')); offer()
   }
   new ResizeObserver(fit).observe(stage); document.addEventListener('visibilitychange', () => { if (document.hidden) sleep(); else wake(); offer() })
-  new IntersectionObserver(([e]) => { seen = e.isIntersecting; if (seen) wake(); else { if (mode === 'yours') into('away'); sleep() } }).observe(stage)
-  new IntersectionObserver(([e]) => { near = e.intersectionRatio >= 0.6; offer() }, { threshold: [0, 0.6] }).observe(stage); new IntersectionObserver(([e]) => e.isIntersecting && open(), { rootMargin: '900px' }).observe(stage)
+  // (A busy browser may tell "out" and "in" in one call: the last one counts.)
+  new IntersectionObserver((all) => { seen = all.at(-1).isIntersecting; if (seen) wake(); else { if (mode === 'yours') into('away'); sleep() } }).observe(stage)
+  new IntersectionObserver((all) => { near = all.at(-1).intersectionRatio >= 0.6; offer() }, { threshold: [0, 0.6] }).observe(stage); new IntersectionObserver((all) => all.some((e) => e.isIntersecting) && open(), { rootMargin: '900px' }).observe(stage)
   let walk = ''; const say = () => { $('.hands').innerHTML = lifted ? '' : opened && world && !picture ? t.still : walk + t.hands }, names = (...all) => { walk = all.map((k) => `<kbd>${k}</kbd>`).join('') + ' '; say() }; names(...(lang === 'fr' ? 'ZQSD' : 'WASD')); navigator.keyboard?.getLayoutMap?.().then((m) => names(...['KeyW', 'KeyA', 'KeyS', 'KeyD'].map((k) => m.get(k).toUpperCase())), () => {})
   return { pause() { stopped = true; sleep() }, resume() { stopped = false; wake() }, get test() { return { play, picture, page, world, visor, signs, shoot, into, take, get mode() { return mode } } } }
 }

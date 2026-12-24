@@ -1,0 +1,21 @@
+{
+    "name": "LilyFrame",
+    "version": "0.1.0",
+    "address": "https://lilyframe.dev",
+    "languages": ["en", "fr"],
+    "icon": "shell/icon.svg",
+    "preview": "",
+    "theme": "dark",
+    "course": { "part": "learn", "page": "" },
+    "links": {
+        "home": "../home/?lang={language}",
+        "studio": "../home/?lang={language}#studio",
+        "unbound": "../computer/?lang={language}",
+        "enterprise": "",
+        "froglet": "/{language}/index.html",
+        "froglet-ai": "/{language}/ai.html"
+    },
+    "compiler": ["froglet-page.js", "froglet-compiler.js", "compiler.js", "froglet-run.js"],
+    "release": { "address": "", "date": "", "commands": [] },
+    "phrases": "list"
+}

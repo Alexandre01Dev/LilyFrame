@@ -34,11 +34,18 @@ fn draw(view: &mut View) {
 }
 
 fn opened(name: &str) -> (Site, lilyframe_host::Opened) {
+    opened_as(name, PAGE)
+}
+
+fn opened_as(name: &str, page: &str) -> (Site, lilyframe_host::Opened) {
     let base = std::env::temp_dir().join(format!("lilyframe-host-typed-focus-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    std::fs::write(base.join("index.html"), PAGE).unwrap();
+    std::fs::write(base.join("index.html"), page).unwrap();
     let mut opened = lilyframe_host::open_site(&base.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    // (Before its first frame, as a host gives it: an iframe that starts without shows nothing.)
+    let root = base.to_string_lossy().into_owned();
+    opened.view.frame_site = Some(lilyframe_host::frames::FrameSite { root: root.clone(), directory: root });
     draw(&mut opened.view);
     (Site(base), opened)
 }
@@ -227,5 +234,26 @@ fn a_field_hidden_by_a_turn_is_asked_about_after_its_frame() {
         world.turn = Some(format!(r#"[{{"o":"attr","i":{name},"n":"style","v":""}}]"#));
         scripts.frame(&mut world, view);
         draw(view);
+    }
+}
+
+/// Pages without scripts, one in an iframe of the other: Tab goes into it and out of it, both ways, and so do the letters.
+#[test]
+fn without_scripts_tab_goes_into_an_iframe_and_out_of_it() {
+    let page = r#"<!doctype html><html><body><input id="before" value="before"><iframe style="width:200px;height:60px" srcdoc="<input value=one><input value=two>"></iframe><input id="after" value="after"></body></html>"#;
+    let (_site, mut opened) = opened_as("in-and-out", page);
+    let view = &mut opened.view;
+    for _ in 0..3 {
+        draw(view);
+    }
+    let why: Vec<&str> = (0..view.page.nodes.len()).filter_map(|n| view.iframe_error(n)).collect();
+    assert!((0..view.page.nodes.len()).any(|n| view.iframe_view(n).is_some()), "the iframe's page is up: {why:?}");
+    for (back, all) in [(false, "before a one b two c after d"), (true, "after e two f one g before h")] {
+        view.doc.focus(&view.page, None, false);
+        for typed in all.split(' ').skip(1).step_by(2) {
+            press(view, keys::TAB, if back { keys::MOD_SHIFT } else { 0 });
+            letter(view, typed.chars().next().unwrap());
+        }
+        assert_eq!(values(view), if back { "h e" } else { "a d" }, "the page's own, backwards: {back}");
     }
 }

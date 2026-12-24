@@ -16,12 +16,12 @@ const shots = new WeakMap(), shoot = (n, win) => win.requestAnimationFrame(() =>
 const colours = v => v.match(/rgba?\([^)]+\)|#[0-9a-f]{3,8}/gi) || []
 const clear = c => !c || c === 'transparent' || /,\s*0\)$/.test(c) || /\/\s*0\)$/.test(c)
 
-/** A pale page under a dark bar: the light of a page that cannot be read, or is not there yet. */
-export function neutral(c) { c.width = 512; c.height = 384; const x = c.getContext('2d', { willReadFrequently: true }); x.fillStyle = '#D5DEDC'; x.fillRect(0, 0, 512, 384); x.fillStyle = '#20262B'; x.fillRect(0, 0, 512, 34); return c }
+/** A pale page under a dark bar: the light of a page that cannot be read. */
+function neutral(c) { const x = c.getContext('2d'); x.fillStyle = '#D5DEDC'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#20262B'; x.fillRect(0, 0, c.width, 34) }
 
 /** Draws `el`, laid out in W x H, into the canvas `c`. Each `next()` works until `slice.until`; at the end, says whether the page could be read. */
 export function* imprint(el, c, W, H, slice) {
-  const x = c.getContext('2d'), inner = el.localName === 'iframe' ? doc(el) : null; x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1
+  const x = c.getContext('2d'), inner = el.localName === 'iframe' ? doc(el) : null; c.width = 512 // (begins anew: a look that was given up may have left a clip)
   if (el.localName === 'iframe' && !inner?.documentElement) { neutral(c); return false }
   x.fillStyle = '#0B1013'; x.fillRect(0, 0, c.width, c.height); x.save()
   if (el.localName !== 'iframe') { const r = el.getBoundingClientRect(); x.setTransform(c.width / r.width, 0, 0, c.height / r.height, -r.left * c.width / r.width, -r.top * c.height / r.height); yield* walk(el, window, 1) } // (only right while the element lies flat)
@@ -55,7 +55,7 @@ export function* imprint(el, c, W, H, slice) {
     }
     if (n.localName === 'svg') { if (shown) yield* drawing(n, win, alpha); return }
     if (n.localName === 'iframe') {
-      const d = doc(n); if (!d || !d.documentElement || !shown || !n.offsetWidth || !big) return
+      const d = doc(n); if (!shown || !n.offsetWidth || !big) return; if (!d || !d.documentElement) { x.fillStyle = '#E6ECEB'; return x.fillRect(r.left, r.top, r.width, r.height) } // (a page of another site: nobody can read it, it gives the light of a pale one)
       const kx = r.width / n.offsetWidth, ky = r.height / n.offsetHeight; x.save(); x.beginPath(); x.rect(r.left, r.top, r.width, r.height); x.clip(); x.transform(kx, 0, 0, ky, r.left, r.top); yield* walk(d.documentElement, d.defaultView, alpha); x.restore(); return
     }
     const cut = big && s.overflow !== 'visible' && n !== win.document.documentElement && n !== win.document.body; if (cut) { x.save(); shape(r, s); x.clip() }

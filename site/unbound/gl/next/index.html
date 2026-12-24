@@ -23,14 +23,14 @@ import { Surface } from './surface.js';
 import { apart } from './apart.js';
 
 const asked = new URLSearchParams(location.search), said = document.getElementById('said'), started = performance.now();
-const engine = new Engine(), surface = new Surface(document.querySelector('canvas')), test = window.test = { engine, surface, events: [] };
+const engine = new Engine(), surface = new Surface(document.querySelector('canvas'), { scale: +asked.get('scale') || 0 }), test = window.test = { engine, surface, events: [] };
 if (asked.has('apart')) apart(surface);
 
 function show(address) {
   const { clientWidth: width, clientHeight: height } = surface.canvas, [base, fragment = ''] = address.split('#');
   test.page?.close();
   const page = test.page = engine.open({
-    address: base, fragment, width, height, scale: +asked.get('scale') || devicePixelRatio, dark: asked.has('dark'), owners: asked.has('apart'),
+    address: base, fragment, width, height, scale: surface.scale || devicePixelRatio, dark: asked.has('dark'), owners: asked.has('apart'),
     program: asked.has('still') ? null : '../page.js',
   });
   surface.add(page);
@@ -46,7 +46,7 @@ function show(address) {
   page.on('ready', () => { test.opened = Math.round(performance.now() - started); });
   for (const name of ['link', 'form', 'copy', 'message', 'secret', 'failed']) page.on(name, e => test.events.push({ name, ...e }));
 }
-surface.onsize = (width, height, scale) => test.page?.resize(width, height, +asked.get('scale') || scale);
+surface.onsize = (...size) => test.page?.resize(...size);
 show(new URL(asked.get('page') || '/en/book/01-hello.html', location.href).href);
 </script>
 </body>

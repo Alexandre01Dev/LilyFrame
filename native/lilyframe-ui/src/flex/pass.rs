@@ -11,8 +11,9 @@
 //! with, so a result cached by an earlier call is exactly what a new computation would return as long as that
 //! subtree did not change. A caller that changes a tree calls [`Workspace::invalidate`] on every node whose subtree
 //! changed (the changed node and each of its ancestors) before the next [`Workspace::layout`]. Records are never
-//! freed one by one: when the pools outgrow what the full layout that opened the era needed by a fixed factor, the
-//! whole workspace is cleared (a new era) and the next layout computes everything again.
+//! freed one by one: when the pools outgrow what the full layout that opened the era needed by a fixed factor, what
+//! nothing reaches any more is taken out of them all at once ([`Workspace::compact`]). When that leaves too much (a tree
+//! that grew), or nobody did it, the whole workspace is cleared (a new era) and the next layout computes everything again.
 
 
 use super::style::{
@@ -26,6 +27,7 @@ use super::{
 };
 
 pub(crate) mod anchor;
+pub(crate) mod compact;
 pub(crate) mod float;
 pub(crate) mod frame;
 mod fragment;
@@ -39,7 +41,7 @@ mod table;
 use float::FloatSpace;
 
 #[cfg(test)]
-pub(crate) use grid::PLACE_AGAINST_ITEMS;
+pub(crate) use grid::{GRID_STEPS, MOST_CELLS};
 
 const EPSILON: f64 = 1e-8;
 const INFINITY: f64 = f64::INFINITY;
@@ -745,10 +747,15 @@ struct Baseline {
     measures: usize,
     /// The era's slack (see `ERA_SLACK_MIN`).
     slack: usize,
+    /// What the era may hold, in bytes and in entries (`Workspace::era_limit`).
+    limit: [usize; 2],
+    /// With how much a compaction is tried: two thirds of that at first.
+    full: [usize; 2],
 }
 
-/// An era ends when a pool outgrows its baseline by this factor plus a slack for small trees (and for pools that were
-/// nearly empty when it began): as many entries as the pool had, at least `ERA_SLACK_MIN`, at most as many as the tree
+/// An era ends, unless what it holds for nothing is taken out before (`Workspace::compact`), when its pools together weigh
+/// more than their baselines by this factor plus a slack for small trees (and for pools that were nearly empty when it
+/// began): as many entries as the pool had, at least `ERA_SLACK_MIN`, at most as many as the tree
 /// has nodes and `ERA_SLACK_MAX`. Each pool reserves room for its era once it begins, slack included, so the slack
 /// follows the tree and the pool: a fixed slack of 1,024 made a document of six boxes hold 3 MB, and one as large as
 /// the tree for every pool made a page of 2,400 nodes reserve 9 times the layout entries it used and 270 KB of flex
@@ -994,6 +1001,8 @@ pub(crate) struct Workspace {
     room_stamp: u32,
     /// The last stamp given to a layout of a container nesting multi-column ones (`Pass::band_stamp`).
     band_stamps: u32,
+    /// What the last compaction moved where (`compact`), and what it worked in.
+    compaction: compact::Compaction,
     /// How many nodes the tree laid out next holds alive (`set_live_nodes`; 0: not said): an era whose opening layout
     /// had many times more boxes ends, its pools trimmed to the tree as it is (`prepare`).
     live_nodes: usize,
@@ -1143,82 +1152,6 @@ impl Workspace {
         std::mem::swap(&mut self.measures, &mut self.spare_measures);
         self.spare_measures.clear();
         true
-    }
-
-    /// Between layouts: the records nothing reaches any more taken out, the others moved down in their order. A
-    /// relayout leaves the records of the layout before it, and an era holds three times what its first layout made
-    /// before it ends (`prepare`): two thirds of a page's records at rest, 128 bytes each. Reached: those of the
-    /// cached layouts (`SourceSlots::heads`, the variants' too), those of the committed boxes (`committed`: the
-    /// children of each, by its layout identity in this era), and the children of all these. Only the records' own
-    /// indices change, here in every list that holds them: a box's layout identity is where its children's list is,
-    /// which stays. The era goes on, its next layouts what they would have been.
-    pub(crate) fn compact_records(&mut self, committed: impl Iterator<Item = (u32, u32)>) {
-        const DEAD: u32 = NONE;
-        const REACHED: u32 = 0;
-        let used = self.records.len();
-        // By record: whether it is reached, then its new index.
-        let mut moved: Vec<u32> = Vec::new();
-        let mut walk: Vec<u32> = Vec::new();
-        if used == 0 || moved.try_reserve_exact(used).is_err() {
-            return;
-        }
-        moved.resize(used, DEAD);
-        let mut reached = 0usize;
-        let mut reach = |record: u32, moved: &mut [u32], walk: &mut Vec<u32>| {
-            if let Some(mark) = moved.get_mut(record as usize).filter(|mark| **mark == DEAD) {
-                *mark = REACHED;
-                reached += 1;
-                walk.push(record);
-            }
-        };
-        let heads = self.sources.iter().map(|slots| slots.heads.layout).chain(self.variants.iter().map(|variant| variant.heads.layout));
-        for head in heads {
-            let mut entry = head;
-            while entry != NONE {
-                let cached = &self.layout_entries[entry as usize];
-                reach(cached.record, &mut moved, &mut walk);
-                entry = cached.next;
-            }
-        }
-        for (children, count) in committed {
-            let start = children as usize;
-            for &child in self.record_children.get(start..start + count as usize).unwrap_or_default() {
-                reach(child, &mut moved, &mut walk);
-            }
-        }
-        while let Some(record) = walk.pop() {
-            let BoxRecord { children, child_count, .. } = self.records[record as usize];
-            let start = children as usize;
-            for &child in self.record_children.get(start..start + child_count as usize).unwrap_or_default() {
-                reach(child, &mut moved, &mut walk);
-            }
-        }
-        // (Worth it for an eighth of them, a chunk at least.)
-        if used - reached < CHUNK.max(used / 8) && !cfg!(test) {
-            return;
-        }
-        // Moved down in place: a record never goes past one not read yet.
-        let mut next = 0u32;
-        for from in 0..used {
-            if moved[from] != DEAD {
-                self.records[next as usize] = self.records[from];
-                moved[from] = next;
-                next += 1;
-            }
-        }
-        self.records.truncate(next as usize);
-        // (A list no one reaches keeps no index at all: `child_record` finds nothing there.)
-        for child in &mut self.record_children {
-            if let Some(&to) = moved.get(*child as usize) {
-                *child = to;
-            }
-        }
-        for entry in 0..self.layout_entries.len() {
-            let entry = &mut self.layout_entries[entry];
-            if let Some(&to) = moved.get(entry.record as usize) {
-                entry.record = to;
-            }
-        }
     }
 
     /// At rest (between layouts): what only a layout under way works in is given back, with the room reserved for the
@@ -1699,25 +1632,10 @@ impl Workspace {
         if self.fragment_runs.len() > multicol::RUN_PASSES_AN_ERA * multicol::run_budget(capacity) {
             self.clear();
         }
-        if let Some(baseline) = self.baseline {
-            let outgrown = |len: usize, base: usize| {
-                len > ERA_FACTOR * base + pool_slack(base, baseline.slack)
-            };
-            if outgrown(self.records.len(), baseline.records)
-                || outgrown(self.record_children.len(), baseline.record_children)
-                || self.variants.len()
-                    > ERA_FACTOR * baseline.variants
-                        + variant_slack(pool_slack(baseline.variants, baseline.slack))
-                || outgrown(self.layout_entries.len(), baseline.layout_entries)
-                || outgrown(self.intrinsic_entries.len(), baseline.intrinsic_entries)
-                || outgrown(self.collapses.len(), baseline.collapses)
-                || outgrown(self.last_baselines.len(), baseline.last_baselines)
-                || outgrown(self.measures.len(), baseline.measures)
-            {
-                self.clear();
-            } else if self.live_nodes > 0 && baseline.records > SPARSE_FACTOR * self.live_nodes + CHUNK {
-                self.clear();
-            }
+        // (What the layouts can still take up is moved together before, `compact`: here it is too much itself.)
+        let sparse = |baseline: Baseline| self.live_nodes > 0 && baseline.records > SPARSE_FACTOR * self.live_nodes + CHUNK;
+        if self.outgrown() || self.baseline.is_some_and(sparse) {
+            self.clear();
         }
         if self.sources.len() < capacity {
             self.sources
@@ -1745,6 +1663,7 @@ impl Workspace {
     /// After the full layout that opens an era, record its size and reserve the whole era's worth of storage, so
     /// that the incremental layouts until the next era allocate nothing.
     fn settle(&mut self) {
+        let limit = self.era_limit(self.sources.len().clamp(ERA_SLACK_MIN, ERA_SLACK_MAX));
         let baseline = Baseline {
             records: self.records.len(),
             record_children: self.record_children.len(),
@@ -1755,6 +1674,8 @@ impl Workspace {
             last_baselines: self.last_baselines.len(),
             measures: self.measures.len(),
             slack: self.sources.len().clamp(ERA_SLACK_MIN, ERA_SLACK_MAX),
+            limit,
+            full: limit.map(|limit| limit / 3 * 2),
         };
         self.baseline = Some(baseline);
         let slack = baseline.slack;
@@ -7148,8 +7069,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // wrap-reverse): that line's endmost item's last baseline (Chromium's; no item is last-baseline aligned).
         let mut container_baseline: Option<(f64, f64)> = None;
         let mut container_last: Option<(f64, f64)> = None;
+        let areas = if row { self.open_row_areas(child_count) } else { None };
         for line in line_base..line_base + line_count {
             let candidate = self.place_line(line, (node, &style), &frame, line_cursor, result_base)?;
+            if let Some(areas) = areas {
+                self.keep_line_area(areas, line, &frame, line_cursor);
+            }
             if let Some(candidate) = candidate {
                 if container_baseline.is_none_or(|best| if row { candidate.top < best.0 } else { cross_reverse }) {
                     container_baseline = Some((candidate.top, candidate.first));
@@ -7208,6 +7133,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 None,
             )?;
         }
+        let rows = areas.and_then(|start| self.push_row_areas(start, child_count));
         let record = self.new_box(
             node,
             Size {
@@ -7219,6 +7145,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             result_base,
             child_count,
         )?;
+        if let Some(rows) = rows {
+            self.ws.grid_rows[rows].children = self.ws.records[record as usize].children;
+        }
         if style.overflow_y() != Overflow::Visible {
             // A scroll container's baseline does not leave its box (Chromium clamps it).
             container_baseline =
@@ -7230,6 +7159,37 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
+    }
+
+    /// Room for the lines the items of a row flex container laid out inside columns are in (`multicol::RowArea`, as a
+    /// grid's rows are kept: `keep_grid_rows`), for the columns to break it by them: where it starts. None outside columns
+    /// or when there is no room for them.
+    fn open_row_areas(&mut self, child_count: usize) -> Option<usize> {
+        if self.columns_depth == 0 || child_count == 0 || self.ws.row_areas.try_reserve(child_count).is_err() {
+            return None;
+        }
+        let start = self.ws.row_areas.len();
+        self.ws.row_areas.resize(start + child_count, multicol::RowArea::NONE);
+        Some(start)
+    }
+
+    /// Keeps where line `line`, `line_offset` down the container's content, starts and ends for each of its items.
+    fn keep_line_area(&mut self, areas: usize, line: usize, frame: &LineFrame, line_offset: f64) {
+        let FlexLine { start, count, cross_size, .. } = self.ws.lines[line];
+        let top = frame.origin_y + if frame.cross_reverse { frame.cross_size - line_offset - cross_size } else { line_offset };
+        for position in start as usize..(start + count) as usize {
+            let item = self.ws.line_items[position] as usize;
+            let index = self.ws.items[item].index as usize;
+            self.ws.row_areas[areas + index] = multicol::RowArea { top, bottom: top + cross_size, grows: true, line: true };
+        }
+    }
+
+    /// The rows kept from `start`, one for each of `child_count` children, as the next box's to be made.
+    fn push_row_areas(&mut self, start: usize, child_count: usize) -> Option<usize> {
+        let (Ok(start), Ok(count)) = (u32::try_from(start), u32::try_from(child_count)) else { return None };
+        self.ws.grid_rows.try_reserve(1).ok()?;
+        self.ws.grid_rows.push(multicol::GridRows { children: NONE, start, count, empty: 0 });
+        Some(self.ws.grid_rows.len() - 1)
     }
 
     /// Stable sort of the flow by `order`, without allocating: most trees use no `order`, and insertion sort is
@@ -8275,7 +8235,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 columns,
                 (&lines, &trims, [style.text_box, ends]),
                 breaks,
-                inner_height,
+                (inner_height, content_top),
                 maximum,
             )?;
             self.move_run_boxes(result_base..result_base + child_count, &lines, &own, content_top);

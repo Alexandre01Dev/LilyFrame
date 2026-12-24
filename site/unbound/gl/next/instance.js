@@ -3,7 +3,7 @@
 //   file(path) → the bytes of a file that was not mounted, or null; decode(bytes, width, height) → a promise of { width, height, data };
 //   glyph(text, size) → { pixels, measures }.
 import { archive } from './load.js';
-import { pack } from './list.js';
+import { pack, join } from './list.js';
 
 const utf8 = new TextEncoder(), decoder = new TextDecoder(), clock = performance;
 
@@ -55,17 +55,25 @@ export class Instance {
   mount(files) {
     if (!this.give(archive(files), (at, length) => this.api.mount(at, length))) throw Error('The page’s files could not be read.');
   }
-  open(place, { width, height, scale, dark }) {
+  open(place, { width, height, scale, dark, clear }) {
     Object.assign(this, { width, height, scale, dark });
-    if (this.give(place.replace(/^\/site\//, ''), (at, length) => this.api.open(at, length, width, height, scale, dark ? 1 : 0))) {
+    if (this.give(place.replace(/^\/site\//, ''), (at, length) => this.api.open(at, length, width, height, scale, (dark ? 1 : 0) | (clear ? 2 : 0)))) {
       throw Error('The page could not be laid out: ' + this.said());
     }
   }
-  /** Lays the page out and paints it: what to draw, in a buffer of its own (list.js). */
+  /** Lays the page out and paints it, for its measures: a letter or a picture is drawn once, and waits here for `list`. */
   frame() {
     const table = this.api.frame(this.width, this.height, this.scale);
     if (!table) throw Error('The page could not be drawn: ' + this.said());
-    return pack(this.api.memory.buffer, table);
+    const list = pack(this.api.memory.buffer, table);
+    this.kept = this.kept ? join(this.kept, list) : list;
+  }
+  /** The same, to be shown: what to draw, in a buffer of its own (list.js). Each must be shown, in its order. */
+  list() {
+    this.frame();
+    const { kept } = this;
+    this.kept = null;
+    return kept;
   }
   /** What is at a point, and what happened since the last time. */
   state(x, y) {

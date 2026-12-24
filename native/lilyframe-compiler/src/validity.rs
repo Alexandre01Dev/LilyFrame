@@ -94,7 +94,7 @@ const OTHER_PROPERTIES: &[&str] = &[
     "grid-column-start", "grid-column-end", "grid-area", "place-items", "place-content", "place-self", "transform",
     "contain", "visibility", "white-space", "word-break", "overflow-wrap", "vertical-align", "font", "font-weight",
     "scrollbar-width", "scrollbar-gutter", "content-visibility", "box-shadow", "font-family",
-    "font-stretch", "text-transform", "line-break", "hyphens", "hyphenate-limit-chars", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse",
+    "font-stretch", "text-transform", "line-break", "hyphens", "hyphenate-limit-chars", "hyphenate-character", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse",
     "zoom", "columns", "column-count", "column-width", "container", "container-name", "container-type",
     "list-style-position", "box-decoration-break", "shape-outside", "-webkit-box-sizing", "animation",
     "animation-name", "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count",
@@ -393,6 +393,9 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     }
     if property == "tab-size" {
         return tokens.len() == 1 && (tokens[0].parse::<f64>().is_ok_and(|n| n >= 0.0) || lengths_valid("padding-left", &tokens) && !tokens[0].ends_with('%'));
+    }
+    if property == "hyphenate-character" {
+        return crate::hyphenate::character(value).is_some();
     }
     if property == "hyphenate-limit-chars" {
         return crate::hyphenate::limits(value).is_some();

@@ -56,6 +56,12 @@ const readRules = (page, place) => [...page.querySelectorAll('.lead a')].flatMap
   return thick ? [...e.getClientRects()].map((r) => { const b = place(r); return { x: b.x, y: b.y + b.h - thick, w: b.w, h: thick, colour: style.borderBottomColor }; }) : [];
 });
 
+/** A line that is not on the page: how wide it is, and where each letter goes for a canvas that does not know letter spacing (Safari's, for long). */
+export function measure(pen, word) {
+  const known = 'letterSpacing' in pen, gap = known ? 0 : parseFloat(word.spacing); pen.font = word.font; if (known) pen.letterSpacing = word.spacing;
+  word.w = pen.measureText(word.text).width + word.text.length * gap; word.marks = [...word.text].map((_, i) => word.x + pen.measureText(word.text.slice(0, i)).width + i * gap);
+}
+
 /** Draws one line of text at a scale; letter by letter where a canvas does not know letter spacing. */
 export function write(pen, word, colour = word.colour) {
   pen.font = word.font; pen.fillStyle = colour; pen.textBaseline = 'alphabetic'; pen.fontKerning = 'normal';

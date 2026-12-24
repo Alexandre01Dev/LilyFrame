@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The engine in a page: tests</title>
-<!-- ?page=<address>  the page shown (default: a page of Froglet's documentation)   &dark   &scale=<device pixels in a CSS pixel> -->
+<!-- ?page=<address>        the page shown (default: a page of Froglet's documentation), with its own scripts
+     &still                 without them     &dark     &scale=<device pixels in a CSS pixel>
+     &apart                 its layers apart, leaning with the pointer (space.js, relief.js) -->
 <style>
 html, body { margin: 0; height: 100%; background: #07161B; }
 canvas { display: block; width: 100%; height: 100%; outline: 0; }
@@ -18,15 +20,19 @@ canvas { display: block; width: 100%; height: 100%; outline: 0; }
 <script type="module">
 import { Engine } from './engine.js';
 import { Surface } from './surface.js';
+import { apart } from './apart.js';
 
-const asked = new URLSearchParams(location.search), said = document.getElementById('said');
-const engine = new Engine(), surface = new Surface(document.querySelector('canvas')), started = performance.now();
-let page = null;
-const show = address => {
-  const { clientWidth: width, clientHeight: height } = surface.canvas;
-  const [base, fragment = ''] = address.split('#');
-  page?.close();
-  page = engine.open({ address: base, fragment, width, height, scale: +asked.get('scale') || devicePixelRatio, dark: asked.has('dark') });
+const asked = new URLSearchParams(location.search), said = document.getElementById('said'), started = performance.now();
+const engine = new Engine(), surface = new Surface(document.querySelector('canvas'), { scale: +asked.get('scale') || 0 }), test = window.test = { engine, surface, events: [] };
+if (asked.has('apart')) apart(surface);
+
+function show(address) {
+  const { clientWidth: width, clientHeight: height } = surface.canvas, [base, fragment = ''] = address.split('#');
+  test.page?.close();
+  const page = test.page = engine.open({
+    address: base, fragment, width, height, scale: surface.scale || devicePixelRatio, dark: asked.has('dark'), owners: asked.has('apart'),
+    program: asked.has('still') ? null : './page.js',
+  });
   surface.add(page);
   page.on('title', title => { document.title = title; });
   page.on('link', ({ href }) => {
@@ -37,10 +43,10 @@ const show = address => {
   });
   page.on('hover', link => { said.textContent = link || ''; });
   page.on('failed', ({ reason }) => { said.textContent = reason; });
-  window.test = { engine, surface, page, times: { opened: null } };
-  page.on('ready', () => { window.test.times.opened = Math.round(performance.now() - started); });
-};
-surface.onsize = (width, height, scale) => page?.resize(width, height, +asked.get('scale') || scale);
+  page.on('ready', () => { test.opened = Math.round(performance.now() - started); });
+  for (const name of ['link', 'form', 'copy', 'message', 'secret', 'failed']) page.on(name, e => test.events.push({ name, ...e }));
+}
+surface.onsize = (...size) => test.page?.resize(...size);
 show(new URL(asked.get('page') || '/en/book/01-hello.html', location.href).href);
 </script>
 </body>

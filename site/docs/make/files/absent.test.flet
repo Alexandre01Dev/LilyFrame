@@ -1,4 +1,4 @@
-test("selectOption") { page.getByRole("combobox").selectOption("Low"); }
+test("selectOption") { page.getByRole("combobox").selectOption("Thick"); }
 test("dragTo") { page.locator("#go").dragTo(page.locator("#twice")); }
 test("setInputFiles") { page.locator("#go").setInputFiles("a.txt"); }
 test("tap") { page.locator("#go").tap(); }
@@ -13,7 +13,7 @@ test("attribute") { expect(page.locator("#go")).toHaveAttribute("type", "button"
 test("css") { expect(page.locator("#go")).toHaveCSS("color", "red"); }
 test("editable") { expect(page.locator("#who")).toBeEditable(); }
 test("empty") { expect(page.locator("#who")).toBeEmpty(); }
-test("alt") { page.getByAltText("Heron").click(); }
+test("alt") { page.getByAltText("Pizza").click(); }
 test("byTitle") { page.getByTitle("x").click(); }
 test("strict") { page.getByRole("button", { name: "Call" }).click(); }
 test("wheel") { page.mouse.wheel(0, 100); }

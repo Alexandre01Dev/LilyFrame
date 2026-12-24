@@ -39,6 +39,7 @@ export function room(name, t) {
 }
 /** The words of the first page, in the language asked for. */
 export function say(page, t, lang) {
+  document.title = t.museum; document.querySelector('meta[name=description]').content = t.what;
   const put = (s, text) => (page.querySelector(s).textContent = text), [first, second] = page.querySelectorAll('.lead p'), other = page.querySelector('.lead a');
   put('.title', t.museum); first.textContent = t.about[0]; second.textContent = t.about[1]; other.textContent = t.other; other.lang = lang === 'fr' ? 'en' : 'fr'; other.setAttribute('href', lang === 'fr' ? '?lang=en' : '?lang=fr');
   for (const a of page.querySelectorAll('a.block')) a.querySelector('span').textContent = t.number[a.hash.slice(1)]; put('.show small', t.until); put('.walk span', t.walk);

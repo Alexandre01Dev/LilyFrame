@@ -1,0 +1,52 @@
+/* SwiftUI on macOS 26, dark, as .work/embed/real/swiftui/dark-en.png shows it (light-en.png for data-look="light" on the window). */
+.embed-window:has(>.lights-swiftui-bar,>*>.lights-swiftui-bar){--window-radius:26px;--window-ground:#1E1E1E;--window-shadow:0 0 0 .5px #000,0 22px 70px 4px #0009;
+  --ground:#1E1E1E;--side:#262626;--group:#252525;--hair:#232323;--part:#2F2F2F;--ink:#E9E9E9;--head:#E9E9E9;--text:#DEDEDE;--soft:#A2A2A2;--mute:#9D9D9D;--rim:#ffffff2b;--lift:0 2px 12px #0000000d;--heavy:600;--faint:#676767;--accent:#067DFF;--chosen:#0059D1;--idle:#464646;--rest:#3A3A3A;--knob:#DFDFDF;--ball:#DAECFF;--glass:#262626;--edge:#464646;--fade:#383838;--focus:#1AA9FF80}
+.embed-window[data-look=light]:has(>.lights-swiftui-bar,>*>.lights-swiftui-bar){--window-ground:#fff;--window-shadow:0 0 0 .5px #0003,0 22px 70px 4px #0009;
+  --ground:#fff;--side:#E9E9E9;--group:#F7F7F7;--hair:#E6E6E6;--part:#EBEBEB;--ink:#464646;--head:#4D4D4D;--text:#262626;--soft:#6A6A6A;--mute:#7C7C7C;--rim:#0000002b;--lift:0 6px 28px #0000001a;--heavy:500;--faint:#A9A9A9;--accent:#0077F9;--chosen:#0064E1;--idle:#D0D0D0;--rest:#DFDFDF;--knob:#fff;--ball:#fff;--glass:#fff;--edge:#fff;--fade:#fff;--focus:#0067F480}
+.lights-swiftui,.lights-swiftui-bar{color:var(--ink);font:400 13px/16px -apple-system,BlinkMacSystemFont,Inter,sans-serif;letter-spacing:0;text-align:left;-webkit-font-smoothing:auto;cursor:default;user-select:none;-webkit-user-select:none}
+.lights-swiftui p,.lights-swiftui-bar b{margin:0;font-weight:600}.lights-swiftui button,.lights-swiftui-bar button,.lights-swiftui input{cursor:default}
+.lights-swiftui :focus-visible,.lights-swiftui-bar button:focus-visible,.lights-swiftui-slider:focus-visible i{outline:3.5px solid var(--focus);outline-offset:0}.lights-swiftui-slider:focus-visible{outline:0}
+
+/* the bar: three buttons of 14, the title, and the glass of a button of the toolbar */
+.lights-swiftui-bar{position:relative;display:flex;align-items:center;height:52px;padding:0 8px 0 19px;background:var(--ground);color:var(--head);box-shadow:inset 0 -1px var(--hair),inset 0 .5px var(--edge),inset 0 1px var(--fade)}
+.lights-swiftui-bar i{flex:none;width:14px;height:14px;margin-right:9px;border-radius:50%;background:#FF5C5F;box-shadow:inset 0 0 0 .5px #F52024}.lights-swiftui-bar i+i{background:#FAC800;box-shadow:inset 0 0 0 .5px #EFAE00}.lights-swiftui-bar i+i+i{background:#34C759;box-shadow:inset 0 0 0 .5px #00AD1D}
+.lights-swiftui-bar b{flex:1;padding-left:20px;font-size:15px;line-height:19px}
+.lights-swiftui-bar button{height:36px;padding:0 8px;border-radius:18px;background:var(--glass);box-shadow:inset .5px .5px var(--edge),inset -.5px -.5px var(--edge),inset 1px 1px var(--fade),inset -1px -1px var(--fade),var(--lift);color:inherit;font:500 13px/36px -apple-system,BlinkMacSystemFont,Inter,sans-serif}
+.lights-swiftui-bar button:active{background:var(--rest)}
+
+/* List, .sidebar */
+.lights-swiftui{container-type:inline-size;height:100%}.lights-swiftui>div{display:grid;grid-template-columns:184px minmax(0,1fr);height:100%;background:var(--ground)}
+.lights-swiftui-list{padding:12.5px 10px 10px;background:var(--side)}.lights-swiftui-list p{padding:0 4px 3.5px;color:var(--faint);font-size:11px;line-height:13px}
+.lights-swiftui-list [data-room]{display:flex;align-items:center;height:32px;padding:0 10px 0 13px;border-radius:8px;outline:0!important}
+.lights-swiftui-list i{width:12px;height:12px;margin:1px 11px 0 0;border-radius:50%;background:color-mix(in srgb,var(--c) var(--strength),#0000)}.lights-swiftui-list .off{background:none;box-shadow:inset 0 0 0 1px var(--soft)}
+.lights-swiftui-list span{flex:1}.lights-swiftui-list b{margin-top:-2px;color:var(--soft);font-weight:var(--heavy);font-size:10px}
+.lights-swiftui-list [aria-selected=true]{background:var(--chosen);color:#fff}.lights-swiftui-list [aria-selected=true] b{color:#fff;font-weight:600}.lights-swiftui-list [aria-selected=true] .off{box-shadow:inset 0 0 0 1px #ffffffb3}
+/* The keyboard is in another control: the line keeps its place and loses its blue. */
+.embed-window:has(.lights-swiftui-form :focus-visible,.lights-swiftui-bar :focus-visible) .lights-swiftui-list [aria-selected=true]{background:var(--idle);color:var(--ink)}.embed-window:has(.lights-swiftui-form :focus-visible,.lights-swiftui-bar :focus-visible) .lights-swiftui-list [aria-selected=true] b{color:inherit;opacity:.75}
+
+/* Form, .grouped */
+.lights-swiftui-form{padding:19.5px 20px 0;color:var(--text)}.lights-swiftui-form p{padding:0 10px 10.5px}
+.lights-swiftui-form>div{margin-bottom:10px;padding:0 10px 1px;border-radius:12px;background:var(--group)}
+.lights-swiftui-form>div>div{display:flex;align-items:center;justify-content:space-between;height:37px}.lights-swiftui-form>div:last-child>div{height:35px}.lights-swiftui-form>div>div+div{box-shadow:0 -.5px var(--part),inset 0 .5px var(--part)}
+.lights-swiftui-form>div:first-of-type>div:first-child>span{margin-top:-2px}.lights-swiftui-sum{color:var(--mute)}
+
+/* Toggle: 36 by 16, a knob of 21 by 13 */
+.lights-swiftui-toggle{position:relative;width:36px;height:16px;border-radius:8px;background:var(--rest);transition:background .2s}
+.lights-swiftui-toggle i{position:absolute;top:1.5px;left:1.5px;width:21px;height:13px;border-radius:6.5px;background:var(--knob);box-shadow:0 1px 6px #0003}
+.lights-swiftui-toggle[aria-checked=true]{background:var(--accent)}.lights-swiftui-toggle[aria-checked=true] i{background:var(--ball);transform:translateX(12px)}
+
+/* Slider: a track of 6, a knob of 20 by 16, the blue as far as its middle */
+.lights-swiftui-slider{position:relative;width:55%;height:16px;touch-action:pan-y}
+.lights-swiftui-slider::before{content:"";position:absolute;inset:5px 0;border-radius:3px;background:linear-gradient(90deg,var(--accent) calc(10px + (100% - 20px)*var(--at)/100),var(--rest) 0)}
+.lights-swiftui-slider i{position:absolute;top:0;left:calc((100% - 20px)*var(--at)/100);width:20px;height:16px;border-radius:8px;background:var(--knob);box-shadow:0 1px 6px #0003}
+
+/* Under the finger a knob lifts: larger, and clear as a drop of glass, with the blue seen through it. */
+.lights-swiftui-toggle i,.lights-swiftui-slider i{transition:transform .25s cubic-bezier(.3,1.3,.6,1),background .15s,box-shadow .15s}
+.lights-swiftui-toggle:active i,.lights-swiftui-slider:active i{background:#ffffff1f;box-shadow:inset 0 0 0 .5px #ffffff73,inset 0 1px 1px #ffffff4d,0 3px 9px #0007}
+.lights-swiftui-slider:active i{transform:scale(1.5,1.45)}.lights-swiftui-toggle:active i{transform:scale(1.35,1.5)}.lights-swiftui-toggle[aria-checked=true]:active i{transform:translateX(12px) scale(1.35,1.5)}
+
+/* the four colours */
+.lights-swiftui-wells{display:flex;gap:8px;padding-top:1px}.lights-swiftui-wells input{appearance:none;width:18px;height:18px;margin:0;border-radius:50%;background:var(--c);box-shadow:inset 0 0 0 .5px var(--rim)}.lights-swiftui-wells :checked{background:radial-gradient(circle,#000000bf 3.2px,#0000 3.8px) var(--c)}
+
+@container (max-width:459px){.lights-swiftui>div{display:block;height:auto}.lights-swiftui-form{padding-bottom:10px}}
+@media(prefers-reduced-motion:reduce){.lights-swiftui-toggle,.lights-swiftui i{transition:none}}

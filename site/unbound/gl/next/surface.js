@@ -3,22 +3,25 @@ import { Renderer } from './renderer.js';
 import { Input } from './input.js';
 
 export class Surface {
-  constructor(canvas) {
+  /** `scale`: device pixels drawn in a CSS pixel; without it, the screen's own, one for one. */
+  constructor(canvas, { scale = 0 } = {}) {
     const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, powerPreference: 'high-performance' });
     if (!gl) throw Error('This browser has no WebGL 2.');
-    Object.assign(this, { canvas, gl, renderer: new Renderer(gl), layers: [], due: 0 });
+    Object.assign(this, { canvas, gl, scale, renderer: new Renderer(gl), layers: [], due: 0, inSight: true });
     this.input = new Input(canvas, (x, y, held) => this.at(x, y, held), (page, x, y) => this.place(page, x, y));
-    this.seen = new IntersectionObserver(([{ isIntersecting }]) => this.layers.forEach(({ page }) => isIntersecting ? page.resume() : page.pause()));
+    this.seen = new IntersectionObserver(entries => {
+      this.inSight = entries.at(-1).isIntersecting;
+      for (const { page, shown } of this.layers) this.inSight && shown ? page.resume() : page.pause();
+    });
     this.seen.observe(canvas);
     this.sized = new ResizeObserver(([entry]) => this.fit(entry));
     try { this.sized.observe(canvas, { box: 'device-pixel-content-box' }); } catch { this.sized.observe(canvas); }
   }
 
-  /** The canvas has the pixels of the screen, one for one. */
   fit(entry) {
-    const box = entry.devicePixelContentBoxSize?.[0], { width, height } = entry.contentRect;
-    this.canvas.width = Math.max(1, box ? box.inlineSize : Math.round(width * devicePixelRatio));
-    this.canvas.height = Math.max(1, box ? box.blockSize : Math.round(height * devicePixelRatio));
+    const box = !this.scale && entry.devicePixelContentBoxSize?.[0], { width, height } = entry.contentRect, scale = this.scale || devicePixelRatio;
+    this.canvas.width = Math.max(1, box ? box.inlineSize : Math.round(width * scale));
+    this.canvas.height = Math.max(1, box ? box.blockSize : Math.round(height * scale));
     this.onsize?.(width, height, this.canvas.width / width);
     this.paint();
   }
@@ -29,6 +32,7 @@ export class Surface {
     const layer = { page, x, y, paper, radius, shown: true, sheet: this.renderer.sheet(), still: null, lists: 0, fresh: 0 };
     layer.stops = [page.on('frame', frame => this.take(layer, frame)), page.on('closed', () => this.remove(page))];
     this.layers.push(layer);
+    if (!this.inSight) page.pause();
     if (still) this.stand(layer, still).catch(() => {});
     return layer;
   }

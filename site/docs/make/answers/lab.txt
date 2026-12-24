@@ -1,8 +1,8 @@
 $ froglight --site names --size 700x600 --test lab.test.flet
-# 2026-12-24 02:28, exit 1, 30.7 s
+# 2026-12-24 11:32, exit 1, 25.1 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/names: compiled in the process in 185.2 ms (131 nodes), beside the engine's start
+…/names: compiled in the process in 103.6 ms (131 nodes), beside the engine's start
 froglight test: lab.test.flet (22 tests)
 scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
 [MetalWindow] backend Metal actif : Metal 3 - Apple M2
@@ -12,14 +12,14 @@ scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources
 [MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1400x1200
 [WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
 [RT] engine_create_render_target(1400x1200) fbo=268435459 tex=1610612741 depth=1610612742
-froglight: …/names: 131 nodes, 0 scripts as bytecode, window 700x600 (Metal 3 - Apple M2), opened in 2228 ms
+froglight: …/names: 131 nodes, 0 scripts as bytecode, window 700x600 (Metal 3 - Apple M2), opened in 1081 ms
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  a button named by aria-label
         lab.test.flet:1: expect(getByRole("button", { name: "Ring the bell" })).toHaveCount() : obtenu 0 elements
 [CAPTURE] 1400x1200 -> lab.test.flet.0.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  a field named by aria-label, by role
-        lab.test.flet:2: expect(getByRole("textbox", { name: "Sail" })).toHaveCount() : obtenu 0 elements
+        lab.test.flet:2: expect(getByRole("textbox", { name: "Drink" })).toHaveCount() : obtenu 0 elements
 [CAPTURE] 1400x1200 -> lab.test.flet.1.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  a div with role=button
@@ -27,16 +27,16 @@ scripts: started (0 of 0 scripts' bytecode given)
 [CAPTURE] 1400x1200 -> lab.test.flet.2.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  an image by its alt
-        lab.test.flet:4: expect(getByRole("img", { name: "Heron" })).toHaveCount() : obtenu 0 elements
+        lab.test.flet:4: expect(getByRole("img", { name: "Pizza" })).toHaveCount() : obtenu 0 elements
 [CAPTURE] 1400x1200 -> lab.test.flet.3.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  heading by name (565 ms)
+  ok  heading by name (363 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-navigate: file:///tides is not a page of the site \private\tmp\claude-501\s\111398923007\scratchpad\docs-ai\site\names
-  ok  link by name, click does what (705 ms)
+navigate: file:///games is not a page of the site …\names-page\names
+  ok  link by name, click does what (433 ms)
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  two classes
-        lab.test.flet:7: expect(locator(".buoy")).toHaveCount() : obtenu 0 elements
+        lab.test.flet:7: expect(locator(".mark")).toHaveCount() : obtenu 0 elements
 [CAPTURE] 1400x1200 -> lab.test.flet.6.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  a list of selectors
@@ -51,17 +51,17 @@ scripts: started (0 of 0 scripts' bytecode given)
         lab.test.flet:10: expect(locator("input[type=radio]")).toHaveCount() : obtenu 0 elements
 [CAPTURE] 1400x1200 -> lab.test.flet.9.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  a tag and attribute (694 ms)
+  ok  a tag and attribute (520 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  quoted attribute (817 ms)
+  ok  quoted attribute (560 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  double quoted attribute (186 ms)
+  ok  double quoted attribute (709 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  star (671 ms)
+  ok  star (92 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  exact name (1576 ms)
+  ok  exact name (475 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  name is a part, case ignored (1331 ms)
+  ok  name is a part, case ignored (748 ms)
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  toHaveText is the whole text
         lab.test.flet:17: expect(locator("#says")).toHaveText("Nothing") : obtenu "Nothing yet"
@@ -72,15 +72,15 @@ scripts: started (0 of 0 scripts' bytecode given)
 [CAPTURE] 1400x1200 -> lab.test.flet.17.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
 [CAPTURE] 1400x1200 -> lab.test.flet.full.bmp
-  ok  shot of an element (1519 ms)
+  ok  shot of an element (1509 ms)
 scripts: started (0 of 0 scripts' bytecode given)
 [CAPTURE] 1400x1200 -> page.bmp
-  ok  shot of the page (1853 ms)
+  ok  shot of the page (890 ms)
 scripts: started (0 of 0 scripts' bytecode given)
 [CAPTURE] 1400x1200 -> page2.bmp
-  ok  shot of the page, path (1352 ms)
+  ok  shot of the page, path (710 ms)
 scripts: started (0 of 0 scripts' bytecode given)
 [CAPTURE] 1400x1200 -> lab.test.flet.full.bmp
         toHaveScreenshot: as-it-was.bmp written (first run)
-  ok  the page as it was (1283 ms)
-froglight test: 12 passed, 10 failed, 22 in all, 27323 ms
+  ok  the page as it was (766 ms)
+froglight test: 12 passed, 10 failed, 22 in all, 23510 ms

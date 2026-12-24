@@ -5,7 +5,7 @@ import { selector } from './selectors.js';
 import { Style, Names, dataset } from './style.js';
 
 export const HTML = 'http://www.w3.org/1999/xhtml', SVG = 'http://www.w3.org/2000/svg';
-const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/, RAW = /^(script|style|noscript)$/;
+const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/, RAW = /^(script|style|noscript)$/, LOADS = /^(style|src|srcset|poster|(xlink:)?href)$/;
 const wrong = (message, name) => { throw new DOMException(message, name); };
 
 /** The nodes in a node, as they are now: a script that keeps the list sees it change. */
@@ -28,11 +28,13 @@ export class Node extends Target {
   get lastChild() { return this.$kids.at(-1) || null; }
   get nextSibling() { return this.$beside(1); }
   get previousSibling() { return this.$beside(-1); }
-  get isConnected() { return this.getRootNode() === this.$doc; }
+  get isConnected() { const root = this.getRootNode(); return root === this.$doc || !!root.$host?.isConnected; }
   get nodeValue() { return null; }
   get baseURI() { return this.$doc.$base; }
   $beside(step) { return this.$parent?.$kids[this.$parent.$kids.indexOf(this) + step] || null; }
   $above() { return this.$parent; }
+  /** The element around it, through the edge of a shadow tree. */
+  get $around() { return this.$parent?.$host || this.parentElement; }
   getRootNode() {
     let at = this;
     while (at.$parent) at = at.$parent;
@@ -92,7 +94,9 @@ export class Node extends Target {
     if (node.contains(this)) wrong('The new child contains the parent.', 'HierarchyRequestError');
     if (node.nodeType === 11) return void [...node.$kids].forEach(one => this.$put(one, next));
     if (next === node) next = node.nextSibling;
-    const doc = this.$doc, was = node.isConnected, old = node.$parent;
+    const doc = this.$doc, was = node.isConnected;
+    if (was) doc.$leaving(node);
+    const old = node.$parent;
     if (old) old.$detach(node);
     this.$kids.splice(next ? this.$kids.indexOf(next) : this.$kids.length, 0, node);
     node.$parent = this;
@@ -100,9 +104,9 @@ export class Node extends Target {
     if (here || was) doc.$ids = null;
     if (here) {
       if (this.$raw) doc.$tell({ o: 'raw', i: this.$n, x: this.textContent });
-      else if (node.$n) doc.$tell({ o: 'insert', p: this.$n, b: numbered(node.nextSibling), n: node.$given() });
+      else if (node.$n && !this.$shadow) doc.$tell({ o: 'insert', p: this.$n, b: numbered(node.nextSibling), n: node.$given(this.getRootNode().$host) });
       if (!was) doc.$entered(node);
-    } else if (was && node.$n) doc.$tell({ o: 'remove', p: old.$n, i: node.$n });
+    } else if (was && node.$n && !old.$shadow) doc.$tell({ o: 'remove', p: old.$n, i: node.$n });
     if (was && !here) doc.$left(node);
     doc.$saw({ type: 'childList', target: this, addedNodes: [node], nextSibling: next, previousSibling: node.previousSibling });
   }
@@ -114,13 +118,14 @@ export class Node extends Target {
     if (here) {
       doc.$ids = null;
       if (this.$raw) doc.$tell({ o: 'raw', i: this.$n, x: this.textContent });
-      else if (node.$n) doc.$tell({ o: 'remove', p: this.$n, i: node.$n });
+      else if (node.$n && !this.$shadow) doc.$tell({ o: 'remove', p: this.$n, i: node.$n });
       doc.$left(node);
     }
     doc.$saw({ type: 'childList', target: this, removedNodes: [node], nextSibling: next });
   }
   $detach(node) {
-    this.$kids.splice(this.$kids.indexOf(node), 1);
+    const at = this.$kids.indexOf(node);
+    this.$kids.copyWithin(at, at + 1).length--;
     node.$parent = null;
   }
 }
@@ -221,8 +226,9 @@ export class Parent extends Node {
     if (put) this.$put(put);
   }
   /** Every element in it, in the document's order. */
-  *$elements() {
-    for (const one of this.$kids) if (one.nodeType === 1) { yield one; yield* one.$elements(); }
+  $elements(all = []) {
+    for (const one of this.$kids) if (one.nodeType === 1) { all.push(one); one.$elements(all); }
+    return all;
   }
   querySelector(text) {
     const fits = selector(text);
@@ -244,6 +250,17 @@ export class DocumentFragment extends Parent {
   get nodeName() { return '#document-fragment'; }
   cloneNode(deep) { return copyKids(this, new DocumentFragment(this.$doc), deep); }
   getElementById(id) { return NodeList.from(this.$elements()).find(one => one.id === id) || null; }
+}
+
+/** A tree of its own in an element: the page's styles and selectors stop at it. It shows in place of what the element holds itself
+ *  (there are no slots here). */
+export class ShadowRoot extends DocumentFragment {
+  constructor(host, mode) { super(host.$doc); Object.assign(this, { $host: host, mode, $n: host.$n }); }
+  get host() { return this.$host; }
+  get innerHTML() { return this.$kids.map(markup).join(''); }
+  set innerHTML(value) { this.replaceChildren(this.$doc.$parsed(String(value), this.$host)); }
+  get activeElement() { return this.contains(this.$doc.$focused) ? this.$doc.$focused : null; }
+  $above(event) { return event.composed ? this.$host : null; }
 }
 
 const copyKids = (from, to, deep) => {
@@ -290,11 +307,18 @@ export class Element extends Parent {
     if (old !== value) {
       if (this.isConnected) {
         if (name === 'id') this.$doc.$ids = null;
-        this.$doc.$tell({ o: 'attr', i: this.$n, n: name, v: value });
+        this.$doc.$tell({ o: 'attr', i: this.$n, n: name, v: this.$told(name, value) });
       }
       this.$changed(name, old, value);
     }
     if (old !== null || value !== null) this.$doc.$saw({ type: 'attributes', target: this, attributeName: name, oldValue: old });
+  }
+  /** As the engine reads it: it knows the site's files by their path, not by their full address; and a box that is cut keeps its cut when
+   *  it is moved only if its transform is a matrix (defect 49 of LilyFrame): turned by nothing one can see, it is one. */
+  $told(name, value) {
+    if (!value || !LOADS.test(name) || this.$tag === 'a') return value;
+    if (/(^|; )clip-path: (?!none)/.test(value)) value = value.replace(/(^|; )transform: (?!none)([^;]+)/, '$1transform: $2 rotate(.00001deg)');
+    return value.replaceAll(this.$doc.$origin, '/');
   }
   /** What an element does when one of its attributes changes (elements.js). */
   $changed() {}
@@ -341,12 +365,21 @@ export class Element extends Parent {
     this.$copied?.(copy, deep);
     return copyKids(this, copy, deep);
   }
-  attachShadow() { wrong('This document has no shadow trees.', 'NotSupportedError'); }
-  get shadowRoot() { return null; }
-  /** Itself, as the engine reads it. */
-  $given() {
-    const given = { i: this.$n, t: this.$tag, a: Object.fromEntries(this.$attributes) };
-    if (this.$raw) given.r = this.textContent; else given.c = this.$inside.$kids.filter(one => one.$n).map(one => one.$given());
+  attachShadow({ mode }) {
+    if (this.$shadow) wrong('This element has a shadow tree already.', 'NotSupportedError');
+    if (this.isConnected) {
+      for (const one of this.$kids) if (one.$n) this.$doc.$tell({ o: 'remove', p: this.$n, i: one.$n });
+      this.$doc.$tell({ o: 'shadow', i: this.$n });
+    }
+    return (this.$shadow = new ShadowRoot(this, mode));
+  }
+  get shadowRoot() { return this.$shadow?.mode === 'open' ? this.$shadow : null; }
+  /** Itself, as the engine reads it; `host`: the element whose shadow tree it is in. */
+  $given(host) {
+    const given = { i: this.$n, t: this.$tag, a: Object.fromEntries([...this.$attributes].map(([name, value]) => [name, this.$told(name, value)])) }, inside = this.$shadow || this.$inside;
+    if (host) given.s = host.$n;
+    if (this.$shadow) given.h = [];
+    if (this.$raw) given.r = this.textContent; else given.c = inside.$kids.filter(one => one.$n).map(one => one.$given(inside.$host || host));
     return given;
   }
   /** `onclick="…"`: its listener, made when it is first needed. */

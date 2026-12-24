@@ -4,6 +4,7 @@ import { load, placeOf, addressOf } from './load.js';
 import { Instance } from './instance.js';
 import { Visitor } from './visitor.js';
 import { glyph, decode } from './pictures.js';
+import { borrowed, SIGNS } from './borrowed.js';
 import { same } from './list.js';
 
 // A program puts its page's window on this global object: these stay the worker's own.
@@ -26,8 +27,8 @@ const bytesOf = async address => {
 };
 
 class Document {
-  constructor({ size, dark, owners }) {
-    Object.assign(this, { size, dark, owners, pointer: [-1, -1], sent: 0, shown: 0, told: {}, refused: new Set(), early: [], paused: false });
+  constructor({ size, dark, clear, owners }) {
+    Object.assign(this, { size, dark, clear, owners, pointer: [-1, -1], sent: 0, shown: 0, told: {}, refused: new Set(), paused: false });
   }
 
   async open({ module, address, fragment, program, given }) {
@@ -35,25 +36,26 @@ class Document {
     this.page = page;
     const instance = this.instance = new Instance(module, { decode, glyph, file: path => this.file(path) }, () => this.wake());
     instance.mount(FONTS.map(([, path], i) => [path, fonts[i]]));
+    instance.mount(borrowed(page.text + (program ? SIGNS : '')));
     instance.mount(page.files);
     page.files.clear();
-    instance.open(page.place, { ...this.size, dark: this.dark });
+    instance.open(page.place, { ...this.size, dark: this.dark, clear: this.clear });
     if (this.owners) instance.api.set(3, 1);
-    if (program || fragment) this.send(instance.frame());     // (laid out, before anything asks where things are)
-    if (program) await this.begin(program, given);
-    if (fragment) instance.go(fragment);
+    if (program || fragment) this.send(instance.list());     // (laid out, before anything asks where things are)
+    if (program) await this.begin(program, given, fragment);
+    else if (fragment) instance.go(fragment);
     this.opened = true;
     this.show();
     post({ kind: 'ready', address: page.address, status: page.status, missing: page.missing });
-    this.early.splice(0).forEach(m => this.take(m));
+    early.splice(0).forEach(m => this.take(m));
     this.wake();
   }
 
-  /** The page's program (INTERFACE.md, 2). */
-  async begin(program, given) {
+  /** The page's program (INTERFACE.md, 2). It goes to the fragment itself. */
+  async begin(program, given, fragment) {
     const { instance, page } = this, say = (name, event) => post({ kind: 'event', name, ...event });
     Object.assign(instance, {
-      address: page.address,
+      address: page.address + (fragment ? '#' + fragment : ''),
       ask: () => { this.wanted = true; this.wake(); },
       post: data => say('message', { data }),
       copy: text => say('copy', { text }),
@@ -97,12 +99,12 @@ class Document {
     const now = this.shown = performance.now();
     if (this.resized) {
       this.resized = false;
-      if (this.visitor) this.send(this.instance.frame()), this.visitor.tell('resize', this.size);
+      if (this.visitor) this.send(this.instance.list()), this.visitor.tell('resize', this.size);
     }
     this.wanted = !!this.world?.frame?.(now);
     this.visitor?.flush();
-    this.send(this.instance.frame());
-    this.tell();
+    this.send(this.instance.list());
+    this.tell(true);
   }
   /** A list for the page to draw, unless it says what the last one said. */
   send(list) {
@@ -113,7 +115,8 @@ class Document {
   }
 
   // ---- What it says ----
-  tell() {
+  /** `drawn`: a picture was just made. */
+  tell(drawn = false) {
     const { events, copied, ...now } = this.instance.state(...this.pointer), news = {};
     for (const [name, value] of Object.entries(now)) if (`${this.told[name]}` !== `${value}`) news[name] = value;
     this.told = now;
@@ -122,7 +125,7 @@ class Document {
     if (copied) post({ kind: 'event', name: 'copy', text: copied });
     const theirs = events.filter(e => ['link', 'submit', 'secret'].includes(e.kind));
     for (const { kind, ...event } of theirs) post({ kind: 'event', name: kind === 'submit' ? 'form' : kind, ...event });
-    this.visitor?.hear(events.filter(e => !theirs.includes(e)), now, this.pointer);
+    this.visitor?.hear(events.filter(e => !theirs.includes(e)), now, this.pointer, drawn);
   }
 
   // ---- What comes ----
@@ -141,8 +144,8 @@ class Document {
       case 'key': if (!visitor?.key(m) && m.key) api.key(m.key, m.action, asMac(m.key, m.mods)); break;
       case 'text': if (!visitor?.text(m.text, 'insertText')) for (const c of m.text) api.text(c.codePointAt(0)); break;
       case 'compose':
-        visitor?.compose(m.text, m.count < 0);
-        this.instance.give(m.text, (at, length) => api.compose(at, length, m.from, m.count));
+        visitor?.compose(m.text, m.done);
+        this.instance.give(m.text, (at, length) => api.compose(at, length, m.done ? 1 : 0));
         break;
       case 'paste':
         if (visitor?.text(m.text, 'insertFromPaste')) break;
@@ -174,6 +177,8 @@ function failed(error) {
 }
 
 let doc = null;
+/** What was said before the page was there, or before the module was. */
+const early = [];
 self.addEventListener('message', ({ data }) => {
   if (data.kind === 'open') {
     doc = new Document(data);
@@ -182,5 +187,5 @@ self.addEventListener('message', ({ data }) => {
     doc?.world?.close?.();
     end();
   } else if (doc?.opened) attempt(() => doc.take(data));
-  else doc?.early.push(data);
+  else early.push(data);
 });

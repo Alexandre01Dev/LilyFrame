@@ -1,8 +1,8 @@
-$ froglight --site club --size 480x320 --grant fs=club;notes --wait 900 --capture own.bmp
-# 2026-12-24 03:49, exit 0, 2.4 s
+$ froglight --site curious --size 480x320 --grant "fs=curious;notes" --wait 900 --capture own.bmp
+# 2026-12-24 10:51, exit 0, 3.0 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/club: compiled in the process in 288.6 ms (5 nodes), beside the engine's start
+…/curious: compiled in the process in 439.3 ms (5 nodes), beside the engine's start
 froglight: the page is granted fs
 scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
 [MetalWindow] backend Metal actif : Metal 3 - Apple M2
@@ -12,11 +12,11 @@ scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources
 [MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 960x640
 [WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
 [RT] engine_create_render_target(960x640) fbo=268435459 tex=1610612741 depth=1610612742
-froglight: …/club: 5 nodes, 0 scripts as bytecode, window 480x320 (Metal 3 - Apple M2), opened in 950 ms
-console.log: TRY ["a new file in its folder","Error: EACCES: fs.write ./club/new.txt"]
-console.log: TRY ["its own page","Error: EACCES: fs.write ./club/index.html"]
+froglight: …/curious: 5 nodes, 0 scripts as bytecode, window 480x320 (Metal 3 - Apple M2), opened in 1597 ms
+console.log: TRY ["a new file in its folder","Error: EACCES: fs.write ./curious/new.txt"]
+console.log: TRY ["its own page","Error: EACCES: fs.write ./curious/index.html"]
 console.log: TRY ["a file beside","written"]
-console.log: TRY ["reads its own page","885 bytes"]
+console.log: TRY ["reads its own page","896 bytes"]
 scripts: started (0 of 0 scripts' bytecode given)
 captured scrolled 0.0 px
 [CAPTURE] 960x640 -> own.bmp

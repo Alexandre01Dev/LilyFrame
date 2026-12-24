@@ -39,7 +39,7 @@ export class Input {
       on(target, 'blur', this.left);
     }
     on(this.field, 'input', e => { if (!e.isComposing) this.type(); });
-    on(this.field, 'compositionupdate', e => this.keys?.compose(e.data, e.data.length, 0));
+    on(this.field, 'compositionupdate', e => this.keys?.compose(e.data, false));
     on(this.field, 'compositionend', this.composed);
   }
   end() {
@@ -112,17 +112,20 @@ export class Input {
   // ---- A finger: a tap is a click, a slide scrolls and goes on by itself ----
   touch(e, at) {
     cancelAnimationFrame(this.glide);
-    this.finger = { id: e.pointerId, at, x: e.clientX, y: e.clientY, from: [e.clientX, e.clientY], moved: false, speed: [0, 0], time: e.timeStamp };
+    this.finger = { id: e.pointerId, at, x: e.clientX, y: e.clientY, moved: false, outside: false, speed: [0, 0], time: e.timeStamp };
   }
   drag(e) {
     const f = this.finger;
     if (f?.id !== e.pointerId) return;
-    f.moved ||= Math.hypot(e.clientX - f.from[0], e.clientY - f.from[1]) > 8;
-    if (!f.moved) return;
     const dx = f.x - e.clientX, dy = f.y - e.clientY, dt = Math.max(1, e.timeStamp - f.time);
-    f.at.page.scroll(f.at.x, f.at.y, dx, dy);
+    if (!f.moved && Math.hypot(dx, dy) <= 8) return;
+    // Where the document cannot go, the page around it does.
+    if (!f.moved) f.outside = Math.abs(dy) > Math.abs(dx) && !(f.at.page.room & (dy < 0 ? 1 : 2));
+    f.moved = true;
+    this.slide(f, dx, dy);
     Object.assign(f, { x: e.clientX, y: e.clientY, time: e.timeStamp, speed: [0.6 * f.speed[0] + 0.4 * dx / dt, 0.6 * f.speed[1] + 0.4 * dy / dt] });
   }
+  slide({ outside, at }, dx, dy) { outside ? scrollBy({ top: dy, behavior: 'instant' }) : at.page.scroll(at.x, at.y, dx, dy); }
   lift(e) {
     const f = this.finger;
     if (f?.id !== e.pointerId) return;
@@ -133,7 +136,7 @@ export class Input {
     const step = now => {
       const dt = now - last, slower = Math.exp(-dt / 325);
       last = now;
-      f.at.page.scroll(f.at.x, f.at.y, vx * dt, vy * dt);
+      this.slide(f, vx * dt, vy * dt);
       [vx, vy] = [vx * slower, vy * slower];
       if (Math.hypot(vx, vy) > 0.02) this.glide = requestAnimationFrame(step);
     };

@@ -2,32 +2,37 @@
 // The buffer: a pair of words for each part (where it starts, in words, and how many it has), the parts, then the pixels.
 
 const PARTS = [['items', 16], ['clips', 4], ['rounds', 8], ['matrices', 6], ['shapes', 33], ['filters', 1], ['dropped', 1], ['owners', 1], ['offsets', 1], ['uploads', 7]];
-const HEAD = 2 * PARTS.length, OFFSETS = 8, UPLOADS = 9;
+const HEAD = 2 * PARTS.length, OFFSETS = 8, UPLOADS = 9, PICTURE = 2;
+
+/** A buffer of the parts but the last, and of the textures: each its five numbers (its own, its kind, its first row, its size) and its pixels. */
+function lay(parts, textures) {
+  const uploads = new Uint32Array(7 * textures.length), all = [...parts, uploads], start = 4 * all.reduce((n, part) => n + part.length, HEAD);
+  let at = start;
+  textures.forEach(([five, pixels], i) => { uploads.set([...five, at, pixels.length], 7 * i); at += pixels.length + 3 & ~3; });
+  const out = new Uint32Array(at / 4), bytes = new Uint8Array(out.buffer);
+  at = HEAD;
+  all.forEach((part, k) => {
+    out.set([at, part.length / PARTS[k][1]], 2 * k);
+    out.set(part, at);
+    at += part.length;
+  });
+  textures.forEach(([, pixels], i) => bytes.set(pixels, uploads[7 * i + 5]));
+  return out.buffer;
+}
+const textures = (uploads, pixels) => Array.from({ length: uploads.length / 7 }, (_, i) => [uploads.slice(7 * i, 7 * i + 5), pixels(uploads[7 * i + 5], uploads[7 * i + 6])]);
 
 /** Copies what `frame` left at `table` (module/src/page.rs, `lay_table`) in `memory`. */
 export function pack(memory, table) {
-  const head = new Uint32Array(memory, table, HEAD - 2), places = [];
-  for (let k = 0; k < OFFSETS; k++) places.push([head[2 * k], head[2 * k + 1]]);
-  const filters = head[2 * OFFSETS], pictures = head[2 * OFFSETS + 1], rest = table + 4 * head.length;
-  places.push([rest, filters], [rest + 4 * filters, pictures]);
-  const uploads = new Uint32Array(memory, places[UPLOADS][0], 7 * pictures);
-  let words = HEAD, bytes = 0;
-  PARTS.forEach(([, size], k) => { words += places[k][1] * size; });
-  for (let i = 6; i < uploads.length; i += 7) bytes += uploads[i] + 3 & ~3;
-  const out = new Uint32Array(words + bytes / 4), pixels = new Uint8Array(out.buffer);
-  let at = HEAD;
-  PARTS.forEach(([, size], k) => {
-    const [from, count] = places[k];
-    out.set([at, count], 2 * k);
-    if (count) out.set(new Uint32Array(memory, from, count * size), at);
-    at += count * size;
-  });
-  for (let i = out[2 * UPLOADS], n = 0; n < pictures; n++, i += 7) {
-    pixels.set(new Uint8Array(memory, out[i + 5], out[i + 6]), 4 * at);
-    out[i + 5] = 4 * at;
-    at += out[i + 6] + 3 >> 2;
-  }
-  return out.buffer;
+  const head = new Uint32Array(memory, table, HEAD - 2), part = (from, length) => length ? new Uint32Array(memory, from, length) : [];
+  const parts = PARTS.slice(0, OFFSETS).map(([, size], k) => part(head[2 * k], head[2 * k + 1] * size)), [filters, pictures] = head.subarray(2 * OFFSETS), rest = table + 4 * head.length;
+  return lay([...parts, part(rest, filters)], textures(part(rest + 4 * filters, 7 * pictures), (at, length) => new Uint8Array(memory, length && at, length)));
+}
+
+/** A list, with the textures of the one before it that was not sent: what it dropped, and what it drew that is neither dropped nor drawn again. */
+export function join(before, list) {
+  const a = unpack(before), b = unpack(list), fresh = textures(b.uploads, b.pixels), gone = new Set([...b.dropped, ...fresh.filter(([[, kind]]) => kind === PICTURE).map(([[id]]) => id)]);
+  const parts = PARTS.slice(0, UPLOADS).map(([name]) => name === 'dropped' ? [...a.dropped, ...b.dropped] : b[name]);
+  return lay(parts, [...textures(a.uploads, a.pixels).filter(([[id]]) => !gone.has(id)), ...fresh]);
 }
 
 /** The parts of a buffer of `pack`, each as whole numbers, and as decimal ones under `.floats`. */

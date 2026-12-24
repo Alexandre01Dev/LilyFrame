@@ -6,7 +6,7 @@ export const KIND = { shell: 0, bezel: 1, board: 2, key: 3, wood: 4, cord: 5, fo
 
 // ---- The measures. The picture comes first, everything else is drawn around it: a wide machine, and an upright one for a phone.
 export const measures = tall => {
-  const p = tall ? { w: 21.6, h: 25.2, bx: .5, by: .52 } : { w: 36, h: 21, bx: .8, by: .6 } // bx, by: how far the middle of a side bows out
+  const p = tall ? { w: 21.6, h: 25.2, bx: .5, by: .52 } : { w: 36, h: 21, bx: .46, by: .6 } // bx, by: how far the middle of a side bows out (a long side more than a short one, as on a real bulge: else upright letters would lean)
   const ring = tall ? .66 : .78, side = tall ? 1.5 : 2, top = tall ? 1.5 : 1.7, chin = tall ? 2.9 : 3.4
   // where the things of the front are: the drive, the lamp, the loudspeaker, the badge
   const front = tall ? { DRIVE_X: 6.4, DRIVE_W: 4.3, LAMP_X: .9, RIBS_X: -4.4, BADGE_X: -10.7 } : { DRIVE_X: 13.2, DRIVE_W: 5.6, LAMP_X: 6.3, RIBS_X: -13.2, BADGE_X: -18.6 }
@@ -95,7 +95,7 @@ function board(S, M, lang, { W, D, U, small }) {
   S.skin([flat({ ...body, w: W - .8, h: D - .8 }, 0), flat(body, .35), flat(body, .7), ...rim, ...[.9, .74, .56, .38, .2, .04].map(k => flat({ ...body, w: W * k + (k > .8 ? 1.4 : 0), h: D * k * (k > .8 ? 1 : .96), r: 1.1 * k }, H))], M, [KIND.board, 0, 0, 0], { sharp: [1] })
   S.box(2, [0, H / 2 - .05, 0], [W / 2 - .1, H / 2 - .05, D / 2 - .1], .5)
   const put = (label, x, z, w, row, tone) => {
-    const cell = keys.push({ label, w, tone }) - 1, lift = [.12, 0, 0, .05, .1][row] ?? 0, tilt = [-.10, -.05, .02, .08, .11][row] ?? 0, g = .1 * k, w0 = w * U - g, d0 = U - g, h = (.92 + lift) * k, inset = .27 * k, space = w > 5
+    const lift = [.12, 0, 0, .05, .1][row] ?? 0, tilt = [-.10, -.05, .02, .08, .11][row] ?? 0, g = .1 * k, w0 = w * U - g, d0 = U - g, h = (.92 + lift) * k, inset = .27 * k, space = w > 5, cell = keys.push({ label, w, tone, box: [x, top + h / 2 - .1, z, w0 / 2 + .1, h / 2 + .45, d0 / 2 + .1] }) - 1 // (`box`: its middle and half its size, with the way it goes down)
     const ring = (ww, dd, r, y, dz = 0) => outline({ x, y: z + dz, w: ww, h: dd, r }, [2, 2, 3]).map(([px, pz]) => { const u = (px - x) / (w0 / 2), v = (pz - z) / (d0 / 2), dish = (space ? -.05 * v * v : .075 * (1 - min(1, u * u * (w > 1.2 ? .5 : 1)))) * k; return [px, top + y + (y > .5 * k ? -tilt * (pz - z) - (y >= h ? dish : dish * .5) : 0), pz] })
     const tw = w0 - inset * 2, td = d0 - inset * 1.7, dz = -.07 * k
     const own = p => [(p[0] - x) / (tw / 2) , (p[2] - z - dz) / (td / 2), 0]
@@ -132,7 +132,7 @@ function stage(S, G, { w, planks }) {
 /** Everything that stands on the water. `lang` changes the letters of the keyboard; `tall`: the upright machine. */
 export function model(lang = 'en', tall = false) {
   const m = measures(tall), p = m.picture, floor = DECK.y, S = new Solid(), low = floor + .75
-  const plan = tall ? { G: place([0, 0, -9], .03), w: 74, planks: 6, machine: place([0, floor + 1.55, 0], -.1, .03), kb: place([-.6, floor + .2, 7.6], -.06, -.09), keys: { W: 21.6, D: 8.4, U: 1.32, small: true } }
+  const plan = tall ? { G: place([0, 0, -9], .03), w: 74, planks: 6, machine: place([0, floor + 1.55, 0], -.1, .03), kb: place([-.1, floor + .2, 7.6], -.06, -.09), keys: { W: 21.6, D: 8.4, U: 1.32, small: true } }
     : { G: place([5.5, 0, -8.4], .045), w: 80, planks: 6, machine: place([0, floor + 1.55, 0], -.2, .035), kb: place([-3.6, floor + .2, 10.6], -.13, -.07), keys: { W: 39.2, D: 11.9, U: 1.88 } }
   const { G, machine } = plan, { W, D } = plan.keys, lifted = times(plan.kb, place([0, .5, 0])) // (the back of the keyboard is up on its two feet)
   const deck = stage(S, G, plan); shell(S, machine, m); const keys = board(S, lifted, lang, plan.keys)

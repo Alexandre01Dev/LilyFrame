@@ -1240,6 +1240,27 @@ impl Rect {
     }
 }
 
+/// `LF_TEST_REST`, for the whole suite to be run so once: `1` has every batch followed by a rest (`trim_idle`), `layout`
+/// every layout begin with what no layout can take up taken out of the pools (`compact_layouts`), `few` that with one
+/// cached layout kept for each node; or what a test asks for its own thread (`TEST_REST`). (Asked once: Windows allocates
+/// to read it, which the tests that count allocations counted.)
+#[cfg(test)]
+pub(crate) fn test_rest() -> Option<&'static str> {
+    static REST: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| std::env::var("LF_TEST_REST").ok());
+    TEST_REST.get().or(REST.as_deref())
+}
+
+/// For a test that counts allocations, eras or cached layouts: no rest and no compaction that it did not ask for.
+#[cfg(test)]
+pub(crate) fn as_shipped() {
+    TEST_REST.set(Some(""));
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_REST: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
 /// Which arena box laid out a node's children at its last placement: an era of the layout
 /// workspace and a range of its child records. Equal identities mean an identical subtree layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2743,14 +2764,8 @@ impl UiDocument {
         self.inserted_by_op.shrink_to(64);
         self.inserted.shrink_to(64);
         self.commands.shrink_to(64);
-        let era = self.engine.era();
-        self.engine.compact_records(
-            self.slots
-                .iter()
-                .filter_map(|slot| slot.node.as_ref()?.layout)
-                .filter(|identity| identity.era == era)
-                .map(|identity| (identity.children, identity.child_count)),
-        );
+        self.compact_layouts(true);
+        self.engine.forget_compaction();
         self.engine.trim_idle();
         if std::env::var_os("LF_TRACE_DOCUMENT_HEAP").is_some() {
             let report = self.heap_report();
@@ -3198,6 +3213,28 @@ impl UiDocument {
         (model, false)
     }
 
+    /// What the next layouts can not take up taken out of the engine's pools (`Workspace::compact`), and the layout
+    /// identities of this era renamed: those of the nodes, those a refused batch puts back (`slot_journal`), those the
+    /// painter kept runs by.
+    fn compact_layouts(&mut self, at_rest: bool) {
+        let era = self.engine.era();
+        let laid_out = |slot: &Slot| slot.node.as_ref()?.layout.filter(|identity| identity.era == era);
+        let committed = self.slots.iter().chain(&self.slot_journal).filter_map(laid_out);
+        if !self.engine.compact(committed.map(|identity| (identity.children, identity.child_count)), at_rest) {
+            return;
+        }
+        let engine = &self.engine;
+        let rename = |identity: &mut LayoutIdentity| {
+            if identity.era == era {
+                identity.era = engine.era();
+                identity.children = engine.moved_children(identity.children);
+            }
+        };
+        let nodes = self.slots.iter_mut().chain(&mut self.slot_journal).filter_map(|slot| slot.node.as_mut());
+        nodes.filter_map(|node| node.layout.as_mut()).for_each(rename);
+        self.run_cache.get_mut().values_mut().map(paint::CachedRuns::laid_out).for_each(rename);
+    }
+
     /// Lay out the staged tree, reusing every cached result the batch did not invalidate, then
     /// place the result. `placed` counts the nodes whose layout the pass computed.
     fn layout_staged(&mut self, measurer: Option<&mut dyn Measurer>) -> Result<(), Failure> {
@@ -3213,6 +3250,13 @@ impl UiDocument {
         let Some(root) = self.staged_root else {
             return Ok(());
         };
+        if self.engine.full() {
+            self.compact_layouts(false);
+        }
+        #[cfg(test)]
+        if matches!(test_rest(), Some("layout" | "few")) {
+            self.compact_layouts(true);
+        }
         let tree = StagedTree {
             slots: &self.slots,
             styles: &self.styles,
@@ -3732,14 +3776,9 @@ impl UiDocument {
     /// Publish a staged batch. Infallible: everything that can fail happened while staging.
     pub(crate) fn commit_staged(&mut self) -> BatchSummary {
         let summary = self.commit_staged_batch();
-        // LF_TEST_REST: every batch followed by a rest (`trim_idle`), the whole suite run so once. (Asked once: Windows
-        // allocates to read it, which the tests that count allocations counted.)
         #[cfg(test)]
-        {
-            static REST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("LF_TEST_REST").is_some());
-            if *REST {
-                self.trim_idle();
-            }
+        if test_rest() == Some("1") {
+            self.trim_idle();
         }
         summary
     }

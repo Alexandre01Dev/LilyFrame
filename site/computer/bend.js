@@ -10,14 +10,21 @@ export function bends() {
 }
 const NS = 'http://www.w3.org/2000/svg', MAP = [180, 105]; let made = 0
 
+/** The address of a picture `w` x `h` whose points `at(i, j)` gives as [red, green], 0 to 255. It is written by hand, as a BMP: a browser that guards against tracking alters what a canvas gives back. */
+function picture(w, h, at) {
+  const row = (w * 3 + 3) & ~3, b = new Uint8Array(54 + row * h), head = new DataView(b.buffer), put = (where, ...v) => v.forEach((n, i) => head.setInt32(where + i * 4, n, true)); b.set([66, 77]); put(2, b.length, 0, 54, 40, w, -h, 1 | 24 << 16)
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const [x, y] = at(i, j), k = 54 + j * row + i * 3; b[k + 1] = Math.round(y); b[k + 2] = Math.round(x) }
+  let text = ''; for (const v of b) text += String.fromCharCode(v); return 'data:image/bmp;base64,' + btoa(text)
+}
+
 /** Bends the element `el`, once `size` has said how. */
 export function bend(el) {
   const put = (up, name, o) => { const n = document.createElementNS(NS, name); for (const k in o) n.setAttribute(k, o[k]); up.append(n); return n }, id = 'glass-' + ++made
   const svg = put(document.body, 'svg', { width: 0, height: 0, 'aria-hidden': true, style: 'position:absolute' }), filter = put(svg, 'filter', { id, filterUnits: 'userSpaceOnUse', 'color-interpolation-filters': 'sRGB' })
   // from a point one sees (-1 to 1) to the point of the page that is there, in heights of the page
   let bow = null, ratio = 1, span = 1, W = 1, H = 1, dx = 0, dy = 0
-  const away = (u, v) => [u * v * v * bow[0] * ratio / 2, v * u * u * bow[1] / 2], [w, h] = MAP, c = document.createElement('canvas'), x = c.getContext('2d'); c.width = w; c.height = h
-  const map = more => { const d = x.createImageData(w, h); for (let j = 0, i = 0; j < h; j++) for (let q = 0; q < w; q++, i += 4) { const [a, b] = away((q + .5) / w * 2 - 1, (j + .5) / h * 2 - 1); d.data[i] = 127.5 + a / span * 255 + more; d.data[i + 1] = 127.5 + b / span * 255 + more; d.data[i + 3] = 255 } x.putImageData(d, 0, 0); return c.toDataURL() }
+  const away = (u, v) => [u * v * v * bow[0] * ratio / 2, v * u * u * bow[1] / 2], [w, h] = MAP
+  const map = more => picture(w, h, (i, j) => away((i + .5) / w * 2 - 1, (j + .5) / h * 2 - 1).map(v => 127.5 + v / span * 255 + more))
   // (The filter takes the nearest point: letters would have small steps. So the page is read twice, about half a point apart, and a very fine blur, less than a point, joins the two.)
   const maps = [0, 1].map(k => put(filter, 'feImage', { x: 0, y: 0, preserveAspectRatio: 'none', result: 'map' + k })), moves = [0, 1].map(k => put(filter, 'feDisplacementMap', { in: 'SourceGraphic', in2: 'map' + k, xChannelSelector: 'R', yChannelSelector: 'G', result: 'page' + k }))
   put(filter, 'feComposite', { in: 'page0', in2: 'page1', operator: 'arithmetic', k1: 0, k2: .5, k3: .5, k4: 0 }); const join = put(filter, 'feGaussianBlur', {}), back = put(filter, 'feOffset', { dx: 0, dy: 0 })

@@ -13,7 +13,7 @@
    "write: page.time.setText(text);"
   ],
   "errors": 1,
-  "then": "OK main.flet (257 functions, 4454 instructions)"
+  "then": "OK main.flet (258 functions, 4465 instructions)"
  },
  "look": {
   "by": "picture",
@@ -23,25 +23,25 @@
  },
  "tests": [
   {
-   "name": "Il attend à cinq minutes",
-   "ms": 9
+   "name": "Il attend à huit minutes",
+   "ms": 4
   },
   {
-   "name": "Lancer hisse le pavillon de classe",
-   "ms": 229
+   "name": "Lancer : la pâte et la sauce",
+   "ms": 271
   },
   {
-   "name": "À quatre minutes, le pavillon P monte",
-   "ms": 245
+   "name": "À trois minutes, le fromage",
+   "ms": 664
   },
   {
-   "name": "À une minute, il descend",
-   "ms": 538
+   "name": "À une minute, le basilic",
+   "ms": 1106
   },
   {
-   "name": "À zéro, la course est partie",
-   "ms": 2389
+   "name": "À zéro, à table",
+   "ms": 6277
   }
  ],
- "end": "5 passed, 0 failed, 5 in all, 3411 ms"
+ "end": "5 passed, 0 failed, 5 in all, 8322 ms"
 }

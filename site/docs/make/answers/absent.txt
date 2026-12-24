@@ -1,8 +1,8 @@
-$ FROGLIGHT_TEST_TIMEOUT_FRAMES=30 froglight --site names --size 700x600 --test absent.test.flet
-# 2026-12-24 02:21
+$ froglight --site names --size 700x600 --test absent.test.flet
+# 2026-12-24 11:33, exit 1, 19.7 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/names: compiled in the process in 143.1 ms (120 nodes), beside the engine's start
+…/names: compiled in the process in 125.7 ms (131 nodes), beside the engine's start
 froglight test: absent.test.flet (27 tests)
 scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
 [MetalWindow] backend Metal actif : Metal 3 - Apple M2
@@ -12,7 +12,7 @@ scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources
 [MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1400x1200
 [WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
 [RT] engine_create_render_target(1400x1200) fbo=268435459 tex=1610612741 depth=1610612742
-froglight: …/names: 120 nodes, 0 scripts as bytecode, window 700x600 (Metal 3 - Apple M2), opened in 1908 ms
+froglight: …/names: 131 nodes, 0 scripts as bytecode, window 700x600 (Metal 3 - Apple M2), opened in 932 ms
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  selectOption
         absent.test.flet:1: getByRole("combobox").selectOption() is not supported
@@ -50,6 +50,7 @@ scripts: started (0 of 0 scripts' bytecode given)
         absent.test.flet:9: expect(page).toHaveTitle is not supported
 [CAPTURE] 1400x1200 -> absent.test.flet.8.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
+script: Uncaught null
   ÉCHEC  url
         absent.test.flet:10: expect(page).toHaveURL is not supported
 [CAPTURE] 1400x1200 -> absent.test.flet.9.failure.bmp
@@ -102,14 +103,14 @@ scripts: started (0 of 0 scripts' bytecode given)
         absent.test.flet:22: page.mouse.down is not supported
 [CAPTURE] 1400x1200 -> absent.test.flet.21.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  click right (626 ms)
+  ok  click right (776 ms)
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  element shot missing
         absent.test.flet:24: expect(locator).toHaveScreenshot is not supported
 [CAPTURE] 1400x1200 -> absent.test.flet.23.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
         press: unknown key Hop
-  ok  unknown key (426 ms)
+  ok  unknown key (571 ms)
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  hidden click
         absent.test.flet:26: locator("#hidden"): not visible
@@ -118,4 +119,4 @@ scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  disabled click
         absent.test.flet:27: getByRole("button", { name: "Closed" }): disabled
 [CAPTURE] 1400x1200 -> absent.test.flet.26.failure.bmp
-froglight test: 2 passed, 25 failed, 27 in all, 20480 ms
+froglight test: 2 passed, 25 failed, 27 in all, 17763 ms

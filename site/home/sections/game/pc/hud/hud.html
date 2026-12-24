@@ -6,45 +6,57 @@
 <link rel="stylesheet" href="hud.css">
 <script src="alone.js"></script>
 <main>
-  <section class="task">
-    <h1 data-value="task"></h1>
-    <p data-value="until"></p>
-    <time></time>
-    <ol class="lamps"></ol>
-    <svg class="sea" viewBox="0 0 250 100"><path d="M0 7Q12.5 0 25 7T50 7T75 7T100 7T125 7T150 7T175 7T200 7T225 7T250 7V100H0Z"/></svg>
-  </section>
+  <!-- far away, on the night itself -->
+  <div class="far">
+    <div class="aim">
+      <svg viewBox="-24 -24 48 48">
+        <circle r="16"/><circle class="part" r="16"/>
+      </svg>
+    </div>
+    <i class="hurt"></i>
+  </div>
 
-  <section class="map">
-    <div class="ground"></div>
-    <div class="marks"></div>
-    <img class="me" src="art/me.svg" alt="">
-    <b class="north">N</b>
-  </section>
+  <!-- on the back of the glass -->
+  <div class="frost"><img src="art/frost.svg" alt=""><img src="art/frost.svg" alt=""><img src="art/frost.svg" alt=""><img src="art/frost.svg" alt=""></div>
 
-  <ol class="news"></ol>
+  <!-- on the glass -->
+  <div class="middle">
+    <section class="task glass">
+      <h1 data-value="task"></h1>
+      <p data-value="until"></p>
+      <time></time>
+      <ol class="lamps"></ol>
+      <svg class="water" viewBox="0 0 250 100"><path d="M0 7Q12.5 0 25 7T50 7T75 7T100 7T125 7T150 7T175 7T200 7T225 7T250 7V100H0Z"/></svg>
+    </section>
 
-  <section class="health">
-    <div><svg class="level" viewBox="0 0 250 100"><path d="M0 7Q12.5 0 25 7T50 7T75 7T100 7T125 7T150 7T175 7T200 7T225 7T250 7V100H0Z"/></svg></div>
-    <img src="art/boat.svg" alt="">
-    <b data-value="health">100</b>
-  </section>
+    <section class="map glass">
+      <div class="ground"></div>
+      <div class="marks"></div>
+      <img class="me" src="art/me.svg" alt="">
+      <b class="north">N</b>
+    </section>
 
-  <ol class="bag"></ol>
+    <ol class="news"></ol>
+
+    <section class="over glass" hidden>
+      <h2></h2>
+      <p></p>
+      <div class="friends"></div>
+      <button data-call="again"></button>
+    </section>
+  </div>
+
+  <!-- before the glass, within reach -->
+  <div class="near">
+    <section class="health">
+      <div class="glass"><svg class="level" viewBox="0 0 250 100"><path class="air" d="M0 7.6Q12.5 .6 25 7.6T50 7.6T75 7.6T100 7.6T125 7.6T150 7.6T175 7.6T200 7.6T225 7.6T250 7.6V-99H0Z"/><path d="M0 7Q12.5 0 25 7T50 7T75 7T100 7T125 7T150 7T175 7T200 7T225 7T250 7V100H0Z"/></svg></div>
+      <img src="art/lotus.svg" alt="">
+      <b data-value="health">100</b>
+    </section>
+
+    <ol class="bag"></ol>
+  </div>
 </main>
-
-<div class="aim">
-  <svg viewBox="-24 -24 48 48">
-    <circle r="16"/><circle class="part" r="16"/>
-  </svg>
-  <p></p>
-</div>
-<i class="hurt"></i>
-<section class="over" hidden>
-  <h2></h2>
-  <p></p>
-  <div class="friends"></div>
-  <button data-call="again"></button>
-</section>
 <button class="back" data-show="seat" data-call="leave" hidden><kbd>E</kbd> <span data-value="seat"></span></button>
 <script src="hud.js"></script>
 </html>

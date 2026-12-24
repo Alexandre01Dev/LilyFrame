@@ -34,6 +34,23 @@ pub struct UsedBox {
     pub container: [f64; 2],
 }
 
+impl UsedBox {
+    /// The box with all its lengths times `r`.
+    fn scaled(&self, r: f64) -> UsedBox {
+        let edges = |edges: [f64; 4]| edges.map(|v| v * r);
+        UsedBox {
+            size: self.size.map(|v| v * r),
+            margin: edges(self.margin),
+            border: edges(self.border),
+            padding: edges(self.padding),
+            scrollbar: self.scrollbar.map(|v| v * r),
+            inline: self.inline,
+            insets: self.insets.map(edges),
+            container: self.container.map(|v| v * r),
+        }
+    }
+}
+
 /// Properties the layout does not read, taken as declared: their names (an alias after its standard name) and initial
 /// value. Not inherited.
 const OWN: &[(&[&str], &str)] = &[
@@ -155,8 +172,22 @@ impl Compilation {
     /// if it has one; `only` one property of them, computed alone. None for an element out of the document; empty for a
     /// pseudo-element there is none of.
     pub(super) fn resolved_style(&mut self, element: ElementId, pseudo: Option<&str>, used: Option<&UsedBox>, only: Option<&str>) -> Option<Vec<(&'static str, String)>> {
-        self.with_resolved(element, pseudo, |it, c, parent| it.resolved_table(element, pseudo, c, parent, used, only))
-            .map(Option::unwrap_or_default)
+        self.with_resolved(element, pseudo, |it, c, parent| {
+            let mut told = if c.zoom == 1.0 {
+                it.resolved_table(element, pseudo, c, parent, used, only)
+            } else {
+                // (Its lengths out of its zoom, those of its box too: CSS Viewport 1 §5; Edge 159 says 10px for a font size of
+                // 10px whatever the zoom.)
+                let r = 1.0 / f64::from(c.zoom);
+                it.resolved_table(element, pseudo, &c.unzoomed(), parent, used.map(|used| used.scaled(r)).as_ref(), only)
+            };
+            // Its own zoom, not its ancestors' with it.
+            if let Some((_, zoom)) = told.iter_mut().find(|(name, _)| *name == "zoom") {
+                *zoom = css_number((f64::from(c.zoom) / f64::from(parent.zoom) * 1e6).round() / 1e6);
+            }
+            told
+        })
+        .map(Option::unwrap_or_default)
     }
 
     /// A custom property's computed value as the element (or its pseudo-element) has it, its `var()` replaced; None when
@@ -550,6 +581,7 @@ impl Compilation {
             None => "auto".into(),
         });
         put!("text-underline-offset", tidy(&other("text-underline-offset", "auto"), c.color));
+        put!("hyphenate-character", c.text_other.get("hyphenate-character").map_or_else(|| "auto".into(), |string| quoted(&unquoted(string))));
         put!("text-emphasis-style", other("text-emphasis-style", "none"));
         put!("text-emphasis-color", color(c.text_other.get("text-emphasis-color").and_then(|v| super::paint::try_color(v)).flatten()));
         put!("text-emphasis-position", match other("text-emphasis-position", "over") {

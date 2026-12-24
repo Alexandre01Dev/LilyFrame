@@ -13,7 +13,7 @@
    "write: page.time.setText(text);"
   ],
   "errors": 1,
-  "then": "OK main.flet (257 functions, 4454 instructions)"
+  "then": "OK main.flet (258 functions, 4465 instructions)"
  },
  "look": {
   "by": "picture",
@@ -23,25 +23,25 @@
  },
  "tests": [
   {
-   "name": "It waits at five minutes",
-   "ms": 3
+   "name": "It waits at eight minutes",
+   "ms": 13
   },
   {
-   "name": "Start hoists the class flag",
-   "ms": 474
+   "name": "Start: dough and sauce",
+   "ms": 624
   },
   {
-   "name": "At four minutes, the Blue Peter goes up",
-   "ms": 560
+   "name": "At three minutes, the cheese",
+   "ms": 512
   },
   {
-   "name": "At one minute, it comes down",
-   "ms": 435
+   "name": "At one minute, the basil",
+   "ms": 811
   },
   {
-   "name": "At zero, the race is on",
-   "ms": 3832
+   "name": "At zero, dinner",
+   "ms": 3522
   }
  ],
- "end": "5 passed, 0 failed, 5 in all, 5316 ms"
+ "end": "5 passed, 0 failed, 5 in all, 5483 ms"
 }

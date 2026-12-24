@@ -1,29 +1,22 @@
-$ froglight --site soup --size 720x420 --hidden --watch --watch-capture shot.bmp
-# 2026-12-24 02:40, exit 0
+$ froglight --site pizza --size 720x420 --hidden --watch --watch-capture shot.bmp
+# 2026-12-24 11:47, the style sheet changed, then the page, then the page was stopped
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/soup: compiled in the process in 373.9 ms (35 nodes), beside the engine's start
+…/pizza: compiled in the process in 189.3 ms (46 nodes), beside the engine's start
 scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
-froglight: watching …/soup: each change brought up in this window, one HOTRELOAD line each
+froglight: watching …/pizza: each change brought up in this window, one HOTRELOAD line each
 [MetalWindow] backend Metal actif : Metal 3 - Apple M2
 [ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
 [WINDOW CREATED] start hidden requested via window_set_hidden_hint — waiting for window_show
 [WINDOW CREATED] initial framebuffer=1440x840
 [MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1440x840
 [WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
-froglight: …/soup: 35 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 2300 ms
+froglight: …/pizza: 46 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 812 ms
 scripts: started (0 of 0 scripts' bytecode given)
+[CAPTURE] 1440x840 -> shot.bmp
+HOTRELOAD {"event":"reloaded","kind":"restyle","ms":63.2,"files":["pizza.css"],"fieldsKept":0,"logicStatePreserved":true,"capture":"shot.bmp","captured":true}
 [MetalWindow] fenêtre 1 au repos : drawable de réserve rendu
-[CAPTURE] 1440x840 -> shot.bmp
-HOTRELOAD {"event":"reloaded","kind":"restyle","ms":134.9,"files":["soup.css"],"fieldsKept":0,"logicStatePreserved":true,"capture":"shot.bmp","captured":true}
-froglight: start-up snapshot taken (38 KB in 8 ms)
+froglight: start-up snapshot taken (51 KB in 5 ms)
 scripts: started (0 of 0 scripts' bytecode given)
 [CAPTURE] 1440x840 -> shot.bmp
-HOTRELOAD {"event":"reloaded","kind":"reload","ms":446.0,"files":["index.html"],"fieldsKept":0,"logicStatePreserved":false,"capture":"shot.bmp","captured":true}
-[CAPTURE] 1440x840 -> shot.bmp
-HOTRELOAD {"event":"reloaded","kind":"restyle","ms":110.0,"files":["soup.css"],"fieldsKept":0,"logicStatePreserved":true,"capture":"shot.bmp","captured":true}
-exit: working set 125.1 MB, private 34.1 MB; 0 frames drawn while the window was resized; scrolled 0.0 (sideways 0.0 of 0.0), zoom 100 %, pinch 1.00 at 0,0
-exit: 14 frames presented, 13 laid out as the picture on screen and not drawn again
-exit: peak private 51.8 MB, peak working set 0.0 MB
-exit: memory budget 0.0 MB: usage 22.4 MB, peak 25.5, soft limit 0.0, 0 soft overs, 0 hard overs, gave back 0.0 MB, 0 pressure events; glyphs 1.2 (gave 0.0), images 0.0 (gave 0.0), shadows 0.0 (gave 0.0), styles 0.0 (gave 0.0), gpu 0.0 (gave 0.0), js 4.4 (gave 0.0)
-froglight: start-up snapshot taken on closing (38 KB in 3 ms)
+HOTRELOAD {"event":"reloaded","kind":"reload","ms":187.1,"files":["index.html"],"fieldsKept":0,"logicStatePreserved":false,"capture":"shot.bmp","captured":true}

@@ -36,10 +36,12 @@ export class Visor {
   /** At every picture: how far off the page is (`--come`, from 0 to 1, moved by game.css), and what follows from it. True when something moved. */
   pose() {
     this.known.clear(); if (!this.main) return false; const { W, H, out, main } = this, come = this.come = +getComputedStyle(this.stage).getPropertyValue('--come') || 0
-    const look = this.win.getComputedStyle(this.doc.documentElement), bend = parseFloat(look.getPropertyValue('--bend')) || 0, key = [come, W, H, bend, look.fontSize, look.getPropertyValue('--rim'), this.doc.documentElement.dataset.side].join(); if (key === this.key) return false; this.key = key; this.bend = bend * PI / 180
+    // (The turn of the picture is read too, not only `--come`: with reduced motion it arrives a moment after it.)
+    const look = this.win.getComputedStyle(this.doc.documentElement), bend = parseFloat(look.getPropertyValue('--bend')) || 0, turn = come ? getComputedStyle(this.deck).transform : '', key = [come, turn, W, H, bend, look.fontSize, look.getPropertyValue('--rim'), this.doc.documentElement.dataset.side].join(); if (key === this.key) return false; this.key = key; this.bend = bend * PI / 180
+    this.doc.querySelector('.frost').style.opacity = come ? `calc(var(--cold) * ${(1 - come).toFixed(3)})` : '' // (the frost melts as the page leaves the game: from the side it would stand out of the pane)
     if (!come) { main.style.removeProperty('transform'); main.style.removeProperty('transform-origin'); this.room = null; this.sheet.hidden = true; return true }
     // The page keeps its own lens (`body { perspective }`); one matrix on <main> undoes it, and puts the room's in its place little by little.
-    const own = parseFloat(this.win.getComputedStyle(this.doc.body).perspective) || 1e5, turned = about(new DOMMatrix(getComputedStyle(this.deck).transform), W / 2, H / 2), d = 1 / (1 / own + (1 / ROOM - 1 / own) * come)
+    const own = parseFloat(this.win.getComputedStyle(this.doc.body).perspective) || 1e5, turned = about(new DOMMatrix(turn), W / 2, H / 2), d = 1 / (1 / own + (1 / ROOM - 1 / own) * come)
     this.eye = [W / 2, H / 2, own]; this.room = lens(ROOM, W / 2, H * HIGH).multiply(turned); this.page = lens(d, W / 2, H * (0.5 + (HIGH - 0.5) * come)).multiply(turned).translate(0, 0, out * come)
     main.style.transformOrigin = '0 0'; main.style.transform = lens(own, W / 2, H / 2).inverse().multiply(this.page).toString(); this.sheet.hidden = false; this.drawn = null; return true
   }

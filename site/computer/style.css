@@ -22,10 +22,12 @@ a:focus-visible{outline:3px solid #FFCF5C;outline-offset:3px;border-radius:8px}
   .pond{--high:min(100svh - 76px,86vw);height:auto;min-height:0;display:flow-root;padding-top:calc(70px + var(--high))}
   header{left:var(--margin);right:var(--margin);width:auto}.machine{left:0;right:0;top:66px;height:var(--high);min-height:0}
   .words,.under{position:relative;left:auto;top:auto;bottom:auto;transform:none;margin:44px var(--margin) 0;width:min(560px,86%)}.under{margin:18px var(--margin) 120px}h1{font-size:74px}
+  .pond::after{content:'';position:absolute;z-index:1;inset:calc(24px + var(--high)) 0 0;background:linear-gradient(#07161B00,#07161BB3 90px)}.state,.note{color:#BBD3D0} /* (the words lie on the reflection of the screen: it stays, a little darker, and they are read even when the page is white) */
 }
 @media (max-height:540px) and (min-aspect-ratio:3/2){.pond{--high:90vw}} /* (one sees the screen whole, and the keyboard below) */
 @media (max-aspect-ratio:9/10){
   .pond{--high:min(100svh - 180px,170vw)}header{height:60px}.machine{top:58px}
   .words{margin-top:26px}h1{font-size:clamp(56px,17vw,96px)}.sentence{margin-top:14px;font-size:18px}
+  .pond::after{inset:calc(6px + var(--high)) 0 0}
 }
 @media (prefers-reduced-motion:reduce){#night{transition:none}}

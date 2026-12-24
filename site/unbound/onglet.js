@@ -2,7 +2,8 @@
 // rien. D'après live/tab.cjs du navigateur, dont il a les faits et les mots.
 import { History } from './page/historique.js';
 import { ecoute } from './page.js';
-import { servie, montree, RECHERCHE } from './sites.js';
+import { servie, montree, DOCUMENTATION } from './sites.js';
+import { asked, leave, line, named, reachable, SANDBOX } from './outside.js';
 import { nomme } from './recherche.js';
 import { mots } from './mots.js';
 
@@ -42,7 +43,7 @@ export class Onglet {
   // ---- Ce que le noyau en sait. ----
   get url() { return this.histoire.current ? this.histoire.current.url : ''; }
   /** S'il y a une page à voir. */
-  get montrable() { return !this.message && this.histoire.live !== 0; }
+  get montrable() { return !!this.leaving || (!this.message && this.histoire.live !== 0); }
   faits() {
     const { route, histoire, message } = this;
     return {
@@ -75,6 +76,7 @@ export class Onglet {
   /** `de` : la page qui le demande ('' pour l'utilisateur) ; `at` : l'entrée où l'on revient. */
   charge(url, { de = '', replace = false, at = null, encore = false } = {}) {
     this.promis = '';
+    this.stays();
     if (/^unbound:/i.test(url)) return this.propre(url, { replace, at });
     const but = servie(url);
     if (but) url = but.adresse;
@@ -87,6 +89,7 @@ export class Onglet {
     this.charge_ = true;
     this.change();
     if (!but) return this.inconnue(route);
+    this.home();
     this.guette();
     // (Jamais par `src` ni par un lien : le bouton Retour du visiteur garderait une entrée pour chaque page vue ici.)
     if (encore && this.win && !this.message) this.cadre.contentWindow.location.reload();
@@ -112,11 +115,52 @@ export class Onglet {
   inconnue(route) {
     const { url, but, typed } = route, hote = URL.canParse(url) ? new URL(url).host : url;
     // (`std.http`, écrit dans la barre d'adresse : c'est un nom de la documentation.)
-    if (!but && typed && nomme(hote)) return this.charge(RECHERCHE.replace('%s', encodeURIComponent(hote)), { replace: route.replace });
+    if (!but && typed && nomme(hote)) return this.charge(DOCUMENTATION.replace('%s', encodeURIComponent(hote)), { replace: route.replace });
+    if (!but && reachable(url)) return this.leaves(route);
     this.route = null;
     this.histoire.commit(url, { ...route, failed: true });
     const dit = { ...this.nav.message({ kind: 'failed', url, code: '' }), code: '' };
     this.montreMessage(but ? { ...dit, actions: ['retry'] } : { ...dit, title: hote || dit.title, text: mots.ailleurs, url: '', actions: [] });
+  }
+  // ---- The rest of the web (outside.js). ----
+  /** The visitor is asked first. */
+  leaves(route) {
+    this.charge_ = false;
+    this.change();
+    this.leaving = leave(this, route.url, {
+      go: () => { this.leaving = null; this.goes(route); },
+      stay: () => { this.leaving = null; this.route = null; this.change(); this.nav.repose(); if (!this.histoire.current) this.nav.commande({ type: 'close-tab', id: this.id }); },
+    });
+    if (this.route !== route) this.leaving = null; // (it was agreed already: one is there)
+    this.nav.repose();
+  }
+  stays() { this.leaving?.(); this.leaving = null; }
+  /** A page nobody here can read: its name is its address, and a line under it says what may be missing. */
+  goes(route) {
+    const { url } = route;
+    this.home(true);
+    this.tour = null;
+    this.histoire.commit(url, route);
+    this.histoire.current.title = named(url);
+    Object.assign(this, { route: null, message: null, geste: false, doc: null, win: null, parties: new Map(), icone: '', look: { kind: '', tone: '', paper: '' }, charge_: true, outside: line(url) });
+    this.boite.append(this.outside);
+    this.cadre.addEventListener('load', () => { this.charge_ = false; this.change(); }, { once: true });
+    this.cadre.contentWindow.location.replace(asked(url));
+    this.change();
+    this.nav.dis('committed', { id: this.id, url, title: this.histoire.current.title });
+  }
+  /** Back to the sites served here, or `out`: another frame, because a page from outside cannot be asked anything. */
+  home(out = false) {
+    if (!out && !this.outside) return;
+    this.outside?.remove();
+    this.outside = null;
+    const cadre = Object.assign(document.createElement('iframe'), { title: 'Page' });
+    if (out) { cadre.setAttribute('sandbox', SANDBOX); cadre.referrerPolicy = 'no-referrer'; }
+    this.cadre.replaceWith(cadre);
+    this.cadre = cadre;
+    this.win = this.doc = null;
+    this.habille();
+    if (this.place) this.mets(this.place, parseFloat(this.boite.style.borderRadius) || 0);
   }
   montreMessage(message) {
     this.message = message;
@@ -227,9 +271,9 @@ export class Onglet {
   /** `boite` : sa place dans la fenêtre. Agrandie, la page est posée dans moins de points, montrés plus grands : elle le sait, comme partout. */
   mets(place, rond) {
     this.place = place;
-    const { style } = this.boite, z = this.zoom;
+    const { style } = this.boite, z = this.zoom, foot = this.outside ? 44 : 0;
     Object.assign(style, { left: `${place.x}px`, top: `${place.y}px`, width: `${place.width}px`, height: `${place.height}px`, borderRadius: `${rond}px` });
-    Object.assign(this.cadre.style, { width: `${place.width / z}px`, height: `${place.height / z}px`, transform: z === 1 ? '' : `scale(${z})` });
+    Object.assign(this.cadre.style, { width: `${place.width / z}px`, height: `${(place.height - foot) / z}px`, transform: z === 1 ? '' : `scale(${z})` });
   }
   montre(oui) {
     this.boite.classList.toggle('vue', oui);

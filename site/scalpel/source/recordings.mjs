@@ -33,12 +33,12 @@ function blackBox() {
         zone(MAIN, "frame", "frame", at, whole);
         let inner = at + 0.1;
         zone(MAIN, "scripts", "run scripts", inner, scripts + cover);
-        if (slow) zone(MAIN, "picture", "decode heron-cover.jpg", inner + scripts * 0.6, cover, { alloc_bytes: 48 * 1048576 });
+        if (slow) zone(MAIN, "picture", "decode pizza-cover.jpg", inner + scripts * 0.6, cover, { alloc_bytes: 48 * 1048576 });
         inner += scripts + cover + 0.1;
         zone(MAIN, "layout", "place the pictures", inner, layout);
         zone(MAIN, "draw", "draw the page", inner + layout + 0.05, draw);
-        frames.push({ at, ms: whole, parts: { "run scripts": scripts, "place the pictures": layout, "draw the page": draw, "decode heron-cover.jpg": cover } });
-        if (slow) say(at + scripts + 1, "W", "photos", "heron-cover.jpg is 6000 x 4000 and is drawn at 640 x 427");
+        frames.push({ at, ms: whole, parts: { "run scripts": scripts, "place the pictures": layout, "draw the page": draw, "decode pizza-cover.jpg": cover } });
+        if (slow) say(at + scripts + 1, "W", "photos", "pizza-cover.jpg is 6000 x 4000 and is drawn at 640 x 427");
         at += Math.max(16.667, whole + 1.2);
     }
     const end = at;
@@ -51,8 +51,8 @@ function blackBox() {
     }
     say(BASE + 705, "W", "cache", "7 pictures of a closed window are still held");
     say(BASE + 1710, "W", "cache", "7 pictures of a closed window are still held");
-    say(BASE + 2050, "E", "tides", "the tide service did not answer in 1500 ms");
-    say(BASE + 2061, "I", "tides", "using the tides saved this morning");
+    say(BASE + 2050, "E", "search", "the search service did not answer in 1500 ms");
+    say(BASE + 2061, "I", "search", "using the results saved this morning");
     for (let t = BASE + 20, mb = 182; t < end; t += 250) { mb += t < BASE + 1200 ? near(9, 0.3) : near(0.2, 1); events.push({ ph: "C", pid: 1, tid: MAIN, ts: us(t), name: "private_mb", args: { value: Math.round(mb * 10) / 10 } }); }
     events.sort((a, b) => a.ts - b.ts);
     logs.sort();
@@ -63,9 +63,9 @@ function blackBox() {
     const slowest = [...frames].sort((a, b) => b.ms - a.ms).slice(0, 5).map((f) => `- ${clock(f.at)}, ${one(f.ms)} ms: ${Object.entries(f.parts).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${one(v)} ms (${Math.round((v / f.ms) * 100)} %)`).join(" ; ")}`);
     const sum = (key) => frames.reduce((a, f) => a + f.parts[key], 0);
     const seconds = (end - BASE) / 1000;
-    const where = [["draw", "draw the page", sum("draw the page"), 150], ["picture", "decode a picture", pictures, 6], ["scripts", "run scripts", sum("run scripts"), 150], ["picture", "decode heron-cover.jpg", 171.8, 1], ["layout", "place the pictures", sum("place the pictures"), 150]].sort((a, b) => b[2] - a[2]);
+    const where = [["draw", "draw the page", sum("draw the page"), 150], ["picture", "decode a picture", pictures, 6], ["scripts", "run scripts", sum("run scripts"), 150], ["picture", "decode pizza-cover.jpg", 171.8, 1], ["layout", "place the pictures", sum("place the pictures"), 150]].sort((a, b) => b[2] - a[2]);
     const reason = `slow frame: frame of ${one(longest)} ms (threshold 50 ms)`;
-    const summary = `# Black box: Reed Logbook — slow frame
+    const summary = `# Black box: Team Chat — slow frame
 
 - Reason: ${reason.replace(":", " —")}
 - End of the buffer: ${DAY} ${clock(end)}; window 30.0 s
@@ -79,12 +79,12 @@ ${slowest.join("\n")}
 ${where.map(([cat, name, ms, n]) => `- ${cat}: ${name}: ${one(ms)} ms (${((ms / seconds) / 10).toFixed(1)} %), x${n}`).join("\n")}
 
 ## Errors and warnings (1 error, 3 warnings)
-- E the tide service did not answer in 1500 ms
+- E the search service did not answer in 1500 ms
 - W 7 pictures of a closed window are still held (×2)
-- W heron-cover.jpg is 6000 x 4000 and is drawn at 640 x 427
+- W pizza-cover.jpg is 6000 x 4000 and is drawn at 640 x 427
 `;
-    const trace = { displayTimeUnit: "ms", otherData: { reason, app: "Reed Logbook" }, traceEvents: [
-        { ph: "M", pid: 1, tid: 0, name: "process_name", args: { name: "Reed Logbook" } },
+    const trace = { displayTimeUnit: "ms", otherData: { reason, app: "Team Chat" }, traceEvents: [
+        { ph: "M", pid: 1, tid: 0, name: "process_name", args: { name: "Team Chat" } },
         { ph: "M", pid: 1, tid: MAIN, name: "thread_name", args: { name: "main" } },
         { ph: "M", pid: 1, tid: PICTURES, name: "thread_name", args: { name: "pictures" } }, ...events] };
     return { ".frog-trace-report": "frog-trace-report 1\n", "logs.txt": logs.join("\n") + "\n", "resume.md": summary, "trace.json": lines(trace) };
@@ -116,12 +116,12 @@ function tracy() {
         events.push({ ph: "C", pid: 1, tid: 0, ts: us(at), name: "private_mb", args: { value: Math.round((96 + n * 0.8) * 10) / 10 } });
         at += Math.max(16.6, whole);
     }
-    events.push({ ph: "i", s: "t", pid: 1, tid: 1, ts: us(34 * 16.6 + 30), cat: "log", name: "heron-cover.jpg is decoded on the main thread", args: { level: "warn", text: "heron-cover.jpg is decoded on the main thread" } });
+    events.push({ ph: "i", s: "t", pid: 1, tid: 1, ts: us(34 * 16.6 + 30), cat: "log", name: "pizza-cover.jpg is decoded on the main thread", args: { level: "warn", text: "pizza-cover.jpg is decoded on the main thread" } });
     events.sort((a, b) => a.ts - b.ts);
     const mb = 1048576;
     return { "capture.json": lines({
         displayTimeUnit: "ms",
-        otherData: { source: "tracy", app: "Reed Logbook", captureName: "reed-logbook-2026-12-19.tracy", firstUs: 0, lastUs: Math.round(at * 1000), events: events.length },
+        otherData: { source: "tracy", app: "Team Chat", captureName: "team-chat-2026-12-19.tracy", firstUs: 0, lastUs: Math.round(at * 1000), events: events.length },
         memory: [
             { zone: "KeepPicture", file: "pictures/cache.cpp", line: 64, bytes: 62 * mb, count: 96, grew: 46.5 * mb },
             { zone: "DecodeJpeg", file: "pictures/jpeg.cpp", line: 120, bytes: 48 * mb, count: 61, grew: 0 },

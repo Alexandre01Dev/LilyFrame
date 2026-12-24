@@ -1,6 +1,6 @@
 // From the page's rectangles to a world: every block gets its sides, the ground its tiles, the water its holes, and each face its
 // place in the light map. All is made of flat four-sided faces: a corner, the way along, the way down.
-import { write } from './read.js';
+import { measure, write } from './read.js';
 export const MOST = 64, FACE = 26; // blocks at most; numbers for a face
 export const STONE = 0, GROUND = 1, WATER = 2;
 export const linear = (c) => c.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
@@ -62,8 +62,8 @@ export function build(plan, moon) {
   for (const p of pools) { edge([p.x, p.y, 0], [p.w, 0, 0]); edge([p.x + p.w, p.y, 0], [0, p.h, 0]); edge([p.x + p.w, p.y + p.h, 0], [-p.w, 0, 0]); edge([p.x, p.y + p.h, 0], [0, -p.h, 0]); }
   edge([0, plan.h, 0], [plan.w, 0, 0]); edge([0, 0, 0], [0, plan.h, 0]); edge([plan.w, 0, 0], [-plan.w, 0, 0]); edge([plan.w, plan.h, 0], [0, -plan.h, 0]);
   // ---- and the still water, all around, to the horizon
-  const far = 260 * u, sea = { kind: WATER, tint: linear(plan.water) }, inside = 0.02 * u;
-  for (const [x, y, w, h] of [[-far, -far, 2 * far + plan.w, far + inside], [-far, plan.h - inside, 2 * far + plan.w, far], [-far, 0, far + inside, plan.h], [plan.w - inside, 0, far, plan.h]]) face([x, y, level], [w, 0, 0], [0, h, 0], sea);
+  const far = 260 * u, around = { kind: WATER, tint: linear(plan.water) }, inside = 0.02 * u;
+  for (const [x, y, w, h] of [[-far, -far, 2 * far + plan.w, far + inside], [-far, plan.h - inside, 2 * far + plan.w, far], [-far, 0, far + inside, plan.h], [plan.w - inside, 0, far, plan.h]]) face([x, y, level], [w, 0, 0], [0, h, 0], around);
   const data = new Float32Array(faces.length * FACE), whole = new Uint32Array(data.buffer);
   faces.forEach((f, n) => { data.set(f.slice(0, 24), n * FACE); whole.set(f.slice(24).map((v) => v >>> 0), n * FACE + 24); });
   return { plan, u, level, blocks, lamps, charts, ground, data, count: faces.length, solids, size: [1024, 2 ** ceil(Math.log2(shelf.height))] };
@@ -84,8 +84,7 @@ export function letter(world, most, glow) {
     const said = plan.words.filter((w) => w.block?.e === b.e).sort((a, c) => c.size - a.size), number = said.find((w) => /^\d$/.test(w.text)), name = said.find((w) => w !== number); if (!name) continue;
     const before = g ? g.left : f.wide, after = g ? f.wide - g.left - g.size : 0, room = max(before, after), from = after > before ? g.left + g.size : 0, pad = 0.3 * u, foot = 0.3 * u;
     const cut = (text, size, up, x = from + pad) => {
-      const w = { ...name, text, font: `normal 500 ${size}px ${name.font.replace(/^.*?px\s*/, '')}`, spacing: `${-0.022 * size}px`, size, x: 0, y: 0, h: size * 1.3, base: size, marks: null };
-      ruler.font = w.font; if ('letterSpacing' in ruler) ruler.letterSpacing = w.spacing; w.w = ruler.measureText(text).width;
+      const w = { ...name, text, font: `normal 500 ${size}px ${name.font.replace(/^.*?px\s*/, '')}`, spacing: `${-0.022 * size}px`, size, x: 0, y: 0, h: size * 1.3, base: size }; measure(ruler, w);
       const [axis, way] = [[2, 1], [1, 1], [0, -1], [1, -1], [0, 1]][side], y = f.tall - up - size;
       all.push({ w, sharp: min(6, 260 / size), corner: f.corner.map((v, k) => v + f.along[k] * x + f.down[k] * y + (k === axis ? way * 0.012 * u : 0)), along: f.along.map((v) => v * w.w), down: f.down.map((v) => v * w.h), late: !g, colour: g && glow ? glow : linear(name.colour.match(/[\d.]+/g).slice(0, 3).map((v) => v / 255)) });
     };

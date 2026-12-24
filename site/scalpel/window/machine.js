@@ -18,13 +18,12 @@ const filling = (t, seed, period) => ((t / period + seed) % 1 + 1) % 1;
 
 // ---- The invented applications. ----
 
-const STATS = "/tmp/reed-logbook-stats";
-const NODE = "/apps/reed-logbook/runtime/node";
-const LOGBOOK = "/apps/reed-logbook";
-const TIDES = "/Applications/Reed Tides.app/Contents";
+const STATS = "/tmp/team-chat-stats";
+const NODE = "/apps/team-chat/runtime/node";
+const CHAT = "/apps/team-chat";
 
-/** The logbook's windows. The photos are the one that opens and closes. */
-export const logbook = {
+/** The chat's windows. The photos are the one that opens and closes. */
+export const chat = {
     main: 4120,
     photos: 0,        // the photos window's pid, 0 while it is closed
     openedAt: 0,
@@ -34,22 +33,22 @@ export const logbook = {
 };
 
 const listeners = new Set();
-/** Calls `f` each time the logbook changes. */
+/** Calls `f` each time the chat changes. */
 export const onChange = (f) => { listeners.add(f); return () => listeners.delete(f); };
-const changed = () => listeners.forEach((f) => f(logbook));
+const changed = () => listeners.forEach((f) => f(chat));
 
 export function openPhotos() {
-    if (logbook.photos) return;
-    logbook.photos = logbook.nextPid;
-    logbook.nextPid += 7;
-    logbook.openedAt = seconds();
+    if (chat.photos) return;
+    chat.photos = chat.nextPid;
+    chat.nextPid += 7;
+    chat.openedAt = seconds();
     changed();
 }
 
 export function closePhotos() {
-    if (!logbook.photos) return;
-    logbook.photos = 0;
-    logbook.kept += 1;
+    if (!chat.photos) return;
+    chat.photos = 0;
+    chat.kept += 1;
     changed();
 }
 
@@ -59,16 +58,11 @@ const row = (pid, ppid, executable, ...options) => ({ pid, ppid, executable, nam
 /** Every process running now. */
 function table() {
     const rows = [
-        row(4120, 1, NODE, "/apps/unbound/bin/unbound-electron.js", LOGBOOK),
-        row(4126, 4120, "/apps/unbound/froglight", "--app-name", "Logbook", "--electron"),
-        row(4131, 4120, "/apps/unbound/froglight", "--app-name", "Chart", "--electron"),
-        row(4139, 4120, NODE, "/apps/unbound/lib/utility-child.cjs", LOGBOOK + "/tide-worker.js"),
-        row(3866, 1, TIDES + "/MacOS/Reed Tides"),
-        row(3870, 3866, TIDES + "/Frameworks/Reed Tides Helper (GPU).app/Contents/MacOS/Reed Tides Helper (GPU)", "--type=gpu-process", "--user-data-dir=/data/reed/tides"),
-        row(3871, 3866, TIDES + "/Frameworks/Reed Tides Helper.app/Contents/MacOS/Reed Tides Helper", "--type=utility", "--utility-sub-type=network.mojom.NetworkService", "--user-data-dir=/data/reed/tides"),
-        row(3879, 3866, TIDES + "/Frameworks/Reed Tides Helper (Renderer).app/Contents/MacOS/Reed Tides Helper (Renderer)", "--type=renderer", "--user-data-dir=/data/reed/tides", "--app-path=" + TIDES + "/Resources/app.asar"),
+        row(4120, 1, NODE, "/apps/unbound/bin/unbound-electron.js", CHAT),
+        row(4126, 4120, "/apps/unbound/froglight", "--app-name", "Team Chat", "--electron"),
+        row(4139, 4120, NODE, "/apps/unbound/lib/utility-child.cjs", CHAT + "/search-worker.js"),
     ];
-    if (logbook.photos) rows.push(row(logbook.photos, 4120, "/apps/unbound/froglight", "--app-name", "Photos", "--electron"));
+    if (chat.photos) rows.push(row(chat.photos, 4120, "/apps/unbound/froglight", "--app-name", "Photos", "--electron"));
     return rows;
 }
 
@@ -89,20 +83,20 @@ const LEFT_BUFFERS = 15.5;
 function isolates(pid) {
     const t = seconds();
     if (pid === 4120) {
-        const kept = logbook.kept * LEFT_JS;
-        const young = 1 + 7 * filling(t, 0.2, 11);
+        const kept = chat.kept * LEFT_JS;
+        const young = 0.3 + 1.6 * filling(t, 0.2, 11);
         return [{ thread: 0, what: "main", spaces: {
-            old_space: [21.5 + kept, 18.2 + kept * 0.97],
-            new_space: [8, young],
-            code_space: [2.4, 2.1],
-            large_object_space: [3.1, 3.0],
-            trusted_space: [2.2, 1.9],
+            old_space: [11.4 + kept, 9.7 + kept * 0.97],
+            new_space: [2, young],
+            code_space: [1.2, 1.0],
+            large_object_space: [1.4, 1.3],
+            trusted_space: [1.0, 0.8],
         } }];
     }
     if (pid === 4139) {
-        const young = 0.5 + 3.4 * filling(t, 0.6, 5);
-        return [{ thread: 0, what: "tide-worker.js", spaces: {
-            old_space: [9.6, 7.9], new_space: [4, young], code_space: [1.1, 0.9], trusted_space: [1.0, 0.8],
+        const young = 0.2 + 0.7 * filling(t, 0.6, 5);
+        return [{ thread: 0, what: "search-worker.js", spaces: {
+            old_space: [4.2, 3.4], new_space: [1, young], code_space: [0.6, 0.5], trusted_space: [0.5, 0.4],
         } }];
     }
     return [];
@@ -116,44 +110,26 @@ function memoryOf(pid) {
     const b = (seed, size) => size * breath(t, seed);
     if (pid === 4120) {
         return {
-            [V8]: heapOf(pid) + 1.2, "Malloc Small": 14.6 + b(1, 0.5), "Malloc Large": 5.2 + logbook.kept * LEFT_BUFFERS, "Malloc Medium": 4.1 + b(2, 0.3), "Malloc Tiny": 2.8,
-            __DATA: 5.4, __DATA_DIRTY: 1.1, Stack: 1.3, "page table": 1.6 + logbook.kept * 0.1, "mapped file": 0.4, Untagged: 0.5,
+            [V8]: heapOf(pid) + 0.8, "Malloc Small": 8.3 + b(1, 0.3), "Malloc Large": 2.6 + chat.kept * LEFT_BUFFERS, "Malloc Medium": 2.1 + b(2, 0.2), "Malloc Tiny": 1.6,
+            __DATA: 3.4, __DATA_DIRTY: 0.7, Stack: 0.9, "page table": 0.9 + chat.kept * 0.1, "mapped file": 0.3, Untagged: 0.3,
         };
     }
     if (pid === 4126) {
         return {
-            [V8]: 26.5 + 5.5 * filling(t, 0.1, 9), "Malloc Small": 31.4 + b(3, 1.2), "Malloc Large": 9.6 + b(4, 0.6), "Malloc Tiny": 6.2, "Malloc Medium": 7.8 + b(5, 0.4),
-            IOSurface: 23.6, [GPU_MAPPED]: 17.8 + b(6, 1.1), [GPU_OWNED]: 9.4, CoreAnimation: 0.6, __DATA: 5.1, __DATA_DIRTY: 1.0, Stack: 1.9, "page table": 2.1, "mapped file": 0.9, Untagged: 0.4,
-        };
-    }
-    if (pid === 4131) {
-        return {
-            [V8]: 13.8 + 2.6 * filling(t, 0.5, 13), "Malloc Small": 18.9 + b(7, 0.7), "Malloc Large": 21.5, "Malloc Tiny": 3.6, "Malloc Medium": 5.4 + b(8, 0.3),
-            IOSurface: 15.8, [GPU_MAPPED]: 28.7 + b(9, 1.6), [GPU_OWNED]: 6.2, CoreAnimation: 0.4, __DATA: 5.0, __DATA_DIRTY: 0.9, Stack: 1.7, "page table": 1.7, "mapped file": 3.2, Untagged: 0.3,
+            [V8]: 12.6 + 2.4 * filling(t, 0.1, 9), "Malloc Small": 14.4 + b(3, 0.6), "Malloc Large": 4.7 + b(4, 0.3), "Malloc Tiny": 2.8, "Malloc Medium": 3.6 + b(5, 0.2),
+            IOSurface: 11.8, [GPU_MAPPED]: 8.9 + b(6, 0.6), [GPU_OWNED]: 4.7, CoreAnimation: 0.4, __DATA: 3.9, __DATA_DIRTY: 0.8, Stack: 1.3, "page table": 1.2, "mapped file": 0.6, Untagged: 0.3,
         };
     }
     if (pid === 4139) {
-        return { [V8]: heapOf(pid) + 0.6, "Malloc Small": 6.3 + b(10, 0.3), "Malloc Tiny": 1.4, "Malloc Large": 1.2, __DATA: 5.0, __DATA_DIRTY: 0.8, Stack: 0.9, "page table": 0.9, Untagged: 0.3 };
+        return { [V8]: heapOf(pid) + 0.4, "Malloc Small": 2.9 + b(10, 0.2), "Malloc Tiny": 0.8, "Malloc Large": 0.6, __DATA: 3.1, __DATA_DIRTY: 0.5, Stack: 0.5, "page table": 0.5, Untagged: 0.2 };
     }
-    if (pid === logbook.photos) {
+    if (pid === chat.photos) {
         // The pictures arrive one after another in the first seconds.
-        const loaded = Math.min(1, (t - logbook.openedAt) / 6);
+        const loaded = Math.min(1, (t - chat.openedAt) / 6);
         return {
-            [V8]: 9.8 + 4.5 * loaded + 1.8 * filling(t, 0.3, 8), "Malloc Small": 13.2 + b(11, 0.6), "Malloc Large": 4 + 38 * loaded, "Malloc Tiny": 2.4, "Malloc Medium": 3.7,
-            IOSurface: 15.8, [GPU_MAPPED]: 8 + 34 * loaded, [GPU_OWNED]: 4.6, CoreAnimation: 0.4, __DATA: 5.0, __DATA_DIRTY: 0.9, Stack: 1.6, "page table": 1.6, "mapped file": 0.8, Untagged: 0.3,
+            [V8]: 5.8 + 3.4 * loaded + 1 * filling(t, 0.3, 8), "Malloc Small": 7.2 + b(11, 0.4), "Malloc Large": 3 + 31 * loaded, "Malloc Tiny": 1.4, "Malloc Medium": 2,
+            IOSurface: 9.8, [GPU_MAPPED]: 4 + 24 * loaded, [GPU_OWNED]: 2.6, CoreAnimation: 0.3, __DATA: 3.9, __DATA_DIRTY: 0.7, Stack: 1.2, "page table": 1.1, "mapped file": 0.6, Untagged: 0.2,
         };
-    }
-    if (pid === 3866) {
-        return { [V8]: 11.2 + 2 * filling(t, 0.7, 12), [PARTITION]: 5.4 + b(12, 0.2), "Malloc Small": 12.3 + b(13, 0.4), "Malloc Tiny": 2.6, "Malloc Large": 2.2, __DATA: 6.8, __DATA_DIRTY: 1.4, Stack: 1.4, "page table": 1.3, IOSurface: 1.1, "mapped file": 0.6 };
-    }
-    if (pid === 3870) {
-        return { [GPU_MAPPED]: 18.2 + b(14, 0.8), IOSurface: 14.4, [GPU_OWNED]: 7.9, "Malloc Small": 6.1, "Malloc Large": 3.4, [PARTITION]: 2.8, __DATA: 6.1, Stack: 0.8, "page table": 0.9, CoreAnimation: 0.5 };
-    }
-    if (pid === 3871) {
-        return { [PARTITION]: 3.1 + b(15, 0.2), "Malloc Small": 4.2, "Malloc Tiny": 1.1, __DATA: 5.8, Stack: 0.5, "page table": 0.7, "mapped file": 0.3 };
-    }
-    if (pid === 3879) {
-        return { [V8]: 19.4 + 4 * filling(t, 0.4, 10), [DOM]: 6.8 + b(16, 0.4), [PARTITION]: 17.6 + b(17, 0.7), [CHROMIUM]: 5.2, "Malloc Small": 7.7, __DATA: 6.0, Stack: 0.9, "page table": 1.4, "mapped file": 0.5 };
     }
     return {};
 }
@@ -171,8 +147,7 @@ const gpuOf = (pid) => categoriesOf(pid).reduce((sum, c) => sum + (GPU.includes(
 
 /** pid: cores busy, share of the GPU, bytes read and written each second, threads. */
 const WORK = {
-    4120: [0.021, 0, 2300, 900, 14], 4126: [0.034, 0.012, 0, 0, 21], 4131: [0.058, 0.041, 5200, 0, 19], 4139: [0.112, 0, 18400, 2600, 9],
-    3866: [0.014, 0, 700, 400, 31], 3870: [0.018, 0.022, 0, 0, 16], 3871: [0.004, 0, 300, 100, 12], 3879: [0.026, 0, 0, 0, 24],
+    4120: [0.012, 0, 2300, 900, 14], 4126: [0.024, 0.012, 0, 0, 21], 4139: [0.031, 0, 9400, 1600, 9],
 };
 const PHOTOS = [0.19, 0.06, 96000, 0, 23];
 
@@ -180,10 +155,10 @@ const PHOTOS = [0.19, 0.06, 96000, 0, 23];
 function total(mean, t, seed) { return mean * (t + 2.4 * (Math.cos(seed) - Math.cos(t / 7.3 + seed))); }
 
 function countersOf(pid) {
-    const work = pid === logbook.photos ? PHOTOS : WORK[pid];
+    const work = pid === chat.photos ? PHOTOS : WORK[pid];
     if (!work) return { pid };
     // (The photos' totals start with their window; the others' started long before the visitor came.)
-    const t = pid === logbook.photos ? seconds() - logbook.openedAt : seconds() + 1900;
+    const t = pid === chat.photos ? seconds() - chat.openedAt : seconds() + 1900;
     const [cpu, gpu, read, written, threads] = work;
     return {
         pid, threads,
@@ -197,7 +172,7 @@ function countersOf(pid) {
 function heapFile(pid, isolate) {
     const spaces = Object.entries(isolate.spaces).map(([name, [held, used]]) => ({ name, size: bytes(held), used: Math.round(used * MB), physical: bytes(held) }));
     const sum = (key) => spaces.reduce((a, s) => a + s[key], 0);
-    const external = pid === 4120 ? (3.4 + logbook.kept * LEFT_BUFFERS) * MB : 0.9 * MB;
+    const external = pid === 4120 ? (3.4 + chat.kept * LEFT_BUFFERS) * MB : 0.9 * MB;
     return { pid, thread: isolate.thread, what: isolate.what, at: Date.now(), heap: { total: sum("size"), used: sum("used"), physical: sum("physical"), malloced: Math.round(0.4 * MB), external: Math.round(external), limit: 4096 * MB, contexts: 2 }, spaces };
 }
 
@@ -216,15 +191,15 @@ function pageHeap(pid) {
 
 function windowFile(pid) {
     const t = seconds();
-    const photos = pid === logbook.photos;
-    const width = photos ? 720 : pid === 4131 ? 960 : 1180;
-    const height = photos ? 560 : pid === 4131 ? 700 : 760;
-    const rate = pid === 4131 ? 60 : photos ? 38 : 12;
+    const photos = pid === chat.photos;
+    const width = photos ? 720 : 1180;
+    const height = photos ? 560 : 760;
+    const rate = photos ? 38 : 12;
     const presented = Math.round(rate * 2);
-    const work = pid === 4131 ? 6.1 + 0.8 * breath(t, 21) : 3.2 + 0.4 * breath(t, 22);
+    const work = 3.2 + 0.4 * breath(t, 22);
     const slow = photos ? 184.6 : work * 2.3;
     const frame = (n, ms, at) => ({ frame: n, at_s: at, work: ms, events: 1, input: 0.1, steps: 0.2, scripts: ms * 0.62, view: ms * 0.14, draw: ms * 0.17, present: ms * 0.06, drawn: true });
-    const life = photos ? t - logbook.openedAt : t + 1900;
+    const life = photos ? t - chat.openedAt : t + 1900;
     const opening = photos && life < 3;   // (the last two seconds still hold the three slow pictures of its opening)
     const slowest = [frame(photos ? 9 : 1204, slow, photos ? 0.4 : 101.3), frame(photos ? 14 : 5210, slow * 0.45, photos ? 0.9 : 434.1), frame(photos ? 22 : 6033, slow * 0.3, photos ? 1.4 : 502.7)];
     const count = Math.round(life * rate);
@@ -239,7 +214,7 @@ function windowFile(pid) {
             slowest: opening ? slowest : [frame(count - 31, work * 2.3, life - 0.6), frame(count - 12, work * 1.9, life - 0.2)],
         },
         slowest,
-        gpu: { layer_targets: 3, layer_target_bytes: Math.round(width * height * 4 * 4 * 1.2), images: photos ? 7 : pid === 4131 ? 41 : 9, image_bytes: Math.round((photos ? 31 : pid === 4131 ? 18 : 4) * MB), glyph_faces: 4, glyphs: photos ? 96 : 388 },
+        gpu: { layer_targets: 3, layer_target_bytes: Math.round(width * height * 4 * 4 * 1.2), images: photos ? 7 : 9, image_bytes: Math.round((photos ? 31 : 4) * MB), glyph_faces: 4, glyphs: photos ? 96 : 388 },
         process: { footprint: footprintOf(pid), resident: Math.round(footprintOf(pid) * 1.2) },
         js: pageHeap(pid),
     };
@@ -249,7 +224,7 @@ function statsIn(folder) {
     const files = {};
     if (folder !== STATS) return files;
     for (const pid of [4120, 4139]) for (const isolate of isolates(pid)) files[`${pid}-${isolate.thread}.json`] = heapFile(pid, isolate);
-    for (const pid of [4126, 4131, logbook.photos]) if (pid) files[`${pid}-window.json`] = windowFile(pid);
+    for (const pid of [4126, chat.photos]) if (pid) files[`${pid}-window.json`] = windowFile(pid);
     return files;
 }
 
@@ -267,7 +242,7 @@ const answers = {
     }),
     environments: (text) => pidsIn(text).filter((pid) => running(pid) && pid >= 4000).map((pid) => ({ pid, name: "UNBOUND_ELECTRON_HEAP_STATS", value: STATS })),
     footprints: (text) => {
-        logbook.seen = logbook.kept;
+        chat.seen = chat.kept;
         return pidsIn(text).filter(running).map((pid) => ({ pid, name: table().find((p) => p.pid === pid).name, categories: categoriesOf(pid) }));
     },
     memory: (text) => {

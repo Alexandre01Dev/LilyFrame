@@ -15,7 +15,7 @@ const tell = `const tell = (what, more) => {
     navigator.sendBeacon('/said?' + new URLSearchParams({ nth: counts.told, frame, what, ...more }));
   };`;
 
-/** Its script at an end, the frame is there. (A window's `load` does not wait for its iframes here, as Chromium's does.) */
+/** Its script at an end, the frame is there. */
 const here = `navigator.sendBeacon('/here?' + frame);`;
 /** Who is there before a page is left. */
 const THERE = { frames: Object.keys(FRAMES), much: ['top', 'a'] };

@@ -21,11 +21,11 @@
 
 <h2 id="run">Run the tests</h2>
 <p>The tests stand beside the page’s folder, and <code>--test</code> plays them. Each test has the page to itself, opened again from its file.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test soup.test.flet</kbd>
-froglight test: soup.test.flet (2 tests)
-  ok  three bowls leave thirty (434 ms)
-  ok  nobody gets a bowl that is not there (849 ms)
-froglight test: 2 passed, 0 failed, 2 in all, 1284 ms</pre>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet</kbd>
+froglight test: pizza.test.flet (2 tests)
+  ok  a fifth answer makes five at the table (216 ms)
+  ok  nobody answers twice (511 ms)
+froglight test: 2 passed, 0 failed, 2 in all, 729 ms</pre>
 <p>Give a folder instead of a file, and every test in it is played, with those of the folders inside. The files end in <code>.test.flet</code>, <code>.spec.flet</code>, <code>.test.ts</code> or <code>.spec.ts</code>.</p>
 <table>
 <thead><tr><th>Option</th><th>What it does</th></tr></thead>
@@ -46,10 +46,10 @@ froglight test: 2 passed, 0 failed, 2 in all, 1284 ms</pre>
 <tbody>
 <tr><td><code>getByRole("button", { name: "Count me in" })</code></td><td>An element by what it is, then by its text or its label.</td></tr>
 <tr><td><code>getByLabel("Your name")</code></td><td>A text field, by its <code>&lt;label for="…"></code>.</td></tr>
-<tr><td><code>getByText("33 bowls")</code></td><td>The smallest element that holds this text. Also a field, by what it contains.</td></tr>
+<tr><td><code>getByText("at the table")</code></td><td>The smallest element that holds this text. Also a field, by what it contains.</td></tr>
 <tr><td><code>getByPlaceholder("Your name")</code></td><td>A field, by the words it shows while it is empty.</td></tr>
-<tr><td><code>locator("#left")</code></td><td>An element by its <code>id</code>. Also by its tag, by <code>tag#id</code>, or by <code>[name=who]</code>, <code>[href=/tides]</code>, <code>[placeholder=…]</code>. A space goes down the tree.</td></tr>
-<tr><td><code>getByTestId("left")</code></td><td>The element with this <code>id</code>.</td></tr>
+<tr><td><code>locator("#count")</code></td><td>An element by its <code>id</code>. Also by its tag, by <code>tag#id</code>, or by <code>[name=who]</code>, <code>[href=/games]</code>, <code>[placeholder=…]</code>. A space goes down the tree.</td></tr>
+<tr><td><code>getByTestId("count")</code></td><td>The element with this <code>id</code>.</td></tr>
 <tr><td><code>.first()</code> <code>.last()</code> <code>.nth(1)</code></td><td>One among several.</td></tr>
 <tr><td><code>.filter({ hasText: "Nour" })</code></td><td>Those that hold this text.</td></tr>
 </tbody>
@@ -67,7 +67,7 @@ froglight test: 2 passed, 0 failed, 2 in all, 1284 ms</pre>
 <tr><td><code>type("Lily")</code> <code>pressSequentially("Lily")</code></td><td>Types letter after letter.</td></tr>
 <tr><td><code>press("Enter")</code></td><td>Clicks the element, then presses the key. <code>ArrowDown</code> and <code>Meta+A</code> are also read.</td></tr>
 <tr><td><code>waitFor()</code></td><td>Waits until the element is there.</td></tr>
-<tr><td><code>screenshot("soup.bmp")</code></td><td>Takes a picture of an element, or of the page.</td></tr>
+<tr><td><code>screenshot("pizza.bmp")</code></td><td>Takes a picture of an element, or of the page.</td></tr>
 <tr><td><code>page.keyboard</code></td><td><code>press</code>, <code>type</code>, <code>insertText</code></td></tr>
 <tr><td><code>page.mouse</code></td><td><code>click</code>, <code>dblclick</code>, <code>move</code></td></tr>
 <tr><td><code>page.setViewportSize({ width: 360, height: 640 })</code></td><td>Gives the page another size, until the end of the file.</td></tr>
@@ -80,14 +80,14 @@ froglight test: 2 passed, 0 failed, 2 in all, 1284 ms</pre>
 <table>
 <thead><tr><th>Write</th><th>What it asks</th></tr></thead>
 <tbody>
-<tr><td><code>toHaveText("30 bowls left")</code></td><td>Is this the whole text?</td></tr>
-<tr><td><code>toContainText("30")</code></td><td>Is this in the text?</td></tr>
-<tr><td><code>toHaveCount(4)</code></td><td>Are there this many?</td></tr>
+<tr><td><code>toHaveText("5 at the table")</code></td><td>Is this the whole text?</td></tr>
+<tr><td><code>toContainText("5")</code></td><td>Is this in the text?</td></tr>
+<tr><td><code>toHaveCount(5)</code></td><td>Are there this many?</td></tr>
 <tr><td><code>toHaveValue("Lily")</code></td><td>Does the field hold this?</td></tr>
 <tr><td><code>toBeVisible()</code> <code>toBeHidden()</code> <code>toBeAttached()</code></td><td>Can one see it? Is it in the page?</td></tr>
 <tr><td><code>toBeChecked()</code> <code>toBeEnabled()</code> <code>toBeDisabled()</code> <code>toBeFocused()</code></td><td>In what state is it?</td></tr>
-<tr><td><code>expect(page).toHaveScreenshot("soup.bmp")</code></td><td>Does the page look as it did? <a href="see.html#compare">Let it look</a> tells more.</td></tr>
-<tr><td><code>.not</code></td><td>Asks for the contrary: <code>expect(left).not.toContainText("30")</code>.</td></tr>
+<tr><td><code>expect(page).toHaveScreenshot("pizza.bmp")</code></td><td>Does the page look as it did? <a href="see.html#compare">Let it look</a> tells more.</td></tr>
+<tr><td><code>.not</code></td><td>Asks for the contrary: <code>expect(count).not.toContainText("5")</code>.</td></tr>
 </tbody>
 </table>
 
@@ -98,35 +98,35 @@ froglight test: 2 passed, 0 failed, 2 in all, 1284 ms</pre>
 }
 
 test("a class") {
-    expect(page.locator(".pot")).toBeVisible();
+    expect(page.locator(".pizza")).toBeVisible();
 }
 
 test("a check that does not exist") {
-    expect(page.locator("#left")).toHaveClass("big");
+    expect(page.locator("#count")).toHaveClass("big");
 }
 
 test("a variable") {
-    const left = page.locator("#left");
-    expect(left).toHaveText("33 bowls left");
-    expect(left).not.toContainText("30");
+    const count = page.locator("#count");
+    expect(count).toHaveText("4 at the table");
+    expect(count).not.toContainText("5");
 }</pre>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test wrong.test.flet</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test wrong.test.flet</kbd>
 froglight test: wrong.test.flet (4 tests)
   FAIL  too many
         wrong.test.flet:2: locator("input"): 2 elements (strict mode: add .first() or narrow it)
 [CAPTURE] 1440x840 -> wrong.test.flet.0.failure.bmp
   FAIL  a class
-        wrong.test.flet:6: expect(locator(".pot")).toBeVisible() : got no element
+        wrong.test.flet:6: expect(locator(".pizza")).toBeVisible() : got no element
 [CAPTURE] 1440x840 -> wrong.test.flet.1.failure.bmp
   FAIL  a check that does not exist
         wrong.test.flet:10: expect(locator).toHaveClass is not supported
 [CAPTURE] 1440x840 -> wrong.test.flet.2.failure.bmp
-  ok  a variable (637 ms)
-froglight test: 1 passed, 3 failed, 4 in all, 3093 ms</pre>
-<p>Two fields match <code>input</code>, so the test must say which one, or add <code>.first()</code>. A class is not read here, so <code>.pot</code> finds nothing. The third check exists in Playwright and not here.</p>
+  ok  a variable (367 ms)
+froglight test: 1 passed, 3 failed, 4 in all, 2008 ms</pre>
+<p>Two fields match <code>input</code>, so the test must say which one, or add <code>.first()</code>. A class is not read here, so <code>.pizza</code> finds nothing. The third check exists in Playwright and not here.</p>
 <p>With <code>--test-reporter jsonl</code>, the same thing also comes on one line.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test soup.test.flet --test-reporter jsonl</kbd>
-PWTEST {"event":"fail","index":0,"name":"three bowls leave thirty","ms":1405.5,"file":"soup.test.flet","line":5,"message":"expect(locator(\"#left\")).toHaveText(\"30 bowls left\") : got \"-33 bowls left\"","screenshot":"soup.test.flet.0.failure.bmp"}</pre>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet --test-reporter jsonl</kbd>
+PWTEST {"event":"fail","index":0,"name":"a fifth answer makes five at the table","ms":913.7,"file":"pizza.test.flet","line":5,"message":"expect(locator(\"#count\")).toHaveText(\"5 at the table\") : got \"41 at the table\"","screenshot":"pizza.test.flet.0.failure.bmp"}</pre>
 
 <h2 id="missing">What is not there</h2>
 <p><span class="yet"></span> These names are refused, and the message says so: <code>test.beforeEach</code>, <code>test.only</code>, <code>if</code>, <code>for</code>, <code>selectOption</code>, <code>dragTo</code>, <code>setInputFiles</code>, <code>tap</code>, <code>getByAltText</code>, <code>getByTitle</code>, <code>page.evaluate</code>, <code>page.route</code>, <code>page.reload</code>, <code>toHaveURL</code>, <code>toHaveTitle</code>, <code>toHaveClass</code>, <code>toHaveAttribute</code>, <code>toHaveCSS</code>.</p>
@@ -140,7 +140,7 @@ PWTEST {"event":"fail","index":0,"name":"three bowls leave thirty","ms":1405.5,"
 <li>After the <code>Tab</code> key, what is typed still goes to the field before. Click each field.</li>
 </ul>
 <h3 id="again">A failure that goes away</h3>
-<p>We played the tests of the finished page 54 times on 24 December 2026. One run failed although the page was right, and the next one passed. Play a failed test again before you change the page.</p>
+<p>We played the two tests of the pizza page 404 times on 24 December 2026. Once, one of them failed although the page was right, and it passed the next time. Play a failed test again before you change the page.</p>
 
 <p class="run-note">Every name on this page was tried on 24 December 2026 with FrogLight <code>ab7d54bc</code>, on a Mac (macOS 26.1, Apple M2). FrogLight’s own log is left out.</p>
 </article>
@@ -155,11 +155,11 @@ PWTEST {"event":"fail","index":0,"name":"three bowls leave thirty","ms":1405.5,"
 
 <h2 id="run">Lancer les tests</h2>
 <p>Les tests sont à côté du dossier de la page, et <code>--test</code> les joue. Chaque test a la page pour lui seul, rouverte depuis son fichier.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test soup.test.flet</kbd>
-froglight test: soup.test.flet (2 tests)
-  ok  trois bols pris, il en reste trente (344 ms)
-  ok  personne ne prend un bol qui manque (690 ms)
-froglight test: 2 passed, 0 failed, 2 in all, 1035 ms</pre>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet</kbd>
+froglight test: pizza.test.flet (2 tests)
+  ok  une cinquième réponse, et on est cinq (230 ms)
+  ok  personne ne répond deux fois (449 ms)
+froglight test: 2 passed, 0 failed, 2 in all, 680 ms</pre>
 <p>Donnez un dossier au lieu d’un fichier, et tous ses tests sont joués, avec ceux des dossiers qu’il contient. Les fichiers finissent par <code>.test.flet</code>, <code>.spec.flet</code>, <code>.test.ts</code> ou <code>.spec.ts</code>.</p>
 <table>
 <thead><tr><th>Option</th><th>Ce qu’elle fait</th></tr></thead>
@@ -180,10 +180,10 @@ froglight test: 2 passed, 0 failed, 2 in all, 1035 ms</pre>
 <tbody>
 <tr><td><code>getByRole("button", { name: "Je viens" })</code></td><td>Un élément par ce qu’il est, puis par son texte ou son étiquette.</td></tr>
 <tr><td><code>getByLabel("Votre nom")</code></td><td>Un champ de texte, par son <code>&lt;label for="…"></code>.</td></tr>
-<tr><td><code>getByText("33 bols")</code></td><td>Le plus petit élément qui contient ce texte. Aussi un champ, par ce qu’il contient.</td></tr>
+<tr><td><code>getByText("à table")</code></td><td>Le plus petit élément qui contient ce texte. Aussi un champ, par ce qu’il contient.</td></tr>
 <tr><td><code>getByPlaceholder("Votre nom")</code></td><td>Un champ, par les mots qu’il montre tant qu’il est vide.</td></tr>
-<tr><td><code>locator("#left")</code></td><td>Un élément par son <code>id</code>. Aussi par sa balise, par <code>balise#id</code>, ou par <code>[name=who]</code>, <code>[href=/tides]</code>, <code>[placeholder=…]</code>. Une espace descend dans l’arbre.</td></tr>
-<tr><td><code>getByTestId("left")</code></td><td>L’élément qui a cet <code>id</code>.</td></tr>
+<tr><td><code>locator("#count")</code></td><td>Un élément par son <code>id</code>. Aussi par sa balise, par <code>balise#id</code>, ou par <code>[name=who]</code>, <code>[href=/games]</code>, <code>[placeholder=…]</code>. Une espace descend dans l’arbre.</td></tr>
+<tr><td><code>getByTestId("count")</code></td><td>L’élément qui a cet <code>id</code>.</td></tr>
 <tr><td><code>.first()</code> <code>.last()</code> <code>.nth(1)</code></td><td>Un parmi plusieurs.</td></tr>
 <tr><td><code>.filter({ hasText: "Nour" })</code></td><td>Ceux qui contiennent ce texte.</td></tr>
 </tbody>
@@ -201,7 +201,7 @@ froglight test: 2 passed, 0 failed, 2 in all, 1035 ms</pre>
 <tr><td><code>type("Lily")</code> <code>pressSequentially("Lily")</code></td><td>Tape lettre après lettre.</td></tr>
 <tr><td><code>press("Enter")</code></td><td>Clique sur l’élément, puis appuie sur la touche. <code>ArrowDown</code> et <code>Meta+A</code> sont lus aussi.</td></tr>
 <tr><td><code>waitFor()</code></td><td>Attend que l’élément soit là.</td></tr>
-<tr><td><code>screenshot("soup.bmp")</code></td><td>Prend l’image d’un élément, ou de la page.</td></tr>
+<tr><td><code>screenshot("pizza.bmp")</code></td><td>Prend l’image d’un élément, ou de la page.</td></tr>
 <tr><td><code>page.keyboard</code></td><td><code>press</code>, <code>type</code>, <code>insertText</code></td></tr>
 <tr><td><code>page.mouse</code></td><td><code>click</code>, <code>dblclick</code>, <code>move</code></td></tr>
 <tr><td><code>page.setViewportSize({ width: 360, height: 640 })</code></td><td>Donne une autre taille à la page, jusqu’à la fin du fichier.</td></tr>
@@ -214,14 +214,14 @@ froglight test: 2 passed, 0 failed, 2 in all, 1035 ms</pre>
 <table>
 <thead><tr><th>Écrire</th><th>Ce que cela demande</th></tr></thead>
 <tbody>
-<tr><td><code>toHaveText("Il reste 30 bols")</code></td><td>Est-ce le texte entier ?</td></tr>
-<tr><td><code>toContainText("30")</code></td><td>Est-ce dans le texte ?</td></tr>
-<tr><td><code>toHaveCount(4)</code></td><td>Y en a-t-il autant ?</td></tr>
+<tr><td><code>toHaveText("5 à table")</code></td><td>Est-ce le texte entier ?</td></tr>
+<tr><td><code>toContainText("5")</code></td><td>Est-ce dans le texte ?</td></tr>
+<tr><td><code>toHaveCount(5)</code></td><td>Y en a-t-il autant ?</td></tr>
 <tr><td><code>toHaveValue("Lily")</code></td><td>Le champ contient-il cela ?</td></tr>
 <tr><td><code>toBeVisible()</code> <code>toBeHidden()</code> <code>toBeAttached()</code></td><td>Le voit-on ? Est-il dans la page ?</td></tr>
 <tr><td><code>toBeChecked()</code> <code>toBeEnabled()</code> <code>toBeDisabled()</code> <code>toBeFocused()</code></td><td>Dans quel état est-il ?</td></tr>
-<tr><td><code>expect(page).toHaveScreenshot("soup.bmp")</code></td><td>La page est-elle restée la même à l’œil ? <a href="see.html#compare">Le laisser regarder</a> en dit plus.</td></tr>
-<tr><td><code>.not</code></td><td>Demande le contraire : <code>expect(left).not.toContainText("30")</code>.</td></tr>
+<tr><td><code>expect(page).toHaveScreenshot("pizza.bmp")</code></td><td>La page est-elle restée la même à l’œil ? <a href="see.html#compare">Le laisser regarder</a> en dit plus.</td></tr>
+<tr><td><code>.not</code></td><td>Demande le contraire : <code>expect(count).not.toContainText("5")</code>.</td></tr>
 </tbody>
 </table>
 
@@ -232,35 +232,35 @@ froglight test: 2 passed, 0 failed, 2 in all, 1035 ms</pre>
 }
 
 test("une classe") {
-    expect(page.locator(".pot")).toBeVisible();
+    expect(page.locator(".pizza")).toBeVisible();
 }
 
 test("une vérification qui n’existe pas") {
-    expect(page.locator("#left")).toHaveClass("big");
+    expect(page.locator("#count")).toHaveClass("big");
 }
 
 test("une variable") {
-    const left = page.locator("#left");
-    expect(left).toHaveText("Il reste 33 bols");
-    expect(left).not.toContainText("30");
+    const count = page.locator("#count");
+    expect(count).toHaveText("4 à table");
+    expect(count).not.toContainText("5");
 }</pre>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test wrong.test.flet</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test wrong.test.flet</kbd>
 froglight test: wrong.test.flet (4 tests)
   FAIL  trop de champs
         wrong.test.flet:2: locator("input"): 2 elements (strict mode: add .first() or narrow it)
 [CAPTURE] 1440x840 -> wrong.test.flet.0.failure.bmp
   FAIL  une classe
-        wrong.test.flet:6: expect(locator(".pot")).toBeVisible() : got no element
+        wrong.test.flet:6: expect(locator(".pizza")).toBeVisible() : got no element
 [CAPTURE] 1440x840 -> wrong.test.flet.1.failure.bmp
   FAIL  une vérification qui n’existe pas
         wrong.test.flet:10: expect(locator).toHaveClass is not supported
 [CAPTURE] 1440x840 -> wrong.test.flet.2.failure.bmp
-  ok  une variable (384 ms)
-froglight test: 1 passed, 3 failed, 4 in all, 1946 ms</pre>
-<p>Deux champs répondent à <code>input</code> : le test doit dire lequel, ou ajouter <code>.first()</code>. Les classes ne sont pas lues ici, donc <code>.pot</code> ne trouve rien. La troisième vérification existe dans Playwright, et pas ici.</p>
+  ok  une variable (476 ms)
+froglight test: 1 passed, 3 failed, 4 in all, 2347 ms</pre>
+<p>Deux champs répondent à <code>input</code> : le test doit dire lequel, ou ajouter <code>.first()</code>. Les classes ne sont pas lues ici, donc <code>.pizza</code> ne trouve rien. La troisième vérification existe dans Playwright, et pas ici.</p>
 <p>Avec <code>--test-reporter jsonl</code>, la même chose arrive aussi en une ligne.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test soup.test.flet --test-reporter jsonl</kbd>
-PWTEST {"event":"fail","index":0,"name":"trois bols pris, il en reste trente","ms":1500.2,"file":"soup.test.flet","line":5,"message":"expect(locator(\"#left\")).toHaveText(\"Il reste 30 bols\") : got \"Il reste -33 bols\"","screenshot":"soup.test.flet.0.failure.bmp"}</pre>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet --test-reporter jsonl</kbd>
+PWTEST {"event":"fail","index":0,"name":"une cinquième réponse, et on est cinq","ms":553.9,"file":"pizza.test.flet","line":5,"message":"expect(locator(\"#count\")).toHaveText(\"5 à table\") : got \"41 à table\"","screenshot":"pizza.test.flet.0.failure.bmp"}</pre>
 
 <h2 id="missing">Ce qui n’y est pas</h2>
 <p><span class="yet"></span> Ces noms sont refusés, et le message le dit : <code>test.beforeEach</code>, <code>test.only</code>, <code>if</code>, <code>for</code>, <code>selectOption</code>, <code>dragTo</code>, <code>setInputFiles</code>, <code>tap</code>, <code>getByAltText</code>, <code>getByTitle</code>, <code>page.evaluate</code>, <code>page.route</code>, <code>page.reload</code>, <code>toHaveURL</code>, <code>toHaveTitle</code>, <code>toHaveClass</code>, <code>toHaveAttribute</code>, <code>toHaveCSS</code>.</p>
@@ -274,7 +274,7 @@ PWTEST {"event":"fail","index":0,"name":"trois bols pris, il en reste trente","m
 <li>Après la touche <code>Tab</code>, ce qu’on tape va encore dans le champ d’avant. Cliquez dans chaque champ.</li>
 </ul>
 <h3 id="again">Un échec qui s’en va</h3>
-<p>Nous avons joué 54 fois les tests de la page finie, le 24 décembre 2026. Une fois, ils ont échoué alors que la page était juste ; la fois suivante, ils ont passé. Rejouez un test en échec avant de changer la page.</p>
+<p>Nous avons joué 404 fois les deux tests de la page de la pizza, le 24 décembre 2026. Une fois, l’un des deux a échoué alors que la page était juste ; la fois suivante, il a passé. Rejouez un test en échec avant de changer la page.</p>
 
 <p class="run-note">Chaque nom de cette page a été essayé le 24 décembre 2026 avec FrogLight <code>ab7d54bc</code>, sur un Mac (macOS 26.1, Apple M2). Le journal de FrogLight n’est pas reproduit.</p>
 </article>

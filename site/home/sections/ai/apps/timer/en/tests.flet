@@ -1,25 +1,25 @@
-test("It waits at five minutes") {
-    expect(page.locator("#time")).toHaveText("5:00");
-    expect(page.locator("#up")).toHaveText("No flag is up");
+test("It waits at eight minutes") {
+    expect(page.locator("#time")).toHaveText("8:00");
+    expect(page.locator("#what")).toHaveText("The oven is hot");
 }
 
-test("Start hoists the class flag") {
+test("Start: dough and sauce") {
     page.getByRole("button", { name: "Start" }).click();
-    expect(page.locator("#up")).toHaveText("Class flag up");
+    expect(page.locator("#what")).toHaveText("Dough and sauce");
 }
 
-test("At four minutes, the Blue Peter goes up") {
-    page.getByRole("button", { name: "4:00" }).click();
-    expect(page.locator("#up")).toHaveText("Blue Peter up");
+test("At three minutes, the cheese") {
+    page.getByRole("button", { name: "3:00" }).click();
+    expect(page.locator("#what")).toHaveText("The cheese");
 }
 
-test("At one minute, it comes down") {
+test("At one minute, the basil") {
     page.getByRole("button", { name: "1:00" }).click();
-    expect(page.locator("#up")).toHaveText("Blue Peter down");
+    expect(page.locator("#what")).toHaveText("The basil");
 }
 
-test("At zero, the race is on") {
+test("At zero, dinner") {
     page.getByRole("button", { name: "0:10" }).click();
     page.waitForTimeout(11000);
-    expect(page.locator("#up")).toHaveText("The race is on");
+    expect(page.locator("#what")).toHaveText("Dinner!");
 }

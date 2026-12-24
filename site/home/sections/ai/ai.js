@@ -1,16 +1,15 @@
 // The AI section: a request in people's words, the application made line after line, the tools that catch what is wrong, then the application itself.
 // Everything shown is read from apps/<app>/<lang>/: the files as they were compiled, the built page, and runs.json, what the tools said (tools/record.py).
-import { code } from '../../code.js'
+const { code } = await import(import.meta.url.includes('/next/') ? '../../../code.js' : '../../code.js') // from its folder of work too
 
 export const strings = {
   en: {
     title: 'Your AI assistant already knows how to write this.', ai: 'AI', quotes: ['“', '”'],
     why: 'LilyFrame’s pages are HTML and CSS, and it knows both. Froglet is new to it, so the compiler guides it. Pick a request.',
     asks: {
-      timer: ['A start timer for Sunday’s race.', 'Five minutes, one minute, the horn. The boats have to read it from the water.'],
-      crew: ['A sheet for Saturday’s crew.', 'The boat, who sits where, and the place that is left.'],
-      lamp: ['A lamp to call the island.', 'It spells a word in Morse, slowly enough for a beginner.'],
-      log: ['A log of the repairs on Heron.', 'Plank by plank: who did it, and what still needs a coat.'],
+      timer: ['A timer for Saturday’s pizza.', 'Eight minutes, and it says when the cheese goes on. I want to read it from the sofa.'],
+      table: ['Saturday’s table.', 'Who sits where, who brings what, and the seat that is left.'],
+      snake: ['A Snake.'],
     },
     group: 'Requests', window: 'The application', making: 'The making, line by line', chapters: { page: 'Page', style: 'Style', logic: 'Logic', name: 'Wrong name', look: 'Visible fault', tests: 'Tests' },
     rails: {
@@ -18,8 +17,8 @@ export const strings = {
       picture: 'It can look at the page it made.', inspector: 'It can use your inspector, on your computer only, and you see what it selects.',
       tests: 'Its tests open the page and press the buttons, as you would.',
     },
-    faults: { timer: ['On a phone, the digits run off the screen.', 'Now they fit.'], crew: ['The notes under the names are too pale.', 'Now they can be read.'], lamp: ['The lamp came out squashed.', 'Now it is round.'], log: ['The edge of the plank cuts the name in two.', 'Now it is whole.'] },
-    yours: { timer: 'Your turn. Press 4:00: a flag goes up.', crew: 'Your turn. The tiller is free: write a name.', lamp: 'Your turn. Write your name and send it.', log: 'Your turn. Two planks still need a coat.' },
+    faults: { timer: ['On a phone, the digits run off the screen.', 'Now they fit.'], table: ['What each one brings is too pale to read.', 'Now it can be read.'], snake: ['A black shape is stuck to the snake.', 'Now there is only the snake.'] },
+    yours: { timer: 'Your turn. Press 3:00: the cheese goes on.', table: 'Your turn. One chair is free: write your name.', snake: 'Your turn. Touch the game, then steer with the arrows or a finger.' },
     lines: 'lines', line: 'line', of: 'of', passed: 'tests passed', pause: 'Pause', play: 'Go on', skip: 'Try it now', again: 'Watch again', before: 'before', after: 'after',
     note: 'These three applications were written beforehand by an AI assistant, and your browser plays them back here. The tools’ answers are their own words, from runs of 24 December 2026. The mistakes were put in on purpose.',
   },
@@ -27,10 +26,9 @@ export const strings = {
     title: 'Votre assistant IA sait déjà écrire ça.', ai: 'IA', quotes: ['« ', ' »'],
     why: 'Les pages de LilyFrame sont en HTML et en CSS, qu’il connaît. Froglet est nouveau pour lui : le compilateur le guide. Choisissez une demande.',
     asks: {
-      timer: ['Un chrono pour le départ de dimanche.', 'Cinq minutes, une minute, la corne. Il doit se lire depuis les bateaux.'],
-      crew: ['Une feuille pour l’équipage de samedi.', 'Le bateau, qui est assis où, et la place qui reste.'],
-      lamp: ['Une lampe pour appeler l’île.', 'Elle épelle un mot en morse, assez lentement pour un débutant.'],
-      log: ['Le carnet des réparations de Heron.', 'Bordé par bordé : qui l’a fait, et ce qui attend encore une couche.'],
+      timer: ['Un minuteur pour la pizza de samedi.', 'Huit minutes, et il dit quand mettre le fromage. Il doit se lire depuis le canapé.'],
+      table: ['La table de samedi.', 'Qui est assis où, qui apporte quoi, et la place qui reste.'],
+      snake: ['Un Snake.'],
     },
     group: 'Demandes', window: 'L’application', making: 'La fabrication, ligne par ligne', chapters: { page: 'Page', style: 'Style', logic: 'Logique', name: 'Nom faux', look: 'Défaut visible', tests: 'Tests' },
     rails: {
@@ -38,8 +36,8 @@ export const strings = {
       picture: 'Il peut regarder la page qu’il a faite.', inspector: 'Il peut se servir de votre inspecteur, sur votre machine seulement, et vous voyez ce qu’il sélectionne.',
       tests: 'Ses tests ouvrent la page et appuient sur les boutons, comme vous le feriez.',
     },
-    faults: { timer: ['Sur un téléphone, les chiffres sortent de l’écran.', 'Maintenant, ils y tiennent.'], crew: ['Les notes sous les noms sont trop pâles.', 'Maintenant, elles se lisent.'], lamp: ['La lampe est écrasée.', 'Maintenant, elle est ronde.'], log: ['Le bord du bordé coupe le nom en deux.', 'Maintenant, il est entier.'] },
-    yours: { timer: 'À vous. Appuyez sur 4:00 : un pavillon monte.', crew: 'À vous. La barre est libre : écrivez un nom.', lamp: 'À vous. Écrivez votre nom et envoyez-le.', log: 'À vous. Deux bordés attendent encore leur couche.' },
+    faults: { timer: ['Sur un téléphone, les chiffres sortent de l’écran.', 'Maintenant, ils y tiennent.'], table: ['Ce que chacun apporte est écrit trop pâle.', 'Maintenant, ça se lit.'], snake: ['Une tache noire colle au serpent.', 'Maintenant, il n’y a plus que le serpent.'] },
+    yours: { timer: 'À vous. Appuyez sur 3:00 : on met le fromage.', table: 'À vous. Il reste une chaise : écrivez votre nom.', snake: 'À vous. Touchez le jeu, puis dirigez avec les flèches ou le doigt.' },
     lines: 'lignes', line: 'ligne', of: 'sur', passed: 'tests réussis', pause: 'Pause', play: 'Reprendre', skip: 'L’essayer', again: 'Revoir', before: 'avant', after: 'après',
     note: 'Ces trois applications ont été écrites à l’avance par un assistant IA, et votre navigateur les rejoue ici. Les réponses des outils sont leurs propres mots, relevés le 24 décembre 2026. Les fautes ont été mises exprès.',
   },
@@ -66,19 +64,18 @@ const PAINT = { 'index.html': html, 'style.css': css, 'main.flet': s => code(s, 
 const FILES = { page: 'index.html', style: 'style.css', logic: 'main.flet' }, PACE = { page: 1200, style: 2600, logic: 1200, name: 6500, look: 6000 }
 const NAME = { command: 750, refused: 1300, help: 2300, mend: 4000, mended: 4700, agreed: 5000 } // the line comes out of the code; the compiler refuses it; it is corrected; the compiler agrees
 const SEEN = { first: 700, fault: 1200, line: 2200, mend: 2900, mended: 3700, second: 4000 }    // a picture; its fault; the line corrected; a second picture
-const RAIL = { timer: 'near', crew: 'known', lamp: 'known', log: 'known' }, FOUND = { timer: '#time', crew: '.sheet', lamp: '.glass', log: '.yard' }
+const RAIL = { timer: 'near', table: 'known', snake: 'near' }, FOUND = { timer: '#time', table: '.table', snake: '.snake' }
 const LOOK = {
-  timer: { narrow: true, mark: '#time', words: 'picture', shape: 'tall', ratio: '390/600' }, crew: { mark: '.jib', words: 'inspector', shape: 'inspector', said: ['1.61 : 1', '5.12 : 1'] },
-  lamp: { mark: '.glass', words: 'picture', shape: 'wide', ratio: '700/580' }, log: { mark: '.name', words: 'picture', shape: 'wide', ratio: '520/236' },
+  timer: { narrow: true, mark: '#time', words: 'picture', shape: 'tall', ratio: '390/600' }, table: { mark: 'li:nth-child(3) .card', words: 'inspector', shape: 'inspector', said: ['1.69 : 1', '6.24 : 1'] },
+  snake: { mark: '.snake', words: 'picture', shape: 'wide', ratio: '700/500' },
 }
-const LIGHT = { timer: { ready: '#DFE8EA', yellow: '#FFC81E', peter: '#2D62CC', last: '#FFC81E', ten: '#FFC81E', race: '#22406F' }, crew: '#F4EDDF', lamp: '#B8321F', log: '#B4402F' }
-// each test: how long it lasts, what it does. `fast` is the page's own clock, which runs quicker in the timer's last test, as it does in the tool. Never on the lamp: it would flash too quickly
+const LIGHT = { timer: { ready: '#DFE8EA', sauce: '#D9341F', cheese: '#FFC81E', basil: '#5CC582', ten: '#5CC582', table: '#D9341F' }, table: '#2C7A64', snake: '#FFC58F' }
+// each test: how long it lasts, what it does. `fast` is the page's own clock: the timer's last test runs quicker, as it does in the tool; the snake goes a little slower than for a player, so that one has the time to read
 const ACTS = {
-  timer: [[500, a => a.at('#time')], [800, a => a.press('#start')], [900, a => a.press('#four')], [900, a => a.press('#one')], [1900, a => { a.fast(8); a.press('#ten') }]],
-  crew: [[600, a => a.at('#left')], [1300, a => a.type('#name', 'Ada', '#go')], [800, a => a.at('#left')], [900, a => a.press('#go')], [800, a => a.press('#go')]],
-  lamp: [[600, a => a.at('#line')], [900, a => a.type('#word', 'S')], [1300, a => { a.type('#word', ''); a.press('#go') }], [700, a => a.press('#go')], [2300, a => a.type('#word', 'S', '#go')]],
-  log: [[600, a => a.at('#count')], [1200, a => a.press('#fifth')], [1200, a => a.press('#fourth')], [1400, a => a.press('#fifth')]],
-}, HINT = { timer: '#four', crew: '#name', lamp: '#word', log: '#fourth' }
+  timer: [[600, a => a.at('#time')], [1300, a => a.press('#start')], [1300, a => a.press('#three')], [1300, a => a.press('#one')], [2000, a => { a.fast(8); a.press('#ten') }]],
+  table: [[600, a => a.at('#left')], [1300, a => a.type('#name', 'Ada', '#go')], [1000, a => a.at('#left')], [900, a => a.press('#go')], [800, a => a.press('#go')]],
+  snake: [[600, a => a.at('#say')], [550, a => { a.fast(.7); a.key('ArrowRight') }], [450, a => a.at('#apple')], [450, a => a.key('ArrowLeft')], [1900, a => a.key('ArrowDown')]],
+}, HINT = { timer: '#three', table: '#name', snake: '.snake' }
 const starts = app => { let at = 350; return ACTS[app].map(([ms]) => (at += ms) - ms) }
 
 const make = (tag, name, inside) => { const e = document.createElement(tag); if (name) e.className = name; if (inside !== undefined) e.innerHTML = inside; return e }
@@ -94,15 +91,16 @@ function change(wrong, right) {
   return { before: right.slice(0, a), after: b ? right.slice(-b) : '', word: p => { const n = Math.round(p * all); return n <= off ? old.slice(0, old.length - n) : now.slice(0, same + n - off) } }
 }
 
-/** The timers of a page, taken over: they follow `time` and wait to be asked, so a page that nobody looks at does nothing. After an absence they make up ten minutes at most. */
-function timers(win, time, added) {
+/** The timers of a page, taken over: they follow `time` and wait to be asked, so a page that nobody looks at does nothing. After an absence they make up ten minutes at most.
+ *  The beats of a game (`live`, and closer than 20 ms) go one for each picture and are never made up: it slows down on a slow machine, it does not leap. */
+function timers(win, time, added, live) {
   const jobs = new Map(); let id = 0, at = null // `at`: while one of them runs, the moment it was due, so that the next one is counted from there
   const first = () => { let j = null; for (const x of jobs.values()) if (!j || x.at < j.at) j = x; return j }
   const add = again => (fn, ms) => { const every = Math.max(4, +ms || 0); jobs.set(++id, { id, fn, at: (at ?? time()) + every, every: again && every }); added(); return id }
   win.setTimeout = add(false); win.setInterval = add(true); win.clearTimeout = win.clearInterval = n => { jobs.delete(n) }
   return {
     get next() { return first()?.at ?? Infinity },
-    beat() { for (let j; (j = first()) && j.at <= time();) { at = Math.max(j.at, time() - 6e5); if (j.every) j.at = at + j.every; else jobs.delete(j.id); try { j.fn() } finally { at = null } } },
+    beat() { for (let j; (j = first()) && j.at <= time();) { at = Math.max(j.at, time() - 6e5); if (live && j.every && j.every < 20) j.at = time() + 12; else if (j.every) j.at = at + j.every; else jobs.delete(j.id); try { j.fn() } finally { at = null } } },
   }
 }
 
@@ -113,11 +111,11 @@ function files(app, lang) {
   return cache.get(key)
 }
 
-export function ai(root, { lang = document.documentElement.lang, apps = ['timer', 'crew', 'lamp'] } = {}) {
+export function ai(root, { lang = document.documentElement.lang, apps = ['timer', 'table', 'snake'] } = {}) {
   const t = strings[lang] ?? strings.en, tongue = strings[lang] ? lang : 'en', still = matchMedia('(prefers-reduced-motion: reduce)'), narrow = matchMedia('(max-width: 860px)')
   root.classList.add('ai-section')
   root.innerHTML = `<h2>${t.title}</h2><p class="why">${t.why}</p>
-  <div class="asks" role="group" aria-label="${t.group}">${apps.map(a => `<button type="button" data-app="${a}" aria-pressed="false">${t.quotes[0]}<b>${t.asks[a][0]}</b><span> ${t.asks[a][1]}</span>${t.quotes[1]}</button>`).join('')}</div>
+  <div class="asks" role="group" aria-label="${t.group}">${apps.map(a => `<button type="button" data-app="${a}" aria-pressed="false">${t.quotes[0]}<b>${t.asks[a][0]}</b>${t.asks[a][1] ? `<span> ${t.asks[a][1]}</span>` : ''}${t.quotes[1]}</button>`).join('')}</div>
   <div class="desk"><div class="window"><header><i></i><i></i><i></i><b></b><span></span></header><div class="sheet"><iframe class="draft" title="${t.making}" tabindex="-1" aria-hidden="true" inert></iframe><iframe class="real" title="${t.window}" inert></iframe><div class="mark" aria-hidden="true"><b>${t.ai}</b></div><div class="flash" aria-hidden="true"></div></div></div></div>
   <div class="stream"><div class="roll" aria-hidden="true"></div><div class="answers" aria-hidden="true"></div><div class="sum" hidden></div></div>
   <div class="times"><button type="button" class="play" aria-label="${t.pause}"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path class="bars" d="M5 3.5h3.4v13H5zM11.6 3.5H15v13h-3.4z"/><path class="arrow" d="M6 3.2l10 6.8-10 6.8z"/></svg></button>
@@ -126,7 +124,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
   <p class="note">${t.note}</p><p class="aloud" aria-live="polite"></p>`
   const $ = s => root.querySelector(s), [draft, real, mark, flash, stream, roll, answers, sum, range, sheet, desk] = ['.draft', '.real', '.mark', '.flash', '.stream', '.roll', '.answers', '.sum', '.track input', '.sheet', '.desk'].map($)
   let story = null, player = null, now = 0, step = -1, playing = false, begun = false, seen = false, held = false, load = 0, over = false // `over`: it was told to its end, the window is the visitor's
-  let frame = 0, last = 0, settle = 0, hint = 0, alarm = 0, told = -1e9, box = null, goal = null // `told`: when the story came to its end
+  let frame = 0, last = 0, settle = 0, hint = 0, alarm = 0, picture = 0, inside = true, told = -1e9, box = null, goal = null, room = 3 // `told`: when the story came to its end
   const show = (e, url) => e.contentWindow.location.replace(url) // and not `src`, which would leave a step in the browser's history each time
 
   // ---- the window: the page as far as it is written, drawn from the same lines as the stream
@@ -141,17 +139,19 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
     })
   }
   const page = () => (real.classList.contains('on') ? real : draft).contentDocument
-  function point(target) { goal = target ? (typeof target === 'string' ? page()?.querySelector(target) : target) : null }
+  function point(target) { goal = target ? (typeof target === 'string' ? page()?.querySelector(target) : target) : null; room = 3 + (goal?.ownerSVGElement ? thick(goal) : 0) }
+  /** The box of a drawing knows where its lines pass, not how thick they are: half of the thickest is added around it. */
+  const thick = e => Math.max(0, ...[e, ...e.querySelectorAll('*')].map(x => { const s = getComputedStyle(x); return s.stroke === 'none' ? 0 : parseFloat(s.strokeWidth) / 2 })) * e.getScreenCTM().a
 
   // ---- what the tests do in the built page: the steps of tests.flet, on the page the visitor will use. Its state depends on the story's time alone, so one can go back in it too
   function hands(app, f) {
     const acts = ACTS[app], from = starts(app); let ready = null, doc = null, own = null, run = 0, done = 0, was = 0, past = 0, speed = 1, rush = false
     const fresh = given => {
       const mine = ++run; done = was = past = 0; speed = 1; own = null; real.classList.remove('on')
-      ready = new Promise(ok => { real.onload = () => { if (mine !== run) return; doc = real.contentDocument; own = timers(real.contentWindow, given ? () => performance.now() : () => past, arm); ok() }; show(real, f.at('index.html')) })
+      ready = new Promise(ok => { real.onload = () => { if (mine !== run) return; doc = real.contentDocument; own = timers(real.contentWindow, given ? () => performance.now() : () => past, arm, given); ok() }; show(real, f.at('index.html')) })
     }
     const hand = {
-      at: s => point(s), fast: n => { speed = n },
+      at: s => point(s), fast: n => { speed = n }, key(k) { point('#head'); doc.dispatchEvent(new real.contentWindow.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })) },
       press(s) { const e = doc.querySelector(s); point(e); mark.classList.remove('press'); if (!rush) { void mark.offsetWidth; mark.classList.add('press') } e.click() },
       type(s, text, then) {
         const e = doc.querySelector(s), win = real.contentWindow, write = n => { e.value = text.slice(0, n); e.dispatchEvent(new win.Event('input', { bubbles: true })) }; point(e)
@@ -254,7 +254,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
     const line = f[b.part][b.line] ?? ''
     if (b.part === 'page') point(d.querySelector(`[data-line="${b.line}"]`))
     else if (b.part === 'style') { const s = /^[^@/\s][^{]*(?=\{)/.exec(line)?.[0].split(',')[0].replace(/::?[\w-]+(\([^)]*\))?/g, '').trim(); if (s) { let e = null; try { e = d.querySelector(s) ?? d.querySelector(s.replace(/\[[^\]]*\]/g, '')) } catch {} point(e) } }
-    else { const id = /page\.([a-zA-Z]+)/.exec(line)?.[1], e = id && d.getElementById(id); if (e) point(e) }
+    else { const id = /page\.([a-zA-Z]+)/.exec(line)?.[1], e = id && d.getElementById(id); if (e) point(e.closest('defs') ? d.querySelector(`use[href="#${id}"]`) : e) } // a line kept to be drawn several times is shown where it is drawn
   }
   function written(b, n = Infinity) {
     const { f } = story, cured = b.part === 'tests' || (b.part === 'look' && now - b.from >= SEEN.mended), text = f.style.slice(0, n).map(l => l === f.runs.look.right && !cured ? f.runs.look.wrong : l).join('\n'), style = draft.contentDocument.getElementById('written'); if (style && style.textContent !== text) style.textContent = text
@@ -264,15 +264,15 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
   function follow(dt) {
     const r = goal?.isConnected ? goal.getBoundingClientRect() : null, W = sheet.clientWidth, H = sheet.clientHeight, ok = !!r && r.width > 1 && r.height > 1
     if (ok) {
-      const x = Math.max(1, r.left - 3), y = Math.max(1, r.top - 3), aim = [x, y, Math.min(W - 1, r.right + 3) - x, Math.min(H - 1, r.bottom + 3) - y], k = 1 - Math.exp(-dt / 55); box = box && mark.classList.contains('on') ? box.map((v, i) => v + (aim[i] - v) * k) : aim
+      const x = Math.max(1, r.left - room), y = Math.max(1, r.top - room), aim = [x, y, Math.min(W - 1, r.right + room) - x, Math.min(H - 1, r.bottom + room) - y], k = 1 - Math.exp(-dt / 55); box = box && mark.classList.contains('on') ? box.map((v, i) => v + (aim[i] - v) * k) : aim
       mark.style.cssText = `transform:translate(${box[0].toFixed(1)}px,${box[1].toFixed(1)}px);width:${Math.max(0, box[2]).toFixed(1)}px;height:${Math.max(0, box[3]).toFixed(1)}px`; mark.classList.toggle('inside', box[1] < 24)
     }
     mark.classList.toggle('on', ok); const size = `${W} × ${H}`, tag = $('.window header span'); if (tag.textContent !== size) tag.textContent = size; glow()
   }
   /** The light the window throws around it is the light of what it shows: white as long as the page has no colour. */
   let shone = ''; function glow() {
-    if (!story) return; const main = page()?.querySelector('main'), l = LIGHT[story.app], c = story.bare && !over ? '#FFFFFF' : l[main?.dataset.signal] ?? (typeof l === 'string' ? l : l.ready)
-    if (c !== shone) desk.style.setProperty('--glow', shone = c); desk.classList.toggle('lit', main?.dataset.light === 'lit')
+    if (!story) return; const main = page()?.querySelector('main'), l = LIGHT[story.app], c = story.bare && !over ? '#FFFFFF' : l[main?.dataset.step] ?? (typeof l === 'string' ? l : l.ready)
+    if (c !== shone) desk.style.setProperty('--glow', shone = c)
   }
 
   // ---- time
@@ -283,7 +283,12 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
   }
   const awake = () => seen && !held && !document.hidden, busy = () => awake() && playing, wake = () => { if (!frame && awake()) frame = requestAnimationFrame(tick) }
   /** Once the application is the visitor's, its own clock is the real one: it wakes for its next beat only, and only while it is seen. */
-  function arm() { clearTimeout(alarm); alarm = 0; if (over && awake() && player.next < Infinity) alarm = setTimeout(() => { player.beat(); arm() }, Math.max(0, player.next - performance.now())) }
+  function arm() {
+    clearTimeout(alarm); cancelAnimationFrame(picture); if (!over || !awake() || player.next === Infinity) return
+    const wait = player.next - performance.now(), go = () => { player.beat(); arm() }; if (wait < 20) picture = requestAnimationFrame(go); else alarm = setTimeout(go, wait)
+  }
+  /** A game is stopped by the loss of the keys: it is told so when it goes out of sight. Once it waits, and the pointer is elsewhere, the keys are the page's again. */
+  function leave() { if (!over) return; if (!awake()) real.contentWindow.dispatchEvent(new Event('blur')); if (!inside && page()?.querySelector('[data-game=wait]')) real.blur() }
   function go(on) { playing = on; root.classList.toggle('playing', on); if (on) read(false); else if (!over) read(true); $('.play').setAttribute('aria-label', on ? t.pause : over ? t.again : t.play); wake() }
   /** Stopped, the stream can be read: it scrolls. While it plays it does not, so the page's own scroll is never caught. */
   function read(on) { if (!story || root.classList.contains('reading') === on) return; root.classList.toggle('reading', on); if (on) roll.style.transform = ''; else stream.scrollTop = 0; draw() }
@@ -291,18 +296,18 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
   /** To a part of the story, which goes on from there. Without motion, to its end. */
   function jump(part) { if (!story) return; const own = story.blocks.filter(b => b.part === part); if (still.matches) seek(own.at(-1).to - 60); else { seek(own[0].from + 1); go(true) } }
   /** The end: the page is loaded afresh, and belongs to the visitor. */
-  async function finish() {
+  async function finish(touched) {
     if (!story || over) return; const mine = story, { blocks, app } = story, b = blocks.at(-1); if (step !== blocks.length - 1) { blocks[step]?.end?.(); step = blocks.length - 1; now = story.length; write(b); chapters(b) }
     now = story.length; told = performance.now(); open(true); go(false); read(false); range.value = Math.round(now); root.style.setProperty('--at', 1); point(null); mark.classList.remove('on', 'inspect', 'press'); player.fresh(true); await player.ready(); if (mine !== story || !over) return
-    real.classList.add('on'); real.inert = false; watch(); $('.aloud').textContent = t.yours[app]; if (!still.matches) { box = null; point(HINT[app]); hint = performance.now() + 2600; settle = hint + 400; wake() }
+    real.classList.add('on'); real.inert = false; if (touched) real.contentWindow.focus(); watch(); $('.aloud').textContent = t.yours[app]; if (!still.matches) { box = null; point(HINT[app]); hint = performance.now() + 2600; settle = hint + 400; wake() }
   }
   /** From the story to the visitor's turn, or back. On a phone the window then comes up under the controls, and what the tools found goes below it: it slides there. */
   function open(ended) {
     const was = desk.getBoundingClientRect().top, back = over && !ended; over = ended; root.classList.toggle('ended', ended); sum.hidden = !ended; $('.skip').textContent = ended ? t.again : t.skip
-    if (!ended) { real.inert = true; looking?.disconnect(); clearTimeout(alarm); $('.aloud').textContent = '' } if (back && story) { measure(); player.fresh() }
+    if (!ended) { real.inert = true; looking?.disconnect(); clearTimeout(alarm); cancelAnimationFrame(picture); $('.aloud').textContent = '' } if (back && story) { measure(); player.fresh() }
     const by = was - desk.getBoundingClientRect().top; if (Math.abs(by) > 1 && !still.matches) desk.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: 480, easing: 'cubic-bezier(.3,.1,.2,1)' })
   }
-  let looking = null; function watch() { const main = real.contentDocument.querySelector('main'); looking?.disconnect(); looking = new MutationObserver(glow); looking.observe(main, { attributes: true }); glow(); for (const touched of ['pointerdown', 'keydown']) real.contentWindow.addEventListener(touched, () => { hint &&= 1; wake() }, { once: true }) }
+  let looking = null; function watch() { const main = real.contentDocument.querySelector('main'); looking?.disconnect(); looking = new MutationObserver(() => { glow(); leave() }); looking.observe(main, { attributes: true }); glow(); for (const touched of ['pointerdown', 'keydown']) real.contentWindow.addEventListener(touched, () => { hint &&= 1; wake() }, { once: true }) }
 
   function chosen(app) { root.dataset.app = app; for (const b of root.querySelectorAll('.asks button')) b.setAttribute('aria-pressed', b.dataset.app === app) }
   async function pick(app, { run = !still.matches, wait = false } = {}) {
@@ -320,7 +325,8 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
   const face = () => { if (narrow.matches) $('.times').scrollIntoView({ behavior: still.matches ? 'auto' : 'smooth', block: 'start' }) } // on a phone, the finger is not where the story is told
   $('.asks').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { pick(b.dataset.app); face() } })
   $('.parts').addEventListener('click', e => { const b = e.target.closest('button'); if (b) jump(b.dataset.part) })
-  sheet.addEventListener('click', () => { if (story && !over) finish() }) // whoever reaches for the application gets it
+  sheet.addEventListener('click', () => { if (story && !over) finish(true) }) // whoever reaches for the application gets it, and its keys
+  sheet.addEventListener('pointerenter', () => { inside = true }); sheet.addEventListener('pointerleave', () => { inside = false; leave() })
   // a file, to read it: it opens in the place of what the tools found, and the application keeps what the visitor did in it
   sum.addEventListener('click', e => {
     const b = e.target.closest('button'), whole = sum.querySelector('.whole'); if (!b) return; if (b.dataset.part) { jump(b.dataset.part); return face() } const file = b.dataset.file, shut = b.getAttribute('aria-expanded') === 'true'
@@ -338,7 +344,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
   new ResizeObserver(() => { if (story && !over) { measure(); draw() } }).observe(stream)
   new ResizeObserver(() => { settle = Math.max(settle, performance.now() + 100); wake() }).observe(sheet)
   new IntersectionObserver((es, o) => { if (es.some(e => e.isIntersecting)) { o.disconnect(); if (!load) pick(apps[0], { wait: true }) } }, { rootMargin: '900px 0px' }).observe(root)
-  new IntersectionObserver(es => { const e = es.at(-1); seen = e.isIntersecting; if (!begun && (e.intersectionRatio > .55 || e.intersectionRect.height > innerHeight * .6)) { begun = true; if (!story) { if (!load) pick(apps[0]) } else if (!still.matches) go(true) } wake(); arm() }, { threshold: [0, .2, .3, .4, .56, .8] }).observe(desk)
-  document.addEventListener('visibilitychange', () => { wake(); arm() }); still.addEventListener('change', () => { if (still.matches && playing) finish() })
-  return { pause() { held = true; arm() }, resume() { held = false; wake(); arm() }, pick, seek, finish, get now() { return now }, get length() { return story?.length }, get parts() { return story?.parts } }
+  new IntersectionObserver(es => { const e = es.at(-1); seen = e.isIntersecting; if (!begun && (e.intersectionRatio > .55 || e.intersectionRect.height > innerHeight * .6)) { begun = true; if (!story) { if (!load) pick(apps[0]) } else if (!still.matches) go(true) } wake(); arm(); leave() }, { threshold: [0, .2, .3, .4, .56, .8] }).observe(desk)
+  document.addEventListener('visibilitychange', () => { wake(); arm(); leave() }); still.addEventListener('change', () => { if (still.matches && playing) finish() })
+  return { pause() { held = true; arm(); leave() }, resume() { held = false; wake(); arm() }, pick, seek, finish, get now() { return now }, get length() { return story?.length }, get parts() { return story?.parts } }
 }

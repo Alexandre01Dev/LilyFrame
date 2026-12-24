@@ -1,6 +1,6 @@
-// Three views of an attribute: `element.style`, `element.classList`, `element.dataset`.
+// Three views of an attribute: `element.style`, `element.classList`, `element.dataset`; and the names a computed style can be asked by.
 
-const dashed = name => (name === 'cssFloat' ? 'float' : name.replace(/[A-Z]/g, c => '-' + c.toLowerCase()).replace(/^(webkit|moz|ms)-/, '-$1-'));
+const dashed = name => (name === 'cssFloat' ? 'float' : name.startsWith('--') ? name : name.replace(/[A-Z]/g, c => '-' + c.toLowerCase()).replace(/^(webkit|moz|ms)-/, '-$1-'));
 
 /** `a: b; c: d !important` → each property, its value and its priority. A `;` in quotes or brackets ends nothing. */
 export function declarations(text) {
@@ -13,10 +13,18 @@ export function declarations(text) {
 }
 /** (The last one said counts, and goes last.) */
 function set(found, name, value, priority) {
-  if (!name.startsWith('--')) name = name.toLowerCase();
+  if (!name.startsWith('--')) [name, value] = [name.toLowerCase(), colours(value)];
   if (found.get(name)?.value !== value) found.delete(name);
   found.set(name, { value, priority });
 }
+
+/** A colour written in digits is kept as browsers keep it: `#18191b` is `rgb(24, 25, 27)`. */
+const colours = value => value.replace(/url\([^)]*\)|#([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b/gi, (said, digits) => {
+  if (!digits) return said;
+  const [r, g, b, a = 255] = (digits.length < 5 ? [...digits].map(one => one + one) : digits.match(/../g)).map(two => parseInt(two, 16));
+  const short = Math.round(a / 2.55) / 100;
+  return a === 255 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${Math.round(short * 255) === a ? short : Math.round(a / .255) / 1000})`;
+});
 
 /** An element's own declarations. Each property is one of its fields too: `style.color`. */
 export class Style {
@@ -53,6 +61,21 @@ export class Style {
     if (all.delete(name)) this.$write(all);
     return old;
   }
+}
+
+/** What the short names stand for. */
+const around = (before, after) => ['top', 'right', 'bottom', 'left'].map(side => [before, side, after].filter(Boolean).join('-'));
+const STANDS = {
+  margin: around('margin'), padding: around('padding'), inset: around(''), gap: ['row-gap', 'column-gap'], overflow: ['overflow-x', 'overflow-y'],
+  ...Object.fromEntries(['width', 'style', 'color'].map(what => [`border-${what}`, around('border', what)])),
+  'border-radius': ['top-left', 'top-right', 'bottom-right', 'bottom-left'].map(corner => `border-${corner}-radius`),
+};
+/** A computed value, by the name CSS or a script gives it. A short name's is made of the others', as briefly as CSS says it. */
+export function computed(name, ask) {
+  name = dashed(name);
+  const all = (STANDS[name] || [name]).map(ask);
+  while (all.length > 1 && all.at(-1) === all[Math.max(0, all.length - 3)]) all.pop();
+  return all.join(' ').trim();
 }
 
 /** The names in an attribute: `class`, `part`, a link's `rel`. */

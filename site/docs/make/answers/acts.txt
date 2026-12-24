@@ -1,8 +1,8 @@
 $ froglight --site names --size 700x600 --test acts.test.flet
-# 2026-12-24 02:20
+# 2026-12-24 11:31, exit 1, 19.4 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/names: compiled in the process in 123.7 ms (120 nodes), beside the engine's start
+…/names: compiled in the process in 768.8 ms (131 nodes), beside the engine's start
 froglight test: acts.test.flet (16 tests)
 scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
 [MetalWindow] backend Metal actif : Metal 3 - Apple M2
@@ -12,43 +12,46 @@ scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources
 [MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1400x1200
 [WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
 [RT] engine_create_render_target(1400x1200) fbo=268435459 tex=1610612741 depth=1610612742
-froglight: …/names: 120 nodes, 0 scripts as bytecode, window 700x600 (Metal 3 - Apple M2), opened in 1093 ms
+froglight: …/names: 131 nodes, 0 scripts as bytecode, window 700x600 (Metal 3 - Apple M2), opened in 3886 ms
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  click (11 ms)
+  ok  click (6 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  dblclick (97 ms)
+  ok  dblclick (736 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  hover (549 ms)
+  ok  hover (513 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  focus (769 ms)
+script: Uncaught null
+  ok  focus (587 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  check, uncheck (1042 ms)
+  ok  check, uncheck (1003 ms)
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  fill, clear
-        acts.test.flet:6: expect(locator("#boat")).toHaveValue("Otter") : obtenu "OtterHeron"
+        acts.test.flet:6: expect(locator("#game")).toHaveValue("Chess") : obtenu "ChessSnake"
 [CAPTURE] 1400x1200 -> acts.test.flet.5.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  type adds, pressSequentially too (1222 ms)
+  ok  type adds, pressSequentially too (803 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  press (490 ms)
+script: Uncaught null
+  ok  press (653 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  waitFor (1052 ms)
+  ok  waitFor (531 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  scrolled into view (203 ms)
+  ok  scrolled into view (543 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  keyboard (938 ms)
+script: Uncaught null
+  ok  keyboard (707 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  mouse (570 ms)
+  ok  mouse (385 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  the page's own (714 ms)
+  ok  the page's own (512 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  matchers (590 ms)
+  ok  matchers (360 ms)
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  the slider by the keyboard
-        acts.test.flet:15: expect(locator("#says")).toHaveText("Wind 5") : obtenu "Wind 7"
+        acts.test.flet:15: expect(locator("#says")).toHaveText("Volume 5") : obtenu "Volume 7"
 [CAPTURE] 1400x1200 -> acts.test.flet.14.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  a const
         acts.test.flet:16: expect(getByLabel("Your name")).toHaveValue("Théo") : obtenu ""
 [CAPTURE] 1400x1200 -> acts.test.flet.15.failure.bmp
-froglight test: 13 passed, 3 failed, 16 in all, 14605 ms
+froglight test: 13 passed, 3 failed, 16 in all, 14289 ms

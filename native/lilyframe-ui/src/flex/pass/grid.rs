@@ -36,8 +36,6 @@ pub(super) struct GridTrack {
     lone: bool,
     /// How many tracks it stands for.
     count: u32,
-    /// Its place in the order the item being distributed shares its space in (`u32::MAX`: none).
-    rank: u32,
 }
 
 impl GridTrack {
@@ -55,7 +53,6 @@ impl GridTrack {
             collapsed: false,
             lone: false,
             count: 1,
-            rank: u32::MAX,
         }
     }
 
@@ -1084,6 +1081,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 top: content_top + top,
                 bottom: content_top + top + height,
                 grows: !fixed && entry.lines[1].1 - entry.lines[1].0 == 1,
+                line: false,
             };
             self.ws.row_areas[start + entry.index as usize] = area;
         }
@@ -1132,7 +1130,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 };
                 match self.ws.row_areas[start..].last_mut() {
                     Some(before) if top <= before.bottom + 1e-6 => before.bottom = top + own,
-                    _ => self.ws.row_areas.push(super::multicol::RowArea { top, bottom: top + own, grows: false }),
+                    _ => self.ws.row_areas.push(super::multicol::RowArea { top, bottom: top + own, grows: false, line: false }),
                 }
                 top += own + range.step;
             }
@@ -2478,14 +2476,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let widths = self
             .size_axis(&sub, 0, Space::Definite(inner), own, Some(inner), depth + 1)
             .and_then(|()| {
+                // (One after the other: `place_items` adds those of a subgrid at once.)
                 let (items, count) = frame.items;
-                for other in items..items + count {
+                let of_owner = |pass: &Self, other: usize| {
+                    #[cfg(test)]
+                    GRID_STEPS.set(GRID_STEPS.get() + 1);
+                    pass.carried_of(&pass.ws.grid_items[other]).filter(|data| data.owner == carried.owner)
+                };
+                let first = (items..item).rev().take_while(|&other| of_owner(self, other).is_some()).last().unwrap_or(item);
+                for other in first..items + count {
                     let other_entry = self.ws.grid_items[other];
-                    let Some(data) = self.carried_of(&other_entry) else {
-                        continue;
+                    let Some(data) = of_owner(self, other) else {
+                        break;
                     };
-                    if data.owner == carried.owner
-                        && other_entry.axes & 1 == 0
+                    if other_entry.axes & 1 == 0
                         && !other_entry.empty
                         && data.width.is_nan()
                     {
@@ -2679,20 +2683,29 @@ fn occupied(cells: &[u8], width: usize, rows: (usize, usize), columns: (usize, u
         .any(|row| (columns.0..columns.1.min(width)).any(|column| cells[row * width + column] != 0))
 }
 
-/// The most cells an auto-placement's occupancy grid may have: a grid that would need more (a huge explicit grid,
-/// lines far apart) is placed against its items instead, as Chromium's, which holds no cells.
+/// The most cells an auto-placement's occupancy grid may have: a grid that takes more (a huge explicit grid, lines far
+/// apart) is placed against its items instead, as Chromium's, which holds no cells.
 const MAX_CELLS: i64 = 1 << 20;
 
 #[cfg(test)]
 thread_local! {
-    /// Tests: place against the items even when an occupancy grid would do.
-    pub(crate) static PLACE_AGAINST_ITEMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: fewer cells than `MAX_CELLS`, for a grid to be placed against its items, all of them or the last.
+    pub(crate) static MOST_CELLS: std::cell::Cell<i64> = const { std::cell::Cell::new(MAX_CELLS) };
+    /// How many places, items against which a place is held, and tracks against one another, grids looked at.
+    pub(crate) static GRID_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn most_cells() -> i64 {
+    #[cfg(test)]
+    return MOST_CELLS.get();
+    #[cfg(not(test))]
+    MAX_CELLS
 }
 
 /// How an auto-placement knows the places taken.
 #[derive(Clone, Copy, Debug)]
 enum Occupancy {
-    /// An occupancy grid in `grid_cells` from `base`, `width` minor lines from `lo`, rows from `major_lo`.
+    /// An occupancy grid in `grid_cells` from `base`, `width` minor lines from `lo`, rows from `major_lo`, as many as taken.
     Cells {
         base: usize,
         width: usize,
@@ -2723,14 +2736,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(())
     }
 
-    /// Mark an item placed in `rows` (major lines) and `columns` (minor lines).
+    /// Mark an item placed in `rows` (major lines) and `columns` (minor lines). An occupancy grid that would then have too
+    /// many cells gives way to the items, for this one and the next.
     fn taken_by(
         &mut self,
-        how: Occupancy,
+        how: &mut Occupancy,
         rows: (i32, i32),
         columns: (i32, i32),
     ) -> Result<(), PassError> {
-        match how {
+        match *how {
+            Occupancy::Cells { base, width, major_lo, .. } if (i64::from(rows.1) - i64::from(major_lo)) * width as i64 > most_cells() => {
+                self.ws.grid_cells.truncate(base);
+                *how = Occupancy::Items;
+                Ok(())
+            }
             Occupancy::Cells {
                 base,
                 width,
@@ -2757,6 +2776,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         rows: (i32, i32),
         columns: (i32, i32),
     ) -> Option<(i32, i32)> {
+        #[cfg(test)]
+        GRID_STEPS.set(GRID_STEPS.get() + if matches!(how, Occupancy::Items) { count } else { 1 });
         match how {
             Occupancy::Cells {
                 base,
@@ -2808,6 +2829,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         major: usize,
         rows: (i32, i32),
     ) -> Option<i32> {
+        #[cfg(test)]
+        GRID_STEPS.set(GRID_STEPS.get() + count);
         self.ws.grid_items[items..items + count]
             .iter()
             .filter(|entry| !entry.automatic[0] && !entry.automatic[1])
@@ -2815,6 +2838,67 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .filter(|taken| taken.0 < rows.1 && taken.1 > rows.0)
             .map(|taken| taken.1)
             .min()
+    }
+
+    /// How far past the minor axis's end the items locked to a major line may go, at most: each comes no further than the
+    /// ones before it in the lines it is in, and its span. (By lines, `lines` the first and last of them; by all the spans
+    /// together when there are too many: tens of thousands of items in a few hundred rows then asked for a place each in
+    /// the width of an occupancy grid.)
+    fn locked_reach(&mut self, (items, count): (usize, usize), major: usize, lines: (i32, i32)) -> Result<i64, PassError> {
+        let Workspace { grid_items, grid_order, .. } = &mut *self.ws;
+        let locked = |entry: &&GridItem| entry.automatic[1 - major] && !entry.automatic[major];
+        let entries = grid_items[items..items + count].iter().filter(locked);
+        let span = |entry: &GridItem| i64::from(entry.lines[1 - major].1);
+        let (mut all, mut crossed) = (0i64, i64::from(lines.1) - i64::from(lines.0));
+        for entry in entries.clone() {
+            all = all.saturating_add(span(entry));
+            crossed += i64::from(entry.lines[major].1) - i64::from(entry.lines[major].0);
+        }
+        if all == 0 || all > i64::from(strings::MAX_GRID_LINE) || crossed > MAX_CELLS {
+            return Ok(all);
+        }
+        let reached = grid_order.len();
+        let count = (lines.1 - lines.0) as usize;
+        grid_order.try_reserve(count).map_err(|_| allocation_failed())?;
+        grid_order.resize(reached + count, 0);
+        let mut most = 0;
+        for entry in entries {
+            let (from, to) = entry.lines[major];
+            let own = &mut grid_order[reached..][(from - lines.0) as usize..(to - lines.0) as usize];
+            let end = own.iter().max().map_or(0, |end| *end) + entry.lines[1 - major].1 as u32;
+            own.fill(end);
+            most = most.max(end);
+        }
+        grid_order.truncate(reached);
+        Ok(i64::from(most))
+    }
+
+    /// For each item to place, by item from the index returned in `grid_order`, the last one before it that it goes after,
+    /// [`NONE`] without one: sparse, among those locked to a major line, the one that starts in the same line; dense, the one
+    /// of the same lines and spans (places only fill up: none before that one's is free since).
+    fn placed_before(&mut self, (items, count): (usize, usize), (major, minor): (usize, usize), dense: bool) -> Result<usize, PassError> {
+        let Workspace { grid_items, grid_order, .. } = &mut *self.ws;
+        let order = grid_order.len();
+        grid_order.try_reserve(2 * count).map_err(|_| allocation_failed())?;
+        let alike = |item: u32| {
+            let entry = &grid_items[item as usize];
+            if dense { (entry.automatic, entry.lines) } else { ([false; 2], [(entry.lines[major].0, 0), (0, 0)]) }
+        };
+        let to_place = |item: &usize| {
+            let automatic = grid_items[*item].automatic;
+            automatic[minor] && !automatic[major] || dense && automatic[major]
+        };
+        grid_order.extend((items..items + count).filter(to_place).map(|item| item as u32));
+        let before = grid_order.len();
+        grid_order[order..].sort_unstable_by_key(|&item| (alike(item), item));
+        grid_order.resize(before + count, NONE);
+        for at in order + 1..before {
+            let (previous, item) = (grid_order[at - 1], grid_order[at]);
+            if alike(previous) == alike(item) {
+                grid_order[before + item as usize - items] = previous;
+            }
+        }
+        Ok(before)
     }
 
     /// Auto-placement (CSS Grid 1 §8.5) in rows (or columns, `flow.0`), sparse (or dense, `flow.1`).
@@ -2837,37 +2921,25 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 major_lo = major_lo.min(entry.lines[major].0);
             }
         }
-        // The rows the items may take at most: the definite ones and one more per automatic item.
-        let mut rows = 0i64;
         let mut major_hi = major_lo;
         for item in items..items + count {
             let entry = self.ws.grid_items[item];
             if entry.automatic[minor] {
                 hi = hi.max(lo + entry.lines[minor].1);
             }
-            if entry.automatic[major] {
-                rows += i64::from(entry.lines[major].1);
-            } else {
+            if !entry.automatic[major] {
                 major_hi = major_hi.max(entry.lines[major].1);
             }
         }
-        rows += i64::from(major_hi) - i64::from(major_lo);
         // The items locked to a major line go past the minor axis's end when their line is full, and the implicit
-        // grid grows with them (§8.5 step 2, then step 3 counts the columns): at most by all their spans.
-        let mut locked = 0i64;
-        for entry in &self.ws.grid_items[items..items + count] {
-            if entry.automatic[minor] && !entry.automatic[major] {
-                locked = locked.saturating_add(i64::from(entry.lines[minor].1));
-            }
-        }
+        // grid grows with them (§8.5 step 2, then step 3 counts the columns).
+        let locked = self.locked_reach(frame.items, major, (major_lo, major_hi))?;
         let reach = (i64::from(hi).saturating_add(locked))
             .min(i64::from(hi).max(i64::from(strings::MAX_GRID_LINE))) as i32;
         let width = (reach - lo).max(1) as usize;
         let base = frame.cells;
-        let against_items = width as i64 * rows.max(1) > MAX_CELLS;
-        #[cfg(test)]
-        let against_items = against_items || PLACE_AGAINST_ITEMS.with(|force| force.get());
-        let how = if against_items {
+        let against_items = width as i64 > most_cells();
+        let mut how = if against_items {
             Occupancy::Items
         } else {
             Occupancy::Cells {
@@ -2882,11 +2954,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for item in items..items + count {
             let entry = self.ws.grid_items[item];
             if !entry.automatic[major] && !entry.automatic[minor] {
-                self.taken_by(how, entry.lines[major], entry.lines[minor])?;
+                self.taken_by(&mut how, entry.lines[major], entry.lines[minor])?;
             }
         }
-        // 2. Locked to a major line: the first free minor place, after the previous ones in that line when sparse.
         let order = self.ws.grid_order.len();
+        let before = if dense || locked > 0 { Some(self.placed_before(frame.items, (major, minor), dense)?) } else { None };
+        let previous_of = |ws: &Workspace, item: usize| {
+            let previous = ws.grid_order[before? + item - items];
+            (previous != NONE).then(|| ws.grid_items[previous as usize].lines)
+        };
+        // 2. Locked to a major line: the first free minor place, after the previous one in that line when sparse.
         for item in items..items + count {
             let entry = self.ws.grid_items[item];
             if entry.automatic[major] || !entry.automatic[minor] {
@@ -2894,16 +2971,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             let rows = entry.lines[major];
             let span = entry.lines[minor].1;
-            let mut start = lo;
-            if !dense {
-                for index in order..self.ws.grid_order.len() {
-                    let other = self.ws.grid_items[self.ws.grid_order[index] as usize];
-                    if other.lines[major].0 == rows.0 {
-                        start = start.max(other.lines[minor].1);
-                    }
-                }
-            }
-            let mut column = start;
+            let mut column = previous_of(self.ws, item).map_or(lo, |previous| previous[minor].1);
             while column + span <= reach {
                 match self.taken(how, placed, major, rows, (column, column + span)) {
                     Some((next, _)) => column = next.min(reach - span + 1).max(column + 1),
@@ -2914,10 +2982,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let entry = &mut self.ws.grid_items[item];
             entry.lines[minor] = (column, column + span);
             entry.automatic[minor] = false;
-            self.taken_by(how, rows, (column, column + span))?;
-            push(&mut self.ws.grid_order, item as u32)?;
+            self.taken_by(&mut how, rows, (column, column + span))?;
         }
-        self.ws.grid_order.truncate(order);
         // 3. The rest, at the cursor.
         let (mut cursor_major, mut cursor_minor) = (major_lo, lo);
         for item in items..items + count {
@@ -2929,7 +2995,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let (row, columns) = if !entry.automatic[minor] {
                 let columns = entry.lines[minor];
                 if dense {
-                    cursor_major = major_lo;
+                    cursor_major = previous_of(self.ws, item).map_or(major_lo, |previous| previous[major].1);
                 } else if columns.0 < cursor_minor {
                     cursor_major += 1;
                 }
@@ -2947,8 +3013,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 let span = entry.lines[minor].1;
                 if dense {
-                    cursor_major = major_lo;
-                    cursor_minor = lo;
+                    (cursor_major, cursor_minor) =
+                        previous_of(self.ws, item).map_or((major_lo, lo), |previous| (previous[major].0, previous[minor].1));
                 }
                 // Whether the row is tried from its start.
                 let mut whole = cursor_minor == lo;
@@ -2991,8 +3057,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             entry.lines[major] = rows;
             entry.lines[minor] = columns;
             entry.automatic = [false, false];
-            self.taken_by(how, rows, columns)?;
+            self.taken_by(&mut how, rows, columns)?;
         }
+        self.ws.grid_order.truncate(order);
         self.ws.grid_cells.truncate(base);
         Ok(())
     }
@@ -3362,7 +3429,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             Space::Definite(available) => {
                 let free = available - self.axis_size(frame, axis, gap);
                 if free > 0.0 {
-                    self.grow_bases(first, count, free);
+                    self.grow_bases(first, count, free)?;
                 }
             }
             Space::MaxContent => {
@@ -3460,48 +3527,45 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// Give `free` to the base sizes, equally, each up to its growth limit (§11.6).
-    fn grow_bases(&mut self, first: usize, count: usize, free: f64) {
+    fn grow_bases(&mut self, first: usize, count: usize, free: f64) -> Result<(), PassError> {
         // In 64ths as Chromium shares free space (`DistributeExtraSpaceToSetsEqually`): the tracks by their room, the
         // smallest first, each its part of what is left, truncated, at most its room.
         let span = (first, first + count);
         let room = |track: &GridTrack| track.limit - track.base;
         let open = |track: &GridTrack| !track.collapsed && room(track) > EPSILON;
-        self.rank_tracks(span, |track| open(track).then(|| room(track) * track.tracks()));
+        let ranked = self.rank_tracks(span, |track| open(track).then(|| room(track) * track.tracks()))?;
         let extra = if free.is_finite() { crate::flex::in_units(free).round() as i64 } else { 0 };
-        self.deal(span, extra, true, |track| {
+        self.deal(span, extra, Some(ranked), |track| {
             open(track).then(|| (track.tracks(), room(track) * track.tracks()))
         });
+        self.ws.grid_order.truncate(ranked);
         for track in &mut self.ws.grid_tracks[first..first + count] {
             track.base += track.increase;
         }
+        Ok(())
     }
 
-    /// Ranks the tracks of `span` that `key` gives a key, the smallest key first, in order between equal ones (as
-    /// Chromium sorts its sets by their growth potential), and clears their increases; the others get no rank.
-    fn rank_tracks(&mut self, span: (usize, usize), key: impl Fn(&GridTrack) -> Option<f64>) {
-        for track in &mut self.ws.grid_tracks[span.0..span.1] {
+    /// The tracks of `span` that `key` gives a key, the smallest key first, in order between equal ones (as Chromium sorts
+    /// its sets by their growth potential), at the end of `grid_order` from the index returned; and clears the increases of
+    /// all of `span`.
+    fn rank_tracks(&mut self, span: (usize, usize), key: impl Fn(&GridTrack) -> Option<f64>) -> Result<usize, PassError> {
+        let Workspace { grid_tracks, grid_order, .. } = &mut *self.ws;
+        let ranked = grid_order.len();
+        grid_order.try_reserve(span.1 - span.0).map_err(|_| allocation_failed())?;
+        for (track, at) in grid_tracks[span.0..span.1].iter_mut().zip(span.0..) {
             track.increase = 0.0;
-            track.rank = u32::MAX;
-        }
-        let mut ranks = 0;
-        loop {
-            let mut least: Option<(usize, f64)> = None;
-            for (offset, track) in self.ws.grid_tracks[span.0..span.1].iter().enumerate() {
-                if track.rank != u32::MAX {
-                    continue;
-                }
-                if let Some(value) = key(track)
-                    && least.is_none_or(|(_, smallest)| value < smallest)
-                {
-                    least = Some((offset, value));
-                }
+            if key(track).is_some() {
+                grid_order.push(at as u32);
             }
-            let Some((offset, _)) = least else {
-                break;
-            };
-            self.ws.grid_tracks[span.0 + offset].rank = ranks;
-            ranks += 1;
         }
+        // (A room of -0 is one of 0.)
+        let key = |at: u32| key(&grid_tracks[at as usize]).unwrap_or_default() + 0.0;
+        grid_order[ranked..].sort_unstable_by(|&a, &b| {
+            #[cfg(test)]
+            GRID_STEPS.set(GRID_STEPS.get() + 1);
+            key(a).total_cmp(&key(b)).then(a.cmp(&b))
+        });
+        Ok(ranked)
     }
 
     /// Give the flexible tracks of `axis` their shares of `fraction` (the size of an `fr`, §11.7) in Chromium's layout
@@ -3724,11 +3788,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // Shared out in 64ths as Chromium shares it (`DistributeExtraSpaceToSets`): when equally, the tracks in
             // order of their room, the smallest first and the unlimited ones last (by their factors, in order).
             let equal = !flex || all_zero;
-            self.rank_tracks(span, |track| {
+            let ranked = self.rank_tracks(span, |track| {
                 affected(track).then(|| if equal { room(track) * track.tracks() } else { 0.0 })
-            });
+            })?;
             let extra = if space.is_finite() { crate::flex::in_units(space).round() as i64 } else { 0 };
-            let extra = self.deal(span, extra, true, |track| {
+            let extra = self.deal(span, extra, Some(ranked), |track| {
                 (affected(track) && room(track) > EPSILON && weight(track) > 0.0)
                     .then(|| (weight(track) * track.tracks(), room(track) * track.tracks()))
             });
@@ -3746,11 +3810,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         .iter()
                         .any(|track| affected(track) && beyond(track));
                 let target = |track: &GridTrack| affected(track) && (!special || beyond(track));
-                self.deal(span, extra, !special, |track| {
+                self.deal(span, extra, (!special).then_some(ranked), |track| {
                     (target(track) && weight(track) > 0.0)
                         .then(|| (weight(track) * track.tracks(), f64::INFINITY))
                 });
             }
+            self.ws.grid_order.truncate(ranked);
             for track in &mut self.ws.grid_tracks[span.0..span.1] {
                 track.planned = track.planned.max(track.increase);
             }
@@ -3779,14 +3844,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// Deals `extra` 64ths out to the tracks of `span` that `take` gives a share ratio and a room (px, for all their
-    /// tracks), by their rank or in order, as Chromium's `DistributeExtraSpaceToSets`: each its ratio's part of
-    /// what is left, truncated, at most its room; the last the rest. Returns what is left. Edge 158: 20 px over three
+    /// tracks), in the order `rank_tracks` left from `ranked` or in theirs, as Chromium's `DistributeExtraSpaceToSets`:
+    /// each its ratio's part of what is left, truncated, at most its room; the last the rest. Returns what is left. Edge 158: 20 px over three
     /// tracks is 426, 427 and 427 64ths (WPT css-grid `grid-template-columns-fit-content-001`).
     fn deal(
         &mut self,
         span: (usize, usize),
         mut extra: i64,
-        ranked: bool,
+        ranked: Option<usize>,
         take: impl Fn(&GridTrack) -> Option<(f64, f64)>,
     ) -> i64 {
         let mut sum: f64 = self.ws.grid_tracks[span.0..span.1]
@@ -3794,20 +3859,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .filter_map(&take)
             .map(|(ratio, _)| ratio)
             .sum();
-        for step in 0..span.1 - span.0 {
+        let steps = ranked.map_or(span.1 - span.0, |ranked| self.ws.grid_order.len() - ranked);
+        for step in 0..steps {
             if extra <= 0 || sum <= 0.0 {
                 break;
             }
-            let offset = if ranked {
-                let tracks = &self.ws.grid_tracks[span.0..span.1];
-                match tracks.iter().position(|track| track.rank == step as u32) {
-                    Some(offset) => offset,
-                    None => break,
-                }
-            } else {
-                step
-            };
-            let Some((ratio, room)) = take(&self.ws.grid_tracks[span.0 + offset]) else {
+            let at = ranked.map_or(span.0 + step, |ranked| self.ws.grid_order[ranked + step] as usize);
+            let Some((ratio, room)) = take(&self.ws.grid_tracks[at]) else {
                 continue;
             };
             let mut share = if sum - ratio <= 1e-6 * sum {
@@ -3821,7 +3879,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let share = share.max(0);
             extra -= share;
             sum -= ratio;
-            let track = &mut self.ws.grid_tracks[span.0 + offset];
+            let track = &mut self.ws.grid_tracks[at];
             track.increase += crate::flex::of_units(share as f64) / track.tracks();
         }
         extra

@@ -35,6 +35,8 @@ pub struct TextStyle {
     pub decoration_thickness: Option<f32>,
     /// Its emphasis marks (bundle prop EMPHASIS), drawn by the host; None for none.
     pub emphasis: Option<Box<lilyframe_compiler::node::Emphasis>>,
+    /// What its lines broken at a soft hyphen end with (bundle prop HYPHEN); None for the font's hyphen.
+    pub hyphen: Option<Box<str>>,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
 }
@@ -60,6 +62,7 @@ impl TextStyle {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        hyphen: None,
         face: String::new(),
     };
 }
@@ -235,6 +238,8 @@ pub struct Iframe {
     pub opaque: Option<bool>,
     /// What its document's request says of the page it is in, when the page says (`REFERRER_POLICIES`, from 1; else 0).
     pub referrer_policy: u8,
+    /// What its `sandbox` keeps its page from (`lilyframe_compiler::node::Sandbox::kept`).
+    pub kept: u8,
 }
 
 /// A slider's, progress bar's or meter's value, its range and a meter's regions; a colour well's colour in `rgba`
@@ -705,6 +710,7 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        hyphen: None,
         face: r.str()?,
     })
 }
@@ -1000,7 +1006,7 @@ impl Node {
                 }
                 let suspend_after = if present & 64 != 0 { Some(r.f64()?) } else { None };
                 let unload_after = if present & 128 != 0 { Some(r.f64()?) } else { None };
-                let referrer_policy = if flags & 128 != 0 { r.u8()? } else { 0 };
+                let last = if flags & 128 != 0 { r.u8()? } else { 0 };
                 let [source, file, url, srcdoc, name, title] = strings;
                 self.iframe = Some(Box::new(Iframe {
                     source,
@@ -1017,7 +1023,8 @@ impl Node {
                     suspend_after,
                     unload_after,
                     opaque: (flags & 32 != 0).then_some(flags & 64 != 0),
-                    referrer_policy,
+                    referrer_policy: last & 15,
+                    kept: last >> 4,
                 }));
             }
             prop::TRANSITIONS => {
@@ -1334,6 +1341,7 @@ impl Node {
             // After TEXT_STYLE too: where its underline goes.
             prop::UNDERLINE_OFFSET => self.text_style.underline_offset = Some(r.f32()?),
             prop::DECORATION_THICKNESS => self.text_style.decoration_thickness = Some(r.f32()?),
+            prop::HYPHEN => self.text_style.hyphen = Some(r.str()?.into()),
             prop::EMPHASIS => {
                 let flags = r.u8()?;
                 let mark = char::from_u32(r.u32()?)?;
@@ -2721,7 +2729,9 @@ mod iframe_record_tests {
             sandbox_known: false,
             opaque_origin: false,
             referrer_policy: 5,
+            kept: 14,
         });
+        assert_eq!((f.referrer_policy, f.kept), (5, 14));
         assert_eq!(f.source.as_deref(), Some("frame.html"));
         assert_eq!(f.file.as_deref(), Some("C:\\site\\frame.html"));
         assert_eq!((f.url.as_deref(), f.name.as_deref()), (None, None));

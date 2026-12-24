@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Coming soon to Unbound</title>
+<link rel="stylesheet" href="../../commun.css">
+<link rel="stylesheet" href="soon.css">
+<style>
+  html { background: #07161B } body { margin: 0; color: #EFF7F2; font-family: Fira, sans-serif }
+</style>
+<section id="soon"></section>
+<script type="module">
+  import { soon } from './soon.js'
+  const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'
+  document.documentElement.lang = lang
+  const section = document.getElementById('soon'), scene = globalThis.scene = soon(section, { lang })
+  // the page's own rule: nothing runs when nothing is seen
+  new IntersectionObserver(([e]) => e.isIntersecting ? scene.resume() : scene.pause()).observe(section)
+</script>
+</html>

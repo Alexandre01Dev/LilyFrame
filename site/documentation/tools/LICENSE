@@ -1,0 +1,12 @@
+The scripts that build the site is licensed under the Mozilla Public License, Version 2.0 (LICENSE-MPL at the
+root of the repository).
+
+This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+SPDX-License-Identifier: MPL-2.0
+
+Copyright (c) 2026 Alexandre Taillet
+
+The LICENSE file at the root of the repository says which paths are under MPL-2.0 and which are under
+MIT OR Apache-2.0.

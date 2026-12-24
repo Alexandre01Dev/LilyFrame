@@ -1,0 +1,4 @@
+# Written by tools/build.mjs while it builds pages
+.stage/
+.frog/
+.cache/

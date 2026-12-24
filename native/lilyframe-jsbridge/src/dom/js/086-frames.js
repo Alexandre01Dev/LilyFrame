@@ -2,7 +2,7 @@
   // or about:blank), a load event, contentDocument and a contentWindow. Its scripts do not run (one global here). ----
   // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
   /* global isFrameDocument:writable, connectedSteps:writable, disconnectedSteps:writable, attributeSteps:writable */
-  /* global isFrameWindow:writable */
+  /* global isFrameWindow:writable, loadAwaits:writable, loadPoll:writable, afterFrameLoad:writable */
 
   const frames = new Map(); // iframe id -> { doc, window, realm }
   isFrameDocument = (doc) => frameWindowOf.has(doc);
@@ -81,10 +81,10 @@
   // What the page reaches of an iframe whose page is of another origin (HTML's WindowProxy for it): its messages, its
   // navigation, whether it is closed, the windows around it; never its document, whose contentDocument is null.
   function crossOriginFrameWindow(iframe) {
-    const navigate = (url) => { setA(iframe, 'src', `${url}`); };
+    const navigate = (url) => sendFrameTo(iframe, `${url}`, {});
     const location = crossOriginObject('Location', {
       href: { set: navigate },
-      replace: { value: function replace(url) { navigate(url); } },
+      replace: { value: function replace(url) { sendFrameTo(iframe, `${url}`, { replace: true }); } },
     });
     let proxy;
     const self = { get: () => proxy };
@@ -142,7 +142,22 @@
   // defined, deleted or listed, and is that realm's global from then on (this window, when a page holds it, forwards
   // all to it). Null: the window stays this one, over this realm's globals.
   function frameWindow(iframe, doc, lazyUrl = null) {
+    const location = {
+      get href() { return documentURL(frames.get(iframe)?.doc || 0); },
+      set href(url) { sendFrameTo(iframe, url, {}); },
+      toString() { return this.href; },
+      get origin() { try { return new URL(this.href).origin; } catch { return 'null'; } },
+      get pathname() { try { return new URL(this.href).pathname; } catch { return ''; } },
+      get hash() { try { return new URL(this.href).hash; } catch { return ''; } },
+      get search() { try { return new URL(this.href).search; } catch { return ''; } },
+      get ancestorOrigins() { return stringListOf([G.location.origin, ...G.location.ancestorOrigins]); },
+      assign(url) { sendFrameTo(iframe, url, {}); },
+      replace(url) { sendFrameTo(iframe, url, { replace: true }); },
+      reload() { if (hostGoes) sendFrame(iframe, this.href, { reload: true }); else loadFrame(iframe); },
+    };
     const own = {
+      get location() { return location; },
+      set location(url) { sendFrameTo(iframe, url, {}); },
       get document() { return wrap(frames.get(iframe)?.doc || 0); },
       get frameElement() { return wrap(iframe); },
       get parent() { return G; },
@@ -151,18 +166,6 @@
       get length() { return 0; },
       get closed() { return !frames.has(iframe); },
       get name() { return N.getAttr(iframe, 'name') ?? ''; },
-      location: {
-        get href() { return documentURL(frames.get(iframe)?.doc || 0); },
-        toString() { return this.href; },
-        get origin() { try { return new URL(this.href).origin; } catch { return 'null'; } },
-        get pathname() { try { return new URL(this.href).pathname; } catch { return ''; } },
-        get hash() { try { return new URL(this.href).hash; } catch { return ''; } },
-        get search() { try { return new URL(this.href).search; } catch { return ''; } },
-        get ancestorOrigins() { return stringListOf([G.location.origin, ...G.location.ancestorOrigins]); },
-        assign(url) { setA(iframe, 'src', String(url)); },
-        replace(url) { setA(iframe, 'src', String(url)); },
-        reload() { loadFrame(iframe); },
-      },
       postMessage(message, targetOrigin, transfer) { postMessageArity(arguments.length, 'Window'); postToFrame(iframe, message, targetOrigin, transfer); },
       getComputedStyle, matchMedia, getSelection: () => null, focus() {}, blur() {}, close() {}, print() {}, stop() {},
       eventTarget: null,
@@ -294,6 +297,8 @@
   // Whether a page at `url` is of the origin of the document `owner` (every file: page one origin, as storage has it;
   // an opaque one, data: among them, never).
   const isWebAddress = (url) => { const s = frameApply(frameSlice, url, [0, 5]); return s === 'http:' || s === 'https'; };
+  // Whether an address is of a kind that always gives an iframe a document, a browser's own page of what failed in the last.
+  const hasPage = (url) => frameApply(frameTest, /^(?:https?|about|blob|data|filesystem|javascript|wss?):/, [url]);
   function sameOriginRealm(url, owner) {
     const origin = (u) => {
       try { const x = new URL(u); return x.protocol === 'file:' ? 'file://' : x.origin; } catch { return 'null'; }
@@ -302,7 +307,9 @@
     return mine !== 'null' && mine === origin(url);
   }
   // The text of an iframe's document at `url`, of this page's origin: the one its frame shows in a page from the web, asked
-  // for once for both (`frame.document`); else, or when it is loaded again, asked as the page's files are.
+  // for once for both (`frame.document`); else, or when it is loaded again, asked as the page's files are. `at`: where its
+  // redirects ended, when the host says it: its address, and what its links are read against (they were read against the
+  // address asked for, /a/ for a page sent on to /b/).
   function frameDocument(iframe, url) {
     if (shared.network && isWebAddress(url)) {
       // (Its whole address, which the host judges: a page may have replaced what `sitePath` reads, and was given its own
@@ -311,15 +318,23 @@
       for (const m of N.elements(mainDocument, 1, 'meta')) {
         if (/^\s*referrer\s*$/i.test(N.getAttr(m, 'name') ?? '')) metas[metas.length] = N.getAttr(m, 'content') ?? '';
       }
-      const answer = hostCall('frame.document', hostStringify({ e: numberIsNaN(h) ? null : h, url, src: N.getAttr(iframe, 'src') ?? '', name: N.getAttr(iframe, 'name') ?? '', policy: N.getAttr(iframe, 'referrerpolicy') ?? '', metas }));
-      if (answer === '0') return undefined;
-      if (typeof answer === 'string' && answer !== '') return frameApply(frameSlice, answer, [1]);
+      const answer = hostCall('frame.document', hostStringify({ e: numberIsNaN(h) ? null : h, url, at: 1, src: N.getAttr(iframe, 'src') ?? '', name: N.getAttr(iframe, 'name') ?? '', policy: N.getAttr(iframe, 'referrerpolicy') ?? '', metas }));
+      if (answer === '0') return { text: undefined, at: url };
+      if (typeof answer === 'string' && answer !== '') {
+        const line = frameApply(frameSlice, answer, [0, 1]) === '2' ? frameApply(frameIndexOf, answer, ['\n']) : 0;
+        return line > 0 ? { text: frameApply(frameSlice, answer, [line + 1]), at: frameApply(frameSlice, answer, [1, line]) } : { text: frameApply(frameSlice, answer, [1]), at: url };
+      }
     }
-    return hostCall('script.load', (shared.network ? 'document\n' : '') + sitePath(url));
+    return { text: hostCall('script.load', (shared.network ? 'document\n' : '') + sitePath(url)), at: url };
   }
-  function loadFrame(iframe, initial = false) {
-    const srcdoc = N.getAttr(iframe, 'srcdoc');
-    const src = N.getAttr(iframe, 'src');
+  // `here`: what it went to is there (0863-goes.js's frameWent), whatever its attributes say: its address when that page is
+  // of this origin, null when it is not.
+  // `near`: the host has its document (loadOnceCome).
+  function loadFrame(iframe, initial = false, here = undefined, near = false) {
+    if (here === null) return loadCrossOrigin(iframe, false);
+    const went = here !== undefined && !/^about:srcdoc/i.test(here);
+    const srcdoc = went ? null : N.getAttr(iframe, 'srcdoc');
+    const src = went ? here : N.getAttr(iframe, 'src');
     const owner = N.owner(iframe);
     const blank = srcdoc === null && (src === null || src === '' || /^about:blank/i.test(src));
     const atOnce = initial && blank;
@@ -347,6 +362,9 @@
     if (srcdoc === null && !blank) {
       let url;
       try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
+      // (An address that no document is asked at, `mailto:` say, leaves the iframe as it is, in Blink too: the host knows
+      // which are, an app having schemes of its own.)
+      if (holdsLoad && shared.network && !frameScripts && !here && !near && owner === mainDocument && !hasPage(url)) return loadOnceCome(iframe, scriptsAllowed);
       // (A javascript: address's document is an about:blank of this page's origin, HTML's "evaluate a javascript: URL".)
       if (url !== 'about:blank' && !/^javascript:/i.test(url) && !sameOriginRealm(url, owner)) return loadCrossOrigin(iframe, false);
     }
@@ -360,11 +378,16 @@
     } else {
       let url;
       try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
-      const path = /\.(xml|svg|xhtml|xht)(\?|#|$)/i.exec(url);
       // (`document`: the host's word that it is of this page's origin, where it was asked and where its redirects ended; a
       // page may have replaced what says so here. Without it, another site's page, one the pages around may not show
       // (X-Frame-Options, frame-ancestors), or the browser's own page for a request that failed: none is this page's to reach.)
-      const text = frameDocument(iframe, url);
+      // (Its document is the host's to ask for, a lazy one's once it is near, and is taken when it has come: until then
+      // the page reaches what the iframe showed, its first about:blank to begin with, as in Blink. Waited for here, a page
+      // stood still, its first frame undrawn, for as long as its slowest iframe's server took: 4.0 s for one of 4 s.)
+      if (holdsLoad && shared.network && !frameScripts && !here && !near && isWebAddress(url) && owner === mainDocument) return loadOnceCome(iframe, scriptsAllowed);
+      const { text, at } = frameDocument(iframe, url);
+      url = at;
+      const path = /\.(xml|svg|xhtml|xht)(\?|#|$)/i.exec(url);
       if (shared.network && typeof text !== 'string' && isWebAddress(url)) return loadCrossOrigin(iframe, false);
       // A page that is not there is still a document of its own (a browser's error page), in a realm of its own. Only a
       // page of the parent's origin gets one, by both rules (trust's sameOrigin, IndexedDB's sameOriginRealm): the
@@ -401,12 +424,86 @@
       fireLoadOrError(iframe, 'load');
       return;
     }
-    addInternalTimer(() => {
-      if (frames.get(iframe) !== entry) return;
+    whenFrameLoads(iframe, entry, !blank, () => {
       fireEvent(frameEventTargets.get(entry.proxy), new Event('DOMContentLoaded'));
       fireLoadOrError(iframe, 'load');
-    }, 1);
+    });
   }
+  const isLazyFrame = (iframe) => (N.getAttr(iframe, 'loading') ?? '').toLowerCase() === 'lazy';
+  function loadOnceCome(iframe, scriptsAllowed) {
+    let entry = frames.get(iframe);
+    if (!entry) {
+      const doc = blankDocument('about:blank');
+      entry = { doc, window: null, proxy: null };
+      holdNode(iframe);
+      frames.set(iframe, entry);
+      entry.window = entry.proxy = frameWindow(iframe, doc, scriptsAllowed ? 'about:blank' : null);
+      documents.get(doc).readyState = 'complete';
+    }
+    whenFrameLoads(iframe, entry, true, () => loadFrame(iframe, false, undefined, true), true);
+  }
+  // An iframe's `load`, sent once its page has loaded; the window's own waits for it (HTML's "delay the load event"), but
+  // for a lazy one's, which may never come. Its page runs in a world of the host's (`hosted`), asked each turn how far it
+  // is: until it says so, or does not know the iframe any more. (Sent 1 ms after the iframe was put in, before its server
+  // had answered, and the window's before it: what a page did to a frame in either found nothing there.)
+  // iframe -> { entry, fire, hosted, unknown: since when the host does not know it, comes: its document is still to come }
+  const framesAwaited = new Map();
+  const framesHoldLoad = () => {
+    for (const id of framesAwaited.keys()) if (!isLazyFrame(id)) return true;
+    return false;
+  };
+  function whenFrameLoads(iframe, entry, hosted, fire, comes = false) {
+    if (!holdsLoad) {
+      addInternalTimer(() => { if (frames.get(iframe) === entry) fire(); }, 1);
+      return;
+    }
+    hosted = hosted && !frameScripts && N.owner(iframe) === N.main();
+    const awaited = { entry, fire, hosted, unknown: 0, comes };
+    framesAwaited.set(iframe, awaited);
+    if (!hosted) addInternalTimer(() => frameLoaded(iframe, awaited, true), 1);
+  }
+  // (`loaded`: its page has loaded too, not only come.)
+  function frameLoaded(iframe, awaited, loaded) {
+    if (framesAwaited.get(iframe) !== awaited) return;
+    framesAwaited.delete(iframe);
+    if (frames.get(iframe) === awaited.entry) awaited.fire();
+    // (Come and loaded: its `load` in this same task, before what its page said as it was read.)
+    const next = awaited.comes && loaded ? framesAwaited.get(iframe) : undefined;
+    if (next) frameLoaded(iframe, next, true);
+    loadMayCome();
+  }
+  loadAwaits = () => framesAwaited.size > 0 || loadWaits;
+  // (An iframe the host has not in its page yet, or never will, a web view's say: taken for loaded after so many ms.)
+  const FRAME_UNKNOWN = 3000;
+  // (By plain loops: what a page put in place of the arrays' methods is handed nothing of these.)
+  loadPoll = () => {
+    const ids = [], asked = [];
+    for (const [id, a] of framesAwaited) {
+      if (!a.hosted) continue;
+      ids[ids.length] = id;
+      asked[asked.length] = [N.hostId(id), N.getAttr(id, 'src') ?? '', N.getAttr(id, 'srcdoc') !== null];
+    }
+    const states = ids.length ? hostJson('frame.loads', asked) : null;
+    for (let i = 0; i < ids.length; i++) {
+      const a = framesAwaited.get(ids[i]), state = states ? states[i] : 2;
+      if (state !== 2) a.unknown = 0;
+      else a.unknown ||= realNow();
+      // (Answered nothing to show, 204's say: it stays as it is, and nobody waits for it any more.)
+      if (state === 3) framesAwaited.delete(ids[i]);
+      else if (state === 1 || (state === 4 && a.comes) || (a.unknown && realNow() - a.unknown > FRAME_UNKNOWN)) queueTask(() => frameLoaded(ids[i], a, state !== 4));
+    }
+    loadMayCome();
+  };
+  // What a page's iframe says as it is read is heard after its `load`, when it has loaded by then: Chromium's order,
+  // whatever the iframe is. (Heard before, a widget whose `onload` starts to listen missed its iframe's first word.)
+  let messagesHeld = 0;
+  afterFrameLoad = (element, fire) => {
+    const iframe = framesAwaited.size > 0 ? N.byHostId(+element) : 0;
+    if (iframe && framesAwaited.has(iframe)) loadPoll();
+    else if (messagesHeld === 0) { fire(); return; }
+    messagesHeld++;
+    queueTask(() => { messagesHeld--; fire(); });
+  };
   // An iframe whose page is of another origin, as this world has it: an empty document of no script that nobody here
   // reaches (contentDocument is null), and the cross-origin WindowProxy; its load event as any other page's.
   function loadCrossOrigin(iframe, atOnce) {
@@ -421,17 +518,14 @@
       fireLoadOrError(iframe, 'load');
       return;
     }
-    addInternalTimer(() => {
-      if (frames.get(iframe) !== entry) return;
-      fireLoadOrError(iframe, 'load');
-    }, 1);
+    whenFrameLoads(iframe, entry, true, () => fireLoadOrError(iframe, 'load'));
   }
   // An iframe's page in a realm of its own: its document is built and its scripts run there. Its secure context is
   // decided here as the realm is made (__lily_new_realm's fourth argument), never later; from the making to its first
   // __lily_load, nothing here calls what a page may have replaced (the collections' methods, a descriptor's prototype,
   // JSON.stringify of anything but primitives), so no page code holds the realm or its entries before it is loaded.
-  const frameJson = JSON.stringify, frameSlice = String.prototype.slice;
-  const frameApply = Reflect.apply, frameDefine = Object.defineProperty;
+  const frameJson = JSON.stringify, frameSlice = String.prototype.slice, frameIndexOf = String.prototype.indexOf;
+  const frameApply = Reflect.apply, frameDefine = Object.defineProperty, frameTest = RegExp.prototype.test;
   const frameMapSet = Map.prototype.set, frameMapGet = Map.prototype.get;
   // The world's weak lists of its realms' hooks (08-range.js's ranges, 09-host.js's reclaim) get a WeakRef from each
   // realm's DOM, made by that realm: an iframe's would keep its realm alive (its prototype is the realm's), and its deref
@@ -494,10 +588,7 @@
       fireLoadOrError(iframe, 'load');
       return;
     }
-    addInternalTimer(() => {
-      if (frames.get(iframe) !== entry) return;
-      fireLoadOrError(iframe, 'load');
-    }, 1);
+    whenFrameLoads(iframe, entry, false, () => fireLoadOrError(iframe, 'load'));
   }
   // The realm of an iframe's about:blank or srcdoc page this world already holds (frameWindow's `lazyUrl`), made the
   // first time its window is used: its own intrinsics (Function, Object, Array, eval...), interfaces and globals, as in
@@ -536,13 +627,23 @@
       const f = frames.get(id);
       if (f) {
         frames.delete(id);
+        steadyWindows.delete(id);
         retire(f);
+        if (framesAwaited.delete(id)) loadMayCome();
       }
     };
     const previousAttribute = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {
       previousAttribute(e, local, ns, old, value);
-      if (ns === null && (local === 'src' || local === 'srcdoc') && isHtml(e, 'iframe') && frames.has(e)) loadFrame(e);
+      if (ns !== null || (local !== 'src' && local !== 'srcdoc') || !isHtml(e, 'iframe') || !frames.has(e)) return;
+      if (hostGoes && local === 'src' && typeof value === 'string' && N.owner(e) === mainDocument && N.getAttr(e, 'srcdoc') === null) {
+        let url = '';
+        try { url = new URL(value, documentBaseURL(mainDocument)).href; } catch { /* about:blank's */ }
+        // (Written again as it was: loaded again, which its record, the same, does not say. A javascript: address runs in
+        // the page it shows, which stays.)
+        if (isScriptAddress(url) || (old === value && shownInFrame(url))) return sendFrame(e, url, { replace: true });
+      }
+      loadFrame(e);
     };
   }
   function syncFrameIndices() {
@@ -550,7 +651,7 @@
     let i = 0;
     for (; i < list.length; i++) {
       const f = list[i];
-      Object.defineProperty(G, String(i), { get: () => frames.get(f)?.window ?? null, configurable: true, enumerable: false });
+      Object.defineProperty(G, String(i), { get: () => windowOf(f), configurable: true, enumerable: false });
     }
     while (Object.prototype.hasOwnProperty.call(G, String(i))) delete G[String(i++)];
   }
@@ -560,13 +661,18 @@
     const previousDisconnected = disconnectedSteps;
     disconnectedSteps = (id) => { previousDisconnected(id); if (isHtml(id, 'iframe')) syncFrameIndices(); };
   }
-  isFrameWindow = (v) => [...frames.values()].some((f) => f.window === v || (f.proxy !== undefined && f.proxy === v));
+  isFrameWindow = (v) => [...frames.values()].some((f) => f.window === v || (f.proxy !== undefined && f.proxy === v)) || [...steadyWindows.values()].includes(v);
   Object.defineProperties(G.HTMLIFrameElement.prototype, {
     contentDocument: { get() { const f = frames.get(this[ID]); return f && !f.crossOrigin ? (f.realm ? f.realm.document : wrap(f.doc)) : null; }, configurable: true },
-    contentWindow: { get() { return frames.get(this[ID])?.window ?? null; }, configurable: true },
+    contentWindow: { get() { return windowOf(this[ID]); }, configurable: true },
   });
   Object.defineProperty(Document.prototype, 'defaultView', {
-    get() { return this[ID] === mainDocument ? G : frameWindowOf.get(this[ID]) ?? null; },
+    get() {
+      if (this[ID] === mainDocument) return G;
+      const w = frameWindowOf.get(this[ID]) ?? null;
+      if (w !== null && steadyWindows.size) for (const [iframe, f] of frames) if (f.doc === this[ID]) return windowOf(iframe);
+      return w;
+    },
     configurable: true,
   });
   Object.defineProperty(Document.prototype, 'readyState', {

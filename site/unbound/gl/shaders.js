@@ -3,7 +3,7 @@
 // module made them: each vertex reads its own there. A position is in device pixels of the document until `uProject`, which
 // is flat, or any view in space.
 
-/** The kinds of the list's items (src/draw.rs). In the first word of an item, over its kind: how high it stands (relief.js). */
+/** The kinds of the list's items (lilyframe-host/src/draw.rs). In an item's first word, over its kind: how high it stands (relief.js). */
 export const ITEM = { Rect: 0, Ring: 1, Image: 2, Glyph: 3, Begin: 4, End: 5, Mask: 6, Backdrop: 7, Shape: 8 };
 export const ROW = 1024;                   // texels in a row of the textures that hold the list
 export const SHAPE_WORDS = 33;
@@ -51,7 +51,7 @@ uniform usampler2D uItems, uClips, uRounds, uMatrices, uShapes;
 uniform float uScale;      // device pixels in a pixel of the page
 uniform int uFirst, uLifted;
 out vec2 vAt; out vec2 vLocal; out vec2 vUV;
-flat out int vKind; flat out int vBits;
+flat out int vKind; flat out int vBits; flat out int vRow;
 flat out vec4 vColor, vBox, vA, vB, vC, vD, vUVBox, vClip, vRound, vCorners;
 uvec4 at(usampler2D t, int i) { return texelFetch(t, ivec2(i & ${ROW - 1}, i / ${ROW}), 0); }
 float word(usampler2D t, int i) { return uintBitsToFloat(at(t, i).x); }
@@ -65,7 +65,11 @@ void main() {
   vec2 lo = rect.xy * uScale, hi = (rect.xy + rect.zw) * uScale, centre = (lo + hi) * 0.5, whole = hi - lo;
   vKind = kind;
   vBits = 0;
-  vColor = vec4((a.yyyy >> uvec4(24u, 16u, 8u, 0u)) & 255u) / 255.0;
+  uvec4 rgba = (a.yyyy >> uvec4(24u, 16u, 8u, 0u)) & 255u;
+  vColor = vec4(rgba) / 255.0;
+  // The table of weights.js for this colour: each part halved and cut to three bits, their luminance cut to three bits.
+  uvec3 part = rgba.rgb >> 6u, cut = part << 5u | part << 2u | part >> 1u;
+  vRow = int((cut.r * 54u + cut.g * 183u + cut.b * 19u) >> 13u);
   vBox = vec4((hi - lo) * 0.5, uintBitsToFloat(c.z) * uScale, uintBitsToFloat(c.w) * uScale);
   vA = vB = vC = vD = vec4(0.0);
   vUVBox = vec4(min(uv.xy, uv.xy + uv.zw), max(uv.xy, uv.xy + uv.zw));
@@ -251,10 +255,12 @@ float dashes(Line g, int side, int style, float width, vec2 q, float unit) {
 
 export const QUAD_FRAGMENT = COMMON + `
 uniform sampler2D uGlyphs, uImage;
+uniform sampler2D uWeights;  // what a text's coverage becomes, a row for each step of its luminance (weights.js)
+uniform bool uWeighed;
 uniform float uFade;
 uniform vec4 uWindow;      // the part of the document that is shown
 in vec2 vAt; in vec2 vLocal; in vec2 vUV;
-flat in int vKind; flat in int vBits;
+flat in int vKind; flat in int vBits; flat in int vRow;
 flat in vec4 vColor, vBox, vA, vB, vC, vD, vUVBox, vClip, vRound, vCorners;
 out vec4 color;
 ` + EDGES + DASHES + `
@@ -267,6 +273,7 @@ void main() {
   float a = 1.0;
   if (vKind == ${ITEM.Glyph}) {
     a = texture(uGlyphs, vUV).r;
+    if (uWeighed) a = texelFetch(uWeights, ivec2(int(a * 255.0 + 0.5), vRow), 0).r;
   } else if (vKind == ${ITEM.Image}) {
     if ((vBits & ${GROWN}) != 0) a = cover(sdRound(vLocal, vBox.xy, 0.0), unit);
   } else if (vKind == ${ITEM.Rect}) {

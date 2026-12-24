@@ -789,7 +789,7 @@ main process is the page's network, as Chromium's network service is a renderer'
   included), a `protocol.handle('https')` (or `'http'`) of that session in place of the network, and its cookies.
   Redirects are followed (at most 20, then `-310`; a 303, and a `POST`'s 301 or 302, become a `GET`; `Authorization`
   dropped across origins), with `will-redirect` (preventable) and `did-redirect-navigation`. Then `did-navigate` (any
-  status: a 403 is a page too) and `did-finish-load`. A failure is `did-fail-load` with Chromium's code (`-105` name not
+  status: a 403 is a page too) and `did-finish-load`, once its iframes and its pictures have come. A failure is `did-fail-load` with Chromium's code (`-105` name not
   resolved, `-102` refused, `-101` reset, `-118` timed out, `-200` to `-202` certificates, `-3` aborted), and the
   promise rejects as Electron's: `ERR_NAME_NOT_RESOLVED (-105) loading '…'`. `loadURL`'s `httpReferrer`,
   `extraHeaders`, `postData` and `userAgent` are honoured.
@@ -940,8 +940,7 @@ events and the network are the Electron layer's.
     `frames`, `top`, `parent`, `length`, `closed`, `opener`, `location` (set, and `replace`, only), `postMessage`,
     `close`, `focus` and `blur`. Anything else read, written, defined, deleted or asked with `in` throws a
     `SecurityError` with Chromium's message, and `contentDocument` is null. Such a page is never fetched into its
-    parent's world. An iframe cannot navigate the page around it (a console error, as Chromium blocks a cross-origin
-    frame's navigation of its top without a gesture);
+    parent's world. Who may send whom elsewhere is below, "An iframe goes elsewhere";
   - `postMessage` between the worlds is a structured clone with its transfer list (MessagePorts included). The target
     origin is checked. `event.origin` is the sender's origin, and `event.source` is the sender's `WindowProxy`, which
     can post back. Messages waiting for an iframe follow it when its page's nodes move. Every `postMessage` needs its
@@ -949,6 +948,51 @@ events and the network are the Electron layer's.
   - tests: the bridge's `src/tests/frame_messages.rs` and the host's `tests/frame_ports.rs`, neither with Electron.
 - unbound-electron: the subframe in the main process's tree and its events (above), its document loaded through the
   session as a `subFrame` request, and its requests and cookies asked as that frame's, through the main process.
+
+**An iframe goes elsewhere** (sign-in, payment and film embeds do it all the time; until 2026-12-23 such an iframe stayed
+where it was, but for its `src` written by the page around it). `test/frame-goes.test.cjs` plays 84 cases on localhost and
+compares, for each, what the server was asked and what each page said with what Chromium 152 did: 71 are the same in V8 and
+in QuickJS (7 of the 79 there were at first, before), and the 13 others are written in the test, each with why (nine count the
+window's own history from each page it opens; the others are a request asked for once the script that asks has ended, a form
+not sent again, and a document written by a `javascript:` address).
+- **The ways**: the iframe's own `location` (`href`, `assign`, `replace`, `reload`, `hash`), a link or a form of it (its
+  own `target`, `_self`, `_parent`, `_top`, a name), `<meta refresh>`, `history`; from around it, `src` and `srcdoc`
+  written, `contentWindow.location`, a link or a form with its name.
+- **Who may** (`lilyframe_host::goes`, `may_go`, HTML's "allowed by sandboxing to navigate"): a page itself and those within
+  it; the one at the top, by a page of its own site, or by a click or a key in the page that asks; no other page around
+  it. In a sandbox, its flags first: `allow-top-navigation`, `allow-top-navigation-by-user-activation`, `allow-forms`. One
+  that may not is told so where Chromium says it (a `SecurityError`, or a line in the console).
+- **What is sent**: the request is the asking document's, not the page around's: its address is the referrer, by its own
+  policy or the link's, its site what `SameSite` is judged by, at each address the request is sent on to; `null` for a page
+  with no origin. The answer is judged (`X-Frame-Options`, `frame-ancestors`) before a byte of it is read by the page.
+- **The document it leaves** is shown and runs until the next one is there; then it has its last events, its world is
+  freed, and the iframe's element has one `load`. An answer with nothing to show (204, 205, a file to keep) leaves it there.
+  The iframe keeps its `name` and its `contentWindow`.
+- **The page around does not wait for it**: until the document has come, what it reaches is what the iframe showed, its
+  `about:blank` at first, as in Chromium. (A page from the web asked for each iframe's document of its own origin as it was
+  read, and stood still until the answer: "What a page's `load` waits for" in docs/browser-tests.md has the times.)
+- **Each document is asked for once**, whichever of the two reads it first. An iframe whose page left in the turn of its
+  `load` was an exception until 2026-12-24: the page around, told of that `load`, found it on its way elsewhere, took that for
+  a new `src`, and asked for the document again, for nobody (4 times of 8 here). A server saw the page asked for twice.
+- **Its address** is the one its redirects ended at, for the page around too (`contentDocument.URL`, what its links are read
+  against): it was the one asked for.
+- **Where there is no document to ask for** (`mailto:`, an app's scheme that nothing here serves) it stays as it is, without a
+  `load`; a page is shown once in itself, and a window has 1,000 iframes at most (docs/browser-tests.md has both).
+- **History**: an iframe's documents are entries of the window's one history (`goes::Joint`), 50 of them at most:
+  `history.length` counts them, `back`, `forward` and `go` of any of its pages go through them.
+- **A form is sent once.** Going back to a page that one brought (`POST`) shows an empty page and asks for nothing, as
+  Chromium (`ERR_CACHE_MISS`), and that page's own `location.reload()` leaves it as it is. Chromium sends the form again for
+  the latter, without a question: a known difference, kept until the browser can ask whether to send it again. What a form
+  sent is not kept in the history.
+- In Electron, `will-frame-navigate` is emitted for the iframe, and `will-navigate` when it sends the window's page, both
+  with their `initiator`, and either can be prevented.
+- **Not done**: a page left is loaded again when it is gone back to, without its `history.state`; an iframe in which no
+  script may run has no world here, so that its links and forms do nothing (its `<meta refresh>` works); a link of an iframe
+  to a new window opens none; a `blob:` address is not followed; the browser's own pages for what cannot be
+  loaded are empty; a `<meta refresh>` a script puts in goes nowhere; a `srcdoc` resolves its addresses by its page's, not by
+  the `<base>` of the page around; `window.name` written in an iframe is not seen from around it; the page around is told of
+  no new document by a `javascript:` address that writes one.
+
 - **No site isolation.** Chromium puts a frame of another site in a renderer process of its own. Here the frame is a
   world in its page's process: its page's FrogLight, its page host for a view, its window's in the fallback. Its
   `processId` is its page's. The rules above keep the two worlds apart, but a fault in the bridge or the engine is not
@@ -965,7 +1009,7 @@ What is not done, and what differs from Chromium:
   granted nothing). There is no `EventSource`. A worker's requests take the page's route but are not tested. A
   utility process's `net` is Node's fetch, without a session (as before).
 - **Missing from the network**: an HTTP cache (each address is fetched once per page: the spool), the preflight cache,
-  `SameSite` (cookies are sent cross-site), authentication prompts (`login`), client certificates, proxies. The
+  authentication prompts (`login`), client certificates, proxies. The
   public suffix list is a copy of a given day's (its README says which): Chromium's is the one built into it.
 - **What the requests do not carry, or carry approximately**:
   - Chromium's TLS: Node's OpenSSL makes the connection, with its own cipher list, extensions and order. Nothing here
@@ -974,14 +1018,13 @@ What is not done, and what differs from Chromium:
     agree with, so none is sent;
   - `Upgrade-Insecure-Requests`: Chromium sends it on navigations because Blink honours the CSP directive
     `upgrade-insecure-requests`. The engine does not honour it, so the header is not sent;
-  - `Sec-Fetch-User`: sent only for a navigation with user activation, which the page's messages do not carry yet, so
-    it is never sent;
+  - `Sec-Fetch-User`: sent for what an iframe or a page within one sends elsewhere by a click or a key; a page's own
+    navigations do not say it yet;
   - a file whose type the page does not say (`other`: a manifest, a worker, media) gets no Fetch Metadata rather than a
     wrong one; `Sec-Fetch-Storage-Access` is never sent;
   - header order is ours (Host, Connection, Content-Length, the cache's, then the request's), not necessarily
     Chromium's.
-- **Another origin's iframe** runs in its page's process (no site isolation, above). `SameSite` is not applied, so
-  it gets its cookies as a first-party frame would.
+- **Another origin's iframe** runs in its page's process (no site isolation, above).
 - **The main resource is always HTML**, and the charset its `Content-Type` names is lost (the page's own `<meta
   charset>` is read). A window's page and an iframe's document keep one file per path (their address is read back
   from it): two that differ only by their query share it. A page's subresources do not (0e442d26, "The spool").

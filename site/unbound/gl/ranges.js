@@ -1,5 +1,5 @@
 // Places in the text: a range between two of them, what is selected, a walk from node to node.
-import { NodeList, follows } from './dom.js';
+import { follows } from './dom.js';
 import { Rect, around } from './boxes.js';
 
 export class Range {
@@ -18,21 +18,24 @@ export class Range {
   cloneRange() { return Object.assign(new Range(this.$doc), this); }
   detach() {}
   get $turned() { const a = this.startContainer, b = this.endContainer; return a.getRootNode() !== b.getRootNode() || (a === b ? this.startOffset > this.endOffset : !a.contains(b) && !b.contains(a) && follows(b, a)); }
-  /** Each text in it: the node, from where, to where. */
-  *$texts() {
+  /** What is in it, in the document's order: each text, from where and to where, and each element whole in it but for those inside another. */
+  *$parts() {
     const { startContainer: first, startOffset, endContainer: last, endOffset } = this;
+    let whole = null;
     const from = first.nodeType === 3 ? first : first.childNodes[startOffset], to = last.nodeType === 3 ? last : last.childNodes[endOffset];
     const after = from || next(first, first.getRootNode(), true);
     for (let node = after; node; node = next(node, this.$doc)) {
       if (node === to && to.nodeType !== 3) return;
       if (!to && !last.contains(node) && node !== last) return;
       if (node.nodeType === 3) yield [node, node === first ? startOffset : 0, node === last ? endOffset : node.length];
+      else if (node.nodeType === 1 && !whole?.contains(node) && !node.contains(first) && !node.contains(last)) yield [whole = node];
       if (node === to) return;
     }
   }
-  toString() { return [...this.$texts()].map(([node, from, to]) => node.data.slice(from, to)).join(''); }
+  toString() { return [...this.$parts()].map(([node, from, to]) => (node.nodeType === 3 ? node.data.slice(from, to) : '')).join(''); }
   getClientRects() {
-    return [...this.$texts()].flatMap(([node, from, to]) => {
+    return [...this.$parts()].flatMap(([node, from, to]) => {
+      if (node.nodeType === 1) return node.getClientRects();
       const start = before(node) + counted(node, from);
       return (this.$doc.$ask(`text ${node.parentNode.$n} ${start} ${start + counted(node, to) - counted(node, from)}`) || []).map(box => new Rect(...box));
     });

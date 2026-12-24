@@ -5,7 +5,13 @@ import { ITEM, SHAPE_WORDS } from './shaders.js';
 /** A step has eight heights: the copies that make a side go between. */
 export const STEP = 8;
 const SIDE = 6, MOST = 10;
-const PAPER = new Set([ITEM.Rect, ITEM.Image, ITEM.Shape]);
+/** Whether an item is a thing others can stand on, with a side and a shadow of its own: not a text, a border, nor a drawing on a clear ground. */
+function isPaper({ list: { items, floats }, full }, i) {
+  const o = i * 16, what = kind(items, i), shape = (items[o + 13] - 1) * SHAPE_WORDS;
+  if ((items[o + 1] & 255) <= 100) return false;
+  if (what === ITEM.Shape) return !floats.shapes.subarray(shape + 8, shape + 21).some(Boolean);      // (a border's widths, what is cut out of it, a texture)
+  return what === ITEM.Rect || what === ITEM.Image && full.has(items[o + 13]);
+}
 
 /** The same document with its layers apart, for `Renderer.draw` with a view. The sheet given is not changed. */
 export function relief(sheet) {
@@ -46,7 +52,7 @@ function piecesOf(sheet) {
       const box = kind(items, i) >= ITEM.Begin && kind(items, i) < ITEM.Shape ? null : sheet.bounds(i);
       if (!box) continue;
       piece.box = piece.box ? [Math.min(piece.box[0], box[0]), Math.min(piece.box[1], box[1]), Math.max(piece.box[2], box[2]), Math.max(piece.box[3], box[3])] : box;
-      if (first < 0 && PAPER.has(kind(items, i)) && (items[i * 16 + 1] & 255) > 100) first = i;
+      if (first < 0 && isPaper(sheet, i)) first = i;
     }
     if (!piece.box) { pieces.push(piece); continue; }
     if (first >= 0 && area(sheet.bounds(first)) > 0.6 * area(piece.box)) Object.assign(piece, { paper: 1, first, paperBox: sheet.bounds(first) });

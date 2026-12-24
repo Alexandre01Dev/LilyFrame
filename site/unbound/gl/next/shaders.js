@@ -67,7 +67,9 @@ void main() {
   vBits = 0;
   uvec4 rgba = (a.yyyy >> uvec4(24u, 16u, 8u, 0u)) & 255u;
   vColor = vec4(rgba) / 255.0;
-  vRow = int((rgba.r * 54u + rgba.g * 183u + rgba.b * 19u) >> 14u);
+  // The table of weights.js for this colour: each part halved and cut to three bits, their luminance cut to three bits.
+  uvec3 part = rgba.rgb >> 6u, cut = part << 5u | part << 2u | part >> 1u;
+  vRow = int((cut.r * 54u + cut.g * 183u + cut.b * 19u) >> 13u);
   vBox = vec4((hi - lo) * 0.5, uintBitsToFloat(c.z) * uScale, uintBitsToFloat(c.w) * uScale);
   vA = vB = vC = vD = vec4(0.0);
   vUVBox = vec4(min(uv.xy, uv.xy + uv.zw), max(uv.xy, uv.xy + uv.zw));

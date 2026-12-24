@@ -1,0 +1,34 @@
+/* Two windows of macOS 26, with the night between them: the picture in a viewer, as .work/embed/real/terminal/viewer.png shows one, and the Terminal
+   in its own profile, "Clear Dark", as node-en.png and rust-en.png show it: cells of 7 by 15, ten points of margin. */
+.embed-window:has(>.lights-terminal-viewer,>*>.lights-terminal-viewer){--window-radius:0;--window-ground:none;--window-shadow:none;--window-overflow:visible;--half:calc(50% - 7px)}
+.embed-window:has(>.lights-terminal-viewer,>*>.lights-terminal-viewer)>iframe{width:calc(100% - 7px);border-radius:0 0 26px 26px;box-shadow:0 34px 48px -10px #000a}
+.lights-terminal-viewer,.lights-terminal{--shine:inset 0 .5px #4B4B4B,inset 0 1px #353535;letter-spacing:0;text-align:left;cursor:default}
+.lights-terminal-viewer,.lights-terminal-bar{display:flex;align-items:center;background:#1E1E1E;box-shadow:inset 0 -1px #232323,var(--shine);font:600 15px/19px -apple-system,BlinkMacSystemFont,Inter,sans-serif;white-space:nowrap;user-select:none;-webkit-user-select:none}
+:is(.lights-terminal-viewer,.lights-terminal-bar)>i{flex:none;width:14px;height:14px;margin-right:9px;border-radius:50%;background:var(--red);box-shadow:inset 0 0 0 .5px var(--red-edge)}:is(.lights-terminal-viewer,.lights-terminal-bar)>i+i{background:var(--yellow);box-shadow:inset 0 0 0 .5px var(--yellow-edge)}:is(.lights-terminal-viewer,.lights-terminal-bar)>i+i+i{background:var(--green);box-shadow:inset 0 0 0 .5px var(--green-edge)}
+/* One window at a time is in front, the Terminal first; the other has its three buttons grey, and its title. A press in the picture brings the viewer forward. */
+.lights-terminal-bar,.embed-window:has(>iframe:focus) .lights-terminal-viewer{--red:#FF5C5F;--red-edge:#F52024;--yellow:#FAC800;--yellow-edge:#EFAE00;--green:#34C759;--green-edge:#00AD1D}
+.lights-terminal-viewer,.embed-window:has(>iframe:focus) .lights-terminal-bar{--red:#414141;--red-edge:#4C4C4C;--yellow:#414141;--yellow-edge:#4C4C4C;--green:#414141;--green-edge:#4C4C4C}
+.lights-terminal-viewer{color:#8A8A8A}.embed-window:has(>iframe:focus) .lights-terminal-viewer{color:#E9E9E9}.embed-window:has(>iframe:focus) .lights-terminal-bar{color:#6E6E6E}
+
+/* the viewer: its tools in capsules of glass; a narrow one keeps fewer */
+.lights-terminal-viewer{container-type:inline-size;flex:none;width:var(--half);height:52px;padding:0 8px 0 19px;border-radius:26px 26px 0 0}.lights-terminal-viewer b{font-weight:600}
+.lights-terminal-viewer>b{flex:1;overflow:hidden;padding:0 12px 1px;text-overflow:ellipsis}.lights-terminal-viewer>span:last-child{display:flex;gap:10px}
+.lights-terminal-viewer>span:not(:last-child),.lights-terminal-viewer span span{display:flex;align-items:center;justify-content:center;gap:14px;min-width:36px;height:36px;padding:0 10px;border-radius:18px;background:#262626;box-shadow:inset .5px .5px #464646,inset -.5px -.5px #464646,inset 1px 1px #383838,inset -1px -1px #383838}
+.lights-terminal-viewer>span:not(:last-child){gap:5px;margin-left:8px}.lights-terminal-viewer svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}.lights-terminal-viewer svg[viewBox="0 0 8 20"]{width:8px;stroke-width:1.8}
+@container (max-width:420px){.lights-terminal-viewer>span:last-child>:first-child{display:none!important}}
+
+/* the Terminal */
+.lights-terminal{position:relative;top:-52px;height:calc(100% + 52px);margin-left:7px;border-radius:16px;overflow:hidden;background:#212734;box-shadow:0 0 0 .5px #000,0 34px 48px -26px #000a;container-type:inline-size}
+.lights-terminal-bar{height:32px;padding:0 9px;color:#9A9A9A;font-size:13px;line-height:16px}.lights-terminal-bar svg{flex:none;width:14px;height:12px;margin:0 5px 2px 5px}.lights-terminal-bar b{overflow:hidden;font-weight:700;text-overflow:ellipsis}
+.lights-terminal-screen{display:flex;flex-direction:column-reverse;height:calc(100% - 32px);box-sizing:border-box;padding:10px 10px 7px;overflow:hidden auto;scrollbar-width:none;color:#E6E6E6;font:400 12px/15px ui-monospace,"SF Mono",Menlo,JB,monospace;letter-spacing:calc(7px - 1ch);-webkit-font-smoothing:auto;cursor:text}
+.lights-terminal-screen>div{margin-bottom:auto}.lights-terminal-screen p{margin:0;white-space:pre-wrap;word-break:break-all}.lights-terminal-screen b{color:#F0F0F0;font-weight:700}.lights-terminal-screen [hidden]{display:none}
+.lights-terminal-cargo b{color:#79BE7E}
+/* A line of the program: the mark, the room, forty cells of light, the figure. */
+.lights-terminal-rooms>div{display:flex;white-space:pre}.lights-terminal-rooms b{display:inline-block;width:14px;color:var(--c)}.lights-terminal-rooms [aria-checked=true] span{color:#F0F0F0;font-weight:700}
+.lights-terminal-rooms>div>span+span{overflow:hidden}.lights-terminal-rooms i{font-style:normal;color:var(--c)}.lights-terminal-rooms i+i,.lights-terminal-keys{color:#8F9196}.lights-terminal-rooms [data-pull]{touch-action:pan-y}
+.lights-terminal-keys button{display:inline;padding:0;background:none;color:inherit;font:inherit;letter-spacing:inherit;white-space:pre;cursor:text}
+.lights-terminal-keys input{appearance:none;display:inline-block;width:8px;height:8px;margin:0 -.5px;border:1px solid;border-radius:50%;vertical-align:0;cursor:text}.lights-terminal-keys input:checked{background:currentColor}
+.lights-terminal-screen :focus-visible{outline:1px solid #E6E6E6;outline-offset:1px}
+
+/* Narrow: the picture above, the Terminal under it. */
+.embed-window.lights-terminal-stacked{--half:100%}.embed-window.lights-terminal-stacked>iframe{width:100%}.lights-terminal-stacked .lights-terminal{top:0;height:334px;margin:14px 0 0}

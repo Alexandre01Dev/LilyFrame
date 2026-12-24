@@ -10,6 +10,7 @@ export class Sheet {
     this.gl = gl;
     this.textures = new Map();
     this.smooth = new Set();                     // the pages of glyphs whose text is weighed (weights.js)
+    this.full = new Set();                       // the pictures that reach their four sides: a photograph, not a drawing
     this.words = [];                             // a texture for each part of the list a vertex reads
     this.apart = [];                             // the same for its layers apart (relief.js)
     this.most = gl.getParameter(gl.MAX_TEXTURE_SIZE);
@@ -21,8 +22,7 @@ export class Sheet {
     Object.assign(this, { width, height, scale, list });
     for (const id of list.dropped) {
       gl.deleteTexture(this.textures.get(id) || null);
-      this.textures.delete(id);
-      this.smooth.delete(id);
+      for (const known of [this.textures, this.smooth, this.full]) known.delete(id);
     }
     for (let i = 0; i < list.uploads.length; i += 7) {
       const [id, kind, y, w, h, at, length] = list.uploads.subarray(i, i + 7);
@@ -64,7 +64,10 @@ export class Sheet {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !gray);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, width, height, gray ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    if (kind === PICTURE) gl.generateMipmap(gl.TEXTURE_2D);
+    if (kind !== PICTURE) return;
+    gl.generateMipmap(gl.TEXTURE_2D);
+    const [across, down] = [width >> 1, (height >> 1) * width];
+    if ([across, (height - 1) * width + across, down, down + width - 1].every(i => pixels[4 * i + 3] > 100)) this.full.add(id);
   }
 
   /** A part of the list, whole numbers of 32 bits, in the texture a vertex reads it from: four a texel, or one. */

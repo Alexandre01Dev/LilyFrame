@@ -1,6 +1,6 @@
 // scalpel.js: the section about Scalpel, the tool that looks inside a running application.
 //
-// Scalpel's own window (window/) runs in this page. Beside it, the application it measures: a logbook that does not exist. Open its
+// Scalpel's own window (window/) runs in this page. Beside it, the application it measures: a team's chat that does not exist. Open its
 // photos, close them: Scalpel shows what they left behind, and so does the water, which keeps their reflection.
 import { paint } from "./photos.js";
 import { print } from "./print.js";
@@ -11,23 +11,23 @@ export const strings = {
         title: "Where does the memory go?",
         lead: "Scalpel looks inside an application while it runs, on a Mac. It shows what takes memory, and which part of the application it comes from. Mark a moment, go on using the application, and you see what has changed since.",
         invented: "The application and all its figures are invented for this demonstration.",
-        app: "Reed Logbook", day: "Saturday 19 December", frame: "Scalpel, measuring the logbook",
-        entries: [["9:10", "Basile", "Second coat on the hull. Dry on Monday."], ["10:40", "Inès", "New ropes on board, 24 metres."], ["11:25", "Nour", "Photos of the day."]],
+        app: "Team Chat", day: "Saturday night", frame: "Scalpel, measuring the chat",
+        entries: [["19:42", "Inès", "Who takes the last slice?"], ["19:43", "Théo", "Already gone. Sorry."], ["19:58", "Nour", "The photos of tonight!"]],
         open: "Open the photos", close: "Close the photos", photos: "Photos",
-        steps: ["Open the first line in Scalpel. It is this logbook.", "Press Mark. Scalpel remembers this moment.", "Open the photos. The memory goes up.", "Close them. It comes down, but not all the way.", "Open main, at the bottom of Scalpel. What stayed is there."],
+        steps: ["Open the first line in Scalpel. It is this chat.", "Press Mark. Scalpel remembers this moment.", "Open the photos. The memory goes up.", "Close them. It comes down, but not all the way.", "Open main, at the bottom of Scalpel. What stayed is there."],
         found: "That is a leak: main still holds the pictures of a window that is closed.",
-        recording: "Open a recording of the logbook, with one slow picture in it",
+        recording: "Open a recording of the chat, with one slow picture in it",
     },
     fr: {
         title: "Où passe la mémoire ?",
         lead: "Scalpel regarde dans une application pendant qu’elle tourne, sur un Mac. Il montre ce qui pèse, et de quelle partie de l’application cela vient. Posez un repère, continuez à vous servir de l’application, et vous voyez ce qui a changé depuis.",
         invented: "L’application et tous ses chiffres sont inventés pour cette démonstration.",
-        app: "Reed Logbook", day: "Samedi 19 décembre", frame: "Scalpel mesure le journal de bord",
-        entries: [["9 h 10", "Basile", "Deuxième couche sur la coque. Sèche lundi."], ["10 h 40", "Inès", "Cordages neufs à bord, 24 mètres."], ["11 h 25", "Nour", "Photos du jour."]],
+        app: "Team Chat", day: "Samedi soir", frame: "Scalpel mesure la messagerie",
+        entries: [["19 h 42", "Inès", "Qui prend la dernière part ?"], ["19 h 43", "Théo", "Trop tard. Désolé."], ["19 h 58", "Nour", "Les photos de ce soir !"]],
         open: "Ouvrir les photos", close: "Fermer les photos", photos: "Photos",
-        steps: ["Ouvrez la première ligne dans Scalpel. C’est ce journal de bord.", "Appuyez sur Repère. Scalpel retient ce moment.", "Ouvrez les photos. La mémoire monte.", "Fermez-les. Elle redescend, mais pas jusqu’en bas.", "Ouvrez main, en bas de Scalpel. Ce qui est resté est là."],
+        steps: ["Ouvrez la première ligne dans Scalpel. C’est cette messagerie.", "Appuyez sur Repère. Scalpel retient ce moment.", "Ouvrez les photos. La mémoire monte.", "Fermez-les. Elle redescend, mais pas jusqu’en bas.", "Ouvrez main, en bas de Scalpel. Ce qui est resté est là."],
         found: "C’est une fuite : main garde les images d’une fenêtre fermée.",
-        recording: "Ouvrir un enregistrement du journal, avec une image lente dedans",
+        recording: "Ouvrir un enregistrement de la messagerie, avec une image lente dedans",
     },
 };
 
@@ -42,7 +42,7 @@ export function scalpel(root, { lang = "en" } = {}) {
 <header class="words"><h2>${safe(t.title)}</h2><p>${safe(t.lead)}</p></header>
 <div class="desk">
   <div class="path"><ol>${t.steps.map((step, i) => `<li><i aria-hidden="true">${i + 1}</i><span>${safe(step)}</span></li>`).join("")}</ol><p class="found" aria-live="polite"></p></div>
-  <div class="logbook window">${bar(t.app)}
+  <div class="chat window">${bar(t.app)}
     <div class="page">
       <p class="day">${safe(t.day)}</p>
       <ul>${t.entries.map(([at, who, what]) => `<li><time>${safe(at)}</time><p><b>${safe(who)}</b> ${safe(what)}</p></li>`).join("")}</ul>
@@ -55,12 +55,12 @@ export function scalpel(root, { lang = "en" } = {}) {
 <div class="shore"><canvas aria-hidden="true"></canvas><div class="notes"><button class="recording" type="button">${safe(t.recording)}</button><p>${safe(t.invented)}</p></div></div>`;
 
     const $ = (selector) => root.querySelector(selector);
-    const frame = $("iframe"), tool = $(".tool"), logbook = $(".logbook"), photos = $(".photos"), shore = $(".shore");
+    const frame = $("iframe"), tool = $(".tool"), chat = $(".chat"), photos = $(".photos"), shore = $(".shore");
     const still = matchMedia("(prefers-reduced-motion:reduce)");
     const machine = () => frame.contentWindow?.machine;
     const inside = (selector) => frame.contentDocument?.querySelector(selector);
 
-    // ---- The logbook: its photos are a window that Scalpel sees open and close. ----
+    // ---- The chat: its photos are a window that Scalpel sees open and close. ----
     const pictures = paint(photos.querySelector("canvas"), () => { stale = true; });
     const isOpen = () => !/closed|sinks/.test(photos.className);
     let sinking = 0;
@@ -93,7 +93,7 @@ export function scalpel(root, { lang = "en" } = {}) {
     const items = [...root.querySelectorAll(".path li")];
     let at = -1, before = 0;
     const follow = () => {
-        const app = machine()?.logbook;
+        const app = machine()?.chat;
         let now = Math.max(at, 0);
         if (app && inside('[data-key="p"]')) now = 0;
         else if (app && inside('[data-key="g"]')) {
@@ -147,9 +147,9 @@ export function scalpel(root, { lang = "en" } = {}) {
         map.setTransform(1, 0, 0, 1, 0, 0);
         map.clearRect(0, 0, map.canvas.width, map.canvas.height);
         mirror(reflection(tool), 1);
-        mirror(reflection(logbook), 1);
+        mirror(reflection(chat), 1);
         if (isOpen()) mirror(reflection(photos), 1);
-        else if (ghost) mirror({ canvas: ghost, place: placeOf(photos) }, Math.min(0.9, 0.58 + 0.12 * (machine()?.logbook.kept ?? 1)));
+        else if (ghost) mirror({ canvas: ghost, place: placeOf(photos) }, Math.min(0.9, 0.58 + 0.12 * (machine()?.chat.kept ?? 1)));
     };
 
     // ---- It works only while it is looked at. ----
@@ -180,7 +180,7 @@ export function scalpel(root, { lang = "en" } = {}) {
         if (isOpen()) machine()?.openPhotos();         // (they were opened before Scalpel was there)
         page.addEventListener("scroll", () => { stale = true; }, { capture: true, passive: true });
         // A new mark is a new start: what was left behind before it does not count.
-        const marks = (e) => { if (e.type === "keydown" ? e.key === "m" : e.target.closest?.('[data-key="m"]')) before = machine().logbook.kept; };
+        const marks = (e) => { if (e.type === "keydown" ? e.key === "m" : e.target.closest?.('[data-key="m"]')) before = machine().chat.kept; };
         page.addEventListener("click", marks, true);
         page.addEventListener("keydown", marks, true);
         new MutationObserver(() => { stale = true; tool.dataset.theme = page.documentElement.dataset.theme ?? "dark"; }).observe(page.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class", "data-theme"] });

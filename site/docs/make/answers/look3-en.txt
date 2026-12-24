@@ -1,8 +1,8 @@
-$ froglight --site soup --size 720x420 --test look.test.flet
-# 2026-12-24 03:11, exit 1, 2.1 s
+$ froglight --site pizza --size 720x420 --test look.test.flet
+# 2026-12-24 11:47, exit 1, 2.1 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/soup: compiled in the process in 206.5 ms (38 nodes), beside the engine's start
+…/pizza: compiled in the process in 148.3 ms (46 nodes), beside the engine's start
 froglight test: look.test.flet (1 tests)
 scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
 [MetalWindow] backend Metal actif : Metal 3 - Apple M2
@@ -12,10 +12,11 @@ scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources
 [MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1440x840
 [WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
 [RT] engine_create_render_target(1440x840) fbo=268435459 tex=1610612741 depth=1610612742
-froglight: …/soup: 38 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 848 ms
+froglight: …/pizza: 46 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 799 ms
 scripts: started (0 of 0 scripts' bytecode given)
 [CAPTURE] 1440x840 -> look.test.flet.full.bmp
-diff soup.bmp | look.test.flet.full.bmp: 1440x840 compared, identical 98.04 %, within 8 98.05 %, mean |d| 1.327
+diff pizza.bmp | look.test.flet.full.bmp: 1440x840 compared, identical 98.04 %, within 8 98.06 %, mean |d| 1.755
   ÉCHEC  the page looks as it did
-        look.test.flet: toHaveScreenshot(soup.bmp): 98.04 % identical
-froglight test: 0 passed, 1 failed, 1 in all, 596 ms
+        look.test.flet: toHaveScreenshot(pizza.bmp): 98.04 % identical
+memory: the system's memory pressure, level 2
+froglight test: 0 passed, 1 failed, 1 in all, 731 ms

@@ -128,7 +128,7 @@ export class Navigateur {
     win.addEventListener('contextmenu', (e) => e.preventDefault());
     if (nom === 'devant') win.addEventListener('pointermove', (e) => e.target.closest?.('#relief') || this.commande({ type: 'relief-at', x: e.clientX, y: e.clientY }));
     for (const canal of Object.keys(this.ui)) this.donne(nom, canal);
-    if (nom === 'fenetre') this.doigt(win), this.boite.classList.add('prete');
+    if (nom === 'fenetre') this.doigt(win), this.touched(win), this.boite.classList.add('prete');
   }
   /** Un doigt qui glisse sur « toutes les pages » y marche, comme la molette. */
   doigt(win) {
@@ -139,6 +139,12 @@ export class Navigateur {
       this.commande({ type: 'overview-walk', dx: Math.round((la.clientX - e.clientX) * 2), dy: Math.round(la.clientY - e.clientY) });
       la = e;
     });
+  }
+  /** A tap on the address takes the whole of it, as a click does. (The window waits for the pointer to go up; but a finger is up again before the field has the focus.) */
+  touched(win) {
+    let first = false;
+    win.addEventListener('pointerdown', ({ pointerType, target }) => (first = pointerType !== 'mouse' && target.id === 'address' && target !== win.document.activeElement), true);
+    win.addEventListener('click', ({ target }) => { if (first && target.id === 'address') target.setSelectionRange(0, target.value.length); first = false; }, true);
   }
   /** Le relief est dit à la barre seule : deux fenêtres qui l'entendent le feraient avancer deux fois plus vite. */
   donne(nom, canal) {

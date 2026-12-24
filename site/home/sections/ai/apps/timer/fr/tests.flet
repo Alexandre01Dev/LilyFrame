@@ -1,25 +1,25 @@
-test("Il attend à cinq minutes") {
-    expect(page.locator("#time")).toHaveText("5:00");
-    expect(page.locator("#up")).toHaveText("Aucun pavillon");
+test("Il attend à huit minutes") {
+    expect(page.locator("#time")).toHaveText("8:00");
+    expect(page.locator("#what")).toHaveText("Le four est chaud");
 }
 
-test("Lancer hisse le pavillon de classe") {
+test("Lancer : la pâte et la sauce") {
     page.getByRole("button", { name: "Lancer" }).click();
-    expect(page.locator("#up")).toHaveText("Pavillon de classe");
+    expect(page.locator("#what")).toHaveText("La pâte et la sauce");
 }
 
-test("À quatre minutes, le pavillon P monte") {
-    page.getByRole("button", { name: "4:00" }).click();
-    expect(page.locator("#up")).toHaveText("Pavillon P hissé");
+test("À trois minutes, le fromage") {
+    page.getByRole("button", { name: "3:00" }).click();
+    expect(page.locator("#what")).toHaveText("Le fromage");
 }
 
-test("À une minute, il descend") {
+test("À une minute, le basilic") {
     page.getByRole("button", { name: "1:00" }).click();
-    expect(page.locator("#up")).toHaveText("Pavillon P amené");
+    expect(page.locator("#what")).toHaveText("Le basilic");
 }
 
-test("À zéro, la course est partie") {
+test("À zéro, à table") {
     page.getByRole("button", { name: "0:10" }).click();
     page.waitForTimeout(11000);
-    expect(page.locator("#up")).toHaveText("La course est partie");
+    expect(page.locator("#what")).toHaveText("À table !");
 }

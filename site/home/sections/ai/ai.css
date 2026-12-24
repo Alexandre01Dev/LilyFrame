@@ -1,6 +1,6 @@
 /* The AI section. Every rule starts with .ai-section, the class ai.js puts on the <section>.
-   Pink is the assistant (its caret, the box around what it touches), lamp yellow a tool that refuses, green a tool that agrees. */
-.ai-section{--ink:#EFF7F2;--soft:#A9C6C3;--pink:#F78BB6;--green:#5CC582;--lamp:#FFC24D;--side:var(--marge,max(clamp(18px,4vw,60px),calc(50% - 780px)));position:relative;padding:clamp(76px,11vh,132px) var(--side) clamp(76px,10vh,120px);background:#07161B;color:var(--ink);font:400 18px/1.55 Fira,sans-serif;overflow:hidden}
+   Pink is the assistant (its caret, the box around what it touches), amber a tool that refuses, green a tool that agrees. */
+.ai-section{--ink:#EFF7F2;--soft:#A9C6C3;--pink:#F78BB6;--green:#5CC582;--amber:#FFC24D;--side:var(--marge,max(clamp(18px,4vw,60px),calc(50% - 780px)));position:relative;padding:clamp(76px,11vh,132px) var(--side) clamp(76px,10vh,120px);background:#07161B;color:var(--ink);font:400 18px/1.55 Fira,sans-serif;overflow:hidden}
 .ai-section{display:grid;grid-template:"title asks" auto "why asks" 1fr "desk stream" auto "times times" auto "note note" auto/minmax(0,1.24fr) minmax(0,1fr);column-gap:clamp(32px,4vw,60px)}
 .ai-section h2{grid-area:title;margin:0;font-weight:500;font-size:clamp(34px,3.8vw,64px);line-height:1.04;letter-spacing:-.03em;text-wrap:balance}
 .ai-section h3{margin:0;font-weight:500}
@@ -20,7 +20,6 @@
 /* the window: its light is the page's own */
 .ai-section .desk,.ai-section .stream{height:clamp(480px,59vh,700px);margin-top:28px}
 .ai-section .desk{--glow:#fff;grid-area:desk;position:relative;min-width:0}
-.ai-section .desk::before{content:"";position:absolute;inset:0;border-radius:10px;box-shadow:0 0 150px 6px #FFB34A8C;opacity:0;transition:opacity .12s}.ai-section .lit::before{opacity:1}
 .ai-section .window{position:relative;display:grid;grid-template-rows:38px minmax(0,1fr);width:100%;height:100%;overflow:hidden;border-radius:10px;background:#12262E;box-shadow:0 34px 130px -34px color-mix(in srgb,var(--glow) 46%,transparent);transition:width .65s cubic-bezier(.4,.1,.2,1),box-shadow .8s}
 .ai-section .narrow .window{width:min(390px,100%)}
 .ai-section .window header{display:flex;align-items:center;gap:7px;padding:0 14px;font-size:14px;color:#C9DEDB}
@@ -63,10 +62,10 @@
 .ai-section .cmd{margin-top:26px;color:var(--soft)}
 .ai-section u,.ai-section s{text-decoration:none}
 .ai-section .big u,.ai-section .mend u{border-bottom:3px solid transparent}
-.ai-section [data-state=refused] .big u{border-color:var(--lamp)}.ai-section [data-state=fault] .mend u{border-color:var(--pink)}
+.ai-section [data-state=refused] .big u{border-color:var(--amber)}.ai-section [data-state=fault] .mend u{border-color:var(--pink)}
 .ai-section .scene .big .now,.ai-section .scene .mend .now{border-right:3px solid;border-color:transparent var(--pink) transparent transparent;color:var(--ink)}
 .ai-section .scene .big .good,.ai-section .scene .mend .good{border-color:var(--green);color:var(--ink)}
-.ai-section .tool{margin-top:10px;color:var(--lamp)}.ai-section .tool span{color:#C99A45}.ai-section .tool.help{margin-top:6px;color:#E9D3A6}
+.ai-section .tool{margin-top:10px;color:var(--amber)}.ai-section .tool span{color:#C99A45}.ai-section .tool.help{margin-top:6px;color:#E9D3A6}
 .ai-section .ok{margin-top:22px;color:var(--green)}
 .ai-section .shots{display:flex;gap:18px;margin-top:24px}
 .ai-section figure{margin:0}.ai-section figure div{position:relative;overflow:hidden;background:#fff;border-radius:5px}
@@ -93,7 +92,7 @@
 .ai-section .proofs{display:grid;margin-top:26px}.ai-section .proofs[hidden]{display:none}
 .ai-section .proofs button{display:grid;grid-template-columns:200px minmax(0,1fr);column-gap:26px;align-items:center;width:100%;min-height:88px;padding:16px 0;text-align:left;border-top:1px solid #1C3B44}
 .ai-section .words{font-size:19px;line-height:1.38;color:#C9DEDB;text-wrap:balance}.ai-section .proofs button:hover .words{color:var(--ink)}
-.ai-section .proof{font:400 18px/1.5 JB,monospace}.ai-section .proof b{font-weight:400;color:var(--green);white-space:nowrap}.ai-section .proof s{margin-right:10px;color:var(--lamp);text-decoration:line-through;text-decoration-thickness:2px;white-space:nowrap}
+.ai-section .proof{font:400 18px/1.5 JB,monospace}.ai-section .proof b{font-weight:400;color:var(--green);white-space:nowrap}.ai-section .proof s{margin-right:10px;color:var(--amber);text-decoration:line-through;text-decoration-thickness:2px;white-space:nowrap}
 .ai-section .proof .shots{gap:8px;margin:0}.ai-section .proof img{flex:0 1 auto;min-width:0;width:96px;aspect-ratio:var(--ratio);object-fit:cover;border-radius:3px}.ai-section .tall .proof img{width:84px}
 
 /* the time it took, to go back and forth in */
@@ -117,7 +116,7 @@
 @media(max-width:1100px){.ai-section .asks{min-height:200px}.ai-section .files span{display:none}.ai-section .proofs button{grid-template-columns:150px minmax(0,1fr);column-gap:18px}.ai-section .proof img{width:71px}.ai-section .proof{font-size:15px}}
 /* a phone: the controls, a strip of code, and the window right under it, so that both are seen at once */
 @media(max-width:860px){
-.ai-section{--strip:clamp(252px,29svh,320px);--tall:clamp(478px,54svh,640px);display:flex;flex-direction:column}.ai-section .stream{order:1}.ai-section .desk{order:2}.ai-section .note{order:4}
+.ai-section{--strip:clamp(268px,29svh,320px);--tall:clamp(478px,54svh,640px);display:flex;flex-direction:column}.ai-section .stream{order:1}.ai-section .desk{order:2}.ai-section .note{order:4}
 .ai-section .asks{margin-top:22px;padding:0 0 0 .42em;min-height:172px}
 .ai-section .times{gap:14px;margin-top:20px;scroll-margin-top:74px}
 .ai-section .parts button{overflow:visible;padding-bottom:8px;color:transparent}.ai-section .parts .now{color:var(--ink)}.ai-section .parts button:nth-last-child(-n+2){display:flex;justify-content:flex-end}

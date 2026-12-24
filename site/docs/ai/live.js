@@ -1,7 +1,7 @@
 // The page of the story, running: its first and its last version, in a frame one can make narrower.
 const lang = document.documentElement.lang, t = {
-  en: { version: 'Version', first: 'The first version', last: 'The last version', width: 'Width of the frame', px: n => `${n} pixels wide`, title: 'Saturday’s soup' },
-  fr: { version: 'Version', first: 'La première version', last: 'La dernière version', width: 'Largeur du cadre', px: n => `${n}\u00a0pixels de large`, title: 'La soupe de samedi' },
+  en: { version: 'Version', first: 'The first version', last: 'The last version', width: 'Width of the frame', px: n => `${n} pixels wide`, title: 'Pizza on Saturday' },
+  fr: { version: 'Version', first: 'La première version', last: 'La dernière version', width: 'Largeur du cadre', px: n => `${n}\u00a0pixels de large`, title: 'Samedi, pizza' },
 }[lang]
 for (const box of document.querySelectorAll('.live')) {
   box.innerHTML = `<div class="live-bar"><div class="choice" role="radiogroup" aria-label="${t.version}">${['first', 'last'].map(v => `<label><input type="radio" name="version" value="${v}"${v === 'first' ? ' checked' : ''}><span>${t[v]}</span></label>`).join('')}</div>

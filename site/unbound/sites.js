@@ -15,8 +15,8 @@ export const DEPART = [
   { url: 'https://froglet.run/book', titre: mots.livre },
   { url: 'https://lilyframe.dev/', titre: 'LilyFrame' },
 ];
-/** Où mènent les mots écrits dans la barre d'adresse. */
-export const RECHERCHE = 'https://froglet.run/search?q=%s';
+/** Où mènent les mots écrits dans la barre d'adresse : sur le web, après une question (outside.js). Un nom de la documentation va dans sa recherche. */
+export const RECHERCHE = 'https://www.google.com/search?q=%s', DOCUMENTATION = 'https://froglet.run/search?q=%s';
 
 const vues = new Map([['https://froglet.run/search', `/${LANGUE}/search.html`]]); // une adresse → sa page, quand on la connaît
 /** Ce qu'une adresse dit d'une page : `book/index.html` → `book`, `std/list.html` → `std/list`. */

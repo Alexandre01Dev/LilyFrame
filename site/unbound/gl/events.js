@@ -85,19 +85,23 @@ export class Target {
     this.addEventListener(type, listener);
     this.$listeners.get(type).at(-1).handler = true;
   }
+  /** Whoever listens outside a shadow tree sees its host in place of what is inside. */
   dispatchEvent(event) {
     const path = [], seen = at => at.$as || at;
-    for (let at = this; at; at = at.$above(event)) path.push(at);
-    Object.assign(event, { target: seen(this), $path: path.map(seen), $stopped: false, $ended: false });
-    const visit = (at, capture) => {
+    for (let at = this, from = this, above; at; at = above) {
+      path.push([at, from]);
+      above = at.$above(event);
+      if (at.$host) from = above;
+    }
+    Object.assign(event, { $path: path.map(([at]) => seen(at)), $stopped: false, $ended: false });
+    const visit = (at, from, capture) => {
       if (event.$stopped) return;
-      event.currentTarget = seen(at);
-      event.eventPhase = at === this ? 2 : capture ? 1 : 3;
+      Object.assign(event, { target: seen(from), currentTarget: seen(at), eventPhase: at === from ? 2 : capture ? 1 : 3 });
       hear(at, event, capture);
     };
-    for (let i = path.length - 1; i >= 0; i--) visit(path[i], true);
-    for (let i = 0; i < (event.bubbles ? path.length : 1); i++) visit(path[i], false);
-    Object.assign(event, { currentTarget: null, eventPhase: 0, $path: null });
+    for (const [at, from] of path.toReversed()) visit(at, from, true);
+    for (const [at, from] of path) if (event.bubbles || at === from) visit(at, from, false);
+    Object.assign(event, { target: seen(path.at(-1)[1]), currentTarget: null, eventPhase: 0, $path: null });
     return !event.defaultPrevented;
   }
   $above() { return null; }

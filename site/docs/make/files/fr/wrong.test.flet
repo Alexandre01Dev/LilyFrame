@@ -3,15 +3,15 @@ test("trop de champs") {
 }
 
 test("une classe") {
-    expect(page.locator(".pot")).toBeVisible();
+    expect(page.locator(".pizza")).toBeVisible();
 }
 
 test("une vérification qui n’existe pas") {
-    expect(page.locator("#left")).toHaveClass("big");
+    expect(page.locator("#count")).toHaveClass("big");
 }
 
 test("une variable") {
-    const left = page.locator("#left");
-    expect(left).toHaveText("Il reste 33 bols");
-    expect(left).not.toContainText("30");
+    const count = page.locator("#count");
+    expect(count).toHaveText("4 à table");
+    expect(count).not.toContainText("5");
 }

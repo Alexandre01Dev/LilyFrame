@@ -35,6 +35,12 @@ vec3 q=EYE-LAMP;float b=dot(d,q),s=inversesqrt(max(dot(q,q)-b*b,0.)+160.);float 
 /** From light to what a screen shows. */
 vec3 film(vec3 c){return 1.-exp(-c*1.05);}
 `
+/** Behind the solids nothing is drawn: is this place of the water hidden, and all that is near it? `HOLE`: where the living page is seen, through the glass. */
+const HIDDEN = `
+uniform sampler2D STILL;uniform vec2 KS,POND,NEAR;uniform vec4 HOLE;uniform float ROWS;
+float solid(vec2 u){if(1.-u.y>ROWS)return 0.;if(all(greaterThan(u,HOLE.xy))&&all(lessThan(u,HOLE.zw)))return 1.;return textureLod(STILL,vec2(u.x*KS.x,1.-(1.-u.y)*KS.y),0.).a;}
+bool hidden(){vec2 u=gl_FragCoord.xy/POND;return min(solid(u),min(min(solid(u+NEAR),solid(u-NEAR)),min(solid(u+vec2(NEAR.x,-NEAR.y)),solid(u+vec2(-NEAR.x,NEAR.y)))))>.99;}
+`
 /** What a triangle covers, for the passes that fill the frame. */
 export const FULL = HEAD + `out vec2 uv;void main(){vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);uv=p*.5+.5;gl_Position=vec4(p,1.,1.);}`
 
@@ -42,7 +48,7 @@ export const FULL = HEAD + `out vec2 uv;void main(){vec2 p=vec2(gl_VertexID==1?3
 export const SOLID_V = HEAD + `
 layout(location=0) in vec3 p;layout(location=1) in vec3 n;layout(location=2) in vec3 own;layout(location=3) in vec4 what;
 uniform mat4 VP;uniform sampler2D B0,B1;uniform vec2 DOWN[4];uniform vec3 KEYS;out vec3 P,N,O;out vec4 W,L;out float S;
-void main(){ivec2 c=ivec2(gl_VertexID&511,gl_VertexID>>9);L=texelFetch(B0,c,0);S=texelFetch(B1,c,0).r;P=p;N=n;O=own;W=what;if(what.x>2.5&&what.x<3.5)for(int i=0;i<4;i++)if(abs(DOWN[i].x-what.y)<.5)P-=KEYS*DOWN[i].y*.36;gl_Position=VP*vec4(P,1.);}`
+void main(){ivec2 c=ivec2(gl_VertexID&511,gl_VertexID>>9);L=texelFetch(B0,c,0);S=texelFetch(B1,c,0).r;P=p;N=n;O=own;W=what;if(what.x>2.5&&what.x<3.5)for(int i=0;i<4;i++)if(abs(DOWN[i].x-what.y)<.5)P-=KEYS*DOWN[i].y*.36;P.y=max(P.y,0.);gl_Position=VP*vec4(P,1.);}` // (nothing goes below the water: the posts stop there)
 /** `at`: where the things of the front are, in centimetres (model.js, `front`). */
 export const SOLID_F = at => HEAD + Object.entries(at).map(([k, v]) => `#define ${k} ${v.toFixed(3)}\n`).join('') + NOISE + LIGHT + `
 in vec3 P,N,O;in vec4 W,L;in float S;out vec4 color;
@@ -60,7 +66,7 @@ float ribs(vec2 q){return max(abs(fract((q.x+13.2)/.56)-.5)*.56-.1,max(abs(q.y-C
 float slots(float x,float period,float open){float w=max(FW*1.3/period,1e-3);vec2 e=x/period+vec2(-.5,.5)*w,k=floor(e)*open+min(fract(e),open);return (k.y-k.x)/w;}
 float soft(float d){float a=FW*.8+.02;return smoothstep(a,-a,d);}
 void main(){
-FW=length(fwidth(O))*.7;if(MIRROR>.5&&P.y<0.)discard;
+FW=length(fwidth(O))*.7;
 int kind=int(W.x+.5);vec3 n=normalize(N),v=normalize(EYE-P);if(dot(n,v)<0.&&kind!=4)n=normalize(n-v*dot(n,v)*1.02);
 vec3 sp=(SC*vec4(P,1.)).xyz,ln=mat3(SC)*n,alb=vec3(.5),emit=vec3(0);float rough=.5,f0=.04,vis=L.a,dark=1.,sky=S;vec3 ind=L.rgb;
 if(kind==0){ // the case: cream plastic that has yellowed, more where the sun came
@@ -131,10 +137,11 @@ float s(vec2 p){return t(p,32.)*.6+t(p,64.)*.4;}void main(){float e=1./256.,h=s(
 
 // ---- The water.
 export const WATER_V = HEAD + `layout(location=0) in vec2 p;uniform mat4 VP;uniform vec3 EYE;out vec3 P;void main(){vec2 q=vec2(EYE.x+(p.x-.5)*30000.,mix(EYE.z+60.,EYE.z-14000.,p.y));P=vec3(q.x,0.,q.y);gl_Position=VP*vec4(P,1.);}`
-export const WATER_F = HEAD + NOISE + LIGHT + `
+export const WATER_F = HEAD + NOISE + LIGHT + HIDDEN + `
 in vec3 P;out vec4 color;uniform sampler2D REF;uniform mat4 MV,DK;uniform vec4 RING[8];uniform vec2 PLANE,HALF;uniform float LIVE;
 float swell(vec2 p){float t=TIME;return vn(p*vec2(.042,.105)+vec2(t*.10,t*.23))*.9+.42*vn(p*vec2(.10,.27)+vec2(-t*.21,t*.34)+7.)+.17*vn(p*vec2(.24,.66)+vec2(t*.3,-t*.52)+19.);}
 void main(){
+  if(hidden()){color=vec4(0);return;}
   vec3 v=EYE-P;float dist=length(v);v/=dist;float far=1./(1.+dist*dist*5e-6);
   float e=.7,h=swell(P.xz);vec2 g=vec2(swell(P.xz+vec2(e,0))-h,swell(P.xz+vec2(0,e))-h)/e*vec2(1.0,.95)*far;float crest=0.;
   for(int i=0;i<8;i++){float a=TIME-RING[i].z;if(RING[i].w<=0.||a<0.||a>6.)continue;vec2 q=P.xz-RING[i].xy;float r=length(q)+1e-3,l=r-a*15.;float A=RING[i].w*exp(-l*l*.05)*exp(-a*.8)*smoothstep(0.,3.,r);g+=q/r*A*sin(l*1.25)*.16;crest+=A;}
@@ -153,8 +160,8 @@ void main(){
   color=vec4(film(air(k,P)),1.);}`
 
 // ---- What is behind everything: mist, and a far bank one can only guess.
-export const NIGHT_F = HEAD + NOISE + LIGHT + `in vec2 uv;out vec4 color;uniform mat3 RAY;
-void main(){vec3 d=normalize(RAY*vec3(uv*2.-1.,1.));vec3 c=night(d);float x=atan(d.x,-d.z)*9.,bank=.022+.055*fbm(vec2(x*.55+4.,2.))+.012*vn(vec2(x*4.,9.))+.004*vn(vec2(x*17.,3.));
+export const NIGHT_F = HEAD + NOISE + LIGHT + HIDDEN + `in vec2 uv;out vec4 color;uniform mat3 RAY;
+void main(){if(hidden()){color=vec4(0);return;}vec3 d=normalize(RAY*vec3(uv*2.-1.,1.));vec3 c=night(d);float x=atan(d.x,-d.z)*9.,bank=.022+.055*fbm(vec2(x*.55+4.,2.))+.012*vn(vec2(x*4.,9.))+.004*vn(vec2(x*17.,3.));
 c*=1.-.34*smoothstep(.014,-.016,d.y-bank)*smoothstep(-.012,.030,d.y);c*=1.+.22*(fbm(vec2(x*.5+TIME*.012,d.y*30.))-.45)*exp(-abs(d.y)*18.);color=vec4(film(air(c,EYE+d*4000.)),1.);}`
 
 // ---- The picture itself, seen by the water.
@@ -174,7 +181,7 @@ void main(){
   inside*=1.-smoothstep(-px*.8,px*.8,max(abs(q.x)-HP.x*FILL,abs(q.y)-HP.y*FILL)); // (a flat page is a little smaller than its box: its corners stay whole)
   vec2 uv=vec2(t.x,-t.y)*.5+.5;float through=1.;vec3 add=vec3(0),late0=vec3(0);
   // it turns away towards the rim, and gets darker there
-  through*=1.-.22*smoothstep(.45,2.,dot(u*u,u*u)+.25*dot(u,u));through*=.60+.40*smoothstep(.04,-.75,s);
+  through*=1.-.22*smoothstep(.45,2.,dot(u*u,u*u)+.25*dot(u,u));through*=.72+.28*smoothstep(.04,-.65,s);
   if(TAPE>0.){ // an old tape, for those who ask for it
     // the lines of the picture, always about three pixels apart
     float lv=log2(max(PXY/LINE,1.)),k=floor(lv),f=lv-k,y=u.y*.5+.5,a=.5+.5*cos(6.28318*y*exp2(k)),b=.5+.5*cos(6.28318*y*exp2(k+1.));through*=1.-.24*TAPE*mix(a,b,smoothstep(.25,.95,f));
@@ -195,27 +202,40 @@ void main(){
   vec3 env=night(vec3(w.x,abs(w.y),w.z))*2.2+AVG*GLOW*vec3(.30,.26,.20)*smoothstep(.15,-.55,w.y)*smoothstep(-.2,.6,r.z)*.30;
   float cloud=smoothstep(.20,.42,w.y)*smoothstep(.45,.98,dot(normalize(w.xz),vec2(-.966,.26)));
   float rim=(1.-inside)*smoothstep(1.4,.05,s);vec3 sheen=film(air(env*fr+vec3(.0012,.0016,.0017)+tint(vec3(clamp(q,-HP,HP),.6))*rim*.06,P));
-  color=vec4(dec(add)+sheen*mix(1.,.12,inside)+vec3(.34,.58,.63)*.085*cloud,alpha);}`
+  color=vec4(dec(add)+sheen*mix(1.,.12,inside)+vec3(.34,.58,.63)*.062*cloud,alpha);}`
 
-// ---- The last pass: focus, the halo of a bright screen in a lens, grain.
+// ---- The last passes.
 export const BLUR_F = HEAD + `in vec2 uv;out vec4 color;uniform sampler2D A;uniform vec2 STEP;void main(){vec4 c=texture(A,uv)*.2270270;c+=(texture(A,uv+STEP*1.3846154)+texture(A,uv-STEP*1.3846154))*.3162162;c+=(texture(A,uv+STEP*3.2307692)+texture(A,uv-STEP*3.2307692))*.0702703;color=c;}`
-export const FILM_F = HEAD + NOISE + `
-in vec2 uv;out vec4 color;uniform sampler2D A,Z,HALO;uniform vec2 SIZE,PROJ;uniform float FOCUS,LENS,TIME,LIVE,DPR;
-float depth(vec2 u){float z=texture(Z,u).r*2.-1.;return PROJ.y/(z+PROJ.x);}
-float blur(float d){return clamp(abs(1./FOCUS-1./d)*LENS,0.,1.)*SIZE.y;}
-vec3 enc(vec3 c){c=max(c,0.);return mix(1.055*pow(c,vec3(.41667))-.055,c*12.92,lessThan(c,vec3(.0031308)));}
+const CODE = `
+vec3 enc(vec3 c){c=max(c,0.);return mix(1.055*pow(c,vec3(.41667))-.055,c*12.92,lessThan(c,vec3(.0031308)));}vec3 dec(vec3 c){c=max(c,0.);return mix(pow((c+.055)/1.055,vec3(2.4)),c/12.92,lessThan(c,vec3(.04045)));}
+`
+/** The solids: what is out of focus is softened, and the halo that a bright screen makes in a lens is added. This picture is kept as long as nothing moves. Its alpha: how much of the place the solids cover; inside `HOLE`, how much the glass hides of the page. */
+export const STILL_F = HEAD + CODE + `
+out vec4 color;uniform sampler2D A,Z,HALO;uniform vec2 FROM,INV,LAST,WHOLE,PROJ;uniform vec4 HOLE;uniform float BASE,FOCUS,LENS,DPR; // FROM: from a dot of the picture to the dot that was drawn for it; LAST: the last one that was; WHOLE: the window, in dots; BASE: its lowest row
+vec2 near(vec2 u){return clamp(u,.5*INV,LAST);}
+float depth(vec2 u){float z=texture(Z,near(u)).r;return z>.99999?0.:(z*2.-1.+PROJ.x)/PROJ.y;} // one over the distance; 0: nothing there
+float blur(float d){return d==0.?2.*DPR:min(abs(1./FOCUS-d)*LENS*WHOLE.y,4.*DPR);}
 void main(){
-  vec4 c=texture(A,uv);float d=depth(uv),b=blur(d);
-  bool empty=d>15000.&&depth(uv+vec2(b,b)/SIZE)>15000.&&depth(uv+vec2(-b,b)/SIZE)>15000.&&depth(uv+vec2(b,-b)/SIZE)>15000.&&depth(uv+vec2(-b,-b)/SIZE)>15000.;
-  if(b>.7*DPR&&c.a>.99&&!empty){float a=h1(gl_FragCoord.xy)*6.2831*smoothstep(2.2,4.5,b/DPR),m=min(22.,floor(9.+b*1.4/DPR));vec3 s=c.rgb;float w=1.;
-    for(float i=0.;i<m;i++){float r=sqrt((i+.7)/m),t=i*2.39996+a;vec2 o=vec2(cos(t),sin(t))*r*b/SIZE;vec4 q=texture(A,uv+o);float e=blur(depth(uv+o));float k=q.a*smoothstep(r*b-1.5*DPR,r*b+.5*DPR,max(e,.3*DPR));k*=1.+2.*dot(q.rgb,vec3(.33));s+=q.rgb*k;w+=k;}
-    c.rgb=s/w;}
-  vec3 halo=texture(HALO,uv).rgb;
-  // over the page the sum is made with light, not with the numbers of the screen; alpha says how much page there is
-  c.rgb=mix(enc(c.rgb+halo*.9),enc(c.rgb)+halo*.35,1.-c.a);
-  float edge=dot((uv-.5)*vec2(1.05,1.),(uv-.5)*vec2(1.05,1.));c.rgb*=1.-.5*edge*c.a;
-  float g=(h1(gl_FragCoord.xy+fract(TIME*LIVE)*vec2(311.,173.))+h1(gl_FragCoord.yx*1.7+fract(TIME*LIVE*1.3)*91.)-1.)*.020;
-  c.rgb+=g*c.a;color=vec4(max(c.rgb,0.),c.a);}`
+  vec2 at=gl_FragCoord.xy,uv=(at+FROM)*INV,win=(at-vec2(0.,BASE))/WHOLE;vec4 c=texture(A,uv);float d=depth(uv),b=blur(d);
+  bool glass=all(greaterThan(win,HOLE.xy))&&all(lessThan(win,HOLE.zw));vec2 e=b*INV;
+  if(!glass&&b>.7*DPR&&(d>0.||max(max(depth(uv+e),depth(uv-e)),max(depth(uv+vec2(e.x,-e.y)),depth(uv+vec2(-e.x,e.y))))>0.)){float m=floor(9.+b*1.4/DPR),w=1.;vec4 s=c;
+    for(float i=0.;i<m;i++){float r=sqrt((i+.7)/m),t=i*2.39996;vec2 o=uv+vec2(cos(t),sin(t))*r*e;vec4 q=texture(A,near(o));float k=smoothstep(r*b-1.5*DPR,r*b+.5*DPR,max(blur(depth(o)),.3*DPR))*(1.+.66*(q.r+q.g+q.b));s+=q*k;w+=k;}
+    c=s/w;}
+  vec3 halo=texture(HALO,win).rgb;color=vec4(mix(c.rgb+halo*.9,dec(enc(c.rgb)+halo*.35),glass?1.-c.a:0.),c.a);}`
+/** The water and the night, softened by their distance alone: `ROW` gives the slope of the look for each row, and with it how far the water is. */
+export const SOFT_F = HEAD + `in vec2 uv;out vec4 color;uniform sampler2D A;uniform vec2 SIZE,ROW;uniform float UP,FOCUS,LENS;
+void main(){vec4 c=texture(A,uv);float y=uv.y*ROW.x+ROW.y,b=min(abs(1./FOCUS-max(-y/UP,0.))*LENS,1.)*SIZE.y;if(c.a<.5){color=vec4(0);return;}if(b<.7||y>b/SIZE.y*ROW.x){color=c;return;}
+  float m=min(22.,floor(9.+b*1.6)),l=clamp(log2(b*.4),0.,1.6),w=0.;vec3 s=vec3(0);for(float i=0.;i<m;i++){float r=sqrt((i+.5)/m),t=i*2.39996;vec4 q=textureLod(A,uv+vec2(cos(t),sin(t))*r*b/SIZE,l);float k=1.+.66*(q.r+q.g+q.b);s+=q.rgb*k;w+=q.a*k;}
+  color=vec4(s/w,1.);}`
+/** What one sees: the solids over the water (two pictures of them while the light changes, `T` from the first to the second), then grain. Where the page is, only what the glass adds. */
+export const FILM_F = HEAD + NOISE + CODE + `
+in vec2 uv;out vec4 color;uniform sampler2D A,B,WATER;uniform vec2 KA,KB;uniform vec4 HOLE;uniform float T,ROWS,PULSE,TIME,LIVE;
+vec4 still(sampler2D t,vec2 k){return texture(t,vec2(uv.x*k.x,1.-(1.-uv.y)*k.y));}
+void main(){
+  vec4 s=vec4(0);if(1.-uv.y<ROWS){s=still(B,KB);if(T<1.)s=mix(still(A,KA),s,T);}
+  vec3 c=s.rgb*PULSE;float page=0.;if(all(greaterThan(uv,HOLE.xy))&&all(lessThan(uv,HOLE.zw)))page=1.-s.a;else c+=texture(WATER,uv).rgb*(1.-s.a);
+  vec2 q=(uv-.5)*vec2(1.05,1.);c=enc(c)*(1.-.5*dot(q,q)*(1.-page));
+  c+=(h1(gl_FragCoord.xy+fract(TIME*LIVE)*vec2(311.,173.))+h1(gl_FragCoord.yx*1.7+fract(TIME*LIVE*1.3)*91.)-1.)*.020*(1.-page);color=vec4(max(c,0.),1.-page);}`
 
 // ---- The baking: for each point of the solids, how much of the lamp it sees, what the other surfaces send it, how much night sky.
 export const BAKE_F = HEAD + `

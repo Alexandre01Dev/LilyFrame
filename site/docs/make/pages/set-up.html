@@ -5,7 +5,7 @@
 <h2 id="agents">The instructions</h2>
 <p>Put this file at the root of the project and call it <code>AGENTS.md</code>. Several assistants read a file of that name before they start. For another one, give it the name of the file in your first request.</p>
 <pre data-file="AGENTS.md" data-type="md"><<file en/AGENTS.md>></pre>
-<p>We ran each command of this file as it is written, and tried each thing it says about tests. It asks to play a failed test again because a right page fails now and then, <a href="try.html#again">once in <<again>> runs</a> with us. Put your own page and your own tests in it, add what only your project knows, and keep it short. The assistant reads it every time.</p>
+<p>We ran each command of this file as it is written, and tried each thing it says about tests. It asks to play a failed test again, because now and then a test fails on a page that is right, <a href="try.html#again">once in <<again>> runs</a> with us. Put your own page and your own tests in it, add what only your project knows, and keep it short. The assistant reads it every time.</p>
 
 <h2 id="commands">The commands it may run</h2>
 <p>Most assistants ask you before each command, or take a list of those that may pass. These may pass.</p>
@@ -31,14 +31,14 @@
 
 <h2 id="follow">A page that follows its file</h2>
 <p>With <code>--watch</code> the page stays open and takes each change as soon as its file is saved. With <code>--watch-capture</code> it also takes a new picture, and says so in one line. The assistant has only to wait for that line.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --watch --watch-capture shot.bmp</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --hidden --watch --watch-capture shot.bmp</kbd>
 <<part watch-css "event":"reloaded" 2>></pre>
-<p>Here the styles are in a file of their own, <code>soup.css</code>. The assistant changed it, then it changed the page. A new style sheet is a <code>restyle</code>: what the script was holding is still there. A change in the page is a <code>reload</code>: the script starts again. Take <code>--hidden</code> away and you have the window in front of you while it works.</p>
+<p>Here the styles are in a file of their own, <code>pizza.css</code>. The assistant changed it, then it changed the page. A new style sheet is a <code>restyle</code>: what the script was holding is still there. A change in the page is a <code>reload</code>: the script starts again. Take <code>--hidden</code> away and you have the window in front of you while it works.</p>
 
 <h2 id="inspector">The inspector, as tools</h2>
 <p>The inspector is the panel where you read the tree of a page and its styles. An assistant can ask it the same things through MCP, the protocol by which many assistants are given tools. It receives twenty-six of them, listed in <a href="see.html#tools">Let it look</a>.</p>
 <p>Open the page first, with a door for the inspector. FrogLight chooses a free one when you write 0.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --inspect-port 0</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --hidden --inspect-port 0</kbd>
 <<part mcp-page agents 1>></pre>
 <p>Then say where the tools are. Assistants keep this in a file whose name and place vary. What it holds looks like this.</p>
 <pre data-file=".mcp.json" data-type="json"><<file mcp.json>></pre>
@@ -60,7 +60,7 @@
 <h2 id="agents">Les consignes</h2>
 <p>Mettez ce fichier à la racine du projet et appelez-le <code>AGENTS.md</code>. Plusieurs assistants lisent un fichier de ce nom avant de commencer. Pour un autre, donnez-lui le nom du fichier dans votre première demande.</p>
 <pre data-file="AGENTS.md" data-type="md"><<file fr/AGENTS.md>></pre>
-<p>Nous avons lancé chaque commande de ce fichier telle qu’elle est écrite, et essayé chaque chose qu’il dit des tests. Il demande de rejouer un test en échec parce qu’une page juste échoue de temps en temps, <a href="try.html#again">une fois sur <<again>></a> chez nous. Mettez-y votre page et vos tests, ajoutez ce que seul votre projet sait, et gardez-le court. L’assistant le relit chaque fois.</p>
+<p>Nous avons lancé chaque commande de ce fichier telle qu’elle est écrite, et essayé chaque chose qu’il dit des tests. Il demande de rejouer un test en échec, parce qu’il arrive qu’un test échoue sur une page juste, <a href="try.html#again">une fois sur <<again>></a> chez nous. Mettez-y votre page et vos tests, ajoutez ce que seul votre projet sait, et gardez-le court. L’assistant le relit chaque fois.</p>
 
 <h2 id="commands">Les commandes qu’il peut lancer</h2>
 <p>La plupart des assistants demandent avant chaque commande, ou acceptent une liste de celles qui peuvent passer. Celles-ci peuvent passer.</p>
@@ -86,14 +86,14 @@
 
 <h2 id="follow">Une page qui suit son fichier</h2>
 <p>Avec <code>--watch</code>, la page reste ouverte et prend chaque changement dès que son fichier est enregistré. Avec <code>--watch-capture</code>, elle refait aussi son image, et le dit en une ligne. L’assistant n’a qu’à attendre cette ligne.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --watch --watch-capture shot.bmp</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --hidden --watch --watch-capture shot.bmp</kbd>
 <<part watch-css "event":"reloaded" 2>></pre>
-<p>Ici, les styles sont dans un fichier à part, <code>soup.css</code>. L’assistant l’a changé, puis il a changé la page. Une nouvelle feuille de style est un <code>restyle</code> : ce que le script avait en mémoire est toujours là. Un changement dans la page est un <code>reload</code> : le script repart du début. Sans <code>--hidden</code>, vous avez la fenêtre devant vous pendant qu’il travaille.</p>
+<p>Ici, les styles sont dans un fichier à part, <code>pizza.css</code>. L’assistant l’a changé, puis il a changé la page. Une nouvelle feuille de style est un <code>restyle</code> : ce que le script avait en mémoire est toujours là. Un changement dans la page est un <code>reload</code> : le script repart du début. Sans <code>--hidden</code>, vous avez la fenêtre devant vous pendant qu’il travaille.</p>
 
 <h2 id="inspector">L’inspecteur, comme outils</h2>
 <p>L’inspecteur est le panneau où l’on lit l’arbre d’une page et ses styles. Un assistant peut lui demander les mêmes choses par MCP, le protocole par lequel beaucoup d’assistants reçoivent des outils. Il en reçoit vingt-six, que donne la page <a href="see.html#tools">Le laisser regarder</a>.</p>
 <p>Ouvrez d’abord la page, avec une porte pour l’inspecteur. FrogLight en choisit une libre quand on écrit 0.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --inspect-port 0</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --hidden --inspect-port 0</kbd>
 <<part mcp-page agents 1>></pre>
 <p>Dites ensuite où sont les outils. Les assistants gardent cela dans un fichier dont le nom et la place varient. Voici à quoi ressemble son contenu.</p>
 <pre data-file=".mcp.json" data-type="json"><<file mcp.json>></pre>

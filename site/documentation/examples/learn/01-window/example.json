@@ -1,0 +1,10 @@
+{
+    "id": "learn/01-window",
+    "folder": "notes",
+    "run": {
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --size 720x480",
+        "html": "froglight --site notes --size 720x480",
+        "on": "Windows, macOS"
+    },
+    "window": { "height": 440 }
+}

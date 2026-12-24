@@ -1,7 +1,7 @@
 // Every word of the museum, in English and in French. (`\u00a0` keeps two words on the same line.)
 export const strings = {
   en: {
-    museum: 'Square Museum',
+    museum: 'Square Museum', what: 'A museum of squares. The page is its plan, and one can walk in it.',
     about: ['A museum of squares, open at night. Each block is a room. The lit square is its door.', 'Tuesday to Sunday, 8\u00a0pm to 2\u00a0am. There is no ticket, you walk\u00a0in.'],
     other: 'Français', number: { chessboards: 'Chessboards', tiles: 'Tiles', windows: 'Windows', fields: 'Fields', show: '176 by 176' }, until: 'Exhibition, until 28\u00a0February', walk: 'Walk in', out: 'Museum',
     rooms: {
@@ -14,7 +14,7 @@ export const strings = {
     hud: { page: 'Back to the page', flat: 'Lay it flat', turn: 'Drag to turn the page. A block opens its room.', back: 'Drag to turn the page. The black block leads back to the museum.', walk: 'walk', run: 'run', jump: 'jump', keys: ['Shift', 'Space', 'Esc'], lent: 'Look around with the mouse.', look: 'Click to look around with the mouse.', drag: 'Hold the mouse button to look around.', thumbs: 'The left thumb walks and the right one looks around. A tap jumps.' },
   },
   fr: {
-    museum: 'Musée du carré',
+    museum: 'Musée du carré', what: 'Un musée des carrés. La page en est le plan, et l’on peut y marcher.',
     about: ['Un musée des carrés, ouvert la nuit. Chaque bloc est une salle. Sa porte est allumée.', 'Du mardi au dimanche, de 20\u00a0h à 2\u00a0h. Il n’y a pas de billet, on entre à\u00a0pied.'],
     other: 'English', number: { chessboards: 'Échiquiers', tiles: 'Carreaux', windows: 'Fenêtres', fields: 'Champs', show: '176 sur 176' }, until: 'Exposition, jusqu’au 28\u00a0février', walk: 'Entrer', out: 'Musée',
     rooms: {

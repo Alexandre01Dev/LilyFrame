@@ -426,7 +426,7 @@
     write(...text) { documentWrite(this[ID], text.join('')); }
     writeln(...text) { documentWrite(this[ID], text.join('') + '\n'); }
     get defaultView() { return this[ID] === N.main() ? G : null; }
-    hasFocus() { return this[ID] === N.main(); }
+    hasFocus() { return pageFocus && this[ID] === N.main(); }
     get activeElement() {
       if (focused && N.owner(focused) === this[ID]) return retargetedActive(this[ID]) || wrap(bodyOf(this[ID]) || documentElementOf(this[ID]));
       return wrap(bodyOf(this[ID]) || documentElementOf(this[ID]));

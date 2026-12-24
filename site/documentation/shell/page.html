@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="{lang}" dir="{dir}"{lost} data-theme="{theme}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<meta name="description" content="{description}">
+<meta name="author" content="Alexandre Taillet">
+{links}
+<meta name="theme-color" content="#07161B" data-light="#F3F8F6">
+<script>{ const root = document.documentElement; root.dataset.js = ""; let theme = root.dataset.theme; try { theme = localStorage.getItem("lilyframe-theme") ?? theme;{door} } catch { } root.dataset.choice = theme; root.dataset.theme = theme === "auto" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme; try { if (localStorage.getItem("lilyframe-written") === "html") root.dataset.written = "html"; } catch { } }</script>
+<link rel="preload" href="{fonts/fira-sans-400.woff2}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{site.css}">
+{home}<script defer src="{site.js}" data-parts="{parts/}" data-froglet="{froglet/}" data-finder="{search.js}" data-index="{index}" data-root="{root}"></script>
+</head>
+<body>{page}
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="ripples" x="-4%" y="0" width="108%" height="100%"><feTurbulence type="fractalNoise" baseFrequency=".004 .1" numOctaves="2" seed="7" result="noise"/><feColorMatrix values="1 0 0 0 0  0 0 0 0 .5  0 0 0 0 0  0 0 0 0 1"/><feDisplacementMap in="SourceGraphic" scale="50" xChannelSelector="R" yChannelSelector="G" result="moved"/><feColorMatrix in="noise" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 5 0 0 -1.85" result="streaks"/><feComposite in="moved" in2="streaks" operator="in"/><feGaussianBlur stdDeviation="2 .6"/></filter></svg>
+</body>
+</html>

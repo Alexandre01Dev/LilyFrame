@@ -1,8 +1,8 @@
-$ froglight --site club --size 480x320 --grant fs-read=notes --wait 2500 --capture club.bmp
-# 2026-12-24 03:52, exit 0, 3.5 s
+$ froglight --site curious --size 480x320 --grant fs-read=notes --wait 2500 --capture curious.bmp
+# 2026-12-24 10:50, exit 0, 8.3 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/club: compiled in the process in 40.7 ms (5 nodes), beside the engine's start
+…/curious: compiled in the process in 2835.3 ms (5 nodes), beside the engine's start
 froglight: the page is granted fs
 scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
 [MetalWindow] backend Metal actif : Metal 3 - Apple M2
@@ -12,11 +12,11 @@ scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources
 [MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 960x640
 [WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
 [RT] engine_create_render_target(960x640) fbo=268435459 tex=1610612741 depth=1610612742
-froglight: …/club: 5 nodes, 0 scripts as bytecode, window 480x320 (Metal 3 - Apple M2), opened in 536 ms
-console.log: TRY ["here","…/story/grants/"]
+froglight: …/curious: 5 nodes, 0 scripts as bytecode, window 480x320 (Metal 3 - Apple M2), opened in 5053 ms
+console.log: TRY ["here","…/rights/"]
 scripts: started (0 of 0 scripts' bytecode given)
-console.log: TRY ["own","read, 1237 signs"]
-console.log: TRY ["read","Nour, 2"]
+console.log: TRY ["own","read, 1238 signs"]
+console.log: TRY ["read","Nour, Basile, Inès, Théo"]
 console.log: TRY ["write","Error: EACCES: fs.write …/notes/new.txt"]
 console.log: TRY ["beside","Error: EACCES: fs.read …/other.txt"]
 console.log: TRY ["site","TypeError: Failed to fetch https://example.com: the host did not grant the 'net' capability (lfjs_set_capabilities, or a 'capability net' line in the project's manifest)."]
@@ -24,4 +24,4 @@ console.log: TRY ["machine","TypeError: Failed to fetch http://localhost:8125: t
 console.log: TRY ["clipboard","NotAllowedError: Reading the clipboard: the host did not grant the 'clipboard-read' capability (lfjs_set_capabilities, or a 'capability clipboard-read' line in the project's manifest)."]
 console.log: TRY ["end",""]
 captured scrolled 0.0 px
-[CAPTURE] 960x640 -> club.bmp
+[CAPTURE] 960x640 -> curious.bmp

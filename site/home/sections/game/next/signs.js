@@ -1,4 +1,4 @@
-// What is written in the world. What one can do hangs on the thing itself; the name of a friend flies on their mast.
+// What is written in the world. What one can do hangs on the thing itself; the name of a friend flies over their lily pad.
 // The words are a page, hud/signs.html. LilyFrame hands a page over as a picture; in a browser its boxes are painted here, on a canvas.
 import { SIGN_V, SIGN_F } from './shaders.js'
 import { place } from './picture.js'
@@ -7,9 +7,9 @@ const clamp = (v, a, b) => max(a, min(b, v)), turned = (a) => atan2(sin(a), cos(
 /** The size of the letters in the world, in metres for one pixel of the page: on a sign, on a flag. */
 const SIGN = 0.092 / 44, FLAG = 0.25 / 44
 /** From how far one reads: the next dark lamp, a name. */
-const FAR = 15, SEA = 36
-/** Two solids for the world's mesh: the arm a sign hangs from, and a little more mast. Both one metre long. */
-export const things = { arm: (m) => m.box([0.5, -0.5, 0], [1, 1, 1], '#2B4753'), mast: (m) => m.box([0, 0, 0], [1, 1, 1], '#C98B4B') }
+const FAR = 15, SEEN = 36
+/** Two solids for the world's mesh: the arm a sign hangs from, and a little more of the reed that carries a name. Both one metre long. */
+export const things = { arm: (m) => m.box([0.5, -0.5, 0], [1, 1, 1], '#2B4753'), reed: (m) => m.box([0, 0, 0], [1, 1, 1], '#5BB06F') }
 
 /** Paints an element as its page shows it: boxes, then words. `k`: how many dots for one pixel of the page. */
 function paint(e, k) {
@@ -77,14 +77,14 @@ export class Signs {
     }
     // the flags: they fly with the wind, but never so that one could not read them
     play.boats.forEach((b, i) => {
-      const f = this.flags[i]; if (!f) return; const m = place([b.x, b.y, b.z], b.turn, 1, b.lean, b.roll), top = [0, 1, 2].map((j) => m[4 + j] * 3.6 + m[8 + j] * 0.2 + m[12 + j]), dx = top[0] - ex, dz = top[2] - ez, d = hypot(dx, dz), k = FLAG * max(1, d / 9) ** 0.62
-      f.open = clamp(f.open + (d < SEA ? 1.6 : -1.6) * (this.calm ? 9 : dt), 0, 1); if (!f.open) return; const right = atan2(dx, -dz), wind = 0.5 + 0.22 * sin(play.time * 0.31 + i), goal = right + clamp(turned(wind - right), -0.8, 0.8); f.angle = f.open < 0.1 ? goal : f.angle + turned(goal - f.angle) * soft(2.6)
-      const X = [cos(f.angle), 0, sin(f.angle)], o = f.open * (2 - f.open), high = f.h * k; f.size = [f.w * k * o, high]; f.M = matrix(X, [0, 1, 0], [-X[2], 0, X[0]], [top[0] + X[0] * 0.05, top[1] - 0.24, top[2] + X[2] * 0.05]); f.mast = matrix([0.075, 0, 0], [0, max(0.01, high - 0.2), 0], [0, 0, 0.075], [top[0], top[1] + 0.02, top[2]]); f.wave = 0.075 * k / FLAG
+      const f = this.flags[i]; if (!f) return; const m = place([b.x, b.y, b.z], b.turn, 1, b.lean, b.roll), top = [0, 1, 2].map((j) => m[4 + j] * 2.08 + m[8 + j] * 0.86 + m[12 + j]), dx = top[0] - ex, dz = top[2] - ez, d = hypot(dx, dz), k = FLAG * max(1, d / 9) ** 0.62
+      f.open = clamp(f.open + (d < SEEN ? 1.6 : -1.6) * (this.calm ? 9 : dt), 0, 1); if (!f.open) return; const right = atan2(dx, -dz), wind = 0.5 + 0.22 * sin(play.time * 0.31 + i), goal = right + clamp(turned(wind - right), -0.8, 0.8); f.angle = f.open < 0.1 ? goal : f.angle + turned(goal - f.angle) * soft(2.6)
+      const X = [cos(f.angle), 0, sin(f.angle)], o = f.open * (2 - f.open), high = f.h * k; f.size = [f.w * k * o, high]; f.M = matrix(X, [0, 1, 0], [-X[2], 0, X[0]], [top[0] + X[0] * 0.05, top[1] - 0.24, top[2] + X[2] * 0.05]); f.reed = matrix([0.055, 0, 0], [0, max(0.01, high - 0.2), 0], [0, 0, 0.055], [top[0], top[1] + 0.02, top[2]]); f.wave = 0.075 * k / FLAG
     })
   }
 
   // ---- the picture
-  solids(part) { if (this.arm && this.now && this.open > 0 && this.words) part('arm', this.arm); for (const f of this.flags) if (f.open > 0 && f.mast) part('mast', f.mast) }
+  solids(part) { if (this.arm && this.now && this.open > 0 && this.words) part('arm', this.arm); for (const f of this.flags) if (f.open > 0 && f.reed) part('reed', f.reed) }
   stand(picture, s, turned_) {
     if (!this.words && !this.flags.length) return; const { g } = this, u = this.lamps(picture, s, turned_); if (!u) return
     if (this.now && this.open > 0 && this.words && !this.now.hand) this.one(u, this.words, this.M, this.size, 0, this.cut)
@@ -92,7 +92,7 @@ export class Signs {
   }
   /** What one can do with the thing in the hand: a small sign over it, that moves with it. */
   draw(picture, s) {
-    if (!this.now?.hand || !this.open || !this.words || !s.held) return; const { right, up, ahead, f } = picture.view, { at: [aside, below, front], size } = s.held, { w, h } = this.words, k = SIGN * 0.42, o = this.open * (2 - this.open), a = min(aside, front * picture.w / picture.h / f - 0.07 - w * k * 0.3)
+    if (!this.now?.hand || !this.open || !this.words || !s.held) return; const { right, up, ahead, f } = picture.view, { at: [aside, below, front], size } = s.held, { w, h } = this.words, k = SIGN * 0.42, o = this.open * (2 - this.open), a = min(aside, (front - 0.06) * picture.w / picture.h / f - 0.03 - w * k / 2) // (whole, on a narrow picture too)
     const O = [0, 1, 2].map((i) => s.eye[i] + right[i] * (a - w * k / 2) + up[i] * (below + size * 0.56 + h * k * (1 - o)) + ahead[i] * (front - 0.06)), u = this.lamps(picture, s, 0); this.one(u, this.words, matrix(right, up, ahead.map((v) => -v), O), [w * k, h * k * o], 0, o); this.g.disable(this.g.SAMPLE_ALPHA_TO_COVERAGE); this.g.activeTexture(this.g.TEXTURE0)
   }
   lamps(picture, s, turned_) {

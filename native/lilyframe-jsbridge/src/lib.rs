@@ -86,6 +86,7 @@ macro_rules! dom_source {
             include_str!("dom/js/086-frames.js"),
             include_str!("dom/js/0861-geometry.js"),
             include_str!("dom/js/0862-svg-geometry.js"),
+            include_str!("dom/js/0863-goes.js"),
             include_str!("dom/js/0864-canvas.js"),
             include_str!("dom/js/0865-workers.js"),
             include_str!("dom/js/0866-indexeddb.js"),

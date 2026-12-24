@@ -3,24 +3,24 @@
 Les pages sont en HTML, CSS et JavaScript. FrogLight les affiche.
 Rien à compiler, rien à installer.
 
-- `soup/index.html` est la page.
-- `soup.test.flet` contient ses tests.
+- `pizza/index.html` est la page.
+- `pizza.test.flet` contient ses tests.
 
 ## Après chaque changement
 
 1. Lance les tests jusqu'à lire `0 failed` à la dernière ligne.
 
-       froglight --site soup --size 720x420 --test soup.test.flet
+       froglight --site pizza --size 720x420 --test pizza.test.flet
 
    Un échec donne le fichier, la ligne, ce qui était attendu et ce
-   qui est venu. Il laisse `soup.test.flet.0.failure.bmp`, une image.
+   qui est venu. Il laisse `pizza.test.flet.0.failure.bmp`, une image.
    Rejoue un test en échec une fois avant de changer la page.
-   S’il passe alors, ne change rien et dis-le-moi.
+   S'il passe alors, ne change rien et dis-le-moi.
 
 2. Prends deux images et regarde-les : la fenêtre, puis un téléphone.
 
-       froglight --site soup --size 720x420 --capture wide.bmp
-       froglight --site soup --size 360x640 --capture narrow.bmp
+       froglight --site pizza --size 720x420 --capture wide.bmp
+       froglight --site pizza --size 360x640 --capture narrow.bmp
 
    Ce sont des fichiers BMP. Sur un Mac, ceci donne un PNG :
 

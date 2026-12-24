@@ -6,13 +6,15 @@ import * as elements from './elements.js';
 import * as observers from './observers.js';
 import { NodeFilter, Range, Selection, TreeWalker } from './ranges.js';
 import { Rect, viewport } from './boxes.js';
+import { Animation, ends } from './animations.js';
+import { show, waits } from './canvas.js';
 import { Document } from './document.js';
-import { Style, Names, declarations } from './style.js';
+import { Style, Names, computed } from './style.js';
 
 const { Target, Event, mistakes } = events;
 const own = { setTimeout: globalThis.setTimeout.bind(globalThis), setInterval: globalThis.setInterval.bind(globalThis), fetch: globalThis.fetch.bind(globalThis), navigator: globalThis.navigator, listen: globalThis.addEventListener?.bind(globalThis) };
 /** What speaks with the outside, by an address: a page writes it from its own place, not from this file's. */
-const REACH = Object.fromEntries(['Worker', 'EventSource', 'WebSocket'].map(name => [name, globalThis[name]]).filter(([, Class]) => Class)), Request = globalThis.XMLHttpRequest;
+const REACH = Object.fromEntries(['Worker', 'EventSource', 'WebSocket'].map(name => [name, globalThis[name]]).filter(([, Class]) => Class)), Request = globalThis.XMLHttpRequest, Sent = globalThis.FormData;
 const define = (onto, name, value) => Object.defineProperty(onto, name, { value, writable: true, configurable: true, enumerable: true });
 
 /** `given`: what the caller said of it: `storage` (what the site keeps), `clipboard`. */
@@ -33,10 +35,11 @@ export class Window extends Target {
     this.$as = onto;
     for (const [name, value] of Object.entries({ ...this.$parts, window: onto, self: onto, top: onto, parent: onto, frames: onto, opener: null, closed: false, name: '', length: 0, isSecureContext: true })) define(onto, name, value);
     for (const [name, Class] of [...Object.entries(events), ...Object.entries(nodes), ...Object.entries(elements), ...Object.entries(observers)]) if (/^[A-Z]/.test(name) && typeof Class === 'function') define(onto, name, Class);
-    Object.entries({ EventTarget: Target, Document, HTMLDocument: Document, Range, Selection, TreeWalker, NodeFilter, DOMRect: Rect, DOMRectReadOnly: Rect, CSSStyleDeclaration: Style, DOMTokenList: Names, HTMLCollection: nodes.NodeList, Window, Storage, Location, History }).forEach(([name, Class]) => define(onto, name, Class));
+    Object.entries({ EventTarget: Target, Document, HTMLDocument: Document, Range, Selection, TreeWalker, NodeFilter, Animation, DOMRect: Rect, DOMRectReadOnly: Rect, CSSStyleDeclaration: Style, DOMTokenList: Names, HTMLCollection: nodes.NodeList, Window, Storage, Location, History }).forEach(([name, Class]) => define(onto, name, Class));
     const doc = this.$doc, from = address => new URL(address, doc.baseURI);
     for (const [name, Class] of Object.entries(REACH)) define(onto, name, class extends Class { constructor(address, ...how) { super(from(address), ...how); } });
     if (Request) define(onto, 'XMLHttpRequest', class extends Request { open(method, address, ...how) { super.open(method, from(address), ...how); } });
+    define(onto, 'FormData', class extends Sent { constructor(form, button) { super(); form?.$entries(button).forEach(one => this.append(...one)); } });
     define(onto, 'Image', function (width, height) { return Object.assign(doc.createElement('img'), width ? { width } : {}, height ? { height } : {}); });
     define(onto, 'Option', function (text = '', value) { return Object.assign(doc.createElement('option'), { text }, value === undefined ? {} : { value }); });
     for (const of of [Target.prototype, Window.prototype]) {
@@ -72,8 +75,8 @@ export class Window extends Target {
   // ---- Styles ----
   matchMedia(text) { return new MediaQueryList(this, String(text)); }
   getComputedStyle(element, pseudo) {
-    const ask = name => this.$doc.$ask(`style ${element.$n} ${name}${pseudo ? ' ' + pseudo : ''}`) ?? '';
-    return new Proxy({ getPropertyValue: ask }, { get: (style, name) => (name in style || typeof name === 'symbol' ? style[name] : ask(name === 'cssFloat' ? 'float' : name.replace(/[A-Z]/g, c => '-' + c.toLowerCase()))) });
+    const ask = name => this.$doc.$ask(`style ${element.$n} ${name}${pseudo ? ' ' + pseudo : ''}`) ?? '', getPropertyValue = name => computed(name, ask);
+    return new Proxy({ getPropertyValue }, { get: (style, name) => (name in style || typeof name === 'symbol' ? style[name] : getPropertyValue(name)) });
   }
   getSelection() { return this.$doc.getSelection(); }
 
@@ -89,12 +92,15 @@ export class Window extends Target {
   requestIdleCallback(work) { return this.setTimeout(() => work({ didTimeout: false, timeRemaining: () => 10 }), 1); }
   cancelIdleCallback(number) { clearTimeout(number); }
   $run(work, given = []) { try { return typeof work === 'function' ? work(...given) : (0, eval)(String(work)); } catch (error) { this.$mistake(error); } }
-  /** Before a picture: those who asked for it, then what the observers have to say. True when another is wanted. */
+  /** Before a picture: the animations that ended, those who asked for it, what the observers have to say, then what was drawn. True when another
+   *  is wanted. */
   $frame(now) {
+    ends();
     const works = [...this.$frames.values()];
     this.$frames.clear();
     for (const work of works) this.$run(work, [now]);
     observers.look(this.$doc);
+    show(this.$doc);
     return this.$frames.size > 0;
   }
 
@@ -130,7 +136,16 @@ export class Window extends Target {
     const page = url => url.href.replace(/#.*$/, '');
     if (blank || !to.href.includes('#') || page(to) !== page(new URL(this.$doc.URL))) return this.$engine.navigate(to.href, { blank, replace });
     this.$moved(to.href, null, replace);
-    this.$engine.go(to.hash.slice(1));
+    this.$reach(to.hash.slice(1));
+  }
+  /** The element of a fragment comes in sight, without one the top of the page; the keys go to it, or to none when it does not take them. */
+  $reach(fragment) {
+    const doc = this.$doc, target = doc.getElementById(decodeURIComponent(fragment));
+    if (fragment && !target) return;
+    if (target) target.scrollIntoView(); else this.scrollTo(0, 0);
+    doc.$focus(target, { still: true });
+    if (doc.$focused !== target) doc.$focus(null);
+    doc.$from = target;
   }
   /** The address changed and the page stayed. */
   $moved(href, state, replace) {
@@ -142,20 +157,30 @@ export class Window extends Target {
   }
   $submit(form, button) { this.$engine.submit?.(form.$n, button?.$n ?? 0); }
 
-  /** A picture the page did not have when it came: its file is fetched, then the engine reads it. */
+  /** A picture the page did not have when it came: its file is fetched, then the engine reads it; one that is not in the page is for a canvas
+   *  (or an SVG, which the engine alone reads, once it is put in the page). */
   async $picture(image) {
     const address = image.src;
-    if (!address || address.startsWith('data:') || !this.$engine.bring) return;
+    if (!address) return;
     image.$loaded = false;
-    const came = await this.$engine.bring(address).catch(() => false);
+    const fetched = async () => address.startsWith('data:') || this.$engine.bring(address);
+    const came = await (image.isConnected ? fetched() : image.$read().catch(fetched)).then(() => true, () => false);
     if (image.src !== address) return;
     image.$loaded = true;
     if (came && image.isConnected) this.$doc.$tell({ o: 'img', i: image.$n });
-    image.dispatchEvent(new Event(came ? 'load' : 'error'));
+    if (image.$said !== address) image.dispatchEvent(new Event(came ? 'load' : 'error'));
+    image.$said = address;
   }
-  /** An element came into the document: a picture is fetched, a script runs. */
+  /** A style sheet the page did not have: once its file is there, the engine applies it. */
+  async $sheet(link) {
+    const came = await this.$engine.bring?.(link.href).catch(() => false);
+    link.dispatchEvent(new Event(came ? 'load' : 'error'));
+  }
+  /** An element came into the document: a picture or a sheet is fetched, a canvas shown, a script runs. */
   $arrived(element) {
     if (element.localName === 'img') this.$picture(element);
+    if (element.localName === 'link' && element.relList.contains('stylesheet')) this.$sheet(element);
+    if (element.$own) waits(element);
     if (element.localName === 'script' && !element.$ran) this.$script?.(element);
   }
 }
@@ -206,7 +231,7 @@ export class Storage {
 
 class MediaQueryList extends Target {
   constructor(view, media) { super(); Object.assign(this, { $view: view, media }); this.$last = this.matches; }
-  get matches() { return this.$view.$doc.$ask(`media ${this.media}`) ?? media(this.media, this.$view.$engine); }
+  get matches() { return !!this.$view.$doc.$ask(`media ${this.media}`); }
   addEventListener(...how) { super.addEventListener(...how); this.$view.$queries.add(this); }
   addListener(listener) { this.addEventListener('change', listener); }
   removeListener(listener) { this.removeEventListener('change', listener); }
@@ -218,13 +243,6 @@ class MediaQueryList extends Target {
     this.$last = matches;
     this.dispatchEvent(new events.MediaQueryListEvent('change', { matches, media }));
   }
-}
-/** The colours and the widths, for an engine that does not answer yet. */
-function media(text, { dark, width }) {
-  if (/prefers-color-scheme\s*:\s*dark/.test(text)) return !!dark;
-  if (/prefers-color-scheme\s*:\s*light/.test(text)) return !dark;
-  const [, side, px] = text.match(/(min|max)-width\s*:\s*([\d.]+)px/) || [];
-  return side ? (side === 'min' ? width >= +px : width <= +px) : false;
 }
 
 /** (The worker's own `navigator` refuses to be a prototype: what pages read of it is copied.) */
@@ -242,7 +260,8 @@ function cssOf(doc) {
     escape: name => String(name).replace(/[\0-\x1f\x7f]|^-?\d/g, c => (c === '\0' ? '\ufffd' : c.length > 1 ? `-\\${c.charCodeAt(1).toString(16)} ` : `\\${c.charCodeAt(0).toString(16)} `)).replace(/^-$/, '\\-').replace(/[^-\w\\\s\u0080-\uffff]/g, '\\$&'),
     supports(name, value) {
       const said = value === undefined ? name : `(${name}: ${value})`, known = (doc.$supported ||= new Map());
-      if (!known.has(said)) known.set(said, doc.$engine.question?.(`supports ${said}`) ?? declarations(`${name}:${value}`).size > 0);
+      if (known.size > 2000) known.clear();                    // (what moves is written with other numbers at each picture)
+      if (!known.has(said)) known.set(said, !!doc.$engine.question(`supports ${said}`));
       return known.get(said);
     },
   };

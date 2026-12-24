@@ -28,14 +28,14 @@ export class Engine {
   }
   /** Fetches and compiles the module, once; `open` does it too. */
   load() { return this.module ||= compiled(new URL('engine.wasm.gz', here)); }
-  /** Opens a page: `address`, `width`, `height` (CSS pixels), `scale` (device pixels in one), `dark`, `fragment`, `program` and `given`
-   *  (INTERFACE.md), `owners` (each frame says whose its items are: relief.js). The document is there at once; `await page.ready` for its
-   *  first picture. */
+  /** Opens a page: `address`, `width`, `height` (CSS pixels), `scale` (device pixels in one), `dark`, `clear` (nothing under a page
+   *  that paints no ground), `fragment`, `program` and `given` (INTERFACE.md), `owners` (each frame says whose its items are: relief.js).
+   *  The document is there at once; `await page.ready` for its first picture. */
   open(options) { return new Page(this, options); }
 }
 
 export class Page {
-  constructor(engine, { address, width, height, scale = 1, dark = false, fragment = '', program = null, given = null, owners = false }) {
+  constructor(engine, { address, width, height, scale = 1, dark = false, clear = false, fragment = '', program = null, given = null, owners = false }) {
     Object.assign(this, { address: new URL(address, document.baseURI).href, width, height, scale, program, title: '', cursor: 'default', link: null, y: 0, max: 0, zoom: 1, editing: false, caret: null, room: 0 });
     this.listeners = new Map();
     this.worker = new Worker(new URL('worker.js', here), { type: 'module', name: 'LilyFrame: ' + this.address });
@@ -43,7 +43,7 @@ export class Page {
     this.worker.onerror = e => this.hear({ kind: 'failed', reason: e.message || 'The engine did not start.' });
     this.ready = new Promise((yes, no) => { this.on('ready', () => yes(this)); this.on('failed', ({ reason }) => no(Error(reason))); });
     this.ready.catch(() => {});                                // (who does not wait for it listens to `failed`)
-    engine.load().then(module => this.say({ kind: 'open', module, address: this.address, size: { width, height, scale }, dark, fragment, program, given, owners }),
+    engine.load().then(module => this.say({ kind: 'open', module, address: this.address, size: { width, height, scale }, dark, clear, fragment, program, given, owners }),
       error => this.hear({ kind: 'failed', reason: error.message }));
   }
 
@@ -94,8 +94,8 @@ export class Page {
   /** `key`: the engine's number of it (input.js), 0 for one that only types; `action`: 0 let go, 1 pressed, 2 held; `name` and `code` are the DOM's. */
   key(key, action, mods = 0, name = '', code = '') { this.say({ kind: 'key', key, action, mods, name, code }); }
   text(text) { this.say({ kind: 'text', text }); }
-  /** A text an input method is composing, `count` characters of it selected from `from`; it is typed when nothing is selected any more. */
-  compose(text, from = 0, count = -1) { this.say({ kind: 'compose', text, from, count }); }
+  /** A text of an input method: still being composed, or `done`. */
+  compose(text, done = true) { this.say({ kind: 'compose', text, done }); }
   paste(text) { this.say({ kind: 'paste', text }); }
   magnify(zoom) { this.say({ kind: 'zoom', value: zoom }); }
   dark(value) { this.say({ kind: 'dark', value }); }

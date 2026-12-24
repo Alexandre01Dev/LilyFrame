@@ -1,10 +1,10 @@
-// The rules of Five Lamps. The tide rises for two and a half minutes; five friends are still on the water, and each looks for a lamp.
+// The rules of Five Lamps. The water rises for two and a half minutes; five friends drift on lily pads, and each looks for a lamp.
 // This file knows nothing of the interface: it gives values to a page and calls its functions, as any game would (`hud` below).
 const { sin, cos, atan2, hypot, min, max, exp, abs, sqrt, floor, round, ceil, tanh, PI } = Math
 const clamp = (v, a, b) => max(a, min(b, v)), turned = (a) => atan2(sin(a), cos(a)), ease = (t) => 1 - (1 - t) ** 3
-export const LONG_TIDE = 150, FULL = 0.94
+export const FLOOD = 150, FULL = 0.94
 const EYES = 1.5, BODY = 0.27, STEP = 0.68, WALK = 3.3, RUN = 5.4, REACH = 2.5
-export const KINDS = ['lantern', 'orange', 'plank', 'net', 'horn']
+export const KINDS = ['lantern', 'orange', 'plank', 'net', 'whistle']
 /** Something that hangs on the head: it stays behind, comes back, goes a little too far, and is at rest in less than half a second. */
 class Weight { at = 0; pace = 0; pull(to, dt) { const n = ceil(dt / 0.004), h = dt / n; for (let i = 0; i < n; i++) { this.pace += ((to - this.at) * 196 - this.pace * 15.4) * h; this.at += this.pace * h } } }
 
@@ -15,11 +15,11 @@ export class Play {
   begin() {
     const { world } = this, { x, z, heading } = world.start
     for (const i of this.laid || []) { world.top[i.cell] = i.was; world.kind[i.cell] = i.kind }
-    Object.assign(this, { soon: [], x: x + 0, z, y: 1, vy: 0, vx: 0, vz: 0, floor: true, heading, look: -0.03, turn: heading, nod: -0.03, low: 1, way: 0, sway: 0, health: 100, tide: 0, clock: 0, lamps: [0, 0, 0, 0, 0], lit: [], bag: { lantern: 1, orange: 0, plank: 0, net: 0, horn: 1 }, hand: 0, thrust: 0, busy: null, wet: 0, laid: [], decks: [], told: {}, over: null, route: null, pause: 5, gaze: null, moved: false })
+    Object.assign(this, { soon: [], x: x + 0, z, y: 1, vy: 0, vx: 0, vz: 0, floor: true, heading, look: -0.03, turn: heading, nod: -0.03, low: 1, way: 0, sway: 0, health: 100, tide: 0, clock: 0, lamps: [0, 0, 0, 0, 0], lit: [], bag: { lantern: 1, orange: 0, plank: 0, net: 0, whistle: 1 }, hand: 0, thrust: 0, busy: null, wet: 0, laid: [], decks: [], told: {}, over: null, route: null, pause: 5, gaze: null, moved: false })
     // By itself, the game first looks over the pond, from the moon to the first lamp.
     if (this.alone) { const l = world.lamps[0]; this.heading = this.turn = heading - 0.34; this.look = this.nod = 0.05; this.gaze = [l.x, l.z, 0.9, 0.34] }
     this.hang = { turn: new Weight(), tilt: new Weight(), fall: new Weight() }; this.was = [this.turn, this.nod]; this.head = [0, 0, 0, 0]; this.frost = 0
-    this.boats = world.lamps.map((l) => ({ who: l.who, x: l.from[0], y: -0.1, z: l.from[1], turn: atan2(l.moor[0] - l.from[0], l.moor[1] - l.from[1]) + PI, lean: 0, roll: 0, out: true, power: 1, way: -1 }))
+    this.boats = world.lamps.map((l) => ({ who: l.who, x: l.from[0], y: -0.1, z: l.from[1], turn: atan2(l.stop[0] - l.from[0], l.stop[1] - l.from[1]) + PI, lean: 0, roll: 0, out: true, power: 1, way: -1 }))
     this.finds = world.finds.map(([kind, x, z]) => ({ kind, x, z, y: 1, base: max(0.42, world.high(floor(x), floor(z))), taken: false }))
     this.wisps = [[20.4, 28.2], [11.5, 19.5], [30, 14.5]].map(([x, z], i) => ({ x, z, home: [x, z], y: 1.4, turn: i, power: 0, rest: 6 + i * 5, seed: i * 2.1 }))
     const { hud, t } = this; hud.call('clear'); hud.set('ground', world.map); hud.set('over', null); hud.set('ask', null); this.share(true)
@@ -27,7 +27,7 @@ export class Play {
 
   // ---- what the interface is told
   share(all) {
-    const { hud } = this, now = { head: this.head, cold: round(this.frost * 50) / 50, health: round(this.health), hand: this.hand, bag: KINDS.map((kind) => [kind, this.bag[kind], this.t.objects[kind]]), lamps: this.world.lamps.map((l, i) => [l.x + 0.5, l.z + 0.5, this.lit.includes(i)]), left: max(0, Math.ceil(LONG_TIDE - this.clock)), tide: round(this.tide / FULL * 200) / 200, place: [round(this.x * 50) / 50, round(this.z * 50) / 50, round(this.turn * 200) / 200], boats: this.boats.map((b) => [round(b.x * 10) / 10, round(b.z * 10) / 10]) }, aim = this.aim()
+    const { hud } = this, now = { head: this.head, cold: round(this.frost * 50) / 50, health: round(this.health), hand: this.hand, bag: KINDS.map((kind) => [kind, this.bag[kind], this.t.objects[kind]]), lamps: this.world.lamps.map((l, i) => [l.x + 0.5, l.z + 0.5, this.lit.includes(i)]), left: max(0, Math.ceil(FLOOD - this.clock)), tide: round(this.tide / FULL * 200) / 200, place: [round(this.x * 50) / 50, round(this.z * 50) / 50, round(this.turn * 200) / 200], boats: this.boats.map((b) => [round(b.x * 10) / 10, round(b.z * 10) / 10]) }, aim = this.aim()
     now.aim = aim && { text: aim.text, part: this.busy ? round(min(1, this.busy.t / this.busy.all) * 50) / 50 : 0 }
     const was = all ? {} : this.shared || {}; for (const k in now) { const s = JSON.stringify(now[k]); if (was[k] !== s) { hud.set(k, now[k]); was[k] = s } } this.shared = was
   }
@@ -60,9 +60,9 @@ export class Play {
     else if (a?.do === 'wisp') { a.w.power = 0; a.w.rest = 26; this.ring(a.w.x, a.w.z, 1); this.say({ kind: 'found', what: 'net', title: this.t.caught[0], text: this.t.caught[1] }) }
     else if (a?.do === 'eat') { this.bag.orange--; this.health = min(100, this.health + 30) }
     else if (a?.do === 'plank') { const [x, z] = a.cell, cell = z * this.world.wide + x; this.bag.plank--; this.laid.push({ cell, was: this.world.top[cell], kind: this.world.kind[cell] }); this.world.kind[cell] = 'd'; this.decks.push({ x: x + 0.5, z: z + 0.5, y: this.tide + 0.16, turn: 0, cell }); this.ring(x + 0.5, z + 0.5, 1.2) }
-    else if (kind === 'horn') this.call()
+    else if (kind === 'whistle') this.call()
   }
-  /** The horn: a friend still out there tells where a dark lamp is. */
+  /** The whistle: a friend still out there tells where a dark lamp is. */
   call() {
     this.ring(this.x, this.z, 1.6); const out = this.world.lamps.map((l, i) => ({ l, i, d: hypot(l.x - this.x, l.z - this.z) })).filter((o) => !this.lit.includes(o.i)).sort((a, b) => a.d - b.d); if (!out.length || this.time - (this.called ?? -9) < 4) return; this.called = this.time
     const { l, i } = out[0], a = atan2(l.x - this.x, -(l.z - this.z)), who = (out[1] || out[0]).l.who; this.later(0.9, () => { this.say({ kind: 'message', who, title: this.t.names[who], text: this.t.horn(this.t.winds[(round(a / (PI / 4)) + 8) % 8]) }); this.hud.call('seek', i) })
@@ -72,7 +72,7 @@ export class Play {
   later(s, f) { (this.soon ||= []).push({ at: this.time + s, f }) }
   jump() { if (this.floor && !this.over) { this.vy = 4.1; this.floor = false } }
   hurt(n, from) { const a = from === undefined ? null : turned(from - this.turn); if (a === null) this.hang.fall.pace += 5; else { this.hang.turn.pace += sin(a) * 22; this.hang.tilt.pace -= cos(a) * 12 } this.health = max(0, this.health - n); this.hud.call('hurt', from === undefined ? null : round(turned(from - this.turn) * 57.3)); if (this.health <= 0) this.saved() }
-  /** Nobody drowns here: Lily has a boat hook. */
+  /** Nobody drowns here: Lily has a long reed. */
   saved() { const last = this.lit.at(-1), l = last === undefined ? null : this.world.lamps[last]; Object.assign(this, { health: 55, x: l ? l.x + 1.6 : this.world.start.x, z: l ? l.z + 1.4 : this.world.start.z - 4, y: 1.2, vx: 0, vz: 0, wet: 0, route: null }); this.hud.call('blink'); this.say({ kind: 'message', who: 'lily', title: this.t.names.lily, text: this.t.pulled }) }
 
   /** The answer to a message: what the page calls when one presses F or G, or touches it. */
@@ -83,19 +83,19 @@ export class Play {
   step(dt) {
     this.time += dt; const { world, t, hud } = this
     for (const s of (this.soon || []).filter((s) => s.at <= this.time)) { this.soon.splice(this.soon.indexOf(s), 1); s.f() }
-    if (this.over) { this.over.t += dt; if (this.alone && this.over.t > 8) this.again = true } else { this.clock = min(LONG_TIDE, this.clock + dt); if (this.clock >= LONG_TIDE) this.finish(false) }
-    this.tide = FULL * this.clock / LONG_TIDE; for (const d of this.decks) { d.y = this.tide + 0.17 + 0.012 * sin(this.time * 1.4 + d.x); world.top[d.cell] = d.y }
+    if (this.over) { this.over.t += dt; if (this.alone && this.over.t > 8) this.again = true } else { this.clock = min(FLOOD, this.clock + dt); if (this.clock >= FLOOD) this.finish(false) }
+    this.tide = FULL * this.clock / FLOOD; for (const d of this.decks) { d.y = this.tide + 0.17 + 0.012 * sin(this.time * 1.4 + d.x); world.top[d.cell] = d.y }
     if (this.alone) this.steer(dt); this.walk(dt); this.others(dt); this.weigh(dt)
     if (this.busy) { this.busy.t += dt; const l = world.lamps[this.busy.i]; if (hypot(l.x + 0.5 - this.x, l.z + 0.5 - this.z) > REACH + 0.5) this.busy = null; else if (this.busy.t >= this.busy.all) { this.light(this.busy.i); this.busy = null } }
     this.lit.forEach((i) => { this.lamps[i] = min(1, this.lamps[i] + dt * 1.6) })
-    // the first words, and what the tide has to say
+    // the first words, and what the water has to say
     const once = (key, when, f) => { if (when && !this.told[key]) { this.told[key] = true; f() } }
     once('hello', this.clock > 2.2 && !this.over, () => this.talk('hello')); once('orange', this.lit.length === 2 && this.clock > 12 && !this.over, () => this.later(5, () => this.over || this.talk('orange')))
-    once('stones', this.clock > LONG_TIDE * 0.33, () => this.say({ kind: 'tide', title: t.stones[0], text: t.stones[1] })); once('high', this.clock > LONG_TIDE * 0.8 && !this.over, () => this.say({ kind: 'tide', title: t.soon[0], text: t.soon[1] }))
+    once('stones', this.clock > FLOOD * 0.33, () => this.say({ kind: 'water', title: t.stones[0], text: t.stones[1] })); once('high', this.clock > FLOOD * 0.8 && !this.over, () => this.say({ kind: 'water', title: t.soon[0], text: t.soon[1] }))
     this.eye = [this.x, this.low + EYES + 0.035 * this.sway * abs(sin(this.way * 2.1)), this.z]; this.eye[0] += cos(this.turn) * 0.022 * this.sway * cos(this.way * 2.1); this.eye[2] += sin(this.turn) * 0.022 * this.sway * cos(this.way * 2.1)
     // the hand: it sways with the steps, goes forward when it acts, goes down and up again when it changes (or when `stow` says, from 0 to 1, that the other hand holds something)
-    this.thrust = max(0, this.thrust - dt * 3.2); this.lift = max(0, (this.lift || 0) - dt * 4.5); const kind = KINDS[this.hand], push = sin(this.thrust * PI), sizes = { lantern: 0.36, orange: 0.32, plank: 0.3, net: 0.3, horn: 0.46 }, down = { lantern: -0.5, orange: -0.44, plank: -0.42, net: -0.6, horn: -0.36 }
-    const stow = this.stow || 0; this.held = this.bag[kind] && stow < 0.97 ? { kind, at: [0.6 + 0.012 * this.sway * cos(this.way * 2.1), down[kind] - (this.lift + stow * 1.8) * 0.5 + push * 0.07 - 0.012 * this.sway * abs(sin(this.way * 2.1)) - this.nod * 0.03, 0.96 + push * 0.16], turn: { horn: 0.35, plank: 0.7, net: 0.3 }[kind] ?? 0.45, lean: { net: -0.28 }[kind] ?? 0, size: sizes[kind] } : null
+    this.thrust = max(0, this.thrust - dt * 3.2); this.lift = max(0, (this.lift || 0) - dt * 4.5); const kind = KINDS[this.hand], push = sin(this.thrust * PI), sizes = { lantern: 0.36, orange: 0.32, plank: 0.3, net: 0.3, whistle: 0.34 }, down = { lantern: -0.5, orange: -0.44, plank: -0.42, net: -0.6, whistle: -0.36 }
+    const stow = this.stow || 0; this.held = this.bag[kind] && stow < 0.97 ? { kind, at: [0.6 + 0.012 * this.sway * cos(this.way * 2.1), down[kind] - (this.lift + stow * 1.8) * 0.5 + push * 0.07 - 0.012 * this.sway * abs(sin(this.way * 2.1)) - this.nod * 0.03, 0.96 + push * 0.16], turn: { whistle: 1.05, plank: 0.7, net: 0.3 }[kind] ?? 0.45, lean: { net: -0.28 }[kind] ?? 0, size: sizes[kind] } : null
     this.glow = (1.15 + (kind === 'lantern' ? 1.35 * (1 - stow) : 0)) * (1 + 0.04 * sin(this.time * 7) * sin(this.time * 3.1)); this.share()
   }
 
@@ -144,7 +144,7 @@ export class Play {
     this.boats.forEach((b, i) => {
       const l = world.lamps[i]; b.y = this.tide - 0.12 + 0.05 * sin(time * 1.1 + i); b.roll = 0.045 * sin(time * 0.9 + i * 2); b.lean = 0.025 * sin(time * 1.3 + i)
       // Out at sea it goes up and down, looking for a light; then it comes in, and turns along the bank.
-      if (b.way < 0) { const a = time * 0.05 + i * 1.7; b.x = l.from[0] + cos(a) * 3; b.z = l.from[1] + sin(a) * 3; b.turn = -a + PI } else { b.way = min(1, b.way + dt / 9); const k = ease(b.way), [mx, mz] = l.moor, dx = mx - l.from[0], dz = mz - l.from[1]; b.x = l.from[0] + dx * k; b.z = l.from[1] + dz * k; b.turn = atan2(-dx, -dz) + 0.9 * max(0, (b.way - 0.55) / 0.45) ** 2; if (b.way < 0.92 && (b.trail = (b.trail || 0) + dt) > 0.7) { b.trail = 0; this.ring(b.x, b.z, 0.9) } }
+      if (b.way < 0) { const a = time * 0.05 + i * 1.7; b.x = l.from[0] + cos(a) * 3; b.z = l.from[1] + sin(a) * 3; b.turn = -a + PI } else { b.way = min(1, b.way + dt / 9); const k = ease(b.way), [mx, mz] = l.stop, dx = mx - l.from[0], dz = mz - l.from[1]; b.x = l.from[0] + dx * k; b.z = l.from[1] + dz * k; b.turn = atan2(-dx, -dz) + 0.9 * max(0, (b.way - 0.55) / 0.45) ** 2; if (b.way < 0.92 && (b.trail = (b.trail || 0) + dt) > 0.7) { b.trail = 0; this.ring(b.x, b.z, 0.9) } }
     })
     for (const w of this.wisps) {
       if ((w.rest -= dt) > 0) { w.power = max(0, w.power - dt * 3); w.x = w.home[0]; w.z = w.home[1]; continue }
@@ -164,7 +164,7 @@ export class Play {
     const l = this.goal === -1 ? null : this.world.lamps[this.goal], d = l ? hypot(l.x + 0.5 - this.x, l.z + 0.5 - this.z) : 99, wisp = this.wisps.find((w) => w.power > 0.6 && hypot(w.x - this.x, w.z - this.z) < 3.4)
     if (wisp && this.bag.net) { this.take(3); this.face(wisp.x, wisp.z, wisp.y - 1.9, dt, 5); if (this.aim()?.do === 'wisp' && this.facing(wisp.x, wisp.z) < 0.25) { this.act(); this.pause = 0.7 } return }
     if (this.health < 72 && this.bag.orange && !this.busy) { this.take(1); if (!this.lift) { this.act(); this.pause = 0.6 } return }
-    if (d < 2.1) { this.face(l.x + 0.5, l.z + 0.5, 1.1, dt, 3.4); if (!this.busy && this.facing(l.x + 0.5, l.z + 0.5) < 0.12) { this.take(0); if (!this.lift) { this.act(); const i = this.goal; this.route = null; this.pause = 5.4; this.later(1.5, () => { this.gaze = [(l.moor[0] + l.from[0] * 0.3) / 1.3, (l.moor[1] + l.from[1] * 0.3) / 1.3, 0]; if (this.bag.net) this.later(2.6, () => this.alone && this.take(3)) }) } } return }
+    if (d < 2.1) { this.face(l.x + 0.5, l.z + 0.5, 1.1, dt, 3.4); if (!this.busy && this.facing(l.x + 0.5, l.z + 0.5) < 0.12) { this.take(0); if (!this.lift) { this.act(); const i = this.goal; this.route = null; this.pause = 5.4; this.later(1.5, () => { this.gaze = [(l.stop[0] + l.from[0] * 0.3) / 1.3, (l.stop[1] + l.from[1] * 0.3) / 1.3, 0]; if (this.bag.net) this.later(2.6, () => this.alone && this.take(3)) }) } } return }
     // (He looks at the farthest place of his way that he can walk to in a straight line.)
     for (let k = min(this.route.length - 1, this.at + 9); k > this.at; k--) if (hypot(this.route[k][0] - this.x, this.route[k][1] - this.z) < 0.9) { this.at = k; break }
     let far = this.at; for (let k = this.at + 1; k < min(this.route.length, this.at + 9); k++) if (this.clear(this.route[k])) far = k

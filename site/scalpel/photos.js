@@ -1,79 +1,73 @@
-// photos.js: the logbook's pictures of the day, painted here: the hull on its slip, and six things around it.
+// photos.js: the pictures of the chat's album, painted here: Saturday's pizza, and six things around it.
 const { PI, sin, cos } = Math;
 
 /** A vertical fade over `h` pixels, its colours evenly spaced. */
 const fade = (c, y, h, ...colours) => { const g = c.createLinearGradient(0, y, 0, y + h); colours.forEach((v, i) => g.addColorStop(i / (colours.length - 1), v)); return g; };
+const glow = (c, x, y, r, ...colours) => { const g = c.createRadialGradient(x, y, 0, x, y, r); colours.forEach((v, i) => g.addColorStop(i / (colours.length - 1), v)); return g; };
 const fill = (c, style, x, y, w, h) => { c.fillStyle = style; c.fillRect(x, y, w, h); };
+const round = (c, style, x, y, r, ry = r, turn = 0) => { c.fillStyle = style; c.beginPath(); c.ellipse(x, y, r, ry, turn, 0, 2 * PI); c.fill(); };
 /** The same "chance" each time: 0 to 1. */
 const chance = (n) => { const v = sin(n * 127.1 + 11.7) * 43758.5; return v - Math.floor(v); };
-
-/** Short bright strokes on water, longer and further apart near us. */
-function glints(c, w, top, h, colour, many, middle = 0.5, spread = 0.5) {
-    c.fillStyle = colour;
-    for (let i = 0; i < many; i++) {
-        const d = chance(i) ** 1.6, long = w * (0.03 + 0.12 * d) * (0.4 + chance(i + 50));
-        c.globalAlpha = 0.12 + 0.34 * chance(i + 90);
-        c.fillRect(w * (middle + (chance(i + 30) - 0.5) * 2 * spread) - long / 2, top + h * d, long, Math.max(1, h * 0.012 + d * 2));
-    }
-    c.globalAlpha = 1;
+const leaf = (c, x, y, r, turn, colour = "#2E8B4F") => { c.save(); c.translate(x, y); c.rotate(turn); c.fillStyle = colour; c.beginPath(); c.moveTo(0, -r); c.bezierCurveTo(r * 0.8, -r * 0.5, r * 0.6, r * 0.7, 0, r); c.bezierCurveTo(-r * 0.6, r * 0.7, -r * 0.8, -r * 0.5, 0, -r); c.fill(); c.strokeStyle = "#8CCB84"; c.lineWidth = Math.max(1, r * 0.08); c.beginPath(); c.moveTo(0, -r * 0.7); c.lineTo(0, r * 0.7); c.stroke(); c.restore(); };
+/** A pizza from above. `from`, `to`: the part that is left, in turns. */
+function pizza(c, x, y, r, from = 0, to = 1) {
+    c.save(); c.translate(x, y); c.beginPath(); if (to - from < 1) c.moveTo(0, 0); c.arc(0, 0, r, from * 2 * PI, to * 2 * PI); c.closePath(); c.save(); c.clip();
+    round(c, "#E2B577", 0, 0, r); round(c, "#EFCB95", 0, 0, r * 0.95); round(c, "#C93F26", 0, 0, r * 0.83); round(c, "#E25C3C", 0, 0, r * 0.8);
+    for (let i = 0; i < 11; i++) { const a = i * 2.4 + 0.3, d = r * (0.16 + 0.5 * chance(i + 3)); round(c, "#0000001F", cos(a) * d + r * 0.015, sin(a) * d + r * 0.02, r * (0.12 + 0.05 * chance(i))); round(c, "#FFF6E3", cos(a) * d, sin(a) * d, r * (0.12 + 0.05 * chance(i))); }
+    for (let i = 0; i < 6; i++) { const a = i * 1.05 + 0.2, d = r * (0.3 + 0.34 * chance(i + 40)); leaf(c, cos(a) * d, sin(a) * d, r * 0.13, a * 2.2); }
+    for (let i = 0; i < 8; i++) { const a = i * 0.83 + 0.7, d = r * (0.26 + 0.46 * chance(i + 60)); round(c, "#33263F", cos(a) * d, sin(a) * d, r * 0.062); round(c, "#E25C3C", cos(a) * d, sin(a) * d, r * 0.025); }
+    c.restore(); c.restore();
 }
 
 const scenes = [
-    // the hull on its slip, at the end of the day
+    // the pizza on its cloth, one slice already gone
     (c, w, h) => {
-        fill(c, fade(c, 0, h * 0.62, "#46507F", "#C9798A", "#F6BE84"), 0, 0, w, h * 0.62);
-        fill(c, "#3A3350", 0, h * 0.585, w, h * 0.035);
-        fill(c, fade(c, h * 0.62, h * 0.38, "#E3A183", "#7C5A7D", "#2E2E4C"), 0, h * 0.62, w, h * 0.38);
-        glints(c, w, h * 0.63, h * 0.36, "#FFE0B0", 60, 0.3, 0.3);
-        fill(c, "#8C5F3C", w * 0.3, 0, w * 0.011, h * 0.5);
-        const sheer = (t) => h * (0.3 - 0.13 * t * t + 0.1 * sin(t * PI)), keel = (t) => h * (0.8 - 0.34 * Math.max(0, t - 0.74) ** 1.25 * 4), at = (t) => w * (0.15 + 0.74 * t - 0.055 * (1 - t));
-        const strake = (k, l) => { c.beginPath(); for (let i = 0; i <= 40; i++) { const t = i / 40; c.lineTo(at(t), sheer(t) + (keel(t) - sheer(t)) * k); } for (let i = 40; i >= 0; i--) { const t = i / 40; c.lineTo(at(t) + (l === 1 ? w * 0.012 * (1 - t) : 0), sheer(t) + (keel(t) - sheer(t)) * l); } c.closePath(); };
-        for (let i = 0; i < 7; i++) { strake(i / 7, (i + 1) / 7); c.fillStyle = i === 0 ? "#C98746" : fade(c, h * (0.25 + i * 0.075), h * 0.09, "#2B7A67", "#134438"); c.fill(); c.strokeStyle = "#0B2A24"; c.lineWidth = 1.4; c.stroke(); }
-        c.strokeStyle = "#F0DDB6"; c.lineWidth = 3; c.beginPath(); for (let i = 0; i <= 40; i++) { const t = i / 40; c.lineTo(at(t), sheer(t) + (keel(t) - sheer(t)) * 0.72); } c.stroke();
-        c.fillStyle = "#5B3A26"; for (const t of [0.2, 0.46, 0.7]) { c.fillRect(at(t), h * 0.5, w * 0.014, h * 0.42); }
-        fill(c, "#2A2036", 0, h * 0.9, w, h * 0.1);
+        fill(c, "#2F63A8", 0, 0, w, h);
+        c.fillStyle = "#FFFFFF17"; for (let x = -1; x < 14; x += 2) c.fillRect((x * w) / 12, 0, w / 12, h); for (let y = 0; y < 9; y += 2) c.fillRect(0, (y * w) / 12, w, w / 12);
+        round(c, "#0B224633", w * 0.4 + 9, h * 0.62 + 12, h * 0.8); round(c, "#F4EBDD", w * 0.4, h * 0.6, h * 0.8); round(c, "#E5D8C3", w * 0.4, h * 0.6, h * 0.75);
+        pizza(c, w * 0.4, h * 0.6, h * 0.7, 0.02, 0.86);
+        for (const [x, y, r, drink] of [[0.8, 0.24, 0.17, "#B5312B"], [0.92, 0.7, 0.2, "#F2B829"]]) { round(c, "#0B224638", w * x + 7, h * y + 9, h * r); round(c, "#DCE9F2", w * x, h * y, h * r); round(c, drink, w * x, h * y, h * r * 0.84); round(c, "#FFFFFF66", w * x - h * r * 0.3, h * y - h * r * 0.34, h * r * 0.2, h * r * 0.1, -0.7); }
     },
-    // a coil of new rope
+    // the basil at the window
     (c, w, h) => {
-        fill(c, fade(c, 0, h, "#5C4632", "#3B2C20"), 0, 0, w, h);
-        for (let i = 1; i < 5; i++) fill(c, "#00000040", 0, (h * i) / 5, w, 2);
-        for (let i = 9; i > 1; i--) { const r = h * 0.05 * i; c.lineWidth = h * 0.047; c.strokeStyle = i % 2 ? "#E9D5A6" : "#D6BC84"; c.beginPath(); c.ellipse(w * 0.5, h * 0.52, r * 1.12, r, 0, 0, 2 * PI); c.stroke(); c.lineWidth = 1; c.strokeStyle = "#8D713F90"; for (let a = 0; a < 40; a++) { const q = (a / 40) * 2 * PI + i; c.beginPath(); c.moveTo(w * 0.5 + cos(q) * r * 1.2, h * 0.52 + sin(q) * r * 1.07); c.lineTo(w * 0.5 + cos(q + 0.12) * r * 1.04, h * 0.52 + sin(q + 0.12) * r * 0.93); c.stroke(); } }
+        fill(c, fade(c, 0, h, "#BFE3EE", "#F8EBCF"), 0, 0, w, h); fill(c, "#FFFFFFA0", w * 0.47, 0, w * 0.03, h * 0.82); fill(c, "#E9DDC8", 0, h * 0.8, w, h * 0.2); fill(c, "#CDBEA3", 0, h * 0.8, w, h * 0.02);
+        c.fillStyle = "#C2613C"; c.beginPath(); c.moveTo(w * 0.33, h * 0.56); c.lineTo(w * 0.67, h * 0.56); c.lineTo(w * 0.62, h * 0.9); c.lineTo(w * 0.38, h * 0.9); c.fill(); fill(c, "#D67A50", w * 0.31, h * 0.52, w * 0.38, h * 0.09);
+        for (let i = 0; i < 22; i++) { const a = -PI * chance(i + 7), d = h * (0.08 + 0.28 * chance(i + 21)); leaf(c, w * 0.5 + cos(a) * d * 1.25, h * 0.46 + sin(a) * d, h * (0.075 + 0.05 * chance(i)), a + PI / 2 + (chance(i + 9) - 0.5), i % 3 ? "#2E8B4F" : "#3FA763"); }
     },
-    // wet varnish, and the plank still dry
+    // the oven, and what is in it
     (c, w, h) => {
-        for (let i = 0; i < 5; i++) { const y = (h * i) / 5, wet = i < 3; fill(c, fade(c, y, h / 5, wet ? "#C4793A" : "#D9BE95", wet ? "#8E4A1E" : "#C6A677"), 0, y, w, h / 5); c.strokeStyle = wet ? "#6B341330" : "#A9845480"; c.lineWidth = 1; for (let l = 0; l < 4; l++) { c.beginPath(); c.moveTo(0, y + (h / 5) * (0.2 + l * 0.2)); c.quadraticCurveTo(w * chance(i * 7 + l), y + (h / 5) * (0.1 + l * 0.24), w, y + (h / 5) * (0.2 + l * 0.2)); c.stroke(); } fill(c, "#2A140A90", 0, y + h / 5 - 2, w, 2); if (wet) { c.globalAlpha = 0.5; fill(c, "#FFE3B8", 0, y + h * 0.035, w * (0.5 + 0.4 * chance(i)), 2.5); c.globalAlpha = 1; } }
-        c.save(); c.translate(w * 0.7, h * 0.56); c.rotate(-0.5); c.fillStyle = "#E9E2D2"; c.fillRect(-w * 0.055, -h * 0.02, w * 0.11, h * 0.16); c.fillStyle = "#B9B4AA"; c.fillRect(-w * 0.055, h * 0.14, w * 0.11, h * 0.06); c.fillStyle = "#1D5C7A"; c.beginPath(); c.roundRect(-w * 0.03, h * 0.2, w * 0.06, h * 0.4, w * 0.02); c.fill(); c.restore();
+        fill(c, fade(c, 0, h, "#2A2D36", "#15171C"), 0, 0, w, h); c.fillStyle = "#4A4E5A"; c.beginPath(); c.roundRect(w * 0.12, h * 0.1, w * 0.76, h * 0.055, h * 0.03); c.fill();
+        c.save(); c.beginPath(); c.roundRect(w * 0.12, h * 0.26, w * 0.76, h * 0.6, h * 0.07); c.clip(); fill(c, fade(c, h * 0.26, h * 0.6, "#8A2B0C", "#FF9A3A", "#A33A10"), 0, 0, w, h); fill(c, glow(c, w * 0.5, h * 0.5, w * 0.45, "#FFE09A", "#FFE09A00"), 0, 0, w, h);
+        round(c, "#B06A2A", w * 0.5, h * 0.64, w * 0.27, h * 0.105); round(c, "#E2B577", w * 0.5, h * 0.62, w * 0.27, h * 0.1); round(c, "#D8492C", w * 0.5, h * 0.612, w * 0.225, h * 0.075); for (let i = 0; i < 6; i++) round(c, "#FFF1D2", w * (0.36 + i * 0.055), h * (0.59 + 0.045 * chance(i)), w * 0.028, h * 0.02);
+        c.strokeStyle = "#3A1406"; c.lineWidth = Math.max(1.5, h * 0.012); for (let i = 0; i < 9; i++) { c.beginPath(); c.moveTo(w * (0.1 + i * 0.1), h * 0.76); c.lineTo(w * (0.08 + i * 0.105), h * 0.88); c.stroke(); } c.restore();
     },
-    // the pier in the morning
+    // the table, once it is dark
     (c, w, h) => {
-        fill(c, fade(c, 0, h * 0.5, "#BFD9DE", "#F3E3CB"), 0, 0, w, h * 0.5); fill(c, "#8BA5A8", 0, h * 0.46, w, h * 0.04);
-        fill(c, fade(c, h * 0.5, h * 0.5, "#D9DCCF", "#6F989F"), 0, h * 0.5, w, h * 0.5); glints(c, w, h * 0.52, h * 0.46, "#FFFFFF", 34);
-        for (let i = 0; i < 5; i++) { const x = w * (0.14 + i * 0.16), k = 0.5 + i * 0.16; c.fillStyle = "#3F4B4C"; c.fillRect(x, h * (0.54 - 0.24 * k), w * 0.022 * k * 1.6, h * 0.24 * k + h * 0.06 * i); c.globalAlpha = 0.3; c.fillRect(x, h * (0.54 + 0.06 * i), w * 0.022 * k * 1.6, h * 0.22 * k); c.globalAlpha = 1; }
+        fill(c, fade(c, 0, h, "#2A1B3D", "#57284A", "#2B1420"), 0, 0, w, h); fill(c, fade(c, h * 0.78, h * 0.22, "#7A3B34", "#3A1A1C"), 0, h * 0.78, w, h * 0.22);
+        for (const [x, top, k] of [[0.26, 0.42, 1], [0.52, 0.3, 1.15], [0.77, 0.5, 0.9]]) { fill(c, glow(c, w * x, h * (top - 0.07), h * 0.42 * k, "#FFC46A88", "#FF8A3A22", "#FF8A3A00"), 0, 0, w, h); c.fillStyle = "#F7EAD2"; c.beginPath(); c.roundRect(w * x - w * 0.028 * k, h * top, w * 0.056 * k, h * (0.84 - top), w * 0.012); c.fill(); round(c, "#FFE9A8", w * x, h * (top - 0.075), w * 0.02 * k, h * 0.07 * k); round(c, "#FF9A3A", w * x, h * (top - 0.045), w * 0.011 * k, h * 0.03 * k); }
     },
-    // the sail, tried on the grass
+    // the game, two dice on green
     (c, w, h) => {
-        fill(c, fade(c, 0, h * 0.8, "#3F7FB5", "#A9D2E6"), 0, 0, w, h * 0.8); fill(c, fade(c, h * 0.78, h * 0.22, "#7FA35B", "#4C7440"), 0, h * 0.78, w, h * 0.22);
-        c.fillStyle = "#F7F2E6"; c.beginPath(); c.moveTo(w * 0.52, h * 0.06); c.quadraticCurveTo(w * 0.86, h * 0.44, w * 0.88, h * 0.76); c.lineTo(w * 0.5, h * 0.76); c.closePath(); c.fill();
-        c.strokeStyle = "#C9BFA5"; c.lineWidth = 1.5; for (let i = 1; i < 5; i++) { c.beginPath(); c.moveTo(w * 0.515 - i, h * (0.06 + 0.14 * i)); c.quadraticCurveTo(w * (0.6 + 0.03 * i), h * (0.1 + 0.14 * i), w * (0.6 + 0.066 * i), h * (0.09 + 0.14 * i)); c.stroke(); }
-        c.fillStyle = "#E0CFAE"; c.beginPath(); c.moveTo(w * 0.47, h * 0.18); c.quadraticCurveTo(w * 0.28, h * 0.5, w * 0.2, h * 0.74); c.lineTo(w * 0.46, h * 0.72); c.closePath(); c.fill(); fill(c, "#7B5434", w * 0.483, h * 0.02, w * 0.014, h * 0.78);
+        fill(c, fade(c, 0, h, "#1E7A57", "#125240"), 0, 0, w, h);
+        for (const [x, y, s, turn, spots] of [[0.36, 0.44, 0.36, -0.28, [[-1, -1], [1, 1], [0, 0], [-1, 1], [1, -1]]], [0.7, 0.62, 0.32, 0.4, [[-1, -1], [1, 1], [-1, 0], [1, 0], [-1, 1], [1, -1]]]]) { const a = h * s; c.save(); c.translate(w * x, h * y); c.rotate(turn); c.fillStyle = "#00000038"; c.beginPath(); c.roundRect(-a / 2 + 5, -a / 2 + 8, a, a, a * 0.2); c.fill(); c.fillStyle = fade(c, -a / 2, a, "#FFFFFF", "#E7E3D9"); c.beginPath(); c.roundRect(-a / 2, -a / 2, a, a, a * 0.2); c.fill(); for (const [px, py] of spots) round(c, "#B5312B", px * a * 0.26, py * a * 0.26, a * 0.085); c.restore(); }
     },
-    // two tins of paint, seen from above
+    // two tomatoes on the board
     (c, w, h) => {
-        fill(c, fade(c, 0, h, "#D8D2C4", "#BDB5A3"), 0, 0, w, h);
-        for (const [x, y, r, dark, light] of [[0.36, 0.46, 0.33, "#17594B", "#2B8570"], [0.74, 0.66, 0.24, "#A33A2A", "#D05A41"]]) { c.fillStyle = "#00000030"; c.beginPath(); c.ellipse(w * x + 5, h * y + 6, h * r * 1.08, h * r * 1.08, 0, 0, 7); c.fill(); c.fillStyle = "#9FA5A6"; c.beginPath(); c.arc(w * x, h * y, h * r * 1.07, 0, 7); c.fill(); c.fillStyle = "#E7EAEA"; c.beginPath(); c.arc(w * x, h * y, h * r, 0, 7); c.fill(); c.fillStyle = fade(c, h * (y - r), h * r * 2, light, dark); c.beginPath(); c.arc(w * x, h * y, h * r * 0.9, 0, 7); c.fill(); c.strokeStyle = "#ffffff70"; c.lineWidth = 3; c.beginPath(); c.arc(w * x, h * y, h * r * 0.62, 3.5, 4.6); c.stroke(); }
+        fill(c, fade(c, 0, h, "#D9A86C", "#B98246"), 0, 0, w, h); c.strokeStyle = "#8E5B2A40"; c.lineWidth = 1.5; for (let i = 0; i < 9; i++) { c.beginPath(); c.moveTo(0, h * (i / 8)); c.quadraticCurveTo(w * chance(i), h * (i / 8 + 0.06 * (chance(i + 5) - 0.5)), w, h * (i / 8 + 0.03)); c.stroke(); }
+        for (const [x, y, r] of [[0.36, 0.46, 0.32], [0.74, 0.62, 0.25]]) { round(c, "#5A2A1050", w * x + 6, h * y + 9, h * r); c.fillStyle = glow(c, w * x - h * r * 0.3, h * y - h * r * 0.35, h * r * 1.5, "#FF7A5A", "#DB3A28", "#A8231A"); c.beginPath(); c.arc(w * x, h * y, h * r, 0, 7); c.fill(); for (let i = 0; i < 5; i++) leaf(c, w * x + cos(i * 1.256 + x) * h * r * 0.2, h * y + sin(i * 1.256 + x) * h * r * 0.2, h * r * 0.24, i * 1.256 + x + PI / 2, "#3C8A46"); round(c, "#FFFFFF80", w * x - h * r * 0.42, h * y - h * r * 0.46, h * r * 0.13, h * r * 0.07, -0.8); }
     },
-    // the lake in the evening
+    // the roofs, on the way home
     (c, w, h) => {
-        fill(c, fade(c, 0, h * 0.42, "#2B3A67", "#D98C7A"), 0, 0, w, h * 0.42); c.fillStyle = "#FFE7B5"; c.beginPath(); c.arc(w * 0.62, h * 0.37, h * 0.065, 0, 7); c.fill();
-        fill(c, "#232B49", 0, h * 0.385, w, h * 0.04); fill(c, fade(c, h * 0.42, h * 0.58, "#C27F7C", "#3C3F6B", "#171D38"), 0, h * 0.42, w, h * 0.58); glints(c, w, h * 0.43, h * 0.55, "#FFE2A8", 60, 0.62, 0.16);
+        fill(c, fade(c, 0, h, "#1B2450", "#5B4A83", "#E58A6E"), 0, 0, w, h); round(c, "#FFF1CF", w * 0.76, h * 0.24, h * 0.09); round(c, "#2A2F61", w * 0.735, h * 0.215, h * 0.08);
+        for (const [x, y, wide, colour] of [[-0.05, 0.52, 0.34, "#2B2450"], [0.24, 0.62, 0.3, "#1F1A3E"], [0.5, 0.48, 0.28, "#2B2450"], [0.74, 0.6, 0.34, "#1F1A3E"]]) { c.fillStyle = colour; c.beginPath(); c.moveTo(w * x, h); c.lineTo(w * x, h * (y + 0.12)); c.lineTo(w * (x + wide / 2), h * y); c.lineTo(w * (x + wide), h * (y + 0.12)); c.lineTo(w * (x + wide), h); c.fill(); for (let i = 0; i < 4; i++) if (chance(i + x * 70) > 0.35) fill(c, "#FFD27A", w * (x + wide * (0.2 + 0.36 * (i % 2))), h * (y + 0.18 + 0.16 * (i >> 1)), w * 0.045, h * 0.075); }
     },
 ];
 
 /** One picture in its place: painted, then its corners a little darker, as a lens leaves them. */
-function picture(c, n, x, y, w, h) {
+export function picture(c, n, x, y, w, h) {
     c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); c.translate(x, y);
     scenes[n](c, w, h);
-    const g = c.createRadialGradient(w / 2, h / 2, h * 0.4, w / 2, h / 2, w * 0.72); g.addColorStop(0, "#0000"); g.addColorStop(1, "#0000003d");
+    const g = c.createRadialGradient(w / 2, h / 2, h * 0.4, w / 2, h / 2, w * 0.72); g.addColorStop(0, "#0000"); g.addColorStop(1, "#00000030");
     fill(c, g, 0, 0, w, h);
     c.restore();
 }

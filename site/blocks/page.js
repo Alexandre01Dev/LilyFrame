@@ -12,7 +12,7 @@ const root = document.documentElement, canvas = $('#world'), veil = $('#veil'), 
 const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en', t = strings[lang];
 const WAY = 1.4, SIDE = 1.25, OVER = 1.36, BACK = -0.95; // seconds from one view to another; how far the model turns
 let page = home, name = '', W = 0, H = 0, dpr = 1, plan = null, stage = null, visitor = null, stale = true;
-let mode = 'flat', pose = null, speed = null, time = 0, last = 0, running = false, slow = 0, quick = 0, tries = 0, lean = null, leaving = null, walked = 0, inView = true;
+let mode = 'flat', heard = mode, pose = null, speed = null, time = 0, last = 0, running = false, slow = 0, quick = 0, tries = 0, lean = null, leaving = null, walked = 0, inView = true;
 
 const hand = { yaw: 0, tilt: 0, toYaw: 0, toTilt: 0 }, glide = new Glide();
 say(home, t, lang); root.classList.remove('wait');
@@ -80,7 +80,7 @@ function put(next, { yaw = 0, tilt = 0, x, y, heading = 0, look = 0, up = 0 } = 
   tell(); wake();
 }
 const still = () => { visitor.keys.clear(); visitor.stick = [0, 0]; fingers.clear(); hud.classList.remove('thumb'); };
-const tell = () => { root.dataset.mode = mode; $('.turn').textContent = t.hud[name ? 'back' : 'turn']; canvas.style.cursor = ''; hud.classList.toggle('told', mode === 'walk' && walked > 2.5); };
+const tell = () => { root.dataset.mode = mode; $('.turn').textContent = t.hud[name ? 'back' : 'turn']; canvas.style.cursor = ''; hud.classList.toggle('told', mode === 'walk' && walked > 2.5); if (heard !== mode) dispatchEvent(new CustomEvent('view', { detail: (heard = mode) })); }; // (`view`: for a page that includes this one)
 
 // ---- the loop: it sleeps when nothing moves
 const wake = () => { if (!running) { running = true; last = 0; requestAnimationFrame(frame); } };
@@ -181,7 +181,8 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => { show(e.code, false); visitor?.keys.delete(e.code); }); addEventListener('blur', () => visitor?.keys.clear());
 document.addEventListener('pointerlockchange', () => { const locked = document.pointerLockElement === canvas; root.classList.toggle('locked', locked); hint(locked ? 'lent' : 'look'); if (!locked && mode === 'walk' && document.hasFocus() && !leaving) go('flat'); });
 /** Lends the pointer to the world: the mouse looks around without a button, and Escape gives it back. A browser, or a frame, may refuse. */
-function lend(asked) { const no = () => asked && hint('drag'); if (!canvas.requestPointerLock) return no(); try { canvas.requestPointerLock()?.catch?.(no); } catch { no(); } }
+let asked = false; const refused = () => asked && hint('drag'); document.addEventListener('pointerlockerror', refused); // (some browsers refuse by this event, others by the promise)
+function lend(again) { asked = again; if (!canvas.requestPointerLock) return refused(); try { canvas.requestPointerLock()?.catch?.(refused); } catch { refused(); } }
 function walkIn() { go('walk'); if (mode === 'walk' && matchMedia('(pointer:fine)').matches) lend(false); }
 /** What each page needs: its button, and the flat view for someone who goes from link to link with the Tab key. */
 function bind(p) { p.addEventListener('focusin', () => { if (mode !== 'flat') go('flat'); }); p.querySelector('.walk')?.addEventListener('click', (e) => { e.currentTarget.blur(); walkIn(); }); }
@@ -206,9 +207,10 @@ new MutationObserver(() => {
   const said = (n) => { const v = parseFloat(root.style.getPropertyValue(`--relief-${n}`)); return Number.isFinite(v) ? v : null; }, near = said('near'), was = lean;
   lean = near > 0 && mode !== 'walk' ? { near: min(1, near), x: said('x'), y: said('y') ?? 0 } : null; if ((lean || was) && ready()) wake();
 }).observe(root, { attributes: true, attributeFilter: ['style'] });
-/** While nobody touches the page the world is built and its light worked out, a little at a time: the first movement does not wait. */
-function prepare() { if (ready()) { const some = () => { if (mode === 'flat' && !stale && !document.hidden && stage.brighten()) requestAnimationFrame(some); }; some(); } }
+/** While nobody touches the page the world is built and its light worked out, a little at a time: the first movement does not wait. (Not before the page has its letters: it would be built twice.) */
+let dressed = false;
+function prepare() { if (dressed && ready()) { const some = () => { if (mode === 'flat' && !stale && !document.hidden && stage.brighten()) requestAnimationFrame(some); }; some(); } }
 if (isRoom(location.hash.slice(1))) turn(location.hash.slice(1));
-Promise.all(['500 40px Fira', '400 16px Fira'].map((f) => document.fonts.load(f))).then(() => { stale = true; (window.requestIdleCallback || setTimeout)(prepare, { timeout: 500 }); });
+Promise.allSettled(['500 40px Fira', '400 16px Fira'].map((f) => document.fonts.load(f))).then(() => { dressed = stale = true; (window.requestIdleCallback || setTimeout)(prepare, { timeout: 500 }); });
 
 window.museum = { go, put, get mode() { return mode; }, get running() { return running; }, get stage() { return stage; }, get visitor() { return visitor; }, get pose() { return pose; } };

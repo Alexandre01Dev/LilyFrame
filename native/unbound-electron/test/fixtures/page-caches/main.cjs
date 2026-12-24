@@ -49,16 +49,21 @@ const server = http.createServer((req, res) => {
 let base = '';
 // (What every page of this build uses, whatever it is: the DOM's own code, the caches' key.)
 let common = new Set();
+// (A script's file is marked as used by its date of change, a font's by its date of access: woff.rs's `touch`.)
+const used = (of, file) => (of === 'fonts' ? file.atimeMs : file.mtimeMs);
+// (The system's own fonts at a weight and a size, made for every page alike: they are no site's, and tell of none. A
+// page's font has its site's key first, of 32 digits.)
+const systems = (of, name) => of === 'fonts' && /^[0-9a-f]{16}-/.test(name);
 const listing = () => {
   const all = {};
-  const walk = (folder) => {
+  const walk = (folder, of) => {
     for (const e of fs.existsSync(folder) ? fs.readdirSync(folder, { withFileTypes: true }) : []) {
       const at = path.join(folder, e.name);
-      if (e.isDirectory()) walk(at);
-      else if (!e.name.endsWith('.tmp') && !common.has(path.relative(caches, at))) all[path.relative(caches, at)] = fs.statSync(at).mtimeMs;
+      if (e.isDirectory()) walk(at, of);
+      else if (!e.name.endsWith('.tmp') && !common.has(path.relative(caches, at)) && !systems(of, e.name)) all[path.relative(caches, at)] = used(of, fs.statSync(at));
     }
   };
-  for (const of of ['js', 'fonts']) walk(path.join(caches, of));
+  for (const of of ['js', 'fonts']) walk(path.join(caches, of), of);
   return all;
 };
 const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

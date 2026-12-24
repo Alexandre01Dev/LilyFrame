@@ -22,24 +22,24 @@
 The pages are plain HTML, CSS and JavaScript. FrogLight shows them.
 Nothing is built, nothing is installed.
 
-- `soup/index.html` is the page.
-- `soup.test.flet` holds its tests.
+- `pizza/index.html` is the page.
+- `pizza.test.flet` holds its tests.
 
 ## After each change
 
 1. Run the tests until the last line says `0 failed`.
 
-       froglight --site soup --size 720x420 --test soup.test.flet
+       froglight --site pizza --size 720x420 --test pizza.test.flet
 
    A failure gives the file, the line, what was expected and what
-   came. It leaves a picture: `soup.test.flet.0.failure.bmp`.
+   came. It leaves a picture: `pizza.test.flet.0.failure.bmp`.
    Play a failed test a second time before you change the page.
    If it passes then, change nothing and tell me.
 
 2. Take two pictures and look at them: the window, then a phone.
 
-       froglight --site soup --size 720x420 --capture wide.bmp
-       froglight --site soup --size 360x640 --capture narrow.bmp
+       froglight --site pizza --size 720x420 --capture wide.bmp
+       froglight --site pizza --size 360x640 --capture narrow.bmp
 
    They are BMP files. On a Mac, this makes a PNG:
 
@@ -62,7 +62,7 @@ Nothing is built, nothing is installed.
 - before a page loads anything from another site
 
 Never write a password or a key in this folder.</pre>
-<p>We ran each command of this file as it is written, and tried each thing it says about tests. It asks to play a failed test again because a right page fails now and then, <a href="try.html#again">once in 54 runs</a> with us. Put your own page and your own tests in it, add what only your project knows, and keep it short. The assistant reads it every time.</p>
+<p>We ran each command of this file as it is written, and tried each thing it says about tests. It asks to play a failed test again, because now and then a test fails on a page that is right, <a href="try.html#again">once in 404 runs</a> with us. Put your own page and your own tests in it, add what only your project knows, and keep it short. The assistant reads it every time.</p>
 
 <h2 id="commands">The commands it may run</h2>
 <p>Most assistants ask you before each command, or take a list of those that may pass. These may pass.</p>
@@ -88,16 +88,16 @@ Never write a password or a key in this folder.</pre>
 
 <h2 id="follow">A page that follows its file</h2>
 <p>With <code>--watch</code> the page stays open and takes each change as soon as its file is saved. With <code>--watch-capture</code> it also takes a new picture, and says so in one line. The assistant has only to wait for that line.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --watch --watch-capture shot.bmp</kbd>
-HOTRELOAD {"event":"reloaded","kind":"restyle","ms":134.9,"files":["soup.css"],"fieldsKept":0,"logicStatePreserved":true,"capture":"shot.bmp","captured":true}
-HOTRELOAD {"event":"reloaded","kind":"reload","ms":446.0,"files":["index.html"],"fieldsKept":0,"logicStatePreserved":false,"capture":"shot.bmp","captured":true}</pre>
-<p>Here the styles are in a file of their own, <code>soup.css</code>. The assistant changed it, then it changed the page. A new style sheet is a <code>restyle</code>: what the script was holding is still there. A change in the page is a <code>reload</code>: the script starts again. Take <code>--hidden</code> away and you have the window in front of you while it works.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --hidden --watch --watch-capture shot.bmp</kbd>
+HOTRELOAD {"event":"reloaded","kind":"restyle","ms":63.2,"files":["pizza.css"],"fieldsKept":0,"logicStatePreserved":true,"capture":"shot.bmp","captured":true}
+HOTRELOAD {"event":"reloaded","kind":"reload","ms":187.1,"files":["index.html"],"fieldsKept":0,"logicStatePreserved":false,"capture":"shot.bmp","captured":true}</pre>
+<p>Here the styles are in a file of their own, <code>pizza.css</code>. The assistant changed it, then it changed the page. A new style sheet is a <code>restyle</code>: what the script was holding is still there. A change in the page is a <code>reload</code>: the script starts again. Take <code>--hidden</code> away and you have the window in front of you while it works.</p>
 
 <h2 id="inspector">The inspector, as tools</h2>
 <p>The inspector is the panel where you read the tree of a page and its styles. An assistant can ask it the same things through MCP, the protocol by which many assistants are given tools. It receives twenty-six of them, listed in <a href="see.html#tools">Let it look</a>.</p>
 <p>Open the page first, with a door for the inspector. FrogLight chooses a free one when you write 0.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --inspect-port 0</kbd>
-inspector: agents at ws://127.0.0.1:54934/inspector?token=…</pre>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --hidden --inspect-port 0</kbd>
+inspector: agents at ws://127.0.0.1:53626/inspector?token=…</pre>
 <p>Then say where the tools are. Assistants keep this in a file whose name and place vary. What it holds looks like this.</p>
 <pre data-file=".mcp.json" data-type="json">{
   "mcpServers": {
@@ -129,24 +129,24 @@ inspector: agents at ws://127.0.0.1:54934/inspector?token=…</pre>
 Les pages sont en HTML, CSS et JavaScript. FrogLight les affiche.
 Rien à compiler, rien à installer.
 
-- `soup/index.html` est la page.
-- `soup.test.flet` contient ses tests.
+- `pizza/index.html` est la page.
+- `pizza.test.flet` contient ses tests.
 
 ## Après chaque changement
 
 1. Lance les tests jusqu'à lire `0 failed` à la dernière ligne.
 
-       froglight --site soup --size 720x420 --test soup.test.flet
+       froglight --site pizza --size 720x420 --test pizza.test.flet
 
    Un échec donne le fichier, la ligne, ce qui était attendu et ce
-   qui est venu. Il laisse `soup.test.flet.0.failure.bmp`, une image.
+   qui est venu. Il laisse `pizza.test.flet.0.failure.bmp`, une image.
    Rejoue un test en échec une fois avant de changer la page.
-   S’il passe alors, ne change rien et dis-le-moi.
+   S'il passe alors, ne change rien et dis-le-moi.
 
 2. Prends deux images et regarde-les : la fenêtre, puis un téléphone.
 
-       froglight --site soup --size 720x420 --capture wide.bmp
-       froglight --site soup --size 360x640 --capture narrow.bmp
+       froglight --site pizza --size 720x420 --capture wide.bmp
+       froglight --site pizza --size 360x640 --capture narrow.bmp
 
    Ce sont des fichiers BMP. Sur un Mac, ceci donne un PNG :
 
@@ -169,7 +169,7 @@ Rien à compiler, rien à installer.
 - avant qu'une page charge quoi que ce soit d'un autre site
 
 N'écris jamais de mot de passe ni de clé dans ce dossier.</pre>
-<p>Nous avons lancé chaque commande de ce fichier telle qu’elle est écrite, et essayé chaque chose qu’il dit des tests. Il demande de rejouer un test en échec parce qu’une page juste échoue de temps en temps, <a href="try.html#again">une fois sur 54</a> chez nous. Mettez-y votre page et vos tests, ajoutez ce que seul votre projet sait, et gardez-le court. L’assistant le relit chaque fois.</p>
+<p>Nous avons lancé chaque commande de ce fichier telle qu’elle est écrite, et essayé chaque chose qu’il dit des tests. Il demande de rejouer un test en échec, parce qu’il arrive qu’un test échoue sur une page juste, <a href="try.html#again">une fois sur 404</a> chez nous. Mettez-y votre page et vos tests, ajoutez ce que seul votre projet sait, et gardez-le court. L’assistant le relit chaque fois.</p>
 
 <h2 id="commands">Les commandes qu’il peut lancer</h2>
 <p>La plupart des assistants demandent avant chaque commande, ou acceptent une liste de celles qui peuvent passer. Celles-ci peuvent passer.</p>
@@ -195,16 +195,16 @@ N'écris jamais de mot de passe ni de clé dans ce dossier.</pre>
 
 <h2 id="follow">Une page qui suit son fichier</h2>
 <p>Avec <code>--watch</code>, la page reste ouverte et prend chaque changement dès que son fichier est enregistré. Avec <code>--watch-capture</code>, elle refait aussi son image, et le dit en une ligne. L’assistant n’a qu’à attendre cette ligne.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --watch --watch-capture shot.bmp</kbd>
-HOTRELOAD {"event":"reloaded","kind":"restyle","ms":134.9,"files":["soup.css"],"fieldsKept":0,"logicStatePreserved":true,"capture":"shot.bmp","captured":true}
-HOTRELOAD {"event":"reloaded","kind":"reload","ms":446.0,"files":["index.html"],"fieldsKept":0,"logicStatePreserved":false,"capture":"shot.bmp","captured":true}</pre>
-<p>Ici, les styles sont dans un fichier à part, <code>soup.css</code>. L’assistant l’a changé, puis il a changé la page. Une nouvelle feuille de style est un <code>restyle</code> : ce que le script avait en mémoire est toujours là. Un changement dans la page est un <code>reload</code> : le script repart du début. Sans <code>--hidden</code>, vous avez la fenêtre devant vous pendant qu’il travaille.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --hidden --watch --watch-capture shot.bmp</kbd>
+HOTRELOAD {"event":"reloaded","kind":"restyle","ms":63.2,"files":["pizza.css"],"fieldsKept":0,"logicStatePreserved":true,"capture":"shot.bmp","captured":true}
+HOTRELOAD {"event":"reloaded","kind":"reload","ms":187.1,"files":["index.html"],"fieldsKept":0,"logicStatePreserved":false,"capture":"shot.bmp","captured":true}</pre>
+<p>Ici, les styles sont dans un fichier à part, <code>pizza.css</code>. L’assistant l’a changé, puis il a changé la page. Une nouvelle feuille de style est un <code>restyle</code> : ce que le script avait en mémoire est toujours là. Un changement dans la page est un <code>reload</code> : le script repart du début. Sans <code>--hidden</code>, vous avez la fenêtre devant vous pendant qu’il travaille.</p>
 
 <h2 id="inspector">L’inspecteur, comme outils</h2>
 <p>L’inspecteur est le panneau où l’on lit l’arbre d’une page et ses styles. Un assistant peut lui demander les mêmes choses par MCP, le protocole par lequel beaucoup d’assistants reçoivent des outils. Il en reçoit vingt-six, que donne la page <a href="see.html#tools">Le laisser regarder</a>.</p>
 <p>Ouvrez d’abord la page, avec une porte pour l’inspecteur. FrogLight en choisit une libre quand on écrit 0.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --hidden --inspect-port 0</kbd>
-inspector: agents at ws://127.0.0.1:54934/inspector?token=…</pre>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --hidden --inspect-port 0</kbd>
+inspector: agents at ws://127.0.0.1:53626/inspector?token=…</pre>
 <p>Dites ensuite où sont les outils. Les assistants gardent cela dans un fichier dont le nom et la place varient. Voici à quoi ressemble son contenu.</p>
 <pre data-file=".mcp.json" data-type="json">{
   "mcpServers": {

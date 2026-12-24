@@ -1,0 +1,31 @@
+export const WORDS = {
+  en: {
+    title: 'A page in your own program.',
+    lead: 'The lamp is a page. The rest of the window is your program, and one line puts one inside the other.',
+    sides: 'What your program is written in', own: 'In Froglet', both: 'Here the whole window is in Froglet, LilyFrame\u2019s own language.',
+    app: 'Lights', rooms: ['Living room', 'Kitchen', 'Hall', 'Bedroom', 'Study'], percent: '%', off: 'Off', less: n => `Dim by ${n}`, colours: ['Gold', 'Pink', 'Green', 'White'],
+    more: n => `${n} more lines`, fold: 'Show less', out: 'Remove', back: 'Put back',
+    others: 'Your program already exists', same: 'The rest of your program stays as it is.',
+    state: 'Runs on macOS. Windows and Linux are next.',
+    states: { Godot: 'Runs on macOS, in Godot 4.8. Windows and Linux are next.', Unity: 'Written, and not tried in Unity yet.', 'Unreal Engine': 'Written, and not tried in Unreal yet.' },
+    needs: { 'C# and Avalonia': 'Avalonia 11.2 and .NET 10', Swift: 'SwiftUI or AppKit, macOS 13 and later', Java: 'Java 22 and later, with Swing', Python: 'Python 3.9 and later, with tkinter', Rust: 'Rust 2024', Node: 'Node 26, or Deno 2.9', 'C++': 'C++17', C: 'C11', Godot: 'Godot 4, .NET edition', Unity: 'Unity 2021.3 LTS and later', 'Unreal Engine': 'Unreal Engine 5.3 and later' },
+    game: ['Making a game? Godot, Unity, Unreal Engine\u00a05 and FrogEngine are ', 'just above', '.'], docs: 'Documentation',
+    // said aloud only
+    names: 'The language or the engine of your program', file: 'The file', page: 'The page: the lamp', house: 'The application, written in Froglet', light: 'Light', by: 'by how much', room: 'The room', colour: 'The colour of the lamp',
+    run: { open: 'Open the file again', room: 'Another room', dim: 'Call dim', colour: 'Another colour' }, terminal: 'Terminal', and: 'C# and Avalonia',
+  },
+  fr: {
+    title: 'Une page dans votre programme.',
+    lead: 'La lampe est une page. Le reste de la fenêtre est votre programme, et une seule ligne met l’une dans l’autre.',
+    sides: 'Dans quoi votre programme est écrit', own: 'En Froglet', both: 'Ici, toute la fenêtre est en Froglet, le langage de LilyFrame.',
+    app: 'Lumières', rooms: ['Salon', 'Cuisine', 'Entrée', 'Chambre', 'Bureau'], percent: '\u00a0%', off: 'Éteinte', less: n => `Baisser de ${n}`, colours: ['Or', 'Rose', 'Vert', 'Blanc'],
+    more: n => `${n} lignes de plus`, fold: 'Replier', out: 'Retirer', back: 'Remettre',
+    others: 'Votre programme existe déjà', same: 'Le reste de votre programme ne change pas.',
+    state: 'Fonctionne sur macOS. Windows et Linux viennent ensuite.',
+    states: { Godot: 'Fonctionne sur macOS, dans Godot 4.8. Windows et Linux viennent ensuite.', Unity: 'Écrit, pas encore essayé dans Unity.', 'Unreal Engine': 'Écrit, pas encore essayé dans Unreal.' },
+    needs: { 'C# and Avalonia': 'Avalonia 11.2 et .NET 10', Swift: 'SwiftUI ou AppKit, macOS 13 et suivants', Java: 'Java 22 et suivants, avec Swing', Python: 'Python 3.9 et suivants, avec tkinter', Rust: 'Rust 2024', Node: 'Node 26, ou Deno 2.9', 'C++': 'C++17', C: 'C11', Godot: 'Godot 4, édition .NET', Unity: 'Unity 2021.3 LTS et suivants', 'Unreal Engine': 'Unreal Engine 5.3 et suivants' },
+    game: ['Vous faites un jeu\u00a0? Godot, Unity, Unreal Engine\u00a05 et FrogEngine sont ', 'juste au-dessus', '.'], docs: 'Documentation',
+    names: 'Le langage ou le moteur de votre programme', file: 'Le fichier', page: 'La page\u00a0: la lampe', house: 'L’application, écrite en Froglet', light: 'Lumière', by: 'de combien', room: 'La pièce', colour: 'La couleur de la lampe',
+    run: { open: 'Rouvrir le fichier', room: 'Une autre pièce', dim: 'Appeler dim', colour: 'Une autre couleur' }, terminal: 'Terminal', and: 'C# et Avalonia',
+  },
+}

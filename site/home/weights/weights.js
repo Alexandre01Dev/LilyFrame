@@ -1,7 +1,7 @@
 // The same page, weighed twice. Two windows float on the pond; under each one hangs what it weighs. The weights are solids:
 // one can lift them, throw them, put one on the other or on a window, and the water answers. The heavy one is slow to come.
 import { Scene, RATE } from './scene.js'
-import { harbour } from './app.js'
+import { chat } from './app.js'
 import { light } from './light.js'
 import { flower } from '../flora.js'
 const { min, max, sin, hypot, exp, round, PI } = Math
@@ -26,9 +26,9 @@ const NAMES = ['LilyFrame', 'Electron']
 /** `water`: 'calm' (a gradient and a few shafts) or 'lit' (the net of light, the stems and their leaves). */
 export function weights(root, { lang = document.documentElement.lang, water: look = 'calm' } = {}) {
   const t = strings[lang] ?? strings.en, number = v => v.toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' ' + t.unit, calm = matchMedia('(prefers-reduced-motion: reduce)').matches, whats = [...new Set(MEASURES.map(m => m.what))]
-  root.classList.add('weights'); root.innerHTML = `<div class="pool"><canvas class="light" aria-hidden="true"></canvas><canvas class="back" aria-hidden="true"></canvas><svg class="lotus" width="1" height="1" aria-hidden="true">${flower(66, 'wl')}</svg><div class="harbour"></div><div class="harbour"></div><canvas class="front" aria-hidden="true"></canvas>${NAMES.map(n => `<p class="tag" aria-hidden="true"><b></b><span>${n}</span></p>`).join('')}${NAMES.map((_, i) => `<button type="button" class="hold" data-i="${i}"></button>`).join('')}</div>
+  root.classList.add('weights'); root.innerHTML = `<div class="pool"><canvas class="light" aria-hidden="true"></canvas><canvas class="back" aria-hidden="true"></canvas><svg class="lotus" width="1" height="1" aria-hidden="true">${flower(66, 'wl')}</svg><div class="small-chat"></div><div class="small-chat"></div><canvas class="front" aria-hidden="true"></canvas>${NAMES.map(n => `<p class="tag" aria-hidden="true"><b></b><span>${n}</span></p>`).join('')}${NAMES.map((_, i) => `<button type="button" class="hold" data-i="${i}"></button>`).join('')}</div>
   <div class="words"><h2>${t.title}</h2><p class="lead">${t.lead}</p><div class="choices"></div><p class="note"></p><a class="more" href="#">${t.more}</a></div><p class="aloud" aria-live="polite"></p>`
-  const $ = s => root.querySelector(s), $$ = s => [...root.querySelectorAll(s)], pool = $('.pool'), back = $('.back').getContext('2d'), front = $('.front').getContext('2d'), tags = $$('.tag'), holds = $$('.hold'), views = $$('.harbour'), lotus = $('.lotus'), chosen = { what: whats[0] }
+  const $ = s => root.querySelector(s), $$ = s => [...root.querySelectorAll(s)], pool = $('.pool'), back = $('.back').getContext('2d'), front = $('.front').getContext('2d'), tags = $$('.tag'), holds = $$('.hold'), views = $$('.small-chat'), lotus = $('.lotus'), chosen = { what: whats[0] }
   const scene = new Scene({ calm }), { world, water, rafts, irons, ropes, lines } = scene; let W = 0, H = 0, small = false, y0 = 0, seen = false, over = -1, rays = null, scale = 1
 
   // ---- what is weighed
@@ -95,7 +95,7 @@ export function weights(root, { lang = document.documentElement.lang, water: loo
   views.forEach((v, i) => v.addEventListener('pointerdown', e => { const bar = e.target.closest('.bar'); if (bar) grip(bar, rafts[i], e) })); for (const v of views) { v.addEventListener('pointermove', follow); for (const n of ['pointerup', 'pointercancel']) v.addEventListener(n, free) }
 
   // ---- the loop: it runs in view only, and with less movement asked for, only after a gesture
-  let last = 0, rest = 0, frame = 0, still = 0, slow = 0; const club = harbour(views, lang, { calm })
+  let last = 0, rest = 0, frame = 0, still = 0, slow = 0; const talk = chat(views, lang, { calm })
   const turn = now => { frame = 0; const dt = min(.05, (now - last) / 1000 || 0); last = now; rest += dt; let n = 0; while (rest >= 1 / RATE && n++ < 14) { scene.step(1 / RATE); rest -= 1 / RATE } if (n >= 14) rest = 0; scene.hang(1 / 60); draw(); still += dt; if (rays && dt > .026 && scale > .5 && ++slow > 40) { slow = 0; scale -= .25; rays.size(W, H, scale) } if (seen && (!calm || still < 4 || world.hand)) frame = requestAnimationFrame(turn) }
   const wake = () => { still = 0; if (seen && !frame) { last = performance.now(); frame = requestAnimationFrame(turn) } }
   const settle = () => { scene.live(7); draw() }
@@ -104,8 +104,8 @@ export function weights(root, { lang = document.documentElement.lang, water: loo
   choices(); tell(); place(); wear(look); if (calm) { scene.came = true; settle() } else { scene.live(1); draw() }
   document.fonts?.ready.then(() => { for (const e of tags) e.wide = 0; place(); if (calm) settle(); else draw() })
   new ResizeObserver(() => { if (pool.clientWidth !== W || pool.clientHeight !== H) { place(); if (calm) settle(); else draw() } }).observe(pool)
-  new IntersectionObserver(([e]) => { seen = e.isIntersecting; if (e.intersectionRatio > .28 || e.intersectionRect.height > innerHeight * .55) scene.came = true; if (seen) { club.resume(); wake() } else club.pause() }, { threshold: [0, .1, .2, .3, .5] }).observe(pool)
-  document.addEventListener('visibilitychange', () => { if (document.hidden) club.pause(); else if (seen) { club.resume(); wake() } })
+  new IntersectionObserver(([e]) => { seen = e.isIntersecting; if (e.intersectionRatio > .28 || e.intersectionRect.height > innerHeight * .55) scene.came = true; if (seen) { talk.resume(); wake() } else talk.pause() }, { threshold: [0, .1, .2, .3, .5] }).observe(pool)
+  document.addEventListener('visibilitychange', () => { if (document.hidden) talk.pause(); else if (seen) { talk.resume(); wake() } })
   /** For the tests: `live(false)` stops the loop, `advance(2)` lives two seconds at once. */
   return { scene, choose, wear(v) { wear(v); draw(); wake() }, live(on) { seen = on; if (on) wake() }, advance(s) { scene.live(s); draw() } }
 }

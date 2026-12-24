@@ -888,6 +888,48 @@ impl Computed {
         c
     }
 
+    /// Its values with their lengths out of its zoom (CSS Viewport 1 §5), as `getComputedStyle` tells them.
+    pub fn unzoomed(&self) -> Computed {
+        use crate::values::scale_px;
+        let r = 1.0 / f64::from(self.zoom);
+        let mut c = Computed { zoom: 1.0, ..self.rezoomed(r) };
+        // (What no child inherits, and `rezoomed` leaves as it is.)
+        if c.style.row_gap.unit == crate::ui::UiLengthUnit::Points {
+            c.style.row_gap.value *= r;
+        }
+        c.style.vertical_align_value *= if c.style.vertical_align == crate::ui::UiVerticalAlign::Length { r } else { 1.0 };
+        let rare: &mut RareComputed = &mut c;
+        for corners in [&mut rare.radii, &mut rare.radii_y] {
+            for corner in [&mut corners.top_left, &mut corners.top_right, &mut corners.bottom_right, &mut corners.bottom_left] {
+                *corner *= r;
+            }
+        }
+        rare.outline_offset *= r;
+        for s in rare.box_shadows.iter_mut().flatten() {
+            (s.x, s.y, s.blur, s.spread) = (s.x * r, s.y * r, s.blur * r, s.spread * r);
+        }
+        for list in [&mut rare.background_sizes, &mut rare.background_positions] {
+            list.iter_mut().flatten().for_each(|v| *v = scale_px(v, r));
+        }
+        for v in [&mut rare.mask_size, &mut rare.mask_position].into_iter().flatten() {
+            *v = scale_px(v, r);
+        }
+        c.background_size = scale_px(&c.background_size, r).into();
+        c.background_position = scale_px(&c.background_position, r).into();
+        c.object_position = scale_px(&c.object_position, r).into();
+        if c.motion.is_some() {
+            c.with_motion(|m| {
+                for v in [&mut m.translate, &mut m.transform_origin].into_iter().flatten() {
+                    *v = scale_px(v, r);
+                }
+                if let Some(v) = &mut m.transform {
+                    *v = crate::compiler::transform::zoomed(&scale_px(v, r), r);
+                }
+            });
+        }
+        c
+    }
+
     /// The element's opacity with its ancestors'.
     pub fn group_opacity(&self) -> f64 {
         if self.cut_away() { 0.0 } else { self.opacity * self.inherited_opacity }

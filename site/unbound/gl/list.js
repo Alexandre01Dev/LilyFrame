@@ -1,32 +1,38 @@
 // The engine's list, out of the module's memory into one buffer that can be sent to another thread, and read there.
 // The buffer: a pair of words for each part (where it starts, in words, and how many it has), the parts, then the pixels.
 
-const PARTS = [['items', 16], ['clips', 4], ['rounds', 8], ['matrices', 6], ['shapes', 33], ['filters', 1], ['dropped', 1], ['offsets', 1], ['uploads', 7]];
-const HEAD = 2 * PARTS.length;
+const PARTS = [['items', 16], ['clips', 4], ['rounds', 8], ['matrices', 6], ['shapes', 33], ['filters', 1], ['dropped', 1], ['owners', 1], ['offsets', 1], ['uploads', 7]];
+const HEAD = 2 * PARTS.length, OFFSETS = 8, UPLOADS = 9, PICTURE = 2;
 
-/** Copies what `frame` left at `table` (src/lib.rs) in `memory`. */
-export function pack(memory, table) {
-  const head = new Uint32Array(memory, table, 16), counts = [];
-  for (let k = 0; k < 7; k++) counts.push([head[2 * k], head[2 * k + 1]]);
-  counts.push([table + 64, head[14]], [table + 64 + 4 * head[14], head[15]]);
-  const uploads = new Uint32Array(memory, counts[8][0], 7 * head[15]);
-  let words = HEAD, bytes = 0;
-  PARTS.forEach(([, size], k) => { words += counts[k][1] * size; });
-  for (let i = 6; i < uploads.length; i += 7) bytes += uploads[i] + 3 & ~3;
-  const out = new Uint32Array(words + bytes / 4), pixels = new Uint8Array(out.buffer);
-  let at = HEAD;
-  PARTS.forEach(([, size], k) => {
-    const [from, count] = counts[k];
-    out.set([at, count], 2 * k);
-    if (count) out.set(new Uint32Array(memory, from, count * size), at);
-    at += count * size;
+/** A buffer of the parts but the last, and of the textures: each its five numbers (its own, its kind, its first row, its size) and its pixels. */
+function lay(parts, textures) {
+  const uploads = new Uint32Array(7 * textures.length), all = [...parts, uploads], start = 4 * all.reduce((n, part) => n + part.length, HEAD);
+  let at = start;
+  textures.forEach(([five, pixels], i) => { uploads.set([...five, at, pixels.length], 7 * i); at += pixels.length + 3 & ~3; });
+  const out = new Uint32Array(at / 4), bytes = new Uint8Array(out.buffer);
+  at = HEAD;
+  all.forEach((part, k) => {
+    out.set([at, part.length / PARTS[k][1]], 2 * k);
+    out.set(part, at);
+    at += part.length;
   });
-  for (let i = out[2 * 8], n = 0; n < head[15]; n++, i += 7) {
-    pixels.set(new Uint8Array(memory, out[i + 5], out[i + 6]), 4 * at);
-    out[i + 5] = 4 * at;
-    at += out[i + 6] + 3 >> 2;
-  }
+  textures.forEach(([, pixels], i) => bytes.set(pixels, uploads[7 * i + 5]));
   return out.buffer;
+}
+const textures = (uploads, pixels) => Array.from({ length: uploads.length / 7 }, (_, i) => [uploads.slice(7 * i, 7 * i + 5), pixels(uploads[7 * i + 5], uploads[7 * i + 6])]);
+
+/** Copies what `frame` left at `table` (module/src/page.rs, `lay_table`) in `memory`. */
+export function pack(memory, table) {
+  const head = new Uint32Array(memory, table, HEAD - 2), part = (from, length) => length ? new Uint32Array(memory, from, length) : [];
+  const parts = PARTS.slice(0, OFFSETS).map(([, size], k) => part(head[2 * k], head[2 * k + 1] * size)), [filters, pictures] = head.subarray(2 * OFFSETS), rest = table + 4 * head.length;
+  return lay([...parts, part(rest, filters)], textures(part(rest + 4 * filters, 7 * pictures), (at, length) => new Uint8Array(memory, length && at, length)));
+}
+
+/** A list, with the textures of the one before it that was not sent: what it dropped, and what it drew that is neither dropped nor drawn again. */
+export function join(before, list) {
+  const a = unpack(before), b = unpack(list), fresh = textures(b.uploads, b.pixels), gone = new Set([...b.dropped, ...fresh.filter(([[, kind]]) => kind === PICTURE).map(([[id]]) => id)]);
+  const parts = PARTS.slice(0, UPLOADS).map(([name]) => name === 'dropped' ? [...a.dropped, ...b.dropped] : b[name]);
+  return lay(parts, [...textures(a.uploads, a.pixels).filter(([[id]]) => !gone.has(id)), ...fresh]);
 }
 
 /** The parts of a buffer of `pack`, each as whole numbers, and as decimal ones under `.floats`. */

@@ -583,6 +583,90 @@ The core alone (`cargo test --release --lib perf_tests -- --ignored`, one core, 
 links: first layout 49.3 to 23.2 ms, a whole relayout 44.8 to 19.5 ms, 97.0 to 47.2 G instructions. Plain text: 69.0 to
 44.7 ms, 0.86 to 1.00 ms, 12.9 to 10.7 G.
 
+### A long page of which one thing changes (2026-12-24)
+
+What a layout computes is kept for the next ones, and what a change replaces stayed in the same lists until one of them
+held three times the first layout's. Then everything was dropped, and the next layout went through the whole page again:
+every fifth or sixth change, on a page where one block alone had moved. Now what nothing can use any more is taken out of the
+lists between two layouts, and the rest moved down.
+
+The layout alone, without a browser (release build of `lilyframe-ui`, one process per run, one run, instructions read by
+`proc_pid_rusage`). Before is `e8d84f80`, after is `d1e9a22d` with the change: other changes came between the two. One
+thing is given another width at each turn. No time is quoted; the machine was busy (load above 30).
+
+| | One turn, median | The worst turn | All the turns | Boxes computed in a turn | The lists at most |
+|---|---|---|---|---|---|
+| 40,000 blocks of a text, 30 turns, before | 132 M | 1,181 M | 10,234 M | 5 to 80,003 | 40.0 MB |
+| after | 131 M | **224 M** | **4,668 M** | **5** | 40.0 MB |
+| A table of 1,500 rows, 60 turns, before | 36 M | 495 M | 6,730 M | 1,505 to 10,503 | 9.0 MB |
+| after | 36 M | **53 M** | **2,341 M** | **1,505** | 9.0 MB |
+| A table of 6,000 rows, 60 turns, before | 145 M | 1,978 M | 27,000 M | 6,005 to 42,003 | 36.1 MB |
+| after | 145 M | 2,060 M, once | **11,288 M** | 6,005, 42,003 once | 36.1 MB |
+
+The large table still had one whole layout of the sixty: it was made by pieces, a thousand rows at a time, and had grown
+threefold since the last one. A page that grows is laid out whole again now and then, as before. What a turn costs at its
+median did not move: it still goes through every row and every block, changed or not.
+
+A first try compacted later, when the lists together held their old ceiling: as fast, but 54.9 MB instead of 36.1 on the large
+table and 45.0 instead of 40.0 on the blocks. It was not kept. Quote: **with its method**, as a measure of the layout, not of a page
+in the browser.
+
+### A grid of tens of thousands of items (2026-12-24)
+
+Placing the items of a CSS grid, and giving its tracks their sizes, went through all the items or all the tracks again for each
+item in some shapes: twice the items took four times the work. Five causes: the item placed last in the same row, looked for
+among all of them; a free place, looked for from the first one at each item (`dense`); the tracks put in the order they share a
+space in, one at a time; a grid that could pass a million cells, held against its items from the first one; the lines of a card,
+looked for among those of every card. Now an item starts from the last one like it, the tracks are sorted, the cells are given
+up only once there are too many, and a card looks at its own lines.
+
+The layout alone, without a browser (release build of `lilyframe-ui` with its tests' counters, one run, instructions read by
+`proc_pid_rusage`, in millions). The grid is there and not shown, then shown: what is counted is that batch, its first
+layout. Before is `2008e333`, after is `41bda1e6` with the change: what other changes did between the two is in the figures. No
+time is quoted; the machine was busy.
+
+| Shape | | 5,000 items | 10,000 | 20,000 | 40,000 |
+|---|---|---|---|---|---|
+| 450 rows given, no column | before | 3,298 | 12,810 | 50,429 | 200,509 |
+| | after | 221 | 441 | 890 | **1,800** |
+| A row each, given by its line | before | 3,231 | 12,663 | 50,261 | 199,989 |
+| | after | 132 | 266 | 532 | **1,074** |
+| One row given to all | before | 2,697 | 10,411 | 40,895 | 162,101 |
+| | after | 199 | 400 | 801 | **1,609** |
+| One item across 20,000 columns, the others a column each | before | 3,515 | 13,704 | 54,046 | 51,298 |
+| | after | 184 | 370 | 742 | **1,489** |
+| 30 columns, items anywhere | before | 126 | 254 | 513 | 37,883 |
+| | after | 125 | 252 | 505 | **1,019** |
+| 100 columns, `dense`, spans | before | not finished in 3 minutes | | | |
+| | after | 155 | 315 | 638 | **1,301** |
+| 3 flexible columns | before | 161 | 326 | 651 | 1,305 |
+| | after | 160 | 322 | 645 | 1,298 |
+| The same on baselines | before | 188 | 378 | 756 | 1,524 |
+| | after | 187 | 376 | 753 | 1,515 |
+| 3 automatic columns, some items on two | before | 198 | 398 | 795 | 1,603 |
+| | after | 197 | 395 | 791 | 1,594 |
+| 3 automatic columns, some items on two rows | before | 198 | 397 | 797 | 1,607 |
+| | after | 197 | 395 | 793 | 1,592 |
+| One row filled by columns | before | 199 | 395 | 788 | 1,580 |
+| | after | 194 | 390 | 782 | 1,569 |
+| The same, flexible columns | before | 165 | 331 | 662 | 1,333 |
+| | after | 164 | 328 | 656 | 1,317 |
+| One cell given to all | before | 187 | 374 | 745 | 1,506 |
+| | after | 184 | 370 | 742 | 1,482 |
+
+| Subgrids | | 1,250 cards | 2,500 | 5,000 | 10,000 |
+|---|---|---|---|---|---|
+| Cards that share their rows | before the fifth, on `2008e333` | 566 | 1,433 | 4,049 | 12,806 |
+| | after | 419 | 838 | 1,677 | **3,365** |
+| Rows that share their columns | before the fifth, on `2008e333` | 385 | 772 | 1,544 | 3,099 |
+| | after | 386 | 776 | 1,547 | 3,102 |
+
+The seven ordinary shapes at the end of the first table gain nothing: they were in proportion already, and the two to three in a
+hundred between their lines is not claimed. Every shape is in proportion to its items now. The items are where they were: 300 grids
+made at random are held against the specification's own steps, in the three ways the places taken are kept.
+
+Quote: **with its method**, as a measure of the layout of made grids. No page of a site with such a grid was measured.
+
 ## Scrolling
 
 The page scrolls itself by 24 px a frame for 2.5 s, twice, and counts its own frames with `requestAnimationFrame`. The

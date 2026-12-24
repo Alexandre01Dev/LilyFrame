@@ -9,7 +9,7 @@
 
 <h2 id="run">Run the tests</h2>
 <p>The tests stand beside the page’s folder, and <code>--test</code> plays them. Each test has the page to itself, opened again from its file.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test soup.test.flet</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet</kbd>
 <<run story-en-3>></pre>
 <p>Give a folder instead of a file, and every test in it is played, with those of the folders inside. The files end in <code>.test.flet</code>, <code>.spec.flet</code>, <code>.test.ts</code> or <code>.spec.ts</code>.</p>
 <table>
@@ -31,10 +31,10 @@
 <tbody>
 <tr><td><code>getByRole("button", { name: "Count me in" })</code></td><td>An element by what it is, then by its text or its label.</td></tr>
 <tr><td><code>getByLabel("Your name")</code></td><td>A text field, by its <code>&lt;label for="…"></code>.</td></tr>
-<tr><td><code>getByText("33 bowls")</code></td><td>The smallest element that holds this text. Also a field, by what it contains.</td></tr>
+<tr><td><code>getByText("at the table")</code></td><td>The smallest element that holds this text. Also a field, by what it contains.</td></tr>
 <tr><td><code>getByPlaceholder("Your name")</code></td><td>A field, by the words it shows while it is empty.</td></tr>
-<tr><td><code>locator("#left")</code></td><td>An element by its <code>id</code>. Also by its tag, by <code>tag#id</code>, or by <code>[name=who]</code>, <code>[href=/tides]</code>, <code>[placeholder=…]</code>. A space goes down the tree.</td></tr>
-<tr><td><code>getByTestId("left")</code></td><td>The element with this <code>id</code>.</td></tr>
+<tr><td><code>locator("#count")</code></td><td>An element by its <code>id</code>. Also by its tag, by <code>tag#id</code>, or by <code>[name=who]</code>, <code>[href=/games]</code>, <code>[placeholder=…]</code>. A space goes down the tree.</td></tr>
+<tr><td><code>getByTestId("count")</code></td><td>The element with this <code>id</code>.</td></tr>
 <tr><td><code>.first()</code> <code>.last()</code> <code>.nth(1)</code></td><td>One among several.</td></tr>
 <tr><td><code>.filter({ hasText: "Nour" })</code></td><td>Those that hold this text.</td></tr>
 </tbody>
@@ -52,7 +52,7 @@
 <tr><td><code>type("Lily")</code> <code>pressSequentially("Lily")</code></td><td>Types letter after letter.</td></tr>
 <tr><td><code>press("Enter")</code></td><td>Clicks the element, then presses the key. <code>ArrowDown</code> and <code>Meta+A</code> are also read.</td></tr>
 <tr><td><code>waitFor()</code></td><td>Waits until the element is there.</td></tr>
-<tr><td><code>screenshot("soup.bmp")</code></td><td>Takes a picture of an element, or of the page.</td></tr>
+<tr><td><code>screenshot("pizza.bmp")</code></td><td>Takes a picture of an element, or of the page.</td></tr>
 <tr><td><code>page.keyboard</code></td><td><code>press</code>, <code>type</code>, <code>insertText</code></td></tr>
 <tr><td><code>page.mouse</code></td><td><code>click</code>, <code>dblclick</code>, <code>move</code></td></tr>
 <tr><td><code>page.setViewportSize({ width: 360, height: 640 })</code></td><td>Gives the page another size, until the end of the file.</td></tr>
@@ -65,25 +65,25 @@
 <table>
 <thead><tr><th>Write</th><th>What it asks</th></tr></thead>
 <tbody>
-<tr><td><code>toHaveText("30 bowls left")</code></td><td>Is this the whole text?</td></tr>
-<tr><td><code>toContainText("30")</code></td><td>Is this in the text?</td></tr>
-<tr><td><code>toHaveCount(4)</code></td><td>Are there this many?</td></tr>
+<tr><td><code>toHaveText("5 at the table")</code></td><td>Is this the whole text?</td></tr>
+<tr><td><code>toContainText("5")</code></td><td>Is this in the text?</td></tr>
+<tr><td><code>toHaveCount(5)</code></td><td>Are there this many?</td></tr>
 <tr><td><code>toHaveValue("Lily")</code></td><td>Does the field hold this?</td></tr>
 <tr><td><code>toBeVisible()</code> <code>toBeHidden()</code> <code>toBeAttached()</code></td><td>Can one see it? Is it in the page?</td></tr>
 <tr><td><code>toBeChecked()</code> <code>toBeEnabled()</code> <code>toBeDisabled()</code> <code>toBeFocused()</code></td><td>In what state is it?</td></tr>
-<tr><td><code>expect(page).toHaveScreenshot("soup.bmp")</code></td><td>Does the page look as it did? <a href="see.html#compare">Let it look</a> tells more.</td></tr>
-<tr><td><code>.not</code></td><td>Asks for the contrary: <code>expect(left).not.toContainText("30")</code>.</td></tr>
+<tr><td><code>expect(page).toHaveScreenshot("pizza.bmp")</code></td><td>Does the page look as it did? <a href="see.html#compare">Let it look</a> tells more.</td></tr>
+<tr><td><code>.not</code></td><td>Asks for the contrary: <code>expect(count).not.toContainText("5")</code>.</td></tr>
 </tbody>
 </table>
 
 <h2 id="fail">When a test fails</h2>
 <p>Here is a file with three mistakes, and what comes back.</p>
 <pre data-file="wrong.test.flet" data-type="flet" data-from="1"><<file en/wrong.test.flet>></pre>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test wrong.test.flet</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test wrong.test.flet</kbd>
 <<run wrong-en>></pre>
-<p>Two fields match <code>input</code>, so the test must say which one, or add <code>.first()</code>. A class is not read here, so <code>.pot</code> finds nothing. The third check exists in Playwright and not here.</p>
+<p>Two fields match <code>input</code>, so the test must say which one, or add <code>.first()</code>. A class is not read here, so <code>.pizza</code> finds nothing. The third check exists in Playwright and not here.</p>
 <p>With <code>--test-reporter jsonl</code>, the same thing also comes on one line.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test soup.test.flet --test-reporter jsonl</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet --test-reporter jsonl</kbd>
 <<part jsonl-en "event":"fail" 1>></pre>
 
 <h2 id="missing">What is not there</h2>
@@ -98,7 +98,7 @@
 <li>After the <code>Tab</code> key, what is typed still goes to the field before. Click each field.</li>
 </ul>
 <h3 id="again">A failure that goes away</h3>
-<p>We played the tests of the finished page <<again>> times on 24 December 2026. One run failed although the page was right, and the next one passed. Play a failed test again before you change the page.</p>
+<p>We played the two tests of the pizza page <<again>> times on 24 December 2026. Once, one of them failed although the page was right, and it passed the next time. Play a failed test again before you change the page.</p>
 
 <p class="run-note">Every name on this page was tried on 24 December 2026 with FrogLight <code>ab7d54bc</code>, on a Mac (macOS 26.1, Apple M2). FrogLight’s own log is left out.</p>
 </article>
@@ -113,7 +113,7 @@
 
 <h2 id="run">Lancer les tests</h2>
 <p>Les tests sont à côté du dossier de la page, et <code>--test</code> les joue. Chaque test a la page pour lui seul, rouverte depuis son fichier.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test soup.test.flet</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet</kbd>
 <<run story-fr-3>></pre>
 <p>Donnez un dossier au lieu d’un fichier, et tous ses tests sont joués, avec ceux des dossiers qu’il contient. Les fichiers finissent par <code>.test.flet</code>, <code>.spec.flet</code>, <code>.test.ts</code> ou <code>.spec.ts</code>.</p>
 <table>
@@ -135,10 +135,10 @@
 <tbody>
 <tr><td><code>getByRole("button", { name: "Je viens" })</code></td><td>Un élément par ce qu’il est, puis par son texte ou son étiquette.</td></tr>
 <tr><td><code>getByLabel("Votre nom")</code></td><td>Un champ de texte, par son <code>&lt;label for="…"></code>.</td></tr>
-<tr><td><code>getByText("33 bols")</code></td><td>Le plus petit élément qui contient ce texte. Aussi un champ, par ce qu’il contient.</td></tr>
+<tr><td><code>getByText("à table")</code></td><td>Le plus petit élément qui contient ce texte. Aussi un champ, par ce qu’il contient.</td></tr>
 <tr><td><code>getByPlaceholder("Votre nom")</code></td><td>Un champ, par les mots qu’il montre tant qu’il est vide.</td></tr>
-<tr><td><code>locator("#left")</code></td><td>Un élément par son <code>id</code>. Aussi par sa balise, par <code>balise#id</code>, ou par <code>[name=who]</code>, <code>[href=/tides]</code>, <code>[placeholder=…]</code>. Une espace descend dans l’arbre.</td></tr>
-<tr><td><code>getByTestId("left")</code></td><td>L’élément qui a cet <code>id</code>.</td></tr>
+<tr><td><code>locator("#count")</code></td><td>Un élément par son <code>id</code>. Aussi par sa balise, par <code>balise#id</code>, ou par <code>[name=who]</code>, <code>[href=/games]</code>, <code>[placeholder=…]</code>. Une espace descend dans l’arbre.</td></tr>
+<tr><td><code>getByTestId("count")</code></td><td>L’élément qui a cet <code>id</code>.</td></tr>
 <tr><td><code>.first()</code> <code>.last()</code> <code>.nth(1)</code></td><td>Un parmi plusieurs.</td></tr>
 <tr><td><code>.filter({ hasText: "Nour" })</code></td><td>Ceux qui contiennent ce texte.</td></tr>
 </tbody>
@@ -156,7 +156,7 @@
 <tr><td><code>type("Lily")</code> <code>pressSequentially("Lily")</code></td><td>Tape lettre après lettre.</td></tr>
 <tr><td><code>press("Enter")</code></td><td>Clique sur l’élément, puis appuie sur la touche. <code>ArrowDown</code> et <code>Meta+A</code> sont lus aussi.</td></tr>
 <tr><td><code>waitFor()</code></td><td>Attend que l’élément soit là.</td></tr>
-<tr><td><code>screenshot("soup.bmp")</code></td><td>Prend l’image d’un élément, ou de la page.</td></tr>
+<tr><td><code>screenshot("pizza.bmp")</code></td><td>Prend l’image d’un élément, ou de la page.</td></tr>
 <tr><td><code>page.keyboard</code></td><td><code>press</code>, <code>type</code>, <code>insertText</code></td></tr>
 <tr><td><code>page.mouse</code></td><td><code>click</code>, <code>dblclick</code>, <code>move</code></td></tr>
 <tr><td><code>page.setViewportSize({ width: 360, height: 640 })</code></td><td>Donne une autre taille à la page, jusqu’à la fin du fichier.</td></tr>
@@ -169,25 +169,25 @@
 <table>
 <thead><tr><th>Écrire</th><th>Ce que cela demande</th></tr></thead>
 <tbody>
-<tr><td><code>toHaveText("Il reste 30 bols")</code></td><td>Est-ce le texte entier ?</td></tr>
-<tr><td><code>toContainText("30")</code></td><td>Est-ce dans le texte ?</td></tr>
-<tr><td><code>toHaveCount(4)</code></td><td>Y en a-t-il autant ?</td></tr>
+<tr><td><code>toHaveText("5 à table")</code></td><td>Est-ce le texte entier ?</td></tr>
+<tr><td><code>toContainText("5")</code></td><td>Est-ce dans le texte ?</td></tr>
+<tr><td><code>toHaveCount(5)</code></td><td>Y en a-t-il autant ?</td></tr>
 <tr><td><code>toHaveValue("Lily")</code></td><td>Le champ contient-il cela ?</td></tr>
 <tr><td><code>toBeVisible()</code> <code>toBeHidden()</code> <code>toBeAttached()</code></td><td>Le voit-on ? Est-il dans la page ?</td></tr>
 <tr><td><code>toBeChecked()</code> <code>toBeEnabled()</code> <code>toBeDisabled()</code> <code>toBeFocused()</code></td><td>Dans quel état est-il ?</td></tr>
-<tr><td><code>expect(page).toHaveScreenshot("soup.bmp")</code></td><td>La page est-elle restée la même à l’œil ? <a href="see.html#compare">Le laisser regarder</a> en dit plus.</td></tr>
-<tr><td><code>.not</code></td><td>Demande le contraire : <code>expect(left).not.toContainText("30")</code>.</td></tr>
+<tr><td><code>expect(page).toHaveScreenshot("pizza.bmp")</code></td><td>La page est-elle restée la même à l’œil ? <a href="see.html#compare">Le laisser regarder</a> en dit plus.</td></tr>
+<tr><td><code>.not</code></td><td>Demande le contraire : <code>expect(count).not.toContainText("5")</code>.</td></tr>
 </tbody>
 </table>
 
 <h2 id="fail">Quand un test échoue</h2>
 <p>Voici un fichier avec trois erreurs, et ce qui revient.</p>
 <pre data-file="wrong.test.flet" data-type="flet" data-from="1"><<file fr/wrong.test.flet>></pre>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test wrong.test.flet</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test wrong.test.flet</kbd>
 <<run wrong-fr>></pre>
-<p>Deux champs répondent à <code>input</code> : le test doit dire lequel, ou ajouter <code>.first()</code>. Les classes ne sont pas lues ici, donc <code>.pot</code> ne trouve rien. La troisième vérification existe dans Playwright, et pas ici.</p>
+<p>Deux champs répondent à <code>input</code> : le test doit dire lequel, ou ajouter <code>.first()</code>. Les classes ne sont pas lues ici, donc <code>.pizza</code> ne trouve rien. La troisième vérification existe dans Playwright, et pas ici.</p>
 <p>Avec <code>--test-reporter jsonl</code>, la même chose arrive aussi en une ligne.</p>
-<pre class="run"><kbd>froglight --site soup --size 720x420 --test soup.test.flet --test-reporter jsonl</kbd>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test pizza.test.flet --test-reporter jsonl</kbd>
 <<part jsonl-fr "event":"fail" 1>></pre>
 
 <h2 id="missing">Ce qui n’y est pas</h2>
@@ -202,7 +202,7 @@
 <li>Après la touche <code>Tab</code>, ce qu’on tape va encore dans le champ d’avant. Cliquez dans chaque champ.</li>
 </ul>
 <h3 id="again">Un échec qui s’en va</h3>
-<p>Nous avons joué <<again>> fois les tests de la page finie, le 24 décembre 2026. Une fois, ils ont échoué alors que la page était juste ; la fois suivante, ils ont passé. Rejouez un test en échec avant de changer la page.</p>
+<p>Nous avons joué <<again>> fois les deux tests de la page de la pizza, le 24 décembre 2026. Une fois, l’un des deux a échoué alors que la page était juste ; la fois suivante, il a passé. Rejouez un test en échec avant de changer la page.</p>
 
 <p class="run-note">Chaque nom de cette page a été essayé le 24 décembre 2026 avec FrogLight <code>ab7d54bc</code>, sur un Mac (macOS 26.1, Apple M2). Le journal de FrogLight n’est pas reproduit.</p>
 </article>

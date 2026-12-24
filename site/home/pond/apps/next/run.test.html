@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The run, flat</title>
+<link rel="stylesheet" href="../../../../commun.css"><link rel="stylesheet" href="../../six.css"><link rel="stylesheet" href="run.css">
+<style>body{background:#0A232B;color:#EFF7F2;font:400 16px/1.5 Fira,sans-serif}main{display:flex;flex-wrap:wrap;gap:16px;padding:16px}main>div{position:relative;flex:none}main .app{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0;outline:0}main .device{border-radius:52px}</style>
+<script>if (location.search.includes('calm')) { const m = matchMedia; window.matchMedia = q => q.includes('reduced-motion') ? { matches: true, addEventListener() {} } : m(q) }</script>
+<main></main>
+<script type="module">
+// The application flat, without the water. ?lang=fr, ?k=.86 for its size on a screen of 1440, ?n=8 watches, ?bare (no poster), ?calm without movement; window.apps for the tests.
+import app from './run.js'
+const q = new URLSearchParams(location.search), lang = q.get('lang') === 'fr' ? 'fr' : 'en', k = +(q.get('k') ?? 1), t = app.words[lang]; window.apps = []; window.changes = 0; await document.fonts.ready
+const show = (mode, w, h, k) => {
+  const box = document.createElement('div'), e = document.createElement('section'), wear = v => { e.classList.toggle('small', v === 'small'); e.classList.toggle('device', v !== 'small'); e.style.width = (v === 'small' ? app.small[0] : w) + 'px'; e.style.height = (v === 'small' ? app.small[1] : h) + 'px' }
+  box.style.cssText = `width:${w * k}px;height:${h * k}px`; e.className = `app six ${app.id}`; e.tabIndex = -1; e.style.transform = `scale(${k})`; wear('small'); e.innerHTML = app.html(t, app.name[lang]); box.append(e); document.querySelector('main').append(box)
+  const a = app.mount(e, () => { window.changes++ }, t, lang); a.shape('small'); a.resume(); if (mode === 'device') { wear('device'); a.shape('device'); a.grow(1, w, h) } apps.push({ e, a }); return e
+}
+if (!q.has('bare')) show('small', ...app.small, 1); for (let i = 0; i < +(q.get('n') ?? 1); i++) show('device', 200, 244, k)
+</script>
+</html>

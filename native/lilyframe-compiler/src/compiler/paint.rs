@@ -216,7 +216,7 @@ impl Compilation {
             }
             "outline" | "outline-style" | "outline-width" => {
                 if property == "outline" {
-                    (c.outline_color, c.outline_width) = (None, 3.0);
+                    (c.outline_color, c.outline_width) = (None, 3.0 * f64::from(c.zoom));
                 }
                 let list = if wide { vec!["none".to_string()] } else { tokens(value) };
                 for token in &list {
@@ -228,8 +228,8 @@ impl Compilation {
                             "thin" => 1.0,
                             "medium" => 3.0,
                             _ => 5.0,
-                        };
-                    } else if let Some(o) = px(t) {
+                        } * f64::from(c.zoom);
+                    } else if let Some(o) = px(&self.units(t, c)) {
                         c.outline_width = o;
                     } else if property == "outline" && t != "invert" && t != "currentcolor" {
                         if let Some(color) = try_color(t) {
@@ -266,7 +266,7 @@ impl Compilation {
                 if wide {
                     c.object_position = if inherit { parent.object_position.clone() } else { "50% 50%".into() };
                 } else if !value.is_empty() && value.split_whitespace().count() <= 4 {
-                    c.object_position = value.into();
+                    c.object_position = self.units(value, c).into();
                 } else {
                     self.invalid(property, value);
                 }
@@ -292,7 +292,7 @@ impl Compilation {
             "outline-offset" => {
                 if wide {
                     c.outline_offset = 0.0;
-                } else if let Some(o) = px(value) {
+                } else if let Some(o) = px(&self.units(value, c)) {
                     c.outline_offset = o;
                 }
             }

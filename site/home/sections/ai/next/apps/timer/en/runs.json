@@ -1,0 +1,47 @@
+{
+ "name": {
+  "right": "    page.time.setText(text);",
+  "wrong": "    page.timer.setText(text);",
+  "code": "FLET1771",
+  "says": "The page 'index.html' has no element with the id 'timer' (9 id(s); nearest: time).",
+  "at": "main.flet:26:10",
+  "from": 9,
+  "length": 5,
+  "line": "    page.timer.setText(text);",
+  "help": [
+   "help: 'index.html' has the id 'time': page.time.",
+   "write: page.time.setText(text);"
+  ],
+  "errors": 1,
+  "then": "OK main.flet (258 functions, 4465 instructions)"
+ },
+ "look": {
+  "by": "picture",
+  "size": "390x600",
+  "right": ".time { font: 750 min(236px, 33vw)/1 Inter, sans-serif }",
+  "wrong": ".time { font: 750 236px/1 Inter, sans-serif }"
+ },
+ "tests": [
+  {
+   "name": "It waits at eight minutes",
+   "ms": 13
+  },
+  {
+   "name": "Start: dough and sauce",
+   "ms": 624
+  },
+  {
+   "name": "At three minutes, the cheese",
+   "ms": 512
+  },
+  {
+   "name": "At one minute, the basil",
+   "ms": 811
+  },
+  {
+   "name": "At zero, dinner",
+   "ms": 3522
+  }
+ ],
+ "end": "5 passed, 0 failed, 5 in all, 5483 ms"
+}

@@ -299,6 +299,8 @@ pub struct LoadedFrame {
     pub status: u16,
     /// What its request said of the page it is in (its Referer), its `document.referrer`.
     pub referrer: String,
+    /// Whether a form's body brought it, to the address it ended at.
+    pub posted: bool,
 }
 
 /// The document of an iframe at `url` (an address of the web) of a page from the web, named `name`, loaded by the main
@@ -321,6 +323,57 @@ pub fn ask_frame(url: &str, name: &str, opaque: bool, policy: u8) -> Result<Comi
     let link = link().ok_or("no main process")?;
     let id = send_request(&link, &frame_load_request(url, name, parent, opaque, apart(), policy), false).ok_or("the main process is gone")?;
     Ok(ComingFrame { link, id, taken: false })
+}
+
+/// `ask_frame` for an iframe that goes elsewhere (`goes::Go`): `into` is the frame it leaves (0: none of the main
+/// process's), which goes on until the answer is shown. The request is made as the document that asks makes one: its
+/// address the referrer and the initiator, its site what its cookies are judged by.
+pub(crate) fn send_frame(url: &str, name: &str, opaque: bool, policy: u8, into: u64, go: &crate::goes::Go) -> Result<ComingFrame, String> {
+    if !network_page() {
+        return Err("not a page from the web".into());
+    }
+    let parent = current_frame().map_or(0, |f| f.id);
+    let link = link().ok_or("no main process")?;
+    let mut ask = frame_load_request(url, name, parent, opaque, apart(), policy);
+    ask.pop();
+    ask.push_str(&format!(",\"into\":{into}{}}}", going_fields(go)));
+    let id = send_request(&link, &ask, false).ok_or("the main process is gone")?;
+    Ok(ComingFrame { link, id, taken: false })
+}
+
+/// Whether the app lets the page of an iframe, still read, go where it sends itself: its listeners are asked before the
+/// page is told it goes, as the window's page's are (`navigate`). It does when nobody says otherwise.
+pub(crate) fn may_go(go: &crate::goes::Go) -> bool {
+    !network_page() || !web_address(&go.url) || request(&format!("{{\"t\":\"frame-asks\",\"url\":{}{}}}", crate::json::quote(&go.url), going_fields(go))).as_deref() != Some("stays")
+}
+
+/// What the main process is told of a page asked to go elsewhere, but its address: who asks (`by`: its frame, 0 the
+/// window's; `byOpaque`: it has no origin), how, and with what.
+fn going_fields(go: &crate::goes::Go) -> String {
+    let by = go.asker.frame.as_ref().map_or(0, |f| f.id);
+    let mut out = format!(",\"by\":{by}");
+    if go.asker.apart || go.origin.is_empty() {
+        out.push_str(",\"byOpaque\":true");
+    }
+    for (is, name) in [(go.user, "user"), (go.reload, "reload"), (go.step, "step"), (go.told, "told")] {
+        if is {
+            out.push_str(&format!(",\"{name}\":true"));
+        }
+    }
+    if !go.policy.is_empty() {
+        out.push_str(&format!(",\"byPolicy\":{}", crate::json::quote(&go.policy)));
+    }
+    if let Some((kind, body)) = &go.post {
+        out.push_str(&format!(",\"post\":{{\"type\":{},\"body\":{}}}", crate::json::quote(kind), crate::json::quote(body)));
+    }
+    out
+}
+
+/// An iframe of the window's page (or one further in) sends it elsewhere, which it may (`goes::may_go`): the main
+/// process's to do, as `navigate`, the iframe its initiator.
+pub(crate) fn navigate_top(go: &crate::goes::Go) -> bool {
+    let request = format!("{{\"url\":{},\"replace\":{}{}}}", crate::json::quote(&go.url), go.replace, going_fields(go));
+    navigate(&request).is_some()
 }
 
 /// An iframe's document asked of the main process (`ask_frame`), its answer not taken yet. The answer wakes the host's
@@ -426,7 +479,7 @@ fn loaded_frame(answer: &str) -> Result<LoadedFrame, String> {
         lilyframe_compiler::site::set_scheme_site(files, &text("base")?);
     }
     let frame = WebFrame { id, url: text("url")?, root: page_on_disk(json.get("disk"), true) };
-    Ok(LoadedFrame { frame, file: text("file")?, root: text("root")?, base: text("base")?, status, referrer: json.get("referrer").and_then(|v| v.str()).unwrap_or_default().to_owned() })
+    Ok(LoadedFrame { frame, file: text("file")?, root: text("root")?, base: text("base")?, status, referrer: json.get("referrer").and_then(|v| v.str()).unwrap_or_default().to_owned(), posted: json.get("posted").and_then(|v| v.boolean()) == Some(true) })
 }
 
 /// An iframe the main process loaded (`ask_frame`) has its document up, its scripts run: Electron's
@@ -821,6 +874,12 @@ pub fn network_address(name: &str) -> Option<String> {
     }
     let page = link.init.url.as_deref()?;
     network_address_from(page, name)
+}
+
+/// The address of the page from the web this thread's calls are for: its iframe's (`in_frame`), else the window's.
+pub fn page_address() -> Option<String> {
+    let link = link().filter(|l| l.init.network)?;
+    current_frame().map(|f| f.url).or_else(|| link.init.url.clone())
 }
 
 fn network_address_from(page: &str, name: &str) -> Option<String> {

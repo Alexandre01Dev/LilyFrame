@@ -1,9 +1,9 @@
-$ froglight --site soup --size 720x420 --test soup.test.flet
-# 2026-12-24 02:41, exit 1, 15.6 s
+$ froglight --site pizza --size 720x420 --test pizza.test.flet
+# 2026-12-24 11:48, exit 1, 3.5 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/soup: compiled in the process in 744.5 ms (35 nodes), beside the engine's start
-froglight test: soup.test.flet (2 tests)
+…/pizza: compiled in the process in 259.6 ms (46 nodes), beside the engine's start
+froglight test: pizza.test.flet (2 tests)
 scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
 [MetalWindow] backend Metal actif : Metal 3 - Apple M2
 [ENGINE] Metal backend initialized (no OpenGL context): Metal 3 - Apple M2
@@ -12,17 +12,15 @@ scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources
 [MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1440x840
 [WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
 [RT] engine_create_render_target(1440x840) fbo=268435459 tex=1610612741 depth=1610612742
-froglight: …/soup: 35 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 2552 ms
+froglight: …/pizza: 46 nodes, 0 scripts as bytecode, window 720x420 (Metal 3 - Apple M2), opened in 1439 ms
 console.error: Uncaught TypeError: Cannot set properties of null (setting 'textContent')
 scripts: started (0 of 0 scripts' bytecode given)
 console.error: Uncaught TypeError: Cannot set properties of null (setting 'textContent')
-  ÉCHEC  three bowls leave thirty
-        soup.test.flet:5: expect(locator("#left")).toHaveText("30 bowls left") : obtenu ""
-[CAPTURE] 1440x840 -> soup.test.flet.0.failure.bmp
+  ok  a fifth answer makes five at the table (31 ms)
 console.error: Uncaught TypeError: Cannot set properties of null (setting 'textContent')
 scripts: started (0 of 0 scripts' bytecode given)
 console.error: Uncaught TypeError: Cannot set properties of null (setting 'textContent')
-  ÉCHEC  nobody gets a bowl that is not there
-        soup.test.flet:13: expect(locator("#left")).toHaveText("Only 33 bowls left") : obtenu ""
-[CAPTURE] 1440x840 -> soup.test.flet.1.failure.bmp
-froglight test: 0 passed, 2 failed, 2 in all, 11756 ms
+  ÉCHEC  nobody answers twice
+        pizza.test.flet:13: expect(locator("#answers")).toHaveText("Nour has already answered") : obtenu locator("#answers"): no element
+[CAPTURE] 1440x840 -> pizza.test.flet.1.failure.bmp
+froglight test: 1 passed, 1 failed, 2 in all, 1556 ms

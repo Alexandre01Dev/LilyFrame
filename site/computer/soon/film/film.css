@@ -1,0 +1,83 @@
+/* Saturday's invitation: five seconds, 30 pictures a second. A beat is .6s, and everything falls on one. --at: when a thing begins. */
+@font-face { font-family: Fira; src: url(../../../polices/FiraSans-Medium.woff2); font-weight: 500 }
+* { box-sizing: border-box; margin: 0 }
+body { background: #07161B; overflow: hidden }
+main { --slow: cubic-bezier(.2, .5, .3, 1); --step: cubic-bezier(.3, 0, .1, 1); --tick: cubic-bezier(.15, .8, .2, 1); position: relative; width: 100vw; height: 56.25vw; overflow: hidden; font: 500 4vw/1 Fira, sans-serif }
+.table, .table div, i, u { position: absolute }
+.plate, .day, .pizza, .whole, .slices, .seat, .arm, .dough, .baked, .sauce { inset: 0 }
+svg { display: block; width: 100%; height: 100%; overflow: visible }
+
+/* the plate: near at first; each slice that leaves pushes it back, until there is room for the hour */
+.table { left: 25vw; top: 3.125vw; width: 50vw; height: 50vw; animation: table 5s both }
+@keyframes table {
+  0%  { scale: 1.6; translate: 0 }
+  24% { scale: 1.44; translate: 0; animation-timing-function: var(--step) }
+  36% { scale: 1.33; translate: -4vw 0; animation-timing-function: var(--step) }
+  48% { scale: 1.21; translate: -10vw 0; animation-timing-function: var(--step) }
+  60% { scale: 1.1; translate: -16vw 0; animation-timing-function: var(--step) }
+  72%, 100% { scale: 1; translate: -22vw 0 }
+}
+.plate { border-radius: 50%; box-shadow: 1vw 1.7vw 0 #00000047 }
+.day { display: grid; place-items: center; color: #14235F; letter-spacing: -.04em; animation: gone .4s both }
+@keyframes gone { 99% { visibility: visible } to { visibility: hidden } }
+
+/* the pizza: thrown on the plate, it turns slower and slower, and comes to rest with the film */
+.pizza { animation: turn 5s var(--slow) }
+@keyframes turn { from { rotate: 480deg } }
+
+/* it is made while it turns */
+.dough { animation: land .4s cubic-bezier(.2, .7, .3, 1) .1s both }
+@keyframes land { from { scale: 3.6 } 70% { scale: .95 } }
+.dough svg { animation: bake .06s linear .1s both }
+.sauce { animation: grow .36s cubic-bezier(.2, .8, .3, 1.12) .4s both }
+.baked { animation: bake .5s linear .6s both }
+.drop { animation: grow .2s cubic-bezier(.3, 1.5, .5, 1) var(--at) both }
+@keyframes grow { from { scale: 0 } }
+@keyframes bake { from { opacity: 0 } }
+
+/* the two hands come down and cut it: from here on it is eight slices */
+.arm i { left: 50%; bottom: 50%; border-radius: 1vw; background: #14235F; transform-origin: 50% 100%; animation: chop .12s ease-in 1.08s both }
+.arm .long { width: .75vw; height: 23.4vw; margin-left: -.375vw }
+.arm .short { width: 1.1vw; height: 15.5vw; margin-left: -.55vw }
+.pin { left: 50%; top: 50%; width: 2.4vw; height: 2.4vw; margin: -1.2vw; border: .7vw solid #14235F; border-radius: 50%; background: #FFEBB5; animation: grow .12s 1.08s both }
+@keyframes chop { from { scale: 1 0 } }
+.whole { animation: gone 1.2s both }
+.slices { animation: here 1.2s both }
+@keyframes here { 0%, 99% { visibility: hidden } }
+
+/* one hand goes round; a slice leaves, and its cheese holds on as long as it can */
+.moves { animation: sweep 5s both }
+@keyframes sweep {
+  0%, 24% { rotate: var(--0); animation-timing-function: var(--tick) }
+  36% { rotate: var(--1); animation-timing-function: var(--tick) }
+  48% { rotate: var(--2); animation-timing-function: var(--tick) }
+  60% { rotate: var(--3); animation-timing-function: var(--tick) }
+  72%, 100% { rotate: var(--4) }
+}
+.slice { animation: leave .5s cubic-bezier(.5, 0, .9, .5) var(--at) both }
+@keyframes leave { to { translate: 0 -90vw } }
+u { width: 1.7vw; height: 90vw; margin-left: -.85vw; transform-origin: 50% 100%; animation: pull .5s cubic-bezier(.5, 0, .9, .5) var(--at) both }
+u u { inset: 0; width: auto; height: auto; margin: 0; animation: thin var(--thin) ease-in var(--at) both }
+@keyframes pull { from { scale: 1 0 } }
+@keyframes thin { to { scale: 0 1 } }
+
+/* a name takes the place that is free, and stays upright while the pizza turns */
+.place { translate: -50% -50%; color: #14235F; letter-spacing: -.035em; white-space: nowrap; animation: level 5s var(--slow) }
+@keyframes level { from { rotate: -480deg } }
+b { display: block; font-weight: 500 }
+b { animation: pop .6s var(--at) both }
+@keyframes pop { 0%, 55% { scale: 0; animation-timing-function: cubic-bezier(.3, 1.5, .5, 1) } }
+
+/* the invitation, and the slice that is left */
+.words { position: absolute; left: 56.5vw; top: 0; height: 100%; display: flex; flex-direction: column; justify-content: center; white-space: nowrap; letter-spacing: -.035em; color: #FFFFFF }
+.words div { overflow: hidden; padding-right: .1em; line-height: 1.2 }
+.words p, h1 { animation: rise .45s cubic-bezier(.2, .8, .2, 1) var(--at) both }
+@keyframes rise { from { translate: 0 105% } }
+.words p { --at: 3.4s }
+h1 { --at: 3.5s; font: inherit; line-height: .98; letter-spacing: -.055em; color: #FFE59A }
+.words div:nth-child(3) p { --at: 3.65s }
+.words div:nth-child(4) { margin-top: 3vw }
+.words div:nth-child(4) p { --at: 4.2s }
+.words div:nth-child(5) p { --at: 4.3s }
+.yours { animation: offer .5s cubic-bezier(.3, 1.5, .5, 1) 4.2s both }
+@keyframes offer { to { translate: 0 -2.6vw } }

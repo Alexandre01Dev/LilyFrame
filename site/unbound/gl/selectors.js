@@ -30,6 +30,12 @@ function series(text) {
   return place => (a ? (place - b) % a === 0 && (place - b) / a >= 0 : place === b);
 }
 
+/** Whether an element is in this one, be it in a tree of its own; `label`: or in a label whose field this one is. */
+const holds = (element, target, label) => {
+  for (let at = target; at; at = at.$around) if (at === element || (label && at.localName === 'label' && at.control === element)) return true;
+  return false;
+};
+
 /** The pseudo-classes without anything in brackets. */
 const STATES = {
   scope: (e, scope) => e === scope,
@@ -41,11 +47,11 @@ const STATES = {
   'first-of-type': e => place(e, before, at => at.localName === e.localName) === 1,
   'last-of-type': e => place(e, after, at => at.localName === e.localName) === 1,
   'only-of-type': e => STATES['first-of-type'](e) && STATES['last-of-type'](e),
-  hover: e => e.contains(e.ownerDocument.$hovered),
-  active: e => e.contains(e.ownerDocument.$pressed),
+  hover: e => !e.ownerDocument.$behind && holds(e, e.ownerDocument.$hovered, true),       // (what a dialog darkens around it is not the dialog)
+  active: e => holds(e, e.ownerDocument.$pressed, true),
   focus: e => e === e.ownerDocument.$focused,
   'focus-visible': e => e === e.ownerDocument.$focused && e.ownerDocument.$ringed,
-  'focus-within': e => e.contains(e.ownerDocument.$focused),
+  'focus-within': e => holds(e, e.ownerDocument.$focused),
   checked: e => (e.localName === 'option' ? e.selected : e.localName === 'input' && /^(checkbox|radio)$/.test(e.type) && e.checked),
   indeterminate: e => !!e.indeterminate,
   disabled: isOff,

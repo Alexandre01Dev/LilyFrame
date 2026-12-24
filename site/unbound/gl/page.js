@@ -30,6 +30,7 @@ export class World {
     if (data.what === 'storage') this.stored(data);
     if (data.what === 'address') this.back(data);
     if (data.what === 'dark') this.view.$media();
+    if (data.what === 'part') this.part(data);
   }
   close() { this.view.dispatchEvent(new PageTransitionEvent('pagehide')); }
 
@@ -44,6 +45,14 @@ export class World {
     this.view.dispatchEvent(new PopStateEvent('popstate', { state }));
   }
 
+  /** What the browser itself does in a page (its find, its reader): the body of a function, made at its first use, which answers by
+   *  `tell`. `address`: the one shown for the page. */
+  part({ name, code, address, given }) {
+    this.parts ||= {};
+    this.parts[name] ||= new Function('tell', 'location', code)(said => this.instance.post({ what: 'part', name, said }), new URL(address || this.doc.URL));
+    this.parts[name](given);
+  }
+
   // ---- Its scripts ----
   /** Those met on the way, then those that wait for the end; the document says where it is between them. */
   async run() {
@@ -55,6 +64,8 @@ export class World {
     this.says('complete');
     this.view.dispatchEvent(new Event('load'));
     this.view.dispatchEvent(new PageTransitionEvent('pageshow'));
+    const { hash } = this.view.location;
+    if (hash) this.view.$reach(hash.slice(1));
   }
   says(state) {
     this.doc.readyState = state;
@@ -65,7 +76,7 @@ export class World {
     element.$ran = true;
     const { src, text } = element;
     try {
-      if (element.type === 'module') await import(src || 'data:text/javascript,' + encodeURIComponent(absolute(text, this.doc.baseURI)));
+      if (element.type === 'module') await this.module(src || asModule(`${absolute(text, this.doc.baseURI)}\n//# sourceURL=${this.doc.URL}`));
       else {
         const code = src ? this.instance.read?.(src) ?? await (await fetch(src)).text() : text;
         this.doc.currentScript = element;
@@ -77,7 +88,18 @@ export class World {
       if (src) element.dispatchEvent(new Event('error'));
     } finally { this.doc.currentScript = null; }
   }
+  /** A module runs up to its first `await` before the next script; what comes after that is no longer waited for. (Imported beside another,
+   *  which runs right then.) */
+  async module(address) {
+    const name = `$begun${this.modules = (this.modules || 0) + 1}`;
+    let on = false;
+    const begun = new Promise(done => { globalThis[name] = () => done(on = true); });
+    const whole = import(asModule(`import ${JSON.stringify(address)}; import ${JSON.stringify(asModule(`${name}()`))};`));
+    whole.catch(error => { if (on) mistakes.report(error); });
+    await Promise.race([begun, whole]);
+  }
 }
 
+const asModule = text => 'data:text/javascript,' + encodeURIComponent(text);
 /** The addresses a module written in the page imports, from the page's. */
 const absolute = (text, base) => text.replace(/(\bfrom\s*|\bimport\s*\(?\s*)(["'])(\.{0,2}\/[^"']+)\2/g, (_, before, quote, address) => before + quote + new URL(address, base).href + quote);

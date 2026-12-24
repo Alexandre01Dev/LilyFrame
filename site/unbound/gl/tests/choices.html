@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Choices</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 40px; font: 16px/1.5 Inter, sans-serif; }
+  select { font: inherit; padding: 6px 10px; }
+</style>
+<label>Language <select id="language"><option value="en">English<option value="fr" selected>Français<option value="de">Deutsch<option value="it" disabled>Italiano<option value="ja">日本語</select></label>
+<p>Below the first one.</p>
+<label>Pond <select id="pond"><optgroup label="Frogs"><option>Tree frog<option>Green frog</optgroup><optgroup label="Fish"><option>Carp<option>Tench<option>Trout<option>Roach<option>Perch<option>Pike<option>Bream<option>Rudd</optgroup></select></label>
+<p id="said"></p>
+<script>
+  const said = [];
+  for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'keydown', 'keyup', 'input', 'change', 'focusin', 'focusout'])
+    document.addEventListener(type, e => { said.push(type + ' ' + (e.target.id || e.target.localName) + (/input|change/.test(type) ? ' ' + e.target.value : '')); document.getElementById('said').textContent = said.slice(-6).join(', '); }, true);
+  globalThis.said = said;
+</script>

@@ -1066,7 +1066,8 @@ typedef struct lf_ui_style {
     lf_ui_edges border;         /* offset 408 */
     uint32_t content_kind;      /* offset 440: LF_UI_CONTENT_* */
     uint32_t justify_items;     /* offset 444: ALIGN_ITEMS: LF_UI_JUSTIFY_SELF_* | _SAFE */
-    uint64_t content;           /* offset 448: the host's key for a MEASURED leaf; zero otherwise */
+    uint64_t content;           /* offset 448: the host's key for a MEASURED leaf; TEXT: lf_ui_hyphen's number;
+                                 * zero otherwise */
     uint32_t border_rgba;       /* offset 456: straight 0xRRGGBBAA */
     uint32_t text_rgba;         /* offset 460 */
     lf_ui_corners radii;        /* offset 464 */
@@ -1737,6 +1738,14 @@ uint32_t lf_ui_document_inline_containing_block(lf_ui_document *document, lf_ui_
  * that is no sticky box or has no box; the other errors are lf_ui_document_inline_containing_block's.
  */
 uint32_t lf_ui_document_sticky_room(lf_ui_document *document, lf_ui_node_id node, double *out);
+
+/*
+ * The number of a string of UTF-8 (length bytes) as a TEXT leaf's `content` says it: what the lines of the text that
+ * break at a soft hyphen end with (CSS Text 4 6.3.1, hyphenate-character), 0 for "-", which is what 0 is without a call.
+ * Its characters must be the leaf's font's (as the text's own). The process keeps 1,024 strings of 64 bytes: a longer
+ * one is cut, one more is "-". Additive to document ABI 52: absent from older libraries, resolve it explicitly.
+ */
+uint32_t lf_ui_hyphen(const uint8_t *text, uint32_t length);
 
 /* Each node's committed style as the host sent it (getComputedStyle's declared values; used sizes
  * and edges are read_boxes'), its string offsets zero (they named the batch's text; lengths are kept);

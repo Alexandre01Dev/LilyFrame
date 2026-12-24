@@ -1,6 +1,6 @@
-$ froglight --site soup --size 720x420 --test before.test.flet
-# 2026-12-24 03:12, exit 1, 0.4 s
+$ froglight --site pizza --size 720x420 --test before.test.flet
+# 2026-12-24 11:47, exit 1, 3.6 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/soup: compiled in the process in 213.4 ms (38 nodes), beside the engine's start
+…/pizza: compiled in the process in 393.6 ms (46 nodes), beside the engine's start
 froglight: before.test.flet: line 1: test.beforeEach is not supported

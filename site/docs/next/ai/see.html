@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Let it look, LilyFrame</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill='%234FB36B' d='M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z'/%3E%3Ccircle fill='%23F78BB6' cx='14.4' cy='5.6' r='2.9'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../../../commun.css"><link rel="stylesheet" href="../docs.css"><link rel="stylesheet" href="ai.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+<noscript><style>article{visibility:visible!important}</style></noscript>
+</head>
+<body>
+<main>
+
+<article lang="en">
+<h1>Let it look</h1>
+<p class="lead">A test says whether the page works. A picture says what one sees. And when something looks wrong, the inspector says which element drew it and which rule decided.</p>
+
+<h2 id="picture">Take a picture</h2>
+<p><code>--capture</code> draws the page out of sight and writes what one would see. The size is given in CSS pixels. On this Mac the picture has twice as many each way, as its screen does.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --capture wide.bmp</kbd>
+[CAPTURE] 1440x840 -> wide.bmp</pre>
+<p>The file is a BMP, whatever its name. If your assistant cannot open one, <code>sips -s format png wide.bmp --out wide.png</code> makes a PNG on a Mac.</p>
+<p>The page can be used before its picture is taken. The steps are played in the order they are written: here two fields are filled, then the form is sent.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --click 340,190 --type-text Lily --click 470,190 --type-text "the dessert" --key enter --wait 600 --capture counted.bmp</kbd>
+[CAPTURE] 1440x840 -> counted.bmp</pre>
+<figure class="shot"><img src="pictures/pizza-en-counted.png" width="1440" height="840" alt="The page after the steps. The page says “5 at the table”, the pizza has its five slices, and “Lily, the dessert” is the last line of the list."><figcaption><code>counted.bmp</code>. Five at the table. Lily is on the list, and the pizza is whole.</figcaption></figure>
+<table>
+<thead><tr><th>Option</th><th>What it changes</th></tr></thead>
+<tbody>
+<tr><td><code>--size 360x640</code></td><td>The size of the page.</td></tr>
+<tr><td><code>--scroll 300</code></td><td>How far down the page is.</td></tr>
+<tr><td><code>--zoom 200%</code></td><td>The zoom. The page has less room, and everything is larger.</td></tr>
+<tr><td><code>--color-scheme dark</code></td><td>What <code>prefers-color-scheme</code> answers.</td></tr>
+<tr><td><code>--reduced-motion on</code></td><td>What <code>prefers-reduced-motion</code> answers.</td></tr>
+<tr><td><code>--device mobile</code></td><td>The page is used with a finger: <code>pointer: coarse</code>.</td></tr>
+<tr><td><code>--wait 600</code></td><td>Lets 600 milliseconds go by before the next step.</td></tr>
+</tbody>
+</table>
+
+<h2 id="compare">Compare two pictures</h2>
+<p>When the assistant changes a style, it should know what else has moved. Here it gave the button another colour, and a little more room between the fields.</p>
+<pre class="run"><kbd>froglight --diff before.bmp after.bmp --diff-out changed.bmp</kbd>
+diff before.bmp | after.bmp: 1440x840 compared, identical 98.04 %, within 8 98.06 %, mean |d| 1.755</pre>
+<figure class="shot"><img src="pictures/pizza-en-changed.png" width="1440" height="840" alt="The page in grey. Only the button, the second field and its label are red."><figcaption><code>changed.bmp</code>. What stayed the same is grey. The second field, its label and the button changed, and nothing else.</figcaption></figure>
+<p>A test can hold a page to its picture. <code>expect(page).toHaveScreenshot("pizza.bmp")</code> writes the picture the first time. After that it compares, and asks for 99.9 % of the points to be the same.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test look.test.flet</kbd>
+froglight test: look.test.flet (1 tests)
+[CAPTURE] 1440x840 -> look.test.flet.full.bmp
+diff pizza.bmp | look.test.flet.full.bmp: 1440x840 compared, identical 98.04 %, within 8 98.06 %, mean |d| 1.755
+  FAIL  the page looks as it did
+        look.test.flet: toHaveScreenshot(pizza.bmp): 98.04 % identical
+froglight test: 0 passed, 1 failed, 1 in all, 731 ms</pre>
+
+<h2 id="who">Ask who drew this</h2>
+<p>There is a thin line above the first name. Which element draws it? <code>inspect_paint_at</code> answers for a point of the page, the topmost thing first. Choose a point.</p>
+<div class="wide points" data-picture="pictures/pizza-en-wide.png"></div>
+
+<h2 id="why">Ask why</h2>
+<p>Why is the second field wider than the first? <code>inspect_describe</code> gives an element’s box, its styles, and every rule that speaks of it.</p>
+<pre class="ask"><kbd>inspect_describe {"selector": "#what"}</kbd>
+{ "label": "input#what",
+  "box": { "rect": [418, 168.83, 132, 42], "width": 132, "height": 42 },
+  "rules": [
+    { "selectors": "#what", "specificity": [0, 1, 0, 0], "declarations": [
+        { "property": "width", "value": "132px", "overridden": false } ] },
+    { "selectors": "input", "specificity": [0, 0, 0, 1], "declarations": [
+        { "property": "width", "value": "104px", "overridden": true },
+        { "property": "height", "value": "42px", "overridden": false } ] } ] }</pre>
+<p>Two rules give a width. <code>#what</code> wins, and the 104 pixels of <code>input</code> are marked <code>overridden</code>. The answer is shortened here.</p>
+
+<h2 id="tree">Read the page as a tree</h2>
+<p><code>inspect_tree</code> gives the elements as they are now, once the scripts have done their work. In the file, the last paragraph is empty: a script wrote its words.</p>
+<pre class="ask"><kbd>inspect_tree {"node": "e22"}</kbd>
+[{ "node": "e24", "tag": "h1", "text": "Pizza on Saturday" },
+ { "node": "e27", "tag": "p", "text": "Saturday 26 December, 19:30, at Nour’s" },
+ { "node": "e30", "tag": "p", "attrs": [["id", "count"], ["aria-live", "polite"]], "children": 2 },
+ { "node": "e35", "tag": "form", "children": 3 },
+ { "node": "e53", "tag": "ul", "children": 4 },
+ { "node": "e64", "tag": "p", "attrs": [["id", "answers"], ["aria-live", "polite"]], "text": "1 answer still missing" }]</pre>
+
+<h2 id="tools">The twenty-six tools</h2>
+<p>All their names begin with <code>inspect_</code>. <a href="set-up.html#inspector">Give it what it needs</a> says how an assistant receives them. What they change is changed in the open page only. The file stays as it was, until the assistant writes in it what you keep.</p>
+<table>
+<thead><tr><th>The question</th><th>The tools</th></tr></thead>
+<tbody>
+<tr><td>What are we looking at?</td><td><dl><dt><code>context</code></dt><dd>the page, the chosen element, the last errors, the changes so far</dd><dt><code>events</code></dt><dd>what you have just picked in the page</dd><dt><code>select</code> <code>highlight</code></dt><dd>show you an element</dd><dt><code>open</code></dt><dd>opens the panel</dd></dl></td></tr>
+<tr><td>Where is it?</td><td><dl><dt><code>query</code></dt><dd>finds by selector or by text</dd><dt><code>tree</code></dt><dd>an element and what it holds</dd></dl></td></tr>
+<tr><td>Why does it look like this?</td><td><dl><dt><code>describe</code></dt><dd>box, styles and rules</dd><dt><code>paint_at</code></dt><dd>who drew this point</dd></dl></td></tr>
+<tr><td>What if it were different?</td><td><dl><dt><code>set_style</code></dt><dd>gives a property another value</dd><dt><code>toggle_style</code></dt><dd>switches a declaration off, or on again</dd><dt><code>set_class</code></dt><dd>adds a class, or takes it away</dd><dt><code>set_attribute</code></dt><dd>does the same with an attribute</dd><dt><code>hide</code> <code>remove</code></dt><dd>hide an element, or take it out</dd><dt><code>changes</code></dt><dd>lists what was tried</dd><dt><code>undo</code></dt><dd>takes the last one back</dd></dl></td></tr>
+<tr><td>What does the script say?</td><td><dl><dt><code>console</code></dt><dd>its messages</dd><dt><code>eval</code></dt><dd>the answer to a line of JavaScript</dd></dl></td></tr>
+<tr><td>And on a phone?</td><td><dl><dt><code>device</code></dt><dd>gives the page the size of a phone or a tablet</dd></dl></td></tr>
+<tr><td>What did it load, what does it keep?</td><td><dl><dt><code>network</code></dt><dd>its requests</dd><dt><code>storage</code></dt><dd>what it has stored</dd><dt><code>sources</code></dt><dd>its files</dd></dl></td></tr>
+<tr><td>Is my change on screen?</td><td><dl><dt><code>hot_reload</code></dt><dd>waits for it, when the page was started with <code>--watch</code></dd></dl></td></tr>
+<tr><td>Is it heavy?</td><td><dl><dt><code>stats</code></dt><dd>frame times, elements, memory</dd></dl></td></tr>
+<tr><td>Something else?</td><td><dl><dt><code>request</code></dt><dd>any other question the inspector knows</dd></dl></td></tr>
+</tbody>
+</table>
+<p class="care"><code>select</code>, <code>highlight</code>, <code>open</code> and <code>device</code> show the panel beside the page, and the page becomes narrower. Take the pictures without them.</p>
+
+<p class="run-note">Commands run and questions asked on 24 December 2026 with FrogLight <code>ab7d54bc</code>, on a Mac (macOS 26.1, Apple M2). Each of the twenty-six tools was called and answered. FrogLight’s own log is left out.</p>
+</article>
+
+<article lang="fr">
+<h1>Le laisser regarder</h1>
+<p class="lead">Un test dit si la page marche. Une image dit ce que l’on voit. Et quand quelque chose a l’air faux, l’inspecteur dit quel élément l’a dessiné et quelle règle a décidé.</p>
+
+<h2 id="picture">Prendre une image</h2>
+<p><code>--capture</code> dessine la page sans la montrer et écrit ce que l’on verrait. La taille est en pixels CSS. Sur ce Mac, l’image en a deux fois plus dans chaque sens, comme son écran.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --capture wide.bmp</kbd>
+[CAPTURE] 1440x840 -> wide.bmp</pre>
+<p>Le fichier est un BMP, quel que soit son nom. Si votre assistant ne sait pas l’ouvrir, <code>sips -s format png wide.bmp --out wide.png</code> en fait un PNG sur un Mac.</p>
+<p>On peut se servir de la page avant d’en prendre l’image. Les gestes sont joués dans l’ordre où ils sont écrits : ici, deux champs sont remplis, puis le formulaire est envoyé.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --click 340,190 --type-text Lily --click 470,190 --type-text "le dessert" --key enter --wait 600 --capture counted.bmp</kbd>
+[CAPTURE] 1440x840 -> counted.bmp</pre>
+<figure class="shot"><img src="pictures/pizza-fr-counted.png" width="1440" height="840" alt="La page après les gestes. La page dit « 5 à table », la pizza a ses cinq parts, et « Lily, le dessert » est la dernière ligne de la liste."><figcaption><code>counted.bmp</code>. Cinq à table. Lily est sur la liste, et la pizza est entière.</figcaption></figure>
+<table>
+<thead><tr><th>Option</th><th>Ce qu’elle change</th></tr></thead>
+<tbody>
+<tr><td><code>--size 360x640</code></td><td>La taille de la page.</td></tr>
+<tr><td><code>--scroll 300</code></td><td>L’endroit où l’on en est dans la page.</td></tr>
+<tr><td><code>--zoom 200%</code></td><td>Le zoom. La page a moins de place, et tout y est plus grand.</td></tr>
+<tr><td><code>--color-scheme dark</code></td><td>Ce que répond <code>prefers-color-scheme</code>.</td></tr>
+<tr><td><code>--reduced-motion on</code></td><td>Ce que répond <code>prefers-reduced-motion</code>.</td></tr>
+<tr><td><code>--device mobile</code></td><td>On se sert de la page avec un doigt : <code>pointer: coarse</code>.</td></tr>
+<tr><td><code>--wait 600</code></td><td>Laisse passer 600 millisecondes avant le geste suivant.</td></tr>
+</tbody>
+</table>
+
+<h2 id="compare">Comparer deux images</h2>
+<p>Quand l’assistant change un style, il doit savoir ce qui a bougé d’autre. Ici, il a donné une autre couleur au bouton, et un peu plus d’espace entre les champs.</p>
+<pre class="run"><kbd>froglight --diff before.bmp after.bmp --diff-out changed.bmp</kbd>
+diff before.bmp | after.bmp: 1440x840 compared, identical 98.39 %, within 8 98.41 %, mean |d| 1.466</pre>
+<figure class="shot"><img src="pictures/pizza-fr-changed.png" width="1440" height="840" alt="La page en gris. Seuls le bouton, le second champ et son étiquette sont rouges."><figcaption><code>changed.bmp</code>. Ce qui est resté pareil est gris. Le second champ, son étiquette et le bouton ont changé, et rien d’autre.</figcaption></figure>
+<p>Un test peut tenir une page à son image. <code>expect(page).toHaveScreenshot("pizza.bmp")</code> écrit l’image la première fois. Ensuite il compare, et demande que 99,9 % des points soient les mêmes.</p>
+<pre class="run"><kbd>froglight --site pizza --size 720x420 --test look.test.flet</kbd>
+froglight test: look.test.flet (1 tests)
+[CAPTURE] 1440x840 -> look.test.flet.full.bmp
+diff pizza.bmp | look.test.flet.full.bmp: 1440x840 compared, identical 98.39 %, within 8 98.41 %, mean |d| 1.466
+  FAIL  la page n’a pas changé
+        look.test.flet: toHaveScreenshot(pizza.bmp): 98.39 % identical
+froglight test: 0 passed, 1 failed, 1 in all, 473 ms</pre>
+
+<h2 id="who">Demander qui a dessiné ceci</h2>
+<p>Il y a une ligne fine au-dessus du premier nom. Quel élément la trace ? <code>inspect_paint_at</code> répond pour un point de la page, en commençant par ce qui est dessus. Choisissez un point.</p>
+<div class="wide points" data-picture="pictures/pizza-fr-wide.png"></div>
+
+<h2 id="why">Demander pourquoi</h2>
+<p>Pourquoi le second champ est-il plus large que le premier ? <code>inspect_describe</code> donne la boîte d’un élément, ses styles, et toutes les règles qui parlent de lui.</p>
+<pre class="ask"><kbd>inspect_describe {"selector": "#what"}</kbd>
+{ "label": "input#what",
+  "box": { "rect": [418, 168.83, 132, 42], "width": 132, "height": 42 },
+  "rules": [
+    { "selectors": "#what", "specificity": [0, 1, 0, 0], "declarations": [
+        { "property": "width", "value": "132px", "overridden": false } ] },
+    { "selectors": "input", "specificity": [0, 0, 0, 1], "declarations": [
+        { "property": "width", "value": "104px", "overridden": true },
+        { "property": "height", "value": "42px", "overridden": false } ] } ] }</pre>
+<p>Deux règles donnent une largeur. <code>#what</code> l’emporte, et les 104 pixels de <code>input</code> sont marqués <code>overridden</code>. La réponse est raccourcie ici.</p>
+
+<h2 id="tree">Lire la page comme un arbre</h2>
+<p><code>inspect_tree</code> donne les éléments tels qu’ils sont maintenant, une fois que les scripts ont fait leur travail. Dans le fichier, le dernier paragraphe est vide : c’est un script qui a écrit ses mots.</p>
+<pre class="ask"><kbd>inspect_tree {"node": "e22"}</kbd>
+[{ "node": "e24", "tag": "h1", "text": "Samedi, pizza" },
+ { "node": "e27", "tag": "p", "text": "Samedi 26 décembre, 19 h 30, chez Nour" },
+ { "node": "e30", "tag": "p", "attrs": [["id", "count"], ["aria-live", "polite"]], "children": 2 },
+ { "node": "e35", "tag": "form", "children": 3 },
+ { "node": "e53", "tag": "ul", "children": 4 },
+ { "node": "e64", "tag": "p", "attrs": [["id", "answers"], ["aria-live", "polite"]], "text": "Il manque encore 1 réponse" }]</pre>
+
+<h2 id="tools">Les vingt-six outils</h2>
+<p>Leurs noms commencent tous par <code>inspect_</code>. <a href="set-up.html#inspector">Lui donner ce qu’il faut</a> dit comment un assistant les reçoit. Ce qu’ils changent ne change que dans la page ouverte. Le fichier reste comme il était, jusqu’à ce que l’assistant y écrive ce que vous gardez.</p>
+<table>
+<thead><tr><th>La question</th><th>Les outils</th></tr></thead>
+<tbody>
+<tr><td>Que regardons-nous ?</td><td><dl><dt><code>context</code></dt><dd>la page, l’élément choisi, les dernières erreurs, les changements faits</dd><dt><code>events</code></dt><dd>ce que vous venez de choisir dans la page</dd><dt><code>select</code> <code>highlight</code></dt><dd>vous montrent un élément</dd><dt><code>open</code></dt><dd>ouvre le panneau</dd></dl></td></tr>
+<tr><td>Où est-ce ?</td><td><dl><dt><code>query</code></dt><dd>cherche par sélecteur ou par texte</dd><dt><code>tree</code></dt><dd>un élément et ce qu’il contient</dd></dl></td></tr>
+<tr><td>Pourquoi est-ce ainsi ?</td><td><dl><dt><code>describe</code></dt><dd>la boîte, les styles et les règles</dd><dt><code>paint_at</code></dt><dd>qui a dessiné ce point</dd></dl></td></tr>
+<tr><td>Et si c’était autrement ?</td><td><dl><dt><code>set_style</code></dt><dd>donne une autre valeur à une propriété</dd><dt><code>toggle_style</code></dt><dd>éteint une déclaration, ou la rallume</dd><dt><code>set_class</code></dt><dd>ajoute une classe, ou la retire</dd><dt><code>set_attribute</code></dt><dd>fait de même avec un attribut</dd><dt><code>hide</code> <code>remove</code></dt><dd>cachent un élément, ou l’enlèvent</dd><dt><code>changes</code></dt><dd>liste ce qui a été essayé</dd><dt><code>undo</code></dt><dd>défait le dernier essai</dd></dl></td></tr>
+<tr><td>Que dit le script ?</td><td><dl><dt><code>console</code></dt><dd>ses messages</dd><dt><code>eval</code></dt><dd>la réponse à une ligne de JavaScript</dd></dl></td></tr>
+<tr><td>Et sur un téléphone ?</td><td><dl><dt><code>device</code></dt><dd>donne à la page la taille d’un téléphone ou d’une tablette</dd></dl></td></tr>
+<tr><td>Qu’a-t-elle chargé, que garde-t-elle ?</td><td><dl><dt><code>network</code></dt><dd>ses requêtes</dd><dt><code>storage</code></dt><dd>ce qu’elle a rangé</dd><dt><code>sources</code></dt><dd>ses fichiers</dd></dl></td></tr>
+<tr><td>Mon changement est-il à l’écran ?</td><td><dl><dt><code>hot_reload</code></dt><dd>l’attend, si la page a été lancée avec <code>--watch</code></dd></dl></td></tr>
+<tr><td>Est-ce lourd ?</td><td><dl><dt><code>stats</code></dt><dd>durée des images, éléments, mémoire</dd></dl></td></tr>
+<tr><td>Autre chose ?</td><td><dl><dt><code>request</code></dt><dd>toute autre question que l’inspecteur connaît</dd></dl></td></tr>
+</tbody>
+</table>
+<p class="care"><code>select</code>, <code>highlight</code>, <code>open</code> et <code>device</code> montrent le panneau à côté de la page, qui devient plus étroite. Prenez les images sans eux.</p>
+
+<p class="run-note">Commandes lancées et questions posées le 24 décembre 2026 avec FrogLight <code>ab7d54bc</code>, sur un Mac (macOS 26.1, Apple M2). Chacun des vingt-six outils a été appelé et a répondu. Le journal de FrogLight n’est pas reproduit.</p>
+</article>
+</main>
+<script type="module" src="../docs.js"></script>
+<script type="module" src="points.js"></script>
+</body>
+</html>

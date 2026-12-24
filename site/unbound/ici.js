@@ -57,6 +57,7 @@ export const ici = {
   },
   /** Couper, copier, coller, tout choisir, dans la page de l'onglet. */
   edite(o, quoi) {
+    if (!o.win) return; // (une page du dehors : elle a ses propres touches)
     o.win.focus();
     o.win.document.execCommand({ cut: 'cut', copy: 'copy', paste: 'paste', select: 'selectAll' }[quoi]);
   },

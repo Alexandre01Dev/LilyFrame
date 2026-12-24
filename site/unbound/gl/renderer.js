@@ -5,13 +5,15 @@ import { ITEM, QUAD_VERTEX, QUAD_FRAGMENT, SHAPE_WORDS } from './shaders.js';
 import { Passes, compiled, flat } from './passes.js';
 import { Sheet } from './sheet.js';
 import { layersOf } from './layers.js';
+import { weights } from './weights.js';
 
 export class Renderer extends Passes {
   constructor(gl) {
     super(gl);
     this.quads = compiled(gl, QUAD_VERTEX, QUAD_FRAGMENT);
     gl.useProgram(this.quads.program);
-    ['uItems', 'uClips', 'uRounds', 'uMatrices', 'uShapes', 'uGlyphs', 'uImage'].forEach((name, unit) => gl.uniform1i(this.quads.at[name], unit));
+    ['uItems', 'uClips', 'uRounds', 'uMatrices', 'uShapes', 'uGlyphs', 'uImage', '', 'uWeights'].forEach((name, unit) => gl.uniform1i(this.quads.at[name], unit));
+    this.weights = weights(gl);
     this.vertices = gl.createVertexArray();      // empty: every vertex is worked out from its number
     gl.useProgram(null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -25,33 +27,49 @@ export class Renderer extends Passes {
    * it to the clip space, `step` what one step of height is in device pixels, `sheet` one whose layers have a height (relief.js).
    * `paper`: the colour under it ([r, g, b, a], premultiplied), or null.
    */
-  draw(sheet, { frame = null, width, height, x = 0, y = 0, view = null, step = 0, paper = [1, 1, 1, 1] }) {
-    const gl = this.gl, target = { x: -x, y: -y, w: width, h: height, frame, flat: !view, step, height: 0 };
-    target.project = view || flat(target);
-    target.window = { x0: 0, y0: 0, x1: sheet.width, y1: sheet.height };
-    gl.bindVertexArray(this.vertices);
-    for (const off of [gl.SCISSOR_TEST, gl.DEPTH_TEST, gl.CULL_FACE, gl.STENCIL_TEST]) gl.disable(off);
-    gl.enable(gl.BLEND);
+  draw(sheet, { paper = [1, 1, 1, 1], ...place }) {
+    const target = this.begin({ ...place, w: sheet.width, h: sheet.height });
     if (paper) this.pass({ x: 0, y: 0, w: sheet.width, h: sheet.height }, target, { kind: 6, tint: paper });
     this.paint(sheet, target);
+    this.end();
+  }
+  /** Lays a picture down (`texture`'s, or `picture`'s) at its own size, its corners round when they have a `radius`. */
+  lay(picture, { radius = 0, ...place }) {
+    const { w, h } = picture, r = [radius, radius, radius, radius];
+    this.pass(picture, this.begin({ ...place, w, h }), radius ? { corners: { box: [w / 2, h / 2, w / 2, h / 2], rx: r, ry: r } } : {});
+    this.end();
+  }
+  begin({ frame = null, width, height, x = 0, y = 0, w, h, view = null, step = 0 }) {
+    const { gl } = this, target = { x: -x, y: -y, w: width, h: height, frame, flat: !view, step, height: 0, window: { x0: 0, y0: 0, x1: w, y1: h } };
+    target.project = view || flat(target);
+    gl.bindVertexArray(this.vertices);
+    for (const off of [gl.SCISSOR_TEST, gl.DEPTH_TEST, gl.CULL_FACE, gl.STENCIL_TEST]) gl.disable(off);
+    return target;
+  }
+  end() {
     this.rest();
-    gl.bindVertexArray(null);
+    this.gl.bindVertexArray(null);
   }
 
-  /** The document's picture in a texture, its first row at the bottom as WebGL has it. The texture is the sheet's own: the same one
-   *  is drawn again as long as the size stays. */
-  texture(sheet, options = {}) {
+  /** The document's picture, for a scene to show (`.texture`), its first row at the bottom as WebGL has it. It is the sheet's own: the
+   *  same is drawn again as long as the size stays. `smaller`: with its smaller versions, for one seen from afar or aslant. */
+  texture(sheet, { smaller = false, ...options } = {}) {
     const { gl } = this, { width: w, height: h } = sheet;
-    if (!sheet.picture || sheet.picture.w !== w || sheet.picture.h !== h) {
-      if (sheet.picture) gl.deleteTexture(sheet.picture.texture), gl.deleteFramebuffer(sheet.picture.frame);
-      sheet.picture = { w, h, ...this.surface(w, h) };
+    if (sheet.picture?.w !== w || sheet.picture.h !== h) {
+      if (sheet.picture) this.forget(sheet.picture);
+      sheet.picture = { x: 0, y: 0, w, h, ...this.surface(w, h, smaller) };
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, sheet.picture.frame);
-    gl.clearColor(0, 0, 0, 0);
+    const { frame, texture } = sheet.picture;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
     gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    this.draw(sheet, { ...options, frame: sheet.picture.frame, width: w, height: h });
-    return sheet.picture.texture;
+    this.draw(sheet, { ...options, frame, width: w, height: h });
+    if (smaller) {
+      this.bind(7, texture);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
+    return sheet.picture;
   }
 
   /** The items in their order: quads by runs that share their textures, layers where they open and close. */
@@ -67,6 +85,7 @@ export class Renderer extends Passes {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         sheet.words.forEach(({ texture }, unit) => this.bind(unit, texture));
+        this.bind(8, this.weights);
         gl.uniformMatrix4fv(at.uProject, false, target.project);
         gl.uniform1f(at.uStep, target.step);
         gl.uniform1f(at.uScale, sheet.scale);
@@ -77,6 +96,7 @@ export class Renderer extends Passes {
       gl.uniform1f(at.uFade, fade);
       gl.uniform1i(at.uLifted, lifted);
       gl.uniform1i(at.uFirst, start);
+      gl.uniform1i(at.uWeighed, sheet.smooth.has(glyphs) ? 1 : 0);
       this.bind(5, sheet.textures.get(glyphs) || this.none);
       this.bind(6, sheet.textures.get(image) || this.none);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, end - start);

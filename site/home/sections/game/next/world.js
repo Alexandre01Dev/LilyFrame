@@ -1,6 +1,6 @@
 // The world of the game: a map drawn with letters, one letter for one square metre, and the things that stand on it.
 // From it come the heights one walks on, the mesh of cubes, and the light each lamp will throw, worked out once.
-//   g h k  grass, low to high      p  boardwalk      s  low stones, under water before the tide is full
+//   g h k  grass, low to high      p  boardwalk      s  low stones, under water long before the end
 export const MAP = [
   '                                                    ',
   '                                                    ',
@@ -50,13 +50,13 @@ export const MAP = [
 export const WIDE = MAP[0].length, LONG = MAP.length, DEEP = -2
 const TOP = { ' ': DEEP, g: 1, h: 1.5, k: 2, p: 1, s: 0.42 }
 
-/** Who waits for which lamp, where it stands, where the boat comes from and where it moors. */
+/** Who waits for which lamp, where it stands, where their lily pad comes from and where it stops. (Nour is inside the ring of paths: from outside, one would cross the stones.) */
 export const LAMPS = [
-  { who: 'nour', x: 28, z: 30, moor: [32.6, 29.4], from: [47, 38], colour: '#6D5BFF' },
-  { who: 'basile', x: 7, z: 25, moor: [3.4, 28.4], from: [-12, 40], colour: '#14C4B2' },
-  { who: 'ines', x: 15, z: 8, moor: [8.2, 6.2], from: [-10, -8], colour: '#FFC42B' },
-  { who: 'theo', x: 38, z: 8, moor: [45.2, 9.6], from: [66, -4], colour: '#2F7BFF' },
-  { who: 'mint', x: 43, z: 25, moor: [48.4, 24.2], from: [70, 30], colour: '#3FBC86' },
+  { who: 'nour', x: 28, z: 30, stop: [33, 29.2], from: [25.5, 19.5], colour: '#6D5BFF' },
+  { who: 'basile', x: 7, z: 25, stop: [2.6, 28.4], from: [-12, 40], colour: '#14C4B2' },
+  { who: 'ines', x: 15, z: 8, stop: [8.2, 6.2], from: [-10, -8], colour: '#FFC42B' },
+  { who: 'theo', x: 38, z: 8, stop: [45.4, 9.6], from: [66, -4], colour: '#2F7BFF' },
+  { who: 'mint', x: 43, z: 25, stop: [48.4, 24.2], from: [70, 30], colour: '#3FBC86' },
 ]
 export const START = { x: 26, z: 42, heading: 0 }
 
@@ -71,6 +71,8 @@ const STACKS = [
 /** What lies about to be found: `kind`, place. */
 export const FINDS = [['net', 24.4, 32.6], ['orange', 15.9, 31.2], ['plank', 11.6, 27.2], ['orange', 28.9, 8.1], ['plank', 36.4, 11.2], ['orange', 40.6, 19]]
 
+/** The friends, as one sees them: hair, face. */
+const FACES = { nour: ['#33203F', '#DDA57A'], basile: ['#C2622E', '#F1C9A5'], ines: ['#5A3420', '#BD7F55'], theo: ['#E6C065', '#F3CFAE'], mint: ['#1E2A38', '#96633F'] }
 const HUES = { grass: ['#2FA96A', '#36B372', '#2B9E63'], wood: ['#E0A564', '#D6995A', '#E7AF70'], stone: ['#8FA3C4', '#869ABC', '#99ACCB'], reed: ['#5BB06F', '#4C9F66', '#6CBB78'], ear: '#5C3A28', blade: ['#46C486', '#37AE73', '#63D394'], flower: ['#EFF7F2', '#F78BB6', '#FFD15C'], pad: '#249A5B', petal: '#F78BB6', heart: '#FFD15C', pole: '#2B4753' }
 export const linear = (h) => [1, 3, 5].map((i) => (parseInt(h.slice(i, i + 2), 16) / 255) ** 2.2)
 /** Always the same chance for the same place. */
@@ -97,6 +99,11 @@ export class Mesh {
     if (foot) this.face([x0, y, z0], [w, 0, 0], [0, 0, d], [0, -1, 0], colour, all)
     if (turn) { const s = Math.sin(turn), c = Math.cos(turn); for (const r of this.rows.slice(from)) { const [a, b] = [r.p[0] - x, r.p[2] - z]; r.p = [x + a * c - b * s, r.p[1], z + a * s + b * c]; r.n = [r.n[0] * c - r.n[2] * s, r.n[1], r.n[0] * s + r.n[2] * c] } }
   }
+  /** A leaf that lies flat: round, with a notch behind. */
+  leaf([x, y, z], r, colour, sides) {
+    const k = this.rows.length, all = { n: [0, 1, 0], c: linear(colour), shade: 1, uv: [0, 0], sway: 0, floats: 0, glow: 0, skin: 0 }
+    this.rows.push({ ...all, p: [x, y, z] }, ...sides.map((a) => ({ ...all, p: [x + Math.sin(a) * r, y, z + Math.cos(a) * r] }))); for (let i = 1; i < sides.length; i++) this.index.push(k, k + i, k + i + 1)
+  }
   /** 36 bytes a corner: place, colour and shade, side and which flame, five lamps, sway, float, skin, and where on the face. */
   pack() {
     const data = new ArrayBuffer(this.rows.length * 36), f = new Float32Array(data), b = new Uint8Array(data), byte = (v) => Math.max(0, Math.min(255, Math.round(v * 255)))
@@ -111,13 +118,20 @@ const MODELS = {
   orange(m) { m.box([0, 0, 0], [0.36, 0.34, 0.36], '#FF8A1E', { edge: 1 }); m.box([0, 0.34, 0], [0.06, 0.08, 0.06], '#4B3A1E'); m.box([0.1, 0.38, 0], [0.18, 0.04, 0.1], '#36B372') },
   plank(m) { for (const [i, y] of [0, 0.13, 0.26].entries()) m.box([0, y, 0], [0.92, 0.11, 0.34], HUES.wood[i], { turn: i * 0.35 }) },
   net(m) { m.box([0, 0, 0], [0.07, 0.95, 0.07], '#C98B4B'); for (const y of [0.95, 1.5]) m.box([0, y, 0], [0.62, 0.06, 0.06], '#EFF7F2'); for (const x of [-0.28, 0.28]) m.box([x, 1.01, 0], [0.06, 0.49, 0.06], '#EFF7F2'); for (let i = 0; i < 4; i++) { m.box([-0.165 + i * 0.11, 1, 0], [0.022, 0.5, 0.022], '#8FE6D6'); m.box([0, 1.08 + i * 0.105, 0], [0.5, 0.022, 0.022], '#8FE6D6') } },
-  horn(m) { for (const [i, w] of [0.075, 0.1, 0.135, 0.18, 0.235].entries()) m.box([0, 0.012 * i * i - w / 2, 0.24 - i * 0.13], [w, w, 0.135], i ? '#F78BB6' : '#FFD15C'); m.box([0, 0.06, -0.4], [0.33, 0.33, 0.08], '#FFD15C'); m.box([0, 0.1, -0.445], [0.25, 0.25, 0.02], '#7A2E50') },
+  whistle(m) { for (const [h, d] of [[0.42, 0.18], [0.18, 0.42], [0.32, 0.32]]) m.box([0, -h / 2, -0.14], [0.2, h, d], '#F78BB6'); m.box([0, 0.05, 0.16], [0.17, 0.14, 0.4], '#F78BB6'); m.box([0, 0.045, 0.37], [0.18, 0.15, 0.07], '#FFD15C'); m.box([0, 0.1, 0.03], [0.21, 0.1, 0.07], '#7A2E50'); for (const [y, z, h, d] of [[0.09, -0.42, 0.035, 0.16], [-0.05, -0.42, 0.035, 0.16], [-0.05, -0.49, 0.17, 0.035]]) m.box([0, y, z], [0.035, h, d], '#FFD15C') },
   wisp(m) { m.box([0, -0.17, 0], [0.34, 0.34, 0.34], '#D9F7FF', { glow: 7 }) },
   deck(m) { for (let i = 0; i < 4; i++) m.box([0, -0.1, -0.375 + i * 0.25], [1, 0.12, 0.225], HUES.wood[i % 3]) },
-  boat(m, colour) {
-    m.box([0, -0.1, 0], [0.95, 0.42, 2.3], '#F2F5F0', { edge: 1 }); m.box([0, 0.02, -1.4], [0.62, 0.3, 0.5], '#F2F5F0', { edge: 1 }); m.box([0, 0.32, 0], [1.05, 0.1, 2.4], colour); m.box([0, 0.36, 0.2], [0.09, 3.3, 0.09], '#C98B4B')
-    for (let i = 0; i < 5; i++) { const l = 1.5 - i * 0.27; m.box([0, 0.85 + i * 0.5, 0.28 + l / 2], [0.07, 0.48, l], colour, { edge: 1 }) }
-    m.box([0, 0.42, -1.5], [0.2, 0.26, 0.2], '#FFC24D', { glow: 8, edge: 1 }); m.box([0, 0.68, -1.5], [0.26, 0.05, 0.26], '#3B4C55')
+  /** A friend on a lily pad, looking towards -z: the leaf and its rim, a lantern in front, and behind them the reed that carries their name. */
+  pad(m, { who, colour }) {
+    const y = 0.24, r = 1.12, sides = [...Array(15)].map((_, i) => 0.17 + (2 * Math.PI - 0.34) * i / 14), [hair, face] = FACES[who], both = (f) => { f(-1); f(1) }
+    m.leaf([0, y, 0], r, HUES.pad, sides); for (let i = 0; i < 14; i++) { const a = (sides[i] + sides[i + 1]) / 2; m.box([Math.sin(a) * r, 0.08, Math.cos(a) * r], [0.5, 0.29, 0.05], HUES.blade[0], { turn: -a }); if (i % 2) m.box([Math.sin(a) * 0.6, y, Math.cos(a) * 0.6], [0.03, 0.012, 0.95], HUES.blade[1], { turn: -a }) }
+    m.box([0, y, -0.76], [0.24, 0.05, 0.24], '#3B4C55'); m.box([0, y + 0.05, -0.76], [0.18, 0.24, 0.18], '#FFC24D', { glow: 8, edge: 1 }); m.box([0, y + 0.29, -0.76], [0.26, 0.05, 0.26], '#3B4C55'); m.box([0, y + 0.34, -0.76], [0.1, 0.05, 0.1], '#3B4C55')
+    m.box([0, 0.1, 0.86], [0.055, 2, 0.055], HUES.reed[0])
+    // sitting: legs, body, arms, head
+    m.box([0, y, -0.12], [0.8, 0.17, 0.42], '#26334D'); m.box([0, y + 0.08, 0.12], [0.42, 0.58, 0.28], colour); both((k) => { m.box([k * 0.27, y + 0.17, 0.04], [0.13, 0.44, 0.22], colour); m.box([k * 0.27, y + 0.14, -0.13], [0.12, 0.12, 0.2], face); m.box([k * 0.08, y + 0.8, -0.085], [0.045, 0.065, 0.02], '#1B1626') })
+    m.box([0, y + 0.66, 0.08], [0.33, 0.33, 0.31], face); m.box([0, y + 0.95, 0.09], [0.38, 0.12, 0.38], hair); m.box([0, y + 0.72, 0.265], [0.38, 0.24, 0.05], hair)
+    if (who === 'basile') { m.box([0, y + 0.12, 0.35], [0.38, 0.27, 0.1], '#C98B4B'); m.box([0, y + 0.37, 0.35], [0.28, 0.2, 0.1], '#C98B4B'); m.box([0, y + 0.5, 0.35], [0.07, 0.66, 0.05], '#5C3A28'); m.box([0, y + 1.16, 0.35], [0.12, 0.16, 0.05], '#5C3A28') }
+    if (who === 'ines') { m.box([0.66, y, 0.1], [0.42, 0.27, 0.42], HUES.wood[0], { edge: 1, skin: CRATE }); for (const [a, b] of [[-0.09, -0.08], [0.1, 0], [-0.05, 0.11]]) m.box([0.66 + a, y + 0.25, 0.1 + b], [0.16, 0.14, 0.16], '#FF8A1E') }
   },
 }
 
@@ -166,10 +180,10 @@ export function* build({ things = {}, ground } = {}) {
     mesh.box([x, y + 2.42, z], [0.42, 0.56, 0.42], '#FFC24D', { glow: i + 1, edge: 1 }); mesh.box([x, y + 2.98, z], [0.66, 0.1, 0.66], HUES.pole); mesh.box([x, y + 3.08, z], [0.26, 0.12, 0.26], HUES.pole)
     l.light = [x, y + 2.7, z]
   })
-  // ---- reeds at the edge of the islands, lily pads farther out
+  // ---- reeds along the land, lily pads farther out
   const near = (x, z, r, what) => { for (let b = -r; b <= r; b++) for (let a = -r; a <= r; a++) if (what.includes(at(x + a, z + b))) return true; return false }
   for (let z = -3; z < LONG + 3; z++, yield) for (let x = -3; x < WIDE + 3; x++) {
-    if (at(x, z) !== ' ' || LAMPS.some((l) => Math.hypot(l.moor[0] - x, l.moor[1] - z) < 3.2)) continue
+    if (at(x, z) !== ' ' || LAMPS.some((l) => Math.hypot(l.stop[0] - x, l.stop[1] - z) < 3.2)) continue
     const shore = near(x, z, 1, 'ghk'), way = near(x, z, 1, 'ps'), c = chance(x, z, 5)
     if (shore && !way && c < 0.42) for (let k = 0; k < 6; k++) { const a = chance(x, z, 10 + k), b = chance(x, z, 20 + k), h = 1.7 + chance(x, z, 30 + k) * 1.5; mesh.box([x + a, -0.6, z + b], [0.05, h + 0.6, 0.05], HUES.reed[k % 3], { sway: 0.5 + 0.2 * h, foot: false }); if (k % 2) mesh.box([x + a, h - 0.42, z + b], [0.095, 0.42, 0.095], HUES.ear, { sway: 0.5 + 0.2 * h }) }
     else if (!shore && near(x, z, 4, 'ghps') && chance(x, z, 6) < 0.085) {
@@ -181,8 +195,8 @@ export function* build({ things = {}, ground } = {}) {
   ground?.(mesh, high); const still = mesh.rows.length
   // ---- the things, after the ground in the same buffer
   const parts = { ground: [0, mesh.mark] }, add = (name, make) => { const from = mesh.mark; make(); parts[name] = [from, mesh.mark - from] }
-  for (const name of ['lantern', 'orange', 'plank', 'net', 'horn', 'wisp', 'deck']) add(name, () => MODELS[name](mesh))
-  for (const l of LAMPS) add('boat-' + l.who, () => MODELS.boat(mesh, l.colour)); for (const name in things) add(name, () => things[name](mesh))
+  for (const name of ['lantern', 'orange', 'plank', 'net', 'whistle', 'wisp', 'deck']) add(name, () => MODELS[name](mesh))
+  for (const l of LAMPS) add('pad-' + l.who, () => MODELS.pad(mesh, l)); for (const name in things) add(name, () => things[name](mesh))
   const packed = mesh.pack()
   return { mesh: packed, lighten: () => lighten(mesh.rows, still, packed.data, high), parts, top, kind, high, map: MAP, start: START, lamps: LAMPS, finds: FINDS, wide: WIDE, long: LONG }
 }

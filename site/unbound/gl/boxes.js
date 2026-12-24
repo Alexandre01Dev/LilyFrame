@@ -18,20 +18,33 @@ export function around(rects) {
 }
 
 /** The engine's 26 numbers for an element (WANTED.md, 4), each with its name. */
-function layout(element) {
+export function layout(element) {
   const n = element.$doc.$ask(`layout ${element.$n}`) || new Array(26).fill(0);
   return {
     x: n[0], y: n[1], width: n[2], height: n[3], scrolls: !!(n[4] & 1), border: { left: n[9], top: n[10], right: n[11], bottom: n[12] },
-    clientWidth: n[17], clientHeight: n[18], scrollWidth: n[19], scrollHeight: n[20], scrollLeft: n[21], scrollTop: n[22], parent: n[23], offsetLeft: n[24], offsetTop: n[25],
+    padding: { left: n[13], top: n[14], right: n[15], bottom: n[16] }, clientWidth: n[17], clientHeight: n[18], scrollWidth: n[19], scrollHeight: n[20], scrollLeft: n[21], scrollTop: n[22], parent: n[23], offsetLeft: n[24], offsetTop: n[25],
   };
 }
-/** The window's own: `clientWidth` and the rest are the viewport's on `<html>`. */
-export function viewport(doc) {
-  const [clientWidth, clientHeight, scrollWidth, scrollHeight, scrollLeft, scrollTop] = doc.$ask('window') || [doc.$engine.width, doc.$engine.height, 0, 0, 0, 0];
+/** The rectangle of what is inside its border and its padding. */
+export function content(element) {
+  const { x, y, width, height, border, padding } = layout(element), side = name => border[name] + padding[name];
+  return new Rect(x + side('left'), y + side('top'), width - side('left') - side('right'), height - side('top') - side('bottom'));
+}
+/** The window's own: `clientWidth` and the rest are the viewport's on `<html>`. The engine measures how far a page goes with each picture:
+ *  `whole` makes one when a box moved since. */
+export function viewport(doc, whole) {
+  const ask = () => doc.$ask('window') || [doc.$engine.width, doc.$engine.height, 0, 0, 0, 0];
+  let said = ask();
+  if (whole && said[6] !== doc.$measured) {
+    doc.$engine.frame();
+    said = ask();
+    doc.$measured = said[6];
+  }
+  const [clientWidth, clientHeight, scrollWidth, scrollHeight, scrollLeft, scrollTop] = said;
   return { clientWidth, clientHeight, scrollWidth, scrollHeight, scrollLeft, scrollTop };
 }
 const isRoot = element => element === element.$doc.documentElement;
-const measure = (element, name) => Math.round(isRoot(element) && /^(client|scroll)/.test(name) ? viewport(element.$doc)[name] : layout(element)[name]);
+const measure = (element, name) => Math.round(isRoot(element) && /^(client|scroll)/.test(name) ? viewport(element.$doc, /^scroll[WH]/.test(name))[name] : layout(element)[name]);
 
 const whole = name => ({ get() { return measure(this, name); }, configurable: true });
 Object.defineProperties(Element.prototype, {
@@ -51,7 +64,9 @@ Object.assign(Element.prototype, {
   checkVisibility() { return !!this.$doc.$ask(`box ${this.$n}`); },
   scrollTo(x, y) {
     if (typeof x === 'object') ({ left: x = this.scrollLeft, top: y = this.scrollTop } = x);
-    this.$doc.$ask(`scroll ${isRoot(this) ? 0 : this.$n} ${+x || 0} ${+y || 0}`);
+    if (isRoot(this)) viewport(this.$doc, true);
+    const { scale = 1 } = this.$doc.$engine, whole = length => Math.floor((+length || 0) * scale + .5) / scale;    // (on a pixel of the screen)
+    this.$doc.$ask(`scroll ${isRoot(this) ? 0 : this.$n} ${whole(x)} ${whole(y)}`);
   },
   scrollBy(x, y) {
     if (typeof x === 'object') ({ left: x = 0, top: y = 0 } = x);
@@ -60,19 +75,23 @@ Object.assign(Element.prototype, {
   /** Each box that scrolls around it, from the inside out, then the window. */
   scrollIntoView(how) {
     const { block = 'start', inline = 'nearest' } = typeof how === 'object' ? how : { block: how === false ? 'end' : 'start' };
-    const margin = side => parseFloat(this.$doc.$ask(`style ${this.$n} scroll-margin-${side}`)) || 0;
+    const length = (element, name) => parseFloat(this.$doc.$ask(`style ${element.$n} ${name}`)) || 0, margin = side => length(this, 'scroll-margin-' + side);
     for (let at = this.parentElement; at; at = at.parentElement) {
       const root = isRoot(at), around = root ? null : layout(at);
       if (!root && !around.scrolls) continue;
-      const left = root ? 0 : around.x + around.border.left, top = root ? 0 : around.y + around.border.top, box = this.getBoundingClientRect();
-      const dx = step(inline, box.left - margin('left') - left, box.right + margin('right') - left, at.clientWidth);
-      const dy = step(block, box.top - margin('top') - top, box.bottom + margin('bottom') - top, at.clientHeight);
+      const [left, top, right, bottom] = ['left', 'top', 'right', 'bottom'].map(side => length(at, 'scroll-padding-' + side)), box = this.getBoundingClientRect();
+      const fromLeft = left + (root ? 0 : around.x + around.border.left), fromTop = top + (root ? 0 : around.y + around.border.top);
+      const start = box.left - margin('left') - fromLeft, end = box.right + margin('right') - fromLeft, wide = at.clientWidth - left - right;
+      const dx = inline === 'nearest' && Math.min(end, wide) - Math.max(start, 0) >= SEEN ? 0 : step(inline, start, end, wide);
+      const dy = step(block, box.top - margin('top') - fromTop, box.bottom + margin('bottom') - fromTop, at.clientHeight - top - bottom);
       if (dx || dy) at.scrollBy(dx, dy);
     }
   },
 });
 Element.prototype.scroll = Element.prototype.scrollTo;
 
+/** What must be in sight of an element for nothing to move sideways, as in Chrome. */
+const SEEN = 32;
 /** How far to scroll so that `from`…`to` is where it is wanted in a length of `room`. */
 function step(where, from, to, room) {
   if (where === 'start') return from;

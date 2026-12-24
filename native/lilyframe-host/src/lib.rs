@@ -44,6 +44,7 @@ pub mod frames;
 pub mod inspect;
 #[cfg(feature = "inspector")]
 pub mod inspect_agent;
+mod goes;
 pub mod grants;
 pub mod held;
 #[cfg(test)]
@@ -306,6 +307,7 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
     }
     if let Some(dom) = &bundle.dom {
         view.origin = frames::origin_of(&dom.href);
+        view.within = frames::shown_at(&dom.href).into_iter().collect();
     }
     if let Some(y) = bundle.meta_f64("scroll").filter(|&y| y > 0.0) {
         view.set_scroll_y(y as f32);

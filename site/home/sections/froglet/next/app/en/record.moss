@@ -1,0 +1,58 @@
+tokens {
+    vinyl: #1A1F4E
+    play: #FFC24D
+    paper: #F78BB6
+    // the circle that begins `at` seconds from the edge of the record
+    size: calc(230vh - 146vh * var(at, 0) / var(side))
+}
+page {
+    body { margin: 0; background: #D5E0E2; color: vinyl }
+    button { display: flex; border: 0; transform: rotate(-3.5deg) }
+    b { font-size: calc(1em + 0.5vh); font-weight: 500; margin: 0 0.4em 0 0 }
+    i { position: absolute; align-self: center; pointer-events: none }
+}
+style deck {
+    position: fixed; width: 100%; height: 250vh
+    display: flex; align: center; justify: center
+}
+
+style circle { position: absolute; width: size; height: size; radius: 50% }
+style band extends circle {
+    justify: center; font: max(12px, min(2.3vh, 3.4vw)) max(35px, 8.2vh) Fira
+    background: vinyl; color: #FFFFFF; transition: all 700ms
+    shadow: inset 0 0 0 0.9vh #0D1033, inset 0 0 0 1.1vh #FFF5
+    variant playing { background: play; color: vinyl; shadow: none }
+}
+style groove extends circle { z-index: -1; border: 1px solid #88A5 }
+style lamp extends circle {
+    background: conic-gradient(#BCF0 5deg, #BCF3 13deg,
+        #FFFB 17deg, #FDB5 23deg, #FDB0 42deg)
+}
+style light extends circle { // light and shade, which turn with the record
+    background: conic-gradient(#0001, #FFF2, #0002, #0000, #FFF1, #0002,
+        #FFF2, #0001, #0002, #FFF1, #0000, #0002, #FFF2, #0002, #0001)
+    transition: transform 0s 3600s
+    variant spin {
+        transform: rotate(300turn); transition: transform 3600s linear
+    }
+}
+style label extends circle {
+    width: 84vh; height: 84vh; direction: column; align: center
+    font: max(12px, 2.5vh) 1 Fira; background: paper; color: vinyl
+    shadow: 0 0 0 0.9vh #0D1033
+}
+style name { margin: 3.4vh 0 0; font: 500 8vh 1 Fira }
+style time { top: 4.8vh; left: 24px; font: 500 5.6vh 1 Fira }
+style arm {
+    top: calc(9.8vh + 76vh * var(needle) / var(side)); left: 130%
+    width: 8.4vh; height: 3.2vh; radius: 0.7vh; transform: rotate(9deg)
+    background: linear-gradient(90deg, paper 1.2vh, #F4F8F8 1.2vh, #D9E3E6)
+    shadow: 0 1.4vh 1.4vh #05071A66; transition: all 900ms
+    variant down { left: calc(50% + min(25vh, 28.5vw)) }
+    ::before {
+        content: ""; position: absolute; top: 0.6vh; left: 7vh; radius: 1vh
+        width: 99vh; height: 1.9vh; transform-origin: 0 50%
+        background: linear-gradient(180deg, #FFFFFF, #C9D5DB 60%, #8EA0AC)
+        transform: rotate(-32deg)
+    }
+}

@@ -1,7 +1,7 @@
-$ froglight --site soup --test soup.test.flet --test-list
-# 2026-12-24 03:11, exit 0, 0.2 s
+$ froglight --site pizza --test pizza.test.flet --test-list
+# 2026-12-24 11:47, exit 0, 0.4 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/soup: compiled in the process in 54.9 ms (38 nodes), beside the engine's start
-0	trois bols pris, il en reste trente	soup.test.flet:2
-1	personne ne prend un bol qui manque	soup.test.flet:10
+…/pizza: compiled in the process in 145.9 ms (46 nodes), beside the engine's start
+0	une cinquième réponse, et on est cinq	pizza.test.flet:2
+1	personne ne répond deux fois	pizza.test.flet:10

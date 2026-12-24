@@ -1,8 +1,8 @@
 $ froglight --site names --size 700x600 --test opt.test.flet
-# 2026-12-24 02:48, exit 1, 18.5 s
+# 2026-12-24 11:32, exit 1, 11.4 s
 [ENGINE] Threading mode set to SINGLE_THREAD (all on main thread)
 [MetalBackend] Metal 3 - Apple M2
-…/names: compiled in the process in 1022.2 ms (131 nodes), beside the engine's start
+…/names: compiled in the process in 219.5 ms (131 nodes), beside the engine's start
 froglight test: opt.test.flet (10 tests)
 scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources/runtime/v8/lilyframe_jsbridge.dylib
 [MetalWindow] backend Metal actif : Metal 3 - Apple M2
@@ -12,33 +12,33 @@ scripts: the JS bridge from /Applications/Unbound Browser.app/Contents/Resources
 [MetalWindow] fenêtre 1 en Metal, dessinée dans ses drawables 1400x1200
 [WINDOW CREATED] ID=1  mode=LEGACY (standard GLFW)  threading=SINGLE
 [RT] engine_create_render_target(1400x1200) fbo=268435459 tex=1610612741 depth=1610612742
-froglight: …/names: 131 nodes, 0 scripts as bytecode, window 700x600 (Metal 3 - Apple M2), opened in 4553 ms
+froglight: …/names: 131 nodes, 0 scripts as bytecode, window 700x600 (Metal 3 - Apple M2), opened in 1802 ms
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  option
         opt.test.flet:1: expect(getByRole("option")).toHaveCount() : obtenu 0 elements
 [CAPTURE] 1400x1200 -> opt.test.flet.0.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  option in a list (802 ms)
+  ok  option in a list (506 ms)
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  label of a checkbox
-        opt.test.flet:3: getByLabel("In the crew"): no element
+        opt.test.flet:3: getByLabel("I am coming"): no element
 [CAPTURE] 1400x1200 -> opt.test.flet.2.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  radio by name
-        opt.test.flet:4: getByRole("radio", { name: "Port" }): no element
+        opt.test.flet:4: getByRole("radio", { name: "Side A" }): no element
 [CAPTURE] 1400x1200 -> opt.test.flet.3.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
   ÉCHEC  checkbox by role and name
-        opt.test.flet:5: expect(getByRole("checkbox", { name: "In the crew" })).toHaveCount() : obtenu 0 elements
+        opt.test.flet:5: expect(getByRole("checkbox", { name: "I am coming" })).toHaveCount() : obtenu 0 elements
 [CAPTURE] 1400x1200 -> opt.test.flet.4.failure.bmp
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  the select (1441 ms)
+  ok  the select (881 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  press Meta+A (1470 ms)
+  ok  press Meta+A (594 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  text of a field (579 ms)
+  ok  text of a field (185 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  goto goes nowhere (321 ms)
+  ok  goto goes nowhere (496 ms)
 scripts: started (0 of 0 scripts' bytecode given)
-  ok  count on none (960 ms)
-froglight test: 6 passed, 4 failed, 10 in all, 11678 ms
+  ok  count on none (373 ms)
+froglight test: 6 passed, 4 failed, 10 in all, 8893 ms

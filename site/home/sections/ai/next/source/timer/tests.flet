@@ -1,0 +1,25 @@
+test("[[It waits at eight minutes|Il attend à huit minutes]]") {
+    expect(page.locator("#time")).toHaveText("8:00");
+    expect(page.locator("#what")).toHaveText("[[The oven is hot|Le four est chaud]]");
+}
+
+test("[[Start: dough and sauce|Lancer : la pâte et la sauce]]") {
+    page.getByRole("button", { name: "[[Start|Lancer]]" }).click();
+    expect(page.locator("#what")).toHaveText("[[Dough and sauce|La pâte et la sauce]]");
+}
+
+test("[[At three minutes, the cheese|À trois minutes, le fromage]]") {
+    page.getByRole("button", { name: "3:00" }).click();
+    expect(page.locator("#what")).toHaveText("[[The cheese|Le fromage]]");
+}
+
+test("[[At one minute, the basil|À une minute, le basilic]]") {
+    page.getByRole("button", { name: "1:00" }).click();
+    expect(page.locator("#what")).toHaveText("[[The basil|Le basilic]]");
+}
+
+test("[[At zero, dinner|À zéro, à table]]") {
+    page.getByRole("button", { name: "0:10" }).click();
+    page.waitForTimeout(11000);
+    expect(page.locator("#what")).toHaveText("[[Dinner!|À table !]]");
+}

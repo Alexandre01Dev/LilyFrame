@@ -1,0 +1,22 @@
+include std.dom;
+include "index.html" as page;
+
+var coding = true;
+var left = 1500;    // seconds: twenty-five minutes, then five of rest
+
+fun clock(s: Int): String {
+    return "${s / 60}:${s % 60 / 10}${s % 10}";
+}
+
+fun show(): Void {
+    page.round.setText(if (coding) "Code" else "Break");
+    page.timer.setText(clock(left));
+}
+
+fun tick(): Void {
+    left -= 1;
+    if (left == 0) { coding = !coding; left = if (coding) 1500 else 300; }
+    show();
+}
+
+page.start.onClick(fun(e: Event) { setInterval(tick, 1000); });

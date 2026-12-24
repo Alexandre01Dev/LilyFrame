@@ -1,17 +1,20 @@
 // The document itself: made from the engine's tree, it finds and creates nodes, knows who has the keyboard, and keeps the records
 // that wait for the engine. A question to the engine first gives them, so that its answer is about the page as it is now.
-import { Parent, Element, Text, Comment, DocumentFragment, Node, NodeList, HTML, SVG } from './dom.js';
+import { Parent, Text, Comment, DocumentFragment, Node, NodeList, HTML, SVG } from './dom.js';
 import { HTMLElement, HTMLUnknownElement, SVGElement, KINDS, isOff } from './elements.js';
 import { Event, FocusEvent } from './events.js';
 import { Range, Selection, TreeWalker, caretAt } from './ranges.js';
+import { forget } from './canvas.js';
+import { Fonts } from './fonts.js';
 import './boxes.js';
+import './svg.js';
 
 const KNOWN = /^(abbr|address|article|aside|audio|b|bdi|bdo|blockquote|body|br|canvas|caption|center|cite|code|col|colgroup|data|datalist|dd|del|dfn|dl|dt|em|embed|figcaption|figure|footer|h[1-6]|head|header|hgroup|hr|html|i|iframe|ins|kbd|legend|main|map|mark|menu|meter|nav|noscript|object|optgroup|picture|q|rp|rt|ruby|s|samp|search|section|slot|small|source|strong|sub|sup|tbody|td|tfoot|th|thead|time|title|track|u|var|video|wbr)$/;
 
 export class Document extends Parent {
   constructor(engine, address) {
     super(null);
-    Object.assign(this, { $engine: engine, $address: address, $next: 1, $records: [], $nodes: new Map(), $watchers: new Set(), $hovered: null, $pressed: null, $focused: null, $ringed: false, $awake: false, readyState: 'loading', currentScript: null });
+    Object.assign(this, { $engine: engine, $address: address, $origin: URL.parse(address)?.origin + '/', $next: 1, $records: [], $nodes: new Map(), $watchers: new Set(), $canvases: new Set(), $away: new Set(), $hovered: null, $behind: false, $pressed: null, $clicked: null, $under: null, $captured: null, $focused: null, $from: null, $ringed: false, $awake: false, readyState: 'loading', currentScript: null });
     const tree = engine.document();
     this.$next = largest(tree) + 1;
     this.$n = tree.i;
@@ -55,8 +58,9 @@ export class Document extends Parent {
   }
   /** Markup, read by the engine as inside `element`. */
   $parsed(text, element) {
-    const fragment = this.createDocumentFragment(), tree = text && this.$ask(`parse ${element?.localName || 'div'} ${text}`);
-    this.$fill(fragment, tree ? tree.c : text ? [{ x: text }] : [], element?.namespaceURI === SVG ? SVG : HTML);
+    const fragment = this.createDocumentFragment(), drawn = element?.namespaceURI === SVG;
+    const tree = text && this.$ask(drawn ? `parse div <svg>${text}</svg>` : `parse ${element?.localName || 'div'} ${text}`);
+    this.$fill(fragment, tree ? (drawn ? tree.c[0].c : tree.c) : text ? [{ x: text }] : [], drawn ? SVG : HTML);
     return fragment;
   }
   /** Several nodes and texts as one thing to put. */
@@ -69,7 +73,7 @@ export class Document extends Parent {
   }
   $walk(node, each) {
     each(node);
-    for (const one of node.$kids) this.$walk(one, each);
+    for (const one of [...node.$kids, ...(node.$shadow?.$kids || [])]) this.$walk(one, each);
   }
 
   // ---- To the engine ----
@@ -84,7 +88,10 @@ export class Document extends Parent {
     return this.$engine.question?.(question) ?? null;
   }
   $node(number) { return this.$nodes.get(number) || null; }
-  $known(node) { if (node.$n) this.$nodes.set(node.$n, node); }
+  $known(node) {
+    if (node.$n) this.$nodes.set(node.$n, node);
+    node.$named?.();
+  }
   /** What is not an attribute but shows: a value, a box checked, what is over the page. */
   $prop(element, name, value) { if (element.isConnected) this.$tell({ o: 'prop', i: element.$n, n: name, v: value }); }
 
@@ -98,37 +105,65 @@ export class Document extends Parent {
       this.$window?.$arrived(one);
     });
   }
-  /** The element with the keys goes: it is told while it is still there. */
-  $leaving(node) { if (this.$focused && node.contains(this.$focused)) this.$focus(null); }
+  /** It goes, or goes elsewhere in the page: the element with the keys is told while it is still there; the one pressed gets no click, and
+   *  what is around the one under the pointer gets the mouse's event. */
+  $leaving(node) {
+    if (holds(node, this.$under)) this.$under = node.$around;
+    if (holds(node, this.$clicked)) this.$clicked = null;
+    if (!holds(node, this.$focused)) return;
+    this.$focus(null);
+    this.$from = before(node);
+  }
   $left(node) {
-    this.$walk(node, one => this.$nodes.delete(one.$n));
-    if (node.contains(this.$hovered)) this.$hovered = null;
-    if (node.contains(this.$pressed)) this.$pressed = null;
+    this.$walk(node, one => {
+      this.$nodes.delete(one.$n);
+      if (one.$own) forget(this.$engine, one.$n);
+    });
+    for (const name of ['$hovered', '$pressed', '$captured']) if (holds(node, this[name])) this[name] = null;
   }
   $saw(change) { for (const watcher of this.$watchers) watcher.$saw(change); }
+  /** Where a box is, or the page. (The engine says every one that a script scrolled, those that did not move too.) `$away`: not at its start. */
+  $scrolls(target, x, y) {
+    const [left, top] = target.$scrolled || [0, 0];
+    if (x === left && y === top) return;
+    target.$scrolled = [x, y];
+    this.$away[x || y ? 'add' : 'delete'](target);
+    for (const type of ['scroll', 'scrollend']) target.dispatchEvent(Object.assign(new Event(type, { bubbles: target === this }), { isTrusted: true }));
+  }
   $picture(image) { this.$window?.$picture(image); }
   $go(address, how) { this.$window?.$go(address, how); }
   $submit(form, button) { this.$window?.$submit(form, button); }
 
   // ---- Who has the keyboard ----
-  get activeElement() { return this.$focused || this.body; }
+  /** The modal dialog in front, which leaves the rest of the page out. */
+  get $dialog() { return this.querySelectorAll('dialog[open]').findLast(one => one.$modal); }
+  /** Out of reach: in a part that is `inert`, or behind that dialog. */
+  $inert(element) {
+    const { $dialog } = this;
+    for (let at = element; at; at = at.$around) if (at === $dialog) return false; else if (at.inert) return true;
+    return !!$dialog;
+  }
+  get activeElement() { return outside(this.$focused) || this.body; }
   hasFocus() { return this.$awake; }
-  /** `ring`: shown as with the keyboard. `any`: whatever it is (a dialog). `told`: the engine did it already. */
+  /** (`$from`: where Tab goes on from when nobody has the keys.)
+   *  `ring`: shown as with the keyboard. `any`: whatever it is (a dialog). `told`: the engine did it already. While the keys are elsewhere,
+   *  nobody hears of it: `$told` says it when they come. */
   $focus(element, { ring = this.$ringed || !this.$byPointer, any, told, still } = {}) {
     const old = this.$focused;
-    if (element && (!element.isConnected || isOff(element) || (!any && !element.$takesFocus && !element.hasAttribute('tabindex') && !element.isContentEditable))) return;
+    if (element && (!element.isConnected || isOff(element) || this.$inert(element) || (!any && !element.$takesFocus && !element.hasAttribute('tabindex') && !element.isContentEditable))) return;
     if (element === old) return;
     this.$focused = null;
     if (!told) this.$ask(element ? `focus ${element.$n}${ring ? ' 1' : ''}` : 'blur');
     if (element && !still && !told) element.scrollIntoView({ block: 'nearest' });
-    if (old) {
-      if (old.$edited) { old.$edited = false; old.dispatchEvent(Object.assign(new Event('change', { bubbles: true }), { isTrusted: true })); }
+    if (old && this.$awake) {
+      if (old.$turned?.()) old.dispatchEvent(Object.assign(new Event('change', { bubbles: true }), { isTrusted: true }));
       say(old, 'blur', element, false);
       say(old, 'focusout', element, true);
     }
     if (!element || this.$focused || !element.isConnected) return;
-    this.$focused = element;
+    this.$focused = this.$from = element;
     this.$ringed = !!ring;
+    if (!this.$awake) return;
     say(element, 'focus', old, false);
     if (this.$focused === element) say(element, 'focusin', old, true);
   }
@@ -159,7 +194,10 @@ export class Document extends Parent {
   get images() { return this.querySelectorAll('img'); }
   get links() { return this.querySelectorAll('a[href], area[href]'); }
   get scripts() { return this.querySelectorAll('script'); }
-  elementFromPoint(x, y) { return this.$node(this.$ask(`at ${x} ${y}`)); }
+  elementFromPoint(x, y) {
+    const found = this.$node(this.$ask(`at ${x} ${y}`));
+    return outside(found?.$shape?.(x, y) || found);
+  }
   elementsFromPoint(x, y) { const all = []; for (let at = this.elementFromPoint(x, y); at; at = at.parentElement) all.push(at); return all; }
   caretPositionFromPoint(x, y) { return caretAt(this, x, y); }
   get scrollingElement() { return this.documentElement; }
@@ -186,7 +224,7 @@ export class Document extends Parent {
   set location(address) { this.$window.location.href = address; }
   get URL() { return this.$address; }
   get documentURI() { return this.$address; }
-  get $base() { return this.querySelector('base[href]')?.href || this.$address; }
+  get $base() { const base = this.querySelector('base[href]'); return base ? new URL(base.getAttribute('href'), this.$address).href : this.$address; }
   get referrer() { return ''; }
   get cookie() { return ''; }
   set cookie(text) {}
@@ -203,10 +241,7 @@ export class Document extends Parent {
     element.textContent = text;
     this.$ask(`title ${this.title}`);
   }
-  get fonts() {
-    const all = { status: 'loaded', check: () => true, load: async () => [] };
-    return Object.assign(all, { ready: Promise.resolve(all) });
-  }
+  get fonts() { return (this.$fonts ||= new Fonts(this)); }
 
   /** What a script asks of a field as if it were typed, or of what is selected. */
   execCommand(name, ui, text = '') {
@@ -222,9 +257,9 @@ export class Document extends Parent {
       case 'delete': case 'inserttext': {
         if (field?.selectionStart === undefined || field.readOnly) return false;
         const at = field.selectionStart + text.length;
+        field.$before ??= field.value;
         field.setRangeText(text);
         field.setSelectionRange(at);
-        field.$edited = true;
         this.$window.$typed(field, text, name === 'delete' ? 'deleteContentBackward' : 'insertText');
         return true;
       }
@@ -234,4 +269,10 @@ export class Document extends Parent {
 }
 
 const say = (target, type, relatedTarget, bubbles) => target.dispatchEvent(Object.assign(new FocusEvent(type, { bubbles, relatedTarget, composed: true }), { isTrusted: true }));
+/** An element, or the one that holds the shadow tree it is in. */
+const outside = element => { while (element?.getRootNode().$host) element = element.getRootNode().$host; return element; };
+/** Whether an element is inside a node, or in a shadow tree of something inside it. */
+const holds = (node, element) => { while (element && !node.contains(element)) element = element.getRootNode().$host; return !!element; };
+/** The last thing before a node, in the document's order. */
+const before = node => { let at = node.previousSibling; while (at?.lastChild) at = at.lastChild; return at || node.parentNode; };
 const largest = node => (node.c || []).reduce((most, one) => Math.max(most, largest(one)), node.i || 0);

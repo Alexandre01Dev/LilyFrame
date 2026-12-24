@@ -1,0 +1,82 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Folder, InFroglet, InHtml, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>You write a screen with the tags that you know. Two commands open it in a window of its own.</Lead>
+        <Example id="learn/01-window"/>
+        <p>
+            Write another title in <code>main.fletx</code>, or another colour in <code>notes.css</code>: the window
+            follows.
+        </p>
+
+        <h2>Make the folder</h2>
+        <p>Make a folder called <code>notes</code> and put the three files in it.</p>
+        <ul>
+            <li><code>main.fletx</code> is the screen, in Froglet. <code>App</code> gives what one sees, and the tags
+                are those of HTML.</li>
+            <li><code>notes.css</code> is an ordinary style sheet. The screen includes it, and the
+                class <code>.notes</code> becomes <code>css.notes</code>.</li>
+            <li><code>index.html</code> is the page around the screen. It loads the sheet, and names the screen that
+                it shows.</li>
+        </ul>
+        <p>
+            The tab <em>HTML and JavaScript</em> has the same notebook as an ordinary web page. There is nothing to
+            build then: FrogLight opens the folder as it is.
+        </p>
+
+        <h2>Open it</h2>
+        <p>
+            In a terminal, go to the folder that holds <code>notes</code>. Then type the two commands that stand under
+            the code.
+        </p>
+        <ul>
+            <li><code>frog build --target web notes -o out</code> checks the screen, then writes a page and what it
+                needs in <code>out</code>.</li>
+            <li><code>froglight --site out</code> opens the <code>index.html</code> of that folder in a window.</li>
+            <li><code>--size 720x480</code> is the room that the page has, in CSS pixels. Without it, the page
+                has 1,000 by 1,000.</li>
+        </ul>
+        <p>
+            For now the title bar says <em>FrogLight — out</em>. The application gets a name of its own
+            in <Xref page="learn/06-identity">lesson 6</Xref>.
+        </p>
+
+        <h2>What happens</h2>
+        <p>
+            LilyFrame reads the HTML and the CSS, gives each element its place and draws the page in the window. The
+            files come straight from the folder: there is no server to start. After a change in the screen, build it
+            again. <Xref page="learn/02-change">Lesson 2</Xref> shows how to leave that to a program.
+        </p>
+
+        <h2>When something is wrong</h2>
+        <p>
+            <strong>A class has the wrong name.</strong> frog has read the sheet. It stops, shows the line, and writes
+            the right one:
+        </p>
+        <Run command="frog build --target web notes -o out" output="learn/01-window/output/wrong-class.txt"/>
+        <p>The code at the top of this page is checked in the same way. Try it there.</p>
+        <p>
+            <strong>The page opens without its colours.</strong> The include gives the names of the classes. The
+            colours come with the sheet, which <code>index.html</code> loads in its line <code>&lt;link&gt;</code>.
+        </p>
+        <p>
+            <strong>The terminal says “not a file of the site”.</strong> FrogLight looked for the page and did not
+            find it. After <code>--site</code> comes the folder that frog wrote, seen from where you are in the
+            terminal.
+        </p>
+
+        <h2>Take its picture</h2>
+        <InFroglet><Run command="froglight --site out --size 720x480 --capture notes.bmp" on="Windows, macOS"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --capture notes.bmp" on="Windows, macOS"/></InHtml>
+        <p>
+            No window opens this time. FrogLight draws the page, writes it in <code>notes.bmp</code> and stops. Here
+            is that picture. On a screen with two dots for each pixel, it is twice as wide and twice as high.
+        </p>
+        <Shot src="examples/learn/01-window/output/froglet.png" alt="Pond notes: a white field where one reads “Write here”, and under it a note for Saturday"/>
+
+        <h2>What you have now</h2>
+        <p>One folder, and its page in a window.</p>
+        <Folder id="learn/01-window"/>
+    </Page>;
+}

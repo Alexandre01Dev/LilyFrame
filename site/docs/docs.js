@@ -7,13 +7,13 @@ const t = {
   en: {
     learn: 'Learn', reference: 'Reference', examples: 'Examples', studio: 'Studio', unbound: 'Unbound', enterprise: 'Enterprise', site: 'The site', beside: 'Beside it', menu: 'Menu', language: 'Language', stage: 'experimental', stageNote: 'LilyFrame still changes from one version to the next.',
     skip: 'Go to the text', pages: 'The pages', here: 'On this page', soon: 'Coming soon', state: 'LilyFrame is in development and cannot be installed yet.', yet: 'Not there yet.',
-    copy: 'Copy', copied: 'Copied', all: n => `Show all ${n} lines`, less: 'Show fewer lines', before: 'Before', next: 'Next', link: 'Link to this section',
+    copy: 'Copy', copied: 'Copied', code: 'Code', all: n => `Show all ${n} lines`, less: 'Show fewer lines', before: 'Before', next: 'Next', link: 'Link to this section',
     foot: { say: 'Interfaces in HTML and CSS, in your own programs.', by: 'Created by Alexandre Taillet', learn: ['Learn', ['The course', 'The guides', 'The examples', 'The reference']], around: ['Around it', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['The project', ['The measures', 'Enterprise', 'The licence']], licence: 'LilyFrame and Unbound · AGPLv3, Community or Enterprise.', made: 'This site is made with Froglet and LilyFrame.' },
   },
   fr: {
     learn: 'Apprendre', reference: 'Référence', examples: 'Exemples', studio: 'Studio', unbound: 'Unbound', enterprise: 'Entreprises', site: 'Le site', beside: 'À côté', menu: 'Menu', language: 'Langue', stage: 'expérimental', stageNote: 'LilyFrame change encore d’une version à l’autre.',
     skip: 'Aller au texte', pages: 'Les pages', here: 'Sur cette page', soon: 'Bientôt', state: 'LilyFrame est en développement et ne peut pas encore être installé.', yet: 'Pas encore.',
-    copy: 'Copier', copied: 'Copié', all: n => `Afficher les ${n} lignes`, less: 'Afficher moins de lignes', before: 'Avant', next: 'Ensuite', link: 'Lien vers cette partie',
+    copy: 'Copier', copied: 'Copié', code: 'Code', all: n => `Afficher les ${n} lignes`, less: 'Afficher moins de lignes', before: 'Avant', next: 'Ensuite', link: 'Lien vers cette partie',
     foot: { say: 'Des interfaces en HTML et CSS, dans vos programmes.', by: 'Créé par Alexandre Taillet', learn: ['Apprendre', ['Le cours', 'Les guides', 'Les exemples', 'La référence']], around: ['Autour', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['Le projet', ['Les mesures', 'Entreprises', 'La licence']], licence: 'LilyFrame et Unbound · AGPLv3, Community ou Enterprise.', made: 'Ce site est fait avec Froglet et LilyFrame.' },
   },
 }[lang]
@@ -33,7 +33,7 @@ document.body.prepend(bar); $('select', bar).value = lang
 $('select', bar).addEventListener('change', e => { const u = new URL(location.href); u.searchParams.set('lang', e.target.value); location.href = u.href })
 const menu = $('.menu', bar), open = on => { bar.classList.toggle('open', on); menu.setAttribute('aria-expanded', on) }
 menu.addEventListener('click', () => open(!bar.classList.contains('open')))
-addEventListener('pointerdown', e => bar.contains(e.target) || open(false))
+for (const leaves of ['pointerdown', 'focusin']) addEventListener(leaves, e => bar.contains(e.target) || open(false))
 addEventListener('keydown', e => { if (e.key === 'Escape' && bar.classList.contains('open')) { open(false); menu.focus() } })
 
 // ---- the pages, at the left; on narrow screens they fold under the name of the page one reads
@@ -43,14 +43,21 @@ const side = make(`<div class="side"><button type="button" aria-expanded="false"
 article.before(side)
 const fold = $('button', side), unfold = on => { side.classList.toggle('open', on); fold.setAttribute('aria-expanded', on) }
 fold.addEventListener('click', () => unfold(!side.classList.contains('open')))
-addEventListener('pointerdown', e => side.contains(e.target) || unfold(false))
+for (const leaves of ['pointerdown', 'focusin']) addEventListener(leaves, e => side.contains(e.target) || unfold(false))
 addEventListener('keydown', e => { if (e.key === 'Escape' && side.classList.contains('open')) { unfold(false); fold.focus() } })
 
 // ---- under the title: what state LilyFrame is in; soon: the page speaks of something to come
 $('.lead', article).insertAdjacentHTML('afterend', `<p class="state">${current?.soon ? `<b>${t.soon}</b>` : ''}${t.state}</p>`)
 
+// ---- a short code may take two lines, on a narrow screen or in a table: between its words, or before the next .name, never after a hyphen
+for (const code of $$(':is(p, li, td, dt, dd) code', article)) if (!code.children.length) code.innerHTML = code.innerHTML.split(/(\s+)/).map(word => word.includes('-') && word.length < 32 ? `<span class="unbroken">${word}</span>` : word.replace(/(?<=\))\.(?=\w)/g, '<wbr>.')).join('')
+
 // ---- blocks: what one does stands above the line, what comes back lies under it
-const copy = (button, text) => { let back; button.addEventListener('click', async () => { try { await navigator.clipboard.writeText(text) } catch { return } button.textContent = t.copied; clearTimeout(back); back = setTimeout(() => button.textContent = t.copy, 1600) }) }
+// a page that came neither by https nor from this computer has no clipboard to write in (a phone that opens it by the address of the Mac): then the old way, a field that one selects
+const put = async text => { try { await navigator.clipboard.writeText(text); return true } catch { const field = Object.assign(document.createElement('textarea'), { value: text, readOnly: true, style: 'position:fixed;top:0;opacity:0' }); document.body.append(field); field.focus(); field.select(); field.setSelectionRange(0, text.length); const done = document.execCommand('copy'); field.remove(); return done } }
+const copy = (button, text) => { let back; button.addEventListener('click', async () => { if (!await put(text)) return; button.focus({ preventScroll: true }); button.textContent = t.copied; clearTimeout(back); back = setTimeout(() => button.textContent = t.copy, 1600) }) }
+// a file wider than its block scrolls sideways: only then is it a stop of the keyboard, under its name
+const reach = new ResizeObserver(seen => { for (const { target: { parentElement: b } } of seen) { if (b.scrollWidth > b.clientWidth + 1) { b.tabIndex = 0; b.setAttribute('role', 'group'); b.setAttribute('aria-label', $('.head span', b.parentElement).textContent || t.code) } else ['tabindex', 'role', 'aria-label'].forEach(a => b.removeAttribute(a)) } })
 for (const pre of $$('pre', article)) {
   const { file: name, type = 'text', from, fold: short, mark } = pre.dataset, typed = $('kbd', pre), change = pre.classList.contains('change'), asks = pre.classList.contains('ask')
   const command = typed?.textContent, text = (typed ? pre.textContent.slice(command.length) : pre.textContent).replace(/^\n/, '').trimEnd()
@@ -60,7 +67,7 @@ for (const pre of $$('pre', article)) {
   if (text) {
     const signs = change ? text.split('\n').map(l => l[0]) : [], painted = lines(paint(change ? text.replace(/^./gm, '') : text, typed && !asks ? 'answer' : asks ? 'json' : type)).map(l => typed ? l.replace(/,(?=<|")/g, ',<wbr>') : l), marked = new Set((mark ?? '').split(',').map(Number))
     const body = make(`<pre class="body"><code>${painted.map((l, i) => `<span class="l${{ '-': ' out', '+': ' in' }[signs[i]] ?? ''}${marked.has(i + +(from ?? 1)) ? ' marked' : ''}"${typed ? ` style="--in:${text.split('\n')[i].search(/\S|$/) + 2}"` : ''}${from ? ` data-n="${i + +from}"` : change ? ` data-n="${signs[i]}"` : ''}>${l}\n</span>`).join('')}</code></pre>`)
-    if (from || change) body.classList.add('numbered'); body.tabIndex = 0; block.append(body)
+    if (from || change) body.classList.add('numbered'); block.append(body); if (!typed) reach.observe(body.firstChild)
     if (short && painted.length > +short + 6) {
       const more = make(`<button type="button" class="more" aria-expanded="false">${t.all(painted.length)}</button>`), show = on => { block.classList.toggle('folded', !on); more.setAttribute('aria-expanded', on); more.textContent = on ? t.less : t.all(painted.length) }
       body.style.setProperty('--short', short); block.append(more); show(false); more.addEventListener('click', () => show(block.classList.contains('folded')))

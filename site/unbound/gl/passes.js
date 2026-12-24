@@ -62,16 +62,28 @@ export class Passes {
     gl.clear(gl.COLOR_BUFFER_BIT);
     return best;
   }
-  /** A texture one can draw into. */
-  surface(w, h) {
+  /** A texture one can draw into; `smaller`: with room for its smaller versions. */
+  surface(w, h, smaller = false) {
     const gl = this.gl, texture = gl.createTexture(), frame = gl.createFramebuffer();
     this.bind(7, texture);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+    gl.texStorage2D(gl.TEXTURE_2D, smaller ? 1 + Math.floor(Math.log2(Math.max(w, h))) : 1, gl.RGBA8, w, h);
     for (const name of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, name, gl.CLAMP_TO_EDGE);
-    for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, smaller ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
     gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     return { texture, frame };
+  }
+  /** A picture made elsewhere (an ImageBitmap, bottom up and premultiplied). */
+  picture(source) {
+    const { gl } = this, { width: w, height: h } = source, made = { x: 0, y: 0, w, h, ...this.surface(w, h) };
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    return made;
+  }
+  forget({ texture, frame }) {
+    this.gl.deleteTexture(texture);
+    this.gl.deleteFramebuffer(frame);
+    return null;
   }
   into(target) {
     this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, target.frame);
@@ -79,13 +91,11 @@ export class Passes {
   }
   /** A frame is done: what has not served for two seconds is given back. */
   rest() {
-    const gl = this.gl;
     this.turn++;
     this.targets = this.targets.filter(t => {
       t.busy = false;
       if (this.turn - t.used < 120) return true;
-      gl.deleteTexture(t.texture);
-      gl.deleteFramebuffer(t.frame);
+      this.forget(t);
       return false;
     });
   }

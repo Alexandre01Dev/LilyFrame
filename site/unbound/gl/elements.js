@@ -1,6 +1,7 @@
 // What each kind of element adds to a plain one: the properties that say an attribute, what a click does, fields, forms, what opens.
 import { Element, NodeList, HTML, SVG } from './dom.js';
 import { Names } from './style.js';
+import { contextOf, waits } from './canvas.js';
 import { Event, MouseEvent, PointerEvent, SubmitEvent, ToggleEvent } from './events.js';
 
 /** Properties that say an attribute, written `property` or `property:attribute`: a text, a yes or no, a number, an address. */
@@ -40,7 +41,7 @@ const plain = Element.prototype.dispatchEvent;
 Element.prototype.dispatchEvent = function (event) {
   if (event.type !== 'click' || !(event instanceof MouseEvent)) return plain.call(this, event);
   let pressed = this;
-  while (pressed && !pressed.$press) pressed = event.bubbles || pressed === this ? pressed.parentElement : null;
+  while (pressed && !pressed.$press) pressed = event.bubbles || pressed === this ? pressed.$around : null;
   const back = pressed?.$check?.();                           // a box is checked before its listeners hear of it
   const goesOn = plain.call(this, event);
   if (!goesOn) back?.(); else pressed?.$press(event);
@@ -62,18 +63,19 @@ export class HTMLElement extends Element {
   set spellcheck(value) { this.setAttribute('spellcheck', value); }
   get draggable() { return this.getAttribute('draggable') === 'true'; }
   set draggable(value) { this.setAttribute('draggable', value); }
-  showPopover() { if (!this.$shown) shown(this, true); }
-  hidePopover() { if (this.$shown) shown(this, false); }
+  showPopover() { if (!this.$shown) toggles(this, true, () => this.$popover(true)); }
+  hidePopover() { if (this.$shown) toggles(this, false, () => this.$popover(false)); }
+  $popover(on) { this.$shown = on; this.$doc.$prop(this, 'popoverOpen', on); }
   togglePopover(on = !this.$shown) { this[on ? 'showPopover' : 'hidePopover'](); return this.$shown; }
 }
 says(HTMLElement, { texts: 'title lang dir accessKey inputMode enterKeyHint autocapitalize popover nonce', flags: 'hidden inert autofocus' });
 
-function shown(element, on) {
+/** An element opens or closes: it hears of it before, when it may refuse to open, and after. */
+function toggles(element, on, change) {
   const states = { oldState: on ? 'closed' : 'open', newState: on ? 'open' : 'closed' };
   if (!element.dispatchEvent(new ToggleEvent('beforetoggle', { ...states, cancelable: on }))) return;
-  element.$shown = on;
-  element.$doc.$prop(element, 'popoverOpen', on);
   later(() => element.dispatchEvent(new ToggleEvent('toggle', states)));
+  change();
 }
 const later = work => setTimeout(work);
 
@@ -107,8 +109,7 @@ for (const part of ['hash', 'search', 'pathname', 'host', 'hostname', 'port', 'p
   });
 }
 export class HTMLAreaElement extends HTMLAnchorElement {}
-export class HTMLBaseElement extends HTMLElement {}
-says(HTMLBaseElement, { addresses: 'href' });
+export class HTMLBaseElement extends HTMLElement { get href() { return this.$doc.$base; } set href(address) { this.setAttribute('href', address); } }
 export class HTMLLinkElement extends HTMLElement { get relList() { return (this.$rel ||= new Names(this, 'rel')); } }
 says(HTMLLinkElement, { texts: 'rel type media as', flags: 'disabled', addresses: 'href' });
 export class HTMLMetaElement extends HTMLElement {}
@@ -126,23 +127,65 @@ says(HTMLStyleElement, { texts: 'media type' });
 export class HTMLImageElement extends HTMLElement {
   get complete() { return this.$loaded !== false; }
   get currentSrc() { return this.src; }
-  get naturalWidth() { return this.$doc.$ask(`picture ${this.$n}`)?.[0] ?? 0; }
-  get naturalHeight() { return this.$doc.$ask(`picture ${this.$n}`)?.[1] ?? 0; }
-  $changed(name) { if (name === 'src' && this.isConnected) this.$doc.$picture(this); }
+  get naturalWidth() { return this.$pixels?.width ?? this.$doc.$ask(`picture ${this.$n}`)?.[0] ?? 0; }
+  get naturalHeight() { return this.$pixels?.height ?? this.$doc.$ask(`picture ${this.$n}`)?.[1] ?? 0; }
+  decode() { return this.complete ? Promise.resolve() : new Promise((done, fail) => { this.addEventListener('load', () => done()); this.addEventListener('error', fail); }); }
+  $changed(name) {
+    if (name !== 'src') return;
+    this.$pixels = this.$reading = null;
+    this.$doc.$picture(this);
+  }
+  /** What a canvas draws of it: read by the worker's browser, which cannot read an SVG. Nothing until it is read, as in a page. */
+  $read() { return (this.$reading ||= fetch(this.src).then(answer => answer.blob()).then(createImageBitmap).then(pixels => { this.$pixels = pixels; })); }
+  get $drawn() {
+    this.$read().catch(() => {});
+    return this.$pixels || new OffscreenCanvas(1, 1);
+  }
 }
+/** A script draws in a canvas of the worker's own (canvas.js). */
+export class HTMLCanvasElement extends HTMLElement {
+  get width() { return sizeOf(this.getAttribute('width'), 300); }
+  set width(value) { this.setAttribute('width', value); }
+  get height() { return sizeOf(this.getAttribute('height'), 150); }
+  set height(value) { this.setAttribute('height', value); }
+  get $drawn() { return (this.$own ||= new OffscreenCanvas(this.width, this.height)); }
+  getContext(kind, how) { return contextOf(this, kind, how); }
+  /** A size said again, even the same, empties it. */
+  $changed(name) {
+    if (!this.$own || (name !== 'width' && name !== 'height')) return;
+    this.$own[name] = this[name];
+    waits(this);
+  }
+  toBlob(done, type, quality) { this.$drawn.convertToBlob({ type, quality }).then(done); }
+}
+const sizeOf = (text, otherwise) => { const size = parseInt(text, 10); return size >= 0 ? size : otherwise; };
 says(HTMLImageElement, { texts: 'alt srcset sizes loading decoding crossOrigin', numbers: 'width height', addresses: 'src' });
 
+/** A page inside the page is not shown: a script finds it empty, as one that has not come. */
+export class HTMLIFrameElement extends HTMLElement {
+  get contentWindow() { return null; }
+  get contentDocument() { return null; }
+}
+says(HTMLIFrameElement, { texts: 'name srcdoc allow width height', addresses: 'src' });
+
 // ---- Fields ----
+const names = field => [field.getAttribute('name'), field.id].filter(Boolean);
 class Field extends HTMLElement {
   get $takesFocus() { return !isOff(this); }
   get form() { return (this.hasAttribute('form') ? this.$doc.getElementById(this.getAttribute('form')) : this.closest('form')) || null; }
+  $changed(name) { if (name === 'name' || name === 'id') this.$named(); }
+  /** Its form has it by its name, before anything of its own: `form.search`. */
+  $named() {
+    const { form } = this;
+    if (form) for (const name of names(this)) Object.defineProperty(form, name, { get: () => form.$field(name) ?? Reflect.get(HTMLFormElement.prototype, name, form), configurable: true });
+  }
   get labels() { return this.$doc.querySelectorAll('label').filter(label => label.control === this); }
-  checkValidity() {
+  /** `left`: gets this field when it refuses what it holds and no listener took care of that. */
+  checkValidity(left = []) {
     const fine = !this.required || isOff(this) || (BOX.test(this.type) ? this.checked : !!this.value);
-    if (!fine) this.dispatchEvent(new Event('invalid', { cancelable: true }));
+    if (!fine && this.dispatchEvent(new Event('invalid', { cancelable: true }))) left.push(this);
     return fine;
   }
-  reportValidity() { return this.checkValidity(); }
   setCustomValidity() {}
 }
 says(Field, { texts: 'name', flags: 'disabled required' });
@@ -158,7 +201,7 @@ export class HTMLButtonElement extends Field {
     if (target) ({ show: () => target.showPopover(), hide: () => target.hidePopover() }[this.getAttribute('popovertargetaction')] || (() => target.togglePopover()))();
   }
 }
-says(HTMLButtonElement, { texts: 'value formAction' });
+says(HTMLButtonElement, { texts: 'value formAction', flags: 'formNoValidate' });
 
 /** What is typed in: a value apart from the attribute, and a selection. */
 class TextField extends Field {
@@ -175,7 +218,13 @@ class TextField extends Field {
   }
   get defaultValue() { return this.$firstValue; }
   /** The engine typed: it has the text already. */
-  $typed(value) { this.$value = value; this.$edited = true; }
+  $typed(value) { this.$before ??= this.value; this.$value = value; }
+  /** Whether what the user typed made it another value; asked when he leaves the field, or presses Enter. */
+  $turned() {
+    const before = this.$before;
+    this.$before = undefined;
+    return before !== undefined && before !== this.value;
+  }
   get textLength() { return this.value.length; }
 
   // The selection: the engine moves it while the user types, so it is asked when this field has the keys.
@@ -326,7 +375,17 @@ export class HTMLLabelElement extends HTMLElement {
 }
 
 export class HTMLFormElement extends HTMLElement {
-  get elements() { return NodeList.from(this.$doc.querySelectorAll('input:not([type=image]), textarea, select, button, fieldset, output')).filter(one => one.form === this || one.closest('form') === this); }
+  get elements() {
+    const all = NodeList.from(this.$doc.querySelectorAll('input:not([type=image]), textarea, select, button, fieldset, output')).filter(one => one.form === this || one.closest('form') === this);
+    for (const name of all.flatMap(names)) if (!(name in all)) Object.defineProperty(all, name, { get: () => this.$field(name) });
+    return Object.assign(all, { namedItem: name => this.$field(name) });
+  }
+  /** A field by its name; several of one name come together, with the value of the one that is checked. */
+  $field(name) {
+    const all = this.elements.filter(one => names(one).includes(name));
+    if (all.length < 2) return all[0] ?? null;
+    return Object.defineProperty(all, 'value', { get: () => all.find(one => one.checked)?.value ?? '', set: value => all.forEach(one => { one.checked = one.value === value; }) });
+  }
   get length() { return this.elements.length; }
   requestSubmit(button = null) { this.$send(button); }
   submit() { this.$doc.$submit(this, null); }
@@ -338,11 +397,27 @@ export class HTMLFormElement extends HTMLElement {
       if (one instanceof HTMLSelectElement) one.options.forEach(option => option.$choose(option.hasAttribute('selected')));
     }
   }
+  checkValidity(left) { return this.elements.filter(one => one.checkValidity && !one.checkValidity(left)).length === 0; }
+  /** What it sends: the name and the value of each field, `button` with them. */
+  $entries(button) {
+    return this.elements.filter(one => one.name && !isOff(one)).flatMap(one => {
+      if (one.localName === 'select') return one.selectedOptions.map(option => [one.name, option.value]);
+      if (/^(button|fieldset|output)$/.test(one.localName) || BUTTON.test(one.type)) return one === button ? [[one.name, one.value]] : [];
+      return BOX.test(one.type) && !one.checked ? [] : [[one.name, one.value]];
+    });
+  }
   $send(button) {
-    if (!this.noValidate && !this.elements.every(one => one.checkValidity?.() ?? true)) return;
-    if (this.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: button }))) this.$doc.$submit(this, button);
+    if (!this.noValidate && !button?.formNoValidate && !this.reportValidity()) return;
+    if (!this.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: button }))) return;
+    if (this.method === 'dialog') this.closest('dialog')?.close(button?.getAttribute('value') ?? undefined); else this.$doc.$submit(this, button);
   }
 }
+/** Asks for what is refused, and brings the keys to the first field no listener took care of. */
+Field.prototype.reportValidity = HTMLFormElement.prototype.reportValidity = function () {
+  const left = [], fine = this.checkValidity(left);
+  left[0]?.focus();
+  return fine;
+};
 says(HTMLFormElement, { texts: 'name method target enctype', flags: 'noValidate', addresses: 'action' });
 export class HTMLFieldSetElement extends HTMLElement {}
 says(HTMLFieldSetElement, { texts: 'name', flags: 'disabled' });
@@ -373,30 +448,31 @@ class Summary extends HTMLElement {
 }
 export class HTMLDialogElement extends HTMLElement {
   returnValue = '';
-  show() { if (!this.open) this.$open(false); }
+  show() { if (!this.open) toggles(this, true, () => this.$open(false)); }
   showModal() {
     if (this.open) throw new DOMException('The dialog is already open.', 'InvalidStateError');
     if (!this.isConnected) throw new DOMException('The dialog is not in the document.', 'InvalidStateError');
-    this.$open(true);
+    toggles(this, true, () => this.$open(true));
   }
   $open(modal) {
     this.$back = this.$doc.$focused;
     this.open = true;
     this.$modal = modal;
     if (modal) this.$doc.$prop(this, 'modal', true);
-    this.$doc.$focus([...this.$elements()].find(one => one.autofocus && one.tabIndex >= 0) || [...this.$elements()].find(one => one.tabIndex >= 0 && !isOff(one) && !one.closest('[hidden]')) || this, { any: true });
+    this.$doc.$focus(this.$elements().find(one => one.autofocus && one.tabIndex >= 0) || this.$elements().find(one => one.tabIndex >= 0 && !isOff(one) && !one.closest('[hidden]')) || this, { any: true });
   }
-  close(value) {
-    if (!this.open) return;
+  close(value) { if (this.open) toggles(this, false, () => this.$close(value)); }
+  $close(value) {
     this.open = false;
     if (this.$modal) this.$doc.$prop(this, 'modal', false);
+    if (this.$modal && this.$doc.$behind) this.$doc.$hovered = null;    // (what it darkened goes with it)
     this.$modal = false;
     if (value !== undefined) this.returnValue = String(value);
     if (this.contains(this.$doc.$focused) || !this.$doc.$focused) this.$doc.$focus(this.$back?.isConnected ? this.$back : null);
     later(() => this.dispatchEvent(new Event('close')));
   }
-  /** Escape: `cancel` may refuse it. */
-  requestClose() { if (this.dispatchEvent(new Event('cancel', { cancelable: true }))) this.close(); }
+  /** `cancel` may refuse it. */
+  requestClose(value) { if (this.dispatchEvent(new Event('cancel', { cancelable: true }))) this.close(value); }
 }
 says(HTMLDialogElement, { flags: 'open' });
 
@@ -409,6 +485,7 @@ export class HTMLTableElement extends HTMLElement {
   get rows() { return this.querySelectorAll('tr'); }
   get tBodies() { return this.children.filter(one => one.localName === 'tbody'); }
 }
+export class HTMLTableSectionElement extends HTMLElement { get rows() { return this.children; } }
 export class HTMLTableRowElement extends HTMLElement { get cells() { return this.children; } }
 export class HTMLLIElement extends HTMLElement {}
 says(HTMLLIElement, { numbers: 'value' });
@@ -417,8 +494,8 @@ export const HTMLDivElement = Other, HTMLSpanElement = Other, HTMLParagraphEleme
 
 /** The class of each tag; every other one is a plain HTML element. */
 export const KINDS = {
-  a: HTMLAnchorElement, area: HTMLAreaElement, base: HTMLBaseElement, link: HTMLLinkElement, meta: HTMLMetaElement, script: HTMLScriptElement, style: HTMLStyleElement, img: HTMLImageElement,
+  a: HTMLAnchorElement, area: HTMLAreaElement, base: HTMLBaseElement, link: HTMLLinkElement, meta: HTMLMetaElement, script: HTMLScriptElement, style: HTMLStyleElement, img: HTMLImageElement, canvas: HTMLCanvasElement, iframe: HTMLIFrameElement,
   button: HTMLButtonElement, input: HTMLInputElement, textarea: HTMLTextAreaElement, select: HTMLSelectElement, option: HTMLOptionElement, label: HTMLLabelElement, form: HTMLFormElement,
   fieldset: HTMLFieldSetElement, output: HTMLOutputElement, progress: HTMLProgressElement, details: HTMLDetailsElement, summary: Summary, dialog: HTMLDialogElement, template: HTMLTemplateElement,
-  table: HTMLTableElement, tr: HTMLTableRowElement, li: HTMLLIElement, div: HTMLDivElement, span: HTMLSpanElement, p: HTMLParagraphElement, pre: HTMLPreElement, ul: HTMLUListElement, ol: HTMLOListElement,
+  table: HTMLTableElement, thead: HTMLTableSectionElement, tbody: HTMLTableSectionElement, tfoot: HTMLTableSectionElement, tr: HTMLTableRowElement, li: HTMLLIElement, div: HTMLDivElement, span: HTMLSpanElement, p: HTMLParagraphElement, pre: HTMLPreElement, ul: HTMLUListElement, ol: HTMLOListElement,
 };

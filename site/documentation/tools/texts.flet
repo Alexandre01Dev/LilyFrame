@@ -1,0 +1,26 @@
+// The texts of the site's interface, handed to LilyFrame's lily.app.strings: it checks the languages against each other
+// and writes the module `strings`, a function for each key, which shell/frame.fletx calls. The build runs this program in
+// Node (tools/locales.mjs).
+include std.json as json;
+import lily.app.syntax.{Diag, quote};
+import lily.app.strings.{LocaleFile, checkStrings, emitStrings};
+
+// The file of a language: its keys, and its messages in the same order.
+export record Texts { locale: String, file: String, keys: List<String>, messages: List<String> }
+
+// Gives {"said": […], "module": "…"}: what lily says of the texts, then the module.
+export fun writeStrings(data: String): String {
+    var files: List<LocaleFile> = [];
+    for (texts in json.decode<List<Texts>>(data)) {
+        const file = LocaleFile(texts.locale, texts.file);
+        file.keys = texts.keys;
+        file.messages = texts.messages;
+        files.add(file);
+    }
+    var required: List<String> = [];
+    var found: List<Diag> = [];
+    const strings = checkStrings(files, required, found);
+    var said: List<String> = [];
+    for (one in found) { said.add(one.json()); }
+    return "{\"said\":[" + said.join(",") + "],\"module\":" + quote(emitStrings(strings, "Site/locales")) + "}";
+}

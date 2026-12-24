@@ -1,5 +1,5 @@
 // The little algebra the scene needs. Matrices are column-major: WebGL and CSS both want them so.
-export const { PI, sin, cos, tan, min, max, abs, sqrt, hypot, exp, log, floor, round, atan2 } = Math
+export const { PI, sin, cos, tan, min, max, abs, sqrt, hypot, exp, log, floor, ceil, round, atan2, sign } = Math
 export const mix = (a, b, t) => a + (b - a) * t
 export const clamp = (v, a = 0, b = 1) => max(a, min(b, v))
 export const smooth = (a, b, v) => { v = clamp((v - a) / (b - a)); return v * v * (3 - 2 * v) }
