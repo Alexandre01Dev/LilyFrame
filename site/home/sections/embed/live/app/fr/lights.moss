@@ -12,22 +12,23 @@ style street {
 }
 style house { position: absolute; left: 50%; bottom: 24%; width: 42em; height: 23em; margin: 0 0 0 -21em }
 style walls { position: absolute; left: -13em; top: -2em; width: 69em; height: 25em }
-style upstairs { position: absolute; left: 6em; right: 6em; top: 10.2em; display: flex; justify: space-between }
-style downstairs { position: absolute; left: 3.6em; right: 3.6em; top: 16.5em; display: flex; justify: space-between }
+style upstairs { position: absolute; left: 6em; right: 6em; top: 10.6em; display: flex; justify: space-between; @compact { top: 11.1em } }
+style downstairs { position: absolute; left: 3.6em; right: 3.6em; top: 17.2em; display: flex; justify: space-between; @compact { top: 17.9em } }
 style plate { position: absolute; left: 0; right: 0; top: 3.4em; text-align: center; font: 500 max(11px, 1.15em) 1 Fira; color: #7F97DC; @compact { top: 2.5em } }
 
 style room {
-    position: relative; width: 8em; height: 4.1em; padding: 0; border: 0; radius: 2px; background: #1B3478; cursor: pointer
+    position: relative; width: 8em; height: 3.6em; padding: 0; border: 0; radius: 2px; background: #1B3478; cursor: pointer
     ::after { // le montant de la fenêtre
         content: ""; position: absolute; left: 0; right: 0; top: 0; bottom: 0
         background: linear-gradient(90deg, transparent 48.6%, #0D1C48 48.6%, #0D1C48 51.4%, transparent 51.4%)
     }
     :hover { background: #274793 }
+    @compact { height: 3.2em }
     variant wide { width: 14em }
     variant door { // la lumière passe au-dessus de la porte, et autour
-        width: 4.6em; height: 6.5em
-        ::before { content: ""; position: absolute; left: 3.6em; top: 4em; width: .5em; height: .5em; radius: 50%; background: #7F97DC; z-index: 1 }
-        ::after { left: 2px; right: 2px; top: 1.6em; background: #122A66 }
+        width: 4.6em; height: 5.8em; @compact { height: 5.1em }
+        ::before { content: ""; position: absolute; left: 3.6em; top: 3.5em; width: .5em; height: .5em; radius: 50%; background: #7F97DC; z-index: 1 }
+        ::after { left: 2px; right: 2px; top: 1.4em; background: #122A66 }
     }
     variant here { shadow: 0 0 0 3px #0D1C48, 0 0 0 6px #F3F6FF }
 }
@@ -41,16 +42,20 @@ style sign {
     variant here { color: #F3F6FF }
 }
 style mirror { position: absolute; left: 0; right: 0; top: 52%; height: 100%; transform: scaleY(-1); opacity: .34; pointer-events: none }
-style water { position: absolute; left: 0; right: 0; top: 77%; bottom: 0; background: linear-gradient(180deg, #0C1B4500, #0C1B45 80%) }
+// Elle est calme sous les boutons, et montre le salon à côté.
+style water {
+    position: absolute; left: 0; right: 0; top: 77%; bottom: 0; background: linear-gradient(180deg, #0C1B4500, #0C1B45 80%)
+    ::before { content: ""; position: absolute; left: 0; right: 0; top: 0; bottom: 0; background: linear-gradient(90deg, #0C1B45 53%, #0C1B4500 70%) }
+}
 
 style hands {
     position: absolute; left: 24px; right: 24px; bottom: 18px; display: flex; align: center; gap: 10px; font-size: 16px
-    @compact { left: 14px; right: 14px; gap: 6px; font-size: 15px }
+    @compact { left: 10px; right: 10px; gap: 5px; font-size: 14px }
 }
 style scene {
     height: 40px; padding: 0 16px; border: 0; radius: 10px; background: #21408F; cursor: pointer
     :hover { background: #2F56B8 }
-    @compact { padding: 0 12px }
+    @compact { padding: 0 8px }
 }
-style wells { display: flex; gap: 12px; margin: 0 0 0 auto; @compact { gap: 8px } }
-style well { width: 26px; height: 26px; padding: 0; border: 0; radius: 50%; cursor: pointer }
+style wells { display: flex; gap: 12px; margin: 0 0 0 auto; @compact { gap: 6px } }
+style well { width: 26px; height: 26px; padding: 0; border: 0; radius: 50%; cursor: pointer; @compact { width: 24px; height: 24px } }

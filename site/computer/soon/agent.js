@@ -54,7 +54,7 @@ export function agent(root, t, lang, still) {
 <p class="ask">${t.ask[0]}${pick('number', t.numbers, '5', t.number)}${t.ask[1]}${pick('day', { ...t.days }, '1', t.day)}${t.ask[2]}</p>
 <div class="window"></div>
 <div class="below"><button type="button" class="hand"></button><b role="status"></b><span>${t.small}</span></div>
-<details class="mind"><summary>${t.tree}</summary><h3>${t.tree}</h3><ul class="tree"></ul><p>${t.change}</p><h3>${t.steps}</h3><ol class="steps"></ol></details>`
+<details class="mind"><summary>${t.tree}</summary><h3>${t.tree}</h3><p>${t.change}</p><ul class="tree"></ul><h3>${t.steps}</h3><ol class="steps"></ol></details>`
   const $ = s => root.querySelector(s), $$ = s => [...root.querySelectorAll(s)], tree = $('.tree'), steps = $('.steps'), hand = $('.hand')
   const goal = {}, seen = new Set()
   let win, page = [], read, held = null, life = null, timer = 0, state = 'new' // new, going, yours (the visitor has the hand) or over
@@ -86,7 +86,8 @@ export function agent(root, t, lang, still) {
   }
   const find = () => page.find(n => n.role === held.on.role && has(n.name, held.name)), say = s => { $('.below b').textContent = s }
   function mark() { const i = held ? page.indexOf(find()) : -1; $$('.tree li').forEach((li, j) => li.classList.toggle('on', j === i)) }
-  function put({ line, end }) { const li = document.createElement('li'); li.innerHTML = `${escape(line)}<wbr>${escape(end)}`; steps.append(li); while (steps.children.length > 7) steps.firstChild.remove(); return li }
+  const whole = s => escape(s).replace(/(\{.*\}|'(?:[^'\\]|\\.)*')\)*/g, '<span>$&</span>') // a line that is too long is cut between two of its parts, not inside one
+  function put({ line, end }) { const li = document.createElement('li'); li.innerHTML = `await ${whole(line)}<wbr>${whole(end)}`; steps.append(li); while (steps.children.length > 7) steps.firstChild.remove(); return li }
 
   // ---- its life, step after step. Each `yield` is a moment to wait: whoever stops it takes the clock away, and nothing else has to know
   function* live() {

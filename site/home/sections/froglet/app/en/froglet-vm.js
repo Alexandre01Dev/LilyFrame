@@ -1,4 +1,4 @@
-/*fvm 56786-599737604 n=std.str,~$Document.createTextNode,~$Document.getElementById,~$DocumentFragment.cloneNode,~$DocumentFragment.firstElementChild,~$DocumentFragment.querySelectorAll,~$Element.addEventListener,~$Element.append,~$Element.appendChild,~$Element.before,~$Element.content,~$Element.firstElementChild,~$Element.hasAttribute,~$Element.remove,~$Element.replaceWith,~$Element.setAttribute,~$Text.data=,~document,~setTimeout m=add,clear,contains,containsKey,get,indexOf,length,remove,removeAt o=0,1,2,3,4,9,12,13,15,16,17,18,23,24,25,26,28,29,30,31,32,33,35,37,41,42,43,46,47,48,53,54,55,56,57,58,60,61,62,64,65,70,72*/
+/*fvm 56786-599737604 n=std.str,~$CSSStyleDeclaration.setProperty,~$Document.body,~$Document.createTextNode,~$Document.getElementById,~$DocumentFragment.cloneNode,~$DocumentFragment.firstElementChild,~$DocumentFragment.querySelectorAll,~$Element.addEventListener,~$Element.append,~$Element.appendChild,~$Element.before,~$Element.content,~$Element.firstElementChild,~$Element.hasAttribute,~$Element.remove,~$Element.replaceWith,~$Element.setAttribute,~$Element.style,~$Text.data=,~document,~setInterval,~setTimeout m=add,clear,contains,containsKey,get,indexOf,last,length,padStart,remove,removeAt o=0,1,2,3,4,9,12,13,15,16,17,18,19,20,21,23,24,25,26,27,28,29,30,31,32,33,35,37,41,42,43,46,47,48,49,53,54,55,56,57,58,60,61,62,64,65,70,72*/
 
 const $E=(c,m)=>{const e=new Error(c+": "+m);e.code=c;throw e};
 class $F{constructor(f){this.f=f}}
@@ -34,6 +34,7 @@ const $lr=(c,i)=>{const j=$ix(c.length,i);if(j<0)$E("FLET3002","removeAt index m
 const $lc=(c,x)=>c.some(y=>$q(y,x));
 const $lx=(c,x)=>c.findIndex(y=>$q(y,x));
 const $lk=c=>{c.length=0;$V(c);return null};
+const $ll=c=>c.length?c[c.length-1]:$E("FLET2507","last requires a non-empty List.");
 const $mh=(c,k)=>c.has($K(k));
 const $mg=(c,k,f=null)=>c.has($K(k))?c.get(k):f;
 const $mr=(c,k)=>{const r=c.delete($K(k));if(r)$V(c);return r};
@@ -42,6 +43,7 @@ const $sa=(v,m)=>typeof v=="string"?v:$E("FLET3002",m);
 const $iv=c=>Array.isArray(c)||c instanceof Map?c.v|0:$E("FLET2503",`Type '${$tn(c)}' is not iterable.`);
 const $ic=(c,v)=>(c.v|0)!==v?$E("FLET2504","A collection cannot be modified while it is being iterated."):Array.isArray(c)?c.length:c.size;
 const $ii=(c,i,v)=>{$ic(c,v);if(Array.isArray(c))return c[i];if(c.kv!==(c.v|0)||!c.ks){c.ks=[...c.keys()];c.kv=c.v|0}return c.ks[i]};
+const $rs=s=>s==0?$E("FLET2505","A range step cannot be zero."):s;
 class $R{constructor(d,v){this.d=d;this.v=v}}
 class $O{constructor(c){this.c=c;this.f=c.f();this.i=$O.n=($O.n||0)+1}}
 const $sv=x=>{if(!(x instanceof $O)||!x.c.s)return x;const o=Object.create($O.prototype);o.c=x.c;o.f=x.f.map($sv);o.i=$O.n=($O.n||0)+1;return o};
@@ -156,15 +158,17 @@ const D="std.dom.";
 const $gv=v=>v instanceof $F?v.f:typeof v=="bigint"?Number(v):Array.isArray(v)?v.map($gv):v instanceof Map?Object.fromEntries([...v].map(([k,x])=>[k,$gv(x)])):v;
 const $gr=v=>v===undefined?null:typeof v=="number"&&!Number.isInteger(v)?new $F(v):v;
 const $at=v=>v===undefined?v:Number(v);
-const NATIVE={[D+"document"]:()=>document,[D+"setTimeout"]:(f,d)=>$fl.timer(f,d,false),[D+"$Document.getElementById"]:(d,i)=>$nn(d).getElementById(i),[D+"$Document.createTextNode"]:(d,t)=>$nn(d).createTextNode(t),[D+"$Element.setAttribute"]:(e,n,v)=>$sat($nn(e),n,v),[D+"$Element.hasAttribute"]:(e,n)=>$nn(e).hasAttribute(n),[D+"$Element.append"]:(e,n)=>$fl.append($nn(e),n),[D+"$Element.appendChild"]:(e,n)=>$fl.appendChild($nn(e),n),[D+"$Element.remove"]:e=>$nn(e).remove(),[D+"$Element.replaceWith"]:(e,n)=>$fl.replaceWith($nn(e),n),[D+"$Element.before"]:(e,n)=>$fl.before($nn(e),n),[D+"$Element.firstElementChild"]:e=>$nn(e).firstElementChild,[D+"$Element.content"]:e=>$fl.content($nn(e)),[D+"$Text.data="]:(t,v)=>$fl.tdata($nn(t),v),[D+"$DocumentFragment.querySelectorAll"]:(f,s)=>Array.from($nn(f).querySelectorAll(s)),[D+"$DocumentFragment.firstElementChild"]:f=>$nn(f).firstElementChild,[D+"$DocumentFragment.cloneNode"]:(f,d)=>$nn(f).cloneNode(d),"std.str":$S};
+const NATIVE={[D+"document"]:()=>document,[D+"setTimeout"]:(f,d)=>$fl.timer(f,d,false),[D+"setInterval"]:(f,d)=>$fl.timer(f,d,true),[D+"$Document.getElementById"]:(d,i)=>$nn(d).getElementById(i),[D+"$Document.createTextNode"]:(d,t)=>$nn(d).createTextNode(t),[D+"$Document.body"]:d=>$nn(d).body,[D+"$Element.setAttribute"]:(e,n,v)=>$sat($nn(e),n,v),[D+"$Element.hasAttribute"]:(e,n)=>$nn(e).hasAttribute(n),[D+"$Element.style"]:e=>$nn(e).style,[D+"$Element.append"]:(e,n)=>$fl.append($nn(e),n),[D+"$Element.appendChild"]:(e,n)=>$fl.appendChild($nn(e),n),[D+"$Element.remove"]:e=>$nn(e).remove(),[D+"$Element.replaceWith"]:(e,n)=>$fl.replaceWith($nn(e),n),[D+"$Element.before"]:(e,n)=>$fl.before($nn(e),n),[D+"$Element.firstElementChild"]:e=>$nn(e).firstElementChild,[D+"$Element.content"]:e=>$fl.content($nn(e)),[D+"$Text.data="]:(t,v)=>$fl.tdata($nn(t),v),[D+"$DocumentFragment.querySelectorAll"]:(f,s)=>Array.from($nn(f).querySelectorAll(s)),[D+"$DocumentFragment.firstElementChild"]:f=>$nn(f).firstElementChild,[D+"$DocumentFragment.cloneNode"]:(f,d)=>$nn(f).cloneNode(d),[D+"$CSSStyleDeclaration.setProperty"]:(s,p,v)=>$fl.setStyle(s,p,v),"std.str":$S};
 for(const t of["Document","Element","Window"]){NATIVE[D+"$"+t+".addEventListener"]=(o,y,f)=>$fl.on($nn(o),y,f);NATIVE[D+"$"+t+".removeEventListener"]=(o,y,f)=>$fl.off($nn(o),y,f)}
 
 const $cmp=(a,b)=>typeof a=="string"&&typeof b=="string"?(a<b?-1:a>b?1:0):$C("<",a,b)?-1:$C(">",a,b)?1:0;
 const $mem=(o,n,a,prop)=>{
 if(typeof o=="string")switch(n){
-case"length":return o.length;case"contains":return o.includes($sa(a[0],"contains expects a String argument."));case"indexOf":return o.indexOf(a[0]);case"toString":return o}
+case"length":return o.length;case"contains":return o.includes($sa(a[0],"contains expects a String argument."));case"indexOf":return o.indexOf(a[0]);case"padStart":return o.padStart(Number(a[0]),a[1]===undefined?" ":a[1]);
+case"toString":return o}
 else if(Array.isArray(o))switch(n){
-case"length":return o.length;case"add":return $la(o,a[0]);case"removeAt":return $lr(o,a[0]);case"remove":{const i=$lx(o,a[0]);if(i<0)return false;o.splice(i,1);$V(o);return true}
+case"length":return o.length;case"last":return $ll(o);
+case"add":return $la(o,a[0]);case"removeAt":return $lr(o,a[0]);case"remove":{const i=$lx(o,a[0]);if(i<0)return false;o.splice(i,1);$V(o);return true}
 case"contains":return $lc(o,a[0]);case"indexOf":return $lx(o,a[0]);case"clear":return $lk(o);case"slice":return $ls(o,a[0]??null,a[1]??null,null)}
 else if(o instanceof Map)switch(n){
 case"length":return o.size;case"containsKey":return $mh(o,a[0]);
@@ -223,10 +227,14 @@ case 15:S.push($sv(S.pop()));break;
 case 16:S.push(S[S.length-1]);break;
 case 17:{const y=S.pop(),x=S.pop();S.push($X("+",x,y));break}
 case 18:{const y=S.pop(),x=S.pop();S.push($X("-",x,y));break}
+case 19:{const y=S.pop(),x=S.pop();S.push($X("*",x,y));break}
+case 20:{const y=S.pop(),x=S.pop();S.push($X("/",x,y));break}
+case 21:{const y=S.pop(),x=S.pop();S.push($X("%",x,y));break}
 case 23:S.push(!$t(S.pop()));break;
 case 24:{const y=S.pop(),x=S.pop();S.push($q(x,y));break}
 case 25:{const y=S.pop(),x=S.pop();S.push(!$q(x,y));break}
 case 26:{const y=S.pop(),x=S.pop();S.push($cmp(x,y)<0);break}
+case 27:{const y=S.pop(),x=S.pop();S.push($cmp(x,y)<=0);break}
 case 28:{const y=S.pop(),x=S.pop();S.push($cmp(x,y)>0);break}
 case 29:{const y=S.pop(),x=S.pop();S.push($cmp(x,y)>=0);break}
 case 30:S.push($t(S.pop()));break;
@@ -241,6 +249,7 @@ case 43:{const i=S.pop(),c=S.pop();S.push(typeof c=="string"?(()=>{const j=$ix(c
 case 46:S.push($iv(S.pop()));break;
 case 47:{const v=S.pop(),c=S.pop();S.push($ic(c,v));break}
 case 48:{const v=S.pop(),i=S.pop(),c=S.pop();S.push($ii(c,i,v));break}
+case 49:$rs(S[S.length-1]);break;
 case 53:{if(a==1)throw new $Thr(CE.pop());const v=S.pop();throw new $Thr(v&&(v.e===1||v instanceof $O)?v:$er("FLET4000",$S(v)))}
 case 54:S.push($mem(S.pop(),K[a],[],true));break;
 case 55:{const v=S.splice(S.length-b,b),r=S.pop();S.push($mem(r,K[a],v,false));break}

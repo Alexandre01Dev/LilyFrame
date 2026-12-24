@@ -24,9 +24,9 @@ export const host = w => {
       // A press in the picture brings its window in front; the Terminal comes back as soon as one leaves it.
       const inside = box.querySelector('iframe').contentWindow, behind = on => () => box.classList.toggle('lights-terminal-behind', on); inside.onfocus = behind(true); inside.onblur = behind(false)
       box.classList.toggle('lights-terminal-stacked', $('bar').parentNode.parentNode.offsetTop > box.querySelector('iframe').offsetTop)
-      const columns = Math.floor((screen.clientWidth - 20) / CELL), wide = Math.max(10, Math.min(40, columns - 20))
+      const columns = Math.floor((screen.clientWidth - 20) / CELL), rows = Math.floor((screen.clientHeight - 17) / ROW), wide = Math.max(10, Math.min(40, columns - 20))
       $('viewer>b').textContent = picture
-      $('bar b').textContent = `lights — ${rust ? 'lights' : run} — ${columns}×${Math.floor((screen.clientHeight - 17) / ROW)}`
+      $('bar b').textContent = `lights — ${rust ? 'lights' : run} — ${columns}×${rows}`; screen.style.paddingBottom = screen.clientHeight - 10 - rows * ROW + 'px' // whole lines only, also when they go up
       $('run').textContent = `nour@MacBook-Air lights % ${run}`; $('cargo').hidden = !rust
       ;[...$('rooms').children].forEach((line, i) => {
         const [name, bar, figure] = line.children, { light, colour } = lamps[i], here = i === at, lit = Math.round(light * wide / 100)
@@ -40,7 +40,7 @@ export const host = w => {
       $('said').textContent = home.said.slice(-5).join('\n')
       screen.onkeydown = e => keys(e, screen, lamps[at].colour)
       // A window that changes its width has other columns.
-      screen.again = () => this.show(box, home); if (!screen.seen) (screen.seen = new ResizeObserver(() => screen.isConnected ? screen.again() : screen.seen.disconnect())).observe(screen)
+      screen.again = () => this.show(box, home); if (!screen.seen) (screen.seen = new ResizeObserver(() => screen.isConnected ? screen.again() : screen.seen.disconnect())).observe(screen, { box: 'border-box' })
     },
   }
 }

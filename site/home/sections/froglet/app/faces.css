@@ -1,9 +1,8 @@
-/* What the site adds to the built page (with `aria-pressed` on the jobs, by froglet.js), and nothing else: the faces its sheet names, the hand of a web page, a ring for the keyboard, one line for a long name. */
+/* What the site adds to the built page (with `aria-pressed` on the buttons, by froglet.js), and nothing else: the face its sheet names, the hand of a web page, a ring for the keyboard, one line for a long name, grooves that follow their band while it widens. */
 @font-face{font-family:Fira;src:url(../../../../polices/FiraSans-Regular.woff2);font-weight:400}
 @font-face{font-family:Fira;src:url(../../../../polices/FiraSans-Medium.woff2);font-weight:500 700}
-@font-face{font-family:Newsreader;src:url(../../../../polices/Newsreader-latin-Italic.woff2);font-style:italic}
-html{-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}body{overflow:hidden}h1{white-space:nowrap}
+html{-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}button{white-space:nowrap}button i{transition:width 700ms,height 700ms}
 button{cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}button:focus{outline:none}button:focus-visible b{outline:3px solid;outline-offset:7px;border-radius:2px}
-/* while the program starts again after a change of the code, its new page waits out of sight */
-.swap *,.swap *::before,.swap *::after{transition:none!important}.swap main~main{position:absolute;visibility:hidden}
+/* while the program starts again after a change of the code, its new page waits out of sight; only its light turns already */
+.swap *:not(main>i+i),.swap *::before,.swap *::after{transition:none!important}.swap main~main{clip-path:inset(50%)}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}

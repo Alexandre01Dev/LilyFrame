@@ -9,7 +9,7 @@ const ICONS = {
 export function browser(root, t, lang, { ready, touched, changed }) {
   const tool = k => `<button type="button" class="${k}" aria-label="${t[k]}">${icon(ICONS[k])}</button>`
   root.innerHTML = `<div class="strip" aria-hidden="true"><span class="tab"><i></i>${t.tab}${icon(ICONS.close)}</span>${icon(ICONS.plus)}</div>
-<div class="bar">${tool('back')}${tool('forward')}${tool('reload')}<p class="address">${icon(ICONS.lock)}<span></span>${icon(ICONS.star)}</p><small aria-hidden="true">V8</small>${icon(ICONS.windows)}${icon(ICONS.dots)}</div>
+<div class="bar">${tool('back')}${tool('forward')}${tool('reload')}<p class="address">${icon(ICONS.lock)}<span></span>${icon(ICONS.star)}</p>${icon(ICONS.windows)}${icon(ICONS.dots)}</div>
 <div class="view"><iframe title="${t.window}" src="${new URL(`shelf/${lang}.html`, import.meta.url)}"></iframe><div class="over" aria-hidden="true"></div></div>`
   const $ = s => root.querySelector(s), frame = $('iframe')
   const show = () => { const { shelf } = frame.contentWindow; $('.address span').textContent = `https://${t.address}/${shelf.path}`; $('.back').disabled = !shelf.back; $('.forward').disabled = !shelf.forward }

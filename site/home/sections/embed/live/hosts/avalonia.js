@@ -4,6 +4,8 @@ const COLOURS = ['#FFC24D', '#F78BB6', '#5CC582', '#EFF7F2']
 const OWN = { en: { light: 'Light', on: 'On', off: 'Off' }, fr: { light: 'Lumière', on: 'Allumée', off: 'Éteinte' } }
 // The arrows go from line to line, as in any ListBox.
 const arrows = e => { const line = e.target.closest('[data-room]'), to = { ArrowDown: line?.nextElementSibling, ArrowUp: line?.previousElementSibling }[e.key]; if (line && /^Arrow(Up|Down)$/.test(e.key)) { e.preventDefault(); if (to) { to.focus(); to.click() } } }
+// The mouse chooses a line as soon as it is pressed; a finger may be scrolling, so its line waits for the click.
+const pressed = e => { if (e.pointerType === 'mouse' && !e.button) e.target.closest('[data-room]')?.click() }
 
 export const host = w => {
   const own = OWN[document.documentElement.lang] ?? OWN.en
@@ -21,7 +23,7 @@ export const host = w => {
     show(box, home) {
       box = box.closest('.embed-window') ?? box
       const $ = s => box.querySelector('.lights-avalonia' + s), { light, colour } = home.lamps[home.at], list = $('-list'), slider = $('-slider'), lamp = $('-switch')
-      list.onkeydown = arrows
+      list.onkeydown = arrows; list.onpointerdown = pressed
       ;[...list.children].forEach((line, i) => { line.ariaSelected = i === home.at; line.tabIndex = i === home.at ? 0 : -1; line.lastChild.textContent = home.lamps[i].light + w.percent })
       slider.style.setProperty('--at', light); slider.ariaValueNow = light
       lamp.ariaChecked = light > 0; lamp.lastChild.textContent = light ? own.on : own.off; lamp.setAttribute('aria-label', w.rooms[home.at])

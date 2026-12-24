@@ -146,8 +146,9 @@ and leaves its window out; it names the two sides; a picture has its words (`alt
 
 Another team is finishing it in `../maquettes/docs/`. Its place is ready here: its six pages are in `coverage/pages.tsv`, its
 components are those of all the pages (`Run`, `Ask`, `Said`, `Care`, `Change`, `Shot`…), and `tools/transfer.mjs` makes pages of the
-site of its pages. `ai/index` was brought here and built on 24 December 2026, with its piece that the reader can use, then taken
-away: it told the old story (`story.md`).
+site of its pages. On 24 December 2026 at 12:43 its twelve pages, in both languages, went through the tool and were built with the rest of the
+site, in a copy of this folder; `ai/index` was looked at there. Its texts tell the new story; its driver still tells the old one
+(`driver/strings.js`, `driver/pages/*/boats.html`, `berth.html`).
 
 ### The transfer, step by step
 
@@ -201,14 +202,17 @@ away: it told the old story (`story.md`).
 8. **From then on**, the pages of the part are changed here, in `content/<language>/ai/`, and `transfer.mjs` is not run again: it would
    write over them. It can be deleted.
 
-To see one page of it beforehand, without touching the site:
+To see it beforehand, without touching the site, make it in a copy of this folder. In the site itself, the menus of the live pages would
+lead to pages that are not there.
 
 ```sh
-node tools/transfer.mjs ~/build/lilyframe-site/.work/maquettes/docs index
-OUT=~/build/lilyframe-site/.work/maquettes/site-trial zsh build.sh --lang en,fr ai/index
+rsync -a --exclude .cache ~/build/lilyframe-site/.work/site <an empty folder>/
+cd <that folder>/site
+node tools/transfer.mjs ~/build/lilyframe-site/.work/maquettes/docs
+OUT=~/build/lilyframe-site/.work/maquettes/site-trial zsh build.sh
 ```
 
-then delete `ai/`, `examples/ai/`, `content/en/ai/`, `content/fr/ai/` and `maquettes/site-trial/`.
+It is served at <http://localhost:8125/lilyframe/site-trial/en/ai/index.html>. Then delete the copy and `maquettes/site-trial/`.
 
 ## Going online
 

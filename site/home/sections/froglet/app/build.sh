@@ -4,7 +4,7 @@
 set -e
 frog=${1:-$HOME/build/site-frog/frog}
 cd "$(dirname "$0")"
-sed -e 's|// the water .*|// l’eau monte et soulève le bateau|' -e 's|// the bow: .*|// la proue : son étrave, et la mer au-delà|' en/heron.moss > fr/heron.moss
+sed -e 's|// the circle that .*|// le cercle qui commence à `at` secondes du bord du disque|' -e 's|// light and shade.*|// des reflets, qui tournent avec le disque|' en/record.moss > fr/record.moss
 for lang in en fr; do
-  (cd "$lang" && "$frog" build --target web heron.fletx -o .)
+  (cd "$lang" && "$frog" build --target web record.fletx -o .)
 done

@@ -11,7 +11,7 @@ export const strings = {
     },
     agent: {
       title: 'A browser an agent can drive',
-      lead: 'FrogLight, LilyFrame’s test tool, already plays these lines on this page. Soon an agent will use them to drive Unbound Browser. Take over whenever you like: it goes on from there.',
+      lead: 'LilyFrame’s tests already drive a page with these lines. Soon an agent will drive Unbound Browser with them. Take over whenever you like: it goes on from there.',
       ask: ['Find a game for ', ', and book it for ', '.'], numbers: { 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six', 7: 'seven', 8: 'eight' }, days: ['Friday', 'Saturday', 'Sunday'], number: 'How many players', day: 'Which day',
       small: 'Here a small program plays the agent.', start: 'Start', stop: 'Stop', resume: 'Resume', again: 'Again', next: 'Next step',
       yours: 'The page is yours.', done: 'Done.', none: (n, day) => `No game for ${n} is free on ${day}.`, lost: name => `“${name}” is no longer on the page. It looks again.`, stuck: 'It does not find its way here.',
@@ -33,7 +33,7 @@ export const strings = {
     },
     agent: {
       title: 'Un navigateur qu’un agent peut piloter',
-      lead: 'FrogLight, l’outil de test de LilyFrame, joue déjà ces lignes sur cette page. Bientôt, un agent s’en servira pour piloter Unbound Browser. Prenez la main quand vous voulez\u00a0: il repart de là.',
+      lead: 'Les tests de LilyFrame pilotent déjà une page avec ces lignes. Bientôt, un agent pilotera Unbound Browser avec elles. Prenez la main quand vous voulez\u00a0: il repart de là.',
       ask: ['Trouve un jeu pour ', ', et réserve-le pour ', '.'], numbers: { 2: 'deux', 3: 'trois', 4: 'quatre', 5: 'cinq', 6: 'six', 7: 'sept', 8: 'huit' }, days: ['vendredi', 'samedi', 'dimanche'], number: 'Combien de joueurs', day: 'Quel jour',
       small: 'Ici, un petit programme joue l’agent.', start: 'Commencer', stop: 'Arrêter', resume: 'Reprendre', again: 'Recommencer', next: 'Étape suivante',
       yours: 'La page est à vous.', done: 'C’est fait.', none: (n, day) => `Aucun jeu pour ${n} n’est libre ${day}.`, lost: name => `«\u00a0${name}\u00a0» n’est plus dans la page. Il cherche à nouveau.`, stuck: 'Il ne trouve pas son chemin ici.',

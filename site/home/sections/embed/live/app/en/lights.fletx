@@ -61,8 +61,8 @@ fun Street(): Node {
         <div class={s.water}></div>
         <div class={s.hands}>
             {for (scene in scenes) <button class={s.scene} onClick={e -> play(scene)}>{scene.name}</button>}
-            <div class={s.wells}>{for (colour in colours) <button class={s.well} style={{background: colour}}
-                aria-label={colour} onClick={e -> change(here() with { colour: colour })}></button>}</div>
+            <div class={s.wells}>{for (paint in paints) <button class={s.well} style={{background: paint.colour}}
+                aria-label={paint.name} onClick={e -> change(here() with { colour: paint.colour })}></button>}</div>
         </div>
     </section>
 }
@@ -73,6 +73,12 @@ const scenes = [
     Scene(name: "Movie", levels: [15, 0, 10, 0, 0]),
     Scene(name: "Night", levels: [0, 0, 6, 0, 0]),
 ]
-const colours = ["#FFC24D", "#F78BB6", "#5CC582", "#EFF7F2"]
+record Paint { name: String, colour: String }
+const paints = [
+    Paint(name: "Gold", colour: "#FFC24D"),
+    Paint(name: "Pink", colour: "#F78BB6"),
+    Paint(name: "Green", colour: "#5CC582"),
+    Paint(name: "White", colour: "#EFF7F2"),
+]
 
 fun play(scene: Scene) { lights = lights.enumerate().map((i, light) -> light with { level: scene.levels[i] }).toList() }

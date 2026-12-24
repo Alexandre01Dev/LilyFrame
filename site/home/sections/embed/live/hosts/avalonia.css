@@ -42,3 +42,4 @@
 .lights-avalonia-button{height:30px;padding:0 9px 1px;border-radius:3px;background:#ffffff33;color:#fff;font:inherit;cursor:default}@media(hover:hover){.lights-avalonia-button:hover{background:#ffffff1a}}.lights-avalonia-button:active{background:#ffffff66;transform:scale(.98)}
 
 @container (max-width:459px){.lights-avalonia-grid{display:block;padding:16px}.lights-avalonia-panel{margin-top:16px}}
+@media(prefers-reduced-motion:reduce){.lights-avalonia-switch i::after{transition:none}}
