@@ -498,6 +498,7 @@ impl ElectronWindow {
     fn order_in(&mut self, e: &Engine, window: i32) {
         let (Some(focus), Some(ns)) = (self.order_in.take(), self.ns) else { return };
         let first = !std::mem::replace(&mut self.ordered_once, true);
+        window_motion::mac::put_on_screen();
         window_motion::mac::flush();
         window_motion::trace(&format!("{} at {:?}", if focus { "show" } else { "show inactive" }, self.bounds(e, window)));
         if !focus {

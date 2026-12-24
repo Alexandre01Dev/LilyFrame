@@ -1633,6 +1633,31 @@ mod tests {
         assert!(pool.rest(Instant::now() + Duration::from_secs(9)).is_empty(), "two stay");
     }
 
+    /// A window that stands still (its process put aside by the system) gives nothing back: a page that goes on moving
+    /// costs its four surfaces, and the three a rest had just given up that the window has not let go of; no more,
+    /// however long that lasts.
+    #[test]
+    fn a_window_that_stands_still_keeps_a_page_to_its_surfaces() {
+        if context().is_none() {
+            eprintln!("no OpenGL here: not tested");
+            return;
+        }
+        let mut pool = Pool::default();
+        for n in 1..=4 {
+            pool.acquire(4, 4).unwrap().unwrap();
+            assert_eq!(pool.finish().unwrap().0, n);
+        }
+        (1..=3).for_each(|given_back| pool.release(given_back));
+        assert_eq!(pool.trim(false), vec![1, 2, 3]);
+        for second in 0..60 {
+            while pool.acquire(4, 4).unwrap().is_some() {
+                pool.finish();
+            }
+            assert!(pool.rest(Instant::now() + Duration::from_secs(second)).is_empty() && pool.trim(false).is_empty());
+        }
+        assert_eq!((pool.slots.len(), pool.next), (MAX_SURFACES, 7), "one shown and six made, the three given up among them");
+    }
+
     /// A page nobody sees, and a page host done with its warm page, leave no surface to OpenGL. (Before, the last one drawn
     /// into stayed whole, deleted, until the next frame.)
     #[test]
