@@ -10,7 +10,7 @@ use super::{
     checked_range, enter, optional_range, overlaps, raw_id, raw_style,
 };
 use crate::flex::Edges;
-use crate::retained::{MAX_POINTER_INPUTS, NodeBoxes, NodeId, NodePlace, WaysUp};
+use crate::retained::{MAX_POINTER_INPUTS, NodeBoxes, NodeId, NodePlace, UiDocument, WaysUp};
 
 /// `lf_ui_box`: a node's boxes for the CSSOM View, in scene coordinates.
 #[repr(C)]
@@ -305,14 +305,54 @@ pub unsafe extern "C" fn lf_ui_document_read_client_rects(
     rect_capacity: u32,
     out_count: *mut u32,
 ) -> u32 {
+    let boxes = |document: &UiDocument, id| {
+        document.client_rects(id).iter().map(|rect| [rect.x, rect.y, rect.width, rect.height]).collect()
+    };
+    // SAFETY: as this function's own.
+    unsafe { read_all(document, node, rects.cast::<[f64; 4]>(), rect_capacity, out_count, boxes) }
+}
+
+/// The parts a transformed box the columns broke is drawn in: each of its fragments through the transformation about that one,
+/// with what is in it. `parts` takes four values for each, `part_capacity` of them at most: the fragment as laid out (x, y,
+/// width, height). `out_count` is how many there are, 64 at most and 0 for a box drawn at once, written for `LF_UI_OK` and for
+/// `LF_UI_BUFFER_TOO_SMALL`, which writes no part. Additive to document ABI 52.
+///
+/// Its errors are those of `lf_ui_document_read_client_rects`.
+///
+/// # Safety
+/// As for `lf_ui_document_read_client_rects`, `parts` writable for four doubles a part.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_read_parts(
+    document: *mut UiDocumentHandle,
+    node: RawNodeId,
+    parts: *mut f64,
+    part_capacity: u32,
+    out_count: *mut u32,
+) -> u32 {
+    // SAFETY: as this function's own.
+    unsafe { read_all(document, node, parts.cast::<[f64; 4]>(), part_capacity, out_count, |document, id| document.parts(id)) }
+}
+
+/// All `read` says of a node into `values`, or their count alone when there is no room for them.
+///
+/// # Safety
+/// As for `lf_ui_document_read_client_rects`, `values` writable for `capacity` of them.
+unsafe fn read_all<const N: usize>(
+    document: *mut UiDocumentHandle,
+    node: RawNodeId,
+    values: *mut [f64; N],
+    capacity: u32,
+    out_count: *mut u32,
+    read: impl Fn(&UiDocument, NodeId) -> Vec<[f64; N]>,
+) -> u32 {
     let (Some(document_range), Some(range)) = (checked_range(document, 1), checked_range(out_count.cast_const(), 1)) else {
         return INVALID_ARGUMENT;
     };
-    let Some(rect_range) = optional_range(rects.cast_const(), rect_capacity as usize * 4) else {
+    let Some(value_range) = optional_range(values.cast_const(), capacity as usize) else {
         return INVALID_ARGUMENT;
     };
     if overlaps(&document_range, &range)
-        || rect_range.is_some_and(|rects| overlaps(&document_range, &rects) || overlaps(&range, &rects))
+        || value_range.is_some_and(|values| overlaps(&document_range, &values) || overlaps(&range, &values))
     {
         return INVALID_ARGUMENT;
     }
@@ -334,16 +374,16 @@ pub unsafe extern "C" fn lf_ui_document_read_client_rects(
     if document.owes_layout() {
         return STALE_REVISION;
     }
-    let found = document.client_rects(id);
+    let found = read(document, id);
     let count = u32::try_from(found.len()).unwrap_or(u32::MAX);
-    // SAFETY: shape-checked writable slot, disjoint from the document and the boxes.
+    // SAFETY: shape-checked writable slot, disjoint from the document and the values.
     unsafe { out_count.write(count) };
-    if count > rect_capacity {
+    if count > capacity {
         return BUFFER_TOO_SMALL;
     }
-    for (index, rect) in found.iter().enumerate() {
-        // SAFETY: `index` is below `rect_capacity`, whose range was checked.
-        unsafe { rects.cast::<[f64; 4]>().add(index).write([rect.x, rect.y, rect.width, rect.height]) };
+    for (index, value) in found.into_iter().enumerate() {
+        // SAFETY: `index` is below `capacity`, whose range was checked.
+        unsafe { values.add(index).write(value) };
     }
     OK
 }

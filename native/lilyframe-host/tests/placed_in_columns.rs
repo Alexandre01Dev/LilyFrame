@@ -192,3 +192,30 @@ fn what_is_in_a_later_column_is_told_there() {
     }
     assert!(wrong.is_empty(), "\n{wrong}");
 }
+
+/// A `column-span: all` block spans no column out of a box that holds fixed boxes: it is broken in its columns as another (in two of
+/// them 50 high, and not 100 over both). One with an opacity or a clip lets it out.
+#[test]
+fn a_box_that_holds_fixed_boxes_keeps_its_spanners() {
+    for (index, (style, height)) in [
+        ("transform:rotate(45deg)", 50.0),
+        ("transform:translate(3px,4px)", 50.0),
+        ("transform:scale(1)", 50.0),
+        ("will-change:transform", 50.0),
+        ("perspective:100px", 50.0),
+        ("filter:blur(0)", 50.0),
+        ("contain:paint", 50.0),
+        ("", 100.0),
+        ("position:relative", 100.0),
+        ("overflow:clip", 100.0),
+        ("opacity:.5", 100.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let content = format!("<section id=s style='columns:2;column-fill:balance;height:auto;width:110px'><div style='{style}'><div><p style='column-span:all;height:100px'></p></div></div></section>");
+        let mut view = open(&format!("spanner-{index}"), &content);
+        let section = named(&view, 's');
+        assert_eq!(view.box_shown(section).unwrap()[3], height, "{style}");
+    }
+}

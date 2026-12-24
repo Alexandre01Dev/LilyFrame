@@ -1710,6 +1710,16 @@ uint32_t lf_ui_document_read_client_rects(lf_ui_document *document, lf_ui_node_i
                                           uint32_t rect_capacity, uint32_t *out_count);
 
 /*
+ * The parts a transformed box the columns broke is drawn in (additive to document ABI 52: absent from older libraries, resolve
+ * it explicitly): each of its fragments through the transformation about that one, with what is in it. A host that looks for a
+ * point itself takes it back through each. parts takes four values for each, part_capacity of them at most: the fragment as
+ * laid out (x, y, width, height). *out_count is how many there are, 64 at most and 0 for a box drawn at once. The rest, and
+ * the errors, as lf_ui_document_read_client_rects.
+ */
+uint32_t lf_ui_document_read_parts(lf_ui_document *document, lf_ui_node_id node, double *parts, uint32_t part_capacity,
+                                   uint32_t *out_count);
+
+/*
  * Where each node's box is (additive to document ABI 51: absent from older libraries, resolve it explicitly): the
  * record of lf_ui_document_read_boxes with its flags, its border box as laid out and as drawn, its border widths and
  * its client size, every other member zero. For a host that asks thousands of boxes a frame: the rest of the record

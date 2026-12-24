@@ -27,7 +27,8 @@
 //! A batch of inputs is staged and committed like a mutation batch: on error, or when the caller's
 //! event or path buffer is too small, no pointer state changes.
 
-use super::paint::{Layer, clamped, inner};
+use super::paint::{Layer, PaintRect, clamped, inner};
+use super::parts::Part;
 use super::space::{Around, Point, Space};
 use super::{NodeId, Radii, Rect, UiDocument, committed_node};
 #[cfg(test)]
@@ -348,10 +349,11 @@ impl UiDocument {
             origin: (x, y),
             root_clipped: false,
             beside: std::cell::Cell::new(0),
+            parts: std::cell::RefCell::default(),
         };
         let target = self.root.and_then(|root| {
-            hit.root_clipped = !hit.inside(root, (x, y));
             let start = Spot::at((x, y), false);
+            hit.root_clipped = !hit.inside(root, start);
             hit.visit(root, start)
                 .and_then(|spot| hit.context(root, 0, spot))
         });
@@ -751,7 +753,12 @@ struct Hit<'d> {
     root_clipped: bool,
     /// The boxes whose rectangle held the point and whose lines did not, so far.
     beside: std::cell::Cell<u32>,
+    /// The parts of boxes drawn in parts the walk is in (`Spot::part`).
+    parts: std::cell::RefCell<Vec<Part>>,
 }
+
+/// `Spot::part` in no part of a box: all of it is there.
+const WHOLE: u32 = u32::MAX;
 
 /// The most boxes on several lines a search finds the point beside: past them, one is where its rectangle is. (Each may ask for
 /// the lines of another container; a page can have any number of paragraphs over one another.)
@@ -772,22 +779,27 @@ struct Spot {
     held: Held,
     /// The same for the fixed boxes below, when a transformed box on the way is theirs; else they start over.
     pinned: Option<Held>,
+    /// Of what those boxes hold, what is in this part (`Hit::parts`) of a box around them that is drawn in parts, when they go
+    /// on in another too; else [`WHOLE`].
+    part: u32,
 }
 
-/// `Spot::held`: the point, and whether it is clipped and hidden.
+/// `Spot::held`: the point, whether it is clipped and hidden, and in which part.
 #[derive(Clone, Copy)]
 struct Held {
     at: Point,
     settled: Point,
     clipped: bool,
     hidden: bool,
+    part: u32,
 }
 
 impl Spot {
     /// At a containing block: what is in it, absolute or not, takes the point alike.
     fn at(at: Point, clipped: bool) -> Spot {
         let settled = (0.0, 0.0);
-        Spot { at, settled, clipped, hidden: false, held: Held { at, settled, clipped, hidden: false }, pinned: None }
+        let held = Held { at, settled, clipped, hidden: false, part: WHOLE };
+        Spot { at, settled, clipped, hidden: false, held, pinned: None, part: WHOLE }
     }
 }
 
@@ -810,6 +822,32 @@ thread_local! {
     /// Hit tests take `layers_by_walks`, the walks of a context for each of its layers: what `layers_of` is checked
     /// against.
     pub(crate) static HIT_LAYERS_BY_WALKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The steps of `Hit::content`, from the top.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Above,
+    Positioned,
+    Flow,
+    Below,
+    Own,
+}
+
+impl Stage {
+    const ALL: [Stage; 5] = [Stage::Above, Stage::Positioned, Stage::Flow, Stage::Below, Stage::Own];
+}
+
+/// `at`, a point where a box laid out at `rect` is drawn through `transform`, where that box is laid out; None when it is
+/// flattened to a line or a point: nothing of it can be hit.
+fn back(transform: super::Transform, rect: Rect, at: Point) -> Option<Point> {
+    let [a, b, c, d, e, f] = transform.absolute(rect.x, rect.y, rect.width, rect.height);
+    let det = a * d - b * c;
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let (x, y) = (at.0 - e, at.1 - f);
+    Some(((d * x - c * y) / det, (a * y - b * x) / det))
 }
 
 /// Which stacking contexts a layer walk looks for.
@@ -848,16 +886,18 @@ impl Hit<'_> {
         let spot = match style.layout.position {
             Position::Fixed if Some(slot) != self.document.root => match spot.pinned {
                 Some(held) => {
-                    Spot { at: held.at, settled: held.settled, clipped: held.clipped, hidden: held.hidden, held, pinned: spot.pinned }
+                    let Held { at, settled, clipped, hidden, part } = held;
+                    Spot { at, settled, clipped, hidden, held, pinned: spot.pinned, part }
                 }
                 None => Spot::at(self.origin, self.root_clipped),
             },
             Position::Absolute if style.layout.display != Display::Contents => {
-                let Held { at, settled, clipped, hidden } = spot.held;
-                Spot { at, settled, clipped, hidden, ..spot }
+                let Held { at, settled, clipped, hidden, part } = spot.held;
+                Spot { at, settled, clipped, hidden, part, ..spot }
             }
             _ => spot,
         };
+        let spot = self.in_its_part(slot, spot)?;
         // On a plane of its own, the point goes back to it. One of a 3D rendering context is looked at with the others of
         // its context, by the box the context starts with (`planes`), which keeps the point as it is.
         let plane = self.space.and_then(|space| Some((space, space.plane(slot)?)));
@@ -882,22 +922,15 @@ impl Hit<'_> {
         } else {
             spot
         };
+        // (Drawn in parts: the point goes back through each of them, `in_parts`.)
+        if self.document.apart(slot).is_some() {
+            return (node.fixed_inside || !spot.clipped && !self.reached(slot, spot).is_empty()).then_some(spot);
+        }
         // A transformed box (document ABI 37) is drawn through its transformation: the point goes back through it, into
         // the box's space as laid out, for the box and everything inside it (as the display list draws them).
         let spot = match (style.transform, node.rect) {
             (Some(transform), Some(rect)) => {
-                let [a, b, c, d, e, f] =
-                    transform.absolute(rect.x, rect.y, rect.width, rect.height);
-                let det = a * d - b * c;
-                // A transformation that flattens the box to a line or a point: nothing of it can be hit.
-                if det == 0.0 || !det.is_finite() {
-                    return None;
-                }
-                let (x, y) = (spot.at.0 - e, spot.at.1 - f);
-                Spot {
-                    at: ((d * x - c * y) / det, (a * y - b * x) / det),
-                    ..spot
-                }
+                Spot { at: back(transform, rect, spot.at)?, ..spot }
             }
             _ => spot,
         };
@@ -906,6 +939,55 @@ impl Hit<'_> {
         }
         // (What the columns moved with its line is not in the bounds its layout gave it.)
         ((!spot.clipped && (self.bounds_hold(node, spot.at) || self.document.moved_on_lines(slot))) || self.holds_out(slot, spot)).then_some(spot)
+    }
+
+    /// Where the walk stands at `slot` in a part of a box around it: nowhere when it is whole and in another one, and all of it
+    /// there when it is in this one.
+    fn in_its_part(&self, slot: u32, spot: Spot) -> Option<Spot> {
+        let Some(part) = self.part(spot.part) else { return Some(spot) };
+        if self.document.goes_on(slot) {
+            return Some(spot);
+        }
+        let rect = self.node(slot).and_then(|node| node.rect);
+        rect.is_none_or(|rect| part.holds(rect)).then_some(Spot { part: WHOLE, ..spot })
+    }
+
+    fn part(&self, part: u32) -> Option<Part> {
+        self.parts.borrow().get(part as usize).copied()
+    }
+
+    /// The parts of `slot`, a box drawn in parts, the point can be on something of, the last drawn first, and where it is in
+    /// each: those in whose strip of the columns it is, and those it is in beside every fragment, for what goes over an edge.
+    fn reached(&self, slot: u32, spot: Spot) -> Vec<(Part, Point)> {
+        let (Some(transform), Some(node)) = (self.document.styles[slot as usize].transform, self.node(slot)) else { return Vec::new() };
+        let (parts, around) = (self.document.parts_of(slot), self.part(spot.part));
+        let own = parts.iter().rev().filter(|own| around.is_none_or(|around| around.holds(own.rect)));
+        own.filter_map(|own| Some((*own, back(transform, own.rect, spot.at)?)))
+            .filter(|&(own, at)| own.has(at.0, at.1) || !parts.iter().any(|other| other.rect.contains(at.0, at.1)))
+            .filter(|&(_, at)| node.fixed_inside || self.bounds_hold(node, at))
+            .collect()
+    }
+
+    /// `content` of a box drawn in parts, where they are drawn (`spot` where it is): one after the other through a map that turns
+    /// them, and through one along the axes its layers over all of them.
+    #[inline(never)]
+    fn in_parts(&self, slot: u32, depth: usize, spot: Spot) -> Option<u32> {
+        let along = self.document.styles[slot as usize].transform.is_some_and(|transform| transform.axis_aligned());
+        let before = self.parts.borrow().len();
+        let spots: Vec<Spot> = (before as u32..)
+            .zip(self.reached(slot, spot))
+            .map(|(index, (part, at))| {
+                self.parts.borrow_mut().push(part);
+                Spot { at, part: index, ..spot }
+            })
+            .collect();
+        let found = if along {
+            Stage::ALL.iter().find_map(|&stage| spots.iter().find_map(|&spot| self.stage(slot, depth, spot, stage)))
+        } else {
+            spots.iter().find_map(|&spot| Stage::ALL.iter().find_map(|&stage| self.stage(slot, depth, spot, stage)))
+        };
+        self.parts.borrow_mut().truncate(before);
+        found
     }
 
     /// Whether a point can be on something in `node`, by its subtree's bounds, as laid out: what is in it can be painted a
@@ -932,8 +1014,8 @@ impl Hit<'_> {
         let (at, near) = map.drawn_at(spot.at)?;
         // (It contains what is placed in it, or lies on the plane of the box that does, and as that one.)
         let settled = (0.0, 0.0);
-        let held = Held { at, settled, clipped: spot.clipped, hidden: spot.hidden };
-        Some((Spot { at, settled, clipped: spot.clipped, hidden: spot.hidden, held, pinned: Some(held) }, near))
+        let held = Held { at, settled, clipped: spot.clipped, hidden: spot.hidden, part: WHOLE };
+        Some((Spot { at, settled, clipped: spot.clipped, hidden: spot.hidden, held, pinned: Some(held), part: WHOLE }, near))
     }
 
     /// The planes of the 3D rendering context `first` starts, the nearest at the point first and, on one plane, the last
@@ -969,20 +1051,20 @@ impl Hit<'_> {
         if hidden && !self.document.lets_out(slot) {
             return None;
         }
-        let clipped = hidden || spot.clipped || !self.inside(slot, spot.at);
+        let clipped = hidden || spot.clipped || !self.inside(slot, spot);
         if clipped && !self.node(slot).is_some_and(|node| node.fixed_inside) && !self.holds_out(slot, spot) {
             return None;
         }
         let (x, y) = self.document.scroll_of(slot);
         let at = (spot.at.0 + x, spot.at.1 + y);
-        let settled = spot.settled;
-        let held = if self.document.contains_absolute(slot) { Held { at, settled, clipped, hidden } } else { spot.held };
+        let (settled, part) = (spot.settled, spot.part);
+        let held = if self.document.contains_absolute(slot) { Held { at, settled, clipped, hidden, part } } else { spot.held };
         let pinned = if Some(slot) != self.document.root && self.document.contains_fixed(slot) {
-            Some(Held { at, settled, clipped, hidden })
+            Some(Held { at, settled, clipped, hidden, part })
         } else {
             spot.pinned
         };
-        Some(Spot { at, settled, clipped, hidden, held, pinned })
+        Some(Spot { at, settled, clipped, hidden, held, pinned, part })
     }
 
     /// Its own box holds the point, outside its rounded corners, no clip cuts it off, and it takes pointers
@@ -995,6 +1077,7 @@ impl Hit<'_> {
             .is_some_and(|style| style.pointer & super::pointer_flags::NONE == 0);
         takes
             && !spot.clipped
+            && self.part(spot.part).is_none_or(|part| if part.slot == slot { part.rect.contains(spot.at.0, spot.at.1) } else { part.has(spot.at.0, spot.at.1) })
             && self
                 .node(slot)
                 .and_then(|node| node.rect)
@@ -1038,7 +1121,8 @@ impl Hit<'_> {
     }
 
     /// What is inside it can hold the point: it does not clip, or its clip holds the point.
-    fn inside(&self, slot: u32, at: Point) -> bool {
+    fn inside(&self, slot: u32, spot: Spot) -> bool {
+        let at = spot.at;
         let Some(style) = self.document.styles.get(slot as usize) else {
             return false;
         };
@@ -1050,6 +1134,11 @@ impl Hit<'_> {
         let Some(rect) = self.node(slot).and_then(|node| node.rect) else {
             return false;
         };
+        // (Each part of a box drawn in parts clips to its own fragment.)
+        if let Some(part) = self.part(spot.part).filter(|part| part.slot == slot) {
+            let (PaintRect { x, y, width, height }, radii) = self.document.clip_in(&part);
+            return contains_rounded(Rect { x, y, width, height }, radii, at.0, at.1);
+        }
         let border = style.layout.border;
         if !(clips_x && clips_y) {
             // One axis alone: a band of the padding box's extent on that axis, endless on the other and without
@@ -1087,6 +1176,7 @@ impl Hit<'_> {
     fn context(&self, slot: u32, depth: usize, spot: Spot) -> Option<u32> {
         match self.space {
             Some(space) if space.plane(slot).is_some_and(|seen| seen.starts()) => self.planes(space, slot, depth, spot),
+            _ if self.document.apart(slot).is_some() => self.in_parts(slot, depth, spot),
             _ => self.content(slot, depth, spot),
         }
     }
@@ -1112,6 +1202,20 @@ impl Hit<'_> {
             }
         }
         self.hits(slot, spot).then_some(slot)
+    }
+
+    /// One step of `content`.
+    fn stage(&self, slot: u32, depth: usize, spot: Spot, stage: Stage) -> Option<u32> {
+        if stage == Stage::Own {
+            return self.hits(slot, spot).then_some(slot);
+        }
+        let within = self.within(slot, spot)?;
+        match stage {
+            Stage::Above => self.layers.then(|| self.layers_of(slot, depth, Sign::Positive, within)).flatten(),
+            Stage::Positioned => self.positioned(slot, depth, within),
+            Stage::Flow => self.flow(slot, depth, within),
+            _ => self.layers.then(|| self.layers_of(slot, depth, Sign::Negative, within)).flatten(),
+        }
     }
 
     /// The in-flow boxes inside `slot` that are not positioned, from the last (`spot` among its children).
@@ -1340,7 +1444,7 @@ fn clamped_radii(document: &UiDocument, slot: u32, rect: Rect) -> Radii {
         .styles
         .get(slot as usize)
         .map_or(Radii::default(), |style| {
-            let area = super::paint::PaintRect {
+            let area = PaintRect {
                 x: rect.x,
                 y: rect.y,
                 width: rect.width,

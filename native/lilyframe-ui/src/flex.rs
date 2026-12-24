@@ -288,8 +288,7 @@ impl FlexTree {
         Ok(())
     }
 
-    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints a transformation other
-    /// than a translation).
+    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it is drawn once, on a plane seen in depth).
     pub fn set_unbreakable(&mut self, node: NodeId) -> Result<(), FlexError> {
         let node = self
             .nodes
