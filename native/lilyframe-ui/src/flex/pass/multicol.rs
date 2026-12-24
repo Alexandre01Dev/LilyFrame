@@ -1453,6 +1453,10 @@ impl Filling<'_, '_> {
             // (A flow below the set's top past the column's end goes on in the next columns: `run`.)
             if start != first && height > 0.0 && top >= at.top + height {
                 breaks |= forced;
+                // (One beside the first, at the column's end as it is, breaks with it, and lacks its height too.)
+                if item.top <= items[first].top + 1e-6 {
+                    lack = lack.max(top + item.height - at.top - height);
+                }
             } else if item.sliceable && self.cuts {
                 // (With the block-end border and padding of the `clone` boxes it is in, as `run` breaks it.)
                 let end = at.top + height - item.clone_tail;
