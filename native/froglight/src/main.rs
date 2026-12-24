@@ -5591,7 +5591,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // (Its first frame not drawn, nobody seeing it yet, and a window shows it now: drawn before its scripts start.)
         #[cfg(target_os = "macos")]
-        let drawn_first = scripts.is_none() && view.frames >= 1 && view_out.as_mut().is_some_and(|vo| vo.drawn_first());
+        let drawn_first = scripts.is_none() && view.frames >= 1 && {
+            let coming = electron_start.as_ref().is_some_and(|s| s.in_window);
+            view_out.as_mut().is_some_and(|vo| vo.drawn_first(coming))
+        };
         #[cfg(not(target_os = "macos"))]
         let drawn_first = false;
         if let Some(w) = world.as_mut() {

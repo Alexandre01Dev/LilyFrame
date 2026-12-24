@@ -52,6 +52,10 @@ pub struct ViewOut {
     withheld: bool,
 }
 
+/// How long a page laid out waits, before its scripts start, for what its window is about to say (`ViewOut::drawn_first`):
+/// it comes 20 to 45 ms after the page is known.
+const WORD_COMES: Duration = Duration::from_millis(100);
+
 /// What the view's window said since the last turn.
 #[derive(Default)]
 pub struct Polled {
@@ -170,8 +174,26 @@ impl ViewOut {
     /// Whether the page, its scripts about to start, is to be drawn before: its first frame was not, its window not having
     /// said how it shows it when that frame was begun, and it has since. (The scripts started then, and the first picture
     /// waited for them: 0.4 s for a page of GitHub.) Once: the next time, they start.
-    pub fn drawn_first(&mut self) -> bool {
-        std::mem::take(&mut self.withheld) && self.showing().is_some()
+    ///
+    /// `coming`: its view is one to be seen in a window that has said nothing yet, and is about to: heard for a little, until
+    /// it says anything, that nobody sees the page too.
+    pub fn drawn_first(&mut self, coming: bool) -> bool {
+        let until = Instant::now() + WORD_COMES;
+        self.drawn_first_waiting(coming, || {
+            std::thread::sleep(Duration::from_millis(1));
+            Instant::now() < until
+        })
+    }
+
+    /// `pause`: a moment between two looks at what the window says, false once that was long enough.
+    fn drawn_first_waiting(&mut self, coming: bool, mut pause: impl FnMut() -> bool) -> bool {
+        if !std::mem::take(&mut self.withheld) {
+            return false;
+        }
+        while coming && self.layout.is_none() && pause() {
+            self.meet();
+        }
+        self.showing().is_some()
     }
 
     /// A picture already made (`w` by `h` pixels) shown as a frame: `fill` puts it in the surface's rows, and says whether
@@ -527,7 +549,7 @@ mod tests {
         for _turn in 0..8 {
             out.poll();
             let unseen = out.showing().is_none();
-            if laid_out >= 1 && !out.drawn_first() {
+            if laid_out >= 1 && !out.drawn_first(false) {
                 break;
             }
             if let Some(layout) = word.filter(|_| laid_out == 0) {
@@ -560,6 +582,45 @@ mod tests {
         assert_eq!(drawn_before_scripts("shown", Some(shown)), 1);
         assert_eq!(drawn_before_scripts("behind", Some(Layout { visible: false, ..shown })), 0, "a tab in the background");
         assert_eq!(drawn_before_scripts("nobody", None), 0, "in no window");
+    }
+
+    /// A page laid out whose window has said nothing: how many moments it waits before its scripts start, the window saying
+    /// `word` in the third, and whether it is drawn first.
+    fn moments_waited(name: &str, coming: bool, word: Option<Layout>) -> (usize, bool) {
+        let folder = std::env::temp_dir().join(format!("froglight-view-out-{name}-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&folder);
+        let path = folder.join("view.sock");
+        let path = path.to_str().unwrap();
+        let rv = Rendezvous::check_in_as(&format!("org.lilyframe.views.test.{}.{name}", std::process::id())).unwrap();
+        let mut out = ViewOut::bind(path, "tok", 12).unwrap();
+        let link = view_link::connect(path, "tok", 1, &rv.name).unwrap();
+        out.withhold();
+        let mut moments = 0;
+        let first = out.drawn_first_waiting(coming, || {
+            moments += 1;
+            if let Some(layout) = word.filter(|_| moments == 3) {
+                link.send(kind::LAYOUT, &layout.to_json());
+            }
+            // (Longer than what is said takes to come.)
+            std::thread::sleep(Duration::from_millis(if moments >= 3 { 100 } else { 1 }));
+            moments < 12
+        });
+        drop((out, link));
+        let _ = std::fs::remove_dir_all(&folder);
+        (moments, first)
+    }
+
+    /// What a window is about to say of a page is waited for until it says anything, and not for ever; a page in the
+    /// background, or in no window, waits for nothing.
+    #[test]
+    fn a_page_waits_for_its_window_s_word_and_no_longer() {
+        let shown = Layout { width: 300.0, height: 200.0, scale: 2.0, visible: true, focused: true, background: 0xFFFF_FFFF, hz: 120.0, origin: (0.0, 0.0) };
+        assert_eq!(moments_waited("background", false, Some(shown)), (0, false), "a tab in the background");
+        let (moments, first) = moments_waited("seen", true, Some(shown));
+        assert!((3..12).contains(&moments) && first, "said to be seen: {moments} moments, drawn first {first}");
+        let (moments, first) = moments_waited("not-seen", true, Some(Layout { visible: false, ..shown }));
+        assert!((3..12).contains(&moments) && !first, "said not to be seen: {moments} moments, drawn first {first}");
+        assert_eq!(moments_waited("silent", true, None), (12, false), "a window that says nothing");
     }
 
     /// A window that has not laid its view out yet says an empty layout first (the view not in its layout yet): the
