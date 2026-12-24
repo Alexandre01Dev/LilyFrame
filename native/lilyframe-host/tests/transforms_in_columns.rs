@@ -13,7 +13,7 @@ impl Textures for Plain {
 
 impl Host for Plain {
     fn glyph(&mut self, _: &str, _: f32, _: u32) -> Option<Glyph> {
-        None
+        Some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
     }
     fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
         None
@@ -37,9 +37,13 @@ const STYLE: &str = "body{margin:0} section{columns:3;column-gap:10px;column-fil
 const NAMES: [(u32, char); 4] = [(0xff0000ff, 'a'), (0x0000ffff, 'b'), (0x00ff00ff, 'c'), (0xffff00ff, 'd')];
 
 fn open(name: &str, content: &str) -> View {
+    open_page(name, &if content.contains("<section") { content.to_owned() } else { format!("<section>{content}</section>") })
+}
+
+/// `open` of content in no columns but its own.
+fn open_page(name: &str, content: &str) -> View {
     let dir = std::env::temp_dir().join(format!("lf-transforms-in-columns-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let content = if content.contains("<section") { content.to_owned() } else { format!("<section>{content}</section>") };
     std::fs::write(dir.join("index.html"), format!("<!doctype html><style>{STYLE}</style>{content}")).unwrap();
     let mut view = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 300.0, 200.0, None).unwrap().view;
     std::fs::remove_dir_all(&dir).ok();
@@ -155,5 +159,101 @@ fn the_box_told_is_around_what_is_drawn() {
         let node = view.page.nodes.iter().position(|node| node.name.as_deref() == Some("a")).unwrap();
         let found = view.box_shown(node).unwrap();
         assert!(found.iter().zip(told).all(|(found, told)| (found - told).abs() < 0.05), "{transform}: {found:?}, not {told:?}");
+    }
+}
+
+/// The instructions the process spent so far.
+#[cfg(target_os = "macos")]
+fn spent() -> u64 {
+    unsafe extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    }
+    // RUSAGE_INFO_V4: a uuid of 16 bytes, then 64-bit counts, `ri_instructions` the 30th of them.
+    let mut info = [0u64; 64];
+    // SAFETY: the structure is 296 bytes, the buffer 512.
+    let code = unsafe { proc_pid_rusage(std::process::id() as i32, 4, info.as_mut_ptr()) };
+    assert_eq!(code, 0);
+    info[31]
+}
+
+/// What a page of 200 cards costs with some of them transformed, for whoever changes how the parts are drawn
+/// (`--ignored --nocapture`): millions of instructions to open it, of its first frame, all cards in sight, of the next one, of
+/// a hundred points looked for (`View::node_at`) and of as many moves of the pointer. The columns' ends are in cards 66 and 133.
+/// Then a pile of boxes (`a_pile`). One test: the count is the whole process's.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "a measure, not a check"]
+fn cards_measured() {
+    const CARD: &str = "body{margin:0;font:14px/20px Arial} main{column-gap:16px;width:960px} \
+        article{margin:0 0 16px;padding:12px;border:1px solid #ccc;border-radius:8px;background:#fff} h3{margin:0 0 8px}";
+    const WORDS: [&str; 5] = ["Columns", "of cards", "a few lines of text each", "with a link in them", "and a border around it all"];
+    let pages = [
+        ("no columns", "", 0..0),
+        ("columns", "", 0..0),
+        ("one moved", "transform:translateY(-4px)", 66..67),
+        ("one turned, whole", "transform:rotate(2deg)", 10..11),
+        ("one turned, cut", "transform:rotate(2deg)", 66..67),
+        ("all moved", "transform:translateY(-4px)", 0..200),
+        ("all turned", "transform:rotate(2deg)", 0..200),
+    ];
+    for run in 1..=2 {
+        for (at, (name, turned, which)) in pages.iter().enumerate() {
+            let cards: String = (0..200)
+                .map(|card| {
+                    let style = if which.contains(&card) { turned } else { "" };
+                    let text: String = (0..3 + card % 4).map(|word| format!("{}, ", WORDS[(card + word) % WORDS.len()])).collect();
+                    format!("<article style='{style}'><h3>Card {card}</h3><p>{text}<a href=x>more</a></p><small>{card} days ago</small></article>")
+                })
+                .collect();
+            let columns = if at == 0 { "" } else { "main{columns:3}" };
+            let content = format!("<style>{CARD} {columns}</style><main>{cards}</main>");
+            let mut told = vec![spent()];
+            let mut view = open_page(&format!("cards-{at}"), &content);
+            view.resize_viewport(960.0, 8000.0);
+            view.reflow();
+            told.push(spent());
+            for _ in 0..2 {
+                let mut list = DrawList::new();
+                let _ = view.frame(&mut Plain, &mut list, Rect::new(0.0, 0.0, 960.0, 8000.0), 1.0).expect("a frame");
+                told.push(spent());
+            }
+            let found = (0..100).filter(|at| view.node_at((at % 10) as f32 * 95.0 + 10.0, (at / 10) as f32 * 700.0 + 15.0).is_some()).count();
+            told.push(spent());
+            assert!(found > 0);
+            for at in 0..100 {
+                moves_to(&mut view, (at % 10) as f32 * 95.0 + 10.0, (at / 10) as f32 * 700.0 + 15.0);
+            }
+            told.push(spent());
+            let [open, first, next, presses, moves] = std::array::from_fn(|at| (told[at + 1] - told[at]) as f64 / 1e6);
+            eprintln!("run {run}, {name}: open {open:.0}, first frame {first:.1}, next {next:.1}, 100 points {presses:.1}, 100 moves {moves:.1}");
+        }
+        a_pile(run);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn moves_to(view: &mut View, x: f32, y: f32) {
+    use lilyframe_host::{Pointer, PointerKind};
+    view.pointer(&mut Plain, Pointer { kind: PointerKind::Move, x, y, button: 0, notches: 0.0, shift: false });
+}
+
+/// 40,000 absolute boxes over one another, on a page without columns, on one with some elsewhere and in some: millions of
+/// instructions of a point looked for and of a move of the pointer, on all of them.
+#[cfg(target_os = "macos")]
+fn a_pile(run: usize) {
+    for (name, style, more) in [("no columns", "", ""), ("columns elsewhere", "", "<main style='columns:2'>a<br>b</main>"), ("in columns", "columns:2", "")] {
+        let pile = "<i style='position:absolute;left:0;top:0;width:200px;height:100px'></i>".repeat(40_000);
+        let mut view = open_page("pile", &format!("{more}<div style='{style}'>{pile}</div>"));
+        let mut told = vec![spent()];
+        for at in 0..10 {
+            assert!(view.node_at(at as f32 + 5.0, 50.0).is_some());
+        }
+        told.push(spent());
+        for at in 0..10 {
+            moves_to(&mut view, at as f32 + 5.0, 50.0);
+        }
+        told.push(spent());
+        let [point, moved] = std::array::from_fn(|at| (told[at + 1] - told[at]) as f64 / 1e7);
+        eprintln!("run {run}, 40,000 over one another, {name}: a point {point:.1}, a move {moved:.1}");
     }
 }
