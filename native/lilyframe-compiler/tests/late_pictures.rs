@@ -447,8 +447,32 @@ fn a_box_without_text_has_its_strut_made_again_alone() {
     }
 }
 
-/// The fonts of a list are asked for one after the other, each once those before it have failed; one that is
-/// there already is used meanwhile.
+/// The files of a family a text needs are asked for together, and no other of its files.
+#[test]
+fn the_files_a_text_needs_are_asked_for_together() {
+    use lilyframe_compiler::site::{fonts_came, late_fonts};
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_site, options) = site("together");
+    let mut asked = Vec::new();
+    for body in ["<p>latin</p>", "<p>latin <b>\u{43f}\u{440}\u{438}</b></p>", "<p>\u{3b1}\u{3b2}</p><p>\u{437}\u{3b3}</p>"] {
+        let page = format!(
+            "<!doctype html><html><head><style>
+            @font-face {{ font-family: Set; src: url(greek.ttf); unicode-range: U+370-3FF }}
+            @font-face {{ font-family: Set; src: url(cyrillic.ttf); unicode-range: U+400-4FF }}
+            @font-face {{ font-family: Set; src: url(latin.ttf); unicode-range: U+0-FF }}
+            body {{ font-family: Set, monospace }}</style></head><body>{body}</body></html>"
+        );
+        compile_dom(html::parse_with(&page, false, true), options.clone());
+        let mut late: Vec<String> = late_fonts().unwrap().0.iter().map(|a| a.rsplit('/').next().unwrap().trim_end_matches(".ttf").to_string()).collect();
+        late.sort();
+        asked.push(late.join(" "));
+        fonts_came(&|_| true);
+    }
+    assert_eq!(asked, ["latin", "cyrillic latin", "cyrillic greek latin"]);
+}
+
+/// The fonts of a list are asked for one after the other, each once those before it have failed; another's file is for the
+/// characters the first is not declared to have, and one that is there already is used meanwhile.
 #[test]
 fn a_font_is_not_asked_for_while_one_before_it_in_the_list_is_to_come() {
     use lilyframe_compiler::site::{fonts_came, late_fonts};
@@ -484,6 +508,10 @@ fn a_font_is_not_asked_for_while_one_before_it_in_the_list_is_to_come() {
     assert!(face(&built).contains("second"), "{}", face(&built));
 
     COME.lock().unwrap().as_mut().unwrap().0.clear();
+    page("<p id=text>latin \u{43f}</p>", "unicode-range: U+0-FF");
+    assert_eq!(late(), "first second");
+    fonts_came(&|_| true);
+
     // (Another element asks for the second: it is drawn in it, the first still to come.)
     let mut built = page("<p id=text>latin</p><b>latin</b>", "");
     assert_eq!(late(), "first second");

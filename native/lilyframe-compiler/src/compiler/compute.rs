@@ -1829,6 +1829,75 @@ impl Compilation {
         parts.iter().any(|p| p.1.is_some()).then_some(parts)
     }
 
+    /// The other files a text needs, asked for with the first of its family, which is still to come, as browsers ask for
+    /// them (`unicode-range`): each character's in the first family whose rules have it. Before, they were once the first
+    /// had come: a Russian or a Greek text waited for two answers, one after the other.
+    pub(super) fn ask_parts(&self, text: &str, c: &Computed) {
+        let italic = c.font_style != "normal";
+        let mut asked = self.parts_asked.borrow_mut();
+        let at = asked.iter().position(|a| a.of.0 == c.font_family && a.of.1 == c.font_weight && a.of.2 == italic).unwrap_or_else(|| {
+            let (of, faces) = ((c.font_family.clone(), c.font_weight, italic), self.ranged_faces(c));
+            asked.push(super::PartsAsked { of, faces, to_come: HashSet::new(), ascii: 0, others: HashSet::new() });
+            asked.len() - 1
+        });
+        let super::PartsAsked { faces, to_come, ascii, others, .. } = &mut asked[at];
+        if faces.is_empty() {
+            return;
+        }
+        // (One to come is taken to have the character; one that turns out not to is asked past then.)
+        let mut draws = |face: &str, has: &dyn Fn() -> bool| {
+            to_come.contains(face) || {
+                let (has, late, _) = crate::site::with_lateness(has);
+                if late {
+                    to_come.insert(face.to_string());
+                }
+                has || late
+            }
+        };
+        for ch in text.chars() {
+            let code = ch as u32;
+            let first = if ch.is_ascii() {
+                let before = *ascii;
+                *ascii |= 1 << code;
+                before != *ascii
+            } else {
+                others.insert(ch)
+            };
+            if first {
+                let _ = faces.iter().any(|(face, segments)| match segments {
+                    None => draws(face, &|| crate::site::face_reads(face)),
+                    Some(all) => {
+                        let mut holding = all.iter().filter(|s| crate::cascade::range_covers(&s.ranges, code));
+                        holding.any(|s| draws(&s.face, &|| s.font().is_some_and(|f| f.has(code))))
+                    }
+                });
+            }
+        }
+    }
+
+    /// The page's own faces a text of this style may be set in before one of the platform's, each with its rules' files; none
+    /// when none of the rules is for some characters only (`unicode-range`).
+    fn ranged_faces(&self, c: &Computed) -> Vec<(String, Option<std::sync::Arc<Vec<crate::site::FaceSegment>>>)> {
+        let mut faces = Vec::new();
+        let Some(installed) = &self.options.installed_families else { return faces };
+        let script = crate::fallback::script_of(c.lang.as_deref());
+        for listed in c.font_family.split(',') {
+            let Some((name, generic)) = self.listed_family(listed, script) else { continue };
+            if generic.is_some() {
+                break;
+            }
+            if installed.contains(&name) {
+                if !self.cascade.font_faces.iter().any(|r| r.family == name) {
+                    break;
+                }
+                let face = crate::site::without_asking(!faces.is_empty(), || self.matched_face(&name, c.font_weight, c.font_style != "normal").0);
+                let segments = crate::site::face_segments(&face);
+                faces.push((face, segments));
+            }
+        }
+        if faces.iter().all(|f| f.1.is_none()) { Vec::new() } else { faces }
+    }
+
     /// The runs of a text (`fallback_runs`) from the family its face is of.
     fn face_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
         let Some(segments) = crate::site::face_segments(face) else { return self.engine_runs(text, face, c) };

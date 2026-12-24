@@ -1917,6 +1917,7 @@ impl CompiledPage {
     pub fn pictures_come(&mut self, come: &dyn Fn(&str) -> bool) -> DomChanges {
         let mut changes = DomChanges::default();
         let Some(c) = self.compilation.as_deref_mut() else { return changes };
+        c.parts_asked.get_mut().clear();
         let Compilation { coming, coming_struts, node_of, element_of, computed, .. } = c;
         coming.retain(|e, _| node_of.contains_key(e));
         coming_struts.retain(|e, _| node_of.contains_key(e));

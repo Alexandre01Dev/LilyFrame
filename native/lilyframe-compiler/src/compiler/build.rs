@@ -1682,7 +1682,11 @@ impl Compilation {
         let text = unbroken.as_deref().unwrap_or(text);
         let size = c.font_size;
         let line_height = line_height_ratio(c);
-        let (face, _, unseen) = crate::site::with_lateness(|| self.leaf_face(c));
+        let (face, late, unseen) = crate::site::with_lateness(|| self.leaf_face(c));
+        if late {
+            // (Not what this element waits for: it is built again when the first comes.)
+            crate::site::coming_in(|| self.ask_parts(text, c));
+        }
         let own_face = self.face_of(c);
         let tracking = crate::var_instance::tracking(&own_face, size);
         let said = self.said;
