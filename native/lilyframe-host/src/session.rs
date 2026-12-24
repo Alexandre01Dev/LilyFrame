@@ -106,6 +106,8 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
     }
     // (Before anything hears of the key: dropped whole, with the text it types.)
     if matches!(input, Input::Key(_, action, ..) if action != keys::RELEASE) || matches!(input, Input::Text(..)) {
+        // (An iframe's page left by the Tab before it: this one is for what has the focus since.)
+        s.pass_focus(w, view);
         if !s.focus_agrees(w, view) {
             return true;
         }
@@ -165,7 +167,9 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             let (name, key_code) = named_key(key, mods, typed, keyboard);
             let kind = if action == keys::RELEASE { "keyup" } else { "keydown" };
             let k = KeyInput { kind, key: &name, code: keys::code(key), key_code, repeat: action == keys::REPEAT, mods };
-            s.key_event(w, view, &k)
+            let taken = s.key_event(w, view, &k);
+            s.pass_focus(w, view);
+            taken
         }
         Input::Text(cp) => {
             let Some(c) = char::from_u32(cp).filter(|&c| (c as u32) >= 0x20 && c != '\u{7F}') else { return false };
@@ -176,6 +180,7 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
 
 /// Gives the page's scripts what an input method did, as `script_input` the rest; true when the page took it.
 pub fn script_compose(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, c: &Composing) -> bool {
+    s.pass_focus(w, view);
     if !s.focus_agrees(w, view) {
         return true;
     }
@@ -328,6 +333,11 @@ impl LiveScripts {
     /// Whether they started (after the view's first frame).
     pub fn started(&self) -> bool {
         self.scripts.is_some()
+    }
+
+    /// `Scripts::reads_page`, once they started.
+    pub fn reads_page(&self) -> bool {
+        self.scripts.as_ref().is_some_and(Scripts::reads_page)
     }
 
     /// What the page's world was granted.

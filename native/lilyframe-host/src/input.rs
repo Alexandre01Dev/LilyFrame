@@ -1678,9 +1678,7 @@ impl View {
             // (With Control, Option or Command, a shortcut that moves nothing, as in the page's own handling of it.)
             TAB if mods & (MOD_CONTROL | MOD_ALT | MOD_SUPER) == 0 => {
                 self.keys_scroll_from = None;
-                if self.doc.move_focus(shift).is_some() {
-                    self.seen = Some(crate::in_view::Seen::Focused);
-                }
+                self.tab_step(shift);
                 self.sync_date_focus(shift);
             }
             ENTER | KP_ENTER | SPACE if action == PRESS => {

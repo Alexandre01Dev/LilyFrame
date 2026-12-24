@@ -8973,6 +8973,13 @@ JS_EXTERN void JS_SetModuleLoaderFunc2(JSRuntime *rt,
 JS_EXTERN void JS_SetDynamicImportFunc(JSRuntime *rt, JSDynamicImportFunc *func,
                                        void *opaque);
 
+/* LilyFrame (graph): called with each module of a graph as soon as it is compiled, before any of those it imports is
+   loaded: the embedder may ask for all of them at once. What it throws is its own to clear. */
+typedef void JSModuleCompiledFunc(JSContext *ctx, JSModuleDef *m, void *opaque);
+JS_EXTERN void JS_SetModuleCompiledFunc(JSRuntime *rt, JSModuleCompiledFunc *func, void *opaque);
+/* The specifiers of what a module imports: an array of strings, undefined for none. */
+JS_EXTERN JSValue JS_GetModuleRequests(JSContext *ctx, JSModuleDef *m);
+
 /* Set an attributes-aware module normalizer. Call after JS_SetModuleLoaderFunc2. */
 JS_EXTERN void JS_SetModuleNormalizeFunc2(JSRuntime *rt,
                                           JSModuleNormalizeFunc2 *module_normalize);
@@ -9630,6 +9637,8 @@ struct JSRuntime {
     } u;
     JSModuleCheckSupportedImportAttributes *module_check_attrs;
     void *module_loader_opaque;
+    JSModuleCompiledFunc *lily_module_compiled; /* LilyFrame (graph): JS_SetModuleCompiledFunc */
+    void *lily_module_compiled_opaque;
     JSDynamicImportFunc *dynamic_import;
     void *dynamic_import_opaque;
     /* timestamp for internal use in module evaluation */
@@ -43912,6 +43921,41 @@ JSValue JS_GetModuleNamespace(JSContext *ctx, JSModuleDef *m)
 #define module_trace(...)
 #endif
 
+/* LilyFrame (graph) */
+void JS_SetModuleCompiledFunc(JSRuntime *rt, JSModuleCompiledFunc *func, void *opaque)
+{
+    rt->lily_module_compiled = func;
+    rt->lily_module_compiled_opaque = opaque;
+}
+
+JSValue JS_GetModuleRequests(JSContext *ctx, JSModuleDef *m)
+{
+    JSValue list;
+    int i;
+
+    if (m->req_module_entries_count == 0)
+        return JS_UNDEFINED;
+    list = JS_NewArray(ctx);
+    if (JS_IsException(list))
+        return list;
+    for(i = 0; i < m->req_module_entries_count; i++) {
+        JSValue name = JS_AtomToString(ctx, m->req_module_entries[i].module_name);
+        if (JS_IsException(name) ||
+            JS_DefinePropertyValueUint32(ctx, list, i, name, JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, list);
+            return JS_EXCEPTION;
+        }
+    }
+    return list;
+}
+
+static void lily_module_is_compiled(JSContext *ctx, JSModuleDef *m)
+{
+    JSRuntime *rt = ctx->rt;
+    if (rt->lily_module_compiled)
+        rt->lily_module_compiled(ctx, m, rt->lily_module_compiled_opaque);
+}
+
 /* Load all the required modules for module 'root'.
    LilyFrame (graph, LILYFRAME.md): a module's imports are all loaded before theirs are, from a queue; when one cannot be,
    none of the modules reached is resolved: upstream left some that pointed at one it freed. Nothing else of the context's
@@ -43929,6 +43973,7 @@ static int js_resolve_module(JSContext *ctx, JSModuleDef *root)
         return 0;
     ctx->lily_loading_graph = true;
     root->resolved = true;
+    lily_module_is_compiled(ctx, root);
     last = root;
     for(m = root; m && ret == 0; m = m->lily_next) {
 #ifdef ENABLE_DUMPS // JS_DUMP_MODULE_RESOLVE
@@ -43952,6 +43997,7 @@ static int js_resolve_module(JSContext *ctx, JSModuleDef *root)
                 m1->resolved = true;
                 last->lily_next = m1;
                 last = m1;
+                lily_module_is_compiled(ctx, m1);
             }
         }
     }
@@ -65404,6 +65450,11 @@ static int js_proxy_get_own_property(JSContext *ctx, JSPropertyDescriptor *pdesc
         JS_FreeValue(ctx, trap_result_obj);
         if (res < 0)
             return -1;
+
+        /* LilyFrame (a Proxy's accessor): the fields it has told as the property's kind, as Bellard's QuickJS does */
+        if (result_desc.flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET))
+            result_desc.flags |= JS_PROP_GETSET;
+        result_desc.flags &= JS_PROP_C_W_E | JS_PROP_TMASK;
 
         if (target_desc_ret) {
             /* convert result_desc.flags to defineProperty flags */

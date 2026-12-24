@@ -926,6 +926,18 @@ pub struct View {
     pub(crate) frame_posts: HashMap<usize, Vec<crate::frames::Posted>>,
     /// Messages its iframes' pages posted to it (`parent.postMessage`), with their iframe nodes: its scripts' next turn.
     pub(crate) frame_messages: Vec<(usize, String)>,
+    /// Whether the page's scripts move its focus themselves at Tab (`Scripts`); else the core does.
+    pub(crate) scripted: bool,
+    /// The turns those scripts had: by then they heard which of its iframes had loaded (`frames::go_on`).
+    pub(crate) turns: u64,
+    /// Whether the page an iframe shows has the focus of the pages around it; None for a window's own page.
+    pub(crate) focus_here: Option<bool>,
+    /// Its script gave the focus to one of its elements, which it had not: the page around gives it to the iframe.
+    pub(crate) takes_focus: bool,
+    /// Tab went past the last thing this page stops at (backwards: true), an iframe's; and past that of the iframe with this
+    /// page's focus: this page's Tab goes on from it.
+    pub(crate) tab_left: Option<bool>,
+    pub(crate) tab_out: Option<bool>,
     /// Its iframes as each one's page finds the others (`parent.frames[name]`), shared with them, with the serial
     /// each keeps while its node moves; None until they are listed again (`list_frames`).
     pub(crate) frame_list: std::rc::Rc<std::cell::RefCell<Vec<crate::frames::Sibling>>>,
@@ -937,6 +949,12 @@ pub struct View {
     pub(crate) outer: Vec<(u64, std::rc::Rc<std::cell::RefCell<Vec<crate::frames::Sibling>>>)>,
     /// What it has of the messages for pages further than its own iframes and the page around it.
     pub(crate) far: crate::frames::FarPosts,
+    /// The pages it, or one of its iframes', asked to go elsewhere, on their way there (`frames::exchange_goes`).
+    pub(crate) goes: Vec<crate::goes::Routed>,
+    /// The history it shares with the pages around it and its iframes'.
+    pub(crate) joint: std::rc::Rc<std::cell::RefCell<crate::goes::Joint>>,
+    /// Its iframes that show another document since its scripts were last told (`__lily_frame_went`).
+    pub(crate) frames_went: Vec<usize>,
     /// The documents of its iframes its own scripts read before their frames started.
     pub(crate) frames_ahead: std::cell::RefCell<Vec<crate::frames::Ahead>>,
     /// The origin of its page, serialized (`frames::origin_of`: "null" for a file's, as a browser's file: pages have;
@@ -947,6 +965,10 @@ pub struct View {
     pub(crate) parent_origin: Option<String>,
     /// An iframe's page's: the origins of the pages around it, the nearest first (HTML's `location.ancestorOrigins`).
     pub(crate) ancestors: Vec<String>,
+    /// The addresses of its page and of the pages around it, the nearest first, without their fragments: what an iframe may
+    /// show no third time (`holds_itself`). Never told to a page. The iframes' pages of the whole window, counted together.
+    pub(crate) within: Vec<std::rc::Rc<str>>,
+    pub(crate) framed: crate::frames::Framed,
     /// The address its request named as the page it came from (`document.referrer`), empty without one.
     pub(crate) referrer: String,
     /// Who it asks the main process as (an Electron app's window; the window's page by default), said for every turn of its
@@ -1352,8 +1374,8 @@ impl View {
             // Who the page is, and what it may: its origin, who it asks as, its sandbox, what the user granted it, the caps it shares.
             origin, asker, sandboxed, opens_pages, froglet_worlds, math_budget, math_budget_key, media_wanted,
             // Its place among the pages around it and its iframes, what each is told of the others, their messages.
-            parent_origin, ancestors, referrer, frame_withheld, frame_place, top_view, siblings, outer, far, frame_list,
-            frame_serials, frames_ahead, frame_posts, frame_messages, frame_site, worlds, nested, retired_frames,
+            parent_origin, ancestors, within, framed, referrer, frame_withheld, frame_place, top_view, siblings, outer, far, goes, joint, frames_went, frame_list,
+            frame_serials, frames_ahead, frame_posts, frame_messages, scripted, turns, focus_here, takes_focus, tab_left, tab_out, frame_site, worlds, nested, retired_frames,
             // Its window: size, scale, zoom, scroll, pointer, title.
             bounds, screen_bounds, screen, pixel_ratio, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
             // What its next frame brings in view: what has the focus goes on with it.
@@ -1396,10 +1418,14 @@ impl View {
         (self.math_budget, self.math_budget_key) = (math_budget, math_budget_key);
         self.media_wanted = media_wanted;
         (self.parent_origin, self.ancestors, self.referrer) = (parent_origin, ancestors, referrer);
+        (self.within, self.framed) = (within, framed);
         (self.frame_withheld, self.frame_place, self.top_view) = (frame_withheld, frame_place, top_view);
         (self.siblings, self.outer, self.far) = (siblings, outer, far);
+        (self.goes, self.joint, self.frames_went) = (goes, joint, frames_went);
         (self.frame_list, self.frame_serials, self.frames_ahead) = (frame_list, frame_serials, frames_ahead);
         (self.frame_posts, self.frame_messages) = (frame_posts, frame_messages);
+        (self.scripted, self.turns, self.focus_here, self.takes_focus) = (scripted, turns, focus_here, takes_focus);
+        (self.tab_left, self.tab_out) = (tab_left, tab_out);
         // (Those gone before this in the same call of a script: their worlds freed here, inside it, V8 ended the process.)
         self.retired_frames = retired_frames;
         (self.frame_site, self.worlds, self.nested) = (frame_site, worlds, nested);
@@ -2025,6 +2051,12 @@ impl View {
             frame_withheld: false,
             frame_posts: HashMap::new(),
             frame_messages: Vec::new(),
+            scripted: false,
+            turns: 0,
+            focus_here: None,
+            takes_focus: false,
+            tab_left: None,
+            tab_out: None,
             frame_list: Default::default(),
             frame_serials: HashMap::new(),
             frames_listed: false,
@@ -2032,8 +2064,13 @@ impl View {
             origin: "null".to_owned(),
             parent_origin: None,
             ancestors: Vec::new(),
+            within: Vec::new(),
+            framed: Default::default(),
             outer: Vec::new(),
             far: Default::default(),
+            goes: Vec::new(),
+            joint: Default::default(),
+            frames_went: Vec::new(),
             frames_ahead: Default::default(),
             referrer: String::new(),
             asker: Default::default(),
@@ -9836,7 +9873,7 @@ mod anchor_tests {
         let (mut view, again) = (open(), open());
         std::fs::remove_dir_all(&dir).ok();
         let asker = crate::electron::Asker { apart: true, ..Default::default() };
-        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true };
+        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true, kept: 3 };
         (view.asker, view.sandboxed, view.origin) = (asker.clone(), sandboxed, "https://other.example".into());
         view.replace_page(again.page, &[]).unwrap();
         assert_eq!((&view.asker, view.sandboxed, view.origin.as_str()), (&asker, sandboxed, "https://other.example"));

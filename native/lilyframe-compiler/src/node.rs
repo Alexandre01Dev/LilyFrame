@@ -799,6 +799,41 @@ pub struct Iframe {
     /// What its document's request says of the page it is in: its `referrerpolicy`, else its page's `<meta name=referrer>`,
     /// as its place in `REFERRER_POLICIES` from 1 (flag 128 and a byte at the record's end); 0 when neither says.
     pub referrer_policy: u8,
+    /// What its `sandbox` keeps its page from besides (`Sandbox::kept`): the upper half of that byte.
+    pub kept: u8,
+}
+
+/// An iframe's `sandbox` attribute read (HTML §4.8.5: an unordered set of unique space-separated tokens, ASCII
+/// case-insensitive): what a page in it may not do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sandbox {
+    /// No `allow-scripts`.
+    pub scriptless: bool,
+    /// No `allow-same-origin`.
+    pub opaque: bool,
+    /// Sending the page around elsewhere (`TOP`: 0 no sandbox, 1 it may, 2 on the user's gesture only, 3 never), its forms
+    /// (`NO_FORMS`), its other windows (`NO_POPUPS`).
+    pub kept: u8,
+}
+
+impl Sandbox {
+    pub const TOP: u8 = 3;
+    pub const NO_FORMS: u8 = 4;
+    pub const NO_POPUPS: u8 = 8;
+
+    pub fn of(attribute: Option<&str>) -> Sandbox {
+        let Some(attribute) = attribute else { return Sandbox::default() };
+        let allows = |token: &str| attribute.split([' ', '\t', '\n', '\r', '\x0C']).any(|t| t.eq_ignore_ascii_case(token));
+        let top = if allows("allow-top-navigation") {
+            1
+        } else if allows("allow-top-navigation-by-user-activation") {
+            2
+        } else {
+            3
+        };
+        let kept = top | if allows("allow-forms") { 0 } else { Sandbox::NO_FORMS } | if allows("allow-popups") { 0 } else { Sandbox::NO_POPUPS };
+        Sandbox { scriptless: !allows("allow-scripts"), opaque: !allows("allow-same-origin"), kept }
+    }
 }
 
 /// The policies of Referrer Policy, in the order `Iframe::referrer_policy` numbers them.

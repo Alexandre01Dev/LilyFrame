@@ -5,6 +5,7 @@
 //! The C# HtmlCssCompiler's IframeSandboxTests, case for case.
 
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use lilyframe_compiler::node::Sandbox;
 use lilyframe_compiler::record::{node_section, prop, read_nodes};
 
 fn page(body: &str) -> CompiledPage {
@@ -22,7 +23,30 @@ fn sandbox_of(attributes: &str) -> ((bool, bool, bool), u8) {
         .find_map(|(_, props)| props.into_iter().find(|(tag, _)| *tag == prop::IFRAME))
         .map(|(_, body)| body[1])
         .expect("an IFRAME prop");
-    (fields, flags)
+    // (128: what else its sandbox keeps from its page is in the last byte.)
+    assert_eq!((flags & 128 != 0, node.kept != 0), (attributes.contains("sandbox"), attributes.contains("sandbox")), "{attributes}");
+    (fields, flags & 127)
+}
+
+/// Where its page may send the pages around it, whether it sends forms and opens windows (HTML 7.1.5's flags).
+#[test]
+fn what_else_a_sandbox_keeps_is_written_with_it() {
+    let kept = |attributes: &str| {
+        let p = page(&format!("<iframe {attributes} srcdoc='<p>x</p>'></iframe>"));
+        let section = node_section(&p.tree, p.root.expect("compiled"));
+        let body = read_nodes(&section).into_iter().find_map(|(_, props)| props.into_iter().find(|(tag, _)| *tag == prop::IFRAME)).unwrap().1;
+        if body[1] & 128 == 0 { 0 } else { body[body.len() - 1] >> 4 }
+    };
+    let (never, forms, popups) = (Sandbox::TOP, Sandbox::NO_FORMS, Sandbox::NO_POPUPS);
+    assert_eq!(kept(""), 0);
+    assert_eq!(kept("sandbox"), never | forms | popups);
+    assert_eq!(kept("sandbox='allow-scripts allow-forms'"), never | popups);
+    assert_eq!(kept("sandbox='ALLOW-POPUPS\tallow-forms'"), never);
+    assert_eq!(kept("sandbox='allow-top-navigation'"), 1 | forms | popups);
+    assert_eq!(kept("sandbox='allow-top-navigation-by-user-activation'"), 2 | forms | popups);
+    // Both: without a gesture too.
+    assert_eq!(kept("sandbox='allow-top-navigation-by-user-activation allow-top-navigation'"), 1 | forms | popups);
+    assert_eq!(kept("sandbox='allow-top-navigation-x allow-form' referrerpolicy=origin"), never | forms | popups);
 }
 
 #[test]

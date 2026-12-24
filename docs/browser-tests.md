@@ -459,16 +459,17 @@ types a letter: what `document.activeElement` is, the events in their order, the
 
 | Steps as in Chromium | 0.3.10 | now |
 |---|---|---|
-| V8 | 37 of 188 | 180 of 188 |
-| QuickJS | 37 of 188 | 180 of 188 |
+| V8 | 37 of 188 | 188 of 188 |
+| QuickJS | 37 of 188 | 188 of 188 |
 
 **A fault of 0.3.10 and of the versions after it, until this**: Tab in a text field moved the window's focus and not the
 page's. The letters that followed went on into the field left, under a focus drawn on the next one: a password typed after
 Tab was written in clear in the field of the name. The key events of the system gave the same (15 steps in a hidden window,
 both engines: every letter in the first field; since, each in the field that has the focus, or in none).
 
-Not as Chromium, and written in the test as it is: Tab goes neither into an iframe's page nor out of it (6 steps); an
-iframe that has the focus hears `focus` and `blur` itself, where Chromium's windows do (2 steps).
+The 8 answers left then were those of an iframe: Tab went neither into its page nor out of it (6 steps), and the iframe's
+element heard `focus` and `blur` itself, where Chromium's windows do (2 steps). All 188 are Chromium's in both engines since
+the focus goes from page to page ("The focus among a page and its iframes").
 
 What a removal costs, now that what has the focus is told first: nothing is looked for in the nodes removed (it is asked,
 once a removal, whether what has the focus is in them, up from it). Each time in milliseconds, the least of 7 on a busy
@@ -663,6 +664,35 @@ In one of Chromium's two runs its window had no focus yet for the page that give
 once: it heard fewer events there. The fuller answer is the one kept.
 
 Not as Chromium: an iframe's page gives itself no focus.
+
+### The focus among a page and its iframes
+
+`focus-frames.test.cjs`, 43 steps, two runs of Chromium, the same each time. Tab goes into an iframe's page and out of it on
+the other side, through one within another, past one with nothing to stop at, and into one that runs no script; a press and
+`focus()` do too. `document.activeElement` of the page around is the iframe, `document.hasFocus()` is true in both, and it is
+the windows that hear `focus` and `blur`, not the iframe's element. Before, Tab stopped at the iframe's element and its page
+was reached by a press alone, of which no window heard.
+
+Not in the steps, and not as Chromium: past the page's last stop Chromium gives the focus to its toolbar for one Tab, and
+here it goes round to the first; and a window heard no `focus` of its own as it opens.
+
+| Steps as in Chromium | before | now |
+|---|---|---|
+| V8 | 1 of 43 | 43 of 43 |
+| QuickJS | 1 of 43 | 43 of 43 |
+
+### What an element is told of its answer
+
+`answers-in-error.test.cjs`: a style sheet, a script, a module, the three kinds of preload, an iframe and a picture, written
+in the page or put in by a script, each with 11 answers (whole, 404 or 500 with a body and without, 204, another type, empty,
+cut in the middle, nobody there, another site's 404). Two runs of Chromium, the same. An element hears `load` or `error` once,
+before the window's `load`. Before, a style sheet nobody answered, another site's in error and any preload in
+error heard `load`, a module in error both, a `modulepreload` nothing, and a picture that came with a 404 was not shown.
+
+| Answers told as in Chromium | before | now |
+|---|---|---|
+| V8 | 103 of 173 | 173 of 173 |
+| QuickJS | 103 of 173 | 173 of 173 |
 
 ### The time of a page's first scripts
 
@@ -873,6 +903,50 @@ and left out: that first opening then took 79, 88 and 92 ms, against 57, 61 and 
 
 Tests: `a_lazy_image_is_asked_for_as_it_comes_near` (compiler), `pictures_pace.rs` and `view_lazy.rs` (host),
 `an_image_is_told_as_its_picture_comes` (bridge), `lazy_images.rs` (host, through the bridge).
+
+### What a page's `load` waits for
+
+`frames-load.test.cjs`, three runs of Chromium, the same each time. A window's `load` waits for its iframes, those of
+another site, those not shown and those that are missing included, for the pictures and the iframes in them, and for its
+own pictures, a `new Image()` in no document included. It does not wait for a lazy iframe, for a `fetch`, nor for an iframe
+that was taken out. One sent to another address while it loads says `load` once, for the page that came.
+
+Before, a window's `load` came before all its iframes and its pictures (it waited for its sheets and its scripts), and
+an iframe's 1 ms after it was put in, whatever its server did: a page that reads its frame in either found nothing.
+Captures on a virtual clock are unchanged: they draw what is there. An iframe the page's window does not know is taken
+for loaded after 3 s.
+
+Each document an iframe loads has its `load`, also one that goes elsewhere as soon as it has loaded: the next one is shown
+once the scripts of the page around had their turn. (On a machine at 80 to 130 tasks waiting for 8 cores, 2 of the 82 cases of
+`frame-goes.test.cjs` lost the first `load` so.) A picture whose `src` is taken away as it comes holds nothing any more, and
+has no event. In a page held by a style sheet the pictures are asked for once it has come (563 ms after the start for a sheet
+of 500 ms, its `async` script at 177 ms): Chromium asks for them at once, and they come before that script there, after it
+here.
+
+The page goes on meanwhile. Beside one iframe of its own site whose server answers after 4 s (a hidden window, times from the
+app's start, the median of three runs with V8, one engine then the other on the same busy machine; before, a sample of the
+process had all of the wait in `frame.document`):
+
+| | Before | Now |
+|---|---|---|
+| its first script | 507 ms | 518 ms |
+| `DOMContentLoaded` | 4,496 ms | 519 ms |
+| its first animation frame | 4,506 ms | 529 ms |
+| `load` | 4,496 ms | 4,627 ms |
+
+Every page from the web with an iframe of its own origin waited so, for each of them in turn; those of other sites were not
+waited for. `slow`, in the same test, has what a page reaches of such an iframe before its document, and of one sent
+elsewhere: what it showed until the next has come, by the same `contentWindow` all along.
+
+An address that no document is asked at (`mailto:`, `tel:`, another app's scheme, `file:` from a page of the web) leaves an
+iframe the page it has, without a `load`, and holds nobody's (`nowhere`, in the same test; 18 kinds of address, each written
+in the page, put in by a script and gone to from a page, asked of Chromium for it). Such an iframe had a `load` before.
+
+A page that holds itself in an iframe is shown once in itself and no more (`frame-within.test.cjs`, six pages, three runs of
+Chromium, the same each time): by its own address, whatever its fragment, by another's that holds it, by a redirect, or by a
+script that sends the iframe there. Each went on in the last for ever: 403 requests in 12 s, no `load`. A window has 1,000
+iframes with a page at most, as Chromium's. One difference: an address that redirects to such a page is known by where it led,
+once more asked for than by Chromium, which stops before the last request.
 
 ## One HTML parser, Chromium's tree
 
