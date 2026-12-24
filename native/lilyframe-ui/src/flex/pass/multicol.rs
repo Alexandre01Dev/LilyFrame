@@ -39,6 +39,8 @@ thread_local! {
     /// Tests only: a budget for a fill's steps in place of its own (`fill_flows`), so that a few pieces reach what is
     /// done past it; without one, a fill that reaches its own fails the test.
     pub(crate) static FILL_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Tests only: how many times a piece that overflows its column was read for the fragments of a box (`Pass::place_pieces`).
+    pub(crate) static OVERFLOWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Tests only: how many times [`Pass::share_columns`] shared columns out, for the tests of nested ones' cost.
     pub(crate) static COLUMN_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Tests only: the children [`Pass::kept_before`] has looked at, for the test of its cost.
@@ -7621,6 +7623,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
             }
         }
+        // Those of one box, by their row and column, for its fragments.
+        let mut own_overflows: Vec<(u32, u32, f64)> = Vec::new();
         // Whether a box whose last piece is `piece` ends with `column`, though it would go down to `bottom`: a piece that may be
         // cut goes no further than its column.
         let ends_cut = |row: &RowPlan, column: u32, piece: u32, bottom: f64| {
@@ -7972,6 +7976,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let mut last_fragment = None;
             let (from_row, to_row) = spanned.map_or((row_first, row_last), |(first, last)| (first.min(row_first), last.max(row_last)));
             let mut parts_at = 0usize;
+            own_overflows.clear();
+            let past = overflows[overflows.partition_point(|&(piece, ..)| piece < first)..].iter().take_while(|&&(piece, ..)| piece < last);
+            for &(piece, column, down, _) in past.filter(|&&(.., within)| within == NONE || within < box_index) {
+                own_overflows.try_reserve(1).map_err(|_| allocation_failed())?;
+                own_overflows.push((row_at(piece) as u32, column, down));
+                #[cfg(test)]
+                OVERFLOWS_READ.set(OVERFLOWS_READ.get() + 1);
+            }
+            own_overflows.sort_by_key(|&(row, column, _)| (row, column));
             for row_index in from_row..=to_row {
                 if spanned.is_some() && span_of(row_index).is_none() {
                     let row = &rows[row_index];
@@ -8033,11 +8046,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // And what of it is not to be cut and overflows a column before its last (WPT css-break
                     // `grid/monolithic-overflow-005`, `-006`).
                     if several {
-                        let from = overflows.partition_point(|&(piece, ..)| piece < first);
-                        for &(piece, column, down, within) in overflows[from..].iter().take_while(|&&(piece, ..)| piece < last) {
-                            if (start..end).contains(&column) && (within == NONE || within < box_index) && row_at(piece) == index as usize {
-                                bottom = bottom.max(down);
-                            }
+                        let from = own_overflows.partition_point(|&(row, column, _)| (row, column) < (index, start));
+                        let own = own_overflows[from..].iter().take_while(|&&(row, column, _)| (row, column) < (index, end));
+                        for &(.., down) in own {
+                            bottom = bottom.max(down);
+                            #[cfg(test)]
+                            OVERFLOWS_READ.set(OVERFLOWS_READ.get() + 1);
                         }
                     }
                     union_of(&mut union, [a.min(b), a.max(b), top, bottom], laid.width);
