@@ -722,6 +722,32 @@ answers `TypeError` still, and asked for it once (`src/tests/module_graph.rs`).
 A module is known by its address, its fragment included: `m.js#here` is another one than `m.js`, in Chromium too. In a
 real window (V8, hidden, one run, 24 December 2026) the 38 lines are Chromium's too.
 
+#### Scripts in an svg
+
+None ran: not one that a page's markup holds, nor one that a script puts in. They are scripts as HTML's in Chromium, and go
+here through the same functions (`scriptSays` alone says what differs). A page of 18 lines as it is read, then 37 as a script
+steps through it (`src/tests/svg_scripts.html`), gives Chromium 152's 55 lines on a page of the web and on one of a folder
+(two runs of Chromium alike, 24 December 2026; `an_svgs_scripts_run_as_htmls`).
+
+- The file is named by `href`, by `xlink:href` without one; `src` says nothing, the text runs.
+- `type` counts (a module, an import map), and `async`. `defer`, `nomodule`, `language`, `crossorigin` and `referrerpolicy` say
+  nothing: a file with `defer` has the page wait for it, and the next script with it.
+- As HTML's, one that `innerHTML`, `insertAdjacentHTML` or a `DOMParser` made never runs. Unlike HTML's, neither does one of
+  `createContextualFragment`.
+
+Five faults of HTML's own scripts were found on the way, and mended with it:
+
+| | Chromium 152 | before |
+| --- | --- | --- |
+| the `src` of a script changed, or taken away, right after it was put in | the first file runs | the second one ran, or the text |
+| a file of the page's markup that is not there | its `error` comes before the script after it | came after |
+| `<h:script>` of an XML text, put in the page | never runs | ran |
+| `<script src="">`, or of spaces | nothing is asked for; its `error` comes in a task | the page itself was asked for, and run as a script: a `SyntaxError`, then `load` |
+| `href.baseVal` of an svg's script | its address, read and written | `href` was undefined |
+
+Not done: a script that `document.write` puts inside another element (`<div>`, `<svg>`) does not have the writing wait for its
+file, HTML's as an svg's. `href` is still undefined on the other elements of an svg that have one (`a`, `use`, `image`).
+
 ### Pictures ready before they come into view
 
 A picture was decoded as it came within 128 px of the window, whatever the page's speed, and drawn by the frame after its

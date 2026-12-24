@@ -147,7 +147,7 @@ fn draw(view: &mut lilyframe_host::view::View) {
 
 /// H2: a page's `<script src>` outside its site is not read, whichever way it is written; its text never reaches the
 /// page, and `script.load` answers it as it answers a missing file (nothing), as it does a module, `import()` or a
-/// worker's script naming it. The site's own script is read.
+/// worker's script naming it. The site's own script is read. So is one in an svg, by its `href` or `xlink:href`.
 #[test]
 fn a_pages_scripts_are_read_from_its_site_only() {
     let sites = Sites::new("scripts", "");
@@ -158,8 +158,12 @@ fn a_pages_scripts_are_read_from_its_site_only() {
         srcs.push("ok.js:hidden".into());
         srcs.push("ok.js::$DATA".into());
     }
-    let tags: String = srcs.iter().map(|s| format!("<script src=\"{}\"></script>", s.replace('"', "&quot;"))).collect();
-    std::fs::write(sites.site.join("index.html"), format!("<!doctype html><html><body><p>p</p>{tags}<script>1</script></body></html>")).unwrap();
+    let tags = |word: &str| -> String { srcs.iter().map(|s| format!("<script {word}=\"{}\"></script>", s.replace('"', "&quot;"))).collect() };
+    let of_svgs = format!("<svg><script href=in-svg.js></script><script xlink:href=in-svg-x.js></script><script>1 &lt; <![CDATA[2]]></script>{}{}</svg>", tags("href"), tags("xlink:href"));
+    for name in ["in-svg.js", "in-svg-x.js"] {
+        std::fs::write(sites.site.join(name), format!("var SVG = '{name}';")).unwrap();
+    }
+    std::fs::write(sites.site.join("index.html"), format!("<!doctype html><html><body><p>p</p>{}{of_svgs}<script>1</script></body></html>", tags("src"))).unwrap();
     let mut opened = lilyframe_host::open_site(&sites.root(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
     draw(&mut opened.view);
     let dom = opened.dom.take().unwrap();
@@ -168,7 +172,11 @@ fn a_pages_scripts_are_read_from_its_site_only() {
     for (src, text) in &dom.sources {
         assert!(!text.contains(CANARY), "{src} was read from outside the site");
     }
-    assert_eq!(dom.sources.len(), 1, "{:?}", dom.sources.keys().collect::<Vec<_>>());
+    assert_eq!(dom.sources.get("in-svg.js").map(String::as_str), Some("var SVG = 'in-svg.js';"));
+    assert_eq!(dom.sources.get("in-svg-x.js").map(String::as_str), Some("var SVG = 'in-svg-x.js';"));
+    // (And the text of one, read as markup in there, is given the bridge as any script's.)
+    assert!(dom.document.contains(r#""t":"script","a":{},"r":"1 < 2""#), "{}", dom.document);
+    assert_eq!(dom.sources.len(), 3, "{:?}", dom.sources.keys().collect::<Vec<_>>());
     // What the bridge asks for them, and for the same files by their addresses (a module, import(), a worker).
     let outside = sites.outside.to_string_lossy().replace('\\', "/");
     let site = sites.site.to_string_lossy().replace('\\', "/");

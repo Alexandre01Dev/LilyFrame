@@ -2386,10 +2386,11 @@ impl LiveSite {
             if e.tag == "script" && read && !module {
                 // The site's own files only, found as its style sheets and images are (`site::resolve`: from its root or
                 // the page's folder, inside it by `within_root`); one outside it is not read, as one missing is not.
-                if let Some(src) = e.attr("src")
-                    && let Some(text) = lilyframe_compiler::site::resolve(&self.root, directory, src).and_then(|path| read_site_file(&self.root, &path).ok())
-                {
-                    sources.insert(src.to_string(), decode_text(&text));
+                // (An svg's names its file by its `href`: each of the two reads its own word.)
+                for src in ["src", "href", "xlink:href"].into_iter().filter_map(|word| e.attr(word)) {
+                    if let Some(text) = lilyframe_compiler::site::resolve(&self.root, directory, src).and_then(|path| read_site_file(&self.root, &path).ok()) {
+                        sources.insert(src.to_string(), decode_text(&text));
+                    }
                 }
             }
         }

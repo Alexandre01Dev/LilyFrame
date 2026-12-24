@@ -32,6 +32,7 @@ mod media_elements;
 mod foreign_images;
 /// What a page's requests say of it, by its `<meta name=referrer>` and its elements' `referrerpolicy`.
 mod referrer_policies;
+mod svg_scripts;
 
 /// Full screen (dom/js/0898-fullscreen.js).
 mod fullscreen;

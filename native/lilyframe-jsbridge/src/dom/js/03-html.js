@@ -2350,10 +2350,9 @@
   // the needle's path; asked by nothing, the gauge stayed grey.) Its address as written is the one the svg's markup
   // gives the host, so a picture of the page's own origin, which the host has as the page's files, is not asked again.
   const svgImagesAsked = new Set();
-  function svgImageURL(e) {
-    const href = N.getAttr(e, 'href');
-    return (href !== null ? href : N.getAttrNS(e, XLINK_NS, 'href') ?? '').trim();
-  }
+  // What an svg's element names: its `href`, its `xlink:href` without one; null without either.
+  const svgHref = (e) => N.getAttr(e, 'href') ?? N.getAttrNS(e, XLINK_NS, 'href');
+  const svgImageURL = (e) => (svgHref(e) ?? '').trim();
   function loadSvgImage(e) {
     if (N.kind(e) !== 1 || N.ns(e) !== 2 || localNameOf(e) !== 'image' || N.owner(e) !== N.main()) return;
     const raw = svgImageURL(e);
@@ -3377,10 +3376,12 @@
     if (!strings) animated.set(w, (strings = new Map()));
     let a = strings.get(attr);
     if (!a) {
+      const said = () => (attr === 'href' ? svgHref(id) : getA(id, attr));
       a = Object.freeze(Object.defineProperties(new SVGAnimatedString(), Object.getOwnPropertyDescriptors({
-        get baseVal() { return getA(id, attr) ?? ''; },
-        set baseVal(v) { setA(id, attr, String(v)); },
-        get animVal() { return getA(id, attr) ?? ''; },
+        get baseVal() { return said() ?? ''; },
+        // (An address its element has as `xlink:href` alone is written there, Blink's SVGAnimatedHref.)
+        set baseVal(v) { if (attr === 'href' && getA(id, attr) === null && said() !== null) setAttributeValue(id, 'href', String(v), 'xlink', XLINK_NS); else setA(id, attr, String(v)); },
+        get animVal() { return said() ?? ''; },
       })));
       strings.set(attr, a);
       pins.set(a, w);
@@ -3425,7 +3426,13 @@
   svgInterface('SVGDescElement', SVGElement, 'desc');
   svgInterface('SVGMetadataElement', SVGElement, 'metadata');
   svgInterface('SVGStyleElement', SVGElement, 'style');
-  svgInterface('SVGScriptElement', SVGElement, 'script');
+  Object.defineProperties(svgInterface('SVGScriptElement', SVGElement, 'script').prototype, Object.getOwnPropertyDescriptors({
+    get type() { return getA(this[ID], 'type') ?? ''; },
+    set type(v) { setA(this[ID], 'type', String(v)); },
+    get async() { return getA(this[ID], 'async') !== null; },
+    set async(v) { if (v) setA(this[ID], 'async', ''); else removeAttributeByName(this[ID], 'async'); },
+    get href() { return animatedString(this[ID], 'href'); },
+  }));
   svgInterface('SVGLinearGradientElement', SVGElement, 'linearGradient');
   svgInterface('SVGRadialGradientElement', SVGElement, 'radialGradient');
   svgInterface('SVGStopElement', SVGElement, 'stop');
