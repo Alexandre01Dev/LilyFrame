@@ -125,8 +125,8 @@ each once:
 | Browser, driven as a user would, with V8 and then with QuickJS | 41 and 41 | 1 and 1 | |
 
 The browser's two are two different checks, once each. With V8, a page was shown and its tab still said "loading" 20 s later
-("pages déjà vues"): it passed 8 times of 8 alone, as on 0.3.17, and in the whole 42 run again. **Its cause is not known yet; the whole
-is being repeated on both versions.** With QuickJS, "relief" read the page's heights 0.1 s after the move had ended, before the
+("pages déjà vues"): it passed 8 times of 8 alone, as on 0.3.17. The whole 42 were then run twelve times more, six on this version
+and six on 0.3.17, in turn (07:31 to 07:56, V8): no failure in any. **It was not reproduced and its cause is not known.** With QuickJS, "relief" read the page's heights 0.1 s after the move had ended, before the
 page had the last of them (-0.6 px of more than -1): the check's own wait is too short for a machine that busy.
 
 Known: one V8 test fails now and then on a busy machine
@@ -186,6 +186,7 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 22 more won, none lost) | 29,803 | 96.69 % |
 | tab stops and the room between texts of two scripts, spanners among nested rows by a Windows PC, what columns moved told where it is (`70e3a872`; 25 won, none lost) | 29,828 | 96.78 % |
 | nested columns that go on in rows, the edges of boxes, grids and fieldsets cut between columns, empty rows of a cut grid (`41bda1e6`; 31 won, none lost) | 29,859 | 96.88 % |
+| floats beside one another cut between columns, the string a hyphenated line ends with, letters that kern across a box's edge; rows of flex containers and grids whose breaks are bad ones, by a Windows PC (`8d5535ae`; 46 won, none lost) | 29,905 | 97.02 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
 row before: the last three won 129 pages together and lost none.
