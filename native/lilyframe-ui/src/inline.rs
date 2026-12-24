@@ -309,6 +309,10 @@ pub(crate) trait Source {
     fn stops(&self, _container: u32) -> Option<crate::text::Stops> {
         None
     }
+    /// Whether a node that is not on the line keeps the texts beside it from kerning with one another: an absolute box, a float.
+    fn parts(&self, _node: u32) -> bool {
+        false
+    }
     fn first_child(&self, node: u32) -> Option<u32>;
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
@@ -2204,6 +2208,8 @@ struct Cursor<'s, S: Source> {
     context: Context,
     /// A look-ahead for the kerning after a text's last word: it does not look further.
     peeking: bool,
+    /// Of a look-ahead: a box that is not on the line, but parts the texts beside it (`Source::parts`), was passed over.
+    parted: bool,
     /// Of the kerning of the last word (or space) with the next text, what is in that text's first letter
     /// (`Font::second_share`): the edges of the inline boxes between them are before it.
     late: f64,
@@ -2344,6 +2350,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             root: self.root,
             context: self.context,
             peeking: self.peeking,
+            parted: self.parted,
             late: self.late,
             rooms: self.rooms,
             apart: self.apart,
@@ -2382,6 +2389,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             root,
             context: root,
             peeking: false,
+            parted: false,
             late: 0.0,
             rooms: Rooms::default(),
             apart: true,
@@ -2412,9 +2420,12 @@ impl<'s, S: Source> Cursor<'s, S> {
         // (Without the room of `text-autospace`: `Cursor::room_after`.)
         let kern = |next| if reversed { text::kern_alone(font, style, next, last) } else { text::kern_alone(font, style, last, next) };
         let mut peek = self.clone();
-        peek.peeking = true;
+        (peek.peeking, peek.parted) = (true, false);
         loop {
             match peek.next_raw() {
+                // (An absolute box or a float, even an empty one, is a character of its own in the text Chromium shapes: Edge 159,
+                // probed; WPT css-text `text-transform-capitalize-034`.)
+                _ if peek.parted => return 0.0,
                 Some(Piece::Open { node, .. } | Piece::Close { node, .. }) if self.source.embedding(node).is_some() => return 0.0,
                 Some(Piece::Open { width, .. } | Piece::Close { width, .. }) if width == 0.0 => {}
                 // Where CJK text may break between the two texts: they kern all the same when the line goes on.
@@ -3223,8 +3234,12 @@ impl<'s, S: Source> Cursor<'s, S> {
                         mark: false,
                     });
                 }
-                Item::Skip => self.finish(node),
+                Item::Skip => {
+                    self.parted |= self.peeking && self.source.parts(node);
+                    self.finish(node);
+                }
                 Item::Place => {
+                    self.parted = true;
                     self.node = None;
                     self.closing = Some(node);
                     let (ascent, descent) = strut_extent(None);

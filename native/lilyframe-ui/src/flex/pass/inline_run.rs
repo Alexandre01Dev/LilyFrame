@@ -618,6 +618,11 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
         self.rtl
     }
 
+    fn parts(&self, node: u32) -> bool {
+        let style = self.source.style(node);
+        style.display != Display::None && (style.position.out_of_flow() || style.float != crate::flex::Float::None)
+    }
+
     fn floating(&self, node: u32) -> bool {
         let style = self.source.style(node);
         style.display != Display::None && !style.position.out_of_flow() && style.float != crate::flex::Float::None

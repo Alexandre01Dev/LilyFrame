@@ -2345,6 +2345,12 @@ impl inline::Source for PaintSource<'_> {
         self.document.styles.get(container as usize).is_some_and(|style| style.layout.text_direction == crate::flex::Direction::Rtl)
     }
 
+    fn parts(&self, node: u32) -> bool {
+        self.document.styles.get(node as usize).map(|style| &style.layout).is_some_and(|style| {
+            style.display != Display::None && (style.position.out_of_flow() || style.float != crate::flex::Float::None)
+        })
+    }
+
     fn floating(&self, node: u32) -> bool {
         self.document.styles.get(node as usize).map(|style| &style.layout).is_some_and(|style| {
             style.display != Display::None && !style.position.out_of_flow() && style.float != crate::flex::Float::None
