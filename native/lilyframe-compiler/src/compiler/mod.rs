@@ -712,6 +712,9 @@ pub struct Compilation {
     pub(crate) sibling_readers: HashSet<ElementId>,
     /// The children the change under way moved among those of their element that stay (`structure.rs`).
     pub(crate) moved: HashSet<ElementId>,
+    /// Those of a change that had a box and get another elsewhere (moved within their parent or into another), with all
+    /// that is under them: as put in anew, no transition starts from what they were (Chromium 152).
+    pub(crate) placed_anew: HashSet<ElementId>,
     /// The containers the layouts measured (`containers`).
     pub(crate) measured: HashMap<ElementId, containers::Measured>,
     /// Those of them the last layout gave another size than what they hold is styled for, first those no layout before
@@ -977,6 +980,7 @@ impl Compilation {
             of_pseudo: false,
             sibling_readers: HashSet::new(),
             moved: HashSet::new(),
+            placed_anew: HashSet::new(),
             measured: HashMap::new(),
             moved_containers: Default::default(),
             current_element: None,

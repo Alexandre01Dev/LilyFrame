@@ -357,6 +357,7 @@ impl Compilation {
             return Err("the root element replaced");
         }
         self.moved.clear();
+        self.placed_anew.clear();
         let started = std::time::Instant::now();
         let (sheets, hosts) = changes.sheets.then(|| self.reload_sheets()).unzip();
         let reloaded = std::time::Instant::now();
@@ -983,6 +984,7 @@ impl Compilation {
         let mut out = vec![p];
         // (What makes no node has nothing kept to forget: `take_out`, `with_resolved`.)
         let sparse = self.options.sparse_hidden && self.not_rendered(p, node);
+        let mut placed_anew: Vec<ElementId> = Vec::new();
         for (i, &c) in children.iter().enumerate() {
             if sparse && !staying.contains(&c) && !self.moved.contains(&c) {
                 continue;
@@ -993,7 +995,11 @@ impl Compilation {
                 self.trace_positional(c, p, turned(i, c), &positional);
             }
             if !staying.contains(&c) || subtree {
+                let under = out.len();
                 out.extend(self.dom.descendants_and_self(c));
+                if !staying.contains(&c) {
+                    placed_anew.extend(out[under..].iter().copied().filter(|e| self.node_of.contains_key(e)));
+                }
             } else if itself || turned(i, c) != 0 && self.sibling_readers.contains(&c) {
                 out.push(c);
             }
@@ -1018,6 +1024,10 @@ impl Compilation {
             let new = self.dom[p].children.iter().filter(|&&c| !self.dom[c].is_text() && !staying.contains(&c)).count();
             eprintln!("trace: children of <{} class={:?}> changed: {} staying, {new} new or moved in, {} restyled", self.dom[p].tag, self.dom[p].attr("class"), staying.len(), out.len());
         }
+        for &e in &placed_anew {
+            self.forget_moments(e);
+        }
+        self.placed_anew.extend(placed_anew);
         Some(out)
     }
 
@@ -1221,6 +1231,7 @@ impl Compilation {
         let out = self.rebuild_reconciling_uncached(restyled);
         self.end_matched(held, "restyle");
         self.moved = HashSet::new();
+        self.placed_anew = HashSet::new();
         out
     }
 

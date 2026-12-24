@@ -118,7 +118,8 @@ fn inherited_otherwise<'a>(a: &'a Computed, b: &'a Computed) -> Vec<&'a str> {
 impl Compilation {
     /// An element's values computed again (`c`; `which`: its own, 0, its `::before`'s, 1, or its `::after`'s, 2), the
     /// declarations it has now of what a transition may move (`now`): what changed since it was last computed, kept for
-    /// the host (`take_changes`) when its transitions name it. Nothing on its first style (§3: no before-change style),
+    /// the host (`take_changes`) when its transitions name it. Nothing on its first style (§3: no before-change style; one
+    /// put elsewhere is as new, `placed_anew`),
     /// nor out of the layout (`shown`: before and now), nor for what a moment of the host's animations and transitions changes.
     pub(super) fn values_changed(&mut self, of: Moved, now: Option<Movable>, shown: bool, c: &Computed, parent: &Computed) {
         let was = match &now {
@@ -132,7 +133,7 @@ impl Compilation {
         } else if of.1 != 0 && !self.pseudo_moves.is_empty() {
             self.pseudo_moves.remove(&of);
         }
-        if !shown || !self.holds_visibility || self.momentary || self.pass.is_none() || self.changes.len() >= MOST_CHANGES {
+        if !shown || self.placed_anew.contains(&of.0) || !self.holds_visibility || self.momentary || self.pass.is_none() || self.changes.len() >= MOST_CHANGES {
             return;
         }
         let Some(m) = moves else { return };
