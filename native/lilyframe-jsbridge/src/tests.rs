@@ -40,6 +40,9 @@ mod pixel_sources;
 /// getElementById and `#id` queries answered by the native DOM's id index, through every change a script makes.
 mod id_index;
 
+/// Live collections: right after every change, and not walked again at each step of a loop.
+mod live_lists;
+
 /// Module graphs that cannot be loaded, linked or run.
 #[cfg(not(feature = "bellard"))]
 mod module_graph;

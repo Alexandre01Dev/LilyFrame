@@ -174,13 +174,13 @@
   }
   function elementsByTagName(root, qn) {
     return cachedCollection(root, '\u0001' + qn, () =>
-      liveList(HTMLCollection.prototype, () => (qn === '*' ? N.elements(root, 0, '') : N.elements(root, 1, qn))));
+      liveList(HTMLCollection.prototype, () => (qn === '*' ? N.elements(root, 0, '') : N.elements(root, 1, qn)), elementsMoved));
   }
   function elementsByTagNameNS(root, ns, local) {
     ns = ns === '' || ns === null || ns === undefined ? null : String(ns);
     return cachedCollection(root, '\u0002' + ns + '\u0002' + local, () =>
       liveList(HTMLCollection.prototype, () => N.elements(root, 0, '').filter((e) =>
-        (ns === '*' || (N.string(e, 2) || null) === ns) && (local === '*' || N.string(e, 0) === local))));
+        (ns === '*' || (N.string(e, 2) || null) === ns) && (local === '*' || N.string(e, 0) === local)), elementsMoved));
   }
   function elementsByClassName(root, names) {
     return cachedCollection(root, '\u0003' + names, () => liveList(HTMLCollection.prototype, () => {

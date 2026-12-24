@@ -102,6 +102,12 @@ macro_rules! world {
     };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The steps this test's scripts made in its trees, from a node to another.
+    pub static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 macro_rules! link {
     ($($name:ident => $field:ident),*) => {$(
         /// # Safety
@@ -109,6 +115,8 @@ macro_rules! link {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name(w: *mut DomWorld, id: u32) -> u32 {
             let w = world!(w);
+            #[cfg(test)]
+            STEPS.with(|s| s.set(s.get() + 1));
             if valid(w, id) { w.dom.nodes[id as usize].$field } else { NONE }
         }
     )*};
@@ -654,6 +662,17 @@ pub unsafe extern "C" fn lfdom_version(w: *mut DomWorld) -> f64 {
     world!(w).dom.version as f64
 }
 
+/// How many times an element (`elements` not 0), or any node, was put in or taken out of a tree: what a live collection
+/// that lists only those is as old as.
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_moved(w: *mut DomWorld, elements: u32) -> f64 {
+    let dom = &world!(w).dom;
+    (if elements != 0 { dom.elements_moved } else { dom.nodes_moved }) as f64
+}
+
 /// The user's own user agent for this process's pages: `LILYFRAME_USER_AGENT` (FrogLight's `--user-agent` sets it), as
 /// Chromium's `--user-agent` switch (content_switches.cc, kUserAgent). Trimmed; unset or blank gives null and no text, and
 /// the pages say the bridge's own. No value is ever supplied: it is the user's setting.
@@ -868,6 +887,8 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
                 }
             }
         }
+        #[cfg(test)]
+        STEPS.with(|s| s.set(s.get() + steps as u64));
     }
     out_ids(w, ids, length)
 }
