@@ -118,6 +118,12 @@ impl Workspace {
 /// column flex container's items (`Pass::fragmentation` breaks them as blocks). Chromium 152 lets a multi-column
 /// container among them go on in rows in the columns around as in a block (probed; WPT
 /// css-break `flexbox/single-line-column-flex-fragmentation-012`).
+/// Whether the rows of a multi-column container nested in outer columns go on in them through this box of its ancestors
+/// (`Band`): a block, a flex container or a grid.
+pub(super) fn passes_columns(style: &Style) -> bool {
+    stacks_blocks(style) || matches!(style.display, Display::Flex | Display::Grid) && style.writing_mode == WritingMode::HorizontalTb
+}
+
 pub(super) fn stacks_blocks(style: &Style) -> bool {
     style.display.is_block() || style.display == Display::Flex && style.direction == FlexDirection::Column && style.wrap == FlexWrap::NoWrap
 }
@@ -127,6 +133,10 @@ pub(super) fn stacks_blocks(style: &Style) -> bool {
 /// k of them may be laid out 2^k times as often as elsewhere; deeper ones stay as in one column (Chromium has no such
 /// bound; WPT's css-multicol and css-break pages nest four levels at most).
 pub(crate) const MAX_BAND_LEVELS: u32 = 3;
+
+/// The same for those nested in items of flex rows and grids, which are laid out more times: to be measured unbroken, then for
+/// their line or their row.
+pub(crate) const MAX_ITEM_BAND_LEVELS: u32 = 2;
 
 /// The most boxes below a nested multi-column container's spanners, or in it for its absolute boxes, that
 /// `Pass::spanner_overflow` and `Pass::absolute_overflow` look at.
@@ -2496,7 +2506,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // In rows that go on in the columns around (`share_banded`, as `share_columns` shares its blocks there; Chromium
         // 152, WPT css-multicol `multicol-breaking-000`: its lines balanced in its first row, its height 300 in three
         // outer columns 100 high, the second and third empty), each row's columns to the right of the one before.
-        if let Some(at) = self.ws.band_of_node(node, None).filter(|_| self.bands_in_columns(node)) {
+        if let Some(at) = self.own_band(node).filter(|_| self.bands_in_columns(node)) {
             let band = self.ws.bands[at];
             let count = columns.count.max(1);
             let lists = (&mut items[..], &mut placement[..], &mut tops, &mut [][..]);
@@ -2737,7 +2747,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // nested in them lay it out again in rows that go on in them (`Band`): the first time, it is cut where it
         // reaches a column's end.
         // (Not one laid out in such rows itself.)
-        let banded = self.ws.band_of_node(node, None);
+        let banded = self.own_band(node);
         // (Not one under `MAX_BAND_LEVELS` others: it is laid out once.)
         let band_height = definite.filter(|_| {
             banded.is_none()
@@ -4963,7 +4973,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // the column's, which it has without one.)
             let past = |overflow: f64| down + overflow > height + 1e-9;
             let below = room < height - 1e-9;
-            if (end <= start && !past(self.spanner_overflow(&laid)) && !(below && past(self.absolute_overflow(&laid))) && !self.overflows_columns(&laid))
+            // (Nor one stretched in a line whose end is the column's, which something not to be cut overflows.)
+            if (end <= start && !past(laid.height) && !past(self.spanner_overflow(&laid)) && !(below && past(self.absolute_overflow(&laid))) && !self.overflows_columns(&laid))
                 || room < crate::text::unit()
             {
                 continue;
@@ -4972,6 +4983,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.ws.bands.push(Band { outer: node, node: laid.node, room, height, pitch: columns.width + columns.gap, rows: 0, last: 0.0, pushed: false });
         }
         self.ws.index_bands().map_err(|error| self.fail(node, error))
+    }
+
+    /// The band of the multi-column container `node` in the layout under way: none while an item that holds it is measured
+    /// unbroken (`Pass::compute_core`).
+    fn own_band(&self, node: u32) -> Option<usize> {
+        self.ws.band_of_node(node, None).filter(|_| self.band_stamp != 0)
     }
 
     /// What a box of the columns collecting their pieces (`Pass::banding`) is to them as a multi-column container
@@ -5038,9 +5055,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Whether `node` is in `outer`'s flow through in-flow blocks alone, or items of single-line column flex containers,
-    /// which stack as blocks do (`stacks_blocks`, `Pass::flows_columns`). Not yet in other flex or grid items, a float or
-    /// an inline block: their pieces are broken in parallel or kept whole, not as the rows' are (Chromium 152 goes on
-    /// with the rows of one in a flex item too, probed).
+    /// which stack as blocks do (`stacks_blocks`), or of other flex containers and grids (`passes_columns`). Not yet in a float
+    /// or an inline block, kept whole.
     fn flows_from(&self, outer: u32, node: u32) -> bool {
         let outer = self.source_of(outer);
         let mut at = self.source.parent(self.source_of(node));
@@ -5051,7 +5067,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     if self.in_flow(parent)
                         && !self.floating(parent)
                         && !self.inline_level(parent)
-                        && stacks_blocks(self.own_style(parent)) =>
+                        && (stacks_blocks(self.own_style(parent)) || self.columns_depth <= MAX_ITEM_BAND_LEVELS && passes_columns(self.own_style(parent))) =>
                 {
                     at = self.source.parent(parent);
                 }
