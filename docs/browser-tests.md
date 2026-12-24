@@ -64,6 +64,27 @@ two of the four picture tests had been failing since `0c5955c7` (22 December), w
 the network brings them: such a picture was drawn, but told the page's scripts that it was 0 by 0. No installed version
 had it. It was found by running the same test on older commits, one after the other.
 
+And on the engine after that (`b1c30339`, 2026-12-24, 02:50 to 03:34, the machine very busy: up to 166 programs waiting for
+its 8 cores), each once:
+
+| Suite | Passed | Failed | Skipped |
+|---|---|---|---|
+| Core | 1,144 | 0 | |
+| Compiler | 1,093 | 2 | |
+| Host | 1,359 | 0 | |
+| FrogLight | 238 | 0 | |
+| Fonts | 33 | 0 | |
+| HTML parser | 15 | 0 | |
+| V8 bridge | 753 | 0 | |
+| QuickJS bridge | 738 | 0 | |
+| Electron side | 628 | 0 | 14 |
+| Its security files with QuickJS | 18 | 0 | |
+| Browser, driven as a user would, with V8 and then with QuickJS | 41 and 42 | 1 | |
+
+The compiler's two are bounds on time (`deep_parentheses_in_any_property_compile_on_a_small_stack`, 164.7 s for 120;
+`refused_and_shorthand_expansions_count_in_the_budget`): both passed when run alone, with 90 programs waiting. The browser's
+one was not named by the script that ran it, a fault of the script; all 42 passed when run again.
+
 Known: one V8 test fails now and then on a busy machine
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
 time in turn on two versions (2026-12-23, 192 runs of each): 15 failures on `7d09b5a4`, 21 on `57bdcfaa`; alone, none in 6.
@@ -117,9 +138,11 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | namespaces in selectors, vertical captions, zoomed pages, font features (`eb4bb7dc`; 22 won, 3 lost) | 29,692 | 96.3 % |
 | keyword sizes against a maximum, baselines of flex and grid containers that scroll, absolute boxes past their columns (`470cea23`; 5 won, none lost) | 29,697 | 96.35 % |
 | what is on a line before a float, breaks at the edges of inline boxes, a closed `<details>`, times without their unit, fonts' sizes on a Retina screen (`0afa3114`; `css/CSS2/floats` 1 and `css/CSS2/floats-clear` 1 won, none lost) | 29,699 | 96.36 % |
+| tables and grids cut between columns by their rows, columns in columns, stacked grids' subgrids (`0426d549`; 82 won, none lost) | 29,781 | 96.62 % |
+| rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 22 more won, none lost) | 29,803 | 96.69 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
-row before: the last won 2 pages and lost none.
+row before: the last two won 104 pages together and lost none.
 
 Three things about the measure itself, found on the way and mended:
 
@@ -378,8 +401,8 @@ types a letter: what `document.activeElement` is, the events in their order, the
 
 | Steps as in Chromium | 0.3.10 | now |
 |---|---|---|
-| V8 | 37 of 188 | 174 of 188 |
-| QuickJS | 37 of 188 | 174 of 188 |
+| V8 | 37 of 188 | 180 of 188 |
+| QuickJS | 37 of 188 | 180 of 188 |
 
 **A fault of 0.3.10 and of the versions after it, until this**: Tab in a text field moved the window's focus and not the
 page's. The letters that followed went on into the field left, under a focus drawn on the next one: a password typed after
@@ -387,8 +410,7 @@ Tab was written in clear in the field of the name. The key events of the system 
 both engines: every letter in the first field; since, each in the field that has the focus, or in none).
 
 Not as Chromium, and written in the test as it is: Tab goes neither into an iframe's page nor out of it (6 steps); an
-iframe that has the focus hears `focus` and `blur` itself, where Chromium's windows do (2 steps); a number's and a check
-box's `selectionStart` is a number, not `null` (6 steps).
+iframe that has the focus hears `focus` and `blur` itself, where Chromium's windows do (2 steps).
 
 What a removal costs, now that what has the focus is told first: nothing is looked for in the nodes removed (it is asked,
 once a removal, whether what has the focus is in them, up from it). Each time in milliseconds, the least of 7 on a busy
@@ -408,6 +430,104 @@ bridge's tests).
 
 (*) Measured again, alone: 98.4 / 155.3 / 184.0 the first time, with some 40 programs waiting for the 8 cores.
 
+### The text of a one-line field, aligned
+
+`field_align.rs` (host) and `field_align.rs` (compiler): `text-align` and `text-indent` in one-line inputs, 88 fields measured in Chromium
+152 (`start`, `end`, `left`, `right`, `center`, left to right and right to left, a placeholder, a number, a search, a text
+wider than its field). A text wider than its field starts at its start, whatever the alignment; a number keeps 15 pixels
+for its buttons and a search the width of its cross. Before, every text started at the left.
+
+Not as Chromium (two of the 88): `text-align` on `::placeholder` itself is not followed; the field's is. A text area's
+`text-indent` is not followed either.
+
+### The words of a button and of a drop-down list
+
+`button_text.rs` (host): 76 controls measured in Chromium 152, each `<input type=submit>` beside a `<button>` of the same
+styles: `text-align`, `text-indent` (a length, a percentage, below zero, `-9999px`), right to left, a label wider than its
+button, on one line or several, `display: flex` and `grid`; then lists. An input's button is now built as a `<button>` is.
+
+Before: `text-indent` was followed in none of them, so a button that hides its words under its picture by
+`text-indent: -9999px` showed both; an input's button centred its words whatever its `text-align`, and past both its edges
+when they were wider than it; a list began its text at its start.
+
+Not as Chromium: `text-indent` of a date's fields and of a file input is not followed.
+
+### A page that writes its `location`
+
+`window-location.test.cjs`; what a page written `location = …`, `location.href = …`, `assign`, `replace` and a link do,
+then which addresses stop its reading.
+
+- `window.location = address` goes there and leaves `location` what it was. Before, the page kept the string in its place
+  and went nowhere.
+- A page that goes elsewhere is read no further: no script after that one runs, `DOMContentLoaded` and `load` do not
+  come. **It stops only once the window has said that the page goes.** One that is kept is read to its end, as if nothing
+  had been asked: an address of the same document (`#part`), one the app's `will-navigate` prevents, one this engine
+  refuses. The last of two addresses written in a row wins.
+- An address nobody answers (connection refused, host not found, a port browsers never ask) empties the window, which is
+  at that address; the page before it is not left half drawn. One answered with nothing to show (204, 205) leaves the
+  window at its page, read no further, as Chromium does; it showed an empty page.
+
+Not as Chromium:
+
+- After the stop, the elements that were already in the page's text are all drawn, where Chromium has not put in those
+  after the script.
+- `mailto:`, `tel:`, a scheme nobody handles, `about:blank` and `blob:` do not stop the page; Chromium stops there. For
+  the first three it then stays half read for good.
+- A page address then a `mailto:`, or then `stop()`: the page goes; Chromium gives the first up.
+- What a page in a sandbox or of another site may not reach comes to nothing, without the `SecurityError`.
+- `will-redirect` prevented by the app leaves the page as it stopped.
+
+### Where a press puts the caret of a field
+
+`field-caret.test.cjs`, 119 steps, two runs of Chromium, the same each time: a press, a drag, a double press, Shift and a
+press, in a one-line field, a textarea with wrapped lines, a password field and a contenteditable, then a letter or a
+deletion; `selectionStart`, `selectionEnd`, `selectionchange` and the text after each. A script that sets the selection in
+`mousedown`, `focus` or `mouseup` has the last word, as in Chromium. A password's text never leaves its field for this.
+
+The window drew a caret where the press was, and the page's scripts, which type, were not told: a letter typed after a
+press went where the caret had been before it.
+
+| Steps like Chromium's | 0.3.10 | now |
+|---|---|---|
+| V8 | 12 of 119 | 115 of 119 |
+| QuickJS | 7 of 119 | 115 of 119 |
+
+Not as Chromium (the four left): `selectionchange` on the document comes once more where a script sets the selection in
+`mousedown`, and once less for a press on a field's `label`; a press in an iframe whose page has no script, and what is
+typed there, are not told to the page around it.
+
+### A local page that goes to another
+
+`local-pages.test.cjs`, an Electron app whose window shows a file, then a page of the app's own scheme. By `location`, a
+link or a reload the window goes to the other page, with the same preload, the same session and storage, and the same
+folder served. Before (0.3.10, both engines), the first of them closed the window.
+
+The page may go to a file of the folder its first page was served from, links on the way resolved, and to a scheme the
+app answers. A page of the app's scheme never reaches a file, and a page of the web neither a file nor the app's scheme.
+The app hears of each address in `will-navigate` first, but for those of a page of the web, and what is refused leaves
+the page as it was, read to its end.
+
+Not as Electron: a file out of that folder is not opened, a folder is not listed, and a file that is not there leaves the
+page in place (`did-fail-load` with `ERR_FILE_NOT_FOUND`) where Chromium shows its error page. `did-navigate` is still sent
+for pages of the web alone.
+
+### What is pressed, for a page's scripts
+
+`pressed.test.cjs`, 22 steps, three runs of Chromium, the same each time: what `querySelectorAll(':active')` finds in each
+event of a press and between them, on a text, a button (disabled too), a label, a check box, a link, a field and in a shadow
+tree; the pointer moved off and let go elsewhere; what is pressed taken out; a press the page takes. It is so from before
+`pointerdown` to before `pointerup`, a label's control with it. Before, nothing was for a script, only for the style sheets:
+10 of the 22 alike (the steps when nothing is pressed), both engines; now all 22, both engines (three runs).
+
+### The indent of a text directly in a flex or a grid box
+
+`native/lilyframe-host/tests/item_text.rs`: the text of a flex or a grid box is an item of its own, whose first line follows the
+box's `text-indent`. 17 boxes (a length, a percentage, `-9999px`, inline ones as wide as their text, several lines, texts beside
+an element, columns, right to left, `display: contents`) with the size of each box and the ends of each line, as
+`getClientRects()` gives them in Chromium 152. Before: such a text was never indented when it was alone, so a flex link that puts
+its label away by `text-indent: -9999px` showed it. The compiler's `flex_text.rs`, `incremental.rs` and `changing_boxes.rs` check
+the same page compiled in place when the indent comes and goes, by the box's own value, an inherited one, or a width.
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first
@@ -424,6 +544,160 @@ after how long the timer came (a hidden window, this machine under a load of abo
 | the second, inline | 700 ms, 1401 ms | 0 ms, 1410 ms | 700 ms, 1421 ms | 700 ms, 1418 ms |
 | a deferred one | 700 ms, 700 ms | 0 ms, 709 ms | 700 ms, 718 ms | 700 ms, 718 ms |
 | the `load` event | 700 ms, 401 ms | 0 ms, 9 ms | 700 ms, 409 ms | 700 ms, 416 ms |
+
+### Pictures ready before they come into view
+
+A picture was decoded as it came within 128 px of the window, whatever the page's speed, and drawn by the frame after its
+decode: scrolled fast, it was first an empty box. The pictures a page comes to in 100 ms at the speed it has are now
+decoded before (`view_ahead.rs`), 1,250 px ahead at the most, the nearest first and after all that is seen. At rest there
+are none.
+
+A page of 400 pictures of its own, 300 px each, one under the other, scrolled by the clock for 1.5 s in the real FrogLight
+(a hidden window of 1,000 by 700, a screen of 120 frames a second, V8). A hole is a picture in the window in a frame drawn
+before its texture was there; so many holes of so many pictures seen, frame by frame. Three runs, the two versions one
+after the other in each, 23 December 2026, a Mac of 8 cores and 16 GB with builds beside it (a load of 30 to 39):
+
+| 24,000 px a second | Before | Now |
+|---|---|---|
+| Files of 300 by 300 px | 62 of 531, 88 of 499, 71 of 527 | 2 of 529, 3 of 531, 2 of 512 |
+| Files of 900 by 900 px (one run) | 160 of 535 | 2 of 548 |
+| Time of all the page's frames | 394, 400, 400 ms | 384, 372, 408 ms |
+
+Chromium 152 shows no hole at that speed, by what its page is told (`complete`); headless, it draws 62 frames a second,
+which leaves it more time from one to the next. "Now" was measured with the first version of this mend, which painted
+those pictures out of the window. The one here asks for the same ones and paints nothing. Measured in turn with the old
+code on 24 December 2026 (`3509e5c4`, three runs, the same Mac with builds beside it, a load of 91 to 126):
+
+| Pictures not lazy, the final code | Before | Now |
+|---|---|---|
+| 12,000 px a second | 4 of 613, 8 of 565, 0 of 601 | 0 of 602, 0 of 601, 0 of 567 |
+| 24,000 px a second | 53 of 596, 54 of 577, 68 of 613 | 0 of 605, 0 of 626, 2 of 574 |
+| 24,000, files of 900 by 900 px (one run) | 91 of 600 | 1 of 603 |
+| Drawing its frames at 24,000, in all | 190, 183, 183 ms | 185, 193, 185 ms |
+
+**Memory.** The pictures ahead take what the others leave of the 64 million pixels a page's textures may hold: those
+scrolled past are given back first, then those ahead, to a picture that is seen; past that, one is not decoded, nor is it
+refused for good. A picture decoded that no frame asks for within 12 is let go; it was kept as long as the page. Tests:
+`pictures_ahead_take_the_room_the_others_leave` (3,000 pictures scrolled through) and those of `view_ahead.rs`.
+
+**Not done.** A box that scrolls inside the page has its 128 px alone, and so have the pictures of its iframes, those
+inside a transformation and a page scrolled sideways. Gradients, svgs and the shadows of a picture's box are made as they come.
+
+### Which pictures are asked for
+
+An image that says `loading="lazy"` is asked for once it is near the window. 43 invented pages of such images, each opened
+in a window of 1000 by 700 with a server on this machine that writes down what it is asked (Chromium 152.0.7977.30,
+headless), and a page of each of the cases held by the tests.
+
+**The distance.** Chromium has a table of it, by the speed of the link: 1250 px on 4G, 2500 on 3G, 6000 on 2G, 8000 slower
+or offline for images; 2500, 3500, 6000 and 8000 for iframes. We take the 4G row. **It is read in the browser's own
+settings, not seen in a page as it comes**: the headless shell knows nothing of its link and uses 3000 px (4000 for
+iframes), measured. Told to use the 4G row (`--blink-settings`), it asks for images up to 1249 px above and below the
+window, and half of that, 624 px, on its left and right; for iframes, up to 2495 px on the four sides (steps of 5 px).
+
+What else Chromium does, followed here:
+
+- A box that scrolls, or that hides what is past its edges, is a window as large again to what it holds; one with
+  `overflow: clip` is not. An absolute image is clipped by the box it is placed in, not by those in between.
+- An iframe of another origin than the page's gets no distance: only what is in view is asked for, as its page would
+  learn how far it is from the window. A page that runs no script has all its pictures at once, as they would tell its
+  server how far its reader has gone.
+- An image without a box (`display: none`, a closed `<details>`, a dialog or a popover) is not asked for; one that is only
+  not seen (`visibility: hidden`, `opacity: 0`) is.
+- Until it is asked for, an image is as its attributes and its style size it, or 0 by 0: no broken mark, no `alt` text,
+  `complete` false, no event. One of an empty address is broken at once, wherever it is.
+- An address the page has already is shown at once, however far, at no request.
+- An image that came near is lazy no more: another `src` is asked for wherever it is.
+
+**The same pages in FrogLight**, the real program in a window that is not shown, with V8, before (`70734840`) and now. One
+run each: what is counted is what the server was asked, not a time.
+
+| | Before | Now | Chromium 152 |
+|---|---|---|---|
+| Cases whose whole answer is Chromium's | 0 of 42 | **32 of 42** | |
+| 40,000 lazy images of 10 px, 100 px apart, scrolled 100 px a frame, 300 frames: pictures asked for | 40,000 | 240 | 319 |
+| The same page: processor time of the page's process, a frame | 7.63 ms | 3.17 ms | 48.8 ms |
+
+(Chromium's processor time is that of all its processes, ours of the page's alone: they are not to be compared with each
+other, each with itself.) The machine was in use by other builds: an M-series Mac of 8 cores and 16 GB.
+
+The ten cases that differ: two of them, the picture under a `clip-path` that hides it and the one 1,200 px down in a
+`content-visibility: auto` box, are asked for here and not there. A line that holds an image is 22.5 px tall here on a
+screen of two pixels a point, 23 there on one of one; a stack of images of no size yet asks for 105 of them against 108.
+An image that gets another `src` while it is far keeps its picture there until the new one comes, and is empty here. An
+image of an address another one is waiting for has its size at once there. The window's `load` waits there for the images
+that are not lazy, and not here; one of them is asked for there before the page's sheet has come, here after it.
+`<link rel=preload as=image>` asks for nothing here. Lazy iframes that a script puts in the page are all asked for,
+however far, when they are of the page's own origin. None of the ten was as Chromium before.
+
+**Not followed, or not measured**: `<video loading=lazy>`, which Chromium 152 has; printing, not measured; `loading` reads
+`eager` when it is missing or unknown, as the HTML standard says, where Chromium 152 says `auto`; an address that another
+image is waiting for gives its size to a far one once it comes, not its `naturalWidth`.
+
+**A fault found on the way, not of lazy images**: a picture of another origin is asked for twice, once to be drawn and once
+for the size and the `load` its script is told. Two servers on this machine, two runs alike in FrogLight at `70734840`: an
+`<img>` with a lifetime in the cache, without, `no-store` or `no-cache`, and a `new Image()`, are asked for twice each,
+Chromium 152 asks once; a style's background once in both. The cases above have pictures of their page's own origin, which
+are asked for once.
+
+### How soon a lazy picture shows in a page scrolled fast
+
+At 24,000 px a second the 1250 px a lazy picture is asked for at are gone by in 52 ms: with an answer in 40 ms, a frame
+lost on the way is an empty box on the screen. The page is that of the section above, its 400 pictures lazy, each answered
+in 40 ms by a server on this machine; a hole is a picture in the window in a frame drawn before its texture was there. (We
+first counted `complete`, which said 321 holes where the screen had 556: the screen is what counts.)
+
+Where the time went, picture by picture at 24,000 px a second (the medians of three runs, then the most):
+
+| From | to | Before | Now |
+|---|---|---|---|
+| its answer | brought into the page | 26 to 30 ms, 61 | 5 to 7 ms, 44 |
+| its answer | its `load` event | 27 to 28 ms, 61 | 7 to 8 ms, 44 |
+| 1250 px away | asked for | the next frame, a frame later still after each layout | the same frame (tested, not timed) |
+| in the page | its decode | as it came within 128 px of the window | see "Pictures ready before they come into view" |
+
+- Pictures that came were brought in together every 50 ms, for one layout. Those near the window are now brought in at the
+  next frame, as long as that takes a quarter of the time at most; those nobody sees still wait 50 ms.
+- An image waiting for its picture asked again by a timer, 50 ms later and up to 800. The host now names the pictures that
+  came, and only the images that wait for those ask again. A page that shows a picture on its `load` gains it too.
+
+Holes on the screen, of pictures seen, frame by frame, on the final code (`3509e5c4`; three runs, the two versions one
+after the other in each; the real FrogLight, a hidden window of 1,000 by 700, 120 frames a second, V8; 24 December 2026, a
+Mac of 8 cores and 16 GB with builds beside it, a load of 91 to 126):
+
+| Speed, px a second | Before | Now |
+|---|---|---|
+| 12,000 | 22 of 603, 23 of 628, 20 of 603 | 0 of 600, 0 of 611, 1 of 598 |
+| 24,000 | 520 of 632, 582 of 738, 471 of 602 | 76 of 611, 112 of 577, 116 of 596 |
+| 36,000 | 730 of 747, 697 of 715, 530 of 544 | 574 of 610, 474 of 531, 510 of 570 |
+| 24,000, files of 900 by 900 px (one run) | 517 of 664 | 176 of 608 |
+| Drawing its frames at 24,000, in all | 124, 109, 104 ms | 167, 150, 162 ms |
+
+**The bar was not met at 24,000**: no more holes than pictures that are not lazy had before, 62 to 88 of about 530. One run
+of three is under it. A picture that is late is so by one frame (8 ms, the median). It has 52 ms from where it is asked for
+to the window; its answer takes 40, and it is on the screen 14 to 16 ms after that: a frame to be brought in, a decode and
+a frame to be drawn. At 12,000 px a second one hole in all, a frame long, for 1,809 pictures seen. The frames cost more because
+the pictures are there to be drawn: 0.9 ms each in place of 0.6, none over the 8.3 ms a screen of 120 frames a second gives.
+
+An earlier count, with a load of 30 to 39, had 242 of 604, 204 of 613 and 188 of 620 at 24,000: without the last two mends,
+asking in the same frame and the decode ahead as it is now. (The first was thought to be in those runs. It asked for
+nothing: an image that still waits has no address to give, which its test found after the measure.) Chromium 152 with its
+4G distance, by `complete`: 0 of 309 at 24,000, 10 of 320 at 36,000; by that same count, 0, 4 and 3 at 24,000 here.
+Headless, it draws 62 frames a second and FrogLight 120: from one frame that asks to one that shows, it has 48 to 64 ms
+where FrogLight has 44 to 52.
+
+Forty thousand lazy images that come near together are found once each and asked for in one pass. Their folder is asked
+of the system once: it was for each of them, and asking took 13.5 s in a build made for tests, where the page compiled in
+3.3 (`lazy_images_near_together_ask_for_their_folder_once`, `many_images_come_near_together`).
+
+What it costs, on the same three runs: opening a page of 130 pictures, all its frames together took 41, 33 and 33 ms before,
+34, 33 and 34 after. In a page of 30,000 more elements, 427, 509 and 485 ms before, 505, 540 and 516 after, 10 % more, the
+longest frame alike (202 to 224 ms before, 210 to 223 after): probably because its pictures are brought in as they come, in
+more layouts of a page where each is long (not checked). Waiting up to 2 ms a frame for a small picture's decode was tried
+and left out: that first opening then took 79, 88 and 92 ms, against 57, 61 and 62 in the same runs.
+
+Tests: `a_lazy_image_is_asked_for_as_it_comes_near` (compiler), `pictures_pace.rs` and `view_lazy.rs` (host),
+`an_image_is_told_as_its_picture_comes` (bridge), `lazy_images.rs` (host, through the bridge).
 
 ## One HTML parser, Chromium's tree
 
@@ -801,6 +1075,7 @@ These have tests that must fail if the protection goes:
 - `flet://` pages never run native code, never reach files, the environment or other programs.
 - A script cannot read the clipboard without the user's own paste.
 - Markup a script puts in a `<template>`, or parses with `DOMParser`, neither runs nor loads anything.
+- A module graph that fails to load leaves nothing of itself in use (QuickJS, below).
 
 ### Faults of safety found and mended
 
@@ -820,6 +1095,27 @@ Each is written down with the versions that had it, how it was proven and the te
   fixture `frame-gone`.
 - **Collections shared by the windows of a page** (QuickJS, a fault of quickjs-ng 0.18.0): a page's `Map` lost its keys to an
   iframe's methods. Of 27,780 checks, 13,284 were wrong before and none now (`vendor/quickjs-ng/LILYFRAME.md`).
+
+### A module graph that fails, in QuickJS
+
+Mended on 2026-12-23. quickjs-ng 0.18.0, as its authors publish it, frees the modules of an import that failed while one
+that came with them can still point at one of those: the next import then read freed memory. Any page can have such an
+import.
+
+- **Concerned**: every version of ours that runs a page's scripts with QuickJS, from the bridge's first (2026-11-22): the
+  browser started with `--js quickjs` (0.3.x) and the light builds. A page's module workers use the same code.
+- **Not concerned**: V8, the default, which has none of this code.
+- Now the modules of a graph are marked together, loaded or not, and none is freed before its page: what failed is asked
+  for again by the next import.
+
+`tests/module_graph.rs` of the bridge checks it, in both engines and with the answers of Chromium 152: a file missing at
+each place of cycles of two and three modules, imported again from each of them and once the file is there; by a page's
+module scripts, by `import()`, by a module of the graph, by a page and its iframe; an export that is not there; a module
+that throws. One answer is not Chromium's: a file that was missing is asked for again, where Chromium never does in the
+same page (one run). The seven tests were also run with QuickJS alone under a memory checker (AddressSanitizer), one
+process each: five of them are stopped by it before the mend, none after.
+The `bellard` build of the bridge, in no version of ours, **is not known to be safe**: its engine stops on the same graph
+(a null pointer read), and it was not mended.
 
 Not protected yet: a page's own Content-Security-Policy is not enforced, and page processes are not in a system sandbox.
 **This must be said wherever the browser is presented.**

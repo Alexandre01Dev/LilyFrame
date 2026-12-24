@@ -816,6 +816,39 @@ pub struct Animation {
     /// The unregistered custom properties its keyframes give that something reads: their values do not interpolate (CSS
     /// Properties and Values API 1 §2.3), they switch halfway through each interval (record ANIMATION_CUSTOM).
     pub discrete: Vec<Discrete>,
+    /// What each of its keyframes leaves out of what it moves (record ANIMATION_GAPS); empty when each gives all of it.
+    pub gaps: Vec<Gap>,
+}
+
+/// What a keyframe leaves out of what its animation moves, a bit for each value (`given`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gap {
+    /// Those the keyframes around it interpolate through it (CSS Animations 1 §3: each property has its own keyframes).
+    pub skipped: u64,
+    /// Those an animation starts from or ends at without giving them: what the animations under it make of the element
+    /// (Web Animations 1 §5.3.3's neutral keyframes), its own values where none of them moves them, which it has here.
+    pub neutral: u64,
+}
+
+/// The values some fields and lengths are (`Gap`): the bits of `field`, then a bit for each length from the 32nd on.
+pub fn given(fields: u32, lengths: impl IntoIterator<Item = u8>) -> u64 {
+    lengths.into_iter().fold(u64::from(fields & !field::LENGTH), |bits, kind| bits | 1 << (32 + u32::from(kind - length::WIDTH)))
+}
+
+/// The gaps of keyframes at these offsets, by what each gives.
+pub(crate) fn gaps_of(keys: &[(f64, u64)]) -> Vec<Gap> {
+    let all = keys.iter().fold(0, |all, k| all | k.1);
+    if keys.iter().all(|k| k.1 == all) {
+        return Vec::new();
+    }
+    // What is given at the first offset, and at the last one.
+    let at = |offset: f64| keys.iter().filter(|k| k.0 == offset).fold(0, |bits, k| bits | k.1);
+    let last = keys.len() - 1;
+    let neutral = |(index, key): (usize, &(f64, u64))| {
+        let neutral = if index == 0 || index == last { all & !at(key.0) } else { 0 };
+        Gap { skipped: all & !key.1 & !neutral, neutral }
+    };
+    keys.iter().enumerate().map(neutral).collect()
 }
 
 /// Where an animation effect is in its time (Web Animations 1 §4.6.2).
@@ -852,6 +885,7 @@ pub fn same_animations(a: Option<&[Animation]>, b: Option<&[Animation]>) -> bool
                 && x.paused == y.paused
                 && x.fields == y.fields
                 && x.discrete == y.discrete
+                && x.gaps == y.gaps
                 && x.frames == y.frames
         })
 }
@@ -956,23 +990,104 @@ impl Animation {
     /// `before` its before flag (Blink's `InterpolationEffect` gives it the effect's: a `steps(1, start)` is not over
     /// its first step while the animation waits).
     pub fn at_flagged(&self, progress: f64, before: bool) -> Keyframe {
+        self.at_over(progress, before, None)
+    }
+
+    /// Those values, over what the animations under this one make of its element: `under`, and which of its values they
+    /// move (`given`).
+    pub fn at_over(&self, progress: f64, before: bool, under: Option<(&Keyframe, u64)>) -> Keyframe {
         let f = &self.frames;
-        // Before 0 or after 1 (an effect's easing that overshoots: a script's), the first or the last interval goes on:
-        // Blink's `InterpolationEffect` applies them from -∞ and to +∞, and interpolates past their ends.
-        let outside = (progress < 0.0 || progress > 1.0) && f.len() >= 2;
         // At the first keyframe's offset itself the values are still interpolated (at 0), as Blink does: a transform
         // from none is then an identity transform, not none, so the box keeps its stacking context as each cycle starts.
-        if (progress < f[0].offset && !outside) || f.len() < 2 {
+        if f.len() < 2 || (progress < f[0].offset && progress >= 0.0) {
             return f[0].clone();
         }
-        for i in 1..f.len() {
-            if progress <= f[i].offset || i == f.len() - 1 {
-                let (a, b) = (&f[i - 1], &f[i]);
-                let e = a.easing.at_flagged(interval_progress(a.offset, b.offset, progress, outside), before);
-                return Keyframe::between(a, b, progress, e);
+        let between = |around: (usize, usize)| {
+            let (a, b) = (self.frame_over(around.0, under), self.frame_over(around.1, under));
+            Keyframe::between(&a, &b, progress, self.eased(around, progress, before))
+        };
+        let nearest = self.around(progress, 0);
+        let mut values = between(nearest);
+        if self.gaps.is_empty() {
+            return values;
+        }
+        // Each value one of those two leaves out, between the keyframes around that give it.
+        let mut left = self.gap(nearest.0).skipped | self.gap(nearest.1).skipped;
+        while left != 0 {
+            let around = self.around(progress, left & left.wrapping_neg());
+            let mut same = 0;
+            let mut rest = left;
+            while rest != 0 {
+                let bit = rest & rest.wrapping_neg();
+                rest &= !bit;
+                if self.around(progress, bit) == around {
+                    same |= bit;
+                }
+            }
+            values.take(&between(around), same);
+            left &= !same;
+        }
+        values
+    }
+
+    /// Its transformation's functions there, when its keyframes have them.
+    pub fn transform_over(&self, progress: f64, before: bool, under: Option<(&Keyframe, u64)>) -> Option<crate::compiler::transform::TransformSource> {
+        let around = self.around(progress, u64::from(field::TRANSFORM));
+        let (a, b) = (self.frame_over(around.0, under), self.frame_over(around.1, under));
+        Some(a.transform_source.as_ref()?.blend(b.transform_source.as_ref()?, self.eased(around, progress, before)))
+    }
+
+    /// Whether `progress` is before its first keyframe or after its last one (an effect's easing that overshoots: a
+    /// script's): the first or the last interval goes on (Blink's `InterpolationEffect` applies them from -∞ and to +∞, and
+    /// interpolates past their ends).
+    fn outside(progress: f64) -> bool {
+        !(0.0..=1.0).contains(&progress)
+    }
+
+    /// The two keyframes around a progress, of those that give `bits`.
+    fn around(&self, progress: f64, bits: u64) -> (usize, usize) {
+        let gives = |index: &usize| self.gap(*index).skipped & bits == 0;
+        let (mut from, mut to) = (0, 0);
+        for index in (1..self.frames.len()).filter(gives) {
+            (from, to) = (to, index);
+            if progress <= self.frames[index].offset {
+                break;
             }
         }
-        f[f.len() - 1].clone()
+        (from, to)
+    }
+
+    /// How far it is between two keyframes, eased as the first is.
+    fn eased(&self, (from, to): (usize, usize), progress: f64, before: bool) -> f64 {
+        let (a, b) = (&self.frames[from], &self.frames[to]);
+        a.easing.at_flagged(interval_progress(a.offset, b.offset, progress, Self::outside(progress)), before)
+    }
+
+    /// A keyframe, what it leaves to the animations under this one as they make it.
+    fn frame_over(&self, index: usize, under: Option<(&Keyframe, u64)>) -> std::borrow::Cow<'_, Keyframe> {
+        let frame = std::borrow::Cow::Borrowed(&self.frames[index]);
+        match under {
+            Some((values, moved)) if moved & self.gap(index).neutral != 0 => {
+                let mut frame = frame.into_owned();
+                frame.take(values, moved & self.gap(index).neutral);
+                std::borrow::Cow::Owned(frame)
+            }
+            _ => frame,
+        }
+    }
+
+    fn gap(&self, index: usize) -> Gap {
+        self.gaps.get(index).copied().unwrap_or_default()
+    }
+
+    /// The values it moves (`given`).
+    pub fn moves(&self) -> u64 {
+        given(self.fields, self.lengths.iter().flatten().copied())
+    }
+
+    /// Those it starts from or ends at as it finds them.
+    pub fn neutral(&self) -> u64 {
+        self.gaps.iter().fold(0, |bits, gap| bits | gap.neutral)
     }
 }
 
@@ -989,6 +1104,42 @@ fn interval_progress(from: f64, to: f64, progress: f64, outside: bool) -> f64 {
 }
 
 impl Keyframe {
+    /// Some of its values (`given`) as `from` has them.
+    fn take(&mut self, from: &Keyframe, bits: u64) {
+        let has = |field: u32| bits & u64::from(field) != 0;
+        if has(field::RGBA) {
+            self.rgba = from.rgba;
+        }
+        if has(field::BORDER_RGBA) {
+            self.border_rgba = from.border_rgba;
+        }
+        if has(field::TEXT_RGBA) {
+            self.text_rgba = from.text_rgba;
+        }
+        if has(field::TRANSFORM) {
+            (self.transform, self.transform_source) = (from.transform, from.transform_source.clone());
+        }
+        if has(field::OPACITY) {
+            self.opacity = from.opacity;
+        }
+        if has(field::TEXT) {
+            self.font = from.font;
+        }
+        if has(field::VISIBILITY) {
+            self.visibility = from.visibility;
+        }
+        if has(field::SHADOW) {
+            self.shadows = from.shadows.clone();
+        }
+        if let (Some(own), Some(other)) = (&mut self.lengths, &from.lengths) {
+            for (index, (own, other)) in own.iter_mut().zip(other).enumerate() {
+                if bits >> (32 + index) & 1 != 0 {
+                    *own = *other;
+                }
+            }
+        }
+    }
+
     /// The values at `offset` between keyframes `a` and `b`, `e` of the way (eased) from `a` to `b`.
     fn between(a: &Keyframe, b: &Keyframe, offset: f64, e: f64) -> Keyframe {
         // One that leaves its plane keeps its functions: its matrix does not say its depth.
@@ -1134,6 +1285,7 @@ impl ScriptTiming {
             end_delay: self.end_delay,
             easing: self.easing.clone(),
             discrete: Vec::new(),
+            gaps: Vec::new(),
         }
     }
 }

@@ -394,9 +394,12 @@ public class Page extends View {
             if (ask == 0) return;
             try (Arena call = Arena.ofConfined()) {
                 byte[] value = LilyFrame.utf8(why == null ? (String) json : "");
-                // (Refused when that page, or the view, is gone: nobody waits for it any more.)
-                library.status(Function.ANSWER, number, ask, call.allocateFrom(JAVA_BYTE, value), value.length,
+                int status = library.status(Function.ANSWER, number, ask, call.allocateFrom(JAVA_BYTE, value), value.length,
                     why == null ? MemorySegment.NULL : LilyFrame.name(call, why));
+                // (Refused when it is too long, and when that page, or the view, is gone: then nobody waits for it any more.)
+                if (status != Status.OK.ordinal() && why == null) {
+                    library.status(Function.ANSWER, number, ask, MemorySegment.NULL, 0, LilyFrame.name(call, library.failure(status).getMessage()));
+                }
             }
         });
     }
@@ -411,7 +414,9 @@ public class Page extends View {
     private static String failed(Throwable error) {
         while ((error instanceof CompletionException || error instanceof ExecutionException) && error.getCause() != null) error = error.getCause();
         error.printStackTrace();
-        return (error.getClass().getSimpleName() + ": " + error.getMessage()).replace('\0', ' ');
+        String why = (error.getClass().getSimpleName() + ": " + error.getMessage()).replace('\0', ' ');
+        // (The library refuses a longer one than it takes, and the page would know nothing of it.)
+        return why.substring(0, why.offsetByCodePoints(0, Math.min(4000, why.codePointCount(0, why.length()))));
     }
 
     // ---- Styles, and what the page is. ----

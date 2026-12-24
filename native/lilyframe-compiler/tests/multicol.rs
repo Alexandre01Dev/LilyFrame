@@ -305,3 +305,17 @@ fn a_column_height_of_zero_is_no_auto() {
     let least = Some(1.0 / 1024.0);
     assert_eq!([height("a"), height("b"), height("c"), height("d")], [least, least, least, Some(0.0)]);
 }
+
+/// What stands for a `column-height` of 0 in the record is told by no computed value.
+#[test]
+fn what_a_column_height_of_zero_is_sent_as_is_not_told() {
+    let mut p = compile(
+        "<!DOCTYPE html><div id=a style='columns: 2 / 0; column-height: 0'>a</div>",
+        CompileOptions { best_effort: true, states: true, keep_compilation: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() },
+    );
+    let a = p.dom.find_by_id(lilyframe_compiler::html::DOCUMENT, "a").unwrap();
+    let told = p.resolved_style(a, None, None, None).unwrap();
+    assert!(told.iter().any(|(name, value)| *name == "column-count" && value == "2"));
+    // (`column-height` is not told yet: 0px when it is.)
+    assert!(told.iter().all(|(name, value)| !value.contains("0.0009") && !value.contains("9.765") && (*name != "column-height" || value == "0px")), "{told:?}");
+}

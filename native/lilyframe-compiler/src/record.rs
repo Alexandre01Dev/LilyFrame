@@ -98,6 +98,11 @@ pub mod prop {
     /// (i32) and for each key its offset, its easing and its value (none: the element's own) (format 14 too: an older
     /// reader skips it, the custom properties then not animated).
     pub const ANIMATION_CUSTOM: u16 = 70;
+    /// After ANIMATIONS, when a keyframe of one of them does not give all that it moves (`motion::Animation::gaps`): an i32,
+    /// the animations' count, then for each the count of its keyframes (i32, 0 when each gives all of it) and for each
+    /// keyframe two u64, what it skips and what it leaves neutral (`motion::Gap`) (format 14 too: an older reader skips it,
+    /// the element's own values then where a keyframe gives none). 71 is SCROLL_SNAP.
+    pub const ANIMATION_GAPS: u16 = 72;
     /// How a box snaps what it scrolls, or is snapped to (`node::ScrollSnap`, CSS Scroll Snap 1): a byte (1 along x, 2
     /// along y, 4 mandatory, 8 scroll-snap-stop: always), its alignments along the block and the inline axis (a byte
     /// each: 0 none, 1 start, 2 end, 3 center), its scroll-padding (pixels and a percentage a side: left, top,
@@ -630,6 +635,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         if animations.iter().any(|a| !a.discrete.is_empty()) {
             add(prop::ANIMATION_CUSTOM, &|b| write_animation_custom(b, animations));
         }
+        if animations.iter().any(|a| !a.gaps.is_empty()) {
+            add(prop::ANIMATION_GAPS, &|b| write_animation_gaps(b, animations));
+        }
     }
     // A date or time input's fields (DATE_INPUT, 44): FrogLight edits them as the C# view does.
     if let Some(date) = n.date_input.as_deref() {
@@ -980,6 +988,19 @@ fn write_animation_visibility(b: &mut Writer, animations: &[crate::motion::Anima
         b.i32(a.frames.len() as i32);
         for k in &a.frames {
             b.u8(k.visibility);
+        }
+    }
+}
+
+/// ANIMATION_GAPS' body: what each keyframe of each animation leaves out.
+fn write_animation_gaps(b: &mut Writer, animations: &[crate::motion::Animation]) {
+    b.i32(animations.len() as i32);
+    for a in animations {
+        b.i32(a.gaps.len() as i32);
+        for bits in a.gaps.iter().flat_map(|gap| [gap.skipped, gap.neutral]) {
+            // (A u64, its low half first.)
+            b.u32(bits as u32);
+            b.u32((bits >> 32) as u32);
         }
     }
 }

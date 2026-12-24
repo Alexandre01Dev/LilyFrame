@@ -616,6 +616,33 @@ fn a_canvas_reaches_the_host_as_its_bytes() {
     assert!(!w.host.ops.iter().any(|o| o == "canvas.rgba"), "not asked again: {:?}", w.host.ops);
 }
 
+/// A canvas taken out of the page is told gone (the host kept its pixels and its texture for as long as the page), one
+/// only moved is not; put back, or drawn while out of the page, it is given again with what it has (it stayed empty).
+#[test]
+fn a_canvas_out_of_the_page_is_given_back_and_shown_again_when_put_in() {
+    let mut w = World::new();
+    w.call("__lily_load", PAGE_WITH_CANVAS);
+    w.call("__lily_run", "");
+    let turn = |w: &mut World, code: &str| {
+        w.eval(&format!("{{ {code} }} 0"));
+        w.call("__lily_mutations", "");
+        let shown: Vec<(u32, u8)> = w.host.canvases.drain(..).map(|c| (c.id, c.rgba[0])).collect();
+        (shown, std::mem::take(&mut w.host.canvases_gone))
+    };
+    let gone = || vec!["20".to_string()];
+    let drawn = |red: u8| format!("const x = document.getElementById('cv').getContext('2d'); x.fillStyle = 'rgb({red}, 0, 0)'; x.fillRect(0, 0, 4, 2);");
+    assert_eq!(turn(&mut w, &drawn(200)), (vec![(20, 200)], vec![]));
+    assert_eq!(turn(&mut w, "window.cv = document.getElementById('cv'); document.body.append(cv);"), (vec![], vec![]), "moved");
+    assert_eq!(turn(&mut w, "cv.remove();"), (vec![], gone()));
+    assert_eq!(turn(&mut w, ""), (vec![], vec![]), "told once");
+    assert_eq!(turn(&mut w, "document.body.append(cv);"), (vec![(20, 200)], vec![]), "put back");
+    assert_eq!(turn(&mut w, "const d = document.createElement('div'); d.append(cv); document.body.append(d); d.remove();"), (vec![], gone()), "with what holds it");
+    assert_eq!(turn(&mut w, "const x = cv.getContext('2d'); x.fillStyle = 'rgb(9, 0, 0)'; x.fillRect(0, 0, 4, 2);"), (vec![], vec![]), "drawn while out");
+    assert_eq!(turn(&mut w, "document.body.append(cv);"), (vec![(20, 9)], vec![]), "shown once put in");
+    // One never drawn on has nothing to give.
+    assert_eq!(turn(&mut w, "document.body.append(document.createElement('canvas'));"), (vec![], vec![]));
+}
+
 #[test]
 fn an_offscreen_canvas_draws_from_a_worker_into_its_placeholder() {
     let w = World::new();

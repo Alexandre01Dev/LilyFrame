@@ -499,6 +499,9 @@ gradients keep their state and draw no pixels. What a script can read back is wh
   the viewport); `complete` is true once the request settles; `decode()` resolves once the pixels are had and rejects
   with an `EncodingError` for a broken image, none, or a request another replaced. `load` fires once the size is
   known, `error` for a file the host lacks or one that is no image (Chromium's broken state).
+  A lazy one (`loading=lazy`) of a page whose host answers `images.wait` with `1` waits until the host calls
+  `__lily_images_near` with its id (a JSON array of them) or it is lazy no more: decided in a microtask, as Blink does,
+  since a script gives an img its `src`, then its `loading`. A host that does not answer has them asked for at once.
 - Drawing one (`src/dom/js/0864-canvas.js`; `drawImage`, `createPattern`, `createImageBitmap`, as Blink's
   `image_element_base.cc`, `canvas_2d_recorder_context.cc`, `canvas_pattern.cc`, `image_bitmap.cc` and
   `image_bitmap_factories.cc`): its pixels are decoded natively the first time a canvas draws it

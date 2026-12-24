@@ -696,6 +696,14 @@ pub(crate) fn take_coming() -> Vec<String> {
     COMING.with(|c| c.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
 }
 
+/// What `ask` gives, and the addresses it alone noted, told apart from those noted before.
+pub(crate) fn coming_in<T>(ask: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let before = take_coming();
+    let out = ask();
+    let asked = COMING.with(|c| c.borrow_mut().as_mut().map(|list| std::mem::replace(list, before)).unwrap_or_default());
+    (out, asked)
+}
+
 /// Whether the last picture this thread asked for (`image_address`) is to come: none for now, not a broken one.
 pub fn picture_coming() -> bool {
     LAST_COMING.with(std::cell::Cell::get)
@@ -761,6 +769,27 @@ pub(crate) fn with_lateness<T>(ask: impl FnOnce() -> T) -> (T, bool, bool) {
     (out, late, hides)
 }
 
+thread_local! {
+    /// Whether a font that is not there is not asked for either (`without_asking`).
+    static UNASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The fonts' addresses asked for since the page was opened (`font_there`).
+static FONTS_ASKED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Runs `look`; if `unasked`, a font it needs that nothing asked for yet is not asked for: it is one to come, taken if
+/// something else brings it.
+pub(crate) fn without_asking<T>(unasked: bool, look: impl FnOnce() -> T) -> T {
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            UNASKED.set(self.0);
+        }
+    }
+    let _before = Before(UNASKED.replace(unasked || UNASKED.get()));
+    look()
+}
+
 /// Whether a font asked since `with_lateness` began is to come: what comes after it in a list is not to be taken for it.
 pub(crate) fn font_is_late() -> bool {
     LATENESS.get().0
@@ -769,6 +798,7 @@ pub(crate) fn font_is_late() -> bool {
 /// A page is opened: its fonts are waited for a little (`FONT_PATIENCE`).
 pub(crate) fn wait_for_fonts_a_little() {
     FONT_PATIENCE.store(PATIENCE, std::sync::atomic::Ordering::Relaxed);
+    *FONTS_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Whether a font's source is there (or is not waited for by this thread's build); None for one that is not, the next of
@@ -784,6 +814,18 @@ pub(crate) fn font_there(root: &str, directory: &str, address: &str, hides: bool
     }
     let (Some(pictures), Some(Resolved::Address(address))) = (SCHEME_PICTURES.get(), resolve_to(root, directory, address)) else { return Some(true) };
     let address = address.trim();
+    {
+        let mut asked = FONTS_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        let asked = asked.get_or_insert_default();
+        if !asked.contains(address) {
+            if UNASKED.get() {
+                note_coming(address);
+                LATENESS.set((true, LATENESS.get().1));
+                return Some(false);
+            }
+            asked.insert(address.to_string());
+        }
+    }
     loop {
         match pictures(address) {
             PictureAnswer::Known(file) => return file.map(|_| true),
@@ -915,23 +957,31 @@ pub fn scheme_site_address(full: &str) -> Option<String> {
     })
 }
 
-/// A name of an address as a file's on Windows, which takes none of `< > : " | ? *`, no control character, and drops a last
-/// dot or space: each as its place in U+F000 to U+F07F, as Cygwin and WSL write them, and as unbound-electron writes a
-/// page's files (protocol.cjs's `fileName`). `.` and `..` are themselves.
-fn windows_name(name: &str) -> std::borrow::Cow<'_, str> {
-    let refused = |c: char| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\x01'..='\x1f');
-    if name == "." || name == ".." || !name.contains(refused) && !name.ends_with(['.', ' ']) {
+/// Whether the file `full` (as `full_path`) is in a folder set by `set_scheme_site`.
+fn in_scheme_site(full: &str) -> bool {
+    let sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
+    sites.iter().any(|(root, _)| full.strip_prefix(root.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\')))
+}
+
+/// A name of an address as a file's: a `:` and a `\` on every system (`full_path` takes `a:` for a drive, `\` for what parts
+/// two names: the page at `/a:b/` closed its window); on Windows, which takes none of `< > : " | ? *`, no control character,
+/// and drops a last dot or space, those too. Each is at its place in U+F000 to U+F07F, as Cygwin and WSL write them, and as
+/// unbound-electron writes a page's files (protocol.cjs's `fileName`). `.` and `..` are themselves.
+fn file_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let refused = |c: char| matches!(c, ':' | '\\') || cfg!(windows) && matches!(c, '<' | '>' | '"' | '|' | '?' | '*' | '\x01'..='\x1f');
+    let ends = |c: char| cfg!(windows) && matches!(c, '.' | ' ');
+    if name == "." || name == ".." || !name.contains(refused) && !name.ends_with(ends) {
         return name.into();
     }
     let last = name.chars().count() - 1;
-    let place = |(i, c): (usize, char)| if refused(c) || i == last && matches!(c, '.' | ' ') { char::from_u32(0xF000 + c as u32).unwrap_or(c) } else { c };
+    let place = |(i, c): (usize, char)| if refused(c) || i == last && ends(c) { char::from_u32(0xF000 + c as u32).unwrap_or(c) } else { c };
     name.chars().enumerate().map(place).collect::<String>().into()
 }
 
-/// The name of an address that `windows_name` or unbound-electron wrote: a `?` and a `#` on every system (a page is named
-/// with its query and its fragment after it), the others on Windows.
+/// The name of an address that `file_name` or unbound-electron wrote: a `:`, a `\`, a `?` and a `#` on every system (a page
+/// is named with its query and its fragment after it), the others on Windows.
 fn address_name(name: &str) -> std::borrow::Cow<'_, str> {
-    let ours = |c: char| matches!(c, '\u{F023}' | '\u{F03F}') || cfg!(windows) && matches!(c, '\u{F001}'..='\u{F01F}' | '\u{F020}' | '\u{F022}' | '\u{F02A}' | '\u{F02E}' | '\u{F03A}' | '\u{F03C}' | '\u{F03E}' | '\u{F05C}' | '\u{F07C}');
+    let ours = |c: char| matches!(c, '\u{F023}' | '\u{F03A}' | '\u{F03F}' | '\u{F05C}') || cfg!(windows) && matches!(c, '\u{F001}'..='\u{F01F}' | '\u{F020}' | '\u{F022}' | '\u{F02A}' | '\u{F02E}' | '\u{F03C}' | '\u{F03E}' | '\u{F07C}');
     if !name.contains(ours) {
         return name.into();
     }
@@ -1017,10 +1067,12 @@ fn resolve_to(root: &str, directory: &str, href: &str) -> Option<Resolved> {
         // (An application's own scheme, `vscode-file://…`, when its authority was installed: `scheme_file`.)
         return Some(Resolved::Address(href.to_string()));
     }
-    let mut path = unescape(path);
-    // (In a folder that stands for a scheme, a name Windows takes for no file's is the address's all the same.)
-    if cfg!(windows) && scheme_site_address(&full_path(directory)).is_some() {
-        path = path.split('/').map(windows_name).collect::<Vec<_>>().join("/");
+    // (In a folder that stands for a scheme, a name the system or this module takes for no file's is the address's all the
+    // same. There a `\` parts two names, one that is escaped is a name's own.)
+    let named = (cfg!(windows) || path.contains([':', '\\', '%'])) && in_scheme_site(&full_path(directory));
+    let mut path = if named { unescape(&path.replace('\\', "/")) } else { unescape(path) };
+    if named {
+        path = path.split('/').map(file_name).collect::<Vec<_>>().join("/");
     }
     let full = full_path(&if let Some(rest) = path.strip_prefix('/') {
         combine(root, rest.trim_start_matches('/'))
@@ -1097,7 +1149,7 @@ fn is_data(address: &str) -> bool {
 }
 
 /// The same with nothing before it. (A name may be of any script: its fifth byte may be inside a character.)
-fn is_data_url(address: &str) -> bool {
+pub(crate) fn is_data_url(address: &str) -> bool {
     address.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
 }
 
@@ -2079,14 +2131,14 @@ pub fn ink(face: &str, text: &str, size: f64) -> Option<[f64; 4]> {
 /// The x-height of a face, in ems: None for a face the host does not have or whose file does not say it.
 pub fn x_height(face: &str) -> Option<f64> {
     let font = face_font(face)?;
-    (font.x_height > 0).then(|| f64::from(font.x_height) / f64::from(font.units_per_em))
+    (font.x_height > 0).then(|| f64::from(font.x_height) / font.em)
 }
 
 /// The height of a face's capitals, in ems: its ascent where its file does not say it (CSS Values 4 §6.1.1). None for a
 /// face the host does not have.
 pub fn cap_height(face: &str) -> Option<f64> {
     let font = face_font(face)?;
-    let em = f64::from(font.units_per_em);
+    let em = font.em;
     Some(if font.cap_height > 0 { f64::from(font.cap_height) / em } else { font.line_metrics(em).0 / em })
 }
 
@@ -2094,7 +2146,7 @@ pub fn cap_height(face: &str) -> Option<f64> {
 /// glyph, whose `ic` is an em.
 pub fn water_advance(face: &str) -> Option<f64> {
     let font = face_font(face)?;
-    let em = f64::from(font.units_per_em);
+    let em = font.em;
     font.has('水' as u32).then(|| font.advance('水' as u32, em)).flatten().map(|advance| advance / em)
 }
 
@@ -2161,7 +2213,7 @@ pub fn platform_math_font(face: &str) -> Option<std::sync::Arc<crate::math_font:
 /// The width of the box every glyph of a face fits in at a size (its head table's xMax - xMin), unrounded.
 pub fn font_box_width(face: &str, size: f64) -> Option<f64> {
     let font = face_font(face)?;
-    Some(font.box_width as f64 * size / font.units_per_em as f64)
+    Some(font.box_width as f64 * size / font.em)
 }
 
 pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
@@ -2987,15 +3039,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The names of an address that Windows takes for no file's: written so that it does, and read back as they were.
+    /// The names of an address that the system or `full_path` takes for no file's: written so that it does, and read back
+    /// as they were.
     #[test]
-    fn a_scheme_s_names_are_files_on_windows_too() {
-        for name in ["File:a.png", "Spécial:Recherche", "a|b*c\"<d>?", "fin.", "espace ", "a.b", ".", "..", "..."] {
-            let file = windows_name(name);
-            assert!(!cfg!(windows) || address_name(&file) == name, "{file:?}");
-            assert!(name.starts_with('.') || !file.contains(['<', '>', ':', '"', '|', '?', '*']) && !file.ends_with(['.', ' ']), "{file:?}");
+    fn a_scheme_s_names_are_files_on_every_system() {
+        for name in ["File:a.png", "Spécial:Recherche", "a:b", "a\\b", "..\\..", "a|b*c\"<d>?", "fin.", "espace ", "a.b", ".", "..", "..."] {
+            let file = file_name(name);
+            assert_eq!(address_name(&file), name, "{file:?}");
+            assert!(!file.contains([':', '\\']), "{file:?}");
+            if cfg!(windows) {
+                assert!(name.starts_with('.') || !file.contains(['<', '>', '"', '|', '?', '*']) && !file.ends_with(['.', ' ']), "{file:?}");
+            }
         }
-        assert_eq!(windows_name("a.b"), "a.b");
+        assert_eq!(file_name("a.b"), "a.b");
         set_scheme_files(test_authority);
         let dir = std::env::temp_dir().join(format!("lf-site-names-{}", std::process::id()));
         let spool = dir.join("https").join("names.test");
@@ -3007,6 +3063,11 @@ mod tests {
             _ => String::new(),
         };
         assert_eq!(asked("/s/a:b.css?v=1"), "https://names.test/s/a:b.css?v=1");
+        assert_eq!(asked("/a:b/c:d/e.css"), "https://names.test/a:b/c:d/e.css");
+        assert_eq!(asked("/a%5Cb"), "https://names.test/a%5Cb", "a name's own backslash");
+        assert_eq!(asked("/a\\b"), "https://names.test/a/b", "one of the address parts two names");
+        assert_eq!(asked("..%5C..%5Cx.css"), "https://names.test/wiki/..%5C..%5Cx.css", "a name, not a way out");
+        assert_eq!(asked("..\\..\\x.css"), "", "a way out");
         assert_eq!(asked("./File:a%7Cb.png"), "https://names.test/wiki/File:a%7Cb.png");
         assert_eq!(asked("fin."), "https://names.test/wiki/fin.");
         assert_eq!(asked("../../../outside:a"), "", "out of the site");
@@ -3730,6 +3791,35 @@ mod native_within_tests {
         // The same while a page is compiled or drawn, its folders asked for once.
         let _drawn = super::checking();
         inside_by_component();
+    }
+
+    /// Lazy images that come near together ask the system for the folder of their pictures once, forty thousand of them
+    /// too, and keep nothing of it past the asking. (Asked for again for each, they took four times what their page took to
+    /// compile.)
+    #[test]
+    fn lazy_images_near_together_ask_for_their_folder_once() {
+        use crate::compiler::{CompileOptions, compile_dom};
+        let base = base("lazy");
+        let images = "<img loading=lazy src=img/a.png>".repeat(40_000);
+        let page = format!("<!doctype html><html><body>{images}</body></html>");
+        let options = CompileOptions {
+            best_effort: true,
+            states: true,
+            keep_compilation: true,
+            lazy_images: Some(Default::default()),
+            ..super::desktop_options(800.0, 600.0)
+        };
+        let (options, _) = super::site_options(&base.join("site").to_string_lossy(), "index.html", options);
+        let mut page = compile_dom(crate::html::parse_with(&page, false, true), options);
+        let near: Vec<_> = page.dom.descendants_and_self(crate::html::DOCUMENT).into_iter().filter(|&e| page.dom[e].tag == "img").collect();
+        super::checked::ASKED.set(0);
+        assert_eq!(page.ask_near_images(&near), (vec![], near.clone()), "their pictures are there");
+        assert!((1..=4).contains(&super::checked::ASKED.get()), "asked {} times", super::checked::ASKED.get());
+        assert!(!super::checked::remembers(), "kept past the asking");
+        super::checked::ASKED.set(0);
+        assert_eq!(page.images_near(&near).attributes.len(), 40_000);
+        assert!((1..=4).contains(&super::checked::ASKED.get()), "asked {} times to show them", super::checked::ASKED.get());
+        assert!(!super::checked::remembers());
     }
 
     /// A change compiled in place asks the system for a file's folder once, not for each element that shows the file, and

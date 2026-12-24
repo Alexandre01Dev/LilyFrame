@@ -655,6 +655,69 @@ static void threads(void) {
     }
 }
 
+/* ---- A picture read on one thread while the page draws on another is whole, and one held does not change. ---- */
+
+typedef struct reader {
+    lfe_view view;
+    atomic_int stop;
+    int read, held, torn, moved;
+} reader;
+
+static int one_colour(const uint8_t *pixels, const lfe_frame *f) {
+    for (uint32_t y = 0; y < f->height; y++)
+        for (uint32_t x = 0; x < f->width; x++)
+            if (memcmp(pixels + (size_t)y * f->stride + 4 * (size_t)x, pixels, 4) != 0) return 0;
+    return 1;
+}
+
+static void *read_there(void *at) {
+    reader *r = at;
+    uint8_t *pixels = malloc(480 * 400 * 4);
+    uint64_t since = 0;
+    while (!atomic_load(&r->stop)) {
+        lfe_frame f = {.size = sizeof f, .since = since};
+        if (lfe_view_copy_pixels(r->view, &f, pixels, 480 * 400 * 4) != LFE_OK) continue;
+        /* (Asked whole: a rectangle's pixels alone would be laid over the picture before.) */
+        since = f.number;
+        lfe_frame whole = {.size = sizeof whole};
+        if (lfe_view_acquire(r->view, &whole) != LFE_OK) continue;
+        r->read++;
+        r->torn += !one_colour(whole.pixels, &whole);
+        uint8_t first[4];
+        memcpy(first, whole.pixels, 4);
+        if (r->read % 4 == 0) {
+            usleep(3000);
+            r->held++;
+            r->moved += memcmp(first, whole.pixels, 4) != 0 || !one_colour(whole.pixels, &whole);
+        }
+        lfe_view_release(whole.token);
+    }
+    free(pixels);
+    return NULL;
+}
+
+static void readers(void) {
+    printf("pictures read while the page draws\n");
+    for (int threaded = 0; threaded < 2; threaded++) {
+        reader r = {.view = view_of(threaded ? LFE_VIEW_THREADED : 0)};
+        IS(html(r.view, "<style>html{animation:c .3s infinite alternate linear}@keyframes c{from{background:#000}to{background:#fff}}</style>"),
+           LFE_OK);
+        IS(lfe_view_wait(r.view, LFE_WAIT_LOADED, 20000), LFE_OK);
+        pthread_t t;
+        start_thread(&t, 1, read_there, &r);
+        for (double end = now() + 2; now() < end;) {
+            if (threaded) usleep(1000);
+            else lfe_view_update(r.view, NULL);
+        }
+        atomic_store(&r.stop, 1);
+        pthread_join(t, NULL);
+        CHECK(r.read > 10 && r.held > 2);
+        CHECK(r.torn == 0);
+        CHECK(r.moved == 0);
+        IS(lfe_view_destroy(r.view), LFE_OK);
+    }
+}
+
 /* ---- A hostile page. ---- */
 
 typedef struct listener {
@@ -915,6 +978,16 @@ static void bound(const char *scratch, uint32_t flags) {
     IS(lfe_view_result(view, call, 0, json, sizeof json, &length), LFE_INVALID_ARGUMENT);
     IS(lfe_view_get_int(view, "health", &whole), LFE_OK);
     CHECK(whole == 15);
+    /* One after the other, none waits for the next picture, 16.7 ms away. (The least of them: a busy machine is slow, not wrong.) */
+    double least = 1e9;
+    for (int n = 0; n < 40; n++) {
+        double start = now();
+        IS(lfe_view_call(view, "heal", "[0]", 3, &call), LFE_OK);
+        IS(lfe_view_result(view, call, 10000, json, sizeof json, &length), LFE_OK);
+        if (n && now() - start < least) least = now() - start;
+    }
+    if (least >= 0.008) printf("  the fastest of 39 calls took %.1f ms\n", least * 1000);
+    CHECK(least < 0.008);
     IS(lfe_view_call(view, "nothing", "", 0, &call), LFE_OK);
     CHECK(event_of(view, LFE_EVENT_RETURN, &e, text, sizeof text));
     IS(lfe_view_result(view, call, 0, json, sizeof json, &length), LFE_OK);
@@ -1004,6 +1077,125 @@ static void bound(const char *scratch, uint32_t flags) {
 /* ---- Links. ---- */
 
 /* A page whose logic is Froglet, native code beside it: never loaded without the grant, and the page is shown either way. */
+/* ---- Edit and see: no save is missed, however the application's loop and the watching thread meet. ---- */
+
+typedef struct saver {
+    const char *scratch;
+    int number, seen;
+} saver;
+
+#define SAVES 12
+
+/* A page watched by a loop without a pause, saved again and again. (The checks are the main thread's.) */
+static void *save_there(void *at) {
+    saver *s = at;
+    char name[64], path[2048], page[128], text[256];
+    lfe_event e;
+    lfe_view_options o = options(LFE_VIEW_WATCH);
+    lfe_view view = 0;
+    snprintf(name, sizeof name, "saved-%d.html", s->number);
+    snprintf(path, sizeof path, "%s/%s", s->scratch, name);
+    write_file(s->scratch, name, "<title>first</title>");
+    if (lfe_view_create(LFE_ABI_VERSION, &o, &view) != LFE_OK || lfe_view_open(view, path) != LFE_OK) return NULL;
+    lfe_view_wait(view, LFE_WAIT_IDLE, 20000);
+    for (int i = 0; i < SAVES; i++) {
+        char title[32];
+        snprintf(title, sizeof title, "save %d", i);
+        snprintf(page, sizeof page, "<title>%s</title>", title);
+        write_file(s->scratch, name, page);
+        int seen = 0;
+        for (double end = now() + 3; !seen && now() < end;) {
+            lfe_view_update(view, NULL);
+            seen = next(view, LFE_EVENT_LOADED, &e, text, sizeof text) && strcmp(text, title) == 0;
+        }
+        s->seen += seen;
+    }
+    lfe_view_destroy(view);
+    return NULL;
+}
+
+static void saves(const char *scratch) {
+    printf("files saved while the page runs\n");
+    pthread_t threads[4];
+    saver savers[4];
+    for (int i = 0; i < 4; i++) {
+        savers[i] = (saver){.scratch = scratch, .number = i};
+        start_thread(&threads[i], 4 << 20, save_there, &savers[i]);
+    }
+    int seen = 0;
+    for (int i = 0; i < 4; i++) {
+        pthread_join(threads[i], NULL);
+        seen += savers[i].seen;
+    }
+    /* What the program gave is kept: a value, and a style over the one the file has. */
+    char path[2048], json[64];
+    lfe_frame f;
+    lfe_view view = view_of(LFE_VIEW_WATCH);
+    write_file(scratch, "kept.html", "<style>:root{--back:#102030;--other:#000}html{background:var(--back)}</style><b data-value=health>?</b>");
+    snprintf(path, sizeof path, "%s/kept.html", scratch);
+    IS(lfe_view_open(view, path), LFE_OK);
+    IS(lfe_view_set_int(view, "health", 73), LFE_OK);
+    IS(lfe_view_style(view, "--other", "red"), LFE_OK);
+    IS(lfe_view_style(view, "--other", NULL), LFE_OK);
+    IS(lfe_view_style(view, "--back", "rgb(200, 0, 0)"), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    char text[256];
+    lfe_event e;
+    CHECK(next(view, LFE_EVENT_LOADED, &e, text, sizeof text) && e.value == 0);
+    write_file(scratch, "kept.html",
+               "<style>:root{--back:#405060;--other:#0f0}html{background:linear-gradient(90deg,var(--back) 50%,var(--other) 50%)}</style>"
+               "<b data-value=health>?</b>");
+    int again = 0;
+    for (double end = now() + 5; !again && now() < end; usleep(1000)) {
+        lfe_view_update(view, NULL);
+        again = next(view, LFE_EVENT_LOADED, &e, text, sizeof text) && e.value == 1;
+    }
+    CHECK(again);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    IS(lfe_view_get(view, "health", json, sizeof json, NULL), LFE_OK);
+    CHECK(strcmp(json, "73") == 0);
+    uint8_t *p = picture(view, &f);
+    CHECK(p && p[(uint64_t)f.stride * 300 + 2] == 200 && p[(uint64_t)f.stride * 300 + 1900 + 1] == 255);
+    free(p);
+    IS(lfe_view_destroy(view), LFE_OK);
+    /* Values that the page's own script starts anew: what the program gave is still what both have, and no news. */
+    static const char *const STARTS = "<b data-value=name>?</b><script>lilyframe.values.name ?\?= ''; lilyframe.values.volume = 50;"
+                                      "lilyframe.provide({ both: () => [lilyframe.values.name, lilyframe.values.volume] })</script>";
+    view = view_of(LFE_VIEW_WATCH);
+    write_file(scratch, "starts.html", STARTS);
+    snprintf(path, sizeof path, "%s/starts.html", scratch);
+    IS(lfe_view_open(view, path), LFE_OK);
+    IS(lfe_view_set_text(view, "name", "Ada", 3), LFE_OK);
+    IS(lfe_view_set_int(view, "volume", 7), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    while (next(view, LFE_EVENT_LOADED, &e, text, sizeof text)) {}
+    for (int i = 0; i < 5; i++) {
+        snprintf(path, sizeof path, "%s<p>%d", STARTS, i);
+        write_file(scratch, "starts.html", path);
+        again = 0;
+        for (double end = now() + 5; !again && now() < end; usleep(1000)) {
+            lfe_view_update(view, NULL);
+            uint32_t status;
+            while (!again && (status = lfe_view_poll(view, &e, text, sizeof text)) != LFE_NOTHING) {
+                CHECK(status == LFE_OK && e.kind != LFE_EVENT_VALUE);
+                again = e.kind == LFE_EVENT_LOADED;
+            }
+        }
+        CHECK(again);
+        IS(lfe_view_get(view, "name", json, sizeof json, NULL), LFE_OK);
+        CHECK(strcmp(json, "\"Ada\"") == 0);
+        IS(lfe_view_get(view, "volume", json, sizeof json, NULL), LFE_OK);
+        CHECK(strcmp(json, "7") == 0);
+        uint32_t call = 0;
+        IS(lfe_view_call(view, "both", "[]", 2, &call), LFE_OK);
+        IS(lfe_view_result(view, call, 20000, json, sizeof json, NULL), LFE_OK);
+        CHECK(strcmp(json, "[\"Ada\",7]") == 0);
+    }
+    IS(lfe_view_destroy(view), LFE_OK);
+    if (seen != 4 * SAVES) printf("  %d saves of %d were seen\n", seen, 4 * SAVES);
+    CHECK(seen == 4 * SAVES);
+}
+
 static void logic(const char *scratch) {
     printf("a page whose logic is native\n");
     char site[1024], folder[2048];
@@ -1078,9 +1270,11 @@ int main(int argc, char **argv) {
     RUN("used", used(argv[1], 0));
     RUN("threaded", used(argv[1], LFE_VIEW_THREADED));
     RUN("threads", threads());
+    RUN("readers", readers());
     RUN("hostile", hostile(argv[2]));
     RUN("bound", bound(argv[2], 0));
     RUN("bound", bound(argv[2], LFE_VIEW_THREADED));
+    RUN("saves", saves(argv[2]));
     RUN("links", links(argv[2]));
     RUN("logic", logic(argv[2]));
     printf("%d checks, %d failed\n", checks, failures);

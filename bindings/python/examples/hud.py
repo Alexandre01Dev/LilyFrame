@@ -13,7 +13,7 @@ PRICES = {"Sword": 250, "Potion": 12}
 
 
 def show(root: tkinter.Tk) -> Page:
-    page = Page(root, HERE.parents[1] / "examples" / "hud.fletx", width=292, height=260, watch=True)
+    page = Page(root, HERE.parents[1] / "examples" / "hud.fletx", width=292, height=152, watch=True)
     page.pack(fill="both", expand=True)
     hud = page.view
     bag = [{"name": "Sword", "count": 1, "rank": "rare"}, {"name": "Potion", "count": 5, "rank": "common"}]

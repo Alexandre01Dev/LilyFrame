@@ -110,9 +110,15 @@ pub(crate) struct Sibling {
     pub address: String,
 }
 
-/// How near the view a lazy iframe is loaded: Chromium's distance for a fast connection (1250 CSS pixels, its
-/// LazyFrameLoading threshold for 4G; a local site loads as fast), the C# `LilyIframeLoadings.LazyDistance`.
-pub const LAZY_DISTANCE: f32 = 1250.0;
+/// How near the view a lazy iframe is loaded, on each side: Chromium 152's distance for a fast connection (a local site
+/// loads as fast), in CSS pixels, by its own table (`lazyLoadingFrameMarginPx`: 2500 on 4G, 3500 on 3G, 6000 on 2G, 8000
+/// slower or offline, 4000 on a link it knows nothing of, which is what its headless shell was seen to use).
+pub const LAZY_DISTANCE: f32 = 2500.0;
+/// How near a lazy image's picture is asked for, above and below, the same way (`lazyLoadingImageMarginPx`: 1250 on 4G,
+/// 2500, 6000, 8000, and 3000 where the link is unknown), and half of it beside: seen at 3000 and 1500, and at 1250 and 625
+/// once its setting says so.
+pub const LAZY_PICTURE_DISTANCE: f32 = 1250.0;
+pub const LAZY_PICTURE_BESIDE: f32 = LAZY_PICTURE_DISTANCE / 2.0;
 
 /// Where a page's iframes find their pages: the site's folder and the page's (a srcdoc's addresses start there).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -979,9 +985,22 @@ impl View {
         if !iframe.lazy {
             return false;
         }
-        let (v, margin) = self.top_view.unwrap_or((self.bounds, true));
-        let distance = (v.y - content.bottom()).max(content.y - v.bottom()).max(v.x - content.right()).max(content.x - v.right());
-        !boxed || distance > if margin { LAZY_DISTANCE } else { 0.0 }
+        let v = self.reach(LAZY_DISTANCE, LAZY_DISTANCE);
+        !boxed || v.y > content.bottom() || content.y > v.bottom() || v.x > content.right() || content.x > v.right()
+    }
+
+    /// What counts as near to the window for this page, in the coordinates of `bounds`: what the window shows, grown by a
+    /// distance beside it and one above and below. By none in a page of another origin than the window's (`top_view`): it
+    /// would learn how far it is from what its reader sees.
+    pub(crate) fn reach(&self, beside: f32, above: f32) -> Rect {
+        let v = self.top_view.map_or(self.bounds, |(v, _)| v);
+        let (x, y) = if self.told_of_the_distance() { (beside, above) } else { (0.0, 0.0) };
+        Rect::new(v.x - x, v.y - y, v.w + 2.0 * x, v.h + 2.0 * y)
+    }
+
+    /// Whether this page's lazy images and iframes load at a distance from the window (`reach`).
+    pub(crate) fn told_of_the_distance(&self) -> bool {
+        self.top_view.is_none_or(|(_, told)| told)
     }
 
     /// Where frame `f` is now, for its page's scripts (`place`) and for the lazy iframes in it (`View::top_view`).
@@ -1021,10 +1040,11 @@ impl View {
 
     /// The turn of the iframes of a page drawn in no frame, an iframe's own out of the window or not shown, `content` its
     /// box: a browser loads and runs them all the same (its picture's and theirs were asked for once it was scrolled to,
-    /// or never). The page is laid out for its box first, which they have theirs from; one without iframes is not. Whether
-    /// one of them asks for another turn (`wake_now`): what a view waits for is not read while it is not drawn.
+    /// or never). The page's lazy images near the window are asked for too. The page is laid out for its box first, which
+    /// they have theirs from; one that has none of either is not. Whether one asks for another turn (`wake_now`): what a
+    /// view waits for is not read while it is not drawn.
     fn run_frames_undrawn(&mut self, content: Rect, scale: f32) -> bool {
-        if self.frame_nodes().is_empty() {
+        if self.frame_nodes().is_empty() && self.page.live().is_none_or(|l| l.waiting_images_revision().is_none()) {
             return false;
         }
         self.prepare_viewport(content.w as f64, content.h as f64);
@@ -1035,6 +1055,8 @@ impl View {
         }
         let waited = self.wake.take();
         self.load_undrawn_frames(scale);
+        self.find_near_pictures();
+        self.ask_near_pictures();
         let again = self.wake.is_some();
         self.wake = waited;
         again

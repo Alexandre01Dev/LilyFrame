@@ -433,7 +433,9 @@ let called;
 /** The page's error, and the program's own on its console. */
 function failed(error) {
   console.error(error);
-  return error instanceof Error ? `${error.name}: ${error.message}` : inspect(error);
+  const why = error instanceof Error ? `${error.name}: ${error.message}` : inspect(error);
+  // (The library refuses a longer one than it takes, and the page would know nothing of it.)
+  return terminated(Array.from(why.replaceAll('\0', ' ')).slice(0, 4000).join(''));
 }
 
 /**
@@ -561,9 +563,9 @@ export class Page extends View {
       const value = this.#functions.get(name)(...read(given));
       if (typeof value?.then === 'function') return this.#calledLater(name, value, reply);
       const bytes = encode(write(value) ?? 'null');
-      native.lfe_reply_json(reply, bytes, bytes.length);
+      call('lfe_reply_json', reply, bytes, bytes.length);
     } catch (error) {
-      native.lfe_reply_error(reply, terminated(failed(error).replaceAll('\0', ' ')));
+      native.lfe_reply_error(reply, failed(error));
     }
   }
 
@@ -586,11 +588,13 @@ export class Page extends View {
     try {
       json = write(await promise) ?? 'null';
     } catch (error) {
-      why = terminated(failed(error).replaceAll('\0', ' '));
+      why = failed(error);
     }
-    // (Refused when that page, or the view, is gone: nobody waits for it any more.)
+    if (!ask) return;
     const bytes = encode(json);
-    if (ask) native.lfe_view_answer(this[ID], ask, bytes, bytes.length, why);
+    const status = native.lfe_view_answer(this[ID], ask, bytes, bytes.length, why);
+    // (Refused when it is too long, and when that page, or the view, is gone: then nobody waits for it any more.)
+    if (status !== OK && !why) native.lfe_view_answer(this[ID], ask, bytes, 0, terminated(failure(status).message));
   }
 
   /** Changes a MOSS token ('color.accent') or a CSS custom property ('--accent'); '' gives it back its own value. */

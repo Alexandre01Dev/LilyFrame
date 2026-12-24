@@ -1027,6 +1027,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 Some(grid),
             )?;
         }
+        let rows = self.keep_grid_rows(&frame, content_top, child_count);
         self.end_grid_frame(&frame);
         let record = self.new_box(
             node,
@@ -1050,9 +1051,44 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let last = aligned[2].or(aligned[3]).or(last.map(|(_, baseline)| baseline));
         self.ws.records[record as usize].baseline = first.map_or(f64::NAN, clip);
         self.set_last_baseline(record, last.map(clip))?;
+        if let Some(rows) = rows {
+            self.ws.grid_rows[rows].children = self.ws.records[record as usize].children;
+        }
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
+    }
+
+    /// Keeps the rows of a grid laid out inside columns, its items' areas from its border box's top (`multicol::RowArea`),
+    /// for the columns to break it by them. Where they are kept; none outside columns or when there is no room for them
+    /// (the columns then go by its items alone).
+    fn keep_grid_rows(&mut self, frame: &GridFrame<'s>, content_top: f64, child_count: usize) -> Option<usize> {
+        if self.columns_depth == 0 || child_count == 0 || self.ws.row_areas.try_reserve(child_count).is_err() || self.ws.grid_rows.try_reserve(1).is_err() {
+            return None;
+        }
+        let start = self.ws.row_areas.len();
+        let (Ok(first), Ok(count)) = (u32::try_from(start), u32::try_from(child_count)) else {
+            return None;
+        };
+        self.ws.row_areas.resize(start + child_count, super::multicol::RowArea::NONE);
+        for item in frame.items.0..frame.items.0 + frame.items.1 {
+            let entry = self.ws.grid_items[item];
+            if entry.carried != NONE {
+                continue;
+            }
+            let (top, height) = self.area(frame, entry, 1);
+            let runs = self.runs_of(frame, 1, &entry);
+            // (A subgrid's own rows are its grid's.)
+            let fixed = frame.subgrid[1] == 0 && self.ws.grid_tracks[runs.0..runs.1].iter().all(|track| track.min.fixed() && track.max.fixed());
+            let area = super::multicol::RowArea {
+                top: content_top + top,
+                bottom: content_top + top + height,
+                grows: !fixed && entry.lines[1].1 - entry.lines[1].0 == 1,
+            };
+            self.ws.row_areas[start + entry.index as usize] = area;
+        }
+        self.ws.grid_rows.push(super::multicol::GridRows { children: NONE, start: first, count });
+        Some(self.ws.grid_rows.len() - 1)
     }
 
     /// The content size of a size-contained grid along `axis`: its explicit tracks' and their gaps', as if it held no item

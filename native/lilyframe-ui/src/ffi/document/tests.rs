@@ -3016,6 +3016,50 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
     assert!(columns(0.0, 1 << 10).is_none());
 }
 
+/// `lf_ui_document_sticky_room`: where the flow puts a sticky box, its room and its insets, and each error, which leaves
+/// `out` as it was.
+#[test]
+fn a_sticky_boxs_room_is_read_or_its_error_said() {
+    let mut doc = Doc::new(0);
+    let block = |mut operation: RawOperation| {
+        operation.style.display = DISPLAYS.iter().position(|&entry| entry == (Display::Block, false)).unwrap() as u32;
+        operation
+    };
+    let mut sticky = block(insert_op(inserted_ref(1), 40.0, 20.0, ROW, 4));
+    sticky.style.position = 4;
+    sticky.style.inset.top = RawLength { unit: sticky.style.width.unit, reserved: 0, value: 5.0 };
+    doc.apply_ok(&[
+        block(insert_op(RawNodeRef::default(), 100.0, 300.0, ROW, 1)),
+        block(insert_op(inserted_ref(0), 100.0, 200.0, ROW, 2)),
+        block(insert_op(inserted_ref(1), 100.0, 30.0, ROW, 3)),
+        sticky,
+    ]);
+    let ids = doc.inserted[..4].to_vec();
+    let untouched = [-7.0f64; 10];
+    let read = |doc: &Doc, node: RawNodeId| {
+        let mut out = untouched;
+        // SAFETY: a live document and a writable array apart from it.
+        let status = unsafe { lf_ui_document_sticky_room(doc.handle, node, out.as_mut_ptr()) };
+        (status, out)
+    };
+    // 30 down in a box 100 by 200: 60 to its right and 150 below it.
+    let (status, room) = read(&doc, ids[3]);
+    assert_eq!((status, &room[..6]), (OK, &[0.0, 30.0, 0.0, 30.0, 60.0, 150.0][..]));
+    assert_eq!(room[7], 5.0);
+    assert!([room[6], room[8], room[9]].iter().all(|inset| inset.is_nan()), "{room:?}");
+    let failed = |status: u32| (status, untouched);
+    // SAFETY: null pointers and an overlap are refused before any read or write.
+    unsafe {
+        assert_eq!(lf_ui_document_sticky_room(doc.handle, ids[3], null_mut()), INVALID_ARGUMENT);
+        let mut out = untouched;
+        assert_eq!(lf_ui_document_sticky_room(null_mut(), ids[3], out.as_mut_ptr()), INVALID_ARGUMENT);
+        assert_eq!(out, untouched);
+        assert_eq!(lf_ui_document_sticky_room(doc.handle, ids[3], doc.handle.cast::<f64>()), INVALID_ARGUMENT);
+    }
+    assert_eq!(read(&doc, ids[2]), failed(INVALID_REFERENCE), "not sticky");
+    assert_eq!(read(&Doc::new(0), ids[3]), failed(WRONG_DOCUMENT));
+}
+
 /// `lf_ui_document_inline_containing_block`: the block of an inline box over two lines, and each error, which leaves `out`
 /// as it was.
 #[test]

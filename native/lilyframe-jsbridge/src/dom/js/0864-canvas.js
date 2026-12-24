@@ -489,6 +489,12 @@
     }
     dirtyCanvases.clear();
   };
+  // A canvas put in the page: what it has is given to the host with what the call draws.
+  function canvasPutIn(element) {
+    const record = placeholders.get(element);
+    const ctx = record ? record.context : elementContexts.get(element);
+    if (ctx) changed(ctx);
+  }
   // A frame of an OffscreenCanvas drawn in another realm, for the canvas element of this realm it shows in (`record`,
   // the placeholder's: 0865-workers.js checked its size and pixels): the placeholder's bitmap from now on, which the host
   // is given and toDataURL, toBlob and drawImage read. Tainted once a frame is.

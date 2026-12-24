@@ -4,10 +4,13 @@
   // host's (`__lily_selection` gives it); what a script or an edit selects is sent to the host, which draws it (`dsel`).
 
   // `up`: at the end of its line, not the next's start; `next`: what the next text typed there is to be ({ bold: true, … }).
-  const picked = { range: null, direction: 'none', goal: null, up: false, next: null };
+  // `loose`: by the pointer on macOS, where it has no direction: what extends it moves the end on its side.
+  const picked = { range: null, direction: 'none', goal: null, up: false, next: null, loose: false };
   const NOTHING = '';
   // As the page was last told of it (selectionchange), and the host.
   const pickedTold = { snapshot: NOTHING, queued: false, sent: '{"o":"dsel"}', host: false };
+  // (While it goes into a text control: the control tells it, not the document.)
+  let pickedInto = false;
   // The selection's boundary points; null when it is empty (its range out of the document too).
   function pickedState() {
     if (!picked.range) return null;
@@ -24,7 +27,7 @@
     if (now === pickedTold.snapshot) return;
     pickedTold.snapshot = now;
     picked.next = null;
-    if (pickedTold.queued) return;
+    if (pickedTold.queued || pickedInto) return;
     pickedTold.queued = true;
     queueTask(() => {
       pickedTold.queued = false;
@@ -36,6 +39,7 @@
     picked.direction = range ? direction : 'none';
     picked.goal = null;
     picked.up = false;
+    picked.loose = false;
     undoing.typing = false;
     selectionSteps();
   }
@@ -163,8 +167,8 @@
     toString() {
       // (Blink's is the text shown: a field's selected text while it has the focus.)
       if (focused && isEdited(focused) && !isHtml(focused, 'select')) {
-        const el = wrap(focused), type = localNameOf(focused) === 'input' ? inputType(focused) : '';
-        if (type !== 'password' && typeof el.selectionStart === 'number') return el.value.slice(el.selectionStart, el.selectionEnd);
+        const type = localNameOf(focused) === 'input' ? inputType(focused) : '';
+        if (type !== 'password' && isTextField(focused)) return fieldText(focused).slice(...selectionOf(focused));
       }
       return selectedText();
     }
@@ -529,7 +533,7 @@
   function moveSelection(extend, step, unit) {
     const s = pickedState();
     if (!s) return false;
-    const [an, ao, fn, fo] = pickedEnds(s);
+    const [an, ao, fn, fo] = extend && picked.loose ? (step > 0 ? [s.sn, s.so, s.en, s.eo] : [s.en, s.eo, s.sn, s.so]) : pickedEnds(s);
     // (Outside an editing host, in the page's text: as if the body were one.)
     const host = editingHost(s.sn) || bodyOf(N.main());
     if (!host || !N.contains(host, fn) && host !== fn) return false;
@@ -1312,7 +1316,8 @@
   }
 
   // A press in an editing host: the caret at the nearest place, a word, a paragraph, then what the drag extends.
-  let pressing = null; // { host, unit, from, to }
+  // On what is selected, it moves nothing until the button is let go there: the caret then (`inside`).
+  let pressing = null; // { host, unit, from, to, inside }
   function unitAround(host, at, unit) {
     if (unit === 'character') return [at, at];
     if (unit === 'paragraph') return selectParagraph(host, ...at);
@@ -1331,19 +1336,41 @@
     const unit = clicks % 3 === 1 ? 'character' : clicks % 3 === 2 ? 'word' : 'paragraph';
     const s = pickedState();
     if (extend && s && editingHost(s.sn) === host) {
-      const [an, ao] = pickedEnds(s);
+      const [an, ao] = picked.loose && !startMoves(at, s) ? [s.sn, s.so] : picked.loose ? [s.en, s.eo] : pickedEnds(s);
       pick(an, ao, ...at);
+      picked.loose = lilyMacintosh;
       pressing = { host, unit: 'character', from: [an, ao], to: [an, ao] };
+      return true;
+    }
+    if (unit === 'character' && s && !collapsedState(s) && comparePoints(...at, s.sn, s.so) >= 0 && comparePoints(...at, s.en, s.eo) <= 0) {
+      pressing = { host, unit, from: at, to: at, inside: true };
       return true;
     }
     const [from, to] = unitAround(host, at, unit);
     pick(...from, ...to);
     if (unit === 'character' && place) picked.up = place.up;
+    picked.loose = lilyMacintosh;
     pressing = { host, unit, from, to };
     return true;
   }
+  // Whether what extends a selection without a direction to a place moves its start: before it, or nearer to it.
+  function startMoves(at, s) {
+    if (comparePoints(...at, s.sn, s.so) <= 0) return true;
+    if (comparePoints(...at, s.en, s.eo) >= 0) return false;
+    const letters = (an, ao, fn, fo) => {
+      const r = new Range();
+      Object.assign(rangeState.get(r), { sn: an, so: ao, en: fn, eo: fo });
+      return String(r).length;
+    };
+    return letters(s.sn, s.so, ...at) <= letters(...at, s.en, s.eo);
+  }
+  const dragged = () => Math.abs(input.x - input.downX) > 3 || Math.abs(input.y - input.downY) > 3;
+  function releaseEditing({ host, from, inside }) {
+    if (inside && isConnected(host) && isConnected(from[0])) pick(...from);
+  }
   function dragEditing() {
-    if (!pressing) return;
+    if (!pressing || (pressing.inside && !dragged())) return;
+    pressing.inside = false;
     const { host, unit, from, to } = pressing;
     if (!isConnected(host) || !isConnected(from[0]) || !isConnected(to[0])) { pressing = null; return; }
     const place = placeAtPoint(input.x, input.y, host);
@@ -1351,7 +1378,81 @@
     const [a, b] = unitAround(host, [place.node, place.offset], unit);
     if (comparePoints(...a, ...from) < 0) pick(...to, ...a);
     else pick(...from, ...(comparePoints(...b, ...to) > 0 ? b : to));
+    picked.loose = lilyMacintosh;
     showCaret();
+  }
+
+  // A press in a text control does the same with its value (its own selection, not the page's): { id, unit, from, to,
+  // inside } until the button is let go. The host says only which character is under the pointer, by its rank: it draws
+  // the text, and a password's stays here.
+  let fieldPress = null;
+  function fieldPlace(id) {
+    forceLayout();
+    const h = N.hostId(id);
+    let rank = numberIsNaN(h) ? null : hostJson('edit.field', JSON.stringify([input.x, input.y, h]));
+    if (typeof rank !== 'number') return -1;
+    const v = fieldText(id);
+    let at = 0;
+    for (; rank > 0 && at < v.length; rank--) at += charAfter(v, at);
+    return at;
+  }
+  function fieldUnit(id, at, unit) {
+    if (unit === 'character') return [at, at];
+    const v = fieldText(id);
+    // (A password's words are not shown; what is on one line is taken whole.)
+    if (isHtml(id, 'input') && (unit === 'paragraph' || inputType(id) === 'password')) return [0, v.length];
+    const start = lineStart(v, at), end = lineEnd(v, at);
+    if (unit === 'paragraph') return [start, Math.min(end + 1, v.length)];
+    return wordAround(v.slice(start, end), at - start).map((i) => start + i);
+  }
+  function selectPressed(id, start, end, back) {
+    selectInField(id, start, end, lilyMacintosh || start === end ? 'none' : back ? 'backward' : 'forward', 0, back);
+  }
+  // (`before`: its selection before the press gave it the focus. True when the press was the control's.)
+  function pressField(id, clicks, extend, before, had) {
+    fieldPress = null;
+    if (focused !== id && !isDisabledControl(id)) return false;
+    const [s, e, direction] = selectionOf(id);
+    // What a script selected as the focus came stays (the address a field selects when it is pressed), in Blink too.
+    if (s !== e && (s !== before[0] || e !== before[1])) return true;
+    const at = fieldPlace(id);
+    if (at < 0) return false;
+    // (No `selectstart`: Blink fires it on the control's own text, which no listener of the page hears.)
+    if (composition && composition.id === id) settleComposition();
+    // (What is typed after it is undone on its own.)
+    const edits = fieldEdits.get(wrap(id));
+    if (edits) edits.open = false;
+    if (extend) {
+      const startMoves = direction === 'backward' || (direction === 'none' && s !== e && (at <= s || (at < e && at - s <= e - at)));
+      const from = startMoves ? e : s;
+      fieldPress = { id, unit: 'character', from, to: from, inside: false };
+      selectPressed(id, Math.min(from, at), Math.max(from, at), at < from);
+      return true;
+    }
+    const unit = clicks % 3 === 1 ? 'character' : clicks % 3 === 2 ? 'word' : 'paragraph';
+    const [from, to] = fieldUnit(id, at, unit);
+    // (In what is selected, it may be dragged: the caret comes at the release; not in a control the press focused.)
+    fieldPress = { id, unit, from, to, inside: had && unit === 'character' && s !== e && at >= s && at <= e };
+    if (!fieldPress.inside) selectPressed(id, from, to);
+    return true;
+  }
+  function dragField() {
+    if (!fieldPress || (fieldPress.inside && !dragged())) return;
+    const { id, unit, from, to } = fieldPress;
+    const at = isConnected(id) ? fieldPlace(id) : -1;
+    if (at < 0) { fieldPress = null; return; }
+    fieldPress.inside = false;
+    const [a, b] = fieldUnit(id, at, unit), back = a < from;
+    selectPressed(id, back ? a : from, back ? to : Math.max(b, to), back);
+  }
+  function releaseField() {
+    if (!fieldPress) return;
+    const { id, from, inside } = fieldPress;
+    fieldPress = null;
+    if (!isConnected(id)) return;
+    if (inside) selectPressed(id, from, from);
+    const [s, e] = selectionOf(id);
+    if (s !== e) tellSelection(id, SELECT);
   }
 
   // An element took the focus: an editing host has the caret, at its start when the selection is elsewhere; what is typed
@@ -1360,7 +1461,9 @@
     if (focused !== id) return;
     if (isEdited(id)) {
       const p = N.parent(id);
-      if (p && picked.range && inPage(id)) pick(p, indexOf(id));
+      if (!p || !picked.range || !inPage(id)) return;
+      pickedInto = true;
+      try { pick(p, indexOf(id)); } finally { pickedInto = false; }
       return;
     }
     if (by === 'press') return;

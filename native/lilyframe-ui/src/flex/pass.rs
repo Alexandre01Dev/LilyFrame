@@ -122,7 +122,7 @@ pub(crate) trait LayoutSource {
         None
     }
     /// Whether a box paints something the columns would have to paint in each of its fragments, which the display
-    /// list cannot yet (an outline, a transformation other than a translation): they keep it whole (document ABI 44, steps 2a and 2c;
+    /// list cannot yet (a transformation other than a translation): they keep it whole (document ABI 44, steps 2a and 2c;
     /// `FlexTree::set_unbreakable`). A background and a border are drawn in each fragment (`Workspace::box_fragments`).
     fn unbreakable(&self, _node: u32) -> bool {
         false
@@ -951,6 +951,13 @@ pub(crate) struct Workspace {
     /// Blink, as tall as its lines (`pending_runs`: those of the blocks being laid out, which their records complete).
     run_extents: Vec<multicol::RunExtent>,
     pending_runs: Vec<multicol::RunExtent>,
+    /// The rows of the grids laid out inside columns (`multicol::GridRows`, era-scoped, by the grid's record's children, in
+    /// their order), and where those of each of their items start and end.
+    grid_rows: Vec<multicol::GridRows>,
+    row_areas: Vec<multicol::RowArea>,
+    /// The placed cells inside columns whose content is lower than their top for their alignment, in order, each with its
+    /// record with that content at its top (`Pass::at_top`).
+    top_cells: Vec<(u32, u32)>,
     /// The blocks the columns broke between lines (`multicol::ColumnLines`, era-scoped, by their placed record's
     /// children, in their order) and where each line went: what the painter moves their lines with.
     column_lines: Vec<multicol::ColumnLines>,
@@ -1071,6 +1078,9 @@ impl Workspace {
         self.line_boxes.clear();
         self.run_extents.clear();
         self.pending_runs.clear();
+        self.grid_rows.clear();
+        self.row_areas.clear();
+        self.top_cells.clear();
         self.column_lines.clear();
         self.column_shifts.clear();
         self.column_runs.clear();
@@ -1284,6 +1294,9 @@ impl Workspace {
         fit(&mut self.line_sets);
         fit(&mut self.line_boxes);
         fit(&mut self.run_extents);
+        fit(&mut self.grid_rows);
+        fit(&mut self.row_areas);
+        fit(&mut self.top_cells);
         fit(&mut self.column_lines);
         fit(&mut self.column_shifts);
         fit(&mut self.column_runs);

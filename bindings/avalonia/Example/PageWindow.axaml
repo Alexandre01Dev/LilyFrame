@@ -1,0 +1,17 @@
+<!-- A page that is only shown, used and heard (../../page): messages in JSON, and no binding. -->
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:lf="using:LilyFrame.Embed"
+        x:Class="Example.PageWindow"
+        Title="{Binding #Site.Title}" Width="760" Height="440">
+  <Grid ColumnDefinitions="240,*">
+    <StackPanel Margin="24" Spacing="12">
+      <TextBlock Text="Avalonia's own controls" FontWeight="SemiBold" />
+      <TextBlock Name="Said" Text="The page has said nothing yet." TextWrapping="Wrap" />
+      <Button Name="Ten" Content="Ten more" Click="OnTen" />
+      <TextBox Name="Notes" Watermark="A field of Avalonia's" />
+    </StackPanel>
+    <lf:LilyFrameView Name="Site" Grid.Column="1" Source="page" Watch="True" Ready="OnReady"
+                      MessageReceived="OnMessage" OpenRequested="OnOpen" />
+  </Grid>
+</Window>

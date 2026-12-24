@@ -7913,3 +7913,39 @@ fn safe_keeps_an_absolute_box_in_a_block_in_its_containing_block() {
         assert_eq!(place(Justify::Center, Align::Center, true, nested, (20.0, 10.0)), (30.0, 5.0), "{nested}");
     }
 }
+
+/// What a level of nested blocks takes of the stack: `Pass::block` and what it is called through hold their frames at every
+/// one, and the deepest page (`MAX_FLEX_DEPTH`) is to fit in the 4 MiB the host's tests of deep pages give a Windows debug
+/// build (`structure.rs`), whose overflow ends the program without a word. 21,592 bytes of `block` alone ended them
+/// (2026-12-24). An optimised build takes far less.
+#[test]
+fn a_level_of_blocks_takes_little_of_the_stack() {
+    /// The lowest address a leaf was measured at.
+    struct Lowest(usize);
+    impl ContentMeasurer for Lowest {
+        fn measure(&mut self, _: NodeId, _: MeasureRequest) -> Size {
+            let here = 0u8;
+            self.0 = self.0.min(std::hint::black_box(&raw const here) as usize);
+            Size { width: 10.0, height: 10.0 }
+        }
+    }
+    let lowest = |levels: usize| {
+        let block = Style { display: Display::Block, position: Position::Static, ..Style::default() };
+        let mut tree = FlexTree::new(Style { width: p(100.0), ..block });
+        let mut parent = NodeId::ROOT;
+        for _ in 0..levels {
+            parent = tree.add(parent, block).unwrap();
+        }
+        tree.add_measured(parent, block).unwrap();
+        let mut measurer = Lowest(usize::MAX);
+        compute_layout(&tree, Constraints::default(), Some(&mut measurer)).unwrap();
+        measurer.0
+    };
+    let level = std::thread::Builder::new().stack_size(32 << 20).spawn(move || (lowest(20) - lowest(100)) / 80).unwrap().join().unwrap();
+    println!("a level of blocks takes {level} bytes of the stack");
+    if cfg!(all(windows, debug_assertions)) {
+        let most = 30_000;
+        let frames = "Pass::compute, compute_core, lay_out_box and block";
+        assert!(level <= most, "a level of blocks takes {level} bytes of the stack, more than {most}: the frames of {frames} are to be made smaller");
+    }
+}

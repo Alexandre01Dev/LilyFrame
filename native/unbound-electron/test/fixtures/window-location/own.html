@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>own</title>
+<script>
+  const told = [];
+  for (const e of ['DOMContentLoaded', 'load']) addEventListener(e, () => told.push(e));
+  window.location = decodeURIComponent(location.search.slice(1));
+  told.push('the rest, ' + document.readyState);
+</script>
+<p id="after"></p>
+<script>told.push('the next script' + (document.getElementById('after') ? '' : ' without its text'));</script>

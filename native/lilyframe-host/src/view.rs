@@ -21,8 +21,12 @@ use crate::selection::{SelectionStyle, TextSelection};
 
 #[path = "view_painted.rs"]
 mod painted;
+#[path = "view_lazy.rs"]
+mod lazy;
 #[path = "view_pictures.rs"]
 mod pictures;
+#[path = "view_ahead.rs"]
+mod ahead;
 #[path = "view_dormant.rs"]
 mod dormant;
 pub(crate) use dormant::enabled as dormant_enabled;
@@ -183,6 +187,11 @@ pub trait Host: Textures {
     /// (`Images::size_in`); None for one with both: its natural size (`image_size`).
     fn image_size_in(&self, _address: &str, _width: f32, _height: f32) -> Option<(f32, f32)> {
         None
+    }
+    /// The pictures asked for until it is said to be over are not seen yet, but about to be (`view_ahead.rs`): made ready
+    /// in the room and the time the others leave. False: this host makes none ready, and is asked for none.
+    fn pictures_ahead(&mut self, _on: bool) -> bool {
+        false
     }
     /// Whether an image's raster is being made (a large gradient on a worker): drawn once made.
     fn image_pending(&self, _key: &str) -> bool {
@@ -668,10 +677,20 @@ pub struct View {
     /// The answers for pictures (`electron::pictures_come`) when they were last looked at, and when the next that come
     /// may be brought in (`bring_in_pictures`).
     pictures_seen: u64,
+    /// The lazy images that wait to be near the window (`view_lazy.rs`).
+    pub(crate) lazy: lazy::LazyPictures,
     /// Audios and videos of the web pressed to play (`play_wanted`), and whether one asked for is still to come.
     pub(crate) media_wanted: std::collections::HashSet<String>,
     media_coming: bool,
     pictures_next: std::time::Instant,
+    /// Not before then for one near the window (`pictures_due`); when the part this frame lays out began to be brought in.
+    pictures_soon: std::time::Instant,
+    pictures_brought: Option<std::time::Instant>,
+    /// The answers that had come when the pictures were last looked at for one near the window, whether there was one, and
+    /// not again before then.
+    pictures_looked: std::cell::Cell<(u64, bool, std::time::Instant)>,
+    /// The pictures the page's scroll is about to bring in.
+    ahead: ahead::Ahead,
     /// Since when the first of the page's late fonts to have come waits for the others (`brings_fonts`), and whether the
     /// texts whose font is late are seen without it.
     fonts_since: Option<std::time::Instant>,
@@ -733,6 +752,9 @@ pub struct View {
     /// The window of a site shown as an installed app (`open_app`): its display mode, and with a Window Controls
     /// Overlay the buttons drawn over the page and the title bar regions the host gives the window.
     pub app_window: Option<crate::app_window::AppWindow>,
+    /// Its host opens another page of its site in its place when its scripts ask (`Scripts::take_navigation`): said before
+    /// its scripts start. Else that is the host's to decide, later: the page goes on being read meanwhile.
+    pub opens_pages: bool,
     /// The main document's title as its scripts say it (the JS bridge's `title`), for the window's title.
     pub document_title: Option<String>,
     /// The main document's icons as its scripts say them (the JS bridge's `icons`): a JSON array of addresses.
@@ -1248,7 +1270,7 @@ impl View {
         #[rustfmt::skip]
         let View {
             // Who the page is, and what it may: its origin, who it asks as, its sandbox, what the user granted it, the caps it shares.
-            origin, asker, sandboxed, froglet_worlds, math_budget, math_budget_key, media_wanted,
+            origin, asker, sandboxed, opens_pages, froglet_worlds, math_budget, math_budget_key, media_wanted,
             // Its place among the pages around it and its iframes, what each is told of the others, their messages.
             parent_origin, ancestors, referrer, frame_withheld, frame_place, top_view, siblings, outer, far, frame_list,
             frame_serials, frames_ahead, frame_posts, frame_messages, frame_site, worlds, nested, retired_frames,
@@ -1256,13 +1278,13 @@ impl View {
             bounds, screen, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
             // Its clock, and what goes on on its elements' new nodes.
             frames, motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
-            mut canvases, mut media, videos, retired_videos, page_serial,
+            mut canvases, mut media, videos, retired_videos, page_serial, lazy,
             // Its nodes, for what `adopt` matches.
             page: mut replaced,
             // Made anew (`View::new`): what is laid out and drawn of the page, and what the user was in the middle of.
             inspect_id: _, doc: _, options: _, fields: _, motion: _, bar: _, hbar: _, drag_start_x: _, drag_start_scroll_x: _,
             arrow_pressed_x: _, arrow_repeated_x: _, selection: _, glyph_buf: _, quad_buf: _, canvas_at: _, dormant_key: _,
-            dormant_scrolls: _, pictures_seen: _, media_coming: _, pictures_next: _, fonts_since: _, late_texts_shown: _,
+            dormant_scrolls: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
             pending_element_places: _, content_height: _, content_width: _, content_start: _, axis_lock: _, fixed: _, clipped: _,
             outlined: _, hovered: _, pressed: _, dom_release: _, clicks: _, states_active: _, states_hover: _, states_key: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
@@ -1286,7 +1308,7 @@ impl View {
             text_corrected: _, shown_rasters: _, twin_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _,
         } = old;
-        (self.origin, self.asker, self.sandboxed) = (origin, asker, sandboxed);
+        (self.origin, self.asker, self.sandboxed, self.opens_pages) = (origin, asker, sandboxed, opens_pages);
         self.froglet_worlds = froglet_worlds;
         (self.math_budget, self.math_budget_key) = (math_budget, math_budget_key);
         self.media_wanted = media_wanted;
@@ -1307,6 +1329,9 @@ impl View {
         std::mem::swap(&mut self.media, &mut media);
         self.media.at.clear();
         self.retired_videos.extend(videos.into_values().chain(retired_videos));
+        // (Its lazy images are looked for anew: they were placed by the old page's nodes. Those asked for that its scripts
+        // have not been told of are the same elements.)
+        self.lazy = lazy.of_the_page_again();
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch) = (frames, motion_epoch);
         (self.motion_virtual_clock, self.motion_clock) = (motion_virtual_clock, motion_clock);
@@ -1581,9 +1606,14 @@ impl View {
             dormant_key: None,
             dormant_scrolls: Vec::new(),
             pictures_seen: 0,
+            lazy: Default::default(),
             media_wanted: Default::default(),
             media_coming: false,
             pictures_next: std::time::Instant::now(),
+            pictures_soon: std::time::Instant::now(),
+            pictures_brought: None,
+            pictures_looked: std::cell::Cell::new((0, false, std::time::Instant::now())),
+            ahead: ahead::Ahead::new(),
             fonts_since: None,
             late_texts_shown: false,
             pending_element_places: None,
@@ -1619,6 +1649,7 @@ impl View {
             restyled_at_rest: false,
             refusal_said: false,
             app_window: None,
+            opens_pages: false,
             document_title: None,
             document_icons: None,
             screen: None,
@@ -1860,6 +1891,7 @@ impl View {
         if self.advance_motion() {
             self.lay_out_as_shown(viewport_w, viewport_h)?;
         }
+        self.lay_out_near_pictures(viewport_w, viewport_h)?;
         // Its scroll containers where they rest (`snap`), the window's too.
         if self.snaps() {
             self.bounds = Rect::new(0.0, 0.0, viewport_w as f32, viewport_h as f32);
@@ -2671,71 +2703,61 @@ impl View {
 
     /// position: sticky against the window's scroll (the core places sticky boxes as at a scroll of 0, document ABI 30):
     /// each sticky box not inside another scroll container, with what is under it, kept inside the window by its top or
-    /// bottom inset without leaving its containing block (`sticky_block`'s content box). The C# host's PlaceSticky.
+    /// bottom inset without leaving its containing block (the core says how far it may go: `read_sticky_room`). The C#
+    /// host's PlaceSticky.
     fn place_sticky(&mut self) {
-        use crate::style::{DISPLAY_TABLE_CELL, Length, POSITION_STICKY};
-        let points = |l: Length| if let Length::Points(v) = l { Some(v as f32) } else { None };
+        use crate::style::POSITION_STICKY;
         // Which boxes are sticky and where they are: found again when boxes may have moved or what clips changed.
         let key = (self.doc.geometry_revision(), self.subtrees_version);
         if key != self.sticky_for {
             self.sticky_for = key;
             self.sticky_boxes.clear();
+            self.sticky_of.clear();
             // (`overflow: clip` around it holds nothing: gitlab.com's header, in a column cut across, went with the page.)
             let sticks = (0..self.page.nodes.len()).any(|n| self.page.nodes[n].style.position() == POSITION_STICKY);
             let scrolled = if sticks { self.nodes_in(|node| node.style.scroll_container() || node.field.is_some()) } else { NodeSet::default() };
-            let fixed = self.fixed.as_ref();
+            // (The nodes are in the page's order: a sticky box's outer ones come before it.)
+            let mut places: HashMap<usize, usize> = HashMap::new();
             for n in 0..self.page.nodes.len() {
                 let node = &self.page.nodes[n];
                 if node.style.position() != POSITION_STICKY
                     || scrolled.contains(&n)
-                    || fixed.is_some_and(|f| f.contains(&n))
+                    || self.fixed.as_ref().is_some_and(|f| f.contains(&n))
                 {
                     continue;
                 }
                 let (Some(b), Some(parent)) = (self.doc.box_of(n), node.parent) else { continue };
-                let block = self.sticky_block(parent);
-                let (Some(around), Some(within)) = (self.doc.box_of(parent), self.doc.box_of(block)) else { continue };
-                let inset = node.style.inset();
-                let (top, bottom) = (points(inset[1]), points(inset[3]));
+                let Some((y, [before, after], [top, bottom])) = self.doc.read_sticky_room(n) else { continue };
                 if top.is_none() && bottom.is_none() {
                     continue;
                 }
-                let pad = |l: Length| points(l).unwrap_or(0.0) as f64;
-                let content = |n: usize, b: core::SceneItem| {
-                    let style = &self.page.nodes[n].style;
-                    let (border, padding) = (style.border(), style.padding());
-                    ((b.y + border[1] + pad(padding[1])) as f32, (b.y + b.height - border[3] - pad(padding[3])) as f32)
+                let outer_of = |node: usize| self.sticky_of.get(&node).and_then(|of| places.get(of)).copied();
+                let (outer, block_outer) = (outer_of(parent), outer_of(self.sticky_block(parent)));
+                // What the core moved those by at a scroll of 0 is in where it says the box is.
+                let core_moved = |outer: Option<usize>| outer.map_or(0.0, |at| self.sticky_boxes[at].scene_y - self.sticky_boxes[at].y);
+                let (with, block) = (core_moved(outer), core_moved(block_outer));
+                let sticky = crate::held::StickyBox {
+                    node: n,
+                    y: y as f32 - with,
+                    scene_y: b.y as f32,
+                    height: b.height as f32,
+                    top: top.map(|top| top as f32),
+                    bottom: bottom.map(|bottom| bottom as f32),
+                    before: before as f32 - with + block,
+                    after: after as f32 + with - block,
+                    outer,
+                    block_outer,
                 };
-                let parent_top = content(parent, around).0;
-                let (container_top, container_bottom) = content(block, within);
-                // The core placed it as at a scroll of 0: one it pinned to the window's edge there (a footer with bottom: 0
-                // below the first screen) is not at its own place; that is found from the box before it, as the flow puts it.
-                let (scene_y, height) = (b.y as f32, b.height as f32);
-                let pinned_bottom = bottom.is_some_and(|b0| (scene_y + height - (self.bounds.h - b0)).abs() < 0.5);
-                let pinned_top = top.is_some_and(|t0| t0 > 0.0 && (scene_y - t0).abs() < 0.5);
-                let y = if block != parent && node.style.display() == DISPLAY_TABLE_CELL {
-                    // Its row's top, wherever the core held it.
-                    parent_top
-                } else if pinned_bottom || pinned_top || (block != parent && (scene_y - container_top).abs() < 0.5) {
-                    self.flow_top(n, parent_top).unwrap_or(scene_y)
-                } else {
-                    scene_y
-                };
-                self.sticky_boxes.push(crate::held::StickyBox { node: n, y, scene_y, height, top, bottom, container_top, container_bottom });
-            }
-            self.sticky_of.clear();
-            for b in &self.sticky_boxes {
-                let mut stack = vec![b.node];
-                while let Some(n) = stack.pop() {
-                    self.sticky_of.insert(n, b.node);
-                    stack.extend(self.page.nodes[n].children.iter().copied());
-                }
+                places.insert(n, self.sticky_boxes.len());
+                self.sticky_boxes.push(sticky);
+                (n..=self.page.subtree_end(n)).for_each(|under| {
+                    self.sticky_of.insert(under, n);
+                });
             }
         }
         self.sticky_offsets.clear();
-        for b in &self.sticky_boxes {
-            self.sticky_offsets.insert(b.node, b.offset(self.scroll_y, self.bounds.h));
-        }
+        let offsets = crate::held::StickyBox::offsets(&self.sticky_boxes, self.scroll_y, self.bounds.h);
+        self.sticky_offsets.extend(self.sticky_boxes.iter().map(|b| b.node).zip(offsets));
     }
 
     /// The containing block of a sticky box in `parent`: the table of a row or a row group, which are not one (the core's
@@ -2755,27 +2777,6 @@ impl View {
             }
         }
         parent
-    }
-
-    /// Where a block's border box starts in the flow: below the box before it among its parent's (their margins
-    /// collapsed, both positive), or at its parent's content top for the first.
-    fn flow_top(&self, n: usize, container_top: f32) -> Option<f32> {
-        use crate::style::{Length, FLOAT_NONE, POSITION_ABSOLUTE, POSITION_FIXED};
-        let points = |l: Length| if let Length::Points(v) = l { v as f32 } else { 0.0 };
-        let parent = self.page.nodes[n].parent?;
-        let own = points(self.page.nodes[n].style.margin()[1]);
-        let children = &self.page.nodes[parent].children;
-        let index = children.iter().position(|&c| c == n).unwrap_or(0);
-        for &before in children[..index].iter().rev() {
-            let style = &self.page.nodes[before].style;
-            if matches!(style.position(), POSITION_ABSOLUTE | POSITION_FIXED) || style.float() != FLOAT_NONE {
-                continue;
-            }
-            let Some(b) = self.doc.box_of(before) else { continue };
-            let before_margin = points(style.margin()[3]);
-            return Some((b.y + b.height) as f32 + before_margin.max(own).max(0.0));
-        }
-        Some(container_top + own.max(0.0))
     }
 
     /// The deepest node of a sticky box held away from its place, where it is drawn (None if none is there); with
@@ -3921,6 +3922,7 @@ impl View {
                     || self.scroll_room_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
             || self.rasters_pending
+            || self.lazy.unsettled()
             || self.videos.values().any(crate::video::Video::loading)
             || self.date_picker_settling()
     }
@@ -4622,8 +4624,10 @@ impl View {
         let now = self.motion_now();
         let epoch = *self.svg_motion_epoch.get_or_insert(now);
         host.svg_motion_time(now - epoch);
+        self.look_ahead(std::time::Instant::now());
         self.update_videos(host);
         self.fit_screen();
+        self.ask_near_pictures();
         self.bring_in_pictures();
         let mark = if self.frames == 0 { crate::trace::mark } else { |_: &str| {} };
         mark("page's styles fitted to its window");
@@ -4633,6 +4637,7 @@ impl View {
             self.recompile_wanted |= owed;
             return Err(e);
         }
+        self.pictures_laid_out();
         if let Some((n, visible)) = self.refocus.take() {
             self.doc.focus(&self.page, Some(n), visible);
         }
@@ -4740,6 +4745,7 @@ impl View {
         if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
             self.load_undrawn_frames(pixel_scale * self.pinch.raster_scale());
         }
+        self.find_near_pictures();
         if !self.nested && self.take_frame_fonts_changed() {
             host.fonts_in_use(&self.all_fonts());
         }
@@ -5083,7 +5089,12 @@ impl View {
                 if !step.clip && let Some(n) = owner.filter(|&n| self.user_scrolls(n)) {
                     self.scrollports.insert(n, (rect, rect));
                 }
-                next = clip_ends[k].closed_at as usize + 1;
+                let closed = clip_ends[k].closed_at as usize;
+                if self.ahead.looks() {
+                    let walk = ahead::Walk { steps: drawn_steps, ends: clip_ends, commands: &commands, owners: &owners };
+                    self.note_clip_ahead(&walk, &clip_commands, scale, k, closed);
+                }
+                next = closed + 1;
                 continue;
             }
             if step.clip {
@@ -5110,7 +5121,12 @@ impl View {
             }
             match c.kind {
                 // Inside a transformation the rectangles are not where they are drawn: all of them are drawn.
-                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
+                core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {
+                    if c.kind == core::PAINT_FILL && self.ahead.looks() && sideways == 0.0 {
+                        let walk = ahead::Walk { steps: drawn_steps, ends: clip_ends, commands: &commands, owners: &owners };
+                        self.note_ahead(step.command, owner, rect, |view| view.clip_of(&walk, &clip_commands));
+                    }
+                }
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
                 // A border-shape's border: the shape's stroke instead of the box's sides (CSS Borders 4 §7.2).
                 core::PAINT_BORDER if owner.is_some_and(|n| self.page.nodes[n].border_shape.is_some()) => {
@@ -5194,6 +5210,7 @@ impl View {
             list.pop_layer();
         }
         list.close_masks();
+        self.ready_ahead(host, list, &owners, &commands, scale);
         self.doc.paint = commands;
         self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps, clip_steps });
         list.mark_owner(None);
@@ -6314,6 +6331,13 @@ impl View {
             self.canvas_at.insert(n, id);
         }
         self.wake = Some(Instant::now());
+    }
+
+    /// The canvas element `id` left the page: its pixels go, and its texture at the next frame.
+    pub fn forget_canvas(&mut self, id: i32) {
+        if self.canvases.remove(&id).is_some() {
+            self.canvas_at.retain(|_, &mut existing| existing != id);
+        }
     }
 
     /// Marks wheel/trackpad scroll activity handled by the page's scripts so `:hover` waits for scrolling to settle
@@ -8267,13 +8291,24 @@ impl View {
         }
         let (content, padding) = (self.field_inner(n, true)?, self.field_inner(n, false)?);
         let clip = Rect::new(content.x, padding.y, content.w, padding.h);
-        // Where the run is drawn against where the leaf was laid out: none, and the clip stays where it is.
+        // Where the run is drawn against where the leaf was laid out, its line's place in it by its alignment left out: none,
+        // and the clip stays where it is.
         let Some(laid) = self.settled_box(leaf) else { return Some(clip) };
-        let (dx, dy) = (run.rect.x - laid.x as f32, run.rect.y - laid.y as f32);
-        if dx.abs() <= 0.5 && dy.abs() <= 0.5 {
+        let of = &self.page.nodes[leaf];
+        let along = match of.style.text_align() {
+            lilyframe_compiler::ui::UiTextAlign::Center => 0.5,
+            lilyframe_compiler::ui::UiTextAlign::End => 1.0,
+            _ => 0.0,
+        };
+        // (A page scaled draws its text at another size, and the field with it.)
+        let size = of.text_style.font_size as f32;
+        let scale = if size > 0.0 && (run.font_size - size).abs() > 0.01 { run.font_size / size } else { 1.0 };
+        let (x, y) = (run.rect.x - along * (laid.width as f32 * scale - run.rect.width).max(0.0), run.rect.y);
+        let (from_x, from_y) = (clip.x - laid.x as f32, clip.y - laid.y as f32);
+        if scale == 1.0 && (x + from_x - clip.x).abs() <= 0.5 && (y + from_y - clip.y).abs() <= 0.5 {
             return Some(clip);
         }
-        Some(Rect::new(clip.x + dx, clip.y + dy, clip.w, clip.h))
+        Some(Rect::new(x + from_x * scale, y + from_y * scale, clip.w * scale, clip.h * scale))
     }
 
     pub(crate) fn field_offset_y(&self, leaf: Option<usize>) -> f32 {
@@ -8320,7 +8355,16 @@ impl View {
         if lines.is_empty() {
             let b = self.settled_box(leaf)?;
             let top = self.bounds.y + b.y as f32 + self.shift(Some(leaf)) + self.field_offset_y(Some(leaf));
-            return Some((self.bounds.x + b.x as f32, top, top + b.height as f32));
+            // (Where its first letter comes: the leaf of a field aligned elsewhere is as wide as the field.)
+            let (align, rtl) = (self.page.nodes[leaf].style.text_align(), self.page.nodes[n].style.text_direction_rtl());
+            let along = match align {
+                lilyframe_compiler::ui::UiTextAlign::Center => b.width / 2.0,
+                lilyframe_compiler::ui::UiTextAlign::End => b.width - 1.0,
+                // (Right to left at its line's start, the leaf has no width: at the right edge.)
+                _ if rtl && b.width == 0.0 => -1.0,
+                _ => 0.0,
+            };
+            return Some((self.bounds.x + (b.x + along) as f32, top, top + b.height as f32));
         }
         let caret = if field.shows_placeholder() { 0 } else { field.caret };
         let line = lines
@@ -8329,8 +8373,16 @@ impl View {
             .or_else(|| lines.iter().rev().find(|l| caret >= l.start))
             .unwrap_or(&lines[0]);
         let i = caret.saturating_sub(line.start).min(line.starts.len());
-        let x =
-            (if i < line.starts.len() { line.starts[i] } else { line.end }) - self.field_scroll.get(&n).copied().unwrap_or(0.0);
+        let mut x = if i < line.starts.len() { line.starts[i] } else { line.end };
+        // (After a text that ends at the field's own edge, inside it as Blink's: the text does not move for its caret.)
+        if !field.multiline()
+            && let Some(inner) = self.field_inner(n, true)
+            && *line.starts.first().unwrap_or(&line.end) >= inner.x - 0.5
+            && line.end <= inner.x + inner.w + 0.5
+        {
+            x = x.min(inner.x + inner.w - 1.0);
+        }
+        let x = x - self.field_scroll.get(&n).copied().unwrap_or(0.0);
         // The page's own font at the leaf's size, as the C# host measures the caret (its descent may come negative).
         let style = crate::page::TextStyle { face: String::new(), ..(*self.page.nodes[leaf].text_style).clone() };
         let (ascent, descent) = self.doc.line_metrics(&style);
@@ -8436,10 +8488,12 @@ impl View {
             field.set_value(v);
         }
         if let Some((start, end)) = selection {
-            // (The DOM counts UTF-16 units, the field characters: the same but past the BMP.)
-            let len = field.value.len();
-            field.anchor = start.min(len);
-            field.caret = end.min(len);
+            // (The DOM counts UTF-16 units, the field characters.)
+            let rank = |units: usize| {
+                let mut left = units;
+                field.value.iter().take_while(|c| left >= c.len_utf16() && { left -= c.len_utf16(); true }).count()
+            };
+            (field.anchor, field.caret) = (rank(start), rank(end));
         }
         self.field_changed(n);
     }
@@ -8528,7 +8582,11 @@ impl View {
         }
         let leaf = self.fields[&n].spec.leaf;
         let end = leaf.map(|l| self.selection.lines_of(l).iter().map(|l| l.end).fold(left, f32::max)).unwrap_or(left);
-        self.field_scroll.insert(n, scroll.clamp(0.0, (end + 1.0 - right).max(0.0)));
+        // (A text wider than its field right to left begins at the right: it goes on past the left.)
+        let start = leaf.map(|l| self.selection.lines_of(l).iter().flat_map(|l| l.starts.iter().copied()).fold(left, f32::min)).unwrap_or(left);
+        // (One that fits its field does not move, for its caret either.)
+        let scroll = if end - start <= right - left + 0.5 { 0.0 } else { scroll.clamp((start - left).min(0.0), (end + 1.0 - right).max(0.0)) };
+        self.field_scroll.insert(n, scroll);
     }
 }
 
