@@ -1095,3 +1095,31 @@ fn a_subgrid_ends_with_the_last_of_its_rows() {
         ],
     );
 }
+
+/// A flex line at the very end of a balanced column lacks what its highest item does, not its first one: 5 beside 25 to be kept with
+/// the line above it make the columns 25 taller (Edge 159; not compared with Chromium 152).
+#[test]
+fn a_flex_line_at_a_column_s_end_lacks_its_highest_item() {
+    check(
+        "line-at-the-end",
+        "body{margin:0;font:10px/10px Arial} section{columns:5;column-gap:10px;column-fill:auto;width:540px;height:100px;margin:0 0 30px} b{display:block;width:40px} p{margin:0;height:5px} .g{display:grid;grid-template-columns:20px 20px} i{position:absolute;width:20px} .f{display:flex} .f>*{width:20px} .x{display:flex;flex-wrap:wrap} .x>*{width:50px}",
+        &[
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px"><div id=a style="display:flex;flex-wrap:wrap;width:85px"><b style="height:5px"></b><b id=k style="height:25px;"></b><b style="height:5px"></b><b id=l style="height:50px;"></b><b style="height:5px"></b><b id=m style="height:25px;break-before:avoid"></b><b style="height:5px"></b><b id=n style="height:50px;"></b></div></section>"#,
+                &[[0.0, 0.0, 195.0, 100.0], [40.0, 0.0, 40.0, 25.0], [40.0, 25.0, 40.0, 50.0], [40.0, 75.0, 40.0, 25.0], [150.0, 0.0, 40.0, 50.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px"><div id=a style="display:flex;flex-wrap:wrap;width:85px"><b style="height:5px"></b><b id=k style="height:25px;"></b><b style="height:5px"></b><b id=l style="height:50px;break-before:avoid"></b><b style="height:5px"></b><b id=m style="height:25px;break-before:avoid"></b><b style="height:5px"></b><b id=n style="height:50px;break-before:avoid"></b></div></section>"#,
+                &[[0.0, 0.0, 85.0, 150.0], [40.0, 0.0, 40.0, 25.0], [40.0, 25.0, 40.0, 50.0], [40.0, 75.0, 40.0, 25.0], [40.0, 100.0, 40.0, 50.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px"><div id=a style="display:flex;flex-wrap:wrap;width:85px"><b style="height:5px"></b><b id=k style="height:40px;"></b><b style="height:5px"></b><b id=l style="height:40px;"></b><b style="height:5px"></b><b id=m style="height:40px;break-before:avoid"></b><b style="height:5px"></b><b id=n style="height:40px;"></b></div></section>"#,
+                &[[0.0, 0.0, 195.0, 120.0], [40.0, 0.0, 40.0, 40.0], [40.0, 40.0, 40.0, 40.0], [40.0, 80.0, 40.0, 40.0], [150.0, 0.0, 40.0, 40.0]],
+            ),
+            (
+                r#"<section style="columns:2;column-fill:balance;height:auto;width:210px"><div id=a style="display:flex;flex-wrap:wrap;width:85px"><b style="height:5px"></b><b id=k style="height:60px;"></b><b style="height:5px"></b><b id=l style="height:20px;"></b><b style="height:5px"></b><b id=m style="height:20px;break-before:avoid"></b><b style="height:5px"></b><b id=n style="height:60px;"></b></div></section>"#,
+                &[[0.0, 0.0, 195.0, 100.0], [40.0, 0.0, 40.0, 60.0], [40.0, 60.0, 40.0, 20.0], [40.0, 80.0, 40.0, 20.0], [150.0, 0.0, 40.0, 60.0]],
+            ),
+        ],
+    );
+}

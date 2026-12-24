@@ -1576,6 +1576,10 @@ impl Filling<'_, '_> {
             if start != first && height > 0.0 && top >= at.top + height {
                 let row = self.flows.rows.get((set.rows as usize).saturating_add(flow)).is_some_and(|row| !row.line);
                 breaks |= forced || row && !highest && !(item.sliceable && self.cuts && top <= at.top + height + 1e-9);
+                // (One beside the first, at the column's end as it is, breaks with it, and lacks its height too.)
+                if item.top <= items[first].top + 1e-6 {
+                    lack = lack.max(top + item.height - at.top - height);
+                }
             } else if item.sliceable && self.cuts {
                 // (With the block-end border and padding of the `clone` boxes it is in, as `run` breaks it.)
                 let end = at.top + height - item.clone_tail;
