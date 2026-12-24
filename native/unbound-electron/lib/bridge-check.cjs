@@ -64,6 +64,7 @@ const BRIDGE_FEATURES = [
   { what: "a page's img of another origin asked of the host's network (its session) before the bridge's own", since: '6cf157a1', file: '03-html.js', text: "doc === N.main() && !imageResources.has(" },
   { what: "an img's width and height its natural size until it shows (a preloaded new Image()), then its content box", since: 'dcd9f3de', file: '03-html.js', text: "return imagesOf(id).naturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;" },
   { what: "a style sheet's and a script's load and error, made when somebody can hear them", since: '2f9700f8', file: '09-host.js', text: "else queueTask(() => fireLoadOrError(id, 'error'));" },
+  { what: 'a window waits for its iframes', since: '4d239e15', file: '086-frames.js', text: 'const framesAwaited = new Map();' },
 ];
 
 /** What comes before the build stamp in the bridge (src/stamp.rs), and the stamp's forms. */
