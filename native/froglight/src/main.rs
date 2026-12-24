@@ -5589,6 +5589,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             view.take_form_inputs();
             view.take_field_inputs();
         }
+        // (Its first frame not drawn, nobody seeing it yet, and a window shows it now: drawn before its scripts start.)
+        #[cfg(target_os = "macos")]
+        let drawn_first = scripts.is_none() && view.frames >= 1 && view_out.as_mut().is_some_and(|vo| vo.drawn_first());
+        #[cfg(not(target_os = "macos"))]
+        let drawn_first = false;
         if let Some(w) = world.as_mut() {
             match scripts.as_mut() {
                 Some(s) => {
@@ -5643,7 +5648,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         ew.page_started(!s.reads_page() && !view.frames_coming());
                     }
                 }
-                None if view.frames >= 1 => {
+                None if view.frames >= 1 && !drawn_first => {
                     // An Electron window's preload (its main process's runtime and the app's own) runs before the page's
                     // scripts, the page's DOM there.
                     let preload = electron_window.as_ref().and_then(|_| lilyframe_host::electron::preload());
@@ -5918,6 +5923,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let picture = picture_key(&list, fb_w, fb_h, draw_scale) ^ host.rewrites.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         // Hidden: laid out for its scripts, not drawn (but for a change --watch brought up, until it is reported).
         if (hidden_window || unseen) && hot.is_none() {
+            #[cfg(target_os = "macos")]
+            if let Some(vo) = view_out.as_mut() {
+                vo.withhold();
+            }
             last_frame = Instant::now();
             skipped += 1;
             frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);

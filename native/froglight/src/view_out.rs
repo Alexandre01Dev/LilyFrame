@@ -48,6 +48,8 @@ pub struct ViewOut {
     pointer_in: bool,
     /// What the window said before the page was there to hear it (`meet`), for the first `poll`.
     early: Polled,
+    /// The page was laid out and nothing of it drawn yet, nobody seeing it (`withhold`).
+    withheld: bool,
 }
 
 /// What the view's window said since the last turn.
@@ -84,6 +86,7 @@ impl ViewOut {
             beat: None,
             pointer_in: false,
             early: Polled::default(),
+            withheld: false,
         })
     }
 
@@ -157,6 +160,18 @@ impl ViewOut {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// The frame laid out is not drawn, nobody seeing the page.
+    pub fn withhold(&mut self) {
+        self.withheld = self.seq == 0;
+    }
+
+    /// Whether the page, its scripts about to start, is to be drawn before: its first frame was not, its window not having
+    /// said how it shows it when that frame was begun, and it has since. (The scripts started then, and the first picture
+    /// waited for them: 0.4 s for a page of GitHub.) Once: the next time, they start.
+    pub fn drawn_first(&mut self) -> bool {
+        std::mem::take(&mut self.withheld) && self.showing().is_some()
     }
 
     /// A picture already made (`w` by `h` pixels) shown as a frame: `fill` puts it in the surface's rows, and says whether
@@ -496,6 +511,55 @@ mod tests {
         assert_eq!(out.focused(), Some(false));
         drop(out);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The turns of a page host as the program's loop makes them, its window saying `word` while the page lays its first
+    /// frame out: how many frames are drawn before the page's scripts start.
+    fn drawn_before_scripts(name: &str, word: Option<Layout>) -> usize {
+        let folder = std::env::temp_dir().join(format!("froglight-view-out-{name}-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&folder);
+        let path = folder.join("view.sock");
+        let path = path.to_str().unwrap();
+        let rv = Rendezvous::check_in_as(&format!("org.lilyframe.views.test.{}.{name}", std::process::id())).unwrap();
+        let mut out = ViewOut::bind(path, "tok", 11).unwrap();
+        let mut window = None;
+        let (mut laid_out, mut drawn) = (0, 0);
+        for _turn in 0..8 {
+            out.poll();
+            let unseen = out.showing().is_none();
+            if laid_out >= 1 && !out.drawn_first() {
+                break;
+            }
+            if let Some(layout) = word.filter(|_| laid_out == 0) {
+                let link = view_link::connect(path, "tok", 1, &rv.name).unwrap();
+                link.send(kind::LAYOUT, &layout.to_json());
+                window = Some(link);
+                let until = Instant::now() + Duration::from_secs(5);
+                while out.layout.is_none() && Instant::now() < until {
+                    out.meet();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            laid_out += 1;
+            if unseen {
+                out.withhold();
+            } else {
+                drawn += 1;
+            }
+        }
+        drop((out, window));
+        let _ = std::fs::remove_dir_all(&folder);
+        drawn
+    }
+
+    /// A page that its window shows once its first frame is begun is drawn before its scripts start; one nobody sees has them
+    /// started, nothing drawn.
+    #[test]
+    fn a_page_shown_is_drawn_before_its_scripts_start() {
+        let shown = Layout { width: 300.0, height: 200.0, scale: 2.0, visible: true, focused: true, background: 0xFFFF_FFFF, hz: 120.0, origin: (0.0, 0.0) };
+        assert_eq!(drawn_before_scripts("shown", Some(shown)), 1);
+        assert_eq!(drawn_before_scripts("behind", Some(Layout { visible: false, ..shown })), 0, "a tab in the background");
+        assert_eq!(drawn_before_scripts("nobody", None), 0, "in no window");
     }
 
     /// A window that has not laid its view out yet says an empty layout first (the view not in its layout yet): the
