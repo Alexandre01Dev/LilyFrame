@@ -264,6 +264,8 @@ pub struct RemotePage {
     pub caret: Option<TextCaret>,
     /// The latest complete frame it sent: what the window shows.
     pub frame: Option<Frame>,
+    /// Its session's number, as the main process says it (`viewRemote`): one profile's, or one private window's.
+    session: Option<u64>,
 }
 
 impl RemotePage {
@@ -459,6 +461,9 @@ pub struct ViewPages {
     /// until they are all up, wherever it goes, as a browser's capture.
     held: Option<Option<u64>>,
     buttons: u32,
+    /// The views another's picture stands in for (`set_standing`), and the buttons pressed on one, no page's.
+    standing: Vec<u64>,
+    unheard: u32,
     /// Frames still to draw after a change (as FrogLight's loop settles after input).
     settle: u32,
     /// A capture's clock (a 60th of a second a frame) for the pages' animations, as the window's page's.
@@ -509,6 +514,8 @@ impl ViewPages {
             hovered: None,
             held: None,
             buttons: 0,
+            standing: Vec::new(),
+            unheard: 0,
             settle: 0,
             virtual_clock: false,
             remotes: Vec::new(),
@@ -603,6 +610,28 @@ impl ViewPages {
         }
     }
 
+    /// Whether views `a` and `b` have pages of one session (the main process said both).
+    pub fn same_session(&self, a: u64, b: u64) -> bool {
+        let of = |id: u64| self.remote(id).and_then(|r| r.session);
+        of(a).is_some() && of(a) == of(b)
+    }
+
+    /// The views shown now through another's picture, their page not drawn yet: what is pressed or turned there reaches
+    /// neither page, and what is typed is never the hidden one's.
+    pub fn set_standing(&mut self, ids: Vec<u64>) {
+        self.standing = ids;
+    }
+
+    /// Whether the point (window coordinates) is on such a picture.
+    fn stands_at(&self, x: f32, y: f32) -> bool {
+        !self.standing.is_empty() && self.hit(x, y).is_some_and(|id| self.standing.contains(&id))
+    }
+
+    /// Whether the page that has the keys is out of sight while another's shows its picture.
+    fn types_unseen(&self) -> bool {
+        !self.standing.is_empty() && self.focused.is_some_and(|id| !self.in_place(id) && self.page(id).is_none_or(|p| !p.place.visible))
+    }
+
     /// Whether nobody sees the window (`set_covered`).
     pub fn covered(&self) -> bool {
         self.covered
@@ -667,7 +696,7 @@ impl ViewPages {
             plain: false,
             mirror: None,
         });
-        self.remotes.push(RemotePage { id, place, link, sent: None, pointer: None, cursor: CursorShape::Default, regions: Vec::new(), caret: None, frame: None });
+        self.remotes.push(RemotePage { id, place, link, sent: None, pointer: None, cursor: CursorShape::Default, regions: Vec::new(), caret: None, frame: None, session: None });
         self.reorder_remotes();
         self.send_layouts();
         self.settle = 3;
@@ -886,7 +915,12 @@ impl ViewPages {
                 // (`window`: this window cannot show any page host's frames; else this page host could not be reached,
                 // and only its view's page is drawn here.)
                 let whole = self.remote_identity.is_none();
-                if let Err(why) = self.open_remote(host, id, socket) {
+                let session = cmd.get("session").and_then(Json::num).filter(|n| *n >= 1.0).map(|n| n as u64);
+                let opened = self.open_remote(host, id, socket);
+                if let Some(r) = self.remote_mut(id) {
+                    r.session = session;
+                }
+                if let Err(why) = opened {
                     eprintln!("electron: the page host of view {id} cannot be shown here: {why}");
                     crate::electron::send_event(&format!(
                         "{{\"ev\":\"view-remote-failed\",\"id\":{id},\"window\":{whole},\"why\":{}}}",
@@ -1350,6 +1384,20 @@ impl ViewPages {
             }
             self.hovered = target;
         }
+        // A press on the picture of the tab one left, there until this page has drawn: neither page's, nor is its release.
+        if p.kind == PointerKind::Down {
+            self.unheard &= !bit;
+        }
+        let picture = p.kind != PointerKind::Move && p.kind != PointerKind::Up && self.stands_at(p.x, p.y);
+        if picture || p.kind == PointerKind::Up && self.unheard & bit != 0 {
+            match p.kind {
+                PointerKind::Down => self.unheard |= bit,
+                PointerKind::Up => self.unheard &= !bit,
+                _ => {}
+            }
+            route.taken = true;
+            return route;
+        }
         // A press on a draggable region of the page under it (`-webkit-app-region: drag`, `no-drag` excepted), the
         // window frameless: the window's to drag, from this event; the page hears nothing of it, nor of its release.
         if p.kind == PointerKind::Down
@@ -1410,6 +1458,9 @@ impl ViewPages {
     pub fn precise_scroll(&mut self, host: &mut dyn Host, at: (f32, f32), delta: (f64, f64), phase: u8, momentum: u8, mods: i32) -> bool {
         let hit = self.held.unwrap_or_else(|| self.hit(at.0, at.1));
         let Some(id) = self.latch.scroll(hit, phase, momentum) else { return false };
+        if self.stands_at(at.0, at.1) {
+            return true;
+        }
         if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
             let at = page.point(at);
             let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
@@ -1428,6 +1479,9 @@ impl ViewPages {
     /// cancel, sideways too).
     pub fn wheel(&mut self, host: &mut dyn Host, at: (f32, f32), notches: (f64, f64), mods: i32) -> bool {
         let Some(id) = self.hit(at.0, at.1) else { return false };
+        if self.standing.contains(&id) {
+            return true;
+        }
         let screen = self.screen;
         if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
             let (at, before) = (page.point(at), page.view.zoom());
@@ -1449,6 +1503,9 @@ impl ViewPages {
     pub fn pinch(&mut self, at: (f32, f32), magnification: f64, phase: i32, mods: i32) -> bool {
         let hit = self.hit(at.0, at.1);
         let Some(id) = self.latch.pinch(hit, phase) else { return false };
+        if self.stands_at(at.0, at.1) {
+            return true;
+        }
         if let Some(page) = self.pages.iter_mut().find(|q| q.id == id) {
             let at = page.point(at);
             let (linked, view, session) = (page.linked, &mut page.view, &mut page.session);
@@ -1485,6 +1542,9 @@ impl ViewPages {
     /// typed). None: no view's page is focused.
     pub fn key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32, typed: Option<char>) -> Option<bool> {
         let id = self.focused?;
+        if typed.is_some() && self.types_unseen() {
+            return Some(true);
+        }
         // (A page host's page: the key and its character go together; its page host decides what is typed.)
         if let Some(r) = self.remote(id) {
             r.send(Input::Key { key, action, mods, typed: typed.map(|c| c as u32) });
@@ -1503,6 +1563,9 @@ impl ViewPages {
     /// A character typed: the focused page's, true when there is one.
     pub fn text(&mut self, host: &mut dyn Host, codepoint: u32) -> bool {
         let Some(id) = self.focused else { return false };
+        if self.types_unseen() {
+            return true;
+        }
         if let Some(r) = self.remote(id) {
             r.send(Input::Char { codepoint });
             return true;
@@ -1517,6 +1580,9 @@ impl ViewPages {
     /// What an input method did: the focused page's, true when there is one.
     pub fn compose(&mut self, host: &mut dyn Host, c: &Composing) -> bool {
         let Some(id) = self.focused else { return false };
+        if self.types_unseen() {
+            return true;
+        }
         if let Some(r) = self.remote(id) {
             r.send(Input::Compose(c.clone()));
             return true;
@@ -2177,6 +2243,68 @@ mod tests {
         assert_eq!(layout.map(|l| l.focused), Some(true), "told it has the keys: {heard:?}");
         assert_eq!(pages.key(&mut host, keys::A, keys::PRESS, 0, Some('a')), Some(true));
         assert_eq!(page_host.inputs(1), vec![Input::Key { key: keys::A, action: keys::PRESS, mods: 0, typed: Some('a' as u32) }]);
+    }
+
+    /// Another tab chosen, the picture of the one left still there until the new page has drawn (`set_standing`): a press
+    /// and its release, a wheel and a trackpad's scroll on it reach neither page, a letter never the hidden one. The page
+    /// drawn, it has them all. Pages are of one session only when the main process gave both the same number.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_pressed_on_the_picture_of_another_tab_reaches_no_page() {
+        let (mut left, mut chosen) = (FakePageHost::new("tab-left"), FakePageHost::new("tab-chosen"));
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.set_remote_identity("tok", 1, Some("org.lilyframe.views.test".into()));
+        pages.set_window(2.0, true);
+        let hidden = |id| Placement { visible: false, ..placed(id, 0.0, 200.0) };
+        pages.layout(&[placed(5, 0.0, 200.0), hidden(6)]);
+        let shown = |id: u64, page: &FakePageHost, session: &str| format!(r#"{{"op":"viewRemote","id":{id},"socket":{}{session}}}"#, json::quote(&page.socket()));
+        assert!(pages.command(&mut host, &shown(5, &left, r#","session":1"#)) && pages.command(&mut host, &shown(6, &chosen, r#","session":2"#)));
+        assert!(!pages.same_session(5, 6), "a private window's page beside an ordinary one's");
+        // (Linked again each time: its page host hears the window's layout first, on the link that is then its own.)
+        chosen.heard(1);
+        chosen.link = None;
+        assert!(pages.command(&mut host, &shown(6, &chosen, "")) && !pages.same_session(5, 6), "not said: not known to be");
+        chosen.heard(1);
+        chosen.link = None;
+        assert!(pages.command(&mut host, &shown(6, &chosen, r#","session":1"#)) && pages.same_session(5, 6));
+        chosen.heard(1);
+        pages.focus(Some(5));
+        let at = |kind| Pointer { kind, x: 50.0, y: 20.0, button: 0, notches: 1.0, shift: false };
+
+        pages.layout(&[hidden(5), placed(6, 0.0, 200.0)]);
+        pages.set_standing(vec![6]);
+        assert!(pages.pointer(&mut host, at(PointerKind::Down), 0).taken, "nor the window's page");
+        assert!(pages.pointer(&mut host, at(PointerKind::Scroll), 0).taken);
+        assert!(pages.wheel(&mut host, (50.0, 20.0), (0.0, -1.0), 0));
+        assert!(pages.precise_scroll(&mut host, (50.0, 20.0), (0.0, -9.0), crate::input::scroll_phase::NONE, crate::input::scroll_phase::NONE, 0));
+        assert_eq!(pages.focused(), Some(5), "a press there moves no focus");
+        assert_eq!(pages.key(&mut host, keys::A, keys::PRESS, 0, Some('a')), Some(true));
+        assert!(pages.text(&mut host, 'a' as u32), "a letter for the tab one left: nowhere");
+        // Its page has drawn: the release of that press is still nobody's, what comes after is its own.
+        pages.set_standing(Vec::new());
+        assert!(pages.pointer(&mut host, at(PointerKind::Up), 0).taken);
+        pages.pointer(&mut host, at(PointerKind::Down), 0);
+        pages.pointer(&mut host, at(PointerKind::Up), 0);
+        pages.key(&mut host, keys::A, keys::PRESS, 0, Some('a'));
+        let button = |action| Input::Button { button: 0, action, mods: 0 };
+        let typed = Input::Key { key: keys::A, action: keys::PRESS, mods: 0, typed: Some('a' as u32) };
+        let until = |page: &mut FakePageHost, last: &Input| {
+            let mut heard = Vec::new();
+            for _ in 0..3 {
+                heard.extend(page.inputs(1));
+                if heard.contains(last) {
+                    break;
+                }
+            }
+            heard
+        };
+        let heard = until(&mut chosen, &typed);
+        assert_eq!(heard, vec![Input::Move { x: 50.0, y: 20.0 }, button(1), button(0), typed]);
+        pages.focus(Some(5));
+        pages.key(&mut host, keys::A, keys::PRESS, 0, None);
+        let last = Input::Key { key: keys::A, action: keys::PRESS, mods: 0, typed: None };
+        assert_eq!(until(&mut left, &last), vec![last], "the tab one left heard nothing");
     }
 
     /// A covered window's page is hidden, as another tab's is, unless its app has it go on (`backgroundThrottling: false`,

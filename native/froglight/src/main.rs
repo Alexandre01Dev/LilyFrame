@@ -5136,7 +5136,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // (A pass of the memory budget waiting its turn: the loop comes round for it.)
             let memory_wake = memory.as_ref().and_then(|m| m.next_pass());
             #[cfg(target_os = "macos")]
-            let views_wake = [views_wake, window_rest.as_ref().and_then(|r| r.wake_at())].into_iter().flatten().min();
+            let views_wake = [views_wake, window_rest.as_ref().and_then(|r| r.wake_at()), compositor.as_ref().and_then(|c| c.wake_at())].into_iter().flatten().min();
             let wake = [view.wake_at(), script_wake, owed, step_wake, splash_wake, views_wake, out_retry, inspector.wake_at(), memory_wake,
                 startup_release.filter(|_| startup_spares), rest_again.filter(|_| built_since_trim), trimming.and_then(|s| s.due_at(trimmed, last_frame, view.playing(), now))]
                 .into_iter().flatten().min();
