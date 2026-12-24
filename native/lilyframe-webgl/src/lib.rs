@@ -11,6 +11,17 @@
 //! A world's contexts live in one `Pages`, freed with it. Arguments arrive as `Arg`s (numbers converted as Web IDL
 //! says by the bridge; views as their bytes, read during the call only); answers leave as `Ret`s.
 
+// As std's, but a line to a stream nobody reads any more is dropped: std's stop the program there, and the browser that
+// started this one may have ended (its pipe is then closed).
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        let line = ::std::format!($($arg)*) + "\n";
+        let _ = ::std::io::Write::write_all(&mut ::std::io::stderr(), line.as_bytes());
+    }};
+}
+
 #[cfg(feature = "ffi")]
 pub mod ffi;
 pub mod formats;

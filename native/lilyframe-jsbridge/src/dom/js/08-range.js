@@ -347,7 +347,7 @@
         for (let c = N.first(n); c; c = N.next(c)) {
           const selected = contained(this, c);
           if (selected && N.kind(c) === 3) text(c, 0, nodeLength(c));
-          else if (selected && N.kind(c) === 1 && !parentSelected) out.push(boxOf(c));
+          else if (selected && N.kind(c) === 1 && !parentSelected) out.push(...rectsOf(c));
           walk(c, selected);
         }
       };

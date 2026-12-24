@@ -54,8 +54,8 @@ The V8 one that failed is the one named below; alone, it passed 3 times of 3. Th
 - `apart`: the test still expected an old limit. A `srcdoc` document may now read the pixels of a picture of its own page's
   site, as in Chromium 152. The test is brought up to date and passes with V8 and with QuickJS; its two others, on what
   isolated documents and other sites must not read, had passed.
-- `address-names`: on macOS, a page at `/a:b/c:d/` or at `/a%5Cb` closes its window. Version 0.3.15 does so too: the test is
-  new, the fault is not. **Not mended yet.**
+- `address-names`: on macOS, a page at `/a:b/c:d/` or at `/a%5Cb` closes its window. Versions 0.3.15 and 0.3.16 do so too:
+  the test is new, the fault is not. Mended in the lot after them (`724699b7`).
 
 Of the Electron side, the 38 tests of the views and of the page hosts were run again on `ab65f564` (one host test of that
 lot failed at first, a page that did not follow the user's wish for less motion: mended, and run again). The pictures of
@@ -83,7 +83,8 @@ its 8 cores), each once:
 
 The compiler's two are bounds on time (`deep_parentheses_in_any_property_compile_on_a_small_stack`, 164.7 s for 120;
 `refused_and_shorthand_expansions_count_in_the_budget`): both passed when run alone, with 90 programs waiting. The browser's
-one was not named by the script that ran it, a fault of the script; all 42 passed when run again.
+one was not named by the script that ran it, a fault of the script; all 42 passed when run again. Repeated six more times it
+failed once and was named: a fault of the browser's own page, not of the machine's load ("A line that stayed behind" below).
 
 Known: one V8 test fails now and then on a busy machine
 (`unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed`), and two QuickJS tests too. The V8 one, run twelve at a
@@ -140,9 +141,10 @@ The CSS part of the [web platform tests](https://github.com/web-platform-tests/w
 | what is on a line before a float, breaks at the edges of inline boxes, a closed `<details>`, times without their unit, fonts' sizes on a Retina screen (`0afa3114`; `css/CSS2/floats` 1 and `css/CSS2/floats-clear` 1 won, none lost) | 29,699 | 96.36 % |
 | tables and grids cut between columns by their rows, columns in columns, stacked grids' subgrids (`0426d549`; 82 won, none lost) | 29,781 | 96.62 % |
 | rows of columns that wrap, around spanners and in the columns of another, by a Windows PC; buttons, sticky boxes (`35e5f47b`; 22 more won, none lost) | 29,803 | 96.69 % |
+| tab stops and the room between texts of two scripts, spanners among nested rows by a Windows PC, what columns moved told where it is (`70e3a872`; 25 won, none lost) | 29,828 | 96.78 % |
 
 From the one-run line on, each row is a whole run of the 30,822 pages on one tree, and is compared page by page with the
-row before: the last two won 104 pages together and lost none.
+row before: the last three won 129 pages together and lost none.
 
 Three things about the measure itself, found on the way and mended:
 
@@ -383,6 +385,41 @@ script, a picture, an iframe and a lazy one; what counts is all the server was a
 | **The same as Chromium** | **3 of 17** | **17 of 17** |
 
 "Before" is one run with V8, "now" one with each engine.
+
+### Tab stops
+
+Where a tab goes, against Chromium 152, on 46 boxes of 22 lines (2026-12-24, one run, Retina scale 1): 14 were elsewhere, 1
+is now. The stops are counted in the spaces of the block whose lines they are on, with its letter and word spacing, whatever
+the text a tab is in has: a `<code>` of 13 px in a `<pre>` of 16 has the stops of 16. Ours were of the text's own font. A
+`tab-size` may be a fraction (2.5) or as large as one likes (400px): ours was a whole number up to 126, or pixels up to 127.
+On a justified line each tab is widened as each space is, once at its stop (21 lines probed): ours gave nothing to what came
+before the last tab.
+
+The one left: with `white-space: break-spaces`, a tab past its line's start is as wide as one at it. **Not mended yet.**
+
+### The room between ideographs and letters
+
+`text-autospace: normal` puts an eighth of an em between an ideograph and a letter or a digit. Against Chromium 152, on 343
+boxes of 94 lines in six pages (2026-12-24, one run, Retina scale 1, sans-serif of 20 px): 154 were elsewhere, 32 are now
+(one line more or less moves all those under it, so these are not as many faults). We gave none between two texts, `abc<i>永</i>`.
+
+- Between two texts the room is in one of their boxes: at the end of the first, in its font's size; or at the start of the
+  second, in its own, when the last such room of the paragraph was before the first one, or that one is set right to left.
+  What is between them does not matter (padding, a border, another font); a space, a picture or a `<br>` does.
+- Where the line breaks between them that room stays, at the line's end or at the next one's start, and counts in what fits.
+  Within one text it goes when the line breaks there. The parts a fallback font cuts a text into are one text.
+- A combining mark after a letter is passed over.
+
+Left, and why:
+
+- A letter with its marks (`b́` and the like) beside an ideograph, 24 boxes: on macOS the host gives the two one private
+  letter before the core sees them, which is of no script.
+- A text of `text-autospace: no-autospace` between two others is not counted in what the last room was, 2 boxes.
+- `width: min-content`: Chromium counts the room inside a text where the line breaks; ours does not (1 box).
+- A right-to-left paragraph has it on the other side of the ideograph (3 boxes), a `<wbr>` has a box with us and none in
+  Chromium (2 boxes).
+
+WPT: 7 pages of css-text/text-autospace, none lost over the 4,679 pages of text.
 
 ### What is typed, and what has the focus
 
@@ -858,6 +895,11 @@ macOS draws every text in gray: nothing is to change there.
 
 - **`border-spacing`**: Chromium 152 cuts it to whole pixels of the screen (`1cm` spaces cells 37 px apart), Edge 159 keeps
   the fraction to 1/64 px (37.78). We follow Edge 159.
+- **The clock of `<input type=time>`** (the button that opens its picker): in Edge 159 on Windows its content box is
+  1.2em, in Chromium 152 1.05em and 2 px (`Compilation::picker_indicator`). Both come to 16 px at the default font size,
+  13.33 px. The field, 8 px higher than it, was measured in Edge at 10, 13.33, 20 and 40 px: 20, 24, 32 and 56 px high,
+  here 20.5, 24, 31 and 52. We follow Chromium 152. WPT `css-overflow/line-clamp/line-clamp-form-input-001.tentative`
+  (25 px) is lost against Edge 159, most likely by it. Whether it is Edge's own or a later Chromium's was not looked for.
 - **Where a line of `white-space: nowrap` and atomic inlines breaks** (about 960 lines of our own laid out by both): in a
   `nowrap` box there is no break between two atomic inlines, also when the box has no text; one in a `nowrap` parent gives
   none after it, the end of a `nowrap` box in a wrapping parent does. The trailing space of a `nowrap` box joins what follows
@@ -908,6 +950,24 @@ were asked in Chromium 152 at scale 2 through the width of 880 letters of Arial:
 18.71 at 18.705, 13.333 and 13.33 at 13.33, 10.358 and 10.355 at 10.355; 13.28, 10.35, 14.4, 16 and 17.6 as they are. Ours
 kept hundredths of a CSS pixel, and pieces of text were up to 0.17 px off
 (`a_font_s_size_is_cut_in_hundredths_of_the_screen_s_pixels`).
+
+A font made larger or smaller by its style sheet (`size-adjust`) kept a whole number for its em: 1053 units where 95 % makes
+1052.63. The code of developer.mozilla.org was 0.03 % narrower than in Chromium 152, which adds up along a line. The font we
+make now says its em in full (`b911041f`; `font_metrics_override.rs` fails without it).
+
+### Boxes that stick
+
+18 kinds of `position: sticky` in one page (held by its top, its bottom or both; with margins, with percentages; in an inline
+box, a column, a flex container, another sticky box, `display: contents`), read by a script at 21 scroll offsets in the
+program itself and in Chromium 152, 2026-12-23:
+
+| | Kinds placed as in Chromium at every offset |
+|---|---|
+| 0.3.16 (`0afa3114`) | 7 of 18 |
+| `ed88bca1` | 18 of 18 |
+
+The right column of developer.mozilla.org is one of the 11: its parent is `display: contents`. Not followed yet: a box that
+sticks sideways against the window. Test: `sticky_tests.rs` of the host.
 
 ### Tests that proved nothing
 
@@ -1114,6 +1174,72 @@ The `bellard` build of the bridge, in no version of ours, **is not known to be s
 
 Not protected yet: a page's own Content-Security-Policy is not enforced, and page processes are not in a system sandbox.
 **This must be said wherever the browser is presented.**
+
+## Stability
+
+Asked for apart, because none of the suites above stays longer than a minute on a page.
+
+### What ended by itself
+
+The reports macOS wrote for the program on the machine of the tests on 2026-12-23. All of them came from test windows of ours,
+none from the installed browser in use:
+
+| When | What ended | Cause | Now |
+|---|---|---|---|
+| 21:24 | the whole program | the system could not make a window; the engine's 0 was taken for one | mended (`86655446`), the window is refused |
+| 00:33, after 2 h 06 of use | one page's process | V8 had no memory left while a page made functions from text (`new Function`): a page of the browser had V8's own limit, 1.4 GB | it now has Chromium's, half the computer's memory and 4 GB at most. **What the page kept there was not found.** Past the limit the tab alone goes, and says so |
+| 18:10 and 18:11, three times | a page's process, from a worker's thread | WebGL said something on the error stream after the browser at its other end had ended: the usual way of writing there ends the program then | mended: a line nobody can read is dropped, in every library |
+| 19:05 to 19:16, five times | a page's process | the test of a page that ends its own process, before its mend | mended (`6a9aa3cf`) |
+| 01:52 on the 24th | a page's process, as it was ending | the same as at 18:10, by its stack; not proven | the same mend |
+
+### What a page keeps
+
+One page makes and drops 1,500 things of a kind seven times over; after each round the memory of its process is read (macOS
+`footprint`). 0.3.16's program, V8, a window 1280 x 800 at scale 2, one run, 2026-12-24, MB:
+
+| Kind | After round 1 | After round 7 | |
+|---|---|---|---|
+| nodes; markup; listeners; functions; styles | 84; 95; 106; 105; 99 | 95; 97; 99; 112; 102 | level |
+| images; fetches; workers; storage | 490; 521; 526; 553 | 521; 528; 527; 553 | level |
+| observers; promises | 519; 558 | 549; 584 | up and down, then level |
+| shadow trees; iframes (60 a round) | 70; 80 | 77; 83 | level |
+| **canvases** | **163** | **483** | **a leak**: every canvas drawn on was kept as long as the page |
+| animations | 530 | 552 | read too soon, see below |
+
+- The canvases are given back since `4e985961`. 0.3.16 and every version before it have the leak.
+- The animations were taken apart, with 12 s of rest before each reading: 47.6, 42.3, 48.5 and 48.9 MB after 1,000, 2,000,
+  3,000 and 4,000 of them, against 43.8 to 48.1 for the same nodes without any (five runs). No leak.
+- In two of those ten runs the page went up by 47 MB at once and stayed there, with or without animations. macOS had put the
+  window's process to sleep (App Nap, 30 s after a window nobody ever saw was opened, on an overloaded machine): three
+  pictures sent to it were not given back, 15 MB each. Seen again 5 times of 5, with macOS's own log beside. Mended
+  (`f8b1e5f9`): a window nobody can see is sent no picture ("A window nobody ever saw" in browser-benchmarks.md). The jumps after the
+  mend were not counted yet.
+- The kinds were run one after the other in one page: a figure holds what the kinds before it left. Read the lines, not the
+  columns.
+
+### A press lost on a new tab
+
+Found before 0.3.16 was given out, by the browser's own check "a tab pulled out makes a window", which began to fail now and
+then. Repeated ten times on each build, 2026-12-24:
+
+| Build | Presses lost |
+|---|---|
+| 0.3.15 | 0 of 10 |
+| the engine of 0.3.16, the browser as it was | 7 of 10 |
+| the same engine, the browser's own style changed | 0 of 10 with V8, 0 of 10 with QuickJS |
+
+It was first put down to the machine's load, wrongly. The bar of tabs said `flex: 0 1 210px` in a container as wide as its
+content. Chromium 152 does not count such a basis in that width, and neither does the engine any more (22 boxes of 22 the
+same): the tabs came out as wide as their titles, 109 px in place of 157, and the press fell on the bar beside them. The
+browser counted on the engine's old fault. Its tabs now say `width: 210px; flex: 0 1 auto`.
+
+### A line that stayed behind
+
+The browser's check of two pages side by side failed once in six rounds of the 42 checks (2026-12-24, V8, a busy machine).
+The line between the two pages follows the pointer by a timer of 8 ms; let go before the timer, the last place was
+dropped, and the line stayed where it had been a moment before. A person who drags fast meets it too: it was in 0.3.16 and
+before. The last place is now told as the button is let go (Unbound `1345a0f`). The check lets go at once: seen failing on
+the old page, 3 passes of 3 on the new one.
 
 ## Not tested, or only by hand
 

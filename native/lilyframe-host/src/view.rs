@@ -2313,10 +2313,11 @@ impl View {
         let (wx, wy) = (x as f64, y as f64);
         let (px, py) = ((x + self.scroll_x) as f64, (y + self.scroll_y) as f64);
         let moved = self.moved_boxes();
+        let asked = std::cell::Cell::new(0);
         for item in self.doc.scene.iter().rev() {
             let Some(m) = self.doc.node_of(item.id) else { continue };
             let (x, y) = if fixed.is_some_and(|f| f.contains(&m)) { (wx, wy) } else { (px, py) };
-            if !holds(item, self.laid_at(m, (x, y), &moved)) {
+            if !self.stands_at(m, item, self.laid_at(m, (x, y), &moved), &asked) {
                 continue;
             }
             if m == root || self.page.nodes[m].no_pointer || !over(layer_of(m)) || self.clipped_at(m, x, y, &moved) {
@@ -3009,6 +3010,7 @@ impl View {
 
     /// The nodes whose boxes hold a point where they are drawn, the last in tree order first.
     fn boxes_at<'a>(&'a self, x: f64, y: f64, moved: &'a Moved) -> impl Iterator<Item = usize> + 'a {
+        let asked = std::cell::Cell::new(0);
         self.doc.scene.iter().enumerate().rev().filter_map(move |(i, item)| {
             if item.flags & crate::core::SCENE_UNSEEN != 0 {
                 return None;
@@ -3019,8 +3021,23 @@ impl View {
                 return None;
             }
             let n = self.doc.node_of(item.id)?;
-            (still || holds(item, self.laid_at(n, (x, y), moved))).then_some(n)
+            self.stands_at(n, item, if still { (x, y) } else { self.laid_at(n, (x, y), moved) }, &asked).then_some(n)
         })
+    }
+
+    /// Whether the node `n`, `item` in the scene, is at a point: its box holds it, and for a text or an inline box one of its
+    /// lines does. Only the core knows them: asked `asked` times so far in this search, 256 at most (each question may be about
+    /// another paragraph's lines), after which a box is where its rectangle is.
+    fn stands_at(&self, n: usize, item: &core::SceneItem, at: (f64, f64), asked: &std::cell::Cell<u32>) -> bool {
+        if !holds(item, at) {
+            return false;
+        }
+        let node = &self.page.nodes[n];
+        if node.text.is_none() && node.style.display() != crate::style::DISPLAY_INLINE || asked.get() >= 256 {
+            return true;
+        }
+        asked.set(asked.get() + 1);
+        self.doc.is_at(item.id, at.0, at.1)
     }
 
     /// `hit_test_page` on a page with boxes seen in depth. Of those in one 3D rendering context the core knows the one at
@@ -3028,6 +3045,7 @@ impl View {
     fn hit_test_planes(&self, x: f64, y: f64, moved: &Moved, include: &dyn Fn(usize) -> bool) -> Option<usize> {
         let nearest = self.doc.hit_test(x, y).filter(|&n| self.planes.around(n).is_some());
         let context = nearest.and_then(|n| self.planes.around(n));
+        let asked = std::cell::Cell::new(0);
         let found = self.doc.scene.iter().rev().filter_map(|item| {
             let n = self.doc.node_of(item.id)?;
             let there = match self.planes.around(n) {
@@ -3036,7 +3054,7 @@ impl View {
                     let (dx, dy) = (x - b.drawn_x, y - b.drawn_y);
                     dx >= 0.0 && dy >= 0.0 && dx < b.drawn_width && dy < b.drawn_height
                 }),
-                None => holds(item, self.laid_at(n, (x, y), moved)),
+                None => self.stands_at(n, item, self.laid_at(n, (x, y), moved), &asked),
             };
             (there && !self.hidden_side(n)).then_some(n)
         });

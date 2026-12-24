@@ -162,6 +162,32 @@ is enough. No difference was seen: under an animation by CSS, with 194 MB of its
 after the first ten seconds was 2.6, 2.6 and 3.3 ms when asked every time, 9.2, 2.5 and 3.3 ms with the rule.
 Quote: **with its date**.
 
+**A window nobody ever saw** (2026-12-24). A page's process sometimes kept 47 MB more at rest: 2 runs of 18, then 5 of
+5 of shorter ones, 45.4 to 47.5 MB at rest before and 88.5 to 93.6 after (a page of ours that makes and drops nodes in
+blocks; the build of `kit-b30`; dirty + swapped by `vmmap -summary`). It was no leak. The window had been opened out of
+sight and was never seen, so its page was never told to rest; thirty seconds after its start macOS's App Nap put the
+window's process aside, and with a load of 110 to 146 on eight cores it had no processor time at all: three of the
+page's four surfaces, 15.2 MB each, were on their way to it and none came back. App Nap's own log agrees with every run
+from 02:18 to 03:00: the windows it took and did not let go are those of the runs that jumped. Such a window now counts
+as covered after 20 seconds. The same runs before and after that change: not measured yet.
+
+A covered window keeps the last picture of its page, for the moment it is seen again: without it there was the page's
+colour alone until the next frame, 2 to 45 ms on a page of one line and 15 to 140 ms on Wikipedia's "Web browser" (ten
+returns each, through another tab, load 15 to 21). That picture is lent to the system meanwhile. One surface of 2560 x
+1552 held by a second process, its maker having let go of it, `footprint` of the two processes, one run:
+
+| | The page | The window |
+|---|---|---|
+| Before the surface | 12 | 12 |
+| Kept | 29 | 14 |
+| Kept, lent (`IOSurfaceSetPurgeable`, volatile) | 14 | 14 |
+| Taken back | 29, the picture whole | 14 |
+
+What is not checked: the session was locked while this was made, so a real window covered, then seen again, was only
+checked by the tests of its parts. A comparison with a build of before 2026-12-24 whose window opens out of sight needs
+`FROGLIGHT_OCCLUDED=0`: from 20 seconds on, the newer one rests as a covered window does. Quote: **no** (one machine,
+under load).
+
 Against other browsers, on the same machine but on other days and with other builds of ours, before the table of
 2026-12-23 above, which replaces it:
 

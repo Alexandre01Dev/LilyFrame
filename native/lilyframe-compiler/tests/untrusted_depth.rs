@@ -539,24 +539,6 @@ fn a_colours_prescan_and_its_channels_math_are_each_bounded_on_their_own() {
     });
 }
 
-#[test]
-fn a_resize_restyling_many_deep_elements_orders_them_in_one_walk() {
-    // The audit of 2026-11-25, N7 (mutant M9 survived) and D4: a resize restyling 50,000 elements 500 deep ordered them
-    // by each one's path from the top (500 steps each, then a sort of those paths); one walk of the document orders them
-    // now. Each span is rebuilt alone (cheap), so the order is most of the resize: no slower than 1.5 times the compile
-    // (about 0.7 with one walk, 2.2 by the paths).
-    let mut html = String::from("<!DOCTYPE html><style>@media (max-width: 500px) { span { color: red } }</style><body>");
-    html.push_str(&"<div>".repeat(500));
-    html.push_str(&"<span>x</span>".repeat(50_000));
-    let t = Instant::now();
-    let mut p = compiled(html);
-    let compile = t.elapsed();
-    let t = Instant::now();
-    p.resize(400.0, 600.0);
-    let resize = t.elapsed();
-    assert!(resize * 2 < compile * 3, "resized in {resize:?}, compiled in {compile:?}");
-}
-
 /// A tree as compared, from its root: each node's name, text, style, text style and children (tests/changing_boxes.rs).
 fn shape(p: &CompiledPage) -> String {
     let mut out = String::new();

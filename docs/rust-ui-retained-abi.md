@@ -1207,6 +1207,10 @@ RLE or LRE (`embed`), RLI or LRI (`isolate`; `plaintext` here), RLO or LRO (`bid
 an override (`isolate-override`) would (CSS Writing Modes 3 §2.4.2): `<bdo dir=rtl>abc</bdo> 123` in an `rtl` block
 puts 123 left of the box, as Edge 158. No structure changes. Document ABIs 1 to 40 are refused.
 
+Bits 24 to 31, `tab-size` since: 0 is 8 spaces, 1 to 127 one more than their number, 128 and more 128 and whole pixels. All
+eight set on a text whose own `text_indent` is not zero say that the size is there: points, or a percentage of a space (250%
+is 2.5 spaces). A text's `text_indent` said nothing before; a box's keeps its meaning.
+
 Document ABI 42 is MathML Core (`lily/mathml`: `LF_UI_DISPLAY_MATH` and `_INLINE_MATH`, the operation's `extras` and
 its `lf_ui_math`); see `include/lilyframe_ui.h`.
 
@@ -1344,8 +1348,10 @@ the display list, its `Text` lines (one command per line) and its inline boxes' 
 An atomic inline and an absolute box on the lines, in the block or in its inline boxes, move with the line their top is
 on, as Chromium 152 breaks them (probed 2026-12-23: in three columns 50 high, below a block 90 high, a block of two
 inline-blocks 10 high in an inline box, `orphans` and `widows` 1, leaves its first line at the end of the second column,
-an absolute box after them at the third's top with the second line). An inline box broken this way is still where its
-first fragment is, not the union of its fragments.
+an absolute box after them at the third's top with the second line). The place of a text or an inline box on such lines
+(`UiDocument::placed`, so `lf_ui_document_read_boxes`, the accessibility tree, what a box scrolls to and what a paint window
+leaves out) is what surrounds its lines in their columns (`UiDocument::set_at`), read from the painter's own walk of the lines
+the first time it is asked for: a layout pays nothing for it, and an inline box of a run that no column moved asks no line.
 
 **Step 2c: decorated boxes split between columns.** A box with a background, a border or padding is split as any other
 (`box-decoration-break: slice`, the initial value): its block-start border and padding in its first fragment, its
@@ -1385,8 +1391,10 @@ Kept whole for now, though Edge splits them:
   containers and tables, MathML boxes, replaced or measured content, nested multi-column containers but those of step 2d.
   Block-level flex containers, tables and grids are broken (step 2e).
 
-Not yet either: `orphans` and `widows` other than 2, a split line's or fragment's hit-testing (text in a later column
-hits its block, the union), a box below its `max-height` that breaks push past it (Chromium clamps it there), a
+A press is on a split line where it is drawn, and on a split box in its fragments alone, not between them; the client rects of
+such a box are its fragments (4,096 of them at most, then the union alone).
+
+Not yet either: `orphans` and `widows` other than 2, a box below its `max-height` that breaks push past it (Chromium clamps it there), a
 spanner in a block the columns keep whole
 for other reasons than its style (one with both inline and block children, or a float among them: laid out across the
 content box all the same, inside that block), floats and absolute boxes inside the columns (left where
@@ -1676,6 +1684,58 @@ elsewhere; and `LF_UI_STALE_REVISION` while committed changes wait for their lay
 absolute child with all its insets 0, 40 cases, all equal here: over one, two and three lines; left to right, right to left,
 `vertical-rl` and both; with borders and padding and without), it goes from the first fragment's start padding edge to the
 last one's end; when the last one ends before the first one starts, it is 0 wide at the first one's start, never negative.
+
+### Boxes on several lines
+
+The rectangle of an inline box or of a text over several lines (`lf_ui_document_read_boxes`) is what surrounds them all, as
+`getBoundingClientRect`'s. It also holds what is beside the box on its first and last lines, and what is between its lines:
+a press there is not on it. `UiDocument::hit_test`, and all that searches as it does, asks the lines for a point in such a
+rectangle (`retained/lines.rs`). Nothing is kept at a layout for it: the painter's own walk of a container's lines
+(`FragmentPainter`, `RunPainter`) says instead of drawing where each box is, once for the container a point falls in, and the
+last eight containers asked for are kept (16,384 boxes in all, the last one's however many) until the scene changes. A box no
+higher than one line of its font and edges is on one line and asks nothing. A search asks for the lines of so many paragraphs
+at most: once it left 256 boxes whose rectangle holds the point and whose lines do not, the next box is where its rectangle is,
+and has the press (paragraphs laid over one another alone get there: 128 of them, each with a link and its text). The host's own
+searches ask of 256 boxes, and go by the rectangles past them too.
+
+`lf_ui_document_is_at(document, node, x, y, out)` says so of one node: 1 when its box is at the point as laid out (its
+rounded corners aside), 0 otherwise; for a host that looks for the point itself, as `lilyframe-host` does in a page scrolled
+under a fixed box. A new call alone (absent from older libraries of ABI 52); the C# interop does not have it. `out` is
+written for `LF_UI_OK` alone; its errors are those of `lf_ui_document_inline_containing_block`, a coordinate that is not
+finite being `LF_UI_INVALID_ARGUMENT`.
+
+Measured on 2026-12-24 against Chromium 152: 37 pages, `elementFromPoint` at 3,870 points of each (450 by 129 px, every 5 by
+3), and the same pages scrolled under a fixed box. On the 34 of them without columns (131,580 points) the element told
+was another one than Chromium's at 6,563 points before, at 49 now; scrolled, at 6,606 before and at 101 now, 52 of these on two
+pages whose box starts above the page, which the scrolled page draws and the other cuts.
+The first press in a paragraph costs what a paint of it does, and the next ones a walk of its children. Counted on 2026-12-24 in
+one paragraph of so many links, each on two lines: millions of instructions of a press through the host, not optimised (200 px
+wide, Arial; `ri_instructions`, which other work on the machine does not change):
+
+| links | first press | next press |
+|---|---|---|
+| 1,000 | 540 | 5.9 |
+| 10,000 | 5,455 | 58 |
+| 20,000 | 10,984 | 117 |
+| 40,000 | 22,051 | 233 |
+
+Optimised, in the core alone (40 px wide, its tests' measurer), the first press took 4.5 ms among 1,000 links and 178 ms among
+40,000, the next 0.02 and 0.78 ms, a paint 4.8 and 199 ms: one run, on a machine whose other work held up the two sizes between
+(197 ms and 523 ms for the first press among 10,000 and 20,000).
+
+Known differences: Chromium's point is a rectangle of 1 px by 1, so that a box that starts at 87.906 is hit at 87, and here
+its edges are exact; a text under `display: contents` ends before its trailing space.
+
+`lf_ui_document_read_client_rects(document, node, rects, capacity, out_count)` gives a node's boxes where they are drawn, as
+`getClientRects` (CSSOM View 1 §6): x, y, width and height each, one for each line of an inline box or a text, from the first,
+else the box alone; none for a node without a box. `out_count` is their number, written for `LF_UI_OK` and for
+`LF_UI_BUFFER_TOO_SMALL`, which writes no rectangle (a null `rects` with a capacity of 0 asks for the count). A new call alone,
+as the one above.
+
+Known difference, kept: Chromium makes no box for an inline element that draws nothing itself, and its `getClientRects` then
+gives a rectangle for each of its children on a line: two for `<a>one <b>two</b></a>`, one for each run of a bidirectional
+text, one 0 wide for a `<br>`. The specification asks for one for each of the element's boxes, one a line: that is what is
+given here, and what Chromium gives as soon as the element has a border or a background.
 
 The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
 `stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is

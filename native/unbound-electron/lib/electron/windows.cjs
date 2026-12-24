@@ -1475,7 +1475,7 @@ class BrowserWindow extends EventEmitter {
     const shown = host._remoteShown;
     if (shown && shown.win === this._link && shown.page === host._link) return;
     host._remoteShown = { win: this._link, page: host._link };
-    this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewRemote', id: host.id, socket: host._viewOut });
+    this._link.sendJson(TO_WINDOW.COMMAND, { op: 'viewRemote', id: host.id, socket: host._viewOut, session: sessionNumber(host.webContents.session) });
   }
   /**
    * A WebContentsView's page drawn in this window, as Electron draws it: `host` (the page host holding the view's
@@ -2925,6 +2925,14 @@ function pageCookieURL(wc, url, frame = null) {
 
 /** Routing ids of subframes: after every WebContents' id (a main frame's routing id is its WebContents' id). */
 let nextSubframeId = 1 << 20;
+// What a window is told of a view's session: its number in this process, the same for the pages of one session only (a
+// window shows a page's picture for another's, for a moment, only between those).
+const sessionNumbers = new WeakMap();
+let sessionsNumbered = 0;
+function sessionNumber(session) {
+  if (!sessionNumbers.has(session)) sessionNumbers.set(session, ++sessionsNumbered);
+  return sessionNumbers.get(session);
+}
 
 /**
  * An iframe of `wc`'s page, as Electron's WebFrameMain gives it (shell/browser/api/electron_api_web_frame_main.cc):

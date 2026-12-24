@@ -399,6 +399,8 @@ struct RunSource<'a, S: LayoutSource> {
     hollow: bool,
     /// The container sets its text right to left whatever its characters.
     overrides: bool,
+    /// The block container whose lines they are, by its source.
+    owner: u32,
     /// The container is right to left.
     rtl: bool,
     /// Its container is in a ruby column.
@@ -602,6 +604,10 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
             InlineKind::Other => self.place_of(node),
             InlineKind::First => Item::Skip,
         }
+    }
+
+    fn stops(&self, _container: u32) -> Option<crate::text::Stops> {
+        self.measurer?.stops(NodeId(self.owner))
     }
 
     fn overrides(&self, _container: u32) -> bool {
@@ -1827,6 +1833,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             around: floats.is_some() && self.run_flow.around == Some(true),
             hollow: strut.is_some_and(|strut| strut.hollow),
             overrides: rtl && strut.is_some_and(|strut| strut.bidi.overrides()),
+            owner,
             rtl,
             columned: self
                 .source
@@ -2072,6 +2079,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     && measurer
                         .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
                         .is_some_and(|strut| strut.bidi.overrides()),
+                owner: self.source_of(container),
                 columned: false,
                 places: false,
                 lettered: false,

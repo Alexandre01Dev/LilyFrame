@@ -686,9 +686,9 @@ A was chosen, on this evidence:
 How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-host`'s `view_link.rs`):
 - **The page host.** unbound-electron starts a view's webContents' FrogLight with `--view-out <socket>` (a socket
   beside the main link's, in its private folder) and without the arguments meant for the app's windows. It is never
-  shown, and draws with OpenGL. When its view is put in a window, the window is told `viewRemote {id, socket}`
-  (again whenever either is started anew), and connects: a `HELLO` with the main process's token, its window id and
-  its rendezvous's name. The window that connects last takes the view (its move to another window); the link of the
+  shown, and draws with OpenGL. When its view is put in a window, the window is told `viewRemote {id, socket,
+  session}` (`session`: a number, the same for the pages of one session; again whenever either is started anew), and
+  connects: a `HELLO` with the main process's token, its window id and its rendezvous's name. The window that connects last takes the view (its move to another window); the link of the
   one before is closed. Through it all the page goes on: its scripts, timers, state and connections.
 - **The link.** The window sends the view's layout (`LAYOUT`: its size in points, the scale, whether it is seen and
   focused, its colour) and the input over it (`INPUT`, each with the time it was sent); the page host lays its page
@@ -709,6 +709,15 @@ How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-h
   view's latest surface (flipped: OpenGL's rows go up). Each turn the window takes the surfaces that came, shows each
   view's newest frame and places every layer in one Core Animation transaction, then gives back the surfaces it no
   longer shows. A capture blends the same frames into the window's picture, where the screen shows them.
+- **Nobody looks.** A window's pages are told they are hidden when the window is covered, and when nothing of it was
+  seen for twenty seconds after it was put on screen (opened behind others, or on a locked or sleeping screen): thirty
+  seconds after its start, App Nap leaves such a window's process no time on a busy machine, and it gives back no
+  surface (`FROGLIGHT_OCCLUDED=0`: never told, for a run whose frames are read on a locked session). A page at rest out
+  of sight lets go of all its surfaces. A covered window keeps the last picture of each view still in its place, lent to
+  the system meanwhile (`IOSurfaceSetPurgeable`): it counts in no footprint, and is there when the window is seen again
+  unless the system took it (the page's colour then). A tab chosen again shows the picture of the one left, in the same
+  place and of the same session only, until its first frame, 150 ms at most: a press, a wheel or a scroll on that
+  picture reaches neither page, a letter never the hidden one, and a capture leaves it out.
 - **Trust.** A page host must say the token to be heard, and the window takes a surface only from the process at the
   other end of that view's link: the mach message's audit trailer gives the sender's pid, checked against the
   socket's `LOCAL_PEERPID`.
