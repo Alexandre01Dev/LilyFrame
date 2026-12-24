@@ -96,3 +96,22 @@ fn the_edges_of_a_grid_and_of_a_flex_container_in_columns_are_left_behind() {
         ],
     );
 }
+
+/// The breaks a fieldset asks for or avoids, the columns it spans and the edges its fragments repeat are its own, not its content's.
+#[test]
+fn a_fieldset_breaks_as_it_asks_itself() {
+    check(
+        "fieldset",
+        "body{margin:0;font:16px/20px Arial} section{columns:4;column-gap:10px;column-fill:auto;width:430px;height:100px} p{margin:0;width:20px} fieldset{margin:0;padding:0;border:2px solid;min-width:0} legend{padding:0;width:30px} .r{break-inside:avoid}",
+        &[
+            (r#"<section><p id=a style="height:60px"></p><fieldset id=b style="break-inside:avoid"><legend id=c><p id=d style="height:10px"></p></legend><p id=e style="height:30px"></p><p id=f style="height:30px"></p></fieldset><p id=g style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 60.0], [110.0, 0.0, 100.0, 72.0], [112.0, 0.0, 30.0, 10.0], [112.0, 0.0, 20.0, 10.0], [112.0, 10.0, 20.0, 30.0], [112.0, 40.0, 20.0, 30.0], [110.0, 72.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><fieldset id=b style="break-before:column"><legend id=c><p id=d style="height:10px"></p></legend><p id=e style="height:30px"></p></fieldset><p id=f style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [110.0, 0.0, 100.0, 42.0], [112.0, 0.0, 30.0, 10.0], [112.0, 0.0, 20.0, 10.0], [112.0, 10.0, 20.0, 30.0], [110.0, 42.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><fieldset id=b style="break-after:column"><legend id=c><p id=d style="height:10px"></p></legend><p id=e style="height:30px"></p></fieldset><p id=f style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [0.0, 30.0, 100.0, 42.0], [2.0, 30.0, 30.0, 10.0], [2.0, 30.0, 20.0, 10.0], [2.0, 40.0, 20.0, 30.0], [110.0, 0.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><fieldset id=b style="break-before:column;height:40px"><p id=c style="height:30px"></p></fieldset><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [110.0, 0.0, 100.0, 44.0], [112.0, 2.0, 20.0, 30.0], [110.0, 44.0, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><fieldset id=b style="break-inside:avoid;height:90px"><p id=c style="height:30px"></p><p id=d style="height:30px"></p></fieldset><p id=e style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 30.0], [110.0, 0.0, 100.0, 94.0], [112.0, 2.0, 20.0, 30.0], [112.0, 32.0, 20.0, 30.0], [110.0, 0.0, 130.0, 100.0]]),
+            (r#"<section><p id=a style="height:30px"></p><fieldset id=b style="column-span:all"><legend id=c><p id=d style="height:10px"></p></legend><p id=e style="height:30px"></p></fieldset><p id=f style="height:10px"></p></section>"#, &[[0.0, 0.0, 350.0, 7.5], [0.0, 7.5, 430.0, 42.0], [2.0, 7.5, 30.0, 10.0], [2.0, 7.5, 20.0, 10.0], [2.0, 17.5, 20.0, 30.0], [0.0, 49.5, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:30px"></p><fieldset id=b style="column-span:all;height:50px"><p id=c style="height:30px"></p></fieldset><p id=d style="height:10px"></p></section>"#, &[[0.0, 0.0, 350.0, 7.5], [0.0, 7.5, 430.0, 54.0], [2.0, 9.5, 20.0, 30.0], [0.0, 61.5, 20.0, 10.0]]),
+            (r#"<section><p id=a style="height:60px"></p><fieldset id=b style="box-decoration-break:clone"><legend id=c><p id=d style="height:10px"></p></legend><p id=e style="height:30px"></p><p id=f style="height:30px"></p></fieldset><p id=g style="height:10px"></p></section>"#, &[[0.0, 0.0, 20.0, 60.0], [0.0, 0.0, 210.0, 100.0], [2.0, 60.0, 30.0, 10.0], [2.0, 60.0, 20.0, 10.0], [2.0, 2.0, 130.0, 96.0], [112.0, 4.0, 20.0, 30.0], [110.0, 36.0, 20.0, 10.0]]),
+        ],
+    );
+}
