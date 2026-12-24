@@ -123,9 +123,8 @@ pub(crate) trait LayoutSource {
     fn multicol(&self, _node: u32) -> Option<&crate::flex::Multicol> {
         None
     }
-    /// Whether a box paints something the columns would have to paint in each of its fragments, which the display
-    /// list cannot yet (a transformation other than a translation): they keep it whole (document ABI 44, steps 2a and 2c;
-    /// `FlexTree::set_unbreakable`). A background and a border are drawn in each fragment (`Workspace::box_fragments`).
+    /// Whether a box is drawn once, on a plane seen in depth: the columns keep it whole (document ABI 44, steps 2a and 2c;
+    /// `FlexTree::set_unbreakable`). Any other is drawn in each of its fragments (`Workspace::box_fragments`).
     fn unbreakable(&self, _node: u32) -> bool {
         false
     }

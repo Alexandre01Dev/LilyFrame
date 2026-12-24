@@ -3185,6 +3185,54 @@ fn client_rects_are_read_or_their_error_said() {
     assert_eq!(ask(&doc, ids[1], 1), (STALE_REVISION, 7, vec![untouched]));
 }
 
+/// `lf_ui_document_read_parts`: the fragments of a scaled box over two columns, none for a box drawn at once, their count alone
+/// when there is no room for them; and each error.
+#[test]
+fn parts_are_read_or_their_error_said() {
+    let mut doc = Doc::new(0);
+    let block = |mut operation: RawOperation| {
+        operation.style.display = DISPLAYS.iter().position(|&entry| entry == (Display::Block, false)).unwrap() as u32;
+        // (`stretch`: with another a block is a context of its own, which the columns keep whole.)
+        operation.style.align_content = 3;
+        operation
+    };
+    let mut columns = block(insert_op(RawNodeRef::default(), 100.0, 50.0, ROW, 1));
+    columns.extras = extras::MULTICOL;
+    columns.multicol = RawMulticol { column_count: 2, flags: crate::flex::multicol_flags::FILL_AUTO, ..RawMulticol::default() };
+    let mut scaled = block(insert_op(inserted_ref(0), 30.0, 80.0, ROW, 2));
+    scaled.style.transform = [2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    doc.apply_ok(&[columns, scaled, block(insert_op(inserted_ref(1), 10.0, 70.0, ROW, 3))]);
+    let ids = doc.inserted[..3].to_vec();
+    let ask = |doc: &Doc, node: RawNodeId, room: usize| {
+        let (mut parts, mut count) = ([[-7.0f64; 4]; 4], 7);
+        // SAFETY: a live document, and writable ranges apart from it.
+        let status = unsafe { lf_ui_document_read_parts(doc.handle, node, parts.as_mut_ptr().cast(), room as u32, &mut count) };
+        (status, count, parts[..room].to_vec())
+    };
+    let untouched = [-7.0f64; 4];
+    assert_eq!(ask(&doc, ids[1], 2), (OK, 2, vec![[0.0, 0.0, 30.0, 50.0], [50.0, 0.0, 30.0, 30.0]]));
+    assert_eq!(ask(&doc, ids[1], 1), (BUFFER_TOO_SMALL, 2, vec![untouched]));
+    assert_eq!(ask(&doc, ids[1], 0), (BUFFER_TOO_SMALL, 2, Vec::new()));
+    assert_eq!(ask(&doc, ids[2], 1), (OK, 0, vec![untouched]), "broken, and not transformed itself");
+    assert_eq!(ask(&doc, RawNodeId::default(), 1), (WRONG_DOCUMENT, 7, vec![untouched]));
+    let (mut parts, mut count) = ([0.0f64; 8], 7);
+    let within = (&raw mut parts[1]).cast::<u32>();
+    // SAFETY: refused before any read or write, but the third, which asks for the count alone.
+    unsafe {
+        assert_eq!(lf_ui_document_read_parts(null_mut(), ids[1], parts.as_mut_ptr(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], null_mut(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], null_mut(), 0, &mut count), BUFFER_TOO_SMALL);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], parts.as_mut_ptr(), 2, null_mut()), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], parts.as_mut_ptr(), 2, within), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], doc.handle.cast(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_hold_layout(doc.handle, 1), OK);
+    }
+    assert_eq!(count, 2);
+    doc.apply_ok(&[remove_op(existing(ids[2]))]);
+    assert_eq!(ask(&doc, ids[2], 1), (STALE_ID, 7, vec![untouched]));
+    assert_eq!(ask(&doc, ids[1], 1), (STALE_REVISION, 7, vec![untouched]));
+}
+
 /// `lf_ui_document_inline_containing_block`: the block of an inline box over two lines, and each error, which leaves `out`
 /// as it was.
 #[test]

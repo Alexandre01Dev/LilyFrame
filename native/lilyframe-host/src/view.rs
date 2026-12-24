@@ -1210,7 +1210,28 @@ struct Turned {
     node: usize,
     end: usize,
     around: Option<usize>,
+    /// From the page, or, when `apart`, from what the transformed box around it is laid out in.
     back: Option<[f64; 6]>,
+    /// Its parts among all (`TurnedBoxes::parts`), for a box the columns broke: `back` is then the one about the whole of it.
+    parts: (usize, usize),
+    /// It, or a box around it, is drawn in parts: a point goes back through one box after the other.
+    apart: bool,
+}
+
+/// A part of a transformed box the columns broke (`Document::parts`): its fragment, and what takes a point back through the
+/// transformation about it.
+#[derive(Debug, Clone, Copy)]
+struct TurnedPart {
+    fragment: Rect64,
+    back: Option<[f64; 6]>,
+}
+
+/// A rectangle as the core has it: x, y, width, height.
+type Rect64 = [f64; 4];
+
+/// A point through a map (`Turned::back`).
+fn through([a, b, c, d, e, f]: [f64; 6], (x, y): (f64, f64)) -> (f64, f64) {
+    (a * x + c * y + e, b * x + d * y + f)
 }
 
 /// A box of the page painted from a whole device pixel (`Style::settles`): its node, the last node of its subtree, the
@@ -1228,6 +1249,7 @@ struct Settled {
 #[derive(Debug, Default)]
 struct TurnedBoxes {
     boxes: Vec<Turned>,
+    parts: Vec<TurnedPart>,
     settled: Vec<Settled>,
     runs: Vec<std::ops::Range<usize>>,
 }
@@ -1237,7 +1259,16 @@ struct TurnedBoxes {
 pub(crate) struct Moved {
     scrolled: Vec<Scrolled>,
     turned: std::rc::Rc<TurnedBoxes>,
+    /// The last transformed box and point `back` was asked about, and its answer: the nodes of one box are looked at one after
+    /// the other.
+    asked: std::cell::RefCell<Option<Places>>,
 }
+
+/// A transformed box, a point of the page, and where that is in the box (`Moved::back`).
+type Places = ((usize, (f64, f64)), std::rc::Rc<[(f64, f64)]>);
+
+/// The most places a point of the page has in a transformed box: fragments drawn over one another, in boxes that are too.
+const MOST_PLACES: usize = 64;
 
 impl Moved {
     /// The nearest transformed box `n` is or is in.
@@ -1251,6 +1282,52 @@ impl Moved {
             at = t.around;
         }
         None
+    }
+
+    /// Where a point of the page is in what `turned` holds, as laid out: one place in a box drawn at once, none where it is flattened.
+    /// In one drawn in parts, or in another that is, a place in each part drawn there, from the last, then beside the nearest, for
+    /// what goes over its edge.
+    fn back(&self, turned: &Turned, at: (f64, f64)) -> std::rc::Rc<[(f64, f64)]> {
+        let key = (turned.node, at);
+        if let Some((_, places)) = self.asked.borrow().as_ref().filter(|(asked, _)| *asked == key) {
+            return places.clone();
+        }
+        // (From the outermost box in.)
+        let mut chain = vec![turned];
+        while let Some(around) = chain.last().filter(|turned| turned.apart).and_then(|turned| turned.around) {
+            chain.push(&self.turned.boxes[around]);
+        }
+        let mut places = vec![at];
+        for turned in chain.iter().rev() {
+            let parts = &self.turned.parts[turned.parts.0..turned.parts.1];
+            if parts.is_empty() {
+                places = turned.back.map_or_else(Vec::new, |back| places.iter().map(|&at| through(back, at)).collect());
+                continue;
+            }
+            let mut inner = Vec::new();
+            for &at in &places {
+                let on = |[left, top, width, height]: Rect64, (x, y): (f64, f64)| x >= left && y >= top && x < left + width && y < top + height;
+                let beside = |&([left, top, width, height], (x, y)): &(Rect64, (f64, f64))| {
+                    let (dx, dy) = ((left - x).max(x - left - width).max(0.0), (top - y).max(y - top - height).max(0.0));
+                    dx * dx + dy * dy
+                };
+                let spots = || parts.iter().rev().filter_map(|part| part.back.map(|back| (part.fragment, through(back, at))));
+                inner.extend(spots().filter(|&(fragment, at)| on(fragment, at)).map(|(_, at)| at));
+                // (On none of the others: that part does not draw what is there.)
+                let free = spots().filter(|&(_, at)| !parts.iter().any(|part| on(part.fragment, at)));
+                inner.extend(free.min_by(|a, b| beside(a).total_cmp(&beside(b))).map(|(_, at)| at));
+            }
+            inner.truncate(MOST_PLACES);
+            places = inner;
+        }
+        let places: std::rc::Rc<[(f64, f64)]> = places.into();
+        *self.asked.borrow_mut() = Some((key, places.clone()));
+        places
+    }
+
+    /// Whether `n` is drawn in parts, or in another box that is.
+    fn apart(&self, n: usize) -> bool {
+        self.around(n).is_some_and(|turned| turned.apart)
     }
 
     /// How much further than where it is laid out `n` is painted, for the boxes on whole device pixels it is or is in.
@@ -2648,7 +2725,7 @@ impl View {
         for item in self.doc.scene.iter().rev() {
             let Some(m) = self.doc.node_of(item.id) else { continue };
             let (x, y) = if fixed.is_some_and(|f| f.contains(&m)) { (wx, wy) } else { (px, py) };
-            if !self.stands_at(m, item, self.laid_at(m, (x, y), &moved), &asked) {
+            if !self.stands_at(m, item, self.laid_in(m, item, (x, y), &moved, &asked), &asked) {
                 continue;
             }
             if m == root || self.page.nodes[m].no_pointer || !over(layer_of(m)) || self.clipped_at(m, x, y, &moved) {
@@ -3364,7 +3441,7 @@ impl View {
                 return None;
             }
             let n = self.doc.node_of(item.id)?;
-            self.stands_at(n, item, if still { (x, y) } else { self.laid_at(n, (x, y), moved) }, &asked).then_some(n)
+            self.stands_at(n, item, if still { (x, y) } else { self.laid_in(n, item, (x, y), moved, &asked) }, &asked).then_some(n)
         })
     }
 
@@ -3376,7 +3453,11 @@ impl View {
             return false;
         }
         let node = &self.page.nodes[n];
-        if node.text.is_none() && node.style.display() != crate::style::DISPLAY_INLINE || asked.get() >= 256 {
+        if node.text.is_none() && node.style.display() != crate::style::DISPLAY_INLINE {
+            // (One the columns broke is in its fragments alone: no line to ask for.)
+            return self.doc.is_at(item.id, at.0, at.1);
+        }
+        if asked.get() >= 256 {
             return true;
         }
         asked.set(asked.get() + 1);
@@ -3397,7 +3478,7 @@ impl View {
                     let (dx, dy) = (x - b.drawn_x, y - b.drawn_y);
                     dx >= 0.0 && dy >= 0.0 && dx < b.drawn_width && dy < b.drawn_height
                 }),
-                None => self.stands_at(n, item, self.laid_at(n, (x, y), moved), &asked),
+                None => self.stands_at(n, item, self.laid_in(n, item, (x, y), moved, &asked), &asked),
             };
             (there && !self.hidden_side(n)).then_some(n)
         });
@@ -3436,7 +3517,7 @@ impl View {
         if kept.0 != key {
             *kept = (key, std::rc::Rc::new(self.turned_boxes(&scrolled)));
         }
-        Moved { scrolled, turned: kept.1.clone() }
+        Moved { scrolled, turned: kept.1.clone(), asked: Default::default() }
     }
 
     fn turned_boxes(&self, scrolled: &[Scrolled]) -> TurnedBoxes {
@@ -3472,10 +3553,14 @@ impl View {
                 around = out.boxes[i].around;
             }
             let outer = around.map(|i| out.boxes[i]);
+            // (Its transformation drawn about each of its fragments.)
+            let parts = self.doc.parts(n);
+            let apart = !parts.is_empty() || outer.is_some_and(|outer| outer.apart);
             // Back through what it is in, down and right by what scrolls it there, then back through its own map (the
             // core's `Transform`, from its corner).
-            let back = || {
-                let [ua, ub, uc, ud, ue, uf] = outer.map_or(Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), |o| o.back)?;
+            let back = |b: Rect64| {
+                let [bx, by, width, height] = b;
+                let [ua, ub, uc, ud, ue, uf] = outer.filter(|_| !apart).map_or(Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), |o| o.back)?;
                 let (dx, dy) = self.scrolled_by(n, outer.map(|o| o.node), scrolled);
                 // (What settles it is around its own map, but for what settles the box it is in.)
                 let (own, within) = (self.settled(n), outer.map_or((0.0, 0.0), |o| self.settled(o.node)));
@@ -3486,11 +3571,13 @@ impl View {
                     return None;
                 }
                 let [a, b2, c, d] = [d / area, -b2 / area, -c / area, a / area];
-                let (x, y) = (ue + dx - b.x - e - ew * b.width - eh * b.height, uf + dy - b.y - f - fw * b.width - fh * b.height);
-                Some([a * ua + c * ub, b2 * ua + d * ub, a * uc + c * ud, b2 * uc + d * ud, b.x + a * x + c * y, b.y + b2 * x + d * y])
+                let (x, y) = (ue + dx - bx - e - ew * width - eh * height, uf + dy - by - f - fw * width - fh * height);
+                Some([a * ua + c * ub, b2 * ua + d * ub, a * uc + c * ud, b2 * uc + d * ud, bx + a * x + c * y, by + b2 * x + d * y])
             };
-            let (back, end) = (back(), self.page.subtree_end(n));
-            out.boxes.push(Turned { node: n, end, around, back });
+            let from = out.parts.len();
+            out.parts.extend(parts.iter().map(|&fragment| TurnedPart { fragment, back: back(fragment) }));
+            let (back, end) = (back([b.x, b.y, b.width, b.height]), self.page.subtree_end(n));
+            out.boxes.push(Turned { node: n, end, around, back, parts: (from, out.parts.len()), apart });
             if covered.is_none_or(|c| c < n) {
                 out.runs.extend(run(n, end));
                 covered = Some(end);
@@ -3525,20 +3612,40 @@ impl View {
     /// tests went by the scene's boxes alone, which have no transformation: in a dialog centred by `translate(-50%, -50%)`,
     /// the hover, `:active`, the focus and the caret of a field were for what is laid out at the point, not for what is
     /// drawn there (a click, which the page's scripts get from the core, went to the right one).
-    pub(crate) fn laid_at(&self, n: usize, (x, y): (f64, f64), moved: &Moved) -> (f64, f64) {
-        let turned = moved.around(n);
-        let (x, y) = match turned.map(|t| t.back) {
-            None => (x, y),
-            Some(Some([a, b, c, d, e, f])) => (a * x + c * y + e, b * x + d * y + f),
-            Some(None) => return (f64::INFINITY, f64::INFINITY),
-        };
-        let (dx, dy) = self.scrolled_by(n, turned.map(|t| t.node), &moved.scrolled);
-        let (x, y) = (x + dx, y + dy);
-        if moved.turned.settled.is_empty() {
-            return (x, y);
+    pub(crate) fn laid_at(&self, n: usize, at: (f64, f64), moved: &Moved) -> (f64, f64) {
+        match moved.around(n).filter(|turned| turned.apart).and_then(|_| self.doc.box_of(n)) {
+            Some(item) => self.laid_in(n, &item, at, moved, &std::cell::Cell::new(0)),
+            None => self.laid_as(n, at, moved, |_| true),
         }
-        let (own, within) = (moved.settled(n), turned.map_or((0.0, 0.0), |t| moved.settled(t.node)));
-        (x - (own.0 - within.0), y - (own.1 - within.1))
+    }
+
+    /// `laid_at` for `n`, `item` in the scene (`asked`: as `stands_at` has it): in a box drawn in parts, where `n` is at the point,
+    /// in the last of them it is in there; when it is in none, in the last part drawn there.
+    fn laid_in(&self, n: usize, item: &core::SceneItem, at: (f64, f64), moved: &Moved, asked: &std::cell::Cell<u32>) -> (f64, f64) {
+        self.laid_as(n, at, moved, |at| self.stands_at(n, item, at, asked))
+    }
+
+    fn laid_as(&self, n: usize, at: (f64, f64), moved: &Moved, there: impl Fn((f64, f64)) -> bool) -> (f64, f64) {
+        let turned = moved.around(n);
+        let laid = |(x, y): (f64, f64)| {
+            let (dx, dy) = self.scrolled_by(n, turned.map(|t| t.node), &moved.scrolled);
+            let (x, y) = (x + dx, y + dy);
+            if moved.turned.settled.is_empty() {
+                return (x, y);
+            }
+            let (own, within) = (moved.settled(n), turned.map_or((0.0, 0.0), |t| moved.settled(t.node)));
+            (x - (own.0 - within.0), y - (own.1 - within.1))
+        };
+        let nowhere = (f64::INFINITY, f64::INFINITY);
+        match turned {
+            None => laid(at),
+            Some(turned) if !turned.apart => turned.back.map_or(nowhere, |back| laid(through(back, at))),
+            Some(turned) => {
+                let places = moved.back(turned, at);
+                let found = if places.len() > 1 { places.iter().map(|&at| laid(at)).find(|&at| there(at)) } else { None };
+                found.or_else(|| places.first().map(|&at| laid(at))).unwrap_or(nowhere)
+            }
+        }
     }
 
     /// How far up and left of where it is laid out a node is drawn: the offsets of the boxes that scroll it, up to
@@ -3738,9 +3845,12 @@ impl View {
             out = self.is_absolute(p);
             if (node.style.clips() || node.field.is_some())
                 && let Some(b) = self.doc.box_of(p)
-                && !holds(&b, self.laid_at(p, (x, y), moved))
             {
-                return true;
+                let at = self.laid_at(p, (x, y), moved);
+                // (Each part of one drawn in parts clips to its own fragment.)
+                if !holds(&b, at) || moved.apart(p) && !self.doc.is_at(b.id, at.0, at.1) {
+                    return true;
+                }
             }
             if Some(p) == stop {
                 break;

@@ -2493,8 +2493,24 @@ impl Document {
         Vec::new()
     }
 
+    /// The fragments of a transformed box the columns broke, each drawn through its transformation about that one: x, y, width
+    /// and height. None for a box drawn at once.
+    pub fn parts(&self, n: usize) -> Vec<[f64; 4]> {
+        let Some(&id) = self.ids.get(n) else { return Vec::new() };
+        let mut count = 0;
+        // SAFETY: a live document, and the count to fill: 0 for almost every box.
+        let status = unsafe { core::lf_ui_document_read_parts(self.doc, id, std::ptr::null_mut(), 0, &mut count) };
+        if status != core::BUFFER_TOO_SMALL {
+            return Vec::new();
+        }
+        let mut parts = vec![[0.0f64; 4]; count as usize];
+        // SAFETY: a live document, `parts.len()` parts of four values to fill, and their count.
+        let status = unsafe { core::lf_ui_document_read_parts(self.doc, id, parts.as_mut_ptr().cast(), count, &mut count) };
+        if status == core::OK { parts } else { Vec::new() }
+    }
+
     /// Whether a node whose rectangle in the scene holds a point is there: an inline box or a text on one of its lines (the
-    /// rectangle of a wrapped link holds the text beside it too).
+    /// rectangle of a wrapped link holds the text beside it too), a box broken by the columns in one of its fragments.
     pub fn is_at(&self, id: NodeId, x: f64, y: f64) -> bool {
         let mut there = 1;
         // SAFETY: a live document, and one value to fill.

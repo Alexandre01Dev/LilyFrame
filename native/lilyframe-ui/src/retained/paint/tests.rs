@@ -13,6 +13,7 @@ use crate::test_alloc::allocations;
 use crate::text::{Font, FontMetrics, TextStyle};
 
 mod nesting;
+mod turned_parts;
 mod wrapped_boxes;
 
 /// The text tests' font: 16 px, letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2 (lines of 18).
@@ -18464,13 +18465,12 @@ fn an_outline_leaves_the_columns_a_block_is_split_in_as_they_are() {
     }
 }
 
-/// The columns split a translated box as any other (a translation moves each fragment as it moves the whole box; WPT
-/// css-break `transform-000`, Chromium 152) and keep whole a scaled one (drawn once), laying out again when it goes from
-/// one to the other: the block of the outline test above, translated by (10, 5), is split (the container 40 high), its
-/// background drawn in its three fragments, each moved by the translation, and the box read moved (`drawn_box`); scaled
-/// by 2 from its corner, it is whole (90 high), drawn once at twice its size.
+/// The columns split a transformed box as any other (WPT css-break `transform-000` to `-009`, Chromium 152), its background
+/// drawn in its three fragments: the block of the outline test above, translated by (10, 5), each moved; scaled by 2 from
+/// its corner, each at twice its size from its own corner. The box read holds what is drawn (`drawn_box`), and a press is on
+/// it where a fragment is drawn.
 #[test]
-fn a_translated_block_is_split_by_columns_and_a_scaled_one_stays_whole() {
+fn a_transformed_block_is_split_by_columns_and_drawn_about_each_part() {
     use crate::flex::Multicol;
     use crate::retained::Transform;
     let (mut document, _) = document();
@@ -18496,11 +18496,13 @@ fn a_translated_block_is_split_by_columns_and_a_scaled_one_stays_whole() {
     let ids = apply(&mut document, &operations, "");
     let scaled = Transform { a: 2.0, d: 2.0, ..Transform::IDENTITY };
     let moved = [(10.0, 5.0, 92.0, 40.0), (114.0, 5.0, 92.0, 40.0), (218.0, 5.0, 92.0, 10.0)];
-    for (transform, height, fills) in [(translated, 40.0, &moved[..]), (scaled, 90.0, &[(0.0, 0.0, 184.0, 180.0)][..]), (translated, 40.0, &moved[..])] {
+    let larger = [(0.0, 0.0, 184.0, 80.0), (104.0, 0.0, 184.0, 80.0), (208.0, 0.0, 184.0, 20.0)];
+    let around = [(10.0, 5.0, 300.0, 40.0), (0.0, 0.0, 392.0, 80.0)];
+    for (transform, fills, around) in [(translated, moved, around[0]), (scaled, larger, around[1]), (translated, moved, around[0])] {
         // (The transformation goes with the position: `fields::POSITION`.)
         apply(&mut document, &[patch(ids[2], fields::POSITION, Style { transform: Some(transform), ..outer.clone() })], "");
         let rects = rects_of(&document, &ids);
-        assert_eq!(rects[1].3, height, "{transform:?}");
+        assert_eq!(rects[1].3, 40.0, "{transform:?}");
         let painted: Vec<(f64, f64, f64, f64)> = document
             .display_list()
             .commands
@@ -18511,10 +18513,10 @@ fn a_translated_block_is_split_by_columns_and_a_scaled_one_stays_whole() {
             })
             .collect();
         assert_eq!(painted, fills, "{transform:?}");
-        if transform == translated {
-            let drawn = document.node_boxes(ids[2]).unwrap().drawn_box;
-            assert_eq!((drawn.x, drawn.y, drawn.width, drawn.height), (10.0, 5.0, 300.0, 40.0));
-        }
+        let drawn = document.node_boxes(ids[2]).unwrap().drawn_box;
+        assert_eq!((drawn.x, drawn.y, drawn.width, drawn.height), around, "{transform:?}");
+        // Under the third fragment, in the second's twice as large (over it) or in none.
+        assert_eq!(document.hit_test(230.0, 60.0).is_some_and(|hit| ids[2..6].contains(&hit)), transform == scaled, "{transform:?}");
     }
 }
 
@@ -26394,6 +26396,9 @@ fn glyphs_past_the_budget_reach_no_sink() {
         rules: 0,
         fragments: 0,
         tape: None,
+        part: None,
+        passes: 0,
+        parts_room: 0,
     };
     let glyph = PaintGlyph { character: 'a', x: 0.0, upright: false };
     out.glyph(glyph);

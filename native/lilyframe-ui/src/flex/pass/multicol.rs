@@ -4711,8 +4711,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// How the columns may break a box laid out in the single column (CSS Fragmentation 3 §4, as Edge 158 breaks
     /// them): between its children when they are all in-flow block-level boxes, between its lines when its content is
     /// one run of text and inline boxes, anywhere when it is an empty block, not at all otherwise; its border and padding
-    /// are sliced at the breaks (step 2c). Not split for now (Blink splits them): a box with a
-    /// transformation other than a translation ([`LayoutSource::unbreakable`]: drawn once, not in each fragment), `break-inside: avoid` (Blink breaks inside when nothing better fits),
+    /// are sliced at the breaks (step 2c). Not split for now (Blink splits them): a box drawn on a plane seen in depth
+    /// ([`LayoutSource::unbreakable`]), `break-inside: avoid` (Blink breaks inside when nothing better fits),
     /// a scroll container, a flex or grid box (broken in parallel: `Fragmentation::Parallel`), a table (its rows broken
     /// as a grid's, its cells as blocks) or a MathML box, a multi-column container, replaced or measured content,
     /// a box in another writing mode, an anonymous box. With `absolutes`, the absolute boxes it laid out (its

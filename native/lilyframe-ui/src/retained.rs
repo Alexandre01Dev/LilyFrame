@@ -1610,14 +1610,12 @@ impl StagedTree<'_> {
     }
 }
 
-/// Whether a box has a transformation that makes it the containing block of its absolute and fixed descendants (CSS
-/// Transforms 1 §2); an inline box is not transformable (§3), its transformation does nothing.
-/// A box that paints something the display list draws once, not in each fragment (a transformation):
-/// columns keep it whole (`LayoutSource::unbreakable`, document ABI 44 steps 2a and 2c). Its background, its border and
-/// its outline are drawn in each fragment (`Workspace::box_fragments`). A translation moves each fragment as it moves the whole
-/// box, so the columns split a translated box, as Blink splits any transformed one (WPT css-break `transform-000`).
-fn paints_itself(style: &Style) -> bool {
-    style.transform.is_some_and(|transform| !transform.translates())
+/// A box seen in depth (`depth`: what the host says of it, `space`) that is turned or scaled: drawn once, on its plane, so
+/// columns keep it whole (`LayoutSource::unbreakable`, document ABI 44 steps 2a and 2c). Any other is drawn in each of its
+/// fragments (`Workspace::box_fragments`), through its transformation about each (`parts`), as Blink splits any transformed
+/// box (WPT css-break `transform-000` to `-025`).
+fn drawn_on_a_plane(style: &Style, depth: &str) -> bool {
+    !depth.is_empty() && (style.transform.is_some_and(|transform| !transform.translates()) || space::turns(depth))
 }
 
 /// A multi-column container (document ABI 44).
@@ -1640,13 +1638,15 @@ fn cloned_box(style: &Style) -> bool {
     style.multicol.is_some_and(|multicol| multicol.clones())
 }
 
+/// Whether a box has a transformation that makes it the containing block of its absolute and fixed descendants (CSS
+/// Transforms 1 §2); an inline box is not transformable (§3), its transformation does nothing.
 fn transformed(style: &Style) -> bool {
     style.transform.is_some() && !(style.layout.inline && style.layout.display == flex::Display::Block)
 }
 
 impl LayoutSource for StagedTree<'_> {
     fn unbreakable(&self, node: u32) -> bool {
-        self.slots[node as usize].node.is_some() && paints_itself(&self.styles[node as usize])
+        self.slots[node as usize].node.is_some() && drawn_on_a_plane(&self.styles[node as usize], &self.depths[node as usize])
     }
 
     fn capacity(&self) -> usize {
@@ -1803,7 +1803,7 @@ pub struct UiDocument {
     /// the painter's.
     pub(crate) hit_layers: std::cell::RefCell<Vec<pointer::GatheredHit>>,
     /// Committed styles of multi-column containers (document ABI 44; removed nodes' included): none, and a box that
-    /// starts or stops painting a transformation needs no layout (`paints_itself`).
+    /// starts or stops being drawn on a plane needs no layout (`drawn_on_a_plane`).
     pub(crate) multicols: usize,
     /// Committed styles of ruby columns (`flex::contain::RUBY_COLUMN`; removed nodes' included): none, and the painter
     /// asks no line about them.
@@ -2616,9 +2616,12 @@ impl UiDocument {
                         || old.grid != style.grid
                         || old.math != style.math
                         || old.multicol != style.multicol
-                        // Columns split a box or keep it whole by what it paints (steps 2a and 2c), while the
+                        // Columns split a box or keep it whole by what it is drawn on (steps 2a and 2c), while the
                         // document has columns at all.
-                        || (self.multicols > 0 && paints_itself(&old) != paints_itself(&style))
+                        || (self.multicols > 0 && {
+                            let depth = &self.depths[slot as usize];
+                            drawn_on_a_plane(&old, depth) != drawn_on_a_plane(&style, depth)
+                        })
                         // A static box's absolute descendants are placed from it once it has a transformation (CSS
                         // Transforms 1 §2), and no more once it has none.
                         || (transformed(&old) != transformed(&style)
@@ -2912,8 +2915,10 @@ impl UiDocument {
             return Ok(());
         }
         self.touch(slot)?;
+        let style = &self.styles[slot as usize];
+        let whole = self.multicols > 0 && drawn_on_a_plane(style, &self.depths[slot as usize]) != drawn_on_a_plane(style, source);
         self.depths.set(slot, source).map_err(|_| RetainedError::AllocationFailed)?;
-        if self.holds_anchor(slot) {
+        if whole || self.holds_anchor(slot) {
             self.invalidate_ancestry(slot)?;
         }
         self.moves_out(slot)
@@ -4467,7 +4472,7 @@ impl UiDocument {
             if let (Some(multicol), Some(tree)) = (style.multicol, tree.as_mut()) {
                 tree.set_multicol(id, multicol).unwrap();
             }
-            if paints_itself(&style)
+            if drawn_on_a_plane(&style, &self.depths[slot as usize])
                 && let Some(tree) = tree.as_mut()
             {
                 tree.set_unbreakable(id).unwrap();
@@ -5200,6 +5205,7 @@ struct Placement {
 }
 
 mod paint;
+mod parts;
 #[cfg(test)]
 mod perf_tests;
 #[cfg(feature = "taffy")]
