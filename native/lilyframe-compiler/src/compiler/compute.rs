@@ -1735,7 +1735,12 @@ impl Compilation {
             return None;
         }
         let generic = self.generic_family(&name, script);
-        Some((name, generic))
+        // One the machine lacks, by the other name its font has, when it has that one.
+        let other = match &self.options.installed_families {
+            Some(installed) if generic.is_none() && !installed.contains(&name) => crate::fallback::other_name(&name).filter(|other| installed.contains(*other)),
+            _ => None,
+        };
+        Some((other.map_or(name, str::to_string), generic))
     }
 
     /// A generic family's font for a script (`fallback::generic`); on a page compiled for macOS (`Platform::platforms`
