@@ -1413,7 +1413,7 @@ impl Workspace {
         }
         // (The fragments' list, sorted by children as it is pushed (each box in several fragments has an identity past
         // every other's, `place_pieces`): theirs found by a binary search, not a walk over every box's, which made
-        // sharing grow with the square of the boxes broken between columns: wptfix/probe/stat/nest-own.html. The rows'
+        // sharing grow with the square of the boxes broken between columns, on a page of thousands of them. The rows'
         // and runs' lists hold entries still open while a container shares its columns, out of that order.)
         fn share_sorted<T: Copy>(list: &mut Vec<T>, from: u32, children: impl Fn(&T) -> u32, renamed: impl Fn(T) -> T) -> Result<(), PassError> {
             #[cfg(test)]

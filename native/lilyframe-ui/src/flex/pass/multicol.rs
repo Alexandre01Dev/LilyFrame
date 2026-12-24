@@ -73,8 +73,7 @@ pub(crate) struct Band {
 impl Workspace {
     /// Sorts the bands' places by their nested containers' nodes and by their outer ones' (`band_nodes`, `band_outers`),
     /// after bands were asked for or dropped: each lookup is then a binary search (10,000 nested containers in one
-    /// outer's columns, each looking its band up in a walk over all, grew with their square: wptfix/probe/stat/
-    /// nest-own.html).
+    /// outer's columns, each looking its band up in a walk over all, grew with their square).
     pub(super) fn index_bands(&mut self) -> Result<(), FlexError> {
         let count = self.bands.len();
         for list in [&mut self.band_nodes, &mut self.band_outers] {
@@ -115,7 +114,7 @@ impl Workspace {
 
 /// Whether a box's in-flow children stack in its block direction as blocks do: a block container's, or a single-line
 /// column flex container's items (`Pass::fragmentation` breaks them as blocks). Chromium 152 lets a multi-column
-/// container among them go on in rows in the columns around as in a block (probed: wptfix/probe/fx/p012.html; WPT
+/// container among them go on in rows in the columns around as in a block (probed; WPT
 /// css-break `flexbox/single-line-column-flex-fragmentation-012`).
 pub(super) fn stacks_blocks(style: &Style) -> bool {
     style.display.is_block() || style.display == Display::Flex && style.direction == FlexDirection::Column && style.wrap == FlexWrap::NoWrap
@@ -1027,7 +1026,8 @@ impl Filling<'_, '_> {
                     at.shift = if most { at.shift.min(moved) } else { moved.max(at.shift - least) };
                 } else {
                     // Its columns start where their first pieces do: its end is as far below its first piece, the
-                    // columns it took counted whole, as it is high (Chromium 152, probed: wptfix/probe/hcut.html).
+                    // columns it took counted whole, as it is high (Chromium 152, probed on a block with a border
+                    // broken between two columns).
                     let column = f64::from(self.placement[first].0);
                     let from = items[first].top + moved - self.column_tops[first];
                     // It ended in a column before the one a forced break took its content to: what follows goes on from
@@ -1046,7 +1046,7 @@ impl Filling<'_, '_> {
                         (at.start, at.open) = (index - 1, index - 1);
                     }
                     // (Consumed whole before this column, its height past its content ends at its top: Chromium 152,
-                    // probed: wptfix/probe/flex/f10.html, a block 100 high in columns 100 high whose second child a
+                    // probed: a block 100 high in columns 100 high whose second child a
                     // forced break puts in the second, what follows at that one's top.)
                     let end = (from + item.top - items[first].top - (f64::from(at.column) - column) * height)
                         .max(if most { 0.0 } else { -item.height });
@@ -1055,7 +1055,7 @@ impl Filling<'_, '_> {
                 }
                 // Consumed whole, it ends in the column its height reaches, as far into it as that height goes on
                 // past the columns before, as Blink's fragments of it fill each column (Chromium 152, probed:
-                // wptfix/probe/flex/f9.html: a box 180 high in columns 50 high whose second child goes on in the
+                // a box 180 high in columns 50 high whose second child goes on in the
                 // second, the margin 30 above it truncated at the break, ends 30 into the fourth).
                 let past = item.top + at.shift - at.top;
                 if !most && !self.spent && height > 0.0 && (parallel || self.ahead.is_none()) && past > height + 1e-9 {
@@ -1307,7 +1307,7 @@ impl Filling<'_, '_> {
         // A flex container's set past the column's end, the end in the room it keeps before it (`ParallelSet::kept`),
         // goes on in the column its offset reaches, from where it is in it: Blink's `FlexLayoutAlgorithm` places an
         // item at its offset, and pushes on only one that does not fit there (Chromium 152, probed:
-        // wptfix/probe/flex/f1.html: in columns 100 high, an item 140 down a column flex container 180 high is 40 down
+        // in columns 100 high, an item 140 down a column flex container 180 high is 40 down
         // the second column; one whose top margin of 130 starts it 80 down that column goes on to the third; WPT
         // css-break `flexbox/single-line-column-flex-fragmentation-064`). A gap, a block's top margin or a grid row's
         // gap is truncated at the break instead (f2.html, f3.html).
@@ -1815,7 +1815,7 @@ fn balanced_height_flows(
         .fold(0.0, f64::max)
         // A first piece kept whole below the first column's top (a top margin the container's start does not truncate,
         // a block-start border and padding, or a top margin kept below a spanner: `Pass::row_after_spanner`) takes that
-        // room of the column too, as Blink's balancing counts it (Chromium 152, probed: wptfix/probe/span/s4.html: a
+        // room of the column too, as Blink's balancing counts it (Chromium 152, probed: a
         // block 20 high below a top margin of 20, in two balanced columns, makes them 40 high; WPT css-multicol
         // `multicol-fill-balance-009`, `-012`).
         .max(items.first().filter(|first| !first.sliceable && first.flags & TALL_AVOID == 0).map_or(0.0, ColumnItem::bottom));
@@ -2451,7 +2451,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // single-line column flex container, flexed to its content's height, `stacks_blocks`.)
         let mut span_pieces = banded.is_some() && (definite.is_none() || given) && column_height.is_some() == wraps;
         // (In rows that go on in outer columns, its columns are no higher than those: a box taller that avoids breaks
-        // inside it is broken there as in them, Chromium 152, probed: wptfix/probe/fx/r012.html, a spanner 130 high.)
+        // inside it is broken there as in them, Chromium 152, probed: a spanner 130 high.)
         let pieces_bound = bound.or(banded.map(|at| self.ws.bands[at].height));
         loop {
             let mut budget = FLOAT_BAND_BUDGET.saturating_add(child_count.saturating_mul(4));
@@ -2669,7 +2669,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .map_err(|error| self.fail(node, error))?;
             // Its absolute boxes broken on their own in those rows' columns (`Pass::share_absolute`), as high as their row,
             // the last's as the outer columns when filled in turn in an automatic height: they make it no higher
-            // (Chromium 152, probed: wptfix/probe/oof/a9.html; WPT css-multicol `getclientrects-003`: an absolute box 170
+            // (Chromium 152, probed; WPT css-multicol `getclientrects-003`: an absolute box 170
             // high 160 down a relative block 350 high, in nested columns 50 down outer ones 100 high, is in three, 40,
             // 100 and 30 high; balanced, its pieces in the last row as high as it, a9.html C).
             if !absolutes.is_empty() {
@@ -2770,12 +2770,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // columns (`outer_column_room`): Blink bounds them by the room left in the outer column, the absolute boxes'
         // overflow going on in further columns (WPT css-break `out-of-flow-in-multicolumn-020`: in columns 100 high,
         // nested ones holding 200 of content and absolute boxes 350 high are 100 high); once the outer columns' first
-        // layout gave it (`Band`), by the room left below what is before it there (probed: wptfix/probe/oof/a1.html U,
+        // layout gave it (`Band`), by the room left below what is before it there (probed:
         // after a block 10 high, columns 90 high).
         // Laid out in such rows (`Band`) but here (`share_banded` takes no piece broken in parallel, nor spanners
         // `share_banded_spans` does not take), in its first row's room all the same, its content past it in columns
         // beside it, where those rows go when it starts at an outer column's top (Chromium 152 goes on in rows,
-        // probed: wptfix/probe/oof/a10.html: a flex row of items 400 high in nested columns of outer ones 100 high;
+        // probed: a flex row of items 400 high in nested columns of outer ones 100 high;
         // WPT css-break `flexbox/multi-line-column-flex-fragmentation-035`).
         let unbanded = banded.filter(|_| self.columns_depth > 1).map(|at| self.ws.bands[at].room);
         let nested_room = if self.columns_depth > 1 && !absolutes.is_empty() {
@@ -2849,7 +2849,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             spanner.span_shift = shift;
             let single = spanner.y - shift.1 - content_top;
             // Children of the container in turn with nothing between them: their margins meet, as siblings' do
-            // (Chromium 152, probed: wptfix/probe/span/s2.html: bottom and top margins of 20 and 20 are 20 apart, of 10
+            // (Chromium 152, probed: bottom and top margins of 20 and 20 are 20 apart, of 10
             // and 30 are 30; WPT css-multicol `multicol-span-all-margin-001`).
             let gap = if spanner.parent == NONE {
                 match met {
@@ -2929,7 +2929,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         // (In an automatic height, as high as its row: `share_row`.) Filled in turn in another container's columns, as
         // high as its own content in them: its absolute boxes are broken in columns as high as the room there, but
-        // make it no higher (Chromium 152, probed: wptfix/probe/oof/a1.html; WPT css-break
+        // make it no higher (Chromium 152, probed; WPT css-break
         // `out-of-flow-in-multicolumn-021`: in columns 100 high, nested ones of no content around an absolute box 400
         // high are 0 high), as they do when not nested.
         let height = match (sequential, definite) {
@@ -3130,7 +3130,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// The room of the columns around a multi-column container nested in another one's: the nearest multi-column
     /// ancestor's column height, or its definite height in points (its content box's); through ancestors of an
     /// automatic height filled in turn, whose columns are as high as the room around them, the nearest one's above
-    /// them (Chromium 152, probed: wptfix/probe/oof/a5.html, a6.html F: an absolute box 150 high two and three containers
+    /// them (Chromium 152, probed: an absolute box 150 high two and three containers
     /// down columns 100 high is 100 and 50 high in their columns); none when it is not known before its columns are (a
     /// balanced ancestor of an automatic height balances them with its own content: a6.html B). The room left there
     /// below the nested container's start is not counted.
@@ -3339,7 +3339,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             })
             .flatten();
         // Its first piece among them: the break goes before the container, which starts at the next outer column's top
-        // (Chromium 152, probed: wptfix/probe/nest/n2.html, with a block-start border or padding too; WPT css-multicol
+        // (Chromium 152, probed: with a block-start border or padding too; WPT css-multicol
         // `multicol-nested-008`: a block 100 high with `break-inside: avoid` 60 down outer columns 160 high is in the
         // second, `-012`: a line 32 high, 8 down). Once: the room is then the whole column's.
         // Lines that are its first content, broken in its first row only where their `orphans` or `widows` are not kept
@@ -3898,7 +3898,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             // One that avoids breaks inside it, or whose first piece is kept whole, and does not fit the room left below
             // what is before it: in the next outer column, as a block in columns would be (Chromium 152, probed:
-            // wptfix/probe/fx/r012.html: one 30 high, one 130 high and one around a block 30 high that avoids breaks,
+            // one 30 high, one 130 high and one around a block 30 high that avoids breaks,
             // each 20 above an outer column's end; one 20 high stays, and one whose first line fits there).
             let room_left = room_of(outer, first) - used;
             let avoids = self.break_flags(laid.node) & multicol_flags::AVOID_BREAK_INSIDE != 0;
@@ -4199,8 +4199,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// Whether a multi-column container's content took more columns than it has (overflow columns: its columns as
     /// high as the room left in the ones around it, for the absolute boxes they break, `nested_room`, or forced
-    /// breaks): nested in columns, that content goes on in rows in them (`Band`), as Chromium 152 lays it out (probed:
-    /// wptfix/probe/fix/f037.html; WPT css-break `out-of-flow-in-multicolumn-037`: nested columns around blocks 400
+    /// breaks): nested in columns, that content goes on in rows in them (`Band`), as Chromium 152 lays it out (probed;
+    /// WPT css-break `out-of-flow-in-multicolumn-037`: nested columns around blocks 400
     /// high, a fixed box in a translated one among them, are in four outer columns).
     fn overflows_columns(&self, laid: &BoxRecord) -> bool {
         let Some(multicol) = self.multicol_of(laid.node) else {
@@ -4254,7 +4254,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// `break-before: column`, or after a spanner with `break-after: column`. Chromium 152 goes on in the next outer
     /// column there (WPT css-multicol `spanner-fragmentation-010`: a spanner with `break-before: column` after a block,
     /// in nested columns that fit the outer one), but not for a `break-after` before the container's own columns, whose
-    /// row starts its columns anyway (probed 2026-12-23: wptfix/probe/span/s8.html; WPT `spanner-fragmentation-012`).
+    /// row starts its columns anyway (probed 2026-12-23 with forced breaks around the
+    /// spanners of nested columns; WPT `spanner-fragmentation-012`).
     fn spanner_breaks(&self, laid: &BoxRecord) -> impl Iterator<Item = f64> + '_ {
         let multicol = laid.child_count > 0 && self.multicol_of(laid.node).is_some();
         let children = if multicol { &self.ws.record_children[laid.children as usize..][..laid.child_count as usize] } else { &[][..] };
@@ -4332,7 +4333,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// Where the row of columns after a spanner starts in the single column (`flow_top`) for its first content to keep
     /// its top margin, which the single column made meet the spanner's bottom margin and Blink's rows do not (Chromium
-    /// 152, probed: wptfix/probe/span/s2.html: a block with a top margin of 20 after a spanner with a bottom margin of
+    /// 152, probed: a block with a top margin of 20 after a spanner with a bottom margin of
     /// 20 is 40 below it, in a block too; WPT css-multicol `multicol-span-all-margin-bottom-001`). `after`: the
     /// spanner's box, its bottom in the single column and its bottom margin; `first`: the row's first piece. None
     /// where the single column did not put that piece where those margins meet.
@@ -4413,7 +4414,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// The room the set a flex container's child `next` starts keeps before it past a break (`ParallelSet::kept`), as
-    /// Chromium 152 breaks it (probed: wptfix/probe/flex/f1.html, f3.html): in a single-line column flex container,
+    /// Chromium 152 breaks it (probed): in a single-line column flex container,
     /// from the gap after the item before it (truncated at a break) to its border box, the free room `justify-content`
     /// leaves there and its top margin; in rows, the top margin of a line's first item. None in other writing modes or
     /// reversed directions.
@@ -4460,7 +4461,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Whether `node` is in `outer`'s flow through in-flow blocks alone, or items of single-line column flex containers,
     /// which stack as blocks do (`stacks_blocks`, `Pass::flows_columns`). Not yet in other flex or grid items, a float or
     /// an inline block: their pieces are broken in parallel or kept whole, not as the rows' are (Chromium 152 goes on
-    /// with the rows of one in a flex item too, probed: wptfix/probe/nest/n3.html).
+    /// with the rows of one in a flex item too, probed).
     fn flows_from(&self, outer: u32, node: u32) -> bool {
         let outer = self.source_of(outer);
         let mut at = self.source.parent(self.source_of(node));
@@ -4699,7 +4700,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 Display::Table | Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup | Display::TableRow
             );
         // A single-line row flex container is one line: one set, whatever its items' alignment leaves between them
-        // (Chromium 152, probed: wptfix/probe/flex/f2.html: in columns 100 high, an item `align-self: end` 140 down a
+        // (Chromium 152, probed: in columns 100 high, an item `align-self: end` 140 down a
         // flex row 180 high is 40 down the second column; WPT css-break `flexbox/single-line-row-flex-fragmentation-043`).
         let single = {
             let style = self.own_style(record.node);
@@ -5222,7 +5223,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 
     /// Whether a box's block size is its own and not its content's, so that it does not grow when its content moves on
     /// in the columns (`end_piece`): a definite height, or a maximum height it reaches, as Blink clamps the block size
-    /// its fragments consume (Chromium 152, probed: wptfix/probe/flex/f6.html: a block `max-height: 200px` whose
+    /// its fragments consume (Chromium 152, probed: a block `max-height: 200px` whose
     /// children are 50 and 150 high, in columns 100 high, the second pushed to the next column, ends 100 into it; WPT
     /// css-break `flexbox/single-line-column-flex-fragmentation-026`). Not yet a maximum it does not reach, which its
     /// growth reaches all the same (one 220 high there ends 120 into it).
@@ -6305,8 +6306,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 boxes[index].last = items.len() as u32;
             }
             // A multi-column container's own absolute boxes (it laid them out, their containing block): broken in these
-            // columns on their own, from where its pieces are, not in its columns (Chromium 152, probed:
-            // wptfix/probe/oof/b1.html; WPT css-break `out-of-flow-in-multicolumn-046`: one 200 high in nested columns
+            // columns on their own, from where its pieces are, not in its columns (Chromium 152, probed;
+            // WPT css-break `out-of-flow-in-multicolumn-046`: one 200 high in nested columns
             // of no content is in two outer columns, 100 high each).
             if fragmentation == Fragmentation::Whole
                 && pass.multicol_of(laid.node).is_some()
@@ -6440,7 +6441,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let child = self.at_top(self.ws.record_children[children + at as usize], bound);
                 // The room an item of a single-line column flex container keeps before it (`Pass::kept_before`): a
                 // piece of its own, cut as an empty block, so that the item is where its offset puts it in the columns
-                // that room reaches (Chromium 152, probed: wptfix/probe/flex/f1.html; WPT css-break
+                // that room reaches (Chromium 152, probed; WPT css-break
                 // `flexbox/single-line-column-flex-fragmentation-064`). Not before a forced break or one to avoid.
                 if plan == NONE
                     && order == NONE
@@ -6878,7 +6879,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             // A box around spanners alone: its fragments are all empty but for its block-start border and padding, and
-            // the union keeps the last (`union_of`; Chromium 152, probed: wptfix/probe/span/s1.html; WPT css-multicol
+            // the union keeps the last (`union_of`; Chromium 152, probed; WPT css-multicol
             // `multicol-span-all-015`: a block around a spanner is its empty fragment below it).
             if laid_box.last <= laid_box.first
                 && let Some((first, last)) = spanned
