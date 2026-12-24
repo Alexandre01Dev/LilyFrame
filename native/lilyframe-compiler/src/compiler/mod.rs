@@ -678,6 +678,8 @@ pub struct Compilation {
     pub(crate) of_pseudo: bool,
     /// The elements whose values read `sibling-index()` or `sibling-count()`: styled again as their siblings come and go.
     pub(crate) sibling_readers: HashSet<ElementId>,
+    /// The children the change under way moved among those of their element that stay (`structure.rs`).
+    pub(crate) moved: HashSet<ElementId>,
     /// The containers the layouts measured (`containers`).
     pub(crate) measured: HashMap<ElementId, containers::Measured>,
     /// Those of them the last layout gave another size than what they hold is styled for, first those no layout before
@@ -932,6 +934,7 @@ impl Compilation {
             container_units: HashSet::new(),
             of_pseudo: false,
             sibling_readers: HashSet::new(),
+            moved: HashSet::new(),
             measured: HashMap::new(),
             moved_containers: Default::default(),
             current_element: None,
