@@ -952,7 +952,7 @@ pub struct View {
     /// view, not its elements' own): what its iframes' places are measured in.
     pub(crate) screen_bounds: Rect,
     /// The device pixels a CSS pixel covered at the last frame (the host's `pixel_scale`: the screen's scale times the
-    /// page's zoom, as a browser's `devicePixelRatio`). 1 until the first frame.
+    /// page's zoom, as a browser's `devicePixelRatio`). The screen's until the first frame, an iframe's the page's around it.
     pub(crate) pixel_ratio: f32,
     pub frames: u64,
     pub(crate) wake: Option<Instant>,
@@ -1274,8 +1274,8 @@ impl View {
             // Its place among the pages around it and its iframes, what each is told of the others, their messages.
             parent_origin, ancestors, referrer, frame_withheld, frame_place, top_view, siblings, outer, far, frame_list,
             frame_serials, frames_ahead, frame_posts, frame_messages, frame_site, worlds, nested, retired_frames,
-            // Its window: size, zoom, scroll, pointer, title.
-            bounds, screen, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
+            // Its window: size, scale, zoom, scroll, pointer, title.
+            bounds, screen_bounds, screen, pixel_ratio, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
             // Its clock, and what goes on on its elements' new nodes.
             frames, motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
             mut canvases, mut media, videos, retired_videos, page_serial, lazy,
@@ -1300,7 +1300,7 @@ impl View {
             box_drag: _, keys_scroll_from: _, precise_phase: _, stretch: _, stretch_raw: _, bounce: _, momentum_absorbed: _,
             last_precise: _, native_gutter: _, pinch: _, window_pointer: _, rest_look: _, field_selecting: _, field_presses: _,
             field_down_at: _, field_down_point: _, swallow_text: _, ctrl: _, cursor_key: _, cursor_generation: _,
-            frames_listed: _, screen_bounds: _, pixel_ratio: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
+            frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
             sticky_for: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, pointer_frame: _,
             hover_frame: _, pointer_left_for_frame: _, page_pressed: _, pointer_mods: _, own_fonts: _, fonts_changed: _,
@@ -1338,7 +1338,10 @@ impl View {
         // (The scripts' animations go on in this page's runner at once: their scripts find their elements again.)
         self.animations.carry_scripts(&mut animations);
         self.previous = Some(Box::new(Previous { nodes: std::mem::take(&mut replaced.nodes), transitions, animations }));
-        self.bounds = bounds;
+        (self.bounds, self.screen_bounds) = (bounds, screen_bounds);
+        // (Not 1 until the next frame: scripts running before it were told of another screen, read `devicePixelRatio` 1
+        // there and loaded the pictures of one.)
+        self.pixel_ratio = pixel_ratio;
         (self.scroll_x, self.scroll_y) = (scroll_x, scroll_y);
         self.page_serial = page_serial + 1;
         // (The zoom too: a page compiled again, its media queries answered anew, is shown at the zoom it had, a phone's
@@ -1749,7 +1752,7 @@ impl View {
             asker: Default::default(),
             sandboxed: Default::default(),
             screen_bounds: Rect::default(),
-            pixel_ratio: 1.0,
+            pixel_ratio: lilyframe_compiler::device::get().pixel_ratio as f32,
             frames: 0,
             wake: None,
             snapping: Default::default(),
