@@ -1435,6 +1435,30 @@ These have tests that must fail if the protection goes:
 - Markup a script puts in a `<template>`, or parses with `DOMParser`, neither runs nor loads anything.
 - A module graph that fails to load leaves nothing of itself in use (QuickJS, below).
 
+### What a page's Content-Security-Policy would refuse
+
+FrogLight does not enforce these policies yet (`frame-ancestors` apart, which it does). It can say what one would refuse: with
+`UNBOUND_ELECTRON_TRACE_POLICY=1` in the environment of the app, the main process writes on its error stream the policies of
+each document and each request they would refuse, by which directive. Nothing is refused by it, no query string is written, and
+without the variable no policy is read. A request is judged by the policies of the document that asks, at every address it is
+sent on to, for what its page asked it for (`site::AskedFor`: a script, a sheet, a picture, a font, a film, an iframe's page).
+
+- **The matcher** (`lib/electron/csp.cjs`, `test/csp.test.cjs`): 96 lists of sources against 41 addresses for each of
+  `connect-src`, `frame-src` and `form-action`, 64 pages against `'self'`, 18 headers. The answers are Chromium 152's own, read
+  from the `securitypolicyviolation` events of pages of ours on this machine, and kept beside the test. `frame-src`,
+  `form-action` and `frame-ancestors` do not judge as the others do: Chromium reads them in another process, with stricter rules
+  for the ports and the paths.
+- **In a window** (`test/policy.test.cjs`): 34 files asked by a page, its sheets, its scripts and its iframe, under 7 policies,
+  beside what Chromium reports of the same page, in both JavaScript engines. Two requests are known not to be judged: those of
+  the bridge's own network (another site's answer, without credentials), which the main process never sees.
+- **On public sites**, 24 December 2026, French address, V8, first screen only, with the fidelity tool (one page at a time,
+  nothing enforced): 28 sites, 17 of which send a policy. FrogLight would have refused none of their requests, and Chromium,
+  read by its developer protocol on the same pages, refused no address. (It refused one `eval`, on Next.js's site: a page's
+  own text is not judged yet.) So that this zero means something, the same was done on three of them with a matcher that
+  refuses everything: every request is named but the page's own (83 of 84 on Wikipedia, 157 of 158 on Vercel, 216 of 218 on
+  GitLab, whose page is sent on once). Five sites refuse a browser they do not know and were left alone. Nothing was scrolled,
+  clicked or signed in to.
+
 ### Faults of safety found and mended
 
 Each is written down with the versions that had it, how it was proven and the test that holds it.

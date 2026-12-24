@@ -8,7 +8,7 @@ use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, Do
 use lilyframe_compiler::html::{Dom, Element, ElementId, DOCUMENT};
 use lilyframe_compiler::node::{NodeId, Tree};
 use lilyframe_compiler::record::{node_records, record};
-use lilyframe_compiler::site::{decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
+use lilyframe_compiler::site::{asked_for, decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in, AskedFor};
 
 use crate::bundle::Bundle;
 use crate::json::{self, Json};
@@ -2387,7 +2387,7 @@ impl LiveSite {
                 // The site's own files only, found as its style sheets and images are (`site::resolve`: from its root or
                 // the page's folder, inside it by `within_root`); one outside it is not read, as one missing is not.
                 if let Some(src) = e.attr("src")
-                    && let Some(text) = lilyframe_compiler::site::resolve(&self.root, directory, src).and_then(|path| read_site_file(&self.root, &path).ok())
+                    && let Some(text) = asked_for(AskedFor::Script, || lilyframe_compiler::site::resolve(&self.root, directory, src)).and_then(|path| read_site_file(&self.root, &path).ok())
                 {
                     sources.insert(src.to_string(), decode_text(&text));
                 }

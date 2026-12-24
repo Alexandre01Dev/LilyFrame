@@ -1021,7 +1021,8 @@ impl Link {
     }
 }
 
-/// The request for the file an address of the app's own scheme is (`scheme_file`), as the page's (or its frame's).
+/// The request for the file an address of the app's own scheme is (`scheme_file`), as the page's (or its frame's), with
+/// what it is for (`site::asked_for`).
 fn protocol_request(url: &str) -> String {
     let (mark, url) = mark_of(url);
     let kind = match mark {
@@ -1032,7 +1033,8 @@ fn protocol_request(url: &str) -> String {
         Some(IMAGE_COOKIES) => ",\"image\":\"include\"",
         _ => "",
     };
-    format!("{{\"t\":\"protocol\",\"url\":{}{}{kind}}}", crate::json::quote(url), frame_member())
+    let what = lilyframe_compiler::site::what_for().map_or_else(String::new, |w| format!(",\"for\":\"{}\"", w.name()));
+    format!("{{\"t\":\"protocol\",\"url\":{}{}{kind}{what}}}", crate::json::quote(url), frame_member())
 }
 
 /// The file of an iframe's document at `url`, of the page's own origin (`script.load`'s `document`). Asked each time, its
@@ -1844,6 +1846,10 @@ mod tests {
         assert_eq!(protocol_request("https://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js"}"#);
         assert_eq!(protocol_request("module\nhttps://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js","module":"same-origin"}"#);
         assert_eq!(protocol_request("module+\nhttps://a.example/x.js"), r#"{"t":"protocol","url":"https://a.example/x.js","module":"include"}"#);
+        // What it is for, while its asker says so.
+        let asked = lilyframe_compiler::site::asked_for(lilyframe_compiler::site::AskedFor::Image, || protocol_request("https://a.example/x"));
+        assert_eq!(asked, r#"{"t":"protocol","url":"https://a.example/x","for":"image"}"#);
+        assert_eq!(protocol_request("https://a.example/x"), r#"{"t":"protocol","url":"https://a.example/x"}"#);
     }
 
     #[test]

@@ -721,6 +721,30 @@ function headerValues(headers, asArrays) {
 const MAX_REDIRECTS = 5;
 const MAX_NETWORK_REDIRECTS = 20;
 
+/** UNBOUND_ELECTRON_TRACE_POLICY=1: what each page's Content-Security-Policy would refuse of its requests, on stderr, at
+ *  every address a redirect leads to. Nothing is refused by it, and without it no policy is read. */
+const TRACES_POLICIES = process.env.UNBOUND_ELECTRON_TRACE_POLICY === '1';
+
+/** An address in the trace, without its query nor what follows: they may be the user's. */
+const shownAddress = (address) => String(address).split(/[?#]/)[0].slice(0, 300);
+
+/** Tells what the policy of the document that asks would refuse of a request to `url`; `sent`: sent on there. */
+function tracePolicy(url, init, sent) {
+  const { context } = init;
+  const what = context && (context.asksFor || init.destination || (context.fromPage ? 'empty' : null));
+  if (!context || context.resourceType === 'mainFrame') return;
+  // (An iframe's page is judged by the document it is in (`heldBy`), whoever sent it there; a window's own by none.)
+  const asker = context.page && !context.frame ? context.page : context.frame || context.webContents || {};
+  const by = context.heldBy || { policies: context.policies || asker._policies, url: context.initiator, opaque: !!context.opaque };
+  if (!by.policies || !by.policies.length) return;
+  const { FOR, refusal } = require('./csp.cjs');
+  if (!URL.canParse(url)) return;
+  const why = FOR[what] ? refusal(by.policies, FOR[what], url, by.opaque ? null : by.url, sent) : null;
+  if (FOR[what] && !why) return;
+  const line = why ? `${FOR[what]} by ${why.name} ${why.words.join(' ')}` : 'not judged, its page does not say what for';
+  process.stderr.write(`unbound-electron: policy ${shownAddress(by.url)} -> ${shownAddress(url)}${sent ? ' (sent on)' : ''}: ${line}\n`);
+}
+
 /** The schemes the network answers when the requester's session does not intercept them. */
 const WEB = new Set(['http', 'https']);
 
@@ -873,6 +897,7 @@ function withoutHeader(headers, name) {
 }
 
 async function respondOnce(url, init = {}, redirects = 0) {
+  if (TRACES_POLICIES) tracePolicy(url, init, redirects > 0);
   const { method = 'GET', headers = {}, body = null, context = null } = init;
   let parsed;
   try {
@@ -1326,7 +1351,7 @@ async function loadPage(url, context = {}, options = {}) {
       userActivation: !!options.userActivation,
       heard: options.heard || null,
       // (A window's page, or an iframe's document: `subFrame`, its frame in the context.)
-      context: { ...context, resourceType: options.resourceType || 'mainFrame', onRedirect: options.onRedirect },
+      context: { ...context, resourceType: options.resourceType || 'mainFrame', onRedirect: options.onRedirect, heldBy: options.heldBy || null },
     });
   } catch (e) {
     process.stderr.write(`unbound-electron: loading ${url}: ${e && e.stack ? e.stack : e}\n`);
@@ -1374,7 +1399,16 @@ const session = {
   Session,
 };
 
+/** The policies the answer of the document at `url` holds it to, read only while they are traced (`TRACES_POLICIES`). */
+function policiesHeld(headers, url) {
+  if (!TRACES_POLICIES) return null;
+  const policies = require('./csp.cjs').policiesIn(headers);
+  process.stderr.write(`unbound-electron: policies of ${shownAddress(url)}: ${policies.map((p) => [...p.directives.keys()].join(' ')).join(', ') || 'none'}\n`);
+  return policies;
+}
+
 module.exports = {
+  policiesHeld,
   protocol,
   session,
   Protocol,
