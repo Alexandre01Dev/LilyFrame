@@ -1694,8 +1694,18 @@ pub(crate) const OBJECT: &str = "\u{FFFC}";
 
 /// Whether a line may break between two texts that touch, `before` then `after`: for what they are (`line_break`), as the
 /// style has it (`word-break: break-all`, `line-break: anywhere`), after a hyphen, and around the white space the first
-/// one's `break-spaces` keeps (`letters`).
-pub(crate) fn breaks_across(before: &str, after: &str, wrap: TextWrap, letters: bool) -> bool {
+/// one's `break-spaces` keeps (`letters`). `earlier`: what touches `before` in the text before it.
+pub(crate) fn breaks_across((earlier, before): (Option<char>, &str), after: &str, wrap: TextWrap, letters: bool) -> bool {
+    // (One character is looked at with the one before it, both past any allocation.)
+    let mut both = [0; 8];
+    let before = match (earlier, before.chars().next()) {
+        (Some(earlier), Some(only)) if only.len_utf8() == before.len() => {
+            let at = earlier.encode_utf8(&mut both).len();
+            let end = at + only.encode_utf8(&mut both[at..]).len();
+            std::str::from_utf8(&both[..end]).unwrap_or(before)
+        }
+        _ => before,
+    };
     let mut back = before.chars().rev();
     let (Some(character), Some(next)) = (back.next(), after.chars().next()) else { return false };
     let previous = back.next();

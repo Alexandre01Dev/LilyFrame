@@ -1470,9 +1470,9 @@ fn a_line_breaks_after_each_space_kept_and_after_a_row_of_separators() {
     assert_eq!(pieces(WhiteSpace::Normal, "x\u{1680}\u{1680}x"), ["x\u{1680}\u{1680}", "x"]);
     // Between two texts, as inside one.
     let wrap = STYLE.wrap;
-    assert!(breaks_across("\u{2000}", "x", wrap, true) && breaks_across(" ", " ", wrap, true));
-    assert!(!breaks_across("x", "\u{2000}", wrap, true) && !breaks_across("\u{2000}", "\u{2000}", wrap, true));
-    assert!(!breaks_across("x", "x", wrap, true) && breaks_across("\u{1680}", "x", wrap, false));
+    assert!(breaks_across((None, "\u{2000}"), "x", wrap, true) && breaks_across((None, " "), " ", wrap, true));
+    assert!(!breaks_across((None, "x"), "\u{2000}", wrap, true) && !breaks_across((None, "\u{2000}"), "\u{2000}", wrap, true));
+    assert!(!breaks_across((None, "x"), "x", wrap, true) && breaks_across((None, "\u{1680}"), "x", wrap, false));
 }
 
 /// A font's traits change none of its lines (its marks are annotations, `inline.rs`); those out of range are refused.

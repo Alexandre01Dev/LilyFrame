@@ -2223,6 +2223,9 @@ struct Cursor<'s, S: Source> {
     /// asks it at the end of each item, in that item's style; whether it keeps white space as letters:
     /// `white-space: break-spaces`).
     last: Option<(&'s str, Option<(text::TextWrap, bool)>)>,
+    /// The character that touches that word before it, in another text or not: a hyphen alone in its text (one that a fallback font
+    /// has, or `12<b>-</b>34`) starts no word.
+    earlier: Option<char>,
     /// How many pieces `next` gave: where the cursor is in the run.
     given: usize,
     /// The last letter of the texts opened: white space after it is of its script (`Words::after`).
@@ -2293,6 +2296,7 @@ struct Mark<'s> {
     spaced: bool,
     tied: bool,
     last: Option<(&'s str, Option<(text::TextWrap, bool)>)>,
+    earlier: Option<char>,
     given: usize,
 }
 
@@ -2355,6 +2359,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             rooms: self.rooms,
             apart: self.apart,
             last: self.last,
+            earlier: self.earlier,
             given: self.given,
             letter: self.letter,
             first: self.first,
@@ -2394,6 +2399,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             rooms: Rooms::default(),
             apart: true,
             last: None,
+            earlier: None,
             given: 0,
             letter: None,
             first: false,
@@ -2749,7 +2755,7 @@ impl<'s, S: Source> Cursor<'s, S> {
 
     /// Where the cursor is, to put back the piece `next` is about to give (`unread`).
     fn mark(&self) -> Mark<'s> {
-        Mark { spaced: self.spaced, tied: self.tied, last: self.last, given: self.given }
+        Mark { spaced: self.spaced, tied: self.tied, last: self.last, earlier: self.earlier, given: self.given }
     }
 
     /// The piece `next` just gave, put back to be given next, `mark` taken before it was: what reading it took is kept
@@ -2762,8 +2768,8 @@ impl<'s, S: Source> Cursor<'s, S> {
             self.queued.rotate_right(1);
         }
         self.queued[0] = Some(piece);
-        let Mark { spaced, tied, last, given } = mark;
-        (self.spaced, self.tied, self.last, self.given) = (spaced, tied, last, given);
+        let Mark { spaced, tied, last, earlier, given } = mark;
+        (self.spaced, self.tied, self.last, self.earlier, self.given) = (spaced, tied, last, earlier, given);
     }
 
     /// Whether the word `text` of the text `node`, that `next` just gave, is surely a segment by itself whose width alone
@@ -2805,6 +2811,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             Piece::Word { node, text, .. } => {
                 let own = self.reading.as_ref().filter(|reading| reading.node == node);
                 let wrap = own.filter(|reading| reading.breaks).map(|reading| wrapping(reading.style));
+                self.earlier = self.last.and_then(|(before, _)| before.chars().next_back());
                 self.last = (!text.is_empty()).then_some((text, wrap));
             }
             Piece::Close { node, .. } if matches!(self.last, Some((_, None))) => self.closed(node),
@@ -2826,12 +2833,13 @@ impl<'s, S: Source> Cursor<'s, S> {
         let before = self.last;
         if breaks
             && let Some((last, Some((wrap, letters)))) = before
-            && text::breaks_across(last, text, wrap, letters)
+            && text::breaks_across((self.earlier, last), text, wrap, letters)
         {
             self.queued.rotate_right(1);
             self.queued[0] = Some(piece);
             return Piece::OPPORTUNITY;
         }
+        self.earlier = before.and_then(|(before, _)| before.chars().next_back());
         self.last = Some((text, self.wraps_around(node).then_some(wrap)));
         piece
     }
@@ -2966,7 +2974,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                     // where the style breaks between any two letters.
                     // (The one before says, or what it is in: `closed`.)
                     let parts = first
-                        && matches!(self.last, Some((last, Some((wrap, letters)))) if text::breaks_across(last, word.text, wrap, letters));
+                        && matches!(self.last, Some((last, Some((wrap, letters)))) if text::breaks_across((self.earlier, last), word.text, wrap, letters));
                     // The room before it, a word of no letter: on its line where they part, but with nothing between them.
                     let (room, one) = std::mem::take(&mut self.rooms.here);
                     let (kern, room) = if parts && one { (room, 0.0) } else { (0.0, room) };
@@ -3841,7 +3849,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 }) => {
                     if word && !loose {
                         loose = match cursor.last {
-                            Some((text, Some((wrap, letters)))) => text::breaks_across(text, text::OBJECT, wrap, letters),
+                            Some((text, Some((wrap, letters)))) => text::breaks_across((cursor.earlier, text), text::OBJECT, wrap, letters),
                             _ => boxed && cursor.wraps_around(node),
                         };
                     }
@@ -3855,7 +3863,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     descent,
                     place,
                     // (Neither an empty line's word nor a zero-width space goes to the next line without what is before it.)
-                }) if !(atomic || boxed && loose && text::breaks_across(text::OBJECT, text, text::TextWrap::NORMAL, false))
+                }) if !(atomic || boxed && loose && text::breaks_across((None, text::OBJECT), text, text::TextWrap::NORMAL, false))
                     || text.is_empty()
                     || text.starts_with(text::ZERO_WIDTH_SPACE) =>
                 {
