@@ -313,13 +313,14 @@ function spoolSite(url, within = null) {
 
 /**
  * A name of an address as a file's. A page is named to its window with its query and its fragment after it: a `?` and a `#`
- * that are the name's own (`/a%23b`) are written otherwise, or the window looked for `/a` and closed. So is, on Windows, what
- * it refuses in a name: it takes none of `< > : " | ? * \\`, no control character, and drops a
+ * that are the name's own (`/a%23b`) are written otherwise, or the window looked for `/a` and closed. So are a `:` and a `\`,
+ * which it takes for a drive's and for what parts two names (`/a:b/` closed its window); and, on Windows, what
+ * the system refuses in a name: it takes none of `< > : " | ? * \\`, no control character, and drops a
  * last dot or space. Each is at its place in U+F000 to U+F07F, as Cygwin and WSL write them. The window reads the address
  * back (lilyframe-compiler's site.rs, `scheme_site_address`). `/wiki/File:a.png` was the stream `a.png` of a file `File`:
  * its window closed; `/a|b` was a page whose `location` was another.
  */
-const REFUSED = process.platform === 'win32' ? /[<>:"|?*#\\\x01-\x1f]|[. ]$/g : /[?#]/g;
+const REFUSED = process.platform === 'win32' ? /[<>:"|?*#\\\x01-\x1f]|[. ]$/g : /[?#:\\]/g;
 const fileName = (name) => name.replace(REFUSED, (c) => String.fromCharCode(0xf000 + c.charCodeAt(0)));
 
 /**

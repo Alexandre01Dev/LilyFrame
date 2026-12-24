@@ -915,23 +915,31 @@ pub fn scheme_site_address(full: &str) -> Option<String> {
     })
 }
 
-/// A name of an address as a file's on Windows, which takes none of `< > : " | ? *`, no control character, and drops a last
-/// dot or space: each as its place in U+F000 to U+F07F, as Cygwin and WSL write them, and as unbound-electron writes a
-/// page's files (protocol.cjs's `fileName`). `.` and `..` are themselves.
-fn windows_name(name: &str) -> std::borrow::Cow<'_, str> {
-    let refused = |c: char| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\x01'..='\x1f');
-    if name == "." || name == ".." || !name.contains(refused) && !name.ends_with(['.', ' ']) {
+/// Whether the file `full` (as `full_path`) is in a folder set by `set_scheme_site`.
+fn in_scheme_site(full: &str) -> bool {
+    let sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
+    sites.iter().any(|(root, _)| full.strip_prefix(root.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\')))
+}
+
+/// A name of an address as a file's: a `:` and a `\` on every system (`full_path` takes `a:` for a drive, `\` for what parts
+/// two names: the page at `/a:b/` closed its window); on Windows, which takes none of `< > : " | ? *`, no control character,
+/// and drops a last dot or space, those too. Each is at its place in U+F000 to U+F07F, as Cygwin and WSL write them, and as
+/// unbound-electron writes a page's files (protocol.cjs's `fileName`). `.` and `..` are themselves.
+fn file_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let refused = |c: char| matches!(c, ':' | '\\') || cfg!(windows) && matches!(c, '<' | '>' | '"' | '|' | '?' | '*' | '\x01'..='\x1f');
+    let ends = |c: char| cfg!(windows) && matches!(c, '.' | ' ');
+    if name == "." || name == ".." || !name.contains(refused) && !name.ends_with(ends) {
         return name.into();
     }
     let last = name.chars().count() - 1;
-    let place = |(i, c): (usize, char)| if refused(c) || i == last && matches!(c, '.' | ' ') { char::from_u32(0xF000 + c as u32).unwrap_or(c) } else { c };
+    let place = |(i, c): (usize, char)| if refused(c) || i == last && ends(c) { char::from_u32(0xF000 + c as u32).unwrap_or(c) } else { c };
     name.chars().enumerate().map(place).collect::<String>().into()
 }
 
-/// The name of an address that `windows_name` or unbound-electron wrote: a `?` and a `#` on every system (a page is named
-/// with its query and its fragment after it), the others on Windows.
+/// The name of an address that `file_name` or unbound-electron wrote: a `:`, a `\`, a `?` and a `#` on every system (a page
+/// is named with its query and its fragment after it), the others on Windows.
 fn address_name(name: &str) -> std::borrow::Cow<'_, str> {
-    let ours = |c: char| matches!(c, '\u{F023}' | '\u{F03F}') || cfg!(windows) && matches!(c, '\u{F001}'..='\u{F01F}' | '\u{F020}' | '\u{F022}' | '\u{F02A}' | '\u{F02E}' | '\u{F03A}' | '\u{F03C}' | '\u{F03E}' | '\u{F05C}' | '\u{F07C}');
+    let ours = |c: char| matches!(c, '\u{F023}' | '\u{F03A}' | '\u{F03F}' | '\u{F05C}') || cfg!(windows) && matches!(c, '\u{F001}'..='\u{F01F}' | '\u{F020}' | '\u{F022}' | '\u{F02A}' | '\u{F02E}' | '\u{F03C}' | '\u{F03E}' | '\u{F07C}');
     if !name.contains(ours) {
         return name.into();
     }
@@ -1017,10 +1025,12 @@ fn resolve_to(root: &str, directory: &str, href: &str) -> Option<Resolved> {
         // (An application's own scheme, `vscode-file://…`, when its authority was installed: `scheme_file`.)
         return Some(Resolved::Address(href.to_string()));
     }
-    let mut path = unescape(path);
-    // (In a folder that stands for a scheme, a name Windows takes for no file's is the address's all the same.)
-    if cfg!(windows) && scheme_site_address(&full_path(directory)).is_some() {
-        path = path.split('/').map(windows_name).collect::<Vec<_>>().join("/");
+    // (In a folder that stands for a scheme, a name the system or this module takes for no file's is the address's all the
+    // same. There a `\` parts two names, one that is escaped is a name's own.)
+    let named = (cfg!(windows) || path.contains([':', '\\', '%'])) && in_scheme_site(&full_path(directory));
+    let mut path = if named { unescape(&path.replace('\\', "/")) } else { unescape(path) };
+    if named {
+        path = path.split('/').map(file_name).collect::<Vec<_>>().join("/");
     }
     let full = full_path(&if let Some(rest) = path.strip_prefix('/') {
         combine(root, rest.trim_start_matches('/'))
@@ -2987,15 +2997,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The names of an address that Windows takes for no file's: written so that it does, and read back as they were.
+    /// The names of an address that the system or `full_path` takes for no file's: written so that it does, and read back
+    /// as they were.
     #[test]
-    fn a_scheme_s_names_are_files_on_windows_too() {
-        for name in ["File:a.png", "Spécial:Recherche", "a|b*c\"<d>?", "fin.", "espace ", "a.b", ".", "..", "..."] {
-            let file = windows_name(name);
-            assert!(!cfg!(windows) || address_name(&file) == name, "{file:?}");
-            assert!(name.starts_with('.') || !file.contains(['<', '>', ':', '"', '|', '?', '*']) && !file.ends_with(['.', ' ']), "{file:?}");
+    fn a_scheme_s_names_are_files_on_every_system() {
+        for name in ["File:a.png", "Spécial:Recherche", "a:b", "a\\b", "..\\..", "a|b*c\"<d>?", "fin.", "espace ", "a.b", ".", "..", "..."] {
+            let file = file_name(name);
+            assert_eq!(address_name(&file), name, "{file:?}");
+            assert!(!file.contains([':', '\\']), "{file:?}");
+            if cfg!(windows) {
+                assert!(name.starts_with('.') || !file.contains(['<', '>', '"', '|', '?', '*']) && !file.ends_with(['.', ' ']), "{file:?}");
+            }
         }
-        assert_eq!(windows_name("a.b"), "a.b");
+        assert_eq!(file_name("a.b"), "a.b");
         set_scheme_files(test_authority);
         let dir = std::env::temp_dir().join(format!("lf-site-names-{}", std::process::id()));
         let spool = dir.join("https").join("names.test");
@@ -3007,6 +3021,11 @@ mod tests {
             _ => String::new(),
         };
         assert_eq!(asked("/s/a:b.css?v=1"), "https://names.test/s/a:b.css?v=1");
+        assert_eq!(asked("/a:b/c:d/e.css"), "https://names.test/a:b/c:d/e.css");
+        assert_eq!(asked("/a%5Cb"), "https://names.test/a%5Cb", "a name's own backslash");
+        assert_eq!(asked("/a\\b"), "https://names.test/a/b", "one of the address parts two names");
+        assert_eq!(asked("..%5C..%5Cx.css"), "https://names.test/wiki/..%5C..%5Cx.css", "a name, not a way out");
+        assert_eq!(asked("..\\..\\x.css"), "", "a way out");
         assert_eq!(asked("./File:a%7Cb.png"), "https://names.test/wiki/File:a%7Cb.png");
         assert_eq!(asked("fin."), "https://names.test/wiki/fin.");
         assert_eq!(asked("../../../outside:a"), "", "out of the site");
