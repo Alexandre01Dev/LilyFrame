@@ -851,6 +851,7 @@ impl View {
                 view.siblings = self.frame_serials.get(&n).map(|&serial| (serial, self.frame_list.clone()));
                 view.outer = self.siblings.iter().chain(&self.outer).cloned().collect();
                 view.frame_place = f.place;
+                view.pixel_ratio = self.pixel_ratio;
                 view.frame_withheld = self.withholds(f);
                 view.top_view = Some(self.top_view_for(!view.frame_withheld, &view.origin));
                 // Its shadows' textures are given back by this page's frame, never in the middle of one.
@@ -1418,8 +1419,6 @@ impl View {
     /// The page's iframes, taken before the page is compiled again (`give_frames` gives the new page those it still
     /// shows), by node.
     pub(crate) fn take_frames(&mut self) -> HashMap<usize, Frame> {
-        self.pointer_frame = None;
-        self.hover_frame = None;
         std::mem::take(&mut self.iframes)
     }
 

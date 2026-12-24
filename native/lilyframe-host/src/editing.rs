@@ -91,7 +91,7 @@ pub(crate) enum Spot {
 }
 
 impl Spot {
-    fn node(self) -> usize {
+    pub(crate) fn node(self) -> usize {
         match self {
             Spot::Text(p) => p.leaf,
             Spot::Edge(n, _) | Spot::Inside(n) => n,

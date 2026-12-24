@@ -586,6 +586,84 @@ an element, columns, right to left, `display: contents`) with the size of each b
 its label away by `text-indent: -9999px` showed it. The compiler's `flex_text.rs`, `incremental.rs` and `changing_boxes.rs` check
 the same page compiled in place when the indent comes and goes, by the box's own value, an inherited one, or a width.
 
+### What the user is in the middle of, when a page is compiled again
+
+Some changes a script makes have the page compiled again whole (here a background that is a picture, given to `body`). The
+user must not notice: what they typed, scrolled, selected, hold or drag goes on.
+
+`page-again.test.cjs`, 20 steps, three runs of Chromium, the same each time: real input, the page compiled again, the input
+going on: a text typed and its caret, an area, boxes scrolled by a script and by the wheel, a press, a selection dragged, an
+editable text, a slider held, a drag in an iframe, the window's own scroll. What a point is over is read as well as
+`scrollTop`: a box could say 100 and be drawn at 0.
+
+| Steps as in Chromium | before | now |
+|---|---|---|
+| V8 | 6 of 20 | 18 of 20 |
+| QuickJS | 6 of 20 | 18 of 20 |
+
+- Before, boxes went back to their start, a wheel's turn stopped (the window at 3 px of 100), a selection being dragged
+  ended there (`ome wo`, for `ome words to s`), and an iframe a drag began in lost the pointer.
+- The two steps left are of the test's input: `sendInputEvent` moves the pointer to where it lets a button go, one
+  `mousemove` more, compiled again or not.
+
+`again-ratio`: until the next frame the page, and an iframe until its own first, had a screen's pixel ratio of 1. On a screen
+of 2 the page heard 12 `resize` and 12 `matchMedia` changes in 48 compilations, and some of its `srcset` gave the pictures
+of 1; its iframe heard as much. None now.
+
+An svg's animations began again at each compilation; they go on.
+
+### What takes the focus is brought in view
+
+`focus-scroll.test.cjs`, 115 steps in a window of 500 by 400 on a screen of 2, two runs of Chromium, the same each time: the
+window's scroll and that of two boxes after `focus()`, Tab, Shift and Tab, a press, a label, a dialog or a popover that opens
+or closes, and what is typed.
+
+- Out of view, it comes to the middle of the height; cut by an edge, just to that edge; sideways always just to the edge.
+  Every box around it scrolls, then the window; what is in a fixed box moves no page.
+- The page is where it goes before `focus` is heard. `preventScroll` is obeyed. A press moves nothing, a press on a label
+  does; giving the focus back when a dialog closes does not.
+- What is typed brings the caret just to the edge, a key that moves it to the middle. A letter that goes nowhere moves
+  nothing, nor does a value or a selection set by a script, or its `execCommand`.
+- A scroll rests on a whole pixel of the screen, a script's too: `scrollTo(10.3, 10.75)` is at 10.5 and 11 on a screen of 2.
+- A box of a window scrolled sideways is where it shows for a script: `getBoundingClientRect().x` was the same wherever the
+  window was scrolled across.
+
+| Steps as in Chromium | before | now |
+|---|---|---|
+| V8 | 25 of 115 | 115 of 115 |
+| QuickJS | 25 of 115 | 115 of 115 |
+
+It is one path with `scrollIntoView()`. A page not laid out yet scrolls after its next frame, unless the focus has moved.
+A letter makes no layout of its own: the window looks at the caret once the frame it makes anyway is laid out.
+
+**Stricter than Chromium, on purpose**: an iframe that takes the focus scrolls inside itself only. In Chromium `focus()` in an
+iframe of any site scrolls the page around it too.
+
+What Tab costs in a page of many fields, one in each row of a table, the least a page does (a `keydown` listener and a
+`focusin` one), from the key to the focus. Tab looked at every element of the page, several questions each, and sorted them;
+it looks from the one that has the focus to the next that takes it now. Before: the median of 7. Now: the quickest of 7, on
+a machine with much else to do (the medians of those runs, up to 118 ms with V8 and 45 with QuickJS in 40,000 fields, have
+waits for the processor in them).
+
+| Fields | V8, before | V8, now | QuickJS, before | QuickJS, now |
+|---|---|---|---|---|
+| 1,000 | 2 to 3 ms | 0.4 ms | 8 to 9 ms | 0.5 ms |
+| 10,000 | 16 to 22 ms | 3 ms | 72 to 82 ms | 3 ms |
+| 40,000 | 108 to 141 ms | 12 ms | 439 to 622 ms | 12 to 14 ms |
+
+### `autofocus`
+
+`autofocus.test.cjs`, 29 pages, two runs of Chromium. The first element put in the page with the attribute that can take
+the focus has it at the first frame, before that frame's callbacks, once for the page. Nothing does when something had the
+focus before, or when the address names a place of the page (`#part`). One hidden or disabled then is passed over; the
+attribute set later says nothing. It is the order in which they were put in that counts, not that of the page. Before, the
+attribute did nothing: 3 of 29 pages alike, both engines; now 28 of 29.
+
+In one of Chromium's two runs its window had no focus yet for the page that gives a field the focus and takes it back at
+once: it heard fewer events there. The fuller answer is the one kept.
+
+Not as Chromium: an iframe's page gives itself no focus.
+
 ### The time of a page's first scripts
 
 A page's clock (`performance.now()`, its timers) goes on from its first script. It stood still until the page's first

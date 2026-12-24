@@ -1610,7 +1610,7 @@
   };
   const parseInsertedByScript = [];
   // What the attributes of the element `buildNode` made ask for besides being set (buildChildren): a name the window
-  // gives (1), pictures (2), a handler's text (4), a customized built-in (8).
+  // gives (1), pictures (2), a handler's text (4), a customized built-in (8), the focus (16).
   let modelAsks = 0;
   // The page's body in its model, and its element when a script of the head opened it by what it wrote, before the
   // model's was reached (openBody), with what its attributes ask for.
@@ -1645,6 +1645,7 @@
       else if (k === 'style') modelAsks |= 2;
       else if (k === 'is') modelAsks |= 8;
       else if (k.charCodeAt(0) === 111 && k.charCodeAt(1) === 110) modelAsks |= 4;
+      else if (k === 'autofocus') modelAsks |= 16;
       if (elementNs === HTML_NS && k.charCodeAt(0) !== 120) N.setAttr(e, k, String(v));
       else if (elementNs === SVG_NS && SVG_ATTR_CASE.has(k)) N.setAttrNS(e, '', SVG_ATTR_CASE.get(k), String(v));
       else if (k.startsWith('xlink:')) N.setAttrNS(e, XLINK_NS, k, String(v));
@@ -1726,6 +1727,7 @@
         // (Scanned otherwise as the element is first wrapped.)
         if (asks & 4) materializeHandlersOf(id);
         if (asks & 1) trackNamed(id);
+        if (asks & 16) autofocusInserted(id);
         const more = BUILT_WITH_MORE.has(tag), custom = tag.includes('-') || (asks & 8) !== 0;
         if (more || custom) quieten(false);
         if (more && isHtml(id, 'img')) updateImageData(id);
@@ -2275,9 +2277,9 @@
           let f = target;
           while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
           const field = button === 0 && isTextField(target), before = field ? selectionOf(target) : null, had = focused === target;
-          if (f && N.kind(f) === 1) focusElement(f, null, 'press');
+          if (f && N.kind(f) === 1) focusElement(f, true, 'press');
           else {
-            focusElement(0, null, 'press');
+            focusElement(0, true, 'press');
             focusStart = { at: wrap(target), gone: false };
           }
           if (slides) captureSlider(m);
@@ -2379,6 +2381,7 @@
     el.value = v.slice(0, start) + text + v.slice(end);
     const caret = start + text.length;
     selectInField(id, caret, caret);
+    showTyped(id);
     noteFieldEdit(el, v, { kind: inputKind, at: start, old: v.slice(start, end), text, selected });
     if (!typing || typing.id !== id) typing = { id, from: v };
     fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: inputKind, data: data ?? null }));
@@ -2425,6 +2428,7 @@
     el.value = h.value = back ? v.slice(0, at) + old + v.slice(at + text.length) : v.slice(0, at) + text + v.slice(at + old.length);
     if (back) selectInField(id, ...selected);
     else selectInField(id, at + text.length, at + text.length);
+    showTyped(id);
     if (!typing || typing.id !== id) typing = { id, from: v };
     fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: back ? 'historyUndo' : 'historyRedo', data: null }));
     return true;
@@ -2560,23 +2564,24 @@
       const held = elements.splice(start, end - start);
       elements.splice(elements.indexOf(idOf(invoker)) + 1, 0, ...held);
     }
-    const all = elements.filter((e) => takesFocus(e) && tabIndexOf(e) >= 0 && !(isHtml(e, 'dialog') && getA(e, 'tabindex') === null));
-    all.sort((a, b) => { const x = tabIndexOf(a), y = tabIndexOf(b); return (x === 0) - (y === 0) || (x - y); });
-    const step = back ? all.length - 1 : 1;
-    let at = all.indexOf(from);
-    if (at < 0) {
-      // (From what Tab does not stop at, a dialog or a press's element: what follows it, or comes before.)
-      const after = new Set(elements.slice(elements.indexOf(from) + 1));
-      at = elements.includes(from) ? all.findIndex((e) => tabIndexOf(e) === 0 && after.has(e)) : 0;
-      if (at < 0) at = 0;
-      if (!back) at += all.length - 1;
-    } else if (gone && back) at++;
-    for (let i = 0; i < all.length; i++) {
-      at = (at + step) % all.length;
-      if (!isFocusable(all[at]) || !isRendered(all[at])) continue;
-      focusElement(all[at], null, 'tab');
-      return;
-    }
+    const stops = (e) => takesFocus(e) && tabIndexOf(e) >= 0 && !(isHtml(e, 'dialog') && getA(e, 'tabindex') === null) && isFocusable(e) && isRendered(e);
+    const marked = modal || popoverOpen.size ? elements : N.query(mainDocument, '[tabindex]', true) || [];
+    const first = marked.filter((e) => tabIndexOf(e) > 0).sort((a, b) => tabIndexOf(a) - tabIndexOf(b));
+    // Looked at one by one from there, to the one that takes it: all of them were at each Tab, 40,000 fields of a table.
+    const step = back ? -1 : 1;
+    const look = (list, from, end) => {
+      for (let i = from; i !== end; i += step) if ((list === first || tabIndexOf(list[i]) <= 0) && stops(list[i])) return list[i];
+      return 0;
+    };
+    const all = (list) => (back ? look(list, list.length - 1, -1) : look(list, 0, list.length));
+    // (Where one was taken out, the one that has its place now comes before it.)
+    const past = (list, at) => look(list, back && gone ? at : at + step, back ? -1 : list.length);
+    const upTo = (list, at) => (back ? look(list, list.length - 1, at - 1) : look(list, 0, at + 1));
+    const marks = first.indexOf(from), here = from ? elements.indexOf(from) : -1;
+    const to = marks >= 0 ? past(first, marks) || all(elements) || upTo(first, marks)
+      : here >= 0 ? past(elements, here) || all(first) || upTo(elements, here)
+        : back ? all(elements) || all(first) : all(first) || all(elements);
+    if (to) focusElement(to, false, 'tab');
   }
   // A key's keypress, on what has the focus (its body when nothing has): false when the page cancelled it.
   function keypress(id, key, code, i) {
@@ -2635,6 +2640,7 @@
         if (fieldEdits.has(el)) fieldEdits.get(el).open = false;
         if (shift) selectInField(id, Math.min(anchor, to), Math.max(anchor, to), to < anchor ? 'backward' : 'forward', to === anchor ? 0 : SELECT);
         else selectInField(id, to, to);
+        if (to !== focusAt) showTyped(id, true);
         return true;
       };
       switch (key) {
@@ -2983,7 +2989,7 @@
       const init = Object.assign({ bubbles: m.bubbles !== false, cancelable: m.cancelable !== false, composed: true, view: G }, m.init || {});
       const id = idOf(target);
       if (m.type === 'focus' || m.type === 'blur') {
-        focusElement(m.type === 'focus' ? id || 0 : 0);
+        focusElement(m.type === 'focus' ? id || 0 : 0, true);
         checkpoint();
         return '';
       }
@@ -3022,7 +3028,7 @@
         let f = id;
         while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
         focusRing.keyed = false;
-        focusElement(f && N.kind(f) === 1 ? f : 0, null, 'press');
+        focusElement(f && N.kind(f) === 1 ? f : 0, true, 'press');
       }
       // A key the page did not cancel: its default action (in a text control, Tab, Enter on a button…).
       // (229: the input method's, which has its say after it.)

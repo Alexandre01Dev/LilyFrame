@@ -738,7 +738,7 @@
     }
     set tabIndex(v) { setA(this[ID], 'tabindex', String(toLong(v))); }
     click() { clickElement(this, false); }
-    focus(options) { focusElement(this[ID], options); }
+    focus(options) { focusElement(this[ID], focusedStill(options)); }
     blur() { if (focused === this[ID]) focusElement(0); }
     get isContentEditable() { return editMode(this[ID]) !== ''; }
     get contentEditable() {
@@ -926,18 +926,17 @@
     const h = N.hostId(focused);
     if (!numberIsNaN(h)) hostCall('focus', `${h} visible`);
   }
-  // (`by`: 'press' or 'tab' when the user moves the focus; a script does otherwise.)
-  function focusElement(id, options, by) {
-    void options;
+  // `preventScroll` of a FocusOptions.
+  function focusedStill(options) {
+    if (options === undefined || options === null) return false;
+    if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError("Failed to execute 'focus' on 'HTMLElement': The provided value is not of type 'FocusOptions'.");
+    return !!options.preventScroll;
+  }
+  // (`still`: the page is not scrolled to it. `by`: 'press' or 'tab' when the user moves the focus; a script does otherwise.)
+  function focusElement(id, still = false, by) {
     if (id) {
-      const sr = shadowOf.get(id);
-      if (sr && shadowRoots.get(sr).delegatesFocus && !isFocusable(id)) {
-        const inner = N.elements(sr, 0, '').find(isFocusable);
-        if (inner) id = inner;
-      }
-      if (!isFocusable(id)) return;
-      // (What does not show takes no focus from a script; a press or Tab found it shown.)
-      if (!by && id !== focused && !canShow(id)) return;
+      id = focusedFor(id, by);
+      if (!id) return;
     }
     if (id === focused) return;
     if (by) focusRing.pressed = by === 'press';
@@ -972,9 +971,74 @@
         // (Told each time, moved or not.)
         tellSelection(id, MOVED);
       }
+      // (Before its events: their handlers find the page where it goes.)
+      if (!still) showFocused(id);
       fireFocus(id, 'focus', old);
       fireFocus(id, 'focusin', old);
       selectionFollowsFocus(id, by);
+    }
+  }
+  // What took the focus is brought in view, as Blink does it (Element::focus): its caret in a text area or an editing
+  // host, else all of it. Nothing scrolled before: Tab went on under the window's edge, and what was typed next with it.
+  // Not laid out yet, it is looked at once more at the next frame, if it has the focus still (`focusOwed`).
+  let focusOwed = 0;
+  function showFocused(id, again = true) {
+    focusOwed = 0;
+    if (!layoutCacheOn || inDocument(id) !== N.main()) return;
+    const l = layoutOf(id);
+    if (!l || l.none) {
+      if (again && layoutCacheOn) { focusOwed = id; queueRenderingStep(); }
+      return;
+    }
+    const area = isHtml(id, 'textarea'), host = !area && editingHost(id) === id;
+    const caret = area ? fieldCaret(id) : host ? caretInHost(id) : null;
+    // (An editing host may scroll itself; the lines of a text area the host's field moves.)
+    if (caret) bringIntoView(id, host ? id : flatParent(id), caretArea(caret), 'shown', 'nearest');
+    else scrollIntoViewOf(id, 'shown', 'nearest');
+  }
+  function fieldCaret(id) {
+    const r = hostJson('field.caret', String(N.hostId(id)));
+    return Array.isArray(r) ? new DOMRect(r[0], r[1], 0, r[2]) : null;
+  }
+  // The caret of the field the user types in, or moves it in with a key (`moved`), is brought in view by the host once the
+  // page is laid out with it: no layout is made for it at each letter.
+  function showTyped(id, moved = false) {
+    if (id && id === focused && !commanded && inDocument(id) === N.main()) hostCall('field.show', moved ? 'moved' : 'typed');
+  }
+  // What has the focus once it is given to `id`: itself, or what its shadow tree leaves it to; 0 where nothing takes it.
+  function focusedFor(id, by) {
+    const sr = shadowOf.get(id);
+    if (sr && shadowRoots.get(sr).delegatesFocus && !isFocusable(id)) {
+      const inner = N.elements(sr, 0, '').find(isFocusable);
+      if (inner) id = inner;
+    }
+    // (What does not show takes no focus from a script; a press or Tab found it shown.)
+    return isFocusable(id) && (by || id === focused || canShow(id)) ? id : 0;
+  }
+
+  // ---- The attribute `autofocus`: what a page gives the focus as it first shows. ----
+
+  // The elements put in the page with it, the last put in last; the next frame looks at them (07-window.js), until one
+  // takes the focus or something else had it first: null from then on, for good. (An iframe's page: none yet.)
+  let autofocused = realmParent ? null : new Set();
+  function autofocusInserted(id) {
+    if (frameWorld) autofocused = null;
+    if (!autofocused || inDocument(id) !== N.main()) return;
+    const e = wrap(id);
+    autofocused.delete(e);
+    autofocused.add(e);
+    queueRenderingStep();
+  }
+  function flushAutofocus() {
+    // (An address that names a place of the page is where the user goes.)
+    if (focused || targetElement) { autofocused = null; return; }
+    for (const e of autofocused) {
+      autofocused.delete(e);
+      const id = inDocument(e[ID]) === N.main() ? focusedFor(e[ID]) : 0;
+      if (!id) continue;
+      autofocused = null;
+      focusElement(id);
+      return;
     }
   }
   // Whether what a script focuses shows: as Blink, which lays the page out for it (Element::focus). True where the host
@@ -1350,7 +1414,7 @@
           if (target && (target === control || N.contains(control, target))) return;
           if (target && interactiveInside(target, id)) return;
           // (The focus first: Blink's HTMLLabelElement::DefaultEventHandler.)
-          if (isFocusable(control)) focusElement(control, null, 'press');
+          if (isFocusable(control)) focusElement(control, false, 'press');
           wrap(control).click();
         },
       };
@@ -2502,7 +2566,12 @@
   }
   {
     const previousConnected = connectedSteps;
-    connectedSteps = (id) => { previousConnected(id); if (N.kind(id) === 1) mediaInserted(id); };
+    connectedSteps = (id) => {
+      previousConnected(id);
+      if (N.kind(id) !== 1) return;
+      mediaInserted(id);
+      if (autofocused && N.getAttr(id, 'autofocus') !== null) autofocusInserted(id);
+    };
     const previousDisconnected = disconnectedSteps;
     disconnectedSteps = (id) => { previousDisconnected(id); if (mediaApi && (isHtml(id, 'video') || isHtml(id, 'audio'))) mediaApi.removed(id); };
     const previousAttribute = attributeSteps;
@@ -3221,7 +3290,7 @@
     get viewportElement() { return this.ownerSVGElement; }
     get tabIndex() { const n = parseInteger(getA(this[ID], 'tabindex') ?? ''); return n === null ? -1 : n; }
     set tabIndex(v) { setA(this[ID], 'tabindex', String(toLong(v))); }
-    focus() { focusElement(this[ID]); }
+    focus(options) { focusElement(this[ID], focusedStill(options)); }
     blur() { if (focused === this[ID]) focusElement(0); }
     get nonce() { return getA(this[ID], 'nonce') ?? ''; }
     set nonce(v) { setA(this[ID], 'nonce', String(v)); }
@@ -3303,7 +3372,7 @@
     set style(v) { styleOf(this[ID]).cssText = v; }
     get tabIndex() { const n = parseInteger(getA(this[ID], 'tabindex') ?? ''); return n === null ? -1 : n; }
     set tabIndex(v) { setA(this[ID], 'tabindex', String(toLong(v))); }
-    focus() { focusElement(this[ID]); }
+    focus(options) { focusElement(this[ID], focusedStill(options)); }
     blur() { if (focused === this[ID]) focusElement(0); }
   }
 

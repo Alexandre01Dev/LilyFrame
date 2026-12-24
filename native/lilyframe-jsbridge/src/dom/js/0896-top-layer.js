@@ -93,6 +93,7 @@
     const to = (getA(id, 'autofocus') !== null && id) || focusDelegate(id, true) || id;
     focusElement(isFocusable(to) ? to : 0);
   }
+  // (What a dialog or a popover gives the focus is brought in view as it opens, not what has it back as it closes.)
   // What closed with the focus in it, given to nothing else: blurred once it shows no more, as Blink's focus fixup.
   function dropFocusIn(id) {
     if (!focused || !flatWithin(id, focused)) return;
@@ -208,7 +209,7 @@
     endModal(id);
     unwatchClose(id);
     if (result !== undefined && result !== null) control(id).returnValue = String(result);
-    if (previous && (modal || (focused && flatWithin(id, focused)))) focusElement(idOf(previous));
+    if (previous && (modal || (focused && flatWithin(id, focused)))) focusElement(idOf(previous), true);
     dropFocusIn(id);
     const element = wrap(id);
     queueTask(() => fireEvent(element, new Event('close')));
@@ -317,7 +318,7 @@
       if (!entry) return;
       endPopover(id);
       if (events) queueToggle(id, 'open', 'closed', source);
-      if (entry.previous && refocus && focused && flatWithin(id, focused)) focusElement(idOf(entry.previous));
+      if (entry.previous && refocus && focused && flatWithin(id, focused)) focusElement(idOf(entry.previous), true);
       dropFocusIn(id);
     } finally {
       if (!nested) popoverMoving.delete(id);

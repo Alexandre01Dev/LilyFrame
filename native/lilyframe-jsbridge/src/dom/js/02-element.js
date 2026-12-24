@@ -541,27 +541,35 @@
   // 'nearest'). The host's boxes are where they show, the window's and the boxes' scroll counted (as `box` and `layout`
   // answer): the element followed as each box around it scrolls.
   function scrollIntoViewOf(id, block, inline) {
+    if (N.kind(id) !== 1 || !isConnected(id)) return;
+    bringIntoView(id, flatParent(id), boxOf(id), block, inline);
+  }
+  // The same for `area`, where it shows, a part of the element (a caret): `around`, the first box that may scroll to it.
+  // 'shown', of what takes the focus: in the middle when none of it is in view, else as 'nearest' (Blink's).
+  function bringIntoView(id, around, area, block, inline) {
     const delta = (start, size, portStart, portSize, how) => {
       const end = start + size, portEnd = portStart + portSize;
       if (how === 'start') return start - portStart;
       if (how === 'end') return end - portEnd;
       if (how === 'center') return start + size / 2 - (portStart + portSize / 2);
+      if (how === 'shown' && (end <= portStart || start >= portEnd)) return start + size / 2 - (portStart + portSize / 2);
       // 'nearest': nothing when it is in view or covers it; else the nearer edge (the far one for a larger element).
       if ((start >= portStart && end <= portEnd) || (start <= portStart && end >= portEnd)) return 0;
       return (start < portStart) === (size > portSize) ? end - portEnd : start - portStart;
     };
-    if (N.kind(id) !== 1 || !isConnected(id)) return;
-    const e = boxOf(id);
-    let [x, y] = [e.x, e.y];
-    for (let p = N.parent(id); p && N.kind(p) === 1 && !scrollsViewport(p); p = N.parent(p)) {
+    let { x, y } = area;
+    // (What is in a fixed box moves with nothing around that box: the page would go on scrolling to a bar out of view.)
+    const fixed = ((layoutOf(id)?.flags ?? 0) & 2) !== 0;
+    for (let p = around; p && !scrollsViewport(p); p = flatParent(p)) {
       const l = layoutOf(p);
+      if (fixed && l && !l.none && !(l.flags & 2)) return;
       if (!l || !(l.flags & 1)) continue;
       const s = scrollState.get(p) || { left: l.scrollX, top: l.scrollY };
       // Its scrollport where it is drawn; what it scrolls is in its own units (a box drawn at half its size scrolls
       // twice as far as the element moves on the screen).
       const { port: [left, top, right, bottom], scale: [sx, sy] } = drawnPort(l);
-      const dx = delta(x, e.width, left, right - left, inline);
-      const dy = delta(y, e.height, top, bottom - top, block);
+      const dx = delta(x, area.width, left, right - left, inline);
+      const dy = delta(y, area.height, top, bottom - top, block);
       // A box drawn flat, or so small that the distance in its units is not a number, is left where it is.
       const toLeft = s.left + (dx ? dx / sx : 0), toTop = s.top + (dy ? dy / sy : 0);
       if ((dx || dy) && Number.isFinite(toLeft) && Number.isFinite(toTop)) scrollTo(p, toLeft, toTop);
@@ -569,7 +577,8 @@
       x -= (now.left - s.left) * sx;
       y -= (now.top - s.top) * sy;
     }
-    const dx = delta(x, e.width, 0, viewport[0], inline), dy = delta(y, e.height, 0, viewport[1], block);
+    if (fixed) return;
+    const dx = delta(x, area.width, 0, viewport[0], inline), dy = delta(y, area.height, 0, viewport[1], block);
     if (dx || dy) scrollWindow(windowScroll.x + dx, windowScroll.y + dy, false);
   }
 

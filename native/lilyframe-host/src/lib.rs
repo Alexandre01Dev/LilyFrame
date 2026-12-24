@@ -52,6 +52,7 @@ mod held_tests;
 mod sticky_tests;
 pub mod images;
 pub mod inflate;
+mod in_view;
 mod input;
 pub mod json;
 pub mod jsbridge;
