@@ -583,6 +583,34 @@ The core alone (`cargo test --release --lib perf_tests -- --ignored`, one core, 
 links: first layout 49.3 to 23.2 ms, a whole relayout 44.8 to 19.5 ms, 97.0 to 47.2 G instructions. Plain text: 69.0 to
 44.7 ms, 0.86 to 1.00 ms, 12.9 to 10.7 G.
 
+### A long page of which one thing changes (2026-12-24)
+
+What a layout computes is kept for the next ones, and what a change replaces stayed in the same lists until one of them
+held three times the first layout's. Then everything was dropped, and the next layout went through the whole page again:
+every fifth or sixth change, on a page where one block alone had moved. Now what nothing can use any more is taken out of the
+lists between two layouts, and the rest moved down.
+
+The layout alone, without a browser (release build of `lilyframe-ui`, one process per run, one run, instructions read by
+`proc_pid_rusage`). Before is `e8d84f80`, after is `d1e9a22d` with the change: other changes came between the two. One
+thing is given another width at each turn. No time is quoted; the machine was busy (load above 30).
+
+| | One turn, median | The worst turn | All the turns | Boxes computed in a turn | The lists at most |
+|---|---|---|---|---|---|
+| 40,000 blocks of a text, 30 turns, before | 132 M | 1,181 M | 10,234 M | 5 to 80,003 | 40.0 MB |
+| after | 131 M | **224 M** | **4,668 M** | **5** | 40.0 MB |
+| A table of 1,500 rows, 60 turns, before | 36 M | 495 M | 6,730 M | 1,505 to 10,503 | 9.0 MB |
+| after | 36 M | **53 M** | **2,341 M** | **1,505** | 9.0 MB |
+| A table of 6,000 rows, 60 turns, before | 145 M | 1,978 M | 27,000 M | 6,005 to 42,003 | 36.1 MB |
+| after | 145 M | 2,060 M, once | **11,288 M** | 6,005, 42,003 once | 36.1 MB |
+
+The large table still had one whole layout of the sixty: it was made by pieces, a thousand rows at a time, and had grown
+threefold since the last one. A page that grows is laid out whole again now and then, as before. What a turn costs at its
+median did not move: it still goes through every row and every block, changed or not.
+
+A first try compacted later, when the lists together held their old ceiling: as fast, but 54.9 MB instead of 36.1 on the large
+table and 45.0 instead of 40.0 on the blocks. It was not kept. Quote: **with its method**, as a measure of the layout, not of a page
+in the browser.
+
 ## Scrolling
 
 The page scrolls itself by 24 px a frame for 2.5 s, twice, and counts its own frames with `requestAnimationFrame`. The

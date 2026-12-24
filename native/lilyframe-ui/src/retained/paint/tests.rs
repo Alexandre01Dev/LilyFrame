@@ -2274,9 +2274,22 @@ fn breaks_and_struts_are_validated() {
     );
 }
 
+/// Runs until every buffer reached its working size: past the first compaction of the layout's pools, when one comes (what
+/// is laid out at the same few sizes again and again adds nothing to them).
+fn warm_up(document: &mut UiDocument, mut run: impl FnMut(&mut UiDocument)) {
+    let era = document.engine.era();
+    for turn in 0..64 {
+        run(document);
+        if turn >= 4 && document.engine.era() != era {
+            return;
+        }
+    }
+}
+
 /// Laying lines out again (at three widths) and painting them allocate nothing once warm.
 #[test]
 fn inline_content_lays_out_and_paints_without_allocating() {
+    crate::retained::as_shipped();
     let (mut document, font) = document();
     // The test-only commit verifier allocates (it lays the document out again from scratch).
     document.verify_commits = false;
@@ -2330,14 +2343,13 @@ fn inline_content_lays_out_and_paints_without_allocating() {
             document.paint(bounded);
         }
     };
-    for _ in 0..4 {
-        run(&mut document, &mut bounded);
-    }
-    let before = allocations();
+    warm_up(&mut document, |document| run(document, &mut bounded));
+    let (before, era) = (allocations(), document.engine.era());
     for _ in 0..10 {
         run(&mut document, &mut bounded);
     }
     assert_eq!(allocations(), before);
+    assert_ne!(document.engine.era(), era, "no compaction among them");
     // 60 paragraphs of 14 letters, set at the last width (25: a word per line).
     assert_eq!(bounded.glyphs.len(), 60 * 14);
     // Each paragraph's box paints one fragment.
@@ -3284,6 +3296,7 @@ fn a_table_has_intrinsic_sizes() {
 /// Laying a table out again at three widths allocates nothing once warm.
 #[test]
 fn tables_lay_out_without_allocating() {
+    crate::retained::as_shipped();
     for collapse in [false, true] {
         tables_lay_out_without_allocating_with(collapse);
     }
@@ -3330,9 +3343,7 @@ fn tables_lay_out_without_allocating_with(collapse: bool) {
                 .unwrap();
         }
     };
-    for _ in 0..4 {
-        run(&mut document);
-    }
+    warm_up(&mut document, run);
     let before = allocations();
     for _ in 0..10 {
         run(&mut document);
@@ -5486,6 +5497,7 @@ fn a_grid_has_intrinsic_widths() {
 /// A grid of 30 items laid out again at three widths allocates nothing once warm.
 #[test]
 fn grids_lay_out_without_allocating() {
+    crate::retained::as_shipped();
     use crate::flex::GridLine;
     use crate::retained::grid_part;
     let (mut document, _) = document();
@@ -5531,9 +5543,7 @@ fn grids_lay_out_without_allocating() {
                 .unwrap();
         }
     };
-    for _ in 0..4 {
-        run(&mut document);
-    }
+    warm_up(&mut document, run);
     let before = allocations();
     for _ in 0..10 {
         run(&mut document);
@@ -19757,7 +19767,6 @@ fn moved_lines_are_read_from_the_committed_layouts_era_only() {
         far.layout.inset.left = Length::Points(2e9);
         let revision = document.document_revision();
         let other = if round % 2 == 0 { 240.0 } else { 300.0 };
-        let era = document.engine.era();
         let refused = document.apply_batch_text(
             revision,
             &[patch(ids[1], fields::WIDTH, style_at(other)), patch(ids[2], fields::POSITION | fields::INSET, far)],
@@ -19765,12 +19774,14 @@ fn moved_lines_are_read_from_the_committed_layouts_era_only() {
             Some(&mut Host),
         );
         assert_eq!(refused.err(), Some(RetainedError::GeometryLimit), "round {round}");
-        refused_eras += usize::from(document.engine.era() != era);
+        let mut committed = document.slots.iter().filter_map(|slot| slot.node.as_ref()?.layout);
+        refused_eras += usize::from(committed.any(|layout| layout.era != document.engine.era()));
         assert_eq!(&drawn_lines(&document, ids[3]), lines, "round {round}, after a refused batch");
     }
     assert_ne!(document.engine.era(), first_era, "no era ended");
-    // A refused batch leaves the era as it was (its layout is undone with it): committed identities are never of an
-    // older era than the workspace, which the filter guards should that change.
+    // A refused batch leaves the era as it was (its layout is undone with it), or renames the committed identities with
+    // it (`compact_layouts`): they are never of an older era than the workspace, which the filter guards should that
+    // change.
     assert_eq!(refused_eras, 0);
 }
 
@@ -23563,7 +23574,7 @@ fn fragments_belong_to_their_own_box_only() {
     let mut shorter = painted(column_block(Some(4.0)), 0xcccc_ccff);
     shorter.layout.height = Length::Points(4.0);
     apply(&mut page, &[patch(ids[2], fields::HEIGHT, shorter)], "");
-    assert_eq!(page.engine.era(), era);
+    assert!(page.engine.era() == era || crate::retained::test_rest().is_some());
     let rects = rects_of(&page, &ids);
     assert_eq!(fills_of_node(&page, ids[2]), [rects[2]], "after an incremental layout");
     // A split box with a border, then the red block.
@@ -24657,6 +24668,7 @@ fn a_box_in_many_rows_keeps_few_runs_of_fragments() {
 /// five passes an era and the committed era's copy kept 30 KB a node).
 #[test]
 fn the_runs_of_fragments_of_a_document_are_bounded() {
+    crate::retained::as_shipped();
     let mut root = sized(1000.0, 600.0);
     root.layout.display = Display::Block;
     let (mut page, _) = document();
@@ -26409,6 +26421,9 @@ mod chosen_beside_floats;
 
 /// Thousands of boxes in one inline box.
 mod many_in_inline_boxes;
+
+/// What no layout can take up any more taken out of the layout's pools.
+mod compaction;
 
 /// Rows of images and inline blocks, and the empty boxes among them, where their lines break.
 mod rows_of_atomics;
