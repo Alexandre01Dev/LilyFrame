@@ -43,7 +43,7 @@
       const el = wrap(id);
       if (!beforeInput(id, kind, data) || !composition) return;
       // (Nothing composed yet: over what is selected.)
-      span = (composition.text !== '' && composedSpan()) || [el.selectionStart, el.selectionEnd];
+      span = (composition.text !== '' && composedSpan()) || selectionOf(id).slice(0, 2);
       const v = el.value, [start, end] = span;
       const { was } = composition;
       // (Only what is final is held to the control's maxlength.)
@@ -53,8 +53,9 @@
       if (composition) Object.assign(composition, { at: start, text: fits });
       // (Undone at once, as typed.)
       if (last && start === was.at) noteFieldEdit(el, was.value, { kind: 'insertCompositionText', at: start, old: was.old, text: fits, selected: was.selected });
-      if (last) el.setSelectionRange(start + fits.length, start + fits.length);
-      else el.setSelectionRange(start + from, start + from + count);
+      if (last) selectInField(id, start + fits.length, start + fits.length);
+      else selectInField(id, start + from, start + from + count);
+      showTyped(id);
       if (!typing || typing.id !== id) typing = { id, from: v };
       fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: kind, data: text === '' ? null : fits, isComposing: true }));
       return;
@@ -93,8 +94,8 @@
       settleComposition();
       const id = editable(focused) ? focused : 0;
       if (id) {
-        const el = wrap(id), end = el.selectionStart, start = Math.max(0, end - from);
-        el.setSelectionRange(start, Math.min(end, start + count));
+        const end = selectionOf(id)[0], start = Math.max(0, end - from);
+        selectInField(id, start, Math.min(end, start + count));
       } else {
         const host = caretHost(), s = host && pickedState();
         if (!s) return '';
@@ -123,9 +124,9 @@
       if (!id && !caretHost()) return '';
       const el = id && wrap(id);
       const s = id ? null : pickedState();
-      const chosen = id ? el.value.slice(el.selectionStart, el.selectionEnd) : s && !collapsedState(s) ? selectedText() : '';
-      composition = { id, at: id ? el.selectionStart : 0, range: null, text: '', was: null, wants: id ? {} : formatsWanted() };
-      if (id) composition.was = { value: el.value, at: el.selectionStart, old: chosen, selected: [el.selectionStart, el.selectionEnd] };
+      const chosen = id ? fieldText(id).slice(...selectionOf(id)) : s && !collapsedState(s) ? selectedText() : '';
+      composition = { id, at: id ? selectionOf(id)[0] : 0, range: null, text: '', was: null, wants: id ? {} : formatsWanted() };
+      if (id) composition.was = { value: el.value, at: selectionOf(id)[0], old: chosen, selected: selectionOf(id).slice(0, 2) };
       tellComposed('compositionstart', chosen);
       if (!composition) return 'handled';
       if ((editable(focused) ? focused : 0) !== id) { settleComposition(); return 'handled'; }

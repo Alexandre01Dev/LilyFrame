@@ -1,0 +1,65 @@
+#!/usr/bin/env -S node
+// Runs an example as its page tells the reader to, and keeps the pictures: ./run-example learn/01-window
+//
+// It takes the commands of example.json ("run") and types them in a copy of the folder, which has no project above it, as at the
+// reader's, with the real frog and the real FrogLight (./frog, ./froglight: out of sight, one at a time), on both sides and in both
+// languages. The pictures go to output/: froglet.png, html.png, froglet.fr.png, html.fr.png. It says how much the two sides differ,
+// dot by dot: a page promises the same window. A command that is neither frog nor froglight is named, not run. --also adds words to
+// froglight for one run: --also "--color-scheme dark" --name night gives output/froglet.night.png.
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const site = path.dirname(fileURLToPath(import.meta.url));
+const words = process.argv.slice(2);
+const option = (name) => { const at = words.indexOf(name); return at < 0 ? "" : words.splice(at, 2)[1]; };
+const also = option("--also"), called = option("--name");
+if (words.length === 0) { console.log("./run-example <example> …, such as learn/01-window"); process.exit(1); }
+const place = fs.mkdtempSync(path.join(os.tmpdir(), "example-")), bin = path.join(place, "bin");
+fs.mkdirSync(bin);
+for (const name of ["frog", "froglight"]) fs.symlinkSync(path.join(site, name), path.join(bin, name));
+
+let wrong = 0;
+for (const id of words) {
+    const own = path.join(site, "examples", ...id.split("/")), meta = JSON.parse(fs.readFileSync(path.join(own, "example.json"), "utf8"));
+    const sides = ["froglet", "html"].filter((side) => fs.existsSync(path.join(own, side, meta.folder)));
+    for (const language of ["", ".fr"]) {
+        const drawn = [];
+        for (const side of sides.length ? sides : [""]) {
+            const from = path.join(own, side, meta.folder), here = path.join(place, "work"), name = [side || "page", called, language.slice(1)].filter(Boolean).join(".");
+            const commands = (typeof meta.run === "object" ? meta.run[side || "html"] : meta.run)?.split("\n") ?? [];
+            if (language && !fs.existsSync(from + language)) continue;
+            fs.rmSync(here, { recursive: true, force: true });
+            fs.cpSync(from, path.join(here, meta.folder), { recursive: true });
+            if (language) fs.cpSync(from + language, path.join(here, meta.folder), { recursive: true });
+            for (const command of commands) {
+                if (!/^frog(light)? /.test(command)) { console.log(`${id}, ${name}: not run here: ${command}`); continue; }
+                const picture = path.join(place, `${name}.png`), shows = command.startsWith("froglight ");
+                // A window that watches its folder never ends by itself: the picture is taken without.
+                const typed = shows ? `${command.replace(/ --watch\b/, "")} ${also}`.trim() : command;
+                const { status, stdout, stderr } = spawnSync("/bin/sh", ["-c", typed], { cwd: here, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...(shows ? { PICTURE: picture } : {}) } });
+                console.log(`${id}, ${name}: ${typed}\n  ${status === 0 ? "ok" : `exit ${status}\n${stdout}${stderr}`}`);
+                if (status !== 0) { wrong++; break; }
+                if (!shows || !fs.existsSync(picture)) continue;
+                fs.mkdirSync(path.join(own, "output"), { recursive: true });
+                fs.copyFileSync(picture, path.join(own, "output", `${name}.png`));
+                drawn.push([`output/${name}.png`, fs.readFileSync(picture.replace(/png$/, "bmp"))]);
+                console.log(`  examples/${id}/output/${name}.png: look at it`);
+            }
+        }
+        if (drawn.length === 2) console.log(`${id}: ${differ(drawn[0][1], drawn[1][1])}`);
+    }
+}
+fs.rmSync(place, { recursive: true, force: true });
+process.exit(wrong ? 1 : 0);
+
+/** How many dots of two .bmp pictures are not the same. */
+function differ(a, b) {
+    const start = a.readUInt32LE(10), bytes = a.readUInt16LE(28) / 8;
+    if (a.length !== b.length || a.readInt32LE(18) !== b.readInt32LE(18)) return "the two sides have not the same size";
+    let other = 0, all = 0;
+    for (let at = start; at + bytes <= a.length; at += bytes, all++) if (a.readUIntLE(at, 3) !== b.readUIntLE(at, 3)) other++;
+    return other ? `${other} of ${all} dots differ between the two sides` : "both sides draw the same picture, dot by dot";
+}

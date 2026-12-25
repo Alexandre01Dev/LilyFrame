@@ -27,6 +27,12 @@
     if (key <= 1) return key === 1 && N.ns(id) === 1 && N.string(id, 0) === local;
     return (key & 1) === 1 && (localNames[key >> 2] ?? nameKept(localNames, key >> 2, id, 0)) === local;
   };
+  // A script: HTML's, or an svg's. (Asked of each node put in: for one that is none, one question to the native side.)
+  const isScriptElement = (id) => {
+    const key = N.nameKey(id);
+    if (key <= 1) return key === 1 && (N.ns(id) === 1 || N.ns(id) === 2) && N.string(id, 0) === 'script';
+    return (localNames[key >> 2] ?? nameKept(localNames, key >> 2, id, 0)) === 'script' && ((key & 1) === 1 || N.ns(id) === 2);
+  };
 
   // The attribute of this qualified name: its index, or -1.
   function findQualified(e, qn) {
@@ -104,6 +110,7 @@
     const ids = nodes.map((n) => (idOf(n) !== undefined ? idOf(n) : N.createText(doc, 3, String(n))));
     if (ids.length === 1) return ids[0];
     const fragment = N.createFragment(doc);
+    for (const id of ids) leaveFirst(id);
     for (const id of ids) insertNode(id, fragment, 0, false);
     return fragment;
   }
@@ -173,13 +180,13 @@
   }
   function elementsByTagName(root, qn) {
     return cachedCollection(root, '\u0001' + qn, () =>
-      liveList(HTMLCollection.prototype, () => (qn === '*' ? N.elements(root, 0, '') : N.elements(root, 1, qn))));
+      liveList(HTMLCollection.prototype, () => (qn === '*' ? N.elements(root, 0, '') : N.elements(root, 1, qn)), elementsMoved));
   }
   function elementsByTagNameNS(root, ns, local) {
     ns = ns === '' || ns === null || ns === undefined ? null : String(ns);
     return cachedCollection(root, '\u0002' + ns + '\u0002' + local, () =>
       liveList(HTMLCollection.prototype, () => N.elements(root, 0, '').filter((e) =>
-        (ns === '*' || (N.string(e, 2) || null) === ns) && (local === '*' || N.string(e, 0) === local))));
+        (ns === '*' || (N.string(e, 2) || null) === ns) && (local === '*' || N.string(e, 0) === local)), elementsMoved));
   }
   function elementsByClassName(root, names) {
     return cachedCollection(root, '\u0003' + names, () => liveList(HTMLCollection.prototype, () => {
@@ -226,7 +233,11 @@
       if (N.parent(id) === parent) replaceChildId(id, node, parent);
       else preInsert(node, parent, viable);
     }
-    remove() { if (N.parent(this[ID])) removeNode(this[ID]); }
+    remove() {
+      if (!N.parent(this[ID])) return;
+      leaveFirst(this[ID]);
+      removeNode(this[ID]);
+    }
   }
   class NonDocumentTypeChildNodeMixin {
     get previousElementSibling() { let c = N.prev(this[ID]); while (c && N.kind(c) !== 1) c = N.prev(c); return wrap(c); }
@@ -242,6 +253,31 @@
 
   // ---- Element. ----
 
+  // (What a member uses of another is asked by the node's id: a form's fields may hide its members, `this.scrollLeft` one of
+  // that name.)
+  function setInnerHTML(id, html) {
+    replaceAll(parseHtmlFragment(id, html === null ? '' : String(html)), N.templateContent(id) || id);
+  }
+  function scrolledTop(id) {
+    if (scrollsViewport(id)) return windowScroll.y;
+    const s = scrollState.get(id);
+    if (s) return s.top;
+    const l = layoutOf(id);
+    return l ? l.scrollY : 0;
+  }
+  function scrolledLeft(id) {
+    if (scrollsViewport(id)) return windowScroll.x;
+    const s = scrollState.get(id);
+    if (s) return s.left;
+    const l = layoutOf(id);
+    return l ? l.scrollX : 0;
+  }
+  function clientSize(id, height) {
+    const w = windowSize(id, height);
+    if (w !== undefined) return w;
+    const l = layoutOf(id), size = height ? 'height' : 'width';
+    return Math.round(l ? (height ? l.clientHeight : l.clientWidth) : boxOf(id)[size]);
+  }
   class Element extends Node {
     get namespaceURI() { return N.string(this[ID], 2) || null; }
     get prefix() { return N.string(this[ID], 1) || null; }
@@ -252,7 +288,7 @@
     get className() { return N.getAttr(this[ID], 'class') ?? ''; }
     set className(v) { setAttributeValue(this[ID], 'class', v); }
     get classList() { return tokenListOf(this[ID], 'class'); }
-    set classList(v) { this.classList.value = v; }
+    set classList(v) { tokenListOf(this[ID], 'class').value = v; }
     get slot() { return N.getAttr(this[ID], 'slot') ?? ''; }
     set slot(v) { setAttributeValue(this[ID], 'slot', v); }
     hasAttributes() { return N.attrCount(this[ID]) > 0; }
@@ -339,7 +375,7 @@
     }
     webkitMatchesSelector(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'webkitMatchesSelector': 1 argument required, but only 0 present.");
-      return this.matches(selectors);
+      return Element.prototype.matches.call(this, selectors);
     }
     insertAdjacentElement(where, element) {
       if (!(element instanceof Element)) throw new TypeError("Failed to execute 'insertAdjacentElement': parameter 2 is not of type 'Element'.");
@@ -359,12 +395,7 @@
       insertAdjacent(id, position, parseHtmlFragment(context, String(text)));
     }
     get innerHTML() { return serializeChildren(this[ID]); }
-    set innerHTML(html) {
-      const id = this[ID];
-      const target = N.templateContent(id) || id;
-      const fragment = parseHtmlFragment(id, html === null ? '' : String(html));
-      replaceAll(fragment, target);
-    }
+    set innerHTML(html) { setInnerHTML(this[ID], html); }
     get outerHTML() { return N.string(this[ID], 6); }
     set outerHTML(html) {
       const id = this[ID];
@@ -375,44 +406,27 @@
       replaceChildId(id, parseHtmlFragment(context, html === null ? '' : String(html)), parent);
     }
     getHTML(options) { return serializeChildren(this[ID], options); }
-    setHTMLUnsafe(html) { this.innerHTML = html; }
+    setHTMLUnsafe(html) { setInnerHTML(this[ID], html); }
     getBoundingClientRect() { return boxOf(this[ID]); }
-    getClientRects() {
-      const r = boxOf(this[ID]);
-      return r.width === 0 && r.height === 0 && !N.hostId(this[ID]) ? [] : [r];
-    }
-    get clientWidth() { const w = windowSize(this[ID], 0); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientWidth : boxOf(this[ID]).width); }
-    get clientHeight() { const w = windowSize(this[ID], 1); if (w !== undefined) return w; const l = layoutOf(this[ID]); return Math.round(l ? l.clientHeight : boxOf(this[ID]).height); }
+    getClientRects() { return rectsOf(this[ID]); }
+    get clientWidth() { return clientSize(this[ID], 0); }
+    get clientHeight() { return clientSize(this[ID], 1); }
     get clientTop() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(l.border[1]) : 0; }
     get clientLeft() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(clientStart(l)) : 0; }
-    get scrollWidth() { const w = windowSize(this[ID], 2); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollWidth) : this.clientWidth; }
-    get scrollHeight() { const w = windowSize(this[ID], 3); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollHeight) : this.clientHeight; }
+    get scrollWidth() { const w = windowSize(this[ID], 2); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollWidth) : clientSize(this[ID], 0); }
+    get scrollHeight() { const w = windowSize(this[ID], 3); if (w !== undefined) return w; const l = layoutOf(this[ID]); return l ? Math.round(l.scrollHeight) : clientSize(this[ID], 1); }
     // Where a script or the user scrolled it last (the host answers and reports both); else where the layout has it.
     // The scrolling element (the root element, the body in quirks mode) gives the window's (CSSOM View).
-    get scrollTop() {
-      const id = this[ID];
-      if (scrollsViewport(id)) return windowScroll.y;
-      const s = scrollState.get(id);
-      if (s) return s.top;
-      const l = layoutOf(id);
-      return l ? l.scrollY : 0;
-    }
+    get scrollTop() { return scrolledTop(this[ID]); }
     set scrollTop(v) { scrollTo(this[ID], undefined, finite(v)); }
-    get scrollLeft() {
-      const id = this[ID];
-      if (scrollsViewport(id)) return windowScroll.x;
-      const s = scrollState.get(id);
-      if (s) return s.left;
-      const l = layoutOf(id);
-      return l ? l.scrollX : 0;
-    }
+    get scrollLeft() { return scrolledLeft(this[ID]); }
     set scrollLeft(v) { scrollTo(this[ID], finite(v), undefined); }
     scroll(x, y) { scrollTo(this[ID], typeof x === 'object' && x ? x.left : x, typeof x === 'object' && x ? x.top : y); }
-    scrollTo(x, y) { this.scroll(x, y); }
+    scrollTo(x, y) { scrollTo(this[ID], typeof x === 'object' && x ? x.left : x, typeof x === 'object' && x ? x.top : y); }
     scrollBy(x, y) {
       const left = typeof x === 'object' && x ? x.left || 0 : +x || 0;
       const top = typeof x === 'object' && x ? x.top || 0 : +y || 0;
-      scrollTo(this[ID], this.scrollLeft + left, this.scrollTop + top);
+      scrollTo(this[ID], scrolledLeft(this[ID]) + left, scrolledTop(this[ID]) + top);
     }
     scrollIntoView(arg) {
       const o = arg === false ? { block: 'end' } : arg !== null && typeof arg === 'object' ? arg : {};
@@ -437,7 +451,7 @@
       return animateElement(this, keyframes, options);
     }
     getAnimations(options = undefined) { return elementAnimations(this, options); }
-    checkVisibility() { return isConnected(this[ID]) && !this.closest('[hidden]'); }
+    checkVisibility() { return isConnected(this[ID]) && !N.closest(this[ID], '[hidden]'); }
     computedStyleMap() { return new Map(); }
   }
   mixin(Element, ParentNodeMixin, ChildNodeMixin, NonDocumentTypeChildNodeMixin);
@@ -539,27 +553,35 @@
   // 'nearest'). The host's boxes are where they show, the window's and the boxes' scroll counted (as `box` and `layout`
   // answer): the element followed as each box around it scrolls.
   function scrollIntoViewOf(id, block, inline) {
+    if (N.kind(id) !== 1 || !isConnected(id)) return;
+    bringIntoView(id, flatParent(id), boxOf(id), block, inline);
+  }
+  // The same for `area`, where it shows, a part of the element (a caret): `around`, the first box that may scroll to it.
+  // 'shown', of what takes the focus: in the middle when none of it is in view, else as 'nearest' (Blink's).
+  function bringIntoView(id, around, area, block, inline) {
     const delta = (start, size, portStart, portSize, how) => {
       const end = start + size, portEnd = portStart + portSize;
       if (how === 'start') return start - portStart;
       if (how === 'end') return end - portEnd;
       if (how === 'center') return start + size / 2 - (portStart + portSize / 2);
+      if (how === 'shown' && (end <= portStart || start >= portEnd)) return start + size / 2 - (portStart + portSize / 2);
       // 'nearest': nothing when it is in view or covers it; else the nearer edge (the far one for a larger element).
       if ((start >= portStart && end <= portEnd) || (start <= portStart && end >= portEnd)) return 0;
       return (start < portStart) === (size > portSize) ? end - portEnd : start - portStart;
     };
-    if (N.kind(id) !== 1 || !isConnected(id)) return;
-    const e = boxOf(id);
-    let [x, y] = [e.x, e.y];
-    for (let p = N.parent(id); p && N.kind(p) === 1 && !scrollsViewport(p); p = N.parent(p)) {
+    let { x, y } = area;
+    // (What is in a fixed box moves with nothing around that box: the page would go on scrolling to a bar out of view.)
+    const fixed = ((layoutOf(id)?.flags ?? 0) & 2) !== 0;
+    for (let p = around; p && !scrollsViewport(p); p = flatParent(p)) {
       const l = layoutOf(p);
+      if (fixed && l && !l.none && !(l.flags & 2)) return;
       if (!l || !(l.flags & 1)) continue;
       const s = scrollState.get(p) || { left: l.scrollX, top: l.scrollY };
       // Its scrollport where it is drawn; what it scrolls is in its own units (a box drawn at half its size scrolls
       // twice as far as the element moves on the screen).
       const { port: [left, top, right, bottom], scale: [sx, sy] } = drawnPort(l);
-      const dx = delta(x, e.width, left, right - left, inline);
-      const dy = delta(y, e.height, top, bottom - top, block);
+      const dx = delta(x, area.width, left, right - left, inline);
+      const dy = delta(y, area.height, top, bottom - top, block);
       // A box drawn flat, or so small that the distance in its units is not a number, is left where it is.
       const toLeft = s.left + (dx ? dx / sx : 0), toTop = s.top + (dy ? dy / sy : 0);
       if ((dx || dy) && Number.isFinite(toLeft) && Number.isFinite(toTop)) scrollTo(p, toLeft, toTop);
@@ -567,7 +589,8 @@
       x -= (now.left - s.left) * sx;
       y -= (now.top - s.top) * sy;
     }
-    const dx = delta(x, e.width, 0, viewport[0], inline), dy = delta(y, e.height, 0, viewport[1], block);
+    if (fixed) return;
+    const dx = delta(x, area.width, 0, viewport[0], inline), dy = delta(y, area.height, 0, viewport[1], block);
     if (dx || dy) scrollWindow(windowScroll.x + dx, windowScroll.y + dy, false);
   }
 
@@ -710,6 +733,16 @@
     const coords = Array.isArray(r) ? [r[0], r[1], r[2], r[3]] : [0, 0, 0, 0];
     if (canCache) boxCache.set(id, coords);
     return new DOMRect(coords[0], coords[1], coords[2], coords[3]);
+  }
+
+  // An element's boxes where they show: one for each line an inline element is on (from the host's lines; an older host's: its
+  // border box), none for an element without a box.
+  function rectsOf(id) {
+    const h = N.hostId(id);
+    if (numberIsNaN(h)) return [];
+    forceLayout();
+    const rects = hostJson('rects', String(h));
+    return Array.isArray(rects) && rects.every(Array.isArray) ? rects.map(([x, y, width, height]) => new DOMRect(x, y, width, height)) : [boxOf(id)];
   }
 
   // ---- DOMRect, DOMPoint (geometry the layout gives). ----

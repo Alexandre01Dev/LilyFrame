@@ -105,6 +105,30 @@ impl DomResult {
 
 pub type HostFn = unsafe extern "C" fn(*mut c_void, *const DomCall, *mut DomResult);
 
+/// What a host may set when it makes a runtime (`FrogletWorldConfig`). 0: the default. (An older one reads `size` bytes of it.)
+#[repr(C)]
+struct WorldConfig {
+    size: u32,
+    pressure_percent: u32,
+    quota_bytes: u64,
+    gc_threshold: u64,
+    pool_capacity: u64,
+    fail_at: u64,
+    fail_one_in: u64,
+    fail_seed: u64,
+    fuel_per_tick: u64,
+    slowdown_percent: u64,
+    profile: *const c_char,
+    gc_budget_ns: u64,
+    gc_idle_only: u64,
+    trim_threshold_bytes: u64,
+}
+
+/// What a call may spend in bytecode, which is what an author runs while writing: about ten seconds of an endless loop, then an
+/// error with its line, where the application would hang. `$FLETVM_STEPS` and `$FLETVM_MEMORY` say otherwise.
+const STEPS: i64 = 100_000_000;
+const BYTES: i64 = 512 << 20;
+
 /// The operations of std.dom met here.
 pub const SEND: u32 = 5;
 pub const GET_ATTRIBUTE: u32 = 47;
@@ -123,8 +147,11 @@ struct Functions {
     dispatch: unsafe extern "C" fn(*mut c_void, i64, i64) -> i32,
     message: unsafe extern "C" fn(*mut c_void, i64, *const u8, usize, *const u8, usize) -> i32,
     forget: Option<unsafe extern "C" fn(*mut c_void, i64) -> i32>,
+    create_with: Option<unsafe extern "C" fn(*mut *mut c_void, *const WorldConfig) -> i32>,
     /// FletVm's library only: reads the bytecode and runs its top level.
     open: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut FletString) -> i32>,
+    /// FletVm's library only: the most a call may spend, in steps and in bytes held; 0 for no limit.
+    limits: Option<unsafe extern "C" fn(*mut c_void, i64, i64) -> i32>,
 }
 
 // ---- Libraries, one runtime each. ----
@@ -204,7 +231,9 @@ fn functions_of(path: &Path, prefix: &str) -> Result<Functions, String> {
             dispatch: std::mem::transmute(need("dom_dispatch")?),
             message: std::mem::transmute(need("dom_message")?),
             forget: find("dom_forget").map(|f| std::mem::transmute(f)),
+            create_with: find("runtime_create_with").map(|f| std::mem::transmute(f)),
             open: find("open").map(|f| std::mem::transmute(f)),
+            limits: find("limits").map(|f| std::mem::transmute(f)),
         })
     }
 }
@@ -235,8 +264,28 @@ impl Running {
             Program::Bytecode(_) => take(&library::machine()?, MACHINE)?,
         };
         let mut runtime = std::ptr::null_mut();
-        // SAFETY: the library's own function, given where to write its runtime.
-        let status = unsafe { (functions.create)(&mut runtime) };
+        // The collector looks at every value of the machine's: not at each call's end, only once enough of them wait.
+        let settings = WorldConfig {
+            size: size_of::<WorldConfig>() as u32,
+            pressure_percent: 0,
+            quota_bytes: 0,
+            gc_threshold: 0,
+            pool_capacity: 0,
+            fail_at: 0,
+            fail_one_in: 0,
+            fail_seed: 0,
+            fuel_per_tick: 0,
+            slowdown_percent: 0,
+            profile: std::ptr::null(),
+            gc_budget_ns: 0,
+            gc_idle_only: 1,
+            trim_threshold_bytes: 0,
+        };
+        // SAFETY: the library's own functions, given where to write its runtime, and settings that say their size.
+        let status = match (program, functions.create_with) {
+            (Program::Bytecode(_), Some(create)) => unsafe { create(&mut runtime, &settings) },
+            _ => unsafe { (functions.create)(&mut runtime) },
+        };
         let running = Running { functions, runtime, _taken: taken };
         if status != 0 {
             return Err(if runtime.is_null() { "its runtime could not be made".to_owned() } else { running.error() });
@@ -244,6 +293,12 @@ impl Running {
         if let Program::Bytecode(path) = program {
             let open = functions.open.ok_or("Froglet's machine cannot open bytecode: it is of another version")?;
             let path = path.to_str().ok_or("the bytecode's path is not Unicode")?;
+            if let (Some(limits), None, None) =
+                (functions.limits, std::env::var_os("FLETVM_STEPS"), std::env::var_os("FLETVM_MEMORY"))
+            {
+                // SAFETY: the runtime just made.
+                running.done(unsafe { limits(runtime, STEPS, BYTES) })?;
+            }
             let mut said = FletString { utf8: std::ptr::null_mut(), length: 0 };
             // SAFETY: the runtime just made, a text and its length, and where to write the answer, freed after it is read.
             let (status, why) = unsafe {
@@ -387,7 +442,11 @@ pub fn world(program: &Program, side: &Rc<Side>) -> Result<(FrogletWorld, Place)
     let place = Place::free()?;
     NEXT.with(|n| *n.borrow_mut() = Some((running, side.clone())));
     let world = FrogletWorld::open(&place.path, "lfe_froglet");
-    NEXT.with(|n| n.borrow_mut().take());
+    // (Not taken: what the engine opened is not this library. Its file was replaced, and that name brought the new one.)
+    if NEXT.with(|n| n.borrow_mut().take()).is_some() {
+        let file = library::own_file().unwrap_or_else(|| place.path.clone());
+        return Err(format!("{} was replaced or moved while it is in use: start the program again", file.display()));
+    }
     Ok((world?, place))
 }
 
@@ -466,6 +525,16 @@ unsafe extern "C" fn between(context: *mut c_void, call: *const DomCall, result:
 unsafe fn between_at<'a>(at: *const c_void) -> &'a Between {
     // SAFETY: as the caller says; the engine uses it on one thread.
     unsafe { &*at.cast::<Between>() }
+}
+
+#[cfg(test)]
+mod tests {
+    /// (froglet.h's, on a machine of 64 bits: two numbers of 32 bits, then twelve fields of 64.)
+    #[test]
+    fn the_settings_are_as_froglet_reads_them() {
+        assert_eq!(size_of::<super::WorldConfig>(), 104);
+        assert_eq!(std::mem::offset_of!(super::WorldConfig, gc_idle_only), 88);
+    }
 }
 
 #[unsafe(no_mangle)]

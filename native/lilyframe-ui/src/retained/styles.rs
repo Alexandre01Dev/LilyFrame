@@ -220,7 +220,7 @@ impl Fingerprint {
     }
 
     fn text(&mut self, style: &TextStyle) {
-        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, justify, indent, kerning, wrap, bidi, orientation, combine_upright, autospace, hollow } = style;
+        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, justify, indent, kerning, wrap, bidi, orientation, combine_upright, autospace, hollow, fit, hyphen } = style;
         self.number(*font_size);
         self.variant(line_height);
         match *line_height {
@@ -233,9 +233,9 @@ impl Fingerprint {
         self.variant(align);
         self.variant(align_last);
         self.variant(justify);
-        let TextIndent { value, percent } = *indent;
-        self.number(value);
-        self.word(percent.into());
+        let TextIndent { px, percent } = *indent;
+        self.number(px);
+        self.number(percent);
         self.variant(kerning);
         let TextWrap { overflow, word_break, style, line_break, tab } = wrap;
         self.variant(overflow);
@@ -245,10 +245,21 @@ impl Fingerprint {
             crate::text::TabSize::Spaces(spaces) => (0u64, spaces),
             crate::text::TabSize::Pixels(pixels) => (1, pixels),
         };
-        self.word((*line_break as u64) << 9 | pixels << 8 | u64::from(tab));
+        self.word((*line_break as u64) << 33 | pixels << 32 | u64::from(tab.to_bits()));
         self.variant(bidi);
         self.variant(orientation);
-        self.word(u64::from(*combine_upright) | u64::from(*autospace) << 1 | u64::from(*hollow) << 2);
+        let crate::text::TextFit { scale, lines, limit, letters, words } = *fit;
+        self.word(
+            u64::from(*combine_upright)
+                | u64::from(*autospace) << 1
+                | u64::from(*hollow) << 2
+                | u64::from(letters) << 3
+                | u64::from(words) << 4
+                | (scale as u64) << 5
+                | (lines as u64) << 7
+                | u64::from(hyphen.number()) << 16
+                | u64::from(limit.to_bits()) << 32,
+        );
     }
 
     fn layout(&mut self, layout: &flex::Style) {
@@ -310,6 +321,7 @@ impl Fingerprint {
             align_self_unsafe,
             justify_self_unsafe,
             align_content_safe,
+            align_content_unsafe,
             justify_content_safe,
             flex_line_count,
             initial_letter,
@@ -405,6 +417,7 @@ impl Fingerprint {
                 | u64::from(*justify_content_safe) << 3
                 | u64::from(*align_self_unsafe) << 4
                 | u64::from(*justify_self_unsafe) << 5
+                | u64::from(*align_content_unsafe) << 6
                 | u64::from(*flex_line_count) << 16,
         );
         self.optional(initial_letter, |print, letter| {
@@ -412,9 +425,9 @@ impl Fingerprint {
         });
         self.optional(overflow_y, |print, axis| print.variant(axis));
         // Document ABI 50.
-        let flex::ScrollbarGutter { stable, both_edges } = *scrollbar_gutter;
+        let flex::ScrollbarGutter { stable, both_edges, on_right } = *scrollbar_gutter;
         let flex::OverflowClipMargin { edge, length_64ths } = *overflow_clip_margin;
-        self.word(u64::from(stable) | u64::from(both_edges) << 1 | u64::from(length_64ths) << 16);
+        self.word(u64::from(stable) | u64::from(both_edges) << 1 | u64::from(on_right) << 2 | u64::from(length_64ths) << 16);
         self.variant(&edge);
     }
 

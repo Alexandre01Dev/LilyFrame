@@ -1,0 +1,28 @@
+/* A telegram form at the harbour office: buff paper, dark ink, the words on white strips, the count in red. */
+*{box-sizing:border-box}
+html{height:100%}
+body{margin:0;min-height:100%;padding:26px 30px 24px;display:flex;flex-direction:column;background:#EFDCA6;color:#1F3F49;font:400 17px/1.4 Fira,sans-serif}
+header{display:flex;align-items:center;justify-content:space-between}
+h1{margin:0;font:500 46px/1 News,serif;letter-spacing:-.025em}
+.mark{width:104px;height:104px;margin:-10px 0 -14px;transform:rotate(-13deg);position:relative;text-align:center;color:#5D7A76;font:400 12.5px/1.25 JB,monospace}
+.mark svg{position:absolute;left:0;top:0;width:100%;height:100%}
+.mark b{display:block;padding-top:31px;font-weight:400;font-size:.88em}
+form{display:grid;grid-template-columns:1fr auto;gap:6px 12px;margin-top:20px}
+label{grid-column:1/3}
+input{min-width:0;height:52px;padding:0 14px;border:0;border-radius:0;background:#FFFDF5;color:#12303A;font:400 21px/1 JB,monospace;outline:2px solid transparent}
+input::placeholder{color:#8B9A92}
+input:focus{outline-color:#1F3F49}
+button{height:52px;padding:0 24px;border:0;border-radius:4px;background:#1F3F49;color:#FFF6DC;font:500 18px/1 Fira,sans-serif;cursor:pointer}
+button:hover{background:#2C5461}
+button:active{background:#C23B26}
+/* the strips are pasted on the lines of the form */
+#strips{flex:1;display:flex;flex-wrap:wrap;align-content:flex-start;gap:14px;margin:26px 0 20px;padding:0;list-style:none;background:linear-gradient(transparent 60px,#CDB572 60px 61px,transparent 61px) 0 1px/100% 62px}
+#strips li{height:48px;padding:0 14px;background:#FFFDF5;font:400 29px/49px JB,monospace;box-shadow:0 2px 0 #C9B57C}
+#strips li:nth-child(odd){transform:rotate(-1.1deg)}
+#strips li:nth-child(3n+2){transform:rotate(.9deg) translateY(3px)}
+#count{margin:0;padding-top:14px;border-top:2px solid #1F3F49;color:#C23B26;font:500 58px/1 News,serif;letter-spacing:-.03em}
+@media(max-width:460px){
+body{padding:16px 18px 14px;font-size:15px}h1{font-size:33px}.mark{width:78px;height:78px;margin:-8px 0 -12px;font-size:9.5px}.mark b{padding-top:23px}
+form{margin-top:10px;gap:4px 8px}input,button{height:44px}input{font-size:16px;letter-spacing:-.02em;padding:0 8px}button{padding:0 16px;font-size:16px}
+#strips{gap:8px;margin:12px 0 10px;background-image:linear-gradient(transparent 38px,#CDB572 38px 39px,transparent 39px);background-size:100% 40px}#strips li{height:32px;padding:0 9px;font-size:19px;line-height:33px}#count{padding-top:9px;font-size:40px}
+}

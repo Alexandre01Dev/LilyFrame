@@ -45,6 +45,8 @@ const NET_ERRORS = {
   ABORTED: -3,
   TIMED_OUT: -7,
   BLOCKED_BY_CLIENT: -20,
+  BLOCKED_BY_RESPONSE: -27,
+  BLOCKED_BY_ORB: -32,
   CONNECTION_RESET: -101,
   CONNECTION_REFUSED: -102,
   NAME_NOT_RESOLVED: -105,
@@ -166,6 +168,15 @@ const REFERRER_POLICIES = new Set([
   'strict-origin-when-cross-origin',
   'unsafe-url',
 ]);
+/** The policy `word` is, as markup writes it; '' for none. `older`: the words older pages have for some count too, in a
+ *  `<meta name=referrer>` and in an img's and an iframe's `referrerpolicy` (Chromium 152; in no other element's). */
+function policyNamed(word, older = false) {
+  const named = String(word ?? '').toLowerCase();
+  const policy = (older && OLDER_WORDS[named]) || named;
+  return REFERRER_POLICIES.has(policy) ? policy : '';
+}
+const OLDER_WORDS = { __proto__: null, never: 'no-referrer', default: 'strict-origin-when-cross-origin', always: 'unsafe-url', 'origin-when-crossorigin': 'origin-when-cross-origin' };
+
 /** The policy an answer's Referrer-Policy header gives its document: the last of its words that is one, else ''. */
 function referrerPolicyOf(headers) {
   let policy = '';
@@ -174,6 +185,15 @@ function referrerPolicyOf(headers) {
     for (const word of String(value).split(',')) if (REFERRER_POLICIES.has(word.trim().toLowerCase())) policy = word.trim().toLowerCase();
   }
   return policy;
+}
+
+/**
+ * The policy a request goes by: `said`, what its element or its page's `<meta name=referrer>` says (the window's host tells
+ * which, electron.rs's `policy_of`); else what the answer of `asker` said, a WebContents, a frame or a page that was left
+ * (its Referrer-Policy). A word that is no policy counts for nothing.
+ */
+function policyFor(asker, said) {
+  return REFERRER_POLICIES.has(said) ? said : (asker && asker._referrerPolicy) || '';
 }
 
 /**
@@ -750,6 +770,8 @@ function staleConnection(e) {
 }
 
 const timedOut = () => Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+/** The error of an answer that began (its status and headers came) and did not come to its end. */
+const cutShort = (e) => Object.assign(e, { unboundCut: true });
 /** The error of a request its signal aborted (netError: ABORTED, -3). */
 const abortedError = () => Object.assign(new Error('The operation was aborted.'), { name: 'AbortError', code: 'ABORT_ERR' });
 /** `abort()` called when `signal` aborts, until `done()`; nothing without a signal. */
@@ -800,7 +822,7 @@ function sendHttp1(u, upper, list, payload, opts = {}) {
       if (answered && opts.stream) return;
       done();
       if (!answered && req.reusedSocket && staleConnection(e)) e.unboundStale = true;
-      reject(e);
+      reject(answered ? cutShort(e) : e);
     });
     req.on('response', (res) => {
       answered = true;
@@ -818,7 +840,7 @@ function sendHttp1(u, upper, list, payload, opts = {}) {
       res.on('error', (e) => {
         clearTimeout(timer);
         done();
-        reject(e);
+        reject(cutShort(e));
       });
       res.on('end', () => {
         clearTimeout(timer);
@@ -882,7 +904,7 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
     });
     stream.on('error', (e) => {
       if (!status) e.unboundStale = staleConnection(e);
-      finish(e);
+      finish(status ? cutShort(e) : e);
     });
     stream.on('close', () => {
       session.unboundActive--;
@@ -987,6 +1009,8 @@ module.exports = {
   originOf,
   referrerFor,
   referrerPolicyOf,
+  policyFor,
+  policyNamed,
   REFERRER_POLICIES,
   corsCheck,
   exposedHeaders,

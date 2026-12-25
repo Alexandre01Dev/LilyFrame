@@ -732,7 +732,8 @@ unsafe extern "C" fn call_native(f: *mut HostFunction, rt: Rt, _this: *const Val
     // SAFETY: the world outlives its engine and its functions; the engine is in it from before any function runs.
     let engine = unsafe { (*native.world).engine.as_mut() }.expect("a world's engine") as *mut Engine;
     if native.index >= NATIVES.len() {
-        return unsafe { &mut *engine }.own(native.index - NATIVES.len(), args);
+        let k = native.index - NATIVES.len();
+        return crate::panics::caught(OWN[k], || unsafe { &mut *engine }.own(k, args)).unwrap_or_else(|| throw(rt, make_error(rt, "Error", crate::panics::MESSAGE)));
     }
     let mut a = HermesArgs { rt, engine: unsafe { &*engine }, args, threw: None };
     let r = neutral::call(native.world, native.index, &mut a);

@@ -1427,6 +1427,7 @@ fn replaying_commands_reproduces_the_scene_across_random_batches() {
 
 #[test]
 fn steady_state_batches_and_reads_allocate_nothing_natively() {
+    crate::retained::as_shipped();
     let mut doc = Doc::new(1000);
     // The test-only commit verifier allocates (it rebuilds the stateless layout); turn it off.
     // SAFETY: the test owns the handle exclusively.
@@ -1471,23 +1472,46 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
         doc.read_scene_into();
     };
     // Warm up until every reusable buffer reached its working size, then measure.
-    for _ in 0..4 {
+    // (Those of a compaction too, `Workspace::compact`.)
+    for _ in 0..16 {
         run(&mut doc);
     }
     // The mirror replay in `Doc::apply_at` allocates on the test side; disable it while measuring.
     let mirror = std::mem::take(&mut doc.mirror);
     let commands_before = doc.commands.len();
-    let before = allocations();
-    for _ in 0..50 {
-        let mut result = RawBatchResult::default();
-        for batch in &batches {
-            // SAFETY: distinct live buffers used only by this call.
+    let turns = |doc: &mut Doc| {
+        for _ in 0..50 {
+            let mut result = RawBatchResult::default();
+            for batch in &batches {
+                // SAFETY: distinct live buffers used only by this call.
+                let status = unsafe {
+                    lf_ui_document_apply(
+                        doc.handle,
+                        doc_revision(doc),
+                        batch.as_ptr(),
+                        batch.len() as u32,
+                        std::ptr::null(),
+                        0,
+                        doc.inserted.as_mut_ptr(),
+                        doc.inserted.len() as u32,
+                        doc.commands.as_mut_ptr(),
+                        commands_before as u32,
+                        None,
+                        null_mut(),
+                        &mut result,
+                    )
+                };
+                assert_eq!(status, OK);
+            }
+            let inserted = doc.inserted[0];
+            let remove = [remove_op(existing(inserted))];
+            // SAFETY: as above.
             let status = unsafe {
                 lf_ui_document_apply(
                     doc.handle,
-                    doc_revision(&mut doc),
-                    batch.as_ptr(),
-                    batch.len() as u32,
+                    doc_revision(doc),
+                    remove.as_ptr(),
+                    1,
                     std::ptr::null(),
                     0,
                     doc.inserted.as_mut_ptr(),
@@ -1500,49 +1524,32 @@ fn steady_state_batches_and_reads_allocate_nothing_natively() {
                 )
             };
             assert_eq!(status, OK);
+            let stale = [color_op(existing(root), 1)];
+            // SAFETY: as above.
+            let status = unsafe {
+                lf_ui_document_apply(
+                    doc.handle,
+                    0,
+                    stale.as_ptr(),
+                    1,
+                    std::ptr::null(),
+                    0,
+                    doc.inserted.as_mut_ptr(),
+                    doc.inserted.len() as u32,
+                    doc.commands.as_mut_ptr(),
+                    commands_before as u32,
+                    None,
+                    null_mut(),
+                    &mut result,
+                )
+            };
+            assert_eq!(status, STALE_REVISION);
         }
-        let inserted = doc.inserted[0];
-        let remove = [remove_op(existing(inserted))];
-        // SAFETY: as above.
-        let status = unsafe {
-            lf_ui_document_apply(
-                doc.handle,
-                doc_revision(&mut doc),
-                remove.as_ptr(),
-                1,
-                std::ptr::null(),
-                0,
-                doc.inserted.as_mut_ptr(),
-                doc.inserted.len() as u32,
-                doc.commands.as_mut_ptr(),
-                commands_before as u32,
-                None,
-                null_mut(),
-                &mut result,
-            )
-        };
-        assert_eq!(status, OK);
-        let stale = [color_op(existing(root), 1)];
-        // SAFETY: as above.
-        let status = unsafe {
-            lf_ui_document_apply(
-                doc.handle,
-                0,
-                stale.as_ptr(),
-                1,
-                std::ptr::null(),
-                0,
-                doc.inserted.as_mut_ptr(),
-                doc.inserted.len() as u32,
-                doc.commands.as_mut_ptr(),
-                commands_before as u32,
-                None,
-                null_mut(),
-                &mut result,
-            )
-        };
-        assert_eq!(status, STALE_REVISION);
-    }
+    };
+    // (Those too, which no refused batch comes between: the pools are compacted at other moments of a turn.)
+    turns(&mut doc);
+    let before = allocations();
+    turns(&mut doc);
     let allocated = allocations() - before;
     doc.mirror = mirror;
     assert_eq!(
@@ -1660,6 +1667,32 @@ fn vertical_align_round_trips_through_the_abi() {
 /// A block container's `text-indent` (points or a percentage, any sign) and its `word-spacing` decode into its strut
 /// under the content mask and encode back (document ABI 38); outside the mask they must be zero.
 #[test]
+fn a_calc_text_indent_and_text_fit_are_read_and_written_back() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw = RawStyle {
+        font_size: 16.0,
+        text_indent: RawLength { unit: LENGTH_CALC, reserved: 10.0f32.to_bits(), value: 20.0 },
+        text_flags: 2 << TEXT_FIT_SHIFT | 1 << TEXT_FIT_LINES_SHIFT | TEXT_FLAGS_LETTER_PERCENT,
+        text_align: 750 << TEXT_FIT_LIMIT_SHIFT | TEXT_ALIGN_END,
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    let set = style.strut.unwrap().style;
+    assert_eq!(set.indent, TextIndent { px: 20.0, percent: 10.0 });
+    assert_eq!(set.indent.resolve(200.0), 40.0);
+    assert_eq!(set.indent.resolve(f64::INFINITY), 20.0);
+    assert_eq!(set.fit, TextFit { scale: FitScale::Shrink, lines: FitLines::PerLine, limit: 0.75, letters: true, words: false });
+    assert_eq!(set.align, TextAlign::End);
+    let back = raw_style(&style);
+    assert_eq!((back.text_indent.unit, back.text_indent.reserved, back.text_indent.value), (LENGTH_CALC, 10.0f32.to_bits(), 20.0));
+    assert_eq!((back.text_flags, back.text_align), (raw.text_flags, raw.text_align));
+    // Both bits of a pair say nothing.
+    for flags in [3 << TEXT_FIT_SHIFT, 3 << TEXT_FIT_LINES_SHIFT, 1 << 15] {
+        assert!(decode_style(&RawStyle { text_flags: flags, ..raw }, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+}
+
+#[test]
 fn text_indent_and_word_spacing_round_trip_through_the_abi() {
     let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
     for (unit, value, spacing) in [
@@ -1683,11 +1716,11 @@ fn text_indent_and_word_spacing_round_trip_through_the_abi() {
             .expect("a container's text fields are its strut");
         assert_eq!(
             (
-                strut.style.indent.value,
+                strut.style.indent.px,
                 strut.style.indent.percent,
                 strut.style.word_spacing
             ),
-            (value, unit == LENGTH_PERCENT, spacing)
+            if unit == LENGTH_PERCENT { (0.0, value, spacing) } else { (value, 0.0, spacing) }
         );
         let back = raw_style(&style);
         assert_eq!(
@@ -1729,6 +1762,28 @@ fn text_flags_round_trip_through_the_abi() {
             assert!(decode_style(&raw, FIELD_ALL & !fields::CONTENT, semantic_fields::ALL).is_none());
         }
     }
+}
+
+/// A text leaf's `content` says what its lines broken at a soft hyphen end with (`lf_ui_hyphen`, additive to document ABI
+/// 52), 0 for `-`; a number the process never gave is malformed.
+#[test]
+fn a_texts_hyphen_round_trips_through_the_abi() {
+    let hyphen = "~>";
+    // SAFETY: the string's own bytes.
+    let number = unsafe { lf_ui_hyphen(hyphen.as_ptr(), hyphen.len() as u32) };
+    assert_ne!(number, 0);
+    let leaf = |content| RawStyle { content_kind: CONTENT_TEXT, font: 1, font_size: 16.0, content, ..fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0) };
+    for (content, shown) in [(0, "-"), (u64::from(number), hyphen)] {
+        let style = decode_style(&leaf(content), FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!(style.text.unwrap().style.hyphen.text(), shown);
+        assert_eq!(raw_style(&style).content, content);
+    }
+    for content in [u64::from(u16::MAX), 1 << 16, 1 << 32 | u64::from(number)] {
+        assert!(decode_style(&leaf(content), FIELD_ALL, semantic_fields::ALL).is_none(), "{content:#x}");
+    }
+    // What is no text, or names no bytes, is `-`.
+    // SAFETY: readable bytes, then none.
+    assert_eq!(unsafe { [lf_ui_hyphen([0xFF_u8].as_ptr(), 1), lf_ui_hyphen("-".as_ptr(), 1), lf_ui_hyphen(std::ptr::null(), 5)] }, [0; 3]);
 }
 
 /// Elliptical corners' vertical radii (document ABI 45, `radii_y` at 944) decode under the radii's mask beside the
@@ -1948,11 +2003,21 @@ fn font_kerning_round_trips_through_the_abi() {
             font_kerning: 3,
             ..base
         },
-        // A text flag past `unicode-bidi` (document ABI 41), a `unicode-bidi` past the last one, and an
-        // `overflow-wrap` past `anywhere`.
+        // The one text flag nothing uses, a `text-fit` past the last scale and one past the last lines, a `unicode-bidi`
+        // past the last one, and an `overflow-wrap` past `anywhere`.
         RawStyle {
             font_size: 16.0,
-            text_flags: 1 << 9,
+            text_flags: 1 << 15,
+            ..base
+        },
+        RawStyle {
+            font_size: 16.0,
+            text_flags: 3 << 9,
+            ..base
+        },
+        RawStyle {
+            font_size: 16.0,
+            text_flags: 1 << 9 | 3 << 11,
             ..base
         },
         RawStyle {
@@ -2695,7 +2760,7 @@ fn an_outline_command_crosses_the_abi() {
 }
 
 /// `text_align` carries `text-align-last` in its bits 8 to 11 (`LF_UI_TEXT_ALIGN_LAST_*`): both decode and encode
-/// back; a value past `justify`, a bit above them, or an unknown `text-align` beside one is malformed.
+/// back; a value past `justify` or an unknown `text-align` beside one is malformed. (Its high half is `text-fit`'s limit.)
 #[test]
 fn text_align_carries_text_align_last_above_its_low_byte() {
     use crate::text::{TextAlignLast, TextJustify};
@@ -2732,7 +2797,7 @@ fn text_align_carries_text_align_last_above_its_low_byte() {
         assert_eq!(style.strut.unwrap().style.justify, expected);
         assert_eq!(raw_style(&style).text_align, word);
     }
-    for malformed in [5 << 8, 6 << 12, 3 | 1 << 16, 4 | 1 << 8, 1 << 31, 0xff] {
+    for malformed in [5 << 8, 6 << 12, 4 | 1 << 8, 1 << 16 | 5 << 8, 0xff] {
         assert!(
             decode_style(&raw(malformed), FIELD_ALL, semantic_fields::ALL).is_none(),
             "{malformed:#x}"
@@ -2774,7 +2839,7 @@ fn overflow_takes_a_second_axis_and_table_tracks_a_collapsed_flag() {
     }
     // 25 pairs less visible beside the three scrolling values, either way round.
     assert_eq!(accepted_pairs, 19);
-    for malformed in [6 << 8, 1 | 7 << 8, 1 << 13, 5, 1 | 3 << 14] {
+    for malformed in [6 << 8, 1 | 7 << 8, 1 << 13, 5, 1 | 7 << 14] {
         assert!(
             decode_style(&RawStyle { overflow: malformed, ..base }, FIELD_ALL, semantic_fields::ALL).is_none(),
             "{malformed:#x}"
@@ -2834,6 +2899,11 @@ fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
             assert_eq!((back.align_content, back.justify_content), (value | safe, value | safe));
         }
     }
+    // `LF_UI_ALIGN_UNSAFE` on `align_content` (document ABI 52); `justify_content` has none.
+    let spills = decode(&RawStyle { align_content: 0x202, ..base }).unwrap();
+    assert!(spills.layout.align_content_unsafe && !spills.layout.align_content_safe);
+    assert_eq!(raw_style(&spills).align_content, 0x202);
+    assert!(decode(&RawStyle { justify_content: 0x202, ..base }).is_none());
     let baselines = decode(&RawStyle { align_content: 7, justify_content: 8, ..base }).unwrap();
     assert_eq!(
         (baselines.layout.align_content, baselines.layout.justify_content),
@@ -2843,10 +2913,17 @@ fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
         assert!(decode(&RawStyle { align_items: malformed, ..base }).is_none(), "align_items {malformed:#x}");
         assert!(decode(&RawStyle { align_self: malformed, ..base }).is_none(), "align_self {malformed:#x}");
     }
-    for malformed in [9u32, 0x200, 0x109, 1 << 31] {
+    for malformed in [9u32, 0x400, 0x109, 0x209, 1 << 31] {
         assert!(decode(&RawStyle { align_content: malformed, ..base }).is_none(), "align_content {malformed:#x}");
+    }
+    for malformed in [9u32, 0x200, 0x109, 1 << 31] {
         assert!(decode(&RawStyle { justify_content: malformed, ..base }).is_none(), "justify_content {malformed:#x}");
     }
+    // `LF_UI_ALIGN_UNSAFE` on `align_content`, not on `justify_content`.
+    let over = decode(&RawStyle { align_content: 0x202, ..base }).unwrap();
+    assert!(over.layout.align_content_unsafe && !over.layout.align_content_safe);
+    assert_eq!((over.layout.align_content, raw_style(&over).align_content), (AlignContent::Center, 0x202));
+    assert!(decode(&RawStyle { justify_content: 0x202, ..base }).is_none());
     // `wrap`: 3 is `balance`, 4 `wrap-reverse balance`.
     for (word, count) in [(3u32, 0u16), (4, 0), (4 | 2 << 16, 2), (3 | 1 << 16, 1), (3 | 7 << 16, 7), (0xffff << 16, 0xffff), (1 | 2 << 16, 2)] {
         let style = decode(&RawStyle { wrap: word, ..base }).unwrap();
@@ -2896,10 +2973,16 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
     let decode = |raw: &RawStyle| decode_style(raw, FIELD_ALL, semantic_fields::ALL);
     // scrollbar-gutter: stable (bit 12), both-edges (bit 13, with stable only).
     let stable = decode(&RawStyle { overflow: 2 | 1 << 12, ..base }).unwrap();
-    assert_eq!(stable.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: false });
+    assert_eq!(stable.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: false, on_right: false });
     let both = decode(&RawStyle { overflow: 3 << 12, ..base }).unwrap();
-    assert_eq!(both.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: true });
+    assert_eq!(both.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: true, on_right: false });
     assert_eq!(raw_style(&both).overflow, 3 << 12);
+    // A window's bar, on its right (3 in bits 14 and 15), beside a kept gutter or not; with a length, malformed.
+    for word in [3 | 3 << 14, 3 | 1 << 12 | 3 << 14] {
+        let window = decode(&RawStyle { overflow: word, ..base }).unwrap();
+        assert!(window.layout.scrollbar_gutter.on_right && raw_style(&window).overflow == word);
+    }
+    assert!(decode(&RawStyle { overflow: 3 | 3 << 14 | 1 << 16, ..base }).is_none());
     // overflow-clip-margin: content-box 20px (1 280 64ths); border-box, the longest length.
     let word = 4 | 1 << 14 | 1_280 << 16;
     let clip = decode(&RawStyle { overflow: word, ..base }).unwrap();
@@ -2936,16 +3019,36 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
     }
     // line-break (bits 21 to 23) and tab-size (24 to 31: spaces and one, or pixels and 128).
     for (flags, line_break, tab) in [
-        (1u32 << 21, LineBreak::Loose, TabSize::Spaces(8)),
-        (4 << 21 | 5 << 24, LineBreak::Anywhere, TabSize::Spaces(4)),
-        (3 << 21 | 1 << 24, LineBreak::Strict, TabSize::Spaces(0)),
-        (1 << 31 | 40 << 24, LineBreak::Auto, TabSize::Pixels(40)),
+        (1u32 << 21, LineBreak::Loose, TabSize::Spaces(8.0)),
+        (4 << 21 | 5 << 24, LineBreak::Anywhere, TabSize::Spaces(4.0)),
+        (3 << 21 | 1 << 24, LineBreak::Strict, TabSize::Spaces(0.0)),
+        (1 << 31 | 40 << 24, LineBreak::Auto, TabSize::Pixels(40.0)),
     ] {
         let style = decode(&RawStyle { text_flags: flags, ..text }).unwrap();
         let wrap = style.strut.unwrap().style.wrap;
         assert_eq!((wrap.line_break, wrap.tab), (line_break, tab), "{flags:#x}");
         assert_eq!(raw_style(&style).text_flags, flags);
     }
+    // What the flags cannot say of a text's tab size (all their bits) is in its `text_indent`: pixels, or a percentage of a
+    // space. A box's own keeps its meaning.
+    let leaf = RawStyle { content_kind: CONTENT_TEXT, text_flags: 0xFF << 24, ..text };
+    let length = |unit, value| RawLength { unit, reserved: 0, value };
+    for (indent, tab) in [
+        (length(LENGTH_POINTS, 33.5), TabSize::Pixels(33.5)),
+        (length(LENGTH_POINTS, 400.0), TabSize::Pixels(400.0)),
+        (length(LENGTH_PERCENT, 250.0), TabSize::Spaces(2.5)),
+        (length(LENGTH_PERCENT, 20000.0), TabSize::Spaces(200.0)),
+    ] {
+        let style = decode(&RawStyle { text_indent: indent, ..leaf }).unwrap();
+        let set = style.text.as_ref().unwrap().style;
+        assert_eq!((set.wrap.tab, set.indent), (tab, crate::text::TextIndent::NONE));
+        let again = raw_style(&style);
+        assert_eq!((again.text_flags, again.text_indent.unit, again.text_indent.value), (0xFF << 24, indent.unit, indent.value));
+    }
+    assert!(decode(&RawStyle { text_indent: length(LENGTH_POINTS, -1.0), ..leaf }).is_none());
+    assert_eq!(decode(&leaf).unwrap().text.unwrap().style.wrap.tab, TabSize::Pixels(127.0));
+    let block = decode(&RawStyle { text_flags: 0xFF << 24, text_indent: length(LENGTH_POINTS, 33.5), ..text }).unwrap().strut.unwrap().style;
+    assert_eq!((block.wrap.tab, block.indent.px), (TabSize::Pixels(127.0), 33.5));
     for malformed in [3u32 << 19, 7 << 21] {
         assert!(decode(&RawStyle { text_flags: malformed, ..text }).is_none(), "{malformed:#x}");
     }
@@ -2966,6 +3069,179 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
     // `box-decoration-break: clone` is bit 9; the bits past it are unknown.
     assert_eq!(columns(0.0, multicol_flags::DECORATION_CLONE).unwrap().flags, multicol_flags::DECORATION_CLONE);
     assert!(columns(0.0, 1 << 10).is_none());
+}
+
+/// `lf_ui_document_sticky_room`: where the flow puts a sticky box, its room and its insets, and each error, which leaves
+/// `out` as it was.
+#[test]
+fn a_sticky_boxs_room_is_read_or_its_error_said() {
+    let mut doc = Doc::new(0);
+    let block = |mut operation: RawOperation| {
+        operation.style.display = DISPLAYS.iter().position(|&entry| entry == (Display::Block, false)).unwrap() as u32;
+        operation
+    };
+    let mut sticky = block(insert_op(inserted_ref(1), 40.0, 20.0, ROW, 4));
+    sticky.style.position = 4;
+    sticky.style.inset.top = RawLength { unit: sticky.style.width.unit, reserved: 0, value: 5.0 };
+    doc.apply_ok(&[
+        block(insert_op(RawNodeRef::default(), 100.0, 300.0, ROW, 1)),
+        block(insert_op(inserted_ref(0), 100.0, 200.0, ROW, 2)),
+        block(insert_op(inserted_ref(1), 100.0, 30.0, ROW, 3)),
+        sticky,
+    ]);
+    let ids = doc.inserted[..4].to_vec();
+    let untouched = [-7.0f64; 10];
+    let read = |doc: &Doc, node: RawNodeId| {
+        let mut out = untouched;
+        // SAFETY: a live document and a writable array apart from it.
+        let status = unsafe { lf_ui_document_sticky_room(doc.handle, node, out.as_mut_ptr()) };
+        (status, out)
+    };
+    // 30 down in a box 100 by 200: 60 to its right and 150 below it.
+    let (status, room) = read(&doc, ids[3]);
+    assert_eq!((status, &room[..6]), (OK, &[0.0, 30.0, 0.0, 30.0, 60.0, 150.0][..]));
+    assert_eq!(room[7], 5.0);
+    assert!([room[6], room[8], room[9]].iter().all(|inset| inset.is_nan()), "{room:?}");
+    let failed = |status: u32| (status, untouched);
+    // SAFETY: null pointers and an overlap are refused before any read or write.
+    unsafe {
+        assert_eq!(lf_ui_document_sticky_room(doc.handle, ids[3], null_mut()), INVALID_ARGUMENT);
+        let mut out = untouched;
+        assert_eq!(lf_ui_document_sticky_room(null_mut(), ids[3], out.as_mut_ptr()), INVALID_ARGUMENT);
+        assert_eq!(out, untouched);
+        assert_eq!(lf_ui_document_sticky_room(doc.handle, ids[3], doc.handle.cast::<f64>()), INVALID_ARGUMENT);
+    }
+    assert_eq!(read(&doc, ids[2]), failed(INVALID_REFERENCE), "not sticky");
+    assert_eq!(read(&Doc::new(0), ids[3]), failed(WRONG_DOCUMENT));
+}
+
+/// An inline box over two lines in a block 100 wide: three boxes 40 by 10 in it, two on its first line.
+fn box_over_two_lines() -> (Doc, Vec<RawNodeId>) {
+    let mut doc = Doc::new(0);
+    let display = |mut operation: RawOperation, display: Display, inline: bool| {
+        operation.style.display = DISPLAYS.iter().position(|&entry| entry == (display, inline)).unwrap() as u32;
+        operation
+    };
+    let mut boxed = display(insert_op(inserted_ref(0), 0.0, 0.0, ROW, 2), Display::Block, true);
+    boxed.style.width = RawLength::default();
+    boxed.style.height = RawLength::default();
+    let atom = display(insert_op(inserted_ref(1), 40.0, 10.0, ROW, 3), Display::FlowRoot, true);
+    doc.apply_ok(&[display(insert_op(RawNodeRef::default(), 100.0, 100.0, ROW, 1), Display::Block, false), boxed, atom, atom, atom]);
+    let ids = doc.inserted[..5].to_vec();
+    (doc, ids)
+}
+
+/// `lf_ui_document_is_at`: a point in the rectangle of a box over two lines and on neither is not on it; and each error, which
+/// leaves `out` as it was.
+#[test]
+fn a_box_is_said_at_a_point_or_its_error() {
+    let (mut doc, ids) = box_over_two_lines();
+    let ask = |doc: &Doc, node: RawNodeId, (x, y): (f64, f64)| {
+        let mut out = 7;
+        // SAFETY: a live document and a writable slot apart from it.
+        let status = unsafe { lf_ui_document_is_at(doc.handle, node, x, y, &mut out) };
+        (status, out)
+    };
+    // (Without a font it is of no height on its lines, at 10 and at 20.)
+    assert_eq!(ask(&doc, ids[1], (20.0, 15.0)), (OK, 0), "between its lines");
+    assert_eq!(ask(&doc, ids[2], (20.0, 5.0)), (OK, 1));
+    assert_eq!(ask(&doc, ids[2], (60.0, 5.0)), (OK, 0));
+    assert_eq!(ask(&doc, ids[0], (99.0, 99.0)), (OK, 1));
+    let failed = |status: u32| (status, 7);
+    assert_eq!(ask(&doc, ids[0], (f64::NAN, 5.0)), failed(INVALID_ARGUMENT));
+    assert_eq!(ask(&doc, RawNodeId::default(), (5.0, 5.0)), failed(WRONG_DOCUMENT));
+    // SAFETY: refused before any read or write.
+    unsafe {
+        assert_eq!(lf_ui_document_is_at(doc.handle, ids[0], 5.0, 5.0, null_mut()), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_is_at(null_mut(), ids[0], 5.0, 5.0, &mut 0), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_is_at(doc.handle, ids[0], 5.0, 5.0, doc.handle.cast()), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_hold_layout(doc.handle, 1), OK);
+    }
+    doc.apply_ok(&[remove_op(existing(ids[4]))]);
+    assert_eq!(ask(&doc, ids[4], (5.0, 5.0)), failed(STALE_ID));
+    assert_eq!(ask(&doc, ids[0], (5.0, 5.0)), failed(STALE_REVISION));
+}
+
+/// `lf_ui_document_read_client_rects`: a box for each line, their count alone when there is no room for them; and each error.
+#[test]
+fn client_rects_are_read_or_their_error_said() {
+    let (mut doc, ids) = box_over_two_lines();
+    let ask = |doc: &Doc, node: RawNodeId, room: usize| {
+        let (mut rects, mut count) = ([[-7.0f64; 4]; 4], 7);
+        // SAFETY: a live document, and writable ranges apart from it.
+        let status = unsafe { lf_ui_document_read_client_rects(doc.handle, node, rects.as_mut_ptr().cast(), room as u32, &mut count) };
+        (status, count, rects[..room].to_vec())
+    };
+    let untouched = [-7.0f64; 4];
+    assert_eq!(ask(&doc, ids[1], 2), (OK, 2, vec![[0.0, 10.0, 80.0, 0.0], [0.0, 20.0, 40.0, 0.0]]));
+    assert_eq!(ask(&doc, ids[1], 1), (BUFFER_TOO_SMALL, 2, vec![untouched]));
+    assert_eq!(ask(&doc, ids[1], 0), (BUFFER_TOO_SMALL, 2, Vec::new()));
+    assert_eq!(ask(&doc, ids[4], 2), (OK, 1, vec![[0.0, 10.0, 40.0, 10.0], untouched]));
+    assert_eq!(ask(&doc, RawNodeId::default(), 1), (WRONG_DOCUMENT, 7, vec![untouched]));
+    let (mut rects, mut count) = ([0.0f64; 8], 7);
+    let within = (&raw mut rects[1]).cast::<u32>();
+    // SAFETY: refused before any read or write, but the third, which asks for the count alone.
+    unsafe {
+        assert_eq!(lf_ui_document_read_client_rects(null_mut(), ids[1], rects.as_mut_ptr(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_client_rects(doc.handle, ids[1], null_mut(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_client_rects(doc.handle, ids[1], null_mut(), 0, &mut count), BUFFER_TOO_SMALL);
+        assert_eq!(lf_ui_document_read_client_rects(doc.handle, ids[1], rects.as_mut_ptr(), 2, null_mut()), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_client_rects(doc.handle, ids[1], rects.as_mut_ptr(), 2, within), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_client_rects(doc.handle, ids[1], doc.handle.cast(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_hold_layout(doc.handle, 1), OK);
+    }
+    assert_eq!(count, 2);
+    doc.apply_ok(&[remove_op(existing(ids[4]))]);
+    assert_eq!(ask(&doc, ids[4], 1), (STALE_ID, 7, vec![untouched]));
+    assert_eq!(ask(&doc, ids[1], 1), (STALE_REVISION, 7, vec![untouched]));
+}
+
+/// `lf_ui_document_read_parts`: the fragments of a scaled box over two columns, none for a box drawn at once, their count alone
+/// when there is no room for them; and each error.
+#[test]
+fn parts_are_read_or_their_error_said() {
+    let mut doc = Doc::new(0);
+    let block = |mut operation: RawOperation| {
+        operation.style.display = DISPLAYS.iter().position(|&entry| entry == (Display::Block, false)).unwrap() as u32;
+        // (`stretch`: with another a block is a context of its own, which the columns keep whole.)
+        operation.style.align_content = 3;
+        operation
+    };
+    let mut columns = block(insert_op(RawNodeRef::default(), 100.0, 50.0, ROW, 1));
+    columns.extras = extras::MULTICOL;
+    columns.multicol = RawMulticol { column_count: 2, flags: crate::flex::multicol_flags::FILL_AUTO, ..RawMulticol::default() };
+    let mut scaled = block(insert_op(inserted_ref(0), 30.0, 80.0, ROW, 2));
+    scaled.style.transform = [2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    doc.apply_ok(&[columns, scaled, block(insert_op(inserted_ref(1), 10.0, 70.0, ROW, 3))]);
+    let ids = doc.inserted[..3].to_vec();
+    let ask = |doc: &Doc, node: RawNodeId, room: usize| {
+        let (mut parts, mut count) = ([[-7.0f64; 4]; 4], 7);
+        // SAFETY: a live document, and writable ranges apart from it.
+        let status = unsafe { lf_ui_document_read_parts(doc.handle, node, parts.as_mut_ptr().cast(), room as u32, &mut count) };
+        (status, count, parts[..room].to_vec())
+    };
+    let untouched = [-7.0f64; 4];
+    assert_eq!(ask(&doc, ids[1], 2), (OK, 2, vec![[0.0, 0.0, 30.0, 50.0], [50.0, 0.0, 30.0, 30.0]]));
+    assert_eq!(ask(&doc, ids[1], 1), (BUFFER_TOO_SMALL, 2, vec![untouched]));
+    assert_eq!(ask(&doc, ids[1], 0), (BUFFER_TOO_SMALL, 2, Vec::new()));
+    assert_eq!(ask(&doc, ids[2], 1), (OK, 0, vec![untouched]), "broken, and not transformed itself");
+    assert_eq!(ask(&doc, RawNodeId::default(), 1), (WRONG_DOCUMENT, 7, vec![untouched]));
+    let (mut parts, mut count) = ([0.0f64; 8], 7);
+    let within = (&raw mut parts[1]).cast::<u32>();
+    // SAFETY: refused before any read or write, but the third, which asks for the count alone.
+    unsafe {
+        assert_eq!(lf_ui_document_read_parts(null_mut(), ids[1], parts.as_mut_ptr(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], null_mut(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], null_mut(), 0, &mut count), BUFFER_TOO_SMALL);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], parts.as_mut_ptr(), 2, null_mut()), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], parts.as_mut_ptr(), 2, within), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_read_parts(doc.handle, ids[1], doc.handle.cast(), 2, &mut count), INVALID_ARGUMENT);
+        assert_eq!(lf_ui_document_hold_layout(doc.handle, 1), OK);
+    }
+    assert_eq!(count, 2);
+    doc.apply_ok(&[remove_op(existing(ids[2]))]);
+    assert_eq!(ask(&doc, ids[2], 1), (STALE_ID, 7, vec![untouched]));
+    assert_eq!(ask(&doc, ids[1], 1), (STALE_REVISION, 7, vec![untouched]));
 }
 
 /// `lf_ui_document_inline_containing_block`: the block of an inline box over two lines, and each error, which leaves `out`

@@ -163,7 +163,7 @@ fn css_events_of_a_frame_reach_their_elements_when_a_handler_changes_the_page() 
         on_first_event: Some(format!(r#"[{{"o":"remove","p":{u},"i":{a}}},{{"o":"remove","p":{u},"i":{b}}}]"#)),
     };
     let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
-    let event = |target: usize| lilyframe_host::motion::CssEvent { target, kind: "transitionend", name: "opacity".into(), elapsed: 0.2 };
+    let event = |target: usize| lilyframe_host::motion::CssEvent::of(target, "transitionend", "opacity", 0.2);
     // Two transitions ending in the same frame; the first one's handler takes #a and #b out, which moves gamma's node.
     scripts.css_events(&mut world, &mut opened.view, &[event(alpha), event(gamma)]);
     assert_eq!(scripts.structures_in_place, 1, "the handler's removals compiled in place");
@@ -171,6 +171,38 @@ fn css_events_of_a_frame_reach_their_elements_when_a_handler_changes_the_page() 
     let targets: Vec<i64> =
         world.events.iter().map(|e| json::parse(e).unwrap().get("target").and_then(Json::int).unwrap()).collect();
     assert_eq!(targets, vec![a as i64, c as i64], "each event on the element it was given for");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The event of a generated box's animation is its element's, and says which box it is of (CSS Animations 1 §4.1): a page
+/// tells the end of its `::after`'s from its own.
+#[test]
+fn an_event_of_a_generated_box_says_which() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-pseudo-events-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let page = "<!DOCTYPE html><style>#a::before,#a::after{content:'';display:block;width:9px;height:9px}</style><div id=\"a\"></div>";
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    let dom = opened.dom.take().unwrap();
+    let a = js_id(&json::parse(&dom.document).unwrap(), "a");
+    let node = |name: &str| opened.view.page.nodes.iter().position(|n| n.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no {name}"));
+    let boxes = [node("::before"), node("::after"), node("::before") - 1];
+    let mut world = EventWorld { batches: vec!["[]".into()], events: Vec::new(), on_first_event: None };
+    let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    let events = boxes.map(|target| lilyframe_host::motion::CssEvent::of(target, "animationend", "spin", 0.2));
+    scripts.css_events(&mut world, &mut opened.view, &events);
+    let told: Vec<(i64, String)> = world
+        .events
+        .iter()
+        .map(|e| {
+            let e = json::parse(e).unwrap();
+            let of = e.get("init").and_then(|i| i.get("pseudoElement")).and_then(Json::str).unwrap().to_owned();
+            (e.get("target").and_then(Json::int).unwrap(), of)
+        })
+        .collect();
+    let a = a as i64;
+    assert_eq!(told, [(a, "::before".to_owned()), (a, "::after".to_owned()), (a, String::new())]);
     std::fs::remove_dir_all(&dir).ok();
 }
 

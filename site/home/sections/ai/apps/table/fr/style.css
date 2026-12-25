@@ -1,0 +1,95 @@
+@font-face { font-family: Fira; src: url(../../fonts/Fira.woff2) }
+@font-face { font-family: News; src: url(../../fonts/Newsreader.woff2) }
+@font-face { font-family: News; font-style: italic;
+  src: url(../../fonts/Newsreader-Italic.woff2) }
+
+/* Place: the table seen from above, the words beside it */
+body, h1, p { margin: 0 }
+.room { --wide: 69vh; box-sizing: border-box; height: 100vh }
+.room { display: flex; align-items: center; gap: 12.6vh }
+.room { padding: 0 4% 0 11vh; overflow: hidden }
+.table { position: relative; isolation: isolate; list-style: none }
+.table { flex: none; width: var(--wide); height: var(--wide) }
+.table { margin: 0 0 9vh; padding: 0 }
+.table::before, .table::after { content: ""; position: absolute }
+.table::before { inset: 0; border-radius: 50% }
+.table::after { inset: 27%; border-radius: 50% }
+
+/* Five seats, one every 72 degrees, the first at the foot */
+li { --turn: calc(180deg + var(--n) * 72deg) }
+.chair { position: absolute; z-index: -1; inset: 41% }
+.chair { rotate: var(--turn); transform: translateY(-293%) }
+.chair::before { content: ""; position: absolute; inset: -15% }
+.chair::before { border: calc(var(--wide) * .024) solid transparent }
+.chair, .chair::before { border-radius: 50% }
+.card { position: absolute; z-index: 2; translate: -50% -50% }
+.card { left: calc(50% + 36.5% * sin(var(--turn))) }
+.card { top: calc(50% - 36.5% * cos(var(--turn))) }
+.card { padding: .3em .6em .45em; white-space: nowrap }
+
+/* The pizza: as many parts as there are guests */
+.room[data-seat="free"] { --guests: 4 }
+.room[data-seat="taken"] { --guests: 5 }
+.slice { --part: calc(360deg / var(--guests)) }
+.slice { --half: calc(50% * tan(var(--part) / 2)) }
+.slice { --at: calc(var(--n) + var(--guests) / 2 - 2.5) }
+.slice { position: absolute; z-index: 1; inset: 28.5% }
+.slice { background: url(pizza.svg) center/100% }
+.slice { rotate: calc(180deg + var(--at) * var(--part)) }
+.slice { transform: translateY(-3%); clip-path: polygon(50% 50%,
+  calc(50% - var(--half)) 0, calc(50% + var(--half)) 0) }
+
+/* The free seat, and what comes with a name */
+.chair, .slice { transition: .8s cubic-bezier(.3, .8, .3, 1) }
+li:first-child .slice { rotate: 180deg; transform: translateY(-9%) }
+.room[data-seat="free"] li:first-child .slice { scale: 0 }
+.room[data-seat="free"] li:first-child .chair { background: #EB4A32;
+  transform: translateY(-330%) rotate(-24deg) }
+.room[data-seat="free"] #you { color: #D03A20 }
+@media (prefers-reduced-motion: reduce) {
+  .chair, .slice { transition: none } }
+
+/* The words */
+.sign { flex: 1; min-width: 0; min-height: 258px }
+.sign { display: grid; gap: 14px; place-content: start stretch }
+.sign p { margin: -8px 0 12px }
+.sign input { min-width: 0; margin-top: -14px; padding: 4px 0 }
+.sign input, .sign button { border: 0; border-radius: 0 }
+.sign button { justify-self: start; padding: 10px 24px }
+
+/* Letters */
+.room { font: clamp(15px, 2.4vw, 18px)/1.35 Fira, sans-serif }
+h1 { font: clamp(28px, 5.5vw, 46px)/1.05 News, serif }
+.card { font-size: max(12px, calc(var(--wide) * .041)) }
+.card { line-height: 1.2; text-align: center }
+.card b { display: block; font: italic 1.75em/1.05 News, serif }
+.sign input { font: italic 25px/1.3 News, serif }
+.sign button { font: 18px/1.3 Fira, sans-serif }
+
+/* Colours: light from above, a white cloth, red for what is free */
+.room { color: #fff; background: #1C5D4B radial-gradient(
+  circle at 32% 42%, #328770, #1C5D4B 48%, #113F33) }
+.table::before { background: #FBF8F1; box-shadow: 1vh 4vh 8vh #0007 }
+.table::after { background: #fff; box-shadow: 0 1vh 3vh #0003 }
+.chair { background: #DDA661; box-shadow: 1vh 2vh 3vh #0006 }
+.chair::before { border-top-color: #A66A33 }
+.card { background: #fff; border-radius: 3px }
+.card { color: #6B5F4C }
+.card { box-shadow: 0 1px 1px #0002, 0 5px 12px #0002 }
+.card b { color: #1B3A31 }
+.sign input { background: none; color: #fff }
+.sign input { border-bottom: 1.5px solid #fff }
+.sign input::placeholder { color: #A9CFC1; opacity: 1 }
+.sign button { background: #FFCB52; color: #17302B }
+
+/* A phone held upright: the words go below */
+@media (max-aspect-ratio: 5/4) {
+  .room { --wide: min(74vw, 60vh); padding: 4vw 5vw; gap: 0 }
+  .room { flex-direction: column; justify-content: space-between }
+  .table { margin: 0 }
+  .sign { flex: none; width: 100%; min-height: 0; gap: 10px }
+  .sign { grid-template-columns: 1fr auto }
+  .sign > :nth-child(-n+3) { grid-column: 1/3 }
+  .sign input { margin: 0 } }
+@media (max-aspect-ratio: 5/4) and (max-height: 620px) {
+  h1, .sign p { display: none } }

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use lilyframe_host::draw::Rect;
 use lilyframe_host::view_link::Frame;
-use lilyframe_host::view_pages::{Part, RemoteNews, Turn, ViewPages};
+use lilyframe_host::view_pages::{Layer, Part, RemoteNews, Turn, ViewPages};
 
 pub type Id = *mut c_void;
 pub(crate) type Sel = *mut c_void;
@@ -80,15 +80,28 @@ unsafe extern "C" {
     fn IOSurfaceGetWidth(surface: IOSurfaceRef) -> usize;
     fn IOSurfaceGetHeight(surface: IOSurfaceRef) -> usize;
     fn IOSurfaceGetBytesPerRow(surface: IOSurfaceRef) -> usize;
+    fn IOSurfaceGetBytesPerElement(surface: IOSurfaceRef) -> usize;
+    fn IOSurfaceGetPixelFormat(surface: IOSurfaceRef) -> u32;
+    fn IOSurfaceGetPlaneCount(surface: IOSurfaceRef) -> usize;
+    fn IOSurfaceGetAllocSize(surface: IOSurfaceRef) -> usize;
     fn IOSurfaceGetBaseAddress(surface: IOSurfaceRef) -> *mut c_void;
     fn IOSurfaceLock(surface: IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
     fn IOSurfaceUnlock(surface: IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
     fn IOSurfaceIsInUse(surface: IOSurfaceRef) -> u8;
+    fn IOSurfaceSetPurgeable(surface: IOSurfaceRef, state: u32, before: *mut u32) -> i32;
 }
+
+// (kIOSurfacePurgeableNonVolatile, kIOSurfacePurgeableVolatile, kIOSurfacePurgeableEmpty.)
+const NON_VOLATILE: u32 = 0;
+const VOLATILE: u32 = 1;
+const EMPTY: u32 = 2;
 
 const LOCK_READ_ONLY: u32 = 1;
 /// kCFNumberSInt32Type.
 const CF_SINT32: isize = 3;
+
+/// The pixels of every surface here.
+const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 
 /// An IOSurface of ours (released when dropped): 32-bit BGRA, premultiplied, as Core Animation shows it.
 pub struct Surface(IOSurfaceRef);
@@ -96,14 +109,17 @@ pub struct Surface(IOSurfaceRef);
 impl Surface {
     /// A new surface `w` by `h` pixels.
     pub fn new(w: i32, h: i32) -> Option<Surface> {
-        let (w, h, bytes, format) = (w.max(1), h.max(1), 4i32, i32::from_be_bytes(*b"BGRA"));
+        Surface::of(w.max(1), h.max(1), 4, BGRA)
+    }
+
+    fn of(w: i32, h: i32, bytes: i32, format: u32) -> Option<Surface> {
         // SAFETY: CoreFoundation objects made and released here; IOSurfaceCreate copies the properties.
         unsafe {
             let dict = CFDictionaryCreateMutable(std::ptr::null(), 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
             if dict.is_null() {
                 return None;
             }
-            for (key, value) in [(kIOSurfaceWidth, w), (kIOSurfaceHeight, h), (kIOSurfaceBytesPerElement, bytes), (kIOSurfacePixelFormat, format)] {
+            for (key, value) in [(kIOSurfaceWidth, w), (kIOSurfaceHeight, h), (kIOSurfaceBytesPerElement, bytes), (kIOSurfacePixelFormat, format as i32)] {
                 let n = CFNumberCreate(std::ptr::null(), CF_SINT32, (&value as *const i32).cast());
                 CFDictionarySetValue(dict, key, n);
                 CFRelease(n);
@@ -114,11 +130,21 @@ impl Surface {
         }
     }
 
-    /// The surface a mach port names (the port's right stays the caller's).
+    /// The surface a mach port names (the port's right stays the caller's). Another process made it, and its pixels are read
+    /// here: taken only when they are as in ours, all of its rows in its memory and each as long as its pixels.
     fn from_port(port: MachPort) -> Option<Surface> {
         // SAFETY: a port right of this task; the lookup retains what it answers.
         let s = unsafe { IOSurfaceLookupFromMachPort(port) };
-        (!s.is_null()).then_some(Surface(s))
+        if s.is_null() {
+            return None;
+        }
+        let io = Surface(s);
+        // SAFETY: a live surface.
+        let (pixels, planes, row, all) = unsafe {
+            ((IOSurfaceGetPixelFormat(s), IOSurfaceGetBytesPerElement(s)), IOSurfaceGetPlaneCount(s), IOSurfaceGetBytesPerRow(s), IOSurfaceGetAllocSize(s))
+        };
+        let (w, h) = (usize::try_from(io.width()).ok()?, usize::try_from(io.height()).ok()?);
+        (pixels == (BGRA, 4) && planes == 0 && row >= w.checked_mul(4)? && all >= row.checked_mul(h)?).then_some(io)
     }
 
     pub fn width(&self) -> i32 {
@@ -135,6 +161,15 @@ impl Surface {
     pub fn in_use(&self) -> bool {
         // SAFETY: a live surface.
         unsafe { IOSurfaceIsInUse(self.0) != 0 }
+    }
+
+    /// Its pixels the system's to take when it lacks memory (`volatile`: they count in no process's footprint then), or
+    /// ours again. False: they are gone, taken meanwhile, or the system says no.
+    fn lend(&self, volatile: bool) -> bool {
+        let mut before = NON_VOLATILE;
+        // SAFETY: a live surface, an out-parameter.
+        let said = unsafe { IOSurfaceSetPurgeable(self.0, if volatile { VOLATILE } else { NON_VOLATILE }, &mut before) };
+        said == 0 && before != EMPTY
     }
 
     pub fn raw(&self) -> IOSurfaceRef {
@@ -1042,6 +1077,10 @@ pub struct OnScreen<'a> {
     pub part: Part,
 }
 
+/// How long the picture of the tab one leaves stays in the place of a page seen again that has not drawn yet: longer
+/// than most take (15 to 50 ms for a Wikipedia page), short enough not to be read as that page.
+const STANDS_FOR: Duration = Duration::from_millis(150);
+
 /// The window's compositor: its views' pages' frames over its own page, as Core Animation layers on its content
 /// view's (sublayers draw over the layer's own contents: the window's page).
 pub struct Compositor {
@@ -1051,9 +1090,15 @@ pub struct Compositor {
     surfaces: HashMap<(u64, u32), Surface>,
     /// The surface each view shows.
     showing: HashMap<u64, u32>,
+    /// Those of `showing` that their page host let go of while their view was in its place (nobody saw the window): the
+    /// page's last picture, there when the window is seen again, until its next frame. Whether it is lent to the system
+    /// (`Surface::lend`), as it is for as long as nobody sees the window.
+    kept: HashMap<u64, (u32, bool)>,
     /// The colour of the corner of a page whose last frame its page host let go of (hidden), RRGGBBAA: under the view
     /// until its next frame comes, a frame or two after it is seen again.
     colors: HashMap<u64, u32>,
+    /// The views seen again that have no frame yet: since when, and whether another's picture stands in for it now.
+    waiting: HashMap<u64, (Instant, bool)>,
     applied: Vec<Shown>,
     size: (f32, f32),
     scale: f32,
@@ -1086,7 +1131,9 @@ impl Compositor {
             entries: Vec::new(),
             surfaces: HashMap::new(),
             showing: HashMap::new(),
+            kept: HashMap::new(),
             colors: HashMap::new(),
+            waiting: HashMap::new(),
             applied: Vec::new(),
             size: (0.0, 0.0),
             scale: 0.0,
@@ -1119,30 +1166,20 @@ impl Compositor {
                 pages.release(id, frame.surface);
                 continue;
             }
-            if let Some(before) = self.showing.insert(id, frame.surface)
-                && before != frame.surface
-            {
-                give_back.push((id, before));
-            }
+            give_back.extend(self.show(id, frame.surface).map(|before| (id, before)));
             if self.trace && frame.input > 0 {
                 let ms = lilyframe_host::view_link::now_us().saturating_sub(frame.input) as f64 / 1000.0;
                 eprintln!("views: view {id} frame {} on screen {ms:.2} ms after the input it answers", frame.seq);
             }
         }
         for (id, surface) in news.dropped {
-            self.let_go(id, surface);
+            self.let_go(id, surface, pages.in_place(id));
         }
-        let want: Vec<Shown> = pages
-            .layers()
-            .into_iter()
-            .map(|l| {
-                let surface = (l.of != 0)
-                    .then(|| self.showing.get(&l.of).and_then(|s| self.surfaces.get(&(l.of, *s)).map(|io| (*s, io.width(), io.height()))))
-                    .flatten();
-                let background = if surface.is_some() { l.background } else { self.colors.get(&l.id).copied().unwrap_or(l.background) };
-                Shown { id: l.id, bounds: l.bounds, clip: l.clip, radius: l.radius, transform: l.transform, opacity: l.opacity, background, of: l.of, light: l.light, surface, part: l.part }
-            })
-            .collect();
+        self.leave(|id| pages.in_place(id));
+        self.lend(pages.covered());
+        let (want, waiting) = self.wanted(pages.layers(), Instant::now(), |a, b| pages.same_session(a, b));
+        pages.set_standing(waiting.iter().filter(|(_, (_, stands))| *stands).map(|(id, _)| *id).collect());
+        self.waiting = waiting;
         let changed = want != self.applied || size != self.size || scale != self.scale;
         let over = pages.take_motion();
         if changed {
@@ -1164,6 +1201,7 @@ impl Compositor {
         for id in gone {
             self.surfaces.retain(|(view, _), _| view != id);
             self.showing.remove(id);
+            self.kept.remove(id);
             self.colors.remove(id);
         }
         for a in arrived {
@@ -1176,16 +1214,108 @@ impl Compositor {
         }
     }
 
-    /// Surface `surface` of view `id`, which its page host let go of: its memory goes once nothing here has it.
-    fn let_go(&mut self, id: u64, surface: u32) {
-        let Some(io) = self.surfaces.remove(&(id, surface)) else { return };
-        if self.showing.get(&id) == Some(&surface) {
+    /// What each view shows now, bottom to top, and the views that wait for their first frame (`waiting`). `alike`:
+    /// whether two views' pages are of one session, without which neither's picture is shown for the other's.
+    fn wanted(&self, layers: Vec<Layer>, now: Instant, alike: impl Fn(u64, u64) -> bool) -> (Vec<Shown>, HashMap<u64, (Instant, bool)>) {
+        let mut waiting = HashMap::new();
+        let want = layers
+            .into_iter()
+            .map(|l| {
+                let surface = (l.of != 0).then(|| self.frame_of(l.of)).flatten();
+                // (Under a picture kept, its colour: the system may take the picture before anyone sees the window again.)
+                let whole = surface.is_some() && !self.kept.contains_key(&l.id);
+                let background = if whole { l.background } else { self.colors.get(&l.id).copied().unwrap_or(l.background) };
+                let own = Shown { id: l.id, bounds: l.bounds, clip: l.clip, radius: l.radius, transform: l.transform, opacity: l.opacity, background, of: l.of, light: l.light, surface, part: l.part };
+                if own.surface.is_some() || own.of != own.id || !self.colors.contains_key(&own.id) {
+                    return own;
+                }
+                let since = self.waiting.get(&own.id).map_or(now, |(since, _)| *since);
+                let other = self.stand_in(&own, now.saturating_duration_since(since), &alike);
+                waiting.insert(own.id, (since, other.is_some()));
+                other.map_or(own.clone(), |s| Shown { of: s.of, surface: s.surface, part: s.part, light: s.light, ..own })
+            })
+            .collect();
+        (want, waiting)
+    }
+
+    /// The surface view `id` shows and its size.
+    fn frame_of(&self, id: u64) -> Option<(u32, i32, i32)> {
+        let key = *self.showing.get(&id)?;
+        self.surfaces.get(&(id, key)).map(|io| (key, io.width(), io.height()))
+    }
+
+    /// What view `own` shows until the first frame of its page, seen again `for_now` (its surfaces were let go of): what
+    /// was on screen in its very place, the tab one leaves; `STANDS_FOR` at most. Never the page of another profile, nor
+    /// a private one's (`alike`).
+    fn stand_in(&self, own: &Shown, for_now: Duration, alike: impl Fn(u64, u64) -> bool) -> Option<&Shown> {
+        let place = |s: &Shown| (s.bounds, s.clip, s.transform);
+        let there = self.applied.iter().find(|s| s.surface.is_some() && place(s) == place(own) && self.frame_of(s.of) == s.surface);
+        there.filter(|s| for_now < STANDS_FOR && alike(s.of, own.id))
+    }
+
+    /// When a picture that stands in for a page's goes, its page not drawn yet.
+    pub fn wake_at(&self) -> Option<Instant> {
+        self.waiting.values().filter(|(_, stands)| *stands).map(|(since, _)| *since + STANDS_FOR).min()
+    }
+
+    /// View `id` shows `surface` from now on: the one it showed, to give back (one its page host let go of is only gone).
+    fn show(&mut self, id: u64, surface: u32) -> Option<u32> {
+        let before = self.showing.insert(id, surface).filter(|b| *b != surface)?;
+        if self.kept.remove(&id).is_some() {
+            self.surfaces.remove(&(id, before));
+            return None;
+        }
+        Some(before)
+    }
+
+    /// The last pictures kept of views no longer in their place (another tab chosen): gone.
+    fn leave(&mut self, in_place: impl Fn(u64) -> bool) {
+        let left: Vec<u64> = self.kept.keys().copied().filter(|id| !in_place(*id)).collect();
+        left.into_iter().for_each(|id| self.forget(id));
+    }
+
+    /// The last pictures kept lent to the system while nobody sees the window (`covered`), ours again once it is seen:
+    /// one taken meanwhile is gone, its page's colour there until its next frame.
+    fn lend(&mut self, covered: bool) {
+        let mut taken = Vec::new();
+        for (id, (surface, lent)) in &mut self.kept {
+            if *lent != covered {
+                *lent = covered;
+                if !self.surfaces.get(&(*id, *surface)).is_some_and(|io| io.lend(covered)) {
+                    taken.push(*id);
+                }
+            }
+        }
+        taken.into_iter().for_each(|id| self.forget(id));
+    }
+
+    /// The last picture kept of view `id`, gone.
+    fn forget(&mut self, id: u64) {
+        if let Some((surface, _)) = self.kept.remove(&id) {
+            self.surfaces.remove(&(id, surface));
             self.showing.remove(&id);
+        }
+    }
+
+    /// Surface `surface` of view `id`, which its page host let go of: its memory goes once nothing here has it. The one
+    /// shown stays while its view is `in_place`.
+    fn let_go(&mut self, id: u64, surface: u32, in_place: bool) {
+        let shown = self.showing.get(&id) == Some(&surface);
+        let Some(io) = self.surfaces.get(&(id, surface)) else { return };
+        if shown {
             // (OpenGL's last row is the page's top.)
             let corner = io.read(|p, stride| p.len().checked_sub(stride).and_then(|at| p.get(at..at + 4)).map(|c| [c[0], c[1], c[2], c[3]]));
             if let Some([b, g, r, 0xFF]) = corner.flatten() {
                 self.colors.insert(id, u32::from_be_bytes([r, g, b, 0xFF]));
             }
+        }
+        if shown && in_place {
+            self.kept.insert(id, (surface, false));
+            return;
+        }
+        self.surfaces.remove(&(id, surface));
+        if shown {
+            self.showing.remove(&id);
         }
     }
 
@@ -1272,7 +1402,8 @@ impl Compositor {
                 background: s.background,
                 light: s.light,
                 part: s.part,
-                surface: s.surface.and_then(|(key, _, _)| self.surfaces.get(&(s.of, key))),
+                // (Not the picture that stands in for its own.)
+                surface: s.surface.filter(|_| s.id == 0 || s.of == s.id).and_then(|(key, _, _)| self.surfaces.get(&(s.of, key))),
             })
             .collect()
     }
@@ -1547,6 +1678,10 @@ mod tests {
         assert_eq!((got[0].pid, got[0].view, got[0].surface), (std::process::id() as i32, 0x1_0000_0007, 3));
         assert_eq!((got[0].io.width(), got[0].io.height()), (64, 32));
         assert_eq!(got[0].io.read(|p, _| p[..4].to_vec()).unwrap(), vec![1, 2, 3, 4], "the same memory");
+        // (One of a byte a pixel, whose rows are shorter than what is read of a frame's: not taken.)
+        assert!(sender.send(7, 4, &Surface::of(64, 32, 1, u32::from_be_bytes(*b"L008")).unwrap()));
+        assert!(sender.send(7, 5, &Surface::new(8, 8).unwrap()));
+        assert_eq!(rendezvous.drain().iter().map(|a| a.surface).collect::<Vec<_>>(), vec![5]);
         println!("view surface: a surface's port across in {:.3} ms", took.as_secs_f64() * 1000.0);
         assert!(rendezvous.drain().is_empty(), "taken once");
         assert!(SurfaceSender::look_up("org.lilyframe.views.nobody").is_err());
@@ -1609,6 +1744,31 @@ mod tests {
         assert!(pool.rest(Instant::now() + Duration::from_secs(9)).is_empty(), "two stay");
     }
 
+    /// A window that stands still (its process put aside by the system) gives nothing back: a page that goes on moving
+    /// costs its four surfaces, and the three a rest had just given up that the window has not let go of; no more,
+    /// however long that lasts.
+    #[test]
+    fn a_window_that_stands_still_keeps_a_page_to_its_surfaces() {
+        if context().is_none() {
+            eprintln!("no OpenGL here: not tested");
+            return;
+        }
+        let mut pool = Pool::default();
+        for n in 1..=4 {
+            pool.acquire(4, 4).unwrap().unwrap();
+            assert_eq!(pool.finish().unwrap().0, n);
+        }
+        (1..=3).for_each(|given_back| pool.release(given_back));
+        assert_eq!(pool.trim(false), vec![1, 2, 3]);
+        for second in 0..60 {
+            while pool.acquire(4, 4).unwrap().is_some() {
+                pool.finish();
+            }
+            assert!(pool.rest(Instant::now() + Duration::from_secs(second)).is_empty() && pool.trim(false).is_empty());
+        }
+        assert_eq!((pool.slots.len(), pool.next), (MAX_SURFACES, 7), "one shown and six made, the three given up among them");
+    }
+
     /// A page nobody sees, and a page host done with its warm page, leave no surface to OpenGL. (Before, the last one drawn
     /// into stayed whole, deleted, until the next frame.)
     #[test]
@@ -1621,14 +1781,16 @@ mod tests {
             eprintln!("no OpenGL here: not tested");
             return;
         }
+        // (A number is given again to the next surface made, another test's beside this one: told apart by its size.)
+        const SIZE: (i32, i32) = (61, 67);
         let lives = |id: u32| {
             // SAFETY: a surface's number; the reference taken is given back.
             let io = unsafe { IOSurfaceLookup(id) };
-            (!io.is_null()).then(|| Surface(io)).is_some()
+            (!io.is_null()).then(|| Surface(io)).is_some_and(|io| (io.width(), io.height()) == SIZE)
         };
         for hidden in [true, false] {
             let mut pool = Pool::default();
-            let fbo = pool.acquire(64, 64).unwrap().unwrap();
+            let fbo = pool.acquire(SIZE.0, SIZE.1).unwrap().unwrap();
             // SAFETY: a live surface; the framebuffer over it, the context current here.
             let id = unsafe {
                 glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -1647,24 +1809,31 @@ mod tests {
         }
     }
 
-    /// A view's page host linked again (the window told `viewRemote` once more) sends its surfaces anew at once: those
-    /// that arrive in the turn its earlier link ends are its new link's, kept. (Before, the surfaces were taken first and
-    /// the earlier link's forgotten after: its frames named surfaces the window no longer had.)
-    #[test]
-    fn a_page_host_linked_again_keeps_the_surfaces_it_sends_at_once() {
-        let name = format!("org.lilyframe.views.test.{}.{}", std::process::id(), line!());
-        let mut c = Compositor {
+    /// A compositor on no window.
+    fn compositor(line: u32) -> Compositor {
+        let name = format!("org.lilyframe.views.test.{}.{line}", std::process::id());
+        Compositor {
             container: new_layer(),
             entries: Vec::new(),
             surfaces: HashMap::new(),
             showing: HashMap::new(),
+            kept: HashMap::new(),
             colors: HashMap::new(),
+            waiting: HashMap::new(),
             applied: Vec::new(),
             size: (0.0, 0.0),
             scale: 0.0,
             rendezvous: Rendezvous::check_in_as(&name).unwrap(),
             trace: false,
-        };
+        }
+    }
+
+    /// A view's page host linked again (the window told `viewRemote` once more) sends its surfaces anew at once: those
+    /// that arrive in the turn its earlier link ends are its new link's, kept. (Before, the surfaces were taken first and
+    /// the earlier link's forgotten after: its frames named surfaces the window no longer had.)
+    #[test]
+    fn a_page_host_linked_again_keeps_the_surfaces_it_sends_at_once() {
+        let mut c = compositor(line!());
         let me = std::process::id() as i32;
         let sent = |surface: u32| Arrived { pid: me, view: 5, surface, io: Surface::new(4, 4).unwrap() };
         c.take(&[], vec![sent(1)], |_| Some(me));
@@ -1677,16 +1846,88 @@ mod tests {
         // A page at rest lets go of a surface with no frame to say it in, then of the one shown once it is hidden: none
         // kept, the page's colour (its top left corner) known until its next frame. (Before, the window kept them all,
         // 15 MB each for a Retina window, counted as the page's.)
-        c.let_go(5, 2);
+        c.let_go(5, 2, true);
         assert!(!c.surfaces.contains_key(&(5, 2)) && c.colors.is_empty());
         c.surfaces[&(5, 1)].write(|p, stride| {
             p.fill(0xFF);
             p[3 * stride..3 * stride + 4].copy_from_slice(&[0x30, 0x20, 0x10, 0xFF]);
         });
         c.showing.insert(5, 1);
-        c.let_go(5, 1);
+        c.let_go(5, 1, false);
         assert!(c.surfaces.is_empty() && c.showing.is_empty());
         assert_eq!(c.colors.get(&5), Some(&0x1020_30FF));
+        // Nobody saw the window, but the view is in its place: its last picture is there when the window is seen again,
+        // until its next frame, and not given back to a page host that no longer has it. (Before, the window came back
+        // with that colour alone, for the 15 to 140 ms a Wikipedia page took to draw again.)
+        c.take(&[], vec![sent(3), sent(4), sent(5)], |_| Some(me));
+        assert_eq!(c.show(5, 3), None);
+        c.let_go(5, 3, true);
+        c.leave(|_| true);
+        assert!(c.showing.get(&5) == Some(&3) && c.surfaces.contains_key(&(5, 3)), "the last picture");
+        // (Nobody sees the window: the system may take it. Seen again before it did: ours, whole.)
+        let first = |c: &Compositor| c.surfaces[&(5, 3)].read(|p, _| p[0]);
+        c.surfaces[&(5, 3)].write(|p, _| p.fill(0x5A));
+        c.lend(true);
+        assert_eq!(c.kept.get(&5), Some(&(3, true)));
+        c.lend(false);
+        assert_eq!((c.kept.get(&5), first(&c)), (Some(&(3, false)), Some(0x5A)));
+        assert_eq!(c.show(5, 4), None, "let go of before");
+        assert!(!c.surfaces.contains_key(&(5, 3)) && c.kept.is_empty(), "gone with the next frame");
+        assert_eq!(c.show(5, 5), Some(4), "given back as ever");
+        // Another tab chosen while nobody looks: nothing of the first one's stays.
+        c.let_go(5, 5, true);
+        c.let_go(5, 4, true);
+        c.leave(|_| false);
+        assert!(c.surfaces.is_empty() && c.showing.is_empty() && c.kept.is_empty());
+        // Taken by the system meanwhile: not shown, the page's colour in its place.
+        c.take(&[], vec![sent(6)], |_| Some(me));
+        c.surfaces[&(5, 6)].write(|p, _| p.fill(0xFF));
+        c.show(5, 6);
+        c.let_go(5, 6, true);
+        c.lend(true);
+        // SAFETY: a live surface; the state before not asked for.
+        assert_eq!(unsafe { IOSurfaceSetPurgeable(c.surfaces[&(5, 6)].0, EMPTY, std::ptr::null_mut()) }, 0);
+        c.lend(false);
+        assert!(c.surfaces.is_empty() && c.showing.is_empty() && c.kept.is_empty());
+        assert_eq!(c.colors.get(&5), Some(&0xFFFF_FFFF));
+    }
+
+    /// Another tab chosen, whose page let go of its surfaces: the picture of the one left stays in its place until its
+    /// first frame, 150 ms at most, and is in no capture. (Before, the page's colour alone was there for that time.)
+    #[test]
+    fn the_tab_one_leaves_stands_in_for_the_one_chosen() {
+        let mut c = compositor(line!());
+        let me = std::process::id() as i32;
+        let layer = |id: u64| Layer { id, bounds: Rect::new(0.0, 40.0, 300.0, 200.0), clip: Rect::new(0.0, 40.0, 300.0, 200.0), radius: 0.0, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: id, light: 1.0, surface: None, part: (0, 0, 4, 4) };
+        c.take(&[], vec![Arrived { pid: me, view: 6, surface: 1, io: Surface::new(4, 4).unwrap() }], |_| Some(me));
+        c.show(6, 1);
+        c.colors.insert(5, 0x1020_30FF);
+        let began = Instant::now();
+        let mut turn = |c: &mut Compositor, id: u64, ms: u64| {
+            (c.applied, c.waiting) = c.wanted(vec![layer(id)], began + Duration::from_millis(ms), |a, b| (a < 8) == (b < 8));
+            let s = &c.applied[0];
+            (s.of, s.surface.is_some(), c.shown()[0].surface.is_some(), c.wake_at())
+        };
+        assert_eq!(turn(&mut c, 6, 0), (6, true, true, None));
+        let ends = Some(began + STANDS_FOR);
+        assert_eq!(turn(&mut c, 5, 0), (6, true, false, ends), "the other tab's picture, not the page's own");
+        assert_eq!(turn(&mut c, 5, 149), (6, true, false, ends));
+        assert_eq!(turn(&mut c, 5, 150), (5, false, false, None), "its colour from then on");
+        assert_eq!(c.applied[0].background, 0x1020_30FF);
+        assert_eq!(turn(&mut c, 5, 160), (5, false, false, None), "for good");
+        c.take(&[], vec![Arrived { pid: me, view: 5, surface: 9, io: Surface::new(4, 4).unwrap() }], |_| Some(me));
+        c.show(5, 9);
+        assert_eq!(turn(&mut c, 5, 170), (5, true, true, None), "its first frame");
+        assert!(c.waiting.is_empty());
+        // A page never drawn here has no picture to wait for, and one elsewhere takes no other's.
+        assert_eq!(turn(&mut c, 7, 180), (7, false, false, None));
+        assert_eq!(turn(&mut c, 6, 190), (6, true, true, None));
+        let apart = Shown { bounds: Rect::new(0.0, 40.0, 100.0, 200.0), id: 5, of: 5, surface: None, ..c.applied[0].clone() };
+        assert!(c.stand_in(&apart, Duration::ZERO, |_, _| true).is_none());
+        // Nor is one shown for a page of another session (8: a private one).
+        c.colors.insert(8, 0x1020_30FF);
+        assert_eq!(turn(&mut c, 6, 200), (6, true, true, None));
+        assert_eq!(turn(&mut c, 8, 210), (8, false, false, None));
     }
 
     /// A capture shows each view's frame at its bounds within its clip, on its colour, over the window's page, its

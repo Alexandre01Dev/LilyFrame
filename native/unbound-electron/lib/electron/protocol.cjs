@@ -313,13 +313,14 @@ function spoolSite(url, within = null) {
 
 /**
  * A name of an address as a file's. A page is named to its window with its query and its fragment after it: a `?` and a `#`
- * that are the name's own (`/a%23b`) are written otherwise, or the window looked for `/a` and closed. So is, on Windows, what
- * it refuses in a name: it takes none of `< > : " | ? * \\`, no control character, and drops a
+ * that are the name's own (`/a%23b`) are written otherwise, or the window looked for `/a` and closed. So are a `:` and a `\`,
+ * which it takes for a drive's and for what parts two names (`/a:b/` closed its window); and, on Windows, what
+ * the system refuses in a name: it takes none of `< > : " | ? * \\`, no control character, and drops a
  * last dot or space. Each is at its place in U+F000 to U+F07F, as Cygwin and WSL write them. The window reads the address
  * back (lilyframe-compiler's site.rs, `scheme_site_address`). `/wiki/File:a.png` was the stream `a.png` of a file `File`:
  * its window closed; `/a|b` was a page whose `location` was another.
  */
-const REFUSED = process.platform === 'win32' ? /[<>:"|?*#\\\x01-\x1f]|[. ]$/g : /[?#]/g;
+const REFUSED = process.platform === 'win32' ? /[<>:"|?*#\\\x01-\x1f]|[. ]$/g : /[?#:\\]/g;
 const fileName = (name) => name.replace(REFUSED, (c) => String.fromCharCode(0xf000 + c.charCodeAt(0)));
 
 /**
@@ -720,14 +721,39 @@ function headerValues(headers, asArrays) {
 const MAX_REDIRECTS = 5;
 const MAX_NETWORK_REDIRECTS = 20;
 
+/** UNBOUND_ELECTRON_TRACE_POLICY=1: what each page's Content-Security-Policy would refuse of its requests, on stderr, at
+ *  every address a redirect leads to. Nothing is refused by it, and without it no policy is read. */
+const TRACES_POLICIES = process.env.UNBOUND_ELECTRON_TRACE_POLICY === '1';
+
+/** An address in the trace, without its query nor what follows: they may be the user's. */
+const shownAddress = (address) => String(address).split(/[?#]/)[0].slice(0, 300);
+
+/** Tells what the policy of the document that asks would refuse of a request to `url`; `sent`: sent on there. */
+function tracePolicy(url, init, sent) {
+  const { context } = init;
+  if (!context || context.resourceType === 'mainFrame') return;
+  // (`subFrame`: an iframe's document its page's own script holds, asked for as a file.)
+  const what = destinationOf(init) || (context.resourceType === 'subFrame' ? 'iframe' : null);
+  // (An iframe's page is judged by the document it is in (`heldBy`), whoever sent it there; a window's own by none.)
+  const asker = context.page && !context.frame ? context.page : context.frame || context.webContents || {};
+  const by = context.heldBy || { policies: context.policies || asker._policies, url: context.initiator, opaque: !!context.opaque };
+  if (!by.policies || !by.policies.length) return;
+  const { FOR, refusal } = require('./csp.cjs');
+  if (!URL.canParse(url)) return;
+  const why = FOR[what] ? refusal(by.policies, FOR[what], url, by.opaque ? null : by.url, sent) : null;
+  if (FOR[what] && !why) return;
+  const line = why ? `${FOR[what]} by ${why.name} ${why.words.join(' ')}` : 'not judged, its page does not say what for';
+  process.stderr.write(`unbound-electron: policy ${shownAddress(by.url)} -> ${shownAddress(url)}${sent ? ' (sent on)' : ''}: ${line}\n`);
+}
+
 /** The schemes the network answers when the requester's session does not intercept them. */
 const WEB = new Set(['http', 'https']);
 
 /**
- * The mode and destination Blink fetches a file a page names with, by its webRequest type (the type of its address's
- * extension, windows.cjs's resourceTypeOf): a classic script, a style sheet and an image no-cors (the HTML spec's
+ * The mode and destination Blink fetches a file a page names with, by its webRequest type (what asked for it:
+ * windows.cjs's typeAsked): a classic script, a style sheet and an image no-cors (the HTML spec's
  * fetches without a crossorigin attribute), a font cors (CSS Fonts: css_font_face_src_value.cc asks it anonymous).
- * Another type does not say what the file is for, and is sent no Fetch Metadata.
+ * `other` does not say what the file is for, and is sent no Fetch Metadata.
  */
 const SUBRESOURCE = {
   script: { mode: 'no-cors', destination: 'script' },
@@ -735,9 +761,31 @@ const SUBRESOURCE = {
   image: { mode: 'no-cors', destination: 'image' },
   font: { mode: 'cors', destination: 'font' },
 };
-/** A module (`context.module`, its credentials): what it exports is its page's to read, so another origin's is CORS's to let
+/** Those one type is not enough for (`context.askedAs`): a worker's own script, and what a player plays. */
+const ASKED_AS = {
+  __proto__: null,
+  worker: { mode: 'same-origin', destination: 'worker' },
+  video: { mode: 'no-cors', destination: 'video' },
+  audio: { mode: 'no-cors', destination: 'audio' },
+};
+/** A module, or a script with a `crossorigin` attribute (`context.module`, its credentials): what it exports is its page's to read, so another origin's is CORS's to let
  *  through. */
 const MODULE = { mode: 'cors', destination: 'script' };
+/** An img with a `crossorigin` attribute (`context.picture`, its credentials; `no-cors` without one). */
+const PICTURE = { mode: 'cors', destination: 'image' };
+/** The credentials of a file asked under CORS by the page's markup (`MODULE`, `PICTURE`); none for any other. */
+const underCors = (context) => (context && (context.module || (context.picture !== 'no-cors' && context.picture))) || null;
+/** The mode and destination of a request for a file its page names; null for any other, and where nobody said what it is for. */
+function subresourceOf({ mode, context }) {
+  if (mode || (context && context.fromPage)) return null;
+  if (underCors(context)) return context.module ? MODULE : PICTURE;
+  return (context && (ASKED_AS[context.askedAs] || SUBRESOURCE[context.resourceType])) || null;
+}
+/** What a request is for, as Fetch names it, or null: what its Sec-Fetch-Dest says, and what a policy judges it by. */
+function destinationOf(init) {
+  const file = subresourceOf(init);
+  return init.destination || (init.context && init.context.fromPage ? 'empty' : file && file.destination) || null;
+}
 
 /**
  * The answer to a request of `url` ({ method, headers, body, context, … }) as respond() of a protocol gives it
@@ -749,7 +797,8 @@ const MODULE = { mode: 'cors', destination: 'script' };
  *
  * `context` is the requester: { webContents, frame (an iframe's WebFrameMain: `details.frame`; its page's main frame
  * without one), resourceType, initiator (the page's address), opaque (the frame's origin is opaque: requests made
- * from `null`), fromPage (a page's own
+ * from `null`), page (the page that asks for what outlives it: { url, referrerPolicy, left (once its window shows another) },
+ * taken for its webContents' own page), fromPage (a page's own
  * fetch: the headers it may not set left out), onRedirect(url, status) (false cancels) }; the webContents's session's
  * webRequest listeners see the request first, as Electron's do. A page's fetch also gives `credentials` ('omit',
  * 'same-origin', 'include') and `mode` ('cors', 'no-cors', 'same-origin', 'navigate'): another origin's answer is
@@ -817,9 +866,9 @@ function sitesOf(top, own = top) {
 /** The sites a request is made for, by which the HTTP cache keeps its answer (Chromium's network isolation key): its
  *  window's page's, a window's page's own for the page itself; and the iframe's it is for, or whose document it is. */
 function siteOf(url, context, initiator) {
-  const { webContents: wc, resourceType, frame, coming } = context || {};
+  const { webContents: wc, resourceType, frame, coming, page } = context || {};
   // (`coming`: the page on its way that names it, its window still on the one before.)
-  const top = resourceType === 'mainFrame' ? url : coming || (wc && wc.getURL && wc.getURL()) || initiator || url;
+  const top = resourceType === 'mainFrame' ? url : coming || (page && page.url) || (wc && wc.getURL && wc.getURL()) || initiator || url;
   // (A document of no origin has answers of its own: those the user's cookies brought are not for it.)
   return sitesOf(top, resourceType === 'subFrame' ? url : frame ? initiator : top) + (context && context.opaque && resourceType !== 'subFrame' ? ' null' : '');
 }
@@ -855,7 +904,7 @@ function sameSiteOf(url, context, { navigates = false, method = 'GET' } = {}) {
   for (let f = context.frame; f && f !== wc.mainFrame; f = f.parent) {
     if (f._apart || ((f !== context.frame || !navigates) && (f._opaque || !near(f.url)))) return 'cross';
   }
-  const page = context.coming || (wc.getURL && wc.getURL()) || context.initiator;
+  const page = context.coming || (context.page && context.page.url) || (wc.getURL && wc.getURL()) || context.initiator;
   return !page || (near(page) && (!context.initiator || near(context.initiator))) ? 'strict' : 'cross';
 }
 
@@ -867,6 +916,7 @@ function withoutHeader(headers, name) {
 }
 
 async function respondOnce(url, init = {}, redirects = 0) {
+  if (TRACES_POLICIES) tracePolicy(url, init, redirects > 0);
   const { method = 'GET', headers = {}, body = null, context = null } = init;
   let parsed;
   try {
@@ -902,10 +952,10 @@ async function respondOnce(url, init = {}, redirects = 0) {
   const crossOrigin = !!init.cors || (!!pageOrigin && parsed.origin !== pageOrigin);
   // (What the request is for: a page's fetch its own mode, destination `empty`; a navigation `navigate` (loadPage);
   // a file the page names the mode and destination Blink fetches it with, by its type.)
-  const subresource = !fromPage && !init.mode ? (context && context.module ? MODULE : SUBRESOURCE[resourceType]) : null;
+  const subresource = subresourceOf(init);
   const mode = init.mode || (fromPage ? 'cors' : subresource ? subresource.mode : 'no-cors');
-  const destination = init.destination || (fromPage ? 'empty' : subresource ? subresource.destination : null);
-  const credentials = init.credentials || (subresource && context && context.module) || (fromPage || (subresource && mode === 'cors') ? 'same-origin' : 'include');
+  const destination = destinationOf(init);
+  const credentials = init.credentials || (subresource && underCors(context)) || (fromPage || (subresource && mode === 'cors') ? 'same-origin' : 'include');
   const withCookies = credentials === 'include' || (credentials === 'same-origin' && !crossOrigin);
   // (Which of them, by their SameSite; an answer that is a window's page may set any (ComputeSameSiteContextForResponse).)
   const site = isWeb && withCookies ? sameSiteOf(url, context, { navigates: mode === 'navigate', method: upper }) : 'cross';
@@ -928,6 +978,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
     else if (isWeb) requestHeaders['User-Agent'] = ses.getUserAgent();
   }
   let referrer = '';
+  let policy = '';
+  let first = '';
+  let posts;
   if (isWeb) {
     // (What a browser adds: what it accepts, its languages, where the request comes from, the session's cookies.)
     if (!has('accept') && !browser) requestHeaders['Accept'] = network.ACCEPT[resourceType] || '*/*';
@@ -940,16 +993,19 @@ async function respondOnce(url, init = {}, redirects = 0) {
     }
     // (The document's own policy, unless the request has one; a document of an opaque origin says nothing of itself.)
     const document = mode === 'navigate' ? null : (context && context.frame) || wc;
-    const policy = init.referrerPolicy || (context && context.coming ? context.referrerPolicy : document && document._referrerPolicy) || '';
+    const page = context && context.page && !context.frame ? context.page : null;
+    policy = network.policyFor(context && context.coming ? { _referrerPolicy: context.referrerPolicy } : page || document, init.referrerPolicy || (context ? context.said : undefined));
+    first = init.firstPolicy ?? policy;
     const from = init.referrer !== undefined ? init.referrer : context && context.opaque ? '' : initiator;
     referrer = (from && network.referrerFor(from, url, policy)) || '';
     if (referrer) requestHeaders['Referer'] = referrer;
     // (A font's and a module's say it to their page's own site too, as Blink's.)
     const says = cors || (!!subresource && mode === 'cors') || (fromPage && upper !== 'GET' && upper !== 'HEAD');
     if (pageOrigin && says) requestHeaders['Origin'] = pageOrigin;
-    // (A navigation that posts: its initiator's origin, `null` for the browser's own (navigation_request.cc,
-    // AddAdditionalRequestHeaders).)
-    if (mode === 'navigate' && upper !== 'GET' && upper !== 'HEAD' && !has('origin')) requestHeaders['Origin'] = pageOrigin || 'null';
+    // (A navigation that posts: its initiator's origin; `null` for the browser's own (navigation_request.cc,
+    // AddAdditionalRequestHeaders) and where it has no referrer to say. Sent on, it says the same whatever the policy of
+    // the answer that sends it on, and `null` from the first that sends it to another origin.)
+    if (mode === 'navigate' && upper !== 'GET' && upper !== 'HEAD' && !has('origin')) requestHeaders['Origin'] = posts = init.posts ?? ((referrer && pageOrigin) || 'null');
     if (withCookies) {
       const cookie = ses.cookies.header(url, { site });
       // (The store's cookies in place of a Cookie header the request was given, as URLRequestHttpJob sets it.)
@@ -988,8 +1044,9 @@ async function respondOnce(url, init = {}, redirects = 0) {
     // (Not Electron's: the origin of the page that asks, as Chromium's own webRequest has it. A page on its way asks before
     // its window's address is its own.)
     ...(initiator ? { initiator: network.originOf(initiator) } : {}),
-    // (The frame it is for: an iframe's own WebFrameMain when one asks, its page's main frame otherwise.)
-    ...(wc ? { webContentsId: wc.id, webContents: wc, frame: (context && context.frame) || wc.mainFrame } : {}),
+    // (The frame it is for: an iframe's own WebFrameMain when one asks, its page's main frame otherwise; null for a page
+    // that was left, as Electron has it of a frame that is gone.)
+    ...(wc ? { webContentsId: wc.id, webContents: wc, frame: context && context.page && context.page.left ? null : (context && context.frame) || wc.mainFrame } : {}),
     ...(body != null && upper !== 'GET' && upper !== 'HEAD' ? { uploadData: [{ type: 'rawData', bytes: Buffer.isBuffer(body) ? body : Buffer.from(String(body)) }] } : {}),
   };
   let answer = null;
@@ -1013,8 +1070,10 @@ async function respondOnce(url, init = {}, redirects = 0) {
     }
     // (Its chain of addresses goes with it: Sec-Fetch-Site is the furthest of them from the initiator.)
     const urlChain = [...(Array.isArray(init.urlChain) ? init.urlChain : []), url];
-    // (What it said it came from is what it goes on saying, or less.)
-    const answer = await respond(to, { ...init, ...(isWeb ? { referrer } : {}), ...next, id: details.id, urlChain }, redirects + 1);
+    // (What it said it came from is what it goes on saying, or less, by the policy of the answer that sends it on when that
+    // one has its own.)
+    const said = isWeb ? { referrer, referrerPolicy: network.referrerPolicyOf(responseHeaders) || policy, firstPolicy: first, posts: posts && network.originOf(to) === parsed.origin ? posts : posts && 'null' } : {};
+    const answer = await respond(to, { ...init, ...said, ...next, id: details.id, urlChain }, redirects + 1);
     if (answer && !answer.blocked && !answer.failed) answer.redirected = true;
     return answer;
   };
@@ -1077,7 +1136,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
       // (`cache`: a reload's, its Cache-Control the network's to add (http_network_transaction.cc).)
       // (`stream`: the main process's own request, or a page's ('page'), its body given as it comes (network.send).)
       // (A page loaded again without its cache (reloadIgnoringCache) loads all it names so.)
-      const cache = init.cache || (wc && wc._ignoreCache && wc.isLoading() ? 'bypass' : null);
+      const cache = init.cache || (wc && wc._ignoreCache && !(context && context.page) && wc.isLoading() ? 'bypass' : null);
       // (A page's answer, heard as it comes (early.cjs), once the listener has let it through as it is; refused, its body is
       // not waited for. A redirect's and a 304's are asked with their whole answer. The cookies it sets go with what it
       // names, as Chromium's network service keeps them at the headers.)
@@ -1116,7 +1175,7 @@ async function respondOnce(url, init = {}, redirects = 0) {
       if (answer.stream) answer.stream.on('error', () => {});
     } catch (e) {
       if (refused.signal.aborted) return fail();
-      return failNetwork(network.netError(e));
+      return failNetwork({ ...network.netError(e), ...(e && e.unboundCut ? { cut: true } : {}) });
     }
   }
   const statusCode = answer.file ? 200 : answer.status;
@@ -1173,6 +1232,14 @@ async function respondOnce(url, init = {}, redirects = 0) {
     if (answer.stream) readOver(answer);
     return redirect(to.href, answer.status, done.responseHeaders, { method: toGet ? 'GET' : upper, body: toGet ? null : body, headers: nextHeaders, cors: under });
   }
+  if (mode === 'navigate') answer.posted = upper === 'POST';
+  // (Another origin's private answer named as a script, a picture or a film: refused as Chromium's Opaque Response Blocking
+  // refuses it, orb.cjs. A fetch's is opaque, below: Chromium's, refused, is an empty one too.)
+  if (isWeb && crossOrigin && webSecurity && !browser && mode === 'no-cors' && destination !== 'empty' &&
+    (await require('./orb.cjs').keepsFrom(answer, (name) => String(headerOf(answer.headers, name) || ''), destination === 'video' || destination === 'audio'))) {
+    if (answer.stream) readOver(answer);
+    return failNetwork(network.failure('BLOCKED_BY_ORB'));
+  }
   // (A media element's request (destination video or audio, asked by the host's player alone): what its bytes are of the
   // file (`behind`), which tells the player where they go and the page nothing.)
   const media = destination === 'video' || destination === 'audio';
@@ -1198,14 +1265,42 @@ async function respondOnce(url, init = {}, redirects = 0) {
     answer = { status: 0, statusText: '', headers: {}, bytes, opaque: true, ...behind, ...(stream && decoded ? { stream, length, keep } : {}) };
   }
   if (noStore) answer.noStore = true;
+  // (A picture the page may read, on a canvas, and not only show: one CORS let through, or whose every address on its way
+  // was its page's own origin's, wherever it ended. Not said, it is not.)
+  if (isWeb && context && context.picture) {
+    answer.readable = !webSecurity || !!answer.cors || [...(Array.isArray(init.urlChain) ? init.urlChain : []), url].every((u) => network.originOf(u) === pageOrigin);
+  }
   web._notify('responseStarted', done);
   // (A page's body that comes as it is read: over once it is, or its failure said (`ended`).)
   if (answer.stream && fromPage) answer.ended = (e) => (e ? web._notify('errorOccurred', { ...details, fromCache: false, error: `net::${network.netError(e).code}` }) : web._notify('completed', done));
   else web._notify('completed', done);
   answer.url = url;
-  answer.referrer = referrer;
+  // (A page's `document.referrer`: never more than its navigation was asked with, whatever the answers that sent it on said
+  // of the request itself.)
+  answer.referrer = (referrer && network.referrerFor(referrer, url, first)) || '';
   return answer;
 }
+
+/** What the console of a browser says of a page's request that failed: CORS's refusal, or the network's error. */
+function toldFailed(url, { failed, console: why }, context) {
+  const said = why || `Failed to load resource: net::${failed.code}`;
+  const wc = context && context.webContents;
+  const left = context && context.page && context.page.left;
+  if (wc && !wc._destroyed && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }, left && { frame: left }), 3, said, 0, String(url));
+  process.stderr.write(`unbound-electron: ${said}\n`);
+}
+
+/** Whether the document an iframe asked for says it is not to be shown within pages of the origins `ancestors` (framing.cjs),
+ *  the reason written as Chromium's console has it; false for what no iframe asked (none given). */
+function refusedIn(ancestors, url, answer) {
+  if (!ancestors) return false;
+  const why = require('./framing.cjs').refusal(url, answer.headers, ancestors);
+  if (why) process.stderr.write(`unbound-electron: ${why}\n`);
+  return !!why;
+}
+
+/** The types a module may be of: JavaScript's (the MIME Sniffing standard's), JSON's, CSS's, WebAssembly's. */
+const MODULE_TYPE = /^(?:(?:application|text)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript|json|css)|application\/(?:wasm|json)|[^/]+\/[^/]+\+json)$/;
 
 /** The file `url` (of a custom scheme) is for a window (`context` as respond's), as its handler says: its path (a
  * spooled one for bytes, with the files of the context's `document`, a folder, or in the mirror every page shares), or
@@ -1218,10 +1313,25 @@ async function resolveToFile(url, context = null, told = {}) {
     process.stderr.write(`unbound-electron: the handler of ${url} threw: ${e && e.stack ? e.stack : e}\n`);
     return null;
   }
+  if (answer && answer.failed && context && context.picture) toldFailed(url, answer, context);
   if (!answer || answer.blocked || answer.failed) return null;
+  if (context && refusedIn(context.ancestors, answer.url || url, answer)) return null;
   told.keep = sessionOf(context)._keeps && !answer.noStore && mayKeep(answer.headers);
+  // (What its window goes by for the scripts of the page: `readable`, theirs to read; `passing`, not to be stored.)
+  if (context && context.picture) told.picture = { ...(answer.readable ? { readable: true } : {}), ...(answer.noStore ? { passing: true } : {}) };
   if (answer.file) return answer.file;
-  if (answer.status < 200 || answer.status > 299) return null;
+  const type = String(headerOf(answer.headers, 'content-type') || '').split(';')[0].trim().toLowerCase();
+  // (A picture is one whatever its status says: a server's 404 that is a picture is shown, and fires its `load` (Blink's
+  // ImageResource). Any other answer in error is no file.)
+  const well = answer.status >= 200 && answer.status <= 299;
+  const pictured = context && ((context.picture && answer.bytes && answer.bytes.length) || (type.startsWith('image/') && /^(image|other)$/.test(context.resourceType)));
+  if (!well && !pictured) return null;
+  // (A module of the web is one by its type alone, a page's error in its place none: "Expected a JavaScript-or-Wasm
+  // module script but the server responded with a MIME type of…".)
+  if (context && context.module && /^https?:/i.test(answer.url || url) && !MODULE_TYPE.test(type)) {
+    process.stderr.write(`unbound-electron: ${answer.url || url} is no module script: its type is "${type}"\n`);
+    return null;
+  }
   // (Its page gone meanwhile: written, it would stay.)
   const page = context && context.document;
   if (page && !kept.has(page)) return null;
@@ -1231,7 +1341,8 @@ async function resolveToFile(url, context = null, told = {}) {
   // (A module CORS let through is read from a folder of its own, gone with its page as the documents of its iframes: in the
   // one all share, the same address asked with the user's cookies would be written over it, and read by the page that was
   // let read only the other.)
-  const apart = answer.cors && context && context.module ? documentFolder() : null;
+  // (So is a picture CORS let through, and one that came with an error: neither is what the address is for the others.)
+  const apart = (answer.cors && underCors(context)) || !well ? documentFolder() : null;
   const folders = apart && context.webContents && context.webContents._documents;
   if (folders) folders.push(apart);
   return spool(answer.url || url, answer.bytes, { query: subresource, within: apart || filesOf(page), nameless: page && staysOffDisk(answer, context) });
@@ -1243,7 +1354,7 @@ async function resolveToFile(url, context = null, told = {}) {
  * written where a mirror of its own has its address. { file, folder (that mirror's, `options.folder` or a new one:
  * `dropDocument` once the page is gone; none for a file of the disk), url (the address it ended at), status, statusText,
  * referrer (what its last request said it came from: its `document.referrer`) }, or
- * { failed: { errno, code } } (Chromium's: `ERR_NAME_NOT_RESOLVED`, -105). An answer of any status is the page, as
+ * { failed: { errno, code, cut } } (Chromium's: `ERR_NAME_NOT_RESOLVED`, -105; `cut`: it had begun to come). An answer of any status is the page, as
  * Chromium shows a server's 404 page. `options`: { method, headers, body, referrer, onRedirect(url, status),
  * resourceType ('mainFrame', or 'subFrame' for an iframe's document, whose WebFrameMain is the context's `frame`),
  * cache ('validate' for a reload or a post, 'bypass' for reloadIgnoringCache), userActivation }. The context's
@@ -1268,7 +1379,7 @@ async function loadPage(url, context = {}, options = {}) {
       userActivation: !!options.userActivation,
       heard: options.heard || null,
       // (A window's page, or an iframe's document: `subFrame`, its frame in the context.)
-      context: { ...context, resourceType: options.resourceType || 'mainFrame', onRedirect: options.onRedirect },
+      context: { ...context, resourceType: options.resourceType || 'mainFrame', onRedirect: options.onRedirect, heldBy: options.heldBy || null },
     });
   } catch (e) {
     process.stderr.write(`unbound-electron: loading ${url}: ${e && e.stack ? e.stack : e}\n`);
@@ -1278,6 +1389,8 @@ async function loadPage(url, context = {}, options = {}) {
   if (answer.blocked) return { failed: network.failure('BLOCKED_BY_CLIENT') };
   if (answer.failed) return { failed: answer.failed };
   const at = answer.url || url;
+  // (An iframe's document that may not be shown in the pages around it: judged here, nothing of it kept for the page.)
+  if (refusedIn(options.ancestors, at, answer)) return { failed: network.failure('BLOCKED_BY_RESPONSE') };
   const referrer = answer.referrer || '';
   if (answer.file) return { file: answer.file, url: at, status: 200, statusText: 'OK', headers: {}, referrer };
   const folder = options.folder || documentFolder();
@@ -1285,7 +1398,17 @@ async function loadPage(url, context = {}, options = {}) {
   const file = spool(at, answer.bytes, { within: folder, nameless });
   if (file && nameless && options.resourceType !== 'subFrame') unnamed.set(file, null);
   if (!file) return { failed: network.failure('FAILED') };
-  return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {}, referrer };
+  return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {}, referrer, posted: !!answer.posted };
+}
+
+/** The page put where one of the web did not answer (Chromium's error page, which Electron leaves empty): nothing at the
+ *  address `url`, as loadPage gives a page; none of it kept for that address. null when it cannot be written. */
+function emptyPage(url) {
+  const folder = documentFolder();
+  const file = spool(url, Buffer.from('<!doctype html>'), { within: folder });
+  if (file) return { file, folder, url, status: 0, statusText: '', headers: { 'cache-control': 'no-store' }, referrer: '', empty: true };
+  dropDocument(folder);
+  return null;
 }
 
 /** The session that options name (`webPreferences`, a request's): `session`, else `partition`, else the default one
@@ -1304,7 +1427,16 @@ const session = {
   Session,
 };
 
+/** The policies the answer of the document at `url` holds it to, read only while they are traced (`TRACES_POLICIES`). */
+function policiesHeld(headers, url) {
+  if (!TRACES_POLICIES) return null;
+  const policies = require('./csp.cjs').policiesIn(headers);
+  process.stderr.write(`unbound-electron: policies of ${shownAddress(url)}: ${policies.map((p) => [...p.directives.keys()].join(' ')).join(', ') || 'none'}\n`);
+  return policies;
+}
+
 module.exports = {
+  policiesHeld,
   protocol,
   session,
   Protocol,
@@ -1317,8 +1449,10 @@ module.exports = {
   matchesPattern,
   respond,
   resolveToFile,
+  toldFailed,
   sameSiteOf,
   loadPage,
+  emptyPage,
   documentFolder,
   filesOf,
   dropDocument,

@@ -28,6 +28,12 @@ mod reclaim;
 /// The media elements, over a host whose players say what the tests make them say (src/media.js).
 mod media_elements;
 
+/// An `<img>` of another origin, asked for by the host once (dom/js/03-html.js).
+mod foreign_images;
+/// What a page's requests say of it, by its `<meta name=referrer>` and its elements' `referrerpolicy`.
+mod referrer_policies;
+mod svg_scripts;
+
 /// Full screen (dom/js/0898-fullscreen.js).
 mod fullscreen;
 
@@ -40,9 +46,23 @@ mod pixel_sources;
 /// getElementById and `#id` queries answered by the native DOM's id index, through every change a script makes.
 mod id_index;
 
+/// Live collections: right after every change, and not walked again at each step of a loop.
+mod live_lists;
+
+/// Module graphs that cannot be loaded, linked or run.
+#[cfg(not(feature = "bellard"))]
+mod module_graph;
+
+/// A panic in a native function a script called (panics.rs).
+mod panics;
+
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;
+/// `document.currentScript` and what a script promised, as it is run (dom/js/09-host.js).
+mod current_script;
+/// Properties by their old names in an element's style (dom/js/03-html.js).
+mod old_names;
 #[cfg(test)]
 mod until_found;
 
@@ -96,6 +116,8 @@ struct HostState {
     scrolls_back: bool,
     /// The host has no `layouts` answer.
     no_layouts: bool,
+    /// The host takes the page's changes before it answers about the layout (`reflow`), as lilyframe-host does.
+    reflows: bool,
     /// This page shown in an iframe (`frame`, as the hosts answer it): its viewport's origin, its visible part, the top
     /// viewport's size, in the top page; None: the top page. `raw_frame`: an answer as it is.
     frame: Option<[f64; 8]>,
@@ -104,6 +126,8 @@ struct HostState {
     /// 'canvas' (in base64), which a host that refuses the first is given (`refuse_canvas_bytes`, as an older one).
     canvases: Vec<ShownCanvas>,
     refuse_canvas_bytes: bool,
+    /// The canvases it was told left the page ('canvas.gone').
+    canvases_gone: Vec<String>,
     /// An envelope (and its script's source) the host tries to give the world inside each of its calls, as a host
     /// answering script.load with a marker does; and what each try gave: (the realm that asked, lfjs_load_bytecode's
     /// status, lfjs_give_cached_script's).
@@ -127,8 +151,20 @@ struct HostState {
     /// their bytes (body64), typed by their extension, and `image.size` the size an image shows at, as lilyframe-host
     /// answers them (decode.rs; "0" for a file it lacks or one that is no image). With none, neither is answered.
     files: std::collections::HashMap<String, Vec<u8>>,
+    /// How far the page's iframes are, all of them alike (`frame.loads`: 0 to 4, as lilyframe-host answers); None: no
+    /// answer.
+    frame_loads: Option<u8>,
+    /// The text of every iframe's document of the page's origin (`frame.document`); None: no answer.
+    frame_document: Option<&'static str>,
     /// The host tells no image's size (`image.size` unanswered: an older host, or an Electron app's own scheme).
     no_image_size: bool,
+    /// The host tells which lazy images are near the window (`images.wait`, then `__lily_images_near`), as lilyframe-host does.
+    tells_near: bool,
+    /// The pictures of the web that are still to come (`image.coming`, as lilyframe-host answers it in a window that shows
+    /// its page before them); None: the host does not answer.
+    coming: Option<std::collections::HashSet<String>>,
+    /// What `image.size` answers for a picture of the web, by what it is asked (`foreign_images`).
+    web_sizes: std::collections::HashMap<String, String>,
     /// Files of `files` whose request ended elsewhere, by their path: the address `fetch` says it ended at (redirected,
     /// as an Electron app's main process answers a redirect).
     redirects: std::collections::HashMap<String, String>,
@@ -154,6 +190,8 @@ struct HostState {
     later: Vec<(u64, String)>,
     /// How many tickets `fetch.later` gave.
     later_given: u64,
+    /// What `fetch.later` was asked, whole.
+    later_asked: Vec<String>,
     /// A page from the web's scripts by their address, and whether each is still on its way (`script.coming`, as
     /// lilyframe-host answers it). Empty: the host has no such operation.
     web_scripts: std::collections::HashMap<String, (String, bool)>,
@@ -218,6 +256,8 @@ impl HostState {
 /// The name a script of `web_scripts` is asked by: as said, or without the word before a module's or a worker's (`module`, `own`) where the test
 /// names it by its address alone.
 fn web_name(state: &HostState, arg: &str) -> String {
+    // (What its element says of the page, before its name: `referrer_policies`.)
+    let arg = arg.strip_prefix("says ").and_then(|said| said.split_once('\n')).map_or(arg, |said| said.1);
     if state.web_scripts.contains_key(arg) { arg } else { arg.trim_start_matches("module+\n").trim_start_matches("module\n").trim_start_matches("own\n") }.to_owned()
 }
 
@@ -264,11 +304,14 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             }
             false
         } => None,
+        // (One the host keeps where it is.)
         "navigate" => {
             state.navigated.push(arg.to_string());
-            None
+            Some(if arg.contains("kept.html") { "1" } else { "goes" }.to_string())
         }
         "fs.available" => Some("1".to_string()),
+        // (A text control's characters, each 10 px wide.)
+        "edit.field" => crate::json::Json::parse(arg).ok().and_then(|a| a.array().first()?.num()).map(|x| ((x / 10.0).round() as i64).to_string()),
         // (Taken, as lilyframe-host takes them: frames.rs carries them to the other world; dropped, as it drops one
         // whose target origin is not the other window's.)
         "frame.post" | "frame.up" if arg.contains("\nhttps://refused.example\n") => Some("0".to_string()),
@@ -276,6 +319,14 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "frame.find" if arg == "c-k" => Some("7\nsame\nhttps://net.test/w/b?k=1".to_string()),
         "frame.find" if arg == "other" => Some("8\nother\n".to_string()),
         "frame.find" => Some(String::new()),
+        "frame.far" => Some("1".to_string()),
+        // (The page two out has two iframes: the one this page is in, then one named `ad`.)
+        "frame.out" => Some(match arg {
+            "2\n" => "2",
+            "2\n0" => "8\nin",
+            "2\n1" | "2\nad" => "9\nother",
+            _ => "",
+        }.to_string()),
         "css.supports" => state.supports_answer.map(str::to_owned),
         "css.refused" => state.refused_values.map(|refused| refused.contains(&arg).to_string()),
         // An animation's values at its time (commitStyles), as lilyframe-host interpolates them.
@@ -312,7 +363,9 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
                 crate::image::base64(&state.files[name])
             ))
         }
-        "image.size" if !state.files.is_empty() && !state.no_image_size => {
+        "image.size" if state.web_sizes.contains_key(arg) => state.web_sizes.get(arg).cloned(),
+        // (An address and how it is asked for: of the web's pictures alone.)
+        "image.size" if !state.files.is_empty() && !state.no_image_size && !arg.contains('\n') => {
             let file = arg.strip_prefix("/site/").and_then(|name| state.files.get(name));
             Some(match file {
                 Some(bytes) => match crate::image::decode::info(bytes) {
@@ -323,6 +376,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
                 None => "0".to_string(),
             })
         }
+        "image.coming" => state.coming.as_ref().map(|c| if c.contains(arg) { "1" } else { "0" }.to_string()),
+        "images.wait" => state.tells_near.then(|| "1".to_string()),
         "image.put" => {
             let (url, b64) = arg.split_once('\n').unwrap_or((arg, ""));
             let info = crate::image::unbase64(b64.as_bytes()).and_then(|bytes| crate::image::decode::info(&bytes));
@@ -339,9 +394,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         // A page from the web's request of a picture of the web, sent to its network and answered at the next
         // `fetch.answers` (lilyframe-host's `fetch.later`, scripts.rs); None for an address it does not have.
         "fetch.later" if !state.web_pictures.is_empty() => {
-            let url = state.web_pictures.keys().find(|u| arg.contains(&format!("\"url\":\"{u}\""))).cloned();
+            let url = state.web_pictures.keys().find(|u| arg.contains(&format!("\"url\":\"{u}\"")) || arg.contains(&format!("\"url\":\"{u}?"))).cloned();
             url.map(|url| {
                 state.later_given += 1;
+                state.later_asked.push(arg.to_string());
                 let ticket = state.later_given;
                 state.later.push((ticket, url));
                 format!("{{\"ticket\":{ticket}}}")
@@ -418,6 +474,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.console.push(arg.to_string());
             None
         }
+        "canvas.gone" => {
+            state.canvases_gone.push(arg.to_string());
+            Some("1".to_string())
+        }
         "canvas" => {
             state.canvases.push(shown_canvas("canvas", arg.as_bytes()));
             Some("1".to_string())
@@ -459,6 +519,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             all.extend(ids(around).iter().map(|id| shown_in_layouts(state, id, true)));
             Some(format!("[{}]", all.join(",")))
         }
+        "reflow" if state.reflows => Some(String::new()),
         // A host's answer as it is, whatever it holds (the security tests' malformed ones).
         "layout" if state.raw_layout.contains_key(arg) => Some(state.raw_layout[arg].clone()),
         "frame" if state.raw_frame.is_some() => state.raw_frame.clone(),
@@ -477,6 +538,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         }
         // #outer (host id 7) a box 60 px tall that scrolls, #go (8) below its bottom in the layout; others anywhere.
         "box" => Some(match arg { "7" => "[0,100,200,60]", "8" => "[10,180,30,20]", _ => "[10,20,30,40]" }.to_string()),
+        // #go on two lines, #outer in no box, the others as an older host answers.
+        "rects" => match arg { "7" => Some("[]".to_string()), "8" => Some("[[10,180,20,10],[0,190,30,10]]".to_string()), _ => None },
         "layout" => (arg == "7").then(|| "[0,100,200,60,1,0,0,0,0,0,0,0,0,0,0,0,0,200,60,200,300,0,0,-1,0,100]".to_string()),
         // A scroll asked by a script: where it got, the window clamped at 1000, a box at how far it scrolls (50 for one
         // not laid out); kept.
@@ -488,10 +551,17 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.scrolled.insert(v[0].to_string(), (x, y));
             Some(format!("[{x},{y}]"))
         }
-        // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones.
-        "resource.exists" if arg.starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
+        // The style sheets of /sheets/ and the images of /img/ the host has: all but the missing ones. (A page from the web says
+        // which is a sheet.)
+        "resource.exists" if arg.trim_start_matches("sheet\n").starts_with("/sheets/") || arg.starts_with("/img/") => Some(if arg.contains("missing") { "0" } else { "1" }.to_string()),
+        "frame.loads" => state.frame_loads.map(|n| format!("[{}]", vec![n.to_string(); arg.matches('[').count() - 1].join(","))),
+        // (A page asked for at …/turned is sent on to …/there/.)
+        "frame.document" => state.frame_document.map(|text| match arg.split_once("\"url\":\"").and_then(|(_, url)| url.split_once("/turned\"")) {
+            Some((site, _)) => format!("2{site}/there/\n{text}"),
+            None => format!("1{text}"),
+        }),
         "script.coming" if !state.web_scripts.is_empty() => {
-            let names: Vec<String> = arg.trim_matches(['[', ']']).split(',').map(|n| web_name(state, &n.trim_matches('"').replace("\\n", "\n"))).collect();
+            let names: Vec<String> = arg.trim_matches(['[', ']']).split(',').map(|n| web_name(state, n.trim_matches('"').replace("\\n", "\n").trim_start_matches("sheet\n"))).collect();
             Some(format!("[{}]", names.iter().map(|n| if state.web_scripts.get(n).is_some_and(|s| s.1) { "1" } else { "0" }).collect::<Vec<_>>().join(",")))
         }
         "script.load" if state.web_scripts.contains_key(&web_name(state, arg)) => {
@@ -689,10 +759,302 @@ fn security_a_templates_contents_have_a_document_of_their_own() {
     as_chromium(include_str!("tests/template_document.js"), include_str!("tests/template_document.txt"));
 }
 
+/// The scripts that the page's own markup has in a template are no scripts of the page: none is asked for, waited for nor
+/// run as the page is read, and an import map in there maps nothing. Put in the page, copied or moved, they run: one that
+/// was read as a script the parser runs was asked for at once, the page waiting for it, and no copy of it ever ran.
+#[test]
+fn a_templates_scripts_run_once_put_in_the_page() {
+    const PAGE: &str = r##"{"href":"HREF"FLAG,"viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[
+      {"i":22,"t":"script","a":{},"r":"globalThis.ran = [];"},
+      {"i":4,"t":"template","a":{"id":"t"},"c":[
+       {"i":11,"t":"script","a":{},"r":"ran.push('inline ' + (document.currentScript ? 'current' : 'none'));"},
+       {"i":12,"t":"script","a":{"src":"a.js"},"c":[]},
+       {"i":13,"t":"script","a":{"type":"module"},"r":"ran.push('module');"},
+       {"i":14,"t":"script","a":{"type":"module","src":"m.js"},"c":[]},
+       {"i":15,"t":"script","a":{"async":"","src":"b.js"},"c":[]},
+       {"i":16,"t":"script","a":{"defer":"","src":"c.js"},"c":[]},
+       {"i":17,"t":"script","a":{"nomodule":""},"r":"ran.push('nomodule');"},
+       {"i":18,"t":"script","a":{"type":"importmap"},"r":"{\"imports\":{\"mapped\":\"./lib.js\"}}"},
+       {"i":21,"t":"template","a":{},"c":[{"i":19,"t":"script","a":{},"r":"ran.push('inner');"},{"i":20,"t":"script","a":{"src":"d.js"},"c":[]}]}
+      ]},
+      {"i":23,"t":"script","a":{},"r":"ran.push('page');"}]}]}]}}"##;
+    let script = include_str!("tests/template_scripts.js");
+    let script = script[script.find("(async").unwrap()..].trim_end();
+    for (href, flag) in [("https://net.test/app/page", r#","network":true"#), ("file:///site/page.html", "")] {
+        let mut w = World::new();
+        for name in ["a.js", "b.js", "c.js", "d.js", "m.js"] {
+            for address in [name.to_owned(), format!("/site/{name}"), format!("/app/{name}"), format!("https://net.test/app/{name}")] {
+                w.host.web_scripts.insert(address, (format!("globalThis.ran.push('{name}');"), false));
+            }
+        }
+        w.call("__lily_load", &PAGE.replace("HREF", href).replace("FLAG", flag));
+        w.call("__lily_run", "");
+        w.call("__lily_pump", "1");
+        let asked: Vec<_> = w.host.asked.iter().filter(|(op, _)| op.starts_with("script.")).cloned().collect();
+        let said = settle(&w, &format!("return await {script};"));
+        let said = w.eval(&format!("JSON.parse({})", crate::json::quote(&said)));
+        let chromium = include_str!("tests/template_scripts.txt");
+        let differing: Vec<_> = chromium.lines().zip(said.lines()).filter(|(want, got)| want != got).map(|(want, got)| format!("Chromium {want}\n    here {got}")).collect();
+        assert!(asked.is_empty() && differing.is_empty() && said.lines().count() == chromium.lines().count(), "{href}: asked as the page was read: {asked:?}\n{}\n{:?}", differing.join("\n"), w.host.console);
+    }
+}
+
+/// The files of `module_scripts.js`: each says that it ran, and gives how many times it has.
+fn module_files(w: &mut World) {
+    let counts = |n: &str| (n.to_owned(), format!("globalThis.times_{0} = (globalThis.times_{0} ?? 0) + 1; ran.push('{n}'); export const times = globalThis.times_{0};", &n[..1]));
+    let files = ["m.js", "o.js", "p.js", "q.js", "slow.js"].map(counts).into_iter().chain([
+        ("n.js".to_owned(), "import './p.js'; ran.push('n.js');".to_owned()),
+        ("bad.js".to_owned(), "ran.push('bad.js'); throw new Error('bad');".to_owned()),
+        ("lone.js".to_owned(), "import './nothing.js'; ran.push('lone.js');".to_owned()),
+        ("upper.js".to_owned(), "import './good.js'; import './lower.js'; ran.push('upper.js');".to_owned()),
+        ("lower.js".to_owned(), "import './nothing2.js'; ran.push('lower.js');".to_owned()),
+        ("good.js".to_owned(), "ran.push('good.js');".to_owned()),
+    ]);
+    for (name, text) in files {
+        for query in ["", "?2"] {
+            for address in [format!("/site/{name}{query}"), format!("/app/{name}{query}"), format!("https://net.test/app/{name}{query}")] {
+                w.host.web_scripts.insert(address, (text.clone(), false));
+            }
+        }
+    }
+}
+
+const MODULE_PAGE: &str = r##"{"href":"HREF"FLAG,"viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[SCRIPTS]}]}]}}"##;
+
+/// A module runs once in a page, however many scripts and imports name it, and is asked for once, there or not; an inline
+/// one runs after the insertion, of the text it had then, without a `load`.
+#[test]
+fn a_module_runs_once_whatever_names_it() {
+    let script = include_str!("tests/module_scripts.js");
+    let script = script[script.find("(async").unwrap()..].trim_end();
+    for (href, flag) in [("https://net.test/app/page", r#","network":true"#), ("file:///site/page.html", "")] {
+        let mut w = World::new();
+        module_files(&mut w);
+        w.call("__lily_load", &MODULE_PAGE.replace("HREF", href).replace("FLAG", flag).replace("SCRIPTS", ""));
+        w.call("__lily_run", "");
+        let said = settle(&w, &format!("return await {script};"));
+        let said = w.eval(&format!("JSON.parse({})", crate::json::quote(&said)));
+        let chromium = include_str!("tests/module_scripts.txt");
+        let differing: Vec<_> = chromium.lines().zip(said.lines()).filter(|(want, got)| want != got).map(|(want, got)| format!("Chromium {want}\n    here {got}")).collect();
+        assert!(differing.is_empty() && said.lines().count() == chromium.lines().count(), "{href}:\n{}\n{:?}", differing.join("\n"), w.host.console);
+        // (By its address. In a folder's page a file is asked for as its script names it too, before.)
+        let asked = |name: &str| w.host.asked.iter().filter(|(op, arg)| op == "script.load" && arg.ends_with(&format!("/{name}"))).count();
+        assert_eq!(["m.js", "m.js?2", "o.js", "p.js", "q.js", "bad.js"].map(asked), [2, 1, 1, 1, 1, 1], "{href}: `m.js` and `m.js#here`");
+        let mut missing: Vec<_> = w.host.asked.iter().filter(|(op, arg)| op == "script.load" && arg.contains("missing")).collect();
+        let all = missing.len();
+        missing.sort();
+        missing.dedup();
+        assert_eq!(missing.len(), all, "{href}: {missing:?}");
+    }
+}
+
+/// The module scripts of a page's own markup: an inline one has no `load`, one that imports a module that is not there does
+/// not run and has an `error` (Chromium 152: "ran | no dep error | data | data load").
+#[test]
+fn the_module_scripts_of_the_markup_tell_what_became_of_them() {
+    let inline = |i: usize, text: &str| format!(r#"{{"i":{i},"t":"script","a":{{"type":"module","onload":"said.push('{i} load')","onerror":"said.push('{i} error')"}},"r":"{text}"}}"#);
+    let of = |i: usize, src: &str| format!(r#"{{"i":{i},"t":"script","a":{{"type":"module","src":"{src}","onload":"said.push('{i} load')","onerror":"said.push('{i} error')"}},"c":[]}}"#);
+    let scripts = [r#"{"i":4,"t":"script","a":{},"r":"globalThis.said = []; globalThis.ran = said;"}"#.to_owned(), inline(5, "said.push('5')"), inline(6, "import './nothing.js'; said.push('6')"), of(7, "m.js"), of(8, "lone.js"), of(9, "missing.js"), of(10, "m.js")];
+    let mut w = World::new();
+    module_files(&mut w);
+    w.call("__lily_load", &MODULE_PAGE.replace("HREF", "file:///site/page.html").replace("FLAG", "").replace("SCRIPTS", &scripts.join(",")));
+    w.call("__lily_run", "");
+    w.call("__lily_pump", "50");
+    let mut said: Vec<_> = w.eval("said.join()").split(',').map(str::to_owned).collect();
+    // (An error's event is a task later than a load's.)
+    said.sort();
+    assert_eq!(said.join(","), "10 load,5,6 error,7 load,8 error,9 error,m.js", "{:?}", w.host.console);
+}
+
+/// The scripts that say `async = false` run in the order they were put in: an inline module waits for the file before it.
+#[test]
+fn an_inline_module_waits_for_the_ordered_file_before_it() {
+    let mut w = World::new();
+    module_files(&mut w);
+    w.call("__lily_load", &MODULE_PAGE.replace("HREF", "https://net.test/app/page").replace("FLAG", r#","network":true"#).replace("SCRIPTS", ""));
+    w.call("__lily_run", "");
+    let on_its_way = |w: &mut World, yes: bool| w.host.web_scripts.iter_mut().filter(|(n, _)| n.ends_with("slow.js")).for_each(|(_, s)| s.1 = yes);
+    on_its_way(&mut w, true);
+    w.eval(
+        "globalThis.ran = []; for (const [src, async, text] of [['slow.js', false], [null, false, 'in order'], [null, true, 'any time']]) {
+           const s = document.createElement('script'); s.type = 'module'; s.async = async; if (src) s.src = src; else s.textContent = `ran.push('${text}')`; document.body.append(s); }",
+    );
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("ran.join()"), "any time");
+    on_its_way(&mut w, false);
+    w.call("__lily_pump", "200");
+    w.call("__lily_pump", "300");
+    assert_eq!(w.eval("ran.join()"), "any time,slow.js,in order");
+}
+
 /// A handler attribute (`onclick`) is a text until its element is in a document with a window.
 #[test]
 fn security_the_handler_attributes_of_inert_nodes_are_not_compiled() {
     as_chromium(include_str!("tests/inert_handlers.js"), include_str!("tests/inert_handlers.txt"));
+}
+
+/// The cases of a script of `src/tests/` (`{ parts, cases }`), each on a page of its own whose iframes run scripts, held to
+/// what Chromium 152 answered: a line a case, its name first.
+fn cases_as_chromium(script: &str, chromium: &str) {
+    cases_on_page(PAGE, script, chromium);
+}
+
+fn cases_on_page(page: &str, script: &str, chromium: &str) {
+    let mut differing = Vec::new();
+    for line in chromium.lines() {
+        let (name, wanted) = line.split_once(": ").unwrap_or_else(|| (line.trim_end_matches(':'), ""));
+        let w = World::new();
+        w.call("__lily_load", &page.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+        w.call("__lily_run", "");
+        w.eval("globalThis.other = 'https://other.test'");
+        let all = script[script.find("({").unwrap()..].trim_end();
+        let said = settle(&w, &format!("const all = {all}; const p = all.parts(); await all.cases.{name}(p); return p.log.join(' | ');"));
+        let said = w.eval(&format!("JSON.parse({})", crate::json::quote(&said)));
+        if said != wanted {
+            differing.push(format!("{name}\n    Chromium {wanted}\n        here {said}"));
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+/// The `load` or `error` of an image, a script, a sheet or an iframe is heard by whoever listens, wherever and however the
+/// listener was added, in the order it always was (fireLoadOrError makes no event where nobody does).
+#[test]
+fn the_load_of_a_resource_is_heard_by_whoever_listens() {
+    cases_as_chromium(include_str!("tests/load_listeners.js"), include_str!("tests/load_listeners.txt"));
+}
+
+/// What a lazy image says of itself until it is near the window, and what makes it ask: the test's page has no window, its
+/// host says that an image is near once it has a `data-near` (whose style brings it there in Chromium).
+#[test]
+fn a_lazy_image_waits_to_be_near_the_window() {
+    let (script, chromium) = (include_str!("tests/lazy_images.js"), include_str!("tests/lazy_images.txt"));
+    let mut differing = Vec::new();
+    for line in chromium.lines() {
+        let (name, wanted) = line.split_once(": ").unwrap();
+        let mut w = World::new();
+        w.host.tells_near = true;
+        w.call("__lily_load", PAGE);
+        w.call("__lily_run", "");
+        let all = script[script.find("({").unwrap()..].trim_end();
+        w.eval(&format!(
+            "globalThis.said = undefined;
+             (async () => {{ const all = {all}; const p = all.parts(); await all.cases.{name}(p); return p.log.join(' | '); }})().then((r) => {{ said = r; }}, (e) => {{ said = 'threw ' + e; }}); 0"
+        ));
+        for t in 1..4000 {
+            let changes = w.call("__lily_mutations", "");
+            for part in changes.split(r#"{"o":"attr","i":"#).skip(1) {
+                let (id, rest) = part.split_once(',').unwrap();
+                if rest.starts_with(r#""n":"data-near","v":"""#) {
+                    w.call("__lily_images_near", &format!("[{id}]"));
+                }
+            }
+            w.call("__lily_pump", &t.to_string());
+        }
+        let said = w.eval("String(said)");
+        if said != wanted {
+            differing.push(format!("{name}\n    Chromium {wanted}\n        here {said}"));
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+/// An image whose picture is still to come asks again as the host says that it came, not up to 800 ms later: `load`, and
+/// what a page does then. By its address: the images that wait for others are not gone over. One the host says nothing of
+/// asks again after a while, as before.
+#[test]
+fn an_image_is_told_as_its_picture_comes() {
+    let address = |n: &str| format!("https://pictures.test/{n}.png\nno-cors");
+    let mut w = World::new();
+    w.host.coming = Some(["a", "b"].map(address).into());
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("globalThis.told = []; for (const n of ['a', 'a', 'b']) { const i = new Image(); i.onload = i.onerror = () => told.push(n); i.src = `https://pictures.test/${n}.png`; }");
+    w.call("__lily_pump", "1");
+    let asked = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "image.coming").map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    assert_eq!(asked(&w), ["a", "a", "b"].map(address));
+    w.host.coming.as_mut().unwrap().remove(&address("a"));
+    w.call("__lily_pictures_come", &format!("{}\t", address("a")));
+    w.call("__lily_pump", "2");
+    assert_eq!(w.eval("told.join()"), "a,a");
+    assert_eq!(asked(&w)[3..], ["a", "a"].map(address), "not of the other");
+    w.host.coming.as_mut().unwrap().clear();
+    for t in 3..200 {
+        w.call("__lily_pump", &t.to_string());
+    }
+    assert_eq!(w.eval("told.join()"), "a,a,b");
+}
+
+/// The `<base>` a document's addresses are read against, whatever comes, goes, moves or changes.
+#[test]
+fn addresses_are_read_against_the_first_base_with_an_href() {
+    cases_as_chromium(include_str!("tests/base_element.js"), include_str!("tests/base_element.txt"));
+}
+
+/// An image taken from a document to another (an iframe's, a template's, DOMParser's): what it asks for, and what it says of it.
+#[test]
+fn a_moved_image_asks_for_its_new_document() {
+    cases_as_chromium(include_str!("tests/moved_images.js"), include_str!("tests/moved_images.txt"));
+}
+
+/// What an iframe's about:blank or about:srcdoc page takes from the page that made it: its origin, whatever its `<base>`
+/// names (another site's images, drawn in a canvas, were read back from it), and its base URL as it was then.
+#[test]
+fn security_a_frames_page_has_its_makers_origin_whatever_its_base_names() {
+    let page = PAGE.replace("file:///site/page.html", "https://site.test/page.html");
+    cases_on_page(&page, include_str!("tests/frame_origin.js"), include_str!("tests/frame_origin.txt"));
+}
+
+/// What such a page asks of the site its `<base>` names is asked as another site's: with CORS where Chromium has it (an
+/// image's `crossorigin`, `fetch`, `XMLHttpRequest`, a font), and an image without it as one the page cannot read.
+#[test]
+fn security_a_frames_page_asks_the_site_its_base_names_as_another() {
+    let mut w = World::new();
+    w.host.web_pictures.insert("https://other.test/a.png".into(), Vec::new());
+    w.call("__lily_load", &PAGE.replace("file:///site/page.html", "https://site.test/page.html").replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+    w.call("__lily_run", "");
+    settle(
+        &w,
+        "const f = document.createElement('iframe'); f.srcdoc = '<base href=\"https://other.test/\"><p>x'; document.body.append(f); await new Promise((r) => setTimeout(r, 60));
+         const W = f.contentWindow, wait = () => new Promise((r) => setTimeout(r, 200));
+         new W.Image().src = 'a.png?plain'; await wait(); const i = new W.Image(); i.crossOrigin = 'anonymous'; i.src = 'a.png?cors'; await wait();
+         W.fetch('a.png?fetch').catch(() => {}); await wait(); const x = new W.XMLHttpRequest(); x.open('GET', 'a.png?xhr'); x.send(); await wait();
+         new W.FontFace('f', 'url(a.png?font)').load().catch(() => {}); await wait(); return 1;",
+    );
+    let part = |asked: &str, name: &str| asked.split_once(&format!("\"{name}\":\"")).map_or("", |(_, rest)| rest.split('"').next().unwrap()).to_string();
+    let asked: Vec<String> = w.host.later_asked.iter().map(|a| format!("{} {} {}", part(a, "url"), part(a, "mode"), part(a, "credentials"))).collect();
+    assert_eq!(
+        asked,
+        [
+            "https://other.test/a.png?plain no-cors include",
+            "https://other.test/a.png?cors cors same-origin",
+            "https://other.test/a.png?fetch cors same-origin",
+            "https://other.test/a.png?xhr cors same-origin",
+            "https://other.test/a.png?font cors same-origin"
+        ]
+    );
+}
+
+/// The same in a page of a world of its own, whose origin is the host's word: none for a sandbox without allow-same-origin
+/// (Chromium's answer, for a srcdoc whose `<base>` names another site and for a page of the site), else the one around it.
+#[test]
+fn security_a_sandboxed_page_reads_back_no_sites_images() {
+    let ask = |href: &str, opaque: bool, base: &str| {
+        let told = format!("\"name\":\"frame\",\"frame\":true,\"crossOrigin\":{opaque},\"opaque\":{opaque},\"ancestors\":[\"https://site.test\"]");
+        let w = World::new();
+        w.call("__lily_load", &PAGE.replace("file:///site/page.html", href).replace("\"name\":\"frame\"", &told));
+        w.call("__lily_run", "");
+        w.eval(&format!("document.head.innerHTML = '{base}'"));
+        let script = include_str!("tests/sandbox_origin.js");
+        settle(&w, &format!("return await {}('https://site.test', 'https://other.test');", script[script.find("(async").unwrap()..].trim_end()))
+    };
+    const SANDBOXED: &str = r#""other: SecurityError | a.png: SecurityError | site: SecurityError | data: read | blob: read | blob:null/id | to any from null""#;
+    assert_eq!(ask("about:srcdoc", true, r#"<base href="https://other.test/">"#), SANDBOXED);
+    assert_eq!(ask("https://site.test/inner.html", true, ""), SANDBOXED);
+    assert_eq!(
+        ask("about:srcdoc", false, r#"<base href="https://other.test/">"#),
+        r#""other: SecurityError | a.png: SecurityError | site: read | data: read | blob: read | blob:site/id | to site from site | to any from site""#
+    );
 }
 
 /// A template the page's own markup has: its contents, made from what the host gives, are as inert.
@@ -757,6 +1119,39 @@ fn security_a_noscripts_content_is_read_as_chromium_reads_it_in_each_document() 
     );
 }
 
+/// The page's tree comes from its compiler with names alone; each element is of the namespace that the bridge's own parser
+/// gives it (Chromium's: lilyframe-html's tests), whatever it is nested in.
+#[test]
+fn a_pages_foreign_elements_are_of_the_namespaces_the_parser_gives() {
+    let names = [
+        "svg", "math", "mi", "mo", "mn", "ms", "mtext", "annotation-xml", "annotation-xml encoding=Text/HTML", "annotation-xml encoding=x", "foreignObject",
+        "desc", "title", "mglyph", "malignmark", "g", "q", "x-y",
+    ];
+    let mut seed = 5u64;
+    let mut pages = vec!["<math><mi><b></b><mglyph><q>".to_string(), "<math><svg>".into(), "<svg><math>".into(), "<math><annotation-xml><svg>".into()];
+    for n in 0..150 {
+        let mut page = String::from(if n % 2 == 0 { "<math>" } else { "<svg>" });
+        for _ in 0..2 + n % 6 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            page.push_str(&format!("<{}>", names[(seed >> 33) as usize % names.len()]));
+        }
+        pages.push(page);
+    }
+    let said = "const said = (e) => `${e.localName} ${e.namespaceURI.slice(-6)}(${[...e.children].map(said)})`;";
+    let parser = World::new();
+    parser.call("__lily_load", PAGE);
+    // (As lilyframe-host's `write_json` writes it: names in lower case, no namespace.)
+    parser.eval(&format!("{said} globalThis.said = said; const model = (e) => ({{ t: e.localName.toLowerCase(), a: Object.fromEntries([...e.attributes].map((a) => [a.name, a.value])), c: [...e.children].map(model) }}); globalThis.model = model;"));
+    for page in pages {
+        parser.eval(&format!("globalThis.read = new DOMParser().parseFromString('<!doctype html>{page}', 'text/html').documentElement"));
+        let model = parser.eval("JSON.stringify({ href: 'file:///p.html', name: 'p', viewport: [400, 300, 1], document: { i: 0, t: '#document', c: [model(read)] } })");
+        let world = World::new();
+        world.call("__lily_load", &model);
+        world.call("__lily_run", "");
+        assert_eq!(world.eval(&format!("{said} said(document.documentElement)")), parser.eval("said(read)"), "{page}");
+    }
+}
+
 /// A measure, not a test: 1,000 rows of ten elements cloned from a template and appended, ROWS_ROUNDS times (30), with an
 /// img in each when ROWS_IMG is set. In a release build, `--ignored --nocapture`; the instructions of a round are those of
 /// the process (`/usr/bin/time -l`) with rounds less those with none, over the rounds.
@@ -783,6 +1178,28 @@ fn cost_of_rows_cloned_from_a_template() {
     times.sort_by(f64::total_cmp);
     if let (Some(best), Some(middle)) = (times.first(), times.get(times.len() / 2)) {
         println!("ROWS best {best:.3} median {middle:.3} ms, elements {}", w.eval("list.querySelectorAll('*').length"));
+    }
+}
+
+/// The host says the page's doctype and mode (`d`, `m`): a page without a doctype has none, is in quirks mode, and there
+/// its classes and ids match in any case, as in Chromium.
+#[test]
+fn a_pages_doctype_and_mode_are_its_documents() {
+    let page = |more: &str| PAGE.replacen("\"t\":\"#document\",", &format!("\"t\":\"#document\",{more}"), 1);
+    let asked = "[document.compatMode, document.doctype && [document.doctype.name, document.doctype.publicId, document.doctype.systemId].join('|'),
+        document.firstChild.nodeType, document.querySelectorAll('.A.B').length, document.querySelectorAll('#LABEL').length,
+        document.getElementsByClassName('A').length, document.getElementById('LABEL') === null, document.scrollingElement.localName].join()";
+    for (more, said) in [
+        ("", "CSS1Compat,html||,10,0,0,0,true,html"),
+        (r#""m":0,"d":["html","",""],"#, "CSS1Compat,html||,10,0,0,0,true,html"),
+        (r#""m":1,"d":null,"#, "BackCompat,,1,1,1,1,true,body"),
+        (r#""m":1,"d":["html","-//W3C//DTD HTML 3.2//EN",""],"#, "BackCompat,html|-//W3C//DTD HTML 3.2//EN|,10,1,1,1,true,body"),
+        (r#""m":2,"d":["html","p","s"],"#, "CSS1Compat,html|p|s,10,0,0,0,true,html"),
+    ] {
+        let w = World::new();
+        w.call("__lily_load", &page(more));
+        w.call("__lily_run", "");
+        assert_eq!(w.eval(asked), said, "{more}");
     }
 }
 
@@ -1897,6 +2314,22 @@ fn selectors_html_classes_and_styles() {
     assert_eq!(w.eval("document.getElementById('label').getBoundingClientRect().width"), "30");
 }
 
+/// `getClientRects`: the boxes the host gives, one for each line an inline element is on, for the element and for a range over
+/// it; none for one that has no box or is in no document; its border box from a host that does not know its lines.
+#[test]
+fn client_rects_are_the_boxes_an_element_is_on() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let rects = |of: &str| w.eval(&format!("Array.from({of}.getClientRects(), (r) => [r.x, r.y, r.width, r.height, r instanceof DOMRect].join()).join(' ')"));
+    assert_eq!(rects("document.getElementById('go')"), "10,180,20,10,true 0,190,30,10,true");
+    assert_eq!(rects("document.getElementById('outer')"), "");
+    assert_eq!(rects("document.getElementById('label')"), "10,20,30,40,true");
+    assert_eq!(rects("document.createElement('p')"), "");
+    let range = "(() => { const r = document.createRange(); r.selectNode(document.getElementById('go')); return r; })()";
+    assert!(rects(range).starts_with("10,180,20,10,true 0,190,30,10,true"), "{}", rects(range));
+}
+
 #[test]
 fn a_custom_elements_name_needs_a_hyphen_after_its_lowercase_letter() {
     let w = World::new();
@@ -2616,7 +3049,7 @@ fn a_beacon_is_a_post_sent_at_once() {
     assert_eq!(w.eval("navigator.sendBeacon('/seen?x=1', 'a=b')"), "true");
     assert_eq!(
         sent(&w),
-        [r#"{"url":"https://net.test/seen?x=1","method":"POST","headers":{"content-type":"text/plain;charset=UTF-8"},"body":"a=b","credentials":"include","mode":"no-cors"}"#]
+        [r#"{"url":"https://net.test/seen?x=1","method":"POST","headers":{"content-type":"text/plain;charset=UTF-8"},"body":"a=b","credentials":"include","mode":"no-cors","keepalive":true,"unread":true}"#]
     );
     assert_eq!(w.eval("navigator.sendBeacon('/seen?x=1')"), "true");
     assert!(sent(&w)[1].contains(r#""headers":{},"body":null"#), "{:?}", sent(&w)[1]);
@@ -2634,6 +3067,102 @@ fn a_beacon_is_a_post_sent_at_once() {
     assert_eq!(refused("'http://['"), "TypeError: Failed to execute 'sendBeacon' on 'Navigator': The URL argument is ill-formed or unsupported.");
     assert_eq!(refused("'data:,x'"), "TypeError: Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S).");
     assert_eq!(refused(""), "TypeError: Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");
+}
+
+/// A fetch with `keepalive`: the host is told that it outlives its page, never sent by the page's own network, which goes
+/// with it; its body has its room among the beacons' (64 KiB for a document), given back once it is answered.
+#[test]
+fn a_fetch_that_outlives_its_page_says_so_and_shares_the_beacons_room() {
+    let mut w = World::new();
+    w.host.web_pictures.insert("https://net.test/seen".into(), Vec::new());
+    let page = PAGE.replacen(r#""href":"file:///site/page.html""#, r#""href":"https://net.test/app/page","network":true"#, 1);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    let sent = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "fetch.later").map(|(_, arg)| arg.clone()).collect::<Vec<_>>();
+    w.eval("globalThis.said = []; const post = (n, keepalive) => { fetch('/seen', { method: 'POST', body: 'x'.repeat(n), keepalive }).then((r) => said.push(n + ' ' + r.status), (e) => said.push(n + ' ' + e.name + ': ' + e.message)); }; 0");
+    w.eval("post(1, true); post(2, false); 0");
+    assert!(sent(&w)[0].contains(r#""body":"x""#) && sent(&w)[0].contains(r#""keepalive":true"#), "{}", sent(&w)[0]);
+    assert!(sent(&w)[1].contains(r#""body":"xx""#) && !sent(&w)[1].contains("keepalive"), "{}", sent(&w)[1]);
+    w.eval("post(65530, true); post(6, true); post(100000, false); 0");
+    assert_eq!(w.eval("navigator.sendBeacon('/seen', 'x'.repeat(6)) + ' ' + navigator.sendBeacon('/seen', 'x'.repeat(5))"), "false true");
+    assert_eq!(w.eval("said.join('|')"), "6 TypeError: Failed to fetch");
+    w.call("__lily_pump", "1000");
+    w.call("__lily_pump", "2000");
+    assert_eq!(w.eval("said.splice(1).sort().join('|')"), "1 200|100000 200|2 200|65530 200");
+    assert_eq!(w.eval("navigator.sendBeacon('/seen', 'x'.repeat(65536)) + ' ' + navigator.sendBeacon('/seen', 'x')"), "true false", "their room is free again");
+    assert_eq!(
+        w.eval("const r = new Request('/seen', { keepalive: true }); [r.keepalive, r.clone().keepalive, new Request(r, { keepalive: false }).keepalive, new Request('/seen').keepalive].join()"),
+        "true,true,false,false"
+    );
+    assert_eq!(
+        w.eval("try { new Request('/seen', { method: 'POST', body: new ReadableStream(), duplex: 'half', keepalive: true }); 'made' } catch (e) { e.name }"),
+        "TypeError"
+    );
+}
+
+/// A page that is left has its last events once, each document before its iframes (Chromium 152's order), the promises of
+/// one before the next event; the host is told of the first listener of one of them, and of none for a page without.
+#[test]
+fn a_page_that_is_left_has_its_last_events_once() {
+    let load = r##"{"href":"http://site.test/index.html","network":true,"frameScripts":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{}}]}]}}"##;
+    let told = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "page.last-events").count();
+    let listen = "for (const type of ['beforeunload', 'pagehide', 'visibilitychange', 'unload'])
+           (type === 'visibilitychange' ? document : window).addEventListener(type, (e) => {
+             const say = (more) => top.log.push(name + ' ' + type + more);
+             say(' ' + e.persisted + ' ' + document.visibilityState + ' ' + (e.target === document));
+             Promise.resolve().then(() => say(', then'));
+             if (type === 'pagehide') location.href = '/elsewhere';
+           });";
+    let mut w = World::new();
+    w.call("__lily_load", load);
+    w.call("__lily_run", "");
+    w.eval("globalThis.log = []; window.name = 'top'; addEventListener('load', () => {}); document.body.addEventListener('unload', () => {}, true);");
+    assert_eq!(told(&w), 0, "none of them listened to");
+    w.eval(&format!(
+        "const inner = document.createElement('iframe'); inner.name = 'inner'; inner.srcdoc = `<script>{listen}</script>`; document.body.append(inner);"
+    ));
+    w.call("__lily_pump", "1000");
+    w.call("__lily_pump", "1100");
+    assert_eq!(told(&w), 1, "an iframe's too");
+    w.eval(listen);
+    assert_eq!(told(&w), 2, "each realm's first");
+    let asked = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "navigate").count();
+    // (Its own script leaves: asked at once, before the script goes on.)
+    w.eval("location.href = '/next'; log.push('the script'); 0");
+    assert_eq!(
+        w.eval("log.splice(0).join('|')"),
+        "top beforeunload undefined visible true|inner beforeunload undefined visible true|the script|top beforeunload, then|inner beforeunload, then"
+    );
+    assert_eq!(asked(&w), 1);
+    // (Another part of the page: it stays.)
+    w.eval("location.hash = '#part'; 0");
+    assert_eq!(w.eval("log.length"), "0");
+    w.call("__lily_leave", "asked");
+    assert_eq!(
+        w.eval("log.splice(0).join('|')"),
+        "top beforeunload undefined visible true|inner beforeunload undefined visible true|top beforeunload, then|inner beforeunload, then"
+    );
+    w.call("__lily_leave", "");
+    let last = |name: &str| {
+        [("pagehide false visible", "pagehide"), ("visibilitychange undefined hidden", "visibilitychange"), ("unload undefined hidden", "unload")]
+            .map(|(said, what)| format!("{name} {said} true|{name} {what}, then"))
+            .join("|")
+    };
+    assert_eq!(w.eval("log.splice(0).join('|')"), format!("{}|{}", last("top"), last("inner")));
+    w.call("__lily_leave", "");
+    w.call("__lily_leave", "asked");
+    assert_eq!(w.eval("log.length"), "0", "once");
+    assert_eq!(asked(&w), 1, "a document that goes goes nowhere else");
+    // One left while nobody sees it: no second `visibilitychange`.
+    let mut w = World::new();
+    w.call("__lily_load", load);
+    w.call("__lily_run", "");
+    w.eval(&format!("globalThis.log = []; window.name = 'top'; {listen}"));
+    w.call("__lily_visibility", "hidden");
+    w.call("__lily_pump", "1000");
+    assert_eq!(w.eval("log.splice(0).join('|')"), "top visibilitychange undefined hidden true|top visibilitychange, then");
+    w.call("__lily_leave", "");
+    assert_eq!(w.eval("log.splice(0).join('|')"), "top pagehide false hidden true|top pagehide, then|top unload undefined hidden true|top unload, then");
 }
 
 /// A request's body reaches the host byte for byte: in base64 when it is no ASCII text, a binary one, a form's file and a
@@ -2769,7 +3298,8 @@ fn enter_fires_keypress_then_submits_the_form_as_browsers_do() {
          for (const t of ['keydown', 'keypress', 'change', 'click', 'submit', 'beforeinput', 'blur'])
            host.addEventListener(t, (e) => seen.push(t + (e.isTrusted ? '' : ' untrusted') + ' ' + (e.target.id || e.target.localName)
              + (t === 'keypress' ? ' ' + [e.key, e.keyCode, e.charCode] : '') + (t === 'submit' ? ' ' + (e.submitter && e.submitter.id) : '')), true);
-         globalThis.show = (html, focus = 'a') => { seen.length = 0; host.innerHTML = html; document.getElementById(focus).focus(); };",
+         // (Its `blur` is what the form before it says as it is taken out.)
+         globalThis.show = (html, focus = 'a') => { host.innerHTML = html; seen.length = 0; document.getElementById(focus).focus(); };",
     );
     let enter = |extra: &str| w.call("__lily_event", &format!(r#"{{"target":"active","type":"keydown","class":"keyboard","init":{{"key":"Enter","code":"Enter","keyCode":13{extra}}}}}"#));
     let text = |t: &str| w.call("__lily_event", &format!(r#"{{"class":"text","init":{{"data":"{t}"}}}}"#));
@@ -3736,6 +4266,77 @@ fn a_navigation_outside_the_app_waits_for_the_users_gesture_or_open_external() {
     assert_eq!((w.host.navigated.len(), w.host.opened.len()), (1, 1));
 }
 
+/// `window.location = address`, the way most scripts send their page elsewhere, goes there as `location.href` does; a
+/// script cannot put something else in its place. (It was written over as any global: the page stayed, without its
+/// `location`.)
+#[test]
+fn a_window_goes_where_its_location_is_written() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let ways = ["window.location = 'A'", "location = 'A'", "self.location = 'A'", "document.location = 'A'", "var location = 'A'", "location.href = 'A'"];
+    for (n, way) in ways.iter().enumerate() {
+        w.eval(&way.replace("'A'", &format!("'a{n}.html'")));
+        assert_eq!(w.host.navigated.len(), n + 1, "{way}");
+        assert!(w.host.navigated[n].contains(&format!("a{n}.html")), "{way}: {:?}", w.host.navigated[n]);
+        assert_eq!(w.eval("Object.prototype.toString.call(window.location) + (location === document.location)"), "[object Location]true", "{way}");
+    }
+    w.eval("window.location = '#part'");
+    assert_eq!(w.eval("location.hash"), "#part");
+    assert_eq!(w.eval("(() => { try { Object.defineProperty(window, 'location', { value: 1 }); } catch (e) { return e.name } })()"), "TypeError");
+    assert_eq!(w.eval("String(Reflect.deleteProperty(window, 'location'))"), "false");
+    let before = w.host.navigated.len();
+    // What is no text is no address.
+    for way in ["window.location = Symbol()", "location.href = Symbol()", "location.assign(Symbol())", "location.replace(Symbol())", "location.hash = Symbol()"] {
+        assert_eq!(w.eval(&format!("(() => {{ try {{ {way}; }} catch (e) {{ return e.name }} }})()")), "TypeError", "{way}");
+    }
+    for way in ["window.location = 'http://['", "location.assign('http://[')", "location.replace('http://[')", "document.location = 'http://['"] {
+        assert_eq!(w.eval(&format!("(() => {{ try {{ {way}; }} catch (e) {{ return e.name }} }})()")), "SyntaxError", "{way}");
+    }
+    // A script runs in this page, in a task of its own, and sends it nowhere.
+    w.eval("globalThis.ran = ''; window.location = 'javascript:ran%20+=%20document.title%20+%20\"!\"'; ran += 'first '");
+    w.call("__lily_pump", "1000");
+    assert_eq!(w.eval("ran.startsWith('first ') && ran.endsWith('!')"), "true");
+    assert_eq!(w.host.navigated.len(), before);
+    // To the web, on the user's gesture only, as the others.
+    w.eval("window.location = 'https://attacker.example/c?d=1'");
+    assert_eq!(w.host.navigated.len(), before);
+}
+
+/// A page that sends itself elsewhere as it is read is read no further: the scripts after that one do not run, it is
+/// `complete` there and then, and neither DOMContentLoaded nor `load` comes; its timers go on (Chromium 152,
+/// test/fixtures/window-location). An address of its own, a fragment's, stops nothing.
+#[test]
+fn a_page_on_its_way_elsewhere_is_read_no_further() {
+    let page = |first: &str| {
+        let script = |i: u32, code: &str| format!(r#"{{"i":{i},"t":"script","a":{{}},"r":{}}}"#, crate::json::quote(code));
+        let watch = "globalThis.log = []; for (const e of ['readystatechange', 'DOMContentLoaded']) document.addEventListener(e, () => log.push(e + ' ' + document.readyState)); \
+            addEventListener('load', () => log.push('load')); setTimeout(() => log.push('a timer'), 5);";
+        let text = format!(
+            r##"{{"href":"file:///site/m.html","document":{{"i":0,"t":"#document","c":[{{"i":1,"t":"html","a":{{}},"c":[{{"i":2,"t":"body","a":{{}},"c":[{},{},{{"i":5,"t":"p","a":{{"id":"after"}},"c":[]}}]}}]}}]}}}}"##,
+            script(3, &format!("{watch} {first}; log.push('its rest')")),
+            script(4, "log.push('the next script')"),
+        );
+        let w = World::new();
+        w.call("__lily_load", &text);
+        w.call("__lily_run", "");
+        w.call("__lily_pump", "100");
+        w
+    };
+    const WHOLE: &str = "its rest,the next script,readystatechange interactive,DOMContentLoaded interactive,readystatechange complete,load,a timer";
+    for way in ["window.location = 'a.html'", "location.assign('a.html')", "location.reload()"] {
+        let w = page(way);
+        assert_eq!(w.eval("log.join()"), "readystatechange complete,its rest,a timer", "{way}");
+        assert_eq!(w.host.asked.iter().filter(|(op, _)| op == "navigate").count(), 1, "{way}");
+        // (Its elements are there, as the host draws them.)
+        assert_eq!(w.eval("String(document.getElementById('after') !== null) + document.readyState"), "truecomplete");
+    }
+    // (Nor one that stays: the same page's part, what the host keeps it from.)
+    for way in ["window.location = '#part'", "window.location = 'https://example.test/'", "window.location = 'javascript:0'", "window.location = 'kept.html'", "location.assign('kept.html')"] {
+        assert_eq!(page(way).eval("log.join()"), WHOLE, "{way}");
+    }
+}
+
 /// The Web Crypto audit's four abuses of `__lily_load` by a page (2026-11-25), each refused: the host's entries are not
 /// the page's to call (09-host.js, lilyjs.c's __lily_entries), so a page cannot rewrite its origin, set cookies through
 /// the load, turn frameScripts on (an iframe's realm caught before it loads), nor replace its document and empty the
@@ -4286,6 +4887,86 @@ fn a_frames_clock_goes_on_from_its_first_script() {
         }
     }
     assert_eq!(w.eval("got[0] >= 55 && got[0] < 2000"), "true", "{}", w.eval("String(got)"));
+}
+
+/// The same in a page from its first script on, and in an iframe it makes there, when its host says its clock is live
+/// (`liveClock`): no screen's step is said before its first pump. A timer set at the end of a long script counts from
+/// there: `setTimeout(f, 400)` in `load`, after 2.8 s of scripts, came 16 ms later (Chromium 152: 402). Unsaid (a capture),
+/// the host's clock alone.
+#[test]
+fn a_pages_clock_goes_on_from_its_first_script_when_its_host_says_so() {
+    for live in [true, false] {
+        let w = World::granted("");
+        let page = r##"{"href":"http://site.test/index.html","frameScripts":true,LIVE"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[{"i":3,"t":"script","a":{},"r":"SCRIPT"}]}]}]}}"##;
+        let script = "globalThis.got = []; globalThis.busy = (ms) => { const a = performance.now(), d = Date.now(); while (Date.now() - d < ms); return performance.now() - a; }; \
+            got.push(busy(60)); setTimeout(() => got.push('timer'), 50); \
+            const f = document.createElement('iframe'); f.srcdoc = '<script>parent.got.push(parent.busy.call(null, 1) * 0 + (() => { const a = performance.now(), d = Date.now(); while (Date.now() - d < 60); return performance.now() - a; })())</' + 'script>'; document.body.append(f);";
+        w.call("__lily_load", &page.replace("LIVE", if live { "\"liveClock\":true," } else { "" }).replace("SCRIPT", script));
+        w.call("__lily_run", "");
+        // (The host's clock at its first pump: what the scripts took.)
+        w.call("__lily_pump", "62");
+        assert_eq!(w.eval("got.includes('timer')"), (!live).to_string(), "live {live}: {}", w.eval("String(got)"));
+        for i in 0..40 {
+            w.call("__lily_pump", &format!("{}", 200 + i * 10));
+        }
+        let clocks = w.eval("got.filter((t) => t !== 'timer').map((t) => t >= 55 && t < 2000 ? 'goes on' : t < 1 ? 'stands' : t).join()");
+        assert_eq!(clocks, if live { "goes on,goes on" } else { "stands,stands" }, "live {live}: {}", w.eval("String(got)"));
+        assert_eq!(w.eval("got.includes('timer')"), "true");
+    }
+}
+
+/// An iframe's `load` comes once its page has loaded, by the host's word, and the window's after it and after its pictures,
+/// on the real time (`liveClock`): not for a lazy one, nor for one taken out, nor for ever for one the host does not
+/// know. The window's came before all of them, an iframe's 1 ms after it was put in.
+#[test]
+fn a_windows_load_waits_for_its_iframes_and_its_pictures() {
+    let page = r##"{"href":"http://site.test/index.html",HOLDS"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[{"i":3,"t":"script","a":{},"r":"SCRIPT"}]}]}]}}"##;
+    let script = "globalThis.got = []; addEventListener('load', () => got.push('window ' + document.readyState)); \
+        globalThis.add = (name, src, more = {}) => { const f = Object.assign(document.createElement('iframe'), more); f.onload = () => got.push(name); f.src = src; document.body.append(f); return f; }; \
+        const p = new Image(); p.onload = p.onerror = () => got.push('picture'); p.src = 'missing.png'; ";
+    let world = |holds: &str, more: &str, loads: Option<u8>| {
+        let mut w = World::granted("");
+        w.host.frame_loads = loads;
+        w.call("__lily_load", &page.replace("HOLDS", holds).replace("SCRIPT", &format!("{script}{more}")));
+        w.call("__lily_run", "");
+        w
+    };
+    let turns = |w: &World, from: i32| {
+        for i in 0..6 {
+            w.call("__lily_pump", &format!("{}", from + i * 100));
+        }
+        w.eval("got.join()")
+    };
+    const HOLDS: &str = "\"liveClock\":true,";
+    // Told so by its host, once it is.
+    let mut w = world(HOLDS, "add('frame', 'http://other.test/')", Some(0));
+    assert_eq!(turns(&w, 100), "picture");
+    assert_eq!(w.eval("document.readyState"), "interactive");
+    w.host.frame_loads = Some(1);
+    assert_eq!(turns(&w, 1000), "picture,frame,window complete");
+    // Its pictures alone hold it.
+    assert_eq!(turns(&world(HOLDS, "", None), 100), "picture,window complete");
+    // One whose address is taken away is awaited no more, and has no event.
+    assert_eq!(turns(&world(HOLDS, "p.removeAttribute('src')", None), 100), "window complete");
+    // A lazy one is not waited for, and has its event all the same once it has loaded.
+    let mut w = world(HOLDS, "add('frame', 'http://other.test/', { loading: 'lazy' })", Some(0));
+    assert_eq!(turns(&w, 100), "picture,window complete");
+    w.host.frame_loads = Some(1);
+    assert_eq!(turns(&w, 1000), "picture,window complete,frame");
+    // One taken out is awaited no more, and has none.
+    let w = world(HOLDS, "globalThis.f = add('frame', 'http://other.test/')", Some(0));
+    assert_eq!(turns(&w, 100), "picture");
+    w.eval("f.remove()");
+    assert_eq!(turns(&w, 1000), "picture,window complete");
+    // One the host never has in its page: for three seconds.
+    let w = world(HOLDS, "add('frame', 'http://other.test/')", Some(2));
+    assert_eq!(turns(&w, 100), "picture");
+    std::thread::sleep(std::time::Duration::from_millis(3100));
+    assert_eq!(turns(&w, 4000), "picture,frame,window complete");
+    // Not held (a capture): as it was.
+    let w = world("", "add('frame', 'http://other.test/')", Some(0));
+    assert_eq!(w.eval("got.join()"), "window complete");
+    assert_eq!(turns(&w, 100), "window complete,picture,frame");
 }
 
 /// C2-ter's probe (the audit of 2026-11-25: under quickjs-ng a worker run while the page called it reached the page's
@@ -5051,6 +5732,63 @@ fn frame_scripts_run_only_same_origin_unsandboxed_pages() {
     }
     assert_eq!(w.eval("ran.join()"), "srcdoc undefined");
 }
+/// What a form gives by its fields' names and places, and a document by its forms', images' and iframes', beside what Chromium
+/// 152 gives (named.json: two runs alike), as they hide the members of each and as the page changes.
+#[test]
+fn a_form_and_a_document_give_what_the_page_names_as_chromium() {
+    // What differs, with what is given here.
+    let ours = r#"{
+      // (The document's names are accessors of its object, none a data property as a Proxy would say it: the document is asked
+      // for its members too often to be one.)
+      'document: over its own': 'body | img.2 | form.3 | "accessor enumerable configurable"',
+      'document: `in` and its keys': 'true | true | false | ["qf" "qi" "qn"] | ["qf" "qi" "qn"] | "accessor enumerable configurable"',
+      'document: a value given': '"form.1" | "\\"set\\"" | "accessor enumerable configurable" | true | undefined',
+      // (An object that shows another object in its place names itself still.)
+      'document: an object with an object in it': 'object.1 | object.2',
+      // (An element that markup makes with `is` is not upgraded, a form or another; one that a script makes is, the next case.)
+      "by a class of the page's": 'undefined | undefined | input.1',
+    }"#;
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let said = w.eval(include_str!("tests/named.js"));
+    let differing = w.eval(&format!(
+        "(() => {{ const said = JSON.parse({}), wanted = Object.assign({}, {ours}); return Object.keys(wanted).filter((k) => said[k] !== wanted[k]).map((k) => `${{k}}\n  Chromium ${{wanted[k]}}\n      here ${{said[k]}}`).join('\\n'); }})()",
+        crate::json::quote(&said),
+        include_str!("tests/named.json"),
+    ));
+    assert_eq!(differing, "");
+}
+
+/// What the names of a form's fields cost: a member read a million times, a form of 40,000 fields made, read by name and
+/// by place, and gone through as it changes (`cargo test --release --lib what_the_names_of_fields_cost -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn what_the_names_of_fields_cost() {
+    let w = World::new();
+    unsafe { lfjs_set_budget(w.js, 120_000) };
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    for (what, code) in [
+        ("1,000,000 className of a div", "const e = document.body.appendChild(document.createElement('div')); let n = 0; for (let i = 0; i < 1e6; i++) n += e.className.length;"),
+        ("1,000,000 className of a form", "const e = document.body.appendChild(document.createElement('form')); let n = 0; for (let i = 0; i < 1e6; i++) n += e.className.length;"),
+        ("1,000,000 parentNode of a form", "const e = document.body.appendChild(document.createElement('form')); let n = 0; for (let i = 0; i < 1e6; i++) n += e.parentNode ? 1 : 0;"),
+        ("40,000 fields put in a form", "const e = globalThis.big = document.createElement('form'); document.body.appendChild(e); for (let i = 0; i < 40000; i++) { const f = document.createElement('input'); f.name = 'f' + i; e.appendChild(f); }"),
+        ("one of them by name", "const e = globalThis.big; if (!e.f39999) throw 1;"),
+        ("each by name", "const e = globalThis.big; let n = 0; for (let i = 0; i < 40000; i++) n += e['f' + i].name.length;"),
+        ("each by place, to form.length", "const e = globalThis.big; let n = 0; for (let i = 0; i < e.length; i++) n += e[i].name.length;"),
+        ("its elements gone through", "const e = globalThis.big; let n = 0; for (const f of e.elements) n += f.name.length;"),
+        ("1,000 fields renamed, a member read after each", "const e = globalThis.big; let n = 0; for (let i = 0; i < 1000; i++) { e.firstChild.name = 'g' + i; n += e.className.length; }"),
+        ("20 fields renamed, one read by name after each", "const e = globalThis.big; for (let i = 0; i < 20; i++) { e.lastChild.name = 'h' + i; if (!e['h' + i]) throw 1; }"),
+    ] {
+        let start = std::time::Instant::now();
+        w.eval(&format!("(() => {{ {code} }})()"));
+        println!("{what}: {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
+        // (The host takes what changed after each turn.)
+        w.call("__lily_mutations", "");
+    }
+}
+
 /// Opening another window (window.open, a link with a target): on a gesture only, one window a gesture, the host asked
 /// (which opens only web and mail addresses: lilyframe-host's external::allowed).
 #[test]
@@ -5154,6 +5892,25 @@ fn settle(w: &World, body: &str) -> String {
         }
     }
     panic!("the script never settled");
+}
+
+/// A Proxy tells an accessor as one, whether or not it can be configured, through one trap or two, and a value as a value.
+/// (QuickJS told it as an undefined value, or threw: an iframe's `location` had no getter.)
+#[test]
+fn a_proxy_tells_an_accessor_as_one() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let out = w.eval(
+        "(() => {
+           const say = (o, k) => { const d = Object.getOwnPropertyDescriptor(o, k); return Object.keys(d).map((x) => x + ' ' + (typeof d[x] === 'function' ? d[x].name : d[x])).join(); };
+           const plain = { get a() { return 1; }, set a(v) {}, b: 2, get c() { return 3; } };
+           Object.defineProperty(plain, 'fixed', { get: function fixed() { return 4; } });
+           const trap = { getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k) }, one = new Proxy(plain, trap), two = new Proxy(one, trap);
+           return [one, two].flatMap((p) => ['a', 'b', 'c', 'fixed'].map((k) => say(p, k) === say(plain, k) || k + ': ' + say(p, k))).concat(say(one, 'a'), JSON.stringify({ ...two }), Object.hasOwn(one, 'fixed')).join('; ');
+         })()",
+    );
+    assert_eq!(out, "true; true; true; true; true; true; true; true; get get a,set set a,enumerable true,configurable true; {\"a\":1,\"b\":2,\"c\":3}; true");
 }
 
 /// The page's cache storage (caches, Cache): responses put and matched again, by URL (its query ignored when asked),
@@ -5292,6 +6049,11 @@ fn an_inserted_sheets_load_waits_for_its_file() {
     w.host.web_scripts.get_mut("https://net.test/sheets/a.css").unwrap().1 = false;
     w.call("__lily_pump", "1050");
     assert_eq!(said(&w), "/sheets/a.css:load");
+    // (Each asked for as a style sheet, its request being one, and nothing else is.)
+    let named = |op: &str| w.host.asked.iter().filter(|(o, a)| o == op && a.contains(".css")).map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    let (coming, there) = (named("script.coming"), named("resource.exists"));
+    assert!(!coming.is_empty() && coming.iter().all(|a| a.matches(".css").count() == a.matches("sheet\\n").count()), "{coming:?}");
+    assert!(!there.is_empty() && there.iter().all(|a| a.starts_with("sheet\n")), "{there:?}");
 }
 
 /// The links written in the page have their events as those a script adds, before the window's: the `media="print"` whose
@@ -5932,16 +6694,26 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
 }
 
 // Modal dialogs and popovers: focus, Escape, light dismiss, what is inert.
+#[path = "tests_autofocus.rs"]
+mod autofocus;
 #[path = "tests_composition.rs"]
 mod composition;
 #[path = "tests_editing.rs"]
 mod editing;
+#[path = "tests_pressed.rs"]
+mod pressed;
+#[path = "tests_field_caret.rs"]
+mod field_caret;
 #[path = "tests_fields.rs"]
 mod fields;
+#[path = "tests_focus_shown.rs"]
+mod focus_shown;
 #[path = "tests_slider.rs"]
 mod slider;
 #[path = "tests_top_layer.rs"]
 mod top_layer;
+#[path = "tests_typed_focus.rs"]
+mod typed_focus;
 
 // Canvas (toDataURL, toBlob, ImageData, OffscreenCanvas, ImageBitmap, taint, bounds) and WebAssembly.
 #[path = "tests_media.rs"]
@@ -6014,28 +6786,55 @@ fn match_media_reads_math_as_the_compiler_does() {
 fn a_long_native_walk_stops_at_the_scripts_budget() {
     // The audit's counter-check of 2026-11-25: of the native operations only the selector queries looked at the scripts'
     // budget. A tree's text, its serialisations, a deep copy, its elements and a parse walk all of it: on a tree of a
-    // quarter of a million nodes each stops past the budget (1 ms here) and the script is stopped, instead of running on.
-    let w = World::new();
+    // quarter of a million nodes or more each stops past the budget (1 ms here) and the script is stopped, instead of
+    // running on.
+    let w = World::with_memory(1 << 30);
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
-    // A quarter of a million nodes, built by copies (each one native; 30 s for them).
-    unsafe { lfjs_set_budget(w.js, 30_000) };
-    w.eval("globalThis.big = document.createElement('div'); big.innerHTML = '<p>x</p>'; for (let i = 0; i < 17; i++) big.appendChild(big.cloneNode(true)); document.body.appendChild(big); big.getElementsByTagName('p').length");
-    let html = w.eval("big.innerHTML.length > 1000 ? 'ok' : 'small'");
-    assert_eq!(html, "ok");
-    unsafe { lfjs_set_budget(w.js, 1) };
+    // The tree is built by copies, out of the page, whose steps for each element put in are the bridge's own JavaScript.
+    const AMPLE: u32 = 30_000;
+    unsafe { lfjs_set_budget(w.js, AMPLE) };
+    let mut doublings = 17;
+    w.eval(&format!("globalThis.many = 2 ** {doublings}; globalThis.big = document.createElement('div'); big.innerHTML = '<p>x</p>'; for (let i = 0; i < {doublings}; i++) big.appendChild(big.cloneNode(true)); ''"));
+    let walk = |code: &str, budget: u32| {
+        // (One element more each time: what a collection counted is kept as long as no element comes or goes.)
+        unsafe { lfjs_set_budget(w.js, AMPLE) };
+        w.eval("big.append(document.createElement('i')); ''");
+        unsafe { lfjs_set_budget(w.js, budget) };
+        let t = std::time::Instant::now();
+        let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"walk.js".as_ptr(), 0) };
+        (status, t.elapsed())
+    };
     for code in [
         "big.textContent.length",
         "big.innerHTML.length",
         "big.outerHTML.length",
         "big.cloneNode(true) ? 1 : 0",
         "big.getElementsByTagName('p').length",
-        "document.createElement('div').innerHTML = '<b>x</b>'.repeat(2000000)",
+        "document.createElement('div').innerHTML = '<b>x</b>'.repeat(many)",
     ] {
-        let t = std::time::Instant::now();
-        let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"walk.js".as_ptr(), 0) };
-        assert_ne!(status, LFJS_OK, "{code}: ran to its end ({})", w.text());
-        assert!(t.elapsed() < std::time::Duration::from_secs(3), "{code}: {:?}", t.elapsed());
+        // (The best of three: a busy machine makes any walk look long.)
+        let best = |budget: u32, ends: bool| {
+            let took = (0..3).map(|_| {
+                let (status, took) = walk(code, budget);
+                assert_eq!(status == LFJS_OK, ends, "{code}, a budget of {budget} ms: {} {} in {took:?}", w.text(), w.error());
+                took
+            });
+            took.min().unwrap()
+        };
+        // A walk that ends about its budget proves nothing (V8's in release went through this tree's elements in less than the
+        // millisecond): the tree is doubled, four times at most, until it takes five times as long on this machine.
+        let mut whole = best(AMPLE, true);
+        while whole < std::time::Duration::from_millis(5) {
+            assert!(doublings < 21, "{code}: {whole:?}, too quick on this machine for a budget of 1 ms, 2^{doublings} paragraphs");
+            unsafe { lfjs_set_budget(w.js, AMPLE) };
+            w.eval("many *= 2; big.appendChild(big.cloneNode(true)); ''");
+            doublings += 1;
+            whole = best(AMPLE, true);
+        }
+        // The script is stopped once the call is back, however long that took: the walk itself must have stopped.
+        let stopped = best(1, false);
+        assert!(stopped < whole / 2, "{code}: {stopped:?} with a budget of 1 ms, {whole:?} without");
     }
     unsafe { lfjs_set_budget(w.js, 2000) };
     assert_eq!(w.eval("1 + 1"), "2");
@@ -6585,6 +7384,56 @@ fn the_bridges_functions_read_as_native_code_and_the_pages_as_their_source() {
     assert_eq!(w.eval("[Function.prototype.toString.name, Function.prototype.toString.length, Object.prototype.propertyIsEnumerable.call(Function.prototype, 'toString')].join()"), "toString,0,false");
 }
 
+/// The collection of a page that moves: asked again, it goes on; a whole trim ends it; none comes with little to collect.
+#[cfg(feature = "v8")]
+#[test]
+fn a_collection_asked_again_goes_on_and_a_whole_trim_ends_it() {
+    let w = World::new();
+    let numbers = |name: &str, count: usize| w.eval(&format!("var {name} = []; for (let i = 0; i < {count}; i++) {name}.push(new Array(12500).fill(i + 0.5)); String({name}.length)"));
+    let soon = || unsafe { lfjs_collect_soon(w.js) };
+    let used = || unsafe { lfjs_heap_used(w.js) } >> 20;
+    assert_eq!((numbers("kept", 50), numbers("thrown", 200)), ("50".into(), "200".into()));
+    assert_eq!(w.eval("thrown = null; 'let go'"), "let go");
+    let (before, collections) = (used(), v8world::collections());
+    let mut steps = 0;
+    while { assert_eq!(soon(), 1, "asked again at step {steps}"); unsafe { lfjs_trim_step(w.js, 3) } } > 0 {
+        steps += 1;
+        assert!(steps < 5000, "no end");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(before - used() >= 17, "{before} MB, then {} MB in {steps} steps", used());
+    assert_eq!(v8world::collections(), collections + 1, "one collection for {steps} times asked");
+    assert_eq!((soon(), numbers("few", 10), soon()), (0, "10".into(), 0), "nothing let go of, then a megabyte in ten");
+    assert_eq!(numbers("thrown", 200), "200");
+    assert_eq!((w.eval("thrown = null; 'let go'"), soon()), ("let go".into(), 1));
+    unsafe { lfjs_trim(w.js) };
+    assert!(used() <= before - 17, "{before} MB, then {} MB at once", used());
+    assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "nothing left under way");
+}
+
+/// A page that moved, collected once, is trimmed whole at its next rest, though it let go of nothing since; once.
+#[cfg(feature = "v8")]
+#[test]
+fn a_page_that_moved_is_trimmed_whole_at_its_rest() {
+    let w = World::new();
+    let numbers = |name: &str, count: usize| w.eval(&format!("var {name} = []; for (let i = 0; i < {count}; i++) {name}.push(new Array(12500).fill(i + 0.5)); String({name}.length)"));
+    // (Its steps to the last: how many collections they were.)
+    let steps = || {
+        let collections = v8world::collections();
+        for _ in 0..5000 {
+            match unsafe { lfjs_trim_step(w.js, 3) } {
+                0 => return v8world::collections() - collections,
+                wait => std::thread::sleep(std::time::Duration::from_millis(wait as u64)),
+            }
+        }
+        panic!("no end");
+    };
+    assert_eq!((numbers("kept", 100), numbers("thrown", 100)), ("100".into(), "100".into()));
+    assert_eq!(w.eval("thrown = null; 'let go'"), "let go");
+    assert_eq!(unsafe { lfjs_collect_soon(w.js) }, 1);
+    assert_eq!((steps(), steps(), steps()), (1, 2, 0), "the moving page's, its rest's, then nothing");
+}
+
 /// A trim in steps gives back what a script let go of, and other scripts run between two; a small heap's is whole at once,
 /// and none comes while there is little to collect.
 #[cfg(feature = "v8")]
@@ -6593,7 +7442,7 @@ fn a_trim_in_steps_gives_back_the_garbage() {
     let w = World::new();
     assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "a new world's");
     let numbers = |name: &str, count: usize| w.eval(&format!("var {name} = []; for (let i = 0; i < {count}; i++) {name}.push(new Array(12500).fill(i + 0.5)); String({name}.length)"));
-    assert_eq!((numbers("kept", 100), numbers("thrown", 400)), ("100".into(), "400".into()));
+    assert_eq!((numbers("kept", 50), numbers("thrown", 200)), ("50".into(), "200".into()));
     let used = || unsafe { lfjs_heap_used(w.js) } >> 20;
     let before = used();
     assert_eq!(w.eval("thrown = null; 'let go'"), "let go");
@@ -6604,12 +7453,12 @@ fn a_trim_in_steps_gives_back_the_garbage() {
             break;
         }
         steps += 1;
-        assert_eq!(w.eval("String(kept[99][7])"), "99.5");
+        assert_eq!(w.eval("String(kept[49][7])"), "49.5");
         assert!(steps < 5000, "no end");
         std::thread::sleep(std::time::Duration::from_millis(wait as u64));
     }
     assert!(steps > 1);
-    assert!(before - used() >= 35, "{before} MB, then {} MB in {steps} steps", used());
+    assert!(before - used() >= 17, "{before} MB, then {} MB in {steps} steps", used());
     assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "nothing let go of since");
 }
 
@@ -6645,6 +7494,66 @@ fn realms_and_bytes(w: &World) -> (f64, usize) {
         unsafe { lfjs_trim(w.js) };
     }
     (contexts(w), unsafe { lfjs_memory_used(w.js) })
+}
+
+/// A window's Map, Set, WeakMap and WeakSet methods on another window's collections find what is there: quickjs-ng hashed
+/// their keys with a seed of each realm's, so an iframe's found nothing in the page's, put a second copy of a key in, and,
+/// growing the table, left the page's own unable to find its keys (vendor/quickjs-ng/LILYFRAME.md).
+#[test]
+fn a_collection_answers_the_methods_of_every_window() {
+    let w = World::new();
+    w.call("__lily_load", &PAGE.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+    w.call("__lily_run", "");
+    let script = include_str!("tests/realm_collections.js");
+    assert_eq!(settle(&w, &format!("return await {}();", script[script.find("(async").unwrap()..].trim_end())), r#""27780 checks, 0 wrong""#);
+}
+
+/// An iframe inside an iframe is freed once it left the document, as one of the page's: the realm of the iframe around it
+/// takes its hooks' own WeakRefs out of the world's weak lists (086-frames.js's sameWeakLists), Sets of the page's realm.
+#[test]
+fn a_removed_iframe_inside_an_iframe_is_freed() {
+    let w = World::new();
+    w.call("__lily_load", &PAGE.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+    w.call("__lily_run", "");
+    // (Each step lets the iframe's load come: its page is kept until then, removed or not.)
+    let put = |name: &str, inside: &str| {
+        let put = format!(
+            "globalThis.{name} = {inside}.createElement('iframe'); {name}.srcdoc = '<p>x'; {inside}.body.append({name});
+             await new Promise((r) => setTimeout(r, 60)); return typeof {name}.contentWindow.Function;"
+        );
+        assert_eq!(settle(&w, &put), r#""function""#);
+    };
+    let take_out = || assert_eq!(settle(&w, "inner.remove(); inner = null; await new Promise((r) => setTimeout(r, 60)); return 'out';"), r#""out""#);
+    put("outer", "document");
+    // (One put in and taken out first: what the first of them makes for good is not counted.)
+    put("inner", "outer.contentDocument");
+    take_out();
+    let (contexts, bytes) = realms_and_bytes(&w);
+    put("inner", "outer.contentDocument");
+    let (contexts_with, bytes_with) = realms_and_bytes(&w);
+    take_out();
+    let (contexts_after, bytes_after) = realms_and_bytes(&w);
+    if cfg!(feature = "v8") {
+        assert_eq!((contexts_with, contexts_after), (contexts + 1.0, contexts), "its realm made, then freed");
+    } else {
+        assert!(bytes_with > bytes + (1 << 20), "its realm made: {bytes} bytes, {bytes_with} with it");
+        assert!(bytes_after < bytes + (bytes_with - bytes) / 2, "its realm freed: {bytes} bytes, {bytes_with} with it, {bytes_after} after");
+    }
+}
+
+/// A measure, not a test: a Map of 100,000 keys, half numbers and half strings, filled then read whole, MAP_ROUNDS times.
+#[test]
+#[ignore = "a measure"]
+fn cost_of_a_map_of_100_000_keys() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let rounds: u32 = std::env::var("MAP_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(10);
+    let found = w.eval(&format!(
+        "const keys = Array.from({{ length: 100000 }}, (_, i) => i % 2 ? 'key ' + i : i); let found = 0;
+         for (let r = 0; r < {rounds}; r++) {{ const m = new Map(); for (const k of keys) m.set(k, r); for (const k of keys) if (m.get(k) === r) found++; }} found"
+    ));
+    assert_eq!(found, (100_000 * rounds).to_string());
 }
 
 /// An about:blank iframe's window has a realm of its own, even with frameScripts off (the host runs an iframe's page

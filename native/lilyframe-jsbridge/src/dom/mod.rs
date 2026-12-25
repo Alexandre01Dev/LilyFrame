@@ -3,7 +3,6 @@
 //! for the host. Ids are `u32`; 0 is no node.
 
 mod host_ids;
-pub mod entities;
 pub mod ffi;
 mod html5lib;
 #[cfg(test)]
@@ -95,11 +94,10 @@ pub fn earliest(a: Option<std::time::Instant>, b: Option<std::time::Instant>) ->
     }
 }
 pub mod serialize;
-pub mod tokenizer;
 pub mod treebuilder;
 pub mod wtf8;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub type Id = u32;
 pub const NONE: Id = 0;
@@ -208,6 +206,17 @@ pub struct Attr {
     pub prefix: u32,
     pub local: u32,
     pub value: Box<str>,
+}
+
+/// How many names of fields are kept (`Dom::field_names`), 8 bytes each: a page that makes one for each element it ever makes
+/// does not fill the memory with them.
+const FIELD_NAMES: usize = 1 << 16;
+
+fn name_hash(name: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Room for one more in a node's list and no more: most have one or two attributes, a list grown by doubling starts
@@ -321,8 +330,12 @@ pub struct Dom {
     /// The document the host shows, whose changes are recorded.
     pub main: Id,
     pub records: Records,
-    /// Bumped on every change of any tree: live collections recompute when it moved.
+    /// Bumped on every change of any tree: what depends on more than its shape is read again when it moved.
     pub version: u64,
+    /// Bumped when a node, and when an element, is put in or taken out of a tree: the live collections of those alone are
+    /// listed again only when it moved, not at each attribute or text a page's loop sets on what it goes through.
+    pub nodes_moved: u64,
+    pub elements_moved: u64,
     /// Inside a change made of smaller ones (textContent): those are not recorded one by one.
     record_pause: u32,
     /// Recording turned off by the JavaScript side (while it puts in the nodes the host already has).
@@ -357,6 +370,27 @@ pub struct Dom {
     ids: HashMap<Id, HashMap<Box<str>, IdSlot>>,
     /// The atom of `id`.
     id_atom: u32,
+    /// The `<base>` elements of each document that has one, kept with `ids` (`insert`, `remove`); see `base_with_href`.
+    bases: HashMap<Id, Bases>,
+    /// The atom of `base`.
+    base_atom: u32,
+    /// Every `id` and `name` (its hash) that an element a form gives by name ever had, kept once it has it no more: a name
+    /// that is not among them is no field's of any form (`form.className`), and nothing is looked for. Past `FIELD_NAMES`,
+    /// any may be one.
+    field_names: HashSet<u64>,
+    /// Bumped when the `id`, `name`, `form` or `type` of such an element changed, or a form's `id`.
+    pub fields_changed: u64,
+    /// The atoms of those elements' names, and of those attributes'.
+    field_tags: [u32; 9],
+    field_attrs: [u32; 4],
+}
+
+/// One document's `<base>` elements: in its tree, out of template contents and shadow trees.
+#[derive(Debug, Default)]
+struct Bases {
+    count: usize,
+    /// They in tree order, once looked for; None since one came or went.
+    order: Option<Vec<Id>>,
 }
 
 /// The elements of one document holding one `id` value: one (the common case, answered at once) or several (the
@@ -403,6 +437,8 @@ impl Dom {
             main: NONE,
             records: Records::default(),
             version: 0,
+            nodes_moved: 0,
+            elements_moved: 0,
             record_pause: 0,
             muted: false,
             pending_raw: None,
@@ -418,8 +454,17 @@ impl Dom {
             weak_owed: 0,
             ids: HashMap::new(),
             id_atom: 0,
+            bases: HashMap::new(),
+            base_atom: 0,
+            field_names: HashSet::new(),
+            fields_changed: 0,
+            field_tags: [0; 9],
+            field_attrs: [0; 4],
         };
+        dom.field_tags = ["button", "fieldset", "form", "img", "input", "object", "output", "select", "textarea"].map(|t| dom.atoms.intern(t));
+        dom.field_attrs = ["id", "name", "form", "type"].map(|a| dom.atoms.intern(a));
         dom.id_atom = dom.atoms.intern("id");
+        dom.base_atom = dom.atoms.intern("base");
         dom.main = dom.create_document();
         dom.html_documents.insert(dom.main);
         dom
@@ -776,6 +821,7 @@ impl Dom {
             }
         }
         self.id_after(id, before);
+        self.field_after(id, &name);
         self.changed_attr(id, &name, Some(value));
     }
 
@@ -797,6 +843,9 @@ impl Dom {
             None => push_one(self.attrs_mut(id), Attr { ns, uri, prefix: prefix_atom, local: local_atom, value: value.into() }),
         }
         self.id_after(id, before);
+        if ns == NS_NONE {
+            self.field_after(id, local);
+        }
         let qualified = if prefix.is_empty() { local.to_string() } else { format!("{prefix}:{local}") };
         self.changed_attr(id, &qualified, Some(value));
     }
@@ -808,6 +857,7 @@ impl Dom {
         let before = self.id_before(id, name == "id");
         self.attrs_mut(id).remove(i);
         self.id_after(id, before);
+        self.field_after(id, &name);
         self.changed_attr(id, &name, None);
         true
     }
@@ -822,6 +872,9 @@ impl Dom {
         let before = self.id_before(id, ns == NS_NONE && local_atom == self.id_atom);
         let a = self.attrs_mut(id).remove(i);
         self.id_after(id, before);
+        if ns == NS_NONE {
+            self.field_after(id, local);
+        }
         let qualified = self.qualified(&a).into_owned();
         self.changed_attr(id, &qualified, None);
         true
@@ -832,9 +885,51 @@ impl Dom {
         if !self.attrs(id).iter().any(|a| a.ns == attr.ns && a.local == attr.local) {
             // (An element already in its document's tree: the attributes a second <html> or <body> tag adds.)
             let before = self.id_before(id, attr.ns == NS_NONE && attr.local == self.id_atom);
+            let named = attr.ns == NS_NONE && self.field_attrs.contains(&attr.local);
             push_one(self.attrs_mut(id), attr);
             self.id_after(id, before);
+            if named {
+                self.note_field(id);
+            }
         }
+    }
+
+    // ---- What a form's fields are called (`form.name`). ----
+
+    /// Whether a form may give `e` by its name: a field, an image, an element of the page's own; or whether it is a form.
+    fn is_field(&self, e: Id) -> bool {
+        let n = &self.nodes[e as usize];
+        n.kind == ELEMENT && n.ns == NS_HTML && (self.field_tags.contains(&n.name) || self.atoms.get(n.name).contains('-'))
+    }
+
+    /// After a change of `e`'s attribute `name`.
+    fn field_after(&mut self, e: Id, name: &str) {
+        if matches!(name, "id" | "name" | "form" | "type") {
+            self.note_field(e);
+        }
+    }
+
+    /// `e` has its attributes, or others: its names are noted if a form may give it by them.
+    pub fn note_field(&mut self, e: Id) {
+        if !self.is_field(e) {
+            return;
+        }
+        self.fields_changed += 1;
+        let [id, name, ..] = self.field_attrs;
+        let names: [Option<u64>; 2] = [id, name].map(|atom| {
+            let found = self.attrs(e).iter().find(|a| a.ns == NS_NONE && a.local == atom);
+            found.filter(|a| !a.value.is_empty()).map(|a| name_hash(&a.value))
+        });
+        for hash in names.into_iter().flatten() {
+            if self.field_names.len() < FIELD_NAMES {
+                self.field_names.insert(hash);
+            }
+        }
+    }
+
+    /// Whether an element a form may give by name ever had `name` as its `id` or its `name`, as far as is known.
+    pub fn field_name(&self, name: &str) -> bool {
+        self.field_names.len() >= FIELD_NAMES || self.field_names.contains(&name_hash(name))
     }
 
     // ---- getElementById's index. ----
@@ -874,14 +969,26 @@ impl Dom {
         }
     }
 
-    /// `root` and its subtree (out of the template contents and shadow trees in it) put in `doc`'s index, or taken out.
+    /// `root` and its subtree (out of the template contents and shadow trees in it) put in `doc`'s index and `bases`, or
+    /// taken out.
     fn index_subtree(&mut self, doc: Id, root: Id, add: bool) {
         let mut found: Vec<(Id, String)> = Vec::new();
+        let mut bases = 0;
         for e in std::iter::once(root).chain(self.descendants(root)) {
-            if self.nodes[e as usize].kind == ELEMENT
-                && let Some(v) = self.element_id(e)
-            {
+            if self.nodes[e as usize].kind != ELEMENT {
+                continue;
+            }
+            bases += usize::from(self.is_base(e));
+            if let Some(v) = self.element_id(e) {
                 found.push((e, v.to_owned()));
+            }
+        }
+        if bases > 0 {
+            let kept = self.bases.entry(doc).or_default();
+            kept.count = if add { kept.count + bases } else { kept.count.saturating_sub(bases) };
+            kept.order = None;
+            if kept.count == 0 {
+                self.bases.remove(&doc);
             }
         }
         for (e, v) in found {
@@ -929,6 +1036,42 @@ impl Dom {
         if map.is_empty() {
             self.ids.remove(&doc);
         }
+    }
+
+    fn is_base(&self, e: Id) -> bool {
+        self.nodes[e as usize].name == self.base_atom && self.nodes[e as usize].ns == NS_HTML
+    }
+
+    /// The first `<base>` with an `href` in `doc`'s tree, whose addresses are read against it: NONE when it has none. The
+    /// tree is walked once each time a `<base>` came, went or moved (Blink's Document::ProcessBaseElement walks it then too),
+    /// up to the last one, and not at all without any; an `href` is looked at each time. (Before, the tree was walked after
+    /// every change of the document, to its end when no `<base>` had an `href`: `<base target=_blank>` made each image
+    /// added to a page of 2,000 rows cost 714,000 instructions more.)
+    pub fn base_with_href(&mut self, doc: Id) -> Id {
+        let Some(count) = self.bases.get(&doc).filter(|b| b.order.is_none()).map(|b| b.count) else {
+            return self.first_with_href(doc);
+        };
+        let (mut order, mut steps) = (Vec::new(), 0);
+        for e in self.descendants(doc) {
+            if out_of_budget(&mut steps) {
+                return NONE;
+            }
+            if self.is_base(e) {
+                order.push(e);
+                if order.len() == count {
+                    break;
+                }
+            }
+        }
+        if let Some(kept) = self.bases.get_mut(&doc) {
+            kept.order = Some(order);
+        }
+        self.first_with_href(doc)
+    }
+
+    fn first_with_href(&self, doc: Id) -> Id {
+        let known = self.bases.get(&doc).and_then(|b| b.order.as_ref());
+        known.and_then(|order| order.iter().copied().find(|&e| self.get_attr_ns(e, NS_NONE, "href").is_some())).unwrap_or(NONE)
     }
 
     /// Whether `a` comes before `b` in their tree's order.
@@ -1030,7 +1173,7 @@ impl Dom {
         if doc != NONE {
             self.index_subtree(doc, node, true);
         }
-        self.version += 1;
+        self.moved(node);
         self.changed_insert(parent, node);
     }
 
@@ -1041,9 +1184,9 @@ impl Dom {
         }
         self.strengthen(node);
         let n = self.nodes[node as usize];
-        // Out of its document's tree: its ids too (a subtree out of every document has none indexed).
+        // Out of its document's tree: its ids and bases too (a subtree out of every document has none indexed).
         let doc = self.connected_document(n.parent);
-        if doc != NONE && self.ids.get(&doc).is_some_and(|m| !m.is_empty()) {
+        if doc != NONE && (self.ids.get(&doc).is_some_and(|m| !m.is_empty()) || self.bases.contains_key(&doc)) {
             self.index_subtree(doc, node, false);
         }
         self.changed_remove(n.parent, node);
@@ -1061,8 +1204,15 @@ impl Dom {
         m.parent = NONE;
         m.prev = NONE;
         m.next = NONE;
-        self.version += 1;
+        self.moved(node);
         self.note_detached(node);
+    }
+
+    /// `node` was put in a tree, or taken out of one.
+    fn moved(&mut self, node: Id) {
+        self.version += 1;
+        self.nodes_moved += 1;
+        self.elements_moved += (self.kind(node) == ELEMENT) as u64;
     }
 
     // ---- Freeing. ----
@@ -1329,6 +1479,7 @@ impl Dom {
             self.quirks.remove(&id);
             self.html_documents.remove(&id);
             self.ids.remove(&id);
+            self.bases.remove(&id);
             self.inert_of.remove(&id);
             if let Some(inert) = self.inert.remove(&id) {
                 self.inert_of.insert(inert, NONE);
@@ -1415,14 +1566,14 @@ impl Dom {
         self.changed_data(id);
     }
 
-    /// `c` added at the end of a text-like node's data, in place: the parser's characters, one at a time (a text node
-    /// set anew for each was copied whole each time, quadratic in its length: a page's 600 KB inline script took 30 s).
-    pub fn push_data(&mut self, id: Id, c: char) {
+    /// `text` added at the end of a text-like node's data, in place: what the parser adds (a text node set anew for each
+    /// character was copied whole each time, quadratic in its length: a page's 600 KB inline script took 30 s).
+    pub fn push_data(&mut self, id: Id, text: &str) {
         let n = self.nodes[id as usize];
         if !matches!(n.kind, TEXT | CDATA | COMMENT | PROCESSING_INSTRUCTION) {
             return;
         }
-        self.texts[n.data as usize].push(c);
+        self.texts[n.data as usize].push_str(text);
         self.version += 1;
         self.changed_data(id);
     }
@@ -1436,6 +1587,8 @@ impl Dom {
                     let first = self.nodes[id as usize].first;
                     self.remove(first);
                 }
+                #[cfg(test)]
+                crate::panics::trip("set_text_content, its children gone");
                 let owner = self.nodes[id as usize].owner;
                 let created = if text.is_empty() {
                     NONE
@@ -1508,6 +1661,7 @@ impl Dom {
                 }
                 let attrs = self.attrs(id).to_vec();
                 *self.attrs_mut(c) = attrs;
+                self.note_field(c);
                 c
             }
             TEXT | CDATA | COMMENT => {
@@ -1999,6 +2153,13 @@ impl Dom {
         let out = format!("[{}]", self.records.json.join(","));
         self.records.json.clear();
         out
+    }
+
+    /// After a panic under a call (panics.rs): what it had counted up is put back, and nothing kept by the version is
+    /// taken for the tree as it is now.
+    pub(crate) fn settle(&mut self) {
+        self.record_pause = 0;
+        self.version += 1;
     }
 
     pub fn set_recording(&mut self, on: bool) {

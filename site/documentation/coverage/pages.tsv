@@ -1,0 +1,36 @@
+# The pages of the site, in reading order. A page is written when content/en/<page>.fletx is there; until then its name shows without a link.
+# level: all, or soon for a page about something that cannot be used yet. group: a heading of the menu. question: the reader's own words.
+page	level	title	group	question
+search	all	Search		
+learn/index	all	Your first application		
+learn/01-window	all	A page in a window	The page	How do I put my page in a window?
+learn/02-change	all	Change it while it runs	The page	Must I start again at each change?
+learn/03-layout	all	One page, every width	The page	Does my CSS work?
+learn/04-scripts	all	Your HTML and CSS, as they are	The page	Can I keep the HTML that I have?
+learn/05-modules	all	Modules, a worker, a canvas	The page	How do I compute without stopping the page?
+learn/06-identity	all	Its name, its icon, its title bar	The application	How does it become an application?
+learn/07-files	all	Open and save, with permission	The application	How do I open and save a file?
+learn/08-keep	all	Keep what was written	The application	Is my text there tomorrow?
+learn/09-menu	all	A menu, and a second window	The application	How do I add a menu and shortcuts?
+learn/10-node	all	Your Node code, inside	The application	Can I keep my Node code?
+learn/11-one-file	all	One file to hand over	Hand it over	How do I give it to somebody?
+learn/12-inside	all	Look inside	Hand it over	What is it doing, and what does it cost?
+learn/13-froglet	all	A list, a component, a style	A larger application	How do I write a screen that grows?
+learn/14-screens	all	Several screens	A larger application	How do I make several screens?
+guides/index	all	One task, one page		
+guides/open-save	all	Open and save files		How does my page reach the user’s files?
+guides/title-bar	all	Draw the title bar		Can my page draw its own title bar?
+guides/network	all	Use the network		Why is my request refused?
+guides/permissions	all	Permissions		What may a page do, and who decides?
+guides/frameworks	all	With your framework		Does my framework work here?
+guides/dark	all	Light and dark		How do I follow the system?
+guides/every-screen	all	Telephones and small screens		How does my page look on a telephone?
+guides/memory	all	Find what takes the memory		What takes all this memory?
+guides/picture-of-a-page	all	Take a picture of a page		How do I make a picture of my page?
+guides/package	all	Put it all in one file		What do I send to somebody?
+ai/index	all	An assistant at work		
+ai/set-up	all	Give it what it needs		
+ai/try	all	Let it try the page		
+ai/see	all	Let it look		
+ai/allow	all	What it may touch		
+ai/studio	soon	In LilyFrame Studio		

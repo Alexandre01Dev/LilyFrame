@@ -3,7 +3,7 @@
 //! lower case, searched for functions and checked again.
 
 use super::apply::has_substitution;
-use super::{lower_invariant, Compilation, IGNORED};
+use super::{Compilation, IGNORED};
 use crate::computed::CustomValue;
 use crate::css_parser::Declaration;
 use crate::validity::{is_valid, WIDE_KEYWORDS};
@@ -105,7 +105,7 @@ fn is_apart(property: &str) -> bool {
         || property.starts_with("overscroll-behavior")
         || matches!(
             property,
-            "app-region" | "-webkit-app-region" | "-lilyframe-inert" | "pointer-events" | "font" | "quotes" | super::compute::FONT_RESET | "counter-reset"
+            "app-region" | "-webkit-app-region" | "-lilyframe-inert" | "pointer-events" | "font" | "quotes" | "hyphenate-character" | super::compute::FONT_RESET | "counter-reset"
                 | "counter-increment" | "counter-set" | "window-border" | "window-border-inactive" | "window-radius" | "scroll-marker-group"
         )
 }
@@ -168,7 +168,7 @@ fn says(property: &str, value: &str, traits: Traits) -> Says {
     if property.starts_with("offset") {
         return Says::Unsure;
     }
-    let lower = lower_invariant(value);
+    let lower = super::apply::lower_value(property, value);
     // (light-dark(), image-set(), currentcolor in a function, the system colours of a dark element.)
     let functions = value.contains('(');
     if functions && (has_substitution(value) || ["light-dark(", "image-set(", "currentcolor", "gradient("].iter().any(|f| lower.contains(f)))

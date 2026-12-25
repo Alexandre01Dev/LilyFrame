@@ -24,6 +24,7 @@ pub mod bytecode;
 pub mod clusters;
 mod cold;
 pub mod core;
+mod culled;
 pub mod desktop;
 pub mod decode;
 mod date_picker;
@@ -31,6 +32,7 @@ mod editing;
 mod dates;
 pub mod document;
 pub mod external;
+pub mod failed;
 pub mod draw;
 pub mod electron;
 pub mod ffi;
@@ -43,12 +45,16 @@ pub mod frames;
 pub mod inspect;
 #[cfg(feature = "inspector")]
 pub mod inspect_agent;
+mod goes;
 pub mod grants;
 pub mod held;
 #[cfg(test)]
 mod held_tests;
+#[cfg(test)]
+mod sticky_tests;
 pub mod images;
 pub mod inflate;
+mod in_view;
 mod input;
 pub mod json;
 pub mod jsbridge;
@@ -96,10 +102,11 @@ pub mod trace;
 pub mod truetype;
 pub mod video;
 pub mod view;
+mod web_name;
 
 /// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.
 pub use lilyframe_compiler::fallback as font_fallback;
-pub use lilyframe_compiler::html::top_of;
+pub use lilyframe_compiler::html::{TopEnd, top_of};
 pub use lilyframe_compiler::site::late_fonts;
 pub use lilyframe_compiler::prepared;
 /// A page's files whose names are gone, read as the others are.
@@ -301,6 +308,7 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
     }
     if let Some(dom) = &bundle.dom {
         view.origin = frames::origin_of(&dom.href);
+        view.within = frames::shown_at(&dom.href).into_iter().collect();
     }
     if let Some(y) = bundle.meta_f64("scroll").filter(|&y| y > 0.0) {
         view.set_scroll_y(y as f32);

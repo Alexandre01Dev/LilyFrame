@@ -16,6 +16,8 @@ export function open(options?: {
   /** Froglet's compiler, which builds the pages that changed; by default $LILYFRAME_FROG, then the PATH's. '': none, as in a
    *  program that is shipped. */
   frog?: string;
+  /** The folder of the program that shows pages of the web; by default `web`, beside the library. */
+  pageHost?: string;
 }): void;
 
 export interface ViewOptions {
@@ -65,10 +67,12 @@ export type PageEvent = PlainEvent | MessageEvent | ChangeEvent | CallEvent | Di
 
 export interface PlainEvent extends Rect {
   type: 'frame' | 'loaded' | 'load-failed' | 'title' | 'cursor' | 'navigate' | 'open' | 'clipboard' | 'caret' | 'console' | 'dead'
-    | 'return';
+    | 'return' | 'address';
+  /** address: where the page of the web in the picture is, to be shown to the user; '': a page of the program's own took its
+   *  place. */
   text: string;
   /** frame: 1 while the page moves on its own. loaded: 1 when it is there again, its files saved. caret: 1 while a field is typed
-   *  in. console: 0 log, 1 warning, 2 error. */
+   *  in. console: 0 log, 1 warning, 2 error. address: 1 when `go` can go back, plus 2 when it can go forward. */
   value: number;
 }
 
@@ -88,7 +92,7 @@ export interface ChangeEvent extends Rect {
   value: any;
 }
 
-/** The page called a function that no `define` gives. */
+/** The page called a function that no `define` and no `allow` gives: an error there. */
 export interface CallEvent extends Rect {
   type: 'call';
   text: string;
@@ -124,7 +128,16 @@ export class View implements Disposable {
   close(): void;
   [Symbol.dispose](): void;
 
-  /** The page is read at its next turn: a `loaded` or `load-failed` event, or `wait`, tells how it went. */
+  /** The address of the page of the web in the picture, as the events taken so far say it; '' for a page of the program's own.
+   *  Show it to the user: it is whose page they see, whatever the page says of itself. */
+  readonly address: string;
+  /** Whether `go` has a page to go back to, told with the address. */
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  /** For pages of the web; false: there is nowhere to go. Events tell how it went. */
+  go(where: 'back' | 'forward' | 'reload' | 'stop'): boolean;
+
+  /** The page is read at its next turn: a `loaded` or `load-failed` event, or `wait`, tells how it went, of the last one asked for. */
   loadFolder(folder: string, page?: string): void;
   loadFile(file: string): void;
   loadHtml(html: string): void;
@@ -144,7 +157,8 @@ export class View implements Disposable {
   /** The opacity of the last picture at a point, 0 to 255. */
   alphaAt(x: number, y: number): number;
 
-  /** The oldest event, taken; null when there is none. */
+  /** The oldest event, taken; null when there is none. What the program says next goes to the page whose `address` it was given
+   *  last: a program that polls does it at each turn, for where the user went waits for that, and all that is said there. */
   poll(): PageEvent | null;
   /** All the events there are, taken. */
   events(): Generator<PageEvent, void, void>;
@@ -172,7 +186,8 @@ export interface PageOptions extends ViewOptions {
   timeout?: number;
 }
 
-/** A file, or a folder; or files as texts by their names, the page first: `{ 'hud.fletx': '...', 'hud.moss': '...' }`. */
+/** A file, a folder, or an address of the web, 'https://example.com'; or files as texts by their names, the page first:
+ *  `{ 'hud.fletx': '...', 'hud.moss': '...' }`. */
 export type Source = string | URL | Record<string, string>;
 
 /** A page of the program's own, bound to it: a .fletx file with its .moss styles, or an .html one. */
@@ -196,14 +211,24 @@ export class Page extends View {
    *  wait for its answer at once: `extern "app" fun price(item: String): Int` is an error there. */
   define(name: string, run: ((...given: any[]) => unknown) | null): void;
 
+  /** Binds a site of the web: its pages have the `lilyframe` object of an own page for these functions, these values of `set`'s, and
+   *  messages, and for nothing else. The last call for an origin counts: 'https://docs.example.com', or 'https://*.example.com' for
+   *  every site under that one. Any script the site loads speaks for it: give it small functions, and check what they are given. */
+  allow(origin: string, functions?: Record<string, (...given: any[]) => unknown>, values?: string[]): void;
+  /** Takes back all that `allow` gave: once this returns, no function runs for the site and nothing it said comes. */
+  disallow(origin: string): void;
+  /** Runs a script in the page of the web there: its last value, awaited, as untrue as the site wants. It needs no `allow`. With an
+   *  origin, an error NOTHING when another page is there. */
+  run<T = any>(script: string, origin?: string): Promise<T>;
+
   /** Changes a MOSS token ('color.accent') or a CSS custom property ('--accent'); '' gives it back its own value. */
   setStyle(name: string, value: string): void;
   /** What a Froglet page shares, with its types: values, functions, styles. Null for another page. */
   describe(): any;
 
-  /** Called with each event of this type, from `update`, `wait`, `call`, `poll` and `events`. */
-  on<T extends PageEvent['type']>(type: T, listener: (event: Extract<PageEvent, { type: T }>) => void): this;
-  off<T extends PageEvent['type']>(type: T, listener: (event: Extract<PageEvent, { type: T }>) => void): this;
+  /** Called with each event of this type, from `update`, `wait`, `call`, `run`, `poll` and `events`. */
+  on<T extends PageEvent['type']>(type: T, listener: (event: PageEvent & { type: T }) => void): this;
+  off<T extends PageEvent['type']>(type: T, listener: (event: PageEvent & { type: T }) => void): this;
 }
 
 /** A Froglet script without a page (.flet): rules, tools, mods. What a Page has, but no picture. */

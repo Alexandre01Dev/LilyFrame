@@ -1,0 +1,25 @@
+test("Il attend à huit minutes") {
+    expect(page.locator("#time")).toHaveText("8:00");
+    expect(page.locator("#what")).toHaveText("Le four est chaud");
+}
+
+test("Lancer : la pâte et la sauce") {
+    page.getByRole("button", { name: "Lancer" }).click();
+    expect(page.locator("#what")).toHaveText("La pâte et la sauce");
+}
+
+test("À trois minutes, le fromage") {
+    page.getByRole("button", { name: "3:00" }).click();
+    expect(page.locator("#what")).toHaveText("Le fromage");
+}
+
+test("À une minute, le basilic") {
+    page.getByRole("button", { name: "1:00" }).click();
+    expect(page.locator("#what")).toHaveText("Le basilic");
+}
+
+test("À zéro, à table") {
+    page.getByRole("button", { name: "0:10" }).click();
+    page.waitForTimeout(11000);
+    expect(page.locator("#what")).toHaveText("À table !");
+}

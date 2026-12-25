@@ -1,0 +1,15 @@
+a_srcdocs_base: another site, other: SecurityError SecurityError | another site, a.png other/a.png: SecurityError SecurityError | another site, site: read read | another site, data: read read | another site, blob: read read
+a_srcdoc_without: no base, other: SecurityError SecurityError | no base, a.png ./a.png: read read | no base, site: read read | no base, data: read read | no base, blob: read read
+a_blank_pages_base: another site, other: SecurityError SecurityError | another site, a.png other/a.png: SecurityError SecurityError | another site, site: read read | another site, data: read read | another site, blob: read read
+the_pages_own_base: another site, other: SecurityError | another site, a.png other/a.png: SecurityError | another site, site: read | another site, data: read | another site, blob: read
+the_makers_base: srcdoc, other: SecurityError SecurityError | srcdoc, a.png other/a.png: SecurityError SecurityError | srcdoc, site: read read | srcdoc, data: read read | srcdoc, blob: read read | blank, other: SecurityError SecurityError | blank, a.png other/a.png: SecurityError SecurityError | blank, site: read read | blank, data: read read | blank, blob: read read
+a_srcdoc_in_a_srcdoc: within, other: SecurityError SecurityError | within, a.png other/a.png: SecurityError SecurityError | within, site: read read | within, data: read read | within, blob: read read
+a_base_that_goes: removed | SecurityError | SecurityError | put back | SecurityError
+a_script_in_it: other/ other/a.png SecurityError | from site
+its_blobs: srcdoc: blob:site/id site null | blank: blob:site/id site null
+its_channels: channel from site
+its_messages: to site from site | to any from site | done
+a_frames_document: srcdoc: ./framed/ ./framed/x | about:blank: page ./x | about:blank with one: ./blank/ ./blank/x | the page has one: srcdoc: ./framed/ ./framed/x | about:blank: ./blank/ ./blank/x | srcdoc without: page ./x | brought to the page: ./page/ ./page/x | about:blank: page ./x
+as_it_was_when_made: srcdoc: ./one/ ./one/x | blank: ./one/ ./one/x | the page: ./two/ ./two/x | srcdoc: ./one/ ./one/x | blank: ./one/ ./one/x | srcdoc: ./one/ ./one/x | blank: ./one/ ./one/x | ./one/a.png | made after: page ./x | made by it: ./one/ ./one/x | it has one: ./one/three/ ./one/three/x | made by it before: ./one/ ./one/x | and after: ./one/three/ ./one/three/x
+frames_cloned: srcdoc: ./page/ ./page/x | blank: ./page/ ./page/x | srcdoc cloned: about:srcdoc x | blank cloned: about:blank x | the page none: ./page/ ./page/x | its frame gone: ./page/ ./page/x
+documents_it_makes: srcdoc, createHTMLDocument: about:blank x | srcdoc, DOMParser: about:srcdoc x | srcdoc, new Document: about:blank - | blank, createHTMLDocument: about:blank x | blank, DOMParser: about:blank x | blank, new Document: about:blank -

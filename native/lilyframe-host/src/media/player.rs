@@ -9,7 +9,7 @@ use super::codecs::Segments;
 use super::file::{self, Bytes, Demux, Stop, Web};
 use super::{Codec, FOREVER, Movie, SECOND, Sample, Shape, Ticks, Track, seconds};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -249,6 +249,8 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 struct Shared {
     state: Mutex<State>,
     wake: Wake,
+    /// Its page let it go: nothing more is decoded for it.
+    gone: AtomicBool,
 }
 
 /// The picture to show now.
@@ -288,7 +290,9 @@ pub struct Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        // (Its thread ends by itself: a decoder's last pictures are not waited for here.)
+        // (Its thread ends by itself: a decoder's last pictures are not waited for here. The way to a time sought, thousands
+        // of pictures in a film with few that stand alone, is left there: it was gone through after the page had closed.)
+        self.shared.gone.store(true, Relaxed);
         let _ = self.send.send(Command::Quit);
     }
 }
@@ -332,7 +336,7 @@ impl Player {
             lost: 0,
             asked: Instant::now(),
         };
-        let shared = Arc::new(Shared { state: Mutex::new(state), wake });
+        let shared = Arc::new(Shared { state: Mutex::new(state), wake, gone: AtomicBool::new(false) });
         let sources = Arc::new(Mutex::new(Vec::new()));
         let (send, receive) = channel();
         let feed = match from {
@@ -1297,6 +1301,10 @@ impl Engine {
     fn fill_pictures(&mut self, now: Ticks) -> bool {
         let mut failed = 0;
         loop {
+            // (A new time sought waits, as in Chromium: else none would be shown while it is dragged along a film.)
+            if self.shared.gone.load(Relaxed) {
+                return true;
+            }
             let (kept, running, lost) = {
                 let s = self.state();
                 (s.frames.len() + s.flying, s.running, s.lost)

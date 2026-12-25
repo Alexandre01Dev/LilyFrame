@@ -421,6 +421,15 @@ impl View {
             self.cursor_point = None;
             return true;
         }
+        // (A press in a text control whose page's scripts have it: they placed its caret, `script_field` shows it. The
+        // view's own went where the scripts, which type, never heard of it: what was typed next went to the old place.)
+        if e.kind == PointerKind::Down && self.press_edits && self.field_node_of(over).is_some_and(|n| self.fields.contains_key(&n)) {
+            (self.press_edits, self.selecting) = (false, false);
+            self.selection.clear();
+            self.show_caret();
+            self.cursor = CursorShape::Keyword(CURSOR_TEXT);
+            return true;
+        }
         if self.field_pointer(host, &e, (e.x, e.y), over) {
             return true;
         }
@@ -685,7 +694,7 @@ impl View {
     fn over_text(&self, x: f32, y: f32) -> bool {
         let origin = (self.bounds.x, self.bounds.y);
         if self.selection.is_current(self.doc.paint_read(), origin) {
-            return self.selection.over(&self.page, x, y);
+            return self.selection.over(&self.page, (x, y), |leaf| self.across(leaf));
         }
         self.doc.paint.iter().any(|c| {
             if c.kind != crate::core::PAINT_TEXT {
@@ -693,7 +702,7 @@ impl View {
             }
             let leaf = self.doc.node_of(c.node).map(|n| self.page.stands_for(n).unwrap_or(n));
             let Some(leaf) = leaf.filter(|&n| self.page.nodes[n].selectable) else { return false };
-            let (left, top) = (origin.0 + c.rect.x, origin.1 + c.rect.y + self.shift(Some(leaf)));
+            let (left, top) = (origin.0 + c.rect.x - self.across(leaf), origin.1 + c.rect.y + self.shift(Some(leaf)));
             y >= top && y < top + c.rect.height && x >= left && x < left + c.rect.width
         })
     }
@@ -703,7 +712,7 @@ impl View {
         // Code says `text` over the whole surface of its editor, not only over the glyphs, and the host has no node
         // of its own for a box that paints nothing. Its answer wins whenever the page named a cursor (anything but
         // `auto` and `default`); the rest is worked out below, as before.
-        let (dx, dy) = ((p.0 - self.bounds.x) as f64, (p.1 - self.bounds.y + self.scroll_y()) as f64);
+        let (dx, dy) = ((p.0 - self.bounds.x + self.scroll_x()) as f64, (p.1 - self.bounds.y + self.scroll_y()) as f64);
         let from_core = self.doc.cursor_at(dx, dy).unwrap_or(0);
         static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *TRACE.get_or_init(|| std::env::var_os("FROG_TRACE_CURSOR").is_some()) {
@@ -1225,7 +1234,7 @@ impl View {
     fn position_for_point(&self, n: usize, p: (f32, f32)) -> Option<SelectionPoint> {
         let node = &self.page.nodes[n];
         if node.text.is_some() {
-            return in_lines(&self.page, &self.lines(n), p).or_else(|| self.place_after(n));
+            return self.in_lines(&self.lines(n), p).or_else(|| self.place_after(n));
         }
         if self.is_inline_level(n) && !self.is_atomic_inline(n) {
             return self.position_for_point(self.containing_block(n), p);
@@ -1249,7 +1258,7 @@ impl View {
             return self.place_after(block);
         }
         if children.len() == 1 && children[0].node.is_none() {
-            return in_lines(&self.page, &children[0].lines, p).or_else(|| self.place_after(block));
+            return self.in_lines(&children[0].lines, p).or_else(|| self.place_after(block));
         }
         let display = self.page.nodes[block].style.display();
         if matches!(
@@ -1276,9 +1285,14 @@ impl View {
         self.enter(children.last().unwrap(), p)
     }
 
+    /// `in_lines` at a point of the window: their lines are where they are without its sideways scroll.
+    fn in_lines(&self, lines: &[Line], (x, y): (f32, f32)) -> Option<SelectionPoint> {
+        in_lines(&self.page, lines, (x + self.across(lines.first()?.leaf), y))
+    }
+
     fn enter(&self, child: &Candidate, p: (f32, f32)) -> Option<SelectionPoint> {
         match child.node {
-            None => in_lines(&self.page, &child.lines, p),
+            None => self.in_lines(&child.lines, p),
             Some(n) => self.position_for_point(n, p),
         }
     }
@@ -1291,9 +1305,10 @@ impl View {
                 return;
             }
             let lines = std::mem::take(run);
-            let left = lines.iter().map(Line::left).fold(f32::MAX, f32::min);
+            let across = self.across(lines[0].leaf);
+            let left = lines.iter().map(Line::left).fold(f32::MAX, f32::min) - across;
             let top = lines.iter().map(|l| l.top).fold(f32::MAX, f32::min);
-            let right = lines.iter().map(|l| l.end).fold(f32::MIN, f32::max);
+            let right = lines.iter().map(|l| l.end).fold(f32::MIN, f32::max) - across;
             let bottom = lines.iter().map(|l| l.bottom).fold(f32::MIN, f32::max);
             out.push(Candidate { node: None, lines, left, top, right, bottom });
         };
@@ -1321,7 +1336,7 @@ impl View {
             }
             end_run(&mut run, &mut out);
             let b = self.doc.box_of(child).unwrap();
-            let left = self.bounds.x + b.x as f32;
+            let left = self.bounds.x + b.x as f32 - self.across(child);
             let top = self.bounds.y + b.y as f32 + self.shift(Some(child));
             out.push(Candidate {
                 node: Some(child),
@@ -1486,12 +1501,25 @@ impl View {
 
     fn field_index_at(&self, n: usize, point: (f32, f32)) -> usize {
         let Some(field) = self.fields.get(&n) else { return 0 };
-        let Some(leaf) = field.spec.leaf.filter(|_| !field.shows_placeholder()) else { return 0 };
-        let lines = self.selection.lines_of(leaf);
-        if lines.is_empty() {
+        let Some(leaf) = field.spec.leaf else { return 0 };
+        self.field_index_in(n, point, &self.selection.lines_of(leaf))
+    }
+
+    /// The character of a field's text nearest a point of the window, `lines` its text's.
+    pub(crate) fn field_index_in(&self, n: usize, point: (f32, f32), lines: &[&Line]) -> usize {
+        if lines.is_empty() || self.fields.get(&n).is_none_or(|f| f.shows_placeholder()) {
             return 0;
         }
         let y = point.1 + self.field_scroll_y.get(&n).copied().unwrap_or(0.0);
+        // (macOS: above a text is its start and below it its end, in a field of one line too.)
+        if cfg!(target_os = "macos") {
+            if lines.iter().all(|l| y < l.top) {
+                return lines.iter().map(|l| l.start).min().unwrap_or(0);
+            }
+            if lines.iter().all(|l| y >= l.bottom) {
+                return lines.iter().map(|l| l.start + l.characters.len()).max().unwrap_or(0);
+            }
+        }
         let line = lines
             .iter()
             .min_by(|a, b| {
@@ -1507,7 +1535,9 @@ impl View {
                 d(a).total_cmp(&d(b))
             })
             .unwrap();
-        line.start + TextSelection::index_at(line, point.0 + self.field_scroll.get(&n).copied().unwrap_or(0.0))
+        let at = TextSelection::index_at(line, point.0 + self.across(n) + self.field_scroll.get(&n).copied().unwrap_or(0.0));
+        // (Past the end of a line is before the break that ends it.)
+        line.start + at.min(line.characters.len() - usize::from(line.characters.last() == Some(&'\n')))
     }
 
     fn field_pointer(&mut self, _host: &mut dyn Host, e: &Pointer, point: (f32, f32), over: Option<usize>) -> bool {
@@ -1565,6 +1595,8 @@ impl View {
         if std::mem::take(&mut self.swallow_text) {
             return;
         }
+        // (A script may have moved the focus since the key: at the character's keypress.)
+        self.sync_typing();
         if self.editing.is_none() {
             self.sync_date_focus(false);
             if let Some(c) = char::from_u32(codepoint) {
@@ -1579,6 +1611,19 @@ impl View {
         {
             self.field_edited(n);
         }
+    }
+
+    /// The field typed in made the one that has the focus. (On a page compiled again and not laid out yet, the one that
+    /// will: `refocus`, which `adopt` found among the new nodes.)
+    fn sync_typing(&mut self) {
+        if let Some((n, _)) = self.refocus {
+            if self.editing.is_some() && self.editing != self.field_node_of(Some(n)) {
+                self.editing = None;
+            }
+            return;
+        }
+        self.sync_field_focus();
+        self.sync_date_focus(false);
     }
 
     /// A key, as GLFW reports it (key code, action, modifiers).
@@ -1615,8 +1660,7 @@ impl View {
         if self.date_picker_key(key, mods) || edits && !matches!(key, PAGE_UP | PAGE_DOWN) {
             return;
         }
-        self.sync_field_focus();
-        self.sync_date_focus(false);
+        self.sync_typing();
         if self.editing.is_some() && self.field_key(host, key, action, mods) {
             return;
         }
@@ -1637,9 +1681,10 @@ impl View {
         let shift = mods & MOD_SHIFT != 0;
         let command = mods & (MOD_CONTROL | MOD_SUPER) != 0;
         match key {
-            TAB => {
+            // (With Control, Option or Command, a shortcut that moves nothing, as in the page's own handling of it.)
+            TAB if mods & (MOD_CONTROL | MOD_ALT | MOD_SUPER) == 0 => {
                 self.keys_scroll_from = None;
-                self.doc.move_focus(shift);
+                self.tab_step(shift);
                 self.sync_date_focus(shift);
             }
             ENTER | KP_ENTER | SPACE if action == PRESS => {
@@ -1695,10 +1740,12 @@ impl View {
         }
         if (key == UP || key == DOWN) && self.fields.get(&n).is_some_and(|f| f.multiline()) {
             self.move_line(n, if key == UP { -1 } else { 1 }, shift);
+            self.seen = Some(crate::in_view::Seen::Moved);
             self.show_caret();
             return true;
         }
         let Some(f) = self.fields.get_mut(&n) else { return false };
+        let was = f.caret;
         match key {
             LEFT | RIGHT => {
                 let d = if key == LEFT { -1 } else { 1 };
@@ -1756,6 +1803,8 @@ impl View {
         }
         if self.fields.get(&n).is_some_and(|f| f.changed) {
             self.field_edited(n);
+        } else if self.fields.get(&n).is_some_and(|f| f.caret != was) {
+            self.seen = Some(crate::in_view::Seen::Moved);
         }
         self.show_caret();
         true

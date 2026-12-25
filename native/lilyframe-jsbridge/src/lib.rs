@@ -3,6 +3,17 @@
 //! the `lfjs_` names and installs the DOM, so any host (FrogEngine's C# host, FrogLight without .NET, a C program) loads
 //! one library. See `include/lilyframe_jsbridge.h` for the protocol.
 
+// As std's, but a line to a stream nobody reads any more is dropped: std's stop the program there, and the browser that
+// started this one may have ended (its pipe is then closed).
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        let line = ::std::format!($($arg)*) + "\n";
+        let _ = ::std::io::Write::write_all(&mut ::std::io::stderr(), line.as_bytes());
+    }};
+}
+
 pub mod caps;
 pub mod code_cache;
 pub mod private_dir;
@@ -14,6 +25,7 @@ pub mod canvas2d;
 /// What the V8 bridge checks and changes in a WebAssembly module before compiling it (its size, its memories' maximum).
 pub mod wasm;
 mod json;
+mod panics;
 pub mod latin1;
 /// The memory a page's world and its workers share, and a site's grant of more (`capability scripts memory=…`).
 pub mod memory;
@@ -52,12 +64,29 @@ pub const LFJS_DOM: u32 = 1;
 /// The emulated DOM, run first in a world created with `LFJS_DOM`: its JavaScript surface (src/dom/js, one scope) over
 /// the native DOM (src/dom, reached through `__dom`). QuickJS's has the Intl of 015-intl.js (QuickJS has none; V8 has
 /// ICU's).
+///
+/// (Before its end, in the build of this crate's own tests alone: src/tests/hooks.js.)
+#[cfg(test)]
+macro_rules! test_hooks {
+    () => {
+        include_str!("tests/hooks.js")
+    };
+}
+#[cfg(not(test))]
+macro_rules! test_hooks {
+    () => {
+        ""
+    };
+}
 macro_rules! dom_source {
     ($($intl:tt)*) => {
         concat!(
             include_str!("dom/js/01-core.js"),
             $($intl)*
             include_str!("dom/js/02-element.js"),
+            "const OLD_NAMES = `",
+            include_str!("../../lilyframe-compiler/src/old_names.txt"),
+            "`;\n",
             include_str!("dom/js/03-html.js"),
             include_str!("dom/js/04-document.js"),
             include_str!("dom/js/05-events.js"),
@@ -75,6 +104,7 @@ macro_rules! dom_source {
             include_str!("dom/js/086-frames.js"),
             include_str!("dom/js/0861-geometry.js"),
             include_str!("dom/js/0862-svg-geometry.js"),
+            include_str!("dom/js/0863-goes.js"),
             include_str!("dom/js/0864-canvas.js"),
             include_str!("dom/js/0865-workers.js"),
             include_str!("dom/js/0866-indexeddb.js"),
@@ -91,6 +121,7 @@ macro_rules! dom_source {
             include_str!("dom/js/0899-fonts.js"),
             include_str!("dom/js/0899-formatting.js"),
             include_str!("dom/js/09-host.js"),
+            test_hooks!(),
             include_str!("dom/js/99-end.js"),
             "\0"
         )
@@ -301,19 +332,21 @@ pub unsafe extern "C" fn lfjs_trim_step(js: *mut Lfjs, milliseconds: u32) -> c_i
     0
 }
 
-/// Asks for a collection of the world's heap that does not stop its page (a page always moving, which `lfjs_trim` waits
-/// for in vain): done in the next calls, under V8; nothing under the other engines, whose collections stop it.
+/// Asks for a collection of the world's heap in small steps, for a page always moving (which `lfjs_trim` waits for in
+/// vain), when the world let go of enough since the last one: 1 when one is under way, this one or another, for
+/// `lfjs_trim_step` to see through, 0 when it is not worth it, -1 under the other engines than V8, whose collections stop
+/// the page.
 ///
 /// # Safety
 /// `js` is a live world (or null), called on its owning thread outside a nested host callback.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfjs_collect_soon(js: *mut Lfjs) {
+pub unsafe extern "C" fn lfjs_collect_soon(js: *mut Lfjs) -> c_int {
     #[cfg(feature = "v8")]
     if !js.is_null() {
-        unsafe { v8world::lilyjs_collect_soon(js) };
+        return c_int::from(unsafe { v8world::lilyjs_collect_soon(js) });
     }
-    #[cfg(not(feature = "v8"))]
     let _ = js;
+    if cfg!(feature = "v8") { 0 } else { -1 }
 }
 
 /// Gives the bridge the host's rule for what a page's scripts may leave on the disk (code_cache.rs): `kept` is asked with
@@ -635,6 +668,13 @@ fn pump_options() -> Option<&'static std::ffi::CStr> {
 /// `js` comes from `lfjs_new` and is not used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
+    // (A panic would cross the C interface, and end the program with the world.)
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { free_world(js) }));
+}
+
+/// # Safety
+/// As [`lfjs_free`].
+unsafe fn free_world(js: *mut Lfjs) {
     // What the bridge keeps for the world is keyed by its id, never reused, and let go before the engine's world: a
     // world made on another thread meanwhile may get this address, never this one's grants, keys or jobs (the
     // integration's F3-e). The World itself goes last: the engine's host calls, while its world goes, still reach it.

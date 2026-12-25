@@ -459,8 +459,9 @@ test("a page from the web is kept where the spool mirrors its address, at the ad
   assert.deepEqual(out.loaded, { url: '/app/home', status: 200, text: '<p>home</p>', inMirror: true, base: true, port: true });
   assert.deepEqual(out.missing, [404, '<h1>not here</h1>'], "a server's error page is the page, as Chromium shows it");
   assert.deepEqual(out.redirects, ['hop /app/home']);
-  // (The page's script sets a cookie, may not replace an HttpOnly one, and reads its own origin's only.)
-  assert.deepEqual(out.answers, ['1', '1', 'seen=1; fromPage=3', '1']);
+  // (The page's script sets a cookie, may not replace an HttpOnly one, and reads its own origin's only.
+  // Where the app prevents it from going, it is told that it stays.)
+  assert.deepEqual(out.answers, ['1', '1', 'seen=1; fromPage=3', 'stays']);
   assert.deepEqual(out.prevented, ['/app/other'], "will-navigate is told the address, read against the page's");
 });
 

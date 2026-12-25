@@ -139,6 +139,21 @@ pub trait ContentMeasurer {
         None
     }
 
+    /// The tab stops of the lines a block container lays out; `None` without a font of its own.
+    fn stops(&self, _node: NodeId) -> Option<crate::text::Stops> {
+        None
+    }
+
+    /// `strut`, its text `fit` times as large (`text-fit`).
+    fn fitted_strut(&self, _node: NodeId, _fit: f64) -> Option<Strut> {
+        None
+    }
+
+    /// Whether a box's own style keeps its lines whole (`inline::Source::unwrapped`).
+    fn unwrapped(&self, _node: NodeId) -> bool {
+        false
+    }
+
     /// How wide the ellipsis of a block container's last clamped line is, in its own font.
     fn ellipsis(&self, _node: NodeId) -> f64 {
         0.0
@@ -186,6 +201,8 @@ pub struct Strut {
     pub bidi: crate::text::UnicodeBidi,
     /// Its lines take nothing of it where they hold none of its text (`TextStyle::hollow`).
     pub hollow: bool,
+    /// `text-fit`: how its lines are scaled.
+    pub fit: crate::text::TextFit,
     /// `text-orientation: sideways`: a vertical container's baseline is the alphabetic one, not the central one.
     pub sideways: bool,
 }
@@ -271,8 +288,7 @@ impl FlexTree {
         Ok(())
     }
 
-    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints an outline or a transformation other
-    /// than a translation).
+    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it is drawn once, on a plane seen in depth).
     pub fn set_unbreakable(&mut self, node: NodeId) -> Result<(), FlexError> {
         let node = self
             .nodes

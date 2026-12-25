@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Your JavaScript, as it is</title>
+<link rel="stylesheet" href="../../../commun.css"><link rel="stylesheet" href="../../../home/code.css"><link rel="stylesheet" href="script.css">
+<style>:root{--marge:max(clamp(18px,4vw,60px),calc(50% - 780px))}body{background:#07161B;color:#EFF7F2;font:400 18px/1.5 Fira,sans-serif}</style>
+<section></section>
+<script type="module">
+import { script } from './script.js'
+const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'
+document.documentElement.lang = lang
+window.piece = script(document.querySelector('section'), { lang })
+</script>

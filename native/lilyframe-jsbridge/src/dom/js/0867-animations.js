@@ -371,6 +371,7 @@
     if (p.startsWith('-') || p.startsWith('animation') || p.startsWith('transition') || NOT_ANIMATABLE.has(p)) continue;
     KEYFRAME_PROPERTIES.set(p === 'float' ? 'cssFloat' : p === 'offset' ? 'cssOffset' : camel(p), p);
   }
+  for (const [old, { name }] of RENAMED) if (!old.startsWith('-')) KEYFRAME_PROPERTIES.set(camel(old), name); // (`gridGap`)
   const propertyIdl = (css) => (css.startsWith('--') ? css : css === 'float' ? 'cssFloat' : css === 'offset' ? 'cssOffset' : camel(css));
   const isIterable = (v) => isObject(v) && v[Symbol.iterator] !== undefined && v[Symbol.iterator] !== null;
   function iterateWith(object, method, fn) {
@@ -1074,7 +1075,7 @@
 
   // ---- CSS animations and transitions as scripts see them (CSS Animations 2's CSSAnimation, CSS Transitions 2's
   // CSSTransition, Blink's css_animation.cc and css_transition.cc): the host runs them (lilyframe-host's motion.rs) and
-  // lists them (`anim.list`), each with its uid (`a…`, `t…`), its owning element, its animation's name or its property,
+  // lists them (`anim.list`), each with its uid (`a…`, `t…`), its owning element (and its pseudo-element), its animation's name or its property,
   // its place in animation-name or its transition's generation, its timing and its time. Each is an Animation whose
   // time is the host's until a script plays, pauses, seeks, reverses or finishes it, or changes its rate: from then on
   // its time is this file's, sent as `state` records (`flushAnimationRecords`); cancelled, a `cancel` record. Its
@@ -1126,6 +1127,7 @@
     c.owner = owner;
     const e = effects.get(s.effect);
     e.target = owner;
+    e.pseudo = l.p ? hostText(l.p) : null;
     const t = l.t || {};
     Object.assign(e.timing, { duration: +t.d || 0, delay: +t.de || 0, iterations: t.n === null ? Infinity : +t.n, direction: DIRECTIONS.includes(t.di) ? t.di : 'normal',
       fill: FILLS.includes(t.fi) ? t.fi : 'none' });
@@ -1162,12 +1164,15 @@
     else cssGone(s);
   }
   // Composite order (Blink's Animation::HasLowerCompositeOrdering): transitions, then animations; by their owning
-  // element's tree order; an animation by its place in animation-name, a transition by its generation, then its
+  // element's tree order, then its own before its pseudo-elements'; an animation by its place in animation-name, a transition by its generation, then its
   // property's name in code point order.
+  const PSEUDO_ORDER = [null, '::marker', '::before', '::after', '::backdrop'];
   function compareCss(x, y) {
     const a = x.css, b = y.css;
     if (a.kind !== b.kind) return a.kind === 't' ? -1 : 1;
     if (a.owner !== b.owner) return N.compare(a.owner, b.owner) & 4 ? -1 : 1;
+    const [p, q] = [x, y].map((s) => PSEUDO_ORDER.indexOf(effects.get(s.effect).pseudo));
+    if (p !== q) return p - q;
     if (a.kind === 'a') return a.index - b.index;
     if (a.generation !== b.generation) return a.generation - b.generation;
     return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
@@ -1188,7 +1193,7 @@
       seen.add(l.u);
       const s = cssWrapper(l, owner);
       if (s.css.cancelled || !relevant(s)) continue;
-      if (scope ? N.root(owner) === root : subtree ? N.contains(root, owner) : owner === root) out.push(s);
+      if (scope ? N.root(owner) === root : subtree ? N.contains(root, owner) : owner === root && !l.p) out.push(s);
     }
     for (const [uid, a] of [...cssWrappers]) if (!seen.has(uid)) cssGone(anims.get(a));
     out.sort(compareCss);

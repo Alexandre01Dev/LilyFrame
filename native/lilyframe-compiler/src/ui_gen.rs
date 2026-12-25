@@ -336,6 +336,13 @@ impl UiTextFlags {
     pub const UnicodeBidiPlaintextAligned: Self = Self(6 << 4);
     /// Additive in document ABI 52: a box that gives its lines nothing of its own font where they hold none of its text.
     pub const Hollow: Self = Self(1 << 8);
+    /// Additive in document ABI 52: CSS `text-fit`, and which of a text's spacings follow the size of its font.
+    pub const FitGrow: Self = Self(1 << 9);
+    pub const FitShrink: Self = Self(2 << 9);
+    pub const FitPerLine: Self = Self(1 << 11);
+    pub const FitPerLineAll: Self = Self(2 << 11);
+    pub const LetterPercent: Self = Self(1 << 13);
+    pub const WordPercent: Self = Self(1 << 14);
     pub const CombineUpright: Self = Self(1 << 18);
     pub const WrapBalance: Self = Self(1 << 19);
     pub const WrapPretty: Self = Self(2 << 19);

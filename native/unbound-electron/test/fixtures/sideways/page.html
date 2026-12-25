@@ -1,0 +1,32 @@
+<!doctype html>
+<title>sideways</title>
+<style>
+  body { margin: 0; width: 3000px; height: 3000px; font: 10px/20px monospace }
+  body > * { position: absolute; left: 1010px; width: 200px; height: 20px; box-sizing: border-box; margin: 0; padding: 0; border: 0; outline: 0; font: inherit; white-space: pre; resize: none }
+  body > .stays { position: fixed }
+  iframe { height: 60px }
+</style>
+<input id="field" value="abcdefghijklmnopqrst" style="top: 510px">
+<textarea id="area" style="top: 540px; height: 60px">first line
+second line</textarea>
+<div id="host" contenteditable style="top: 610px">abcdefghijklmnopqrst</div>
+<p id="words" style="top: 640px">one two three four</p>
+<div id="box" style="top: 670px; width: 100px; height: 30px; overflow: auto; scrollbar-width: none"><p id="inside" style="margin: 0; width: 400px">five six seven eight nine ten eleven</p></div>
+<div id="turned" style="top: 710px; transform: translateX(40px)">moved text here</div>
+<input id="range" type="range" min="0" max="100" value="0" style="top: 740px">
+<input id="stays" class="stays" value="abcdefghijklmnopqrst" style="left: 250px; top: 10px">
+<p id="stays2" class="stays" style="left: 250px; top: 40px">alpha beta gamma</p>
+<iframe id="frame" style="top: 770px" srcdoc="<!doctype html><style>body { margin: 0; font: 10px/20px monospace } input, p { display: block; position: absolute; left: 10px; margin: 0; padding: 0; border: 0; outline: 0; font: inherit; width: 150px; height: 20px }</style><input id=inner value=abcdefghijklmnopqrst style='top: 0'><p id=text style='top: 30px'>uno dos tres</p><script>addEventListener('mousedown', (e) => parent.postMessage('press ' + [e.clientX, e.clientY, e.target.id].join(), '*')); addEventListener('mouseup', () => setTimeout(() => parent.postMessage('then ' + [inner.selectionStart, inner.selectionEnd, getSelection()].join(), '*'), 30));</script>"></iframe>
+<script>
+  const heard = [];
+  for (const type of ['mousedown', 'message']) addEventListener(type, (e) => heard.push(type === 'message' ? e.data : `${[e.clientX, e.clientY, e.pageX, e.pageY, e.offsetX, e.offsetY].join()} ${e.target.id}`));
+  // What the last press did: the events, the fields' selections, the page's.
+  const state = (id) => {
+    const s = getSelection(), field = globalThis[id];
+    const own = field && 'selectionStart' in field && field.type !== 'range' ? `${field.selectionStart},${field.selectionEnd}` : field && field.type === 'range' ? field.value : `${s.anchorOffset},${s.focusOffset} ${s}`;
+    return `${heard.splice(0).join(' | ')} -> ${own}`;
+  };
+  const near = new Map();
+  const watch = new IntersectionObserver((all) => { for (const e of all) near.set(e.target.id, [e.isIntersecting, e.boundingClientRect.x, e.intersectionRect.width].join()); });
+  for (const e of [field, range, box]) watch.observe(e);
+</script>

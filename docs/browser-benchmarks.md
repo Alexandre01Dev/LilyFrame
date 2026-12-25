@@ -138,6 +138,68 @@ V8's own memory on a YouTube film's page after three scrolls of the wheel, two r
 The page's own objects are what fills the heap, in both: nothing was left to win in V8's settings. Quote: **no** (two
 runs).
 
+When macOS says it is short of memory (the first level, "warn"; forced here, twice, a tenth of a second apart), a page
+on screen used to give its scripts' garbage back at once, all in one stop. It now does so in small steps, and the
+graphics stores give back the pictures that are not on screen. 2026-12-23, four rounds in turn in one build, median
+[range]; the page's process, dirty + swapped by `vmmap -summary`, before the warning and 5 seconds after, MB; the
+longest time its scripts were stopped, ms:
+
+| Page | | Before | After | Longest stop |
+|---|---|---|---|---|
+| An animation by script (local) | as before | 240 [231 to 245] | 158 [156 to 167] | 113 [94 to 133] |
+| | in steps | 230 [230 to 232] | 157 [156 to 171] | **2.2** [2.0 to 2.2] |
+| A YouTube film's page (online) | as before | 595 [511 to 661] | 510 [478 to 577] | 274 [248 to 321] |
+| | in steps | 584 [569 to 594] | 496 [476 to 526] | **25** [14 to 37] |
+| | in steps, pictures too | 644 [489 to 678] | 548 [469 to 550] | **20** [15 to 25] |
+| 130 pictures, scrolled down (local) | in steps | 233 [229 to 235] | 210 [202 to 217] | 0 |
+| | in steps, pictures too | 234 [230 to 240] | **153** [140 to 160] | 1.1 [1.0 to 3.0] |
+
+The same memory comes back, without the stop. Scrolled back up at once, the page of pictures decodes two of them again,
+6 to 14 ms each away from the page. On YouTube the pictures' part is within the spread: nothing is claimed for it there.
+
+A page that always moves is asked for its garbage without any warning, every 45 seconds at most, and now only when there
+is enough. No difference was seen: under an animation by CSS, with 194 MB of its scripts' objects held, the longest stop
+after the first ten seconds was 2.6, 2.6 and 3.3 ms when asked every time, 9.2, 2.5 and 3.3 ms with the rule.
+Quote: **with its date**.
+
+**A window nobody ever saw** (2026-12-24). A page's process sometimes kept 47 MB more at rest: 2 runs of 18, then 5 of
+5 of shorter ones, 45.4 to 47.5 MB at rest before and 88.5 to 93.6 after (a page of ours that makes and drops nodes in
+blocks; the build of `kit-b30`; dirty + swapped by `vmmap -summary`). It was no leak. The window had been opened out of
+sight and was never seen, so its page was never told to rest; thirty seconds after its start macOS's App Nap put the
+window's process aside, and with a load of 110 to 146 on eight cores it had no processor time at all: three of the
+page's four surfaces, 15.2 MB each, were on their way to it and none came back. App Nap's own log agrees with every run
+from 02:18 to 03:00: the windows it took and did not let go are those of the runs that jumped. Such a window now counts
+as covered after 20 seconds.
+
+The same page before and after that change, ten pairs in turn (`FROGLIGHT_OCCLUDED=0` in the same build for "before"; six
+blocks of 700 nodes, five seconds of rest after each; the page's process, dirty + swapped; `kit-opt-y`, with bench switches
+in the kit). App Nap put the window aside once in each of the twenty runs. The load was high, 26 to 137 on eight cores: it
+is what made the jump, and no time is quoted.
+
+| | Runs that jumped | The page at its most | The page at the end |
+|---|---|---|---|
+| before | 7 of 10 | **86.8 to 95.3 MB** (43.5 to 61.7 in the three others) | 42.7, 47.5 and 61.7 MB in those three |
+| after | **0 of 10** | 41.4 to 47.6 MB | **25.0 to 29.8 MB** |
+
+(A run that jumps stops there: it has no end to compare.) A comparison with a build of before has to set `FROGLIGHT_OCCLUDED=0`.
+
+A covered window keeps the last picture of its page, for the moment it is seen again: without it there was the page's
+colour alone until the next frame, 2 to 45 ms on a page of one line and 15 to 140 ms on Wikipedia's "Web browser" (ten
+returns each, through another tab, load 15 to 21). That picture is lent to the system meanwhile. One surface of 2560 x
+1552 held by a second process, its maker having let go of it, `footprint` of the two processes, one run:
+
+| | The page | The window |
+|---|---|---|
+| Before the surface | 12 | 12 |
+| Kept | 29 | 14 |
+| Kept, lent (`IOSurfaceSetPurgeable`, volatile) | 14 | 14 |
+| Taken back | 29, the picture whole | 14 |
+
+What is not checked: the session was locked while this was made, so a real window covered, then seen again, was only
+checked by the tests of its parts. A comparison with a build of before 2026-12-24 whose window opens out of sight needs
+`FROGLIGHT_OCCLUDED=0`: from 20 seconds on, the newer one rests as a covered window does. Quote: **no** (one machine,
+under load).
+
 Against other browsers, on the same machine but on other days and with other builds of ours, before the table of
 2026-12-23 above, which replaces it:
 
@@ -262,6 +324,24 @@ What was changed since, each measured alone before and after:
 
 "Before" in the first row is the whole page's first frame in the same three runs. Quote: **no** for the second row (one
 run before).
+
+A page is drawn before its scripts start, also when its window says how it shows it only while the first frame is being
+laid out (2026-12-24). That frame was laid out for nobody and not drawn, and the page's scripts started at the next turn, before
+anything was: 0.4 s on GitHub. It is a race between two programs, so it is counted, not timed. Of the 96 visits of a round of
+eight sites (two builds, load 6 to 20), 12 lost it: the second visit of Hacker News 6 times out of 6, of GitHub 2 out of 6; of 135
+visits with the machine under load (86 to 130), none did. In a window of ours whose word is held back until the page has begun
+(`native/unbound-electron/test/first-frame.test.cjs`), 0 frames were drawn before the scripts in 8 runs out of 8 (`d291107e`,
+`6908e4bb`, `12689016`), and 1 in 3 out of 3 with the change. Quote: **no**, what it gains on a real visit was not timed.
+
+When the first frame is laid out and the window has still said nothing, a page to be seen in it waits for that before its scripts
+start, 100 ms at most, and no longer than until it says anything, that nobody sees the page too. A page in the background or in no
+window does not wait. With the word given only once the frame was laid out (the same test's page, changed by hand), nothing was on
+screen before the scripts in 3 runs out of 3 without the wait, and the page was in 3 out of 3 with it, 11 to 30 ms after the frame
+was laid out (machine under load). The price: a window that says nothing holds a page's scripts back 100 ms, once. Quote: **no**.
+
+Open: in one visit of GitHub of those 96 (`6908e4bb`, its third round) the window's word came more than 230 ms after the page was
+known, where it takes 20 to 45 ms. What held it is not known, the visit was not traced. Past 100 ms the wait above does not help:
+that page's first picture still comes after its scripts.
 
 A page is shown before its iframes' documents have come. Until `dc8d76f0` its first frame waited for each of them, one
 after the other: an advertisement's slow server held the whole page. From the page opened to its first picture, median of
@@ -442,6 +522,30 @@ same pages opened without their style sheets, as the table of saved pages above.
 on the pages as they are, at their top and 2,400 px lower: the same but for the page's scroll bar, which is fading when
 the picture is taken and differs as much between two runs of one build (99.8 % of the pixels at least).
 
+## From one lot to the next: 55eb1441 and ab7d54bc
+
+Between the two are about three hundred commits, most of them for the layout's fidelity: the question was what they cost.
+Saved pages without the network, both builds in turn, two rounds, 2026-12-23, 17:58. Before, then after:
+
+| Page | Opened, ms | Laid out, ms | Opened, M instructions | Laid out, M instructions |
+|---|---|---|---|---|
+| Wikipedia, Frog, first visit | 253.4, 229.4 | 137.7, 131.9 | 2,024, 2,016 | 1,730, 1,732 |
+| the same, second visit | 160.2, 165.2 | 97.5, 97.0 | 1,508, 1,519 | 1,153, 1,161 |
+| react.dev, first | 68.0, 60.1 | 25.4, 24.5 | 449, 452 | 402, 383 |
+| the same, second | 37.9, 39.7 | 21.1, 20.9 | 1,187, 1,157 | 785, 711 |
+| github.com/facebook/react, first | 88.7, 80.9 | 32.1, 29.8 | 2,809, 2,850 | 951, 762 |
+| the same, second | 77.9, 75.8 | 24.8, 23.1 | 1,129, **1,302** | 310, 268 |
+| news.ycombinator.com, first | 12.6, 11.9 | 14.2, 13.7 | 91, 90 | 196, 196 |
+| www.apple.com, first | 56.3, 54.5 | 13.2, 12.8 | 575, 580 | |
+| developer.mozilla.org, first | 43.5, 33.7 | 28.8, 28.1 | 296, 290 | 332, 328 |
+| youtube.com, home, first | 73.3, 75.3 | | | |
+| Wikipedia, France, first | 565.3, 506.1 | 295.9, 297.9 | 4,366, 4,404 | |
+| www.lemonde.fr, first | 128.0, 107.3 | | | |
+
+Laying out costs no more than before, and a fifth less on GitHub. GitHub's second visit takes 15 % more instructions to
+open: not explained. Quote: **no**. Two rounds, on a machine in use (load average 124 at times): the instructions can be
+compared, the times cannot.
+
 ## Laying out text
 
 **A slowdown caught before it was pushed.** The layout batch that brought the WPT to 91.9 % (`2c40a130`) made laying out
@@ -496,6 +600,185 @@ Opening a page took about 1 % more instructions with the first of the three, and
 The core alone (`cargo test --release --lib perf_tests -- --ignored`, one core, no window), 1,000 blocks of prose with
 links: first layout 49.3 to 23.2 ms, a whole relayout 44.8 to 19.5 ms, 97.0 to 47.2 G instructions. Plain text: 69.0 to
 44.7 ms, 0.86 to 1.00 ms, 12.9 to 10.7 G.
+
+### A long page of which one thing changes (2026-12-24)
+
+What a layout computes is kept for the next ones, and what a change replaces stayed in the same lists until one of them
+held three times the first layout's. Then everything was dropped, and the next layout went through the whole page again:
+every fifth or sixth change, on a page where one block alone had moved. Now what nothing can use any more is taken out of the
+lists between two layouts, and the rest moved down.
+
+The layout alone, without a browser (release build of `lilyframe-ui`, one process per run, one run, instructions read by
+`proc_pid_rusage`). Before is `e8d84f80`, after is `d1e9a22d` with the change: other changes came between the two. One
+thing is given another width at each turn. No time is quoted; the machine was busy (load above 30).
+
+| | One turn, median | The worst turn | All the turns | Boxes computed in a turn | The lists at most |
+|---|---|---|---|---|---|
+| 40,000 blocks of a text, 30 turns, before | 132 M | 1,181 M | 10,234 M | 5 to 80,003 | 40.0 MB |
+| after | 131 M | **224 M** | **4,668 M** | **5** | 40.0 MB |
+| A table of 1,500 rows, 60 turns, before | 36 M | 495 M | 6,730 M | 1,505 to 10,503 | 9.0 MB |
+| after | 36 M | **53 M** | **2,341 M** | **1,505** | 9.0 MB |
+| A table of 6,000 rows, 60 turns, before | 145 M | 1,978 M | 27,000 M | 6,005 to 42,003 | 36.1 MB |
+| after | 145 M | 2,060 M, once | **11,288 M** | 6,005, 42,003 once | 36.1 MB |
+
+The large table still had one whole layout of the sixty: it was made by pieces, a thousand rows at a time, and had grown
+threefold since the last one. (No longer: the next section.) What a turn costs at its median did not move: it still goes
+through every row and every block, changed or not.
+
+A first try compacted later, when the lists together held their old ceiling: as fast, but 54.9 MB instead of 36.1 on the large
+table and 45.0 instead of 40.0 on the blocks. It was not kept. Quote: **with its method**, as a measure of the layout, not of a page
+in the browser.
+
+### A page that grows (2026-12-24)
+
+What a page's layouts may keep was set by the first of them, so a page made by pieces was laid out whole again each time it
+had grown threefold: at 100 comments, the 20 that came next cost the layout of the 100 too. Now a page that has more boxes than
+it began with may keep more, for each of them as much as one of the first held, three times, and never more than 512 bytes and 8
+entries, three times: few boxes that hold much make no room for many. Boxes taken out make none.
+
+The same method as above, before being `04cdaecd` and after the same with the change. The comments are made boxes (18 of them
+to a comment), 20 added at a time.
+
+| | | Before | After |
+|---|---|---|---|
+| 20 more comments, 100 there | instructions | 150.5 M | **34.7 M** |
+| | boxes computed | 1,803 | **363** |
+| 20 more, 40 to 2,000 there | instructions | not measured | 31.8 to 38.1 M |
+| A table of 6,000 rows made by pieces | instructions | 3,037 M | 2,763 M |
+| Then one thing changed, 60 turns | the worst turn | 2,060 M | **210 M** |
+| | all of them | 11,288 M | 9,963 M |
+| | the lists at most | 36.1 MB | 27.9 MB |
+| A table of 1,500 rows, 60 turns | the worst turn | 53 M | 52 M |
+| | all of them | 2,341 M | 2,480 M |
+| | the lists at most | 9.0 MB | 7.0 MB |
+| 40,000 blocks made by pieces | instructions | 6,470 M | 4,736 M |
+| Then one thing changed, 30 turns | the worst turn | 224 M | 223 M |
+| | all of them | 4,668 M | 4,581 M |
+| | the lists at most | 40.0 MB | 44.6 MB |
+
+The price: the 40,000 blocks' lists reach 4.6 MB more before they are compacted, and the small table's turns cost 6 % more
+together, compacted oftener. Quote: **with its method**, as a measure of the layout, not of a page in the browser.
+
+### What a new box costs (2026-12-24)
+
+How narrow and how wide a text may be was found by laying its lines out as if they were kept. Now they are only measured, and the
+plain words of the narrowest width are read once, without a copy of where the reading stands for each. Two smaller things: a walk
+that looks for a box's positioned children no longer works out the whole style of the others, and a margin of 0 is not rounded.
+
+The same method and pages as above, before being the build with the section above, one run.
+
+| | Before | After |
+|---|---|---|
+| 20 more comments, 40 there | 31.8 M | **24.1 M** |
+| 100 | 34.7 M | **27.0 M** |
+| 200 | 32.2 M | **24.3 M** |
+| 400 | 32.7 M | **24.9 M** |
+| 1,000 | 34.6 M | **26.7 M** |
+| 2,000 | 38.1 M | **29.9 M** |
+| A table of 6,000 rows made by pieces | 2,763 M | 2,482 M |
+| Then one thing changed, 60 turns | 9,963 M | 9,977 M |
+| 40,000 blocks made by pieces | 4,736 M | 4,528 M |
+| Then one thing changed, 30 turns | 4,581 M | 4,298 M |
+
+The boxes computed are the same (363 for 20 comments), and so is what the lists hold. Quote: **with its method**, as a measure of
+the layout, not of a page in the browser.
+
+### Rows moved in a long table (2026-12-24)
+
+When a script put an element's children in another order, everything under that element was styled and built again: one row
+moved to the top of 6,000 cost as much as the table. The same happened when rows were taken out at one end and others put in at
+the other. Now as many children as are still in the order they were in keep what they have, and only the others are built.
+
+A page of ours with a table of 6,000 rows in one body, a change each second for 12 s, then the median turn of a run. Three runs of
+each build in turn, a local page, load 11 to 48. Before is `ec4179b2`, after is the same with this change alone. Instructions of
+the page's process in millions (its scripts and its pictures in them), and the time from the end of the script to the second
+frame after it, the median [least to greatest] of the three runs:
+
+| | Before | After |
+|---|---|---|
+| The last row put first | 6,615 M [6,057 to 7,198]; 666 ms [565 to 967] | **328 M** [324 to 485]; **45 ms** [40 to 47] |
+| 200 rows taken out at the start, 200 new ones at the end | 2,434 M [2,314 to 2,775]; 576 ms [287 to 586] | **647 M** [624 to 774]; **76 ms** [67 to 76] |
+| 200 rows moved from the start to the end | 2,392 M [2,391 to 2,407]; 278 ms [266 to 408] | **556 M** [538 to 584]; **66 ms** [59 to 95] |
+
+What is kept is also what the user and the page had under way on the other rows. Checked beside Chromium 152 (headless) with a
+list of five items, each with a typed field, a box scrolled by 200 pixels or so and an animation of ten seconds, 1 or 2 seconds
+after its start; `insertBefore` puts the fourth item first, or the second one last, the focus being in the item moved or in
+another:
+
+| | Chromium 152 | Before | After |
+|---|---|---|---|
+| Typed text, every item | kept | kept | kept |
+| Focus, in the item moved (`document.activeElement`) | lost, with a `blur` | the same | the same |
+| Focus, in another item | kept | kept | kept |
+| Box scrolled and animation, in the item moved | back at 0, begun again | not so in the item put first: kept, and lost by the three it passed | as Chromium |
+| Box scrolled and animation, in the others | kept | lost by the items passed | as Chromium |
+
+Two differences from Chromium stay, both from before this change. `scrollTop` still gives a script the old number for the box of
+the item moved, which is drawn from its top. And a list whose markup is written again the same (`innerHTML`) keeps its scrolled
+boxes and goes on with its animations, where Chromium starts them all again.
+
+The worst case is a little dearer. The styles and boxes alone (release build of `lilyframe-compiler`, seven changes in a row,
+processor time, median [least to greatest]), for 40,000 paragraphs turned round, where only one can stay: 318 ms [307 to 330]
+before, 364 ms [319 to 418] after; shuffled, 333 [324 to 342] and 351 [341 to 390]; one of them moved, 304 [296 to 330] and
+**43 ms** [40 to 50]. With 10,000 and 20,000 of them turned round: 80 and 169 ms, in proportion.
+
+Quote: **yes** for the table, with its date and its page.
+
+### A grid of tens of thousands of items (2026-12-24)
+
+Placing the items of a CSS grid, and giving its tracks their sizes, went through all the items or all the tracks again for each
+item in some shapes: twice the items took four times the work. Five causes: the item placed last in the same row, looked for
+among all of them; a free place, looked for from the first one at each item (`dense`); the tracks put in the order they share a
+space in, one at a time; a grid that could pass a million cells, held against its items from the first one; the lines of a card,
+looked for among those of every card. Now an item starts from the last one like it, the tracks are sorted, the cells are given
+up only once there are too many, and a card looks at its own lines.
+
+The layout alone, without a browser (release build of `lilyframe-ui` with its tests' counters, one run, instructions read by
+`proc_pid_rusage`, in millions). The grid is there and not shown, then shown: what is counted is that batch, its first
+layout. Before is `2008e333`, after is `41bda1e6` with the change: what other changes did between the two is in the figures. No
+time is quoted; the machine was busy.
+
+| Shape | | 5,000 items | 10,000 | 20,000 | 40,000 |
+|---|---|---|---|---|---|
+| 450 rows given, no column | before | 3,298 | 12,810 | 50,429 | 200,509 |
+| | after | 221 | 441 | 890 | **1,800** |
+| A row each, given by its line | before | 3,231 | 12,663 | 50,261 | 199,989 |
+| | after | 132 | 266 | 532 | **1,074** |
+| One row given to all | before | 2,697 | 10,411 | 40,895 | 162,101 |
+| | after | 199 | 400 | 801 | **1,609** |
+| One item across 20,000 columns, the others a column each | before | 3,515 | 13,704 | 54,046 | 51,298 |
+| | after | 184 | 370 | 742 | **1,489** |
+| 30 columns, items anywhere | before | 126 | 254 | 513 | 37,883 |
+| | after | 125 | 252 | 505 | **1,019** |
+| 100 columns, `dense`, spans | before | not finished in 3 minutes | | | |
+| | after | 155 | 315 | 638 | **1,301** |
+| 3 flexible columns | before | 161 | 326 | 651 | 1,305 |
+| | after | 160 | 322 | 645 | 1,298 |
+| The same on baselines | before | 188 | 378 | 756 | 1,524 |
+| | after | 187 | 376 | 753 | 1,515 |
+| 3 automatic columns, some items on two | before | 198 | 398 | 795 | 1,603 |
+| | after | 197 | 395 | 791 | 1,594 |
+| 3 automatic columns, some items on two rows | before | 198 | 397 | 797 | 1,607 |
+| | after | 197 | 395 | 793 | 1,592 |
+| One row filled by columns | before | 199 | 395 | 788 | 1,580 |
+| | after | 194 | 390 | 782 | 1,569 |
+| The same, flexible columns | before | 165 | 331 | 662 | 1,333 |
+| | after | 164 | 328 | 656 | 1,317 |
+| One cell given to all | before | 187 | 374 | 745 | 1,506 |
+| | after | 184 | 370 | 742 | 1,482 |
+
+| Subgrids | | 1,250 cards | 2,500 | 5,000 | 10,000 |
+|---|---|---|---|---|---|
+| Cards that share their rows | before the fifth, on `2008e333` | 566 | 1,433 | 4,049 | 12,806 |
+| | after | 419 | 838 | 1,677 | **3,365** |
+| Rows that share their columns | before the fifth, on `2008e333` | 385 | 772 | 1,544 | 3,099 |
+| | after | 386 | 776 | 1,547 | 3,102 |
+
+The seven ordinary shapes at the end of the first table gain nothing: they were in proportion already, and the two to three in a
+hundred between their lines is not claimed. Every shape is in proportion to its items now. The items are where they were: 300 grids
+made at random are held against the specification's own steps, in the three ways the places taken are kept.
+
+Quote: **with its method**, as a measure of the layout of made grids. No page of a site with such a grid was measured.
 
 ## Scrolling
 
@@ -575,6 +858,83 @@ stops and the processor, **no** for the memory (5 % of one page).
 A tab behind another gives back its whole surface (`83a30c5d`, 2026-12-22): 15 MB, then 0, for react.dev. Quote: **with
 its date** (one page).
 
+## What each site's own files cost
+
+Each site has its own entries in the caches of compiled scripts and decoded fonts, and in the HTTP cache an iframe of
+another site has its own as well ([electron-compat.md](electron-compat.md), "The caches all pages share" and "The HTTP
+cache"), so that none can time what another loaded. The price of the first: three sites (a local server under three
+names) that use the same script of 3 MB, one after the other, 2026-12-23, commit `aa612cd1`, four rounds in turn in one
+build (a switch of the measure puts all of them under one site), the time until the page has loaded, ms, median [range]:
+
+| | One entry for all | One a site |
+|---|---|---|
+| The second site's first visit | 238 [227 to 364] | 285 [272 to 317] |
+| The third site's | 236 [228 to 646] | 284 [277 to 312] |
+| The second site's second visit | 232 [224 to 276] | 232 [230 to 240] |
+| On the disk, after the three | 5.5 MB | 15.1 MB |
+
+So a site pays about 47 ms once, and 4.8 MB, for a library as large as that, though another site has it already (the
+ranges overlap: the first round of the shared one was slow). That is the price of keeping one site from timing another's
+scripts, and it stays. Fonts: no difference seen.
+
+The price of the second is a file asked again by an iframe of another site than its page's. Four pages of the web,
+visited once each on the same day: YouTube's home, a film's page there, lemonde.fr and 20minutes.fr made 35, 308, 492 and
+288 requests to the HTTP cache (repeats included), and no file was kept for two sites. A limit of that count: the consent
+these sites ask for was not given, and most of their iframes come after it. Nor does it see a file asked for twice by one
+page: a test of 2026-12-24 (a page on one server of this Mac, its pictures on another) found that an `<img>` of another
+origin was, once to draw it and once to tell the page's scripts its size, where Chromium asks once. Mended the same day
+(`692c6943`): asked for once ("One request for an image of another site" in browser-tests.md).
+
+## Pictures and fonts that come after the page
+
+A page is laid out before its pictures and fonts are there, and changed in place when they come. The work of bringing
+them all in, in millions of instructions (median of 3, the three within 3 % or 2 of each other; saved copies of the
+pages, their files answered from this Mac's disk; no window; what a page hides left out, as in the browser; 2026-12-24,
+on `0afa3114`):
+
+- **Before**: without the changes below.
+- **Rules and paths** (`17cac8ca`, `324c5bc1`): the rules of the elements concerned are no longer matched again, and the
+  folder of the site is looked at once for a change, not once for each element.
+- **All** (`e9c67625`, `1653da1f`, `6e6b647b` too): a box without a text of its own has only its strut made again when its
+  font comes; a list's next font is not asked for while the one before it is to come; a family's files that a text needs
+  are asked for together.
+
+| | Elements | Before | Rules and paths | All |
+|---|---|---|---|---|
+| Pictures of a Wikipedia article (Frog) | 595 | 535 | 168 | 169 |
+| Pictures of a longer one (France) | 927 | 767 | 291 | 291 |
+| Pictures of react.dev | 45 | 132 | 49 | 49 |
+| Pictures of developer.mozilla.org | 43 | 71 | 46 | 47 |
+| Pictures of lemonde.fr | 93 | 69 | 59 | 59 |
+| Pictures of a GitHub repository | 7 | 47 | 36 | 36 |
+| Pictures of Hacker News | 32 | 27 | 9 | 9 |
+| Fonts of react.dev | 1,091 | 243 | 225 | 155 |
+| Fonts of developer.mozilla.org | 296 | 245 | 216 | 207 |
+| Fonts of lemonde.fr | 1,654 | 359 | 332 | 239 |
+| Fonts of apple.com | 696 | 371 | 178 | 153 |
+| 40,000 elements with one background that is missing | 40,000 | 33,271 | 10,214 | not measured |
+| 40,000 `<img>` of one missing file | 40,000 | 33,550 | 10,478 | not measured |
+
+This table replaces one whose probe built what a page hides, unlike the browser: its figures for fonts were higher. The two
+pages of 40,000 elements hide nothing; theirs were taken on `b94d6126` and stand.
+
+apple.com asks for nine fonts, of which the saved copy has seven (666 KB); with a list's next font left alone it asks for
+five (638 KB), all of them there, and its first build goes from 1,844 to 1,730. YouTube is left out: the saved copy does not
+have its font.
+
+**What it costs**: a name that was missing is looked at each time it is asked for, so that a link made since cannot lead
+out of the site's folder. The first build of the last two pages takes 8 % and 15 % more for it (4,118 to 4,461 and 13,584
+to 15,638), that of a saved apple.com 2 % (1,804 to 1,844), eight others 0.2 % at most. It stays.
+
+**No gain on these pages**: a family's files asked for together. All nine wait for one round of answers at most, before
+and after, and their builds move by 0.4 % at most (Hacker News, 81 to 82, one unit of rounding). It is for a text whose
+letters are in a second file of its family: on four pages made for it (Russian, Greek, Vietnamese, Polish), one round of
+answers instead of two, and 82 elements built again instead of 163 (162 in Polish).
+
+A long page's top, shown while the rest is compiled, goes on until 750 nodes after its first paragraph (`e26f7f1e`): the
+menus of a long Wikipedia article hold as many nodes as the top did, with nothing to see. Of ten long pages looked at, one
+had another top.
+
 ## Scripts, WebGL, films, network
 
 | What | Ours | Others | When | Quote |
@@ -618,6 +978,52 @@ that keeps, then five that read. "Compiled" is the `compiled` event's own time, 
 
 Quote: **no**. One run, not in turn, on a machine in use, its load not looked at; the first picture kept (`pictures`) was not
 measured. The gain is within the noise of a load: keeping a view's page compiled on Windows is not worth its code for now.
+
+## Froglet programs with the engine, from one frog to the next (2026-12-24)
+
+What the Froglet of 24 December (47cdcc4a6) changes for a native program that draws with FrogEngine, against the one of
+23 December (055ae38ea). Both frogs are the self-compiled ones (the compiler written in Froglet, compiled by itself).
+
+**Machine and method.** MacBook Pro M1 Pro, 16 GB, macOS 27.0, the same `libengine.dylib` (FrogEngine 4792095, Metal), a
+hidden window. Four programs, `frog build --native main.flet`: *empty* does nothing; *shore* draws a scene the engine does
+nearly all of; *swarm* moves 20,000 things a picture; *herd* keeps 200,000 objects and makes 20,000 small ones a picture.
+Three rounds of each frog in turn, 100 then 1,100 pictures; the table has the medians, and for a picture the difference of the
+two over 1,000. Instructions and peak memory are those of `/usr/bin/time -l`. The machine was not at rest (load 49 falling
+to 8), so no processor time is compared.
+
+| | before | after |
+|---|---|---|
+| *empty*, size of the program | 518,664 bytes | 122,584 |
+| *shore* | 645,832 | 315,144 |
+| *swarm* | 645,032 | 314,968 |
+| *herd* | 661,704 | 315,032 |
+| *shore*, M instructions a picture | 0.761 | 0.761 |
+| *swarm* | 7.19 | 6.65 (-7.5 %) |
+| *herd* | 15.02 | 11.48 (-24 %) |
+| *shore*, peak memory | 141.4 MB | 141.4 |
+| *swarm* | 139.2 | 138.4 |
+| *herd* | 201.1 | 175.3 (-13 %) |
+
+Pictures per second are the same for all, about 119: the screen's own 120 holds them, although the wait for it was asked off.
+So nothing here says that a game is drawn faster; it leaves the processor more room when it handles many objects.
+
+**Time to compile** *herd* (four jobs; three rounds in turn, medians; load 80 to 89, so orders of size):
+
+| | before | after |
+|---|---|---|
+| from nothing | 7.6 s, 6.4 s of processor | 7.5 s, 8.3 s of processor (one round took 21 s) |
+| after one changed line | 2.0 s, 1.8 s | 0.8 s, 0.7 s |
+| peak memory of the frog | 85 MB | 166 MB |
+
+**What is worse.** The frog takes twice the memory and more processor time from nothing. A library (`frog build --lib`) is
+bigger than with the frog of the day before: the browser's own two parts, `libcore.dylib` 3,524,912 to 4,346,192 bytes and
+`libwindow.dylib` 2,311,856 to 3,119,792 (the installed ones, made by frog 0.1.2, have 5,159,088 and 4,127,280). Most of it
+is code (`__text` 3,202 to 3,941 KB and 1,851 to 2,527 KB).
+
+**The compiler by itself.** 103 s from nothing with all optimisations (load 50 falling to 17), and the compiler it makes has
+the same bytecode as itself (84fdf952587355d2). Its first copy, made by the frog of the day before, took 9 min 41 s under a
+load of 50 to 97, nearly all of it in clang on one function of 102,878 lines: neither the load nor the mode are the same, so
+the two are not to be compared.
 
 ## Rules for a new figure
 

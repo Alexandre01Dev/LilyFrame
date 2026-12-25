@@ -70,7 +70,7 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   `data:` URL, a web address, a `file:` URL, a share or a device path, which the engine would open itself (any file of
   the drive, the network outside the host's policy, SMB and the user's NTLM hash). The compilers resolve a video's
   `src` and `<source>`s as files of the site only, and FrogLight checks the file again before the engine. A view plays
-  16 videos at most, 256 MB of pictures, near the window only (1250 px, as a lazy iframe); a video autoplays only
+  16 videos at most, 256 MB of pictures, near the window only (1250 px, as a lazy image); a video autoplays only
   muted (Chromium's policy without the user's gesture); one whose address changes, whose node goes or that gives
   nothing in the time waited is let go, its texture given back. COM's multithreaded apartment is a thread of its own:
   the window's thread enters none.
@@ -205,6 +205,19 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
       (`release_unused_targets`, with the drawables above).
     - What a matrix only moves (`translate3d(0, 0, 0)`) under a rounded clip is cut by the shader too: the renderer
       takes the clip back by the translation (`run_round`). Only what a matrix turns, scales or flips is masked.
+  - **The scripts' garbage** (V8). A page at rest for two seconds gives it back in steps of 3 ms, between which an input or a
+    frame comes; one that always moves (an animation, a film) is asked for it every 45 s at most. V8 ends a collection in
+    one go, 20 to 26 ms for a heap of 200 MB. Neither comes before an eighth of the heap is garbage, or half a minute
+    later 4 MB.
+  - **The files of its pictures**, once it rests or at a warning, are put in a file of the temporary folder made for this
+    process alone (mode 0600, its name removed at once, so gone with the process) and read from there. Never those an
+    answer sent `no-store`, nor any of a page sent so. A web view's page puts its own there only when its session keeps
+    answers on a disk (`session.setHttpCache`), or says so (`session.setRestFiles`).
+  - **Short of memory**, the system warns FrogLight. A page seen then gives its garbage back in the same steps, between its
+    frames, and the glyphs, images, shadows and layer targets its last frame did not draw (a picture is decoded again
+    when it is drawn again: nothing shows in its place meanwhile). A page nobody sees has its heap collected whole at
+    once, and so has any page at the critical level.
+    A limit: at a warning too, a heap with less garbage than said above gives nothing back.
   - `LILY_TRACE_MASKS=1` prints each rounded clip the renderer cannot cut, and why, and each mask opened.
     `FROG_UI_LAYER_TRACE=1` prints each layer of each frame drawn, its mode and its target.
   - `--capture`, `--shot`, `--capture-steps`, `--bench`, `--self-test` and `--redraw always` still draw every frame.
@@ -787,6 +800,33 @@ script runs from the package's library after `frog add`, not before nor after `f
 - `FROG_TRACE_COMPILES=1` prints each batch's kinds of change, how long compiling it in place took (the compiler's part
   apart), how many nodes are new and sent again, the process's private bytes; and, when a page is compiled again, why.
 
+## A page that fails
+
+A panic in the work on a page's content (its opening, its scripts' changes compiled, its styles, its layout, its
+drawing, the input it is given) ends that page, not the program (`lilyframe-host/src/failed.rs`). The page's view, half
+changed perhaps, is dropped with its scripts and their world, and never shown again. "This page has stopped working." is
+shown in its place, the window's title, title bar and zoom kept, until something loads a page there: a reload, `--watch`
+at its next change, the main process of an Electron app. Nothing is loaded again by itself; if the page shown instead
+fails too, nothing is drawn any more, and a third failure is not a page's and ends the program. The black box report is
+written as for any panic.
+
+- **Under a script**: a panic in a function of the DOM is an error of the script's (the bridge's README); one in the
+  page's own compilation or layout, asked by the script (`offsetHeight`), lets the script go on, and its turn is the
+  page's last.
+- **What goes with it**: its iframes, which are laid out in its document, as an iframe of the same process goes with its
+  page in Chromium. A `WebContentsView`'s page drawn in its window's process fails alone.
+- **Who is told**: the main process of an Electron app, by `render-process-gone` ([electron-compat](electron-compat.md)).
+- **Not covered**: the inspector's own UI; the program's work outside a page (its window, its menus, its network
+  threads). A capture, a test, `--bench` and `--batch` still end at the first panic: what they would say after it is
+  worth nothing.
+- **A test asks for one** with `LILYFRAME_FAULT="<stage> <after> <times>"` (`opening`, `recompile`, `restyle`, `layout`,
+  `frame`), which only a build with debug assertions knows (`native/froglight/tests/failed_page.rs`,
+  `lilyframe-host/src/failed_tests.rs`).
+- **The other programs**: a host of the C ABI (`lfh_*`) is told `LFH_PANIC` and its view takes no more calls;
+  `unbound-browser` runs the compiler as WebAssembly, where a trap fails that page only; `unbound-cef` and
+  `unbound-webview2` show their pages through FrogLight, which goes on, and do not tell the app
+  ([cef-runtime](cef-runtime.md), [webview2-runtime](webview2-runtime.md)).
+
 ## The web view (`frog add lilyframe.webview`)
 
 `froglight/src/webview.rs` loads `lilyframe_webview.dll` (ABI `lfwv_*`, with WebView2Loader.dll beside it) the same way:
@@ -1124,7 +1164,8 @@ An iframe whose `srcdoc` or `src` names a page of the site, or whose `src` is a 
   and shared with the page's), drawn into the page's draw list inside the content box, clipped there, where the page
   paints the iframe (the core's fill of its box). Out of the window it is not drawn.
 - **Loading**: as Edge 158 (the C# `IframeLoading.Browser`): every iframe once the page is laid out, a `loading="lazy"`
-  one once within 1,250 px of the window; none with an empty box (`display: none`).
+  one once within 2,500 px of the window, on each side (Chromium 152's distance on a fast link, by its own table);
+  none with an empty box (`display: none`).
 - **Scripts**: a page with scripts (and an iframe without a `sandbox` that forbids them) runs them in a JS world of its
   own (`View::worlds`, FrogLight's JS bridge), started when the page is loaded, its timers pumped each frame, drawn or
   not; its DOM changes compile the page again (`LiveSite`), as the page's own. Its `window.name` is the iframe's
@@ -1514,7 +1555,8 @@ Medians of five starts, in milliseconds; "before" is c6be8adb, "after" has the c
   with a field focused, the pinch's wheel kept or taken, `--pinch-zoom off`), `dialogs.rs` (a dialog on the user's
   gesture only, one a gesture, the chosen file the page's, a cancelled one, a folder chosen kept for the app's next
   start and no other app's), `user_agent.rs` (`--user-agent` is the page's `navigator.userAgent` and `appVersion`,
-  trimmed; blank or absent, the bridge's own).
+  trimmed; blank or absent, the bridge's own), `failed_page.rs` (a panic at each stage of a page's work: the program
+  goes on, its report written, "A page that fails").
 - **A real window's titles** (`native/froglight/tests/window_title.rs`, Windows, the engine in `FROG_ENGINE`): an
   app's window is watched from its process's start to its end, and the only title it has on screen is its page's
   `<title>`, else its manifest's name, else `--app-name`; it is shown at its first frame.

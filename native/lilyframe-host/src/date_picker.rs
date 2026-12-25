@@ -19,7 +19,7 @@ pub(crate) struct OpenPicker {
     input: usize,
     picker: DatePicker,
     frame: Option<Frame>,
-    rect: Rect,
+    pub(crate) rect: Rect,
     stale: bool,
     // Where the pointer is over it; the frames left to show its hover again on a page compiled anew (2, then 1).
     pointer: Option<(f32, f32)>,
@@ -28,6 +28,18 @@ pub(crate) struct OpenPicker {
 
 fn inside(r: Rect, x: f32, y: f32) -> bool {
     x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+
+impl OpenPicker {
+    /// On its input's new place, when the page's nodes changed (`View::take_hands`).
+    pub(crate) fn moved(mut self: Box<Self>, place: &dyn Fn(usize) -> Option<usize>) -> Option<Box<Self>> {
+        self.input = place(self.input)?;
+        Some(self)
+    }
+
+    pub(crate) fn input(&self) -> usize {
+        self.input
+    }
 }
 
 impl View {
@@ -124,7 +136,7 @@ impl View {
                 let input = open.input;
                 self.close_date_picker();
                 return self.date_indicator(input).and_then(|i| self.doc.box_of(i).map(|b| (i, b))).is_some_and(|(i, b)| {
-                    let r = Rect::new(self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 + self.shift(Some(i)), b.width as f32, b.height as f32);
+                    let r = Rect::new(self.bounds.x + b.x as f32 - self.across(i), self.bounds.y + b.y as f32 + self.shift(Some(i)), b.width as f32, b.height as f32);
                     inside(r, e.x, e.y)
                 });
             }
@@ -157,7 +169,7 @@ impl View {
         let (w, h) = open.picker.size();
         let (w, h) = (w as f32, h as f32);
         let shift = self.shift(Some(open.input));
-        let (x, y, bw, bh) = (b.x as f32, b.y as f32, b.width as f32, b.height as f32);
+        let (x, y, bw, bh) = (b.x as f32 - self.across(open.input), b.y as f32, b.width as f32, b.height as f32);
         let mut left = (self.bounds.x + x).round();
         let mut top = (self.bounds.y + y + bh + shift).round() + 4.0;
         let above = (self.bounds.y + y + shift).round() - 4.0 - h;

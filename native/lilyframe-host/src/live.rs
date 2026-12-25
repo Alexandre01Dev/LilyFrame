@@ -8,7 +8,7 @@ use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, Do
 use lilyframe_compiler::html::{Dom, Element, ElementId, DOCUMENT};
 use lilyframe_compiler::node::{NodeId, Tree};
 use lilyframe_compiler::record::{node_records, record};
-use lilyframe_compiler::site::{decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
+use lilyframe_compiler::site::{AskedAs, asking, decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
 
 use crate::bundle::Bundle;
 use crate::json::{self, Json};
@@ -319,16 +319,24 @@ impl LiveStates {
         self.restyled(before, patched)
     }
 
-    /// The declarations the host's animations give an element (`node`, its node's place) now
-    /// (`CompiledPage::animate_declarations`).
-    pub fn animate_declarations(&mut self, node: usize, declarations: &[(String, String)]) -> Restyled {
+    /// The declarations the host's animations give elements now (`CompiledPage::animate_declarations`), and those their
+    /// transitions do, over all of their own.
+    pub fn animate_declarations(&mut self, moments: Vec<Moment>) -> Restyled {
         if self.resume().is_err() {
             return Restyled::Tree(TreeChange::default());
         }
-        let Some(&id) = self.at.nodes.get(node) else { return Restyled::Records(Vec::new()) };
+        let of = |m: Moment| Some(lilyframe_compiler::compiler::Moment { node: *self.at.nodes.get(m.node)?, animations: m.animations, transitions: m.transitions });
+        let moments: Vec<_> = moments.into_iter().filter_map(of).collect();
         let before = self.page.restructured();
-        let (_, patched) = self.page.animate_declarations(id, declarations);
+        let (_, patched) = self.page.animate_declarations(moments);
         self.restyled(before, patched)
+    }
+
+    /// What the page's changes gave the properties a transition moves by declarations
+    /// (`CompiledPage::take_changes`): by node (its place), the property, its value before and after.
+    pub fn take_changes(&mut self) -> Vec<(usize, String, String, String)> {
+        let taken = self.page.take_changes();
+        taken.into_iter().filter_map(|c| Some((self.at.place(c.node)?, c.property, c.before, c.after))).collect()
     }
 
     /// A script's keyframes compiled for an element (`node`, its node's place) as its `@keyframes` would be
@@ -672,17 +680,66 @@ impl LiveStates {
     /// The elements built without a picture that has come since (`come` holds of its address) built again with it, and
     /// what that did in the page's places; None when none has. Err as `restructure`'s.
     pub fn bring_in_pictures(&mut self, come: &dyn Fn(&str) -> bool) -> Result<Option<DomRestructured>, &'static str> {
-        // (A large change's parts brought in first, `View::bring_in_held`.)
-        if self.deferred.is_some() || !self.held.is_empty() {
+        if self.brings_in_parts() {
             return Ok(None);
         }
         let changes = self.page.pictures_come(come);
+        self.show_pictures(&changes)
+    }
+
+    /// Whether a picture has come for an element built without it that `is` holds of, by its node in the page.
+    pub fn picture_came_for(&self, come: &dyn Fn(&str) -> bool, is: &mut dyn FnMut(usize) -> bool) -> bool {
+        self.page.picture_came_for(come, &mut |n| self.at.place(n).is_some_and(&mut *is))
+    }
+
+    /// Whether a large change's parts are still brought in (`View::bring_in_held`): the pictures come after them.
+    fn brings_in_parts(&self) -> bool {
+        self.deferred.is_some() || !self.held.is_empty()
+    }
+
+    /// The lazy images that wait to be near the window (`CompiledPage::waiting_images`): how many joined them so far, a
+    /// number to compare. None when none waits, or not now (`brings_in_parts`).
+    pub fn waiting_images_revision(&self) -> Option<u64> {
+        self.page.waiting_images().filter(|_| !self.brings_in_parts()).map(|(_, revision)| revision)
+    }
+
+    /// Whether this image waits still, and can be asked for now.
+    pub fn image_waits(&self, image: ElementId) -> bool {
+        !self.brings_in_parts() && self.page.waiting_images().is_some_and(|(waiting, _)| waiting.contains(&image))
+    }
+
+    /// Whether the page's lazy images wait to be near the window (`CompileOptions::lazy_images`).
+    pub fn lazy_images_wait(&self) -> bool {
+        self.page.lazy_images_wait()
+    }
+
+    /// Those that have a place in the page, each with it.
+    pub fn waiting_images(&self) -> Vec<(ElementId, usize)> {
+        let (Some((waiting, _)), Some(nodes)) = (self.page.waiting_images(), self.page.element_nodes()) else { return Vec::new() };
+        waiting.iter().filter_map(|&e| Some((e, self.at.place(nodes.get(&e)?)?))).collect()
+    }
+
+    /// Asks for the pictures of lazy images that came near the window. Gives those asked for, then those whose picture is
+    /// had already, which still wait (`images_near` shows them).
+    pub fn ask_near_images(&mut self, near: &[ElementId]) -> (Vec<ElementId>, Vec<ElementId>) {
+        self.page.ask_near_images(near)
+    }
+
+    /// Asks for the pictures of lazy images that came near the window; those had already are shown (as
+    /// `bring_in_pictures`), the others once they come.
+    pub fn images_near(&mut self, near: &[ElementId]) -> Result<Option<DomRestructured>, &'static str> {
+        let changes = self.page.images_near(near);
+        self.show_pictures(&changes)
+    }
+
+    /// The page with the elements built again whose pictures are had now; None for no such element.
+    fn show_pictures(&mut self, changes: &DomChanges) -> Result<Option<DomRestructured>, &'static str> {
         if changes.is_empty() {
             return Ok(None);
         }
         let started = std::time::Instant::now();
-        let count = changes.attributes.len();
-        let r = self.page.restructure(&changes)?;
+        let count = changes.attributes.len() + changes.struts.len();
+        let r = self.page.restructure(changes)?;
         let out = if self.patches_in_place(&r) { self.patched_in_place(&r) } else { self.retree(r.remap.as_deref(), &r.patched).map(DomRestructured::Tree) };
         if crate::trace::live() {
             eprintln!("trace: live: pictures come for {count} elements, built again in {:.2} ms ({})", started.elapsed().as_secs_f64() * 1000.0, self.how);
@@ -1376,6 +1433,15 @@ pub fn splice_all<T>(items: &mut Vec<T>, splices: &[Splice], fresh: impl IntoIte
     *items = out;
 }
 
+/// What the animations and the transitions of an element give it at a moment (`Page::animate_declarations`): its node, by
+/// its place, then each a property and its value, none for none any more.
+#[derive(Debug, Clone, Default)]
+pub struct Moment {
+    pub node: usize,
+    pub animations: Vec<(String, String)>,
+    pub transitions: Vec<(String, String)>,
+}
+
 /// What compiling scripts' changes into a page's tree, or a restyle that restructured it, did in the page's places
 /// (pre-order from the viewport's node): the runs of old places taken out and of new ones put there, the kept places
 /// moving by what came and went before them, each keeping its node.
@@ -1521,6 +1587,7 @@ impl Reopen {
             return;
         }
         view.recompile_wanted = false;
+        view.read_again = true;
         let area = view.app_window.as_ref().and_then(|a| a.titlebar_area());
         let compiled = LiveSite::open(&self.folder, &self.page, view.bounds.w as f64, view.bounds.h as f64).and_then(|mut site| {
             site.set_titlebar_area(area);
@@ -1935,6 +2002,8 @@ impl LiveSite {
             keep_compilation: true,
             sparse_hidden: std::env::var_os("LF_DENSE_HIDDEN").is_none(),
             match_window: Some(Default::default()),
+            // (The view tells which are near: `View::ask_near_pictures`.)
+            lazy_images: options.scripting.then(Default::default),
             resolve_image: Some(resolve_image),
             image_size: Some(image_size),
             image_rows: Some(image_rows),
@@ -2215,7 +2284,7 @@ impl LiveSite {
             let mut stack = vec![root];
             while let Some(e) = stack.pop() {
                 freed.push(e);
-                stack.extend(self.dom[e].children.iter().copied());
+                stack.extend(self.dom[e].held());
             }
             // Still drawn, by the compilation's map (a compilation that kept its old tree): tried again next time.
             if states.as_ref().is_some_and(|s| s.page.draws_any(&freed[start..])) {
@@ -2323,17 +2392,23 @@ impl LiveSite {
         let mut sources = HashMap::new();
         let directory = &self.directory;
         let read = self.frame.is_some() || !crate::electron::network_page();
-        for n in nodes_and_self(dom, DOCUMENT) {
+        // (What a template holds is no part of the page: where a file is asked of an authority, a script in there is asked
+        // for once a script puts it in the page, `script.load`, as Chromium does. On this disk nobody is asked, and a page
+        // compiled into a bundle has no other copy of the text.)
+        let elements = if lilyframe_compiler::site::asks_ahead() { dom.descendants_and_self(DOCUMENT) } else { nodes_and_self(dom, DOCUMENT) };
+        for n in elements {
             let e = &dom[n];
             // (Nor a module of an iframe's page: it is asked for as one.)
             let module = self.frame.is_some() && crate::electron::network_page() && e.attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module"));
             if e.tag == "script" && read && !module {
                 // The site's own files only, found as its style sheets and images are (`site::resolve`: from its root or
                 // the page's folder, inside it by `within_root`); one outside it is not read, as one missing is not.
-                if let Some(src) = e.attr("src")
-                    && let Some(text) = lilyframe_compiler::site::resolve(&self.root, directory, src).and_then(|path| read_site_file(&self.root, &path).ok())
-                {
-                    sources.insert(src.to_string(), decode_text(&text));
+                // (An svg's names its file by its `href`: each of the two reads its own word.)
+                for src in ["src", "href", "xlink:href"].into_iter().filter_map(|word| e.attr(word)) {
+                    let file = asking(AskedAs::Script, || lilyframe_compiler::site::resolve(&self.root, directory, src));
+                    if let Some(text) = file.and_then(|path| read_site_file(&self.root, &path).ok()) {
+                        sources.insert(src.to_string(), decode_text(&text));
+                    }
                 }
             }
         }
@@ -2381,6 +2456,16 @@ impl LiveSite {
         }
         _ = write!(out, "{{\"i\":{id},\"t\":");
         json::quote_into(out, &e.tag);
+        if n == DOCUMENT {
+            // (`document.compatMode` and `document.doctype`: the mode the page is laid out in, 1 for quirks.)
+            let quirks = !self.options.standards_mode.unwrap_or(self.options.xhtml || !lilyframe_compiler::html::is_quirks_mode(dom));
+            let limited = !quirks && !self.options.xhtml && lilyframe_compiler::html::has_line_quirk(dom);
+            _ = write!(out, ",\"m\":{},\"d\":", if quirks { 1 } else if limited { 2 } else { 0 });
+            match lilyframe_compiler::html::doctype(dom) {
+                Some(ids) => out.push_str(&format!("[{}]", ids.map(|id| json::quote(&id)).join(","))),
+                None => out.push_str("null"),
+            }
+        }
         out.push_str(",\"a\":{");
         let mut first = true;
         for (k, v) in e.attributes.iter().filter(|(k, _)| !k.starts_with('#')) {
@@ -2408,7 +2493,7 @@ impl LiveSite {
         };
         // (A comment has no id: the host draws none, and is told of none.)
         let write = |text: &str, out: &mut String| out.push_str(&format!("{{\"t\":\"#comment\",\"x\":{}}}", json::quote(text)));
-        for &c in &e.children {
+        for c in e.held() {
             for text in comments.before.get(&c).into_iter().flatten() {
                 comma(out);
                 write(text, out);
@@ -2838,6 +2923,7 @@ impl LiveSite {
                         self.dom.el(e).remove_attr(name);
                     }
                 }
+                self.dom.dom.name(e);
                 !name.starts_with("on")
             }
             // A field's value, a checkbox's checkedness, an option's selectedness: what the page shows of them is what the
@@ -3040,7 +3126,7 @@ impl LiveSite {
 
     /// Whether a style sheet's element is at or under `e`.
     fn holds_sheet(&self, e: ElementId) -> bool {
-        nodes_and_self(&self.dom, e).into_iter().any(|n| self.is_sheet(n))
+        self.dom.descendants_and_self(e).into_iter().any(|n| self.is_sheet(n))
     }
 
     fn register(&mut self, node: ElementId, id: i32) {
@@ -3156,6 +3242,7 @@ impl LiveSite {
             for (k, v) in sent {
                 element.set_attr(k, v.to_string());
             }
+            self.dom.dom.name(node);
         }
         if let Some(raw) = raw.as_deref() {
             if self.dom[node].text.as_deref() != Some(raw) {
@@ -3247,6 +3334,7 @@ impl TrackedDom {
         match self.free.pop() {
             Some(e) => {
                 self.dom.nodes.set(e, element);
+                self.dom.name(e);
                 self.note(e);
                 e
             }
@@ -3374,6 +3462,7 @@ fn first_difference(a: &Dom, b: &Dom) -> Option<ElementId> {
             && x.namespace == y.namespace
             && x.attributes == y.attributes
             && x.children == y.children
+            && x.contents == y.contents
             && x.parent == y.parent
             && x.text == y.text
     };
@@ -3383,15 +3472,30 @@ fn first_difference(a: &Dom, b: &Dom) -> Option<ElementId> {
     })
 }
 
-/// This node and every node under it, text included, in document order.
+/// Where a document at `address` sends its page by itself, and after how many seconds: its first `<meta
+/// http-equiv=refresh>` that says so (none of a template's), from its `<base>`.
+pub(crate) fn refresh_asked(dom: &Dom, address: &str) -> Option<(f64, String)> {
+    let nodes = dom.descendants_and_self(DOCUMENT);
+    let is = |n: &ElementId, tag: &str| dom[*n].tag == tag;
+    let (seconds, url) = nodes
+        .iter()
+        .filter(|n| is(n, "meta") && dom[**n].attr("http-equiv").is_some_and(|h| h.trim().eq_ignore_ascii_case("refresh")))
+        .find_map(|n| crate::goes::refresh_of(dom[*n].attr("content")?))?;
+    if url.is_empty() {
+        return Some((seconds, address.to_owned()));
+    }
+    let base = nodes.iter().filter(|n| is(n, "base")).find_map(|n| dom[*n].attr("href"));
+    let base = base.map_or_else(|| address.to_owned(), |b| lilyframe_compiler::site::join_address(address, b));
+    Some((seconds, lilyframe_compiler::site::join_address(&base, &url)))
+}
+
+/// This node and every node under it, text and templates' contents included, in document order.
 fn nodes_and_self(dom: &Dom, n: ElementId) -> Vec<ElementId> {
     let mut out = Vec::new();
     let mut stack = vec![n];
     while let Some(x) = stack.pop() {
         out.push(x);
-        for &c in dom[x].children.iter().rev() {
-            stack.push(c);
-        }
+        stack.extend(dom[x].held().rev());
     }
     out
 }
@@ -3429,6 +3533,22 @@ mod tests {
         let mut options = desktop_options(800.0, 600.0);
         options.color_scheme_dark = Some(false);
         LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), source, None, 800.0, 600.0)
+    }
+
+    #[test]
+    fn the_scripts_document_has_the_pages_doctype_and_mode() {
+        let xhtml = "html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\"";
+        let limited = r#""m":2,"d":["html","-//W3C//DTD XHTML 1.0 Transitional//EN","http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"]"#;
+        for (doctype, said) in [
+            ("<!DOCTYPE HTML>", r#""m":0,"d":["html","",""]"#),
+            ("", r#""m":1,"d":null"#),
+            ("<!doctype html public \"-//W3C//DTD HTML 3.2//EN\">", r#""m":1,"d":["html","-//W3C//DTD HTML 3.2//EN",""]"#),
+            (&format!("<!doctype {xhtml}>"), limited),
+        ] {
+            let live = static_site(&format!("{doctype}<title>t</title><p>a"));
+            let document = live.tree_json(&live.dom, DOCUMENT);
+            assert!(document.starts_with(&format!("{{\"i\":0,\"t\":\"#document\",{said},\"a\":{{")), "{document}");
+        }
     }
 
     #[test]
@@ -3674,13 +3794,46 @@ mod tests {
         let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
         let bundle = live.compile().unwrap();
         let host = live.dom().find_by_id(DOCUMENT, "host").unwrap();
-        assert!(live.dom()[host].children.iter().any(|&c| live.dom()[c].tag == "template"));
+        let template = live.dom()[host].children.iter().copied().find(|&c| live.dom()[c].tag == "template").unwrap();
+        assert_eq!((live.dom()[template].contents.len(), live.dom()[template].children.len()), (3, 0));
         assert!(bundle.dom.as_ref().unwrap().document.contains("shadowrootmode"));
         let states = bundle.live.expect("a page with :hover has states");
         assert!(states.page.dom[host].shadow != 0);
         let style = &states.page.tree.nodes.iter().find(|n| n.name.as_deref() == Some("in")).expect("the shadow tree's p").style;
         assert_eq!((style.width.value, style.height.value), (20.0, 21.0));
         assert!(states.page.tree.nodes.iter().any(|n| n.name.as_deref() == Some("light")), "the slotted p");
+    }
+
+    /// A template's contents: given to the page's scripts in its place, each node with its id; a node they take out of it is
+    /// the page's; the rest is freed with the template.
+    #[test]
+    fn a_templates_contents_go_to_the_scripts_and_are_freed_with_it() {
+        let html = "<!doctype html><style>p:hover { color: red }</style><body><p>a</p><template id=t>x<!--c--><b id=in>b</b><u></u></template></body>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let mut bundle = live.compile().unwrap();
+        let states = bundle.live.as_mut().expect("a page with :hover has states");
+        let template = live.dom().find_by_id(DOCUMENT, "t").unwrap();
+        let body = live.dom()[template].parent.unwrap();
+        let [x, b, u] = live.dom()[template].contents[..] else { panic!("three nodes") };
+        let ids = [body, template, x, b, u, live.dom()[b].children[0]].map(|e| live.js_id(e).unwrap());
+        let [body_id, t_id, x_id, b_id, u_id, text_id] = ids;
+        let written = format!(
+            r##""a":{{"id":"t"}},"c":[{{"i":{x_id},"x":"x"}},{{"t":"#comment","x":"c"}},{{"i":{b_id},"t":"b","a":{{"id":"in"}},"c":[{{"i":{text_id},"x":"b"}}]}},{{"i":{u_id},"t":"u","a":{{}},"c":[]}}]"##
+        );
+        let document = &bundle.dom.as_ref().unwrap().document;
+        assert!(document.contains(&written), "{written}\n{document}");
+        live.apply(&record_of(&format!(
+            r#"{{"o":"insert","p":{body_id},"b":null,"n":{{"i":{b_id},"t":"b","a":{{"id":"in"}},"c":[{{"i":{text_id},"x":"b"}}]}}}}"#
+        )));
+        assert_eq!((live.dom()[template].contents.as_slice(), live.dom()[b].parent), ([x, u].as_slice(), Some(body)));
+        let touched = live.take_touched();
+        assert!(states.follow(live.dom(), &touched).0.is_some());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        live.apply(&record_of(&format!(r#"{{"o":"remove","p":{body_id},"i":{t_id}}}"#)));
+        let mut freed = live.reclaim(None);
+        freed.sort_unstable();
+        assert_eq!(freed, [t_id, x_id, u_id]);
+        assert_eq!(live.element(b_id), Some(b));
     }
 
     /// Rows asleep that a script builds again as they were (the worst-case page at each hover: its whole list made again,
@@ -4370,9 +4523,9 @@ mod tests {
         let elements: HashMap<usize, i32> = opened.dom.unwrap().map.iter().map(|&(e, n)| (n as usize, e)).collect();
         let iframe = view.page.nodes.iter().position(|n| n.iframe.is_some()).unwrap();
         (view.parent_origin, view.frame_withheld) = (Some("https://around.test".into()), true);
-        let frame = crate::electron::WebFrame { id: 7, url: "https://page.test/a".into(), root: String::new() };
-        let asker = crate::electron::Asker { frame: Some(frame), apart: true };
-        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true };
+        let frame = crate::electron::WebFrame { id: 7, url: "https://page.test/a".into(), root: String::new(), policy: 0 };
+        let asker = crate::electron::Asker { frame: Some(frame), apart: true, says: None };
+        let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true, kept: 3 };
         (view.asker, view.sandboxed) = (asker.clone(), sandboxed);
         assert!(view.post_to_frame(iframe, "https://page.test", "hello".into()));
         recompile_into(&mut live, view, &elements).unwrap();
@@ -4380,6 +4533,224 @@ mod tests {
         assert_eq!((&view.asker, view.sandboxed), (&asker, sandboxed));
         let iframe = view.page.nodes.iter().position(|n| n.iframe.is_some()).unwrap();
         assert_eq!(view.frame_posts[&iframe].len(), 1);
+    }
+
+    /// What else a page compiled again keeps for being the page it is: the grants and the presses it had from the user, the
+    /// cap on MathML's glyphs it shares with its iframes (those it gets later had another each), what it was told of the
+    /// pages around it, where it is in them, and the iframes gone in this call of a script, not freed inside it.
+    #[test]
+    fn a_page_compiled_again_keeps_its_grants_its_caps_and_its_place() {
+        let html = "<!doctype html><p>a<iframe srcdoc=b></iframe>";
+        let url = "https://page.test/a".into();
+        let mut live = LiveSite::from_html(desktop_options(400.0, 300.0), String::new(), String::new(), url, html, None, 400.0, 300.0);
+        let mut opened = crate::open_bundle(live.compile().unwrap(), None).unwrap();
+        let view = &mut opened.view;
+        let elements: HashMap<usize, i32> = opened.dom.unwrap().map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        let budget = lilyframe_compiler::compiler::MathBudget::new();
+        (view.math_budget, view.math_budget_key) = (budget.clone(), 7);
+        view.froglet_worlds = Some(std::rc::Rc::new(|_, _| None));
+        view.media_wanted.insert("https://film.test/a.mp4".into());
+        (view.ancestors, view.referrer) = (vec!["https://around.test".into()], "https://around.test/".into());
+        let seen = crate::draw::Rect { x: 1.0, y: 2.0, w: 30.0, h: 40.0 };
+        let place = crate::view::FramePlace { origin: (5.0, 6.0), visible: None, top: seen };
+        (view.frame_place, view.top_view) = (Some(place), Some((seen, false)));
+        let iframe = view.page.nodes.iter().find_map(|n| n.iframe.as_deref().cloned()).unwrap();
+        view.retired_frames.push(crate::frames::Frame::new(iframe, view.sandboxed));
+        recompile_into(&mut live, view, &elements).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&view.math_budget, &budget) && view.math_budget_key == 7);
+        assert!(view.froglet_worlds.is_some() && view.media_wanted.contains("https://film.test/a.mp4"));
+        assert_eq!((view.ancestors.as_slice(), view.referrer.as_str()), (&["https://around.test".to_owned()][..], "https://around.test/"));
+        assert_eq!((view.frame_place, view.top_view), (Some(place), Some((seen, false))));
+        assert_eq!(view.retired_frames.len(), 1);
+    }
+
+    /// A page of `body`, laid out in a window of 400 by 300; its elements by node, and the node of the element of each id.
+    fn laid_out(body: &str) -> (LiveSite, crate::view::View, HashMap<usize, i32>) {
+        let html = format!("<!doctype html><style>body {{ margin: 0 }} .box {{ width: 100px; height: 40px; overflow: auto }}</style><body>{body}");
+        let url = "https://page.test/a".into();
+        let mut live = LiveSite::from_html(desktop_options(400.0, 300.0), String::new(), String::new(), url, &html, None, 400.0, 300.0);
+        let opened = crate::open_bundle(live.compile().unwrap(), None).unwrap();
+        let elements = opened.dom.unwrap().map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        let mut view = opened.view;
+        view.bounds = crate::draw::Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 };
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        (live, view, elements)
+    }
+
+    fn named(view: &crate::view::View, id: &str) -> usize {
+        view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"))
+    }
+
+    /// A page compiled again keeps its screen's pixel ratio, its zoom's too: at 1 until its next frame, its scripts were told
+    /// of another screen before it and loaded that one's pictures.
+    #[test]
+    fn a_page_compiled_again_keeps_its_pixel_ratio() {
+        let (mut live, mut view, elements) = laid_out("<p>a");
+        view.pixel_ratio = 2.5;
+        recompile_into(&mut live, &mut view, &elements).unwrap();
+        assert_eq!(view.device_pixel_ratio(), 2.5);
+    }
+
+    /// Its boxes stay scrolled where they were, as soon as a script has it laid out again, with no scroll event; one a script
+    /// scrolls meanwhile is not taken back by the frame that follows.
+    #[test]
+    fn a_page_compiled_again_keeps_its_boxes_scrolled() {
+        let tall = "<div style='width: 900px; height: 900px'></div>";
+        let body = format!("<div class=box id=a>{tall}</div><div class=box id=b>{tall}</div><div class=box id=c>{tall}</div>");
+        let (mut live, mut view, mut elements) = laid_out(&body);
+        let at = |view: &crate::view::View, id: &str| view.doc.scroll_state(named(view, id)).map(|s| (s.x, s.y)).unwrap();
+        let (a, b) = (named(&view, "a"), named(&view, "b"));
+        view.doc.scroll(a, 30.0, 50.0);
+        view.doc.scroll(b, 0.0, 70.0);
+        view.doc.take_scrolled();
+        // Twice, the second time before it is laid out.
+        for _ in 0..2 {
+            let dom = recompile_into(&mut live, &mut view, &elements).unwrap().unwrap();
+            elements = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        }
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!((at(&view, "a"), at(&view, "b"), at(&view, "c")), ((30.0, 50.0), (0.0, 70.0), (0.0, 0.0)));
+        assert_eq!(view.doc.take_scrolled(), Vec::<usize>::new());
+        let b = named(&view, "b");
+        view.doc.scroll(b, 0.0, 10.0);
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!((at(&view, "a"), at(&view, "b")), ((30.0, 50.0), (0.0, 10.0)));
+        // Laid out for a script that scrolls one, then compiled again, all before a frame: each is where it was last.
+        for to in [20.0, 35.0, 5.0] {
+            let dom = recompile_into(&mut live, &mut view, &elements).unwrap().unwrap();
+            elements = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
+            view.lay_out_as_shown(400.0, 300.0).unwrap();
+            let b = named(&view, "b");
+            view.doc.scroll(b, 0.0, to);
+        }
+        recompile_into(&mut live, &mut view, &elements).unwrap();
+        view.lay_out_as_shown(400.0, 300.0).unwrap();
+        assert_eq!((at(&view, "a"), at(&view, "b"), at(&view, "c")), ((30.0, 50.0), (0.0, 5.0), (0.0, 0.0)));
+    }
+
+    /// A page of forty thousand boxes, each scrolled, compiled again: how long until its first frame. (Run by hand, in
+    /// release: `--release -- --ignored forty_thousand --nocapture`.)
+    #[test]
+    #[ignore = "a time"]
+    fn a_page_of_forty_thousand_boxes_scrolled_is_compiled_again() {
+        let count = 40_000;
+        let (mut live, mut view, elements) = laid_out(&"<div class=box><div style='height: 90px'></div></div>".repeat(count));
+        // (Not the page itself, which scrolls with its window.)
+        let boxes: Vec<usize> = (1..view.page.nodes.len()).filter(|&n| view.page.nodes[n].style.scroll_container()).collect();
+        let since = |from: std::time::Instant| from.elapsed().as_secs_f64() * 1000.0;
+        let from = std::time::Instant::now();
+        let scrolled = boxes.iter().filter(|&&n| view.doc.scroll(n, 0.0, 1.0 + (n % 40) as f64).is_some_and(|s| s.y != 0.0)).count();
+        eprintln!("{scrolled} boxes scrolled one after the other: {:.0} ms", since(from));
+        assert_eq!(scrolled, count);
+        view.doc.take_scrolled();
+        let where_they_are = |view: &crate::view::View| {
+            let mut all: Vec<_> = view.doc.scroll_offsets().collect();
+            all.sort_by_key(|o| o.0);
+            all
+        };
+        let before = where_they_are(&view);
+        for _ in 0..3 {
+            let mut times = Vec::new();
+            let from = std::time::Instant::now();
+            recompile_into(&mut live, &mut view, &elements).unwrap();
+            times.push(since(from));
+            // (A script reads a box, twice.)
+            for _ in 0..2 {
+                let from = std::time::Instant::now();
+                view.lay_out_as_shown(400.0, 300.0).unwrap();
+                times.push(since(from));
+            }
+            let (from, bounds) = (std::time::Instant::now(), view.bounds);
+            view.frame(&mut crate::test_host::Glyphless, &mut crate::draw::DrawList::new(), bounds, 1.0).unwrap();
+            times.push(since(from));
+            eprintln!("compiled again, laid out, laid out, drawn: {times:.0?} ms, {:.0} in all", times.iter().sum::<f64>());
+            assert_eq!(where_they_are(&view), before);
+        }
+        assert_eq!(view.doc.take_scrolled(), Vec::<usize>::new());
+    }
+
+    /// What the user is in the middle of goes on on its elements: the text typed, its caret and what it undoes, a selection
+    /// being dragged, a press, the wheel's turn and the pinch of the window.
+    #[test]
+    fn a_page_compiled_again_keeps_what_the_user_is_in_the_middle_of() {
+        let (mut live, mut view, elements) =
+            laid_out("<input id=typed value=a><input id=left value=b><p id=text>one <b>two</b> three</p><button id=press>c</button><div style='height: 900px'>");
+        // (What the window can scroll is known once it is drawn.)
+        let bounds = view.bounds;
+        view.frame(&mut crate::test_host::Glyphless, &mut crate::draw::DrawList::new(), bounds, 1.0).unwrap();
+        let typed = named(&view, "typed");
+        let field = view.fields.get_mut(&typed).unwrap();
+        field.type_text("bc");
+        (field.caret, field.anchor) = (1, 1);
+        view.field_scroll.insert(typed, 3.0);
+        let texts = |view: &crate::view::View| {
+            let p = named(view, "text");
+            let of: Vec<usize> = view.page.nodes[p].children.iter().copied().filter(|&c| view.page.nodes[c].text.is_some()).collect();
+            (of[0], of[of.len() - 1])
+        };
+        let ends = |view: &crate::view::View| {
+            let place = |leaf: usize, offset: usize| Some(crate::selection::Place { leaf, offset });
+            let (first, last) = texts(view);
+            (place(first, 1), place(last, 3))
+        };
+        (view.selection.anchor, view.selection.focus) = ends(&view);
+        (view.selecting, view.held, view.presses) = (true, true, 1);
+        (view.pressed, view.states_active) = (Some(named(&view, "press")), Some(named(&view, "press")));
+        view.scroll_by(100.0, false);
+        view.pinch(2.0, 10.0, 10.0, crate::input::pinch_phase::BEGAN);
+        let pinched = view.pinch_scale();
+        recompile_into(&mut live, &mut view, &elements).unwrap();
+        let typed = named(&view, "typed");
+        let field = view.fields.get_mut(&typed).unwrap();
+        assert_eq!((field.value_string().as_str(), field.caret), ("abc", 1));
+        assert!(field.undo() && field.value_string() == "a", "what it undoes");
+        assert_eq!(view.field_scroll.get(&typed), Some(&3.0));
+        assert_eq!(view.fields[&named(&view, "left")].value_string(), "b");
+        assert_eq!((view.selection.anchor, view.selection.focus), ends(&view));
+        assert!(view.selecting && view.held && view.presses == 1);
+        let press = Some(named(&view, "press"));
+        assert_eq!((view.pressed, view.states_active), (press, press));
+        assert!(view.motion.running && view.motion.target() == 100.0, "the window's scroll goes on");
+        assert_eq!(view.pinch_scale(), pinched);
+    }
+
+    /// The animations of its svgs go on from where they were, as its own do: they began again at each compilation.
+    #[test]
+    fn a_page_compiled_again_keeps_its_svgs_clock() {
+        let (mut live, mut view, elements) = laid_out("<svg><rect width=9 height=9><animate attributeName=x to=9 dur=1s /></rect></svg>");
+        view.motion_virtual_clock = true;
+        let drawn = |view: &mut crate::view::View| {
+            let bounds = view.bounds;
+            view.frame(&mut crate::test_host::Glyphless, &mut crate::draw::DrawList::new(), bounds, 1.0).unwrap();
+            crate::test_host::SVG_TIME.get()
+        };
+        let first: Vec<f64> = (0..3).map(|_| drawn(&mut view)).collect();
+        assert_eq!(first[0], 0.0);
+        recompile_into(&mut live, &mut view, &elements).unwrap();
+        let step = first[2] - first[1];
+        assert!(step > 0.0 && (drawn(&mut view) - (first[2] + step)).abs() < 1e-6, "{first:?}, a step of {step}");
+    }
+
+    /// Without scripts, a page read again from its file has nothing of what the user did of its controls: the view gives it.
+    #[test]
+    fn a_page_read_again_keeps_its_controls_as_the_user_left_them() {
+        let (mut live, mut view, elements) = laid_out(
+            "<input id=box type=checkbox><input id=one type=radio name=r checked><input id=two type=radio name=r><input id=day type=date>",
+        );
+        view.read_again = true;
+        for id in ["box", "two"] {
+            let n = named(&view, id);
+            view.activate(n);
+        }
+        let day = named(&view, "day");
+        view.page.nodes[day].date_input.as_mut().unwrap().fields[0].value = Some(7);
+        view.dates_touched.push(day);
+        recompile_into(&mut live, &mut view, &elements).unwrap();
+        let checked = ["box", "one", "two"].map(|id| view.page.nodes[named(&view, id)].checked);
+        assert_eq!(checked, [true, false, true]);
+        let day = named(&view, "day");
+        assert_eq!(view.page.nodes[day].date_input.as_ref().unwrap().fields[0].value, Some(7));
+        assert_eq!(view.dates_touched, [day]);
     }
 
     #[test]

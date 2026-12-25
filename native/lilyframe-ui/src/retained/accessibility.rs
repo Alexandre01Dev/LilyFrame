@@ -196,7 +196,7 @@ impl UiDocument {
                 || style.focus.is_some()
                 || style.text.is_some()
             {
-                let rect = node.rect.unwrap_or(super::Rect::EMPTY);
+                let rect = self.set_at(current, node.rect.unwrap_or(super::Rect::EMPTY));
                 frame = self.access_node(current, rect, parent, focused, &mut counts, sink);
             }
             frames[depth] = frame;

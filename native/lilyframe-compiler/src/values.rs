@@ -78,9 +78,8 @@ pub fn logical_to_physical(property: &str) -> &str {
         // Logical overflow (CSS Overflow 4 §2.2).
         "overflow-inline" => "overflow-x",
         "overflow-block" => "overflow-y",
-        // Chromium's alias of the decoration shorthand.
-        "-webkit-text-decoration" => "text-decoration",
         "-webkit-text-emphasis" => "text-emphasis",
+        "-webkit-hyphenate-character" => "hyphenate-character",
         "-webkit-text-emphasis-style" => "text-emphasis-style",
         "-webkit-text-emphasis-color" => "text-emphasis-color",
         "-webkit-text-emphasis-position" => "text-emphasis-position",
@@ -155,7 +154,6 @@ pub fn logical_to_physical(property: &str) -> &str {
         "-webkit-align-items" => "align-items",
         "-webkit-align-self" => "align-self",
         "-webkit-align-content" => "align-content",
-        "-webkit-aspect-ratio" => "aspect-ratio",
         "-webkit-user-select" => "user-select",
         _ => property,
     }
@@ -808,7 +806,11 @@ fn is_word_char(c: char) -> bool {
 pub const MATH_FUNCTIONS: &[&str] = &[
     "calc(", "min(", "max(", "clamp(", "round(", "mod(", "rem(", "sin(", "cos(", "tan(", "asin(", "acos(", "atan2(", "atan(",
     "pow(", "sqrt(", "hypot(", "log(", "exp(", "abs(", "sign(",
+    "progress(",
 ];
+
+/// calc()'s first name, which Chromium still reads as calc().
+const PREFIXED_CALC: &str = "-webkit-calc(";
 
 /// `\b(?:calc|min|max|clamp|round|…)\(` (`MATH_FUNCTIONS`) from `from`: where it starts and how long it is.
 fn math_function(value: &str, from: usize) -> Option<(usize, usize)> {
@@ -819,11 +821,11 @@ fn math_function(value: &str, from: usize) -> Option<(usize, usize)> {
             let before = value[..i].chars().next_back();
             if before.is_none_or(|c| !is_word_char(c)) {
                 for name in MATH_FUNCTIONS {
-                    // A hyphen before one of CSS Values 4's newer functions makes it another name (`my-sqrt(`); before
-                    // calc(), min(), max() and clamp() it is read as before (`-webkit-calc(`).
+                    // A hyphen before one of CSS Values 4's newer functions makes it another name (`my-sqrt(`).
                     let old = matches!(*name, "calc(" | "min(" | "max(" | "clamp(");
                     if value[i..].starts_with(name) && (old || before != Some('-')) {
-                        return Some((i, name.len()));
+                        let prefix = i.checked_sub(PREFIXED_CALC.len() - name.len()).filter(|&at| *name == "calc(" && value.get(at..).is_some_and(|v| v.starts_with(PREFIXED_CALC)));
+                        return Some(prefix.map_or((i, name.len()), |at| (at, PREFIXED_CALC.len())));
                     }
                 }
             }
@@ -880,7 +882,7 @@ fn reduce_math(value: &str, of_box: bool) -> String {
         if end >= b.len() {
             return value.to_string();
         }
-        let expression = &value[at..end + 1];
+        let expression = value[at..end + 1].strip_prefix("-webkit-").unwrap_or(&value[at..end + 1]);
         let evaluated = MathParser { text: expression, i: 0, depth: 0 }.parse();
         let evaluated = evaluated.and_then(|e| match e.px {
             _ if !of_box || !e.is_of_percentage() || e.percent != 0.0 || e.is_bounded() => e.to_css(),
@@ -915,12 +917,23 @@ struct MathValue {
     operation: bool,
     /// A percentage literal (what is not an operation is a number when `has_number`, pixels or this).
     percentage: bool,
-    /// An angle (deg, rad, grad, turn; what asin(), acos(), atan() and atan2() give): `number` in radians, `has_number`.
-    angle: bool,
+    /// What `number` counts, with `has_number`.
+    of: Quantity,
     /// The pixels a sum of pixels and a percentage is kept from by min(), max() and clamp(): it is
     /// `max(least, min(most, px + percent%))`, `least` never above `most`.
     least: Option<f64>,
     most: Option<f64>,
+}
+
+/// What a math value's `number` counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Quantity {
+    #[default]
+    Number,
+    /// Radians (deg, rad, grad, turn; what asin(), acos(), atan() and atan2() give).
+    Angle,
+    /// Seconds (s, ms).
+    Time,
 }
 
 /// What a math value is made of, for the functions that take one kind of value (CSS Values 4 §10.9: their arguments'
@@ -931,12 +944,16 @@ enum MathKind {
     Px,
     Percent,
     Angle,
+    Time,
     Mixed,
 }
 
+/// Blink's longest length (`LayoutUnit::Max`, as `getBoundingClientRect` gives it).
+const LONGEST_LENGTH: f64 = 33554428.0;
+
 impl MathValue {
     fn is_number(&self) -> bool {
-        self.has_number && !self.angle && self.px == 0.0 && self.percent == 0.0
+        self.has_number && self.of == Quantity::Number && self.px == 0.0 && self.percent == 0.0
     }
 
     /// Made from a percentage, though it may come to 0.
@@ -949,8 +966,24 @@ impl MathValue {
         self.least.is_some() || self.most.is_some()
     }
 
+    /// Its parts by `by`, those that are no part of its kind left at 0 (0 times an infinity is NaN).
+    fn scaled(&self, operation: bool, by: impl Fn(f64) -> f64) -> MathValue {
+        MathValue {
+            px: if self.has_number || self.percentage { 0.0 } else { by(self.px) },
+            percent: if self.is_of_percentage() { by(self.percent) } else { 0.0 },
+            number: if self.has_number { by(self.number) } else { 0.0 },
+            has_number: self.has_number,
+            operation,
+            percentage: self.percentage,
+            of: self.of,
+            ..Default::default()
+        }
+    }
+
     /// Bounded by these pixels: the least wins over the most, as in clamp().
     fn within(self, least: Option<f64>, most: Option<f64>) -> MathValue {
+        // (An infinity bounds nothing on its side.)
+        let (least, most) = (least.filter(|&b| b != f64::NEG_INFINITY), most.filter(|&b| b != f64::INFINITY));
         let most = match (least, most) {
             (Some(least), Some(most)) => Some(least.max(most)),
             _ => most,
@@ -967,8 +1000,10 @@ impl MathValue {
     fn kind(&self) -> MathKind {
         if self.is_bounded() {
             MathKind::Mixed
-        } else if self.angle {
+        } else if self.of == Quantity::Angle {
             MathKind::Angle
+        } else if self.of == Quantity::Time {
+            MathKind::Time
         } else if self.is_number() {
             MathKind::Number
         } else if self.px == 0.0 && (self.percent != 0.0 || self.percentage) {
@@ -980,10 +1015,10 @@ impl MathValue {
         }
     }
 
-    /// Its one value, in its kind's unit (radians for an angle).
+    /// Its one value, in its kind's unit (radians for an angle, seconds for a time).
     fn scalar(&self) -> f64 {
         match self.kind() {
-            MathKind::Number | MathKind::Angle => self.number,
+            MathKind::Number | MathKind::Angle | MathKind::Time => self.number,
             MathKind::Px => self.px,
             MathKind::Percent => self.percent,
             MathKind::Mixed => f64::NAN,
@@ -994,19 +1029,37 @@ impl MathValue {
     fn of_kind(kind: MathKind, v: f64) -> MathValue {
         match kind {
             MathKind::Number => MathValue { number: v, has_number: true, ..Default::default() },
-            MathKind::Angle => MathValue { number: v, has_number: true, angle: true, ..Default::default() },
+            MathKind::Angle => MathValue { number: v, has_number: true, of: Quantity::Angle, ..Default::default() },
+            MathKind::Time => MathValue { number: v, has_number: true, of: Quantity::Time, ..Default::default() },
             MathKind::Percent => MathValue { percent: v, percentage: true, ..Default::default() },
             MathKind::Px | MathKind::Mixed => MathValue { px: v, ..Default::default() },
         }
     }
 
     fn to_css(&self) -> Option<String> {
-        // infinity and NaN (`calc(infinity * 1px)`) are left as written, as they were before they were read.
-        if !(self.px.is_finite() && self.percent.is_finite() && self.number.is_finite()) || self.is_bounded() {
+        // NaN is 0, an infinite length the longest one (CSS Values 4 §10.9; Tailwind's `rounded-full` is
+        // `calc(infinity * 1px)`); an infinite number is for its property to read (`flex_number`).
+        if self.has_number && !self.number.is_finite() {
+            return match self.of {
+                Quantity::Number if self.number.is_nan() => Some("0".into()),
+                Quantity::Number if self.number > 0.0 => Some("calc(infinity)".into()),
+                Quantity::Number => Some("calc(-infinity)".into()),
+                _ => None,
+            };
+        }
+        if !(self.px.is_finite() && self.percent.is_finite()) {
+            let all = self.px + self.percent;
+            let length = if all.is_nan() { 0.0 } else { LONGEST_LENGTH.copysign(all) };
+            let bounded = length.min(self.most.unwrap_or(f64::INFINITY)).max(self.least.unwrap_or(f64::NEG_INFINITY));
+            return Some(format!("{}px", format(bounded)));
+        }
+        if self.is_bounded() {
             return None;
         }
-        if self.angle {
+        if self.of == Quantity::Angle {
             Some(format!("{}deg", format(self.number.to_degrees())))
+        } else if self.of == Quantity::Time {
+            Some(format!("{}s", format(self.number)))
         } else if self.is_number() {
             Some(format(self.number))
         } else if self.percent == 0.0 {
@@ -1055,7 +1108,7 @@ impl MathParser<'_> {
             let Some(op) = self.byte().filter(|&c| c == b'+' || c == b'-') else { break };
             self.i += 1;
             let r = self.factor()?;
-            if l.is_number() != r.is_number() || l.angle != r.angle {
+            if l.is_number() != r.is_number() || l.of != r.of {
                 return None;
             }
             let sign = if op == b'+' { 1.0 } else { -1.0 };
@@ -1064,10 +1117,10 @@ impl MathParser<'_> {
                 px: l.px + sign * r.px,
                 percent: l.percent + sign * r.percent,
                 number: l.number + sign * r.number,
-                has_number: l.is_number() || l.angle,
+                has_number: l.is_number() || l.of != Quantity::Number,
                 operation,
                 percentage: !operation && l.percentage,
-                angle: l.angle,
+                of: l.of,
                 ..Default::default()
             };
             // Bounds move with pixels alone.
@@ -1093,54 +1146,20 @@ impl MathParser<'_> {
             let operation = l.operation || r.operation;
             let product = if op == b'*' {
                 if l.is_number() {
-                    MathValue {
-                        px: r.px * l.number,
-                        percent: r.percent * l.number,
-                        number: r.number * l.number,
-                        has_number: r.is_number() || r.angle,
-                        operation,
-                        percentage: r.percentage,
-                        angle: r.angle,
-                        ..Default::default()
-                    }
-                    .bounded_as(&r, l.number < 0.0, |b| b * l.number)
+                    r.scaled(operation, |v| v * l.number).bounded_as(&r, l.number < 0.0, |b| b * l.number)
                 } else if r.is_number() {
-                    MathValue {
-                        px: l.px * r.number,
-                        percent: l.percent * r.number,
-                        number: if l.angle { l.number * r.number } else { 0.0 },
-                        has_number: l.angle,
-                        operation,
-                        percentage: l.percentage,
-                        angle: l.angle,
-                        ..Default::default()
-                    }
-                    .bounded_as(&l, r.number < 0.0, |b| b * r.number)
+                    l.scaled(operation, |v| v * r.number).bounded_as(&l, r.number < 0.0, |b| b * r.number)
                 } else {
                     return None;
                 }
             } else if !r.is_number() && r.kind() == l.kind() && r.kind() != MathKind::Mixed {
                 // A value over one of its own kind (10px / 2px, 90deg / 1turn): a number (CSS Values 4 §10.9.1).
-                let d = r.scalar();
-                if d == 0.0 {
-                    return None;
-                }
-                MathValue { number: l.scalar() / d, has_number: true, operation, ..Default::default() }
+                MathValue { number: l.scalar() / r.scalar(), has_number: true, operation, ..Default::default() }
             } else {
-                if !r.is_number() || r.number == 0.0 {
+                if !r.is_number() {
                     return None;
                 }
-                MathValue {
-                    px: l.px / r.number,
-                    percent: l.percent / r.number,
-                    number: l.number / r.number,
-                    has_number: l.is_number() || l.angle,
-                    operation,
-                    percentage: l.percentage,
-                    angle: l.angle,
-                    ..Default::default()
-                }
-                .bounded_as(&l, r.number < 0.0, |b| b / r.number)
+                l.scaled(operation, |v| v / r.number).bounded_as(&l, r.number < 0.0, |b| b / r.number)
             };
             left = Some(self.chained(product, &mut chain)?);
         }
@@ -1175,7 +1194,7 @@ impl MathParser<'_> {
             let argument = self.term()?;
             arguments.push(argument);
             self.skip();
-            if self.byte() == Some(b',') && !matches!(name, "calc(" | "(") {
+            if self.byte() == Some(b',') && !matches!(name, "calc(" | "(" | PREFIXED_CALC) {
                 self.i += 1;
                 continue;
             }
@@ -1194,7 +1213,7 @@ impl MathParser<'_> {
                 extreme(&[arguments[1], arguments[2]], true).and_then(|inner| extreme(&[inner, arguments[0]], false))
             }
             "clamp(" => None,
-            "calc(" | "(" => return (arguments.len() == 1).then(|| arguments[0]),
+            "calc(" | "(" | PREFIXED_CALC => return (arguments.len() == 1).then(|| arguments[0]),
             _ => numeric_function(name, strategy, &arguments),
         };
         // Blink simplifies a comparison of pixels or of numbers to its result, not one of percentages.
@@ -1209,7 +1228,7 @@ impl MathParser<'_> {
         if self.i >= self.text.len() {
             return None;
         }
-        for name in MATH_FUNCTIONS.iter().copied().chain(["("]) {
+        for name in MATH_FUNCTIONS.iter().copied().chain(["(", PREFIXED_CALC]) {
             if self.text[self.i..].starts_with(name) {
                 return self.math_function(name);
             }
@@ -1224,19 +1243,20 @@ impl MathParser<'_> {
                 return Some(MathValue { number: value, has_number: true, ..Default::default() });
             }
         }
-        // \G(?<n>number)(?<u>px|%|deg|grad|rad|turn)?(?![\w])
+        // \G(?<n>number)(?<u>px|%|deg|grad|rad|turn|ms|s)?(?![\w])
         let b = self.text.as_bytes();
         let end = scan_number(b, self.i, true)?;
         let n = parse_double(&self.text[self.i..end])?;
         let word_after = |k: usize| self.text[k..].chars().next().is_some_and(is_word_char);
-        let unit = ["px", "%", "deg", "grad", "rad", "turn"].into_iter().find(|u| self.text[end..].starts_with(u) && !word_after(end + u.len()));
+        let unit = ["px", "%", "deg", "grad", "rad", "turn", "ms", "s"].into_iter().find(|u| self.text[end..].starts_with(u) && !word_after(end + u.len()));
         let unit = match unit {
             Some(u) => u,
             None if !word_after(end) => "",
             None => return None,
         };
         self.i = end + unit.len();
-        let angle = |radians: f64| Some(MathValue { number: radians, has_number: true, angle: true, ..Default::default() });
+        let angle = |radians: f64| Some(MathValue::of_kind(MathKind::Angle, radians));
+        let time = |seconds: f64| Some(MathValue::of_kind(MathKind::Time, seconds));
         match unit {
             "px" => Some(MathValue { px: n, ..Default::default() }),
             "%" => Some(MathValue { percent: n, percentage: true, ..Default::default() }),
@@ -1244,6 +1264,8 @@ impl MathParser<'_> {
             "grad" => angle(n * std::f64::consts::PI / 200.0),
             "rad" => angle(n),
             "turn" => angle(n * std::f64::consts::TAU),
+            "ms" => time(n / 1000.0),
+            "s" => time(n),
             _ => Some(MathValue { number: n, has_number: true, ..Default::default() }),
         }
     }
@@ -1261,8 +1283,8 @@ fn extreme(values: &[MathValue], min: bool) -> Option<MathValue> {
     if values.is_empty() {
         return None;
     }
-    if values.iter().any(|v| v.angle) {
-        if !values.iter().all(|v| v.angle) {
+    if values.iter().any(|v| v.of != Quantity::Number) {
+        if !values.iter().all(|v| v.of == values[0].of) {
             return None;
         }
         let key = |v: &MathValue| v.number;
@@ -1332,7 +1354,7 @@ fn bounded_extreme(a: &MathValue, b: &MathValue, min: bool) -> Option<MathValue>
 }
 
 /// CSS Values 4's other math functions (§10.4 to §10.9) over their arguments, already read: round() (with its
-/// `strategy`), mod(), rem(), the trigonometric functions, pow(), sqrt(), hypot(), log(), exp(), abs(), sign(). None
+/// `strategy`), mod(), rem(), the trigonometric functions, pow(), sqrt(), hypot(), log(), exp(), abs(), sign(), progress(). None
 /// when their types do not match (a sum of pixels and a percentage is no argument here) or when the arguments' count is
 /// wrong; a result that is not finite is kept as a value (`to_css` leaves the expression as written).
 fn numeric_function(name: &str, strategy: &str, a: &[MathValue]) -> Option<MathValue> {
@@ -1386,6 +1408,11 @@ fn numeric_function(name: &str, strategy: &str, a: &[MathValue]) -> Option<MathV
         ("log(", 1) if kind == Number => number(x.ln()),
         ("log(", 2) if same && kind == Number => number(x.ln() / a[1].scalar().ln()),
         ("hypot(", _) if same => Some(MathValue::of_kind(kind, a.iter().map(|v| v.scalar() * v.scalar()).sum::<f64>().sqrt())),
+        // How far from the second argument to the third the first is, from 0 to 1 (CSS Values 5 §2.5).
+        ("progress(", 3) if same => {
+            let (from, to) = (a[1].scalar(), a[2].scalar());
+            number(if from == to { f64::from(u8::from(x > from)) } else { ((x - from) / (to - from)).clamp(0.0, 1.0) })
+        }
         ("abs(", 1) => Some(MathValue::of_kind(kind, x.abs())),
         ("sign(", 1) => number(if x > 0.0 {
             1.0
@@ -1403,7 +1430,7 @@ fn numeric_function(name: &str, strategy: &str, a: &[MathValue]) -> Option<MathV
 /// `calc((100% - 10px) / 2)` is (-5, 50). None when it is not a length, or does not parse.
 pub fn math_length(expression: &str) -> Option<(f64, f64)> {
     let v = MathParser { text: expression.trim(), i: 0, depth: 0 }.parse()?;
-    if v.angle || v.is_bounded() || v.is_number() && v.number != 0.0 || !(v.px.is_finite() && v.percent.is_finite()) {
+    if v.of != Quantity::Number || v.is_bounded() || v.is_number() && v.number != 0.0 || !(v.px.is_finite() && v.percent.is_finite()) {
         return None;
     }
     Some((v.px, v.percent))
@@ -1711,18 +1738,52 @@ mod tests {
         assert_eq!(resolve_math("calc(10px * pi / pi) calc(log(e)) exp(0) log(8, 2)"), "10px 1 1 3");
         assert_eq!(resolve_math("calc(100px / 4px)"), "25");
         assert_eq!(resolve_math("min(30deg, 1rad)"), "30deg");
+        // Times (`animation-delay: calc(var(--i) * 80ms)`).
+        assert_eq!(resolve_math("calc(3 * 80ms) calc(1s - 250ms) calc(-1 * .5s)"), "0.24s 0.75s -0.5s");
+        assert_eq!(resolve_math("min(300ms, 1s) clamp(0s, 2s, 1500ms) round(1.3s, 500ms)"), "0.3s 1.5s 1.5s");
+        assert_eq!(resolve_math("calc(1s / 250ms) calc(10px * (1s / 500ms))"), "4 20px");
+        assert_eq!(resolve_math("fade calc(2 * 1s) ease calc(1s / 4)"), "fade 2s ease 0.25s");
+        for mixed in ["calc(1s + 1)", "calc(1s + 1px)", "calc(1s + 1deg)", "max(1s, 1turn)", "calc(1s * 1s)", "calc(1 / 1s)"] {
+            assert_eq!(resolve_math(mixed), mixed);
+        }
         // Types that do not match, and what is not finite, stay as written.
         assert_eq!(resolve_math("sqrt(4px)"), "sqrt(4px)");
         assert_eq!(resolve_math("pow(2px, 2)"), "pow(2px, 2)");
         assert_eq!(resolve_math("calc(1px + 1deg)"), "calc(1px + 1deg)");
         assert_eq!(resolve_math("round(calc(1px + 10%))"), "round(calc(1px + 10%))");
-        assert_eq!(resolve_math("calc(infinity * 1px)"), "calc(infinity * 1px)");
+        // An infinite length is the longest one, NaN is 0, and a division by zero is one or the other.
+        for (value, resolved) in [
+            ("calc(infinity * 1px)", "33554428px"),
+            ("calc(-infinity * 1px)", "-33554428px"),
+            ("calc(10px + 1px / 0)", "33554428px"),
+            ("calc(100% / 0)", "33554428px"),
+            ("calc(100% - infinity * 1px)", "-33554428px"),
+            ("calc(NaN * 1px)", "0px"),
+            ("calc(0px / 0)", "0px"),
+            ("calc(infinity * 0px + 7px)", "0px"),
+            ("min(infinity * 1px, 30px)", "30px"),
+            ("clamp(10px, infinity * 1px, 40px)", "40px"),
+            ("min(100%, infinity * 1px)", "100%"),
+            ("min(100% / 0, 60px)", "60px"),
+            ("calc(1px * (1 / 0))", "33554428px"),
+            ("calc(1 / 0)", "calc(infinity)"),
+            ("calc(NaN)", "0"),
+        ] {
+            assert_eq!(resolve_math(value), resolved, "{value}");
+        }
+        // calc()'s first name.
+        assert_eq!(resolve_math("-webkit-calc(50px + 10px) calc(1px + -webkit-calc(2 * 2px))"), "60px 5px");
+        assert_eq!(resolve_math("-webkit-calc(100% - 20px)"), "calc(100% - 20px)");
+        assert_eq!(resolve_math("-moz-calc(1px + 1px)"), "-moz-2px");
+        assert_eq!(resolve_math("progress(5, 0, 10) progress(15, 0, 10) progress(-5, 0, 10) progress(8, 10, 0)"), "0.5 1 0 0.2");
+        assert_eq!(resolve_math("progress(5px, 0px, 20px) progress(250ms, 0s, 1s) progress(5, 10, 10) progress(15, 10, 10)"), "0.25 0.25 0 1");
+        assert_eq!(resolve_math("progress(5px, 0, 10)"), "progress(5px, 0, 10)");
         // A word of another script is no constant, wherever its characters end.
         for word in ["é", "né", "ïnfinity", "infinit画", "-画", "画像"] {
             let written = format!("calc(1px * {word})");
             assert_eq!(resolve_math(&written), written);
         }
-        assert_eq!(resolve_math("mod(5px, 0px)"), "mod(5px, 0px)");
+        assert_eq!(resolve_math("mod(5px, 0px)"), "0px");
         // Only functions: words that end with a function's name are not one.
         assert_eq!(resolve_math("my-sqrt(4) xsin(1)"), "my-sqrt(4) xsin(1)");
         assert_eq!(math_length("calc((100% - 10px) / 2)"), Some((-5.0, 50.0)));

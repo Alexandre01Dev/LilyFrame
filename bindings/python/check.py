@@ -4,6 +4,8 @@ import concurrent.futures
 import contextlib
 import ctypes
 import gc
+import http.server
+import importlib.util
 import os
 import shutil
 import struct
@@ -13,6 +15,7 @@ import tempfile
 import threading
 import time
 import warnings
+import weakref
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,10 +24,10 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 SITE = HERE.parent / "page"
 OWN = HERE.parent / "examples"
-sys.path[:0] = [str(HERE), str(HERE / "examples")]
+sys.path[:0] = [str(HERE), str(HERE / "examples"), str(HERE.parent / "site")]
 
 import lilyframe
-from lilyframe import Action, Error, EventKind, Mod, Page, Pointer, Script, Status, View
+from lilyframe import Action, Error, Event, EventKind, Go, Mod, Page, Pointer, Script, Status, View, _page
 
 COMMAND = Mod.SUPER if sys.platform == "darwin" else Mod.CONTROL
 BUTTON = (0x2F, 0x6F, 0xDE)
@@ -216,6 +219,23 @@ def bound_page(threaded):
         check(before != bytes(page.picture.pixels), "a style and a value that is shown change the picture")
         check(page.describe() is None, "it has no types")
 
+        if threaded:
+            page.load_html("""<script>
+                let n = 0;
+                const more = (most) => {
+                    for (let i = 0; i < 500; i++) lilyframe.postMessage(n++);
+                    if ((lilyframe.values.said = n) < most) setTimeout(more, 0, most);
+                };
+                lilyframe.provide({ more }); more(3000);</script>""")
+            until = time.monotonic() + PATIENCE
+            while (page.wait(PATIENCE) or page.get("said")) != 3000 and time.monotonic() < until:
+                pass
+            page.send("more", 6000)
+            while page.get("said") != 6000 and time.monotonic() < until:
+                time.sleep(0.005)
+            lists = [[event.json() for event in page.events() if event.kind == EventKind.MESSAGE] for _ in range(2)]
+            check(len(lists[0]) > 3000 and sum(lists, []) == list(range(6000)), f"all that it said, in two lists: {[len(one) for one in lists]}")
+
 
 def shared_menu():
     """The menu every adapter shows, used by a person: ../examples/menu.html."""
@@ -269,14 +289,16 @@ def says(error, *words):
 
 
 def froglet():
-    frog = os.environ.get("LILYFRAME_FROG") or shutil.which("frog")
-    if frog is None:
+    # (Empty, it says that there is none.)
+    frog = os.environ.get("LILYFRAME_FROG", shutil.which("frog"))
+    if not frog:
         return print("the pages and scripts in Froglet: not checked, there is no frog here ($LILYFRAME_FROG, or on the PATH)")
     print(f"the pages and scripts in Froglet, with {frog}")
     with tempfile.TemporaryDirectory() as folder:
         for name in ("hud.fletx", "hud.moss", "rules.flet"):
             shutil.copy(OWN / name, folder)
         froglet_page(Path(folder))
+        froglet_swept(Path(folder))
         froglet_script(Path(folder))
         froglet_saved(Path(folder))
     examples()
@@ -322,6 +344,13 @@ def froglet_page(folder):
                 check(says(error, *words), f"a mistake is named: {error}")
 
 
+def froglet_swept(folder):
+    """What frog wrote beside the page was swept away, not its own folder: the page is built again."""
+    (folder / "hud.html").unlink()
+    with Page.open(folder / "hud.fletx", 300, 260) as hud:
+        check(hud.get("health") == 100 and (folder / "hud.html").exists(), "a page whose built file is gone is built again")
+
+
 def froglet_script(folder):
     with Script.open(folder / "rules.flet") as rules:
         rules.define("random", lambda most: 1)
@@ -348,6 +377,16 @@ def froglet_script(folder):
         except Error as error:
             check(says(error, "broken.flet", "2", "below zero"), f"so has one while it runs: {error}")
         check(script.call("half", 4) == 2, "and it goes on")
+    # (An endless loop is ended the same way after 100,000,000 turns: some seven seconds, not spent here.)
+    broken.write_text("export fun swell(): Int {\n    var text = \"0123456789abcdef\";\n    while (true) { text = \"${text}${text}\"; }\n"
+                      "    return text.length;\n}\nexport fun fine(): Int { return 7; }\n")
+    with Script.open(broken) as script:
+        try:
+            script.call("swell")
+            check(False, "a script that takes all the memory there is")
+        except Error as error:
+            check(says(error, "broken.flet:3", "FLET5007"), f"what would take all the memory is ended, with its line: {error}")
+        check(script.call("fine") == 7, "and the next call is answered")
 
 
 def froglet_saved(folder):
@@ -425,6 +464,24 @@ def errors():
         with refused(Status.INVALID_VIEW, "a call on a closed view"):
             call()
 
+    # What it was given is let go of by this thread, without the garbage collector, which another may run.
+    held = type("Held", (), {})()
+    gone = weakref.ref(held)
+    page = Page(10, 10, wake=lambda: held)
+    page.define("own", lambda: held)
+    page.on_change("size", lambda _, held=held: held)
+    try:
+        page.allow("https://example.com", site=lambda: held)
+    except Error as error:
+        # (A library that shows no page of the web.)
+        check(error.status == Status.UNSUPPORTED, f"a site is refused: {error}")
+    held.page = page
+    gc.disable()
+    page.close()
+    del page, held
+    check(gone() is None, "a closed page holds nothing of the program's")
+    gc.enable()
+
     with warnings.catch_warnings(record=True) as warned:
         warnings.simplefilter("always")
         forgotten = View(10, 10, threaded=True)
@@ -471,6 +528,62 @@ def stay_behind():
     return nothing
 
 
+def sharp_widget(root, until):
+    """A Mac's own layer over the widget, in a window that is far outside the screen."""
+    import tkinter
+    from tkinter import ttk
+
+    import lilyframe.tk
+
+    window = tkinter.Toplevel(root)
+    window.overrideredirect(True)
+    window.geometry("400x300+-4000+100")
+    tabs = ttk.Notebook(window)
+    first, second = tkinter.Frame(tabs), tkinter.Frame(tabs)
+    tabs.add(first, text="one")
+    tabs.add(second, text="two")
+    tabs.pack(fill="both", expand=True)
+    clip = tkinter.Frame(first, width=200, height=100)
+    clip.place(x=10, y=20)
+    page = lilyframe.tk.Page(clip, width=300, height=80)
+    page.place(x=0, y=0)
+    page.view.load_html("<body style='margin:0;background:#123456'><p>under a clip")
+    plain = lilyframe.tk.Page(first, width=50, height=40, sharp=False)
+    plain.place(x=10, y=140)
+    plain.view.load_html("<body style='background:#123456'>")
+    until(lambda: page._layer is not None and page._layer.frame is not None, "the page has a layer of its window")
+    layer = page._layer
+    size = (round(300 * layer.density), round(80 * layer.density))
+    until(lambda: (layer.frame.width, layer.frame.height) == size, f"its picture has the screen's pixels: {size}")
+    surfaces = ctypes.CDLL("/System/Library/Frameworks/IOSurface.framework/IOSurface")
+    surfaces.IOSurfaceGetBaseAddress.restype, surfaces.IOSurfaceGetBaseAddress.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+
+    def corner():
+        # (Its last row: BGRA.)
+        start = surfaces.IOSurfaceGetBaseAddress(layer.frame.surface) + (layer.frame.height - 1) * layer.frame.stride
+        return ctypes.string_at(start, 4) == bytes((0x56, 0x34, 0x12, 0xFF))
+
+    until(corner, "and the page's colour")
+
+    def shown():
+        return layer._placed[0]
+
+    left, above = clip.winfo_rootx() - window.winfo_rootx(), clip.winfo_rooty() - window.winfo_rooty()
+    until(lambda: layer._placed[4:8] == (left, above, left + 200, above + 80), "no more of it than its frame lets one see")
+    clip.place(x=30, y=20)
+    until(lambda: layer._placed[4] == left + 20, "it follows a frame around it that moves")
+    tabs.select(second)
+    until(lambda: not shown(), "it goes with its tab")
+    tabs.select(first)
+    until(shown, "and comes back with it")
+    page.place(x=0, y=150)
+    until(lambda: not shown(), "nothing of it is seen outside its frame")
+    until(lambda: plain._image.width() == 50 and plain._layer is None, "sharp=False: Tk draws the page")
+    window.destroy()
+    check(layer._layer is None and not layer._held and page.view.closed, "the layer and its pictures end with the window")
+    layer.close()
+
+
 def widget():
     try:
         import tkinter
@@ -513,7 +626,8 @@ def widget():
     until(message({"kind": "ready"}), "the page says it is ready")
     until(lambda: page._image.width() == 480 and page._image.get(56, 140) == BUTTON, "the button's colour in Tk's image")
     page.event_generate("<Motion>", x=56, y=140)
-    until(lambda: str(page.cget("cursor")) == "hand2", "the pointer's look over a button")
+    hand = "pointinghand" if sys.platform == "darwin" else "hand2"
+    until(lambda: str(page.cget("cursor")) == hand, "the pointer's look over a button")
     page.event_generate("<ButtonPress>", button=1, x=100, y=130)
     page.event_generate("<ButtonRelease>", button=1, x=100, y=130)
     until(message({"kind": "count", "count": 1}), "the button answers a click")
@@ -551,6 +665,8 @@ def widget():
     until(lambda: page._image.width() == 300 and page._image.height() == 200, "the page is as large as its widget")
     for name in lilyframe.tk._CURSORS.values():
         page.configure(cursor=name)
+    if sys.platform == "darwin":
+        sharp_widget(root, until)
 
     # A page that says something ends its own widget: nothing of it runs after that.
     faults = []
@@ -567,6 +683,434 @@ def widget():
     del kept
 
 
+def web():
+    asked = []
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            page = '<!doctype html><title>Shop</title><body style="margin:0;background:rgb(200,0,0)" onclick="'
+            page += "document.body.style.background = 'rgb(0,200,0)'; fetch('/clicked')\"><script>window.lilyframe && fetch('/given')</script>"
+            data = page.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    address = f"HTTP://127.0.0.1:{server.server_port}/shop?q=%C3%A9#top"
+    shown = "http" + address[4:]
+    try:
+        with Page(480, 400) as page:
+            try:
+                page.show(address)
+            except Error as error:
+                check(error.status == Status.UNSUPPORTED and "web" in str(error), f"why there is no page of the web: {error}")
+                return print(f"a page of the web: not checked further, {error}")
+            print("a page of the web")
+            page.wait(PATIENCE, idle=False)
+            said = [(event.kind, event.text) for event in page.events()]
+            check((EventKind.ADDRESS, shown) in said and (EventKind.LOADED, "Shop") in said, f"its address and its title: {said}")
+            page.refresh()
+            check(colour(page.picture, 150, 100) == (200, 0, 0, 255), f"its colour: {colour(page.picture, 150, 100)}")
+            click(page, 150, 100)
+            until = time.monotonic() + PATIENCE
+            while colour(page.picture, 150, 100) != (0, 200, 0, 255) and time.monotonic() < until:
+                page.update()
+                page.refresh()
+                time.sleep(0.005)
+            check(colour(page.picture, 150, 100) == (0, 200, 0, 255), "the page answers a click")
+            page.set("secret", 1)
+            refusal = heard(page, EventKind.CONSOLE, lambda event: "nothing of the application's" in event.text)
+            check(refusal is not None and "/given" not in asked, "nothing of the program's reaches it")
+            page.show(SITE / "index.html")
+            page.wait(PATIENCE)
+            page.refresh()
+            check(colour(page.picture, 56, 140) == (*BUTTON, 255), "a page of the program's after it")
+        web_window(shown)
+        bound_sites()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def bound_sites():
+    """Two sites, which are two ports: what `allow` gives one is not the other's."""
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            data = b"""<!doctype html><title>Bound</title><body style="margin:0"><button style="width:100px;height:100px">Buy</button><script>
+                const L = globalThis.lilyframe;
+                L?.provide({ twice: (n) => n * 2 });
+                if (L) L.onmessage = (m) => L.postMessage({ echo: m });
+                document.querySelector('button').onclick = () => L.app.buy('Sword', 2).then((v) => L.postMessage(v));</script>"""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    servers = [http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) for _ in range(2)]
+    for server in servers:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    one, other = (f"http://127.0.0.1:{server.server_port}" for server in servers)
+    try:
+        site_names()
+        for threaded in (False, True):
+            print("a site bound to the program" + (", on a thread of the library's" if threaded else ""))
+            bound_site(threaded, one, other)
+            unread_site(threaded, one, other)
+        two_threads(one, other)
+        bound_window()
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+
+
+def site_names():
+    """A site is one, however it is written, and the longest name it is under counts: as the library reads it (web/allow.rs)."""
+    for address, site in {
+        "HTTPS://Docs.Example.com.:443/a?b#c": "https://docs.example.com",
+        "https://docs.example.com:": "https://docs.example.com",
+        "https://docs.example.com:0443": "https://docs.example.com",
+        "http://docs.example.com:443": "http://docs.example.com:443",
+        "https://XN--Exempl-GVA.com": "https://xn--exempl-gva.com",
+        "HTTPS://*.Example.com:8443": "https://*.example.com:8443",
+        "http://[0:0:0::1]:80": "http://[::1]",
+        "https://[2001:DB8:0::A]:8443/": "https://[2001:db8::a]:8443",
+        "http://127.1:5173": "http://127.0.0.1:5173",
+        "http://0x7f.0.0.1.": "http://127.0.0.1",
+    }.items():
+        check(_page._site(address) == site, f"{address} is of {_page._site(address)}")
+    allowed = {f"https://{name}": ({}, {name}) for name in ("*.example.com", "*.docs.example.com", "a.docs.example.com")}
+    for there, name in {
+        "a.docs.example.com": "a.docs.example.com",
+        "b.docs.example.com": "*.docs.example.com",
+        "docs.example.com": "*.example.com",
+        "example.com": None,
+        "evilexample.com": None,
+        "docs.example.com:8443": None,
+    }.items():
+        said = Event(EventKind.VALUE, 0, 0, 0, 0, 0, f"{name}=1")
+        given = [one for one in allowed if _page._is_given(said._replace(text=f"{one[8:]}=1"), "https://" + there, allowed)]
+        check(given == ([f"https://{name}"] if name else []), f"{there} has what {given} has")
+
+
+def bound_site(threaded, one, other):
+    bought, changed = [], []
+
+    def buy(item, count):
+        bought.append((item, count))
+        return {"left": 3}
+
+    def fails(path):
+        raise FileNotFoundError(path)
+
+    def settle(page, address):
+        check(heard(page, EventKind.ADDRESS, lambda event: event.text == address) is not None, f"the page of {address} is there")
+
+    with Page(480, 400, threaded=threaded) as page:
+        page.set("gold", 40)
+        page.set("secret", "none of its business")
+        page.on_change("gold", changed.append)
+        page.allow(one, values=["gold"], buy=buy, fails=fails, slow=lambda: later)
+        later = concurrent.futures.Future()
+        page.show(one + "/shop")
+        page.wait(PATIENCE)
+        check(page.call("twice", 21, timeout=PATIENCE) == 42, "a function the site provides")
+        click(page, 50, 50)
+        check(told(page, {"left": 3}) and bought == [("Sword", 2)], f"the site calls the program: {bought}")
+        page.post(["a", 1])
+        check(told(page, {"echo": ["a", 1]}), "a message, there and back")
+        seen = page.run("[lilyframe.values.gold, 'secret' in lilyframe.values, location.pathname]", timeout=PATIENCE)
+        check(seen == [40, False, "/shop"], f"the values that are named, and no other: {seen}")
+        page.run("lilyframe.values.gold = 7; 0", timeout=PATIENCE)
+        check(changed == [7] and page.get("gold") == 7, f"a value the site writes: {changed}")
+        later.set_result("later")
+        check(page.run("lilyframe.app.slow()", timeout=PATIENCE) == "later", "an answer that is given later")
+        with refused(Status.CALL_FAILED, "a function that is not given"):
+            page.run("lilyframe.app.steal()", timeout=PATIENCE)
+        lost, sys.stderr = sys.stderr, open(os.devnull, "w")
+        try:
+            why = page.run("lilyframe.app.fails('/a/file').catch((e) => e.message)", timeout=PATIENCE)
+        finally:
+            sys.stderr.close()
+            sys.stderr = lost
+        check("failed" in why and "/a/file" not in why, f"a site is not told what the program's error says: {why}")
+
+        for what in (lambda: page.allow(other, buy=print), lambda: page.define("buy", print)):
+            try:
+                what()
+                check(False, "one name, two functions")
+            except ValueError as error:
+                check("buy" in str(error), str(error))
+        with refused(Status.INVALID_ARGUMENT, "what is no origin"):
+            page.allow(one + "/shop", buy=print, new=print)
+        check(page._functions["buy"] == buy and "new" not in page._functions, "refused, it changes nothing")
+        for wrong in ({"values": ["gold secret"]}, {"values": [""]}, {"buy steal": print}):
+            try:
+                page.allow(one, **wrong)
+                check(False, f"no name: {wrong}")
+            except ValueError as error:
+                check("is no name" in str(error), str(error))
+
+        # What it said, was not read yet, and it is not given any more.
+        page.events()
+        page.run("lilyframe.values.gold = 8; lilyframe.postMessage('kept'); 0", timeout=PATIENCE)
+        page.allow(one.replace("http", "HTTP"), buy=buy, fails=fails)
+        kept = [event.text for event in page.events() if event.kind in (EventKind.VALUE, EventKind.MESSAGE)]
+        check(kept == ['"kept"'], f"a value it has no more: {kept}")
+        check(list(page._allowed) == [one], f"a site written otherwise is the same one: {list(page._allowed)}")
+        page.run("lilyframe.postMessage('last'); 0", timeout=PATIENCE)
+        page.allow(other)
+        page.disallow(other)
+        check(any(event.kind == EventKind.MESSAGE for event in page.events()), "another's is taken back, and it is heard still")
+        page.run("lilyframe.postMessage('last'); 0", timeout=PATIENCE)
+        page.disallow(one)
+        check(not any(event.kind == EventKind.MESSAGE for event in page.events()), "its own is, and it is not")
+        page.allow(one, values=["gold"], buy=buy, fails=fails)
+
+        # What the program says is for the page of the events it reads.
+        page.allow(other, values="gold", buy=buy)
+        page.events()
+        page.run(f"lilyframe.postMessage('last'); setTimeout(() => {{ location.href = '{other}/' }}, 50); 0", timeout=PATIENCE)
+        until, lists = time.monotonic() + PATIENCE, []
+        while not any(event.kind == EventKind.ADDRESS for event in sum(lists, [])) and time.monotonic() < until:
+            with contextlib.suppress(Error):
+                page.wait(0.05)
+            lists.append(page.events())
+        kinds = [event.kind for event in next((said for said in lists if any(e.kind == EventKind.ADDRESS for e in said)), [])]
+        check(EventKind.MESSAGE not in kinds[: kinds.index(EventKind.ADDRESS)] if kinds else False, f"no message before an address: {kinds}")
+        with refused(Status.NOTHING, "a script for the site that was there"):
+            page.run("1", one)
+        for origin in (None, other):
+            check(page.run("location.origin", origin, timeout=PATIENCE) == other, f"a script for the site that is there: {origin}")
+        check(page.get("gold") == 40, "the program's own value stays")
+
+        check(page.go(Go.BACK), "back")
+        settle(page, one + "/shop")
+        check(page.call("twice", 4, timeout=PATIENCE) == 8, "and bound again")
+        check(page.go(Go.FORWARD), "forward")
+        settle(page, other + "/")
+        check(not page.go(Go.FORWARD), "nowhere to go")
+        page.disallow(other)
+        with refused(Status.CALL_FAILED, "a call of a site that has nothing any more"):
+            page.call("twice", 4, timeout=PATIENCE)
+        page.allow(one, twice=lambda n: n)
+        check("fails" not in page._functions and "buy" not in page._functions, f"what no site has is gone: {list(page._functions)}")
+        page.define("own", len)
+        page.allow(one, own=len)
+        page.disallow(one)
+        check(list(page._functions) == ["own"], f"what the program defined stays: {list(page._functions)}")
+
+        # What a site said does not pass for the word of a page of the program's, whose own stays when another is shown.
+        page.allow(other)
+        page.run("lilyframe.postMessage('mine'); 0", timeout=PATIENCE)
+        page.load_html("<script>lilyframe.postMessage('own')</script>")
+        page.wait(PATIENCE)
+        page.load_html("<script>lilyframe.postMessage('next')</script>")
+        said = []
+        until = time.monotonic() + PATIENCE
+        while "next" not in said and time.monotonic() < until:
+            with contextlib.suppress(Error):
+                page.wait(0.05)
+            said += [event.json() for event in page.events() if event.kind == EventKind.MESSAGE]
+        check(said == ["own", "next"], f"the own pages' messages alone: {said}")
+        page.show(other)
+        page.wait(PATIENCE)
+
+        # A listener that ends the view.
+        page.allow(other, values=["gold"])
+        page.on_change("gold", lambda _: page.close())
+        page.run("setTimeout(() => { lilyframe.values.gold = 1; console.log('after') }, 50)", timeout=PATIENCE)
+        until = time.monotonic() + PATIENCE
+        while not page.closed and time.monotonic() < until:
+            page.events() if threaded else page.update()
+            time.sleep(0.005)
+        check(page.closed, "a view may be closed by what hears it")
+
+
+def unread_site(threaded, one, other):
+    """A program that does not read events, and then does."""
+    changed = []
+
+    def turns(until):
+        end = time.monotonic() + PATIENCE
+        while not until() and time.monotonic() < end:
+            page.update() if not threaded else page._hear()
+            time.sleep(0.002)
+        return until()
+
+    with Page(480, 400, threaded=threaded) as page:
+        page.on_change("gold", changed.append)
+        page.allow(one.replace("127.0.0.1", "127.1"), values=["gold"], buy=print)
+        page.show(one)
+        page.wait(PATIENCE)
+        page.run("lilyframe.postMessage('ready'); history.replaceState(null, '', '/moved'); 0", timeout=PATIENCE)
+        turns(lambda: any(event.text == one + "/moved" for event, _ in page._said))
+        page.allow(other)
+        check(any(event.text == '"ready"' for event, _ in page._said), "a page that moves inside itself has said what it said")
+
+        page.run("lilyframe.values.gold = JSON.rawJSON('1'.repeat(5000)); 0", timeout=PATIENCE)
+        page.run("lilyframe.values.gold = 3; 0", timeout=PATIENCE)
+        check(turns(lambda: changed[-1:] == [3]), f"a number too long for Python ends nothing: {len(changed)}")
+        page.define("buy", None)
+        page.run("globalThis.why = ''; lilyframe.app.buy().catch((e) => { why = e.message }); 0", timeout=PATIENCE)
+        check(turns(lambda: page.run("why", timeout=PATIENCE)), "a call that nothing defines does not wait for ever")
+        page.run("const much = 'x'.repeat(1e6); for (let i = 0; i < 48; i++) setTimeout(() => lilyframe.postMessage(much), i * 20); 0", timeout=PATIENCE)
+        page.run("setTimeout(() => lilyframe.postMessage('all'), 1000); 0", timeout=PATIENCE)
+        turns(lambda: any(event.text == '"all"' for event, _ in page._said))
+        kept = [len(event.text) for event, _ in page._said]
+        check(16 < sum(kept) / 1e6 < 36 and page._text_said == sum(kept), f"what nobody reads has an end: {sum(kept)}")
+
+        page.run(f"setTimeout(() => {{ location.href = '{other}/' }}, 50); 0", timeout=PATIENCE)
+        turns(lambda: any(event.text == other + "/" for event, _ in page._said))
+        page.wait(PATIENCE)
+        page.run("lilyframe.postMessage('second'); 0", timeout=PATIENCE)
+        said = [event.text for event in page.events() if event.kind in (EventKind.MESSAGE, EventKind.VALUE, EventKind.CALL)]
+        check(said == ['"second"'], f"the first list begins with the site that is there: {len(said)}")
+
+
+def two_threads(one, other):
+    """What a site is given is changed on one thread while another reads."""
+    wrong, over = [], threading.Event()
+
+    def changes():
+        try:
+            while not over.is_set():
+                page.allow(other)
+                page.disallow(other)
+        except Exception as error:
+            wrong.append(error)
+
+    often = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with Page(480, 400, threaded=True) as page, Page(480, 400, threaded=True) as program:
+            page.allow(one)
+            page.show(one)
+            page.wait(PATIENCE)
+            page.run("let n = 0; setInterval(() => { for (let i = 0; i < 9; i++) lilyframe.postMessage(n++); }, 1); 0", timeout=PATIENCE)
+            thread = threading.Thread(target=changes)
+            thread.start()
+            heard, until = [], time.monotonic() + 2
+            while time.monotonic() < until:
+                heard += [event.json() for event in page.events() if event.kind == EventKind.MESSAGE]
+            over.set()
+            thread.join()
+            check(heard and heard == sorted(set(heard)) and not wrong, f"no message twice, and in order: {len(heard)}, {wrong}")
+
+            # Taken back from inside another page's function, while one of the site's runs: BUSY, and it is not heard any more.
+            runs, ends = threading.Event(), threading.Event()
+            page.allow(one, slow=lambda: runs.set() or ends.wait(PATIENCE))
+            page.run("setTimeout(() => { lilyframe.postMessage('last'); lilyframe.app.slow().catch(() => 0); }, 100); 0", timeout=PATIENCE)
+            check(runs.wait(PATIENCE), "a function of the site's runs")
+            program.define("take", lambda: page.disallow(one))
+            lost, sys.stderr = sys.stderr, open(os.devnull, "w")
+            program.load_html("<script>lilyframe.app.take().catch((e) => lilyframe.postMessage(e.message))</script>")
+            refusal = heard_of(program)
+            sys.stderr.close()
+            sys.stderr = lost
+            check("runs still" in refusal and not any(event.kind == EventKind.MESSAGE for event in page.events()), f"busy: {refusal}")
+            ends.set()
+            page.disallow(one)
+            check("slow" not in page._functions, "another try takes the rest back")
+    finally:
+        sys.setswitchinterval(often)
+
+
+def heard_of(page):
+    message = heard(page, EventKind.MESSAGE)
+    return message.json() if message else ""
+
+
+def bound_window():
+    try:
+        import tkinter
+    except ImportError:
+        return
+    if tkinter.TkVersion < 8.6:
+        return
+    import bound as example
+    import serve
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), serve.Files)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    kept = stay_behind() if sys.platform == "darwin" else None
+    root = tkinter.Tk()
+    root.withdraw()
+    page, discount = example.show(root, f"http://127.0.0.1:{server.server_port}/shop.html")
+    root.update()
+
+    def until(gold, said):
+        end, shown = time.monotonic() + PATIENCE, None
+        while shown != [gold, said] and time.monotonic() < end:
+            root.update()
+            with contextlib.suppress(Error):
+                shown = page.view.run("['gold', 'said'].map((id) => document.getElementById(id).textContent)")
+            time.sleep(0.005)
+        check(shown == [gold, said], f"the shop of the example says {shown}, not {[gold, said]}")
+
+    until("100", "Choose something.")
+    click(page.view, 100, 110)
+    until("88", "Sold: Potion")
+    discount.invoke()
+    until("88", "25% off!")
+    click(page.view, 100, 160)
+    until("20", "Sold: Sword")
+    click(page.view, 100, 160)
+    until("20", "Not enough gold")
+    root.destroy()
+    server.shutdown()
+    server.server_close()
+    del kept
+
+
+def web_window(address):
+    try:
+        import tkinter
+    except ImportError:
+        return
+    if tkinter.TkVersion < 8.6:
+        return
+    # (By its file: Python has a module of that name.)
+    about = importlib.util.spec_from_file_location("site_example", HERE / "examples" / "site.py")
+    example = importlib.util.module_from_spec(about)
+    about.loader.exec_module(example)
+    root = tkinter.Tk()
+    root.withdraw()
+    kept = stay_behind() if sys.platform == "darwin" else None
+    bar, page = example.show(root, address)
+    root.update()
+    page.winfo_id()
+
+    def until(right, what):
+        end = time.monotonic() + PATIENCE
+        while not right() and time.monotonic() < end:
+            root.update()
+            time.sleep(0.005)
+        check(right(), what)
+
+    until(lambda: page._image.width() == 900 and page._image.get(450, 300) == (200, 0, 0), "the example shows the page")
+    check(bar.get() == address and root.title() == "Shop", f"its address and its title: {bar.get()}, {root.title()}")
+    bar.delete(0, "end")
+    bar.insert(0, "http://127.0.0.1:1/")
+    example.go(bar, page)
+    until(lambda: str(root.nametowidget("said")["text"]), "why an address cannot be shown")
+    check(bar.get() == address, f"and where the page that stays is: {bar.get()}")
+    root.destroy()
+    del kept
+
+
 if __name__ == "__main__":
     print(f"Python {sys.version.split()[0]}, {lilyframe._library_file(None)}")
     page_used(False)
@@ -577,6 +1121,7 @@ if __name__ == "__main__":
     froglet()
     errors()
     command()
+    web()
     widget()
     print(f"{done} checks, {failed} failed")
     sys.exit(failed != 0)

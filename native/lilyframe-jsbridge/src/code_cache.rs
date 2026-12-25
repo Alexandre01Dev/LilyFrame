@@ -385,7 +385,7 @@ mod dpapi {
 static KEYS: std::sync::Mutex<Vec<(PathBuf, [u8; 32])>> = std::sync::Mutex::new(Vec::new());
 
 fn key_of(dir: &Path) -> Option<[u8; 32]> {
-    let mut keys = KEYS.lock().ok()?;
+    let mut keys = KEYS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, k)) = keys.iter().find(|(d, _)| d == dir) {
         return Some(*k);
     }

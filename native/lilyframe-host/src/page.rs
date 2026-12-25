@@ -3,6 +3,7 @@
 //! computed in advance.
 
 use crate::bundle::{Bundle, Reader};
+use crate::live::Moment;
 use crate::style::{SharedStyle, Style, field};
 use lilyframe_compiler::node::{Always, Apart, Look, Looks, OrNone, SharedLook, shared_name};
 use std::rc::Rc;
@@ -35,6 +36,8 @@ pub struct TextStyle {
     pub decoration_thickness: Option<f32>,
     /// Its emphasis marks (bundle prop EMPHASIS), drawn by the host; None for none.
     pub emphasis: Option<Box<lilyframe_compiler::node::Emphasis>>,
+    /// What its lines broken at a soft hyphen end with (bundle prop HYPHEN); None for the font's hyphen.
+    pub hyphen: Option<Box<str>>,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
 }
@@ -60,6 +63,7 @@ impl TextStyle {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        hyphen: None,
         face: String::new(),
     };
 }
@@ -235,6 +239,8 @@ pub struct Iframe {
     pub opaque: Option<bool>,
     /// What its document's request says of the page it is in, when the page says (`REFERRER_POLICIES`, from 1; else 0).
     pub referrer_policy: u8,
+    /// What its `sandbox` keeps its page from (`lilyframe_compiler::node::Sandbox::kept`).
+    pub kept: u8,
 }
 
 /// A slider's, progress bar's or meter's value, its range and a meter's regions; a colour well's colour in `rgba`
@@ -646,13 +652,20 @@ fn animation_custom(r: &mut Reader) -> Option<Vec<Vec<lilyframe_compiler::motion
         let mut discrete = Vec::new();
         for _ in 0..count(r, 1024)? {
             let property = r.str()?;
-            let mut keys = Vec::new();
+            let (mut keys, mut own) = (Vec::new(), None);
             for _ in 0..count(r, 1024)? {
                 let (offset, easing) = (r.f64()?, easing(r)?);
-                let value = if r.u8()? != 0 { Some(r.str()?) } else { None };
+                let value = match r.u8()? {
+                    0 => None,
+                    2 => {
+                        own = Some(r.str()?);
+                        None
+                    }
+                    _ => Some(r.str()?),
+                };
                 keys.push((offset, easing, value));
             }
-            discrete.push(lilyframe_compiler::motion::Discrete { property, keys });
+            discrete.push(lilyframe_compiler::motion::Discrete { property, keys, own });
         }
         all.push(discrete);
     }
@@ -705,6 +718,7 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        hyphen: None,
         face: r.str()?,
     })
 }
@@ -1000,7 +1014,7 @@ impl Node {
                 }
                 let suspend_after = if present & 64 != 0 { Some(r.f64()?) } else { None };
                 let unload_after = if present & 128 != 0 { Some(r.f64()?) } else { None };
-                let referrer_policy = if flags & 128 != 0 { r.u8()? } else { 0 };
+                let last = if flags & 128 != 0 { r.u8()? } else { 0 };
                 let [source, file, url, srcdoc, name, title] = strings;
                 self.iframe = Some(Box::new(Iframe {
                     source,
@@ -1017,7 +1031,8 @@ impl Node {
                     suspend_after,
                     unload_after,
                     opaque: (flags & 32 != 0).then_some(flags & 64 != 0),
-                    referrer_policy,
+                    referrer_policy: last & 15,
+                    kept: last >> 4,
                 }));
             }
             prop::TRANSITIONS => {
@@ -1218,6 +1233,22 @@ impl Node {
                     }
                 }
             }
+            prop::ANIMATION_GAPS => {
+                // Read whole first (a record that does not is refused); given to the animations read before it when they are
+                // as many, each with as many keyframes.
+                let mut all: Vec<Vec<lilyframe_compiler::motion::Gap>> = Vec::new();
+                for _ in 0..r.i32().filter(|&count| count >= 0)? {
+                    let frames = r.i32().filter(|&count| count >= 0)?;
+                    all.push((0..frames).map(|_| Some(lilyframe_compiler::motion::Gap { skipped: r.u64()?, neutral: r.u64()? })).collect::<Option<_>>()?);
+                }
+                if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
+                    && animations.len() == all.len()
+                {
+                    for (a, gaps) in animations.iter_mut().zip(all).filter(|(a, gaps)| a.frames.len() == gaps.len()) {
+                        a.gaps = gaps;
+                    }
+                }
+            }
             prop::GROUP_OPACITY => self.group_opacity = Some(r.f64()?),
             prop::FILTER => {
                 // Its colour matrix, unless its steps were read (FILTER_STEPS comes after it and wins).
@@ -1318,6 +1349,7 @@ impl Node {
             // After TEXT_STYLE too: where its underline goes.
             prop::UNDERLINE_OFFSET => self.text_style.underline_offset = Some(r.f32()?),
             prop::DECORATION_THICKNESS => self.text_style.decoration_thickness = Some(r.f32()?),
+            prop::HYPHEN => self.text_style.hyphen = Some(r.str()?.into()),
             prop::EMPHASIS => {
                 let flags = r.u8()?;
                 let mark = char::from_u32(r.u32()?)?;
@@ -1440,8 +1472,9 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
                 }
                 let mut list = Vec::with_capacity(n as usize);
                 for _ in 0..n {
-                    let unit = UiLengthUnit(r.u32()?);
-                    list.push(UiLength { unit, reserved: 0, value: r.f64()? });
+                    let unit = r.u32()?;
+                    let reserved = if unit & lilyframe_compiler::record::LENGTH_WHOLE != 0 { r.u32()? } else { 0 };
+                    list.push(UiLength { unit: UiLengthUnit(unit & !lilyframe_compiler::record::LENGTH_WHOLE), reserved, value: r.f64()? });
                 }
                 values = (!list.is_empty()).then_some(list);
             }
@@ -1482,6 +1515,7 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
             end_delay: 0.0,
             easing: lilyframe_compiler::motion::Easing::linear(),
             discrete: Vec::new(),
+            gaps: Vec::new(),
         });
     }
     r.at_end().then_some((animations, animated_opacity))
@@ -1554,7 +1588,7 @@ impl Node {
             }
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
-            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS | prop::ANIMATION_CUSTOM => {
+            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS | prop::ANIMATION_CUSTOM | prop::ANIMATION_GAPS => {
                 self.motion = from.motion.clone()
             }
             prop::TRANSFORM_SOURCE => (self.transform_source, self.factors) = (from.transform_source.clone(), from.factors.clone()),
@@ -2085,13 +2119,25 @@ impl Page {
         self.take_restyled(restyled)
     }
 
-    /// A page compiled in the process: the declarations a script animation gives an element (`node`, its node) for the
+    /// A page compiled in the process: the declarations its animations give elements (`Moment`, by node) for the
     /// properties the runner does not interpolate, at this moment (`CompiledPage::animate_declarations`); what that
     /// restyled. A bundle's page has no compilation: nothing.
-    pub fn animate_declarations(&mut self, node: usize, declarations: &[(String, String)]) -> Vec<Changed> {
+    ///
+    /// `transitions`: those its transitions give it, over all of its own.
+    pub fn animate_declarations(&mut self, moments: Vec<Moment>) -> Vec<Changed> {
         let Some(live) = self.live.as_mut() else { return Vec::new() };
-        let restyled = live.animate_declarations(node, declarations);
+        let restyled = live.animate_declarations(moments);
         self.take_restyled(restyled)
+    }
+
+    /// What the page's changes since the last call gave the properties a transition moves by declarations
+    /// (`CompiledPage::take_changes`): by node, the property, its value before and after.
+    pub fn take_changes(&mut self) -> Vec<(usize, String, String, String)> {
+        // (Its new tree not taken yet: its nodes are not those the view knows.)
+        if self.tree_change.is_some() {
+            return Vec::new();
+        }
+        self.live.as_mut().map(|live| live.take_changes()).unwrap_or_default()
     }
 
     /// A page compiled in the process: a script's keyframes (`Element.animate`) compiled for an element (`node`, its
@@ -2704,7 +2750,9 @@ mod iframe_record_tests {
             sandbox_known: false,
             opaque_origin: false,
             referrer_policy: 5,
+            kept: 14,
         });
+        assert_eq!((f.referrer_policy, f.kept), (5, 14));
         assert_eq!(f.source.as_deref(), Some("frame.html"));
         assert_eq!(f.file.as_deref(), Some("C:\\site\\frame.html"));
         assert_eq!((f.url.as_deref(), f.name.as_deref()), (None, None));
@@ -2775,6 +2823,7 @@ mod animation_record_tests {
             end_delay: 0.0,
             easing: lilyframe_compiler::motion::Easing::linear(),
             discrete: Vec::new(),
+            gaps: Vec::new(),
         }
     }
 
@@ -2793,6 +2842,21 @@ mod animation_record_tests {
         let read = Node::from_record(&record(animation())).expect("the record reads");
         let animations = read.motion.clone().and_then(|m| m.animations).expect("its animations");
         assert_eq!(animations, vec![animation()]);
+    }
+
+    #[test]
+    fn a_keyframe_s_sum_of_pixels_and_a_percentage_reads_as_written() {
+        // `width: calc(10px + 10%)` in a keyframe lost its percentage on the way to the host.
+        let mut sums = animation();
+        for (k, sum) in sums.frames.iter_mut().zip([UiLength::Calc(10.0, 10.0), UiLength::Calc(20.0, 50.0)]) {
+            if let Some(list) = &mut k.lengths {
+                list[0] = sum;
+            }
+        }
+        let read = Node::from_record(&record(sums.clone())).expect("the record reads");
+        let animations = read.motion.clone().and_then(|m| m.animations).expect("its animations");
+        assert_eq!(animations, vec![sums]);
+        assert_eq!(animations[0].at(0.5).lengths.map(|l| l[0]), Some(UiLength::Calc(15.0, 30.0)));
     }
 
     #[test]

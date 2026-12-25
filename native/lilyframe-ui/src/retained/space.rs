@@ -221,6 +221,12 @@ impl Seen {
 #[derive(Default)]
 pub(super) struct Around(RefCell<Vec<Option<Map4>>>);
 
+/// Whether what a host says of a box in `source` turns or scales it, or draws it in perspective.
+pub(super) fn turns(source: &str) -> bool {
+    let moves = |factor: &[f64; FACTOR]| (0..16).all(|at| at % 4 == 3 && at != 15 || factor[at] == f64::from(u8::from(at % 5 == 0)));
+    !source.is_empty() && Seen::read(source).is_some_and(|seen| !seen.factors.iter().all(moves))
+}
+
 /// Whether `source` is what a host may say of a box.
 pub(super) fn valid(source: &str) -> bool {
     Seen::read(source).is_some()
@@ -528,7 +534,7 @@ mod tests {
     use super::super::test_documents::insert;
     use super::super::test_styles::style;
     use super::super::{DisplayList, Label, Mutation, NodeId, NodeRef, PaintCommand, Style, StylePatch, Transform, UiDocument};
-    use super::{Map4, Seen, valid};
+    use super::{Map4, Seen, turns, valid};
     use crate::flex::{Display, EdgeLengths, Length, Overflow, Position};
 
     fn turned_y(degrees: f64) -> Map4 {
@@ -624,6 +630,24 @@ mod tests {
             assert!(!valid(bad), "{bad:?}");
         }
         assert!(valid(&format!("0{}", factor.repeat(256))) && !valid(&format!("0{}", factor.repeat(257))));
+    }
+
+    /// What columns keep whole is turned, scaled or drawn in perspective, not moved, in depth either: `translateZ(0)` is on
+    /// many a card for its layer alone.
+    #[test]
+    fn a_box_moved_in_depth_is_not_turned() {
+        let perspective = Map4([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, -0.005, 1.0]]);
+        for (map, turned) in [
+            (None, false),
+            (Some(moved(0.0, 0.0, 0.0)), false),
+            (Some(moved(5.0, 6.0, 40.0)), false),
+            (Some(turned_y(30.0)), true),
+            (Some(turned_x(180.0)), true),
+            (Some(perspective), true),
+        ] {
+            assert_eq!(turns(&seen(1, 200.0, map)), turned, "{map:?}");
+        }
+        assert!(!turns(""));
     }
 
     #[test]

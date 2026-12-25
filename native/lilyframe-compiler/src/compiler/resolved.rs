@@ -34,6 +34,23 @@ pub struct UsedBox {
     pub container: [f64; 2],
 }
 
+impl UsedBox {
+    /// The box with all its lengths times `r`.
+    fn scaled(&self, r: f64) -> UsedBox {
+        let edges = |edges: [f64; 4]| edges.map(|v| v * r);
+        UsedBox {
+            size: self.size.map(|v| v * r),
+            margin: edges(self.margin),
+            border: edges(self.border),
+            padding: edges(self.padding),
+            scrollbar: self.scrollbar.map(|v| v * r),
+            inline: self.inline,
+            insets: self.insets.map(edges),
+            container: self.container.map(|v| v * r),
+        }
+    }
+}
+
 /// Properties the layout does not read, taken as declared: their names (an alias after its standard name) and initial
 /// value. Not inherited.
 const OWN: &[(&[&str], &str)] = &[
@@ -42,7 +59,7 @@ const OWN: &[(&[&str], &str)] = &[
     (&["touch-action"], "auto"),
     (&["scroll-behavior"], "auto"),
     (&["filter"], "none"),
-    (&["backdrop-filter", "-webkit-backdrop-filter"], "none"),
+    (&["backdrop-filter"], "none"),
     (&["clip-path"], "none"),
     (&["grid-template-columns"], "none"),
     (&["grid-template-rows"], "none"),
@@ -63,6 +80,12 @@ const OWN: &[(&[&str], &str)] = &[
     (&["view-transition-name"], "none"),
     (&["shape-outside"], "none"),
     (&["shape-margin"], "0px"),
+    (&["shape-image-threshold"], "0"),
+    (&["stop-color"], "rgb(0, 0, 0)"),
+    (&["stop-opacity"], "1"),
+    (&["flood-color"], "rgb(0, 0, 0)"),
+    (&["flood-opacity"], "1"),
+    (&["lighting-color"], "rgb(255, 255, 255)"),
     (&["text-box-trim"], "none"),
     (&["vector-effect"], "none"),
     (&["break-before"], "auto"),
@@ -112,6 +135,7 @@ const INHERITED_AS_DECLARED: &[(&[&str], &str)] = &[
     (&["image-rendering"], "auto"),
     (&["quotes"], "auto"),
     (&["tab-size"], "8"),
+    (&["text-size-adjust", "-webkit-text-size-adjust"], "auto"),
     (&["empty-cells"], "show"),
     (&["scrollbar-color"], "auto"),
     (&["-webkit-tap-highlight-color"], "rgba(0, 0, 0, 0.18)"),
@@ -155,8 +179,22 @@ impl Compilation {
     /// if it has one; `only` one property of them, computed alone. None for an element out of the document; empty for a
     /// pseudo-element there is none of.
     pub(super) fn resolved_style(&mut self, element: ElementId, pseudo: Option<&str>, used: Option<&UsedBox>, only: Option<&str>) -> Option<Vec<(&'static str, String)>> {
-        self.with_resolved(element, pseudo, |it, c, parent| it.resolved_table(element, pseudo, c, parent, used, only))
-            .map(Option::unwrap_or_default)
+        self.with_resolved(element, pseudo, |it, c, parent| {
+            let mut told = if c.zoom == 1.0 {
+                it.resolved_table(element, pseudo, c, parent, used, only)
+            } else {
+                // (Its lengths out of its zoom, those of its box too: CSS Viewport 1 §5; Edge 159 says 10px for a font size of
+                // 10px whatever the zoom.)
+                let r = 1.0 / f64::from(c.zoom);
+                it.resolved_table(element, pseudo, &c.unzoomed(), parent, used.map(|used| used.scaled(r)).as_ref(), only)
+            };
+            // Its own zoom, not its ancestors' with it.
+            if let Some((_, zoom)) = told.iter_mut().find(|(name, _)| *name == "zoom") {
+                *zoom = css_number((f64::from(c.zoom) / f64::from(parent.zoom) * 1e6).round() / 1e6);
+            }
+            told
+        })
+        .map(Option::unwrap_or_default)
     }
 
     /// A custom property's computed value as the element (or its pseudo-element) has it, its `var()` replaced; None when
@@ -278,7 +316,7 @@ impl Compilation {
 
     /// The element's declarations (or its pseudo-element's) in the order they apply, shorthands of `font` and of the
     /// logical borders split: what `compute` applies.
-    fn declared_list(&mut self, element: ElementId, pseudo: Option<&str>) -> Vec<Rc<Declaration>> {
+    pub(super) fn declared_list(&mut self, element: ElementId, pseudo: Option<&str>) -> Vec<Rc<Declaration>> {
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
         let (own, of_pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
         let ordered: Vec<Rc<Declaration>> = match pseudo {
@@ -286,11 +324,23 @@ impl Compilation {
             None => {
                 let at = own.iter().position(|d| !d.source.starts_with("the browser's defaults")).unwrap_or(own.len());
                 let mut ordered: Vec<Rc<Declaration>> = own.iter().map(|d| d.declaration.clone()).collect();
-                let hints = self.hints(element);
+                let hints = own.hinted(self.hints(element));
                 ordered.splice(at..at, hints.into_iter().map(Rc::new));
                 ordered
             }
         };
+        // What its animations give it at this moment, or a keyframe of one: over its normal declarations, under its
+        // important ones, as `compute` applies them.
+        let mut ordered = ordered;
+        let moment = super::moments::moved(element, pseudo).and_then(|key| self.animated.get(&key));
+        let given = moment.into_iter().flatten().cloned().map(Rc::new).chain(self.keyframe.iter().flatten().cloned());
+        let at = ordered.iter().position(|d| d.important).unwrap_or(ordered.len());
+        ordered.splice(at..at, given.collect::<Vec<_>>());
+        // Over all of them, one read as if it won (`changes.rs`), then what its transitions give it at this moment.
+        if let Some(of) = super::moments::moved(element, pseudo) {
+            ordered.extend(self.last_word.iter().filter(|(whose, _)| *whose == of).map(|(_, d)| d.clone()));
+            ordered.extend(self.moving_over.get(&of).into_iter().flatten().cloned().map(Rc::new));
+        }
         // (`font` says font-variant too, which the text has no use for: small-caps or normal.)
         let mut with_variant = Vec::with_capacity(ordered.len());
         for d in ordered {
@@ -323,7 +373,7 @@ impl Compilation {
     }
 
     #[allow(clippy::cognitive_complexity)]
-    fn resolved_table(&mut self, element: ElementId, pseudo: Option<&str>, c: &Computed, parent: &Computed, used: Option<&UsedBox>, only: Option<&str>) -> Vec<(&'static str, String)> {
+    pub(super) fn resolved_table(&mut self, element: ElementId, pseudo: Option<&str>, c: &Computed, parent: &Computed, used: Option<&UsedBox>, only: Option<&str>) -> Vec<(&'static str, String)> {
         let mut out: Vec<(&'static str, String)> = Vec::with_capacity(if only.is_some() { 1 } else { 240 });
         // The declarations, read only for what the computed values do not keep.
         let mut list: Option<Vec<Rc<Declaration>>> = None;
@@ -440,6 +490,9 @@ impl Compilation {
         put!("background-image", images.iter().map(|i| tidy(i.trim(), c.color)).collect::<Vec<_>>().join(", "));
         put!("background-size", each(&c.background_sizes, &c.background_size, &fill_size));
         put!("background-position", each(&c.background_positions, &c.background_position, &place));
+        for (axis, name) in ["background-position-x", "background-position-y"].into_iter().enumerate() {
+            put!(name, each(&c.background_positions, &c.background_position, &|value| words(&place(value)).get(axis).map_or_else(|| "0%".into(), ToString::to_string)));
+        }
         put!("background-repeat", each(&c.background_repeats, &c.background_repeat, &fill_repeat));
         put!("background-origin", each(&c.background_origins, "padding-box", &|v| v.trim().to_string()));
         put!("background-clip", each(&c.background_clips, c.background_clip.as_deref().unwrap_or("border-box"), &|v| v.trim().to_string()));
@@ -528,6 +581,7 @@ impl Compilation {
         put!("text-align-last", other("text-align-last", "auto"));
         put!("text-justify", other("text-justify", "auto"));
         put!("text-autospace", other("text-autospace", "no-autospace"));
+        put!("text-fit", other("text-fit", "none"));
         put!("text-indent", tidy(&other("text-indent", "0px"), c.color));
         put!("text-transform", other("text-transform", "none"));
         put!("text-decoration-line", {
@@ -549,6 +603,7 @@ impl Compilation {
             None => "auto".into(),
         });
         put!("text-underline-offset", tidy(&other("text-underline-offset", "auto"), c.color));
+        put!("hyphenate-character", c.text_other.get("hyphenate-character").map_or_else(|| "auto".into(), |string| quoted(&unquoted(string))));
         put!("text-emphasis-style", other("text-emphasis-style", "none"));
         put!("text-emphasis-color", color(c.text_other.get("text-emphasis-color").and_then(|v| super::paint::try_color(v)).flatten()));
         put!("text-emphasis-position", match other("text-emphasis-position", "over") {
@@ -652,6 +707,8 @@ impl Compilation {
         put!("flex-shrink", css_number(s.shrink));
         put!("flex-basis", match declared!(&["flex-basis", "flex"]) {
             Some((_, v)) if v.split_whitespace().next_back().is_some_and(|w| w.eq_ignore_ascii_case("content")) => "content".into(),
+            // (`flex: 1`: none of its lengths, a percentage of nothing, Blink's `flex` shorthand.)
+            Some((1, v)) if v.split_whitespace().all(|w| crate::number::parse_double(w).is_some()) && v.split_whitespace().count() < 3 => "0%".into(),
             _ => size_of(&s.basis, "auto"),
         });
         put!("order", s.order.to_string());
@@ -686,6 +743,17 @@ impl Compilation {
         put!("grid-column-end", grid_line(&c.grid_column_end));
         put!("column-count", if c.column_count == 0 { "auto".into() } else { c.column_count.to_string() });
         put!("column-width", if c.column_width == 0.0 { "auto".into() } else { px(c.column_width) });
+        put!("column-height", match c.column_height {
+            0.0 => "auto".into(),
+            // (What stands for a height of 0, at any zoom: `UiMulticol::LEAST_HEIGHT`.)
+            height if height <= crate::ui::UiMulticol::LEAST_HEIGHT * f64::from(c.zoom).max(1.0) => "0px".into(),
+            height => px(height),
+        });
+        let has = |bits: u32| c.multicol_flags & bits != 0;
+        use crate::ui::multicol_flags as columns;
+        put!("column-wrap", if has(columns::WRAP_WRAP) { "wrap" } else if has(columns::WRAP_NOWRAP) { "nowrap" } else { "auto" }.into());
+        put!("column-fill", if has(columns::FILL_AUTO) { "auto" } else { "balance" }.into());
+        put!("column-span", if has(columns::SPAN_ALL) { "all" } else { "none" }.into());
         put!("table-layout", if UiTableLayout(s.table_layout.0 & 0xff) == UiTableLayout::Fixed { "fixed" } else { "auto" }.into());
         put!("border-collapse", if c.border_collapse { "collapse" } else { "separate" }.into());
         // (In 64ths of the screen's pixels, as it is used: Edge 159 says 0.390625px for 0.4px.)
@@ -702,12 +770,7 @@ impl Compilation {
         put!("transform", match motion.and_then(|m| m.transform.as_deref()).and_then(|t| transform::functions_in_depth(t, &transform::compiled_length)) {
             None => "none".into(),
             Some(list) => {
-                let m = list.at(width, height);
-                if (transform::Spatial { m, ..transform::FLAT }).is_flat() {
-                    format!("matrix({})", [m[0][0], m[1][0], m[0][1], m[1][1], m[0][3], m[1][3]].map(css_number).join(", "))
-                } else {
-                    format!("matrix3d({})", (0..16).map(|i| css_number(m[i % 4][i / 4])).collect::<Vec<_>>().join(", "))
-                }
+                transform::matrix_text(list.at(width, height))
             }
         });
         put!("transform-origin", {
@@ -913,7 +976,7 @@ fn size_of(length: &UiLength, auto: &str) -> String {
 }
 
 /// A length of points and a percentage: either alone, or their `calc()`.
-fn points_and_percent(points: f64, percent: f64) -> String {
+pub(super) fn points_and_percent(points: f64, percent: f64) -> String {
     if percent == 0.0 {
         return px(points);
     }
@@ -971,6 +1034,11 @@ fn overflow_pair<'a>(x: &'a str, y: &'a str) -> (&'a str, &'a str) {
         v => v,
     };
     (beside(x, y), beside(y, x))
+}
+
+/// A `box-shadow` whose colours are known, as computed.
+pub(crate) fn shadows_text(list: &[Shadow]) -> String {
+    shadows(Some(list), 0, true)
 }
 
 fn shadows(list: Option<&[Shadow]>, color: u32, spread: bool) -> String {
@@ -1042,8 +1110,8 @@ fn fill_repeat(value: &str) -> String {
 }
 
 /// A position: its keywords as percentages, the horizontal one first.
-fn place(value: &str) -> String {
-    let parts: Vec<&str> = value.split_whitespace().collect();
+pub(super) fn place(value: &str) -> String {
+    let parts = words(value);
     let percent = |p: &str| match p {
         "left" | "top" => "0%".to_string(),
         "center" => "50%".into(),
@@ -1189,7 +1257,7 @@ fn unquoted(text: &str) -> String {
 }
 
 /// A value's words, its strings and its functions whole; a comma and a slash are words.
-fn words(value: &str) -> Vec<&str> {
+pub(super) fn words(value: &str) -> Vec<&str> {
     let b = value.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

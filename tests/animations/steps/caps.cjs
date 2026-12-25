@@ -1,0 +1,2 @@
+module.exports = async ({ run, sleep, say }) => { await sleep(500);
+  say('\n' + await run(`return [...document.querySelectorAll('div')].map((e) => e.id + ' ' + Math.round(e.getBoundingClientRect().width) + ' ' + getComputedStyle(e, e.id === 'h' ? '::before' : null).animationName + ' ' + document.getAnimations().filter((a) => a.effect.target === e).map((a) => a.animationName + (a.effect.pseudoElement || '') + ':' + a.effect.getKeyframes().length)).join('\\n');`)); };

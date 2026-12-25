@@ -1,0 +1,102 @@
+[
+ {
+  "name": "arrow",
+  "source": "test(\"a\", () => {\n    page.locator(\"#a\").click();\n});\n=> \n",
+  "real": "line 4: unexpected Some(Arrow)"
+ },
+ {
+  "name": "bad-number",
+  "source": "test(\"a\") {\n    page.waitForTimeout(1.2.3);\n}\n",
+  "real": "line 2: bad number 1.2.3"
+ },
+ {
+  "name": "close-too-much",
+  "source": "test(\"a\") {\n    page.locator(\"#a\").click();\n}}\n) \n",
+  "real": "read"
+ },
+ {
+  "name": "comma-end",
+  "source": "test(\"a\") {\n    page.locator(\"#a\",).click(;\n}\n",
+  "real": "line 2: a value expected, found Some(P(';'))"
+ },
+ {
+  "name": "const-no-equal",
+  "source": "test(\"a\") {\n    const x page.locator(\"#a\");\n}\n",
+  "real": "line 2: '=' expected, found Some(Id(\"page\"))"
+ },
+ {
+  "name": "const-no-name",
+  "source": "test(\"a\") {\n    const = page.locator(\"#a\");\n}\n",
+  "real": "line 2: a name expected"
+ },
+ {
+  "name": "dot-alone",
+  "source": "test(\"a\") {\n    page.locator(\"#a\").;\n}\n",
+  "real": "line 2: a name expected after '.'"
+ },
+ {
+  "name": "empty",
+  "source": "\n// nothing\n",
+  "real": "no test in the file"
+ },
+ {
+  "name": "if-inside",
+  "source": "test(\"a\") {\n    if (true) { page.locator(\"#a\").click(); }\n}\n",
+  "real": "line 2: ':' expected, found Some(P('.'))"
+ },
+ {
+  "name": "no-brace",
+  "source": "test(\"a\")\n    page.locator(\"#a\").click();\n}\n",
+  "real": "line 2: '{' expected"
+ },
+ {
+  "name": "no-name",
+  "source": "test() {\n    page.locator(\"#a\").click();\n}\n",
+  "real": "line 1: a test name expected, found Some(P(')'))"
+ },
+ {
+  "name": "object-comma",
+  "source": "test(\"a\") {\n    page.getByRole(\"button\", { name \"Go\" }).click();\n}\n",
+  "real": "line 2: ':' expected, found Some(Str(\"Go\"))"
+ },
+ {
+  "name": "object-key",
+  "source": "test(\"a\") {\n    page.getByRole(\"button\", { 3: \"Go\" }).click();\n}\n",
+  "real": "line 2: a field name expected, found Some(Num(3.0))"
+ },
+ {
+  "name": "odd-sign",
+  "source": "test(\"a\") {\n    page.locator(\"#a\").click() + 1;\n}\n",
+  "real": "line 2: unexpected '+'"
+ },
+ {
+  "name": "open-block",
+  "source": "test(\"a\") {\n    page.locator(\"#a\").click();\n",
+  "real": "a block is not closed"
+ },
+ {
+  "name": "open-call",
+  "source": "test(\"a\") {\n    page.locator(\"#a\".click();\n}\n",
+  "real": "line 2: ')' expected, found Some(P('.'))"
+ },
+ {
+  "name": "open-string",
+  "source": "test(\"a\") {\n    page.locator(\"#a).click();\n}\n",
+  "real": "line 2: a string is not closed"
+ },
+ {
+  "name": "other-word",
+  "source": "teste(\"a\") {\n    page.locator(\"#a\").click();\n}\n",
+  "real": "line 1: `test(\"…\") { … }` expected, found teste"
+ },
+ {
+  "name": "plus",
+  "source": "test(\"a\") {\n    page.locator(\"#a\").fill(\"x\" + \"y\");\n}\n",
+  "real": "line 2: unexpected '+'"
+ },
+ {
+  "name": "test-only",
+  "source": "test.only(\"a\") {\n    page.locator(\"#a\").click();\n}\n",
+  "real": "line 1: test.only is not supported"
+ }
+]

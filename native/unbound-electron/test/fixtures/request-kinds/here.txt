@@ -1,0 +1,33 @@
+# The cases that are not as in Chromium 152 (chromium.txt), each with why.
+# A `crossorigin` attribute of a style sheet is not read: it is asked for as one without.
+a style sheet under CORS, its address ending with nothing | /sheet [style no-cors, accepts sheets]
+a style sheet under CORS, its address ending with its own | /sheet [style no-cors, accepts sheets]
+a style sheet under CORS, its address ending with another's | /sheet [style no-cors, accepts sheets]
+# A mask's picture is asked for as a background's; Chromium has CORS decide who reads it (CSS Masking).
+a style's mask, its address ending with nothing | /image [image no-cors, accepts pictures]
+a style's mask, its address ending with its own | /image [image no-cors, accepts pictures]
+a style's mask, its address ending with another's | /image [image no-cors, accepts pictures]
+# An svg's `<use>` of another file is not drawn, nor its file asked for.
+an svg's use of another file, its address ending with nothing | nothing asked
+an svg's use of another file, its address ending with its own | nothing asked
+an svg's use of another file, its address ending with another's | nothing asked
+# A script's `new FontFace(…, 'url(…)')` asks for its file as the page's `fetch` does (0899-fonts.js).
+a font a script makes, its address ending with nothing | /font [empty cors, accepts anything]
+a font a script makes, its address ending with its own | /font [empty cors, accepts anything]
+a font a script makes, its address ending with another's | /font [empty cors, accepts anything]
+# `rel=preload` is not read for data (`as=fetch`).
+files asked for ahead, its address ending with nothing | /font [font cors, accepts anything] /image [image no-cors, accepts pictures] /script [script no-cors, accepts anything] /script-module [script cors, accepts anything] /sheet [style no-cors, accepts sheets]
+files asked for ahead, its address ending with its own | /font [font cors, accepts anything] /image [image no-cors, accepts pictures] /script [script no-cors, accepts anything] /script-module [script cors, accepts anything] /sheet [style no-cors, accepts sheets]
+files asked for ahead, its address ending with another's | /font [font cors, accepts anything] /image [image no-cors, accepts pictures] /script [script no-cors, accepts anything] /script-module [script cors, accepts anything] /sheet [style no-cors, accepts sheets]
+# A `<track>`'s file is not asked for.
+a film, its picture and its text, its address ending with nothing | /data-film [video no-cors, accepts anything] /image [image no-cors, accepts pictures]
+a film, its picture and its text, its address ending with its own | /data-film [video no-cors, accepts anything] /image [image no-cors, accepts pictures]
+a film, its picture and its text, its address ending with another's | /data-film [video no-cors, accepts anything] /image [image no-cors, accepts pictures]
+# An `<object>` and an `<embed>` are asked for as pictures, the only thing they show here.
+an object and an embed, its address ending with nothing | /page-object [image no-cors, accepts pictures] /svg-embed [image no-cors, accepts pictures]
+an object and an embed, its address ending with its own | /page-object [image no-cors, accepts pictures] /svg-embed [image no-cors, accepts pictures]
+an object and an embed, its address ending with another's | /page-object [image no-cors, accepts pictures] /svg-embed [image no-cors, accepts pictures]
+# There is no `EventSource`.
+what a script asks for, its address ending with nothing | /data-beacon [empty no-cors, accepts anything] /data-fetch [empty cors, accepts anything] /data-xhr [empty cors, accepts anything]
+what a script asks for, its address ending with its own | /data-beacon [empty no-cors, accepts anything] /data-fetch [empty cors, accepts anything] /data-xhr [empty cors, accepts anything]
+what a script asks for, its address ending with another's | /data-beacon [empty no-cors, accepts anything] /data-fetch [empty cors, accepts anything] /data-xhr [empty cors, accepts anything]

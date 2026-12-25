@@ -3,20 +3,39 @@
   /* global allowConstruct:writable, iteratorsRemoving:writable */
 
   const documentURL = (doc) => documents.get(doc)?.url ?? 'about:blank';
-  let baseElement = { doc: 0, version: -1, id: 0 };
+  let baseElement = { doc: 0, version: -1, id: 0 }, baseAddress = { href: null, fallback: null, url: '' };
+  // HTML's document base URL: its first `base` with an href, read against its fallback base URL; that one alone without a
+  // base, or with a data: or a javascript: one. As in Chromium, one that is no address leaves about:blank, which nothing
+  // relative can be read against (the standard says the fallback).
   function documentBaseURL(doc) {
-    // (Read for each address a script gives: the document's `base` stands until the document changes.)
+    // (Read for each address a script gives: the document's `base` stands until the document changes, its address until its
+    // text or the fallback does.)
     const version = N.version();
-    if (baseElement.doc !== doc || baseElement.version !== version) baseElement = { doc, version, id: N.elements(doc, 4, 'base')[0] ?? 0 };
-    const base = baseElement.id;
-    const url = documentURL(doc);
-    if (!base) {
-      const own = documents.get(doc)?.base;
-      if (own) return own;
-      return (url === 'about:blank' || url === 'about:srcdoc') && doc !== N.main() ? documentBaseURL(N.main()) : url;
+    if (baseElement.doc !== doc || baseElement.version !== version) baseElement = { doc, version, id: N.elements(doc, 4, '')[0] ?? 0 };
+    const base = baseElement.id, fallback = fallbackBaseURL(doc);
+    if (!base) return fallback;
+    const href = N.getAttr(base, 'href');
+    if (baseAddress.href !== href || baseAddress.fallback !== fallback) {
+      let url = 'about:blank';
+      try {
+        const read = new URL(href, fallback);
+        url = read.protocol === 'data:' || read.protocol === 'javascript:' ? fallback : read.href;
+      } catch { /* no address */ }
+      baseAddress = { href, fallback, url };
     }
-    try { return new URL(N.getAttr(base, 'href'), url).href; } catch { return url; }
+    return baseAddress.url;
   }
+  const isAbout = (url) => url === 'about:blank' || url === 'about:srcdoc';
+  function fallbackBaseURL(doc) {
+    const url = documentURL(doc);
+    return (isAbout(url) && (doc === N.main() ? madeBy.base : documents.get(doc)?.base)) || url;
+  }
+  // What an iframe's about:blank or about:srcdoc page takes from the page that made it, as in Chromium: its origin (never
+  // what its own markup says, a `<base>` least of all), and its base URL as it was then, which no `<base>` there changes
+  // later. Its realm asks the one that made it as it starts: the document's wrapper maker is still the other's, and no page
+  // has reached the functions used here.
+  makeWrapper.pageMade = (doc) => ({ __proto__: null, base: documents.get(doc)?.base, origin: ownOrigin(), opaque: ofNoOrigin() });
+  const madeBy = (realmParent && shared.makerOf(N.main())?.pageMade?.(N.main())) || { __proto__: null, base: undefined, origin: null, opaque: false };
   function documentElementOf(doc) {
     for (let c = N.first(doc); c; c = N.next(c)) if (N.kind(c) === 1) return c;
     return 0;
@@ -26,6 +45,15 @@
     for (let c = N.first(parent); c; c = N.next(c)) if (isHtml(c, local)) return c;
     return 0;
   };
+  function titleOf(doc) {
+    const root = documentElementOf(doc);
+    if (root && N.ns(root) === 2 && localNameOf(root) === 'svg') {
+      const t = childIds(root).find((c) => N.ns(c) === 2 && localNameOf(c) === 'title');
+      return t ? N.string(t, 4) : '';
+    }
+    const t = N.elements(doc, 1, 'title').find((e) => N.ns(e) === 1);
+    return t ? N.string(t, 4).replace(/[\t\n\f\r ]+/g, ' ').trim() : '';
+  }
   function bodyOf(doc) {
     const html = documentElementOf(doc);
     if (!html || !isHtml(html, 'html')) return 0;
@@ -36,10 +64,12 @@
     const html = documentElementOf(doc);
     return html && isHtml(html, 'html') ? htmlChild(html, 'head') : 0;
   };
-  function newDocument(kind, type, url) {
+  // (`alone`: a script's own document, in no iframe, whose about:blank is no page's.)
+  function newDocument(kind, type, url, alone = false) {
     const doc = N.createDocument();
     ownDocument(doc);
-    documents.set(doc, { kind, type, url: url ?? documentURL(currentDocumentId()) });
+    const base = !alone && isAbout(url) ? documentBaseURL(N.main()) : undefined;
+    documents.set(doc, { kind, type, url: url ?? documentURL(currentDocumentId()), base });
     N.setHtmlDocument(doc, kind === 'html');
     return doc;
   }
@@ -209,7 +239,7 @@
     constructor() {
       allowConstruct++;
       try { super(); } finally { allowConstruct--; }
-      bind(this, newDocument('xml', 'application/xml', 'about:blank'));
+      bind(this, newDocument('xml', 'application/xml', 'about:blank', true));
       documents.get(this[ID]).flavor = 'plain';
     }
     get implementation() {
@@ -292,6 +322,7 @@
       const id = idOf(node);
       if (N.kind(id) === 9) throw fail('NotSupportedError', 'A document cannot be adopted.');
       if (shadowRoots.has(id)) throw fail('HierarchyRequestError', 'A shadow root cannot be adopted.');
+      leaveFirst(id);
       if (N.parent(id)) removeNode(id);
       adoptInto(id, this[ID]);
       return node;
@@ -334,15 +365,7 @@
       return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
     }
     get readyState() { return this[ID] === N.main() ? readyState : 'complete'; }
-    get title() {
-      const root = documentElementOf(this[ID]);
-      if (root && N.ns(root) === 2 && localNameOf(root) === 'svg') {
-        const t = childIds(root).find((c) => N.ns(c) === 2 && localNameOf(c) === 'title');
-        return t ? N.string(t, 4) : '';
-      }
-      const t = N.elements(this[ID], 1, 'title').find((e) => N.ns(e) === 1);
-      return t ? N.string(t, 4).replace(/[\t\n\f\r ]+/g, ' ').trim() : '';
-    }
+    get title() { return titleOf(this[ID]); }
     set title(v) {
       const doc = this[ID];
       const root = documentElementOf(doc);
@@ -404,7 +427,7 @@
     write(...text) { documentWrite(this[ID], text.join('')); }
     writeln(...text) { documentWrite(this[ID], text.join('') + '\n'); }
     get defaultView() { return this[ID] === N.main() ? G : null; }
-    hasFocus() { return this[ID] === N.main(); }
+    hasFocus() { return pageFocus && this[ID] === N.main(); }
     get activeElement() {
       if (focused && N.owner(focused) === this[ID]) return retargetedActive(this[ID]) || wrap(bodyOf(this[ID]) || documentElementOf(this[ID]));
       return wrap(bodyOf(this[ID]) || documentElementOf(this[ID]));
@@ -468,7 +491,7 @@
     Object.defineProperty(Document.prototype, Symbol.unscopables, { value: u, configurable: true });
   }
   let pageHidden = false;
-  const byTag = (doc, tag) => cachedCollection(doc, '\u0004tag:' + tag, () => liveList(HTMLCollection.prototype, () => N.elements(doc, 1, tag).filter((e) => N.ns(e) === 1)));
+  const byTag = (doc, tag) => cachedCollection(doc, '\u0004tag:' + tag, () => liveList(HTMLCollection.prototype, () => N.elements(doc, 1, tag).filter((e) => N.ns(e) === 1), elementsMoved));
   class HTMLDocument extends Document {}
   class XMLDocument extends Document {
     load() { return false; }
@@ -480,7 +503,7 @@
   }
   // document.all: an HTMLAllCollection (not falsy here: QuickJS has no [[IsHTMLDDA]]).
   function allCollection(doc) {
-    return cachedCollection(doc, '\u0004all', () => liveList(HTMLCollection.prototype, () => N.elements(doc, 0, '')));
+    return cachedCollection(doc, '\u0004all', () => liveList(HTMLCollection.prototype, () => N.elements(doc, 0, ''), elementsMoved));
   }
   // document.write while the page is read: the markup goes in after the running script; later, it replaces nothing.
   let documentWrite = (_doc, _text) => {}; // (09-host.js gives it its body.)
@@ -496,7 +519,7 @@
       if (doctype !== null && doctype !== undefined && !(doctype instanceof DocumentType)) throw new TypeError("Failed to execute 'createDocument': parameter 3 is not of type 'DocumentType'.");
       namespace = namespace === undefined || namespace === null || namespace === '' ? null : String(namespace);
       const type = namespace === HTML_NS ? 'application/xhtml+xml' : namespace === SVG_NS ? 'image/svg+xml' : 'application/xml';
-      const doc = newDocument('xml', type, 'about:blank');
+      const doc = newDocument('xml', type, 'about:blank', true);
       let element = 0;
       qualifiedName = qualifiedName === null ? '' : String(qualifiedName);
       if (qualifiedName !== '') {
@@ -508,7 +531,7 @@
       return wrap(doc);
     }
     createHTMLDocument(title) {
-      const doc = newDocument('html', 'text/html', 'about:blank');
+      const doc = newDocument('html', 'text/html', 'about:blank', true);
       N.insert(doc, N.createDoctype(doc, 'html', '', ''), 0);
       const html = N.createElement(doc, HTML_NS, 'html');
       N.insert(doc, html, 0);
@@ -540,18 +563,16 @@
       type = String(type);
       const url = urlOf();
       if (type === 'text/html') {
-        const doc = newDocument('html', 'text/html', url);
+        const doc = newDocument('html', 'text/html', url, true);
         N.parseDocument(doc, string, 1);
         for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
         return wrap(doc);
       }
       if (!['text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type))
         throw new TypeError(`'${type}' is not a supported type.`);
-      const doc = newDocument('xml', type, url);
+      const doc = newDocument('xml', type, url, true);
       documents.get(doc).flavor = 'plain';
       parseXml(doc, string);
-      // XML scripting support disabled: its scripts never run, wherever they go.
-      for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
       return wrap(doc);
     }
   }
@@ -678,6 +699,9 @@
       N.insert(pe, N.createText(doc, 3, 'XML Parsing Error: ' + e.message), 0);
       N.insert(doc, pe, 0);
     }
+    // XML scripting support disabled: its scripts never run, wherever they go, those whose name has a prefix (`svg:script`)
+    // among them.
+    for (const e of N.elements(doc, 0, '')) if (isScriptElement(e)) alreadyStarted.add(e);
   }
 
   // The XML serialization algorithm (namespaces kept well-formed: prefixes recorded, generated when missing).

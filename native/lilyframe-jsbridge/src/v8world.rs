@@ -103,8 +103,8 @@ pub struct World {
     cache_hits: u32,
     /// The trim under way, in steps (`lilyjs_trim_step`).
     trimming: Option<Trimming>,
-    /// When the last trim was, and the bytes used after it.
-    trimmed: Option<(Instant, usize)>,
+    /// When the last trim was, the bytes used after it, and whether it was whole (`lilyjs_collect_soon`'s is not).
+    trimmed: Option<(Instant, usize, bool)>,
     isolate: v8::SharedIsolate,
 }
 
@@ -386,6 +386,32 @@ unsafe extern "C" fn near_heap_limit(data: *mut c_void, current: usize, _initial
     current.saturating_add(current.max(1 << 30))
 }
 
+/// A world without a limit of its own (a page of the browser) comes near V8's, 1.4 GB on a 64-bit computer: Chromium gives
+/// a page half the computer's memory, 4 GB at most. It gets as much here, and only here, so that a page that needs less has
+/// its garbage collected as often as before. Past it V8 ends the process, as in Chromium.
+unsafe extern "C" fn near_default_heap_limit(_: *mut c_void, current: usize, _initial: usize) -> usize {
+    current.max(v8::CreateParams::default().heap_limits_from_system_memory(physical_memory(), 0).max_old_generation_size_in_bytes())
+}
+
+/// The computer's memory in bytes, 0 when unknown (the least Chromium gives is then 256 MB: the limit stays V8's).
+#[cfg(unix)]
+fn physical_memory() -> u64 {
+    // SAFETY: two readings of the system's own figures; -1 where it has none.
+    let (pages, page) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    u64::try_from(pages).unwrap_or(0).saturating_mul(u64::try_from(page).unwrap_or(0))
+}
+
+#[cfg(windows)]
+fn physical_memory() -> u64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetPhysicallyInstalledSystemMemory(kilobytes: *mut u64) -> i32;
+    }
+    let mut kilobytes = 0u64;
+    // SAFETY: a writable number.
+    if unsafe { GetPhysicallyInstalledSystemMemory(&mut kilobytes) } != 0 { kilobytes.saturating_mul(1024) } else { 0 }
+}
+
 /// The ArrayBuffers of a world with a memory limit, counted in its family's (memory.rs: its page's world and workers,
 /// against one limit): an allocation that would pass it is refused (V8 collects garbage and tries again, then throws a
 /// RangeError).
@@ -619,7 +645,7 @@ fn source_with_hint<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], _name_hash: O
     (utf8(scope, text), None)
 }
 
-fn throw_error(scope: &v8::PinScope, message: &str) {
+pub(crate) fn throw_error(scope: &v8::PinScope, message: &str) {
     let m = utf8(scope, message.as_bytes());
     let e = v8::Exception::error(scope, m);
     scope.throw_exception(e);
@@ -1179,7 +1205,7 @@ fn install_function_to_string(scope: &mut v8::PinScope) {
     let Some(proto) = function.get(scope, k.into()).and_then(|v| v8::Local::<v8::Object>::try_from(v).ok()) else { return };
     let k = utf8(scope, b"toString");
     let Some(engine) = proto.get(scope, k.into()).filter(|v| v.is_function()) else { return };
-    let Some(ours) = v8::Function::builder(function_to_string).data(engine).length(0).constructor_behavior(v8::ConstructorBehavior::Throw).build(scope) else { return };
+    let Some(ours) = v8::Function::builder(guarded!(function_to_string)).data(engine).length(0).constructor_behavior(v8::ConstructorBehavior::Throw).build(scope) else { return };
     ours.set_name(k);
     proto.define_own_property(scope, k.into(), ours.into(), v8::PropertyAttribute::DONT_ENUM);
 }
@@ -1897,10 +1923,23 @@ fn canvas_text_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgument
     rv.set_double(n as f64);
 }
 
+/// The function `$f` as V8 is given it: a panic in it, or in one of the native DOM's under it, is thrown (panics.rs).
+macro_rules! guarded {
+    ($f:ident) => {{
+        fn called<'s>(scope: &mut v8::PinScope<'s, '_>, args: v8::FunctionCallbackArguments<'s>, rv: v8::ReturnValue<'s, v8::Value>) {
+            if $crate::panics::caught(stringify!($f), || $f(scope, args, rv)).is_none() {
+                $crate::v8world::throw_error(scope, $crate::panics::MESSAGE);
+            }
+        }
+        called
+    }};
+}
+pub(crate) use guarded;
+
 /// Each function on the object under its name (V8 takes a callback by its type: each one its own call).
 macro_rules! put_functions {
     ($scope:expr, $object:expr, $($name:literal => $f:ident),* $(,)?) => {
-        $(if let Some(function) = v8::Function::new($scope, $f) {
+        $(if let Some(function) = v8::Function::new($scope, $crate::v8world::guarded!($f)) {
             let k = utf8($scope, $name.as_bytes());
             $object.set($scope, k.into(), function.into());
         })*
@@ -2257,10 +2296,16 @@ fn resolve_module<'s>(
     referrer: v8::Local<'s, v8::Module>,
 ) -> Option<v8::Local<'s, v8::Module>> {
     v8::callback_scope!(unsafe scope, context);
-    let base = world(scope).module_names.get(&referrer.get_identity_hash().get()).cloned().unwrap_or_default();
-    let specifier = specifier.to_rust_string_lossy(scope);
-    let name = normalize(scope, &specifier, &base)?;
-    load_module(scope, &name)
+    let found = crate::panics::caught("resolve_module", || {
+        let base = world(scope).module_names.get(&referrer.get_identity_hash().get()).cloned().unwrap_or_default();
+        let specifier = specifier.to_rust_string_lossy(scope);
+        let name = normalize(scope, &specifier, &base)?;
+        load_module(scope, &name)
+    });
+    found.unwrap_or_else(|| {
+        throw_error(scope, crate::panics::MESSAGE);
+        None
+    })
 }
 
 /// import.meta.url: the module's address (the DOM's __lily_module_url), its name otherwise.
@@ -2293,6 +2338,18 @@ fn dynamic_import<'s>(
     specifier: v8::Local<'s, v8::String>,
     _attributes: v8::Local<'s, v8::FixedArray>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
+    let promise = crate::panics::caught("import()", || import_asked(scope, resource, specifier));
+    if promise.is_none() {
+        throw_error(scope, crate::panics::MESSAGE);
+    }
+    promise.flatten()
+}
+
+fn import_asked<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resource: v8::Local<'s, v8::Value>,
+    specifier: v8::Local<'s, v8::String>,
+) -> Option<v8::Local<'s, v8::Promise>> {
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
     let base = if resource.is_string() { resource.to_rust_string_lossy(scope) } else { String::new() };
@@ -2312,7 +2369,7 @@ fn dynamic_import<'s>(
         }
         let data = v8::Array::new_with_elements(tc, &[resolver.into(), specifier.into(), base_value.into()]);
         let mut queued = false;
-        if let Some(task) = v8::Function::builder(import_task).data(data.into()).build(tc) {
+        if let Some(task) = v8::Function::builder(guarded!(import_task)).data(data.into()).build(tc) {
             let undefined = v8::undefined(tc);
             queued = later.call(tc, undefined.into(), &[task.into()]).is_some();
         }
@@ -2551,6 +2608,7 @@ quick! {
     main, main_slow, main_fast, (), u32, Uint32, set_uint32, dom::lfdom_main;
     hostId, host_id_slow, host_id_fast, (id), f64, Float64, set_double, dom::lfdom_host_id;
     version, version_slow, version_fast, (), f64, Float64, set_double, dom::lfdom_version;
+    moved, moved_slow, moved_fast, (id), f64, Float64, set_double, dom::lfdom_moved;
 }
 
 fn main_fn(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
@@ -2922,6 +2980,12 @@ fn matches(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv
     if r == 2 { rv.set_null() } else { rv.set_bool(r != 0) }
 }
 
+fn field_name(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Ok(name) = s(scope, &args, 0) else { return };
+    let (p, n) = pn(&name);
+    rv.set_bool(unsafe { dom::lfdom_field_name(dom_of(scope), p, n) } != 0);
+}
+
 fn closest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let Ok(sel) = s(scope, &args, 1) else { return };
     let id = u(scope, &args, 0);
@@ -3108,7 +3172,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "parseFragment" => parse_fragment, "streamOpen" => stream_open, "streamWrite" => stream_write,
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
-        "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
+        "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version, "fieldName" => field_name,
         "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
         "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm,
         "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room,
@@ -3415,6 +3479,8 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         if memory_limit > 0 {
             isolate.add_near_heap_limit_callback(near_heap_limit, w as *mut c_void);
             world.watchdog.watch_memory(w);
+        } else {
+            isolate.add_near_heap_limit_callback(near_default_heap_limit, std::ptr::null_mut());
         }
         v8::scope!(let hs, isolate);
         let context = v8::Context::new(hs, Default::default());
@@ -3472,15 +3538,19 @@ pub unsafe fn lilyjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
     unsafe { (*(js as *mut World)).budget = milliseconds };
 }
 
-/// A collection for a page that moves without rest (`lfjs_collect_soon`): moderate memory pressure starts an incremental
-/// marking that shrinks the heap, done on V8's threads and in small steps, not `lilyjs_trim`'s two full pauses.
-pub unsafe fn lilyjs_collect_soon(js: *mut Lfjs) {
+/// One collection for a page that moves (`lfjs_collect_soon`), when there is garbage enough: whether one is under way,
+/// which `lilyjs_trim_step` sees through. One asked again meanwhile goes on. (No code cache is taken with it: that is for
+/// a page at rest.)
+pub unsafe fn lilyjs_collect_soon(js: *mut Lfjs) -> bool {
     let w = unsafe { &mut *(js as *mut World) };
     if w.dead || w.depth > 0 {
-        return;
+        return false;
     }
-    isolate_of(w).memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+    if w.trimming.is_none() && garbage_enough(w) {
+        begin_trimming(w, 0);
+    }
     w.locker = None;
+    w.trimming.is_some()
 }
 
 /// The garbage a trim is worth: an eighth of the heap, or what half a minute left. (YouTube's page, still, works a little
@@ -3493,21 +3563,34 @@ fn worth_trimming(used: usize, kept: usize, since: Duration) -> bool {
     used >= kept.saturating_add(if since >= TRIM_AGAIN { GARBAGE_WORTH } else { GARBAGE_WORTH.max(kept / 8) })
 }
 
-/// Whether `lilyjs_trim` has something to give back: never trimmed, code caches to take, or garbage enough.
+/// Whether `lilyjs_trim` has something to give back: never trimmed whole, code caches to take, or garbage enough. (The one
+/// collection of a page that moved leaves its pages half empty: 8.2 MB for 5.4 used on an MDN page, 5.7 after two.)
 pub unsafe fn lilyjs_worth_trimming(js: *mut Lfjs) -> bool {
     let w = unsafe { &mut *(js as *mut World) };
     if w.dead || w.depth > 0 {
         return false;
     }
-    let Some((at, kept)) = w.trimmed.filter(|_| w.uncached.is_empty()) else { return true };
-    let used = isolate_of(w).get_heap_statistics().used_heap_size();
+    let whole = matches!(w.trimmed, Some((_, _, true)));
+    let worth = !whole || !w.uncached.is_empty() || garbage_enough(w);
     w.locker = None;
-    worth_trimming(used, kept, at.elapsed())
+    worth
+}
+
+/// Whether the world let go of enough since its heap was last trimmed, or never was.
+fn garbage_enough(w: &mut World) -> bool {
+    let Some((at, kept, _)) = w.trimmed else { return true };
+    worth_trimming(isolate_of(w).get_heap_statistics().used_heap_size(), kept, at.elapsed())
 }
 
 thread_local! {
     /// The full collections of this thread's isolate so far.
     static MARKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many (the tests').
+#[cfg(test)]
+pub fn collections() -> u32 {
+    MARKED.get()
 }
 
 unsafe extern "C" fn marked(_: v8::UnsafeRawIsolatePtr, _: v8::GCType, _: v8::GCCallbackFlags, _: *mut c_void) {
@@ -3516,9 +3599,10 @@ unsafe extern "C" fn marked(_: v8::UnsafeRawIsolatePtr, _: v8::GCType, _: v8::GC
 
 /// A trim in steps: its collections, each marked on V8's threads and in the tasks V8 posts to this one.
 struct Trimming {
-    /// The collections still to come after this one, and when the next may.
+    /// The collections still to come after this one, and when the next may; whether there were any.
     left: u8,
     next: Option<Instant>,
+    whole: bool,
     /// `MARKED` when this one was asked for.
     marked: u32,
     since: Instant,
@@ -3539,6 +3623,16 @@ const TRIMS_APART: Duration = Duration::from_millis(500);
 const MARKING: Duration = Duration::from_millis(50);
 /// A collection V8 has not ended by then is left to it.
 const TRIM_PATIENCE: Duration = Duration::from_secs(5);
+
+/// Asks V8 for a trim's first collection, with `left` to come after it: moderate memory pressure starts a marking that
+/// shrinks the heap, done on V8's threads and in small steps.
+fn begin_trimming(w: &mut World, left: u8) {
+    let isolate = isolate_of(w);
+    let before = isolate.get_heap_statistics().total_physical_size();
+    let t = Trimming { left, next: None, whole: left > 0, marked: MARKED.get(), since: Instant::now(), before, steps: 0, longest: Duration::ZERO };
+    isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+    w.trimming = Some(t);
+}
 
 /// `lilyjs_trim`, about `milliseconds` of it: how long to wait for the next step, None when none is left. (Its two full collections stop the page 240 to
 /// 280 ms for YouTube's 230 MB, two seconds after its last frame, when it may well be scrolled again.)
@@ -3573,42 +3667,36 @@ pub unsafe fn lilyjs_trim_step(js: *mut Lfjs, milliseconds: u32) -> Option<Durat
                 return None;
             }
             trim_doms(w);
-            let isolate = isolate_of(w);
-            let before = isolate.get_heap_statistics().total_physical_size();
-            let t = Trimming { left: 1, next: None, marked: MARKED.get(), since: begun, before, steps: 0, longest: Duration::ZERO };
-            isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
-            w.trimming = Some(t);
+            begin_trimming(w, 1);
             w.locker = None;
             return Some(MARKING);
         }
     };
     let w = unsafe { &mut *(js as *mut World) };
+    if MARKED.get() == t.marked && let Some(wait) = MARKING.checked_sub(t.since.elapsed()).filter(|wait| !wait.is_zero()) {
+        w.trimming = Some(t);
+        return Some(wait);
+    }
     let isolate = isolate_of(w);
     if let Some(platform) = PLATFORM.get() {
         while begun.elapsed() < budget && v8::Platform::pump_message_loop(platform, isolate, false) {}
     }
-    let mut asked = false;
     if MARKED.get() != t.marked && t.left > 0 {
         let next = *t.next.get_or_insert_with(|| Instant::now() + TRIMS_APART);
         if Instant::now() >= next {
             (t.left, t.next, t.marked, t.since) = (t.left - 1, None, MARKED.get(), Instant::now());
-            asked = true;
             isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
         }
     }
     t.steps += 1;
     t.longest = t.longest.max(begun.elapsed());
     let more = if MARKED.get() == t.marked { t.since.elapsed() < TRIM_PATIENCE } else { t.left > 0 };
-    let wait = match t.next {
-        Some(next) => next.saturating_duration_since(Instant::now()),
-        None if asked => MARKING,
-        None => TRIM_STEPS_APART,
-    };
+    let wait = t.next.map_or(TRIM_STEPS_APART, |next| next.saturating_duration_since(Instant::now()));
     if !more && trace_heap() {
         eprintln!("{}; trimmed in {} steps, the longest {:.1} ms", heap_report(isolate, js as usize, t.before), t.steps, t.longest.as_secs_f64() * 1000.0);
     }
     if !more {
-        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size()));
+        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size(), t.whole));
     }
     w.trimming = more.then_some(t);
     w.locker = None;
@@ -3656,7 +3744,7 @@ pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
         if let Some(before) = before {
             eprintln!("{}", heap_report(isolate, js as usize, before));
         }
-        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size()));
+        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size(), true));
     }
     w.locker = None;
 }
@@ -3784,8 +3872,12 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
         let scope = &mut v8::ContextScope::new(hs, context);
         v8::tc_scope!(let tc, scope);
         let w = world(tc);
-        let status = f(w, tc);
+        let status = crate::panics::caught("entry", || f(w, tc));
         let w = world(tc);
+        let status = status.unwrap_or_else(|| {
+            set_text(&mut w.error, crate::panics::MESSAGE.as_bytes());
+            LFJS_EXCEPTION
+        });
         if w.depth == 1 && w.preload.as_ref().is_some_and(preload::Pending::expired) {
             w.preload = None;
         }

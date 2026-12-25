@@ -5,6 +5,23 @@ use super::treebuilder::{parse_document, parse_fragment, stream_no_shadow_hosts,
 use super::*;
 use std::ffi::{c_char, c_int};
 
+macro_rules! world {
+    ($w:ident) => {
+        unsafe { &mut *$w }
+    };
+}
+
+/// Functions a script's call runs: a panic in one is caught (src/panics.rs), the world as between two calls, and the script
+/// gets an error. (Those out of these blocks read a node or a map, and V8's optimised code calls them straight.)
+macro_rules! entries {
+    ($($(#[$m:meta])* pub unsafe extern "C" fn $name:ident($w:ident: *mut DomWorld $(, $a:ident: $t:ty)*) $(-> $r:ty)? $body:block)*) => {$(
+        $(#[$m])*
+        pub unsafe extern "C" fn $name($w: *mut DomWorld $(, $a: $t)*) $(-> $r)? {
+            crate::panics::kept(stringify!($name), move || $body, move || world!($w).dom.settle())
+        }
+    )*};
+}
+
 /// A world's DOM and its scratch buffers.
 pub struct DomWorld {
     pub dom: Dom,
@@ -48,6 +65,7 @@ pub extern "C" fn lfdom_new() -> *mut DomWorld {
     }))
 }
 
+entries! {
 /// IndexedDB's one entry (`__dom.idb(op, ArrayBuffer)`): the response's bytes, valid until the next call.
 ///
 /// # Safety
@@ -59,6 +77,7 @@ pub unsafe extern "C" fn lfdom_idb(w: *mut DomWorld, realm: c_int, op: u32, data
     let out = w.idb.call_out(realm, op, request);
     unsafe { *length = out.len() };
     out.as_ptr()
+}
 }
 
 /// # Safety
@@ -96,10 +115,10 @@ fn valid(w: &DomWorld, id: u32) -> bool {
     id != NONE && (id as usize) < w.dom.nodes.len() && w.dom.nodes[id as usize].flags & FREE == 0
 }
 
-macro_rules! world {
-    ($w:ident) => {
-        unsafe { &mut *$w }
-    };
+#[cfg(test)]
+thread_local! {
+    /// The steps this test's scripts made in its trees, from a node to another.
+    pub static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 macro_rules! link {
@@ -109,6 +128,8 @@ macro_rules! link {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name(w: *mut DomWorld, id: u32) -> u32 {
             let w = world!(w);
+            #[cfg(test)]
+            STEPS.with(|s| s.set(s.get() + 1));
             if valid(w, id) { w.dom.nodes[id as usize].$field } else { NONE }
         }
     )*};
@@ -168,6 +189,7 @@ pub unsafe extern "C" fn lfdom_root(w: *mut DomWorld, id: u32) -> u32 {
     world!(w).dom.root_of(id)
 }
 
+entries! {
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
@@ -297,6 +319,7 @@ pub unsafe extern "C" fn lfdom_get_attr(w: *mut DomWorld, id: u32, name: *const 
     unsafe { *found = value.is_some() as u32 };
     out_text(w, value.as_deref().unwrap_or(""), length)
 }
+}
 
 fn ns_code(uri: &str) -> u8 {
     NAMESPACES.iter().position(|n| *n == uri).map_or(NS_OTHER, |i| i as u8)
@@ -311,6 +334,7 @@ fn attr_ns(w: &mut DomWorld, uri: &str, intern: bool) -> Option<(u8, u32)> {
     }
 }
 
+entries! {
 /// # Safety
 /// `w` came from `lfdom_new`; the strings have their byte lengths; `found` and `length` are writable.
 #[unsafe(no_mangle)]
@@ -495,7 +519,7 @@ pub unsafe extern "C" fn lfdom_parse_fragment(w: *mut DomWorld, context: u32, ow
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_template_host(w: *mut DomWorld, fragment: u32) -> u32 {
     let w = world!(w);
-    w.dom.templates.iter().find(|(_, content)| **content == fragment).map(|(template, _)| *template).unwrap_or(NONE)
+    w.dom.outer.get(&fragment).copied().filter(|template| w.dom.templates.get(template) == Some(&fragment)).unwrap_or(NONE)
 }
 
 /// A streaming parse into `parent` before `reference` (0: at the end) in the context of `context`: its handle (0: none).
@@ -612,6 +636,7 @@ pub unsafe extern "C" fn lfdom_set_quirks(w: *mut DomWorld, doc: u32, mode: u32)
 pub unsafe extern "C" fn lfdom_set_host_id(w: *mut DomWorld, id: u32, host: f64) {
     world!(w).dom.set_host_id(id, host as i64);
 }
+}
 
 /// The host's id of a node (NaN when the host never saw it).
 ///
@@ -622,6 +647,7 @@ pub unsafe extern "C" fn lfdom_host_id(w: *mut DomWorld, id: u32) -> f64 {
     world!(w).dom.host_id_of(id).map_or(f64::NAN, |h| h as f64)
 }
 
+entries! {
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
@@ -646,12 +672,37 @@ pub unsafe extern "C" fn lfdom_take_records(w: *mut DomWorld, length: *mut usize
     let records = w.dom.take_records();
     out_text(w, &records, length)
 }
+}
 
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_version(w: *mut DomWorld) -> f64 {
     world!(w).dom.version as f64
+}
+
+/// How many times an element (`elements` not 0), or any node, was put in or taken out of a tree: what a live collection
+/// that lists only those is as old as. 2: also how many times a form's fields may have changed, or their names (`Dom::note_field`).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_moved(w: *mut DomWorld, elements: u32) -> f64 {
+    let dom = &world!(w).dom;
+    (match elements {
+        0 => dom.nodes_moved,
+        2 => dom.elements_moved + dom.fields_changed,
+        _ => dom.elements_moved,
+    }) as f64
+}
+
+/// Whether some form's field may have this name (`Dom::field_name`).
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `name` has `n` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_field_name(w: *mut DomWorld, name: *const c_char, n: usize) -> u32 {
+    world!(w).dom.field_name(&unsafe { s(name, n) }) as u32
 }
 
 /// The user's own user agent for this process's pages: `LILYFRAME_USER_AGENT` (FrogLight's `--user-agent` sets it), as
@@ -663,6 +714,7 @@ pub fn user_agent_setting() -> Option<String> {
     (!agent.is_empty()).then(|| agent.to_owned())
 }
 
+entries! {
 /// [`user_agent_setting`] for the engines' glue: its text, or null when there is none.
 ///
 /// # Safety
@@ -787,6 +839,7 @@ pub unsafe extern "C" fn lfdom_reclaim(w: *mut DomWorld, length: *mut usize) -> 
     }
     out_ids(w, freed, length)
 }
+}
 
 static KEEP_NODES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static TRACE_RECLAIM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -796,14 +849,20 @@ fn env_flag(name: &str, cell: &std::sync::OnceLock<bool>) -> bool {
     *cell.get_or_init(|| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0"))
 }
 
+entries! {
 /// Elements under `root` (in tree order): 0 every element, 1 of this qualified name (HTML ones lower-cased first),
-/// 2 having all these classes, 3 with this id (the first only), 4 the first HTML one of this name with an `href` (`base`).
+/// 2 having all these classes, 3 with this id (the first only), 4 the document `root`'s
+/// `<base>` (Dom::base_with_href; no `arg`).
 ///
 /// # Safety
 /// `w` came from `lfdom_new`; `arg` has `n` bytes; `length` is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, arg: *const c_char, n: usize, length: *mut usize) -> *const u32 {
     let w = world!(w);
+    if how == 4 {
+        let base = if valid(w, root) { w.dom.base_with_href(root) } else { NONE };
+        return out_ids(w, if base == NONE { Vec::new() } else { vec![base] }, length);
+    }
     let arg: &str = &unsafe { s(arg, n) };
     let dom = &w.dom;
     let lower = arg.to_ascii_lowercase();
@@ -818,7 +877,7 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
     }
     // A name without a colon is an element's local name, and that one has no prefix: names are compared by their atoms,
     // and nothing has one never met.
-    let named = (how == 1 && arg != "*" && !arg.contains(':')) || how == 4;
+    let named = how == 1 && arg != "*" && !arg.contains(':');
     let (plain, lower_atom) = if named { (dom.atoms.find(arg), dom.atoms.find(&lower)) } else { (None, None) };
     if valid(w, root) && !(named && plain.is_none() && lower_atom.is_none()) {
         let mut steps = 0;
@@ -831,7 +890,6 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
             }
             let keep = match how {
                 0 => true,
-                4 => dom.node(id).ns == super::NS_HTML && Some(dom.node(id).name) == plain && dom.get_attr_ns(id, NS_NONE, "href").is_some(),
                 1 if named => {
                     let node = dom.node(id);
                     let wanted = if plain != lower_atom && dom.html_in_html(id) { lower_atom } else { plain };
@@ -864,8 +922,11 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
                 }
             }
         }
+        #[cfg(test)]
+        STEPS.with(|s| s.set(s.get() + steps as u64));
     }
     out_ids(w, ids, length)
+}
 }
 
 /// The scripts' budget left at an entry point, in milliseconds (0: none), for the native operations to stop on (lilyjs.c,
@@ -881,6 +942,7 @@ pub extern "C" fn lfdom_past_budget() -> u32 {
     super::past_budget() as u32
 }
 
+entries! {
 /// The elements under `root` matching `selector` (all, or the first); `error` set for an invalid selector.
 ///
 /// # Safety
@@ -987,4 +1049,5 @@ pub unsafe extern "C" fn lfdom_adopt_sheets(w: *mut DomWorld, root: u32, sheets:
 pub unsafe extern "C" fn lfdom_set_sheet_text(w: *mut DomWorld, sheet: u32, text: *const c_char, n: usize) {
     let w = world!(w);
     w.dom.set_sheet_text(sheet, &unsafe { s(text, n) });
+}
 }

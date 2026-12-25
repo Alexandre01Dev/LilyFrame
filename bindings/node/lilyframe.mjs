@@ -14,7 +14,7 @@ const [OK, BUFFER_TOO_SMALL, NOTHING, TIMEOUT, INVALID_VIEW, UNSUPPORTED, BUSY] 
 const STATUSES = ['OK', 'INVALID_ARGUMENT', 'BUFFER_TOO_SMALL', 'NOTHING', 'TIMEOUT', 'INVALID_VIEW', 'UNSUPPORTED', 'LOAD_FAILED',
   'PANIC', 'TOO_MANY', 'ABI_MISMATCH', 'ALREADY_SET', 'WRONG_THREAD', 'BUSY', 'CALL_FAILED'];
 const EVENTS = ['', 'frame', 'loaded', 'load-failed', 'title', 'cursor', 'message', 'navigate', 'open', 'clipboard', 'caret',
-  'console', 'dead', 'change', 'call', 'return', 'diagnostic'];
+  'console', 'dead', 'change', 'call', 'return', 'diagnostic', 'address'];
 const GRANTS = { network: 1, 'clipboard-write': 2, storage: 4, 'native-logic': 8 };
 const FORMATS = { bgra: 0, rgba: 1 };
 const POINTER = { move: 1, down: 2, up: 3, leave: 4 };
@@ -22,10 +22,11 @@ const BUTTONS = { left: 0, right: 1, middle: 2 };
 const KEYS = { up: 0, down: 1, repeat: 2 };
 const UNITS = { notches: 0, pixels: 1 };
 const WAITS = { loaded: 1, idle: 2 };
+const WAYS = { back: 1, forward: 2, reload: 3, stop: 4 };
 const MAX_DIRTY = 8;
 /** Milliseconds, for a page to be built and drawn once. */
 const OPENING = 60_000;
-/** The most events kept for `poll`. */
+/** The most events kept for `poll`, and taken in one go: a page may talk without end. */
 const MAX_SAID = 4096;
 
 /** What each function takes; all of them answer a 32-bit number. Node and Deno name these types alike. */
@@ -67,6 +68,9 @@ const FUNCTIONS = {
   lfe_view_answer: ['u64', 'u32', 'buffer', 'u32', 'buffer'],
   lfe_view_style: ['u64', 'buffer', 'buffer'],
   lfe_view_describe: ['u64', 'buffer', 'u32', 'buffer'],
+  lfe_view_allow: ['u64', 'buffer', 'buffer', 'buffer'],
+  lfe_view_run: ['u64', 'buffer', 'buffer', 'u32', 'buffer'],
+  lfe_view_go: ['u64', 'u32'],
 };
 /** Those that run a page, and so the functions of the program's that it calls. */
 const RUNS_A_PAGE = new Set(['lfe_view_update', 'lfe_view_wait', 'lfe_view_result']);
@@ -162,6 +166,19 @@ function terminated(text) {
   return encode(`${text}\0`);
 }
 
+/** What a site is given, by its names. (One with a space in it would be two.) */
+function listed(names) {
+  const wrong = names.find((name) => !name || /\s/.test(name));
+  if (wrong !== undefined) throw new TypeError(`${inspect(wrong)} is not the name of a function or of a value`);
+  return terminated(names.join(' '));
+}
+
+/** An origin as an address has it: "HTTPS://Docs.example.com.:443" is the site https://docs.example.com. */
+const originOf = (address) => (URL.canParse(address) ? new URL(address).origin.replace(/\.(?=(:\d+)?$)/, '') : address);
+
+/** Whether an origin is of a site as `allow` names it: that one, or every one under "https://*.example.com". */
+const isOf = (origin, site) => origin === site || (site.startsWith('https://*.') && origin.startsWith('https://') && origin.endsWith(site.slice(9)));
+
 /** A structure of `size` bytes and the texts it points to, in one piece of memory: each address is put where `at` says. */
 function packed(size, texts) {
   const bytes = new Uint8Array(size + texts.reduce((sum, { text }) => sum + text.length, 0));
@@ -203,26 +220,30 @@ const modifiers = ({ shiftKey, ctrlKey, altKey, metaKey }) =>
   (shiftKey ? 1 : 0) | (ctrlKey ? 2 : 0) | (altKey ? 4 : 0) | (metaKey ? 8 : 0);
 
 /**
- * Optional, once, before the first view: where the library is, the folder that keeps what pages granted `storage` store, and
- * Froglet's compiler ('': none, as in a program that is shipped).
+ * Optional, once, before the first view: where the library is, the folder that keeps what pages granted `storage` store,
+ * Froglet's compiler ('': none, as in a program that is shipped), and the folder of the program that shows pages of the web.
  */
-export function open({ library, data, frog } = {}) {
+export function open({ library, data, frog, pageHost } = {}) {
   if (native) throw new LilyFrameError('ALREADY_SET', 'open is called once, before the first view');
   load(library ? resolve(library) : find());
   const texts = [];
   if (data) texts.push({ at: 16, text: terminated(resolve(data)) });
   if (frog !== undefined) texts.push({ at: 24, text: terminated(frog && resolve(frog)) });
+  if (pageHost) texts.push({ at: 32, text: terminated(resolve(pageHost)) });
   if (!texts.length) return;
   const { bytes, fields } = packed(64, texts);
   fields.setUint32(0, 64, true);
   call('lfe_init', ABI, bytes);
 }
 
-/** The view's number, and what a page does each time it is waited for: for this module's classes alone. */
-const ID = Symbol('id'), HEAR = Symbol('hear');
+/** For this module's classes alone: the view's number, what is done when the program has asked for another page and each time the
+ * page is waited for, and the oldest event. */
+const ID = Symbol('id'), ASKED = Symbol('asked'), HEAR = Symbol('hear'), NEXT = Symbol('next');
 
 export class View {
   [ID];
+  #address = '';
+  #ways = 0;
   #event = new DataView(new ArrayBuffer(32));
   #text = new Uint8Array(4096);
   #frame = new DataView(new ArrayBuffer(208));
@@ -255,17 +276,41 @@ export class View {
     this.close();
   }
 
+  /** The address of the page of the web in the picture, as the events taken so far say it; '' for a page of the program's own. */
+  get address() {
+    return this.#address;
+  }
+
+  /** Whether `go` has a page to go back to, told with the address. */
+  get canGoBack() {
+    return (this.#ways & 1) !== 0;
+  }
+
+  get canGoForward() {
+    return (this.#ways & 2) !== 0;
+  }
+
+  /** 'back', 'forward', 'reload' or 'stop', for pages of the web; false: there is nowhere to go. Events tell how it went. */
+  go(where) {
+    const status = native.lfe_view_go(this[ID], number(WAYS, where));
+    if (status !== OK && status !== NOTHING) throw failure(status);
+    return status === OK;
+  }
+
   loadFolder(folder, page = 'index.html') {
     call('lfe_view_load_folder', this[ID], terminated(resolve(folder)), terminated(page));
+    this[ASKED]();
   }
 
   loadFile(file) {
     call('lfe_view_load_file', this[ID], terminated(resolve(file)));
+    this[ASKED]();
   }
 
   loadHtml(html) {
     const bytes = encode(html);
     call('lfe_view_load_html', this[ID], bytes, bytes.length);
+    this[ASKED]();
   }
 
   /** The page's turn, now, on this thread. In how many seconds it wants the next: 0 at once, below 0 when only input changes it. */
@@ -293,6 +338,8 @@ export class View {
       await sleep(4);
     }
   }
+
+  [ASKED]() {}
 
   [HEAR]() {}
 
@@ -351,24 +398,33 @@ export class View {
 
   /** The oldest thing the page said; null when there is none. What it says in JSON is in `data`. */
   poll() {
+    return this[NEXT](false);
+  }
+
+  /** The oldest event; null also, when `here`, where it is the address of another page, which stays there. */
+  [NEXT](here) {
     const event = this.#event;
     const bytes = new Uint8Array(event.buffer);
-    for (;;) {
+    // (Without room for its text, an event is seen and stays.)
+    for (let seen = !here; ;) {
       event.setUint32(0, event.byteLength, true);
-      const status = native.lfe_view_poll(this[ID], bytes, this.#text, this.#text.length);
+      const status = native.lfe_view_poll(this[ID], bytes, this.#text, seen ? this.#text.length : 0);
       if (status === NOTHING) return null;
       if (status !== OK && status !== BUFFER_TOO_SMALL) throw failure(status);
-      const length = event.getUint32(28, true);
+      const length = event.getUint32(28, true), type = EVENTS[event.getUint32(4, true)];
       if (status === BUFFER_TOO_SMALL) {
-        this.#text = new Uint8Array(length + 1);
+        if (!seen && type === 'address') return null;
+        if (length >= this.#text.length) this.#text = new Uint8Array(length + 1);
+        seen = true;
         continue;
       }
-      const type = EVENTS[event.getUint32(4, true)];
+      seen = !here;
       // (A later library may say more than this module knows.)
       if (!type) continue;
       const text = decode(this.#text.subarray(0, length));
       const [x, y, width, height] = [12, 16, 20, 24].map((at) => event.getFloat32(at, true));
       const said = { type, text, value: event.getInt32(8, true), x, y, width, height };
+      if (type === 'address') [this.#address, this.#ways] = [text, said.value];
       if (type === 'message' || type === 'diagnostic') return { ...said, data: read(text) };
       if (type !== 'change' && type !== 'call') return said;
       const cut = text.indexOf('='), name = text.slice(0, cut), data = read(text.slice(cut + 1));
@@ -378,7 +434,7 @@ export class View {
 
   /** All that the page said since the last time. */
   *events() {
-    for (let event; (event = this.poll());) yield event;
+    for (let left = MAX_SAID, event; left && (event = this.poll()); left--) yield event;
   }
 
   pointer(kind, x, y, { button = 'left', ...keys } = {}) {
@@ -433,7 +489,9 @@ let called;
 /** The page's error, and the program's own on its console. */
 function failed(error) {
   console.error(error);
-  return error instanceof Error ? `${error.name}: ${error.message}` : inspect(error);
+  const why = error instanceof Error ? `${error.name}: ${error.message}` : inspect(error);
+  // (The library refuses a longer one than it takes, and the page would know nothing of it.)
+  return terminated(Array.from(why.replaceAll('\0', ' ')).slice(0, 4000).join(''));
 }
 
 /**
@@ -446,16 +504,31 @@ function failed(error) {
  *   const now = await hud.call('heal', 10);               // its `export fun heal(amount: Int): Int`
  *   hud.setStyle('color.accent', '#2f9e44');              // a MOSS token
  *
- * The page calls the program's functions, and `on`'s listeners are called, inside `update`, `wait`, `call`, `poll` and `events`.
- * From inside a function the page can be told things (`set`, `send`), not updated or closed: it is in the middle of its turn.
+ * An address, 'https://example.com', opens as a file does: a page of the web, in a process of its own, which has nothing of the
+ * program's but what `allow` gives its site. `address` says whose page is in the picture: show it.
+ *
+ *   page.allow('https://docs.example.com', { open: (sample) => editor.open(samples[sample]) }, ['theme']);
+ *   page.show('https://docs.example.com/start');          // there: await lilyframe.app.open('Ball'), lilyframe.values.theme
+ *   page.set('theme', 'dark');
+ *
+ * The page calls the program's functions, and `on`'s listeners are called, inside `update`, `wait`, `call`, `run`, `poll` and
+ * `events`. From inside a function the page can be told things (`set`, `send`), not updated or closed: it is in the middle of its
+ * turn.
  */
 export class Page extends View {
   #threaded;
   #watch;
   #timeout;
   #functions = new Map();
+  /** The names `define` gave, and those each site has by `allow`: a function of `#functions` is somebody's. */
+  #own = new Set();
+  #sites = new Map();
   #listeners = new EventEmitter();
+  /** Events for `poll`, each with the origin of the page of the web that said it, '' for one of the program's own. */
   #said = [];
+  /** The program takes events by `poll`; it asked for a page, which has not come yet. */
+  #polls = false;
+  #asks = false;
   #closed = false;
 
   constructor(options = {}) {
@@ -463,7 +536,7 @@ export class Page extends View {
     ({ threaded: this.#threaded = false, watch: this.#watch = false, timeout: this.#timeout = 10_000 } = options);
   }
 
-  /** The page of a file or a folder, or of texts, there and drawn. Froglet's is built first when it changed. */
+  /** The page of a file or a folder, of an address, or of texts, there and drawn. Froglet's is built first when it changed. */
   static async open(source, options) {
     const page = new this(options);
     try {
@@ -479,7 +552,10 @@ export class Page extends View {
   /** Shows another page in this one's place, at its next turns; functions stay defined. */
   show(source) {
     if (typeof source === 'string' || source instanceof URL) {
-      call('lfe_view_open', this[ID], terminated(source instanceof URL ? fileURLToPath(source) : resolve(source)));
+      const web = /^https?:\/\//i.test(source);
+      const place = web ? String(source) : source instanceof URL ? fileURLToPath(source) : resolve(source);
+      call('lfe_view_open', this[ID], terminated(place));
+      this[ASKED]();
       return;
     }
     const files = Object.entries(source).map(([name, text]) => [terminated(name), encode(text)]);
@@ -487,6 +563,33 @@ export class Page extends View {
     const { bytes, fields } = packed(24 * files.length, texts);
     files.forEach(([, text], i) => fields.setUint32(24 * i + 16, text.length, true));
     call('lfe_view_open_sources', this[ID], bytes, files.length);
+    this[ASKED]();
+  }
+
+  /** (What a site said and nobody polled yet would pass for the word of the page that comes.) */
+  [ASKED]() {
+    this.#asks = true;
+    this.#forget(() => undefined);
+  }
+
+  /** Of what sites said and nobody polled yet, only what they are `given` stays. */
+  #forget(given) {
+    this.#said = this.#said.filter(({ event: { type, name }, from }) => {
+      if (!from || !['message', 'change', 'call'].includes(type)) return true;
+      const has = given(from);
+      return has !== undefined && (type === 'message' || has[type === 'call' ? 'functions' : 'values'].includes(name));
+    });
+  }
+
+  /** What an origin has, by its own name, else by the longest it is under. */
+  #given(origin) {
+    const under = [...this.#sites.keys()].filter((site) => isOf(origin, site)).sort((x, y) => y.length - x.length);
+    return this.#sites.get(origin) ?? this.#sites.get(under[0]);
+  }
+
+  /** The names of all functions that sites have, but this one. */
+  #names(but) {
+    return [...this.#sites].flatMap(([site, { functions }]) => (site === but ? [] : functions));
   }
 
   close() {
@@ -514,8 +617,13 @@ export class Page extends View {
    * later: a call that held this thread until then would wait for ever.
    */
   async call(name, ...given) {
-    const asked = new Uint32Array(1), until = performance.now() + this.#timeout;
+    const asked = new Uint32Array(1);
     this.#ask(name, given, asked);
+    return this.#result(asked);
+  }
+
+  async #result(asked) {
+    const until = performance.now() + this.#timeout;
     for (;;) {
       // (A page that runs on this thread runs here, for a millisecond.)
       const { status, text } = written('lfe_view_result', this[ID], asked[0], this.#threaded ? 0 : 1);
@@ -540,7 +648,30 @@ export class Page extends View {
 
   /** Gives the page a function by its name; null takes it back. An async one answers the page later. */
   define(name, run) {
-    if (run !== null && typeof run !== 'function') throw new TypeError(`${name} is ${inspect(run)}, not a function`);
+    if (run === null) {
+      if (this.#own.delete(name)) this.#release([name]);
+      return;
+    }
+    this.#check(name, run, this.#names());
+    this.#give(name, run);
+    this.#own.add(name);
+  }
+
+  /** `others`: the names that others have. */
+  #check(name, run, others) {
+    if (typeof run !== 'function') throw new TypeError(`${name} is ${inspect(run)}, not a function`);
+    if (others.includes(name) && this.#functions.get(name) !== run) {
+      throw new Error(`${name} is another function already: a view has one of each name, for its own pages and for all sites`);
+    }
+  }
+
+  /** Takes back those of these functions that nobody has any more. */
+  #release(names) {
+    const had = new Set([...this.#own, ...this.#names()]);
+    for (const name of names) if (!had.has(name)) this.#give(name, null);
+  }
+
+  #give(name, run) {
     if (!this.#threaded) {
       called ??= native.callback((view, name, given, length, reply) => {
         try {
@@ -556,14 +687,56 @@ export class Page extends View {
     else this.#functions.delete(name);
   }
 
+  /**
+   * Binds a site: its pages have the `lilyframe` object of an own page for these functions, these values of `set`'s, and messages,
+   * and for nothing else. Any other site has nothing. The last call for an origin counts.
+   *
+   * Any script the site loads speaks for it: give it small functions, and check what they are given. A value it writes is read by
+   * `get` while it is there, and is as true as the site wants: keep what counts in the program.
+   *
+   * `origin`: 'https://docs.example.com', or 'https://*.example.com' for every site under that one.
+   */
+  allow(origin, functions = {}, values = []) {
+    const site = originOf(origin), names = Object.keys(functions), others = [...this.#own, ...this.#names(site)];
+    for (const name of names) this.#check(name, functions[name], others);
+    call('lfe_view_allow', this[ID], terminated(origin), listed(names), listed(values));
+    this.#bind(site, { functions: names, values: [...values] });
+    for (const name of names) this.#give(name, functions[name]);
+  }
+
+  /** (What the library lets go of when it is told, goes here too.) */
+  #bind(site, given) {
+    const had = this.#sites.get(site)?.functions ?? [];
+    if (given) this.#sites.set(site, given);
+    else this.#sites.delete(site);
+    this.#forget((origin) => this.#given(origin));
+    this.#release(had);
+  }
+
+  /** Takes back all that `allow` gave: once this returns, no function runs for the site and nothing it said comes. */
+  disallow(origin) {
+    call('lfe_view_allow', this[ID], terminated(origin), null, null);
+    this.#bind(originOf(origin), null);
+  }
+
+  /**
+   * Runs a script in the page of the web there, and answers its last value, awaited; it needs no `allow`. With an origin, the
+   * script is for that site alone: when another page is there, it is not run, and that is an error of status NOTHING.
+   */
+  async run(script, origin) {
+    const bytes = encode(script), asked = new Uint32Array(1);
+    call('lfe_view_run', this[ID], origin === undefined ? null : terminated(origin), bytes, bytes.length, asked);
+    return this.#result(asked);
+  }
+
   #called(name, given, reply) {
     try {
       const value = this.#functions.get(name)(...read(given));
       if (typeof value?.then === 'function') return this.#calledLater(name, value, reply);
       const bytes = encode(write(value) ?? 'null');
-      native.lfe_reply_json(reply, bytes, bytes.length);
+      call('lfe_reply_json', reply, bytes, bytes.length);
     } catch (error) {
-      native.lfe_reply_error(reply, terminated(failed(error).replaceAll('\0', ' ')));
+      native.lfe_reply_error(reply, failed(error));
     }
   }
 
@@ -586,11 +759,17 @@ export class Page extends View {
     try {
       json = write(await promise) ?? 'null';
     } catch (error) {
-      why = terminated(failed(error).replaceAll('\0', ' '));
+      why = failed(error);
     }
-    // (Refused when that page, or the view, is gone: nobody waits for it any more.)
+    if (!ask) return;
     const bytes = encode(json);
-    if (ask) native.lfe_view_answer(this[ID], ask, bytes, bytes.length, why);
+    const status = native.lfe_view_answer(this[ID], ask, bytes, bytes.length, why);
+    // (Refused when it is too long, and when that page, or the view, is gone: then nobody waits for it any more.)
+    if (status !== OK && !why) this.#refuse(ask, failure(status).message);
+  }
+
+  #refuse(ask, why) {
+    if (ask) native.lfe_view_answer(this[ID], ask, null, 0, terminated(why));
   }
 
   /** Changes a MOSS token ('color.accent') or a CSS custom property ('--accent'); '' gives it back its own value. */
@@ -623,28 +802,43 @@ export class Page extends View {
     return wanted;
   }
 
+  /**
+   * The oldest thing the page said; null when there is none. What the program says next goes to the page whose `address` it was
+   * given last. So a program that polls does it at each turn: where the user went waits for that, and all that is said there.
+   */
   poll() {
-    if (!this.#said.length) this[HEAR]();
-    return this.#said.shift() ?? null;
+    this.#polls = true;
+    while (!this.#said.length && this.#hear(false));
+    return this.#said.shift()?.event ?? null;
   }
 
-  /** Takes what the page said, for who listens and for `poll`. (A listener may close the page.) */
+  /** Takes what there is, for who listens and for `poll`: but not where the user went, once the program polls. */
   [HEAR]() {
-    for (let event; !this.#closed && (event = super.poll());) {
-      // (Threads of the library's cannot call JavaScript: the functions of a page that has its own are called from here.)
-      const run = event.type === 'call' && this.#functions.get(event.name);
-      if (run) {
-        this.#answer(event.value, (async () => run(...event.data))());
-        continue;
-      }
-      this.#said.push(event);
-      if (this.#said.length > MAX_SAID) this.#said.shift();
-      if (event.type === 'diagnostic' && this.#watch) {
-        const { file, line, column, code, message } = event.data;
-        console.error(`${file}:${line}:${column}: ${code} ${message}`);
-      }
-      this.#listeners.emit(event.type, event);
+    for (let left = MAX_SAID; left && this.#hear(this.#polls && !this.#asks); left--);
+  }
+
+  /** Takes one event; false when there is none, or, when `here`, where it is the address of another page. */
+  #hear(here) {
+    // (A listener may close the page.)
+    const event = this.#closed ? null : this[NEXT](here);
+    if (!event) return false;
+    if (event.type === 'address' || event.type === 'load-failed') this.#asks = false;
+    // (Threads of the library's cannot call JavaScript: the functions of a page that has its own are called from here.)
+    const run = event.type === 'call' && this.#functions.get(event.name);
+    if (run) {
+      this.#answer(event.value, (async () => run(...event.data))());
+      return true;
     }
+    // (No other answer would come.)
+    if (event.type === 'call') this.#refuse(event.value, `the program has no function ${event.name}`);
+    this.#said.push({ event, from: this.address && originOf(this.address) });
+    if (this.#said.length > MAX_SAID) this.#said.shift();
+    if (event.type === 'diagnostic' && this.#watch) {
+      const { file, line, column, code, message } = event.data;
+      console.error(`${file}:${line}:${column}: ${code} ${message}`);
+    }
+    this.#listeners.emit(event.type, event);
+    return true;
   }
 }
 

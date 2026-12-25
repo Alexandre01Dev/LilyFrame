@@ -290,6 +290,7 @@ text-decoration-line|4|||blink grammar-error line-through none overline spelling
 text-decoration-skip-ink|1|||all auto none||
 text-decoration-style|1|||dashed dotted double solid wavy||
 text-decoration-thickness|1|CPcpz||auto from-font||
+text-fit|3||c|grow none shrink|consistent per-line per-line-all|
 text-indent|3|CPcpz|||each-line hanging|
 text-justify|1|||auto distribute inter-character inter-word none||
 text-orientation|1|||mixed sideways upright||

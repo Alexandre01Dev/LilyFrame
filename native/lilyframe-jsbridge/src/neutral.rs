@@ -188,6 +188,8 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
         Ret::Str(bytes_of(p, n))
     }),
     ("version", Place::Dom, |w, _| Ret::Num(unsafe { dom::lfdom_version(w.dom) })),
+    ("moved", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_moved(w.dom, a.u32(0)) })),
+    ("fieldName", Place::Dom, field_name),
     ("userAgent", Place::Dom, |w, _| {
         let mut n = 0usize;
         let p = unsafe { dom::lfdom_user_agent(w.dom, &mut n) };
@@ -286,12 +288,13 @@ fn checked(r: Ret) -> Ret {
     if crate::dom::past_budget() { Ret::Throw("interrupted: the script ran past its time budget".into()) } else { r }
 }
 
-/// Calls the native function `index` of NATIVES for the engine (its module's callback).
+/// Calls the native function `index` of NATIVES for the engine (its module's callback); a panic in it, or in a function
+/// of the native DOM under it, is thrown (panics.rs).
 pub(crate) fn call(world: *mut World, index: usize, args: &mut dyn Args) -> Ret {
     // SAFETY: the engine's functions are made with their world's pointer, which outlives its engine.
     let w = unsafe { &mut *world };
     match NATIVES.get(index) {
-        Some((_, _, f)) => f(w, args),
+        Some((name, _, f)) => crate::panics::caught(name, || f(w, args)).unwrap_or_else(|| Ret::Throw(crate::panics::MESSAGE.into())),
         None => Ret::Throw("no such native function".into()),
     }
 }
@@ -573,6 +576,12 @@ fn matches(w: &mut World, a: &mut dyn Args) -> Ret {
     checked(if r == 2 { Ret::Null } else { Ret::Bool(r != 0) })
 }
 
+fn field_name(w: &mut World, a: &mut dyn Args) -> Ret {
+    let name = arg_string!(a, 0);
+    let (p, n) = pn(&name);
+    Ret::Bool(unsafe { dom::lfdom_field_name(w.dom, p, n) } != 0)
+}
+
 fn closest(w: &mut World, a: &mut dyn Args) -> Ret {
     let sel = arg_string!(a, 1);
     let id = a.u32(0);
@@ -725,7 +734,7 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut engine::Engine) -> Outcome) -> (c_in
     w.depth += 1;
     let engine = w.engine.as_mut().expect("a world's engine") as *mut engine::Engine;
     // SAFETY: the engine lives as long as the world; natives reach the world through its pointer, not this borrow.
-    let outcome = f(unsafe { &mut *engine });
+    let outcome = crate::panics::caught("entry", || f(unsafe { &mut *engine })).unwrap_or_else(|| Outcome::Threw(crate::panics::MESSAGE.into()));
     let w = unsafe { &mut *(js as *mut World) };
     w.depth -= 1;
     if w.depth == 0 {

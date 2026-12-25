@@ -542,11 +542,17 @@
     else wrappers.set(id, object);
     return object;
   }
-  if (!shared.realms) shared.realms = new Map(); // document id -> that realm's wrapper maker
+  if (!shared.realms) {
+    const realms = shared.realms = new Map(); // document id -> that realm's wrapper maker
+    // The same asked with functions no page may have replaced, for a realm that starts (04-document.js). They are those of
+    // the realm that made the Map: with another realm's, QuickJS finds nothing (each of its contexts hashes its own way).
+    const get = Map.prototype.get, apply = Reflect.apply;
+    shared.makerOf = (doc) => apply(get, realms, [doc]);
+  }
   // (`inert`: the document of a template's contents that `id` is or is in, of one of this realm's.)
   const makeWrapper = (id, inert = 0) => {
     if (inert && !documents.has(inert)) inertDocumentMet(inert);
-    return bind(Object.create(prototypeOf(id)), id);
+    return bind(nodeObject(Object.create(prototypeOf(id)), id), id);
   };
   function wrap(id) {
     if (!id) return null;
@@ -586,43 +592,53 @@
   // ---- Live collections. ----
 
   const isIndex = (key) => /^(0|[1-9]\d*)$/.test(key) && +key < 4294967295;
-  function liveList(proto, compute) {
+  // What makes a live list old: any change; a node, or an element, put in or taken out of a tree.
+  const anyChange = () => N.version(), nodesMoved = () => N.moved(0), elementsMoved = () => N.moved(1);
+  // `compute` gives the list, or a walk that adds to it as far as it is read (its nth item is asked: n + 1 of them) and
+  // says when it is at its end: a loop that takes the first item out until none is left goes through the list once.
+  // `byName`: { get(key): the object a name gives, undefined for none; keys(): the names, listed as its keys are }.
+  function liveList(proto, compute, age = anyChange, byName = null) {
     let cache = null;
+    let walk = null;
     let version = -1;
-    const items = () => {
-      const v = N.version();
+    const items = (last = Infinity) => {
+      const v = age();
       if (v !== version || cache === null) {
-        cache = compute();
+        const made = compute();
+        walk = typeof made === 'function' ? made : null;
+        cache = walk ? [] : made;
         version = v;
       }
+      if (walk !== null && cache.length <= last && walk(cache, last)) walk = null;
       return cache;
     };
+    // An HTMLCollection's supported names: ids, then (HTML elements) names, in tree order, each once.
+    const elements = proto === HTMLCollection.prototype || proto === HTMLOptionsCollection.prototype;
+    const named = (key) => byName !== null ? byName.get(key) : elements ? namedItem(items(), key) ?? undefined : undefined;
     const target = Object.create(proto);
     collectionItems.set(target, items);
     const proxy = new Proxy(target, {
       get(t, key, receiver) {
         if (typeof key === 'string') {
           if (isIndex(key)) {
-            const list = items();
             const i = +key;
+            const list = items(i);
             return i < list.length ? wrapItem(list[i]) : undefined;
           }
-          if (proto === HTMLCollection.prototype && !(key in t)) {
-            const named = namedItem(items(), key);
-            if (named) return named;
-          }
+          if ((elements || byName !== null) && !(key in t)) return named(key);
         }
         return Reflect.get(t, key, receiver === proxy ? t : receiver);
       },
       has(t, key) {
-        if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) return +key < items().length;
-        return Reflect.has(t, key);
+        if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) return +key < items(+key).length;
+        return Reflect.has(t, key) || (typeof key === 'string' && named(key) !== undefined);
       },
       ownKeys(t) {
         const list = items();
         const keys = list.map((_, i) => String(i));
-        // An HTMLCollection's supported names: ids, then (HTML elements) names, in tree order, each once.
-        if (proto === HTMLCollection.prototype) {
+        if (byName !== null) {
+          for (const n of byName.keys()) if (!isIndex(n) && !(n in t)) keys.push(n);
+        } else if (elements) {
           const names = [];
           for (const x of list) {
             const id = typeof x === 'number' ? x : idOf(x);
@@ -637,24 +653,24 @@
       },
       getOwnPropertyDescriptor(t, key) {
         if (typeof key === 'string' && isIndex(key)) {
-          const list = items();
+          const list = items(+key);
           if (+key < list.length) return { value: wrapItem(list[+key]), writable: false, enumerable: true, configurable: true };
           return undefined;
         }
-        if (typeof key === 'string' && proto === HTMLCollection.prototype && !Object.prototype.hasOwnProperty.call(t, key) && !(key in Object.getPrototypeOf(t))) {
-          const named = namedItem(items(), key);
-          if (named) return { value: named, writable: false, enumerable: false, configurable: true };
+        if (typeof key === 'string' && (elements || byName !== null) && !(key in t)) {
+          const value = named(key);
+          if (value !== undefined) return { value, writable: false, enumerable: byName !== null || proto === HTMLOptionsCollection.prototype, configurable: true };
         }
         return Reflect.getOwnPropertyDescriptor(t, key);
       },
       set(t, key, value, receiver) {
         if (typeof key === 'string' && isIndex(key)) return false;
-        if (typeof key === 'string' && proto === HTMLCollection.prototype && !(key in t) && namedItem(items(), key)) return false;
+        if (typeof key === 'string' && !(key in t) && named(key) !== undefined) return false;
         return Reflect.set(t, key, value, receiver === proxy ? t : receiver);
       },
       deleteProperty(t, key) {
-        if (typeof key === 'string' && isIndex(key)) return +key >= items().length;
-        if (typeof key === 'string' && proto === HTMLCollection.prototype && !Object.prototype.hasOwnProperty.call(t, key) && namedItem(items(), key)) return false;
+        if (typeof key === 'string' && isIndex(key)) return +key >= items(+key).length;
+        if (typeof key === 'string' && !Object.prototype.hasOwnProperty.call(t, key) && named(key) !== undefined) return false;
         return Reflect.deleteProperty(t, key);
       },
       defineProperty(t, key, d) {
@@ -705,34 +721,47 @@
     constructor() { throw new TypeError('Illegal constructor'); }
     get length() { return listItems(this).length; }
     item(index) {
-      const list = listItems(this);
       index = index >>> 0;
+      const list = listItems(this, index);
       return index < list.length ? wrapItem(list[index]) : null;
     }
+    // (As Array.prototype's: up to the length there was, over the list as each call leaves it.)
     forEach(callback, thisArg) {
-      const list = listItems(this);
-      for (let i = 0; i < list.length; i++) callback.call(thisArg, wrapItem(list[i]), i, this);
+      const n = listItems(this).length;
+      for (let i = 0; i < n; i++) {
+        const list = listItems(this, i);
+        if (i < list.length) callback.call(thisArg, wrapItem(list[i]), i, this);
+      }
     }
-    *entries() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield [i, wrapItem(list[i])]; }
-    *keys() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield i; }
-    *values() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield wrapItem(list[i]); }
+    *entries() { let i = 0; for (const x of walked(this)) yield [i++, x]; }
+    *keys() { let i = 0; for (const _ of walked(this)) yield i++; }
+    values() { return walked(this); }
     [Symbol.iterator]() { return this.values(); }
   }
   class HTMLCollection {
     constructor() { throw new TypeError('Illegal constructor'); }
     get length() { return listItems(this).length; }
     item(index) {
-      const list = listItems(this);
       index = index >>> 0;
+      const list = listItems(this, index);
       return index < list.length ? wrapItem(list[index]) : null;
     }
     namedItem(name) { return namedItem(listItems(this), String(name)); }
-    *[Symbol.iterator]() { const list = listItems(this); for (let i = 0; i < list.length; i++) yield wrapItem(list[i]); }
+    [Symbol.iterator]() { return walked(this); }
   }
-  function listItems(collection) {
+  /** A collection gone through by index, as the list is at each step: a live one changes under a loop over it. */
+  function* walked(collection) {
+    for (let i = 0; ; i++) {
+      const list = listItems(collection, i);
+      if (i >= list.length) return;
+      yield wrapItem(list[i]);
+    }
+  }
+  /** A collection's items: all of them, or at least those up to the index `last`. */
+  function listItems(collection, last) {
     const f = collectionItems.get(collection);
     if (!f) throw new TypeError('Illegal invocation');
-    return f();
+    return f(last);
   }
   const childIds = (id) => {
     const out = [];
@@ -740,10 +769,27 @@
     return out;
   };
   const childElementIds = (id) => childIds(id).filter((c) => N.kind(c) === 1);
+  /**
+   * `id`'s children, for a live list: walked as far as it is read. All of them (`nodesMoved`), or the elements `keep` holds
+   * (`elementsMoved`): it is then the last element gone past that the walk goes on from, kept or not. A text after it may
+   * leave, or go elsewhere, without the list being old; an element may not.
+   */
+  const childWalk = (id, keep) => () => {
+    let passed = 0;
+    return (out, last) => {
+      for (let c = passed ? N.next(passed) : N.first(id); c; c = N.next(c)) {
+        if (keep !== undefined && N.kind(c) !== 1) continue;
+        passed = c;
+        if (keep === undefined || keep(c)) out.push(c);
+        if (out.length > last) return false;
+      }
+      return true;
+    };
+  };
   const childNodesCache = new WeakMap(); // wrapper -> its childNodes
   const childrenCache = new WeakMap(); // wrapper -> its children
-  const childNodesOf = (id) => perNode(childNodesCache, id, () => liveList(NodeList.prototype, () => childIds(id)));
-  const childrenOf = (id) => perNode(childrenCache, id, () => liveList(HTMLCollection.prototype, () => childElementIds(id)));
+  const childNodesOf = (id) => perNode(childNodesCache, id, () => liveList(NodeList.prototype, childWalk(id), nodesMoved));
+  const childrenOf = (id) => perNode(childrenCache, id, () => liveList(HTMLCollection.prototype, childWalk(id, () => true), elementsMoved));
 
   // ---- EventTarget (events.js fills dispatch in). ----
 
@@ -809,9 +855,11 @@
       const k = N.kind(id);
       value = value === null || value === undefined ? '' : String(value);
       if (k === 1 || k === 11) {
+        focusTakenOut(id, true);
         const removed = childIds(id);
         const wasConnected = removed.length > 0 && isConnected(id);
         if (rangesLive() || liveIterators.size) for (const c of removed) { if (rangesLive()) rangesRemoving(c, id); if (liveIterators.size) iteratorsRemoving(c); }
+        focusDropped(id, true);
         for (const c of removed) beforeRemove(c);
         const text = N.setTextContent(id, value);
         if (wasConnected) for (const c of removed) for (const d of inclusiveDescendantsShadowIncluding(c)) disconnectedSteps(d);
@@ -912,7 +960,8 @@
     removeChild(child) {
       requireNode(child, 'removeChild');
       const c = idOf(child);
-      if (N.parent(c) !== this[ID]) throw fail('NotFoundError', 'The node to be removed is not a child of this node.');
+      // (Asked again when what had the focus in it was told that it loses it: the page's handlers may have moved it.)
+      if (N.parent(c) !== this[ID] || (focusTakenOut(c) && N.parent(c) !== this[ID])) throw fail('NotFoundError', 'The node to be removed is not a child of this node.');
       removeNode(c);
       return child;
     }
@@ -1057,10 +1106,23 @@
     }
     return false;
   }
+  // What goes elsewhere leaves its parent first: true when the page heard that the focus in it is lost. Its handlers may have
+  // had it leave themselves: refused then, as in Blink, whose RemoveChild does it.
+  function leaveFirst(node) {
+    const from = N.parent(node);
+    if (!focusTakenOut(node)) return false;
+    if (N.parent(node) !== from) throw fail('NotFoundError', 'The node to be removed is no longer a child of this node.');
+    return true;
+  }
   function preInsert(node, parent, child) {
     ensurePreInsertionValidity(node, parent, child);
     let reference = child;
     if (reference === node) reference = N.next(node);
+    // (What had the focus in it was told: taken out, then all asked again of the tree the page's handlers left, as Blink.)
+    if (leaveFirst(node)) {
+      if (N.parent(node)) removeNode(node, false);
+      ensurePreInsertionValidity(node, parent, reference);
+    }
     insertNode(node, parent, reference, false);
     return node;
   }
@@ -1112,7 +1174,11 @@
     if (liveIterators.size) iteratorsRemoving(node);
     const wasConnected = isConnected(node);
     beforeRemove(node);
-    if (!suppress) queueChildList(parent, [], [node], previous, next);
+    // (Suppressed, its caller asked it for all it takes out.)
+    if (!suppress) {
+      focusDropped(node);
+      queueChildList(parent, [], [node], previous, next);
+    }
     N.remove(node);
     if (wasConnected) for (const d of inclusiveDescendantsShadowIncluding(node)) disconnectedSteps(d);
     childrenChanged(parent);
@@ -1145,22 +1211,33 @@
           throw fail('HierarchyRequestError', 'A document can have only one doctype, before its element.');
       }
     }
+    if (focusTakenOut(child) && N.parent(child) !== parent) throw fail('NotFoundError', 'The node to be replaced is not a child of this node.');
     let reference = N.next(child);
     if (reference === node) reference = N.next(node);
     const previous = N.prev(child);
     const nodes = N.kind(node) === 11 ? childIds(node) : [node];
+    const told = leaveFirst(node);
     if (N.parent(node)) removeNode(node, false);
     const removed = [];
-    if (N.parent(child)) {
+    if (N.parent(child) === parent) {
       removed.push(child);
+      focusDropped(child);
       removeNode(child, true);
     }
+    if (told) ensurePreInsertionValidity(node, parent, reference);
     insertNode(node, parent, reference, true);
     queueChildList(parent, nodes, removed, previous, reference);
     return child;
   }
   // Replace all children of `parent` with `node` (null: none); its records as one.
   function replaceAll(node, parent) {
+    const left = focusTakenOut(parent, true), moved = node !== 0 && leaveFirst(node);
+    if (node && (left || moved)) {
+      if (N.parent(node)) removeNode(node, false);
+      if (N.kind(parent) === 9) ensureDocumentReplacement(node);
+      else ensurePreInsertionValidity(node, parent, 0);
+    }
+    focusDropped(parent, true);
     const removed = childIds(parent);
     const added = node === 0 ? [] : N.kind(node) === 11 ? childIds(node) : [node];
     for (const c of removed) removeNode(c, true);
@@ -1175,7 +1252,7 @@
     if (old === doc) return;
     const brings = N.adopt(id, doc);
     rangesAdopted(old);
-    if (brings & (BRINGS_IMG | BRINGS_PICTURE)) picturesBrought(id, brings);
+    if (brings & (BRINGS_IMG | BRINGS_PICTURE)) picturesBrought(id, brings, old);
     if (brings & BRINGS_MEDIA) mediaBrought(id);
     // (Rows cloned from a template come here by the thousand: their nodes are gone through only when one may have
     // something of its own to see to.)
@@ -1186,7 +1263,7 @@
       const sr = shadowOf.get(d);
       if (sr) {
         const inside = N.adopt(sr, doc);
-        picturesBrought(sr, inside);
+        picturesBrought(sr, inside, old);
         if (inside & BRINGS_MEDIA) mediaBrought(sr);
       }
       adoptedSteps(d, old, doc);
@@ -1197,7 +1274,7 @@
     const copy = N.clone(id, deep ? 1 : 0, owner);
     if (k === 9) {
       const d = documents.get(id) || { kind: 'html', type: 'text/html', url: 'about:blank' };
-      documents.set(copy, { ...d, base: documentBaseURL(id) });
+      documents.set(copy, { ...d, base: undefined });
       N.setHtmlDocument(copy, d.kind !== 'xml');
       N.setQuirks(copy, N.quirks(id));
     }
@@ -1247,6 +1324,10 @@
   let childrenChanged = () => {};
   let characterDataChanged = () => {};
   let beforeRemove = () => {};
+  // What has the focus leaves with `node`, or with what `node` holds (`within`): it loses it first, still in its place,
+  // and hears of it (true: the page's handlers ran, what was found before them is to be found again); or it lost it, unheard.
+  let focusTakenOut = (_node, _within) => false;
+  let focusDropped = (_node, _within) => {};
   let afterRemove = () => {};
   const liveRanges = new Set();
   // Whether any realm over these nodes (an iframe's and its parent's) has live ranges: a change made by any realm's code

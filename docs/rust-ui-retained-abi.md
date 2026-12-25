@@ -1207,6 +1207,10 @@ RLE or LRE (`embed`), RLI or LRI (`isolate`; `plaintext` here), RLO or LRO (`bid
 an override (`isolate-override`) would (CSS Writing Modes 3 §2.4.2): `<bdo dir=rtl>abc</bdo> 123` in an `rtl` block
 puts 123 left of the box, as Edge 158. No structure changes. Document ABIs 1 to 40 are refused.
 
+Bits 24 to 31, `tab-size` since: 0 is 8 spaces, 1 to 127 one more than their number, 128 and more 128 and whole pixels. All
+eight set on a text whose own `text_indent` is not zero say that the size is there: points, or a percentage of a space (250%
+is 2.5 spaces). A text's `text_indent` said nothing before; a box's keeps its meaning.
+
 Document ABI 42 is MathML Core (`lily/mathml`: `LF_UI_DISPLAY_MATH` and `_INLINE_MATH`, the operation's `extras` and
 its `lf_ui_math`); see `include/lilyframe_ui.h`.
 
@@ -1288,7 +1292,9 @@ wide, 12 apart) at 0, 104 and 208, two in each, the container 60 high; floats wi
 - a box over several columns is one rectangle, the union of its fragments (Edge's `getBoundingClientRect`): from its
   first column to its last, as high as the columns. Its children are placed again from it.
 
-The pieces are balanced as before. The columns are at least as tall as the tallest piece kept whole; a piece that may
+The pieces are balanced as before. The columns are at least as tall as the tallest piece kept whole, and as a first
+piece kept whole reaches below their top (Chromium 152: a block 20 high below a top margin of 20, in two columns, makes
+them 40 high); a piece that may
 be cut runs on into the next columns, at most 131 070 of them, and the rest overflows the last. A forced break before
 or after a box goes before its first piece or after its last. The work is the document's, not the columns': cuts are counted, a
 cut piece's columns are one segment of tops, the balancing estimate searches the 1/64 px lattice (about 36 × 17 steps
@@ -1301,7 +1307,10 @@ first containers'): 2 000 containers each filling 65 535 columns with one cut bl
 2026-11-25): each row balanced on its own, a spanner below the row before it with its margins its own, the next row
 below it; `column-fill: auto` fills only the last row, in the height left. Each row draws its own rules, as tall as
 the row. Six blocks 20 high, a spanner 30 high with margins of 10, three blocks, in three columns: rows 40 and 20 high,
-the spanner at 50, the container 110 high.
+the spanner at 50, the container 110 high. Margins meet as Chromium 152's (probed on 2026-12-23): two spanners in turn,
+children of the container with nothing between them, have their margins meet as siblings' do (10 and 30 are 30 apart),
+not through an empty block between them; the first content of the row after a spanner keeps its own top margin below
+the spanner's bottom one (20 and 20: 40 below it), in a block too.
 
 A spanner deeper in the container, in blocks the columns split, spans too: it is laid out across the content box, as
 wide whatever the padding of the blocks it is in, and each of them is split around it, in the row before and the row
@@ -1315,6 +1324,9 @@ lets no spanner through, as Edge 158 (probed on 2026-11-25, three columns 92 wid
 - a spanner first in a block 5 down, its own top margin 4: at 9;
 - a block with a top border of 4 and a bottom padding of 6, a spanner last in it: the padding alone in the second row,
   6 high, before what follows.
+A box that holds fixed boxes lets none through either (`transform`, a translation too, `will-change: transform`, `perspective`,
+`filter`, `contain: paint`): it is broken there as another block. `position: relative`, `overflow: clip` and `opacity` let it
+through (Chromium 152, probed on 2026-12-24; WPT css-multicol `multicol-span-all-017`).
 
 The layout keeps every piece of a container in one list, cut into rows at its spanners (`share_columns`): each row is
 balanced on its own, then every box is placed once (`place_pieces`), as the union of its fragments over all the rows it
@@ -1336,6 +1348,13 @@ keeps such a block's line boxes while inside columns (era-scoped, as the records
 fragments, and its text records are where its first fragment puts them. The painter breaks its lines again in its
 first fragment's frame and moves each later group of lines to its column (`Workspace::column_lines`): the glyphs of
 the display list, its `Text` lines (one command per line) and its inline boxes' fragments. Nothing changes for a host.
+An atomic inline and an absolute box on the lines, in the block or in its inline boxes, move with the line their top is
+on, as Chromium 152 breaks them (probed 2026-12-23: in three columns 50 high, below a block 90 high, a block of two
+inline-blocks 10 high in an inline box, `orphans` and `widows` 1, leaves its first line at the end of the second column,
+an absolute box after them at the third's top with the second line). The place of a text or an inline box on such lines
+(`UiDocument::placed`, so `lf_ui_document_read_boxes`, the accessibility tree, what a box scrolls to and what a paint window
+leaves out) is what surrounds its lines in their columns (`UiDocument::set_at`), read from the painter's own walk of the lines
+the first time it is asked for: a layout pays nothing for it, and an inline box of a run that no column moved asks no line.
 
 **Step 2c: decorated boxes split between columns.** A box with a background, a border or padding is split as any other
 (`box-decoration-break: slice`, the initial value): its block-start border and padding in its first fragment, its
@@ -1348,9 +1367,18 @@ block-end ones in its last, as Edge 158 (probed on 2026-11-25 with `getClientRec
 - a box's block-end border and padding go with its last piece: a break before them is a last resort (Blink's
   `FinishFragmentation`), so two blocks 30 high in a box with a bottom border of 10, `column-fill: auto` 60 high, put
   the second block in the second column with the border, not the border alone;
-- nested boxes each have their fragments (a box with a border of 4 around one with a border of 2 and padding of 3).
+- nested boxes each have their fragments (a box with a border of 4 around one with a border of 2 and padding of 3);
+- a box's fragments consume its block size, as Blink's (`FinishFragmentation`; Chromium 152, probed on 2026-12-23): one
+  of a definite or minimum height ends as far below its start as it is high, the columns it crosses counted whole,
+  whatever breaks took from its content (a margin or a flex row gap truncated at a break: a block 180 high in columns
+  50 high ends 30 into the fourth) or added to it (a forced break: what follows goes on at the next column's top); one
+  at its `max-height` grows no more when breaks push its content on; one its content overflows ends at its own end,
+  its block-end border and padding there and what follows after them (WPT css-break `block-max-height-001b`).
 
-The box is still one rectangle, the union of its fragments. The display list draws its background
+The box is still one rectangle, the union of its fragments as Blink's (`gfx::RectF::Union`): an empty fragment adds
+nothing to it, and the union of empty ones is the last (Chromium 152, probed on 2026-12-23: a block around a spanner
+alone is its empty fragment below it, one with a block before the spanner that block's fragment). The display list
+draws its background
 (`LF_UI_PAINT_FILL`) and its border (`LF_UI_PAINT_BORDER`) once in each fragment, several commands with the same
 `node`: a fragment's border has no top width but in the first fragment and no bottom width but in the last, and its
 corners are rounded only there (`Workspace::box_fragments`, `paint_fragments`). Within a budget for the whole list:
@@ -1359,19 +1387,88 @@ once, over the union of its fragments (5 000 empty blocks cut into 131 070 colum
 as many borders). Nothing changes for a host but more commands per node.
 
 Kept whole for now, though Edge splits them:
-- a run with an atomic inline (an inline-block, an image), painted from its own box, or a float;
-- a box with an outline or a transformation (drawn once, not in each fragment). Columns lay out again when such a box
-  gains or loses one, while the document has multi-column containers;
-- `break-inside: avoid` (Blink breaks inside when nothing better fits), scroll containers, flex, grid, table and MathML
-  boxes, replaced or measured content, nested multi-column containers.
+- a run with a float, or with an absolute box laid out by the block itself;
+- a box in depth (`LF_UI_EXTRA_DEPTH`) that is turned, scaled or drawn in perspective: it is one plane, drawn once.
+  Columns lay out again when a box becomes one or is one no more, while the document has multi-column containers. Any other
+  transformed box is split (step 2f);
+- `break-inside: avoid` (Blink breaks inside when nothing better fits), scroll containers, inline-level flex and grid
+  containers and tables, MathML boxes, replaced or measured content, nested multi-column containers but those of step 2d.
+  Block-level flex containers, tables and grids are broken (step 2e).
 
-Not yet either: `orphans` and `widows` other than 2, a split line's or fragment's hit-testing (text in a later column
-hits its block, the union), the empty space a box with a definite height keeps after its content (never cut: it goes
-with the box's end border and padding, or the columns leave it out), a spanner in a block the columns keep whole
+A press is on a split line where it is drawn, and on a split box in its fragments alone, not between them; the client rects of
+such a box are its fragments (4,096 of them at most, then the union alone).
+
+Not yet either: `orphans` and `widows` other than 2, a box below its `max-height` that breaks push past it (Chromium clamps it there), a
+spanner in a block the columns keep whole
 for other reasons than its style (one with both inline and block children, or a float among them: laid out across the
-content box all the same, inside that block), a block's empty fragments before or after a spanner (Edge counts them in
-the block's rectangle), floats and absolute boxes inside the columns (left where
+content box all the same, inside that block), floats and absolute boxes inside the columns (left where
 the strip puts them), a container whose content is inline-level (one column), vertical writing modes.
+
+**Step 2d: nested multi-column containers** (no change to the ABI; `flex/pass/multicol.rs`, `Band`). As Chromium 152
+(probed on 2026-12-23, WPT css-multicol `multicol-nested-*`), a multi-column container in the flow of another's columns,
+of a definite height and filled in turn, that the end of an outer column cuts goes on in rows of its own columns in
+the next outer columns: in outer columns 100 high, one 50 down has a first row 50 high, then one 100 high in the next
+outer column, its last row what is left (filled in turn), balanced, or what its own definite height leaves; what
+follows it goes after its last row. One whose first piece does not fit the room left goes to the next outer column
+whole (its first row, a column high but for its block-start border and padding, breaks for want of room as any other
+piece does); one of a definite height within the room is one row that high. The outer container lays its content out twice: the first
+time the nested one is cut where it reaches a column's end, which gives its first row's room; the second time it is
+laid out in those rows, which the outer columns move each as a piece. Inside another container's first layout, a
+nested one leaves its second to that container's second: a container k levels down is laid out k + 1 times, not 2^k.
+
+A nested one of automatic height with spanners (`column-span: all`, children of it) goes on in the outer columns in
+segments, as Chromium 152 (probed on 2026-12-23, WPT css-multicol `spanner-fragmentation-000` to `-011`): its content
+between spanners in rows of its own columns, in the room left in each outer column; each spanner across one outer
+column, broken between the outer columns as a block (its margins meeting or kept as in the container's own rows, cut at
+an outer column's end). A forced break before its first spanner or after its last breaks the outer columns before or
+after it; one before a spanner between others, or after one that another spanner follows, there too: the first layout
+cuts it there (not after one that its own columns follow, whose row starts columns anyway: WPT
+`spanner-fragmentation-012`). What overflows a
+spanner past the outer column's end goes on in the next one: the first layout cuts it as if that overflow were its
+content. Not yet: rules of such a container (none drawn), spanners deeper than its children, one with absolute boxes
+or column sets inside (laid out as before, in one row).
+
+A nested one of automatic height filled in turn is as high as its own content, its absolute boxes broken in columns as
+high as the room of the outer columns but making it no higher, as Chromium 152 (probed on 2026-12-23: in columns 100
+high, nested ones around a relative block 30 high whose absolute box is 150 high are 30 high, the absolute box in their
+two columns 100 high; WPT css-break `out-of-flow-in-multicolumn-021`); not nested, its absolute boxes make it as high
+as they reach. Below what comes before it in the outer column, they are broken in columns as high as the room left
+there (after a block 10 high in columns 100 high, 90): the outer columns' first layout asks for it (`Band`) when they
+reach past that column's end, and the second lays the container out in rows that go on in the outer columns, its
+absolute boxes broken in their columns, the first row's as high as that room, the next ones' as the outer columns
+(probed on 2026-12-24: an absolute box 170 high 160 down a relative block 350 high, in
+nested columns 50 down outer ones 100 high, is 40, 100 and 30 high; WPT css-multicol `getclientrects-003`); in its
+last row as high as that row when it is balanced or of a definite height (probed: 75), else as the outer columns.
+A balanced first row is balanced over them too, as when not nested; not yet a balanced last row after it, balanced
+over its content alone. Two or more containers down, through
+containers of an automatic height filled in turn, they are broken in the innermost container's columns as high as
+the outer column's room, as Chromium 152 (probed on 2026-12-24: in columns 100 high, an
+absolute box 150 high two and three containers down is 100 and 50 high in their columns; WPT css-break
+`out-of-flow-in-multicolumn-081`). Not yet there: the room left below what comes before them (probed:
+Chromium's columns 70 high after a block 30 high), and a balanced container between, which balances them with its own
+content (probed: four pieces 37.5 high; here they stay whole).
+
+A box of a definite height broken between such rows' columns goes on in them too, from where the fills moved its
+pieces (`OWN_HEIGHT`; one whose first piece is in an earlier row ends at its place; probed on 2026-12-24:
+a block 400 high in nested columns of outer ones 100 high is in four columns 100 high, in two
+rows; WPT css-break `out-of-flow-in-multicolumn-053`, css-multicol `multicol-fill-balance-003`). Nested columns whose
+pieces those rows cannot take yet (pieces broken in parallel, spanners `share_banded_spans` does not take) are as
+high as the room left in the outer column once the second layout gives it, the content past it in columns beside
+them: Chromium 152's first row (probed: a flex row of items 400 high; WPT css-break
+`flexbox/multi-line-column-flex-fragmentation-035`). Its next rows start at the next outer columns' tops in Chromium,
+and what follows after its last; here beside it, from its top, and what follows below its first (probed).
+
+Two bounds keep that from growing with depth. Each layout of a container that nests others is a pass of its own for
+the boxes in it that hold columns: the layout cache keeps theirs for that layout only, once for each key
+(`LayoutEntry::band`, `Pass::band_stamp`), and everything else as before. And only containers under fewer than three
+others (`MAX_BAND_LEVELS`) lay out those nested in them in rows: under each of them, a box holding columns that is
+asked for two sizes (`min-height: min-content`, a flex row's measure) is laid out twice as often, so 2^k grows up to
+the third level and no further (16 times at most). A fourth level, under three, still goes on in rows in the third's
+columns, but what it holds is laid out once, in its own columns as if alone, and broken between the fourth's columns
+as a block's children are (WPT's css-multicol and css-break pages nest four levels at most). Not yet: nested
+containers in flex or grid items, floats and inline blocks, which Chromium lays out in rows too (WPT css-break
+`flexbox/single-line-column-flex-fragmentation-012`); the rules of rows of columns (drawn over their union); a second
+container cut in the same outer column; `column-height`.
 
 The display list gives `LF_UI_PAINT_COLUMN_RULE` (10, C# `UiPaintKind.ColumnRule`) after the container's background
 and border (where Blink paints gap decorations, `paint/box_fragment_painter.cc`), with what scrolls inside it: one in
@@ -1386,6 +1483,241 @@ rules than children (A1), 19 999 children with a forced break on every other one
 second (A2: the balancing estimate's implicit breaks through a heap), and the Rust API (`Style::multicol`,
 `FlexTree::set_multicol`) refuses what the C ABI refuses (A3, A4: `Multicol::is_valid`).
 Document ABIs 1 to 43 are refused.
+
+**Step 2e: tables, grids, heights and decorations in columns** (no change to the ABI). As Chromium 152 breaks them
+(probed on 2026-12-23 with `getBoundingClientRect`, columns 100 high; `native/lilyframe-host/tests/tables_in_columns.rs`
+holds the rows):
+- **A height told is where a box ends**: a block 50 high whose child starts the next column is still 50 high, and what
+  follows it goes on in the first column, that child beside it. A least height (`min-height`, a height a box is stretched
+  to, every part of a table) grows with what breaks take further: with 110 in it that ends 30 into the second column, a
+  box `min-height: 120px` ends there too, one `height: 120px` ends 20 into it. So does one its content goes past: a block
+  120 high of three blocks 60 high kept whole ends 20 into the second column, its third block in the third, and one 50
+  high of seven lines ends in the first, what follows it at 50 there. Not one that floats alone go past (what clears
+  them is below them), nor yet one in a table cell, a flex item or a grid item.
+- **Block-start edges**: no column ends between a box's block-start border and padding, or the top margin its first child has
+  in a flow root, and the first line or child: 70 down a column, a box of 20 of padding around a line 20 high, or a block 50
+  high kept whole, starts the next column with them, whether it is a block, a flow root, a flex container in rows or a
+  table's cell. When both are higher than a column, a child kept whole is alone in the column after its box's edges. The
+  edges of a grid container and of a flex container in columns are apart from what follows them: a column may end after them,
+  the first row or item in the next one, and a grid's are cut there (30 of it 80 down end 10 into the next column).
+- **What is at the column's top stays there**: a break before it would leave it no more room, and none is made for lack of it,
+  whether it is right at the top, under what takes no height, or under the edges each column repeats (`clone` ones, a table's
+  header). A forced break before it still counts, and a break to avoid after it may still go back before it.
+- **Flex items and grid rows**: each item of a flex line is broken by itself from where it starts. One at the line's start that
+  does not fit, or only its bottom margin does not, takes the whole line along, the others as far below its start as before; one
+  that its alignment or its margin puts lower goes on alone, at the next column's top, and only its bottom margin takes the line.
+  So does one that holds columns, by its first row (90 cases probed on 2026-12-24: 79 right, 64 while that row asked for a break).
+  In a grid such an item takes its row along, unless it may be cut and starts right at the column's end. The room that
+  `align-content` leaves above a container's first line goes on with the container when that line does not fit under it; it is
+  cut only at a column's top, where each item of the line goes on by itself. The items of a flex container in columns are one
+  under another, in each of its lines: past a break one keeps its top margin, and between the only two of a line the room
+  `space-between` gives them, but neither `row-gap` nor any other free room. When the first fits but for its bottom margin, the
+  container goes on with it; when it does not fit itself, it goes on alone and the container stays.
+- **Empty boxes**: the borders and padding of a box with no content are never cut. With no height between them those at its two
+  ends are one piece (70 down columns 100 high, `padding: 30px 0` is whole in the second), unless no column holds both: the first
+  then start a column and the last the next. Under a height of its own the last go on without it, and the box, with the blocks it
+  is the end of, ends above them: 20 high over 60 of padding, 70 down, it is 20 high in the first column and 60 in the second.
+  A table cell's borders and padding come before what its row makes it higher by.
+- **Fieldsets**: the breaks one asks for or avoids, the columns it spans and the edges its fragments repeat are its own; its
+  columns are those of the box around its content.
+- **Forced breaks**: one before an empty box that only empty ones precede in its parent is none, unless that parent has a
+  border or padding above it; one after a last child comes after its parent's own height and block-end edges.
+- **`box-decoration-break: clone`**: every fragment ends with the block-end border and padding, the last too; a border
+  box's height counts them once in each fragment (130 high goes 30 into the second column), a content box's does not.
+- **Outlines** do not keep a box whole; each fragment has a whole ring around it.
+- **Vertical columns** break a box by its edges, heights and `position: relative` offsets along the columns.
+- **Tables** are broken between their rows and in their cells. A cell that spans rows is beside them, a flow of its own: it
+  makes the row it starts in higher by what breaks added to it only when both end in the same column. A cell the columns
+  cut has its content at its top, whatever its `vertical-align`. The border spacing under the last row follows that row and
+  is cut at the column's end (30 of it under a row that ends at 90 is 10 high). Columns and column groups run along the
+  rows, a fragment in each column of the container. A row that breaks before starts the group's next fragment, the
+  one before ends with its last row. Overflow does nothing to rows and row groups.
+- **Grids** are broken before a row as a whole. A row is below those above it by what breaks made these higher: a row of
+  auto or `fr` height grows with an item broken in it, a fixed one does not, nor do those of an item that spans several.
+  What overflows its rows goes on beside what follows the grid. The first fragment of a grid starts at its top though its
+  first rows are empty.
+
+Known differences from Chromium 152:
+- lines under block-start edges higher than the column start in the column of these, over what is left of them;
+- a table's caption, the border spacing under it and a first row that do not fit together: the table goes on whole, we leave
+  the caption;
+- a `clone` box repeats its block-start edges above a child cut under them;
+- the block-end border and padding of an empty box that are higher than a column by themselves are whole there, over its end;
+  we cut them;
+- under a content shorter than the box's own height, that height is what the box ends with before a column's end, its block-end
+  padding in the next (at 90, we say 100); under a higher content, that padding is over what goes on there (`height: 20px;
+  padding-bottom: 60px` around 120: what follows is at 50, we say 60);
+- a float's block-end padding that does not fit takes the float to the next column, we leave it over the end of its own;
+- a grid row at the column's top one of whose items starts past the column's end: Chromium 152 leaves an item kept whole there,
+  over the end, and starts the next column with one that may be cut, we put both where their offsets take them (34 of 105 cases
+  probed);
+- what stays at the column's top and does not fit there with its bottom margin, or with the room its row leaves below it: the
+  column is as high as both in Chromium 152 (105 of 100), what follows 5 higher than ours in the next one;
+- a forced break before a flex container's first line, under the room `align-content` leaves above it, when only an empty box is
+  before the container: Chromium 152 starts the container in the next column, we leave it;
+- a box whose fragment holds something kept whole that is higher than the column is as high as that there (a fieldset
+  whose legend is 120 high in columns 100 high: 120, we say 100; WPT css-break `table/monolithic-overflow-005`, `-006`);
+- a row group with a height of its own ends in the column where that height does, its rows going on without it
+  (`<tbody style="height: 50px">` around a row 150 high ends at 100);
+- a margin that reaches past the column's end is cut there, and the box around it ends where its content did (a second
+  caption 200 lower: WPT css-break `table/caption-margin-002`, `-005`);
+- a single-line row flex container of a definite height keeps its items as high as itself;
+- a forced break after a last child is none when the box around it goes on in the next column after that child
+  (`height: 170px` around a line with `break-after: column`, in columns 100 high: what follows is at 70 in the second,
+  we say the third);
+- whole pieces that a box clips (`overflow: clip`) past its end are where its last column was, we say in the next ones;
+- the header repeated under a clipped or a very tall row (`table/repeated-section-in-clipped-overflow-*`,
+  `tall-monolithic-after-repeated-header`).
+
+Counted on 2026-12-24 with `lilyframe-wpt`, box by box against Chromium 152, on 4,355 of the 30,822 pages (css-break's tables,
+grids, transforms, clones and fieldsets, every other page with columns, and those with both `overflow` and a table): 57 more
+pass, none less. Time of long pages, before and after, in seconds of processor time of the whole run (one run each on a
+machine at work, so within a tenth or so), for 10,000 and for 40,000 siblings:
+
+| page, in columns 100 px high | 10,000 | 40,000 |
+|---|---|---|
+| table rows | 2.40, 2.33 | 9.50, 9.58 |
+| cells of one row | 1.70, 1.71 | 6.61, 6.39 |
+| header groups | 2.40, 2.37 | 9.72, 9.34 |
+| rows under a repeated header | 2.18, 2.47 | 9.61, 9.18 |
+| cells that span two rows, laced | 7.31, 8.10 | 30.17, 31.76 |
+| grid items | 1.72, 1.78 | 6.79, 7.09 |
+| items of one grid row | 1.76, 1.81 | 7.20, 6.99 |
+| grids | 4.25, 4.31 | 16.92, 17.55 |
+| boxes with a height | 1.55, 1.66 | 6.12, 6.59 |
+
+Block-start edges and fieldsets, counted the same day on the same pages and on css-gaps' grids in columns: 4 more pass than on
+the version before (`d291107e`: css-gaps `grid-gap-decorations-fragmentation-039` to `-041`, css-multicol
+`multicol-percent-height-in-flex-item-001`), none less. In columns 100 high, 0, 30 or 90 down the first, a block, a flow root, a
+flex container (in a row, wrapping, in a column) and a grid with 20 of padding, of border or of both paddings around a child 90
+high, two 60 high kept whole, or one with a forced break before it: 162 cases, all as in Chromium 152. Time as above, of
+version `062d452c` and with this change:
+
+| page, in columns 100 px high | 10,000 | 40,000 |
+|---|---|---|
+| boxes with a padding | 2.32, 2.04 | 8.42, 8.57 |
+| the same with `clone` edges | 2.12, 1.91 | 8.28, 8.01 |
+| boxes whose child is too high under their padding | 2.21, 2.08 | 8.49, 7.90 |
+| flex rows, the same | 2.50, 2.35 | 9.49, 9.90 |
+| one flex row of such items | 1.64, 1.70 | 6.71, 6.39 |
+| flex containers in columns, the same | 2.03, 2.25 | 8.33, 8.62 |
+| grids, the same | 2.51, 2.69 | 10.11, 10.35 |
+
+Empty boxes, probed on 2026-12-24 in columns 100 high, 0, 60, 70, 90 or 100 down the first: 151 cases (paddings, borders, heights of
+their own, `clone`, in blocks, flex containers, grids and cells), 84 not as in Chromium 152 before (`04cdaecd`), 28 with this
+change: those named above. Time as above, before and after, for 10,000 and 40,000 of them in columns: with a height and a border
+0.76, 0.75 and 2.89, 2.89; with block-end padding 0.76, 0.79 and 3.02, 2.95; in one block 0.77, 0.78 and 3.07, 3.13; beside one
+another 0.79, 0.92 and 3.23, 3.31.
+
+Flex items and grid rows, probed on 2026-12-24 in columns 100 high, 0 to 90 down the first: 613 cases (items aligned in their line,
+in their row or by their margins, `align-content` and `justify-content`, `order`, wrapped and reversed lines, column containers,
+forced breaks), 229 not as in Chromium 152 before (`ca776c54`), 46 with this change: those named above. Counted with
+`lilyframe-wpt` on 2,602 of the 30,822 pages (those of css-break and css-multicol that failed or could change, and 2,043 that
+passed): css-break `flexbox/multi-line-column-flex-fragmentation-038` passes, none less. Time as above, before (`ca776c54`) and
+after:
+
+| page, in columns 100 px high | 10,000 | 40,000 |
+|---|---|---|
+| lines of a wrapping flex container, one of two items lower | 1.60, 1.68 | 6.33, 6.23 |
+| items of one flex line, some lower | 1.52, 1.55 | 5.85, 6.41 |
+| the lines of a `wrap-reverse` one | 1.61, 1.40 | 5.94, 5.98 |
+| flex containers, one of two items lower | 2.12, 2.50 | 9.25, 9.75 |
+| lines of one flex container in columns | 1.55, 1.65 | 6.59, 6.56 |
+| the same, `column-reverse` | 1.61, 1.61 | 6.37, 6.38 |
+| flex containers with room above their first line | 2.25, 2.44 | 9.68, 9.50 |
+| rows of a grid, one of two items lower | 1.68, 1.73 | 6.85, 6.84 |
+| lines that hold another flex container | 3.11, 3.32 | 13.09, 13.63 |
+
+**Step 2f: transformed boxes in columns** (no change to the document ABI; `retained/parts.rs`). The columns break a transformed
+box as any other, and Chromium 152 draws each fragment, with what is in it, through the transformation about that fragment's own
+box (`transform-origin`, percentages and all): `scale(1.5)` from its corner makes a box 90 high, cut at 60, two boxes 90 and 45
+high, each from its own top left corner. So here (`UiDocument::parts_of`): the painter goes through such a box once for each
+fragment, its *part*, and draws what is laid out in it (a box in it that is broken too gives the fragment it has there, any other
+is in the part its middle is in; `overflow: clip` clips to the fragment). A translation alone moves all of it at once, as before.
+- **Presses**: a point goes back through each part, the last drawn first, to a place in its fragment, or beside it where no other
+  fragment is (`UiDocument::part_at`; the host's own search, by z-index, reads `lf_ui_document_read_parts`). A box in parts takes
+  a point back once a search, for 64 places at most, however many such boxes are one in the other: 20 searches of 120 of them look
+  at 146,620 fragments, not 6,330,155, of 40 at 16,212, not 267,295. The core is asked which fragment holds a point
+  (`lf_ui_document_is_at`) of boxes in columns alone, none on a page without columns.
+- **What is bounded**: 64 parts a box, and 4,194,304 nodes and bytes of text gone through again a paint; past either a box is drawn
+  once, all its fragments through the transformation about the whole of it.
+- **What scripts are told** (`drawn_x` and the rest): what is around the fragments as they are drawn, and each of them in the
+  client rects. Chromium 152 tells what is around the fragments as laid out, through the transformation of the box as if it was in
+  one piece: for a box 150 high scaled by 1.5 about its last corner, 50 down the first of columns 100 high, that is from 100 above
+  their top to 50 below it, when its picture goes from 50 above to 100 below, and `elementFromPoint` finds it in the picture. We say
+  where the picture is: a difference kept.
+- **Pages that fail for it**: ten of WPT css-break, seven for that alone. The box Chromium 152 tells, then the one it draws (from
+  the body's corner: x, y, width, height; the picture read pixel by pixel, 2026-12-23). Ours was compared with the second on
+  2026-12-24: to 1 px, and to 2.7 px for the boxes turned by 25 and 45 degrees, whose thin tips fill no pixel:
+  - `transform-006`, `-007` (`rotate(25deg)`): 62.2, 24.1, 459.2, 149.1, drawn 10, -39, 340, 138; the box in it 107.5, 45.3, 413.8,
+    173.3, drawn 55, -20, 405, 119;
+  - `transform-008` (`rotate(45deg)`): 92.7, 145.6, 247.5, 176.8, drawn 40, 75, 270, 118;
+  - `transform-018` (`scaleY(2)`): two boxes told 0, -86, 100, 100, drawn 0, 34, 100, 100;
+  - `transform-019`: 0, -116, 100, 200, drawn 0, -16, 100, 150; and 50, -16, 50, 50, drawn 50, 84, 50, 50;
+  - `transform-020`, `-021`: 25, -16, 50, 100, drawn 25, 34, 50, 100, and those in it the same 50 higher than drawn;
+  - `transform-009` (turned in turned): the outer one 272.1, 145.4, 162.6, 127.3, drawn 237, 89, 174, 97, as ours; the inner one
+    130.7, 3.9, 445.5, 374.8, drawn -66, 89, 591, 97, not as ours (the next item);
+  - `transform-013` (`rotate(180deg)`): of four boxes, the first -100, 274, 100, 100, drawn -50, 154, 100, 180, as ours, and one
+    more; the two others not (the next item);
+  - `transform-017` fails for another cause: an absolute box 150 above the top of another, itself 150 down the columns, is told in
+    that one's first column, not in the column before.
+  Told as Chromium does, the first seven would pass, and be told where nothing is drawn.
+- **Known difference: what goes past the last fragment.** An absolute box, or what overflows, in the columns after a transformed
+  box's last fragment is drawn by Chromium in each of those columns, through the transformation about an empty fragment at its top
+  (`transform-012`: at 0, 34); we draw it with the last fragment, through the transformation about that one (at -150, 188).
+  Chromium tells scripts our place, so `transform-012`, `-015`, `-016` and `-025` pass here though what they draw past that
+  fragment is elsewhere; in `transform-009` and `-013` it is one more reason to fail.
+- **Known difference**: fragments that a turn puts over one another are drawn part after part here; Chromium draws the backgrounds
+  of all of them, then all that is in them.
+
+Counted on 2026-12-24, box by box against Chromium 152, on 4,355 of the 30,822 pages (css-break's of transforms, clones, fieldsets,
+tables and grids, and the other pages with columns), before (`04cdaecd`) and with this step, empty boxes and spanners in it: 9 more
+pass (css-break `transform-012`, `-014`, `-015`, `-016`, `-025`, `grid/grid-lanes/box-decoration-break-clone-005`; css-multicol
+`multicol-fill-balance-010`, `-011`, `multicol-span-all-017`), none less.
+
+Time of long pages, of version `994d56c0` and with this step, in seconds of the clock, one run each of an unoptimized build on a
+machine at work with other builds, so only good to tell that nothing grows faster than the page: opening it, drawing it first,
+then finding what is under a hundred points.
+
+| in columns | opening | drawing | a hundred points |
+|---|---|---|---|
+| turned boxes, 10,000 | 0.96, 1.85 | 0.076, 0.282 | 0.70, 2.77 |
+| the same, 40,000 | 4.01, 7.12 | 0.281, 1.012 | 2.07, 9.85 |
+| moved boxes (`translate`), 10,000 | 1.18, 1.77 | 0.091, 0.333 | 0.80, 0.90 |
+| the same, 40,000 | 5.21, 6.34 | 0.661, 0.676 | 3.10, 5.73 |
+| boxes in one turned box, 10,000 | 1.92, 1.64 | 0.174, 0.106 | 0.247, 0.248 |
+| the same, 40,000 | 3.73, 4.79 | 0.435, 0.261 | 0.661, 0.458 |
+| boxes in four turned columns, 10,000 | 1.50, 0.64 | 0.175, 0.091 | 0.305, 0.149 |
+| the same, 40,000 | 5.95, 2.54 | 0.356, 0.363 | 0.895, 0.758 |
+| links of one turned box, 10,000 | 4.69, 3.64 | 0.800, 4.233 | 1.00, 8.71 |
+| the same, 40,000 | 12.85, 17.53 | 2.779, 12.147 | 2.56, 12.15 |
+
+What a box is drawn in takes its nodes again for each part: about four times for four columns, never more than the bounds above.
+
+What an ordinary page pays, in millions of instructions of the whole process (`cards_measured` in `lilyframe-host`'s
+`transforms_in_columns`, an optimized build, one test at a time, the second of its two runs, 2026-12-24), of version `935cb9db`
+and with this step: 200 cards of a heading, a line or two and a link, in three columns but for the first page, whose ends are in
+cards 66 and 133.
+
+| 200 cards | first frame | a hundred points | a hundred moves |
+|---|---|---|---|
+| no columns | 52.7, 55.2 | 15.3, 15.2 | 29.8, 29.7 |
+| in columns | 62.2, 63.7 | 16.0, 16.4 | 30.9, 31.8 |
+| one moved (`translateY`) | 62.0, 62.8 | 19.0, 18.7 | 35.8, 36.5 |
+| one turned (2 degrees), in one column | 62.0, 62.7 | 19.0, 18.7 | 36.0, 36.7 |
+| one turned, cut between two | 62.1, 63.0 | 17.0, 19.9 | 36.7, 38.2 |
+| all moved | 61.2, 62.1 | 60.2, 69.0 | 122.4, 140.3 |
+| all turned | 61.4, 62.7 | 58.4, 71.6 | 123.9, 144.5 |
+
+So one turned card in columns costs such a page nothing it can count when it is whole, and about 29,000 instructions a point when
+it is cut. Opening it takes the same (169 without columns, 187 to 190 with), but with all the cards turned (180, 190), and so does
+the next frame (2.8; 5.6 to 6.2). The first frame counts 1 to 5 % more on all of them, the one without columns too, where nothing
+of this step is asked. Counted without columns after each of the step's three commits, two runs each: 52.7 and 52.8 before; 53.3
+and 53.8 with the parts (`1f6ad73b9`); 53.8 and 54.1 with the empty boxes' edges (`4513bf35c`), which change the columns' code
+alone but for a test when a transformation comes or goes; 54.7 to 55.2 with the presses that ask once (`91e39a11`), which a first
+frame does not run. More than half of it comes with code that this page never runs: the compiler's choices around it, left as they
+are. A point among 40,000 absolute boxes over one another: 52.4, 52.1 without columns; 52.4, 52.6 with columns elsewhere in the
+page; 52.6, 63.3 in columns, the core asked once for each of them.
 
 ## Document ABI 46: the box where it is drawn
 
@@ -1531,6 +1863,62 @@ elsewhere; and `LF_UI_STALE_REVISION` while committed changes wait for their lay
 absolute child with all its insets 0, 40 cases, all equal here: over one, two and three lines; left to right, right to left,
 `vertical-rl` and both; with borders and padding and without), it goes from the first fragment's start padding edge to the
 last one's end; when the last one ends before the first one starts, it is 0 wide at the first one's start, never negative.
+
+### Boxes on several lines
+
+The rectangle of an inline box or of a text over several lines (`lf_ui_document_read_boxes`) is what surrounds them all, as
+`getBoundingClientRect`'s. It also holds what is beside the box on its first and last lines, and what is between its lines:
+a press there is not on it. `UiDocument::hit_test`, and all that searches as it does, asks the lines for a point in such a
+rectangle (`retained/lines.rs`). Nothing is kept at a layout for it: the painter's own walk of a container's lines
+(`FragmentPainter`, `RunPainter`) says instead of drawing where each box is, once for the container a point falls in, and the
+last eight containers asked for are kept (16,384 boxes in all, the last one's however many) until the scene changes. A box no
+higher than one line of its font and edges is on one line and asks nothing. A search asks for the lines of so many paragraphs
+at most: once it left 256 boxes whose rectangle holds the point and whose lines do not, the next box is where its rectangle is,
+and has the press (paragraphs laid over one another alone get there: 128 of them, each with a link and its text). The host's own
+searches ask of 256 boxes, and go by the rectangles past them too.
+
+`lf_ui_document_is_at(document, node, x, y, out)` says so of one node: 1 when its box is at the point as laid out (its
+rounded corners aside), 0 otherwise; for a host that looks for the point itself, as `lilyframe-host` does in a page scrolled
+under a fixed box. A new call alone (absent from older libraries of ABI 52); the C# interop does not have it. `out` is
+written for `LF_UI_OK` alone; its errors are those of `lf_ui_document_inline_containing_block`, a coordinate that is not
+finite being `LF_UI_INVALID_ARGUMENT`.
+
+Measured on 2026-12-24 against Chromium 152: 37 pages, `elementFromPoint` at 3,870 points of each (450 by 129 px, every 5 by
+3), and the same pages scrolled under a fixed box. On the 34 of them without columns (131,580 points) the element told
+was another one than Chromium's at 6,563 points before, at 49 now; scrolled, at 6,606 before and at 101 now, 52 of these on two
+pages whose box starts above the page, which the scrolled page draws and the other cuts.
+The first press in a paragraph costs what a paint of it does, and the next ones a walk of its children. Counted on 2026-12-24 in
+one paragraph of so many links, each on two lines: millions of instructions of a press through the host, not optimised (200 px
+wide, Arial; `ri_instructions`, which other work on the machine does not change):
+
+| links | first press | next press |
+|---|---|---|
+| 1,000 | 540 | 5.9 |
+| 10,000 | 5,455 | 58 |
+| 20,000 | 10,984 | 117 |
+| 40,000 | 22,051 | 233 |
+
+Optimised, in the core alone (40 px wide, its tests' measurer), the first press took 4.5 ms among 1,000 links and 178 ms among
+40,000, the next 0.02 and 0.78 ms, a paint 4.8 and 199 ms: one run, on a machine whose other work held up the two sizes between
+(197 ms and 523 ms for the first press among 10,000 and 20,000).
+
+Known differences: Chromium's point is a rectangle of 1 px by 1, so that a box that starts at 87.906 is hit at 87, and here
+its edges are exact; a text under `display: contents` ends before its trailing space.
+
+`lf_ui_document_read_parts(document, node, parts, capacity, out_count)` gives the fragments a transformed box broken by columns
+is drawn from (step 2f), x, y, width and height each, as laid out; none for a box drawn at once. For a host that looks for a
+point itself. It writes as the next one does, with the same errors, and is a new call alone too.
+
+`lf_ui_document_read_client_rects(document, node, rects, capacity, out_count)` gives a node's boxes where they are drawn, as
+`getClientRects` (CSSOM View 1 §6): x, y, width and height each, one for each line of an inline box or a text, from the first,
+else the box alone; none for a node without a box. `out_count` is their number, written for `LF_UI_OK` and for
+`LF_UI_BUFFER_TOO_SMALL`, which writes no rectangle (a null `rects` with a capacity of 0 asks for the count). A new call alone,
+as the one above.
+
+Known difference, kept: Chromium makes no box for an inline element that draws nothing itself, and its `getClientRects` then
+gives a rectangle for each of its children on a line: two for `<a>one <b>two</b></a>`, one for each run of a bidirectional
+text, one 0 wide for a `<br>`. The specification asks for one for each of the element's boxes, one a line: that is what is
+given here, and what Chromium gives as soon as the element has a border or a background.
 
 The layout cache: a changed record forgets the cached layouts of its node and of every ancestor (`UiDocument::set_anchors`,
 `stage_anchors`), as a changed style does, and a changed anchor box changes its ancestors' layouts too; an anchored box is

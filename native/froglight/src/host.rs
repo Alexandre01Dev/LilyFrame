@@ -755,6 +755,14 @@ impl Textures for EngineHost<'_> {
 }
 
 impl EngineHost<'_> {
+    /// The images of a page that is gone, in a window that goes on: none, their textures deleted.
+    pub fn let_go_images(&mut self) {
+        let mut none = ImageStore::new(Default::default());
+        none.displayed = self.images.displayed;
+        let gone = std::mem::replace(&mut self.images, none);
+        Host::drop_images(self, gone);
+    }
+
     /// Gives the faces back to the engine (their atlas pages with them) and forgets their glyphs.
     fn unload_faces(&mut self, gone: Vec<(String, u32)>, unload: unsafe extern "C" fn(i32, i32)) {
         if gone.is_empty() {
@@ -831,12 +839,23 @@ impl EngineHost<'_> {
     pub fn release_undrawn_images(&mut self, max: u64) -> u64 {
         let (textures, bytes) = self.images.release_undrawn(max);
         self.drop_spares(None);
+        self.delete_undrawn(textures);
+        bytes
+    }
+
+    /// The same of the pages' pictures, at a warning of the system (each is decoded again when drawn).
+    pub fn release_undrawn_rasters(&mut self, max: u64) -> u64 {
+        let (textures, bytes) = self.images.release_undrawn_rasters(max);
+        self.delete_undrawn(textures);
+        bytes
+    }
+
+    fn delete_undrawn(&mut self, textures: Vec<u32>) {
         for texture in textures {
             self.sizes.remove(&texture);
             // SAFETY: a texture this host uploaded, not drawn in the last frame (its list no longer names it).
             unsafe { (self.e.texture_delete)(texture, self.window) };
         }
-        bytes
     }
 }
 
@@ -1060,6 +1079,11 @@ impl Host for EngineHost<'_> {
         self.images.pending(key)
     }
 
+    fn pictures_ahead(&mut self, on: bool) -> bool {
+        self.images.ahead = on;
+        true
+    }
+
     fn late_raster(&self, key: &str) -> Option<ImageTexture> {
         self.reuses_textures.then(|| self.images.shown(key)).flatten()
     }
@@ -1127,10 +1151,6 @@ impl Host for EngineHost<'_> {
 
     fn svg_overflow(&self, address: &str, width: f32, height: f32) -> Option<[f64; 4]> {
         self.images.svg_overflow(address, width, height)
-    }
-
-    fn svg_without_view_box(&self, address: &str) -> bool {
-        self.images.svg_without_view_box(address)
     }
 
     fn clipboard_set(&mut self, text: &str) {

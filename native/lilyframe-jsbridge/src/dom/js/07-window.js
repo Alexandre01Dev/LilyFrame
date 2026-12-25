@@ -23,14 +23,17 @@
   // an audit): the host's clock alone.
   const realNow = Date.now;
   let clockAt = 0;
-  // A worker's realm, on a thread of its own: always the real time (workers.rs's `now`), with no screen to say a step.
-  // Its performance.now() stood still while its script ran, 5 µs a read aside: a proof of work given 20 ms (a captcha's)
-  // went on for the 4,000 reads that make them, whatever each of its slices cost.
+  // Said without a screen's step. A worker's realm, on a thread of its own: always the real time (workers.rs's `now`). Its
+  // performance.now() stood still while its script ran, 5 µs a read aside: a proof of work given 20 ms (a captcha's) went
+  // on for the 4,000 reads that make them, whatever each of its slices cost. And a page from its load on (`liveClock`),
+  // for the step comes with its first pump: until then the clock of its first scripts stood still, `load` included, and a
+  // timer of 400 ms set after 2.8 s of them came 16 ms later (Chromium 152: 402).
   let clockLive = false;
   function setClock(now) {
     if (now > clock) clock = now;
     clockAt = realNow();
   }
+  const runClock = () => { clockLive = true; setClock(clock); };
   function liveNow() {
     if (!(frameStep || clockLive) || !clockAt) return clock;
     const since = realNow() - clockAt;
@@ -206,7 +209,7 @@
     // The network under way (076-net.js): the host comes back soon to bring its events in.
     if (netActive() && clock + NET_POLL_MS < due) due = clock + NET_POLL_MS;
     // Requests answered later (hostFetchLater): an answer wakes the host itself; this is only in case a wake is lost.
-    if ((laterFetches.size || comingScripts.length) && clock + LATER_POLL_MS < due) due = clock + LATER_POLL_MS;
+    if ((laterFetches.size || comingScripts.length || loadAwaits()) && clock + LATER_POLL_MS < due) due = clock + LATER_POLL_MS;
     if (due === Infinity) return '';
     // Never further than the longest delay (a realm's answer included): a time the host can make a wake of.
     return String(due > clock + MAX_INTERNAL_DELAY ? clock + MAX_INTERNAL_DELAY : due);
@@ -231,6 +234,7 @@
     netPoll();
     laterFetchPoll();
     if (comingScripts.length) comingScriptsPoll();
+    if (loadAwaits()) loadPoll();
     portPoll();
     if (mediaApi) mediaApi.poll();
     const last = nextTimer;
@@ -315,6 +319,8 @@
     const time = frameDue;
     lastFrame = time;
     frameDue = null;
+    if (focusOwed && focusOwed === focused) runTask(() => showFocused(focused, false));
+    if (autofocused && autofocused.size) runTask(flushAutofocus);
     runScrollSteps();
     // HTML's "update animations and send events" (0867-animations.js).
     updateAnimations(time + PAGE_TIME_OFFSET);
@@ -534,7 +540,7 @@
       postMessageArity(arguments.length, 'BroadcastChannel');
       if (this._closed) throw fail('InvalidStateError', 'The channel is closed.');
       const data = structuredCloneValue(message);
-      for (const c of broadcastChannels) if (c !== this && c._name === this._name && !c._closed) queueTask(() => fireEvent(c, postedMessage('message', { data, origin: G.location.origin })));
+      for (const c of broadcastChannels) if (c !== this && c._name === this._name && !c._closed) queueTask(() => fireEvent(c, postedMessage('message', { data, origin: ownOrigin() })));
     }
     close() { this._closed = true; broadcastChannels.delete(this); }
     get onmessage() { return handlerOf(this, 'message'); }
@@ -553,11 +559,11 @@
     postMessageArity(arguments.length, 'Window');
     const options = typeof targetOrigin === 'object' && targetOrigin !== null ? targetOrigin : { targetOrigin, transfer };
     const origin = options.targetOrigin === undefined ? '/' : String(options.targetOrigin);
-    if (origin !== '*' && origin !== '/' && origin !== G.location.origin) {
-      try { if (new URL(origin).origin !== G.location.origin) return; } catch { throw fail('SyntaxError', `'${origin}' is not a valid origin.`); }
+    if (origin !== '*' && origin !== '/' && origin !== ownOrigin()) {
+      try { if (new URL(origin).origin !== ownOrigin()) return; } catch { throw fail('SyntaxError', `'${origin}' is not a valid origin.`); }
     }
     const { data, ports } = messageInto(message, options.transfer);
-    const task = () => fireEvent(G, postedMessage('message', { data, origin: G.location.origin, source: G, ports }));
+    const task = () => fireEvent(G, postedMessage('message', { data, origin: ownOrigin(), source: G, ports }));
     task.lilyMessage = true;
     queueTask(task);
     hostCall('post', JSON.stringify(typeof data === 'string' ? data : (() => { try { return JSON.stringify(data); } catch { return String(data); } })()));
@@ -865,6 +871,34 @@
     if (!excludeFragment && u.fragment !== null) out += '#' + u.fragment;
     return out;
   }
+  // `text` as an absolute address, read against the document's base URL, null when it is none: what `new URL(text, base)`
+  // gives as its href, without that object, and the base parsed again only once it changed (14,900 instructions less an
+  // image).
+  let lastBase = { text: null, record: null };
+  function addressIn(doc, text) {
+    const base = documentBaseURL(doc);
+    if (lastBase.text !== base) lastBase = { text: base, record: parseURL(base, null) };
+    const record = lastBase.record && parseURL(text, lastBase.record);
+    return record ? serializeURL(record) : null;
+  }
+  // An address's origin, 'null' when it has none of its own.
+  function recordOrigin(u) {
+    // A blob: URL's is the origin of the URL it wraps, parsed once: a blob: inside a blob: has none (nothing unwound, as
+    // trustworthyURL in 076-crypto.js: a million nested blob: once exhausted the stack here).
+    if (u.scheme === 'blob:') {
+      u = parseURL(typeof u.path === 'string' ? u.path : u.path.join('/'), null);
+      if (u === null || u.scheme === 'blob:') return 'null';
+    }
+    if (['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(u.scheme) || (standardSchemes.has(u.scheme) && u.host !== null && u.host !== '')) {
+      return u.scheme + '//' + u.host + (u.port !== null ? ':' + u.port : '');
+    }
+    return 'null';
+  }
+  // The same of an address as text, null when it is none: with no URL object, whose getters a page may replace.
+  function originOfAddress(url) {
+    const record = parseURL(url, null);
+    return record === null ? null : recordOrigin(record);
+  }
   const urlRecords = new WeakMap();
   const blobURLs = new Map();
   class URL {
@@ -883,7 +917,7 @@
     static createObjectURL(blob) {
       const media = mediaApi ? mediaApi.objectURL(blob) : undefined;
       if (media) return media;
-      const id = 'blob:' + G.location.origin + '/' + systemUUID();
+      const id = 'blob:' + ownOrigin() + '/' + systemUUID();
       blobURLs.set(id, blob);
       // (An image's bytes go to the host at once, for a style that names the URL: 03-html.js's putBlobImage.)
       putBlobImage(id, blobData.get(blob));
@@ -898,21 +932,7 @@
       const p = searchParamsOf.get(this);
       if (p) paramsList.set(p, parseQuery(r.query ?? ''));
     }
-    get origin() {
-      const u = urlRecords.get(this);
-      // A blob: URL's is the origin of the URL it wraps, parsed once: a blob: inside a blob: has none (nothing unwound,
-      // as trustworthyURL in 076-crypto.js: a million nested blob: once exhausted the stack through this getter).
-      if (u.scheme === 'blob:') {
-        try {
-          const inner = new URL(typeof u.path === 'string' ? u.path : u.path.join('/'));
-          return urlRecords.get(inner).scheme === 'blob:' ? 'null' : inner.origin;
-        } catch { return 'null'; }
-      }
-      if (['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(u.scheme) || (standardSchemes.has(u.scheme) && u.host !== null && u.host !== '')) {
-        return u.scheme + '//' + u.host + (u.port !== null ? ':' + u.port : '');
-      }
-      return 'null';
-    }
+    get origin() { return recordOrigin(urlRecords.get(this)); }
     get protocol() { return urlRecords.get(this).scheme; }
     set protocol(v) {
       const u = urlRecords.get(this);
@@ -1507,13 +1527,30 @@
     },
   };
   const requestState = new WeakMap();
+  // Who a request says it comes from, `given` by a script: nobody (''), an address of the page's own origin, or the page
+  // (about:client, and any address that is not its to give).
+  function referrerGiven(given) {
+    if (given === '') return '';
+    let url;
+    try { url = new URL(given, documentBaseURL(N.main())); } catch { throw new TypeError(`Failed to construct 'Request': Referrer '${given}' is not a valid URL.`); }
+    return url.protocol === 'about:' || originOfAddress(url.href) !== ownOrigin() ? 'about:client' : url.href;
+  }
+  // What the host is told of a request's referrer: by the policy its script gives it, else by the page's as the script asks
+  // (`pageSays`): it goes out a little later, when another `<meta name=referrer>` may have been read.
+  const referrerSaid = (s) => {
+    const policy = s.referrerPolicy === '' ? pageSays : s.referrerPolicy;
+    return { ...(policy === null ? {} : { policy }), ...(s.referrer === 'about:client' ? {} : { referrer: s.referrer }) };
+  };
   class Request {
     constructor(input, init = {}) {
-      let url, method = 'GET', headers, body = null, signal = null, credentials = 'same-origin', mode = 'cors', cache = 'default', redirect = 'follow';
+      let url, method = 'GET', headers, body = null, signal = null, credentials = 'same-origin', mode = 'cors', cache = 'default', redirect = 'follow', keepalive = false;
+      let referrer = 'about:client', referrerPolicy = '';
       let inputStream;
       if (input instanceof Request) {
         const s = requestState.get(input);
-        ({ url, method, credentials, mode, cache, redirect } = s);
+        ({ url, method, credentials, mode, cache, redirect, keepalive } = s);
+        // (Made again with anything else, it comes from this page again, by its policy.)
+        if (Object.keys(init).length === 0) ({ referrer, referrerPolicy } = s);
         headers = new Headers(s.headers);
         body = bodies.get(input).bytes;
         inputStream = bodies.get(input).stream;
@@ -1532,13 +1569,23 @@
       if (init.mode !== undefined) mode = init.mode;
       if (init.cache !== undefined) cache = init.cache;
       if (init.redirect !== undefined) redirect = init.redirect;
+      if (init.keepalive !== undefined) keepalive = !!init.keepalive;
+      if (init.referrer !== undefined) referrer = referrerGiven(String(init.referrer));
+      if (init.referrerPolicy !== undefined) {
+        referrerPolicy = String(init.referrerPolicy);
+        if (referrerPolicy !== '' && !POLICIES.has(referrerPolicy)) {
+          throw new TypeError(`Failed to construct 'Request': Failed to read the 'referrerPolicy' property from 'RequestInit': The provided value '${referrerPolicy}' is not a valid enum value of type ReferrerPolicy.`);
+        }
+      }
       let b = { bytes: body, stream: inputStream, type: null };
       if (init.body !== undefined && init.body !== null) {
         if (method === 'GET' || method === 'HEAD') throw new TypeError('A GET or HEAD request cannot have a body.');
+        // (It outlives its page: it cannot wait for what a script writes in it.)
+        if (keepalive && readableRecordOf(init.body)) throw new TypeError("Failed to construct 'Request': a keepalive request cannot have a ReadableStream body.");
         b = extractBody(init.body);
         if (b.type && !headers.has('content-type')) headers.set('content-type', b.type);
       }
-      requestState.set(this, { url, method, headers, signal: signal || new AbortController().signal, credentials, mode, cache, redirect });
+      requestState.set(this, { url, method, headers, signal: signal || new AbortController().signal, credentials, mode, cache, redirect, keepalive, referrer, referrerPolicy });
       bodies.set(this, { bytes: b.bytes, used: false, stream: b.stream });
     }
     get url() { return requestState.get(this).url; }
@@ -1549,7 +1596,9 @@
     get mode() { return requestState.get(this).mode; }
     get cache() { return requestState.get(this).cache; }
     get redirect() { return requestState.get(this).redirect; }
-    get referrer() { return 'about:client'; }
+    get keepalive() { return requestState.get(this).keepalive; }
+    get referrer() { return requestState.get(this).referrer; }
+    get referrerPolicy() { return requestState.get(this).referrerPolicy; }
     get destination() { return ''; }
     clone() {
       const b = bodies.get(this);
@@ -1656,6 +1705,8 @@
   const LATER_POLL_MS = 100;
   // The inserted scripts whose files are on their way (09-host.js, runInsertedScript).
   let comingScripts = [], comingScriptsPoll = () => {};
+  // Whether what the window's `load`, or an iframe's, waits for is to be asked of the host (086-frames.js), and that asked.
+  let loadAwaits = () => false, loadPoll = () => {}, afterFrameLoad = (element, fire) => fire();
   function hostRequestLater(request, done) {
     if (request.url.startsWith('blob:') || request.url.startsWith('data:')) return 0;
     const r = hostJson('fetch.later', request);
@@ -1691,21 +1742,40 @@
       }
     }
   }
+  // What a page asks and does not wait for (`keepalive`, a beacon) outlives it: asked as it goes, it is sent all the same,
+  // in its name (unbound-electron's windows.cjs). 64 KiB of bodies under way for each document (Fetch §4.5; in Chromium
+  // 152 a page and its iframe had 64 KiB each, measured). What gives a request's room back; null when there is none.
+  const KEPT_ALIVE = 65536;
+  let keptAlive = 0;
+  function keepAliveRoom(size) {
+    if (keptAlive + size > KEPT_ALIVE) return null;
+    keptAlive += size;
+    return () => { keptAlive -= size; size = 0; };
+  }
   function fetch(input, init) {
     let request;
     try { request = new Request(input, init); } catch (e) { return Promise.reject(e); }
     const s = requestState.get(request);
     if (s.signal.aborted) return Promise.reject(s.signal.reason);
+    // Another origin over the network, when the host granted it (076-net.js): from the page as it is now, not once its body is read.
+    const overNet = netRoute(s.url, s), from = overNet ? asksFrom(s) : null;
     return new Promise((resolve, reject) => {
       let done = false;
       abortAlgorithms(s.signal).push(() => { if (!done) { done = true; reject(s.signal.reason); } });
       const requestBody = bodies.get(request);
       const bytesReady = requestBody.stream !== undefined ? readAllBytes(requestBody.stream) : Promise.resolve(requestBody.bytes);
       bytesReady.then((bytes) => {
-        // Another origin over the network, when the host granted it (076-net.js).
-        if (!done && netRoute(s.url, s)) {
+        // (One that outlives its page has its room among those of its document, or fails.)
+        if (!done && s.keepalive) {
+          const over = keepAliveRoom(bytes ? bytes.length : 0);
+          if (!over) { done = true; reject(new TypeError('Failed to fetch')); return; }
+          const then = (settled) => (v) => { over(); settled(v); };
+          resolve = then(resolve);
+          reject = then(reject);
+        }
+        if (!done && overNet) {
           done = true;
-          netFetch(s, bytes).then(resolve, reject);
+          netFetch(s, bytes, from).then(resolve, reject);
           return;
         }
         if (done) return;
@@ -1717,7 +1787,7 @@
         }
         queueTask(() => fetchFromHost(bytes));
       }, (e) => { if (!done) { done = true; reject(e); } });
-      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }) };
+      const extra = { credentials: s.credentials, mode: s.mode, ...(s.cache === 'default' ? {} : { cache: s.cache }), ...(s.keepalive ? { keepalive: true } : {}), ...referrerSaid(s) };
       const fetchFromHost = (bytes) => {
         if (done) return;
         done = true;
@@ -1761,11 +1831,9 @@
     return s.text;
   }
   // navigator.sendBeacon (Beacon §3.1): a POST with the page's credentials whose answer nobody reads, sent before the
-  // call returns (a page being left may say one), true when it was. False beyond the 64 KiB its page may have under way
-  // (Fetch §4.5's limit of keepalive requests, Chromium's too), and when the host gives the page no network.
-  const BEACON_LIMIT = 65536;
+  // call returns (a page being left may say one), true when it was. False beyond the room of what outlives its document,
+  // and when the host gives the page no network.
   const SAFE_BEACON = /^(?:application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(?:;|$)/i;
-  let beaconBytes = 0;
   function sendBeacon(url, data = null) {
     const refuse = (why) => new TypeError(`Failed to execute 'sendBeacon' on 'Navigator': ${why}`);
     if (!arguments.length) throw refuse('1 argument required, but only 0 present.');
@@ -1775,15 +1843,14 @@
     if (readableRecordOf(data)) throw refuse('sendBeacon cannot have a ReadableStream body.');
     const { bytes, type } = extractBody(data);
     const size = bytes === null ? 0 : bytes.length;
-    if (beaconBytes + size > BEACON_LIMIT) return false;
+    const done = keepAliveRoom(size);
+    if (!done) return false;
     // (Another origin is asked first (a preflight) only for a body no form could send.)
-    const request = new Request(target, { method: 'POST', credentials: 'include', mode: type && !SAFE_BEACON.test(type) ? 'cors' : 'no-cors' });
+    const request = new Request(target, { method: 'POST', credentials: 'include', keepalive: true, mode: type && !SAFE_BEACON.test(type) ? 'cors' : 'no-cors' });
     const s = requestState.get(request);
     if (type) s.headers.set('content-type', type);
-    beaconBytes += size;
-    const done = () => { beaconBytes -= size; };
     if (netRoute(target, s)) { netFetch(s, bytes).then((r) => { done(); if (r.body) r.body.cancel(); }).catch(done); return true; }
-    if (hostRequestLater(hostRequest(target, 'POST', s.headers, bytes, { credentials: s.credentials, mode: s.mode }), done)) return true;
+    if (hostRequestLater(hostRequest(target, 'POST', s.headers, bytes, { credentials: s.credentials, mode: s.mode, keepalive: true, unread: true }), done)) return true;
     done();
     return false;
   }
@@ -2084,16 +2151,17 @@
     if (def.stack.length === 0) {
       const doc = constructingDocument || N.main();
       const id = N.createElement(doc, HTML_NS, def.localName);
-      bind(self, id);
+      const element = bind(nodeObject(self, id), id);
       ceStates.set(id, { state: 'custom', definition: def });
+      if (def.formAssociated) formAssociations++;
       N.setState(id, STATE_DEFINED, true);
       if (def.name !== def.localName) isValues.set(id, def.name);
-      return self;
+      return element;
     }
     const top = def.stack[def.stack.length - 1];
     if (top === ALREADY_CONSTRUCTED) throw new TypeError('This element was already constructed.');
     def.stack[def.stack.length - 1] = ALREADY_CONSTRUCTED;
-    const element = liveWrapper(top) || bind(Object.create(newTarget.prototype), top);
+    const element = liveWrapper(top) || bind(nodeObject(Object.create(newTarget.prototype), top), top);
     Object.setPrototypeOf(element, newTarget.prototype);
     return element;
   };
@@ -2131,6 +2199,7 @@
     }
     def.stack.pop();
     ceStates.set(id, { state: 'custom', definition: def });
+    if (def.formAssociated) formAssociations++;
     N.setState(id, STATE_DEFINED, true);
     const element = wrap(id);
     if (def.callbacks.attributeChangedCallback) {
@@ -2210,12 +2279,80 @@
     return url === 'about:srcdoc' ? origin + '/' : href.split('#')[0];
   }
   function setURL(url) { mainState().url = url; }
+  // Whether the host carries iframes' pages elsewhere and keeps the one history of the window's pages (`goes` in the first
+  // __lily_load; 0863-goes.js).
+  let hostGoes = false;
+  // Whether this page's `load` event is over: what it goes to before that takes its place in the history.
+  let loadOver = false;
   const sessionHistory = [{ url: 'about:blank', state: null }];
   let historyIndex = 0;
-  function navigate(url, replace) {
-    const target = new URL(String(url), documentBaseURL(N.main()));
+  // ---- A page that is left. ----
+  // Its last events: `beforeunload` as it is asked to go, `pagehide`, `visibilitychange` when it was seen and `unload` once
+  // it goes, each document's before those of its iframes, in Chromium's order (measured, chrome-headless-shell
+  // 152.0.7977.30; HTML's own has the innermost first). None of them was fired before: a page that says on its way out what
+  // its user did, or keeps what they wrote, did neither.
+  const LAST_EVENTS = { __proto__: null, beforeunload: true, pagehide: true, visibilitychange: true, unload: true };
+  // (The host is told of the first listener of one, in this realm or an iframe's: it ends a page without any at once.)
+  let hearsLeaving = false;
+  listenersChanged = (target, type) => {
+    if (hearsLeaving || LAST_EVENTS[type] !== true || (target !== G && target !== documentObject)) return;
+    hearsLeaving = true;
+    hostCall('page.last-events', '');
+  };
+  let beingAsked = false, gone = false;
+  // (What a listener answers is not obeyed: nothing can show the user the question yet, and a page that was obeyed
+  // without it would hold them.)
+  function askedToGo() {
+    if (beingAsked || gone) return;
+    beingAsked = true;
+    try {
+      if (hearsLeaving) fireEvent(G, new BeforeUnloadEvent('beforeunload', { cancelable: true }), true);
+      childRealms.each((r) => { if (r.__lily_leave) r.__lily_leave('asked'); });
+    } finally { beingAsked = false; }
+  }
+  // Once: the document is gone after them. The promises they settle run on, each event's before the next; no timer, frame
+  // or message does, the host gives this world no other turn.
+  function lastEvents() {
+    if (gone) return;
+    gone = true;
+    if (hearsLeaving) {
+      runTask(() => fireEvent(G, new PageTransitionEvent('pagehide', { persisted: false, bubbles: true, cancelable: true }), true));
+      if (!pageHidden) {
+        pageHidden = true;
+        runTask(() => fireEvent(documentObject, new Event('visibilitychange', { bubbles: true })));
+      }
+      runTask(() => fireEvent(G, new Event('unload'), true));
+    }
+    childRealms.each((r) => { if (r.__lily_leave) r.__lily_leave(''); });
+  }
+  // A javascript: address of this page's, or given to it by one that may: its text, percent-decoded, a script of the page.
+  // What it gives, when that is a string, is the page's new document.
+  function runScriptAddress(href) {
+    if (gone || scriptless(N.main())) return;
+    let code = href.trim().slice(11), text;
+    try { code = decodeURIComponent(code); } catch { /* as it is written */ }
+    try { text = evalScript(code, 'javascript: URL'); } catch (e) { reportException(e); return; }
+    if (typeof text !== 'string') return;
+    const { open, write, close } = Document.prototype;
+    open.call(documentObject);
+    write.call(documentObject, text);
+    close.call(documentObject);
+  }
+  // The document on its way elsewhere is read no further (09-host.js): once the host answered that it `goes`. One it
+  // keeps is read to its end, as if nothing had been asked.
+  let stopReading = () => {}, beingRead = () => false;
+  // `how`: a link's or a form's own (0863-goes.js); `how.policy`: what it says of this page to where it goes.
+  function navigate(url, replace, how = {}) {
+    // (As a USVString is made: a Symbol is a TypeError.)
+    url = `${url}`;
+    // (A document that goes goes nowhere else.)
+    if (gone) return;
+    let target;
+    try { target = new URL(url, documentBaseURL(N.main())); } catch { throw fail('SyntaxError', `'${url}' is not a valid URL.`); }
+    // (HTML's "navigate to a javascript: URL": run in this page, in a task of its own.)
+    if (isScriptAddress(target.href)) { queueTask(() => runScriptAddress(target.href)); return; }
     const current = new URL(currentURL());
-    if (target.href.split('#')[0] === current.href.split('#')[0] && target.hash !== '') {
+    if (!how.post && target.href.split('#')[0] === current.href.split('#')[0] && target.hash !== '') {
       const oldURL = current.href;
       if (replace) sessionHistory[historyIndex] = { url: target.href, state: null };
       else {
@@ -2225,7 +2362,18 @@
       }
       setURL(target.href);
       updateTarget();
+      if (hostGoes) hostCall('history', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}');
       if (oldURL !== target.href) queueTask(() => fireEvent(G, new HashChangeEvent('hashchange', { oldURL, newURL: target.href })));
+      return;
+    }
+    // An iframe's page: the host's to carry on. Before its `load` is over it leaves no step in the history (but on the
+    // user's gesture), nor does its own address again.
+    if (shownInFrame(target.href) && (frameWorld && hostGoes || realmParent && shared.sendDocument)) {
+      askedToGo();
+      if (gone) return;
+      const asked = { ...how, replace: replace || target.href === current.href && !how.post || (!loadOver && !transientActivation()) };
+      if (realmParent) shared.sendDocument(mainDocument, target.href, asked);
+      else if (askToGo(OWN_PAGE, target.href, asked) === 'goes') stopReading();
       return;
     }
     // A web or mail address leaves the app (the system's browser or mail client): on the user's gesture or with the
@@ -2238,14 +2386,20 @@
       hostCall('console', ['warn', `Navigation to ${target.href.split(/[?#]/)[0]} blocked: it needs the user's gesture (or the host's 'open-external' capability).`]);
       return;
     }
-    try { hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}'); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
+    // (An address of the web opened from an app's own page is another program's to show: this page stays.)
+    if (!/^mailto:/i.test(target.href) && (!/^https?:/i.test(target.href) || /^https?:/i.test(currentURL()))) askedToGo();
+    try {
+      if (hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + (how.policy ? ',"policy":' + hostString(how.policy) : '') + '}') === 'goes') stopReading();
+    } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
   }
   followHyperlink = (id) => {
     const href = N.getAttr(id, 'href');
-    const target = N.getAttr(id, 'target');
     if (href === null) return;
+    const target = hostGoes ? targetOf(id, N.getAttr(id, 'target')) : N.getAttr(id, 'target');
+    const way = hostGoes && target ? pageNamed(target) : null;
+    if (way !== null && !isScriptAddress(href.trim())) { followTo(way, href, { policy: policyToGo(id) }); return; }
     // Another window (the system's browser): on a gesture only (a script's click() without one is blocked, as popups are).
-    if (target && target !== '_self') {
+    if (target && target !== '_self' && way === null) {
       if (hasCapability('open-external') || consumeActivation()) {
         try { hostCall('open', '{"url":' + hostString(new URL(href, documentBaseURL(N.owner(id))).href) + ',"target":' + hostString(target) + '}'); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
       }
@@ -2253,11 +2407,10 @@
     }
     if (/^javascript:/i.test(href.trim())) {
       // (a link of a document shown without scripts runs nothing)
-      if (scriptless(N.owner(id))) return;
-      try { evalScript(decodeURIComponent(href.trim().slice(11)), 'javascript: URL'); } catch (e) { reportException(e); }
+      if (!scriptless(N.owner(id))) runScriptAddress(href);
       return;
     }
-    navigate(href, false);
+    navigate(href, false, { policy: policyToGo(id) });
   };
   // :target follows the URL's fragment.
   let targetElement = 0;
@@ -2314,7 +2467,7 @@
     get hash() { return new URL(currentURL()).hash; }
     set hash(v) {
       const u = new URL(currentURL());
-      v = String(v).replace(/^#/, '');
+      v = `${v}`.replace(/^#/, '');
       u.hash = v;
       navigate(u.href, false);
     }
@@ -2325,14 +2478,20 @@
     }
     assign(url) { navigate(url, false); }
     replace(url) { navigate(url, true); }
-    reload() { hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}'); }
+    reload() {
+      if (gone) return;
+      if (realmParent && shared.sendDocument && shared.sendDocument(mainDocument, currentURL(), { reload: true })) return;
+      askedToGo();
+      const goes = frameWorld && hostGoes ? askToGo(OWN_PAGE, currentURL(), { reload: true }) === 'goes' : hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}') === 'goes';
+      if (goes) stopReading();
+    }
     toString() { return currentURL(); }
     valueOf() { return this; }
   }
   const location = Object.create(Location.prototype);
   class History {
     constructor() { throw new TypeError('Illegal constructor'); }
-    get length() { return sessionHistory.length; }
+    get length() { return hostGoes && +hostCall('history.length', '') || sessionHistory.length; }
     get state() { return sessionHistory[historyIndex].state; }
     get scrollRestoration() { return mainState().scrollRestoration || 'auto'; }
     set scrollRestoration(v) { if (v === 'auto' || v === 'manual') mainState().scrollRestoration = v; }
@@ -2341,6 +2500,8 @@
     go(delta = 0) {
       delta = Number(delta) | 0;
       if (delta === 0) { location.reload(); return; }
+      // (Its iframes' steps are among them: the host goes through them, and gives this page its own, __lily_history.)
+      if (hostGoes) { hostCall('history.go', '' + delta); return; }
       const index = historyIndex + delta;
       if (index < 0 || index >= sessionHistory.length) return;
       queueTask(() => traverse(index));
@@ -2657,7 +2818,7 @@
     // The window's title is the top realm's document's: an iframe's realm (a frame's scripts in a realm of their own)
     // says nothing, whatever its document's title (the audit's N4).
     if (realmMain) return;
-    const t = documentObject.title;
+    const t = titleOf(mainDocument);
     if (t === reportedTitle) return;
     reportedTitle = t;
     hostCall('title', windowTitle(t));
@@ -3599,7 +3760,7 @@
 
   // What the window shows of the page: all of it, as the user cannot pinch it larger (09-host.js tells its resizes).
   // (The element whose client box is the window's without its scrollbars, CSSOM View's: the body in quirks mode.)
-  const shownBox = () => documentObject.compatMode === 'BackCompat' ? documentObject.body : documentObject.documentElement;
+  const shownBox = () => wrap((N.quirks(mainDocument) === 1 ? bodyOf : documentElementOf)(mainDocument));
   const visualViewportObject = platformObject('VisualViewport', {
     offsetLeft: 0, offsetTop: 0, scale: 1,
     get pageLeft() { return windowScroll.x; }, get pageTop() { return windowScroll.y; },
@@ -3641,7 +3802,7 @@
     for (const e of N.elements(doc, 0, '')) {
       const named = N.ns(e) === 1 && NAMED_BY_NAME.has(localNameOf(e)) && N.getAttrNS(e, '', 'name') === name;
       if (named && isHtml(e, 'iframe')) {
-        if (frames.has(e)) return frames.get(e).window;
+        if (frames.has(e)) return windowOf(e);
         if (N.getAttrNS(e, '', 'id') !== name) continue;
       }
       if (named || N.getAttrNS(e, '', 'id') === name) found.push(e);
@@ -3685,13 +3846,50 @@
     namedCounts.delete(name);
     delete windowProperties[name];
   }
+  // The document's own (`document.login`), which hide its members: its forms, images, iframes, embeds and objects by name, an
+  // object by its id, an image too when it has a name. As Blink's (HTMLDocument::AddNamedItem), an accessor of the document's for each.
+  const documentNamed = new Map(); // name -> { ids, get }
+  function documentNamesOf(e) {
+    if (N.ns(e) !== 1 || !NAMED_BY_NAME.has(localNameOf(e))) return [];
+    const name = N.getAttrNS(e, '', 'name'), id = N.getAttrNS(e, '', 'id');
+    const out = id && (isHtml(e, 'object') || (name && isHtml(e, 'img'))) ? [id] : [];
+    if (name && name !== out[0]) out.push(name);
+    return out;
+  }
+  function nameDocument(e, names, had) {
+    for (const name of had) {
+      const kept = documentNamed.get(name);
+      if (!kept || !kept.ids.delete(e) || kept.ids.size) continue;
+      documentNamed.delete(name);
+      if (Object.getOwnPropertyDescriptor(documentObject, name)?.get === kept.get) delete documentObject[name];
+    }
+    for (const name of names) {
+      const kept = documentNamed.get(name);
+      if (kept) { kept.ids.add(e); continue; }
+      const ids = new Set([e]), listed = () => Array.from(ids).sort((a, b) => (N.compare(a, b) & 2 ? 1 : -1));
+      const get = () => {
+        if (ids.size > 1) return cachedCollection(mainDocument, '\u0007' + name, () => liveList(HTMLCollection.prototype, () => documentNamed.get(name)?.listed() ?? []));
+        const [only] = ids;
+        return isHtml(only, 'iframe') && N.getAttrNS(only, '', 'name') === name ? windowOf(only) : wrap(only);
+      };
+      documentNamed.set(name, { ids, listed, get });
+      // (What the page gives it is lost, and one the page takes out is out: Chromium 152.)
+      Object.defineProperty(documentObject, name, { get, set() {}, enumerable: true, configurable: true });
+    }
+  }
+  const documentNames = new Map(); // element id -> the names it gives the document
   function trackNamed(e) {
     const old = namedElements.get(e);
-    const now = N.kind(e) === 1 && inDocument(e) === N.main() ? namesOf(e) : [];
+    const inPage = N.kind(e) === 1 && inDocument(e) === N.main(), now = inPage ? namesOf(e) : [];
     if (old) for (const name of old) dropName(name);
     for (const name of now) addName(name);
     if (now.length) namedElements.set(e, now);
     else namedElements.delete(e);
+    const had = documentNames.get(e) ?? [], names = inPage ? documentNamesOf(e) : [];
+    if (!had.length && !names.length) return;
+    nameDocument(e, names.filter((name) => !had.includes(name)), had.filter((name) => !names.includes(name)));
+    if (names.length) documentNames.set(e, names);
+    else documentNames.delete(e);
   }
   {
     const previousConnected = connectedSteps;

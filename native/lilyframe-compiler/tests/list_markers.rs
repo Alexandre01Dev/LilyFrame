@@ -62,13 +62,17 @@ fn numbers_count_the_items_of_each_list_from_its_start() {
         <ol reversed><li id="e">Two</li><li id="f">One</li></ol>
         <ol type="a"><li id="g">a</li></ol>
         <ul><li id="h">x<ul><li id="i">circle</li></ul></li></ul>
-        <ol><li id="j">one<ol><li id="k">nested one</li></ol></li><li id="l">two</li></ol>"#,
+        <ol><li id="j">one<ol><li id="k">nested one</li></ol></li><li id="l">two</li></ol>
+        <ol><li id="m" value="9" style="counter-set: list-item 7">set</li><li id="n">next</li></ol>
+        <ol reversed><li>a</li><li id="o" style="counter-set: list-item 9">set</li><li id="q">next</li></ol>"#,
     );
     let texts = |ids: &[&str]| ids.iter().map(|id| marker_text(&p, id)).collect::<Vec<_>>();
     assert_eq!(texts(&["a", "b", "c", "d"]), ["4. ", "5. ", "9. ", "10. "]);
     assert_eq!(texts(&["e", "f"]), ["2. ", "1. "]);
     assert_eq!(texts(&["g"]), ["a. "]);
     assert_eq!(texts(&["j", "k", "l"]), ["1. ", "1. ", "2. "]);
+    // A counter-set comes after the item's step, and over its value attribute (Chromium 152).
+    assert_eq!(texts(&["m", "n", "o", "q"]), ["7. ", "8. ", "9. ", "8. "]);
     // A nested ul's items: circles (a ring of 1 px).
     let circle = markers(&p, node(&p, "i"))[0];
     assert_eq!(p.tree[circle].style.border, UiEdges::new(1.0, 1.0, 1.0, 1.0));
@@ -133,7 +137,8 @@ fn an_outside_marker_goes_to_the_first_block_that_has_a_line() {
 fn a_text_marker_makes_its_line_no_lower() {
     let p = page(r#"<ol><li id="a">one</li><li id="b"></li></ol>"#);
     let of = |id: &str| p.tree[markers(&p, node(&p, id))[0]].style.height;
-    assert_eq!((of("a"), of("b")), (UiLength::Zero, UiLength::Auto));
+    // (Alone in its item too, whose line is as high without it: Chromium 152.)
+    assert_eq!((of("a"), of("b")), (UiLength::Zero, UiLength::Zero));
 }
 
 /// Inside, a text marker is an inline box with its item's white space (WPT css-pseudo `marker-word-break`), the space
@@ -252,6 +257,24 @@ fn an_item_without_a_type_shows_its_markers_content() {
     let counts: Vec<usize> = ["a", "b", "c", "d", "e"].iter().map(|id| markers(&p, node(&p, id)).len()).collect();
     assert_eq!(counts, [0, 0, 1, 0, 0]);
     assert_eq!((marker_text(&p, "c"), marker_text(&p, "g")), ("✓ ".into(), "+".into()));
+}
+
+/// (Chromium 152: what an item holds counts after its marker.)
+#[test]
+fn a_marker_shows_the_counters_before_what_its_item_holds() {
+    let p = page(
+        r#"<style>li::marker { content: counters(list-item, ".") "|" } i { counter-increment: n } .n li::marker { content: counter(n) "|" }
+        .v { --v: counters(list-item, "-") } .v li::marker { content: var(--v) } ol { counter-reset: n }</style>
+        <ol><li id="a">x<ol><li id="b">x</li><li id="c">x<ol><li id="d">x</li></ol></li></ol></li><li id="e">x</li></ol>
+        <ol style="display: inline"><li id="f">x<ol style="display: inline"><li id="g">x</li><li id="h">x</li></ol></li></ol>
+        <ol class="n"><li id="i"><i>x</i><i>x</i></li><li id="j"><i>x</i></li></ol>
+        <ol class="v"><li id="k">x<ol><li id="l">x</li></ol></li></ol>"#,
+    );
+    let texts = |ids: &[&str]| ids.iter().map(|id| marker_text(&p, id)).collect::<Vec<_>>();
+    assert_eq!(texts(&["a", "b", "c", "d", "e"]), ["1|", "1.1|", "1.2|", "1.2.1|", "2|"]);
+    assert_eq!(texts(&["f", "g", "h"]), ["1|", "1.1|", "1.2|"]);
+    assert_eq!(texts(&["i", "j"]), ["0|", "2|"]);
+    assert_eq!(texts(&["k", "l"]), ["1", "1-1"]);
 }
 
 #[test]

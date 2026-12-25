@@ -205,6 +205,10 @@ pub(crate) const LAYOUT_UNIT_MAX: f64 = 33_554_431.984375;
 /// Edge 158 lays out `width: 33.999px` 33.984375 wide). Past that unit's range (2^25 px), and when it is not finite,
 /// it stays as it is: the core's coordinate limit is wider and refuses what is too far.
 pub(crate) fn layout_unit(value: f64) -> f64 {
+    // (Most margins, paddings and borders.)
+    if value == 0.0 {
+        return value;
+    }
     let screen = crate::text::screen();
     unit_of(value * screen) / screen
 }
@@ -426,6 +430,9 @@ pub struct Multicol {
 pub struct ScrollbarGutter {
     pub stable: bool,
     pub both_edges: bool,
+    /// Its vertical bar is on its right even where its lines run right to left: a window's, as Chromium's
+    /// (`LayoutView::ShouldPlaceBlockDirectionScrollbarOnLogicalLeft`).
+    pub on_right: bool,
 }
 
 /// CSS `overflow-clip-margin` (CSS Overflow 4 §3.2): how far past its box a box clipped on both axes still draws;
@@ -461,6 +468,11 @@ impl Multicol {
     /// box with a column height alone is one, in one column; WPT css-multicol `column-height-012`).
     pub fn is_container(&self) -> bool {
         self.count > 0 || self.width > 0.0 || self.height > 0.0
+    }
+
+    /// Its edges are on each of its fragments (`box-decoration-break: clone`).
+    pub fn clones(&self) -> bool {
+        self.flags & multicol_flags::DECORATION_CLONE != 0
     }
 
     /// Its columns are filled one after the other (`column-fill: auto`), not balanced.
@@ -886,9 +898,10 @@ impl Position {
 
 impl Style {
     /// Whether a scroll container's vertical scrollbar is on its left: one whose lines run right to left across the page;
-    /// a vertical writing mode's is on the right whatever its direction (Edge 159, probed on Windows).
+    /// a vertical writing mode's is on the right whatever its direction (Edge 159, probed on Windows), and so is a
+    /// window's (`ScrollbarGutter::on_right`).
     pub(crate) fn bar_on_left(&self) -> bool {
-        self.text_direction == Direction::Rtl && !self.writing_mode.is_vertical()
+        self.text_direction == Direction::Rtl && !self.writing_mode.is_vertical() && !self.scrollbar_gutter.on_right
     }
 
     /// `overflow-y`: its own value, else `overflow-x`'s.
@@ -1063,6 +1076,8 @@ pub struct Style {
     pub align_self_unsafe: bool,
     pub justify_self_unsafe: bool,
     pub align_content_safe: bool,
+    /// `unsafe` is written before a block container's `align-content`: a content higher than it is goes over its start.
+    pub align_content_unsafe: bool,
     pub justify_content_safe: bool,
     /// `flex-line-count`: the fewest lines of a `flex-wrap: balance` container; 0 as 1. Decoded and kept (lot 48,
     /// wpt-flex-sizing).
@@ -1201,7 +1216,8 @@ pub mod contain {
     /// a node with neither content nor children, first in its box, gives it its edges and its font there.
     pub const FIRST_LINE: u8 = 1 << 6;
     /// No containment: a list item's marker, an atomic inline that the white space after it collapses with, as with a space
-    /// or a line's start.
+    /// or a line's start. With `display: none`, first in an item: the line of its outside marker, whose box is in another
+    /// box's first line or out of the flow just after; the item's first box with a baseline is no higher than it lets it be.
     pub const SPACED: u8 = 1 << 7;
     pub const ALL: u8 = u8::MAX;
 }
@@ -1219,6 +1235,11 @@ pub mod text_box {
     pub const EX: u8 = 1 << 3;
     pub const ALPHABETIC: u8 = 1 << 4;
     pub const ALL: u8 = (1 << 5) - 1;
+    /// Of a layout only (`ClampEnd`): the line that ends the clamp around it is trimmed, more follows it in the clamp, it is
+    /// in an inline box.
+    pub const CLAMPED: u8 = 1 << 5;
+    pub const FOLLOWED: u8 = 1 << 6;
+    pub const IN_LINE: u8 = 1 << 7;
 }
 
 /// [`Style::margin_trim`] bits.
@@ -1301,6 +1322,7 @@ impl Style {
         align_self_unsafe: false,
         justify_self_unsafe: false,
         align_content_safe: false,
+        align_content_unsafe: false,
         justify_content_safe: false,
         flex_line_count: 0,
         justify_items: JustifyAlign {
@@ -1335,7 +1357,7 @@ impl Style {
         inset: EdgeLengths::AUTO,
         overflow: Overflow::Visible,
         overflow_y: None,
-        scrollbar_gutter: ScrollbarGutter { stable: false, both_edges: false },
+        scrollbar_gutter: ScrollbarGutter { stable: false, both_edges: false, on_right: false },
         overflow_clip_margin: OverflowClipMargin { edge: ClipMarginEdge::PaddingBox, length_64ths: 0 },
         scrollbar_width: 0.0,
         inline: false,

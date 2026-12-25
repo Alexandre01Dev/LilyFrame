@@ -65,6 +65,8 @@ uint32_t lfdom_by_host_id(DomWorld *w, double host);
 void lfdom_set_recording(DomWorld *w, uint32_t on);
 const char *lfdom_take_records(DomWorld *w, size_t *length);
 double lfdom_version(DomWorld *w);
+double lfdom_moved(DomWorld *w, uint32_t elements);
+uint32_t lfdom_field_name(DomWorld *w, const char *name, size_t n);
 const char *lfdom_user_agent(DomWorld *w, size_t *length);
 uint32_t lfdom_hold(DomWorld *w, uint32_t id);
 void lfdom_unhold(DomWorld *w, uint32_t id);
@@ -114,7 +116,29 @@ const uint8_t *lfwebgl_source(size_t *length);
 const uint8_t *lfmedia_source(size_t *length); /* src/media.rs, ends with a NUL */
 
 #define W lilyjs_dom_of(ctx)
-#define FN(name) static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+
+/* src/panics.rs: how many of the functions above panicked in this process, and whether one did under this call. */
+extern volatile uint32_t lfjs_panics;
+uint32_t lfjs_panicked(void);
+
+/* A function's answer, unless one it called panicked (that one's answer is made of nothing): an error then, as V8's. */
+static JSValue told(JSContext *ctx, JSValue answer)
+{
+    if (lfjs_panics == 0 || !lfjs_panicked())
+        return answer;
+    JS_FreeValue(ctx, answer);
+    JSValue error = JS_NewError(ctx);
+    JS_SetPropertyStr(ctx, error, "message", JS_NewString(ctx, "internal error"));
+    return JS_Throw(ctx, error);
+}
+
+#define FN(name) \
+    static JSValue in_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv); \
+    static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) \
+    { \
+        return told(ctx, in_##name(ctx, this_val, argc, argv)); \
+    } \
+    static JSValue in_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 
 static uint32_t u(JSContext *ctx, int argc, JSValueConst *argv, int i)
 {
@@ -476,6 +500,18 @@ FN(take_records)
 }
 
 FN(version) { (void)this_val; (void)argc; (void)argv; return JS_NewFloat64(ctx, lfdom_version(W)); }
+FN(field_name)
+{
+    (void)this_val;
+    str name;
+    if (sarg(ctx, argc, argv, 0, &name))
+        return JS_EXCEPTION;
+    uint32_t r = lfdom_field_name(W, name.p, name.n);
+    sfree(ctx, &name);
+    return JS_NewBool(ctx, r);
+}
+
+FN(moved) { (void)this_val; return JS_NewFloat64(ctx, lfdom_moved(W, u(ctx, argc, argv, 0))); }
 
 /* The user's own user agent (LILYFRAME_USER_AGENT), or undefined: lfdom_user_agent. */
 FN(user_agent)
@@ -1386,6 +1422,8 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("reclaim", 0, js_reclaim),
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),
     JS_CFUNC_DEF("version", 0, js_version),
+    JS_CFUNC_DEF("moved", 1, js_moved),
+    JS_CFUNC_DEF("fieldName", 1, js_field_name),
     JS_CFUNC_DEF("userAgent", 0, js_user_agent),
     JS_CFUNC_DEF("elements", 3, js_elements),
     JS_CFUNC_DEF("idb", 2, js_idb),

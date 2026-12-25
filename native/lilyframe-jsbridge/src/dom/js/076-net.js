@@ -45,25 +45,36 @@
       }
     }
   }
-  const pageOrigin = () => { try { return new URL(currentURL()).origin; } catch { return 'null'; } };
-  const pageSecure = () => { try { return new URL(currentURL()).protocol === 'https:'; } catch { return false; } };
+  // Whether what the page asks for in the clear is mixed content: its address is https:, or that of the page that made an
+  // about:blank or about:srcdoc one.
+  const pageSecure = () => /^https:/i.test(isAbout(currentURL()) ? addressOrigin() : currentURL());
   // Whether a request goes over the network (another origin, http or https, 'net' granted) rather than to the host.
   // `request`: its mode and credentials. A page from the web's goes there as CORS has it (src/net/cors.rs: checked
   // natively, on the answer) and without credentials only: the bridge's network carries none. One with its cookies, an
   // opaque one, an image's, are its app's main process's, which has its session's cookies and CORS of its own.
   function netRoute(url, request = null) {
-    if (networkPage && (request === null || request.mode !== 'cors' || request.credentials === 'include')) return false;
+    // (So is one that outlives its page, and this network with it.)
+    if (networkPage && (request === null || request.mode !== 'cors' || request.credentials === 'include' || request.keepalive)) return false;
     if (!/^https?:/i.test(url)) return false;
     let origin;
     try { origin = new URL(url).origin; } catch { return false; }
-    return origin !== pageOrigin() && hasCapability('net');
+    return origin !== ownOrigin() && hasCapability('net');
   }
   // A cross-origin http(s) address the host did not serve, 'net' not granted: the error says why.
   function netRefusal(url) {
     if (!/^https?:/i.test(url) || hasCapability('net')) return null;
     let origin;
     try { origin = new URL(url).origin; } catch { return null; }
-    return origin === pageOrigin() ? null : capabilityError('net', `Failed to fetch ${origin}`).message;
+    return origin === ownOrigin() ? null : capabilityError('net', `Failed to fetch ${origin}`).message;
+  }
+  // What this network is told of where a page from the web asks from, as its script asks: its address, or the one its script
+  // says instead (`s.referrer`), and by which policy it is said: the request's own, else its page's, which the host knows
+  // with what its answer said (`page.says`). src/net/cors.rs judges what goes out.
+  function asksFrom(s) {
+    if (!networkPage) return null;
+    const here = currentURL();
+    const from = s.referrer !== undefined && s.referrer !== 'about:client' ? s.referrer : isAbout(here) ? addressOrigin() + '/' : here;
+    return { from, policy: hostCall('page.says', s.referrerPolicy || '') || '' };
   }
   // The bridge's refusal ("NotAllowedError: …") as its name and message.
   function netErrorParts(e) {
@@ -80,7 +91,7 @@
     if (!list.some(([k]) => k === 'user-agent')) list.push(['user-agent', pageUserAgent || defaultUserAgent]);
     if (!list.some(([k]) => k === 'accept')) list.push(['accept', '*/*']);
     if (!list.some(([k]) => k === 'accept-language')) list.push(['accept-language', pageLanguages.map((tag, i) => i ? `${tag};q=${(1 - i / 10).toFixed(1)}` : tag).join(',')]);
-    const head = JSON.stringify({ realm: netRealm(), url, method, headers: list, redirect: options.redirect || 'follow', secure: pageSecure(), upload: !!options.upload });
+    const head = JSON.stringify({ realm: netRealm(), url, method, headers: list, redirect: options.redirect || 'follow', secure: pageSecure(), upload: !!options.upload, ...options.from });
     // (`bytes`: the request's own, or a blob's record. A large body goes as its pieces, which nobody writes any more: the
     // network reads them where they are.)
     const blob = bytes instanceof BlobRecord;
@@ -116,7 +127,7 @@
   }
 
   // fetch's network half: a Response as soon as the head is here, its body a stream fed as the bytes come.
-  function netFetch(s, bytes) {
+  function netFetch(s, bytes, from = asksFrom(s)) {
     const signal = s.signal;
     return new Promise((resolve, reject) => {
       let id = 0, controller = null, settled = false, finished = false;
@@ -125,7 +136,7 @@
         if (!settled) { settled = true; reject(e); } else if (controller) { try { controller.error(e); } catch { /* closed */ } }
       };
       try {
-        id = netRequest(s.url, s.method, s.headers, bytes, { redirect: s.redirect }, {
+        id = netRequest(s.url, s.method, s.headers, bytes, { redirect: s.redirect, from }, {
           head(ev) {
             if (settled) return;
             settled = true;
@@ -192,7 +203,7 @@
     if (!uploadDone) fireEvent(upload, progress('loadstart', 0, sending));
     let id;
     try {
-      id = netRequest(s.url, s.method, s.headers, bytes, { upload: !uploadDone }, {
+      id = netRequest(s.url, s.method, s.headers, bytes, { upload: !uploadDone, from: asksFrom(s) }, {
         upload(ev) { if (!uploadDone && ev.loaded < ev.total) fireEvent(upload, progress('progress', ev.loaded, ev.total)); },
         head(ev) {
           if (s.aborted) return;
@@ -272,7 +283,7 @@
       requireCapability('net', `new WebSocket('${where}')`);
       let id;
       try {
-        id = +hostCall('net.ws.open', JSON.stringify({ realm: netRealm(), url: u.href, protocols: list, secure: pageSecure(), origin: pageOrigin() }));
+        id = +hostCall('net.ws.open', JSON.stringify({ realm: netRealm(), url: u.href, protocols: list, secure: pageSecure(), origin: ownOrigin() }));
       } catch (e) {
         const [name, message] = netErrorParts(e);
         throw fail(name === 'NetworkError' ? 'SecurityError' : name, `Failed to construct 'WebSocket': ${message}`);

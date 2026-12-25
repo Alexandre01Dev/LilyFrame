@@ -11,17 +11,20 @@ use lilyframe_host::keys;
 
 use crate::bound::{AppFn, Reply};
 use crate::error::{self, Answer, Failure, Status, panic_text, said};
+use crate::guest::Way;
 use crate::json;
 use crate::library::{self, Settings};
 use crate::own::{Kind, Own};
 use crate::picture::{self, Format, Held, MAX_DIRTY, MAX_HELD, MAX_PIXELS, MAX_SIDE, Rect, Told};
 use crate::view::{self, Command, GRANTS, Options, PointerAt, Shared, Source, WakeFn};
-use crate::{fill, page};
+use crate::{fill, page, web};
 
 pub const ABI_VERSION: u32 = 1;
 
 /// The longest path or name, and texts.
 const MAX_NAME: usize = 32 << 10;
+/// A list of names: 1024 of them, of 256 bytes each, and what is between them.
+const MAX_NAMES: usize = 1024 * 257;
 const MAX_TYPED: usize = 1 << 20;
 const MAX_POST: usize = 8 << 20;
 const MAX_TEXT: usize = 64 << 20;
@@ -45,7 +48,8 @@ pub struct LibraryOptions {
     scripts_library: *const c_char,
     data_folder: *const c_char,
     frog: *const c_char,
-    reserved: [*const c_void; 4],
+    page_host: *const c_char,
+    reserved: [*const c_void; 3],
 }
 
 #[repr(C)]
@@ -59,7 +63,7 @@ pub struct Machine {
     max_side: u32,
     max_pixels: u64,
     max_views: u32,
-    reserved: u32,
+    web: u32,
 }
 
 #[repr(C)]
@@ -173,13 +177,20 @@ unsafe fn structure<T: Copy>(at: *const T, name: &str) -> Answer<T> {
 /// # Safety
 /// `at`, when it is not null, is such a text, and stays through the call.
 unsafe fn name<'a>(at: *const c_char, what: &str) -> Answer<Option<&'a str>> {
+    // SAFETY: as the caller says.
+    unsafe { ended(at, MAX_NAME, what) }
+}
+
+/// # Safety
+/// As `name`.
+unsafe fn ended<'a>(at: *const c_char, most: usize, what: &str) -> Answer<Option<&'a str>> {
     if at.is_null() {
         return Ok(None);
     }
     // SAFETY: as the caller says.
     let bytes = unsafe { CStr::from_ptr(at) }.to_bytes();
-    if bytes.len() > MAX_NAME {
-        return Err(Failure::argument(format!("{what} is longer than {MAX_NAME} bytes")));
+    if bytes.len() > most {
+        return Err(Failure::argument(format!("{what} is longer than {most} bytes")));
     }
     std::str::from_utf8(bytes).map(Some).map_err(|_| Failure::argument(format!("{what} is not UTF-8")))
 }
@@ -320,12 +331,19 @@ pub unsafe extern "C" fn lfe_init(abi_version: u32, options: *const LibraryOptio
             return Err(Failure::argument("lfe_library_options: flags and reserved are 0"));
         }
         // SAFETY: texts that end with a NUL, or null.
-        let (scripts, data, frog) =
-            unsafe { (name(o.scripts_library, "scripts_library")?, name(o.data_folder, "data_folder")?, name(o.frog, "frog")?) };
+        let (scripts, data, frog, web) = unsafe {
+            (
+                name(o.scripts_library, "scripts_library")?,
+                name(o.data_folder, "data_folder")?,
+                name(o.frog, "frog")?,
+                name(o.page_host, "page_host")?,
+            )
+        };
         library::set(Settings {
             scripts_library: scripts.map(|p| absolute(p, "scripts_library")).transpose()?,
             data_folder: data.map(|p| absolute(p, "data_folder")).transpose()?,
             frog: frog.map(|p| if p.is_empty() { Ok(PathBuf::new()) } else { absolute(p, "frog") }).transpose()?,
+            page_host: web.map(|p| absolute(p, "page_host")).transpose()?,
         })
     })
 }
@@ -347,7 +365,7 @@ pub unsafe extern "C" fn lfe_machine_info(out: *mut Machine) -> u32 {
             max_side: MAX_SIDE,
             max_pixels: MAX_PIXELS,
             max_views: view::MAX_VIEWS as u32,
-            reserved: 0,
+            web: u32::from(web::there().is_ok()),
         };
         // SAFETY: checked above; as large as ours at least.
         unsafe { out.write(machine) };
@@ -516,7 +534,7 @@ pub unsafe extern "C" fn lfe_view_copy_pixels(view: u64, frame: *mut Frame, pixe
         let mut f = unsafe { structure(frame, "lfe_frame")? };
         v.heard();
         let (told, front) = {
-            let s = v.state();
+            let s = v.pictures();
             (s.gallery.told(f.since).ok_or_else(Failure::nothing)?, s.gallery.front().clone())
         };
         let row = told.width as usize * 4;
@@ -534,7 +552,7 @@ pub unsafe extern "C" fn lfe_view_copy_pixels(view: u64, frame: *mut Frame, pixe
         }
         // SAFETY: as many bytes as needed, by the caller's word; the rectangles are within the picture.
         unsafe {
-            picture::copy_rects(&front, (told.width, told.height), pixels, stride, &told.dirty, false);
+            picture::copy_rects(picture::bytes(&front), (told.width, told.height), pixels, stride, &told.dirty, false);
             frame.write(f);
         }
         Ok(())
@@ -560,7 +578,7 @@ pub unsafe extern "C" fn lfe_view_acquire(view: u64, frame: *mut Frame) -> u32 {
             return Err(Failure::argument("lfe_frame.device is null: the engine's id<MTLDevice>"));
         }
         v.heard();
-        let mut s = v.state();
+        let mut s = v.pictures();
         let told = s.gallery.told(f.since).ok_or_else(Failure::nothing)?;
         if picture::held_of(v.id) >= MAX_HELD {
             return Err(Failure::new(Status::TooMany, format!("{MAX_HELD} pictures are held already: lfe_view_release")));
@@ -568,7 +586,7 @@ pub unsafe extern "C" fn lfe_view_acquire(view: u64, frame: *mut Frame) -> u32 {
         if f.kind == SURFACE_PIXELS {
             let front = s.gallery.front().clone();
             tell(&mut f, &told, told.width as usize * 4, v.options.format);
-            f.pixels = front.as_ptr();
+            f.pixels = front.as_ptr().cast();
             f.token = picture::hold(v.id, Held::Pixels(front));
         } else {
             #[cfg(target_os = "macos")]
@@ -611,7 +629,7 @@ pub unsafe extern "C" fn lfe_view_fill(view: u64, target: *const Target, frame: 
         }
         v.heard();
         let (told, front) = {
-            let s = v.state();
+            let s = v.pictures();
             (s.gallery.told(f.since).ok_or_else(Failure::nothing)?, s.gallery.front().clone())
         };
         tell(&mut f, &told, told.width as usize * 4, v.options.format);
@@ -621,8 +639,12 @@ pub unsafe extern "C" fn lfe_view_fill(view: u64, target: *const Target, frame: 
             let why = format!("the picture is {} by {} pixels, the texture {} by {}", told.width, told.height, t.width, t.height);
             return Err(Failure::new(Status::BufferTooSmall, why));
         }
-        let picture =
-            fill::Picture { pixels: &front, size: (told.width, told.height), format: v.options.format, dirty: &told.dirty };
+        let picture = fill::Picture {
+            pixels: picture::bytes(&front),
+            size: (told.width, told.height),
+            format: v.options.format,
+            dirty: &told.dirty,
+        };
         // SAFETY: the engine's own objects, by the caller's word.
         unsafe {
             match t.kind {
@@ -663,7 +685,7 @@ pub unsafe extern "C" fn lfe_view_alpha_at(view: u64, x: f32, y: f32, alpha: *mu
         if alpha.is_null() {
             return Err(Failure::argument("alpha is null"));
         }
-        let at = v.state().gallery.alpha_at(x, y);
+        let at = v.pictures().gallery.alpha_at(x, y);
         // SAFETY: as the caller says.
         unsafe { alpha.write_unaligned(u32::from(at)) };
         Ok(())
@@ -759,7 +781,9 @@ pub unsafe extern "C" fn lfe_view_key(view: u64, action: u32, key: u32, modifier
         }
         // SAFETY: as the caller says.
         let text = unsafe { name(typed, "text")? }.unwrap_or("").to_owned();
-        v.send(Command::Key { action: action as i32, key: key as i32, mods: mods(modifiers)?, text })
+        let (action, key, mods) = (action as i32, key as i32, mods(modifiers)?);
+        let place = crate::keys::shortcut(key, &text, mods);
+        v.send(Command::Key { action, key, mods, text, place })
     })
 }
 
@@ -830,7 +854,7 @@ pub unsafe extern "C" fn lfe_view_post(view: u64, json: *const c_char, length: u
         if v.options.grants & view::GRANT_NATIVE_LOGIC == 0 {
             library::bridge().map_err(|why| Failure::new(Status::Unsupported, format!("no page runs scripts here: {why}")))?;
         }
-        v.send(Command::Post(json))
+        v.post(json)
     })
 }
 
@@ -847,14 +871,92 @@ fn open(v: &Shared, own: Own) -> Answer {
     v.load(Source::Own(Arc::new(own)), description)
 }
 
+/// Whether this view shows pages of the web here.
+fn shows_the_web(v: &Shared) -> Answer {
+    if !v.options.scripts {
+        // (The script that shuts the page host's own doors to the page would not run either.)
+        return Err(Failure::new(
+            Status::Unsupported,
+            "this view runs no scripts (LFE_VIEW_NO_SCRIPTS): a page of the web needs them",
+        ));
+    }
+    if v.options.grants & view::GRANT_NATIVE_LOGIC != 0 {
+        return Err(Failure::argument(
+            "LFE_GRANT_NATIVE_LOGIC is for the application's own pages: a view that has it opens no address",
+        ));
+    }
+    web::there().map_err(|why| Failure::new(Status::Unsupported, why))
+}
+
+/// # Safety
+/// `origin` is a text that ends with a NUL; `functions` and `values` are null or such texts.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_allow(
+    view: u64,
+    origin: *const c_char,
+    functions: *const c_char,
+    values: *const c_char,
+) -> u32 {
+    on(view, |v| {
+        // SAFETY: as the caller says.
+        let (origin, functions, values) =
+            unsafe { (given(origin, "origin")?, ended(functions, MAX_NAMES, "functions")?, ended(values, MAX_NAMES, "values")?) };
+        shows_the_web(v)?;
+        v.allow(origin, functions, values.unwrap_or_default())
+    })
+}
+
+/// # Safety
+/// `origin` is null or a text that ends with a NUL, `length` bytes are readable at `script`, `out` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfe_view_run(
+    view: u64,
+    origin: *const c_char,
+    script: *const c_char,
+    length: u32,
+    out: *mut u32,
+) -> u32 {
+    on(view, |v| {
+        // SAFETY: as the caller says.
+        let (origin, script) = unsafe { (name(origin, "origin")?, text(script, length, MAX_POST, "script")?) };
+        let number = v.run(origin, script, !out.is_null())?;
+        if !out.is_null() {
+            // SAFETY: as the caller says.
+            unsafe { out.write_unaligned(number) };
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lfe_view_go(view: u64, way: u32) -> u32 {
+    on(view, |v| {
+        v.go(match way {
+            1 => Way::Back,
+            2 => Way::Forward,
+            3 => Way::Reload,
+            4 => Way::Stop,
+            other => return Err(Failure::argument(format!("LFE_GO_BACK, _FORWARD, _RELOAD or _STOP, not {other}"))),
+        })
+    })
+}
+
 /// # Safety
 /// `path` is a text that ends with a NUL.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfe_view_open(view: u64, path: *const c_char) -> u32 {
     on(view, |v| {
         // SAFETY: as the caller says.
-        let path = absolute(unsafe { given(path, "path")? }, "path")?;
-        open(v, Own::find(&path)?)
+        let path = unsafe { given(path, "path")? };
+        if web::is_address(path) {
+            shows_the_web(v)?;
+            return v.load(Source::Web(path.to_owned()), None);
+        }
+        if !Path::new(path).is_absolute() {
+            let said = format!("not an absolute path, nor an address (https://example.com): {path}");
+            return Err(Failure::argument(said));
+        }
+        open(v, Own::find(Path::new(path))?)
     })
 }
 

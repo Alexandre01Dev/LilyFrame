@@ -1,0 +1,63 @@
+<!doctype html>
+<title>kept</title>
+<style>
+  body { margin: 0; font: 16px/20px Arial; width: 1200px; }
+  input, textarea { display: block; width: 200px; height: 20px; margin: 0; padding: 0; border: 0; background: #eee; }
+  textarea { height: 60px; font: inherit; }
+  #box { height: 60px; width: 200px; overflow: auto; scrollbar-width: none; background: #ddd; }
+  #wide { height: 20px; width: 200px; overflow: auto; scrollbar-width: none; display: flex; }
+  #wide span { flex: none; width: 50px; }
+  #inner { position: absolute; left: 300px; top: 0; width: 150px; height: 100px; border: 0; }
+  #button { height: 20px; width: 200px; background: #cce; }
+  #words { margin: 0; height: 20px; }
+  #host { height: 20px; background: #efe; }
+</style>
+<body>
+<input id=field><textarea id=area></textarea><div id=box></div><div id=button>press</div>
+<p id=words>some words to select here</p><div id=host contenteditable></div>
+<input id=slider type=range min=0 max=100 value=0><div id=wide></div>
+<div style="height: 1500px"></div>
+<iframe id=inner srcdoc="<body style='margin: 0; height: 100px'><script>
+  for (const type of ['mousedown', 'mousemove', 'mouseup']) addEventListener(type, (e) => parent.postMessage(type + ' ' + e.clientX, '*'));
+</script>"></iframe>
+<script>
+  let n = 0, presses = 0;
+  const events = [];
+  // What the iframe's page hears of the pointer.
+  const heard = [];
+  addEventListener('message', (e) => heard.push(e.data));
+  for (const type of ['blur', 'change', 'focus', 'scroll']) {
+    // (The window's own focus is not the page's.)
+    addEventListener(type, (e) => (e.target.id || type === 'scroll') && events.push(`${type} ${e.target.id || 'page'}`), true);
+  }
+  button.addEventListener('click', () => presses++);
+  box.innerHTML = Array.from({ length: 40 }, (_, k) => `<div id=row${k}>row ${k}</div>`).join('');
+  wide.innerHTML = Array.from({ length: 40 }, (_, k) => `<span id=word${k}>w${k}</span>`).join('');
+  // A background of the page's own that is a picture: what has the page compiled again whole here.
+  const again = () => {
+    document.body.style.background = `linear-gradient(white, rgb(200, 200, ${200 + ++n}))`;
+    document.body.offsetHeight;
+  };
+  const more = () => {
+    document.body.append(document.createElement('p'));
+    document.body.offsetHeight;
+  };
+  // (What a point is over tells where a box is really scrolled to, whatever `scrollTop` says.)
+  const over = (x, y) => document.elementFromPoint(x, y)?.id ?? '';
+  const state = () => ({
+    field: `${field.value} ${field.selectionStart},${field.selectionEnd}`,
+    area: `${area.value.replace(/\n/g, '/')} ${area.selectionStart} at ${area.scrollTop}`,
+    box: `${Math.round(box.scrollTop)} ${over(10, 81)}`,
+    wide: `${Math.round(wide.scrollLeft)} ${over(1, 231)}`,
+    focus: document.activeElement.id,
+    presses,
+    selected: String(getSelection()),
+    host: host.textContent,
+    slider: slider.value,
+    hover: document.querySelector('#button:hover') ? 'over' : '',
+    active: document.querySelector('#button:active') ? 'pressed' : '',
+    heard: heard.splice(0).join(' '),
+    window: `${Math.round(scrollX)},${Math.round(scrollY)}`,
+    events: events.splice(0).filter((e, i, all) => !e.startsWith('scroll') || all.indexOf(e) === i).join(' '),
+  });
+</script>

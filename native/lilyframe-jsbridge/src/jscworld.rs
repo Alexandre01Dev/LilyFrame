@@ -362,7 +362,12 @@ unsafe extern "C" fn call_native(ctx: JSContextRef, function: JSObjectRef, _this
     let args: Vec<JSValueRef> = if n == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(argv, n) }.to_vec() };
     let engine = unsafe { &mut *callee.engine };
     if callee.index >= NATIVES.len() {
-        return engine.own(ctx, callee.index - NATIVES.len(), &args, exception);
+        let k = callee.index - NATIVES.len();
+        return crate::panics::caught(OWN[k], || engine.own(ctx, k, &args, exception)).unwrap_or_else(|| {
+            // SAFETY: the engine's out-parameter, for the time of the call.
+            unsafe { *exception = error(ctx, crate::panics::MESSAGE) };
+            unsafe { JSValueMakeUndefined(ctx) }
+        });
     }
     let mut a = JscArgs { ctx, args, exception };
     let r = neutral::call(callee.world, callee.index, &mut a);

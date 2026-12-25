@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Without a network, NuGet cannot read its list of known faults: it says so, and the build goes on. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900</WarningsNotAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- A member whose name says it all needs no text. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- Example and Check are projects of their own. -->
+    <EnableDefaultItems>false</EnableDefaultItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="LilyFrameView.cs" />
+    <Compile Include="PageBindings.cs" />
+    <PackageReference Include="Avalonia" Version="11.2.8" />
+    <ProjectReference Include="../csharp/LilyFrame.Embed.csproj" />
+  </ItemGroup>
+</Project>

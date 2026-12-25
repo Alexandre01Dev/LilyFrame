@@ -105,6 +105,140 @@ fn a_page_posts_to_its_iframes_world_and_hears_it_from_its_contentwindow() {
     assert_eq!(w.eval("heard.join('|')"), r#"{"from":"the frame"} null true 0"#);
 }
 
+/// What an iframe says as it is read is heard after its element's `load`, Chromium 152's order whatever the iframe is
+/// (test/fixtures/frames-load's `first`); before it only while its page has not loaded; and one word never before another.
+/// (It was heard first: a widget that starts to listen in its iframe's `onload` missed it.)
+#[test]
+fn an_iframes_first_words_are_heard_after_its_load() {
+    let frame = World::new();
+    frame.call("__lily_load", FRAME);
+    frame.call("__lily_run", "");
+    let words: Vec<String> = ["one", "two", "three"].iter().map(|word| {
+        frame.eval(&format!("parent.postMessage('{word}', '*')"));
+        format!("4\nnull\n{}", last_carried(&frame, "frame.up").1)
+    }).collect();
+    let top = |loads: u8| {
+        let mut w = World::new();
+        w.host.frame_loads = Some(loads);
+        w.call("__lily_load", &TOP.replacen('{', "{\"liveClock\":true,", 1));
+        w.call("__lily_run", "");
+        w.eval("var heard = []; addEventListener('message', (e) => heard.push(e.data)); document.getElementById('f').onload = () => heard.push('load')");
+        w
+    };
+    // Loaded by the time its words come.
+    let w = top(1);
+    w.call("__lily_frame_message", &words[0]);
+    w.call("__lily_frame_message", &words[1]);
+    w.call("__lily_pump", "100");
+    w.call("__lily_frame_message", &words[2]);
+    w.call("__lily_pump", "200");
+    assert_eq!(w.eval("heard.join()"), "load,one,two,three");
+    // Not yet: a picture of its page is still to come, say.
+    let mut w = top(0);
+    w.call("__lily_frame_message", &words[0]);
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("heard.join()"), "one");
+    w.host.frame_loads = Some(1);
+    w.call("__lily_frame_message", &words[1]);
+    w.call("__lily_pump", "200");
+    assert_eq!(w.eval("heard.join()"), "one,load,two");
+}
+
+/// The document of an iframe of the page's origin is the host's to ask for, a lazy one's once it is near
+/// (`waits_to_be_near`): the page reaches what the iframe showed, about:blank at first, until it has come, goes on
+/// meanwhile, and its window stays the same. (The page asked for each itself as it was put in, and stood still until the
+/// answer: 4.0 s for a server of 4 s. Of 500 lazy ones, 500 were asked for, the farthest at 4,995 px; Chromium 152 stops
+/// at 2,495.) The order is Chromium 152's (test/fixtures/frames-load's `slow`).
+#[test]
+fn a_page_does_not_wait_for_the_documents_of_its_iframes() {
+    let page = TOP.replacen("file:///site/top.html", "http://site.test/top.html", 1).replacen('{', "{\"liveClock\":true,\"network\":true,", 1);
+    let mut w = World::granted("");
+    w.host.frame_loads = Some(0);
+    w.host.frame_document = Some("<title>come</title><p>its page");
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.got = []; globalThis.add = (loading) => { const f = document.createElement('iframe'); f.loading = loading; f.src = '/' + loading;
+           f.onload = () => got.push(loading + ' ' + f.contentDocument.title); document.body.append(f); return f; };
+         globalThis.far = add('lazy'); globalThis.near = add('eager'); globalThis.w = near.contentWindow;
+         globalThis.shown = (f) => new URL(f.contentDocument.URL, location).pathname + ' ' + f.contentDocument.title; 0",
+    );
+    let documents = |w: &World| asked(w, "frame.document").len();
+    w.call("__lily_pump", "100");
+    assert_eq!(documents(&w), 0);
+    assert_eq!(w.eval("[shown(far), shown(near), far.contentWindow.location.href].join()"), "blank ,blank ,about:blank");
+    // Come, not loaded: they are taken once, each.
+    w.host.frame_loads = Some(4);
+    for t in 2..5 {
+        w.call("__lily_pump", &format!("{t}00"));
+    }
+    assert_eq!(documents(&w), 2);
+    assert_eq!(w.eval("[shown(far), shown(near), got.length].join()"), "/lazy come,/eager come,0");
+    w.host.frame_loads = Some(1);
+    w.call("__lily_pump", "500");
+    assert_eq!(w.eval("got.sort().join()"), "eager come,lazy come");
+    // Sent elsewhere: it shows the last one until the next has come, and that one's `load` comes in the turn that sees both.
+    w.host.frame_loads = Some(0);
+    w.eval("got = []; near.src = '/next'; 0");
+    w.call("__lily_pump", "600");
+    assert_eq!(w.eval("[shown(near), got.length].join()"), "/eager come,0");
+    w.host.frame_loads = Some(1);
+    w.call("__lily_pump", "700");
+    assert_eq!(w.eval("[shown(near), got.join()].join()"), "/next come,eager come");
+}
+
+/// An iframe's document sent on by its server is at the address it ended at, for the page around it as for its own, and
+/// its links are read against it.
+#[test]
+fn an_iframes_document_is_at_the_address_its_redirects_ended_at() {
+    let page = TOP.replacen("file:///site/top.html", "http://site.test/top.html", 1).replacen('{', "{\"liveClock\":true,\"network\":true,", 1);
+    let mut w = World::granted("");
+    w.host.frame_loads = Some(1);
+    w.host.frame_document = Some("<title>come</title><a href=next>next</a>");
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    w.eval("globalThis.f = document.createElement('iframe'); f.src = '/turned'; document.body.append(f); 0");
+    for t in 1..4 {
+        w.call("__lily_pump", &format!("{t}00"));
+    }
+    assert_eq!(
+        w.eval("[f.contentDocument.URL, f.contentWindow.location.pathname, f.contentDocument.title, f.contentDocument.links[0].href, f.src].join()"),
+        "http://site.test/there/,/there/,come,http://site.test/there/next,http://site.test/turned"
+    );
+}
+
+/// An iframe's address that no document is asked at (the host's "3") leaves it as it is, without a `load`, and the window's
+/// comes without it; one of a kind an app serves is taken when it has come, as another.
+#[test]
+fn an_iframe_stays_when_no_document_is_asked_at_its_address() {
+    let page = TOP.replacen("file:///site/top.html", "http://site.test/top.html", 1).replacen('{', "{\"liveClock\":true,\"network\":true,", 1);
+    let mut w = World::granted("");
+    w.host.frame_loads = Some(1);
+    w.host.frame_document = Some("<title>come</title>");
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.got = []; addEventListener('load', () => got.push('window')); globalThis.add = (name, src) => { const f = document.createElement('iframe'); f.src = src;
+           f.onload = () => got.push(name); document.body.append(f); return f; };
+         globalThis.shown = (f) => (f.contentDocument ? new URL(f.contentDocument.URL, location).pathname + ' ' + f.contentDocument.title : 'another origin');
+         globalThis.page = add('page', '/page'); 0",
+    );
+    w.call("__lily_pump", "100");
+    w.call("__lily_pump", "200");
+    assert_eq!(w.eval("[shown(page), got.join('-')].join()"), "/page come,page-window");
+    w.host.frame_loads = Some(3);
+    w.eval("got = []; globalThis.mail = add('mail', 'mailto:a@b.test'); page.src = 'nowhere://at/all'; 0");
+    for t in 3..6 {
+        w.call("__lily_pump", &format!("{t}00"));
+    }
+    assert_eq!(w.eval("[shown(page), shown(mail), got.length].join()"), "/page come,blank ,0");
+    w.host.frame_loads = Some(1);
+    w.eval("add('app', 'nowhere://an/app'); 0");
+    w.call("__lily_pump", "600");
+    w.call("__lily_pump", "700");
+    assert_eq!(w.eval("got.join()"), "app");
+}
+
 /// The target origin as the host compares it, of either form of postMessage: '*', '/', 'null' as they are, an origin
 /// of a URL serialized; a SyntaxError for one that is no URL.
 #[test]
@@ -448,4 +582,39 @@ fn an_iframes_world_reaches_another_iframe_of_the_page() {
     assert_eq!(w.eval("heard.join('|')"), "7 https://widget.example true");
     let sent = asked(&w, "frame.side");
     assert!(sent.len() == 1 && sent[0].starts_with("5\n*\n"), "{sent:?}");
+}
+
+/// The page of an iframe's iframe: `top` is the page two out, not the one around, and is posted to by the way to it
+/// (`frame.far`); what comes from there has it as its source. The page two out answers by the way back, and the page between
+/// them hears nothing.
+#[test]
+fn an_iframes_iframe_and_the_top_page_reach_each_other() {
+    let w = World::new();
+    w.call("__lily_load", &FRAME.replace("\"frame\":true", "\"frame\":true,\"ancestors\":[\"null\",\"https://top.example\"]"));
+    w.call("__lily_run", "");
+    let around = "[top !== window, top !== parent, parent.parent === top, top.parent === top, top.top === top, parent.top === top, top.window === top].join()";
+    assert_eq!(w.eval(around), "true,true,true,true,true,true,true");
+    // The iframes of the top page: the one this page is in is `parent`; another is a window of its own.
+    assert_eq!(w.eval("[top.length, top[0] === parent, top.frames.ad === top[1], top[1] !== parent, top[1].parent === top, 'none' in parent].join()"), "2,true,true,true,true,false");
+    w.eval("top.postMessage({ n: 1 }, 'https://top.example')");
+    w.eval("top[1].postMessage(2, '*')");
+    let sent = asked(&w, "frame.far");
+    assert!(sent.len() == 2 && sent[0].starts_with("2\n\nhttps://top.example\n") && sent[1].starts_with("2\n9\n*\n"), "{sent:?}");
+    assert!(asked(&w, "frame.up").is_empty());
+
+    let page = World::new();
+    page.call("__lily_load", TOP);
+    page.call("__lily_run", "");
+    page.eval("var heard = [], f = document.getElementById('f'); addEventListener('message', (e) => { heard.push([e.data.n, e.origin, e.source === f.contentWindow, e.source.parent === f.contentWindow, e.source.top === window].join()); source = e.source; e.source.postMessage('back', e.origin); }); var source");
+    let message = sent[0].splitn(4, '\n').nth(3).unwrap();
+    page.call("__lily_far_message", &format!("0\n5,6\n4\nhttps://widget.example\n{message}"));
+    assert_eq!(page.eval("heard.join('|')"), "1,https://widget.example,false,true,true");
+    page.call("__lily_far_message", &format!("0\n5,6\n4\nhttps://widget.example\n{message}"));
+    assert_eq!(page.eval("var last = source; heard.length = 0; String(last === source)"), "true");
+    let back = asked(&page, "frame.far");
+    assert!(back.len() == 2 && back[0].starts_with("0\n5,6\nhttps://widget.example\n"), "{back:?}");
+
+    w.eval("addEventListener('message', (e) => { heard = [e.data, e.origin, e.source === top].join(); }); var heard");
+    w.call("__lily_far_message", &format!("2\n\n\nhttps://top.example\n{}", back[0].splitn(4, '\n').nth(3).unwrap()));
+    assert_eq!(w.eval("heard"), "back,https://top.example,true");
 }

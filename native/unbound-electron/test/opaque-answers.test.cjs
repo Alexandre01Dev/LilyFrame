@@ -81,12 +81,13 @@ for (const accessors of [false, true]) {
       assert.equal(asked.get('ab'), true, "the other site knew the user: its answers are the user's");
       for (const id of ['oa', 'ob', 'od']) assert.ok(said.seen[id], `the page's own is seen: ${lines.find((l) => l.startsWith(KINDS.find((k) => k[0] === id)[1]))}`);
       assert.equal(said.seen.pixels, undefined, "a picture's pixels, decoded in the page's world for a canvas that never gives them back, are seen by no built-in");
-      // (Printed only, as foreign_answers.rs says: what another site's script throws.)
-      const others = lines.filter((_, i) => KINDS[i][0][0] !== 'o' && !['ax', 'bl'].includes(KINDS[i][0]));
+      const others = lines.filter((_, i) => KINDS[i][0][0] !== 'o');
       assert.deepEqual(others.filter((l) => /QZ7|drawn 201,99,37/.test(l) || !l.endsWith('seen by nothing')), [], "another site's answers were given to the page");
       // (An iframe within a srcdoc's page has no window here yet.)
       assert.deepEqual(lines.filter((l, i) => KINDS[i][0][0] === 'o' && !/length 16|(?:read|ran) QZ7/.test(l) && !(KINDS[i][0] === 'oi' && l.includes(': null TypeError'))), [], 'the page reads its own');
-      assert.deepEqual(TOLD.filter(([id, told]) => said.facts[id] !== told).map(([id]) => lines[KINDS.findIndex((k) => k[0] === id)]), [], "the page is told as Chromium's");
+      // (`aw`, a script that is JSON: refused here (orb.cjs); foreign_answers.rs's main process gives it.)
+      const here = [['aw', 'error'], ...TOLD.map(([id, told]) => [id, told.replace('https://other.test/', at(other, 'localhost'))])];
+      assert.deepEqual(here.filter(([id, told]) => said.facts[id] !== told).map(([id]) => lines[KINDS.findIndex((k) => k[0] === id)]), [], "the page is told as Chromium's");
     } finally {
       for (const server of [own, other, cors]) {
         server.close();

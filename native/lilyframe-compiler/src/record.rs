@@ -98,6 +98,11 @@ pub mod prop {
     /// (i32) and for each key its offset, its easing and its value (none: the element's own) (format 14 too: an older
     /// reader skips it, the custom properties then not animated).
     pub const ANIMATION_CUSTOM: u16 = 70;
+    /// After ANIMATIONS, when a keyframe of one of them does not give all that it moves (`motion::Animation::gaps`): an i32,
+    /// the animations' count, then for each the count of its keyframes (i32, 0 when each gives all of it) and for each
+    /// keyframe two u64, what it skips and what it leaves neutral (`motion::Gap`) (format 14 too: an older reader skips it,
+    /// the element's own values then where a keyframe gives none). 71 is SCROLL_SNAP.
+    pub const ANIMATION_GAPS: u16 = 72;
     /// How a box snaps what it scrolls, or is snapped to (`node::ScrollSnap`, CSS Scroll Snap 1): a byte (1 along x, 2
     /// along y, 4 mandatory, 8 scroll-snap-stop: always), its alignments along the block and the inline axis (a byte
     /// each: 0 none, 1 start, 2 end, 3 center), its scroll-padding (pixels and a percentage a side: left, top,
@@ -185,6 +190,9 @@ pub mod prop {
     /// box, each a length and a fraction of the box's side (doubles). Its own functions are TRANSFORM_SOURCE's. Skipped by
     /// older readers (all then flat). 68 is EMPHASIS.
     pub const DEPTH: u16 = 69;
+    /// After TEXT_STYLE: what its lines broken at a soft hyphen end with (`node::TextStyle::hyphen`), a string. Skipped by
+    /// older readers (the font's hyphen then). 73 is left for another change under way.
+    pub const HYPHEN: u16 = 74;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -309,6 +317,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         }
         if let Some(thickness) = n.text_style.decoration_thickness {
             add(prop::DECORATION_THICKNESS, &|b| b.f32(thickness as f32));
+        }
+        if let Some(hyphen) = n.text_style.hyphen.as_deref() {
+            add(prop::HYPHEN, &|b| b.str(Some(hyphen)));
         }
     }
     if let Some(strut) = &n.strut {
@@ -630,6 +641,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         if animations.iter().any(|a| !a.discrete.is_empty()) {
             add(prop::ANIMATION_CUSTOM, &|b| write_animation_custom(b, animations));
         }
+        if animations.iter().any(|a| !a.gaps.is_empty()) {
+            add(prop::ANIMATION_GAPS, &|b| write_animation_gaps(b, animations));
+        }
     }
     // A date or time input's fields (DATE_INPUT, 44): FrogLight edits them as the C# view does.
     if let Some(date) = n.date_input.as_deref() {
@@ -804,7 +818,9 @@ fn write_iframe(b: &mut Writer, f: &crate::node::Iframe) {
     present |= (f.suspend_after.is_some() as u8) << 6 | (f.unload_after.is_some() as u8) << 7;
     b.u8(present);
     // Flags: 1 scripts, 2 no scrolling, 4 lazy, 8 web view, 16 kept alive, 32 its sandbox read (always, from
-    // this compiler: a record without it is an older one, its origin unknown), 64 an opaque origin.
+    // this compiler: a record without it is an older one, its origin unknown), 64 an opaque origin, 128 a last byte: its
+    // referrer policy, and above it what its sandbox keeps its page from.
+    let last = f.referrer_policy | f.kept << 4;
     b.u8(
         (f.scripts as u8)
             | (f.no_scrolling as u8) << 1
@@ -813,7 +829,7 @@ fn write_iframe(b: &mut Writer, f: &crate::node::Iframe) {
             | (f.keep_alive as u8) << 4
             | (f.sandbox_known as u8) << 5
             | (f.opaque_origin as u8) << 6
-            | ((f.referrer_policy != 0) as u8) << 7,
+            | ((last != 0) as u8) << 7,
     );
     for s in strings.into_iter().flatten() {
         b.str(Some(s));
@@ -822,8 +838,8 @@ fn write_iframe(b: &mut Writer, f: &crate::node::Iframe) {
         b.f64(v);
     }
     // (With flag 128 only.)
-    if f.referrer_policy != 0 {
-        b.u8(f.referrer_policy);
+    if last != 0 {
+        b.u8(last);
     }
 }
 
@@ -915,6 +931,10 @@ fn write_animations(b: &mut Writer, animated_opacity: Option<f64>, animations: &
     }
 }
 
+/// On the unit of a keyframe's length: what the length has beside its number follows (`UiLength::reserved`: the percentage
+/// of `calc(10px + 10%)`), before the number. Without it, it has nothing.
+pub const LENGTH_WHOLE: u32 = 1 << 31;
+
 /// An animation's keyframe in ANIMATIONS: its offset, colours, transformation, opacity, easing, lengths and font.
 fn write_keyframe(b: &mut Writer, k: &crate::motion::Keyframe) {
     b.f64(k.offset);
@@ -931,7 +951,13 @@ fn write_keyframe(b: &mut Writer, k: &crate::motion::Keyframe) {
     let lengths = k.lengths.as_deref().unwrap_or(&[]);
     b.i32(lengths.len() as i32);
     for l in lengths {
-        b.u32(l.unit.0);
+        // (A sum's percentage, and what else a length has beside its number: `LENGTH_WHOLE`.)
+        if l.reserved != 0 {
+            b.u32(l.unit.0 | LENGTH_WHOLE);
+            b.u32(l.reserved);
+        } else {
+            b.u32(l.unit.0);
+        }
         b.f64(l.value);
     }
     // Its font's size, line height and letter spacing (format 12), when it has one.
@@ -984,6 +1010,19 @@ fn write_animation_visibility(b: &mut Writer, animations: &[crate::motion::Anima
     }
 }
 
+/// ANIMATION_GAPS' body: what each keyframe of each animation leaves out.
+fn write_animation_gaps(b: &mut Writer, animations: &[crate::motion::Animation]) {
+    b.i32(animations.len() as i32);
+    for a in animations {
+        b.i32(a.gaps.len() as i32);
+        for bits in a.gaps.iter().flat_map(|gap| [gap.skipped, gap.neutral]) {
+            // (A u64, its low half first.)
+            b.u32(bits as u32);
+            b.u32((bits >> 32) as u32);
+        }
+    }
+}
+
 /// ANIMATION_CUSTOM's body: each animation's custom properties and their keys.
 fn write_animation_custom(b: &mut Writer, animations: &[crate::motion::Animation]) {
     b.i32(animations.len() as i32);
@@ -995,8 +1034,10 @@ fn write_animation_custom(b: &mut Writer, animations: &[crate::motion::Animation
             for (offset, easing, value) in &d.keys {
                 b.f64(*offset);
                 easing_of(b, easing);
-                b.u8(value.is_some() as u8);
-                if let Some(value) = value {
+                // (2: a neutral keyframe, the element's own value with it, which a reader that does not move the property
+                // reads as the keyframe's.)
+                b.u8(if value.is_some() { 1 } else if d.own.is_some() { 2 } else { 0 });
+                if let Some(value) = value.as_ref().or(d.own.as_ref()) {
                     b.str(Some(value));
                 }
             }

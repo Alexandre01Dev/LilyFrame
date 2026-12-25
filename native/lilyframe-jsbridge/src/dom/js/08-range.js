@@ -231,6 +231,7 @@
         newOffset = indexOf(ref) + 1;
       }
       if (isCharacterData(sn)) replaceData(sn, so, nodeLength(sn) - so, '');
+      for (const n of toRemove) focusTakenOut(n);
       for (const n of toRemove) if (N.parent(n)) removeNode(n);
       if (isCharacterData(en)) replaceData(en, 0, eo, '');
       Object.assign(s, { sn: newNode, so: newOffset, en: newNode, eo: newOffset });
@@ -346,7 +347,7 @@
         for (let c = N.first(n); c; c = N.next(c)) {
           const selected = contained(this, c);
           if (selected && N.kind(c) === 3) text(c, 0, nodeLength(c));
-          else if (selected && N.kind(c) === 1 && !parentSelected) out.push(boxOf(c));
+          else if (selected && N.kind(c) === 1 && !parentSelected) out.push(...rectsOf(c));
           walk(c, selected);
         }
       };
@@ -371,7 +372,11 @@
       const doc = N.kind(s.sn) === 9 ? s.sn : N.owner(s.sn);
       if (!element || (isHtmlDocument(doc) && isHtml(element, 'html'))) element = N.createElement(doc, HTML_NS, 'body');
       const owner = markupOwner(element);
-      return wrap(N.parseFragment(element, owner, String(fragment), noScripting(owner)));
+      const made = N.parseFragment(element, owner, String(fragment), noScripting(owner));
+      // (HTML's scripts run once put in the page, unlike those of innerHTML; an svg's do not: Blink's
+      // Range::createContextualFragment takes the mark of having started from HTML's alone.)
+      for (const s of N.elements(made, 1, 'script')) if (!isHtml(s, 'script')) alreadyStarted.add(s);
+      return wrap(made);
     }
   }
   constants(Range, { START_TO_START: 0, START_TO_END: 1, END_TO_END: 2, END_TO_START: 3 });
@@ -403,7 +408,7 @@
     return N.root(id) === N.root(s.sn) && comparePoints(id, 0, s.sn, s.so) > 0 && comparePoints(id, nodeLength(id), s.en, s.eo) < 0;
   }
   // Extract (move) or clone the range's contents into a new fragment; its id.
-  function extractOrClone(range, extract) {
+  function extractOrClone(range, extract, told) {
     const s = rangeState.get(range);
     const doc = N.kind(s.sn) === 9 ? s.sn : N.owner(s.sn);
     const fragment = N.createFragment(doc);
@@ -423,6 +428,8 @@
     if (!inclusiveAncestor(en, sn)) for (let c = N.last(common); c; c = N.prev(c)) if (inclusiveAncestor(c, en)) { last = c; break; }
     const children = childIds(common).filter((c) => contained(range, c));
     if (children.some((c) => N.kind(c) === 10)) throw fail('HierarchyRequestError', 'A doctype cannot be extracted.');
+    // (The page's handlers may move the range: all of it again, once.)
+    if (extract && !told && children.map((c) => focusTakenOut(c)).includes(true)) return extractOrClone(range, true, true);
     let newNode = 0, newOffset = 0;
     if (extract) {
       if (inclusiveAncestor(sn, en)) { newNode = sn; newOffset = so; }

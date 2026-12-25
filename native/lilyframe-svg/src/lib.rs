@@ -19,11 +19,24 @@
 //! It also draws the form controls the C# host draws through it: checkboxes and radio buttons (LilyTogglePainter) and a
 //! drop-down list's chevron.
 
+// As std's, but a line to a stream nobody reads any more is dropped: std's stop the program there, and the browser that
+// started this one may have ended (its pipe is then closed).
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        let line = ::std::format!($($arg)*) + "\n";
+        let _ = ::std::io::Write::write_all(&mut ::std::io::stderr(), line.as_bytes());
+    }};
+}
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 mod bands;
 pub mod color;
+mod css_transform;
+mod ink;
 #[cfg(windows)]
 mod dwrite;
 /// An HTML glyph as FrogEngine-CPP rasterises it and its coverage tables, for a host drawing without the engine.
@@ -1018,12 +1031,6 @@ pub fn is_svg(svg: &str) -> bool {
     load(svg).is_some()
 }
 
-/// Whether an svg has no view box: drawn in a box, a user unit is a CSS pixel of it (`render_area` then takes an area
-/// of that box in CSS pixels).
-pub fn has_no_view_box(svg: &str) -> bool {
-    load(svg).is_some_and(|root| view_box(&root).is_none())
-}
-
 /// Whether a text is an SVG document (its first element, past a prolog, is `svg`).
 pub fn is_svg_text(text: &str) -> bool {
     let head: String = text.chars().take(1024).collect::<String>().trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_lowercase();
@@ -1054,57 +1061,58 @@ pub fn render_area(svg: &str, width: u32, height: u32, viewport_width: f64, view
 }
 
 /// What an inline svg whose overflow is visible (`overflow="visible"` or `auto` on its root, as the compiler writes CSS's
-/// overflow there) draws past its box of `viewport_width`×`viewport_height` CSS pixels, a user unit to a CSS pixel:
-/// the box and its content's bounds, its strokes' widths around them, as [x0, y0, x1, y1] in user units (the box's corner
-/// at 0, 0). None when its overflow is hidden (svg.css: `svg:not(:root) { overflow: hidden }`), when it has a view box
-/// (its user units are not the box's pixels: drawn in its box, as before), or when nothing reaches past the box.
-/// Tadpole's graph draws its wires in an svg of 1×1 px whose overflow is visible.
+/// overflow there) draws past its box of `viewport_width`×`viewport_height` CSS pixels: that box and what its content
+/// paints (`ink`), as [x0, y0, x1, y1] in CSS pixels from the box's corner, whole ones. None when its overflow is hidden
+/// (svg.css: `svg:not(:root) { overflow: hidden }`), or when nothing reaches past the box.
+/// Tadpole's graph draws its wires in an svg of 1×1 px whose overflow is visible; Froglet's site moves its frogs out of
+/// drawings with a view box, which were cut at their box.
 pub fn overflow_area(svg: &str, viewport_width: f64, viewport_height: f64) -> Option<[f64; 4]> {
     let root = load(svg)?;
     let visible = matches!(root.attr("overflow").map(str::trim), Some("visible") | Some("auto"));
-    if !visible || view_box(&root).is_some() || !(viewport_width > 0.0 && viewport_height > 0.0) {
+    if !visible || !(viewport_width > 0.0 && viewport_height > 0.0) {
         return None;
     }
+    let (fit, viewport) = box_fit(&root, viewport_width, viewport_height)?;
     let rules = rules(&root);
+    let ids = ids(&root);
+    let context = Context::new(&root, &rules, &ids, (0, 0), 0..0, 0);
+    let b = context.ink(&root, &fit, viewport)?;
+    // (A pixel of antialiasing around it.)
+    let area = [
+        f64::from(b[0] - 1.0).min(0.0).floor(),
+        f64::from(b[1] - 1.0).min(0.0).floor(),
+        f64::from(b[2] + 1.0).max(viewport_width).ceil(),
+        f64::from(b[3] + 1.0).max(viewport_height).ceil(),
+    ];
+    let past = b[0] < 0.0 || b[1] < 0.0 || f64::from(b[2]) > viewport_width || f64::from(b[3]) > viewport_height;
+    (past && area.iter().all(|v| v.is_finite())).then_some(area)
+}
+
+/// The user space of `root` in a box of `width`×`height`: the map of its units to the box's pixels, from its corner, and its
+/// viewport's size in them. Its view box fitted as preserveAspectRatio says; without one, its own size stretched to the box
+/// (an inline svg's is its box's: a unit a pixel). None when its view box shows nothing.
+fn box_fit(root: &Element, width: f64, height: f64) -> Option<(M, V2)> {
+    match view_box(root) {
+        Some(b) if b[2] <= 0.0 || b[3] <= 0.0 => None,
+        Some(b) => Some((pattern::fit(b, width, height, root.attr("preserveAspectRatio")), v2(b[2] as f32, b[3] as f32))),
+        None => {
+            let (w, h) = (length(root.attr("width")).unwrap_or(width), length(root.attr("height")).unwrap_or(height));
+            (w > 0.0 && h > 0.0).then(|| (M::scale((width / w) as f32, (height / h) as f32), v2(w as f32, h as f32)))
+        }
+    }
+}
+
+/// A drawing's elements by their id (the first of each).
+fn ids(root: &Element) -> HashMap<&str, &Element> {
     let mut all = Vec::new();
     root.descendants(&mut all);
     let mut ids: HashMap<&str, &Element> = HashMap::new();
-    for e in &all {
+    for e in all {
         if let Some(id) = e.attr("id") {
             ids.entry(id).or_insert(e);
         }
     }
-    let context = Context {
-        rules: &rules,
-        ids: &ids,
-        legacy_stroke: false,
-        nesting: std::cell::Cell::new(0),
-        drawn_depth: std::cell::Cell::new(0),
-        in_instance: std::cell::Cell::new(0),
-        instanced: std::cell::Cell::new(0),
-        painted: std::cell::Cell::new(0),
-        pictures: Default::default(),
-        resource_paints: Default::default(),
-        root: &root,
-        size: (0, 0),
-        drawing: 0,
-        band: 0..0,
-        msaa: false,
-        auto_msaa: false,
-    };
-    let b = context.object_bbox(&root, v2(viewport_width as f32, viewport_height as f32), 0)?;
-    // Around the geometry, the widest stroke's reach: half its width, twice that for a miter join at the default limit
-    // of 4, and a pixel of antialiasing.
-    let widest = all.iter().filter_map(|e| length(get(&properties(e, &rules), "stroke-width"))).fold(1.0f64, f64::max);
-    let pad = (2.0 * widest + 1.0) as f32;
-    let area = [
-        f64::from(b[0] - pad).min(0.0).floor(),
-        f64::from(b[1] - pad).min(0.0).floor(),
-        f64::from(b[2] + pad).max(viewport_width).ceil(),
-        f64::from(b[3] + pad).max(viewport_height).ceil(),
-    ];
-    let past = area[0] < 0.0 || area[1] < 0.0 || area[2] > viewport_width || area[3] > viewport_height;
-    (past && area.iter().all(|v| v.is_finite())).then_some(area)
+    ids
 }
 
 /// As `render`, with how much of `MAX_INSTANCED` and of `MAX_PAINTED` the drawing took (`MAX_INSTANCED` when its
@@ -1149,11 +1157,17 @@ fn render_rows(drawing: &bands::Drawing, rows: std::ops::Range<usize>) -> Option
         return None;
     }
     // The view box into the pixels as preserveAspectRatio says (`pattern::aspect_fit`). An area past the box
-    // (`render_area`): that area stretched into the pixels, which have its proportions.
+    // (`render_area`): the view box into the box's CSS pixels, then that area of them stretched into the pixels, which have
+    // its proportions.
     let (sx, sy, tx, ty) = match area {
         Some(a) => {
-            let (sx, sy) = (w / (a[2] - a[0]), h / (a[3] - a[1]));
-            (sx, sy, -a[0] * sx + b[0] * sx, -a[1] * sy + b[1] * sy)
+            let (kx, ky) = (w / (a[2] - a[0]), h / (a[3] - a[1]));
+            let (vw, vh) = if viewport_width > 0.0 && viewport_height > 0.0 { (viewport_width, viewport_height) } else { (b[2], b[3]) };
+            let (sx, sy, tx, ty) = match boxed {
+                Some(b) => pattern::aspect_fit(b, vw, vh, root.attr("preserveAspectRatio")),
+                None => (vw / b[2], vh / b[3], 0.0, 0.0),
+            };
+            (sx * kx, sy * ky, (tx - a[0]) * kx, (ty - a[1]) * ky)
         }
         // A picture without a view box fills what it is drawn in, whatever its preserveAspectRatio (Blink makes it one of its
         // size with `none`; Edge 159). An inline svg's size is its box's: the same to it.
@@ -1170,33 +1184,9 @@ fn render_rows(drawing: &bands::Drawing, rows: std::ops::Range<usize>) -> Option
     let auto_msaa = root.attr("data-lily-stroke").map(str::trim) != Some("legacy") && std::env::var("LF_SVG_MSAA").map_or(true, |v| v != "0");
     canvas.auto_msaa = auto_msaa;
     let rules = rules(root);
-    let mut all = Vec::new();
-    root.descendants(&mut all);
-    let mut ids: HashMap<&str, &Element> = HashMap::new();
-    for e in &all {
-        if let Some(id) = e.attr("id") {
-            ids.entry(id).or_insert(e);
-        }
-    }
-    let legacy_stroke = root.attr("data-lily-stroke").map(str::trim) == Some("legacy");
-    let context = Context {
-        rules: &rules,
-        ids: &ids,
-        legacy_stroke,
-        nesting: std::cell::Cell::new(0),
-        drawn_depth: std::cell::Cell::new(0),
-        in_instance: std::cell::Cell::new(0),
-        instanced: std::cell::Cell::new(0),
-        painted: std::cell::Cell::new(0),
-        pictures: Default::default(),
-        resource_paints: Default::default(),
-        root,
-        size: (width as usize, height as usize),
-        drawing: drawing.serial,
-        band: rows,
-        msaa,
-        auto_msaa,
-    };
+    let ids = ids(root);
+    let mut context = Context::new(root, &rules, &ids, (width as usize, height as usize), rows, drawing.serial);
+    (context.msaa, context.auto_msaa) = (msaa, auto_msaa);
     context.draw(root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let spent = (context.instanced.get(), context.painted.get());
     Some((canvas.rgba, spent))
@@ -1218,6 +1208,8 @@ struct Context<'a> {
     pictures: std::cell::RefCell<HashMap<(String, usize, usize), Option<PicturePixels>>>,
     /// What each mask, pattern and clip path inherits, by its place, once one is drawn (`inherited_by`).
     resource_paints: std::cell::OnceCell<HashMap<*const Element, Paint>>,
+    /// What each text paints with, by its place, once a text's box is asked (`paint_of`).
+    text_paints: std::cell::OnceCell<HashMap<*const Element, Paint>>,
     /// How deep in patterns and masks drawing is (a pattern drawing itself stops).
     nesting: std::cell::Cell<u32>,
     /// How deep in groups drawing is (`MAX_DRAWN_DEPTH`).
@@ -1259,6 +1251,30 @@ fn is_unrendered(name: &str) -> bool {
 
 fn is_container(name: &str) -> bool {
     matches!(name, "svg" | "g" | "a" | "switch")
+}
+
+impl<'a> Context<'a> {
+    fn new(root: &'a Element, rules: &'a [Rule], ids: &'a HashMap<&'a str, &'a Element>, size: (usize, usize), band: std::ops::Range<usize>, drawing: u64) -> Context<'a> {
+        Context {
+            rules,
+            ids,
+            legacy_stroke: root.attr("data-lily-stroke").map(str::trim) == Some("legacy"),
+            nesting: std::cell::Cell::new(0),
+            drawn_depth: std::cell::Cell::new(0),
+            in_instance: std::cell::Cell::new(0),
+            instanced: std::cell::Cell::new(0),
+            painted: std::cell::Cell::new(0),
+            pictures: Default::default(),
+            resource_paints: Default::default(),
+            text_paints: Default::default(),
+            root,
+            size,
+            drawing,
+            band,
+            msaa: false,
+            auto_msaa: false,
+        }
+    }
 }
 
 impl Context<'_> {
@@ -1373,8 +1389,8 @@ impl Context<'_> {
             return;
         }
         let paint = inherited.with(&p);
-        let local = match e.attr("transform") {
-            Some(text) => parse_transform(text).then(transform),
+        let local = match self.own_transform(e, &p, paint.font_size, viewport, || self.object_bbox(e, viewport, depth)) {
+            Some(own) => own.then(transform),
             None => *transform,
         };
         let own = self.clip_within(&p, e, &local, viewport, &mut canvas.raster, clip, depth);
@@ -1589,14 +1605,14 @@ impl Context<'_> {
         made
     }
 
-    /// A nested svg (SVG 2 §5.1.2): a viewport at x, y of its width and height (100 % by default), its view box fitted in
-    /// it, what overflows it clipped unless overflow is visible. The transform and the viewport its children are drawn in,
-    /// and its own clip (intersected with `clip`; none when its overflow is visible); None when it draws nothing. Out of
-    /// `draw_content`, whose frame every group level keeps.
-    #[inline(never)]
-    fn nested_viewport(&self, e: &Element, local: &M, viewport: V2, canvas: &mut Canvas, clip: Option<&Mask>) -> Option<(M, V2, Option<Mask>)> {
+    /// The viewport a nested svg makes (`nested_viewport`): the map of its content's units into its parent's user space, its
+    /// size in them, and the corners of its box there when it cuts what it holds; None when it draws nothing.
+    fn viewport_of(&self, e: &Element, p: &[(String, String)], viewport: V2) -> Option<(M, V2, Option<[V2; 4]>)> {
         let (vw, vh) = (viewport.x as f64, viewport.y as f64);
         let size = |name: &str, of: f64, default: f64| -> f64 {
+            if let Some(styled) = geometry(p, name) {
+                return css_transform::length(styled, Some(of), Paint::initial().font_size).unwrap_or(default);
+            }
             match e.attr(name).map(str::trim) {
                 Some(t) if t.ends_with('%') => number(Some(t)).map_or(default, |f| f * of),
                 Some(t) => length(Some(t)).unwrap_or(default),
@@ -1608,17 +1624,25 @@ impl Context<'_> {
         if !(w > 0.0 && h > 0.0) || view_box(e).is_some_and(empty_view_box) {
             return None;
         }
-        let corner = M::translation(x as f32, y as f32).then(local);
+        let corner = M::translation(x as f32, y as f32);
         let (inner, inner_viewport) = match view_box(e).filter(|b| b[2] > 0.0 && b[3] > 0.0) {
             Some(b) => (pattern::fit(b, w, h, e.attr("preserveAspectRatio")).then(&corner), v2(b[2] as f32, b[3] as f32)),
             None => (corner, v2(w as f32, h as f32)),
         };
-        let overflow = properties(e, self.rules);
-        let visible = matches!(get(&overflow, "overflow").or_else(|| e.attr("overflow")).map(str::trim), Some("visible") | Some("auto"));
-        if visible {
-            return Some((inner, inner_viewport, None));
-        }
+        let visible = matches!(get(p, "overflow").or_else(|| e.attr("overflow")).map(str::trim), Some("visible") | Some("auto"));
         let rect = [v2(x as f32, y as f32), v2((x + w) as f32, y as f32), v2((x + w) as f32, (y + h) as f32), v2(x as f32, (y + h) as f32)];
+        Some((inner, inner_viewport, (!visible).then_some(rect)))
+    }
+
+    /// A nested svg (SVG 2 §5.1.2): a viewport at x, y of its width and height (100 % by default), its view box fitted in
+    /// it, what overflows it clipped unless overflow is visible. The transform and the viewport its children are drawn in,
+    /// and its own clip (intersected with `clip`; none when its overflow is visible); None when it draws nothing. Out of
+    /// `draw_content`, whose frame every group level keeps.
+    #[inline(never)]
+    fn nested_viewport(&self, e: &Element, local: &M, viewport: V2, canvas: &mut Canvas, clip: Option<&Mask>) -> Option<(M, V2, Option<Mask>)> {
+        let (fit, inner_viewport, cut) = self.viewport_of(e, &properties(e, self.rules), viewport)?;
+        let inner = fit.then(local);
+        let Some(rect) = cut else { return Some((inner, inner_viewport, None)) };
         let contour: Vec<Vec<V2>> = vec![rect.iter().map(|&c| local.apply(c)).collect()];
         // An upright box around the whole canvas cuts nothing.
         let (from, to) = (contour[0][0], contour[0][2]);
@@ -1658,7 +1682,7 @@ impl Context<'_> {
             return;
         }
         let name = e.name.as_str();
-        let Some(shape) = shape(e, viewport, local.stretch()) else { return };
+        let Some(shape) = shape(e, &properties(e, self.rules), viewport, local.stretch()) else { return };
         // A rect, a circle or an ellipse is drawn with the analytic coverage (Blink's drawRect, drawRRect, drawOval), a dashed
         // stroke excepted (a path).
         let analytic = matches!(name, "rect" | "circle" | "ellipse");
@@ -1791,6 +1815,25 @@ impl Context<'_> {
         paints.get(&(resource as *const Element)).cloned().unwrap_or_else(Paint::initial)
     }
 
+    /// What a text paints with where it stands, its font above all: its box (`object_bbox`) is asked by a filter, a clip path
+    /// or a transformation that has no paint at hand.
+    fn paint_of(&self, text: &Element) -> Paint {
+        let paints = self.text_paints.get_or_init(|| {
+            let mut paints = HashMap::new();
+            let mut walk = vec![(self.root, Paint::initial())];
+            while let Some((e, around)) = walk.pop() {
+                let own = around.with(&properties(e, self.rules));
+                if e.name == "text" {
+                    paints.insert(e as *const Element, own);
+                } else {
+                    walk.extend(e.children.iter().filter(|c| c.name == "text" || !c.children.is_empty()).map(|c| (c, own.clone())));
+                }
+            }
+            paints
+        });
+        paints.get(&(text as *const Element)).cloned().unwrap_or_else(Paint::initial)
+    }
+
     /// The mask of `clip-path: url(#id)` (CSS Masking 1 §6) on `e`, drawn in `local`: the union of the clipPath's children's
     /// geometry (shapes, texts, and uses of them; neither fill nor stroke, `clip-rule` for the winding), each within its own
     /// clip-path; in `e`'s user space, or in its bounding box for clipPathUnits="objectBoundingBox"; the clipPath's
@@ -1803,8 +1846,8 @@ impl Context<'_> {
         }
         let cp = properties(clip, self.rules);
         let rule = self.inherited_by(clip).with(&cp);
-        let mut space = match clip.attr("transform") {
-            Some(text) => parse_transform(text).then(local),
+        let mut space = match self.own_transform(clip, &cp, rule.font_size, viewport, || None) {
+            Some(own) => own.then(local),
             None => *local,
         };
         if clip.attr("clipPathUnits").map(str::trim) == Some("objectBoundingBox") {
@@ -1864,13 +1907,13 @@ impl Context<'_> {
                 continue;
             }
             let mut own = rule.with(&p);
-            let mut at = match child.attr("transform") {
-                Some(text) => parse_transform(text).then(&space),
+            let mut at = match self.own_transform(child, &p, own.font_size, viewport, || self.object_bbox(child, viewport, depth + 1)) {
+                Some(own) => own.then(&space),
                 None => space,
             };
             let mut target = child;
             if child.name == "use" {
-                let Some(used) = self.clip_use(child, &own, &at) else { continue };
+                let Some(used) = self.clip_use(child, &own, &at, viewport, depth) else { continue };
                 (target, own, at) = used;
             }
             if !own.visible {
@@ -1881,7 +1924,9 @@ impl Context<'_> {
                 own.clip_even_odd = false;
                 self.text_outlines(target, &own, &at, viewport)
             } else {
-                let Some(shape) = shape(target, viewport, at.stretch()).filter(|_| target.name != "line") else { continue };
+                // (A use's target has its own properties.)
+                let of_target = (target.name != child.name).then(|| properties(target, self.rules));
+                let Some(shape) = shape(target, of_target.as_deref().unwrap_or(&p), viewport, at.stretch()).filter(|_| target.name != "line") else { continue };
                 shape.iter().map(|(points, _)| points.iter().map(|&p| at.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect()
             };
             if contours.is_empty() {
@@ -1894,7 +1939,7 @@ impl Context<'_> {
 
     /// A `use` in a clip path (`clip_pieces`), with the paint `own` and the transformation `at` it has: what it uses,
     /// with its paint and its transformation; none when it uses nothing or something not displayed.
-    fn clip_use(&self, child: &Element, own: &Paint, at: &M) -> Option<(&Element, Paint, M)> {
+    fn clip_use(&self, child: &Element, own: &Paint, at: &M, viewport: V2, depth: u32) -> Option<(&Element, Paint, M)> {
         let href = child.attr("href").or_else(|| child.attr("xlink:href")).map(str::trim).unwrap_or("");
         let &target = href.strip_prefix('#').and_then(|h| self.ids.get(h))?;
         let tp = properties(target, self.rules);
@@ -1902,15 +1947,16 @@ impl Context<'_> {
             return None;
         }
         let own = own.with(&tp);
-        let mut at = M::translation(length(child.attr("x")).unwrap_or(0.0) as f32, length(child.attr("y")).unwrap_or(0.0) as f32).then(at);
-        if let Some(text) = target.attr("transform") {
-            at = parse_transform(text).then(&at);
+        let mut at = used_at(child).then(at);
+        if let Some(own) = self.own_transform(target, &tp, own.font_size, viewport, || self.object_bbox(target, viewport, depth + 1)) {
+            at = own.then(&at);
         }
         Some((target, own, at))
     }
 
     /// The bounding box of `e`'s geometry in its user space (SVG 2 §8.10: no stroke; a container's children's boxes in its
-    /// space), None when it has none.
+    /// space; a text's glyphs' cells), None when it has none. (Of a viewport, an svg or a symbol: of what it holds, in its
+    /// view box's units, of `viewport`'s size.)
     fn object_bbox(&self, e: &Element, viewport: V2, depth: u32) -> Option<[f32; 4]> {
         if depth > 16 || !self.instance() {
             return None;
@@ -1925,11 +1971,18 @@ impl Context<'_> {
             return b;
         }
         if e.name == "use" {
-            let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).unwrap_or("");
-            let &target = href.strip_prefix('#').and_then(|h| self.ids.get(h))?;
+            let target = self.used(e)?;
+            if target.name == "symbol" || target.name == "svg" {
+                let (fit, inner) = self.used_viewport(e, target, viewport)?;
+                let b = self.within_instance(|| self.object_bbox(target, inner, depth + 1))?;
+                return through(&fit, b);
+            }
             return self.within_instance(|| self.child_bbox(target, viewport, depth + 1));
         }
-        points_bbox(&shape(e, viewport, 1.0)?)
+        if e.name == "text" {
+            return self.text_bbox(e, &self.paint_of(e), viewport);
+        }
+        points_bbox(&shape(e, &properties(e, self.rules), viewport, 1.0)?)
     }
 
     /// A child's box in its parent's user space: its own box through its transform (a use's x and y too).
@@ -1937,22 +1990,45 @@ impl Context<'_> {
         if is_unrendered(&e.name) && e.name != "symbol" {
             return None;
         }
-        if get(&properties(e, self.rules), "display") == Some("none") {
+        let p = properties(e, self.rules);
+        if get(&p, "display") == Some("none") {
             return None;
         }
-        let b = self.object_bbox(e, viewport, depth)?;
-        let mut m = match e.attr("transform") {
-            Some(text) => parse_transform(text),
-            None => IDENTITY,
+        // (A nested svg's content is in its view box's units.)
+        let mut b = if e.name == "svg" {
+            let (fit, inner, _) = self.viewport_of(e, &p, viewport)?;
+            through(&fit, self.object_bbox(e, inner, depth)?)?
+        } else {
+            self.object_bbox(e, viewport, depth)?
         };
+        let own = self.own_transform(e, &p, Paint::initial().font_size, viewport, || Some(b));
         if e.name == "use" {
-            m = M::translation(length(e.attr("x")).unwrap_or(0.0) as f32, length(e.attr("y")).unwrap_or(0.0) as f32).then(&m);
+            b = through(&used_at(e), b)?;
         }
-        if m == IDENTITY {
-            return Some(b);
+        match own {
+            Some(own) => through(&own, b),
+            None => Some(b),
         }
-        let corners = [m.apply(v2(b[0], b[1])), m.apply(v2(b[2], b[1])), m.apply(v2(b[2], b[3])), m.apply(v2(b[0], b[3]))];
-        points_bbox(&vec![(corners.to_vec(), true)])
+    }
+
+    /// What a `use` names, when the drawing has it.
+    fn used(&self, e: &Element) -> Option<&Element> {
+        let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).unwrap_or("");
+        href.strip_prefix('#').and_then(|h| self.ids.get(h)).copied()
+    }
+
+    /// The viewport a `use` makes of the symbol or the svg it names (`use_content`): the map of its content's units, past
+    /// the use's own x and y, and its size in them; None when it shows nothing.
+    fn used_viewport(&self, e: &Element, target: &Element, viewport: V2) -> Option<(M, V2)> {
+        let width = length(e.attr("width")).or_else(|| length(target.attr("width"))).unwrap_or(viewport.x as f64);
+        let height = length(e.attr("height")).or_else(|| length(target.attr("height"))).unwrap_or(viewport.y as f64);
+        match view_box(target) {
+            Some(b) if empty_view_box(b) => None,
+            Some(b) if b[2] > 0.0 && b[3] > 0.0 => {
+                (width > 0.0 && height > 0.0).then(|| (pattern::fit(b, width, height, target.attr("preserveAspectRatio")), v2(b[2] as f32, b[3] as f32)))
+            }
+            _ => Some((IDENTITY, viewport)),
+        }
     }
 
     /// `<use href="#id">` (SVG 2 §5.6): its target drawn at x, y with the use's paint inherited; a symbol (or an svg) as a
@@ -1971,11 +2047,11 @@ impl Context<'_> {
             return;
         }
         let paint = inherited.with(&p);
-        let mut local = match e.attr("transform") {
-            Some(text) => parse_transform(text).then(transform),
+        let mut local = match self.own_transform(e, &p, paint.font_size, viewport, || self.object_bbox(e, viewport, depth)) {
+            Some(own) => own.then(transform),
             None => *transform,
         };
-        local = M::translation(length(e.attr("x")).unwrap_or(0.0) as f32, length(e.attr("y")).unwrap_or(0.0) as f32).then(&local);
+        local = used_at(e).then(&local);
         let own = self.clip_within(&p, e, &local, viewport, &mut canvas.raster, clip, depth);
         let clip = own.as_ref().or(clip);
         let masked = self.mask_within(&p, e, &local, viewport, canvas, clip, depth);
@@ -2038,8 +2114,7 @@ impl Context<'_> {
             && width > 0.0
             && height > 0.0
         {
-            let (sx, sy, tx, ty) = pattern::aspect_fit(b, width, height, target.attr("preserveAspectRatio"));
-            local = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32).then(&local);
+            local = pattern::fit(b, width, height, target.attr("preserveAspectRatio")).then(&local);
             viewport = v2(b[2] as f32, b[3] as f32);
         }
         let own = paint.with(&properties(target, self.rules));
@@ -2047,6 +2122,37 @@ impl Context<'_> {
             self.draw(child, &own, &local, canvas, viewport, depth + 1, clip);
         }
     }
+}
+
+/// A box through `m`: the box of its corners there.
+fn through(m: &M, b: [f32; 4]) -> Option<[f32; 4]> {
+    if *m == IDENTITY {
+        return Some(b);
+    }
+    let corners = [m.apply(v2(b[0], b[1])), m.apply(v2(b[2], b[1])), m.apply(v2(b[2], b[3])), m.apply(v2(b[0], b[3]))];
+    points_bbox(&vec![(corners.to_vec(), true)])
+}
+
+/// Where a `use` puts what it uses: its x and y.
+fn used_at(e: &Element) -> M {
+    M::translation(length(e.attr("x")).unwrap_or(0.0) as f32, length(e.attr("y")).unwrap_or(0.0) as f32)
+}
+
+/// What CSS says of a geometry property (SVG 2 §8.12: `cx`, `cy`, `r`, `rx`, `ry`, `x`, `y`, `width`, `height`) in an
+/// element's properties, over its attribute: a length, a percentage or auto; None when it says nothing valid.
+fn geometry<'v>(p: &'v [(String, String)], name: &str) -> Option<&'v str> {
+    get(p, name).map(str::trim).filter(|v| *v == "auto" || css_transform::length(v, Some(0.0), 16.0).is_some())
+}
+
+/// A path's data: its `d` property (`path("…")`, or none, which draws nothing), else its attribute.
+fn path_data<'v>(e: &'v Element, p: &'v [(String, String)]) -> Option<&'v str> {
+    let Some(value) = get(p, "d").map(str::trim) else { return e.attr("d") };
+    if value == "none" {
+        return None;
+    }
+    let data = value.strip_prefix("path(").and_then(|v| v.strip_suffix(')')).map(str::trim);
+    let data = data.and_then(|v| v.strip_prefix(['"', '\'']).and_then(|v| v.strip_suffix(['"', '\''])));
+    data.or_else(|| e.attr("d"))
 }
 
 /// The box of a shape's points, None when it has none.
@@ -2061,11 +2167,23 @@ fn points_bbox(shape: &Shape) -> Option<[f32; 4]> {
 /// An element's outline in its own units: subpaths, and whether each is closed. Its lengths in percent are of the viewport
 /// (SVG 2 §8.9: x and widths of its width, y and heights of its height, others of its normalized diagonal), as Bootstrap's
 /// `<rect width="100%" height="100%">`. Its curves are fine enough for a canvas where a unit covers `scale` pixels.
-fn shape(e: &Element, viewport: V2, scale: f32) -> Option<Shape> {
+/// (`p`: its properties, whose geometry CSS may give, `geometry`.)
+fn shape(e: &Element, p: &[(String, String)], viewport: V2, scale: f32) -> Option<Shape> {
     let (vw, vh) = (viewport.x as f64, viewport.y as f64);
     let diagonal = ((vw * vw + vh * vh) / 2.0).sqrt();
     let a = |name: &str| -> f64 {
-        let text = e.attr(name).map(str::trim);
+        let text = match geometry(p, name) {
+            Some("auto") => return 0.0,
+            Some(styled) => {
+                let of = match name {
+                    "x" | "cx" | "width" | "rx" => vw,
+                    "y" | "cy" | "height" | "ry" => vh,
+                    _ => diagonal,
+                };
+                return css_transform::length(styled, Some(of), Paint::initial().font_size).unwrap_or(0.0);
+            }
+            None => e.attr(name).map(str::trim),
+        };
         if let Some(percent) = text.and_then(|t| t.strip_suffix('%')).and_then(|p| p.trim().parse::<f64>().ok()) {
             return percent / 100.0
                 * match name {
@@ -2077,15 +2195,17 @@ fn shape(e: &Element, viewport: V2, scale: f32) -> Option<Shape> {
         length(text).unwrap_or(0.0)
     };
     match e.name.as_str() {
-        "path" => Some(parse_path(e.attr("d")?, scale).into_iter().filter(|(p, _)| p.len() > 1).collect()),
+        "path" => Some(parse_path(path_data(e, p)?, scale).into_iter().filter(|(p, _)| p.len() > 1).collect()),
         // (An image's box: its x, y, width and height, as a rect's; its rx and ry are not its.)
         "rect" | "image" => {
             let (x, y, w, h) = (a("x"), a("y"), a("width"), a("height"));
             if w <= 0.0 || h <= 0.0 {
                 return None;
             }
-            let rx = if e.attr("rx").is_some() { a("rx") } else if e.attr("ry").is_some() { a("ry") } else { 0.0 };
-            let ry = if e.attr("ry").is_some() { a("ry") } else { rx };
+            // (auto: as the other one.)
+            let given = |name: &str| geometry(p, name).or_else(|| e.attr(name)).is_some_and(|v| v.trim() != "auto");
+            let rx = if given("rx") { a("rx") } else if given("ry") { a("ry") } else { 0.0 };
+            let ry = if given("ry") { a("ry") } else { rx };
             let (rx, ry) = (rx.min(w / 2.0), ry.min(h / 2.0));
             if rx <= 0.0 || ry <= 0.0 {
                 return Some(vec![(
@@ -3690,7 +3810,8 @@ mod tests {
         // Hidden (svg.css's default, no attribute), with a view box, or all within its box: drawn in its box, as before.
         assert_eq!(overflow_area(&wire.replace(" overflow='visible'", ""), 1.0, 1.0), None);
         assert_eq!(overflow_area(&wire.replace("overflow='visible'", "overflow='hidden'"), 1.0, 1.0), None);
-        assert_eq!(overflow_area(&wire.replace("overflow='visible'", "overflow='visible' viewBox='0 0 1 1'"), 1.0, 1.0), None);
+        // (Its view box fitted in the box: here a unit is a pixel too.)
+        assert!(overflow_area(&wire.replace("overflow='visible'", "overflow='visible' viewBox='0 0 1 1'"), 1.0, 1.0).is_some());
         assert_eq!(overflow_area(wire, 100.0, 100.0), None);
         // Its corner past its box too (a path above and left of it).
         let up = "<svg xmlns='http://www.w3.org/2000/svg' overflow='visible'><path d='M-20 -10 L5 5' stroke='#ff0000'/></svg>";

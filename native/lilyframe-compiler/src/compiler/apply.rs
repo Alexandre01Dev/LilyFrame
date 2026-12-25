@@ -3,7 +3,7 @@
 
 use super::facts::{kept_as_written, Facts, Says, Traits, Turn};
 use super::{lower_invariant, Compilation, INHERITED, INVALID_PREFIX};
-use crate::computed::{Computed, CustomProperties, CustomValue, CustomValues, Taint, LineHeightKind, LOGICAL_CONTENT, RATIO_GIVEN, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY, SAFE_SELF};
+use crate::computed::{Computed, UNSAFE_CONTENT, CustomProperties, CustomValue, CustomValues, Taint, LineHeightKind, LOGICAL_CONTENT, RATIO_GIVEN, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF, SAFE_CONTENT, SAFE_ITEMS, SAFE_JUSTIFY, SAFE_SELF};
 use crate::css_parser::Declaration;
 use crate::node::GridLine;
 use crate::number::parse_double;
@@ -412,7 +412,7 @@ impl Compilation {
             value = filled;
         }
         let mut cased = value;
-        value = lower_invariant(&cased);
+        value = lower_value(&property, &cased);
         // A gradient CSS refuses: the declaration dropped, or unset when a variable was put in it.
         if value.contains("gradient(") && crate::gradient_grammar::refused(&value) {
             if !substituted {
@@ -574,7 +574,7 @@ impl Compilation {
         if self.apply_in_place {
             if self.apply_one_resolved(c, parent, property, resolved) {
                 if property == "font-size" {
-                    font_size_kind(c, value);
+                    font_size_kind(c, parent, value);
                 }
             } else {
                 self.apply_refused = true;
@@ -584,7 +584,7 @@ impl Compilation {
         let mut attempt = c.clone();
         if self.apply_one_resolved(&mut attempt, parent, property, resolved) {
             if property == "font-size" {
-                font_size_kind(&mut attempt, value);
+                font_size_kind(&mut attempt, parent, value);
             }
             *c = attempt;
         } else {
@@ -644,24 +644,26 @@ impl Compilation {
             return true;
         }
 
-        // Inherited: the marks of open-quote and close-quote as written (`pseudo::quote_mark`), auto not recorded.
-        if property == "quotes" {
-            let mut quotes = d.value.trim().to_string();
-            if has_substitution(&quotes) {
-                quotes = self.substitute(&quotes, &c.custom, 0).unwrap_or_else(|| "unset".into());
+        // Inherited: the marks of open-quote and close-quote (`pseudo::quote_mark`), and what a line broken at a soft hyphen
+        // ends with (`build::text_leaf_split`), as written, auto not recorded.
+        if matches!(property, "quotes" | "hyphenate-character") {
+            let mut value = d.value.trim().to_string();
+            if has_substitution(&value) {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
             }
-            let kept = match lower_invariant(quotes.trim()).as_str() {
+            let kept = match lower_invariant(value.trim()).as_str() {
                 "auto" | "initial" => None,
-                "none" => Some("none".to_string()),
-                "inherit" | "unset" | "revert" | "revert-layer" | "match-parent" => parent.text_other.get("quotes").cloned(),
-                _ if quotes.trim_start().starts_with(['"', '\'']) => Some(quotes),
+                "none" if property == "quotes" => Some("none".to_string()),
+                "inherit" | "unset" | "revert" | "revert-layer" | "match-parent" => parent.text_other.get(property).cloned(),
+                _ if property == "hyphenate-character" && crate::hyphenate::character(&value).is_none() => return true,
+                _ if value.trim_start().starts_with(['"', '\'']) => Some(value),
                 _ => return true,
             };
-            if c.text_other.get("quotes") != kept.as_ref() {
+            if c.text_other.get(property) != kept.as_ref() {
                 let map = Rc::make_mut(&mut c.text_other);
                 match kept {
-                    Some(kept) => map.insert("quotes".into(), kept),
-                    None => map.remove("quotes"),
+                    Some(kept) => map.insert(property.into(), kept),
+                    None => map.remove(property),
                 };
             }
             return true;
@@ -1204,8 +1206,11 @@ impl Compilation {
                 set!(c.style.align_self, align(if value == "anchor-center" { "center" } else { value }, true))
             }
             "align-content" => {
+                let stays = value.starts_with("unsafe ");
                 let (safe, value) = overflow_position(value);
-                c.safe = if safe { c.safe | SAFE_CONTENT } else { c.safe & !SAFE_CONTENT };
+                c.safe = c.safe & !(SAFE_CONTENT | UNSAFE_CONTENT)
+                    | if safe { SAFE_CONTENT } else { 0 }
+                    | if stays { UNSAFE_CONTENT } else { 0 };
                 let r = match value {
                     "flex-start" | "flow-start" | "start" => Some(UiAlignContent::FlexStart),
                     "flex-end" | "flow-end" | "end" => Some(UiAlignContent::FlexEnd),
@@ -1708,21 +1713,13 @@ impl Compilation {
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift);
                     return true;
                 }
-                // (Its percentage is of the element's own line height, which is applied before.)
-                if let Some((shift, percent)) = crate::values::pixels_and_percent(value) {
-                    let line = match c.line_height_kind {
-                        LineHeightKind::Number => c.line_height * c.font_size,
-                        LineHeightKind::Length => c.line_height,
-                        LineHeightKind::Normal => self.list_line_height(c),
-                    };
-                    c.style.set_vertical_align(UiVerticalAlign::Length, shift + percent / 100.0 * line);
-                    return true;
-                }
-                // (A `min()` or a `max()` of the two.)
-                if let Some(sum) = crate::values::calc_length(value)
-                    && let Some(line) = px(&self.resolve_units("1lh", c.font_size, self.root_font_size, c))
-                    && let Some(shift) = sum.resolve(line)
-                {
+                // A calculation with a percentage: of the box's own line height (CSS 2.1 §10.8.1), known here.
+                let line = |c: &Computed| match c.line_height_kind {
+                    LineHeightKind::Number => c.line_height * c.font_size,
+                    LineHeightKind::Length => c.line_height,
+                    LineHeightKind::Normal => self.list_line_height(c),
+                };
+                if let Some(shift) = crate::values::calc_length(value).and_then(|sum| sum.resolve(line(c))) {
                     c.style.set_vertical_align(UiVerticalAlign::Length, shift);
                     return true;
                 }
@@ -1752,6 +1749,8 @@ impl Compilation {
             // right are resolved with the direction where it is written (`build::text_align_of`).
             "text-align-last" => text(c, property, value, &["auto"]),
             "text-autospace" if matches!(value, "normal" | "no-autospace") => text(c, property, value, &["no-autospace"]),
+            // Inherited: how a block container's lines are scaled to their room (`build::text_fit_of`), none not recorded.
+            "text-fit" => text(c, property, value, &["none"]),
             "text-justify" if matches!(value, "auto" | "none" | "inter-word" | "inter-character" | "distribute") => text(c, property, value, &["auto"]),
             // Inherited: whether the system's font smoothing makes its strokes heavier (macOS), which auto and
             // subpixel-antialiased leave on (`build::unsmoothed`).
@@ -2059,6 +2058,117 @@ fn overflow_position(value: &str) -> (bool, &str) {
     }
 }
 
+/// A property's value in lower case, but for what CSS tells capitals from small letters in: the tags of a font's axes and
+/// features (`"FILL" 1, "GRAD" 0`), and the names a page makes (CSS Values 4 §4.2, <custom-ident> and <dashed-ident>):
+/// `animation: fadeIn 1s` is of `@keyframes fadeIn`, not of `fadein`.
+pub(super) fn lower_value(property: &str, value: &str) -> String {
+    match property {
+        "font-variation-settings" | "font-feature-settings" => lower_but_strings(value),
+        // (Most values have none.)
+        _ if !value.bytes().any(|b| b.is_ascii_uppercase()) && value.is_ascii() => value.to_string(),
+        _ => match words_of(property) {
+            Some(words) => lower_but_names(value, Some(words)),
+            None if value.contains("--") => lower_but_names(value, None),
+            None => lower_invariant(value),
+        },
+    }
+}
+
+/// The keywords of a property whose other words are names the page made; None for a property that takes none, but
+/// dashed ones.
+fn words_of(property: &str) -> Option<&'static [&'static str]> {
+    Some(match property {
+        "animation" => &[
+            "none", "auto", "infinite", "normal", "reverse", "alternate", "alternate-reverse", "forwards", "backwards", "both", "running",
+            "paused", "linear", "ease", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end",
+        ],
+        "animation-name" | "container-name" => &["none"],
+        "container" => &["none", "normal", "size", "inline-size", "scroll-state"],
+        "grid" | "grid-template" | "grid-template-columns" | "grid-template-rows" | "grid-template-areas" | "grid-area" | "grid-row" | "grid-column"
+        | "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
+            &["none", "auto", "span", "subgrid", "masonry", "auto-flow", "dense", "row", "column", "min-content", "max-content"]
+        }
+        _ => return None,
+    })
+}
+
+/// A value in lower case but for the names in it: what begins with two hyphens and, when `words` says the property's
+/// keywords, its strings, what is between square brackets (a grid's lines) and every other word that is none of them.
+fn lower_but_names(value: &str, words: Option<&[&str]>) -> String {
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '\\') || !c.is_ascii();
+    let mut out = String::with_capacity(value.len());
+    let mut lines = false;
+    let mut rest = value;
+    while let Some(c) = rest.chars().next() {
+        let end = match c {
+            '"' | '\'' => {
+                // (Up to its own quote; an escaped one is not it.)
+                let mut escaped = false;
+                let close = rest[1..].find(|q| {
+                    let ends = q == c && !escaped;
+                    escaped = q == '\\' && !escaped;
+                    ends
+                });
+                close.map_or(rest.len(), |at| at + 2)
+            }
+            _ if part(c) => rest.find(|c| !part(c)).unwrap_or(rest.len()),
+            _ => {
+                lines = c == '[' || lines && c != ']';
+                c.len_utf8()
+            }
+        };
+        let (word, after) = rest.split_at(end);
+        // (A number and its unit: `1S`, `-5S`; `.5S` begins at its point.)
+        let number = word.trim_start_matches('-').starts_with(|c: char| c.is_ascii_digit()) && !word.starts_with("--");
+        let keyword = || WIDE_KEYWORDS.iter().chain(words.into_iter().flatten()).any(|k| k.eq_ignore_ascii_case(word));
+        let name = word.starts_with("--") || words.is_some() && (c == '"' || c == '\'' || lines || !number && !after.starts_with('(') && !keyword());
+        if name { out.push_str(word) } else { out.push_str(&lower_invariant(word)) }
+        rest = after;
+    }
+    out
+}
+
+#[cfg(test)]
+mod names_tests {
+    use super::lower_value;
+
+    #[test]
+    fn a_name_the_page_made_keeps_its_capitals_and_keywords_do_not() {
+        for (property, written, read) in [
+            ("animation", "1S INFINITE Fade-In, spinOnce -.5S Ease-In-Out Both", "1s infinite Fade-In, spinOnce -.5s ease-in-out both"),
+            ("animation", "slideUp 1s Cubic-Bezier(.1,.2,.3,1) 2E0s", "slideUp 1s cubic-bezier(.1,.2,.3,1) 2e0s"),
+            ("animation-name", "\"Fade In\", NONE, Épanouir", "\"Fade In\", none, Épanouir"),
+            ("animation-name", "\"A \\\" B\", C", "\"A \\\" B\", C"),
+            ("animation-name", "\"never closed", "\"never closed"),
+            ("container", "Side / Inline-Size", "Side / inline-size"),
+            ("grid-area", "Main / SPAN 2 / AUTO", "Main / span 2 / auto"),
+            ("grid-template-columns", "[Full-Start] MinMax(10PX, 1FR) [Full-End Auto]", "[Full-Start] minmax(10px, 1fr) [Full-End Auto]"),
+            ("grid-template-areas", "\"Head Head\"", "\"Head Head\""),
+            ("transition", "--mySize 1S EASE, Width 2s", "--mySize 1s ease, width 2s"),
+            ("left", "ANCHOR(--Menu Right)", "anchor(--Menu right)"),
+            ("display", "Inline-Block", "inline-block"),
+        ] {
+            assert_eq!(lower_value(property, written), read, "{property}: {written}");
+        }
+    }
+}
+
+/// A value in lower case but for what its quotes hold.
+fn lower_but_strings(value: &str) -> String {
+    let mut quote = None;
+    value
+        .chars()
+        .map(|ch| {
+            match quote {
+                Some(open) if ch == open => quote = None,
+                None if matches!(ch, '"' | '\'') => quote = Some(ch),
+                _ => {}
+            }
+            if quote.is_none() { ch.to_ascii_lowercase() } else { ch }
+        })
+        .collect()
+}
+
 /// Records an inherited text property; text then refuses what is not its initial value.
 fn text(c: &mut Computed, property: &str, value: &str, initial: &[&str]) -> bool {
     let map = Rc::make_mut(&mut c.text_other);
@@ -2096,8 +2206,10 @@ fn drop_anchor(c: &mut Computed, property: &str) {
     }
 }
 
-/// A font size's kind, from the value as written; a keyword's size in its family.
-fn font_size_kind(c: &mut Computed, value: &str) {
+/// A font size's kind, from the value as written; a keyword's size in its family. One relative to its parent's is given
+/// absolutely when that one is, a math function's always (Blink's `StyleBuilderConverterBase::ConvertFontSize`): `code
+/// { font-size: 90% }` in a page of 14 px is 12.6 px, not 13/16 of that.
+fn font_size_kind(c: &mut Computed, parent: &Computed, value: &str) {
     if let Some(k) = FONT_SIZE_KEYWORDS.iter().position(|w| *w == value) {
         let keyword = k as i32 + 1;
         c.font_size_keyword = keyword;
@@ -2105,9 +2217,9 @@ fn font_size_kind(c: &mut Computed, value: &str) {
         c.font_size = keyword_font_size(keyword, is_monospace(&c.font_family)) * c.zoom as f64;
         return;
     }
-    let relative = value == "smaller" || value == "larger" || value.contains('%') || has_relative_unit(value);
+    let relative = value == "smaller" || value == "larger" || !value.contains('(') && (value.contains('%') || has_relative_unit(value));
     c.font_size_keyword = 0;
-    c.font_size_absolute = !relative;
+    c.font_size_absolute = !relative || parent.font_size_absolute;
 }
 
 /// A change of generic family between monospace and another resizes what was not given absolutely, as Blink does.
@@ -2830,7 +2942,8 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "align-content" => {
             s.align_content = from.align_content;
             c.set_logical(LOGICAL_CONTENT, source.has(LOGICAL_CONTENT));
-            c.safe = (c.safe & !SAFE_CONTENT) | (source.safe & SAFE_CONTENT);
+            let of_content = SAFE_CONTENT | UNSAFE_CONTENT;
+            c.safe = (c.safe & !of_content) | (source.safe & of_content);
         }
         "justify-items" => {
             s.justify_items = from.justify_items;
@@ -3237,7 +3350,7 @@ impl Compilation {
             // (Out of the element's zoom, as Chromium keeps them: zoomed where a property uses them, and only there.)
             let unzoomed;
             let base = if c.zoom != 1.0 {
-                unzoomed = Computed { zoom: 1.0, ..c.rezoomed(1.0 / c.zoom as f64) };
+                unzoomed = c.unzoomed();
                 &unzoomed
             } else {
                 &*c

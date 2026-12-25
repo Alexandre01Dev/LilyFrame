@@ -1,0 +1,47 @@
+{
+ "name": {
+  "right": "    snake.add(to);",
+  "wrong": "    snake.push(to);",
+  "code": "FLET1218",
+  "says": "Type 'List<Spot>' has no method 'push'.",
+  "at": "main.flet:44:11",
+  "from": 10,
+  "length": 4,
+  "line": "    snake.push(to);",
+  "help": [
+   "help: List has no method 'push'; Froglet's is 'add(value: Any)'.",
+   "write: snake.add(to);"
+  ],
+  "errors": 1,
+  "then": "OK main.flet (266 functions, 5182 instructions)"
+ },
+ "look": {
+  "by": "picture",
+  "size": "700x500",
+  "right": ".snake { fill: none; stroke-linejoin: round }",
+  "wrong": ".snake { stroke-linejoin: round }"
+ },
+ "tests": [
+  {
+   "name": "Il attend qu’on joue",
+   "ms": 740
+  },
+  {
+   "name": "Une flèche le fait partir",
+   "ms": 1970
+  },
+  {
+   "name": "Une pomme l’allonge",
+   "ms": 4440
+  },
+  {
+   "name": "Il ne fait jamais demi-tour",
+   "ms": 4143
+  },
+  {
+   "name": "Le mur arrête la partie",
+   "ms": 5451
+  }
+ ],
+ "end": "5 passed, 0 failed, 5 in all, 16789 ms"
+}

@@ -70,6 +70,8 @@ fn text_style(font: u32, start: u32, length: u32) -> Style {
                 combine_upright: false,
                 autospace: false,
                 hollow: false,
+                fit: crate::text::TextFit::NONE,
+                hyphen: crate::text::Hyphen::DASH,
                 font_size: 16.0,
                 line_height: crate::text::LineHeight::Normal,
                 letter_spacing: 0.0,
@@ -1191,9 +1193,9 @@ fn abi44_extreme_columns_lay_out_and_paint_within_bounds() {
             child.layout.display = flex::Display::Block;
             child.layout.width = Length::Auto;
             child.layout.position = crate::flex::Position::Static;
-            // Outlined, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c;
+            // Clipped, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c;
             // `abi44_sliced_*` cuts them).
-            child.outline = true;
+            child.layout.overflow = flex::Overflow::Hidden;
             operations.push(insert(Some(0), &child));
         }
         let (status, _) = doc.apply(&operations, b"");
@@ -1346,8 +1348,8 @@ fn abi44_offset_children_draw_fewer_rules_than_children() {
                     child.layout.display = flex::Display::Block;
                     child.layout.width = Length::Auto;
                     child.layout.position = Position::Static;
-                    // Outlined, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c).
-                    child.outline = true;
+                    // Clipped, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c).
+                    child.layout.overflow = flex::Overflow::Hidden;
                     if index % 2 == 0 {
                         if relative {
                             child.layout.position = Position::Relative;
@@ -2175,8 +2177,9 @@ fn abi44_column_rules_stay_within_the_documents_size() {
 /// each balanced and placed on its own, laid out in bounded time with finite boxes, the rules within the document's
 /// budget (its nodes and 256). Flagged boxes that are not the container's in-flow block children do not span (the
 /// verification of 939d3e4, C4): one in 97 absolute and one in 89 floated, each laid out in its column, 3 high and
-/// narrower than the content box. A grandchild in one block of 83 spans (the block lets it through, and is as high
-/// as it, in its column): the spanners across the content box are exactly the in-flow children and the grandchildren.
+/// narrower than the content box. A grandchild in one block of 83 spans (the block lets it through, its fragments
+/// empty, the block the last one, below the spanner in its column: Chromium 152, probed): the
+/// spanners across the content box are exactly the in-flow children and the grandchildren.
 #[test]
 fn abi44_spanner_rows_stay_within_bounds() {
     use crate::flex::{Multicol, multicol_flags};
@@ -2196,7 +2199,7 @@ fn abi44_spanner_rows_stay_within_bounds() {
         operation.multicol =
             RawMulticol { flags: multicol_flags::SPAN_ALL, column_count: 0, column_width: 0.0, ..columns_record() };
     };
-    let (mut spanners_in_flow, mut others) = (0usize, 0usize);
+    let (mut spanners_in_flow, mut others, mut around) = (0usize, 0usize, 0usize);
     for index in 0..4_960u32 {
         let mut child = sized(0.0, if index % 2 == 0 { 1e4 } else { 3.0 });
         child.layout.display = flex::Display::Block;
@@ -2215,8 +2218,8 @@ fn abi44_spanner_rows_stay_within_bounds() {
             spanning(&mut operation);
             operations.push(operation);
             spanners_in_flow += 1;
-            // Its block: the spanner's height, in its column.
-            others += 1;
+            // Its block: empty, in its column.
+            around += 1;
             continue;
         }
         if index % 2 == 1 && index % 97 == 5 {
@@ -2252,6 +2255,8 @@ fn abi44_spanner_rows_stay_within_bounds() {
     assert!(spanners.windows(2).all(|pair| pair[0].y < pair[1].y));
     let narrow = snapshot.rects.iter().filter(|rect| rect.height == 3.0 && rect.width < 1024.0).count();
     assert_eq!(narrow, others);
+    let empty = snapshot.rects.iter().filter(|rect| rect.height == 0.0 && rect.width < 1024.0).count();
+    assert_eq!(empty, around);
 }
 
 /// ABI 44 security (counter-check of the audit, frames): a page's frames are documents of their own, and each draws at
@@ -2482,8 +2487,8 @@ fn abi44_columns_searched_past_2_47_px_end() {
         child.layout.display = flex::Display::Block;
         child.layout.width = Length::Auto;
         child.layout.position = crate::flex::Position::Static;
-        // Outlined, so kept whole.
-        child.outline = true;
+        // Clipped, so kept whole.
+        child.layout.overflow = flex::Overflow::Hidden;
         operations.push(insert(Some(0), &child));
     }
     let started = std::time::Instant::now();

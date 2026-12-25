@@ -1,0 +1,6 @@
+# The course, part by part, for <Lessons/>. title: the group of its pages in pages.tsv.
+numeral	title	blurb	chapters
+I	The page	A folder, a command, and a page that answers.	learn/01-window learn/02-change learn/03-layout learn/04-scripts learn/05-modules
+II	The application	A name and an icon, real files, a menu.	learn/06-identity learn/07-files learn/08-keep learn/09-menu learn/10-node
+III	Hand it over	One file to give away, and a look at what it costs.	learn/11-one-file learn/12-inside
+IV	A larger application	Components, a style that is checked, and several screens.	learn/13-froglet learn/14-screens

@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>changes</title><script src=changes.js></script><body><script>
+const s = document.createElement('style');
+s.textContent = CASES.map((c, i) => c[1].replaceAll('&', '#c' + i)).join('\n'); document.head.append(s);
+document.body.innerHTML = CASES.map((c, i) => `<div id=c${i} class=t>x${c[2]}</div>`).join('');
+</script>

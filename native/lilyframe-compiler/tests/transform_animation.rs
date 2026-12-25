@@ -176,3 +176,57 @@ fn an_important_declaration_wins_over_an_animation() {
     assert!(!still("width: 44px !important") && !still("margin: 0 !important"));
     assert!(!still("width: 44px; margin: 0"));
 }
+
+/// The node of the element named `of`'s ::before or ::after.
+fn generated(p: &CompiledPage, of: &str, which: &str) -> NodeId {
+    p.tree.descendants_and_self(named(p, of)).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(which)).unwrap_or_else(|| panic!("no {which}"))
+}
+
+/// A ::before and an ::after are animated as an element of the same values is (CSS Animations 1 §3). None was: the
+/// turning halves of a loading wheel, which most pages draw so, stood still.
+#[test]
+fn a_generated_box_has_its_animations() {
+    let css = "@keyframes turn { from { transform: rotate(130deg) } 50% { transform: rotate(-5deg) } }
+        @keyframes fade { to { opacity: .25; background: #0f0 } } @keyframes grow { to { width: 70% } }
+        @property --a { syntax: '<angle>'; inherits: false; initial-value: 0deg } @keyframes spin { to { --a: 360deg } }
+        p { position: relative; width: 200px; height: 90px } p::before, p::after { content: ''; position: absolute } b { position: absolute }
+        .t { transform: rotate(45deg); height: 9px; width: 50px; animation: turn 2s -1s ease-in infinite }
+        .f { opacity: .5; animation: fade 1s, grow 3s alternate } .i { transform: none !important; animation: turn 1s, grow 1s }
+        .r { transform: rotate(var(--a)); animation: spin 1s linear }";
+    for class in ["t", "f", "i", "r"] {
+        let own = page(css, &format!("<p><b id=e class={class}></b></p>"));
+        let own = own.tree[named(&own, "e")].motion.as_deref().expect("the element's motion").clone();
+        assert!(own.animations.as_ref().is_some_and(|a| !a.is_empty()), "{class}");
+        for which in ["::before", "::after"] {
+            let rules = css.replace(&format!(".{class} {{"), &format!("#q{which} {{"));
+            let p = page(&rules, "<p id=q></p>");
+            let motion = p.tree[generated(&p, "q", which)].motion.as_deref().unwrap_or_else(|| panic!("{class}: no motion on {which}"));
+            assert_eq!(motion, &own, "{class}{which}");
+        }
+    }
+    // Its opacity, moved by an animation, is a layer's: its colours are compiled whole.
+    let p = page("@keyframes fade { from { opacity: 0 } } #q::before { content: 'x'; color: #123456; opacity: .5; animation: fade 1s }", "<p id=q></p>");
+    let node = &p.tree[generated(&p, "q", "::before")];
+    assert_eq!((node.group_opacity, node.motion.as_deref().and_then(|m| m.animated_opacity)), (Some(0.5), Some(0.5)));
+}
+
+/// A state of its element that gives a generated box other values, or an animation: its transitions are there to run them,
+/// and the animation is reported.
+#[test]
+fn a_state_moves_a_generated_box() {
+    let css = "@keyframes turn { to { transform: rotate(90deg) } } p { position: relative; height: 40px }
+        p::after { content: ''; position: absolute; left: 0; width: 0; height: 2px; transition: width .3s ease-out } p:hover::after { width: 100% }
+        p::before { content: ''; position: absolute; height: 2px } p:hover::before { animation: turn 1s }";
+    let mut p = page(css, "<p id=q></p>");
+    let (q, after, before) = (named(&p, "q"), generated(&p, "q", "::after"), generated(&p, "q", "::before"));
+    let mut specs = p.tree[after].motion.as_deref().and_then(|m| m.transitions.clone()).expect("its transitions");
+    // (What a border in the text's own colour goes by is told beside the page's own: `motion::BORDER_OF_TEXT`.)
+    specs.retain(|s| s.property != lilyframe_compiler::motion::BORDER_OF_TEXT);
+    assert_eq!((specs.len(), specs[0].property.as_str(), specs[0].duration), (1, "width", 300.0));
+    assert!(p.tree[before].motion.is_none());
+    let (_, patched) = p.apply_states(Some(q), None, None, false);
+    assert!(patched.contains(&after) && patched.contains(&before));
+    assert_eq!(p.tree[before].motion.as_deref().and_then(|m| m.animations.as_ref()).map(Vec::len), Some(1));
+    p.apply_states(None, None, None, false);
+    assert!(p.tree[before].motion.is_none());
+}

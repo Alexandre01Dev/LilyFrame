@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The package's assembly. -->
+  <PropertyGroup>
+    <TargetFramework>$(Framework)</TargetFramework>
+    <AssemblyName>LilyFrame.Embed</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(PACKAGE)/Runtime/*.cs" />
+    <ProjectReference Include="../Unity/Unity.csproj" />
+  </ItemGroup>
+</Project>

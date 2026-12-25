@@ -175,6 +175,8 @@ fn text_page(font: u32) -> Scenario {
                             combine_upright: false,
                             autospace: false,
                             hollow: false,
+                            fit: crate::text::TextFit::NONE,
+                            hyphen: crate::text::Hyphen::DASH,
                             font_size: 16.0,
                             line_height: crate::text::LineHeight::Normal,
                             letter_spacing: 0.0,
@@ -452,6 +454,8 @@ fn prose(font: u32) -> Scenario {
         combine_upright: false,
         autospace: false,
         hollow: false,
+        fit: crate::text::TextFit::NONE,
+        hyphen: crate::text::Hyphen::DASH,
         font_size: 16.0,
         line_height: crate::text::LineHeight::Normal,
         letter_spacing: 0.0,
@@ -467,7 +471,7 @@ fn prose(font: u32) -> Scenario {
     };
     let strut = Some(crate::retained::Strut { font, style: set });
     let block = |inline| flex::Style { display: flex::Display::Block, inline, shrink: 1.0, ..flex::Style::DEFAULT };
-    let mut leaf = |text: &mut String, seed: usize, words: usize| {
+    let leaf = |text: &mut String, seed: usize, words: usize| {
         let start = text.len() as u32;
         for word in 0..words {
             text.push_str(WORDS[(seed + word * 5) % WORDS.len()]);

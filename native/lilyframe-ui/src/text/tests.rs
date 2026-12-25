@@ -33,6 +33,8 @@ const STYLE: TextStyle = TextStyle {
     combine_upright: false,
     autospace: false,
     hollow: false,
+    fit: crate::text::TextFit::NONE,
+    hyphen: crate::text::Hyphen::DASH,
     font_size: 16.0,
     line_height: LineHeight::Normal,
     letter_spacing: 0.0,
@@ -381,6 +383,16 @@ fn style_scales_spaces_and_sets_the_line_height() {
     );
 }
 
+/// Chromium 152: a font's line spacing is its ascent, descent and gap, a negative gap too (macOS's Tamil Sangam MN: lines
+/// of 101 px at 100 px, for letters of 111).
+#[test]
+fn a_negative_line_gap_brings_the_lines_closer() {
+    let font = Font::new(FontMetrics { line_gap: -2.0, ..METRICS }, &[(97, 8.0)]).unwrap();
+    let metrics = line_metrics(&font, &STYLE);
+    assert_eq!(metrics.height, METRICS.ascent - METRICS.descent - 2.0);
+    assert_eq!(metrics.baseline, METRICS.ascent - 1.0);
+}
+
 #[test]
 fn invalid_fonts_styles_and_requests_are_refused() {
     let glyphs = [(97, 8.0), (98, 8.0)];
@@ -403,6 +415,10 @@ fn invalid_fonts_styles_and_requests_are_refused() {
         },
         FontMetrics {
             line_gap: f64::INFINITY,
+            ..METRICS
+        },
+        FontMetrics {
+            line_gap: METRICS.descent - METRICS.ascent - 0.5,
             ..METRICS
         },
         FontMetrics {
@@ -1427,8 +1443,9 @@ fn kept_tabs_go_to_the_next_tab_stop() {
     // Stops every eight spaces of 4.
     assert_eq!(width("a\tb", TabSize::default()), 32.0 + 8.0);
     assert_eq!(width("abcde\tb", TabSize::default()), 64.0 + 8.0);
-    assert_eq!(width("a\tb", TabSize::Spaces(4)), 16.0 + 8.0);
-    assert_eq!(width("a\t\tb", TabSize::Pixels(50)), 100.0 + 8.0);
+    assert_eq!(width("a\tb", TabSize::Spaces(4.0)), 16.0 + 8.0);
+    assert_eq!(width("a\t\tb", TabSize::Pixels(50.0)), 100.0 + 8.0);
+    assert_eq!(width("a\tb", TabSize::Spaces(2.5)), 10.0 + 8.0);
 }
 
 /// Where lines may break around the white space `white-space: break-spaces` keeps, and after the ogham space mark, as

@@ -31,11 +31,13 @@ pub struct DomChanges {
     /// For elements of `parents`: whether `:empty` matched it before the batch (None: not known, noted after a change).
     /// One empty as before matches what it matched (`Compilation::restructure`), whatever `:empty` rule there is.
     pub empty_before: HashMap<ElementId, Option<bool>>,
+    /// Elements whose strut alone is to be made again, a font of it come (`CompiledPage::pictures_come`).
+    pub struts: Vec<ElementId>,
 }
 
 impl DomChanges {
     pub fn is_empty(&self) -> bool {
-        self.parents.is_empty() && self.attributes.is_empty() && !self.sheets
+        self.parents.is_empty() && self.attributes.is_empty() && !self.sheets && self.struts.is_empty()
     }
 
     /// Notes an attribute's value before it changes (the first one in the batch is kept).
@@ -62,7 +64,7 @@ impl DomChanges {
 }
 
 /// What a picture that came for an element is noted as (`DomChanges::previous`, `CompiledPage::pictures_come`).
-const PICTURE: &str = "\0picture";
+pub(super) const PICTURE: &str = "\0picture";
 
 /// What a textarea's value set by a script is noted as (`DomChanges::previous`): the compiler reads that value as the
 /// textarea's text, which no attribute holds.
@@ -74,17 +76,18 @@ pub const TEXTAREA_VALUE: &str = "\0value";
 ///
 /// `picture`: the element is an inline svg's or in one, its attributes the picture's (`d`, `transform`, `fill`, `x`): the
 /// picture is drawn again with them, and a rule sees them by an attribute selector only.
-fn changed_features(element: &crate::html::Element, previous: &[(String, Option<String>)], picture: bool) -> Option<Vec<(u8, String)>> {
+/// `any_case`: classes and ids match in any case, their names here in lower case (`Dom::any_case`).
+fn changed_features(element: &crate::html::Element, previous: &[(String, Option<String>)], picture: bool, any_case: bool) -> Option<Vec<(u8, String)>> {
     let mut features = Vec::new();
     for (name, before) in previous {
-        let now = element.attr(name);
+        let before = &before.as_ref().map(|b| if any_case && matches!(name.as_str(), "class" | "id") { b.to_ascii_lowercase().into() } else { std::borrow::Cow::from(b.as_str()) });
         match name.as_str() {
             "class" => {
                 let was: HashSet<&str> = before.as_deref().map(|c| crate::html::class_words(c).collect()).unwrap_or_default();
-                let is: HashSet<&str> = now.map(|c| crate::html::class_words(c).collect()).unwrap_or_default();
+                let is: HashSet<&str> = element.class_names().map(|c| crate::html::class_words(c).collect()).unwrap_or_default();
                 features.extend(was.symmetric_difference(&is).map(|c| (2, c.to_string())));
             }
-            "id" => features.extend(before.as_deref().into_iter().chain(now).map(|i| (1, i.to_string()))),
+            "id" => features.extend(before.as_deref().into_iter().chain(element.id_name()).map(|i| (1, i.to_string()))),
             "style" | "role" | "title" | "tabindex" | "draggable" => {}
             n if n.starts_with("data-") || n.starts_with("aria-") => {}
             n if picture && !matches!(n, "lang" | "xml:lang" | "dir" | "href" | "xlink:href") => {}
@@ -97,9 +100,10 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
             }
             "selected" if element.tag == "option" => features.push((4, "checked".to_string())),
             // An image's picture, its size and its text: its own, and a rule sees them by an attribute selector only.
-            "src" | "srcset" | "sizes" | "width" | "height" | "alt" | "loading" | "decoding" | "fetchpriority" if element.tag == "img" => {}
-            // A picture of its own come: nothing a rule can name.
-            PICTURE => continue,
+            "src" | "srcset" | "sizes" | "width" | "height" | "alt" | "loading" | "decoding" | "fetchpriority" | "crossorigin" if element.tag == "img" => {}
+            // A picture or a font of its own come: noted as what no rule names, the rules it matched kept. (With nothing
+            // noted it was taken for an element a changed style sheet may reach, and matched against every rule again.)
+            PICTURE => {}
             // A textarea's value is its text: what `:empty` says of it.
             TEXTAREA_VALUE if element.tag == "textarea" => {
                 features.extend(["empty", "placeholder-shown", "valid", "invalid"].map(|p| (4, p.to_string())));
@@ -132,6 +136,31 @@ pub struct Restructured {
     /// The viewport's overflow, taken again because the html element's or the body's changed (`recolour_canvas`): noted
     /// and put on the viewport's node the same way.
     pub overflow: Option<UiOverflow>,
+}
+
+/// Where the numbers of the longest rising sequence in `numbers` are (no number is there twice), in order.
+fn longest_rising(numbers: &[usize]) -> Vec<usize> {
+    // Of the sequences of each length, the one that ends lowest: where its last is; and what is before each in its own.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before = vec![usize::MAX; numbers.len()];
+    for (i, &n) in numbers.iter().enumerate() {
+        let length = ends.partition_point(|&end| numbers[end] < n);
+        if length > 0 {
+            before[i] = ends[length - 1];
+        }
+        match ends.get_mut(length) {
+            Some(end) => *end = i,
+            None => ends.push(i),
+        }
+    }
+    let mut found = Vec::with_capacity(ends.len());
+    let mut at = ends.last().copied();
+    while let Some(i) = at {
+        found.push(i);
+        at = Some(before[i]).filter(|&b| b != usize::MAX);
+    }
+    found.reverse();
+    found
 }
 
 /// One reconciliation's bookkeeping.
@@ -205,7 +234,7 @@ impl Compilation {
     /// sheets changed.
     fn reload_sheets(&mut self) -> (Invalidation, Vec<ElementId>) {
         let t0 = std::time::Instant::now();
-        super::files_ahead(&self.options, &self.dom, &self.linked_sheets, false);
+        super::files_ahead(&self.options, &self.dom, &self.linked_sheets, false, &self.referrer);
         self.coming_sheets.clear();
         let (inputs, unsupported, trees) =
             super::sheet_inputs(&self.options, &self.dom, &mut self.linked_sheets, Some(&mut self.coming_sheets), &mut self.shadow_sheets);
@@ -301,6 +330,25 @@ impl Compilation {
         (reach, hosts)
     }
 
+    /// The face of these elements' struts, a font of it come (`coming_struts`), but for those built again meanwhile.
+    fn struts_again(&mut self, elements: &[ElementId], r: &mut Restructured) {
+        let _late = crate::site::LatePictures::during(true);
+        for &e in elements {
+            let (Some(node), Some(c)) = (self.node_of.get(&e), self.computed.get(&e).cloned()) else { continue };
+            let Some((_, text)) = self.coming_struts.remove(&e) else { continue };
+            let (face, late) = crate::site::coming_in(|| if text { self.leaf_face(&c) } else { self.box_face(&c) });
+            if !late.is_empty() {
+                self.coming_struts.insert(e, (late, text));
+            }
+            if let Some(strut) = self.tree[node].strut.as_ref().filter(|strut| strut.face != face) {
+                let strut = crate::node::TextStyle { face, ..(**strut).clone() };
+                self.tree[node].strut = Some(strut.into());
+                r.patched.insert(node);
+                r.count += 1;
+            }
+        }
+    }
+
     /// Compiles the DOM's changes into the tree (the DOM changed already). Err (why) when it cannot: the page must then
     /// be compiled again, and its tree may be half changed.
     pub(super) fn restructure(&mut self, changes: &DomChanges) -> Result<Restructured, &'static str> {
@@ -308,6 +356,8 @@ impl Compilation {
         if !self.in_document(root) || !self.node_of.contains_key(&root) {
             return Err("the root element replaced");
         }
+        self.moved.clear();
+        self.placed_anew.clear();
         let started = std::time::Instant::now();
         let (sheets, hosts) = changes.sheets.then(|| self.reload_sheets()).unzip();
         let reloaded = std::time::Instant::now();
@@ -394,7 +444,7 @@ impl Compilation {
                         keeps_rules.insert(p);
                     }
                 }
-                // (Its children reordered: everything under it, and its next siblings', as before.)
+                // (No node of its own: everything under it, and its next siblings'.)
                 None => {
                     let all = std::iter::once(p).chain(self.dom.next_elements(p)).flat_map(|x| self.dom.descendants_and_self(x));
                     add_reached(&mut region, &mut reached, all);
@@ -578,7 +628,7 @@ impl Compilation {
         let drawn = self.node_of.contains_key(&e);
         let svg = if drawn { None } else { self.picture_of(e) };
         let picture = svg.is_some() || drawn && self.dom[e].tag == "svg";
-        let features = || changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture));
+        let features = || changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture, self.dom.matches_in_any_case()));
         if let Some(svg) = svg
             && !p_changed
             && let Some(features) = features()
@@ -781,7 +831,7 @@ impl Compilation {
                 continue;
             }
             let picture = self.dom[e].tag == "svg" || self.picture_of(e).is_some();
-            let features = changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture));
+            let features = changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p, picture, self.dom.matches_in_any_case()));
             if features.is_none_or(|f| self.cascade.has_may_see(&f)) {
                 seen.push(e);
             }
@@ -861,9 +911,11 @@ impl Compilation {
     /// must be built; and of its children and next siblings that stay, those a positional rule or a sibling combinator
     /// may now match otherwise (`Cascade::positional_reach`), with what is under them when the rule goes on past them.
     /// Its other children keep their nodes as they are: their ancestors, and so what they match and inherit, did not
-    /// change (the element's own values, restyled, reach them through `Compilation::kept` when they changed). None when
-    /// the children that stay are in another order than their nodes (a move within the element): the caller restyles
-    /// everything under it.
+    /// change (the element's own values, restyled, reach them through `Compilation::kept` when they changed). Of children
+    /// in another order than their nodes (moved within the element, or new ones in the places of those taken out,
+    /// `CompiledPage::forget_elements`), as many as are in the same one stay, and the others are as moved in. (All that is
+    /// under the element was built again: a table of 6,000 rows, for the 200 taken out at its start and put back at its
+    /// end.)
     ///
     /// `siblings_walked`: the next siblings already looked at for another element whose children changed (what they
     /// reach is the same from any of their previous siblings): the walk ends at the first of them. 5,908 rows of a list
@@ -873,13 +925,16 @@ impl Compilation {
         let before = self.drawn_children(node);
         let drawn: Vec<ElementId> = before.iter().copied().filter(|&c| self.dom[c].parent == Some(p)).collect();
         let children: Vec<ElementId> = self.dom[p].children.iter().copied().filter(|&c| !self.dom[c].is_text()).collect();
-        let staying: HashSet<ElementId> = drawn.iter().copied().collect();
+        let mut staying: HashSet<ElementId> = drawn.iter().copied().collect();
         let in_order: Vec<ElementId> = children.iter().copied().filter(|c| staying.contains(c)).collect();
         if in_order != drawn {
+            let place: HashMap<ElementId, usize> = drawn.iter().enumerate().map(|(i, &c)| (c, i)).collect();
+            let places: Vec<usize> = in_order.iter().map(|c| place[c]).collect();
+            staying = longest_rising(&places).into_iter().map(|i| in_order[i]).collect();
+            self.moved.extend(in_order.iter().filter(|c| !staying.contains(c)));
             if std::env::var_os("LF_TRACE_REGION").is_some() {
-                eprintln!("trace: children of <{} class={:?}> in another order than their nodes: {} drawn, {} in the DOM", self.dom[p].tag, self.dom[p].attr("class"), drawn.len(), in_order.len());
+                eprintln!("trace: children of <{} class={:?}> in another order than their nodes: {} of {} stay", self.dom[p].tag, self.dom[p].attr("class"), staying.len(), drawn.len());
             }
-            return None;
         }
         let positional = self.cascade.positional_reach();
         // The rules scoped by an ancestor (`Positional::scoped`) that one of the ancestors of the element's children
@@ -929,8 +984,9 @@ impl Compilation {
         let mut out = vec![p];
         // (What makes no node has nothing kept to forget: `take_out`, `with_resolved`.)
         let sparse = self.options.sparse_hidden && self.not_rendered(p, node);
+        let mut placed_anew: Vec<ElementId> = Vec::new();
         for (i, &c) in children.iter().enumerate() {
-            if sparse && !staying.contains(&c) {
+            if sparse && !staying.contains(&c) && !self.moved.contains(&c) {
                 continue;
             }
             let (subtree, itself) = reach(&self.dom[c], Some(&self.dom[p]), &for_children, turned(i, c));
@@ -939,7 +995,11 @@ impl Compilation {
                 self.trace_positional(c, p, turned(i, c), &positional);
             }
             if !staying.contains(&c) || subtree {
+                let under = out.len();
                 out.extend(self.dom.descendants_and_self(c));
+                if !staying.contains(&c) {
+                    placed_anew.extend(out[under..].iter().copied().filter(|e| self.node_of.contains_key(e)));
+                }
             } else if itself || turned(i, c) != 0 && self.sibling_readers.contains(&c) {
                 out.push(c);
             }
@@ -964,6 +1024,10 @@ impl Compilation {
             let new = self.dom[p].children.iter().filter(|&&c| !self.dom[c].is_text() && !staying.contains(&c)).count();
             eprintln!("trace: children of <{} class={:?}> changed: {} staying, {new} new or moved in, {} restyled", self.dom[p].tag, self.dom[p].attr("class"), staying.len(), out.len());
         }
+        for &e in &placed_anew {
+            self.forget_moments(e);
+        }
+        self.placed_anew.extend(placed_anew);
         Some(out)
     }
 
@@ -1021,14 +1085,14 @@ impl Compilation {
             return;
         };
         let e = &self.dom[c];
-        let classes: Vec<&str> = e.attr("class").map(|k| crate::html::class_words(k).filter(|w| positional.subtree.classes.contains(*w)).collect()).unwrap_or_default();
+        let classes: Vec<&str> = e.class_names().map(|k| crate::html::class_words(k).filter(|w| positional.subtree.classes.contains(*w)).collect()).unwrap_or_default();
         eprintln!(
             "positional: the subtree of <{} class={:?}> restyled: every subtree {}, its tag {}, its id {}, its classes {:?}, as a child of its parent {}",
             e.tag,
             e.attr("class"),
             positional.subtree.all,
             positional.subtree.tags.contains(e.local_name()),
-            e.id().is_some_and(|i| positional.subtree.ids.contains(i)),
+            e.id_name().is_some_and(|i| positional.subtree.ids.contains(i)),
             classes,
             positional.subtrees_of.may_match(&self.dom[p])
         );
@@ -1142,7 +1206,7 @@ impl Compilation {
         }
         let old = self.node_of.of(element);
         self.said = super::Said::Before(old);
-        let fresh = self.build(element, parent, is_root, hidden, &mut Vec::new());
+        let fresh = self.build_alone(element, parent, is_root, hidden);
         self.reconcile(old, fresh, st);
     }
 
@@ -1166,6 +1230,8 @@ impl Compilation {
         let held = self.start_matched();
         let out = self.rebuild_reconciling_uncached(restyled);
         self.end_matched(held, "restyle");
+        self.moved = HashSet::new();
+        self.placed_anew = HashSet::new();
         out
     }
 
@@ -1317,6 +1383,7 @@ impl Compilation {
                 return;
             };
             self.beside.clear();
+            self.restyle_beside_summary(top);
             top = around;
             kind = self.kind_in(self.node_of.of(top), self.node_of.of(top));
             self.pass.as_mut().unwrap().restyled.insert(top);
@@ -1570,7 +1637,10 @@ impl Compilation {
     /// compiled the page again, some 58 ms. And most sites stop the page from scrolling under a menu or a dialog by the
     /// body's `overflow: hidden`: Le Monde's page was compiled whole twice as it loaded, 100 ms each.)
     fn keep_viewport_inputs(&mut self, old: NodeId, content: &mut Node, st: &mut Reconcile) -> Result<(), &'static str> {
-        let Some((overflow, rgba, background)) = self.viewport_inputs.get_mut(&old) else { return Ok(()) };
+        let Some((overflow, rgba, background, flow)) = self.viewport_inputs.get_mut(&old) else { return Ok(()) };
+        if (content.style.writing_mode, content.style.text_direction) != *flow {
+            return Err("the html element's or the body's writing mode or direction (the viewport's)");
+        }
         if content.background != *background {
             return Err("the html element's or the body's background images (the viewport's)");
         }
@@ -1581,6 +1651,13 @@ impl Compilation {
         if content.style.rgba != *rgba {
             *rgba = content.style.rgba;
             st.canvas_colour = true;
+        }
+        // (The html element uses the body's: `viewport`.)
+        let used = &self.tree[old].style;
+        if (used.writing_mode, used.text_direction) != *flow {
+            let mut style = *content.style;
+            (style.writing_mode, style.text_direction) = (used.writing_mode, used.text_direction);
+            content.style = style.into();
         }
         if let Some(&(overflow_moved, canvas_moved)) = self.moved_to_viewport.get(&old) {
             let mut style = *content.style;
@@ -1707,7 +1784,9 @@ impl Compilation {
         let mut i = 0;
         let mut between: Vec<NodeId> = Vec::new();
         for &f in fresh {
-            match self.key_of_fresh(f).and_then(|e| place.get(&e).copied()).filter(|&j| j >= i && self.same_layer(old[j], f)) {
+            // (One moved among the others has no part in it: paired with its old node, those between would have none.)
+            let kept = self.key_of_fresh(f).filter(|e| !self.moved.contains(e));
+            match kept.and_then(|e| place.get(&e).copied()).filter(|&j| j >= i && self.same_layer(old[j], f)) {
                 Some(j) => {
                     self.match_between(&old[i..j], &between, &mut out, st);
                     between.clear();
@@ -1731,7 +1810,8 @@ impl Compilation {
     }
 
     /// Between two elements that correspond: old elements taken out, fresh ones adopted, the rest paired by place when
-    /// alike (a text with a text, a box with a box of the same name).
+    /// alike (a text with a text, a box with a box of the same name), past a few that are gone (a <details>'s own summary
+    /// once it holds one: the box of what else it holds is the same).
     fn match_between(&mut self, old: &[NodeId], fresh: &[NodeId], out: &mut Vec<NodeId>, st: &mut Reconcile) {
         let rest: Vec<NodeId> = old.iter().copied().filter(|&o| self.key_of_old(o).is_none()).collect();
         for &o in old {
@@ -1739,11 +1819,14 @@ impl Compilation {
                 st.removed.push(o);
             }
         }
+        const PASSED: usize = 8;
         let mut k = 0;
         for &f in fresh {
-            if self.key_of_fresh(f).is_none() && k < rest.len() && self.alike_boxes(rest[k], f) {
-                let o = rest[k];
-                k += 1;
+            let next = if self.key_of_fresh(f).is_none() { rest[k..].iter().take(PASSED).position(|&o| self.alike_boxes(o, f)) } else { None };
+            if let Some(passed) = next {
+                st.removed.extend_from_slice(&rest[k..k + passed]);
+                let o = rest[k + passed];
+                k += passed + 1;
                 self.reconcile(o, f, st);
                 out.push(o);
             } else {
@@ -1835,7 +1918,14 @@ impl CompiledPage {
         let pass = c.match_pass("DOM changes");
         // (On the pixels the page is styled for, as a restyle is: `with_compilation`.)
         let measured = crate::device::Measured::at(c.cascade.ratio_styled());
+        // (As the page's compilation holds it. Before, a font that came had its folder asked of the system for each of
+        // the elements set in it.)
+        let checking = crate::site::checking();
         let mut out = c.restructure(changes);
+        if let Ok(r) = out.as_mut() {
+            c.struts_again(&changes.struts, r);
+        }
+        drop(checking);
         drop(measured);
         c.note_has_asked(&pass);
         if pass.refused().is_some() {
@@ -1874,7 +1964,7 @@ impl CompiledPage {
 
     /// Whether elements were built without a picture of theirs, which is to come (`pictures_come`).
     pub fn awaits_pictures(&self) -> bool {
-        self.compilation.as_ref().is_some_and(|c| !c.coming.is_empty())
+        self.compilation.as_ref().is_some_and(|c| !c.coming.is_empty() || !c.coming_struts.is_empty())
     }
 
     /// What `restructure` is to build again now that pictures the page was built without have come: the elements that
@@ -1882,16 +1972,41 @@ impl CompiledPage {
     pub fn pictures_come(&mut self, come: &dyn Fn(&str) -> bool) -> DomChanges {
         let mut changes = DomChanges::default();
         let Some(c) = self.compilation.as_deref_mut() else { return changes };
-        let Compilation { coming, node_of, .. } = c;
+        c.parts_asked.get_mut().clear();
+        let Compilation { coming, coming_struts, node_of, element_of, computed, .. } = c;
         coming.retain(|e, _| node_of.contains_key(e));
+        coming_struts.retain(|e, _| node_of.contains_key(e));
         let mut known: HashMap<&str, bool> = HashMap::new();
-        for (&e, addresses) in coming.iter() {
-            if addresses.iter().any(|a| *known.entry(a.as_str()).or_insert_with(|| come(a))) {
+        let whole = coming.iter().map(|(e, addresses)| (e, addresses, false));
+        let struts = coming_struts.iter().map(|(e, (addresses, _))| (e, addresses, true));
+        for (&e, addresses, strut) in whole.chain(struts) {
+            if !addresses.iter().any(|a| *known.entry(a.as_str()).or_insert_with(|| come(a))) || changes.attributes.contains(&e) {
+                continue;
+            }
+            // (A box of its own that is no element's may have its strut too: built again with it, as is one whose values
+            // are not kept, and one that waits for something else as well, a text of its own in the same font.)
+            let alone = strut
+                && !coming.contains_key(&e)
+                && computed.contains_key(&e)
+                && self.tree[node_of.of(e)].children.iter().all(|n| element_of.contains_key(n));
+            if alone {
+                changes.struts.push(e);
+            } else {
                 changes.attributes.insert(e);
                 changes.note_previous(e, PICTURE, None);
             }
         }
         changes
+    }
+
+    /// Whether a picture has come (`come` holds of its address) for an element built without it that `is` holds of, by its
+    /// node: what `pictures_come` would build again, nothing changed.
+    pub fn picture_came_for(&self, come: &dyn Fn(&str) -> bool, is: &mut dyn FnMut(usize) -> bool) -> bool {
+        let Some(c) = self.compilation.as_deref() else { return false };
+        let mut known: HashMap<&str, bool> = HashMap::new();
+        c.coming.iter().any(|(e, addresses)| {
+            c.node_of.get(e).is_some_and(|n| addresses.iter().any(|a| *known.entry(a.as_str()).or_insert_with(|| come(a))) && is(n))
+        })
     }
 
     /// Whether a style sheet a script added is to come, the page made without it: the one at `address`, or any.
@@ -1941,7 +2056,7 @@ impl CompiledPage {
     fn viewport_scrolls(&mut self, overflow: UiOverflow, r: &mut Restructured) {
         let Some(v) = self.viewport.as_mut() else { return };
         v.overflow = overflow;
-        let never = v.no_scrolling;
+        let (overflow, never) = (v.shown_overflow(), v.no_scrolling);
         let top = self.root.and_then(|n| self.tree[n].parent).filter(|&p| self.tree[p].name.as_deref() == Some("#viewport"));
         if let Some(top) = top.filter(|&t| !never && self.tree[t].style.overflow != overflow) {
             self.tree[top].style.overflow = overflow;
@@ -2014,6 +2129,8 @@ impl CompiledPage {
             all.extend(&c.beside_of);
             all.extend(c.holders.keys());
             all.extend(c.coming.keys());
+            all.extend(c.coming_struts.keys());
+            all.extend(&c.waiting_images);
             all.extend(c.order_of.keys());
             all.extend(&c.viewport_elements);
             all.extend(c.built.keys());
@@ -2074,6 +2191,7 @@ impl Compilation {
                 self.element_of.remove(&n);
             }
             self.computed.remove(&e);
+            self.forget_moments(e);
             self.own_fonts.remove(&e);
             self.pseudo_of.remove(&e);
             self.hidden_elements.remove(&e);
@@ -2088,6 +2206,8 @@ impl Compilation {
             self.beside_of.remove(&e);
             self.holders.remove(&e);
             self.coming.remove(&e);
+            self.coming_struts.remove(&e);
+            self.forget_image(e);
             self.order_of.remove(&e);
             self.viewport_elements.remove(&e);
             self.container_units.remove(&e);

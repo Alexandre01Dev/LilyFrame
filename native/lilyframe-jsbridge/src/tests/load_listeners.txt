@@ -1,0 +1,19 @@
+handler_properties: own:load@a/2 | own:error@b/2 | second:load@f/2
+handler_attributes: markup:load | markup:error | set:load | cloned:load
+body_forwarded: attributes
+captured_by_window: window:error@b/1 | own:error@b/2
+captured_by_document: document:load@a/1 | own:load@a/2
+captured_by_an_ancestor: ancestor:load@in/1
+captured_by_a_shadow_root: root:load@inside/1 | document:load@outside/1
+captured_by_a_slot: section:load@slotted/1
+added_while_it_loads: own:load@a/2 | document:load@b/1 | window:error@c/1
+removed_before: once:load@c/1 | end
+added_through_a_frame: own:load@a/2 | document:load@b/1 | by the frame
+in_a_frames_document: its document:load@its/1 | own:load@moved/2 | page:load@moved/1 | own:load@moved/2
+a_frames_load: own:load@f/2 | document:load@g/1 | document:load@h/1 | attribute
+a_scripts_load: own:load@a/2 | own:error@b/2 | document:load@c/1 | window:error@d/1
+a_sheets_load: own:load@a/2 | document:load@b/1
+observed: own:load@a/2 | document:load@b/1
+stopped_on_the_way: stopped
+the_event: Event | true | false | false | false | true | true | true | IMG>BODY>HTML>#document
+their_order: a | b | c | microtask of c | d | timer | e | document:load@f/1

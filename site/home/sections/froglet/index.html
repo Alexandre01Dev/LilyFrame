@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Froglet, alone</title>
+<link rel="stylesheet" href="../../../commun.css"><link rel="stylesheet" href="../../code.css"><link rel="stylesheet" href="froglet.css">
+<style>body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif}</style>
+<section id="froglet"></section>
+<script type="module">
+// The section alone. ?lang=fr for French; window.section holds what the page gets, for the tests.
+import { froglet } from './froglet.js'
+const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang
+window.section = froglet(document.querySelector('#froglet'), { lang })
+</script>
+</html>

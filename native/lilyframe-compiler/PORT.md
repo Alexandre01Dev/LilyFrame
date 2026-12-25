@@ -211,7 +211,8 @@ reader `VERSION`, the C# `LilyBundle.Version`); the host still reads 6 to 14. Te
 - `safe` (`LF_UI_ALIGN_SAFE` 0x100 in `align_items`, `align_self`, `align_content`, `justify_content`), as Blink 158
   parses them (`css_parsing_utils.cc`: `ConsumeSelfPositionOverflowPosition`, `ConsumeContentDistributionOverflowPosition`;
   `validity::alignment_valid`): `safe` or `unsafe` only before a position (`safe` alone, before `stretch`, `normal`, a
-  distribution or `auto`, or `align-items: safe left`, is invalid and ignored); `unsafe` writes no bit. The place-*
+  distribution or `auto`, or `align-items: safe left`, is invalid and ignored); `unsafe` writes a bit
+  (0x200) on a block container's `align-content` only, where no word is `safe`. The place-*
   shorthands take each value whole (`place-content: safe center` is both). Or-ed in after the logical alignment.
 - Content baselines: `align-content: baseline` and `first baseline` are `LF_UI_ALIGN_CONTENT_BASELINE` (7);
   `align-content: last baseline` is INVALID in Blink 158 (`ConsumeFirstBaseline` takes `first` only) and every
@@ -418,6 +419,13 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   - An unregistered custom property in keyframes switches at 0.5 of each interval, as a script's discrete properties do
     (`motion::Discrete`; `ANIMATION_CUSTOM`, 70). The host has the element restyled at a switch only, and keyframes of
     one that no rule, keyframe or attribute under the element reads record nothing (`Compilation::custom_keys`).
+  - Each property has its own keyframes, those that give it (`0%{left:0} 50%{opacity:.5} 100%{left:9px}` moves `left` through
+    half way), and an end that none gives is neutral: what the animations before this one, a script's over CSS ones, make of
+    the element at that time, not its own value (`fadeIn 1s both, fadeOut 1s 3s forwards`). A transition is not under them:
+    Chromium 152 starts from where it goes. What each keyframe leaves out is recorded when one does (`motion::Gap`;
+    `ANIMATION_GAPS`, 72), and read again over the values below only when an animation under it moves the same one
+    (`Animation::at_over`). Not yet: `translate`, `rotate`, `scale` and `transform` are one value here, `commitStyles` reads
+    the element's own values for a neutral end, and a registered custom property's neutral ends are its own values.
   - Scroll snapping (CSS Scroll Snap 1; the C# ignores it): `scroll-snap-*`, `scroll-margin` and `scroll-padding` computed to
     physical sides and recorded where a box snaps or is snapped to (`compiler/snap.rs`; `SCROLL_SNAP`, 71). The host finds
     where a container rests (`snap.rs`), as Chromium 152 does.

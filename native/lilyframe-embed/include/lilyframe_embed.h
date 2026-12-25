@@ -23,7 +23,9 @@
  * always called from the same thread; the engine decides when, and how often. With LFE_VIEW_THREADED a thread of the
  * library's own runs it, at its own pace, and a game's frame never waits for a page's: the last whole picture is given.
  * Every other function may be called from any thread, in both cases, and returns at once (lfe_view_destroy: once the page
- * has ended). One page runs at a time in a program, in turn: an update waits 2 ms at most for another view's page.
+ * has ended; lfe_view_define, lfe_view_allow and another page for a site's: once the lfe_function they take back has returned;
+ * a picture read on one thread while lfe_view_update draws on another: once it is whole, the first time only).
+ * One page runs at a time in a program, in turn: an update waits 2 ms at most for another view's page.
  *
  * Views are numbers, never given twice: a view destroyed, or a number made up, is LFE_INVALID_VIEW and nothing worse.
  *
@@ -32,11 +34,15 @@
  *
  * Statuses: LFE_OK is 0. lfe_last_error gives a sentence for this thread's last call that failed.
  * Structures start with their size, set by the caller: a later version adds fields at their end, never elsewhere.
- * Texts are UTF-8. No panic crosses this interface.
+ * Texts are UTF-8. No panic crosses this interface. The longest, in bytes: a name, a path or why something failed 32 KiB, text
+ * typed at once 1 MiB, a JSON 8 MiB, a page or a file given as text 64 MiB; longer is LFE_INVALID_ARGUMENT. 4096 events wait
+ * at most, or 32 MiB of them: more of what a page says is lost, and one console line tells it. An own page has 4096 values at
+ * most, and what it writes in them, their names too, 64 MB together: a console line tells of one that is not kept.
  *
  * A page is not trusted: it reads its own folder and nothing else of the disk; the network, the clipboard and the rest are
  * closed until the application opens them (lfe_view_options.grants). Only a page the application opens as its own
- * (lfe_view_open) runs the Froglet program it was built with.
+ * (lfe_view_open) runs the Froglet program it was built with. A page of the web (lfe_view_open with an address) runs in a
+ * process of its own, which the system keeps from the user's files, the network and the application.
  */
 #ifndef LILYFRAME_EMBED_H
 #define LILYFRAME_EMBED_H
@@ -84,7 +90,9 @@ typedef struct lfe_library_options {
                                      site; NULL: in memory */
     const char *frog;             /* offset 24: Froglet's compiler, which builds the pages lfe_view_open finds changed, an
                                      absolute path; NULL: $LILYFRAME_FROG, else the PATH's; "": none (a release) */
-    const void *reserved[4];      /* offset 32: NULL */
+    const char *page_host;        /* offset 32: the folder of the program that shows pages of the web (froglight, its engine and
+                                     their libraries), an absolute path; NULL: `web`, beside this library */
+    const void *reserved[3];      /* offset 40: NULL */
 } lfe_library_options;            /* size 64 on 64-bit */
 
 /* How a picture can be had, besides a copy in memory, which always works: one bit a kind (lfe_machine.surfaces). */
@@ -108,7 +116,7 @@ typedef struct lfe_machine {
     uint32_t max_side;            /* offset 20: the longest side of a picture, in its pixels */
     uint64_t max_pixels;          /* offset 24: the most pixels of a picture */
     uint32_t max_views;           /* offset 32 */
-    uint32_t reserved0;
+    uint32_t web;                 /* offset 36: 1 when lfe_view_open shows addresses (else LFE_UNSUPPORTED, and why) */
 } lfe_machine;                    /* size 40 */
 
 /* The ABI the library was built with: compare it with LFE_ABI_VERSION. */
@@ -133,7 +141,9 @@ typedef uint64_t lfe_view;        /* 0 is no view */
 #define LFE_VIEW_NO_SCRIPTS 2u    /* the page's scripts do not run */
 #define LFE_VIEW_THREADED 4u      /* a thread of the library's runs the page: no lfe_view_update */
 #define LFE_VIEW_WATCH 8u         /* development: what lfe_view_open opened is loaded again when its files are saved, its values
-                                     kept; a build that fails leaves the page there and says why (LFE_EVENT_DIAGNOSTIC) */
+                                     and the styles given kept; a build that fails leaves the page there and says why
+                                     (LFE_EVENT_DIAGNOSTIC). A page that did not come comes once its files are mended, unless
+                                     another was asked for since */
 
 /* lfe_view_options.format */
 #define LFE_FORMAT_BGRA 0u        /* bytes B, G, R, A */
@@ -185,8 +195,14 @@ LFE_API uint32_t lfe_view_create(uint32_t abi, const lfe_view_options *options, 
 LFE_API uint32_t lfe_view_destroy(lfe_view view);
 
 /* A page to show, in place of the one there. They return once the arguments are checked; the page is read and compiled at
- * its next turn: LFE_EVENT_LOADED or LFE_EVENT_LOAD_FAILED tells how it went. What is set, called or posted right after is
- * the new page's, in order; what the page before it was not given yet is dropped. */
+ * its next turn: LFE_EVENT_LOADED or LFE_EVENT_LOAD_FAILED tells how it went, for the page asked for last: of one that another
+ * overtook, neither (but the first, after the other, when it is the one that stays). What is set, called or posted right after
+ * is the new page's, in order; what the page before it was not given yet is dropped.
+ * When the new page does not come, an own page that is still there goes on as it was: with its values, with those set since,
+ * and with what was called or posted since. What it says meanwhile waits, up to 4096 words or 8 MB, and comes after
+ * LFE_EVENT_LOAD_FAILED. (A call that a Froglet page waits for on the spot is answered at once by its lfe_function.) The calls
+ * it had made to the application and that had no answer when the new page was asked for have failed; those the application had
+ * made to it are answered. (Of a page of the web, lfe_view_allow says what it has then.) */
 /* A page or a script of the application's own, by its absolute path:
  *   hud.fletx    a Froglet page with its .moss styles
  *   rules.flet   a Froglet script, which shows nothing: rules, tools, mods (Froglet embedded as Lua is)
@@ -194,7 +210,14 @@ LFE_API uint32_t lfe_view_destroy(lfe_view view);
  *   a folder     its app.fletx, index.fletx, index.html or main.flet
  * Froglet's are built by `frog embed` when their files changed since the last build, on another thread; without frog, the
  * build found beside them (.lily) is opened as it is: that is what an application ships. Errors name the file, the line and
- * the column (LFE_EVENT_DIAGNOSTIC, and LFE_EVENT_LOAD_FAILED for them all). LFE_LOAD_FAILED at once: nothing is there. */
+ * the column (LFE_EVENT_DIAGNOSTIC, and LFE_EVENT_LOAD_FAILED for them all). LFE_LOAD_FAILED at once: nothing is there.
+ * Or an address, https://... or http://...: a page of the web, in a process of its own (lfe_machine.web), which has nothing of
+ * the application's but what lfe_view_allow gives its site: from another, LFE_EVENT_MESSAGE, _VALUE and _CALL do not come, and
+ * what is set, called or posted for it is refused with a console line. Its cookies and storage are in memory and go with the
+ * view. An own page that was there ends at once, a page of the web when the new one has come; in both cases the last picture
+ * stays until the first of the new one.
+ * LFE_UNSUPPORTED: no page of the web is shown here, or the view has LFE_VIEW_NO_SCRIPTS; LFE_INVALID_ARGUMENT: it has
+ * LFE_GRANT_NATIVE_LOGIC. */
 LFE_API uint32_t lfe_view_open(lfe_view view, const char *path);
 /* The same with the files given as texts: the first is the page or the script. */
 typedef struct lfe_source {
@@ -245,7 +268,9 @@ LFE_API uint32_t lfe_view_set_number(lfe_view view, const char *name, double val
 LFE_API uint32_t lfe_view_set_bool(lfe_view view, const char *name, uint32_t value);
 LFE_API uint32_t lfe_view_set_text(lfe_view view, const char *name, const char *text, uint32_t length);
 /* The last one, the application's or the page's (LFE_EVENT_VALUE tells when the page changes it): at once, from any thread.
- * LFE_NOTHING: the page has not started. LFE_BUFFER_TOO_SMALL: *length says what is needed, plus one for the NUL. */
+ * It may be newer than the one of an event not taken yet.
+ * LFE_NOTHING: no such value, or the page has not started. LFE_INVALID_ARGUMENT: a Froglet page declares no such value.
+ * LFE_BUFFER_TOO_SMALL: *length says what is needed, plus one for the NUL. */
 LFE_API uint32_t lfe_view_get(lfe_view view, const char *name, char *json, uint32_t capacity, uint32_t *length);
 LFE_API uint32_t lfe_view_get_int(lfe_view view, const char *name, int64_t *value);     /* (a Bool is 0 or 1) */
 LFE_API uint32_t lfe_view_get_number(lfe_view view, const char *name, double *value);
@@ -255,30 +280,95 @@ LFE_API uint32_t lfe_view_get_text(lfe_view view, const char *name, char *text, 
  * lfe_view_result (it may be NULL: then only a failure is told, on the console). */
 LFE_API uint32_t lfe_view_call(lfe_view view, const char *function, const char *arguments, uint32_t length, uint32_t *call);
 /* Its answer in JSON, taken once. milliseconds 0: only looks (LFE_TIMEOUT: not there yet; LFE_EVENT_RETURN tells when);
- * more: waits, and updates here a page the application runs. LFE_CALL_FAILED: the function failed. */
+ * more: waits, and updates here a page the application runs (LFE_BUSY from inside an lfe_function). After LFE_TIMEOUT the call
+ * goes on, and its answer may still be taken: past 4096 calls whose answer is not, more are LFE_TOO_MANY. LFE_CALL_FAILED: the
+ * function failed. */
 LFE_API uint32_t lfe_view_result(lfe_view view, uint32_t call, uint32_t milliseconds, char *json, uint32_t capacity,
                                  uint32_t *length);
 
 /* A function of the application's that the page calls by its name. It runs inside the page's turn, on that thread (it must
  * not wait for another that is inside this library), and answers through `reply` before it returns; without an answer it
- * answers null. Views may be set and called from inside it; an update, a wait or a destroy is LFE_BUSY. It serves whatever
- * page the view shows. */
+ * answers null. `arguments` is a JSON array and ends with a NUL, which `length` does not count. Views may be set and called
+ * from inside it; an update, a wait or a destroy is LFE_BUSY. It serves whatever page of the application's the view shows, and
+ * the sites lfe_view_allow names it for. */
 typedef struct lfe_reply lfe_reply;
 typedef void (*lfe_function)(void *context, const char *name, const char *arguments, uint32_t length, lfe_reply *reply);
-/* function NULL takes it back: it is not running, nor called again, once this returns. A call to a name without
- * a function is an LFE_EVENT_CALL, or an error in the page when it needs the answer at once. */
+/* function NULL takes it back: it is not running (but when it is what calls this), nor called again, once this returns.
+ * LFE_BUSY: it is not called again, but it runs now, on another thread, and this was called from inside a wake or another
+ * lfe_function, where nothing can be waited for: its context stays until another try is LFE_OK. A call to a name without a
+ * function is an LFE_EVENT_CALL, or an error in the page when it needs the answer at once. */
 LFE_API uint32_t lfe_view_define(lfe_view view, const char *name, lfe_function function, void *context);
 LFE_API uint32_t lfe_reply_json(lfe_reply *reply, const char *json, uint32_t length);
-/* An error, thrown where the page called. */
+/* An error, thrown where the page called. Why may name a file or a person: a page of the web is told no more than "use failed",
+ * and the application has the rest as an LFE_EVENT_CONSOLE. (A reason that is for the site is an answer: {"error": "sold out"}.) */
 LFE_API uint32_t lfe_reply_error(lfe_reply *reply, const char *why);
 /* The answer will come by lfe_view_answer(*ask), from any thread. LFE_UNSUPPORTED: the page waits for it, give it now. */
 LFE_API uint32_t lfe_reply_later(lfe_reply *reply, uint32_t *ask);
-/* error NULL: the answer is `json`. */
+/* error NULL: the answer is `json`; else as lfe_reply_error. LFE_INVALID_ARGUMENT: the page does not wait for it: it is gone, it
+ * was answered, or another page was asked for since. */
 LFE_API uint32_t lfe_view_answer(lfe_view view, uint32_t ask, const char *json, uint32_t length, const char *error);
 
 /* A style of the page while it runs: a MOSS token ("color.accent") or a CSS custom property ("--accent"), and its CSS value;
  * NULL or "" gives it back its own. */
 LFE_API uint32_t lfe_view_style(lfe_view view, const char *name, const char *value);
+
+/* ---- A page of the web ---- */
+
+/* Opening an address binds nothing. This binds a site to the view: its pages have the `lilyframe` object of an own page
+ * (app, values, watch, provide, postMessage, onmessage), for the names given here and no other. It counts for the page there
+ * and for those to come; the last call for an origin counts. Once it returns, nothing that is not given any more runs or
+ * comes, the events nobody took yet included (LFE_BUSY: as lfe_view_define). What a page was told of a value it knows, and it
+ * is told no more.
+ *   origin     "https://docs.example.com", "http://localhost:5173" (http for localhost, 127.0.0.1 and [::1] only), or https://
+ *              and "*.example.com": every site under that one, and not that one. Nothing after the port. A page's is that of the
+ *              address the library fetched it from, after its redirects; of two that fit, the longest counts.
+ *   functions  those of lfe_view_define it may call (or of LFE_EVENT_CALL), by their names with a space between: "a b" is two
+ *              (a binding that takes a list refuses a name with a space in it). "": none, only messages and styles; NULL:
+ *              nothing any more, and the calls it has not answered fail.
+ *   values     those of lfe_view_set each of its pages is given, and may write; NULL or "": none. What it writes comes as
+ *              LFE_EVENT_VALUE and is read by lfe_view_get while that page is there; the application's own stays as it was set,
+ *              for the pages the user goes to from there. (lfe_view_open forgets them, as for an own page: set them after it.)
+ * Never bound, whatever its address: a frame inside the page; a document that is not text/html or application/xhtml+xml, that
+ * its server shuts in a sandbox (Content-Security-Policy) without both allow-scripts and allow-same-origin, or that came by
+ * http from another machine at any step.
+ * lfe_view_call reaches only what the site gives to lilyframe.provide; the attributes data-call and data-value are not read.
+ * What a site sends is as untrue as the site wants, and any script it loads speaks for it: give it small functions, and check
+ * what they are given as any text of the web's.
+ * What is said to a page (call, post, style, run) goes to the one whose address the application knows: the last
+ * LFE_EVENT_ADDRESS it took, or the origin of the address it just opened; when that one does not come, the page still there,
+ * once LFE_EVENT_LOAD_FAILED is taken. (What was said for the one that did not come is lost, with a console line; the values
+ * set are given to the one there.) When another page is there, a call fails ("the page was replaced", also in the moment before
+ * the address of that one can be taken) and a message or a style is dropped with a console line. An answer goes to the page
+ * that asked, or nowhere.
+ * Once lfe_view_open or lfe_view_load_* returns, no LFE_EVENT_MESSAGE, _VALUE or _CALL of the site there comes any more, nor
+ * its address, and no lfe_function runs for it (from inside a wake or an lfe_function: one that runs on another thread goes
+ * on). What it says while another page is asked for is lost, and its calls are refused. When that page does not come, the
+ * address is told after LFE_EVENT_LOAD_FAILED if it had not been taken; the calls the page there had no answer to have failed,
+ * and those the application had made to it are answered.
+ * Limits: 256 origins, 1024 names each. Of what a page says, 1024 messages or 8 MB wait at most, then its postMessage throws a
+ * RangeError and its calls fail; a turn takes 256 of them, or 10 ms, and leaves the rest for the next; 1024 of its calls wait
+ * for an answer, more fail, as those whose event finds no room; its values have 8 MB together. What it nests past 128 levels
+ * is not taken: a call fails, the rest is a console line. A page that does not take what it is sent is not heard while 1024
+ * answers or 8 MB of them wait for it, and what is said to it (set, call, post, style, run, answer) is LFE_TOO_MANY past 4096:
+ * another page, a step, a size and input are asked of the view all the same.
+ * LFE_INVALID_ARGUMENT: no such origin or name; LFE_UNSUPPORTED: as lfe_view_open. */
+LFE_API uint32_t lfe_view_allow(lfe_view view, const char *origin, const char *functions, const char *values);
+/* Runs a script in the page of the web there, once its own have run; no lfe_view_allow is needed. origin: the site it is for,
+ * as in lfe_view_allow; when the page is another's: LFE_NOTHING, and it is not run. NULL: whatever page of the web is there,
+ * which can read the script: nothing secret in it. *call (may be NULL): the script's last value, awaited, by lfe_view_result,
+ * as untrue as the site wants. */
+LFE_API uint32_t lfe_view_run(lfe_view view, const char *origin, const char *script, uint32_t length, uint32_t *call);
+
+#define LFE_GO_BACK 1u
+#define LFE_GO_FORWARD 2u
+#define LFE_GO_RELOAD 3u          /* also when the page's process ended, or the address opened last did not come */
+#define LFE_GO_STOP 4u            /* the page on its way is given up: LFE_EVENT_LOAD_FAILED, and the one there stays */
+/* The user's buttons, for pages of the web. LFE_NOTHING: nowhere to go. The view keeps the addresses of the last 64 documents
+ * it fetched, and only those: each is asked for again, a form's answer without the form; an own page is not among them, and
+ * opening one forgets them. (The steps a page makes inside itself, by pushState, are its own.) A step counts from the page on
+ * its way when that is one of them: back three times is three pages back. A load, as lfe_view_open: LFE_EVENT_LOADED or
+ * LFE_EVENT_LOAD_FAILED follows, for the last one asked for. */
+LFE_API uint32_t lfe_view_go(lfe_view view, uint32_t where);
 
 /* What a Froglet page or script shares, in JSON (names, types, comments): what `frog embed --types` writes bindings from.
  * LFE_NOTHING: not known yet, or no Froglet. */
@@ -356,12 +446,15 @@ LFE_API uint32_t lfe_view_alpha_at(lfe_view view, float x, float y, uint32_t *al
 /* ---- What the page says ---- */
 
 #define LFE_EVENT_FRAME 1u        /* a picture is ready; value: 1 while the page moves on its own, 0 once it is still */
-#define LFE_EVENT_LOADED 2u       /* the page is there; text: its title; value: 1 when it is there again, its files saved */
-#define LFE_EVENT_LOAD_FAILED 3u  /* text: why */
+#define LFE_EVENT_LOADED 2u       /* the page asked for last is there; text: its title; value: 1 when it is there again, its files
+                                     saved. (After LFE_EVENT_LOAD_FAILED: the one that stays, which was not told of before.) */
+#define LFE_EVENT_LOAD_FAILED 3u  /* the page asked for last does not come, and the one there, if any, stays; text: why. Or the
+                                     process of a page of the web ended: its last picture stays */
 #define LFE_EVENT_TITLE 4u        /* text: another title than LFE_EVENT_LOADED's */
 #define LFE_EVENT_CURSOR 5u       /* text: the pointer's look, as CSS names it ("default", "pointer", "text"...) */
 #define LFE_EVENT_MESSAGE 6u      /* text: the JSON the page posted (lilyframe.postMessage) */
-#define LFE_EVENT_NAVIGATE 7u     /* text: the address in its site the page goes to: loaded by the view itself */
+#define LFE_EVENT_NAVIGATE 7u     /* text: the address in its site the page goes to: loaded by the view itself; for a page of the
+                                     web the whole address */
 #define LFE_EVENT_OPEN 8u         /* text: a web or mail address the user asked to open: the application decides */
 #define LFE_EVENT_CLIPBOARD 9u    /* text: what the user copied or cut: for the system's clipboard */
 #define LFE_EVENT_CARET 10u       /* value 1: a field is being typed in; x, y, width, height: its caret, CSS pixels (where an
@@ -375,6 +468,9 @@ LFE_API uint32_t lfe_view_alpha_at(lfe_view view, float x, float y, uint32_t *al
 #define LFE_EVENT_RETURN 15u      /* value: the lfe_view_call whose answer is there */
 #define LFE_EVENT_DIAGNOSTIC 16u  /* what the build of a page says; value: 1 warning, 2 error; text: JSON {"severity", "code",
                                      "message", "file", "line", "column", "help"} */
+#define LFE_EVENT_ADDRESS 17u     /* text: the address of the page of the web in the picture: show it to the user; "": a page of
+                                     the application's own took its place (also one that ended before its first picture).
+                                     value, bits: 1 lfe_view_go can go back, 2 forward */
 
 typedef struct lfe_event {
     uint32_t size;                /* offset 0: sizeof(lfe_event), set by the caller */
@@ -389,7 +485,8 @@ typedef struct lfe_event {
 LFE_API uint32_t lfe_view_poll(lfe_view view, lfe_event *event, char *text, uint32_t capacity);
 
 #define LFE_WAIT_LOADED 1u        /* the page asked for last is there and drawn once; LFE_LOAD_FAILED when it is not */
-#define LFE_WAIT_IDLE 2u          /* the same, all input is answered and nothing more is about to change the picture */
+#define LFE_WAIT_IDLE 2u          /* the same, all input is answered and nothing more is about to change the picture (never so
+                                     while a button is held) */
 /* Waits, for scripts, captures and tests; not for an engine's loop. A page the application runs is updated here, on this
  * thread. Not from wake (LFE_BUSY). */
 LFE_API uint32_t lfe_view_wait(lfe_view view, uint32_t what, uint32_t milliseconds);

@@ -2,7 +2,7 @@
 //! 5c5d5bcb compiles them.
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::Node;
-use lilyframe_compiler::ui::{UiFontKerning, UiLength};
+use lilyframe_compiler::ui::{UiFontKerning, UiLength, UiTextFlags};
 
 fn page(css: &str, body: &str) -> CompiledPage {
     let html = format!("<!doctype html><html><head><style>{css}</style></head><body>{body}</body></html>");
@@ -29,10 +29,32 @@ fn text_indent_goes_on_boxes_inherited_as_its_computed_length() {
     assert_eq!(tagged(&p, "p").style.text_indent, UiLength::Points(40.0));
     let p = page("p { text-indent: -10% }", "<p>Back</p>");
     assert_eq!(tagged(&p, "p").style.text_indent, UiLength::Percent(-10.0));
-    // A calc() of both stays refused, and is said so.
-    let p = page("p { text-indent: calc(10px + 5%) }", "<p>Refused</p>");
-    assert_eq!(tagged(&p, "p").style.text_indent, UiLength::Auto);
-    assert!(p.unsupported.iter().any(|u| u.starts_with("text-indent: calc(")), "{:?}", p.unsupported);
+    // A calc() of both is resolved in the core, as any other length.
+    let p = page("p { text-indent: calc(10px + 5%) }", "<p>Both</p>");
+    assert_eq!(tagged(&p, "p").style.text_indent, UiLength::Calc(10.0, 5.0));
+    assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
+}
+
+/// `text-fit` (CSS Text 5; WPT css-text `text-fit`): which way the lines are scaled, which of them together, and how far in
+/// thousandths; inherited, on the block and on its text.
+#[test]
+fn text_fit_says_how_the_lines_are_scaled() {
+    let of = |value: &str| {
+        let p = page(&format!("div {{ text-fit: {value} }}"), "<div><p>Fit</p></div>");
+        let read = |n: &Node| (n.style.text_flags.0 >> 9 & 0xF, n.style.text_align.0 >> 16);
+        assert_eq!(read(tagged(&p, "div")), read(tagged(&p, "p")), "{value}");
+        read(tagged(&p, "p"))
+    };
+    let (grow, shrink) = (UiTextFlags::FitGrow.0 >> 9, UiTextFlags::FitShrink.0 >> 9);
+    let (line, all) = (UiTextFlags::FitPerLine.0 >> 9, UiTextFlags::FitPerLineAll.0 >> 9);
+    assert_eq!(of("none"), (0, 0));
+    assert_eq!((of("grow"), of("shrink"), of("grow consistent")), ((grow, 0), (shrink, 0), (grow, 0)));
+    assert_eq!((of("grow per-line 150%"), of("shrink per-line-all 0%")), ((grow | line, 1500), (shrink | all, 1)));
+    assert_eq!(of("shrink calc(20% + 12.5%)"), (shrink, 325));
+    // Not a value: the lines keep their size.
+    for no in ["per-line", "150%", "grow 10px", "grow -5%", "none 50%", "grow shrink", "grow 150% per-line per-line-all"] {
+        assert_eq!(of(no), (0, 0), "{no}");
+    }
 }
 
 #[test]
@@ -57,6 +79,32 @@ fn a_spacing_in_percent_is_of_the_font_size() {
         assert_eq!(text(&p, "Two words ").style.word_spacing, own, "{value}");
         assert_eq!(text(&p, "two more").style.word_spacing, inherited, "{value}");
         assert!(p.unsupported.is_empty(), "{value}: {:?}", p.unsupported);
+    }
+}
+
+/// `tab-size` (CSS Text 3 §4.2): a whole number of spaces in the text's flags, 8 not said; a fraction, a length or more than
+/// they can say in all of their bits and the text's own `text-indent`, which says nothing else. The block has the word
+/// spacing its lines' stops are counted with.
+#[test]
+fn a_tab_size_is_sent_as_it_is_said() {
+    let of = |value: &str| {
+        let p = page(&format!("pre {{ tab-size: {value}; text-indent: 7px; word-spacing: 3px }}"), "<pre>a\tb</pre>");
+        let (leaf, block) = (text(&p, "a\tb"), tagged(&p, "pre"));
+        assert_eq!((block.style.text_indent, block.style.word_spacing), (UiLength::Points(7.0), 3.0), "{value}");
+        assert!(p.unsupported.is_empty(), "{value}: {:?}", p.unsupported);
+        (leaf.style.text_flags.0 >> 24, leaf.style.text_indent)
+    };
+    for (value, flags) in [("8", 0), ("4", 5), ("0", 1), ("126", 127), ("0px", 1)] {
+        assert_eq!(of(value), (flags, UiLength::Auto), "{value}");
+    }
+    for (value, size) in [
+        ("2.5", UiLength::Percent(250.0)),
+        ("200", UiLength::Percent(20000.0)),
+        ("40px", UiLength::Points(40.0)),
+        ("33.5px", UiLength::Points(33.5)),
+        ("400px", UiLength::Points(400.0)),
+    ] {
+        assert_eq!(of(value), (0xFF, size), "{value}");
     }
 }
 

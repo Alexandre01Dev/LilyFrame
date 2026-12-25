@@ -200,6 +200,8 @@ pub struct DrawList {
     pub corner_budget: u32,
     /// The rounded clips in force (`push_rounded_clip`), outermost first.
     rounded: Vec<Rounded>,
+    /// The plain clips of these (`push_clip` in a space that `slants`), by how many clips were in force with each.
+    slanted: Vec<u32>,
     /// The layers open, innermost last: a rounded clip's mask (the clip's number; two layers) or another (None).
     open: Vec<Option<u64>>,
     /// The next rounded clip's number.
@@ -268,13 +270,15 @@ pub const NO_OWNER: u32 = u32::MAX;
 /// in and out of its corners at every item, costs no more than this many targets).
 pub const MAX_ROUNDED_MASKS: u32 = 32;
 
-/// A rounded clip's mask no larger than this many device pixels (64 × 64) is a small one: it costs a target of that size
-/// at most, and comes out of `MAX_SMALL_ROUNDED_MASKS` instead. Before, a page's large masks and its translucent shadows
-/// spent the 32 first, and its dots and avatars were drawn square after (Lunar Client's news cards' status dots, three
-/// of four square, depending on what else the page drew).
-pub const SMALL_MASK_PIXELS: f32 = 64.0 * 64.0;
+/// A rounded clip's mask no larger than this many device pixels (160 × 160) is a small one: it costs a target of that
+/// size at most, and comes out of `MAX_SMALL_ROUNDED_MASKS` instead. Before, a page's large masks and its translucent
+/// shadows spent the 32 first, and its dots and avatars were drawn square after (Lunar Client's news cards' status dots,
+/// three of four square, depending on what else the page drew). A turning wheel of 64 CSS pixels on a Retina screen is
+/// two such masks, its halves' boxes up to 143 device pixels a side as they turn: at 64 × 64 it took the large ones'.
+pub const SMALL_MASK_PIXELS: f32 = 160.0 * 160.0;
 
-/// The most small rounded clips' masks a frame opens (`SMALL_MASK_PIXELS`): 256 targets of 64 × 64 at most, 4 MB.
+/// The most small rounded clips' masks a frame opens (`SMALL_MASK_PIXELS`): 256 targets of 160 × 160 at most, 26 MB if
+/// every one were open within another; side by side they take one another's target (renderer.rs, `target`).
 pub const MAX_SMALL_ROUNDED_MASKS: u32 = 256;
 
 /// A rounded clip in force: its rectangle and radii, the squares its corners are rounded in (on screen), the clip and
@@ -293,6 +297,9 @@ struct Rounded {
     open: bool,
     /// Its corners cut by the renderer (`DrawList::round_clips`): masked only for what a matrix turns, scales or flips.
     shader: bool,
+    /// Its sides are not upright on screen (`DrawList::slants`): its scissor is only the box around it, so what goes past
+    /// them is masked too, by the whole of its shape.
+    slanted: bool,
 }
 
 impl Rounded {
@@ -302,6 +309,9 @@ impl Rounded {
     /// and `overflow: hidden`: it is in every corner's square, and inside the circle. Through a mask its subpixel
     /// text came out with the fringes of a transparent target.)
     fn holds(&self, b: &Rect) -> bool {
+        if !self.radii.iter().any(|&r| r > 0.0) {
+            return true;
+        }
         let (rx, ry) = match self.radii_y {
             Some(ry) => (self.radii, ry),
             None => {
@@ -367,6 +377,7 @@ impl DrawList {
             dash_budget: crate::paint::DASHES_PER_FRAME,
             corner_budget: crate::rounded::CORNER_WORK_PER_FRAME,
             rounded: Vec::new(),
+            slanted: Vec::new(),
             open: Vec::new(),
             next_rounded: 0,
             masks_open: 0,
@@ -410,6 +421,7 @@ impl DrawList {
         self.dash_budget = crate::paint::DASHES_PER_FRAME;
         self.corner_budget = crate::rounded::CORNER_WORK_PER_FRAME;
         self.rounded.clear();
+        self.slanted.clear();
         self.open.clear();
         self.masks_open = 0;
         self.masking = false;
@@ -502,7 +514,7 @@ impl DrawList {
     /// its corners not rounded by them), where what is under it is there (in a mask, under it is nothing yet).
     pub fn push_blend_layer(&mut self, alpha: f32, filter: Option<&NodeFilter>, blend: BlendMode) {
         if blend != 0 && !self.masking {
-            self.reach(Some(Rect::default()));
+            self.reach(Some(Default::default()));
             self.unmasked = true;
         }
         self.push_layer_as(alpha, filter, true);
@@ -538,7 +550,7 @@ impl DrawList {
             return;
         }
         // What is under it, read back: outside the rounded clips' masks (its own corners round it).
-        self.reach(Some(Rect::default()));
+        self.reach(Some(Default::default()));
         self.has_layers = true;
         self.has_backdrops = true;
         self.filters.push(filter.clone());
@@ -792,8 +804,35 @@ impl DrawList {
         if self.current_matrix < 0 { r } else { self.drawn_bounds(self.matrix_now(), r) }
     }
 
-    /// Clips what follows to `rect`, within the clip already in force.
+    /// Whether the sides of a rectangle of the current space are not upright on screen (a rotation other than by quarter
+    /// turns, a skew, a plane seen in depth), by more than a twentieth of a device pixel from one of their ends to the other.
+    fn slants(&self, rect: &Rect) -> bool {
+        let Some(m) = usize::try_from(self.current_matrix).ok().and_then(|at| self.matrices.get(at)) else { return false };
+        if self.tilt(self.matrix_now()).is_some() {
+            return true;
+        }
+        let s = if self.pixel_scale.is_finite() { self.pixel_scale.max(1.0) } else { 1.0 };
+        let off = |across: f32, down: f32| (across.abs() * rect.w + down.abs() * rect.h) * s > 0.05;
+        off(m[1], m[2]) && off(m[0], m[3])
+    }
+
+    /// Clips what follows to `rect`, within the clip already in force. In a space whose sides are not upright on screen
+    /// (`slants`), what goes past them is masked, as a rounded clip's corners are (`push_rounded_clip`): the scissor is the
+    /// box around the rectangle, which let through what is beside it (YouTube's spinner: two turned halves, each hiding
+    /// half of a ring that turns in it, showed the corners of their boxes).
     pub fn push_clip(&mut self, rect: Rect) {
+        self.push_scissor(rect);
+        if !rect.is_empty() && self.slants(&rect) {
+            let (clip, matrix, scale) = (self.current, self.current_matrix, self.pixel_scale);
+            self.next_rounded += 1;
+            let squares = [Rect::default(); 4];
+            self.rounded.push(Rounded { id: self.next_rounded, rect, radii: [0.0; 4], radii_y: None, scale, squares, clip, matrix, open: false, shader: false, slanted: true });
+            self.slanted.push(self.stack.len() as u32);
+        }
+    }
+
+    /// The scissor of a clip (`push_clip`): the box around `rect` on screen, within the clip already in force.
+    fn push_scissor(&mut self, rect: Rect) {
         let rect = self.on_screen(rect);
         let resolved = if self.current >= 0 { rect.intersect(&self.clips[self.current as usize]) } else { rect };
         // Within the rounded corners of the clip it is pushed in, which still cut what it holds.
@@ -816,7 +855,36 @@ impl DrawList {
         !(rect.right() + margin < clip.x || rect.x - margin > clip.right() || rect.bottom() + above < clip.y || rect.y - below > clip.bottom())
     }
 
+    /// For a page drawn `by` to the right of where it shows, moved back once drawn (its window's sideways scroll): the clip in
+    /// force, which stays where it is, is moved with the page from here on. That clip and the one that stands for it now; None
+    /// without a clip.
+    pub(crate) fn move_clip(&mut self, by: f32) -> Option<(i32, i32)> {
+        let still = self.current;
+        let at = usize::try_from(still).ok()?;
+        let (mut rect, mut round) = (self.clips[at], self.clip_rounds[at]);
+        (rect.x, round.rect.x) = (rect.x + by, round.rect.x + by);
+        if let Some(raw) = self.raw_clips.as_mut() {
+            raw.push((rect, still));
+        }
+        self.clips.push(rect);
+        self.clip_rounds.push(round);
+        self.current = self.clips.len() as i32 - 1;
+        Some((still, self.current))
+    }
+
+    /// When the clip in force is one of such a pair (`move_clip`), the one of the two that what comes next is drawn in: the
+    /// first for what does not move (`still`).
+    pub(crate) fn clip_for(&mut self, pairs: &[(i32, i32)], still: bool) {
+        if let Some(&(first, moved)) = pairs.iter().rev().find(|b| self.current == b.0 || self.current == b.1) {
+            self.current = if still { first } else { moved };
+        }
+    }
+
     pub fn pop_clip(&mut self) {
+        if self.slanted.last() == Some(&(self.stack.len() as u32)) {
+            self.slanted.pop();
+            self.pop_shape();
+        }
         if let Some(previous) = self.stack.pop() {
             self.current = previous;
         }
@@ -827,7 +895,7 @@ impl DrawList {
     /// is. In the clip in force here; drawn through no matrix of this list's, and in none of its rounded clips' masks.
     pub fn append_zoomed(&mut self, mut page: DrawList, s: f32, (x, y): (f32, f32)) {
         page.close_masks();
-        self.reach(Some(Rect::default()));
+        self.reach(Some(Default::default()));
         let sized = |r: Rect| Rect::new(r.x * s + x, r.y * s + y, r.w * s, r.h * s);
         let base = |n: usize| n as u32;
         let (clips, matrices, filters, shapes, items) =
@@ -945,7 +1013,7 @@ impl DrawList {
             return None;
         }
         if !self.rounded.is_empty() || self.masks_open > 0 {
-            self.reach(Some(self.on_screen(rect)));
+            self.reach(Some((self.on_screen(rect), rect)));
         }
         self.items.push(Item {
             kind,
@@ -1156,10 +1224,11 @@ impl DrawList {
     /// clip-path's). The mask opens when something reaches a corner and closes when something does not: the rest is drawn
     /// as it would be (subpixel text, no target). Whether it is a rounded clip: `pop_rounded_clip` closes it.
     pub fn push_rounded_clip(&mut self, rect: Rect, radii: Corners, scale: f32) -> bool {
-        self.push_clip(rect);
         if !radii.iter().any(|&r| r > 0.0) || rect.is_empty() {
+            self.push_clip(rect);
             return false;
         }
+        self.push_scissor(rect);
         let r = fit_corners(radii, rect.w, rect.h);
         let s = if scale.is_finite() { scale.max(1.0) } else { 1.0 };
         // Each corner's square, a device pixel larger than its radius (its antialiased edge); a square corner has none.
@@ -1209,7 +1278,8 @@ impl DrawList {
             eprintln!("[mask] rounded clip {rect:?} radii {r:?}, around {:?}: masked where something reaches its corners ({why})", self.clip_rounds[clip.max(0) as usize]);
         }
         self.next_rounded += 1;
-        self.rounded.push(Rounded { id: self.next_rounded, rect, radii, radii_y: None, scale, squares, clip, matrix, open: false, shader });
+        let slanted = self.slants(&rect);
+        self.rounded.push(Rounded { id: self.next_rounded, rect, radii, radii_y: None, scale, squares, clip, matrix, open: false, shader, slanted });
         true
     }
 
@@ -1221,7 +1291,7 @@ impl DrawList {
         if !oval || rect.is_empty() || !(0..4).any(|c| rx[c] > 0.0 && ry[c] > 0.0) {
             return self.push_rounded_clip(rect, rx, scale);
         }
-        self.push_clip(rect);
+        self.push_scissor(rect);
         let s = if scale.is_finite() { scale.max(1.0) } else { 1.0 };
         // Each corner's zone, a device pixel larger than its radii (its antialiased edge); a square corner has none.
         let grow = |v: f32| (v * s).ceil() / s + 1.0 / s;
@@ -1239,7 +1309,8 @@ impl DrawList {
             eprintln!("[mask] rounded clip {rect:?} radii {rx:?} by {ry:?}: masked where something reaches its corners (elliptical)");
         }
         self.next_rounded += 1;
-        self.rounded.push(Rounded { id: self.next_rounded, rect, radii: rx, radii_y: Some(ry), scale, squares, clip, matrix, open: false, shader: false });
+        let slanted = self.slants(&rect);
+        self.rounded.push(Rounded { id: self.next_rounded, rect, radii: rx, radii_y: Some(ry), scale, squares, clip, matrix, open: false, shader: false, slanted });
         true
     }
 
@@ -1266,14 +1337,20 @@ impl DrawList {
     /// Closes what `push_rounded_clip` opened (`rounded`: it was a rounded clip): its mask when it is open and nothing is
     /// open inside it (else at the next item drawn, or when the layer open inside it closes), then its clip.
     pub fn pop_rounded_clip(&mut self, rounded: bool) {
-        if rounded
-            && let Some(l) = self.rounded.pop()
+        if rounded {
+            self.pop_shape();
+        }
+        self.pop_clip();
+    }
+
+    /// Takes the last clip with a shape off, its mask closed when it is open and nothing is open inside it.
+    fn pop_shape(&mut self) {
+        if let Some(l) = self.rounded.pop()
             && l.open
             && self.open.last() == Some(&Some(l.id))
         {
             self.close_top_mask();
         }
-        self.pop_clip();
     }
 
     /// Closes every rounded clip's mask still open (at the list's end).
@@ -1293,8 +1370,9 @@ impl DrawList {
     /// Masks close only from the top: one under a layer still open stays open (it only masks more than needed).
     /// What lies wholly inside a clip's curves needs no mask of it though it is in a corner's square (`Rounded::holds`),
     /// where no matrix turns the clip or what is drawn (the screen is then the clip's own space). A clip whose corners the
-    /// renderer cuts (`round_clips`) needs a mask only for what a matrix turns.
-    fn reach(&mut self, bounds: Option<Rect>) {
+    /// renderer cuts (`round_clips`) needs a mask only for what a matrix turns. One whose sides are not upright on screen
+    /// needs it for all that goes past its shape (`stays_in`), then keeps it open for what follows in it.
+    fn reach(&mut self, bounds: Option<(Rect, Rect)>) {
         if self.masking {
             return;
         }
@@ -1305,19 +1383,25 @@ impl DrawList {
         // the masks of those in it. react.dev's.)
         let held = self.raw_clips.is_some();
         let seen = |clips: &[Rect], l: &Rounded| held || usize::try_from(l.clip).ok().and_then(|at| clips.get(at)).is_none_or(|c| !c.is_empty());
-        let needs = |clips: &[Rect], l: &Rounded| {
+        let (drawn, bounds) = (bounds.map(|b| b.1), bounds.map(|b| b.0));
+        let needs = |list: &DrawList, l: &Rounded| {
+            let clips = &list.clips;
+            if l.slanted {
+                let near = bounds.is_none_or(|b| !b.is_empty() && usize::try_from(l.clip).ok().and_then(|at| clips.get(at)).is_none_or(|c| held || overlaps(c, &b)));
+                return seen(clips, l) && near && (l.open || drawn.is_none_or(|d| !list.stays_in(l, &d)));
+            }
             !(l.shader && unturned)
                 && seen(clips, l)
                 && bounds.is_none_or(|b| l.squares.iter().any(|s| s.w > 0.0 && s.h > 0.0 && overlaps(s, &b)) && !(straight && l.matrix < 0 && l.holds(&b)))
         };
         while let Some(&Some(id)) = self.open.last() {
-            if self.rounded.iter().find(|l| l.id == id).is_some_and(|l| needs(&self.clips, l)) {
+            if self.rounded.iter().find(|l| l.id == id).is_some_and(|l| needs(self, l)) {
                 break;
             }
             self.close_top_mask();
         }
         for level in 0..self.rounded.len() {
-            if !self.rounded[level].open && needs(&self.clips, &self.rounded[level]) {
+            if !self.rounded[level].open && needs(self, &self.rounded[level]) {
                 if trace_masks() {
                     let l = &self.rounded[level];
                     eprintln!(
@@ -1331,6 +1415,35 @@ impl DrawList {
                 self.open_mask(level);
             }
         }
+    }
+
+    /// Whether a rectangle of the current space lies wholly within the shape of the clip `l`, in the space `l` was pushed in.
+    /// (Seen in depth, only what is on the clip's own plane is known to.)
+    fn stays_in(&self, l: &Rounded, r: &Rect) -> bool {
+        let within = |r: &Rect| {
+            const SLACK: f32 = 0.01;
+            let e = &l.rect;
+            r.x >= e.x - SLACK && r.y >= e.y - SLACK && r.right() <= e.right() + SLACK && r.bottom() <= e.bottom() + SLACK && l.holds(r)
+        };
+        if self.current_matrix == l.matrix {
+            return within(r);
+        }
+        let plain = |matrix: i32| match usize::try_from(matrix) {
+            Ok(at) => self.matrices.get(at).filter(|_| self.tilt(at as u32 + 1).is_none()).copied(),
+            Err(_) => Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        };
+        let (Some(from), Some(to)) = (plain(self.current_matrix), plain(l.matrix)) else { return false };
+        let [a, b, c, d, e, f] = to.map(f64::from);
+        let area = a * d - b * c;
+        if !(area.abs() > 1e-9) {
+            return false;
+        }
+        let from = from.map(f64::from);
+        [(r.x, r.y), (r.right(), r.y), (r.right(), r.bottom()), (r.x, r.bottom())].iter().all(|&(x, y)| {
+            let (x, y) = (f64::from(x), f64::from(y));
+            let (sx, sy) = (from[0] * x + from[2] * y + from[4] - e, from[1] * x + from[3] * y + from[5] - f);
+            within(&Rect::new(((d * sx - c * sy) / area) as f32, ((a * sy - b * sx) / area) as f32, 0.0, 0.0))
+        })
     }
 
     /// Opens a rounded clip's mask, in the clip and matrix it was pushed in: its rounded rectangle in white, then what
@@ -2014,9 +2127,17 @@ mod tests {
             list.rect(r, 0xFF, 0.0, None);
             assert_eq!(marks(&list).contains('B'), masked, "{r:?}");
         }
-        // Under a matrix the screen is not the clip's space: the corners' squares alone decide, as before.
+        // Turned, in the clip's own space: the middle is clear, a corner is not.
+        for (at, masked) in [((125.0, 124.0), false), ((104.0, 104.0), true)] {
+            let mut list = DrawList::new();
+            list.push_matrix([0.8, 0.6, -0.6, 0.8, 0.0, 0.0]);
+            list.push_rounded_clip(button, [28.0; 4], 1.0);
+            glyph(&mut list, at.0, at.1);
+            assert_eq!(marks(&list).contains('B'), masked, "{at:?}");
+        }
+        // Only made larger, the screen is not the clip's space: the corners' squares alone decide.
         let mut list = DrawList::new();
-        list.push_matrix([0.8, 0.6, -0.6, 0.8, 0.0, 0.0]);
+        list.push_matrix([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
         list.push_rounded_clip(button, [28.0; 4], 1.0);
         glyph(&mut list, 125.0, 124.0);
         assert!(marks(&list).contains('B'));
@@ -2027,6 +2148,65 @@ mod tests {
         list.push_rounded_clip(button, [28.0; 4], 1.0);
         glyph(&mut list, 104.0, 104.0);
         assert!(marks(&list).contains('B'));
+    }
+
+    /// A turn by `degrees` about a point.
+    fn turn(degrees: f32, (x, y): (f32, f32)) -> [f32; 6] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [cos, sin, -sin, cos, x - cos * x + sin * y, y - sin * x - cos * y]
+    }
+
+    #[test]
+    fn a_clip_whose_sides_are_not_upright_masks_what_goes_past_them() {
+        let half = Rect::new(0.0, 0.0, 32.0, 64.0);
+        let drawn = |clip: f32, inner: f32, what: Rect| {
+            let mut list = DrawList::new();
+            list.push_matrix(turn(clip, (32.0, 32.0)));
+            list.push_clip(half);
+            list.push_matrix(turn(inner, (32.0, 32.0)));
+            list.rect(what, 0xFF, 0.0, None);
+            list.pop_matrix();
+            list.pop_clip();
+            list.pop_matrix();
+            list.close_masks();
+            assert_eq!((list.current_clip_index(), list.clip_depth()), (-1, 0));
+            marks(&list)
+        };
+        let ring = Rect::new(0.0, 0.0, 64.0, 64.0);
+        // Turned, what goes past its side is masked, whatever turns that thing itself.
+        assert_eq!(drawn(30.0, 0.0, ring), "BdMIdEE");
+        assert_eq!(drawn(30.0, 40.0, ring), "BdMIdEE");
+        // Upright on screen (by quarter turns, or not turned), the scissor cuts it.
+        for upright in [0.0, 90.0, 180.0, 270.0, 360.0] {
+            assert_eq!(drawn(upright, 40.0, ring), "d", "{upright}");
+        }
+        // Within its sides: drawn as it is.
+        assert_eq!(drawn(30.0, 0.0, half), "d");
+        assert_eq!(drawn(30.0, 90.0, Rect::new(20.0, 40.0, 20.0, 20.0)), "d");
+        // (Past them once turned.)
+        assert_eq!(drawn(30.0, -90.0, Rect::new(20.0, 40.0, 20.0, 20.0)), "BdMIdEE");
+    }
+
+    #[test]
+    fn a_slanted_clips_mask_stays_open_for_what_follows_and_goes_with_it() {
+        let mut list = DrawList::new();
+        list.push_matrix(turn(20.0, (50.0, 50.0)));
+        list.push_clip(Rect::new(0.0, 0.0, 100.0, 100.0));
+        let row = |list: &mut DrawList, y: f32, w: f32| list.rect(Rect::new(10.0, y, w, 10.0), 0xFF, 0.0, None);
+        row(&mut list, 0.0, 50.0);
+        for y in 1..40 {
+            row(&mut list, y as f32 * 2.0, if y % 2 == 1 { 200.0 } else { 50.0 });
+        }
+        list.pop_clip();
+        // After it: another of the same space, a rounded one, whose straight sides cut as its corners do.
+        assert!(list.push_rounded_clip(Rect::new(0.0, 0.0, 100.0, 100.0), [8.0; 4], 1.0));
+        row(&mut list, 40.0, 60.0);
+        row(&mut list, 50.0, 200.0);
+        list.pop_rounded_clip(true);
+        row(&mut list, 50.0, 200.0);
+        list.pop_matrix();
+        assert_eq!(marks(&list), format!("dBdMI{}EEdBdMIdEEd", "d".repeat(39)));
+        assert_eq!(list.clip_depth(), 0);
     }
 
     #[test]
@@ -2195,7 +2375,7 @@ mod tests {
         let taken = (0..100).filter(|_| list.take_mask()).count();
         assert_eq!(taken, MAX_ROUNDED_MASKS as usize);
         // The budget spent, a rounded clip larger than a small one draws what reaches its corners as it is: no mask layer.
-        let card = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let card = Rect::new(0.0, 0.0, 200.0, 200.0);
         list.push_rounded_clip(card, [12.0; 4], 1.0);
         list.rect(card, 0xFF, 0.0, None);
         list.pop_rounded_clip(true);
@@ -2219,13 +2399,13 @@ mod tests {
         // A card's: square, as before.
         let mut list = DrawList::new();
         while list.take_mask() {}
-        let card = Rect::new(0.0, 0.0, 200.0, 120.0);
+        let card = Rect::new(0.0, 0.0, 200.0, 160.0);
         list.push_rounded_clip(card, [12.0; 4], 1.0);
         list.rect(card, 0xFF, 0.0, None);
         list.pop_rounded_clip(true);
         assert!(!marks(&list).contains('M'), "{}", marks(&list));
-        // At a scale of 4, the dot is 64 × 64 device pixels: small still; at 5, a large one.
-        for (scale, small) in [(4.0, true), (5.0, false)] {
+        // At a scale of 10, the dot is 160 × 160 device pixels: small still; at 11, a large one.
+        for (scale, small) in [(10.0, true), (11.0, false)] {
             let mut list = DrawList { pixel_scale: scale, ..DrawList::new() };
             while list.take_mask() {}
             list.push_rounded_clip(dot, [8.0; 4], scale);
@@ -2272,7 +2452,7 @@ mod tests {
         let mut list = DrawList::new();
         list.push_clip(Rect::new(0.0, 0.0, 200.0, 200.0));
         for i in (0..40).rev() {
-            let at = Rect::new(20.0 + 300.0 * i as f32, 40.0, 100.0, 100.0);
+            let at = Rect::new(20.0 + 300.0 * i as f32, 20.0, 170.0, 170.0);
             list.push_matrix([0.99, 0.05, -0.05, 0.99, 0.0, 0.0]);
             let rounded = list.push_rounded_clip(at, [20.0; 4], 1.0);
             list.image(1, at, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);

@@ -234,13 +234,57 @@ pub fn say(out: &mut dyn std::io::Write, line: std::fmt::Arguments) {
     let _ = out.write_fmt(format_args!("{line}\n"));
 }
 
+/// Whether anything of a window can be seen, as the window server says it (macOS).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum Occlusion {
+    /// Not on screen yet, or not known to be: its first frame is drawn before it is.
+    NotSeenYet,
+    Seen,
+    /// Seen before, and now behind other windows, in the Dock, on another space, or the screen locked or asleep.
+    Covered,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Occlusion {
+    /// How long a window on screen that nobody saw is still one that opens. Opened behind others, or with the screen
+    /// asleep or locked, it is never said to be covered, and thirty seconds after its start App Nap leaves its process
+    /// nothing of a busy machine: its pages went on sending it frames that it could not give back, 47 MB more for each
+    /// one that moved. (Its loop turns every five seconds at least: told before the thirty.)
+    const OPENS_FOR: Duration = Duration::from_secs(20);
+
+    fn from_u8(n: u8) -> Occlusion {
+        [Occlusion::NotSeenYet, Occlusion::Seen, Occlusion::Covered][usize::from(n).min(2)]
+    }
+
+    /// What the window server's news make of it: something of the window can be `seen`, or nothing.
+    fn told(self, seen: bool) -> Occlusion {
+        match (self, seen) {
+            (_, true) => Occlusion::Seen,
+            (Occlusion::NotSeenYet, false) => Occlusion::NotSeenYet,
+            (_, false) => Occlusion::Covered,
+        }
+    }
+
+    /// Whether nobody sees the window, `since` it was put on screen (None: it was not).
+    fn covered(self, since: Option<Duration>) -> bool {
+        match self {
+            Occlusion::NotSeenYet => since.is_some_and(|t| t >= Self::OPENS_FOR),
+            Occlusion::Seen => false,
+            Occlusion::Covered => true,
+        }
+    }
+}
+
 /// AppKit's side, through the Objective-C runtime (the NSWindow behind GLFW's, `glfwGetCocoaWindow`). Called on the
 /// main thread, the window's.
 #[cfg(target_os = "macos")]
 pub mod mac {
-    use super::{Phase, Rect};
+    use super::{Occlusion, Phase, Rect};
     use std::ffi::{c_char, c_void};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+    use std::time::Instant;
 
     pub type Id = *mut c_void;
     type Sel = *mut c_void;
@@ -698,6 +742,14 @@ pub mod mac {
         msg![(); window, "orderOut:", std::ptr::null_mut::<c_void>() => Id];
     }
 
+    /// Ordered out for good, off the screen when this returns whatever this thread does next: it runs that animation, and
+    /// a window whose page took 600 ms over its last events left the screen after 929, once they were over.
+    pub fn order_out_at_once(window: Id) {
+        msg![(); window, "setAnimationBehavior:", 2isize => isize]; // NSWindowAnimationBehaviorNone
+        order_out(window);
+        flush();
+    }
+
     pub fn window_number(window: Id) -> isize {
         msg![isize; window, "windowNumber"]
     }
@@ -730,35 +782,37 @@ pub mod mac {
     static NEWS: AtomicU64 = AtomicU64::new(0);
     static WATCHING: AtomicBool = AtomicBool::new(false);
     static OCCLUSION: AtomicU8 = AtomicU8::new(Occlusion::NotSeenYet as u8);
+    /// When the window was last put on screen before anything of it was seen.
+    static PUT_ON_SCREEN: Mutex<Option<Instant>> = Mutex::new(None);
 
-    /// Whether anything of the window can be seen, as the window server says it.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Occlusion {
-        /// Not on screen yet: its first frame is drawn before it is.
-        NotSeenYet,
-        Seen,
-        /// Seen before, and now behind other windows, in the Dock, on another space, or the screen locked or asleep.
-        Covered,
+    fn occlusion() -> Occlusion {
+        Occlusion::from_u8(OCCLUSION.load(Ordering::SeqCst))
+    }
+
+    /// The window is put on screen now (`show`): `covered` counts from here until something of it is seen.
+    pub fn put_on_screen() {
+        if occlusion() == Occlusion::NotSeenYet {
+            *PUT_ON_SCREEN.lock().unwrap() = Some(Instant::now());
+        }
     }
 
     extern "C" fn occlusion_changed(_: Id, _: Sel, notification: Id) {
         const VISIBLE: u64 = 1 << 1; // NSWindowOcclusionStateVisible
         let seen = msg![u64; msg![Id; notification, "object"], "occlusionState"] & VISIBLE != 0;
-        let next = match seen {
-            true => Occlusion::Seen,
-            false if OCCLUSION.load(Ordering::SeqCst) == Occlusion::NotSeenYet as u8 => return,
-            false => Occlusion::Covered,
-        };
+        let next = occlusion().told(seen);
+        if next == Occlusion::NotSeenYet {
+            return;
+        }
         OCCLUSION.store(next as u8, Ordering::SeqCst);
         super::trace(if seen { "window: seen" } else { "window: covered" });
         crate::js::wake();
     }
 
-    /// Whether nothing of the window, seen before, can be seen now. Never with FROGLIGHT_OCCLUDED=0 (a run whose
+    /// Whether nothing of the window can be seen now (`Occlusion::covered`). Never with FROGLIGHT_OCCLUDED=0 (a run whose
     /// frames are read on a locked session).
     pub fn covered() -> bool {
         static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        OCCLUSION.load(Ordering::SeqCst) == Occlusion::Covered as u8
+        occlusion().covered(PUT_ON_SCREEN.lock().unwrap().map(|t| t.elapsed()))
             && !*OFF.get_or_init(|| std::env::var_os("FROGLIGHT_OCCLUDED").is_some_and(|v| v == "0"))
     }
 
@@ -828,6 +882,23 @@ pub mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window opened behind others or with the screen locked, never seen, rests as a covered one twenty seconds after
+    /// it was put on screen, not before (its first frames are drawn for the moment it is seen) and not while it is
+    /// hidden; seen at last, its pages are drawn at once, and covered again they rest at once.
+    #[test]
+    fn a_window_nobody_saw_is_covered_once_it_had_the_time_to_open() {
+        let (opening, long) = (Some(Duration::from_secs(19)), Some(Duration::from_secs(20)));
+        let never = Occlusion::NotSeenYet;
+        assert!(!never.covered(None), "hidden: its pages are drawn before it is shown");
+        assert!(!never.covered(opening), "it opens");
+        assert!(never.covered(long), "nobody looks");
+        assert!(never.told(false).covered(long) && !never.told(false).covered(opening), "said unseen while it opens");
+        let seen = never.told(false).told(true);
+        assert!(!seen.covered(long), "seen at last, however late");
+        assert!(seen.told(false).covered(opening), "seen, then covered: at once");
+        assert!(!seen.told(false).told(true).covered(long), "and seen again");
+    }
 
     /// setBounds's partial bounds: what was not given is the window's; the size within its limits (Electron's check,
     /// as setFrame makes none); a side of 0 is no limit.

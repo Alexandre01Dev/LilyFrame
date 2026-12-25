@@ -1035,6 +1035,129 @@ pub fn transform_origin(value: Option<&str>, length: &dyn Fn(&str) -> Option<Len
     Some((x.unwrap_or(half), y.unwrap_or(half)))
 }
 
+/// A length as CSS writes it (`12px`, `50%`, `calc(12px + 50%)`): `compiled_length` reads it back.
+pub fn length_text(l: Length) -> String {
+    let format = crate::values::format;
+    match (l.points, l.fraction) {
+        (p, 0.0) => format!("{}px", format(p)),
+        (0.0, f) => format!("{}%", format(f * 100.0)),
+        (p, f) => format!("calc({}px + {}%)", format(p), format(f * 100.0)),
+    }
+}
+
+/// A map as `getComputedStyle` writes it: `matrix()`, or `matrix3d()` where it leaves its plane.
+pub(crate) fn matrix_text(m: [[f64; 4]; 4]) -> String {
+    use crate::motion::css_number;
+    if (Spatial { m, ..FLAT }).is_flat() {
+        format!("matrix({})", [m[0][0], m[1][0], m[0][1], m[1][1], m[0][3], m[1][3]].map(css_number).join(", "))
+    } else {
+        format!("matrix3d({})", (0..16).map(|i| css_number(m[i % 4][i / 4])).collect::<Vec<_>>().join(", "))
+    }
+}
+
+/// The computed value of a property a transformation's parts say, its percentages those of a box of this size; None for
+/// another property, for a matrix whose percentages have no box, and for a path.
+pub(crate) fn css_value(property: &str, source: &TransformSource, size: Option<[f64; 2]>) -> Option<String> {
+    use crate::motion::css_number;
+    let length = |l: Length| super::resolved::points_and_percent(l.points, l.fraction * 100.0);
+    let used = |l: Length, of: f64| length(Length { points: l.points + l.fraction * of, fraction: 0.0 });
+    Some(match property {
+        "transform" | "-webkit-transform" => {
+            let Some(list) = &source.list else { return Some("none".into()) };
+            if size.is_none() && list.iter().any(|f| matches!(f, Primitive::Translate(x, y, _) if x.fraction != 0.0 || y.fraction != 0.0)) {
+                return None;
+            }
+            let mut factors = Factors::default();
+            list.iter().for_each(|f| factors.push(f.spatial()));
+            let [width, height] = size.unwrap_or_default();
+            matrix_text(factors.at(width, height))
+        }
+        "transform-origin" => {
+            let (x, y) = source.origin;
+            let deep = if source.origin_z == 0.0 { String::new() } else { format!(" {}px", css_number(source.origin_z)) };
+            match size {
+                Some([width, height]) => format!("{} {}{deep}", used(x, width), used(y, height)),
+                None => format!("{} {}{deep}", length(x), length(y)),
+            }
+        }
+        "translate" => match &source.translate {
+            Some(Primitive::Translate(x, y, z)) => {
+                let mut text = length(*x);
+                if *y != Length::ZERO || *z != 0.0 {
+                    text = format!("{text} {}", length(*y));
+                }
+                if *z == 0.0 { text } else { format!("{text} {}px", css_number(*z)) }
+            }
+            _ => "none".into(),
+        },
+        "rotate" => match &source.rotate {
+            Some(Primitive::Rotate(axis, angle)) => {
+                let angle = format!("{}deg", css_number(angle.to_degrees()));
+                match axis {
+                    [0.0, 0.0, 1.0] => angle,
+                    [1.0, 0.0, 0.0] => format!("x {angle}"),
+                    [0.0, 1.0, 0.0] => format!("y {angle}"),
+                    axis => format!("{} {angle}", axis.map(css_number).join(" ")),
+                }
+            }
+            _ => "none".into(),
+        },
+        "scale" => match &source.scale {
+            Some(Primitive::Scale(x, y, z)) => {
+                let mut text = css_number(*x);
+                if x != y || *z != 1.0 {
+                    text = format!("{text} {}", css_number(*y));
+                }
+                if *z == 1.0 { text } else { format!("{text} {}", css_number(*z)) }
+            }
+            _ => "none".into(),
+        },
+        "offset-distance" => length(source.offset.as_ref()?.distance),
+        "offset-rotate" => match source.offset.as_ref()?.rotate {
+            (true, 0.0) => "auto".into(),
+            (true, angle) => format!("auto {}deg", css_number(angle.to_degrees())),
+            (false, angle) => format!("{}deg", css_number(angle.to_degrees())),
+        },
+        "offset-anchor" => match source.offset.as_ref()?.anchor {
+            Some((x, y)) => format!("{} {}", length(x), length(y)),
+            None => "auto".into(),
+        },
+        _ => return None,
+    })
+}
+
+/// Functions as CSS writes them, their lengths in px and percentages and their angles in degrees; `none` without any.
+pub fn text(list: &[Primitive]) -> String {
+    if list.is_empty() {
+        return "none".into();
+    }
+    let n = |v: f64| crate::values::format(v);
+    let degrees = |v: f64| format!("{}deg", crate::values::format(v.to_degrees()));
+    let one = |f: &Primitive| match f {
+        Primitive::Translate(x, y, 0.0) => format!("translate({}, {})", length_text(*x), length_text(*y)),
+        Primitive::Translate(x, y, z) => format!("translate3d({}, {}, {}px)", length_text(*x), length_text(*y), n(*z)),
+        Primitive::Scale(x, y, 1.0) => format!("scale({}, {})", n(*x), n(*y)),
+        Primitive::Scale(x, y, z) => format!("scale3d({}, {}, {})", n(*x), n(*y), n(*z)),
+        Primitive::Rotate([0.0, 0.0, 1.0], t) => format!("rotate({})", degrees(*t)),
+        Primitive::Rotate([x, y, z], t) => format!("rotate3d({}, {}, {}, {})", n(*x), n(*y), n(*z), degrees(*t)),
+        Primitive::SkewX(x) => format!("skewX({})", degrees(*x)),
+        Primitive::SkewY(y) => format!("skewY({})", degrees(*y)),
+        Primitive::Skew(x, y) => format!("skew({}, {})", degrees(*x), degrees(*y)),
+        // (A matrix that is of two lists blended may move by a part of the box.)
+        Primitive::Matrix(m) => {
+            let turned = format!("matrix({}, {}, {}, {}, 0, 0)", n(m.a), n(m.b), n(m.c), n(m.d));
+            let (x, y) = (Length { points: m.e, fraction: m.ew }, Length { points: m.f, fraction: m.fh });
+            if (x, y) == (Length::ZERO, Length::ZERO) { turned } else { format!("translate({}, {}) {turned}", length_text(x), length_text(y)) }
+        }
+        Primitive::Matrix3d(m) => {
+            let columns: Vec<String> = (0..16).map(|i| n(m.m[i % 4][i / 4])).collect();
+            format!("matrix3d({})", columns.join(", "))
+        }
+        Primitive::Perspective(d) => format!("perspective({})", d.map_or("none".into(), |d| format!("{}px", n(d)))),
+    };
+    list.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
 fn arguments(inside: &str) -> Vec<&str> {
     // (A comma inside a min(), a max() or a clamp() is not one between two arguments.)
     crate::motion::top_level(inside, ',')

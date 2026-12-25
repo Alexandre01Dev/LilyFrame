@@ -177,6 +177,8 @@ pub struct TextStyle {
     pub decoration_thickness: Option<f64>,
     /// Its emphasis marks, drawn by the host (a box's strut has them for the boxes on its lines).
     pub emphasis: Option<Box<Emphasis>>,
+    /// What its lines broken at a soft hyphen end with (`hyphenate-character`), None for auto: the font's hyphen.
+    pub hyphen: Option<Box<str>>,
 }
 
 /// A value most of its owners have at its first value (`none`): they hold nothing then, the others a box of it.
@@ -440,6 +442,7 @@ impl TextStyle {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        hyphen: None,
     };
 
     /// A quick hash of what tells most looks apart.
@@ -799,6 +802,41 @@ pub struct Iframe {
     /// What its document's request says of the page it is in: its `referrerpolicy`, else its page's `<meta name=referrer>`,
     /// as its place in `REFERRER_POLICIES` from 1 (flag 128 and a byte at the record's end); 0 when neither says.
     pub referrer_policy: u8,
+    /// What its `sandbox` keeps its page from besides (`Sandbox::kept`): the upper half of that byte.
+    pub kept: u8,
+}
+
+/// An iframe's `sandbox` attribute read (HTML §4.8.5: an unordered set of unique space-separated tokens, ASCII
+/// case-insensitive): what a page in it may not do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sandbox {
+    /// No `allow-scripts`.
+    pub scriptless: bool,
+    /// No `allow-same-origin`.
+    pub opaque: bool,
+    /// Sending the page around elsewhere (`TOP`: 0 no sandbox, 1 it may, 2 on the user's gesture only, 3 never), its forms
+    /// (`NO_FORMS`), its other windows (`NO_POPUPS`).
+    pub kept: u8,
+}
+
+impl Sandbox {
+    pub const TOP: u8 = 3;
+    pub const NO_FORMS: u8 = 4;
+    pub const NO_POPUPS: u8 = 8;
+
+    pub fn of(attribute: Option<&str>) -> Sandbox {
+        let Some(attribute) = attribute else { return Sandbox::default() };
+        let allows = |token: &str| attribute.split([' ', '\t', '\n', '\r', '\x0C']).any(|t| t.eq_ignore_ascii_case(token));
+        let top = if allows("allow-top-navigation") {
+            1
+        } else if allows("allow-top-navigation-by-user-activation") {
+            2
+        } else {
+            3
+        };
+        let kept = top | if allows("allow-forms") { 0 } else { Sandbox::NO_FORMS } | if allows("allow-popups") { 0 } else { Sandbox::NO_POPUPS };
+        Sandbox { scriptless: !allows("allow-scripts"), opaque: !allows("allow-same-origin"), kept }
+    }
 }
 
 /// The policies of Referrer Policy, in the order `Iframe::referrer_policy` numbers them.
@@ -813,10 +851,27 @@ pub const REFERRER_POLICIES: [&str; 8] = [
     "unsafe-url",
 ];
 
-/// The number `name` has in `REFERRER_POLICIES`, from 1; 0 for none of them.
+/// What a request says that its page's answer has the last word on what it says of the page, whatever its `<meta
+/// name=referrer>` does: one of an element before the first of them.
+pub const ANSWERS_POLICY: u8 = 9;
+
+/// The number `name` has in `REFERRER_POLICIES`, from 1; 0 for none of them. (As it is written: with spaces around it, it is
+/// none, in Chromium 152.)
 pub fn referrer_policy(name: &str) -> u8 {
-    let name = name.trim();
     REFERRER_POLICIES.iter().position(|p| p.eq_ignore_ascii_case(name)).map_or(0, |i| i as u8 + 1)
+}
+
+/// The number of the policy a `<meta name=referrer>`'s `content` says, or an img's or an iframe's `referrerpolicy`, the words
+/// older pages use for some included (HTML's standard metadata names); 0 for none.
+pub fn meta_referrer_policy(content: &str) -> u8 {
+    let content = content.to_ascii_lowercase();
+    referrer_policy(match content.as_str() {
+        "never" => "no-referrer",
+        "default" => "strict-origin-when-cross-origin",
+        "always" => "unsafe-url",
+        "origin-when-crossorigin" => "origin-when-cross-origin",
+        other => other,
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

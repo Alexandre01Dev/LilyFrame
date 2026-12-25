@@ -7,21 +7,24 @@
 //! - shadows: the shadow textures the last frame did not draw (`View::release_undrawn_shadows`);
 //! - styles: nothing yet (the compilation reports no size);
 //! - gpu: the layer targets the last frame did not use, and the engine's working set;
-//! - js: a full collection of the page's world (`JsBridge::trim`), last.
+//! - js: a full collection of the page's world (`JsBridge::trim`), last. A page seen has it once the pass is over, when the
+//!   system's level is known (`Steps::answer`): in steps between its frames at a warning.
 //!
 //! Past the soft limit only the script heap gives back. The GPU's stores (glyphs, image textures, shadows, targets)
-//! wait until the budget itself is passed or the system is pressed: Direct3D 11's driver keeps the memory of textures
+//! wait until the budget itself is passed or the system is pressed (known once the pass is over: `Refused`, which then
+//! gives back what is not on screen, and loses no fetched file): Direct3D 11's driver keeps the memory of textures
 //! given back, and takes more to make them again. So do the fetched images' bytes: an `<img>` compiled again no longer
 //! finds its source once they are gone. A pass that gave a GPU store back says so (`Hold::gpu_given_back`): the loop
 //! then asks the engine to hand the driver's memory back (`engine_trim_gpu_memory`, `IDXGIDevice3::Trim` on D3D11).
 
 use std::cell::RefCell;
 
-use lilyframe_host::memory::{Holder, Kind};
+use lilyframe_host::memory::{Holder, Kind, Pressure};
 
 use crate::engine::Engine;
 use crate::host::EngineHost;
 use crate::js::JsBridge;
+use crate::moving_rest::{Answer, Steps};
 use crate::renderer::Renderer;
 
 /// The loop's stores, lent for one update or one pass.
@@ -32,6 +35,12 @@ pub struct Hold<'h, 'e> {
     pub renderer: &'h mut Renderer,
     /// (`heap_stats` asks the bridge, which takes it mutably.)
     pub world: RefCell<Option<&'h mut JsBridge>>,
+    /// The page is seen: its scripts' steps under way, and whether this pass asked for their memory.
+    pub seen: bool,
+    pub steps: &'h mut Option<Steps>,
+    pub scripts_asked: bool,
+    /// The GPU's stores this pass asked in vain, the system's level not known yet.
+    pub refused: Refused,
     /// Set by a release that gave back a store living on the GPU (glyphs, images, shadows, targets).
     pub gpu_given_back: bool,
 }
@@ -50,10 +59,44 @@ impl Holder for Hold<'_, '_> {
     }
 
     fn release(&mut self, kind: Kind, max: u64, pressed: bool) -> u64 {
-        let given = self.release_kind(kind, max, pressed);
+        if self.refused.refuse(kind, max, pressed) {
+            return 0;
+        }
+        let given = self.release_kind(kind, max);
         if gives_gpu_back(kind, given) {
             self.gpu_given_back = true;
         }
+        given
+    }
+
+    fn finish(&mut self, level: Option<Pressure>) -> Vec<(Kind, u64)> {
+        let scripts = match Steps::answer(self.steps, std::mem::take(&mut self.scripts_asked), level, std::time::Instant::now()) {
+            Answer::Nothing => 0,
+            Answer::Steps(steps) => match self.world.get_mut().as_mut().and_then(|w| w.collect_soon()) {
+                Some(under_way) => {
+                    if under_way {
+                        *self.steps = Some(steps);
+                    }
+                    0
+                }
+                None => self.trim_scripts(),
+            },
+            Answer::Whole => self.trim_scripts(),
+        };
+        let mut given = std::mem::take(&mut self.refused).again(level, |kind, max| match kind {
+            // (The files put out of memory, not let go of: an `<img>` compiled again finds its source.)
+            Kind::Images => {
+                let _ = std::thread::Builder::new().name("lilyframe-give-back".into()).spawn(|| {
+                    lilyframe_host::images::put_web_images_away();
+                    crate::sys::trim();
+                });
+                let given = self.host.release_undrawn_images(max);
+                given + self.host.release_undrawn_rasters(max.saturating_sub(given))
+            }
+            _ => self.release_kind(kind, max),
+        });
+        self.gpu_given_back |= given.iter().any(|&(kind, bytes)| gives_gpu_back(kind, bytes));
+        given.push((Kind::Js, scripts));
         given
     }
 }
@@ -61,16 +104,38 @@ impl Holder for Hold<'_, '_> {
 /// Whether a release of `given` bytes of `kind` gave back something the GPU's driver may keep memory for: textures of
 /// glyphs, images, shadows, layer targets (the images' count holds the fetched bytes too: a trim then finds little).
 pub fn gives_gpu_back(kind: Kind, given: u64) -> bool {
-    given > 0 && matches!(kind, Kind::Glyphs | Kind::Images | Kind::Shadows | Kind::Gpu)
+    given > 0 && kind.on_the_gpu()
+}
+
+/// The stores asked in vain during a pass, and how much of each.
+#[derive(Default)]
+pub struct Refused(Vec<(Kind, u64)>);
+
+impl Refused {
+    /// Whether a store is not to give back: one on the GPU, neither the budget passed nor the system known to be pressed.
+    fn refuse(&mut self, kind: Kind, max: u64, pressed: bool) -> bool {
+        let refuse = !pressed && kind.on_the_gpu();
+        if refuse {
+            self.0.push((kind, max));
+        }
+        refuse
+    }
+
+    /// Asks them again once the pass is over, if it answered the system (`level`): what each gave back.
+    fn again(self, level: Option<Pressure>, mut give: impl FnMut(Kind, u64) -> u64) -> Vec<(Kind, u64)> {
+        if level.is_none() {
+            return Vec::new();
+        }
+        self.0.into_iter().map(|(kind, max)| (kind, give(kind, max))).collect()
+    }
 }
 
 impl Hold<'_, '_> {
-    fn release_kind(&mut self, kind: Kind, max: u64, pressed: bool) -> u64 {
+    fn release_kind(&mut self, kind: Kind, max: u64) -> u64 {
         // What lives on the GPU is given back only when pressed (past the budget, the system's pressure): under it,
         // Direct3D 11's driver kept what was given back and took more to make it again (scalpel at 160 MB: 42 -> 64 MB of
         // write-combined memory, private bytes as much higher than without a budget).
         match kind {
-            Kind::Glyphs | Kind::Images | Kind::Shadows | Kind::Gpu if !pressed => 0,
             // (The fetched images' bytes too: an `<img>` compiled again would not find its source, see
             // `release_web_images`.)
             Kind::Images => {
@@ -93,14 +158,21 @@ impl Hold<'_, '_> {
                 }
                 gone_bytes as u64
             }
-            Kind::Js => {
-                let before = self.usage(Kind::Js);
-                if let Some(w) = self.world.get_mut().as_mut() {
-                    w.trim();
-                }
-                before.saturating_sub(self.usage(Kind::Js))
+            Kind::Js if self.seen => {
+                self.scripts_asked = true;
+                0
             }
+            Kind::Js => self.trim_scripts(),
         }
+    }
+
+    fn trim_scripts(&mut self) -> u64 {
+        let before = self.usage(Kind::Js);
+        *self.steps = None;
+        if let Some(w) = self.world.get_mut().as_mut() {
+            w.trim();
+        }
+        before.saturating_sub(self.usage(Kind::Js))
     }
 }
 
@@ -125,7 +197,65 @@ pub fn heap_used(json: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use lilyframe_host::memory::Kind;
+    use lilyframe_host::memory::{Budget, Holder, Kind, Pressure};
+
+    const MB: u64 = 1 << 20;
+
+    /// Stores that each hold what the last frame drew and what it did not.
+    struct Stores {
+        shown: u64,
+        unseen: Vec<(Kind, u64)>,
+        refused: super::Refused,
+    }
+
+    fn let_go(unseen: &mut [(Kind, u64)], kind: Kind) -> u64 {
+        unseen.iter_mut().find(|(k, _)| *k == kind).map_or(0, |(_, bytes)| std::mem::take(bytes))
+    }
+
+    impl Holder for Stores {
+        fn usage(&self, kind: Kind) -> u64 {
+            self.unseen.iter().find(|(k, _)| *k == kind).map_or(0, |(_, bytes)| self.shown + bytes)
+        }
+        fn release(&mut self, kind: Kind, max: u64, pressed: bool) -> u64 {
+            if self.refused.refuse(kind, max, pressed) { 0 } else { let_go(&mut self.unseen, kind) }
+        }
+        fn finish(&mut self, level: Option<Pressure>) -> Vec<(Kind, u64)> {
+            std::mem::take(&mut self.refused).again(level, |kind, _| let_go(&mut self.unseen, kind))
+        }
+        fn private_bytes(&self) -> u64 {
+            400 * MB
+        }
+    }
+
+    #[test]
+    fn at_a_warning_the_stores_give_back_what_is_not_shown() {
+        const GPU: [Kind; 4] = [Kind::Glyphs, Kind::Images, Kind::Shadows, Kind::Gpu];
+        let mut stores = Stores { shown: 5 * MB, unseen: GPU.map(|k| (k, 20 * MB)).to_vec(), refused: Default::default() };
+        let budget = Budget::new(0, || {}).unwrap();
+        budget.update(&stores);
+        budget.os_pressure(Pressure::Moderate).unwrap();
+        budget.govern(&mut stores);
+        for (kind, _, gave) in budget.stats().kinds.into_iter().filter(|(kind, ..)| kind.on_the_gpu()) {
+            assert_eq!((stores.usage(kind), gave), (5 * MB, 20 * MB), "{kind:?}: what is shown stays, the rest is counted as given back");
+        }
+        // The budget's own soft limit: they keep what they hold (`release_kind`).
+        let mut refused = super::Refused::default();
+        assert!(refused.refuse(Kind::Gpu, MB, false) && !refused.refuse(Kind::Js, MB, false) && !refused.refuse(Kind::Gpu, MB, true));
+        assert!(refused.again(None, |_, _| panic!("asked again")).is_empty());
+    }
+
+    /// A fetched image's file is put out of memory at a warning, not lost: an `<img>` compiled again finds it.
+    #[test]
+    fn a_fetched_images_file_put_away_is_still_found() {
+        use lilyframe_host::images;
+        let url = "https://put.away.test/picture.png";
+        let mut file = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x40\0\0\0\x30\x08\x06\0\0\0\0\0\0\0".to_vec();
+        file.resize(1 << 20, 7);
+        assert_eq!(images::keep_answered_image(Some(url), url, file.clone(), false, false).as_deref(), Ok("[64,48]"));
+        images::put_web_images_away();
+        assert_eq!(images::resolve_live_image(url).as_deref(), Some(url));
+        assert!(images::web_image_bytes(url).is_some_and(|bytes| **bytes == file[..]));
+    }
 
     #[test]
     fn only_a_gpu_store_given_back_asks_for_a_gpu_trim() {

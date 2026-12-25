@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>one</title>
+<p id="text">one</p>
+<a id="link" href="two.html">two</a>
+<script>
+  localStorage.setItem('seen', (localStorage.getItem('seen') || '') + 'one ');
+  globalThis.ended = 0;
+  addEventListener('load', () => (globalThis.ended = 1));
+</script>

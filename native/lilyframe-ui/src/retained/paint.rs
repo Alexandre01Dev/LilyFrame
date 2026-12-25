@@ -44,6 +44,7 @@
 //! the list allocates nothing; see [`UiDocument::paint`].
 #![forbid(unsafe_code)]
 
+use super::parts::Part;
 use super::space::{Around, Map4, Space};
 use super::{Corners, NodeId, Radii, Rect, Slot, Style, UiDocument};
 #[cfg(test)]
@@ -270,6 +271,8 @@ struct Frame {
     held: bool,
     /// Where what is in it can show, top and bottom as drawn: within the clips it is in (`Painter::band_in`).
     band: (f64, f64),
+    /// It is broken by the columns in a box drawn in parts: of what is in it, that in the part drawn now (`Painter::part`).
+    parted: bool,
 }
 
 /// No clip: everything can show.
@@ -373,6 +376,7 @@ const NO_FRAME: Frame = Frame {
     held: false,
     band: EVERYWHERE,
     closed: false,
+    parted: false,
 };
 
 /// Counts what goes to the sink, moved by `shift` (the scroll offsets and transformations of the boxes it is inside).
@@ -400,6 +404,13 @@ struct Counting<'a, S: PaintSink> {
     /// as many as hold its content; an empty block cut into 131 070 columns would otherwise draw as many fills and
     /// borders, and 5 000 of them 1.3e9 (rule 6b). Past it, a box is drawn once, over the union of its fragments.
     fragments: usize,
+    /// Of what is in a transformed box the columns broke, what is drawn now: the fragments and the lines in this part of it
+    /// (`parts`); None: all.
+    part: Option<Part>,
+    /// How many times more the document may be gone through for parts after the first ones: [`PARTS_WORK`] shared out.
+    passes: usize,
+    /// The commands all but the first parts of a box may still add to the budget: each gives what it drew.
+    parts_room: usize,
     /// What reached the sink since a block's runs began to be set (`UiDocument::paint_runs_cached`), to draw them
     /// again from the cache: None when nothing is being kept.
     tape: Option<Vec<Taped>>,
@@ -425,12 +436,31 @@ pub(crate) struct CachedRuns {
     pub(crate) valid: bool,
 }
 
+impl CachedRuns {
+    /// The layout of the block they are of.
+    pub(super) fn laid_out(&mut self) -> &mut super::LayoutIdentity {
+        &mut self.key.0
+    }
+}
+
+/// The nodes and bytes of text a paint may go through again to draw transformed boxes part after part (`Counting::passes`):
+/// a hundred thousand of them forty times. Past it, a box is drawn once, through the transformation about the whole of it.
+const PARTS_WORK: usize = 1 << 22;
+/// The commands a list may hold past its budget for transformed boxes drawn part after part: each part opens the clips and
+/// pushes the transformations of what is in several of them again (`Counting::parts_room`).
+const PARTS_COMMANDS: usize = 1 << 14;
+
 /// The fragments a display list draws for each live node (`Counting::fragments`).
 const FRAGMENTS_PER_NODE: usize = 4;
 /// The fragments a display list draws past its nodes' (`Counting::fragments`): a few boxes cut into many columns.
 const FRAGMENTS_PAST_NODES: usize = 256;
 
 impl<S: PaintSink> Counting<'_, S> {
+    /// What is laid out at `rect` is in another part than the one drawn now.
+    fn elsewhere(&self, PaintRect { x, y, width, height }: PaintRect) -> bool {
+        self.part.is_some_and(|part| !part.holds(super::Rect { x, y, width, height }))
+    }
+
     fn command(&mut self, command: PaintCommand) {
         match command {
             PaintCommand::PushClip { .. } => {
@@ -799,11 +829,12 @@ impl UiDocument {
         const NOWHERE: (f64, f64) = (f64::INFINITY, f64::NEG_INFINITY);
         let join = |a: (f64, f64), b: (f64, f64)| (a.0.min(b.0), a.1.max(b.1));
         let style = &self.styles[slot as usize];
-        let own = match node.rect {
+        let rect = node.rect.map(|rect| self.set_at(slot, rect));
+        let own = match rect {
             Some(r) if r.y.is_finite() && r.height.is_finite() => (r.y, r.y + r.height.max(0.0)),
             _ => NOWHERE,
         };
-        let set = match node.rect {
+        let set = match rect {
             Some(r) => (own.0, own.1.max(own.0 + self.text_reach(slot, r))),
             None => own,
         };
@@ -842,7 +873,7 @@ impl UiDocument {
         }
         match style.transform {
             Some(transform) => match node.rect {
-                Some(rect) if transform.axis_aligned() && style.layout.display != Display::Table => {
+                Some(rect) if transform.axis_aligned() && style.layout.display != Display::Table && self.parts_of(slot).is_empty() => {
                     let (_, sy, _, ty) = transform.axis_map(rect.x, rect.y, rect.width, rect.height);
                     whole = (sy * whole.0 + ty, sy * whole.1 + ty);
                 }
@@ -874,6 +905,9 @@ impl UiDocument {
                     .live_count
                     .saturating_mul(FRAGMENTS_PER_NODE)
                     .saturating_add(FRAGMENTS_PAST_NODES),
+                part: None,
+                passes: PARTS_WORK / self.live_count.saturating_add(budget.text).max(1),
+                parts_room: PARTS_COMMANDS,
                 tape: None,
             },
             frames: [NO_FRAME; DEPTH],
@@ -891,9 +925,14 @@ impl UiDocument {
             space: self.space(),
             around: Around::default(),
             starts: Vec::new(),
+            part: None,
             #[cfg(test)]
             visits: 0,
         };
+        #[cfg(test)]
+        if let Some(passes) = PARTS_PASSES.get() {
+            painter.out.passes = passes;
+        }
         if let Some(root) = self.root {
             painter.context(root, 0, None);
             // Only a corrupted arena leaves clips open: close them.
@@ -1105,6 +1144,63 @@ impl UiDocument {
         })
     }
 
+    /// The `clip` of `slot` and its corners, or those of its part drawn now.
+    fn clip_of(&self, slot: u32, part: Option<Part>, clip: (PaintRect, Radii)) -> (PaintRect, Radii) {
+        part.filter(|part| part.slot == slot).map_or(clip, |part| self.clip_in(&part))
+    }
+
+    /// The content box of `slot`, `padding` its padding; None for a box that is not shown.
+    pub(super) fn content_box_within(&self, slot: u32, padding: Edges) -> Option<PaintRect> {
+        let around = self.geometry(slot, None)?.padding_box;
+        Some(PaintRect {
+            x: around.x + padding.left,
+            y: around.y + padding.top,
+            width: (around.width - padding.horizontal()).max(0.0),
+            height: (around.height - padding.vertical()).max(0.0),
+        })
+    }
+
+    /// How far over and under its baseline the content area of an inline box or a text reaches on a line.
+    pub(super) fn line_area(&self, slot: u32) -> (f64, f64) {
+        match self.styles[slot as usize].text {
+            Some(leaf) => self.font(leaf.font).map_or((0.0, 0.0), |font| text::content_area(font, &leaf.style)),
+            None => self.inline_font(slot, 1.0).1,
+        }
+    }
+
+    /// Where the inline boxes and the texts in the lines of the block container `slot` are on each of them, as laid out: by
+    /// slot, each from its first line. Its lines are set as the painter sets them, and nothing is painted. Empty past
+    /// [`MOST_TOLD`].
+    #[inline(never)]
+    pub(super) fn told_lines(&self, slot: u32, content_box: PaintRect) -> Vec<LineBox> {
+        #[cfg(test)]
+        LINES_TOLD.with(|told| told.set(told.get() + 1));
+        let mut told = Told { boxes: Vec::new(), room: MOST_TOLD, lost: false };
+        let mut nowhere = DisplayList::default();
+        let mut out = Counting {
+            sink: &mut nowhere,
+            counts: PaintCounts::default(),
+            clips: 0,
+            shift: Map::IDENTITY,
+            budget: CommandBudget::default(),
+            texts: 0,
+            rules: 0,
+            fragments: 0,
+            part: None,
+            passes: 0,
+            parts_room: 0,
+            tape: None,
+        };
+        let turn = Turn::of(self.styles[slot as usize].layout.writing_mode, content_box, Map::IDENTITY);
+        self.set_runs(slot, content_box, turn, &mut out, Some(&mut told));
+        if told.lost {
+            return Vec::new();
+        }
+        // (In the order of the lines, for each.)
+        told.boxes.sort_by_key(|part| part.slot);
+        told.boxes
+    }
+
     /// Paint one node's own commands, `out` moved by its ancestors' scroll offsets; returns its frame and whether
     /// what is inside it is painted. Its content (its text, its lines) moves with its own offset too. `placed`: on a
     /// plane pushed already, its transformation in it (`Painter::open_plane`).
@@ -1121,15 +1217,19 @@ impl UiDocument {
         // The box and everything inside it are drawn through its transformation (document ABI 37), about its border
         // box as laid out.
         let caller = if placed { out.shift } else { self.settled_map(slot, out.shift) };
-        let mut outer = if placed { Map::IDENTITY } else { self.transformed(slot, caller, geometry.as_ref().map(|g| g.border_box)) };
+        // (Each of its parts about its own box.)
+        let about = geometry.as_ref().map(|geometry| match out.part.filter(|part| part.slot == slot) {
+            Some(Part { rect, .. }) => PaintRect { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+            None => geometry.border_box,
+        });
+        let mut outer = if placed { Map::IDENTITY } else { self.transformed(slot, caller, about) };
         let mut pushed = placed;
         // Rotated, skewed or flipped: the whole map so far pushed as a matrix, the box and what is inside it drawn as
         // laid out within it (document ABI 37).
-        if let (Some(transform), Some(geometry)) = (style.transform, geometry.as_ref())
+        if let (Some(transform), Some(b)) = (style.transform, about)
             && !transform.axis_aligned()
             && !placed
         {
-            let b = geometry.border_box;
             let [a, bb, c, d, e, f] = transform.absolute(b.x, b.y, b.width, b.height);
             let m = caller;
             out.command(PaintCommand::PushTransform {
@@ -1165,6 +1265,8 @@ impl UiDocument {
         else {
             return (frame, false);
         };
+        // (Each part clips to its own fragment.)
+        let (clip_box, clip_radii) = self.clip_of(slot, out.part, (clip_box, clip_radii));
         out.shift = outer;
         let node = self.id_of(slot);
         let border = style.layout.border;
@@ -1182,11 +1284,7 @@ impl UiDocument {
         // fragment, sliced (`box-decoration-break: slice`) or whole (`clone`: `paint_fragments`).
         // Past the list's budget (`Counting::fragments`), the union of them once, as a box in one piece (audit of step
         // 2c, C3: a later box drew nothing).
-        let fragments = self.slots[slot as usize]
-            .node
-            .and_then(|node| node.layout)
-            .and_then(|identity| self.engine.box_fragments(identity.era, identity.children))
-            .filter(|runs| runs.iter().fold(0usize, |all, run| all.saturating_add(run.count as usize)) <= out.fragments);
+        let fragments = self.fragments_of(slot, out.fragments);
         if let Some(fragments) = fragments {
             let fills = visible(style.rgba);
             let borders = bordered && visible(style.border_rgba);
@@ -1284,6 +1382,32 @@ impl UiDocument {
         (frame, true)
     }
 
+    /// The fragments of a box the columns placed over several (runs of them, `Workspace::box_fragments`), no more than `most`.
+    pub(super) fn fragments_of(&self, slot: u32, most: usize) -> Option<&[crate::flex::pass::multicol::FragmentRun]> {
+        let identity = self.slots[slot as usize].node?.layout?;
+        let runs = self.engine.box_fragments(identity.era, identity.children)?;
+        (runs.iter().fold(0usize, |all, run| all.saturating_add(run.count as usize)) <= most).then_some(runs)
+    }
+
+    /// A box's outline, around each of its fragments when the columns placed it over several (Chromium 152, by a picture: a
+    /// whole ring around each, in both values of `box-decoration-break`).
+    fn paint_outline<S: PaintSink>(&self, slot: u32, border_box: PaintRect, out: &mut Counting<'_, S>) {
+        let node = self.id_of(slot);
+        let Some(runs) = self.fragments_of(slot, out.fragments) else {
+            return out.command(PaintCommand::Outline { node, rect: border_box });
+        };
+        for run in runs {
+            out.fragments = out.fragments.saturating_sub(run.count as usize);
+            for index in 0..run.count {
+                let [x, y, width, height] = run.fragment(index);
+                let rect = PaintRect { x: border_box.x + x, y: border_box.y + y, width, height };
+                if !rect.is_empty() && !out.elsewhere(rect) {
+                    out.command(PaintCommand::Outline { node, rect });
+                }
+            }
+        }
+    }
+
     /// The background and border of a box the columns placed over several columns (multicol step 2c), drawn in each
     /// of its `fragments` (a run for each row of columns) from its border box `border_box` (the union of them), as
     /// Blink paints a fragmented box with `box-decoration-break: slice` (`paint/box_fragment_painter.cc`, `NGPhysicalBoxFragment::SidesToInclude`
@@ -1301,12 +1425,7 @@ impl UiDocument {
         let style = &self.styles[slot as usize];
         let node = self.id_of(slot);
         let last_run = fragments.len().saturating_sub(1);
-        // `box-decoration-break: clone`: every fragment has all its edges and corners (CSS Fragmentation 3 §5.4).
-        let clone = style.multicol.is_some_and(|multicol| multicol.flags & crate::flex::multicol_flags::DECORATION_CLONE != 0);
-        // In a vertical writing mode the breaks cut its left and right edges: whether its block start is on the right.
-        let across = fragments.first().and_then(|run| run.turned).map(|(frame, _)| frame.mode).filter(|mode| mode.is_vertical()).map(|mode| {
-            !matches!(mode, crate::flex::WritingMode::VerticalLr | crate::flex::WritingMode::SidewaysLr)
-        });
+        let (clone, across) = (self.clones_edges(slot), super::parts::start_right(fragments));
         for (at, run) in fragments.iter().enumerate() {
             out.fragments = out.fragments.saturating_sub(run.count as usize);
             for index in 0..run.count {
@@ -1335,31 +1454,10 @@ impl UiDocument {
     ) {
         {
             let rect = PaintRect { x: border_box.x + x, y: border_box.y + y, width, height };
-            if rect.is_empty() {
+            if rect.is_empty() || out.elsewhere(rect) {
                 return;
             }
-            let border = style.layout.border;
-            let (kept, widths) = match across {
-                None => (
-                    radii.keep(first, first, last, last),
-                    Edges {
-                        top: if first { border.top } else { 0.0 },
-                        bottom: if last { border.bottom } else { 0.0 },
-                        ..border
-                    },
-                ),
-                Some(start_right) => {
-                    let (left, right) = if start_right { (last, first) } else { (first, last) };
-                    (
-                        radii.keep(left, right, right, left),
-                        Edges {
-                            left: if left { border.left } else { 0.0 },
-                            right: if right { border.right } else { 0.0 },
-                            ..border
-                        },
-                    )
-                }
-            };
+            let (kept, widths) = super::parts::fragment_edges(radii, style.layout.border, (first, last), across);
             let radii = clamped(kept, rect);
             if fills {
                 out.command(PaintCommand::Fill { node, rect, radii, rgba: style.rgba });
@@ -1422,6 +1520,9 @@ impl UiDocument {
                     let x = if rtl { content.x + width - middle } else { content.x + middle };
                     PaintRect { x: x - multicol.rule_width / 2.0, y: content.y + top, width: multicol.rule_width, height }
                 };
+                if out.elsewhere(rect) {
+                    continue;
+                }
                 out.command(PaintCommand::ColumnRule {
                     node,
                     rect,
@@ -1517,7 +1618,8 @@ impl UiDocument {
     /// nothing in it changed (`CachedRuns`): setting the lines of a page's text again is most of a paint (Tadpole's
     /// code panel, 2 252 blocks: 23 of 26 ms each time a wire moved). The sink gets the same commands and glyphs.
     fn paint_runs_cached<S: PaintSink>(&self, slot: u32, content_box: PaintRect, out: &mut Counting<'_, S>) {
-        let Some(identity) = self.slots[slot as usize].node.and_then(|node| node.layout) else {
+        // (Of a part, its lines alone: not what is kept.)
+        let Some(identity) = self.slots[slot as usize].node.and_then(|node| node.layout).filter(|_| out.part.is_none()) else {
             self.paint_runs(slot, content_box, out);
             return;
         };
@@ -1589,7 +1691,7 @@ impl UiDocument {
         if turn.is_some() {
             out.shift = Map::IDENTITY;
         }
-        self.set_runs(slot, content_box, turn, out);
+        self.set_runs(slot, content_box, turn, out, None);
         out.shift = caller;
     }
 
@@ -1599,6 +1701,7 @@ impl UiDocument {
         content_box: PaintRect,
         turn: Option<Turn>,
         out: &mut Counting<'_, S>,
+        mut told: Option<&mut Told>,
     ) {
         // A block the columns broke between its lines (multicol step 2b): its lines are broken again in its first
         // fragment's content box (`frame`, from its own: the union of its fragments'), and each later group of them
@@ -1661,6 +1764,7 @@ impl UiDocument {
             document: self,
             containing: inline_size,
             annotated: self.annotated(),
+            clones: self.cloned_boxes > 0,
             columned: self.ruby_columns > 0
                 && boxes.parent(slot).is_some_and(|column| self.styles[column as usize].layout.contain & crate::flex::contain::RUBY_COLUMN != 0),
             frame,
@@ -1737,6 +1841,7 @@ impl UiDocument {
                     container: slot,
                     first,
                     end,
+                    fit: 1.0,
                 },
                 width: inline_size,
                 shape: replay
@@ -1750,6 +1855,7 @@ impl UiDocument {
                 em,
                 rtl: frame.rtl,
                 bidi: strut.map_or(Default::default(), |strut| strut.style.bidi),
+                fit: strut.map_or(Default::default(), |strut| strut.style.fit),
                 // As the layout indents it: the run that starts the container's content.
                 indent: match strut {
                     Some(strut) if starts == Some(first) && !lettered => {
@@ -1780,8 +1886,9 @@ impl UiDocument {
                 Some(_) => (0.0, None),
                 None => (content_box.x, anchor),
             };
-            if fragments {
+            if fragments || told.is_some() {
                 let mut sink = FragmentPainter {
+                    told: told.as_deref_mut(),
                     document: self,
                     out: &mut *out,
                     shifts: Shifts::of(self, slot, content_box),
@@ -1808,12 +1915,17 @@ impl UiDocument {
                     seed: None,
                     placed: None,
                     middle: None,
+                    fit: 1.0,
                 };
                 lay_out_in_frame(&breaker, &mut sink, shifts, mirror.is_some());
                 sink.end();
                 if let Some(replay) = &replay {
                     replay.next.set(0);
                 }
+            }
+            if told.is_some() {
+                child = end;
+                continue;
             }
             let mut sink = RunPainter {
                 document: self,
@@ -1830,6 +1942,7 @@ impl UiDocument {
                 held: [None; TURNED_PER_LINE],
                 holding: 0,
                 middle: 0.0,
+                fit: 1.0,
             };
             lay_out_moved(&breaker, &mut sink, shifts, mirror, clamped as usize);
             sink.end();
@@ -1898,15 +2011,21 @@ impl UiDocument {
 
     /// The font a box's inline-level children align to (its strut's), as the pass reads it; `None` without a font.
     fn em(&self, slot: u32) -> Option<Em> {
+        self.fitted_em(slot, 1.0)
+    }
+
+    /// `em`, on a line whose text is `fit` times as large (`text-fit`).
+    fn fitted_em(&self, slot: u32, fit: f64) -> Option<Em> {
         let strut = self.styles[slot as usize].strut?;
         let font = self.font(strut.font)?;
-        let (ascent, descent) = text::content_area(font, &strut.style);
+        let style = strut.style.fitted(fit);
+        let (ascent, descent) = text::content_area(font, &style);
         Some(Em {
-            size: strut.style.font_size,
-            x_height: text::x_height(font, &strut.style),
+            size: style.font_size,
+            x_height: text::x_height(font, &style),
             ascent,
             descent,
-            em_ascent: text::scaled_traits(font, &strut.style).em_ascent,
+            em_ascent: text::scaled_traits(font, &style).em_ascent,
         })
     }
 
@@ -1914,16 +2033,15 @@ impl UiDocument {
         self.em(slot).unwrap_or_default()
     }
 
-    /// An inline box's own font's line box and content area (its strut), as the pass reads them.
-    fn inline_font(&self, slot: u32) -> (Option<text::LineMetrics>, (f64, f64)) {
+    /// An inline box's own font's line box and content area (its strut), as the pass reads them, on a line whose text is
+    /// `fit` times as large (`text-fit`).
+    fn inline_font(&self, slot: u32, fit: f64) -> (Option<text::LineMetrics>, (f64, f64)) {
         let Some(strut) = self.styles[slot as usize].strut else {
             return (None, (0.0, 0.0));
         };
+        let style = strut.style.fitted(fit);
         match self.font(strut.font) {
-            Some(font) => (
-                Some(text::line_metrics(font, &strut.style)),
-                text::content_area(font, &strut.style),
-            ),
+            Some(font) => (Some(text::line_metrics(font, &style)), text::content_area(font, &style)),
             None => (None, (0.0, 0.0)),
         }
     }
@@ -1978,6 +2096,8 @@ struct PaintSource<'d> {
     document: &'d UiDocument,
     /// The document holds ruby columns or fonts with emphasis marks.
     annotated: bool,
+    /// The document holds boxes that have their edges on each of their lines.
+    clones: bool,
     /// The run's container is in a ruby column.
     columned: bool,
     /// The container's writing mode and direction, in whose terms its lines are set, and how they hold what is on them.
@@ -2007,7 +2127,7 @@ impl PaintSource<'_> {
 
     /// The line box of an inline box's own font about the lines' baseline.
     fn strut(&self, node: u32) -> Option<text::LineMetrics> {
-        let (metrics, area) = self.document.inline_font(node);
+        let (metrics, area) = self.document.inline_font(node, 1.0);
         metrics.map(|metrics| self.mode.metrics(metrics, area))
     }
 
@@ -2043,9 +2163,9 @@ impl PaintSource<'_> {
             bar,
         );
         // (Without a font of its own, a percentage `vertical-align` refers to its parent's line height, which it inherits.)
-        let line = match document.inline_font(node).0 {
+        let line = match document.inline_font(node, 1.0).0 {
             None if matches!(own.vertical_align, crate::flex::VerticalAlign::Percent(_)) => {
-                document.boxes().parent(node).and_then(|parent| document.inline_font(parent).0)
+                document.boxes().parent(node).and_then(|parent| document.inline_font(parent, 1.0).0)
             }
             line => line,
         };
@@ -2070,6 +2190,18 @@ impl inline::Source for PaintSource<'_> {
 
     fn annotated(&self) -> bool {
         self.annotated
+    }
+
+    fn clones(&self) -> bool {
+        self.clones
+    }
+
+    fn unwrapped(&self, node: u32) -> bool {
+        super::unwrapped(&self.document.styles[node as usize])
+    }
+
+    fn cloned(&self, node: u32) -> bool {
+        self.document.styles[node as usize].multicol.as_ref().is_some_and(crate::flex::Multicol::clones)
     }
 
     fn columned(&self) -> bool {
@@ -2115,6 +2247,11 @@ impl inline::Source for PaintSource<'_> {
 
     fn text_area(&self, font: &Font, style: &text::TextStyle) -> (f64, f64) {
         self.mode.area(text::content_area(font, style))
+    }
+
+    fn fitted(&self, node: u32, fit: f64) -> (Option<text::LineMetrics>, Option<Em>) {
+        let (metrics, area) = self.document.inline_font(node, fit);
+        (metrics.map(|metrics| self.mode.metrics(metrics, area)), self.document.fitted_em(node, fit).map(|em| self.settled(em)))
     }
 
     fn first_line(&self) -> Option<(Option<text::LineMetrics>, Em)> {
@@ -2189,10 +2326,15 @@ impl inline::Source for PaintSource<'_> {
                     height: height + margins.vertical(),
                     margins: [margins.top, margins.bottom],
                     baselines: [f64::NAN; 2],
+                    through: false,
                 }
             }
             InlineKind::Other | InlineKind::First => Item::Skip,
         }
+    }
+
+    fn stops(&self, container: u32) -> Option<text::Stops> {
+        super::stops(&self.document.styles[container as usize], &self.document.fonts)
     }
 
     fn overrides(&self, container: u32) -> bool {
@@ -2201,6 +2343,12 @@ impl inline::Source for PaintSource<'_> {
 
     fn right_to_left(&self, container: u32) -> bool {
         self.document.styles.get(container as usize).is_some_and(|style| style.layout.text_direction == crate::flex::Direction::Rtl)
+    }
+
+    fn floating(&self, node: u32) -> bool {
+        self.document.styles.get(node as usize).map(|style| &style.layout).is_some_and(|style| {
+            style.display != Display::None && !style.position.out_of_flow() && style.float != crate::flex::Float::None
+        })
     }
 
     fn hollow(&self, node: u32) -> bool {
@@ -2250,6 +2398,12 @@ struct OpenBox {
     /// From where to where what it holds reaches on the line.
     from: f64,
     to: f64,
+    /// Its end border edge, when it has one on the line and goes on to the next.
+    end: Option<f64>,
+    /// Its baseline where its start edge is (NaN on the lines after), and how much lower than the line's it is: it is moved so
+    /// on each of its lines (`vertical-align`).
+    baseline: f64,
+    lower: f64,
 }
 
 impl OpenBox {
@@ -2260,6 +2414,9 @@ impl OpenBox {
         first: false,
         from: f64::INFINITY,
         to: f64::NEG_INFINITY,
+        end: None,
+        baseline: f64::NAN,
+        lower: 0.0,
     };
 }
 
@@ -2269,6 +2426,8 @@ impl OpenBox {
 #[derive(Clone, Copy)]
 struct Fragment {
     node: u32,
+    /// The box it is of, when `node` is what a first line has for it.
+    of: u32,
     order: u32,
     left: f64,
     right: f64,
@@ -2280,6 +2439,7 @@ struct Fragment {
 impl Fragment {
     const NONE: Fragment = Fragment {
         node: u32::MAX,
+        of: u32::MAX,
         order: 0,
         left: 0.0,
         right: 0.0,
@@ -2289,6 +2449,41 @@ impl Fragment {
     };
 }
 
+/// Where an inline box or a text is on one of its container's lines: its border box there, as laid out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LineBox {
+    pub(super) slot: u32,
+    pub(super) rect: PaintRect,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The containers whose lines were set to be told (`UiDocument::told_lines`): held to a count.
+    pub(crate) static LINES_TOLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The boxes one container's lines may give (20 MB of them): each of its texts is on as many as it has lines, and each inline
+/// box on as many as what it holds, those deep in one another each on all of them.
+const MOST_TOLD: usize = 1 << 19;
+
+/// The boxes a container's lines give when they are asked and not painted (`UiDocument::told_lines`), and how many more
+/// there may be.
+struct Told {
+    boxes: Vec<LineBox>,
+    room: usize,
+    lost: bool,
+}
+
+impl Told {
+    fn tell(&mut self, slot: u32, rect: PaintRect) {
+        self.lost |= self.room == 0 || self.boxes.try_reserve(1).is_err();
+        if !self.lost {
+            self.room -= 1;
+            self.boxes.push(LineBox { slot, rect });
+        }
+    }
+}
+
 /// Paints a run's inline boxes' fragments (and those of text runs with a background or borders), line by line in tree
 /// order, before its text: a fragment has its box's background and its top and bottom borders, its left border and
 /// left corners on the line the box starts on, its right ones on the line it ends on (`box-decoration-break: slice`).
@@ -2296,21 +2491,19 @@ impl Fragment {
 #[derive(Clone, Copy)]
 struct Shifts {
     container: u32,
-    width: f64,
+    width: Option<f64>,
     height: Option<f64>,
 }
 
 impl Shifts {
     fn of(document: &UiDocument, container: u32, content_box: PaintRect) -> Shifts {
+        // A percentage across the lines is of the container's size there when that is its own, not one of what it holds.
+        let across = document.slots[container as usize].node.is_some_and(|node| node.definite);
+        let vertical = document.styles[container as usize].layout.writing_mode.is_vertical();
         Shifts {
             container,
-            width: content_box.width,
-            // Vertical percentages refer to the content height only when it is a length (as the layout does).
-            height: matches!(
-                document.styles[container as usize].layout.height,
-                crate::flex::Length::Points(_)
-            )
-            .then_some(content_box.height),
+            width: (across || !vertical).then_some(content_box.width),
+            height: (across || vertical).then_some(content_box.height),
         }
     }
 
@@ -2324,7 +2517,7 @@ impl Shifts {
             }
             let layout = &document.styles[current as usize].layout;
             if layout.inline && layout.display == Display::Block {
-                let (dx, dy) = layout.relative_offset(Some(self.width), self.height);
+                let (dx, dy) = layout.relative_offset(self.width, self.height);
                 x += dx;
                 y += dy;
             }
@@ -2408,6 +2601,15 @@ impl Turn {
         }
     }
 
+    /// A rectangle of the run's frame on the page as laid out (a quarter turn: a rectangle still), in the line whose matrix is
+    /// `matrix(placed, center)`.
+    fn on_page(self, placed: f64, center: f64, rect: PaintRect) -> PaintRect {
+        let [a, b, c, d, e, f] = Turn { caller: Map::IDENTITY, ..self }.matrix(placed, center);
+        let corner = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+        let (from, to) = (corner(rect.x, rect.y), corner(rect.x + rect.width, rect.y + rect.height));
+        PaintRect { x: from.0.min(to.0), y: from.1.min(to.1), width: (to.0 - from.0).abs(), height: (to.1 - from.1).abs() }
+    }
+
     /// An offset on the page (`Shifts::at`) in the run's frame: along the lines, across them.
     fn along(self, (dx, dy): (f64, f64)) -> (f64, f64) {
         match self.mode {
@@ -2464,6 +2666,8 @@ fn placed(document: &UiDocument, turn: Turn, mode: LineMode, shifts: Shifts, see
 
 struct FragmentPainter<'d, 'a, 'b, S: PaintSink> {
     document: &'d UiDocument,
+    /// The fragments of all its boxes and texts are told, and none is painted.
+    told: Option<&'a mut Told>,
     out: &'a mut Counting<'b, S>,
     shifts: Shifts,
     /// The container's content box's left and width.
@@ -2501,6 +2705,8 @@ struct FragmentPainter<'d, 'a, 'b, S: PaintSink> {
     seed: Seed,
     placed: Option<f64>,
     middle: Option<f64>,
+    /// The current line's (`inline::Run::fit`).
+    fit: f64,
 }
 
 impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
@@ -2548,7 +2754,7 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
     /// A piece of a text: it extends the text's own fragment when it has one.
     fn cover(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
         self.hold(node, x, x + width);
-        if !has_paint(&self.document.styles[node as usize]) {
+        if !has_paint(&self.document.styles[node as usize]) && self.told.is_none() {
             return;
         }
         match self.text.as_mut() {
@@ -2559,6 +2765,7 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
                 self.text_started = Some(node);
                 self.text = Some(Fragment {
                     node,
+                    of: node,
                     order: self.order,
                     left: x,
                     right: x + width,
@@ -2638,10 +2845,10 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
             Some(leaf) => (
                 document
                     .font(leaf.font)
-                    .map_or((0.0, 0.0), |font| text::content_area(font, &leaf.style)),
+                    .map_or((0.0, 0.0), |font| text::content_area(font, &leaf.style.fitted(self.fit))),
                 Edges::default(),
             ),
-            None => (document.inline_font(fragment.node).1, insets(layout, self.containing)),
+            None => (document.inline_font(fragment.node, self.fit).1, insets(layout, self.containing)),
         };
         let area = self.mode.area(area);
         // Turned: its edges and moves in the run's frame (`Turn`).
@@ -2656,6 +2863,9 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
             width: fragment.right - fragment.left,
             height: baseline + area.1 + inset.bottom - top,
         };
+        if self.told.is_some() {
+            return self.tell(fragment.of, rect, fragment.baseline + (area.1 - area.0) / 2.0);
+        }
         if rect.is_empty() {
             return;
         }
@@ -2678,6 +2888,9 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
         if !filled && !outlined {
             return;
         }
+        if self.turn.is_none() && self.out.elsewhere(rect) {
+            return;
+        }
         // Turned through its line's matrix (about its own middle when the line's is not known yet).
         let mut turned = false;
         if let Some(turn) = self.turn {
@@ -2688,6 +2901,9 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
             let Some(placed) = self.placed else {
                 return;
             };
+            if self.out.part.is_some() && self.out.elsewhere(turn.on_page(placed, center, rect)) {
+                return;
+            }
             self.out.command(PaintCommand::PushTransform { node, matrix: turn.matrix(placed, center) });
             turned = true;
         }
@@ -2713,6 +2929,40 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
         }
     }
 
+    /// `slot` is at `rect` on the line, in the run's terms (`middle`: its own, when the line's is not known).
+    #[inline(never)]
+    fn tell(&mut self, slot: u32, rect: PaintRect, middle: f64) {
+        let mut rect = rect;
+        if let Some(turn) = self.turn {
+            let center = self.middle.unwrap_or(middle);
+            if self.placed.is_none() {
+                self.placed = placed(self.document, turn, self.mode, self.shifts, self.seed, center);
+            }
+            let Some(placed) = self.placed else { return };
+            rect = turn.on_page(placed, center, rect);
+        }
+        if let Some(told) = self.told.as_deref_mut() {
+            told.tell(slot, rect);
+        }
+    }
+
+    /// The block `node` is on a line of its own in the open boxes: they are there as wide as the lines, and as high as it.
+    #[inline(never)]
+    fn tell_over(&mut self, node: u32) {
+        let Some(block) = self.document.slots[node as usize].node.and_then(|entry| entry.rect) else { return };
+        let rect = match self.turn {
+            Some(turn) => PaintRect { x: block.x, y: turn.y, width: block.width, height: turn.height },
+            None => PaintRect { x: self.left, y: block.y, width: self.containing, height: block.height },
+        };
+        for open in &self.open[..self.depth] {
+            let (dx, dy) = self.shifts.at(self.document, open.node);
+            let rect = if self.turn.is_some() { PaintRect { y: rect.y + dy, ..rect } } else { PaintRect { x: rect.x + dx, ..rect } };
+            if let Some(told) = self.told.as_deref_mut() {
+                told.tell(open.node, rect);
+            }
+        }
+    }
+
     /// The run is set: paint what is left.
     fn end(&mut self) {
         self.flush_text(true);
@@ -2721,9 +2971,17 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
 }
 
 impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
+    fn fit(&mut self, fit: f64) {
+        self.fit = fit;
+    }
+
     fn word(&mut self, node: u32, _text: &str, x: f64, width: f64, baseline: f64) {
         self.anchor_at(node, baseline);
         self.cover(node, x, width, baseline);
+    }
+
+    fn word_between(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64, (before, after): (f64, f64)) {
+        self.word(node, text, x - before, width + before - after, baseline);
     }
 
     /// (The background of kept spaces is their text's.)
@@ -2745,7 +3003,10 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
     }
 
     /// (What comes after a block is placed from its own box.)
-    fn block(&mut self, _node: u32, _x: f64, _top: f64) {
+    fn block(&mut self, node: u32, _x: f64, _top: f64) {
+        if self.told.is_some() {
+            self.tell_over(node);
+        }
         if !self.held {
             (self.anchor, self.seed, self.placed) = (None, None, None);
         }
@@ -2761,10 +3022,27 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
         }
         let layout = &self.document.styles[self.look(node) as usize].layout;
         let left = x + logical_edges(layout.margin.resolve(Some(self.containing)), self.frame).left;
-        self.open[self.depth] = OpenBox { node, order: self.order, left, first: true, from: left, to: x + width };
+        self.open[self.depth] = OpenBox { node, order: self.order, left, first: true, from: left, to: x + width, end: None, baseline, lower: 0.0 };
         self.within = (u32::MAX, 0);
         self.depth += 1;
         self.order += 1;
+    }
+
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.anchor_at(node, baseline);
+        self.flush_text(false);
+        self.hold(node, x, x + width);
+        let Some(index) = self.open[..self.depth].iter().rposition(|open| open.node == node) else { return };
+        let layout = &self.document.styles[self.look(node) as usize].layout;
+        let open = &mut self.open[index];
+        if end {
+            open.end = Some(x + logical_edges(insets(layout, self.containing), self.frame).right);
+            open.to = open.to.max(x + width);
+        } else {
+            open.left = x + logical_edges(layout.margin.resolve(Some(self.containing)), self.frame).left;
+            open.baseline = baseline;
+            (open.first, open.from, open.to) = (true, open.left, x + width);
+        }
     }
 
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
@@ -2783,6 +3061,7 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
         let layout = &self.document.styles[self.look(node) as usize].layout;
         self.push(Fragment {
             node: self.look(node),
+            of: node,
             order: open.order,
             left: if open.first { open.left } else { open.from.min(x) },
             right: x + logical_edges(insets(layout, self.containing), self.frame).right,
@@ -2796,28 +3075,33 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
         self.flush_text(false);
         // The boxes still open go on to the next line: their fragments here end with what they hold on this one.
         for index in 0..self.depth {
+            if !self.open[index].baseline.is_nan() {
+                self.open[index].lower = self.open[index].baseline - baseline;
+            }
             let open = self.open[index];
             if open.from <= open.to {
                 self.push(Fragment {
                     node: self.look(open.node),
+                    of: open.node,
                     order: open.order,
                     left: if open.first { open.left } else { open.from },
-                    right: open.to,
-                    baseline,
+                    right: open.end.unwrap_or(open.to),
+                    baseline: baseline + open.lower,
                     first: open.first,
-                    last: false,
+                    last: open.end.is_some(),
                 });
             }
             let next = &mut self.open[index];
-            (next.first, next.from, next.to) = (false, f64::INFINITY, f64::NEG_INFINITY);
+            (next.first, next.from, next.to, next.end, next.baseline) = (false, f64::INFINITY, f64::NEG_INFINITY, None, f64::NAN);
         }
         // A first line's own background, behind all it holds: as an inline box around it (Chromium 152
         // `line_box_fragment_painter.cc`, `PaintBackgroundBorderShadow`).
         if let Some(node) = self.first.take()
+            && self.told.is_none()
             && self.line_left <= self.line_right
             && has_paint(&self.document.styles[node as usize])
         {
-            self.push(Fragment { node, order: 0, left: self.line_left, right: self.line_right, baseline, first: true, last: true });
+            self.push(Fragment { node, of: node, order: 0, left: self.line_left, right: self.line_right, baseline, first: true, last: true });
         }
         self.middle = Some(top + height / 2.0);
         self.paint_line();
@@ -2851,6 +3135,8 @@ struct RunPainter<'d, 'a, 'b, S: PaintSink> {
     held: [Option<PaintCommand>; TURNED_PER_LINE],
     holding: usize,
     middle: f64,
+    /// The current line's (`inline::Run::fit`).
+    fit: f64,
 }
 
 impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
@@ -2879,7 +3165,9 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
         };
         let matrix = turn.matrix(anchor, center);
         for index in 0..held {
-            if let Some(command @ PaintCommand::Text { node, .. }) = self.held[index].take() {
+            if let Some(command @ PaintCommand::Text { node, line, .. }) = self.held[index].take()
+                && !(self.out.part.is_some() && self.out.elsewhere(turn.on_page(anchor, center, line)))
+            {
                 self.out.command(PaintCommand::PushTransform { node, matrix });
                 self.out.command(command);
                 self.out.command(PaintCommand::PopTransform { node });
@@ -2908,11 +3196,12 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
         if !visible(style.text_rgba) {
             return;
         }
-        let metrics = text::line_metrics(font, &leaf.style);
+        let set_in = leaf.style.fitted(self.fit);
+        let metrics = text::line_metrics(font, &set_in);
         let shift = self.shifts.at(document, slot);
         let (dx, dy) = self.turn.map_or(shift, |turn| turn.along(shift));
         // Its glyphs' own baseline, which is not the lines' where that is the central one.
-        let area = text::content_area(font, &leaf.style);
+        let area = text::content_area(font, &set_in);
         let set = baseline + anchor + area.0 - self.mode.area(area).0;
         let baseline = set + dy;
         let glyphs = self.out.counts.glyphs;
@@ -2926,14 +3215,20 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
             },
             baseline,
             font: leaf.font,
-            font_size: leaf.style.font_size,
+            font_size: set_in.font_size,
             rgba: style.text_rgba,
             first_glyph: saturate(first_glyph),
             glyph_count: saturate(glyphs - first_glyph),
         };
         match self.turn {
             Some(_) => self.hold(command, set - metrics.baseline + metrics.height / 2.0),
-            None => self.out.command(command),
+            None => {
+                if let PaintCommand::Text { line, .. } = command
+                    && !self.out.elsewhere(line)
+                {
+                    self.out.command(command);
+                }
+            }
         }
     }
 }
@@ -2950,6 +3245,10 @@ impl<S: PaintSink> LineSink for GlyphsOut<'_, '_, S> {
 }
 
 impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
+    fn fit(&mut self, fit: f64) {
+        self.fit = fit;
+    }
+
     /// A line ends its text: a `Text` command is one line of a text leaf, even where the next line sits on the same
     /// baseline (the lines of a block the columns broke, each at the top of its column).
     fn line(&mut self, top: f64, height: f64, _baseline: f64) {
@@ -2976,11 +3275,19 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
         }
     }
 
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.word(node, "-", x, width, baseline);
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.set(node, text, x, width, baseline, true);
     }
 
     fn word(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64) {
+        self.set(node, word, x, width, baseline, false);
+    }
+}
+
+impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
+    /// A word's glyphs, or those of the hyphen its line ends with.
+    #[inline]
+    fn set(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64, hyphen: bool) {
         let document = self.document;
         if self.turn.is_some() {
             // Set in its frame: placed by the first leaf that has a box (`Turn::anchor`).
@@ -3015,9 +3322,10 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
         {
             let shift = self.shifts.at(document, node);
             let dx = self.turn.map_or(shift, |turn| turn.along(shift)).0;
+            let set_in = leaf.style.fitted(self.fit);
             text::place_word(
                 font,
-                &leaf.style,
+                &if hyphen { text::hyphen_style(&set_in) } else { set_in },
                 word,
                 self.left + x + dx,
                 &mut GlyphsOut(&mut *self.out, if self.turn.is_some() { leaf.style.orientation } else { text::TextOrientation::Mixed }),
@@ -3091,6 +3399,8 @@ thread_local! {
     pub(crate) static LAYER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Paints take `layers_by_walks`, the walk of a context for each of its layers: what `layers_of` is checked against.
     pub(crate) static LAYERS_BY_WALKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many times more a paint may go through the document for parts, in place of its own (`Counting::passes`).
+    pub(crate) static PARTS_PASSES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Which stacking contexts a layer walk looks for.
@@ -3144,6 +3454,8 @@ struct Painter<'d, 'a, S: PaintSink> {
     space: Option<&'d Space>,
     around: Around,
     starts: Vec<(u32, Map)>,
+    /// The part of the innermost box drawn in parts the walk is in (`parts`).
+    part: Option<Part>,
     #[cfg(test)]
     visits: usize,
 }
@@ -3258,7 +3570,12 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             Some(_) if !fixed => self.frames[above].band,
             _ => EVERYWHERE,
         };
-        self.paint_context(slot, depth, containing, parent.is_some_and(|p| self.frames[p].held), band);
+        let held = parent.is_some_and(|p| self.frames[p].held);
+        let parted = parent.is_some_and(|p| self.frames[p].parted);
+        if !self.paint_parts(slot, depth, containing, held, band, parted) {
+            let parted = self.parted_in(slot, parted);
+            self.paint_context(slot, depth, containing, held, band, parted);
+        }
         if fixed {
             self.pending_floor = floor;
             self.hidden_at = hidden;
@@ -3366,12 +3683,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             if let Some((slot, shift)) = self.open_clip(at)
                 && let Some(geometry) = self.document.geometry(slot, None)
             {
+                let (rect, radii) = self.document.clip_of(slot, self.part, (geometry.clip_box, geometry.clip_radii));
                 self.out.shift = shift;
-                self.out.command(PaintCommand::PushClip {
-                    node: self.document.id_of(slot),
-                    rect: geometry.clip_box,
-                    radii: geometry.clip_radii,
-                });
+                self.out.command(PaintCommand::PushClip { node: self.document.id_of(slot), rect, radii });
             }
         }
     }
@@ -3403,9 +3717,56 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         self.pending_len += 1;
     }
 
+    /// Whether what is in `slot`, in a box whose own fragments are drawn part after part (`parted`), is too (`elsewhere` else).
+    fn parted_in(&self, slot: u32, parted: bool) -> bool {
+        parted && self.document.goes_on(slot)
+    }
+
+    /// The box `current`, in the box at `depth`, is in another part than the one drawn now, with all it holds.
+    fn elsewhere(&self, current: u32, depth: usize) -> bool {
+        self.frames[depth].parted
+            && self.part.is_some_and(|part| {
+                !self.parted_in(current, true)
+                    && self.document.slots[current as usize].node.and_then(|node| node.rect).is_some_and(|rect| !part.holds(rect))
+            })
+    }
+
+    /// The context `slot` drawn once for each fragment the columns broke it in, through its transformation about that one;
+    /// false for one drawn at once.
+    #[inline(never)]
+    fn paint_parts(&mut self, slot: u32, depth: usize, containing: Option<f64>, held: bool, band: (f64, f64), parted: bool) -> bool {
+        if self.document.multicols == 0 || self.document.styles[slot as usize].transform.is_none() || self.hidden() {
+            return false;
+        }
+        let around = self.part;
+        let mut parts = self.document.parts_of(slot);
+        // (In a box drawn in parts itself: its fragments in the part drawn now.)
+        parts.retain(|own| !parted || around.is_none_or(|part| part.holds(own.rect)));
+        if parts.is_empty() || parts.len() - 1 > self.out.passes || self.out.parts_room == 0 {
+            return false;
+        }
+        self.out.passes -= parts.len() - 1;
+        let shift = self.out.shift;
+        for part in parts {
+            if self.stopped() {
+                break;
+            }
+            let others = |out: &Counting<'_, S>| out.counts.commands - out.texts;
+            let before = others(&self.out);
+            (self.part, self.out.shift) = (Some(part), shift);
+            self.paint_context(slot, depth, containing, held, band, true);
+            let more = (others(&self.out) - before).min(self.out.parts_room);
+            self.out.parts_room -= more;
+            self.out.budget.others = self.out.budget.others.saturating_add(more);
+        }
+        self.part = around;
+        true
+    }
+
     /// A stacking context's own box and its layers, `out` moved for it.
-    fn paint_context(&mut self, slot: u32, depth: usize, containing: Option<f64>, held: bool, band: (f64, f64)) {
+    fn paint_context(&mut self, slot: u32, depth: usize, containing: Option<f64>, held: bool, band: (f64, f64), parted: bool) {
         let (entered, shown) = (self.mark(), !self.hidden());
+        self.out.part = self.part.filter(|_| parted);
         let plane = match self.space {
             Some(space) if shown => self.open_plane(space, slot, depth, containing),
             _ => Plane::None,
@@ -3416,6 +3777,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let (mut frame, enter) = self.paint_box(slot, containing, plane == Plane::Open);
         frame.held = held || self.holds(slot, &frame);
         frame.band = self.band_in(slot, &frame, band);
+        frame.parted = parted;
         self.frames[depth] = frame;
         if enter && depth + 1 < DEPTH {
             let mark = self.pending_len;
@@ -3543,7 +3905,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     // Kept out of `flow`, which recurses as deep as the tree: inlined, its frame grew every level's.
     #[inline(never)]
     fn out_of_band(&self, current: u32, depth: usize) -> bool {
-        self.extents.of.get(current as usize).is_some_and(|extent| self.outside(extent.flow, depth))
+        self.elsewhere(current, depth) || self.extents.of.get(current as usize).is_some_and(|extent| self.outside(extent.flow, depth))
     }
 
     /// Whether nothing of `current`, a child of the box at `depth`, whatever layer it is painted in, shows: neither it
@@ -3551,6 +3913,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     /// one out of it.
     #[inline(never)]
     fn unseen(&self, current: u32, depth: usize) -> bool {
+        if self.elsewhere(current, depth) {
+            return true;
+        }
         let Some(extent) = self.extents.of.get(current as usize).filter(|extent| !extent.everywhere()) else { return false };
         // An absolute box is where its containing block takes it, not always the box it is in.
         if self.document.styles[current as usize].layout.position == Position::Absolute
@@ -3604,7 +3969,10 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     fn flow_box(&mut self, current: u32, depth: usize) {
         let containing = self.containing(current, Some(depth));
         self.out.shift = self.frames[depth].inner;
+        let parted = self.parted_in(current, self.frames[depth].parted);
+        self.out.part = self.part.filter(|_| parted);
         let (mut frame, enter) = self.document.paint_node(current, containing, false, &mut self.out);
+        frame.parted = parted;
         frame.held = self.frames[depth].held || frame.pushed;
         frame.band = self.band_in(current, &frame, self.frames[depth].band);
         self.frames[depth + 1] = frame;
@@ -3667,7 +4035,10 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let (entered, shown) = (self.mark(), !self.hidden());
         let containing = self.containing(current, Some(depth));
         self.out.shift = self.frames[above].inner;
+        let parted = self.parted_in(current, self.frames[depth].parted);
+        self.out.part = self.part.filter(|_| parted);
         let (mut frame, enter) = self.paint_box(current, containing, false);
+        frame.parted = parted;
         frame.held = self.frames[depth].held || self.holds(current, &frame);
         frame.band = self.band_in(current, &frame, self.frames[above].band);
         self.frames[depth + 1] = frame;
@@ -3939,10 +4310,8 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         if let Some(geometry) = self.document.geometry(current, containing) {
             self.flush();
             self.out.shift = self.document.transformed(current, self.frames[depth].inner, Some(geometry.border_box));
-            self.out.command(PaintCommand::Outline {
-                node: self.document.id_of(current),
-                rect: geometry.border_box,
-            });
+            self.out.part = self.part.filter(|_| self.parted_in(current, self.frames[depth].parted));
+            self.document.paint_outline(current, geometry.border_box, &mut self.out);
         }
     }
 
@@ -3961,16 +4330,11 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             self.out.command(PaintCommand::PopClip { node });
         }
         self.out.shift = frame.outer;
-        self.out.command(PaintCommand::Outline {
-            node,
-            rect: geometry.border_box,
-        });
+        self.out.part = self.part.filter(|_| frame.parted);
+        self.document.paint_outline(slot, geometry.border_box, &mut self.out);
         if reopen {
-            self.out.command(PaintCommand::PushClip {
-                node,
-                rect: geometry.clip_box,
-                radii: geometry.clip_radii,
-            });
+            let (rect, radii) = self.document.clip_of(slot, self.part, (geometry.clip_box, geometry.clip_radii));
+            self.out.command(PaintCommand::PushClip { node, rect, radii });
         }
     }
 
@@ -4066,6 +4430,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             held: self.frames[depth].held,
             band,
             closed: false,
+            parted: self.parted_in(slot, self.frames[depth].parted),
         };
         self.frames[depth + 1].band = self.band_in(slot, &self.frames[depth + 1], band);
         if empty {
@@ -4191,12 +4556,15 @@ fn lay_out_in_frame<Source: inline::Source>(
 
 /// A piece of a line `MirrorSink` holds until the line ends.
 enum Mirrored {
-    Word { node: u32, text: String, x: f64, width: f64, baseline: f64 },
-    Space { node: u32, x: f64, width: f64, baseline: f64, hyphen: bool },
+    /// (With `Sink::word_between`'s shares.)
+    Word { node: u32, text: String, x: f64, width: f64, baseline: f64, shares: (f64, f64) },
+    Space { node: u32, x: f64, width: f64, baseline: f64 },
+    Hyphen { node: u32, text: String, x: f64, width: f64, baseline: f64 },
     Atomic { node: u32, x: f64, top: f64, width: f64 },
     Block { node: u32, x: f64, top: f64 },
     Open { node: u32, x: f64, baseline: f64, width: f64 },
     Close { node: u32, x: f64, baseline: f64, width: f64 },
+    Again { node: u32, x: f64, baseline: f64, width: f64, end: bool },
     Break { node: u32, x: f64, baseline: f64, flat: bool },
 }
 
@@ -4217,14 +4585,21 @@ impl<'a> MirrorSink<'a> {
 }
 
 impl Sink for MirrorSink<'_> {
+    // (Told between two lines: nothing of the one before is held.)
+    fn fit(&mut self, fit: f64) {
+        self.inner.fit(fit);
+    }
     fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
-        self.held.push(Mirrored::Word { node, text: text.to_string(), x, width, baseline });
+        self.word_between(node, text, x, width, baseline, (0.0, 0.0));
+    }
+    fn word_between(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64, shares: (f64, f64)) {
+        self.held.push(Mirrored::Word { node, text: text.to_string(), x, width, baseline, shares });
     }
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.held.push(Mirrored::Space { node, x, width, baseline, hyphen: false });
+        self.held.push(Mirrored::Space { node, x, width, baseline });
     }
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.held.push(Mirrored::Space { node, x, width, baseline, hyphen: true });
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.held.push(Mirrored::Hyphen { node, text: text.to_string(), x, width, baseline });
     }
     fn atomic(&mut self, node: u32, x: f64, top: f64) {
         self.held.push(Mirrored::Atomic { node, x, top, width: 0.0 });
@@ -4247,6 +4622,9 @@ impl Sink for MirrorSink<'_> {
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
         self.held.push(Mirrored::Close { node, x, baseline, width });
     }
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.held.push(Mirrored::Again { node, x, baseline, width, end });
+    }
     fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
         self.held.push(Mirrored::Break { node, x, baseline, flat });
     }
@@ -4254,11 +4632,11 @@ impl Sink for MirrorSink<'_> {
         let width = self.width;
         for piece in self.held.drain(..).rev() {
             match piece {
-                Mirrored::Word { node, text, x, width: own, baseline } => {
-                    self.inner.word(node, &text, width - x - own, own, baseline);
+                Mirrored::Word { node, text, x, width: own, baseline, shares: (before, after) } => {
+                    self.inner.word_between(node, &text, width - x - own, own, baseline, (-after, -before));
                 }
-                Mirrored::Space { node, x, width: own, baseline, hyphen: false } => self.inner.space(node, width - x - own, own, baseline),
-                Mirrored::Space { node, x, width: own, baseline, hyphen: true } => self.inner.hyphen(node, width - x - own, own, baseline),
+                Mirrored::Space { node, x, width: own, baseline } => self.inner.space(node, width - x - own, own, baseline),
+                Mirrored::Hyphen { node, text, x, width: own, baseline } => self.inner.hyphen(node, &text, width - x - own, own, baseline),
                 Mirrored::Atomic { node, x, top, width: own } => self.inner.atomic_sized(node, width - x - own, top, own),
                 Mirrored::Block { node, x, top } => self.inner.block(node, x, top),
                 Mirrored::Open { node, x, baseline, width: own } => {
@@ -4266,6 +4644,9 @@ impl Sink for MirrorSink<'_> {
                 }
                 Mirrored::Close { node, x, baseline, width: own } => {
                     self.inner.open_sized(node, width - x - own, baseline, own);
+                }
+                Mirrored::Again { node, x, baseline, width: own, end } => {
+                    self.inner.again(node, width - x - own, baseline, own, !end);
                 }
                 Mirrored::Break { node, x, baseline, flat } => self.inner.line_break(node, width - x, baseline, flat),
             }
@@ -4307,14 +4688,20 @@ impl<'a> ShiftSink<'a> {
 }
 
 impl Sink for ShiftSink<'_> {
+    fn fit(&mut self, fit: f64) {
+        self.inner.fit(fit);
+    }
     fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
         self.inner.word(node, text, x + self.dx, width, baseline + self.dy);
+    }
+    fn word_between(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64, shares: (f64, f64)) {
+        self.inner.word_between(node, text, x + self.dx, width, baseline + self.dy, shares);
     }
     fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
         self.inner.space(node, x + self.dx, width, baseline + self.dy);
     }
-    fn hyphen(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
-        self.inner.hyphen(node, x + self.dx, width, baseline + self.dy);
+    fn hyphen(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.inner.hyphen(node, text, x + self.dx, width, baseline + self.dy);
     }
     fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
         self.inner.atomic_sized(node, x + self.dx, top + self.dy, width);
@@ -4327,6 +4714,9 @@ impl Sink for ShiftSink<'_> {
     }
     fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
         self.inner.close_sized(node, x + self.dx, baseline + self.dy, width);
+    }
+    fn again(&mut self, node: u32, x: f64, baseline: f64, width: f64, end: bool) {
+        self.inner.again(node, x + self.dx, baseline + self.dy, width, end);
     }
     fn line_break(&mut self, node: u32, x: f64, baseline: f64, flat: bool) {
         self.inner.line_break(node, x + self.dx, baseline + self.dy, flat);

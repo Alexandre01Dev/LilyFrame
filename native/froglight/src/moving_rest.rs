@@ -5,10 +5,12 @@
 
 use std::time::{Duration, Instant};
 
+use lilyframe_host::memory::Pressure;
+
 /// One part of what is given back: each short enough to fit between two frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// The scripts' garbage, collected in small steps (`lfjs_collect_soon`).
+    /// The scripts' garbage when there is enough, collected in small steps (`lfjs_collect_soon`, `Steps`).
     Scripts,
     /// The styles nothing shows any more.
     Styles,
@@ -50,6 +52,72 @@ const STILL: Duration = Duration::from_millis(50);
 pub fn step_at(step: Instant, last_frame: Instant, playing: bool, now: Instant) -> Instant {
     let step = step.max(last_frame + STILL);
     if playing { step.max(now + Duration::from_secs(1)) } else { step }
+}
+
+/// The scripts' garbage being given back in steps (`lfjs_trim_step`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Steps {
+    next: Instant,
+    /// Asked for a page that moves: its steps come between two frames. One of a page at rest waits for it to be still.
+    moving: bool,
+}
+
+impl Steps {
+    pub fn at_rest(now: Instant) -> Self {
+        Steps { next: now, moving: false }
+    }
+
+    /// For a page that moves; those under way go on from where they are.
+    pub fn between_frames(under_way: Option<Steps>, now: Instant) -> Self {
+        Steps { next: under_way.map_or(now, |s| s.next), moving: true }
+    }
+
+    /// One of them (`step`: what `lfjs_trim_step` answers), and when the next comes; None when none is left. A page that
+    /// comes to rest with a collection of its moving time under way ends that one first: its rest's own come after it.
+    pub fn go_on(self, mut step: impl FnMut() -> Option<Duration>) -> Option<Steps> {
+        let wait = step().or_else(|| if self.moving { None } else { step() })?;
+        Some(self.after(wait, Instant::now()))
+    }
+
+    /// What a pass of the memory budget does about the scripts of a page seen: whether the whole collection comes at once.
+    /// Short of memory (`level`), the system gets it back in steps, between the page's frames; at its critical level, or for
+    /// the budget's own limit (None), at once, those under way ended. `asked`: the pass came to the script heap.
+    pub fn answer(under_way: &mut Option<Steps>, asked: bool, level: Option<Pressure>, now: Instant) -> Answer {
+        match level {
+            Some(Pressure::Critical) if asked || under_way.is_some() => {}
+            _ if !asked => return Answer::Nothing,
+            None | Some(Pressure::Critical) => {}
+            Some(_) => return Answer::Steps(Steps::between_frames(*under_way, now)),
+        }
+        *under_way = None;
+        Answer::Whole
+    }
+
+    /// The next one, `wait` after this.
+    fn after(self, wait: Duration, now: Instant) -> Self {
+        Steps { next: now + wait, ..self }
+    }
+
+    /// When the next one may come, if nothing else happens: `rested` is a page trimmed that nothing touched since.
+    pub fn due_at(self, rested: bool, last_frame: Instant, playing: bool, now: Instant) -> Option<Instant> {
+        if self.moving { Some(self.next) } else { rested.then(|| step_at(self.next, last_frame, playing, now)) }
+    }
+}
+
+/// See `Steps::answer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Nothing,
+    /// In steps, if there is garbage enough (`lfjs_collect_soon`).
+    Steps(Steps),
+    Whole,
+}
+
+impl Answer {
+    #[cfg(test)]
+    fn steps(self) -> Option<Steps> {
+        if let Answer::Steps(steps) = self { Some(steps) } else { None }
+    }
 }
 
 pub struct MovingRest {
@@ -127,6 +195,43 @@ mod tests {
         }
         assert_eq!(step_at(at(0), at(100), false, at(200)), at(150), "a caret's blink, then nothing");
         assert_eq!(step_at(at(0), at(100), true, at(9000)), at(10_000), "a film: asked again a second later");
+    }
+
+    #[test]
+    fn steps_asked_again_go_on_and_those_of_a_moving_page_wait_for_nothing() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let rest = Steps::at_rest(at(0)).after(Duration::from_millis(50), at(10));
+        assert_eq!(rest.due_at(true, at(0), false, at(20)), Some(at(60)));
+        assert_eq!(rest.due_at(true, at(55), false, at(60)), Some(at(105)), "a frame meanwhile");
+        assert_eq!(rest.due_at(false, at(0), false, at(20)), None, "touched meanwhile: at its next rest");
+        let moving = Steps::between_frames(Some(rest), at(30));
+        assert_eq!(moving.due_at(false, at(59), true, at(60)), Some(at(60)), "the same steps, whatever the page does");
+        assert_eq!(Steps::between_frames(Some(moving), at(40)), moving, "asked again");
+        assert_eq!(Steps::between_frames(None, at(40)).due_at(false, at(39), false, at(40)), Some(at(40)));
+        // (The world ends the moving page's collection, then begins its rest's.)
+        let asked = |steps: Steps| {
+            let mut said = [None, Some(Duration::from_millis(50))].into_iter();
+            steps.go_on(|| said.next().flatten()).is_some()
+        };
+        assert_eq!((asked(rest), asked(moving)), (true, false));
+    }
+
+    #[test]
+    fn a_second_warning_of_the_system_goes_on_and_the_critical_level_ends_the_steps() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let warning = Some(Pressure::Moderate);
+        let mut steps = None;
+        let Answer::Steps(first) = Steps::answer(&mut steps, true, warning, at(0)) else { panic!("whole at a warning") };
+        steps = Some(first.after(Duration::from_millis(50), at(0)));
+        let begun = steps;
+        assert_eq!(Steps::answer(&mut steps, true, warning, at(20)).steps(), begun, "a second warning");
+        assert_eq!((Steps::answer(&mut steps, false, warning, at(20)), steps), (Answer::Nothing, begun), "one the other stores answered");
+        assert_eq!((Steps::answer(&mut steps, false, Some(Pressure::Critical), at(30)), steps), (Answer::Whole, None));
+        assert_eq!(Steps::answer(&mut steps, false, Some(Pressure::Critical), at(40)), Answer::Nothing);
+        steps = begun;
+        assert_eq!((Steps::answer(&mut steps, true, None, at(30)), steps), (Answer::Whole, None), "the budget's own limit");
     }
 
     /// A page animated for two minutes, a frame every 8 ms: what it gave back, and when.

@@ -62,6 +62,7 @@ name = "lilyframe_compiler"
 version = "0.1.0"
 dependencies = [
  "lilyframe_css_color",
+ "lilyframe_html",
  "lilyframe_truetype",
 ]
 
@@ -81,6 +82,10 @@ dependencies = [
  "lilyframe_ui",
  "lilyframe_webgl",
 ]
+
+[[package]]
+name = "lilyframe_html"
+version = "0.1.0"
 
 [[package]]
 name = "lilyframe_svg"

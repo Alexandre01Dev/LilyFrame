@@ -94,6 +94,21 @@ realm and reported there. Neither engine has a rejection tracker set: no realm f
 hands its page no function (`postMessage` refuses one), so no timer, observer or promise of the page runs a worker's
 code. `src/tests_microtask_realms.rs` holds these cases, run under each engine.
 
+## A panic in a native function
+
+What the engines call is `extern "C"`, and a panic that reaches the edge of such a function ends the process. So a panic
+in a native function a script called (the native DOM's, a canvas's, an image's, an operation of the bridge, `import()`)
+is caught inside it (`src/panics.rs`), with every engine, and the script gets a plain `Error` whose message is "internal
+error": nothing of the panic's text, which may hold a path or a piece of another page, and which goes to stderr and to
+FrogLight's report as every panic's does. The world goes on: borrows and locks are given back as the stack unwinds, the
+tree is linked one node at a time, a streamed parse that panicked is over, and a change stopped midway stays as far as
+it went. A panic that crosses the engine's entry (`lfjs_eval`, `lfjs_call`; V8, JavaScriptCore and Hermes) is that call's
+error.
+
+Not caught, and still the end of the process: the few functions V8's optimised code calls straight (they read a node or
+a map), the network's delegate on macOS (`src/net/apple.rs`), and Node-API's functions. A panic on a request's own thread
+leaves that request without an answer.
+
 ## The network
 
 With the `net` capability, `fetch`, `XMLHttpRequest` and `WebSocket` reach other origins than the page's site over the
@@ -281,7 +296,7 @@ Every build of the library, whatever its engine (QuickJS, `bellard`, `v8`), carr
 `lfjs_source_stamp()` returns it, and the library's bytes hold it after `lilyframe-jsbridge-source-stamp:`, ended by a
 NUL, for a tool that does not load the library. It is one of three forms:
 
-- the 40 hex digits of the last commit that touched `native/lilyframe-jsbridge`;
+- the 40 hex digits of the last commit that touched `native/lilyframe-jsbridge`, or its HTML parser's `native/lilyframe-html`;
 - the same followed by `-dirty`, when that folder had changes not committed (`target/` is ignored, so a build never
   makes it dirty);
 - `unknown`, without git (a tarball, a package's build), outside a repository that tracks the folder, or when git
@@ -499,6 +514,9 @@ gradients keep their state and draw no pixels. What a script can read back is wh
   the viewport); `complete` is true once the request settles; `decode()` resolves once the pixels are had and rejects
   with an `EncodingError` for a broken image, none, or a request another replaced. `load` fires once the size is
   known, `error` for a file the host lacks or one that is no image (Chromium's broken state).
+  A lazy one (`loading=lazy`) of a page whose host answers `images.wait` with `1` waits until the host calls
+  `__lily_images_near` with its id (a JSON array of them) or it is lazy no more: decided in a microtask, as Blink does,
+  since a script gives an img its `src`, then its `loading`. A host that does not answer has them asked for at once.
 - Drawing one (`src/dom/js/0864-canvas.js`; `drawImage`, `createPattern`, `createImageBitmap`, as Blink's
   `image_element_base.cc`, `canvas_2d_recorder_context.cc`, `canvas_pattern.cc`, `image_bitmap.cc` and
   `image_bitmap_factories.cc`): its pixels are decoded natively the first time a canvas draws it

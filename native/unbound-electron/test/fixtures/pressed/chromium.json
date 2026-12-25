@@ -1,0 +1,168 @@
+{
+ "text down": {
+  "now": "html body s d t",
+  "heard": [
+   "pointerdown: html body s d t",
+   "mousedown: html body s d t"
+  ]
+ },
+ "text up": {
+  "now": "",
+  "heard": [
+   "pointerup: ",
+   "mouseup: ",
+   "click: "
+  ]
+ },
+ "button down": {
+  "now": "html body b",
+  "heard": [
+   "pointerdown: html body b",
+   "mousedown: html body b",
+   "focusin: html body b"
+  ]
+ },
+ "button up": {
+  "now": "",
+  "heard": [
+   "pointerup: ",
+   "mouseup: ",
+   "click: "
+  ]
+ },
+ "disabled down": {
+  "now": "html body off",
+  "heard": [
+   "pointerdown: html body off"
+  ]
+ },
+ "disabled up": {
+  "now": "",
+  "heard": [
+   "pointerup: "
+  ]
+ },
+ "label down": {
+  "now": "html body l c",
+  "heard": [
+   "pointerdown: html body l c",
+   "mousedown: html body l c"
+  ]
+ },
+ "label up": {
+  "now": "",
+  "heard": [
+   "pointerup: ",
+   "mouseup: ",
+   "click: ",
+   "focusin: ",
+   "click: "
+  ]
+ },
+ "box down": {
+  "now": "html body c",
+  "heard": [
+   "pointerdown: html body c",
+   "mousedown: html body c"
+  ]
+ },
+ "box up": {
+  "now": "",
+  "heard": [
+   "pointerup: ",
+   "mouseup: ",
+   "click: "
+  ]
+ },
+ "link down": {
+  "now": "html body a",
+  "heard": [
+   "pointerdown: html body a",
+   "mousedown: html body a",
+   "focusin: html body a"
+  ]
+ },
+ "link up": {
+  "now": "",
+  "heard": [
+   "pointerup: ",
+   "mouseup: ",
+   "click: "
+  ]
+ },
+ "field down": {
+  "now": "html body f",
+  "heard": [
+   "pointerdown: html body f",
+   "mousedown: html body f",
+   "focusin: html body f"
+  ]
+ },
+ "field up": {
+  "now": "",
+  "heard": [
+   "pointerup: ",
+   "mouseup: ",
+   "click: "
+  ]
+ },
+ "shadow down": {
+  "now": "html body h in",
+  "heard": [
+   "pointerdown: html body h in",
+   "mousedown: html body h in"
+  ]
+ },
+ "shadow up": {
+  "now": "",
+  "heard": [
+   "pointerup: ",
+   "mouseup: ",
+   "click: "
+  ]
+ },
+ "moved off": {
+  "now": "html body b",
+  "heard": [
+   "pointerdown: html body b",
+   "mousedown: html body b",
+   "focusin: html body b"
+  ]
+ },
+ "back on it": {
+  "now": "html body b",
+  "heard": []
+ },
+ "let go elsewhere": {
+  "now": "",
+  "heard": [
+   "pointerup: ",
+   "mouseup: ",
+   "click: "
+  ]
+ },
+ "taken out, then let go": {
+  "now": "",
+  "heard": [
+   "pointerdown: html body s d t",
+   "mousedown: html body s d t",
+   "pointerup: ",
+   "mouseup: "
+  ]
+ },
+ "prevented": {
+  "now": "html body b",
+  "heard": [
+   "pointerdown: html body b",
+   "mousedown: html body b"
+  ]
+ },
+ "prevented, let go": {
+  "now": "",
+  "heard": [
+   "pointerup: ",
+   "mouseup: ",
+   "click: "
+  ]
+ }
+}

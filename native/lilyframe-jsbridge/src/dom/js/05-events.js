@@ -254,7 +254,7 @@
   eventInterface('FormDataEvent', Event, { formData: null });
   const ToggleEvent = eventInterface('ToggleEvent', Event, { oldState: '', newState: '', source: null });
   const PageTransitionEvent = eventInterface('PageTransitionEvent', Event, { persisted: false });
-  eventInterface('BeforeUnloadEvent', Event, {});
+  const BeforeUnloadEvent = eventInterface('BeforeUnloadEvent', Event, {});
   eventInterface('CloseEvent', Event, { wasClean: false, code: 0, reason: '' });
   eventInterface('ClipboardEvent', Event, { clipboardData: null });
   eventInterface('SecurityPolicyViolationEvent', Event, { documentURI: '', blockedURI: '', violatedDirective: '', effectiveDirective: '',
@@ -306,6 +306,9 @@
   }
 
   const listeners = shared.listeners || (shared.listeners = new WeakMap()); // target -> [listener]
+  // Whether a capturing listener of the type was ever added, on any target of any realm of the page (listeners are all
+  // added below, handlers' and observables' too): true for good, a removal is not looked for (fireLoadOrError).
+  const everCaptured = shared.everCaptured || (shared.everCaptured = { __proto__: null, load: false, error: false });
   function flatten(options) {
     if (options === null || (typeof options !== 'object' && typeof options !== 'function')) return { capture: !!options };
     return { capture: !!options.capture, passive: options.passive, once: !!options.once, signal: options.signal };
@@ -331,6 +334,7 @@
     if (list.some((l) => l.type === type && l.callback === callback && l.capture === o.capture)) return;
     const listener = { type, callback, capture: o.capture, passive: o.passive === undefined ? defaultPassive(target, type) : !!o.passive, once: o.once, removed: false };
     list.push(listener);
+    if (o.capture && everCaptured[type] === false) everCaptured[type] = true;
     if (o.signal) abortAlgorithms(o.signal).push(() => removeListenerObject(target, listener));
     listenersChanged(target, type);
   }
@@ -595,12 +599,34 @@
     eventTrusted.add(event);
     return dispatch(target, event, legacyOverride);
   }
+  // The `load` or `error` of what an element asked for (an image, a script, a sheet, an iframe's page), fired by the user
+  // agent. It neither bubbles nor leaves the element's shadow tree: the element's own listeners hear it, and capturing ones
+  // on its path. With neither there is nothing to run, and no wrapper, event or path is made for nobody: they were 122,000
+  // of the 200,000 instructions of an image's load. Looked at as the event is due, so that a listener added while the
+  // resource was on its way counts. `w`: the element's wrapper, when the caller holds it.
+  function fireLoadOrError(id, type, w = null) {
+    materializeHandlersOf(id);
+    w = w || liveWrapper(id);
+    if (!everCaptured[type]) {
+      const own = w && listeners.get(w);
+      if (!own || !own.some((l) => l.type === type)) return;
+    }
+    const target = w || wrap(id);
+    if (target) fireEvent(target, new Event(type));
+  }
 
   // Exceptions from listeners, timers and handlers: an ErrorEvent at the window, then the console. In a worker's scope,
   // one its handlers did not cancel is told to its Worker too (`unhandledError`, 0865-workers.js), as Blink's
   // WorkerGlobalScope::ExceptionThrown does once the scope's error event is dispatched and not canceled.
   let reportingError = false;
   let unhandledError = null;
+  // The scripts another origin gave without CORS, by the names they run under (`script.foreign`, 09-host.js), and whether
+  // one is run now. What one throws is not the page's to know (HTML's muted errors: another site's private file named as a
+  // script told its first word in a SyntaxError): its event says "Script error." alone, as Blink's CreateSanitizedError
+  // makes it, and a promise it leaves rejected has none. The console has it whole.
+  const foreignScripts = { __proto__: null };
+  let foreignRuns = false;
+  const thrownAbroad = (where, runs) => (where && where[0] ? foreignScripts[where[0]] === true : runs);
   function reportException(e) {
     if (reportingError) return logError(e);
     reportingError = true;
@@ -609,8 +635,10 @@
       // the error made, as Blink's V8Initializer makes the ErrorEvent from V8's message: no getter, toString, trap or
       // Error.prepareStackTrace of the page's runs (textOf, 01-core.js).
       const where = errorWhere(e);
-      const event = new ErrorEvent('error', { __proto__: null, message: 'Uncaught ' + exceptionText(e), filename: where ? where[0] : '',
-        lineno: where ? where[1] : 0, colno: where ? where[2] : 0, error: e, cancelable: true });
+      const event = new ErrorEvent('error', thrownAbroad(where, foreignRuns)
+        ? { __proto__: null, message: 'Script error.', filename: '', lineno: 0, colno: 0, error: null, cancelable: true }
+        : { __proto__: null, message: 'Uncaught ' + exceptionText(e), filename: where ? where[0] : '',
+          lineno: where ? where[1] : 0, colno: where ? where[2] : 0, error: e, cancelable: true });
       if (fireEvent(G, event)) {
         if (unhandledError) unhandledError(event);
         logError(e);
@@ -634,7 +662,7 @@
   function rejection(promise, reason, handled) {
     if (!handled) {
       // (A definition, not push: a page's setter on Array.prototype takes nothing.)
-      defineKept(rejections, rejections.length, { __proto__: null, value: { __proto__: null, promise, reason, handled: false }, writable: true, enumerable: true, configurable: true });
+      defineKept(rejections, rejections.length, { __proto__: null, value: { __proto__: null, promise, reason, handled: false, abroad: foreignRuns }, writable: true, enumerable: true, configurable: true });
       return;
     }
     // From the end: a promise rejected and handled at once is the last one.
@@ -657,6 +685,11 @@
     for (let i = 0; i < list.length; i++) {
       const r = list[i];
       if (r.handled) continue;
+      if (thrownAbroad(errorWhere(r.reason), r.abroad)) {
+        logError(r.reason, 'Uncaught (in promise) ');
+        r.handled = true;
+        continue;
+      }
       const event = new PromiseRejectionEvent('unhandledrejection', { __proto__: null, promise: r.promise, reason: r.reason, cancelable: true });
       if (fireEvent(G, event)) logError(r.reason, 'Uncaught (in promise) ');
       if (!r.handled) applyKept(toldAdd, rejectionsTold, [r.promise]);

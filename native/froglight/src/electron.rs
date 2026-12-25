@@ -68,6 +68,20 @@ impl Calls {
     }
 }
 
+/// A window that closes out of sight at once, its page still running (its last events).
+pub fn hide_closing(e: &Engine, window: i32) {
+    let gl = ElectronWindow::glfw(e, window);
+    #[cfg(target_os = "macos")]
+    if let Some(ns) = window_motion::mac::ns_window(gl) {
+        window_motion::mac::order_out_at_once(ns);
+        return;
+    }
+    if let Some(hide) = Calls::load().hide {
+        // SAFETY: a live window of the engine's, on its own thread.
+        unsafe { hide(gl) };
+    }
+}
+
 /// What the window was when last told to the main process.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Seen {
@@ -104,6 +118,11 @@ pub const PLACE_EVERY: Duration = Duration::from_millis(250);
 pub struct Outcome {
     /// The window goes (`destroy`, or `close` without the main process keeping it).
     pub close: bool,
+    /// The page is asked to go (`beforeunload`): whether its own document hears it too, or its iframes alone (its script
+    /// told it).
+    pub asked_to_go: Option<bool>,
+    /// The page is left (`leave`), before anything else of these.
+    pub leave: bool,
     /// The page's zoom factor, when a command set it.
     pub zoom: Option<f32>,
     /// Whether a pinch magnifies the page (`setVisualZoomLevelLimits`), when a command said it.
@@ -183,6 +202,8 @@ pub struct ElectronWindow {
 #[derive(Clone, Debug, Default)]
 pub struct StartOptions {
     pub show: bool,
+    /// A page host's: its view is one to be seen in a window, which is about to say how it shows it.
+    pub in_window: bool,
     pub title: Option<String>,
     pub width: Option<i32>,
     pub height: Option<i32>,
@@ -281,6 +302,7 @@ impl StartOptions {
         };
         StartOptions {
             show: j.get("show").and_then(Json::boolean).unwrap_or(true),
+            in_window: j.get("inWindow").and_then(Json::boolean).unwrap_or(false),
             title: j.get("title").and_then(Json::str).map(str::to_owned),
             width: int("width").filter(|w| *w > 0),
             height: int("height").filter(|h| *h > 0),
@@ -479,6 +501,7 @@ impl ElectronWindow {
     fn order_in(&mut self, e: &Engine, window: i32) {
         let (Some(focus), Some(ns)) = (self.order_in.take(), self.ns) else { return };
         let first = !std::mem::replace(&mut self.ordered_once, true);
+        window_motion::mac::put_on_screen();
         window_motion::mac::flush();
         window_motion::trace(&format!("{} at {:?}", if focus { "show" } else { "show inactive" }, self.bounds(e, window)));
         if !focus {
@@ -697,6 +720,23 @@ impl ElectronWindow {
                 #[cfg(windows)]
                 "dragFile" => out.drag_file = cmd.get("file").and_then(Json::str).map(str::to_owned),
                 "destroy" => out.close = true,
+                "beforeunload" => out.asked_to_go = Some(!flag("frames") || out.asked_to_go == Some(true)),
+                "leave" => {
+                    out.leave = true;
+                    // (Its window closes: out of sight before its page has its last events, and for good. Its page is asked
+                    // to go in the same turn: in the next, it would have heard already that it is hidden.)
+                    if flag("close") {
+                        out.asked_to_go = Some(true);
+                        self.never_show = true;
+                        self.visible = false;
+                        self.show_when_ready = None;
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.order_in = None;
+                        }
+                        hide_closing(e, window);
+                    }
+                }
                 op if is_view_command(op) => out.views.push(text),
                 "setTitle" => {
                     if let Some(t) = cmd.get("title").and_then(Json::str) {

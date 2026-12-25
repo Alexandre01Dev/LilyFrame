@@ -1,0 +1,41 @@
+include std.dom
+include "record.moss" as s
+
+record Track { title: String, by: String, minutes: Int }
+const tracks = [
+    Track(title: "Works on my machine", by: "Théo", minutes: 3),
+    Track(title: "Friday, 5:58 pm", by: "Basile", minutes: 4),
+    Track(title: "One coffee too many", by: "Nour", minutes: 5),
+    Track(title: "Semicolon", by: "You", minutes: 2),
+    Track(title: "Last train home", by: "Inès", minutes: 6),
+]
+const side = tracks.map(t -> t.minutes * 60).sum()
+fun before(track: Track): Int { // the seconds of music before it
+    return tracks.takeWhile(t -> t != track).map(t -> t.minutes * 60).sum()
+}
+
+export fun App(): Node {
+    state spin = false
+    state needle = 0
+    derived now = tracks.filter(t -> before(t) <= needle).last
+    derived time = needle - before(now)
+    setInterval(() -> { if (spin) { needle = (needle + 1) % side } }, 1000)
+    effect { document.body.style.setProperty("--needle", "${needle}") }
+
+    return <main class={s.deck} style={{"--side": "${side}"}}>
+        <i class={s.time}>{time / 60}:{str(time % 60).padStart(2, "0")}</i>
+        {for (track in tracks)
+            <button class={s.band(playing: spin && track == now)}
+                style={{"--at": "${before(track)}"}}
+                onClick={e -> { needle = before(track); spin = true }}>
+                {for (n in 1..track.minutes * 3) <i class={s.groove}
+                    style={{"--at": "${before(track) + n * 20}"}}/>}
+                <b>{track.title}</b> {track.by}, {track.minutes} min
+            </button>}
+        <i class={s.lamp}/>
+        <i class={s.light(spin: spin)}/>
+        <button class={s.label} onClick={e -> { spin = !spin }}>
+            <b class={s.name}>Saturday</b> Side A</button>
+        <i class={s.arm(down: spin)}/>
+    </main>
+}

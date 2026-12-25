@@ -3,6 +3,7 @@
 //! written in the element's style (lilyframe-host's svg_motion.rs). Kassina's mascot sticks its tongue out so
 //! (`stroke-dashoffset` and `opacity` in `@keyframes ktongue`).
 
+use super::svg_values::{self, Units};
 use super::{replace_current_color, resolved, PageValues, SVG_PAGE_PROPERTIES};
 use crate::cascade::Cascaded;
 use crate::html::ElementId;
@@ -18,7 +19,7 @@ impl super::super::Compilation {
     /// and last keyframes', and the element's when it has no effect)}`. None when none moves an SVG property.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn svg_motion(
-        &self,
+        &mut self,
         e: ElementId,
         cascaded: &[Cascaded],
         custom: PageValues,
@@ -26,23 +27,20 @@ impl super::super::Compilation {
         page_styles: &HashMap<ElementId, String>,
         svg: ElementId,
         root_page: &str,
+        units: Units,
     ) -> Option<String> {
-        let lists = animation_lists(cascaded)?;
+        let lists = animation_lists(cascaded, custom)?;
         let mut out: Vec<String> = Vec::new();
         for (i, name) in lists.names.iter().enumerate() {
             if name == "none" {
                 continue;
             }
-            let Some(rules) = self.cascade.keyframes.get(name) else { continue };
+            let Some(rules) = self.cascade.keyframes.get(name).cloned() else { continue };
             let timing = lists.timing(i);
-            // (As an element's: an animation of no duration has no effect to play.)
-            if timing.duration <= 0.0 {
-                continue;
-            }
             let easing = easing_text(if lists.easings.is_empty() { "ease" } else { &lists.easings[i % lists.easings.len()] }, "ease");
             let mut moved: Vec<&str> = Vec::new();
             let mut frames: Vec<String> = Vec::new();
-            for (offset, declarations) in super::super::build::keyframes_by_offset(rules) {
+            for (offset, declarations) in super::super::build::keyframes_by_offset(&rules) {
                 let mut frame_easing = easing.clone();
                 let mut values: Vec<String> = Vec::new();
                 for d in &declarations {
@@ -53,6 +51,14 @@ impl super::super::Compilation {
                         if !moved.contains(&property) {
                             moved.push(property);
                         }
+                    } else if let Some(&property) = svg_values::OWN_PROPERTIES.iter().find(|p| **p == d.property)
+                        && svg_values::is_of(property, &self.dom[e].tag)
+                        && let Some(value) = self.svg_own_value(property, &resolved(d.value.trim(), custom), units)
+                    {
+                        values.push(format!("[{},{}]", json_text(property), json_text(&value)));
+                        if !moved.contains(&property) {
+                            moved.push(property);
+                        }
                     }
                 }
                 frames.push(format!("[{offset},{},[{}]]", json_text(&frame_easing), values.join(",")));
@@ -60,10 +66,15 @@ impl super::super::Compilation {
             if moved.is_empty() {
                 continue;
             }
-            let under: Vec<String> = moved
-                .iter()
-                .map(|p| format!("[{},{}]", json_text(p), json_text(&self.svg_under(e, p, page_styles, svg, root_page, custom, color))))
-                .collect();
+            let mut under: Vec<String> = Vec::new();
+            for p in &moved {
+                let value = if svg_values::OWN_PROPERTIES.contains(p) {
+                    self.svg_own_under(e, p, page_styles, custom, units)
+                } else {
+                    self.svg_under(e, p, page_styles, svg, root_page, custom, color)
+                };
+                under.push(format!("[{},{}]", json_text(p), json_text(&value)));
+            }
             let direction = match timing.direction {
                 Direction::Normal => 0,
                 Direction::Reverse => 1,
@@ -88,6 +99,19 @@ impl super::super::Compilation {
             ));
         }
         (!out.is_empty()).then(|| format!("[{}]", out.join(",")))
+    }
+
+    /// The value of one of the element's own properties (`OWN_PROPERTIES`) with no animation: its own style's, the page's
+    /// rules', its attribute's in CSS's syntax, else the initial one.
+    fn svg_own_under(&mut self, e: ElementId, property: &str, page_styles: &HashMap<ElementId, String>, custom: PageValues, units: Units) -> String {
+        if let Some(own) = self.dom[e].attr("style").and_then(|s| last_declaration(s, property))
+            && let Some(value) = self.svg_own_value(property, &resolved(&own, custom), units)
+        {
+            return value;
+        }
+        let page = page_styles.get(&e).and_then(|s| last_declaration(s, property));
+        page.or_else(|| self.dom[e].attr(property).and_then(|v| svg_values::of_attribute(property, &resolved(v, custom))))
+            .unwrap_or_else(|| svg_values::initial(property).to_string())
     }
 
     /// An SVG property's value on an inline svg's element with no animation, as its image draws it: its own style, the
@@ -127,11 +151,16 @@ impl super::super::Compilation {
     }
 }
 
-/// The animation lists the cascade leaves on an element (`apply`'s `animation` and its longhands); None without any.
-fn animation_lists(cascaded: &[Cascaded]) -> Option<AnimationLists> {
+/// The animation lists the cascade leaves on an element (`apply`'s `animation` and its longhands), their custom
+/// properties and math resolved; None without any.
+fn animation_lists(cascaded: &[Cascaded], custom: PageValues) -> Option<AnimationLists> {
     let mut lists: Option<AnimationLists> = None;
     for d in cascaded {
-        let (property, value) = (d.declaration.property.as_str(), d.declaration.value.trim());
+        let property = d.declaration.property.as_str();
+        if !property.starts_with("animation") {
+            continue;
+        }
+        let value = &*crate::values::resolve_math(&resolved(d.declaration.value.trim(), custom));
         match property {
             "animation" if value.eq_ignore_ascii_case("none") => lists = None,
             "animation" => {
@@ -191,7 +220,7 @@ fn svg_value(value: &str, custom: PageValues, color: &str) -> String {
 }
 
 /// The last value of `property` among a style attribute's declarations.
-fn last_declaration(style: &str, property: &str) -> Option<String> {
+pub(super) fn last_declaration(style: &str, property: &str) -> Option<String> {
     style
         .split(';')
         .filter_map(|d| d.split_once(':'))

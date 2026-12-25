@@ -463,6 +463,9 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 /* allow top-level await in normal script. JS_Eval() returns a
    promise. Only allowed with JS_EVAL_TYPE_GLOBAL */
 #define JS_EVAL_FLAG_ASYNC (1 << 7)
+/* LilyFrame (graph): a module compiled, none of those it imports loaded: a module loader's (JS_SetModuleLoaderFunc), whose
+   caller loads them. With JS_EVAL_TYPE_MODULE and JS_EVAL_FLAG_COMPILE_ONLY. */
+#define JS_EVAL_FLAG_LILY_UNRESOLVED (1 << 8)
 
 typedef JSValue JSCFunction(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 typedef JSValue JSCFunctionMagic(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);
@@ -1264,6 +1267,13 @@ JS_EXTERN void JS_SetModuleLoaderFunc2(JSRuntime *rt,
 
 JS_EXTERN void JS_SetDynamicImportFunc(JSRuntime *rt, JSDynamicImportFunc *func,
                                        void *opaque);
+
+/* LilyFrame (graph): called with each module of a graph as soon as it is compiled, before any of those it imports is
+   loaded: the embedder may ask for all of them at once. What it throws is its own to clear. */
+typedef void JSModuleCompiledFunc(JSContext *ctx, JSModuleDef *m, void *opaque);
+JS_EXTERN void JS_SetModuleCompiledFunc(JSRuntime *rt, JSModuleCompiledFunc *func, void *opaque);
+/* The specifiers of what a module imports: an array of strings, undefined for none. */
+JS_EXTERN JSValue JS_GetModuleRequests(JSContext *ctx, JSModuleDef *m);
 
 /* Set an attributes-aware module normalizer. Call after JS_SetModuleLoaderFunc2. */
 JS_EXTERN void JS_SetModuleNormalizeFunc2(JSRuntime *rt,

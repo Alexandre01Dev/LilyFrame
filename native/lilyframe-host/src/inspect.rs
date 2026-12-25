@@ -991,7 +991,7 @@ impl Inspector {
                 if e >= dom.nodes.len() {
                     return Vec::new();
                 }
-                let kids: Vec<ElementId> = dom[e].children.iter().copied().filter(|&c| shown_in_tree(dom, c)).collect();
+                let kids: Vec<ElementId> = dom[e].held().filter(|&c| shown_in_tree(dom, c)).collect();
                 let rows: Vec<(ElementId, Json)> = kids.iter().map(|&c| (c, Self::element_row(dom, c))).collect();
                 self.refresh_places(t.view);
                 rows.into_iter()
@@ -1024,7 +1024,7 @@ impl Inspector {
                 ("children", n(0.0)),
             ]);
         }
-        let kids: Vec<ElementId> = el.children.iter().copied().filter(|&k| shown_in_tree(dom, k)).collect();
+        let kids: Vec<ElementId> = el.held().filter(|&k| shown_in_tree(dom, k)).collect();
         // One short text child: shown inline, as DevTools shows `<b>bold</b>`.
         let inline_text = match kids.as_slice() {
             [only] if dom[*only].is_text() => dom[*only].text.as_deref().map(|t| preview(t, 80)).filter(|t| t.chars().count() < 80),
@@ -1089,7 +1089,7 @@ impl Inspector {
     fn drawn_box(view: &mut View, p: usize) -> Option<(Rect, crate::core::LayoutBox)> {
         let (b, _) = view.doc.read_box(p)?;
         let dy = view.shift(Some(p));
-        let r = Rect::new(view.bounds.x + b.drawn_x as f32, view.bounds.y + b.drawn_y as f32 + dy, b.drawn_width as f32, b.drawn_height as f32);
+        let r = Rect::new(view.bounds.x + b.drawn_x as f32 - view.across(p), view.bounds.y + b.drawn_y as f32 + dy, b.drawn_width as f32, b.drawn_height as f32);
         Some((r, b))
     }
 
@@ -1755,7 +1755,7 @@ impl Inspector {
                 continue;
             }
             order.push(e);
-            stack.extend(dom[e].children.iter().rev().copied());
+            stack.extend(dom[e].held().rev());
         }
         if let Ok(list) = selector::parse(&text, false) {
             for &e in order.iter().filter(|&&e| !dom[e].is_text()) {
@@ -2384,7 +2384,7 @@ pub fn outer_html(dom: &Dom, e: ElementId, max: usize) -> String {
         if let Some(raw) = &el.text {
             out.push_str(&preview(raw, 400));
         }
-        for &c in &el.children {
+        for c in el.held() {
             write(dom, c, out, max);
         }
         out.push_str(&format!("</{}>", el.local_name()));

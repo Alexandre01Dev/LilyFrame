@@ -375,21 +375,47 @@ impl Compilation {
         count
     }
 
-    /// The declarations the host's animations give an element now (`CompiledPage::animate_declarations`); returns how
-    /// many nodes changed.
-    fn animate_declarations(&mut self, node: NodeId, declarations: &[(String, String)], patched: &mut HashSet<NodeId>) -> usize {
-        let Some(element) = self.element_of_node(Some(node)) else { return 0 };
-        let list: Vec<crate::css_parser::Declaration> =
-            declarations.iter().map(|(p, v)| crate::css_parser::Declaration { property: p.clone(), value: v.clone(), important: false }).collect();
-        if self.animated.get(&element).map_or(list.is_empty(), |old| *old == list) {
+    /// The declarations the host's animations and transitions give elements now (`CompiledPage::animate_declarations`);
+    /// returns how many nodes changed. All built again at once: many move together (a list whose rows fade one after
+    /// another, a theme's change).
+    fn animate_declarations(&mut self, moments: Vec<super::Moment>, patched: &mut HashSet<NodeId>) -> usize {
+        let list_of = |given: Vec<(String, String)>| -> Vec<crate::css_parser::Declaration> {
+            given.into_iter().map(|(property, value)| crate::css_parser::Declaration { property, value, important: false }).collect()
+        };
+        let mut restyled = HashSet::new();
+        for moment in moments {
+            let Some(element) = self.element_of_node(Some(moment.node)) else { continue };
+            // (Its own, or those of the pseudo-element whose box the node is.)
+            let key = (element, self.pseudo_of_node(element, moment.node));
+            let (list, over) = (list_of(moment.animations), list_of(moment.transitions));
+            let old = self.animated.get(&key);
+            let same = |old: Option<&Vec<crate::css_parser::Declaration>>, new: &Vec<crate::css_parser::Declaration>| old.map_or(new.is_empty(), |old| old == new);
+            if same(old, &list) && same(self.moving_over.get(&key), &over) {
+                continue;
+            }
+            // A custom property's value may be read by its other keyframes: these are compiled again with it.
+            let custom = old.into_iter().flatten().chain(&list).any(|d| d.property.starts_with("--"));
+            for (map, list) in [(&mut self.animated, list), (&mut self.moving_over, over)] {
+                if list.is_empty() {
+                    map.remove(&key);
+                } else {
+                    map.insert(key, list);
+                }
+            }
+            if custom {
+                self.moment.remove(&element);
+            } else if !restyled.contains(&element) {
+                self.moment.insert(element);
+            }
+            restyled.insert(element);
+        }
+        if restyled.is_empty() {
             return 0;
         }
-        if list.is_empty() {
-            self.animated.remove(&element);
-        } else {
-            self.animated.insert(element, list);
-        }
-        self.rebuild(HashSet::from([element]), patched)
+        self.momentary = true;
+        let count = self.rebuild(restyled, patched);
+        (self.moment, self.momentary) = (HashSet::new(), false);
+        count
     }
 
     /// The page for a viewport of this size: the rules whose media condition now answers otherwise, and the lengths in
@@ -527,13 +553,19 @@ impl Compilation {
             let mut hold: HashSet<ElementId> = HashSet::with_capacity(elements.len());
             for &e in elements {
                 let mut at = self.dom[e].parent;
+                #[cfg(test)]
+                tests::order_step();
                 while let Some(p) = at.filter(|&p| hold.insert(p)) {
+                    #[cfg(test)]
+                    tests::order_step();
                     at = self.dom[p].parent;
                 }
             }
             let mut order = Vec::with_capacity(elements.len());
             let mut stack = vec![crate::html::DOCUMENT];
             while let Some(e) = stack.pop() {
+                #[cfg(test)]
+                tests::order_step();
                 if elements.contains(&e) {
                     order.push(e);
                 }
@@ -545,19 +577,47 @@ impl Compilation {
                 return order;
             }
         }
-        let mut index_of: HashMap<ElementId, usize> = HashMap::new();
-        let mut indexed: HashSet<ElementId> = HashSet::new();
+        // Two of them are ordered where their paths part: only there is a child's place among its siblings looked for (one
+        // element's change went to all the siblings of each of its ancestors: a hover in a list of 10,000).
+        if elements.len() < 2 {
+            return elements.iter().copied().collect();
+        }
+        let mut taken: crate::fast::HashMap<ElementId, Vec<ElementId>> = Default::default();
+        for &element in elements {
+            let mut e = element;
+            while let Some(parent) = self.dom[e].parent {
+                #[cfg(test)]
+                tests::order_step();
+                let children = taken.entry(parent).or_default();
+                // (Its way up is known from there.)
+                if children.contains(&e) {
+                    break;
+                }
+                children.push(e);
+                e = parent;
+            }
+        }
+        let mut place: crate::fast::HashMap<ElementId, usize> = Default::default();
+        for (&parent, children) in taken.iter().filter(|(_, children)| children.len() > 1) {
+            let mut left = children.len();
+            for (i, c) in self.dom[parent].children.iter().enumerate() {
+                #[cfg(test)]
+                tests::order_step();
+                if children.contains(c) && !place.contains_key(c) {
+                    place.insert(*c, i);
+                    left -= 1;
+                    if left == 0 {
+                        break;
+                    }
+                }
+            }
+        }
         let mut keyed: Vec<(Vec<usize>, ElementId)> = Vec::with_capacity(elements.len());
         for &element in elements {
             let mut path = Vec::new();
             let mut e = element;
             while let Some(parent) = self.dom[e].parent {
-                if indexed.insert(parent) {
-                    for (i, &c) in self.dom[parent].children.iter().enumerate() {
-                        index_of.entry(c).or_insert(i);
-                    }
-                }
-                path.push(index_of.get(&e).copied().unwrap_or(0));
+                path.push(place.get(&e).copied().unwrap_or(0));
                 e = parent;
             }
             path.reverse();
@@ -679,7 +739,19 @@ impl Compilation {
             pass.first_line = FirstLine::No;
         }
         self.said = self.node_of.get(&element).map_or(super::Said::Nothing, super::Said::Before);
-        Some(self.build(element, &parent, is_root, hidden, &mut Vec::new()))
+        Some(self.build_alone(element, &parent, is_root, hidden))
+    }
+
+    /// The first <summary> of a <details> is now another thing to it: what else the <details> holds goes in a block of its
+    /// own, or out of it (`details_content`), so all of that is built again with the <details>.
+    pub(super) fn restyle_beside_summary(&mut self, element: ElementId) {
+        if self.dom[element].tag == "summary"
+            && let Some(details) = self.dom[element].parent.filter(|&parent| self.dom[parent].tag == "details")
+            && !self.in_details_content(element)
+        {
+            let held: Vec<ElementId> = self.dom.descendants_and_self(details).into_iter().filter(|&e| !self.dom[e].is_text()).collect();
+            self.pass.as_mut().unwrap().restyled.extend(held);
+        }
     }
 
     /// The elements built whose box is now another thing to their parent's (`outer_kind`): the parent built again with
@@ -689,19 +761,27 @@ impl Compilation {
     fn parents_built_again(&mut self, tops: &mut Vec<(ElementId, NodeId)>) {
         for _ in 0..16 {
             let mut parents: Vec<ElementId> = Vec::new();
+            let mut held: Vec<ElementId> = Vec::new();
             for &(element, fresh) in tops.iter() {
                 if Some(element) != self.root_element
                     && self.tree[fresh].name.as_deref() != Some(KEPT_NAME)
                     && (self.kind_in(self.node_of.of(element), self.node_of.of(element)) != self.kind_in(fresh, self.node_of.of(element)) || self.beside.contains_key(&fresh))
                     && let Some(p) = self.dom[element].parent
                     && let Some(parent) = self.with_node(p)
-                    && !parents.contains(&parent)
                 {
-                    parents.push(parent);
+                    if self.dom[element].tag == "summary" {
+                        held.push(element);
+                    }
+                    if !parents.contains(&parent) {
+                        parents.push(parent);
+                    }
                 }
             }
             if parents.is_empty() {
                 return;
+            }
+            for element in held {
+                self.restyle_beside_summary(element);
             }
             let ordered = self.document_order(&parents.iter().copied().collect());
             for parent in ordered {
@@ -768,6 +848,7 @@ impl Compilation {
         self.own_fonts.remove(&e);
         self.hidden_elements.remove(&e);
         self.viewport_elements.remove(&e);
+        self.forget_moments(e);
         self.visibility_held.remove(&e);
         self.state_rules.remove(&e);
         self.conditions_of.remove(&e);
@@ -844,13 +925,14 @@ impl Compilation {
         true
     }
 
-    /// Keeps between changes only what a change reads: the computed values of the elements with elements under them;
-    /// the pseudo-elements' declarations are read only while their element is built.
+    /// Keeps between changes only what a change reads: the computed values of the elements with elements under them, and
+    /// of those with transitions (or whose `::before` or `::after` has), which start from them (`values_changed`, `compute_visibility`); the pseudo-elements'
+    /// declarations are read only while their element is built.
     pub(super) fn trim(&mut self) {
         self.pseudo_of.clear();
         // (Of those the change computed: the others were looked at by the change that did.)
         for e in self.computed.take_given() {
-            if self.dom[e].children.iter().any(|&c| !self.dom[c].is_text()) {
+            if self.dom[e].children.iter().any(|&c| !self.dom[c].is_text()) || self.keeps_values(e) {
                 continue;
             }
             // (Its parent's are kept: it has a child that is an element.)
@@ -892,9 +974,18 @@ impl Compilation {
         }
         let mut count = 0;
         let mut style = *self.tree[fresh].style;
+        // The html element's and the body's writing mode and direction are the window's too, and the html element uses the
+        // body's: changed, the page is compiled again.
+        if let Some((.., flow)) = self.viewport_inputs.get(&old) {
+            if (style.writing_mode, style.text_direction) != *flow {
+                self.unapplied += 1;
+            }
+            let used = &self.tree[old].style;
+            (style.writing_mode, style.text_direction) = (used.writing_mode, used.text_direction);
+        }
         // (A page whose nodes stay, a bundle's, keeps the viewport it was compiled with.)
         if self.restructures
-            && let Some((overflow, rgba, _)) = self.viewport_inputs.get_mut(&old)
+            && let Some((overflow, rgba, ..)) = self.viewport_inputs.get_mut(&old)
             && let Some(pass) = self.pass.as_mut()
         {
             pass.viewport_overflow |= *overflow != style.overflow;
@@ -1070,7 +1161,10 @@ impl Compilation {
                 animated = true;
             }
             // The after-change style's transitions are the ones that run (CSS Transitions 1 §3).
-            let transitions = self.tree[fresh].motion.as_ref().and_then(|m| m.transitions.clone());
+            let mut transitions = self.tree[fresh].motion.as_ref().and_then(|m| m.transitions.clone());
+            if let Some(fresh) = &mut transitions {
+                crate::motion::TransitionSpec::just_following(self.tree[old].motion.as_ref().and_then(|m| m.transitions.as_deref()), fresh);
+            }
             if self.tree[old].motion.as_ref().and_then(|m| m.transitions.as_ref()) != transitions.as_ref() {
                 let motion = self.tree[old].motion.get_or_insert_with(Default::default);
                 motion.transitions = transitions;
@@ -1511,6 +1605,7 @@ impl CompiledPage {
                     self.dom[*e].remove_attr(name);
                 }
             }
+            self.dom.name(*e);
             if matches!(self.dom[*e].tag.as_str(), "style" | "link") {
                 dom_changes.sheets = true;
             }
@@ -1610,16 +1705,18 @@ impl CompiledPage {
         (count, patched)
     }
 
-    /// The declarations the host's animations give an element (`node`, its node or one of its text leaves) at this
+    /// The declarations the host's animations give elements (`node`, one's node or one of its text leaves) at this
     /// moment, for the properties their runner does not interpolate (a script animation's discrete ones, flipped at the
     /// eased half of each interval: `motion::Discrete`), as the property, then the value as the keyframe gives it; none:
     /// none any more. Applied as the cascade's animations origin (CSS Cascade 5 §6.1: over the element's normal
     /// declarations, under its important ones), the element and what inherits from it restyled, as a declared value is
     /// (layout follows, and so do `var()`s of a custom property). Kept over the element's later restyles until the host
     /// gives it others. How many nodes changed, and which.
-    pub fn animate_declarations(&mut self, node: NodeId, declarations: &[(String, String)]) -> (usize, HashSet<NodeId>) {
+    ///
+    /// `transitions`: those its transitions give it, over all of its own (what `take_changes` told moves so).
+    pub fn animate_declarations(&mut self, moments: Vec<super::Moment>) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
-        let count = self.with_compilation("animated declarations", |c| c.animate_declarations(node, declarations, &mut patched)).unwrap_or(0);
+        let count = self.with_compilation("animated declarations", |c| c.animate_declarations(moments, &mut patched)).unwrap_or(0);
         self.viewport_restyled(count, patched)
     }
 
@@ -1697,6 +1794,66 @@ impl CompiledPage {
 mod tests {
     use super::*;
     use crate::ui::{UiLength, UiPaintFlags, UiTextFlags};
+
+    thread_local! {
+        /// The elements `Compilation::document_order` has gone to, for the test of its cost.
+        static ORDER_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn order_step() {
+        ORDER_STEPS.set(ORDER_STEPS.get() + 1);
+    }
+
+    /// The audit of 2026-11-25, N7 (mutant M9 survived) and D4: a resize restyling many deep elements ordered them by each
+    /// one's path from the top, its depth in steps each; one walk of the document orders them now, some three steps an
+    /// element however deep. Counted, not timed: beside the page's compile, which got faster, the resize's time said nothing
+    /// of the order (8 ms of 600; 2026-12-24). A few elements still go by their paths.
+    #[test]
+    fn a_resize_restyling_many_deep_elements_orders_them_in_one_walk() {
+        let steps = |depth: usize, spans: usize| {
+            let mut html = String::from("<!DOCTYPE html><style>@media (max-width: 500px) { span { color: red } }</style><body>");
+            html.push_str(&"<div>".repeat(depth));
+            html.push_str(&"<span>x</span>".repeat(spans));
+            let options = crate::compiler::CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, states: true, ..Default::default() };
+            let mut page = crate::compiler::compile(&html, options);
+            ORDER_STEPS.set(0);
+            assert!(page.resize(400.0, 600.0).0 >= spans);
+            let steps = ORDER_STEPS.get();
+            // In the document's order.
+            page.with_compilation("test", |c| {
+                let found: Vec<ElementId> = c.dom.descendants_and_self(crate::html::DOCUMENT).into_iter().filter(|&e| c.dom[e].tag == "span").collect();
+                assert_eq!(found.len(), spans);
+                assert_eq!(c.document_order(&found.iter().copied().collect()), found);
+            });
+            steps
+        };
+        let (shallow, deep) = (steps(4, 3_000), steps(400, 3_000));
+        assert!(shallow <= 4 * 3_000 && deep <= shallow + 4 * 400, "{shallow} steps 4 deep, {deep} steps 400 deep");
+    }
+
+    /// A change of few elements goes to no sibling of theirs but where their paths part; they are in the document's order.
+    #[test]
+    fn a_change_in_a_long_list_goes_to_none_of_its_other_rows() {
+        let rows: String = (0..5_000).map(|i| format!("<li id=r{i}><b>{i}</b><i>x</i></li>")).collect();
+        let options = crate::compiler::CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, states: true, ..Default::default() };
+        let mut page = crate::compiler::compile(&format!("<!DOCTYPE html><style>li:hover {{ color: red }}</style><body><ul>{rows}</ul>"), options);
+        let row = |page: &CompiledPage, i: usize| page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(&*format!("r{i}"))).unwrap();
+        ORDER_STEPS.set(0);
+        let node = row(&page, 3_000);
+        assert!(page.apply_states(Some(node), None, None, false).1.len() >= 2);
+        assert!(ORDER_STEPS.get() < 20, "{} steps for a hover", ORDER_STEPS.get());
+        // (Some in others, some beside others, one the parent of two.)
+        page.with_compilation("test", |c| {
+            let all = c.dom.descendants_and_self(crate::html::DOCUMENT);
+            assert!(all.len() > 14_002, "{} elements", all.len());
+            for mut few in [vec![0, 1, 2], vec![5, 6, 7, 900, 901], vec![3, 4, 14_000, 14_001, 14_002], (0..60).map(|i| i * 211 % all.len()).collect()] {
+                few.sort_unstable();
+                let expected: Vec<ElementId> = few.iter().map(|&i| all[i]).collect();
+                assert_eq!(c.document_order(&expected.iter().copied().collect()), expected);
+            }
+        })
+        .unwrap();
+    }
 
     /// A patch carries the paint flags with the background (document ABI 43) and the text flags with the content (41).
     #[test]

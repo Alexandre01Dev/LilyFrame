@@ -616,6 +616,18 @@ impl flex::ContentMeasurer for Measuring<'_, '_> {
         strut(&self.styles[node.0 as usize], self.fonts)
     }
 
+    fn stops(&self, node: flex::NodeId) -> Option<text::Stops> {
+        stops(&self.styles[node.0 as usize], self.fonts)
+    }
+
+    fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
+        fitted_strut(&self.styles[node.0 as usize], self.fonts, fit)
+    }
+
+    fn unwrapped(&self, node: flex::NodeId) -> bool {
+        unwrapped(&self.styles[node.0 as usize])
+    }
+
     fn ellipsis(&self, node: flex::NodeId) -> f64 {
         ellipsis(&self.styles[node.0 as usize], self.fonts)
     }
@@ -655,9 +667,29 @@ fn ellipsis(style: &Style, fonts: &[Option<Arc<Font>>]) -> f64 {
     crate::inline::ellipsis_of(font, &plain).1
 }
 
+/// The tab stops of a container's lines, in its own font.
+fn stops(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<text::Stops> {
+    let strut = style.strut.as_ref()?;
+    Some(text::Stops::of(font_at(fonts, strut.font)?, &strut.style))
+}
+
+/// Whether the lines of a box of this style do not wrap.
+fn unwrapped(style: &Style) -> bool {
+    style.strut.is_some_and(|strut| !strut.style.white_space.wraps())
+}
+
 /// A container's strut and line alignment.
 fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
+    strut_of(style.strut?, fonts)
+}
+
+/// `strut`, its text `fit` times as large (`text-fit`).
+fn fitted_strut(style: &Style, fonts: &[Option<Arc<Font>>], fit: f64) -> Option<flex::Strut> {
     let strut = style.strut?;
+    strut_of(Strut { style: strut.style.fitted(fit), ..strut }, fonts)
+}
+
+fn strut_of(strut: Strut, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
     let font = font_at(fonts, strut.font);
     let traits = font.map_or(Default::default(), |font| text::scaled_traits(font, &strut.style));
     Some(flex::Strut {
@@ -679,6 +711,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
         indent: strut.style.indent,
         bidi: strut.style.bidi,
         hollow: strut.style.hollow,
+        fit: strut.style.fit,
         sideways: strut.style.orientation == text::TextOrientation::Sideways,
     })
 }
@@ -802,26 +835,33 @@ impl StylePatch {
         }
         if has(fields::WRAP) {
             to.wrap = from.wrap;
+            to.flex_line_count = from.flex_line_count;
         }
         if has(fields::JUSTIFY_CONTENT) {
             to.justify_content = from.justify_content;
+            to.justify_content_safe = from.justify_content_safe;
         }
         // A block container's justify-items and a block-level box's justify-self go with the flex alignments.
         if has(fields::ALIGN_ITEMS) {
             to.align_items = from.align_items;
+            to.align_items_safe = from.align_items_safe;
             to.justify_items = from.justify_items;
         }
         if has(fields::ALIGN_SELF) {
             to.align_self = from.align_self;
+            (to.align_self_safe, to.align_self_unsafe) = (from.align_self_safe, from.align_self_unsafe);
             to.justify_self = from.justify_self;
+            to.justify_self_unsafe = from.justify_self_unsafe;
             to.vertical_align = from.vertical_align;
         }
         if has(fields::ALIGN_CONTENT) {
             to.align_content = from.align_content;
+            (to.align_content_safe, to.align_content_unsafe) = (from.align_content_safe, from.align_content_unsafe);
         }
         if has(fields::POSITION) {
             to.position = from.position;
             to.float = from.float;
+            to.initial_letter = from.initial_letter;
             to.clear = from.clear;
         }
         // The scrollbars' width goes with the overflow (document ABI 9), and what its word's high bits say (ABI 50).
@@ -1200,6 +1240,27 @@ impl Rect {
     }
 }
 
+/// `LF_TEST_REST`, for the whole suite to be run so once: `1` has every batch followed by a rest (`trim_idle`), `layout`
+/// every layout begin with what no layout can take up taken out of the pools (`compact_layouts`), `few` that with one
+/// cached layout kept for each node; or what a test asks for its own thread (`TEST_REST`). (Asked once: Windows allocates
+/// to read it, which the tests that count allocations counted.)
+#[cfg(test)]
+pub(crate) fn test_rest() -> Option<&'static str> {
+    static REST: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| std::env::var("LF_TEST_REST").ok());
+    TEST_REST.get().or(REST.as_deref())
+}
+
+/// For a test that counts allocations, eras or cached layouts: no rest and no compaction that it did not ask for.
+#[cfg(test)]
+pub(crate) fn as_shipped() {
+    TEST_REST.set(Some(""));
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_REST: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
 /// Which arena box laid out a node's children at its last placement: an era of the layout
 /// workspace and a range of its child records. Equal identities mean an identical subtree layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1237,7 +1298,9 @@ struct Node {
     /// A multi-column container's columns as its layout filled them (`BoxRecord::columns`), 0 for any other box: its
     /// rules go in the gaps between them (audit of 2026-11-25, A1).
     columns: u16,
-    /// Its `position-visibility` hides it, with all it holds (`BoxRecord::unseen`): neither drawn, hit nor told.
+    /// Its content box has a height of its own (`flex::pass::DEFINITE`), which its inline boxes' offsets are of.
+    definite: bool,
+    /// Its `position-visibility` hides it, with all it holds (`flex::pass::UNSEEN`): neither drawn, hit nor told.
     unseen: bool,
     /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
     fixed_inside: bool,
@@ -1436,6 +1499,7 @@ impl UiDocument {
                 "outputs",
                 vec(&self.inserted_by_op) + vec(&self.inserted) + vec(&self.commands),
             ),
+            ("lines", self.kept_lines.borrow().heap_bytes()),
         ];
         report.extend(self.engine.heap_report());
         report
@@ -1506,7 +1570,11 @@ impl Boxes<'_> {
     }
 
     pub(crate) fn next_sibling(&self, node: u32) -> Option<u32> {
-        self.from(self.after(node))
+        // (Most often its own next sibling, which has a box.)
+        match self.node(node)?.next_sibling {
+            Some(next) if !self.contents(next) => Some(next),
+            _ => self.from(self.after(node)),
+        }
     }
 
     /// The box after `node`'s subtree in a walk of `root`'s: its next sibling, or its nearest ancestor's below `root`;
@@ -1546,14 +1614,12 @@ impl StagedTree<'_> {
     }
 }
 
-/// Whether a box has a transformation that makes it the containing block of its absolute and fixed descendants (CSS
-/// Transforms 1 §2); an inline box is not transformable (§3), its transformation does nothing.
-/// A box that paints something the display list draws once, not in each fragment (an outline, a transformation):
-/// columns keep it whole (`LayoutSource::unbreakable`, document ABI 44 steps 2a and 2c). Its background and border
-/// are drawn in each fragment (`Workspace::box_fragments`). A translation moves each fragment as it moves the whole
-/// box, so the columns split a translated box, as Blink splits any transformed one (WPT css-break `transform-000`).
-fn paints_itself(style: &Style) -> bool {
-    style.outline || style.transform.is_some_and(|transform| !transform.translates())
+/// A box seen in depth (`depth`: what the host says of it, `space`) that is turned or scaled: drawn once, on its plane, so
+/// columns keep it whole (`LayoutSource::unbreakable`, document ABI 44 steps 2a and 2c). Any other is drawn in each of its
+/// fragments (`Workspace::box_fragments`), through its transformation about each (`parts`), as Blink splits any transformed
+/// box (WPT css-break `transform-000` to `-025`).
+fn drawn_on_a_plane(style: &Style, depth: &str) -> bool {
+    !depth.is_empty() && (style.transform.is_some_and(|transform| !transform.translates()) || space::turns(depth))
 }
 
 /// A multi-column container (document ABI 44).
@@ -1571,13 +1637,20 @@ fn ruby_column(style: &Style) -> bool {
     style.layout.contain & flex::contain::RUBY_COLUMN != 0
 }
 
+/// A box with its edges on each of its fragments.
+fn cloned_box(style: &Style) -> bool {
+    style.multicol.is_some_and(|multicol| multicol.clones())
+}
+
+/// Whether a box has a transformation that makes it the containing block of its absolute and fixed descendants (CSS
+/// Transforms 1 §2); an inline box is not transformable (§3), its transformation does nothing.
 fn transformed(style: &Style) -> bool {
     style.transform.is_some() && !(style.layout.inline && style.layout.display == flex::Display::Block)
 }
 
 impl LayoutSource for StagedTree<'_> {
     fn unbreakable(&self, node: u32) -> bool {
-        self.slots[node as usize].node.is_some() && paints_itself(&self.styles[node as usize])
+        self.slots[node as usize].node.is_some() && drawn_on_a_plane(&self.styles[node as usize], &self.depths[node as usize])
     }
 
     fn capacity(&self) -> usize {
@@ -1675,8 +1748,8 @@ impl LayoutSource for StagedTree<'_> {
     }
 
     fn scrolled(&self, node: u32) -> (f64, f64) {
-        let live = |entry: &&scroll::ScrollOffset| entry.slot == node && self.slots[node as usize].node.is_some() && entry.generation == self.slots[node as usize].generation;
-        self.scrolls.iter().find(live).map_or((0.0, 0.0), |entry| (entry.x, entry.y))
+        let live = |entry: &&scroll::ScrollOffset| self.slots[node as usize].node.is_some() && entry.generation == self.slots[node as usize].generation;
+        scroll::entry_of(self.scrolls, node).ok().map(|index| &self.scrolls[index]).filter(live).map_or((0.0, 0.0), |entry| (entry.x, entry.y))
     }
 }
 
@@ -1728,15 +1801,20 @@ pub struct UiDocument {
     /// The painter's inline runs of each block container as it last drew them (`paint::CachedRuns`): drawn again from
     /// here while the block's layout, content box and place are the same and no node in it was touched since.
     pub(crate) run_cache: std::cell::RefCell<std::collections::HashMap<u32, paint::CachedRuns>>,
+    /// The lines of the containers last asked where something in them is (`lines`).
+    kept_lines: std::cell::RefCell<lines::KeptLines>,
     /// Hit-testing's list of the stacking contexts it gathers (`pointer::Hit::layers_of`), kept between hit tests as
     /// the painter's.
     pub(crate) hit_layers: std::cell::RefCell<Vec<pointer::GatheredHit>>,
     /// Committed styles of multi-column containers (document ABI 44; removed nodes' included): none, and a box that
-    /// starts or stops painting an outline or a transformation needs no layout (`paints_itself`).
+    /// starts or stops being drawn on a plane needs no layout (`drawn_on_a_plane`).
     pub(crate) multicols: usize,
     /// Committed styles of ruby columns (`flex::contain::RUBY_COLUMN`; removed nodes' included): none, and the painter
     /// asks no line about them.
     pub(crate) ruby_columns: usize,
+    /// Committed styles of boxes with their edges on each of their fragments (`Multicol::clones`; removed nodes' included):
+    /// none, and the painter asks no line about them.
+    pub(crate) cloned_boxes: usize,
     /// The arena: one copy, which a batch edits in place (`slot_journal` keeps what it changed).
     slots: Vec<Slot>,
     /// Each slot's style, beside the arena so that moving or re-placing a node copies a small node, not
@@ -1883,9 +1961,11 @@ impl UiDocument {
             extents: std::cell::RefCell::default(),
             scroll_rooms: std::cell::RefCell::new((u64::MAX, u64::MAX, Vec::new())),
             run_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            kept_lines: std::cell::RefCell::default(),
             hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
             ruby_columns: 0,
+            cloned_boxes: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
             free: Vec::new(),
@@ -2042,6 +2122,7 @@ impl UiDocument {
     /// The committed scene in painter (pre)order, read directly from the committed arena.
     pub(crate) fn committed_scene(&self) -> CommittedScene<'_> {
         CommittedScene {
+            document: self,
             slots: &self.slots,
             styles: &self.styles,
             epoch: self.epoch,
@@ -2539,14 +2620,18 @@ impl UiDocument {
                         || old.grid != style.grid
                         || old.math != style.math
                         || old.multicol != style.multicol
-                        // Columns split a box or keep it whole by what it paints (steps 2a and 2c), while the
+                        // Columns split a box or keep it whole by what it is drawn on (steps 2a and 2c), while the
                         // document has columns at all.
-                        || (self.multicols > 0 && paints_itself(&old) != paints_itself(&style))
+                        || (self.multicols > 0 && {
+                            let depth = &self.depths[slot as usize];
+                            drawn_on_a_plane(&old, depth) != drawn_on_a_plane(&style, depth)
+                        })
                         // A static box's absolute descendants are placed from it once it has a transformation (CSS
-                        // Transforms 1 §2), and no more once it has none.
+                        // Transforms 1 §2), and no more once it has none; it holds the spanners in it while it has one.
                         || (transformed(&old) != transformed(&style)
-                            && style.layout.position == flex::Position::Static
-                            && self.slots[slot as usize].node.is_some_and(|node| node.absolute_inside))
+                            && (self.multicols > 0
+                                || style.layout.position == flex::Position::Static
+                                    && self.slots[slot as usize].node.is_some_and(|node| node.absolute_inside)))
                         // An anchor is where its transformation and those around it draw it (`flex::pass::anchor`).
                         || (old.transform != style.transform && self.holds_anchor(slot))
                     {
@@ -2687,14 +2772,8 @@ impl UiDocument {
         self.inserted_by_op.shrink_to(64);
         self.inserted.shrink_to(64);
         self.commands.shrink_to(64);
-        let era = self.engine.era();
-        self.engine.compact_records(
-            self.slots
-                .iter()
-                .filter_map(|slot| slot.node.as_ref()?.layout)
-                .filter(|identity| identity.era == era)
-                .map(|identity| (identity.children, identity.child_count)),
-        );
+        self.compact_layouts(true);
+        self.engine.forget_compaction();
         self.engine.trim_idle();
         if std::env::var_os("LF_TRACE_DOCUMENT_HEAP").is_some() {
             let report = self.heap_report();
@@ -2841,8 +2920,10 @@ impl UiDocument {
             return Ok(());
         }
         self.touch(slot)?;
+        let style = &self.styles[slot as usize];
+        let whole = self.multicols > 0 && drawn_on_a_plane(style, &self.depths[slot as usize]) != drawn_on_a_plane(style, source);
         self.depths.set(slot, source).map_err(|_| RetainedError::AllocationFailed)?;
-        if self.holds_anchor(slot) {
+        if whole || self.holds_anchor(slot) {
             self.invalidate_ancestry(slot)?;
         }
         self.moves_out(slot)
@@ -3142,6 +3223,28 @@ impl UiDocument {
         (model, false)
     }
 
+    /// What the next layouts can not take up taken out of the engine's pools (`Workspace::compact`), and the layout
+    /// identities of this era renamed: those of the nodes, those a refused batch puts back (`slot_journal`), those the
+    /// painter kept runs by.
+    fn compact_layouts(&mut self, at_rest: bool) {
+        let era = self.engine.era();
+        let laid_out = |slot: &Slot| slot.node.as_ref()?.layout.filter(|identity| identity.era == era);
+        let committed = self.slots.iter().chain(&self.slot_journal).filter_map(laid_out);
+        if !self.engine.compact(committed.map(|identity| (identity.children, identity.child_count)), at_rest) {
+            return;
+        }
+        let engine = &self.engine;
+        let rename = |identity: &mut LayoutIdentity| {
+            if identity.era == era {
+                identity.era = engine.era();
+                identity.children = engine.moved_children(identity.children);
+            }
+        };
+        let nodes = self.slots.iter_mut().chain(&mut self.slot_journal).filter_map(|slot| slot.node.as_mut());
+        nodes.filter_map(|node| node.layout.as_mut()).for_each(rename);
+        self.run_cache.get_mut().values_mut().map(paint::CachedRuns::laid_out).for_each(rename);
+    }
+
     /// Lay out the staged tree, reusing every cached result the batch did not invalidate, then
     /// place the result. `placed` counts the nodes whose layout the pass computed.
     fn layout_staged(&mut self, measurer: Option<&mut dyn Measurer>) -> Result<(), Failure> {
@@ -3157,6 +3260,13 @@ impl UiDocument {
         let Some(root) = self.staged_root else {
             return Ok(());
         };
+        if self.engine.full() {
+            self.compact_layouts(false);
+        }
+        #[cfg(test)]
+        if matches!(test_rest(), Some("layout" | "few")) {
+            self.compact_layouts(true);
+        }
         let tree = StagedTree {
             slots: &self.slots,
             styles: &self.styles,
@@ -3426,6 +3536,7 @@ impl UiDocument {
             staged.baseline = f64::NAN;
             staged.scroller = [0.0; 4];
             staged.columns = 0;
+            staged.definite = false;
             staged.unseen = false;
         }
         Ok(Placement {
@@ -3534,7 +3645,8 @@ impl UiDocument {
             && node.baseline.to_bits() == baseline.to_bits()
             && node.scroller == scroller
             && node.columns == laid_out.columns
-            && node.unseen == laid_out.unseen
+            && node.definite == laid_out.definite()
+            && node.unseen == laid_out.unseen()
             && node.record_index == record_index
         {
             return Ok(None);
@@ -3549,7 +3661,8 @@ impl UiDocument {
         staged.baseline = baseline;
         staged.scroller = scroller;
         staged.columns = laid_out.columns;
-        staged.unseen = laid_out.unseen;
+        staged.definite = laid_out.definite();
+        staged.unseen = laid_out.unseen();
         staged.record_index = record_index;
         Ok(Some(Placement {
             slot,
@@ -3644,6 +3757,8 @@ impl UiDocument {
                 self.multicols = (self.multicols + usize::from(new)).saturating_sub(usize::from(old));
                 let (old, new) = (ruby_column(self.committed_style(slot)), ruby_column(&self.styles[slot as usize]));
                 self.ruby_columns = (self.ruby_columns + usize::from(new)).saturating_sub(usize::from(old));
+                let (old, new) = (cloned_box(self.committed_style(slot)), cloned_box(&self.styles[slot as usize]));
+                self.cloned_boxes = (self.cloned_boxes + usize::from(new)).saturating_sub(usize::from(old));
                 let (old, new) = (settles(self.committed_style(slot)), settles(&self.styles[slot as usize]));
                 self.settling = (self.settling + usize::from(new)).saturating_sub(usize::from(old));
             }
@@ -3662,6 +3777,7 @@ impl UiDocument {
                 self.multicols =
                     (self.multicols + usize::from(multicol_container(&default))).saturating_sub(usize::from(multicol_container(&old)));
                 self.ruby_columns = self.ruby_columns.saturating_sub(usize::from(ruby_column(&old)));
+                self.cloned_boxes = self.cloned_boxes.saturating_sub(usize::from(cloned_box(&old)));
                 self.settling = self.settling.saturating_sub(usize::from(settles(&old)));
             }
         }
@@ -3670,14 +3786,9 @@ impl UiDocument {
     /// Publish a staged batch. Infallible: everything that can fail happened while staging.
     pub(crate) fn commit_staged(&mut self) -> BatchSummary {
         let summary = self.commit_staged_batch();
-        // LF_TEST_REST: every batch followed by a rest (`trim_idle`), the whole suite run so once. (Asked once: Windows
-        // allocates to read it, which the tests that count allocations counted.)
         #[cfg(test)]
-        {
-            static REST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("LF_TEST_REST").is_some());
-            if *REST {
-                self.trim_idle();
-            }
+        if test_rest() == Some("1") {
+            self.trim_idle();
         }
         summary
     }
@@ -3699,6 +3810,7 @@ impl UiDocument {
                 self.outlined += self.styles.iter_from(committed_len).filter(|style| style.outline).count();
                 self.multicols += self.styles.iter_from(committed_len).filter(|style| multicol_container(style)).count();
                 self.ruby_columns += self.styles.iter_from(committed_len).filter(|style| ruby_column(style)).count();
+                self.cloned_boxes += self.styles.iter_from(committed_len).filter(|style| cloned_box(style)).count();
                 self.settling += self.styles.iter_from(committed_len).filter(|style| settles(style)).count();
                 self.recount_restyled(committed_len);
                 self.release_removed_styles();
@@ -3975,6 +4087,7 @@ impl UiDocument {
             baseline: f64::NAN,
             scroller: [0.0; 4],
             columns: 0,
+            definite: false,
             unseen: false,
             fixed_inside: false,
             absolute_inside: false,
@@ -4260,6 +4373,7 @@ impl UiDocument {
         assert_eq!(self.outlined, self.styles.iter().filter(|style| style.outline).count());
         assert_eq!(self.multicols, self.styles.iter().filter(|style| multicol_container(style)).count());
         assert_eq!(self.ruby_columns, self.styles.iter().filter(|style| ruby_column(style)).count());
+        assert_eq!(self.cloned_boxes, self.styles.iter().filter(|style| cloned_box(style)).count());
         assert_eq!(self.settling, self.styles.iter().filter(|style| settles(style)).count());
         assert!(self.slot_journal.is_empty() && self.style_journal.is_empty());
         self.texts.verify(self.slots.len());
@@ -4363,7 +4477,7 @@ impl UiDocument {
             if let (Some(multicol), Some(tree)) = (style.multicol, tree.as_mut()) {
                 tree.set_multicol(id, multicol).unwrap();
             }
-            if paints_itself(&style)
+            if drawn_on_a_plane(&style, &self.depths[slot as usize])
                 && let Some(tree) = tree.as_mut()
             {
                 tree.set_unbreakable(id).unwrap();
@@ -4467,6 +4581,20 @@ impl UiDocument {
             fn strut(&self, node: flex::NodeId) -> Option<flex::Strut> {
                 let slot = *self.slots.get(node.0 as usize)? as usize;
                 strut(&self.document.styles[slot], &self.document.fonts)
+            }
+
+            fn stops(&self, node: flex::NodeId) -> Option<text::Stops> {
+                let slot = *self.slots.get(node.0 as usize)? as usize;
+                stops(&self.document.styles[slot], &self.document.fonts)
+            }
+
+            fn fitted_strut(&self, node: flex::NodeId, fit: f64) -> Option<flex::Strut> {
+                let slot = *self.slots.get(node.0 as usize)? as usize;
+                fitted_strut(&self.document.styles[slot], &self.document.fonts, fit)
+            }
+
+            fn unwrapped(&self, node: flex::NodeId) -> bool {
+                self.slots.get(node.0 as usize).is_some_and(|&slot| unwrapped(&self.document.styles[slot as usize]))
             }
 
             fn ellipsis(&self, node: flex::NodeId) -> f64 {
@@ -4585,6 +4713,7 @@ impl UiDocument {
 
 /// Iterator over the committed scene in painter (pre)order, without allocation.
 pub(crate) struct CommittedScene<'a> {
+    document: &'a UiDocument,
     slots: &'a [Slot],
     styles: &'a StyleTable,
     epoch: u64,
@@ -4634,7 +4763,7 @@ impl Iterator for CommittedScene<'_> {
                 next
             }
         };
-        let rect = node.rect?;
+        let rect = self.document.set_at(slot, node.rect?);
         Some(RetainedRect {
             id: NodeId {
                 epoch: self.epoch,
@@ -4944,16 +5073,7 @@ fn sticky_shift(
     block: Rect,
     view: Rect,
 ) -> (f64, f64) {
-    // The margins that keep the box off its containing block's edges are the specified ones, an automatic one
-    // counting for nothing though it is used (Chromium `LayoutBoxModelObject::ComputeStickyPositionConstraints`
-    // contracts the sticky container's rectangle by the style's margin lengths, where `auto` is 0; Edge 158, WPT
-    // css-position `sticky/position-sticky-margins-003`: a `margin-left: auto; right: 0` box 400 in comes back to 0).
-    let margins = flex::Edges {
-        left: if style.margin.left.is_auto() { 0.0 } else { margins.left },
-        top: if style.margin.top.is_auto() { 0.0 } else { margins.top },
-        right: if style.margin.right.is_auto() { 0.0 } else { margins.right },
-        bottom: if style.margin.bottom.is_auto() { 0.0 } else { margins.bottom },
-    };
+    let margins = sticky_margins(style, margins);
     // A percentage inset is of the scrollport, not of the containing block (Chromium 158
     // `ComputeStickyPositionConstraints`, layout_box_model_object.cc: `MinimumValueForLength` of the constraining
     // rectangle's size; Edge 158, WPT css-position `sticky/position-sticky-top-and-bottom-003`: `bottom: 10%` in a
@@ -4975,6 +5095,19 @@ fn sticky_shift(
         (margins.top, margins.bottom),
     );
     (dx, dy)
+}
+
+/// The margins that keep a sticky box off its containing block's edges: the specified ones, an automatic one counting for
+/// nothing though it is used (Chromium `LayoutBoxModelObject::ComputeStickyPositionConstraints` contracts the sticky
+/// container's rectangle by the style's margin lengths, where `auto` is 0; Edge 158, WPT css-position
+/// `sticky/position-sticky-margins-003`: a `margin-left: auto; right: 0` box 400 in comes back to 0).
+fn sticky_margins(style: &flex::Style, used: flex::Edges) -> flex::Edges {
+    flex::Edges {
+        left: if style.margin.left.is_auto() { 0.0 } else { used.left },
+        top: if style.margin.top.is_auto() { 0.0 } else { used.top },
+        right: if style.margin.right.is_auto() { 0.0 } else { used.right },
+        bottom: if style.margin.bottom.is_auto() { 0.0 } else { used.bottom },
+    }
 }
 
 /// `sticky_shift` along one axis: how far a sticky box (`low`, `length` along it) moves for its `start` and `end`
@@ -5077,12 +5210,14 @@ struct Placement {
 }
 
 mod paint;
+mod parts;
 #[cfg(test)]
 mod perf_tests;
 #[cfg(feature = "taffy")]
 mod taffy_layout;
 pub use paint::{CommandBudget, DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
 
+mod lines;
 mod space;
 
 mod strings;
@@ -5105,7 +5240,7 @@ pub use focus::{
 mod scroll;
 pub use scroll::{ScrollError, ScrollState};
 mod cssom;
-pub use cssom::{DRAWN_LIMIT, NodeBoxes, NodePlace, WaysUp, box_flags};
+pub use cssom::{DRAWN_LIMIT, NodeBoxes, NodePlace, StickyRoom, WaysUp, box_flags};
 
 mod pointer;
 pub use pointer::{

@@ -11,11 +11,13 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use crate::draw::{DrawList, Rect, snap};
+use crate::goes::{Asks, Go, Move, Routed, Whom, may_go};
 use crate::input::{Pointer, PointerKind};
 use crate::page::Iframe;
 use crate::scripts::{JsWorld, Scripts};
 use crate::session::Input;
 use crate::view::{Host, View};
+use lilyframe_compiler::node::Sandbox;
 
 /// What runs the scripts of a page's iframes: a new world of the JS bridge for each (None when the bridge is not there:
 /// their scripts do not run), given by the host (FrogLight loads the bridge).
@@ -78,6 +80,28 @@ pub(crate) struct Posted {
     pub text: String,
 }
 
+/// A message between pages further apart than a page and its iframe, or two iframes of one page: from an iframe's iframe to
+/// `top`, and what the top page answers it. The page it is at hands it on to the next one at its frames' turn: `up` pages
+/// out yet, then in by the iframes of these serials. `back` is the same way to the page that sent it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Far {
+    pub up: usize,
+    pub down: Vec<u64>,
+    pub back: (usize, Vec<u64>),
+    /// As `Posted::target` and `Posted::origin`: looked at by the page it reaches.
+    pub target: String,
+    pub origin: String,
+    pub text: String,
+}
+
+/// The messages for further pages that a view has (`Far`): for the page around it, for its iframes, for itself.
+#[derive(Default)]
+pub(crate) struct FarPosts {
+    out: Vec<Far>,
+    into: Vec<Far>,
+    here: Vec<Far>,
+}
+
 /// One of a page's iframes as the others' pages find it (HTML's document-tree child navigables of `parent`): by its
 /// place in the document or by its name. Its serial is its own while the page's nodes move.
 pub(crate) struct Sibling {
@@ -88,9 +112,15 @@ pub(crate) struct Sibling {
     pub address: String,
 }
 
-/// How near the view a lazy iframe is loaded: Chromium's distance for a fast connection (1250 CSS pixels, its
-/// LazyFrameLoading threshold for 4G; a local site loads as fast), the C# `LilyIframeLoadings.LazyDistance`.
-pub const LAZY_DISTANCE: f32 = 1250.0;
+/// How near the view a lazy iframe is loaded, on each side: Chromium 152's distance for a fast connection (a local site
+/// loads as fast), in CSS pixels, by its own table (`lazyLoadingFrameMarginPx`: 2500 on 4G, 3500 on 3G, 6000 on 2G, 8000
+/// slower or offline, 4000 on a link it knows nothing of, which is what its headless shell was seen to use).
+pub const LAZY_DISTANCE: f32 = 2500.0;
+/// How near a lazy image's picture is asked for, above and below, the same way (`lazyLoadingImageMarginPx`: 1250 on 4G,
+/// 2500, 6000, 8000, and 3000 where the link is unknown), and half of it beside: seen at 3000 and 1500, and at 1250 and 625
+/// once its setting says so.
+pub const LAZY_PICTURE_DISTANCE: f32 = 1250.0;
+pub const LAZY_PICTURE_BESIDE: f32 = LAZY_PICTURE_DISTANCE / 2.0;
 
 /// Where a page's iframes find their pages: the site's folder and the page's (a srcdoc's addresses start there).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,10 +163,100 @@ pub(crate) struct Frame {
     coming: Option<crate::electron::ComingFrame>,
     /// Whether the main process was told its document is up (`electron::frame_loaded`).
     web_loaded: bool,
+    /// Whether the page around it read that document too (`View::frame_document`).
+    read: bool,
+    /// Whether the page around it had its turn since its page has loaded (`Frame::loaded`).
+    told_loaded: bool,
+    /// The turn of the page around it loaded in (`View::turns`).
+    loaded_at: u64,
+    /// Where its page was asked to go since its last turn.
+    sent: Option<Go>,
+    /// The document it goes to, asked for: its own stays and runs until that one is there.
+    next: Option<Next>,
+    /// What it shows once it went elsewhere than its iframe's attributes say, as their record would be; and the origin of
+    /// who sent it there, which an about:blank has.
+    shown: Option<Iframe>,
+    about: String,
+    /// Its page's `window.name` as it left, its next one's too.
+    name: Option<String>,
+    /// The step of the history its next document is, until that starts (`goes::Joint::shows`).
+    entering: Option<Go>,
+    /// When its document sends it elsewhere by itself (`<meta http-equiv=refresh>`), and where.
+    refresh: Option<(Instant, Go)>,
+    /// The last document it was to have never loads (`never_loads`), or its address is one that none is asked at
+    /// (`without_page`): it shows the one before.
+    stays: bool,
+    /// Whether its page was told that it has the focus (`View::tell_frames_focus`).
+    has_focus: bool,
+    /// Its place among the window's iframes with a page, from its first start on.
+    counted: Option<Counted>,
+}
+
+/// How many iframes of a window's page, those in their pages with them, have a page of their own.
+#[derive(Clone, Default)]
+pub(crate) struct Framed(Rc<std::cell::Cell<usize>>);
+
+struct Counted(Framed);
+
+impl Framed {
+    /// One more, unless there are as many as Chromium has in a page (`kMaxNumberOfFrames`).
+    fn one(&self) -> Option<Counted> {
+        const MOST: usize = 1000;
+        let now = self.0.get();
+        (now < MOST).then(|| {
+            self.0.set(now + 1);
+            Counted(self.clone())
+        })
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.0.set(self.0.0.get() - 1);
+    }
+}
+
+/// The document an iframe goes to, not shown yet.
+struct Next {
+    go: Go,
+    record: Iframe,
+    coming: Option<crate::electron::ComingFrame>,
+    /// Its answer, when the page around it read that document first (`View::frame_document`).
+    came: Option<Result<crate::electron::LoadedFrame, String>>,
+}
+
+impl Next {
+    fn came(&self) -> bool {
+        self.came.is_some() || self.coming.as_ref().is_none_or(crate::electron::ComingFrame::came)
+    }
+}
+
+/// The document of an iframe the page around it read before the iframe's frame started, which takes it: an iframe of the
+/// page's own origin, whose document its scripts reach. (Each asked for it, the page as any other file: a server saw two
+/// requests of one iframe where Chromium makes one, and a page that counts or signs its visits was run on the second.)
+pub(crate) struct Ahead {
+    /// Its `src` as written, which both know it by: the page's world and the host each write its address their own way (a
+    /// space in its query).
+    source: String,
+    name: String,
+    /// None once taken.
+    document: Option<Result<crate::electron::LoadedFrame, String>>,
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        // (No iframe came for it: gone before it started, or sent elsewhere.)
+        if let Some(Ok(web)) = &self.document {
+            crate::electron::frame_gone(web.frame.id);
+        }
+    }
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
+        if let Some(view) = &self.view {
+            view.forget_frames();
+        }
         if let Some((budget, key)) = &self.budget {
             budget.release(*key);
         }
@@ -167,7 +287,48 @@ impl Frame {
             web: None,
             coming: None,
             web_loaded: false,
+            read: false,
+            told_loaded: false,
+            loaded_at: 0,
+            sent: None,
+            next: None,
+            shown: None,
+            about: String::new(),
+            name: None,
+            entering: None,
+            refresh: None,
+            stays: false,
+            has_focus: false,
+            counted: None,
         }
+    }
+
+    /// What its page is, as its iframe's record or as where it went would have it.
+    fn record(&self) -> &Iframe {
+        self.shown.as_ref().unwrap_or(&self.iframe)
+    }
+
+    /// Whether it is on its way to another document.
+    fn leaves(&self) -> bool {
+        self.sent.is_some() || self.next.is_some()
+    }
+
+    /// Whether it is, by its page's own word as it was read: that page never loads. (One that goes back or forward in the
+    /// history as it is read does, until the other document is there, as Chromium's.)
+    fn leaves_unread(&self) -> bool {
+        self.sent.as_ref().is_some_and(|go| !go.step) || self.next.as_ref().is_some_and(|n| !n.go.step)
+    }
+
+    /// Whether its page has loaded, its own iframes and pictures with it, or never will (its document refused).
+    fn loaded(&self) -> bool {
+        self.started
+            && self.coming.is_none()
+            && !self.leaves_unread()
+            && match (&self.scripts, &self.view) {
+                (Some(s), _) => !s.scripts.reads_page(),
+                (None, Some(v)) => !v.awaits_pictures() && v.frames_loaded(),
+                (None, None) => true,
+            }
     }
 
     /// Whether its page is to be started now: never yet, or its document came since it was asked for.
@@ -272,6 +433,11 @@ fn same_page(a: &Iframe, b: &Iframe) -> bool {
     a.source == b.source && a.file == b.file && a.url == b.url && a.srcdoc == b.srcdoc && a.webview == b.webview
 }
 
+/// Whether an iframe's record is one of this `src`.
+fn says(iframe: &Iframe, source: &str) -> bool {
+    iframe.source.as_deref().unwrap_or("").trim() == source.trim()
+}
+
 /// What made an iframe show another page (`same_page` false), in words, without its addresses: its srcdoc, its web
 /// view, or which part of its src (its fragment alone, its query, the address before them).
 fn navigation(was: &Iframe, now: &Iframe) -> &'static str {
@@ -297,10 +463,404 @@ fn navigation(was: &Iframe, now: &Iframe) -> &'static str {
     }
 }
 
+/// What an iframe shows that was sent to `url`, as the record of one with that address would be. `site`: the folder whose
+/// files it may name (`file:`, an app's own scheme), None when its sender may name none.
+fn sent_to(iframe: &Iframe, url: &str, site: Option<&FrameSite>) -> Iframe {
+    let web = url.split_once(':').is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"));
+    let named = !web && !is_blank(url) && data_url(url).is_none();
+    let file = site.filter(|_| named).and_then(|s| lilyframe_compiler::site::frame_page(&s.root, &s.directory, url).0);
+    Iframe { source: Some(url.to_owned()), url: web.then(|| url.to_owned()), srcdoc: None, file, lazy: false, referrer_policy: 0, ..iframe.clone() }
+}
+
+/// Whether a page of `origin` may send an iframe to `url` when it is a file of this disk or an app's own scheme's: never one
+/// of the web (Chromium's "Not allowed to load local resource"), and a file only one that is a file itself.
+fn may_name(origin: &str, url: &str) -> bool {
+    let file = url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"));
+    !crate::electron::network_page() && !crate::electron::web_address(origin) && (!file || origin == "null")
+}
+
+/// What the main process answers for a document that leaves its iframe as it is: no content, a file to keep, or a navigation
+/// the application kept from starting.
+const NOTHING_TO_SHOW: &str = "ERR_ABORTED";
+/// How the main process ends the error of a document that began to come and was cut before its end.
+const CUT_SHORT: &str = ", cut short";
+const ITSELF: &str = "its page is in itself twice already";
+
+/// Whether an iframe's element has no `load` for a document that failed with `error`: there is nothing to show, or it was
+/// cut in its middle. (Any other failure's is that of the browser's own page of what went wrong.)
+fn never_loads(error: &str) -> bool {
+    error.starts_with(NOTHING_TO_SHOW) || error.ends_with(CUT_SHORT)
+}
+
+/// What a page at `href` is told from another by, for a page that holds itself: its address without its fragment. None for
+/// one that may hold others of the same address (`about:srcdoc`).
+pub(crate) fn shown_at(href: &str) -> Option<Rc<str>> {
+    let address = href.split('#').next().unwrap_or(href);
+    let about = address.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("about:"));
+    (!about && !address.is_empty()).then(|| address.into())
+}
+
+/// An iframe whose address gives it no page of ours: whether it has a `load` all the same. A scheme that no document is asked
+/// by (`mailto:`, an app's own that nothing here serves, `file:` from a page of the web) has none in Chromium, whose iframe
+/// stays as it is; the others (`data:` of a picture, `blob:`, `http://` alone) have one. None: its scheme is not said, or it is
+/// the platform's web view that shows it.
+fn without_page(iframe: &Iframe, web_ours: bool) -> Option<bool> {
+    if iframe.webview || iframe.srcdoc.is_some() || is_native(iframe) {
+        return None;
+    }
+    let (scheme, _) = iframe.source.as_deref()?.trim_start().split_once(':')?;
+    if !scheme.starts_with(|c: char| c.is_ascii_alphabetic()) || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) {
+        return None;
+    }
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => web_ours.then_some(true),
+        "about" | "blob" | "data" | "filesystem" | "javascript" | "ws" | "wss" => Some(true),
+        _ => Some(false),
+    }
+}
+
+/// Whether an address is about:blank's, its query and its fragment left out.
+fn is_blank(url: &str) -> bool {
+    url.split(['?', '#']).next().is_some_and(|u| u.eq_ignore_ascii_case("about:blank"))
+}
+
+fn is_script(url: &str) -> bool {
+    url.trim_start().get(..11).is_some_and(|s| s.eq_ignore_ascii_case("javascript:"))
+}
+
+/// What came of a page's asking another to go elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Goes,
+    Nobody,
+    Refused,
+}
+
 impl View {
-    /// Whether node `n` is an iframe showing a page of ours.
+    /// Whether node `n` is an iframe showing a page of ours: its attributes say so, or it was sent to one.
     pub(crate) fn native_frame(&self, n: usize) -> bool {
-        self.page.nodes[n].iframe.as_deref().is_some_and(is_native)
+        self.page.nodes[n].iframe.as_deref().is_some_and(is_native) || self.iframes.get(&n).is_some_and(|f| f.shown.is_some() || f.leaves())
+    }
+
+    /// This page's serial in the history it shares (`goes::Joint`): 0 for the window's.
+    pub(crate) fn serial(&self) -> u64 {
+        self.siblings.as_ref().map_or(0, |s| s.0)
+    }
+
+    /// This page asks another, or itself, to go elsewhere: the one `up` pages out, then in by the iframes `down`. It goes at
+    /// its frame's turn, never inside this call. `ever`: the user touched this page once (its sticky activation).
+    pub(crate) fn ask_to_go(&mut self, up: usize, down: Vec<u64>, go: Go, ever: bool) -> Asked {
+        const MAX_WAITING: usize = 64;
+        self.list_frames();
+        if up > self.ancestors.len() || down.len() > 64 || self.goes.len() >= MAX_WAITING {
+            return Asked::Nobody;
+        }
+        let around: Vec<&str> = self.ancestors.iter().skip(up.saturating_sub(1)).map(String::as_str).collect();
+        let list = match up {
+            0 => None,
+            1 => self.siblings.as_ref(),
+            _ => self.outer.get(up - 2),
+        };
+        let (whom, mut origins) = match (up, down.first()) {
+            (0, None) => (Whom::Within, vec![]),
+            (0, Some(first)) if self.frame_serials.values().any(|s| s == first) => (Whom::Within, vec![]),
+            (0, Some(_)) => return Asked::Nobody,
+            (_, None) => (if up == self.ancestors.len() { Whom::Top } else { Whom::Other }, vec![]),
+            (_, Some(first)) => match list.and_then(|(_, l)| l.borrow().iter().find(|s| s.serial == *first).map(|s| serialized(&s.origin).to_owned())) {
+                Some(origin) => (Whom::Other, if down.len() == 1 { vec![origin] } else { vec![] }),
+                None => return Asked::Nobody,
+            },
+        };
+        origins.extend(around.iter().map(|o| (*o).to_owned()));
+        let origins: Vec<&str> = origins.iter().map(String::as_str).collect();
+        let by = Asks { origin: &self.origin, sandboxed: self.sandboxed, gesture: go.user, ever };
+        // (A script runs in the page it is for: one of this page's origin alone.)
+        if is_script(&go.url) && !matches!(whom, Whom::Within) && !origins.first().is_some_and(|o| crate::goes::same(o, by.origin)) {
+            return Asked::Refused;
+        }
+        if !may_go(&by, whom, &origins, &origin_of(&go.url)) {
+            return Asked::Refused;
+        }
+        // (Asked twice in a turn, a page goes where it was asked last.)
+        self.goes.retain(|r| r.up != up || r.down != down);
+        self.goes.push(Routed { up, down, go });
+        self.wake_now();
+        Asked::Goes
+    }
+
+    /// Iframe `n`, of no page of ours yet (it has no address): one that can be sent somewhere, its serial with it.
+    pub(crate) fn seat_blank_frame(&mut self, n: usize) -> Option<u64> {
+        self.list_frames();
+        let serial = self.frame_serials.get(&n).copied()?;
+        if self.native_frame(n) {
+            return Some(serial);
+        }
+        let iframe = self.page.nodes.get(n)?.iframe.as_deref().filter(|i| i.url.is_none())?;
+        let mut f = Frame::new(iframe.clone(), self.sandboxed);
+        (f.started, f.shown) = (true, Some(iframe.clone()));
+        self.iframes.insert(n, f);
+        self.iframe_nodes = None;
+        Some(serial)
+    }
+
+    /// The address of iframe `n`'s page when it is of this page's origin.
+    pub(crate) fn frame_address(&self, n: usize) -> Option<String> {
+        let f = self.iframes.get(&n)?;
+        f.view.as_ref().filter(|v| !v.origin.is_empty() && v.origin != "null" && v.origin == self.origin)?;
+        Some(match (&f.web, &f.shown) {
+            (Some(web), _) => web.frame.url.clone(),
+            (None, Some(shown)) if shown.srcdoc.is_none() => shown.source.clone().unwrap_or_else(|| "about:blank".into()),
+            _ => "about:srcdoc".into(),
+        })
+    }
+
+    /// The pages asked to go elsewhere (`Routed`) by iframe `n`'s page or one within it, and by this one or those around it
+    /// for them: handed on, and frame `n`'s own kept for its turn. The last one asked is where it goes.
+    fn exchange_goes(&mut self, n: usize, f: &mut Frame) {
+        let asked = f.view.as_mut().map(|v| std::mem::take(&mut v.goes)).unwrap_or_default();
+        if asked.is_empty() && self.goes.is_empty() && self.joint.borrow().moves.is_empty() {
+            return;
+        }
+        self.list_frames();
+        let Some(&serial) = self.frame_serials.get(&n) else { return };
+        // (A page that has loaded since the last turn, and is to go: the page around hears of it first, `go_on`.)
+        for mut r in asked {
+            if r.up > 0 {
+                r.up -= 1;
+                self.hand_on(r);
+            } else if r.down.is_empty() {
+                if !r.go.unread {
+                    self.tell_loaded(f);
+                }
+                f.sent = Some(r.go);
+            } else if let Some(view) = f.view.as_mut() {
+                view.goes.push(r);
+            }
+        }
+        let (into, others) = std::mem::take(&mut self.goes).into_iter().partition(|r| r.up == 0 && r.down.first() == Some(&serial));
+        self.goes = others;
+        let into: Vec<Routed> = into;
+        for mut r in into {
+            r.down.remove(0);
+            if r.down.is_empty() {
+                self.tell_loaded(f);
+                f.sent = Some(r.go);
+            } else if let Some(view) = f.view.as_mut() {
+                view.goes.push(r);
+                self.wake_now();
+            }
+        }
+        let steps = self.joint.borrow_mut().take(serial, false);
+        for step in steps {
+            if let Move::To(go) = step {
+                self.tell_loaded(f);
+                f.sent = Some(go);
+            }
+        }
+    }
+
+    fn hand_on(&mut self, r: Routed) {
+        if !self.nested && r.up == 0 && r.down.is_empty() {
+            if is_script(&r.go.url) {
+                eprintln!("a javascript: address for the window's page is not run from an iframe");
+                return;
+            }
+            // (The window's page: the main process loads its next one, as when it asks itself.)
+            if !crate::electron::navigate_top(&r.go) {
+                eprintln!("an iframe asked its window to go elsewhere: no main process to do it");
+            }
+            return;
+        }
+        // (For an iframe of this page that shows none yet: it has a turn of its own from now on.)
+        let empty = r.down.first().filter(|_| r.up == 0).and_then(|to| self.frame_serials.iter().find(|(_, s)| *s == to)).map(|(n, _)| *n);
+        self.goes.push(r);
+        if let Some(n) = empty {
+            self.seat_blank_frame(n);
+        }
+        self.wake_now();
+    }
+
+    /// Frame `n`'s turn to go where it was asked to: its next document asked for, its own shown and running until that one
+    /// is there; then shown in its place.
+    fn go_on(&mut self, n: usize, f: &mut Frame) {
+        // (Not before the page around it has heard that it loaded: each of its documents has its `load`. On a busy machine the
+        // next one was there first, and a `load` was lost, two of 84 cases of test/fixtures/frame-goes.)
+        if self.scripted && f.told_loaded && self.turns <= f.loaded_at {
+            if f.leaves() {
+                self.wake_now();
+            }
+            return;
+        }
+        if f.refresh.as_ref().is_some_and(|(at, _)| *at <= Instant::now())
+            && let Some((_, go)) = f.refresh.take()
+            && !f.leaves()
+        {
+            f.sent = Some(go);
+        }
+        if let Some(go) = f.sent.take() {
+            self.send_frame(n, f, go);
+        }
+        if f.next.as_ref().is_some_and(Next::came)
+            && let Some(Next { go, record, coming, came }) = f.next.take()
+        {
+            let answer = came.or_else(|| coming.and_then(|mut c| c.take()));
+            self.show_next(n, f, go, record, answer);
+        }
+    }
+
+    fn send_frame(&mut self, n: usize, f: &mut Frame, go: Go) {
+        // A javascript: address runs in the page it has, of the same origin alone: it goes nowhere.
+        if is_script(&go.url) {
+            if let (Some(s), Some(view)) = (f.scripts.as_mut(), f.view.as_mut())
+                && !view.origin.is_empty()
+                && view.origin != "null"
+                && view.origin == go.origin
+            {
+                let asker = view.asker.clone();
+                crate::electron::asked_by(&asker, || s.scripts.run_script_address(s.world.as_mut(), view, &go.url));
+            }
+            return;
+        }
+        if go.reload && self.frame_serials.get(&n).is_some_and(|&s| self.joint.borrow().posted(s)) {
+            eprintln!("an iframe's page that came by a form is not loaded again: its form would be sent once more");
+            return;
+        }
+        // (Chromium shows none of an address over 2 MB, a `data:` one's text too: an empty page, whose steps would each hold it.)
+        let go = if go.url.len() > crate::goes::MOST_ADDRESS {
+            Go { url: "about:blank#blocked".into(), reload: false, post: None, ..go }
+        } else {
+            go
+        };
+        // (Where it was going before this, if it was: not any more.)
+        (f.next, f.coming, f.stays) = (None, None, false);
+        let Some(own) = self.page.nodes.get(n).and_then(|x| x.iframe.as_deref()).cloned() else { return };
+        let web = go.url.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("http"));
+        // (Loaded again, its page is who asks, whoever said so.)
+        let mut go = go;
+        if let Some(view) = f.view.as_ref().filter(|_| go.reload) {
+            (go.asker, go.origin) = (view.asker.clone(), view.origin.clone());
+            go.policy = crate::electron::asked_by(&go.asker, || crate::electron::page_word(None)).to_owned();
+        }
+        let record = match (go.record, go.reload && !web) {
+            (_, true) => f.record().clone(),
+            (true, _) => own.clone(),
+            _ => sent_to(&own, &go.url, self.frame_site.as_ref().filter(|_| may_name(&go.origin, &go.url))),
+        };
+        if !is_native(&record) && !is_blank(&go.url) {
+            let scheme = go.url.split(':').next().unwrap_or("").get(..20).unwrap_or("");
+            eprintln!("an iframe is not sent to an address of this kind: {scheme}:");
+            return;
+        }
+        if !go.own
+            && let (Some(s), Some(view)) = (f.scripts.as_mut(), f.view.as_mut())
+        {
+            let asker = view.asker.clone();
+            crate::electron::asked_by(&asker, || s.scripts.asked_to_go(s.world.as_mut(), view, true));
+        }
+        let Some(address) = web_address(&record) else { return self.show_next(n, f, go, record, None) };
+        // (Back to what a form brought: not sent again, a browser's page of what went wrong in its place.)
+        if go.step && go.posted {
+            return self.show_next(n, f, go, record, Some(Err("ERR_CACHE_MISS (-400)".into())));
+        }
+        if self.holds_itself(&address) {
+            f.stays = true;
+            self.wake_now();
+            return;
+        }
+        let opaque = self.sandboxed.with(&own).opaque;
+        let ahead = if go.record && !opaque { self.take_ahead(&record) } else { None };
+        let into = f.web.as_ref().map_or(0, |w| w.frame.id);
+        let (coming, came) = match ahead {
+            Some(answer) => (None, Some(answer)),
+            None => match crate::electron::send_frame(&address, own.name.as_deref().unwrap_or(""), opaque, record.referrer_policy, into, &go) {
+                Ok(coming) => (Some(coming), None),
+                Err(e) => (None, Some(Err(e))),
+            },
+        };
+        f.read = came.is_some();
+        f.next = Some(Next { go, record, coming, came });
+    }
+
+    /// Frame `n`'s next document is there (`answer`; None for one that is asked of nobody): its page has its last events and
+    /// is gone with its world, that document starts in its place, and the page around is told. An answer with nothing to
+    /// show (no content, a file to keep) leaves its page where it is.
+    fn show_next(&mut self, n: usize, f: &mut Frame, go: Go, record: Iframe, answer: Option<Result<crate::electron::LoadedFrame, String>>) {
+        if let Some(Err(e)) = &answer
+            && e.starts_with(NOTHING_TO_SHOW)
+        {
+            f.stays = true;
+            self.wake_now();
+            return;
+        }
+        if let (Some(s), Some(view)) = (f.scripts.as_mut(), f.view.as_mut()) {
+            let asker = view.asker.clone();
+            f.name = crate::electron::asked_by(&asker, || {
+                let name = s.scripts.window_name(s.world.as_mut(), view);
+                s.scripts.page_left(s.world.as_mut(), view, Instant::now() + crate::electron::LAST_EVENTS);
+                Some(name)
+            });
+        }
+        if let Some(view) = &f.view {
+            view.forget_frames();
+        }
+        (f.view, f.scripts, f.refresh) = (None, None, None);
+        if let Some(web) = f.web.take() {
+            crate::electron::frame_gone(web.frame.id);
+        }
+        // (Its sandbox is the one its iframe has now: HTML takes the flags when it navigates.)
+        if let Some(own) = self.page.nodes.get(n).and_then(|x| x.iframe.as_deref()) {
+            f.iframe = own.clone();
+        }
+        f.sandboxed = self.sandboxed.with(&f.iframe);
+        f.opaque = if f.sandboxed.opaque { Some(true) } else { opaque_of(&record) };
+        f.about = go.origin.clone();
+        f.shown = (!go.record).then_some(record);
+        (f.web_loaded, f.told_loaded, f.error) = (false, false, None);
+        f.read &= matches!(answer, Some(Ok(_)));
+        let written = go.record && !go.step;
+        f.entering = Some(go);
+        match answer {
+            Some(Err(e)) => {
+                // (The browser's own page of what went wrong: of no origin, reached by nobody.)
+                f.stays = never_loads(&e);
+                (f.started, f.opaque, f.error) = (true, Some(true), Some(e));
+                self.enter_history(n, f);
+            }
+            answer => {
+                f.web = answer.and_then(Result::ok);
+                self.start_or_wait(n, f);
+            }
+        }
+        // (What its page's own scripts wrote on its iframe, they know.)
+        if !written {
+            self.frames_went.push(n);
+        }
+        self.frames_listed = false;
+        self.wake_now();
+    }
+
+    /// Frame `n`'s document is in the history from now on (before its first script, which may read it).
+    fn enter_history(&self, n: usize, f: &mut Frame) {
+        let Some(&serial) = self.frame_serials.get(&n) else { return };
+        let address = f.web.as_ref().map(|w| w.frame.url.clone());
+        let mut joint = self.joint.borrow_mut();
+        match f.entering.take() {
+            Some(mut go) => {
+                // (Come by a redirect, it is where that led. What its form sent is not kept, but that it did.)
+                if let Some(address) = address.filter(|a| a.split('#').next() != go.url.split('#').next()) {
+                    (go.url, go.record) = (address, false);
+                }
+                let sent = go.post.take().is_some();
+                go.posted = f.web.as_ref().map_or(go.posted || sent, |w| w.posted);
+                joint.shows(serial, go);
+            }
+            None if joint.knows(serial) => {}
+            None => {
+                let record = address.is_none();
+                let go = Go { url: address.unwrap_or_default(), record, asker: self.asker.clone(), origin: self.origin.clone(), ..Default::default() };
+                joint.shows(serial, go);
+            }
+        }
     }
 
     /// A message for the page of iframe `n` (its scripts' `message` event, at the frame's next turn): false when it is
@@ -345,19 +905,78 @@ impl View {
         if std::mem::replace(&mut self.frames_listed, true) {
             return;
         }
-        if self.iframe_nodes.is_none() {
-            self.iframe_nodes = Some((0..self.page.nodes.len()).filter(|&n| self.native_frame(n)).collect());
-        }
-        let nodes = self.iframe_nodes.clone().unwrap_or_default();
+        // (Those with no page yet among them: `parent.length` counts them, and a link may name one.)
+        let nodes: Vec<usize> = (0..self.page.nodes.len()).filter(|&n| self.page.nodes[n].iframe.as_deref().is_some_and(|i| !i.webview)).collect();
         let list = nodes
-            .iter()
-            .map(|&n| {
+            .into_iter()
+            .map(|n| {
                 let serial = *self.frame_serials.entry(n).or_insert_with(|| SERIALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
                 let name = self.page.nodes[n].iframe.as_deref().and_then(|i| i.name.clone()).unwrap_or_default();
                 Sibling { serial, name, origin: self.frame_origin(n), address: String::new() }
             })
             .collect();
         *self.frame_list.borrow_mut() = list;
+        // (Those for an iframe that went go with it.)
+        let serials = &self.frame_serials;
+        self.far.into.retain(|m| serials.values().any(|s| m.down.first() == Some(s)));
+    }
+
+    /// A message for a page further than the one around or an iframe's own (`Far`), come to this page or posted by it: kept
+    /// for the next one on its way, or for this page's scripts. False when it is dropped: no such iframe, too many waiting.
+    pub(crate) fn far_post(&mut self, message: Far) -> bool {
+        const MAX_WAITING: usize = 1024;
+        let waiting = if message.up > 0 {
+            if message.up > self.ancestors.len() {
+                return false;
+            }
+            &mut self.far.out
+        } else if let Some(serial) = message.down.first() {
+            self.list_frames();
+            if !self.frame_serials.values().any(|s| s == serial) {
+                return false;
+            }
+            &mut self.far.into
+        } else {
+            &mut self.far.here
+        };
+        if waiting.len() >= MAX_WAITING {
+            return false;
+        }
+        waiting.push(message);
+        self.wake_now();
+        true
+    }
+
+    /// Those for this page's scripts, of the target origin each, with the iframe's node the way back begins in.
+    pub(crate) fn take_far_messages(&mut self) -> Vec<(Option<usize>, Far)> {
+        let mut here = std::mem::take(&mut self.far.here);
+        here.retain(|m| target_matches(&m.target, &m.origin, &self.origin));
+        let node = |m: &Far| m.back.1.first().filter(|_| m.back.0 == 0).and_then(|serial| self.frame_serials.iter().find(|(_, s)| *s == serial)).map(|(n, _)| *n);
+        here.into_iter().map(|m| (node(&m), m)).collect()
+    }
+
+    /// The messages for further pages (`Far`) that iframe `n`'s page has for this one or those around it, and those this
+    /// page has for it or the iframes within it, handed on. Its page may have no script: they pass through it.
+    fn exchange_far(&mut self, n: usize, view: &mut View) {
+        if view.far.out.is_empty() && self.far.into.is_empty() {
+            return;
+        }
+        self.list_frames();
+        let Some(&serial) = self.frame_serials.get(&n) else { return };
+        for mut m in std::mem::take(&mut view.far.out) {
+            m.up -= 1;
+            m.back.1.insert(0, serial);
+            self.far_post(m);
+        }
+        let (into, others) = std::mem::take(&mut self.far.into).into_iter().partition(|m| m.down.first() == Some(&serial));
+        self.far.into = others;
+        let into: Vec<Far> = into;
+        for mut m in into {
+            m.down.remove(0);
+            m.back.0 += 1;
+            view.far_post(m);
+            self.wake_now();
+        }
     }
 
     /// Frame `n`'s page about to run: the others as they are listed, its own origin among them.
@@ -396,8 +1015,18 @@ impl View {
             self.frame_posts.extend(posts);
         }
         self.frame_messages.retain_mut(|(n, _)| node_of(*n).map(|p| *n = p).is_some());
+        self.frames_went.retain_mut(|n| node_of(*n).map(|p| *n = p).is_some());
+        let joint = self.joint.clone();
+        self.frame_serials.retain(|&n, s| node_of(n).is_some() || { joint.borrow_mut().forget(*s); false });
         self.frame_serials = self.frame_serials.drain().filter_map(|(n, s)| node_of(n).map(|p| (p, s))).collect();
         self.frames_listed = false;
+    }
+
+    /// This page goes, its iframes with it: what the window's history kept of them does too.
+    pub(crate) fn forget_frames(&self) {
+        for serial in self.frame_serials.values() {
+            self.joint.borrow_mut().forget(*serial);
+        }
     }
 
     /// The messages waiting for frame `n`'s world given to it, and what its page posted out taken (before and after its
@@ -405,6 +1034,10 @@ impl View {
     fn exchange_messages(&mut self, n: usize, f: &mut Frame) {
         if f.scripts.is_some() {
             self.seat_frame(n, f);
+        }
+        self.exchange_goes(n, f);
+        if let Some(view) = f.view.as_mut() {
+            self.exchange_far(n, view);
         }
         let Some(s) = f.scripts.as_mut() else { return };
         let Some(view) = f.view.as_mut() else { return };
@@ -485,7 +1118,10 @@ impl View {
         // Set before its scripts run (`draw_frame`, its pump). In the draw list's space, as its clips are: where the box
         // lands through the transformations around it (a translation keeps its page's coordinates; a scale or a turn is
         // taken as the bounds of where it lands).
-        let (shown, bounds) = (list.on_screen(content), self.screen_bounds);
+        // (What this window and those around it are scrolled sideways moves it once it is drawn.)
+        let left = self.across(n);
+        let moved = |r: Rect| Rect::new(r.x - left - self.drawn_left, r.y, r.w, r.h);
+        let (shown, bounds) = (moved(list.on_screen(content)), self.screen_bounds);
         let top = self.frame_place.map_or(bounds, |p| p.top);
         // (Edges that touch meet, as the observers' intersection has it; None when they do not.)
         let meet = |a: Rect, b: Rect| {
@@ -493,7 +1129,7 @@ impl View {
             (x1 >= x0 && y1 >= y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
         };
         // (A clip of no area hides it: nested clips that miss each other leave one, clamped where they would meet.)
-        let clip = Some(list.current_clip().unwrap_or(bounds)).filter(|c| c.w > 0.0 && c.h > 0.0).and_then(|c| meet(c, bounds));
+        let clip = Some(list.current_clip().map_or(bounds, moved)).filter(|c| c.w > 0.0 && c.h > 0.0).and_then(|c| meet(c, bounds));
         let place = crate::view::FramePlace {
             origin: (shown.x, shown.y),
             visible: clip.and_then(|clip| meet(shown, clip)).filter(|_| content.w > 0.0 && content.h > 0.0),
@@ -501,32 +1137,26 @@ impl View {
         };
         // (None for one told nothing of the page around it: `withholds`.)
         let place = (!self.withholds(&f)).then_some(place);
-        if let Some(v) = f.view.as_mut() {
-            v.frame_place = place;
-        }
-        f.place = place;
+        self.place_frame(n, &mut f, place);
         // Out of the view (scrolled away), or empty: not drawn.
-        let seen = content.intersect(&self.bounds);
+        let here = Rect::new(content.x - left, content.y, content.w, content.h);
+        let seen = here.intersect(&self.bounds);
         f.drawn = content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0;
         if f.drawn {
+            self.go_on(n, &mut f);
             if f.to_start() {
                 self.start_or_wait(n, &mut f);
             }
             self.exchange_messages(n, &mut f);
             self.draw_frame(host, list, n, &mut f, scale);
             self.exchange_messages(n, &mut f);
-        } else if f.started || content.w <= 0.0 || content.h <= 0.0 {
-            // Just out of the view (within the paint's margin, so not undrawn either): its scripts go on as an undrawn
-            // frame's do (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them). Of no size
-            // (0 by 0: a frame that only does work), it loads and runs as an undrawn one does, nothing of it shown.
-            if f.to_start() {
-                self.start_or_wait(n, &mut f);
-            }
-            self.exchange_messages(n, &mut f);
-            f.beat_as(self.frame_step);
-            f.pump();
-            self.exchange_messages(n, &mut f);
+        } else if f.started || content.w <= 0.0 || content.h <= 0.0 || !self.waits_to_be_near(&f.iframe, true, here) {
+            // Just out of the view (within the paint's margin, so not undrawn either): it loads, and its scripts go on, as
+            // an undrawn frame does (`load_undrawn_frames`), its observers seeing it out of sight (Edge 158 tells them). Of
+            // no size (0 by 0: a frame that only does work) too, nothing of it shown.
+            self.run_undrawn(n, &mut f, scale);
         }
+        self.tell_loaded(&mut f);
         self.iframes.insert(n, f);
     }
 
@@ -616,6 +1246,13 @@ impl View {
         }
     }
 
+    /// Whether this page or those around it show `address` twice already: an iframe has no document there. A page that holds
+    /// itself is shown once in itself, as Blink has it (`IsURLAllowed`); without this, one in an iframe of its own was asked
+    /// for 403 times in 12 s, each in the last, and the window's `load` never came.
+    fn holds_itself(&self, address: &str) -> bool {
+        shown_at(address).is_some_and(|a| self.within.iter().filter(|w| **w == a).count() >= 2)
+    }
+
     /// The frame's page compiled for its content box and a view made for it (laid out when it is drawn), its scripts
     /// run when it has any and may run them.
     pub(crate) fn start_frame(&self, n: usize, f: &mut Frame) {
@@ -626,10 +1263,18 @@ impl View {
             f.error = Some("the page's site is not known: its iframes' pages cannot be found".into());
             return;
         };
+        if f.counted.is_none() {
+            f.counted = self.framed.one();
+        }
+        if f.counted.is_none() {
+            (f.stays, f.error) = (true, Some("the window's page has as many iframes as it may".into()));
+            return;
+        }
         let (w, h) = (f.content.w as f64, f.content.h as f64);
         // Its share of the page's MathML assembly glyphs, under the key it keeps.
         let budget = f.budget.get_or_insert_with(|| (self.math_budget.clone(), self.math_budget.key())).clone();
-        let iframe = &f.iframe;
+        let record = f.record().clone();
+        let iframe = &record;
         // The query and fragment its src gives its file, kept in its address: VS Code's extension host iframe reads its
         // id and its parent's origin from its query (`location.search` was '').
         let rest = iframe.source.as_deref().and_then(|s| s.find(['?', '#']).map(|i| &s[i..])).unwrap_or("");
@@ -640,29 +1285,42 @@ impl View {
         if f.web.is_none()
             && let Some(address) = web_address(iframe)
         {
-            if f.coming.is_none() {
+            if self.holds_itself(&address) {
+                (f.stays, f.error) = (true, Some(ITSELF.into()));
+                return;
+            }
+            // (Read by this page already: that one.)
+            let ahead = if f.coming.is_none() && !is_opaque(f.opaque) { self.take_ahead(iframe) } else { None };
+            f.read |= ahead.is_some();
+            if f.coming.is_none() && ahead.is_none() {
                 match crate::electron::ask_frame(&address, iframe.name.as_deref().unwrap_or(""), is_opaque(f.opaque), iframe.referrer_policy) {
                     Ok(coming) => f.coming = Some(coming),
                     Err(e) => f.error = Some(format!("{address}: {e}")),
                 }
             }
             // (Not there yet: its answer wakes this page, which starts it then, `to_start`.)
-            let Some(loaded) = f.coming.as_mut().and_then(crate::electron::ComingFrame::take) else { return };
+            let Some(loaded) = ahead.or_else(|| f.coming.as_mut().and_then(crate::electron::ComingFrame::take)) else { return };
             f.coming = None;
             match loaded {
                 Ok(loaded) => f.web = Some(loaded),
                 Err(e) => {
+                    f.stays = never_loads(&e);
                     f.error = Some(format!("{address}: {e}"));
                     return;
                 }
             }
         }
-        let iframe = &f.iframe;
+        self.enter_history(n, f);
         // Who its page asks as: the frame made for its document; without one (a srcdoc's, a data: URL's), as the page
         // around it does, but from no origin when its own is opaque.
+        // (What it says of itself, its own `<meta name=referrer>`'s to say: without an answer, what the page around it does.)
         let asker = match &f.web {
-            Some(web) => crate::electron::Asker { frame: Some(web.frame.clone()), apart: false },
-            None => crate::electron::Asker { frame: self.asker.frame.clone(), apart: is_opaque(f.opaque) || self.asker.apart },
+            Some(web) => crate::electron::Asker { frame: Some(web.frame.clone()), apart: false, says: Some(Default::default()) },
+            None => crate::electron::Asker {
+                frame: self.asker.frame.clone(),
+                apart: is_opaque(f.opaque) || self.asker.apart,
+                says: Some(crate::electron::asked_by(&self.asker, crate::electron::Says::within)),
+            },
         };
         let live = crate::electron::asked_by(&asker, || match &f.web {
             Some(web) => {
@@ -671,6 +1329,11 @@ impl View {
                 crate::electron::in_frame(Some(&web.frame), || {
                     crate::live::LiveSite::open_web_frame(&web.root, &web.file, &web.frame.url, iframe.no_scrolling, w, h, Some(budget.clone())).map(Some)
                 })
+            }
+            // An about:blank it was sent to: an empty page of its sender's origin.
+            None if f.shown.is_some() && iframe.source.as_deref().is_some_and(is_blank) => {
+                let href = iframe.source.as_deref().unwrap_or_default();
+                Ok(Some(crate::live::LiveSite::open_data_frame(&site.root, &site.directory, "", false, href, iframe.no_scrolling, w, h, Some(budget.clone()))))
             }
             // A data: URL's document: its text, at its own address (Chromium's opaque origin, `opaque_of`).
             None if data_kind(iframe).is_some() => match data_document(iframe) {
@@ -707,6 +1370,11 @@ impl View {
                 return;
             }
         };
+        // (A file's, and one that a redirect led to: known once it is read.)
+        if self.holds_itself(live.href()) {
+            (f.stays, f.error) = (true, Some(ITSELF.into()));
+            return;
+        }
         let options = crate::view::ViewOptions { scrollbar: crate::scrollbar::ScrollbarStyle::platform(), ..self.options.clone() };
         // (An iframe from the web's files, the pictures its HTML and style sheets name, asked as its frame's: its address
         // their initiator, as Chromium's subframe asks them. Before, they went as its page's: a server checking the
@@ -724,12 +1392,14 @@ impl View {
                 if is_opaque(f.opaque) {
                     view.origin = String::new();
                 } else if about {
-                    view.origin = self.origin.clone();
+                    view.origin = if f.shown.is_some() { f.about.clone() } else { self.origin.clone() };
                 }
                 view.parent_origin = Some(self.origin.clone());
                 // (What it is told of the pages around it: `document.referrer`, `location.ancestorOrigins`. Told nothing, a
                 // game asked for by its own site's page took itself for stolen and did not start.)
                 view.ancestors = std::iter::once(serialized(&self.origin).to_owned()).chain(self.ancestors.iter().cloned()).collect();
+                view.within = shown_at(live.href()).into_iter().chain(self.within.iter().cloned()).collect();
+                view.framed = self.framed.clone();
                 view.referrer = match &f.web {
                     Some(web) => web.referrer.clone(),
                     // (A srcdoc's, a data: URL's: the page around it, as another origin's page is told of it.)
@@ -739,12 +1409,19 @@ impl View {
                 (view.asker, view.sandboxed) = (asker, f.sandboxed);
                 // (Its scripts, started below, find the page's other iframes from their first line.)
                 view.siblings = self.frame_serials.get(&n).map(|&serial| (serial, self.frame_list.clone()));
+                view.outer = self.siblings.iter().chain(&self.outer).cloned().collect();
                 view.frame_place = f.place;
+                view.pixel_ratio = self.pixel_ratio;
                 view.frame_withheld = self.withholds(f);
+                view.top_view = Some(self.top_view_for(n, !view.frame_withheld, &view.origin));
+                view.drawn_left = self.drawn_left + self.across(n);
                 // Its shadows' textures are given back by this page's frame, never in the middle of one.
                 view.shadow_textures.share_returns(&self.shadow_textures);
                 view.doc.fonts.share_loaded(&self.doc.fonts);
                 view.frame_site = Some(FrameSite { root: live.root().to_string(), directory: live.directory().to_string() });
+                view.joint = self.joint.clone();
+                (view.focus_here, f.has_focus) = (Some(false), false);
+                f.refresh = self.refresh_in(f, live.dom(), view.origin.clone(), &view.asker);
                 view.worlds = self.worlds.clone();
                 view.froglet_worlds = self.froglet_worlds.clone();
                 (view.math_budget, view.math_budget_key) = budget;
@@ -759,7 +1436,7 @@ impl View {
                     _ => None,
                 };
                 if let (Some(mut world), Some(dom)) = (world, opened.dom.as_ref()) {
-                    let name = f.iframe.name.clone().unwrap_or_default();
+                    let name = f.name.clone().or_else(|| f.iframe.name.clone()).unwrap_or_default();
                     let asker = view.asker.clone();
                     let scripts = crate::electron::asked_by(&asker, || match &f.web {
                         // (Its world asks the main process for its files, fetches and cookies as its frame's.)
@@ -779,14 +1456,82 @@ impl View {
         }
     }
 
+    /// When and where frame `f`'s document sends it by itself: its first `<meta http-equiv=refresh>` that says (not in a
+    /// sandbox without allow-scripts, as in Chromium). One of a second or less makes no step of the history.
+    fn refresh_in(&self, f: &Frame, dom: &lilyframe_compiler::html::Dom, origin: String, asker: &crate::electron::Asker) -> Option<(Instant, Go)> {
+        if f.sandboxed.scriptless {
+            return None;
+        }
+        let own = &f.web.as_ref()?.frame.url;
+        let (seconds, url) = crate::live::refresh_asked(dom, own)?;
+        if !crate::electron::web_address(&url) {
+            return None;
+        }
+        let go = Go { replace: seconds <= 1.0, reload: url == *own, url, asker: asker.clone(), origin, ..Default::default() };
+        Some((Instant::now() + std::time::Duration::from_secs_f64(seconds.min(86400.0)), go))
+    }
+
+    fn take_ahead(&self, iframe: &Iframe) -> Option<Result<crate::electron::LoadedFrame, String>> {
+        let mut all = self.frames_ahead.borrow_mut();
+        let i = all.iter().position(|a| Some(a.source.as_str()) == iframe.source.as_deref() && a.name == iframe.name.as_deref().unwrap_or(""))?;
+        all.remove(i).document.take()
+    }
+
+    /// The document of an iframe of this page at `address`, its `src` written `source`, for the page itself (its scripts
+    /// reach an iframe's document of their origin): the one its frame shows, asked for once for both. `node`: its iframe's,
+    /// when the page has it already; `policy`: as `ask_frame`'s. It is waited for, as a script the page loads. None when the
+    /// page read that frame's already (its iframe loaded again): it is to ask anew. Err for one refused, or of an opaque
+    /// origin.
+    pub(crate) fn frame_document(&mut self, node: Option<usize>, address: &str, source: &str, name: &str, policy: u8) -> Option<Result<crate::electron::LoadedFrame, String>> {
+        /// The most kept for iframes to come (a page's scripts may put in and take out as many as they like).
+        const MOST_AHEAD: usize = 32;
+        let ask = || crate::electron::ask_frame(address, name, false, policy).and_then(crate::electron::ComingFrame::wait);
+        let shown = |f: &&mut Frame| f.web.is_some() || f.coming.is_some() || f.started;
+        // (One on its way shows that document still, unless a new `src` sends it: a page that left in the turn of its `load`
+        // was asked for a second time here, for nobody, 4 times of 8.)
+        let new_source = |f: &Frame| f.sent.as_ref().is_some_and(|go| go.record);
+        let same = |f: &&mut Frame| f.iframe.source.as_deref().unwrap_or("").trim() == source && !new_source(f);
+        if let Some(f) = node.and_then(|n| self.iframes.get_mut(&n)).filter(same).filter(shown) {
+            // (It is on its way to another: that one, shown at its next turn.)
+            if let Some(next) = f.next.as_mut() {
+                if next.came.is_none() {
+                    next.came = Some(next.coming.take().map_or_else(|| Err("its answer was taken".into()), crate::electron::ComingFrame::wait));
+                }
+                f.read = true;
+                let answer = next.came.clone();
+                self.wake_now();
+                return answer;
+            }
+            if is_opaque(f.opaque) {
+                return Some(Err("its origin is opaque".into()));
+            }
+            if std::mem::replace(&mut f.read, true) {
+                return None;
+            }
+            if let Some(coming) = f.coming.take() {
+                match coming.wait() {
+                    // (Its page starts at its next turn.)
+                    Ok(web) => (f.web, f.started) = (Some(web), false),
+                    Err(e) => (f.stays, f.error) = (never_loads(&e), Some(format!("{address}: {e}"))),
+                }
+                self.wake_now();
+            }
+            let f = self.iframes.get(&node?)?;
+            return Some(f.web.clone().ok_or_else(|| f.error.clone().unwrap_or_default()));
+        }
+        let document = ask();
+        let all = self.frames_ahead.get_mut();
+        if all.len() >= MOST_AHEAD {
+            all.remove(0);
+        }
+        all.push(Ahead { source: source.to_owned(), name: name.to_owned(), document: Some(document.clone()) });
+        Some(document)
+    }
+
     /// After a frame is painted: the iframes not drawn in it loaded as Edge loads them (at once, a lazy one once near the
     /// view), the C# host's `IframeLoading.Browser`.
     pub(crate) fn load_undrawn_frames(&mut self, scale: f32) {
-        if self.iframe_nodes.is_none() {
-            self.iframe_nodes = Some((0..self.page.nodes.len()).filter(|&n| self.native_frame(n)).collect());
-        }
-        let nodes = self.iframe_nodes.clone().unwrap_or_default();
-        for n in nodes {
+        for n in self.frame_nodes().to_vec() {
             if self.iframes.get(&n).is_some_and(|f| f.painted_in == self.frames) {
                 continue;
             }
@@ -803,16 +1548,15 @@ impl View {
                 }
                 None => Rect::new(self.bounds.x, self.bounds.y, 0.0, 0.0),
             };
+            let left = self.across(n);
             let mut f = match self.iframes.remove(&n) {
                 Some(f) => f,
                 None => {
                     let Some(iframe) = self.page.nodes[n].iframe.as_deref() else { continue };
-                    // A lazy one waits until it is near the view (above or below it, or beside it): never, without a box.
-                    let v = self.bounds;
-                    let distance = (v.y - (content.y + content.h))
-                        .max(content.y - (v.y + v.h))
-                        .max((v.x - (content.x + content.w)).max(content.x - (v.x + v.w)));
-                    if iframe.lazy && (boxed.is_none() || distance > LAZY_DISTANCE) {
+                    // (The scene has an item for one of `display: none`, at the page's corner: its boxes tell.)
+                    // (One sent somewhere goes there at once.)
+                    let sent = |v: &View| v.frame_serials.get(&n).is_some_and(|s| v.goes.iter().any(|r| r.up == 0 && r.down.first() == Some(s)));
+                    if iframe.lazy && !sent(self) && self.waits_to_be_near(iframe, self.doc.read_box(n).is_some(), Rect::new(content.x - left, content.y, content.w, content.h)) {
                         continue;
                     }
                     Frame::new(iframe.clone(), self.sandboxed)
@@ -822,22 +1566,112 @@ impl View {
             f.drawn = false;
             // Not drawn: nothing of it shows in the top page (its observers with the implicit root see nothing), its own
             // viewport not taken for the top one's; none for one told nothing (`withholds`).
-            let place = crate::view::FramePlace { origin: (content.x, content.y), visible: None, top: self.frame_place.map_or(self.screen_bounds, |p| p.top) };
+            let place = crate::view::FramePlace { origin: (content.x - left - self.drawn_left, content.y), visible: None, top: self.frame_place.map_or(self.screen_bounds, |p| p.top) };
             let place = (!self.withholds(&f)).then_some(place);
-            if let Some(v) = f.view.as_mut() {
-                v.frame_place = place;
-            }
-            f.place = place;
-            if f.to_start() {
-                self.start_or_wait(n, &mut f);
-            }
-            // Its scripts go on while it is not drawn (their timers, what they change compiled), its messages with them.
-            self.exchange_messages(n, &mut f);
-            f.beat_as(self.frame_step);
-            f.pump();
-            self.exchange_messages(n, &mut f);
+            self.place_frame(n, &mut f, place);
+            self.run_undrawn(n, &mut f, scale);
+            self.tell_loaded(&mut f);
             self.iframes.insert(n, f);
         }
+        // (Every iframe the page has took its own: what is left is for none, or for a lazy one still far.)
+        self.frames_ahead.get_mut().clear();
+    }
+
+    /// Whether a lazy iframe waits still: until its box (`content`) is near the window's view, above, below or beside it;
+    /// always without one (`boxed`).
+    fn waits_to_be_near(&self, iframe: &Iframe, boxed: bool, content: Rect) -> bool {
+        if !iframe.lazy {
+            return false;
+        }
+        let v = self.reach(LAZY_DISTANCE, LAZY_DISTANCE);
+        !boxed || v.y > content.bottom() || content.y > v.bottom() || v.x > content.right() || content.x > v.right()
+    }
+
+    /// What counts as near to the window for this page, in the coordinates of `bounds`: what the window shows, grown by a
+    /// distance beside it and one above and below. By none in a page of another origin than the window's (`top_view`): it
+    /// would learn how far it is from what its reader sees.
+    pub(crate) fn reach(&self, beside: f32, above: f32) -> Rect {
+        let v = self.top_view.map_or(self.bounds, |(v, _)| v);
+        let (x, y) = if self.told_of_the_distance() { (beside, above) } else { (0.0, 0.0) };
+        Rect::new(v.x - x, v.y - y, v.w + 2.0 * x, v.h + 2.0 * y)
+    }
+
+    /// Whether this page's lazy images and iframes load at a distance from the window (`reach`).
+    pub(crate) fn told_of_the_distance(&self) -> bool {
+        self.top_view.is_none_or(|(_, told)| told)
+    }
+
+    /// Where frame `f` is now, for its page's scripts (`place`) and for the lazy iframes in it (`View::top_view`).
+    fn place_frame(&self, n: usize, f: &mut Frame, place: Option<crate::view::FramePlace>) {
+        f.place = place;
+        let told = !self.withholds(f);
+        if let Some(v) = f.view.as_mut() {
+            v.frame_place = place;
+            v.top_view = Some(self.top_view_for(n, told, &v.origin));
+            v.drawn_left = self.drawn_left + self.across(n);
+        }
+    }
+
+    /// `View::top_view` of the page of iframe `n`, of this origin, `told` where it is or not (`withholds`).
+    fn top_view_for(&self, n: usize, told: bool, origin: &str) -> (Rect, bool) {
+        let (view, margin) = self.top_view.unwrap_or((self.bounds, true));
+        (Rect::new(view.x + self.across(n), view.y, view.w, view.h), margin && told && origin == self.origin)
+    }
+
+    /// The turn of a frame that is not drawn: it loads, its scripts go on (their timers, what they change compiled), its
+    /// messages with them, and so do the iframes of its page.
+    fn run_undrawn(&mut self, n: usize, f: &mut Frame, scale: f32) {
+        self.go_on(n, f);
+        if f.to_start() {
+            self.start_or_wait(n, f);
+        }
+        self.exchange_messages(n, f);
+        f.beat_as(self.frame_step);
+        f.pump();
+        self.exchange_messages(n, f);
+        let (content, scripted) = (f.content, f.scripts.is_some());
+        if let Some(v) = f.view.as_mut() {
+            let asker = v.asker.clone();
+            // (Its `load` waits for its pictures, which no frame of its own brings in: `Scripts::frame` does for its scripts'.)
+            if !scripted && v.awaits_pictures() {
+                crate::electron::asked_by(&asker, || v.bring_in_pictures());
+            }
+            if crate::electron::asked_by(&asker, || v.run_frames_undrawn(content, scale)) {
+                self.wake_now();
+            }
+        }
+    }
+
+    /// The turn of the iframes of a page drawn in no frame, an iframe's own out of the window or not shown, `content` its
+    /// box: a browser loads and runs them all the same (its picture's and theirs were asked for once it was scrolled to,
+    /// or never). The page's lazy images near the window are asked for too. The page is laid out for its box first, which
+    /// they have theirs from; one that has none of either is not. Whether one asks for another turn (`wake_now`): what a
+    /// view waits for is not read while it is not drawn.
+    fn run_frames_undrawn(&mut self, content: Rect, scale: f32) -> bool {
+        if self.frame_nodes().is_empty() && self.page.live().is_none_or(|l| l.waiting_images_revision().is_none()) {
+            return false;
+        }
+        self.prepare_viewport(content.w as f64, content.h as f64);
+        (self.bounds.x, self.bounds.y) = (content.x, content.y);
+        self.ensure_viewport_layout();
+        if self.doc.owes_layout() {
+            self.reflow();
+        }
+        let waited = self.wake.take();
+        self.load_undrawn_frames(scale);
+        self.find_near_pictures();
+        self.ask_near_pictures();
+        let again = self.wake.is_some();
+        self.wake = waited;
+        again
+    }
+
+    /// The page's iframes that show pages of ours.
+    fn frame_nodes(&mut self) -> &[usize] {
+        if self.iframe_nodes.is_none() {
+            self.iframe_nodes = Some((0..self.page.nodes.len()).filter(|&n| self.native_frame(n)).collect());
+        }
+        self.iframe_nodes.as_deref().unwrap_or_default()
     }
 
     /// The pointer over an iframe, or pressed in one until it is released: its page's; true when an iframe took it.
@@ -849,7 +1683,7 @@ impl View {
         if target.is_none()
             && let Some(over) = self.deepest_at(local.0, local.1)
             && let Some(f) = self.iframes.get(&over)
-            && inside(f.content, e.x, e.y)
+            && inside(f.content, e.x + self.across(over), e.y)
         {
             target = Some(over);
         }
@@ -859,6 +1693,8 @@ impl View {
             self.frame_left(left);
         }
         let Some(n) = target else { return false };
+        // (Where its page was drawn, before this window's sideways scroll moved it.)
+        let e = &Pointer { x: e.x + self.across(n), ..*e };
         let Some(f) = self.iframes.get_mut(&n) else { return false };
         let Some(mut view) = f.view.take() else { return false };
         let mut scripts = f.scripts.take();
@@ -925,7 +1761,7 @@ impl View {
             return None;
         }
         self.pointer_frame.or_else(|| {
-            self.deepest_at(local.0, local.1).filter(|over| self.iframes.get(over).is_some_and(|f| inside(f.content, p.0, p.1)))
+            self.deepest_at(local.0, local.1).filter(|&over| self.iframes.get(&over).is_some_and(|f| inside(f.content, p.0 + self.across(over), p.1)))
         })
     }
 
@@ -939,7 +1775,7 @@ impl View {
             .iframes
             .iter()
             .map(|(n, f)| {
-                let c = f.content;
+                let c = Rect { x: f.content.x - self.across(*n), ..f.content };
                 format!(
                     "iframe node {n} at {:.0},{:.0} {:.0}x{:.0}{}{}{}",
                     c.x,
@@ -1049,6 +1885,7 @@ impl View {
     /// A key while an iframe of the page has the focus: its page's scripts', then its view's when they left it, as the
     /// page around's own (`Session::key`); true when an iframe has the focus.
     pub(crate) fn iframe_key(&mut self, host: &mut dyn Host, key: i32, action: i32, mods: i32) -> bool {
+        self.follow_frames_focus();
         let Some((n, mut view, mut scripts)) = self.focused_frame() else { return false };
         let taken = scripts.as_mut().is_some_and(|s| {
             let taken = s.hear(&mut view, Input::Key(key, action, mods, None, true));
@@ -1058,12 +1895,103 @@ impl View {
         if !taken {
             view.key(host, key, action, mods);
         }
+        if let Some(back) = view.tab_left.take() {
+            self.tab_out = Some(back);
+        }
         self.put_frame(n, view, scripts);
+        // (A page with scripts goes on itself, at its next turn or its next key: `Scripts::pass_focus`.)
+        if !self.scripted
+            && let Some(back) = self.tab_out.take()
+        {
+            self.tab_step(back);
+        }
         true
+    }
+
+    /// Tab in a page without scripts, on from what has the focus: into the page of an iframe it comes to, and out of this
+    /// one, an iframe's, past its last thing to stop at. (The core goes round, as a window's own page does here.)
+    pub(crate) fn tab_step(&mut self, back: bool) {
+        let from = self.doc.focused().0;
+        let to = self.doc.move_focus(back);
+        if self.focus_here.is_some() && from.is_some() {
+            self.doc.focus(&self.page, None, false);
+            if self.doc.move_focus(back) == to {
+                self.doc.focus(&self.page, None, false);
+                self.tab_left = Some(back);
+                return;
+            }
+            self.doc.focus(&self.page, to, true);
+        }
+        if to.is_some() {
+            self.seen = Some(crate::in_view::Seen::Focused);
+        }
+        if let Some(n) = to.filter(|n| self.iframes.contains_key(n)) {
+            self.tab_into(n, back);
+        }
+    }
+
+    /// Tab came to the iframe of node `n`: on in its page, from its first thing to stop at (backwards: its last). One that
+    /// has none keeps the focus itself, once.
+    pub(crate) fn tab_into(&mut self, n: usize, back: bool) {
+        self.tell_frames_focus();
+        let Some(f) = self.iframes.get_mut(&n) else { return };
+        let Some(mut view) = f.view.take() else { return };
+        let mut scripts = f.scripts.take();
+        match scripts.as_mut() {
+            Some(s) => s.scripts.tab(s.world.as_mut(), &mut view, back),
+            None => {
+                view.doc.focus(&view.page, None, false);
+                view.tab_step(back);
+            }
+        }
+        self.put_frame(n, view, scripts);
+    }
+
+    /// The pages of its iframes told which of them has the focus, as it changes: the one that loses it first.
+    pub(crate) fn tell_frames_focus(&mut self) {
+        // (What is focused once the page is laid out is told then.)
+        if self.iframes.is_empty() || self.refocus.is_some() {
+            return;
+        }
+        let now = self.doc.focused().0.filter(|_| self.focus_here != Some(false));
+        for on in [false, true] {
+            let to_tell: Vec<usize> = self.iframes.iter().filter(|(n, f)| f.has_focus != on && (Some(**n) == now) == on && f.view.is_some()).map(|(n, _)| *n).collect();
+            for n in to_tell {
+                let Some(f) = self.iframes.get_mut(&n) else { continue };
+                f.has_focus = on;
+                let Some(mut view) = f.view.take() else { continue };
+                let mut scripts = f.scripts.take();
+                view.focus_here = Some(on);
+                match scripts.as_mut() {
+                    Some(s) => s.scripts.page_focus(s.world.as_mut(), &mut view, on),
+                    None if !on => view.doc.focus(&view.page, None, false),
+                    None => {}
+                }
+                view.tell_frames_focus();
+                self.put_frame(n, view, scripts);
+            }
+        }
+    }
+
+    /// A page without scripts: the focus goes to the iframe whose page took it, and each is told.
+    fn follow_frames_focus(&mut self) {
+        if self.scripted || self.iframes.is_empty() {
+            return;
+        }
+        while let Some(n) = self.frame_taking_focus() {
+            self.doc.focus(&self.page, Some(n), false);
+        }
+        self.tell_frames_focus();
+    }
+
+    /// An iframe whose page gave itself the focus since the last call.
+    pub(crate) fn frame_taking_focus(&mut self) -> Option<usize> {
+        self.iframes.iter_mut().find_map(|(&n, f)| f.view.as_mut().is_some_and(|v| std::mem::take(&mut v.takes_focus)).then_some(n))
     }
 
     /// A typed character while an iframe of the page has the focus: its page's.
     pub(crate) fn iframe_text(&mut self, host: &mut dyn Host, codepoint: u32) -> bool {
+        self.follow_frames_focus();
         let Some((n, mut view, mut scripts)) = self.focused_frame() else { return false };
         let taken = scripts.as_mut().is_some_and(|s| std::mem::take(&mut s.swallow_char) || s.hear(&mut view, Input::Text(codepoint)));
         if !taken {
@@ -1088,7 +2016,7 @@ impl View {
         let (n, mut view, scripts) = self.focused_frame()?;
         let caret = view.text_caret();
         self.put_frame(n, view, scripts);
-        Some((n, caret))
+        Some((n, caret.map(|c| c.moved(-self.across(n), 0.0))))
     }
 
     /// Whether the page of an iframe on screen moves on its own (its scrolling, a drag in it).
@@ -1100,21 +2028,106 @@ impl View {
     /// its workers or of its page's world through a port they share (`JsWorld::pending`: now). One that is not drawn wants
     /// no frame: only its own frame clears what its view waits for, so a canvas drawn in a hidden iframe (YouTube has one)
     /// stayed due for good, and its page went round some four thousand times a second, a core of the machine busy.
+    /// (The iframes of its page have their turns with it, drawn or not: theirs count.)
     pub(crate) fn frames_wake_at(&self) -> Option<Instant> {
-        let views = self.iframes.values().filter(|f| f.drawn).filter_map(|f| f.view.as_ref().and_then(|v| v.wake_at()));
+        let views = self.iframes.values().filter_map(|f| f.view.as_ref().and_then(|v| if f.drawn { v.wake_at() } else { v.frames_wake_at() }));
         let timers = self.iframes.values().filter_map(|f| f.scripts.as_ref().and_then(|s| s.scripts.next_wake()));
         let news = self
             .iframes
             .values()
-            .any(|f| f.scripts.as_ref().is_some_and(|s| s.world.pending()) || f.started && f.coming.is_some() && f.to_start())
+            .any(|f| f.scripts.as_ref().is_some_and(|s| s.world.pending()) || f.started && f.coming.is_some() && f.to_start() || f.sent.is_some() || f.next.as_ref().is_some_and(Next::came))
             .then(Instant::now);
-        views.chain(timers).chain(news).min()
+        let refreshes = self.iframes.values().filter_map(|f| f.refresh.as_ref().map(|(at, _)| *at));
+        views.chain(timers).chain(news).chain(refreshes).min()
+    }
+
+    /// The iframes that run scripts of their own, in the order of the document: their pages' scripts and view given to
+    /// `each`, asking the main process as theirs.
+    fn each_scripted_frame(&mut self, mut each: impl FnMut(&mut FrameScripts, &mut View)) {
+        let mut order: Vec<usize> = self.iframes.keys().copied().collect();
+        order.sort_unstable();
+        for n in order {
+            let Some(f) = self.iframes.get_mut(&n) else { continue };
+            if let (Some(s), Some(view)) = (f.scripts.as_mut(), f.view.as_mut()) {
+                let asker = view.asker.clone();
+                crate::electron::asked_by(&asker, || each(s, view));
+            }
+        }
+    }
+
+    /// `Scripts::hears_leaving`, of its iframes' pages and of those inside them.
+    pub(crate) fn iframes_hear_leaving(&self) -> bool {
+        self.iframes.values().any(|f| f.scripts.as_ref().zip(f.view.as_ref()).is_some_and(|(s, v)| s.scripts.hears_leaving(v)))
+    }
+
+    /// `Scripts::asked_to_go`, of its iframes' pages, then of those inside them.
+    pub(crate) fn iframes_asked_to_go(&mut self) {
+        self.each_scripted_frame(|s, view| s.scripts.asked_to_go(s.world.as_mut(), view, true));
+    }
+
+    /// `Scripts::page_left`, of its iframes' pages, then of those inside them.
+    pub(crate) fn iframes_left(&mut self, until: Instant) {
+        self.each_scripted_frame(|s, view| s.scripts.page_left(s.world.as_mut(), view, until));
     }
 
     /// Whether an iframe of this page (or of one inside it) still waits for its document: a page is loaded once its
     /// frames are, as Chromium's `did-finish-load` has it.
     pub fn frames_coming(&self) -> bool {
-        self.iframes.values().any(|f| f.coming.is_some() || f.view.as_ref().is_some_and(|v| v.frames_coming()))
+        self.iframes.values().any(|f| f.coming.is_some() || f.leaves() || f.view.as_ref().is_some_and(|v| v.frames_coming()))
+    }
+
+    /// Whether a picture of the page's elements or of their styles is still to come.
+    pub(crate) fn awaits_pictures(&self) -> bool {
+        self.page.live().is_some_and(crate::live::LiveStates::awaits_pictures)
+    }
+
+    /// Whether the pages of the page's iframes have loaded, but for the lazy ones not started yet.
+    fn frames_loaded(&self) -> bool {
+        let all = |n: usize| self.iframes.get(&n).map_or_else(|| self.page.nodes[n].iframe.as_deref().is_some_and(|i| i.lazy), Frame::loaded);
+        (0..self.page.nodes.len()).filter(|&n| self.native_frame(n)).all(all)
+    }
+
+    /// Whether the page of iframe `n`, whose `src` is `source` (`srcdoc`: it has one) for its page's scripts, has loaded or
+    /// never will. None for one this view does not have yet, or not as they do: what they changed is not in it yet.
+    /// (`"0"`: not yet, `"1"`: it has, `"2"`: not known, `"3"`: it was answered nothing to show and has no `load`, `"4"`: not
+    /// yet, but its document has come.)
+    pub(crate) fn frame_loads(&self, n: usize, source: &str, srcdoc: bool) -> &'static str {
+        if self.iframes.get(&n).is_some_and(|f| f.stays && f.coming.is_none() && !f.leaves()) {
+            return "3";
+        }
+        // (Its record the page's still: one whose `src` changed since has the last one's document.)
+        let record = self.page.nodes.get(n).and_then(|node| node.iframe.as_deref());
+        let come = |f: &Frame| f.web.is_some() && f.coming.is_none() && !f.leaves() && record.is_some_and(|r| same_page(&f.iframe, r));
+        match self.frame_loaded(n, source, srcdoc) {
+            None => match record.filter(|r| !srcdoc && !self.native_frame(n) && says(r, source)).and_then(|r| without_page(r, crate::electron::network_page())) {
+                None => "2",
+                Some(true) => "1",
+                Some(false) => "3",
+            },
+            Some(true) => "1",
+            Some(false) if self.iframes.get(&n).is_some_and(come) => "4",
+            Some(false) => "0",
+        }
+    }
+
+    fn frame_loaded(&self, n: usize, source: &str, srcdoc: bool) -> Option<bool> {
+        let iframe = self.page.nodes.get(n)?.iframe.as_deref().filter(|_| self.native_frame(n))?;
+        if iframe.srcdoc.is_some() != srcdoc || !srcdoc && !says(iframe, source) {
+            return None;
+        }
+        match self.iframes.get(&n) {
+            // (On its way again since it loaded: still so for the turn that hears of it.)
+            Some(f) => Some(same_page(&f.iframe, iframe) && (f.loaded() || f.told_loaded && self.turns <= f.loaded_at + 1)),
+            None => iframe.lazy.then_some(false),
+        }
+    }
+
+    /// Frame `f` had its turn: once its page has loaded, this one has another, whose `load` may wait for it.
+    fn tell_loaded(&mut self, f: &mut Frame) {
+        if !f.told_loaded && f.loaded() {
+            (f.told_loaded, f.loaded_at) = (true, self.turns);
+            self.wake_now();
+        }
     }
 
     /// Whether the scripts of an iframe's page (or of one inside it) have a timer due within `within` (a capture waits
@@ -1122,6 +2135,7 @@ impl View {
     pub fn frame_timers_due_within(&self, within: std::time::Duration) -> bool {
         self.iframes.values().any(|f| {
             f.coming.is_some()
+                || f.leaves()
                 || f.scripts.as_ref().is_some_and(|s| s.scripts.wakes_within(within))
                 || f.view.as_ref().is_some_and(|v| v.frame_timers_due_within(within))
         })
@@ -1158,8 +2172,6 @@ impl View {
     /// The page's iframes, taken before the page is compiled again (`give_frames` gives the new page those it still
     /// shows), by node.
     pub(crate) fn take_frames(&mut self) -> HashMap<usize, Frame> {
-        self.pointer_frame = None;
-        self.hover_frame = None;
         std::mem::take(&mut self.iframes)
     }
 
@@ -1181,6 +2193,25 @@ impl View {
                 // (Said, what changed only, never the address: an app's frame that goes blank tells why in its log.)
                 if f.started {
                     eprintln!("an iframe's page is loaded again: {}", navigation(&f.iframe, iframe));
+                }
+                // (A javascript: address runs in the page it has, `send_frame`; one that no document is asked at leaves it.)
+                let stays = without_page(iframe, crate::electron::network_page()) == Some(false);
+                if (stays || iframe.source.as_deref().is_some_and(is_script) && iframe.srcdoc.is_none()) && f.view.is_some() {
+                    f.shown = Some(f.record().clone());
+                    f.iframe = iframe.clone();
+                    f.stays |= stays;
+                    self.iframes.insert(now, f);
+                    continue;
+                }
+                // (Its page stays until the next one is there, and hears that it goes.)
+                if is_native(iframe) && f.started && !iframe.webview {
+                    f.iframe = iframe.clone();
+                    let url = web_address(iframe).unwrap_or_default();
+                    let go = Go { url, record: true, replace: !f.told_loaded, asker: self.asker.clone(), origin: self.origin.clone(), ..Default::default() };
+                    f.sent = Some(go);
+                    self.iframes.insert(now, f);
+                    self.wake_now();
+                    continue;
                 }
                 self.retired_frames.push(f);
                 continue;
@@ -1275,17 +2306,26 @@ pub fn serialized(origin: &str) -> &str {
 
 /// What the sandboxes a page is in take from it: its origin (none without allow-same-origin) and its scripts (none without
 /// allow-scripts). A sandbox holds for all that is within its page (HTML §7.1.5): a page of the site put there by what the
-/// site had kept apart was the site's again, and read it.
+/// site had kept apart was the site's again, and read it. `kept`: what else (`Sandbox::kept`), 0 in no sandbox.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Sandboxed {
     pub opaque: bool,
     pub scriptless: bool,
+    pub kept: u8,
 }
 
 impl Sandboxed {
     /// Those of `iframe`'s page, in a page they hold for already.
     fn with(self, iframe: &Iframe) -> Sandboxed {
-        Sandboxed { opaque: self.opaque || iframe.opaque == Some(true), scriptless: self.scriptless || !iframe.scripts }
+        // (A record that has a sandbox and not what it keeps, or none that says, is an older bundle's: all of it.)
+        let own = if iframe.kept == 0 && (iframe.opaque != Some(false) || !iframe.scripts) { u8::MAX } else { iframe.kept };
+        // (The window's page: what the stricter of the two says. The rest: what either does.)
+        let top = (self.kept & Sandbox::TOP).max(own & Sandbox::TOP);
+        Sandboxed {
+            opaque: self.opaque || iframe.opaque == Some(true),
+            scriptless: self.scriptless || !iframe.scripts,
+            kept: (self.kept | own) & (Sandbox::NO_FORMS | Sandbox::NO_POPUPS) | top,
+        }
     }
 }
 
@@ -1327,8 +2367,72 @@ mod withholds_tests {
 
 #[cfg(test)]
 mod data_tests {
-    use super::{Frame, Sandboxed, data_document, data_kind, is_native, opaque_of};
+    use super::{Frame, FrameSite, Sandboxed, data_document, data_kind, is_native, may_name, opaque_of, sent_to, without_page};
     use crate::page::Iframe;
+
+    #[test]
+    fn a_window_has_so_many_iframes() {
+        let framed = super::Framed::default();
+        let mut held: Vec<_> = (0..1000).map(|_| framed.one().expect("one more")).collect();
+        assert!(framed.one().is_none());
+        // (One gone gives its place back.)
+        held.pop();
+        assert!(framed.one().is_some());
+    }
+
+    #[test]
+    fn a_page_is_told_from_another_by_its_address_but_its_fragment() {
+        let at = |href: &str| super::shown_at(href).map(|a| a.to_string());
+        assert_eq!(at("http://a.test/x?q#one").as_deref(), Some("http://a.test/x?q"));
+        assert_eq!((at("about:srcdoc"), at("About:blank#x"), at("")), (None, None, None));
+    }
+
+    /// Chromium 152's answers, asked of it for an iframe written in a page of the web, put in by a script, and sent on.
+    #[test]
+    fn an_address_that_gives_no_page_has_a_load_or_none() {
+        let of = |source: &str| without_page(&Iframe { source: Some(source.into()), ..Default::default() }, true);
+        for none in ["nowhere://at/all", "nowhere:", "mailto:a@b.test", "tel:12", "file:///etc/hosts", "ftp://127.0.0.1/a", "chrome://version", "view-source:http://a.test/", " Tel:12"] {
+            assert_eq!(of(none), Some(false), "{none}");
+        }
+        for loads in ["data:image/gif;base64,R0lG", "data:text/plain,a", "about:foo", "javascript:void 0", "ws://a.test/", "http://"] {
+            assert_eq!(of(loads), Some(true), "{loads}");
+        }
+        for unsaid in ["", "/a:b", "a b:c", "1a:b", "page.html"] {
+            assert_eq!(of(unsaid), None, "{unsaid}");
+        }
+        // (The platform's web view shows those in a page that is not from the web; and a page of ours is no such address.)
+        let web = Iframe { source: Some("https://a.test/".into()), url: Some("https://a.test/".into()), ..Default::default() };
+        assert_eq!(without_page(&web, false), None);
+        assert_eq!(of("data:text/html,a"), None);
+    }
+
+    /// A page of this disk may send its iframe to another of its folder's files, and to none beside it; one of the web to none.
+    #[test]
+    fn an_iframe_is_sent_to_its_sites_files_alone() {
+        let folder = std::env::temp_dir().join(format!("lfh-sent-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("site")).unwrap();
+        std::fs::write(folder.join("site/next.html"), "<p>next").unwrap();
+        std::fs::write(folder.join("beside.html"), "<p>beside").unwrap();
+        let root = std::fs::canonicalize(folder.join("site")).unwrap().to_string_lossy().into_owned();
+        // (Windows says it `\\?\C:\…`, which no address is written as.)
+        let root = root.trim_start_matches(r"\\?\").to_owned();
+        let address = format!("file:///{}", root.replace('\\', "/").trim_start_matches('/'));
+        let site = FrameSite { root: root.clone(), directory: root };
+        let sent = |url: &str, site: Option<&FrameSite>| sent_to(&Iframe { source: Some("first.html".into()), ..Default::default() }, url, site);
+        let next = format!("{address}/next.html?a#b");
+        let there = sent(&next, Some(&site));
+        assert!(there.file.as_deref().is_some_and(|f| f.ends_with("next.html")) && is_native(&there), "{there:?}");
+        assert_eq!(there.source.as_deref(), Some(&*next));
+        assert_eq!(sent(&next, None).file, None);
+        for other in [format!("{address}/../beside.html"), format!("{address}/none.html"), "file:///etc/hosts".into(), "about:blank".into(), "data:text/html,x".into()] {
+            assert_eq!(sent(&other, Some(&site)).file, None, "{other}");
+        }
+        assert!(may_name("null", &next) && may_name("null", "app://host/x.html") && may_name("app://host", "app://host/x.html"));
+        for (origin, url) in [("https://page.test", &*next), ("https://page.test", "app://host/x.html"), ("", &*next), ("app://host", "FILE:///x")] {
+            assert!(!may_name(origin, url), "{origin:?} to {url}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     fn of(src: &str) -> Iframe {
         Iframe { source: Some(src.into()), opaque: Some(false), ..Default::default() }
@@ -1357,6 +2461,76 @@ mod data_tests {
         assert_eq!(data_kind(&Iframe { webview: true, ..of("data:text/html,y") }), None);
     }
 
+    /// An iframe that loaded and goes elsewhere shows its next document once the scripts of the page around it had their turn
+    /// since: they hear of a `load` for each of its documents. At once around it when it runs none.
+    #[test]
+    fn an_iframe_goes_on_once_its_load_was_heard() {
+        let dir = std::env::temp_dir().join(format!("lf-goes-on-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><body><iframe src='child.html' width=200 height=100></iframe>").unwrap();
+        std::fs::write(dir.join("child.html"), "<!doctype html><body>child").unwrap();
+        let folder = dir.to_string_lossy().into_owned();
+        for scripted in [false, true] {
+            let mut opened = crate::open_site(&folder, "index.html", 400.0, 300.0, None).unwrap();
+            let view = &mut opened.view;
+            view.frame_site = Some(super::FrameSite { root: folder.clone(), directory: folder.clone() });
+            view.scripted = scripted;
+            let draw = |view: &mut crate::view::View| {
+                view.frame(&mut crate::test_host::FakeHost, &mut crate::draw::DrawList::new(), crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+                let f = view.iframes.values().next().unwrap();
+                (f.told_loaded, f.leaves())
+            };
+            assert_eq!(draw(view), (true, false));
+            view.iframes.values_mut().next().unwrap().sent = Some(super::Go { url: "about:blank".into(), ..Default::default() });
+            assert_eq!(draw(view).1, scripted);
+            assert_eq!(draw(view).1, scripted, "a frame is no turn of its scripts");
+            view.turns += 1;
+            assert!(!draw(view).1);
+            // Loaded and gone in one turn of its own: that `load` is heard as well.
+            let n = *view.iframes.keys().next().unwrap();
+            let f = view.iframes.get_mut(&n).unwrap();
+            f.told_loaded = false;
+            f.view.as_mut().unwrap().goes.push(super::Routed { up: 0, down: Vec::new(), go: super::Go { url: "data:text/html,<p>there".into(), ..Default::default() } });
+            draw(view);
+            assert_eq!(draw(view), (true, scripted));
+            if scripted {
+                view.turns += 1;
+                assert_eq!(view.frame_loads(n, "child.html", false), "1");
+                assert!(!draw(view).1);
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The page around an iframe reads the document that iframe shows, asked for once for both, also when its own page has
+    /// sent it elsewhere since (in the turn of its `load`); a new `src` alone makes it another.
+    #[test]
+    fn a_document_on_its_way_out_is_not_asked_for_again() {
+        let dir = std::env::temp_dir().join(format!("lf-asked-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><body><iframe src='child.html' width=200 height=100></iframe>").unwrap();
+        std::fs::write(dir.join("child.html"), "<!doctype html><body>child").unwrap();
+        let folder = dir.to_string_lossy().into_owned();
+        let mut opened = crate::open_site(&folder, "index.html", 400.0, 300.0, None).unwrap();
+        let view = &mut opened.view;
+        view.frame_site = Some(super::FrameSite { root: folder.clone(), directory: folder.clone() });
+        view.frame(&mut crate::test_host::FakeHost, &mut crate::draw::DrawList::new(), crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+        let n = *view.iframes.keys().next().unwrap();
+        let address = "https://page.test/child.html";
+        let frame = crate::electron::WebFrame { id: 7, url: address.into(), root: folder.clone(), policy: 0 };
+        let shown = crate::electron::LoadedFrame { frame, file: "child.html".into(), root: folder.clone(), base: folder.clone(), status: 200, referrer: String::new(), posted: false };
+        for (record, once) in [(None, true), (Some(false), true), (Some(true), false)] {
+            let f = view.iframes.get_mut(&n).unwrap();
+            (f.web, f.opaque, f.read) = (Some(shown.clone()), Some(false), false);
+            f.sent = record.map(|record| super::Go { url: "https://page.test/next".into(), record, ..Default::default() });
+            // (Asked for, it is refused here: no main process answers.)
+            let read = view.frame_document(Some(n), address, "child.html", "", 0).expect("an answer");
+            assert_eq!(read.map(|w| w.frame.id).ok(), once.then_some(7), "{record:?}");
+            assert_eq!(view.iframes[&n].read, once, "{record:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// A sandbox holds for the pages within its page, however deep: their origin is opaque and they run nothing where it
     /// says so, whatever their own iframe allows. A data: URL's page is of an opaque origin by itself: one within it with
     /// an address has that address's.
@@ -1370,14 +2544,21 @@ mod data_tests {
         let none = Sandboxed::default();
         assert_eq!(within(none, sandboxed(false, true)), (Some(false), none));
         let (opaque, scripts_only) = within(none, sandboxed(true, true));
-        assert_eq!((opaque, scripts_only), (Some(true), Sandboxed { opaque: true, scriptless: false }));
+        assert_eq!((opaque, scripts_only), (Some(true), Sandboxed { opaque: true, scriptless: false, kept: 15 }));
         assert_eq!(within(scripts_only, sandboxed(false, true)), (Some(true), scripts_only), "a page of a site in a sandboxed one");
         let (opaque, origin_only) = within(none, sandboxed(false, false));
-        assert_eq!((opaque, origin_only), (Some(false), Sandboxed { opaque: false, scriptless: true }));
+        assert_eq!((opaque, origin_only), (Some(false), Sandboxed { opaque: false, scriptless: true, kept: 15 }));
         assert!(within(origin_only, sandboxed(false, true)).1.scriptless);
-        assert_eq!(within(origin_only, sandboxed(true, true)).1, Sandboxed { opaque: true, scriptless: true });
+        assert_eq!(within(origin_only, sandboxed(true, true)).1, Sandboxed { opaque: true, scriptless: true, kept: 15 });
         let data = Iframe { scripts: true, ..of("data:text/html,x") };
         assert_eq!(within(none, data), (Some(true), none));
+        // Whether it may send the window elsewhere: the stricter of the two; its forms and other windows: kept by either.
+        let kept = |around: u8, own: u8| {
+            let iframe = Iframe { kept: own, ..sandboxed(false, true) };
+            within(Sandboxed { kept: around, ..none }, iframe).1.kept
+        };
+        assert_eq!([kept(0, 0), kept(1, 2), kept(2, 1), kept(1, 0), kept(1, 3), kept(0, 1)], [0, 2, 2, 1, 3, 1]);
+        assert_eq!(kept(1 | super::Sandbox::NO_FORMS, 1 | super::Sandbox::NO_POPUPS), 1 | super::Sandbox::NO_FORMS | super::Sandbox::NO_POPUPS);
     }
 
     #[test]

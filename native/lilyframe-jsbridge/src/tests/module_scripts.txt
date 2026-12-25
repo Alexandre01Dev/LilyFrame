@@ -1,0 +1,38 @@
+a file: m.js, load
+again: load
+named another way: load, load
+with a fragment: m.js, load
+with a query: m.js, load
+imported after: nothing | 1
+imported first: o.js, load | 1
+one another imports: p.js, n.js, load
+then that one: load
+two at once: q.js, load, load
+one that throws: bad.js, load | errors: bad
+one that throws, again: load | errors: bad
+one that is missing, twice: error, error
+a missing one, imported twice: TypeError, TypeError
+a missing one, imported, then a script: TypeError, error
+a missing one, then imported: TypeError
+one that imports a missing one, twice: error, error
+one that imports that one, then that one: error, error
+a good one of that graph: good.js, load
+a data: one twice: data, load, load
+a blob: one twice: blob, load, load
+a blob: one, revoked at once: blob, load
+a blob: one, revoked before: error
+a classic blob: one, then one revoked at once: put, blob true, load, put, blob true, load
+a classic blob: one, revoked before: error
+classic blob: ones in order: 1, load, 2, load
+a blob: one that throws, and one that is no script: load, load | errors: thrown, SyntaxError
+an inline one: put, microtask, inline
+the same text twice: inline, inline
+an inline one taken out at once: inline
+its text changed at once: inline
+its text given after: given, inline
+currentScript: null
+an inline one that throws: inline | errors: thrown
+one that is no script: nothing | errors: SyntaxError
+an inline one of a module there is: inline 1
+a classic one after it: classic, inline
+in order: slow.js, load, inline

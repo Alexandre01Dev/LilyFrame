@@ -1,0 +1,4 @@
+the page says health is 75
+heal answers 75
+the player uses Potion
+Sword 1 epic, Potion 4 common

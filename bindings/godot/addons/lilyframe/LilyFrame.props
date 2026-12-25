@@ -1,0 +1,13 @@
+<!-- Imported by a game's project, puts the native libraries beside its assemblies, in what Godot exports as well. What runs
+     a Froglet page while it is written (fletvm_dom) stays in the addon: a page that ships has none of it. The program that
+     shows pages of the web, the folder web beside the library where there is one, goes to what Godot exports alone: the editor
+     has it in the addon. -->
+<Project>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)bin/$(GodotTargetPlatform)/*"
+      Exclude="$(MSBuildThisFileDirectory)bin/$(GodotTargetPlatform)/*fletvm_dom*" Link="%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)bin/$(GodotTargetPlatform)/web/**"
+      Link="web/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

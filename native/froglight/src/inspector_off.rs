@@ -111,6 +111,7 @@ impl Panel {
     pub fn holds_site(&self) -> bool {
         false
     }
+    pub fn forget_page(&mut self) {}
     pub fn recompile(&mut self, _: &mut View) {}
     pub fn key(&mut self, _: &mut dyn Host, _: i32, _: i32, _: i32, _: Option<char>) -> Option<bool> {
         None

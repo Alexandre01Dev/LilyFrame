@@ -686,9 +686,9 @@ A was chosen, on this evidence:
 How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-host`'s `view_link.rs`):
 - **The page host.** unbound-electron starts a view's webContents' FrogLight with `--view-out <socket>` (a socket
   beside the main link's, in its private folder) and without the arguments meant for the app's windows. It is never
-  shown, and draws with OpenGL. When its view is put in a window, the window is told `viewRemote {id, socket}`
-  (again whenever either is started anew), and connects: a `HELLO` with the main process's token, its window id and
-  its rendezvous's name. The window that connects last takes the view (its move to another window); the link of the
+  shown, and draws with OpenGL. When its view is put in a window, the window is told `viewRemote {id, socket,
+  session}` (`session`: a number, the same for the pages of one session; again whenever either is started anew), and
+  connects: a `HELLO` with the main process's token, its window id and its rendezvous's name. The window that connects last takes the view (its move to another window); the link of the
   one before is closed. Through it all the page goes on: its scripts, timers, state and connections.
 - **The link.** The window sends the view's layout (`LAYOUT`: its size in points, the scale, whether it is seen and
   focused, its colour) and the input over it (`INPUT`, each with the time it was sent); the page host lays its page
@@ -709,6 +709,15 @@ How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-h
   view's latest surface (flipped: OpenGL's rows go up). Each turn the window takes the surfaces that came, shows each
   view's newest frame and places every layer in one Core Animation transaction, then gives back the surfaces it no
   longer shows. A capture blends the same frames into the window's picture, where the screen shows them.
+- **Nobody looks.** A window's pages are told they are hidden when the window is covered, and when nothing of it was
+  seen for twenty seconds after it was put on screen (opened behind others, or on a locked or sleeping screen): thirty
+  seconds after its start, App Nap leaves such a window's process no time on a busy machine, and it gives back no
+  surface (`FROGLIGHT_OCCLUDED=0`: never told, for a run whose frames are read on a locked session). A page at rest out
+  of sight lets go of all its surfaces. A covered window keeps the last picture of each view still in its place, lent to
+  the system meanwhile (`IOSurfaceSetPurgeable`): it counts in no footprint, and is there when the window is seen again
+  unless the system took it (the page's colour then). A tab chosen again shows the picture of the one left, in the same
+  place and of the same session only, until its first frame, 150 ms at most: a press, a wheel or a scroll on that
+  picture reaches neither page, a letter never the hidden one, and a capture leaves it out.
 - **Trust.** A page host must say the token to be heard, and the window takes a surface only from the process at the
   other end of that view's link: the mach message's audit trailer gives the sender's pid, checked against the
   socket's `LOCAL_PEERPID`.
@@ -780,7 +789,7 @@ main process is the page's network, as Chromium's network service is a renderer'
   included), a `protocol.handle('https')` (or `'http'`) of that session in place of the network, and its cookies.
   Redirects are followed (at most 20, then `-310`; a 303, and a `POST`'s 301 or 302, become a `GET`; `Authorization`
   dropped across origins), with `will-redirect` (preventable) and `did-redirect-navigation`. Then `did-navigate` (any
-  status: a 403 is a page too) and `did-finish-load`. A failure is `did-fail-load` with Chromium's code (`-105` name not
+  status: a 403 is a page too) and `did-finish-load`, once its iframes and its pictures have come. A failure is `did-fail-load` with Chromium's code (`-105` name not
   resolved, `-102` refused, `-101` reset, `-118` timed out, `-200` to `-202` certificates, `-3` aborted), and the
   promise rejects as Electron's: `ERR_NAME_NOT_RESOLVED (-105) loading '…'`. `loadURL`'s `httpReferrer`,
   `extraHeaders`, `postData` and `userAgent` are honoured.
@@ -801,8 +810,11 @@ main process is the page's network, as Chromium's network service is a renderer'
   `send`; test `request-headers`):
   - Fetch Metadata (`services/network/sec_header_helpers.cc`), only to a potentially trustworthy address (https,
     loopback, `localhost`): `Sec-Fetch-Mode` `navigate` and `Sec-Fetch-Dest` `document` (`iframe` for a subframe) for a
-    navigation; `no-cors` with `script`, `style` or `image` for those files; `cors` and `font` for a font; `cors` (or
-    the page's mode) and `empty` for a page's fetch and XHR. `Sec-Fetch-Site` is `none` for the app's own `loadURL`,
+    navigation; `no-cors` with `script`, `style`, `image`, `video` or `audio` for those files; `cors` and `font` for a
+    font; `same-origin` and `worker` for a worker's script; `cors` (or the page's mode) and `empty` for a page's fetch and
+    XHR. A file is of the kind of what asks for it, never of the ending of its address (`site::AskedAs` in the compiler,
+    `typeAsked` in `windows.cjs`, which gives `webRequest` its `resourceType` too; test `request-kinds`).
+    `Sec-Fetch-Site` is `none` for the app's own `loadURL`,
     and otherwise the furthest of `same-origin`, `same-site`, `cross-site` between the initiator and every address of
     the redirect chain. Two addresses are same-site when they have the same scheme and the same registrable domain, or
     the same host (`SameDomainOrHost`, `INCLUDE_PRIVATE_REGISTRIES`): the public suffix list, vendored unchanged in
@@ -871,6 +883,31 @@ main process is the page's network, as Chromium's network service is a renderer'
 - **Its navigations are the main process's**: the page going to another address of the web (`location.href`, a link,
   `location.reload()`) needs no gesture there, emits `will-navigate` (preventable) and loads the new page as
   `loadURL` does, the window's FrogLight started again on it.
+- **A page that is left has its last events**, in Chromium 152's order
+  ([measured](browser-tests.md#the-last-events-of-a-page)): `beforeunload` when it is asked to
+  go, before the next page is asked for and, when a script of its own leaves, before that script goes on; then, as it
+  ends, `pagehide` (`persisted` false), `visibilitychange` (`hidden`, unless it already was) and `unload`, each once, a
+  document's before its iframes' (the HTML standard's text says the innermost first). So for a link, `loadURL`, a reload,
+  and a window or a view that is closed, between `close` and `closed`; `destroy()` runs none, as in Electron.
+  - Their scripts have 500 ms together, the page's iframes included; a handler still running then is stopped. A process
+    that has not come through them after a second is ended without. The next page is being loaded meanwhile.
+  - A window that closes leaves the screen first, and a view whose page has its own process leaves its window: only
+    that process goes on, seen by nobody. A view's page that its window draws itself (`UNBOUND_ELECTRON_VIEWS=inprocess`,
+    or no process of its own to be had) has them on that window's thread: a handler that works for long holds the whole
+    window for as long, 500 ms at most.
+  - Nothing of the page runs after them but the promises they settle: no timer, no frame, no message.
+  - A page that listens to none of them is ended at once: its bridge tells the main process of the first listener
+    (`last-events`), and nothing is asked of a page that has none.
+- **A beacon and a `fetch` with `keepalive` outlive their page** (`navigator.sendBeacon`, `{ keepalive: true }`):
+  asked while it is left, they are sent, in its name and not in that of the page its window shows by then. Its origin,
+  its address and its Referrer-Policy make their `Origin` and `Referer`, its session has their cookies (`SameSite` as
+  from that page), CORS is as for any request of it. The bounds are Chromium 152's, measured:
+  - 64 KiB of bodies under way for each document, both kinds together (a beacon answers `false` past it, a `fetch`
+    fails), and 256 requests for a page, its iframes included;
+  - they are heard until the page has ended, then waited for 30 seconds; nobody reads their answers.
+  - `webRequest` listeners see them with `details.frame` null once the page is left.
+
+  Any other request of a page that was left is refused.
 - **Its iframes are subframes, as Electron has them** (`lib/electron/windows.cjs`; Electron's
   `electron_api_web_frame_main.cc`). The page asks the main process for an iframe's document (`frame-load`). The main
   process makes the frame: `frame-created`, a `WebFrameMain` with its url, origin, name, parent, top, routing id,
@@ -882,7 +919,11 @@ main process is the page's network, as Chromium's network service is a renderer'
   fetches and cookies are asked as that frame's: its own address is their initiator, and it gets its own origin's
   cookies. It stays that frame when its page is compiled again, and in the sandbox it was in: until 2026-12-23 the page
   compiled again asked as the window's own page, its cookies included (`test/frame-again.test.cjs`, and in the host
-  `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`).
+  `a_page_compiled_again_keeps_its_origin_and_its_iframes_messages`). `View::replace_page` names each field of the view it
+  replaces, so that one added later does not compile until it is said whether it goes on; what else it had left out: the
+  cap on MathML's glyphs a page shares with its iframes, the user's grant for their Froglet logic, the films pressed to
+  play, where an iframe is in the pages around it until its next turn, and the iframes gone in the same call of a script,
+  whose worlds V8 ended the process for (`a_page_compiled_again_keeps_its_grants_its_caps_and_its_place`).
   The jar stays one per profile, scoped by host and path (RFC 6265, as Chromium), never by port. A subframe
   has no preload, as in Electron without `nodeIntegrationInSubFrames`, and `executeJavaScript` in it is refused.
   The page navigating, or the iframe going, detaches it.
@@ -902,8 +943,7 @@ events and the network are the Electron layer's.
     `frames`, `top`, `parent`, `length`, `closed`, `opener`, `location` (set, and `replace`, only), `postMessage`,
     `close`, `focus` and `blur`. Anything else read, written, defined, deleted or asked with `in` throws a
     `SecurityError` with Chromium's message, and `contentDocument` is null. Such a page is never fetched into its
-    parent's world. An iframe cannot navigate the page around it (a console error, as Chromium blocks a cross-origin
-    frame's navigation of its top without a gesture);
+    parent's world. Who may send whom elsewhere is below, "An iframe goes elsewhere";
   - `postMessage` between the worlds is a structured clone with its transfer list (MessagePorts included). The target
     origin is checked. `event.origin` is the sender's origin, and `event.source` is the sender's `WindowProxy`, which
     can post back. Messages waiting for an iframe follow it when its page's nodes move. Every `postMessage` needs its
@@ -911,6 +951,57 @@ events and the network are the Electron layer's.
   - tests: the bridge's `src/tests/frame_messages.rs` and the host's `tests/frame_ports.rs`, neither with Electron.
 - unbound-electron: the subframe in the main process's tree and its events (above), its document loaded through the
   session as a `subFrame` request, and its requests and cookies asked as that frame's, through the main process.
+
+**An iframe goes elsewhere** (sign-in, payment and film embeds do it all the time; until 2026-12-23 such an iframe stayed
+where it was, but for its `src` written by the page around it). `test/frame-goes.test.cjs` plays 90 cases on localhost and
+compares, for each, what the server was asked and what each page said with what Chromium 152 did: 75 are the same in V8 and
+in QuickJS (7 of the 79 there were at first, before), and the 15 others are written in the test, each with why (nine count the
+window's own history from each page it opens; the others are a request asked for once the script that asks has ended, a form
+not sent again, and what a `javascript:` address writes, which is not shown).
+- **The ways**: the iframe's own `location` (`href`, `assign`, `replace`, `reload`, `hash`), a link or a form of it (its
+  own `target`, `_self`, `_parent`, `_top`, a name), `<meta refresh>`, `history`; from around it, `src` and `srcdoc`
+  written, `contentWindow.location`, a link or a form with its name.
+- **Who may** (`lilyframe_host::goes`, `may_go`, HTML's "allowed by sandboxing to navigate"): a page itself and those within
+  it; the one at the top, by a page of its own site, or by a click or a key in the page that asks; no other page around
+  it. In a sandbox, its flags first: `allow-top-navigation`, `allow-top-navigation-by-user-activation`, `allow-forms`. One
+  that may not is told so where Chromium says it (a `SecurityError`, or a line in the console).
+- **What is sent**: the request is the asking document's, not the page around's: its address is the referrer, by its own
+  policy or the link's, its site what `SameSite` is judged by, at each address the request is sent on to; `null` for a page
+  with no origin. The answer is judged (`X-Frame-Options`, `frame-ancestors`) before a byte of it is read by the page.
+- **The document it leaves** is shown and runs until the next one is there; then it has its last events, its world is
+  freed, and the iframe's element has one `load`. An answer with nothing to show (204, 205, a file to keep) leaves it there.
+  The iframe keeps its `name` and its `contentWindow`.
+- **The page around does not wait for it**: until the document has come, what it reaches is what the iframe showed, its
+  `about:blank` at first, as in Chromium. (A page from the web asked for each iframe's document of its own origin as it was
+  read, and stood still until the answer: "What a page's `load` waits for" in docs/browser-tests.md has the times.)
+- **Each document is asked for once**, whichever of the two reads it first. An iframe whose page left in the turn of its
+  `load` was an exception until 2026-12-24: the page around, told of that `load`, found it on its way elsewhere, took that for
+  a new `src`, and asked for the document again, for nobody (4 times of 8 here). A server saw the page asked for twice.
+- **Its address** is the one its redirects ended at, for the page around too (`contentDocument.URL`, what its links are read
+  against): it was the one asked for.
+- **Where there is no document to ask for** (`mailto:`, an app's scheme that nothing here serves) it stays as it is, without a
+  `load`; a page is shown once in itself, and a window has 1,000 iframes at most (docs/browser-tests.md has both).
+- **History**: an iframe's documents are entries of the window's one history (`goes::Joint`), 50 of them at most:
+  `history.length` counts them, `back`, `forward` and `go` of any of its pages go through them.
+  Their addresses take 8 MB at most: past it, the steps the furthest behind are let go of (a page that gives `pushState`
+  addresses of 2 MB keeps four of them, Chromium 50). One over 2 MB is the page's to read, and is not kept: the step is at the
+  address before it. An iframe sent to an address over 2 MB shows an empty page, as in Chromium (`about:blank#blocked`), a
+  `data:` one in its `src` apart, which is shown. What the history holds of an iframe goes with it.
+- **A form is sent once.** Going back to a page that one brought (`POST`) shows an empty page and asks for nothing, as
+  Chromium (`ERR_CACHE_MISS`), and that page's own `location.reload()` leaves it as it is. Chromium sends the form again for
+  the latter, without a question: a known difference, kept until the browser can ask whether to send it again. What a form
+  sent is not kept in the history.
+- In Electron, `will-frame-navigate` is emitted for the iframe, and `will-navigate` when it sends the window's page, both
+  with their `initiator`, and either can be prevented.
+- **Not done**: a page left is loaded again when it is gone back to, without its `history.state`; an iframe in which no
+  script may run has no world here, so that its links and forms do nothing (its `<meta refresh>` works); a link of an iframe
+  to a new window opens none; a `blob:` address is not followed; the browser's own pages for what cannot be
+  loaded are empty; a `<meta refresh>` a script puts in goes nowhere; a `srcdoc` resolves its addresses by its page's, not by
+  the `<base>` of the page around; `window.name` written in an iframe is not seen from around it; what is written in a
+  document is not shown once it is read (`document.write`, the text a `javascript:` address gives), nor in an empty iframe's
+  (`f.contentDocument.open()`, `write`, `close`): Chromium shows it, here the page before it stays. There are no Trusted Types
+  here: a policy's `require-trusted-types-for` keeps neither such an address nor `innerHTML` from anything.
+
 - **No site isolation.** Chromium puts a frame of another site in a renderer process of its own. Here the frame is a
   world in its page's process: its page's FrogLight, its page host for a view, its window's in the fallback. Its
   `processId` is its page's. The rules above keep the two worlds apart, but a fault in the bridge or the engine is not
@@ -927,7 +1018,7 @@ What is not done, and what differs from Chromium:
   granted nothing). There is no `EventSource`. A worker's requests take the page's route but are not tested. A
   utility process's `net` is Node's fetch, without a session (as before).
 - **Missing from the network**: an HTTP cache (each address is fetched once per page: the spool), the preflight cache,
-  `SameSite` (cookies are sent cross-site), authentication prompts (`login`), client certificates, proxies. The
+  authentication prompts (`login`), client certificates, proxies. The
   public suffix list is a copy of a given day's (its README says which): Chromium's is the one built into it.
 - **What the requests do not carry, or carry approximately**:
   - Chromium's TLS: Node's OpenSSL makes the connection, with its own cipher list, extensions and order. Nothing here
@@ -936,14 +1027,12 @@ What is not done, and what differs from Chromium:
     agree with, so none is sent;
   - `Upgrade-Insecure-Requests`: Chromium sends it on navigations because Blink honours the CSP directive
     `upgrade-insecure-requests`. The engine does not honour it, so the header is not sent;
-  - `Sec-Fetch-User`: sent only for a navigation with user activation, which the page's messages do not carry yet, so
-    it is never sent;
-  - a file whose type the page does not say (`other`: a manifest, a worker, media) gets no Fetch Metadata rather than a
-    wrong one; `Sec-Fetch-Storage-Access` is never sent;
+  - `Sec-Fetch-User`: sent for what an iframe or a page within one sends elsewhere by a click or a key; a page's own
+    navigations do not say it yet;
+  - a file nobody says the use of (`other`) gets no Fetch Metadata rather than a wrong one; `Sec-Fetch-Storage-Access` is never sent;
   - header order is ours (Host, Connection, Content-Length, the cache's, then the request's), not necessarily
     Chromium's.
-- **Another origin's iframe** runs in its page's process (no site isolation, above). `SameSite` is not applied, so
-  it gets its cookies as a first-party frame would.
+- **Another origin's iframe** runs in its page's process (no site isolation, above).
 - **The main resource is always HTML**, and the charset its `Content-Type` names is lost (the page's own `<meta
   charset>` is read). A window's page and an iframe's document keep one file per path (their address is read back
   from it): two that differ only by their query share it. A page's subresources do not (0e442d26, "The spool").
@@ -1140,10 +1229,11 @@ its assets are streams, and an API proxy answers `POST`s. unbound-electron serve
   `Cache-Control` (`lilyframe-compiler`'s `keep.rs`; what it does not say counts as `no-store`). So a script sent
   `no-store` leaves nothing there, nor an inline one, whatever their page's own answer. A font given as a `data:` URL is
   kept as the file that holds it is, a sheet or the document; one a script writes in the page is not.
-  Each entry is one site's (its scheme and registrable domain, `cacheSite`; an iframe's its own site's in its page's), as
-  the HTTP cache's: a page cannot tell, by how fast a script compiles or a font shows, what another site loaded. The price
-  is a copy of a shared library a site. The other libraries (`unbound-cef`, `unbound-webview2`, `unbound-tauri`) have no
-  list of the public suffixes: there a site is a whole host. What is made of the machine's own fonts is every page's.
+  Each entry is one site's (its scheme and registrable domain, `cacheSite`; an iframe's its own site's in its page's),
+  as the HTTP cache's: a page cannot tell, by how fast a script compiles or a font shows, what another site loaded. The
+  price is a copy of a shared library a site ([browser-benchmarks.md](browser-benchmarks.md), "What each site's own
+  files cost"). The other libraries (`unbound-cef`, `unbound-webview2`, `unbound-tauri`) have no list of the public
+  suffixes: there a site is a whole host. What is made of the machine's own fonts is every page's.
   A session that keeps nothing (in memory, `setHttpCache(null)` or `setRestFiles(false)`) neither writes nor reads them: its
   pages compile their scripts at each visit, read the big ones from a file without a name, and have their fonts decoded in
   the page's own folder.
@@ -1245,6 +1335,12 @@ The process stays alive until `app.quit()` or `app.exit()`, even with no window,
 - `app.requestSingleInstanceLock()` answers `true`: there is no lock between processes yet, and `second-instance`,
   `open-file` and `open-url` are never emitted. VS Code does not need them: it keeps a single instance with its own
   socket in the user data folder.
+
+A page that fails (a panic in LilyFrame, [A page that fails](froglight.md#a-page-that-fails)) leaves its window open, as a
+renderer that is gone does in Electron: `render-process-gone` on `app` and on the `webContents`, `{ reason: 'crashed',
+exitCode: 101 }`; `isCrashed()` is true, a load under way is refused (`ERR_FAILED`), `executeJavaScript` too, and
+`reload()` or `loadURL()` starts a new FrogLight. When the window's whole process ends, the same event comes and the
+window closes.
 
 ### Utility processes
 
@@ -1369,6 +1465,11 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 - **A navigation restarts the window's FrogLight.** A second `loadURL` or a `reload` starts a new process for the
   same window. In-page navigation is routed to the main process (`will-navigate`) only for a page from the web going to
   another address of the web; `window.open` is not, and `setWindowOpenHandler` decides nothing because nothing asks it.
+- **`beforeunload` cannot keep the user in a page.** The event runs, and what it answers (`preventDefault()`,
+  `returnValue`) is not obeyed: no question can be shown yet, and a page obeyed without one would hold its window.
+  `will-prevent-unload` is not emitted. An iframe taken out of a page that stays, or sent elsewhere in it, has no
+  last events, and one in a world of its own does not hear `visibilitychange` when its window is hidden.
+- **`console-message` is not emitted for a page**: what it writes on its console stays in its window's process.
 - **No back and forward list.** `navigationHistory` has Electron's methods over one entry, the page loaded now
   (Chromium's initial entry before any): `canGoBack` and `canGoForward` are false, `goBack`, `goForward`, `goToIndex`
   and `goToOffset` do nothing, `removeEntryAtIndex` never removes the active entry (as Chromium's), and `restore` loads

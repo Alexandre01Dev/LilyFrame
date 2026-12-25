@@ -1,0 +1,21 @@
+<!-- A page of the web with an address bar: the same control, whose Source is an address. -->
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:lf="using:LilyFrame.Embed"
+        x:Class="Example.SiteWindow"
+        Title="{Binding #Site.Title}" Width="900" Height="640">
+  <DockPanel>
+    <DockPanel DockPanel.Dock="Top" Margin="8">
+      <Button Name="Back" Content="Back" Margin="0,0,8,0" Command="{Binding #Site.GoBack}"
+              IsEnabled="{Binding #Site.CanGoBack}" />
+      <Button Name="Forward" Content="Forward" Margin="0,0,8,0" Command="{Binding #Site.GoForward}"
+              IsEnabled="{Binding #Site.CanGoForward}" />
+      <Button Name="Go" DockPanel.Dock="Right" Content="Go" Margin="8,0,0,0" IsDefault="True" Click="OnGo" />
+      <!-- Where the page shown really is, whatever it says of itself. -->
+      <TextBox Name="Bar" Text="{Binding #Site.Address, Mode=OneWay}" />
+    </DockPanel>
+    <TextBlock Name="Said" DockPanel.Dock="Bottom" Margin="8" TextWrapping="Wrap" />
+    <lf:LilyFrameView Name="Site" PageLoaded="OnLoaded" LoadFailed="OnFailed" Navigated="OnNavigated"
+                      OpenRequested="OnOpen" />
+  </DockPanel>
+</Window>

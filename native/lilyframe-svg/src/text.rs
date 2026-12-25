@@ -381,6 +381,12 @@ impl Context<'_> {
         (owners, placed)
     }
 
+    /// The box of a `text` element whose paint is `paint` (SVG 2 §8.10: its glyphs' cells); none past what an instance may take.
+    pub(crate) fn text_bbox(&self, e: &Element, paint: &Paint, viewport: V2) -> Option<[f32; 4]> {
+        let (_, placed) = self.placed(e, paint, viewport);
+        self.spend(placed.len().saturating_mul(crate::PIXELS_PER_INSTANCED)).then(|| cells_bbox(&placed))?
+    }
+
     /// The outlines of a `text` element's visible glyphs in `local`, for a clip path; none past what an instance may take.
     pub(crate) fn text_outlines(&self, e: &Element, paint: &Paint, local: &M, viewport: V2) -> Vec<Vec<V2>> {
         let (owners, placed) = self.placed(e, paint, viewport);
@@ -399,13 +405,8 @@ impl Context<'_> {
         if placed.is_empty() {
             return;
         }
-        // The text's box (its glyphs' cells), for a gradient's objectBoundingBox.
-        let mut bbox: Option<[f32; 4]> = None;
-        for g in &placed {
-            let (ascent, descent) = g.font.metrics.ascent_descent(g.size);
-            let cell = [g.x as f32, (g.y - ascent) as f32, (g.x + g.advance) as f32, (g.y + descent) as f32];
-            bbox = Some(bbox.map_or(cell, |b| [b[0].min(cell[0]), b[1].min(cell[1]), b[2].max(cell[2]), b[3].max(cell[3])]));
-        }
+        // The text's box, for a gradient's objectBoundingBox.
+        let bbox = cells_bbox(&placed);
         // In an instance, the text's box on the canvas and an element a glyph taken from the budget before a glyph is drawn
         // (the audit of 2026-11-26, E-1-ter: a text fanned out by uses took 27.7 s): past it nothing is drawn.
         if let Some(b) = bbox {
@@ -512,6 +513,17 @@ fn text_length(text: &str, font_size: f64) -> Option<f64> {
     parse_float(t.strip_suffix("px").unwrap_or(t))
 }
 
+/// The box of glyphs' cells, None without a glyph.
+fn cells_bbox(placed: &[Placed]) -> Option<[f32; 4]> {
+    let mut bbox: Option<[f32; 4]> = None;
+    for g in placed {
+        let (ascent, descent) = g.font.metrics.ascent_descent(g.size);
+        let cell = [g.x as f32, (g.y - ascent) as f32, (g.x + g.advance) as f32, (g.y + descent) as f32];
+        bbox = Some(bbox.map_or(cell, |b| [b[0].min(cell[0]), b[1].min(cell[1]), b[2].max(cell[2]), b[3].max(cell[3])]));
+    }
+    bbox
+}
+
 /// How far down the alphabetic baseline goes from the text's y for a `dominant-baseline`.
 fn baseline_shift(font: &FontFile, baseline: &str, size: f64) -> f64 {
     let (ascent, descent) = font.metrics.ascent_descent(size);
@@ -530,12 +542,12 @@ fn baseline_shift(font: &FontFile, baseline: &str, size: f64) -> f64 {
 fn x_height(font: &FontFile, size: f64) -> f64 {
     let Some(x) = font.metrics.glyph('x' as u32) else { return size / 2.0 };
     let top = font.outline(x).iter().flatten().map(|p| p.1).fold(f32::MIN, f32::max);
-    if top <= 0.0 { size / 2.0 } else { top as f64 * size / font.metrics.units_per_em as f64 }
+    if top <= 0.0 { size / 2.0 } else { top as f64 * size / font.metrics.em }
 }
 
 /// A placed glyph's contours on the canvas: its quadratic curves flattened where they are drawn.
 fn glyph_contours(g: &Placed, local: &M, out: &mut Vec<Vec<V2>>) {
-    let scale = g.size / g.font.metrics.units_per_em as f64;
+    let scale = g.size / g.font.metrics.em;
     let place = |x: f32, y: f32| local.apply(v2((g.x + x as f64 * scale) as f32, (g.y - y as f64 * scale) as f32));
     for contour in g.font.outline(g.glyph) {
         let m = contour.len();

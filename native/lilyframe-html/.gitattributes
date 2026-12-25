@@ -1,0 +1,2 @@
+# Trees byte for byte, carriage returns included.
+tests/data/*.dat -text

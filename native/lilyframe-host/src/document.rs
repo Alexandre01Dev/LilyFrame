@@ -104,7 +104,7 @@ impl FontFiles {
         let units = prepared
             .or_else(|| self.kerning.iter().find_map(|set| set.subset((file, table), &characters)))
             .unwrap_or_else(|| {
-                let em = f64::from(font.units_per_em);
+                let em = font.em;
                 if stands.is_empty() {
                     return font.kerning_pairs(&characters, em);
                 }
@@ -137,7 +137,7 @@ impl FontFiles {
     }
 
     fn scale_pairs(units: &[metrics::Pair], font: &TrueType, size: f64) -> Vec<core::KernPair> {
-        let scale = size / f64::from(font.units_per_em);
+        let scale = size / font.em;
         units.iter().map(|&(left, right, value)| core::KernPair { left, right, adjustment: value * scale }).collect()
     }
 
@@ -356,6 +356,12 @@ impl BySlot {
             }
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times `Document::is_at` was asked.
+    pub(crate) static BOXES_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -710,7 +716,7 @@ impl Document {
         let (face, size, marks) = (key.0.as_str(), f64::from_bits(key.1), key.2);
         // Measured at the font the browser makes for the size (platform_size), set at the size itself: the core scales
         // nothing.
-        let measured = platform_size(size);
+        let measured = platform_size(size, lilyframe_truetype::screen_scale());
         // A fallback run's font of an explicit line height (text_key: "face\u{1}element face"): its face's glyphs and
         // kerning, its element's line metrics (the C# MixedFontSource).
         let (glyph_face, metrics_face) = face.split_once('\u{1}').unwrap_or((face, face));
@@ -752,9 +758,9 @@ impl Document {
             (record.metrics, record.glyphs, Some(record.units))
         } else {
             let (ascent, descent, gap) = line_source.line_metrics(measured);
-            // (A few fonts say a negative gap, macOS's Tamil Sangam MN: the core takes none, and refused the whole page.)
+            // (A few fonts say a negative gap, macOS's Tamil Sangam MN: a line keeps a height, or the core refuses the page.)
             let metrics =
-                core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap.max(0.0), missing_advance: 0.0, x_height: line_source.x_height(measured), cap_height: line_source.cap_height(measured) };
+                core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap.max(-ascent - descent), missing_advance: 0.0, x_height: line_source.x_height(measured), cap_height: line_source.cap_height(measured) };
             // A stand-in of an emoji sequence takes its cluster's advance, a continuation none (clusters).
             let cluster_file = self.fonts.face_file(glyph_face).unwrap_or_default();
             let glyphs: Vec<core::GlyphAdvance> = characters
@@ -862,6 +868,29 @@ impl Document {
         Some(if groups.is_empty() { shaped } else { crate::clusters::joined(&file, &shaped, &groups) })
     }
 
+    // What the lines of a text leaf that break at its soft hyphens end with; None without one. `auto` is the font's hyphen
+    // (U+2010), or a hyphen-minus when it has none (Blink's `ComputedStyle::HyphenString`).
+    fn hyphen_of(&mut self, page: &Page, n: usize) -> Option<String> {
+        let node = &page.nodes[n];
+        node.text.as_deref().filter(|text| text.contains('\u{AD}'))?;
+        if let Some(hyphen) = node.text_style.hyphen.as_deref() {
+            // (A line break in it is as wide as a space, and breaks nothing.)
+            return Some(hyphen.replace(['\n', '\r', '\t', '\u{C}'], " "));
+        }
+        let (face, ..) = Self::text_key(page, n);
+        let glyph_face = face.split_once('\u{1}').map_or(face.as_str(), |(glyph, _)| glyph);
+        self.fonts.learn(glyph_face);
+        let own = self.fonts.metrics(glyph_face).is_some_and(|font| font.advance(0x2010, 1.0).is_some());
+        Some(if own { "\u{2010}" } else { "-" }.to_owned())
+    }
+
+    // The characters a text leaf's font needs: its text's, and its hyphen's.
+    fn drawn_characters(&mut self, page: &Page, n: usize) -> Vec<u32> {
+        let mut text = self.core_text(page, n).unwrap_or_default();
+        text.push_str(&self.hyphen_of(page, n).unwrap_or_default());
+        text.chars().map(|c| c as u32).collect()
+    }
+
     // The face of the element a text is in: its nearest box with a font of its own (a strut).
     fn element_face(page: &Page, n: usize) -> Option<String> {
         let mut at = page.nodes[n].parent;
@@ -950,6 +979,7 @@ impl Document {
         if node.corner_radius > 0.0 && style.radii() == [0.0; 4] {
             style.set_radii([node.corner_radius as f64; 4]);
         }
+        style.bound_radii();
         let set_focusable = |style: &mut Style, tab: i32| {
             style.set_u32(536, core::FOCUS_FOCUSABLE);
             style.set_i32(540, tab);
@@ -1052,6 +1082,10 @@ impl Document {
         let text = self.core_text(page, n);
         let text_style = node.text_style.clone();
         let unit = node.style.line_height_unit();
+        let hyphen = self.hyphen_of(page, n).map_or(0, |hyphen| {
+            // SAFETY: the string's own bytes, which live through the call.
+            unsafe { core::lf_ui_hyphen(hyphen.as_ptr(), hyphen.len() as u32) }
+        });
         let (lo, ll) = match label {
             Some(l) => self.append_text(&l),
             None => (0, 0),
@@ -1081,7 +1115,7 @@ impl Document {
             style.set_u32(460, text_style.rgba);
             let (o, l) = self.append_text(&t);
             style.set_u32(440, CONTENT_TEXT);
-            style.set_u32(448, 0);
+            style.set_u32(448, hyphen);
             style.set_u32(452, 0);
             style.set_u32(496, number);
             style.set_u32(500, o);
@@ -1129,6 +1163,11 @@ impl Document {
         self.layout_owed
     }
 
+    /// Whether its boxes are those of the page as it is, whatever the window.
+    pub(crate) fn is_laid_out(&self) -> bool {
+        self.built && self.pending.is_empty() && !self.layout_owed
+    }
+
     /// Whether its boxes are those of the page as it is, in a window of this size. (What a script changed is applied at the
     /// end of its turn, and laid out by the next frame, which another script may come before: a timer, an animation frame, a
     /// message. It read a box added before it as 0 high, one changed as it was.)
@@ -1140,6 +1179,11 @@ impl Document {
     /// lines are then other heights, and it is made afresh (`View::fit_screen`).
     pub(crate) fn for_another_screen(&self) -> bool {
         self.built && self.screen_scale != self.screen()
+    }
+
+    /// The screen's pixels a CSS pixel covered when its fonts were measured: they are drawn at the sizes they were measured at.
+    pub(crate) fn measured_screen(&self) -> f64 {
+        self.screen_scale
     }
 
     /// The page is zoomed so much (`View::set_zoom`), or is in an iframe of one that is: another zoom has it made afresh, as
@@ -1180,7 +1224,7 @@ impl Document {
             let nodes = groups.remove(&key).unwrap();
             let mut used: Vec<u32> = Vec::new();
             for &n in &nodes {
-                used.extend(self.core_text(page, n).unwrap_or_default().chars().map(|c| c as u32));
+                used.extend(self.drawn_characters(page, n));
             }
             self.create_font(&key, used.into_iter())?;
         }
@@ -1480,13 +1524,13 @@ impl Document {
     /// A text leaf's text or look changed: sent again (with a new font when it has a character the old one lacks).
     pub fn text_changed(&mut self, page: &Page, n: usize) {
         let key = Self::text_key(page, n);
-        let text = self.core_text(page, n).unwrap_or_default();
+        let used = self.drawn_characters(page, n);
         let missing = match self.by_size.get(&key) {
-            Some(entry) => text.chars().any(|c| !entry.characters.contains(&(c as u32))),
+            Some(entry) => used.iter().any(|c| !entry.characters.contains(c)),
             None => true,
         };
         if missing {
-            let _ = self.create_font(&key, text.chars().map(|c| c as u32));
+            let _ = self.create_font(&key, used.into_iter());
         }
         self.pending_for(n).fields |= field::CONTENT | field::TEXT_RGBA;
     }
@@ -1559,8 +1603,8 @@ impl Document {
             match (&n.text, &n.strut) {
                 // (As the core is given it: a stand-in its font does not have would take no room.)
                 (Some(_), _) => {
-                    let text = self.core_text(page, p).unwrap_or_default();
-                    wanted.entry(Self::text_key(page, p)).or_default().extend(text.chars().map(|c| c as u32));
+                    let used = self.drawn_characters(page, p);
+                    wanted.entry(Self::text_key(page, p)).or_default().extend(used);
                 }
                 (None, Some(s)) => { wanted.entry(Self::key_of(s)).or_default(); }
                 _ => {}
@@ -1862,6 +1906,7 @@ impl Document {
         } else {
             (*page.nodes[n].style).clone()
         };
+        style.bound_radii();
         if let Some(rgba) = p.rgba {
             style.set_rgba(rgba);
         }
@@ -2151,6 +2196,44 @@ impl Document {
         Some(state)
     }
 
+    /// `scroll` for many boxes at once, where each was put (None: a node with no box). It is said of none that it moved
+    /// (`take_scrolled`): they are put back where they were.
+    pub(crate) fn scroll_back(&mut self, boxes: &[(usize, f64, f64)]) -> Vec<Option<(f64, f64)>> {
+        /// What the core takes in one call.
+        const MOST: usize = 10_000;
+        let mut put = Vec::with_capacity(boxes.len());
+        for boxes in boxes.chunks(MOST) {
+            let entry = |&(n, x, y): &(usize, f64, f64)| core::Scroll { node: self.ids.get(n).copied().unwrap_or_default(), x, y, ..Default::default() };
+            let entries: Vec<core::Scroll> = boxes.iter().map(entry).collect();
+            let mut states = vec![core::Scroll::default(); entries.len()];
+            let mut out = core::PointerResult::default();
+            let count = entries.len() as u32;
+            // SAFETY: as many entries as said, and room for a state each.
+            let status = unsafe { core::lf_ui_document_set_scroll(self.doc, entries.as_ptr(), count, states.as_mut_ptr(), count, &mut out) };
+            let has_box = |state: &core::Scroll| status == core::OK && state.node != core::NodeId::default();
+            put.extend(states.iter().map(|state| has_box(state).then_some((state.x, state.y))));
+        }
+        if put.iter().all(Option::is_none) {
+            return put;
+        }
+        self.scrolled_since_read = true;
+        self.layout_owed |= !self.anchor_records.is_empty();
+        let moved = |(&(n, ..), put): (&(usize, f64, f64), &Option<(f64, f64)>)| Some((self.ids[n], (*put)?));
+        let mut moved: std::collections::HashMap<NodeId, (f64, f64)> = boxes.iter().zip(&put).filter_map(moved).collect();
+        for (id, x, y) in &mut self.offsets {
+            if let Some(to) = moved.remove(id) {
+                (*x, *y) = to;
+            }
+        }
+        // (In the order asked for, those that had none.)
+        let new = boxes.iter().filter_map(|&(n, ..)| moved.remove_entry(self.ids.get(n)?)).map(|(id, (x, y))| (id, x, y));
+        self.offsets.extend(new);
+        self.offsets.retain(|&(_, x, y)| x != 0.0 || y != 0.0);
+        self.offsets_serial += 1;
+        self.offsets_when = Some(std::time::Instant::now());
+        put
+    }
+
     /// A scroll container's offset as the core has it now (none at the origin).
     fn set_offset(&mut self, id: NodeId, x: f64, y: f64) {
         let at = self.offsets.iter().position(|o| o.0 == id);
@@ -2284,6 +2367,18 @@ impl Document {
         (status == core::OK).then(|| block.into())
     }
 
+    /// What a sticky box may move by up and down as the window scrolls, in the document's coordinates at a scroll of 0:
+    /// where the flow puts its top, how far its margin box is from its containing block's top and bottom, and its `top`
+    /// and `bottom` in pixels. None for a node that is no sticky box or has no box.
+    pub fn read_sticky_room(&self, n: usize) -> Option<(f64, [f64; 2], [Option<f64>; 2])> {
+        let id = *self.ids.get(n)?;
+        let mut room = [0.0f64; 10];
+        // SAFETY: a live document, and ten values to fill.
+        let status = unsafe { core::lf_ui_document_sticky_room(self.doc, id, room.as_mut_ptr()) };
+        let inset = |at: usize| (!room[at].is_nan()).then_some(room[at]);
+        (status == core::OK).then(|| (room[1], [room[3], room[5]], [inset(7), inset(9)]))
+    }
+
     /// Where nodes' boxes are: `read_box`'s records with the flags, the border and drawn boxes, the border widths and
     /// the client size alone, which cost no walk of a node's children. One for each node, given to `each` in order: None
     /// for a node without a box.
@@ -2382,6 +2477,57 @@ impl Document {
         self.node_of(hit)
     }
 
+    /// A node's boxes where they are drawn (`getClientRects`): one for each line an inline box or a text is on, else its box;
+    /// none for a node without one.
+    pub fn client_rects(&self, n: usize) -> Vec<[f64; 4]> {
+        let Some(&id) = self.ids.get(n) else { return Vec::new() };
+        let mut rects = vec![[0.0f64; 4]; 4];
+        // (Again when there are more than there was room for.)
+        for _ in 0..2 {
+            let mut count = 0;
+            // SAFETY: a live document, `rects.len()` boxes of four values to fill, and their count.
+            let status = unsafe {
+                core::lf_ui_document_read_client_rects(self.doc, id, rects.as_mut_ptr().cast(), rects.len() as u32, &mut count)
+            };
+            if status == core::OK {
+                rects.truncate(count as usize);
+                return rects;
+            }
+            if status != core::BUFFER_TOO_SMALL {
+                break;
+            }
+            rects.resize(count as usize, [0.0; 4]);
+        }
+        Vec::new()
+    }
+
+    /// The fragments of a transformed box the columns broke, each drawn through its transformation about that one: x, y, width
+    /// and height. None for a box drawn at once.
+    pub fn parts(&self, n: usize) -> Vec<[f64; 4]> {
+        let Some(&id) = self.ids.get(n) else { return Vec::new() };
+        let mut count = 0;
+        // SAFETY: a live document, and the count to fill: 0 for almost every box.
+        let status = unsafe { core::lf_ui_document_read_parts(self.doc, id, std::ptr::null_mut(), 0, &mut count) };
+        if status != core::BUFFER_TOO_SMALL {
+            return Vec::new();
+        }
+        let mut parts = vec![[0.0f64; 4]; count as usize];
+        // SAFETY: a live document, `parts.len()` parts of four values to fill, and their count.
+        let status = unsafe { core::lf_ui_document_read_parts(self.doc, id, parts.as_mut_ptr().cast(), count, &mut count) };
+        if status == core::OK { parts } else { Vec::new() }
+    }
+
+    /// Whether a node whose rectangle in the scene holds a point is there: an inline box or a text on one of its lines (the
+    /// rectangle of a wrapped link holds the text beside it too), a box broken by the columns in one of its fragments.
+    pub fn is_at(&self, id: NodeId, x: f64, y: f64) -> bool {
+        #[cfg(test)]
+        BOXES_ASKED.with(|asked| asked.set(asked.get() + 1));
+        let mut there = 1;
+        // SAFETY: a live document, and one value to fill.
+        let status = unsafe { core::lf_ui_document_is_at(self.doc, id, x, y, &mut there) };
+        status != core::OK || there != 0
+    }
+
     /// The cursor at a point of the document (its coordinates: the view's scroll added), as the core resolves it:
     /// the box's `cursor`, `auto` worked out as a browser does (the I-beam over text and over what a page says is
     /// text, the hand over what is clickable), from every box, painted or not. None where nothing is hit or the core
@@ -2461,7 +2607,7 @@ impl Document {
     /// How wide a glyph of the core's text (`core_text`) is in a face at a size.
     pub(crate) fn glyph_width(&mut self, face: &str, size: f64, code: u32) -> f64 {
         let _zoomed = self.zoomed();
-        let size = platform_size(size);
+        let size = platform_size(size, lilyframe_truetype::screen_scale());
         let stands = self.fonts.face_file(face).and_then(|file| crate::clusters::advance(file, code, size));
         stands.or_else(|| self.fonts.metrics(face).and_then(|f| f.advance(code, size).or_else(|| f.box_advance(code, size)))).unwrap_or(0.0)
     }
@@ -2487,9 +2633,24 @@ impl Document {
 /// The size Chromium makes a font at for a CSS size, as the C# host's BrowserFontSource.PlatformSize: its font cache
 /// keys sizes in hundredths of a pixel, computed in single precision and truncated (FontCacheKey,
 /// kFontSizePrecisionMultiplier), and the font it lays out and draws with is that one. An h3's 18.72px is a font of
-/// 18.71 (18.72f * 100f is 1871.9999), 13.333px one of 13.33; 13.28px stays 13.28.
-pub fn platform_size(size: f64) -> f64 {
-    (((size as f32) * 100.0).floor() / 100.0) as f64
+/// 18.71 (18.72f * 100f is 1871.9999), 13.333px one of 13.33; 13.28px stays 13.28. The hundredths are of the screen's
+/// pixels, `screen` of them a CSS pixel (`Document::screen`): on a Retina screen or at a zoom of 200 %, 13.333px is a font
+/// of 26.66 of them, 13.33, and 10.358px one of 20.71, 10.355.
+pub fn platform_size(size: f64, screen: f64) -> f64 {
+    if screen == 1.0 {
+        return f64::from((size as f32 * 100.0).floor() / 100.0);
+    }
+    f64::from((size as f32 * screen as f32 * 100.0).floor() / 100.0) / screen
+}
+
+#[test]
+fn a_font_s_size_is_cut_in_hundredths_of_the_screen_s_pixels() {
+    let at = |size: f64, screen: f64| (platform_size(size, screen) * 1e4).round() / 1e4;
+    assert_eq!([18.72, 13.333, 13.28, 10.358, 16.0].map(|size| at(size, 1.0)), [18.71, 13.33, 13.28, 10.35, 16.0]);
+    // Chromium 152 at a device scale of 2: the font of each size, from the width of 880 letters of Arial set in it.
+    let asked = [18.72, 18.715, 18.71, 13.333, 13.33, 13.28, 10.358, 10.355, 10.35, 16.0, 14.4, 17.6];
+    let fonts = [18.715, 18.715, 18.705, 13.33, 13.33, 13.28, 10.355, 10.355, 10.35, 16.0, 14.4, 17.6];
+    assert_eq!(asked.map(|size| at(size, 2.0)), fonts);
 }
 
 #[test]

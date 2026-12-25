@@ -261,6 +261,11 @@ class OffScreenWindow : DispatchProxy, IFramebufferPlatformSurface, ITextInputMe
                 return new object[] { this };
             case "get_Compositor":
                 return OffScreen.Compositor;
+            // (Avalonia asks what is under the pointer again when something moves, from its place on the screen.)
+            case "PointToScreen":
+                return PixelPoint.FromPoint((Point)args![0]!, _scale);
+            case "PointToClient":
+                return ((PixelPoint)args![0]!).ToPoint(_scale);
             case "SetInputRoot":
                 _root = (IInputRoot)args![0]!;
                 return null;

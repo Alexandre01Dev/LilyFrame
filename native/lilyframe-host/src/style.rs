@@ -417,9 +417,12 @@ impl Style {
     pub fn word_spacing(&self) -> f64 {
         self.f64_at(920)
     }
-    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent).
+    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent), word spacing nor white
+    /// space.
     pub fn clear_text_indent(&mut self) {
         self.set_length(904, Length::Auto);
+        self.set_f64(920, 0.0);
+        self.set_u32(568, 0);
     }
     /// `overflow-x` (`LF_UI_OVERFLOW_*`): the word's low byte (document ABI 48: its bits 8 to 11 are `overflow-y`).
     pub fn overflow(&self) -> u32 {
@@ -476,6 +479,14 @@ impl Style {
     pub fn text_direction_rtl(&self) -> bool {
         self.u32_at(636) == 1
     }
+    /// Where an inline box is on its line (`LF_UI_VERTICAL_ALIGN_*`, 0 on the baseline).
+    pub fn vertical_align(&self) -> u32 {
+        self.u32_at(588)
+    }
+    /// How its lines are aligned, its `text-align-last` and the rest left out.
+    pub fn text_align(&self) -> lilyframe_compiler::ui::UiTextAlign {
+        lilyframe_compiler::ui::UiTextAlign(self.u32_at(core::mem::offset_of!(lilyframe_compiler::ui::UiStyle, text_align)) & 0xff)
+    }
     /// Its writing mode (`LF_UI_WRITING_MODE_*`, 0 where its lines are horizontal).
     pub fn writing_mode(&self) -> u32 {
         self.u32_at(core::mem::offset_of!(lilyframe_compiler::ui::UiStyle, writing_mode))
@@ -490,7 +501,7 @@ impl Style {
     /// Whether its vertical scrollbar is on its left: its lines run right to left across the page (the core's
     /// `Style::bar_on_left`).
     pub fn bar_on_left(&self) -> bool {
-        self.line_axis() == (false, true)
+        self.line_axis() == (false, true) && self.u32_at(32) >> 14 & 3 != 3
     }
     /// Where its lines run (CSS Writing Modes 4 §2.1): whether down or up the page, and whether they start at the end of
     /// that axis (the right, or the bottom).
@@ -544,6 +555,15 @@ impl Style {
     pub fn set_radii(&mut self, r: [f64; 4]) {
         for (i, v) in r.iter().enumerate() {
             self.set_f64(464 + 8 * i, *v);
+        }
+    }
+    /// Its radii as the core takes them, none below zero: the pixels of `calc(100% - 1px)` are, whose corners the host works
+    /// out in the box (`Node::radii_xy`). The core refuses a whole batch for one that is.
+    pub fn bound_radii(&mut self) {
+        for at in (0..4).flat_map(|i| [464 + 8 * i, 944 + 8 * i]) {
+            if self.f64_at(at) < 0.0 {
+                self.set_f64(at, 0.0);
+            }
         }
     }
     pub fn line_height_unit(&self) -> u32 {

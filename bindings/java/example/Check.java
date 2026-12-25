@@ -1,3 +1,4 @@
+import com.sun.net.httpserver.HttpServer;
 import java.awt.Color;
 import java.awt.Container;
 import java.awt.EventQueue;
@@ -18,6 +19,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,8 +37,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
+import javax.swing.JButton;
+import javax.swing.JLabel;
+import javax.swing.JTextField;
 import javax.swing.Timer;
 import lilyframe.Event;
 import lilyframe.Json;
@@ -55,6 +60,8 @@ public final class Check {
 
     public static void main(String[] arguments) throws Exception {
         System.setProperty("java.awt.headless", "true");
+        // (Without a window, AWT ends its event thread after a silent second, and a panel's page lives on that one.)
+        new Timer(200, tick -> {}).start();
         Path site = Show.bindings().resolve("page");
         Path pages = Show.copy();
         try {
@@ -64,6 +71,7 @@ public final class Check {
             bound(true);
             panel(site);
             boundPanel(pages);
+            web(site);
             froglet(pages);
         } finally {
             Show.delete(pages);
@@ -309,7 +317,9 @@ public final class Check {
 
     private static boolean frog() {
         String told = System.getenv("LILYFRAME_FROG");
-        return told != null || Arrays.stream(System.getenv("PATH").split(File.pathSeparator)).anyMatch(folder -> new File(folder, "frog").isFile());
+        // (An empty one says that there is none.)
+        if (told != null) return !told.isEmpty();
+        return Arrays.stream(System.getenv("PATH").split(File.pathSeparator)).anyMatch(folder -> new File(folder, "frog").isFile());
     }
 
     private static void froglet(Path pages) throws Exception {
@@ -428,14 +438,18 @@ public final class Check {
         check(said.matches("(?s).*hud\\.fletx:\\d+:\\d+: .*helth.*"), "the mistake is on System.err, with its place: " + said);
     }
 
-    /** The next event of a kind, waited for; null when it does not come, and then what came is told. */
     private static Event heard(Page page, Event.Kind kind) {
+        return heard(page, kind, "");
+    }
+
+    /** The next event of a kind with {@code part} in it, waited for; null when it does not come, and then what came is told. */
+    private static Event heard(Page page, Event.Kind kind, String part) {
         List<Event> others = new ArrayList<>();
         for (long end = System.nanoTime() + LONG.toNanos(); System.nanoTime() < end;) {
             page.await(View.Until.IDLE, Duration.ofMillis(50));
-            for (Event event; (event = page.poll()) != null; others.add(event)) if (event.kind() == kind) return event;
-            // (At intervals, as a program does: the library misses a save now and then when it is called without a pause.)
-            LockSupport.parkNanos(5_000_000);
+            for (Event event; (event = page.poll()) != null; others.add(event)) {
+                if (event.kind() == kind && event.text().contains(part)) return event;
+            }
         }
         System.out.println("  in place of " + kind + ": " + others);
         return null;
@@ -671,6 +685,313 @@ public final class Check {
             "it goes on once another page's dialog is closed");
         act(slow::close);
         act(other::close);
+    }
+
+    // ---- Pages of the web, from small servers of the check's own. ----
+
+    /** The same page at every address; {@code asked} is told each path. */
+    private static HttpServer serve(String page, List<String> asked) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        byte[] bytes = page.getBytes(StandardCharsets.UTF_8);
+        server.createContext("/", exchange -> {
+            asked.add(exchange.getRequestURI().getPath());
+            exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
+    private static String origin(HttpServer server) {
+        return "http://127.0.0.1:" + server.getAddress().getPort();
+    }
+
+    private static final String SHOP = """
+        <!doctype html><title>Shop</title><body style="margin:0;background:#c80000" onclick="
+        document.body.style.background = '#00c800'; fetch('/clicked')"><script>window.lilyframe && fetch('/given')</script>
+        """;
+
+    private static void web(Path site) throws Exception {
+        List<String> asked = new CopyOnWriteArrayList<>();
+        HttpServer server = serve(SHOP, asked);
+        String shown = origin(server) + "/shop?q=%C3%A9#top", address = "HTTP" + shown.substring(4);
+        try (Page page = new Page(new View.Options(480, 400))) {
+            try {
+                page.show(address);
+            } catch (LilyFrameException e) {
+                check(e.status() == Status.UNSUPPORTED, "why there is none: " + e.getMessage());
+                System.out.println("a page of the web: not checked further, " + e.getMessage());
+                return;
+            }
+            System.out.println("a page of the web");
+            page.await(View.Until.LOADED, LONG);
+            List<Event> said = events(page);
+            check(told(said, Event.Kind.ADDRESS, shown) && told(said, Event.Kind.LOADED, "Shop"), "its address and its title: " + said);
+            check(page.address().equals(shown), "whose page it is: " + page.address());
+            check(colour(page, 150, 100).equals("#c80000"), "its colour: " + colour(page, 150, 100));
+            page.set("secret", 1);
+            click(page, 150, 100);
+            for (int i = 0; i < 1000 && !(colour(page, 150, 100).equals("#00c800") && asked.contains("/clicked")); i++) Thread.sleep(20);
+            check(colour(page, 150, 100).equals("#00c800"), "it answers a click: " + colour(page, 150, 100));
+            said = events(page);
+            check(said.stream().anyMatch(e -> e.kind() == Event.Kind.CONSOLE && e.text().contains("nothing of the application's"))
+                && asked.contains("/clicked") && !asked.contains("/given"), "nothing of the program's reaches it: " + asked + said);
+            page.show(site.resolve("index.html").toString());
+            page.await(View.Until.LOADED, LONG);
+            check(colour(page, 57, 141).equals("#2f6fde") && page.address().isEmpty(), "a page of the program's after it, not " + page.address());
+            page.show("http://127.0.0.1:1/");
+            fails(Status.LOAD_FAILED, "an address where nobody answers", () -> page.await(View.Until.LOADED, LONG), "127.0.0.1");
+            check(events(page).stream().anyMatch(e -> e.kind() == Event.Kind.LOAD_FAILED), "which is told too");
+            webPanel(site, address, shown);
+        } finally {
+            server.stop(0);
+        }
+        boundSites(site);
+        endless();
+    }
+
+    private static boolean told(List<Event> events, Event.Kind kind, String text) {
+        return events.stream().anyMatch(e -> e.kind() == kind && e.text().equals(text));
+    }
+
+    private static void webPanel(Path site, String address, String shown) throws Exception {
+        List<Object> addresses = new CopyOnWriteArrayList<>(), ways = new CopyOnWriteArrayList<>();
+        Shown panel = onEventThread(() -> new Shown(new View.Options(480, 400)));
+        act(() -> {
+            panel.addPropertyChangeListener("address", change -> addresses.add(change.getNewValue()));
+            for (String way : List.of("canGoBack", "canGoForward")) {
+                panel.addPropertyChangeListener(way, change -> ways.add(way + " " + change.getNewValue()));
+            }
+            panel.setSize(480, 400);
+            panel.page().show(address);
+        });
+        check(panel.says(Event.Kind.LOADED, "Shop"), "a page of the web in a panel");
+        check(soon(() -> panel.painted().getRGB(300, 200) == 0xFFC80000), "its colour");
+        act(() -> panel.click(150, 100));
+        check(soon(() -> panel.painted().getRGB(300, 200) == 0xFF00C800), "its click");
+        act(() -> panel.page().run("location.href = '/next'", Void.class));
+        check(soon(panel::getCanGoBack), "a way back");
+        act(() -> panel.page().go(View.Go.BACK));
+        check(soon(panel::getCanGoForward) && ways.equals(List.of("canGoBack true", "canGoBack false", "canGoForward true")), "the properties say it: " + ways);
+        act(() -> panel.page().show(site.resolve("index.html")));
+        check(panel.says(Event.Kind.LOADED, "LilyFrame anywhere"), "a page of the program's after it");
+        check(addresses.equals(List.of(shown, shown.replaceFirst("/shop.*", "/next"), shown, "")) && panel.getAddress().isEmpty(),
+            "the property says whose page it is: " + addresses);
+        String why = errors(() -> {
+            try {
+                act(() -> panel.page().show("http://127.0.0.1:1/"));
+                check(panel.says(Event.Kind.LOAD_FAILED, "127.0.0.1"), "an address where nobody answers");
+                act(panel::close);
+            } catch (Exception e) {
+                check(false, e.toString());
+            }
+        });
+        check(why.contains("127.0.0.1"), "it is on System.err: " + why);
+
+        Container[] content = new Container[1];
+        BufferedImage picture = Show.picture(pages -> content[0] = Site.browser(address), null);
+        check(count(picture, 0xFFC80000) > 900 * 500, "the example Site");
+        check(((JTextField) content[0].getComponent(0)).getText().equals(shown), "its address bar");
+    }
+
+    private static final String BOUND_SITE = """
+        <!doctype html><title>Bound</title><body style="margin:0">
+        <button style="position:absolute;left:0;top:0;width:100px;height:100px">Buy</button>
+        <a href="AWAY" style="position:absolute;left:0;top:200px;width:100px;height:100px">Away</a>
+        <script>
+        const L = globalThis.lilyframe;
+        fetch(L ? '/bound' : '/free');
+        if (L) {
+            L.provide({ twice: (n) => n * 2 });
+            L.onmessage = (m) => L.postMessage({ echo: m });
+            document.querySelector('button').onclick = () => L.app.buy('Sword', 2).then((v) => L.postMessage(v));
+        }
+        </script>""";
+
+    /** Two servers are two sites. */
+    private static void boundSites(Path site) throws Exception {
+        List<String> asked = new CopyOnWriteArrayList<>();
+        HttpServer other = serve(BOUND_SITE, asked);
+        String away = origin(other) + "/away";
+        HttpServer server = serve(BOUND_SITE.replace("AWAY", away), new CopyOnWriteArrayList<>());
+        HttpServer shop = serve(Files.readString(Show.bindings().resolve("site/shop.html")), new CopyOnWriteArrayList<>());
+        try {
+            for (boolean threaded : new boolean[] {false, true}) {
+                System.out.println("a site bound to the program" + (threaded ? ", on a thread of the library's" : ""));
+                asked.clear();
+                View.Options options = new View.Options(480, 400);
+                try (Page page = new Page(threaded ? options.threaded() : options)) {
+                    boundSite(page, origin(server), away, asked);
+                    page.show(site.resolve("index.html"));
+                    check(heard(page, Event.Kind.ADDRESS).text().isEmpty() && page.address().isEmpty() && !page.canGoBack(), "a page of the program's after it");
+                }
+            }
+            boundExample(origin(shop) + "/shop.html");
+        } finally {
+            for (HttpServer one : List.of(other, server, shop)) one.stop(0);
+        }
+    }
+
+    private static void boundSite(Page page, String origin, String away, List<String> askedAway) throws Exception {
+        List<String> bought = new CopyOnWriteArrayList<>();
+        List<Long> golds = new ArrayList<>();
+        page.define("buy", (String item, Integer count) -> {
+            bought.add(count + " " + item);
+            return Map.of("left", 3);
+        });
+        page.define("fail", () -> {
+            throw new IOException("/a/file");
+        });
+        page.define("own", () -> bought.add("own"));
+        page.onChange("gold", Long.class, golds::add);
+        page.allow(origin, List.of("buy", "fail"), List.of("gold"));
+        page.show(origin + "/shop");
+        page.set("gold", 40);
+        page.set("secret", 1);
+        check(heard(page, Event.Kind.LOADED) != null, "the site is there");
+        check(page.call("twice", Integer.class, 21) == 42, "a function the site gives");
+        click(page, 50, 50);
+        check(heard(page, Event.Kind.MESSAGE).text().equals("{\"left\":3}") && bought.equals(List.of("2 Sword")), "the site calls the program: " + bought);
+        page.post("[\"a\",1]");
+        check(heard(page, Event.Kind.MESSAGE).text().equals("{\"echo\":[\"a\",1]}"), "a message, there and back");
+        Object seen = page.run("[lilyframe.values.gold, 'secret' in lilyframe.values, location.pathname]", origin, Object.class);
+        check(seen.equals(List.of(40L, false, "/shop")), "the values that are named, and no other: " + seen);
+        page.run("lilyframe.values.gold = 7", Void.class);
+        page.await(View.Until.IDLE, LONG);
+        check(golds.equals(List.of(7L)) && page.get("gold", Long.class) == 7, "a value the site writes: " + golds);
+        fails(Status.CALL_FAILED, "a function that is not named", () -> page.run("lilyframe.app.own()", Void.class), "own");
+        String[] told = new String[1];
+        String printed = errors(() -> told[0] = page.run("lilyframe.app.fail().catch((e) => e.message)", String.class));
+        check("fail failed".equals(told[0]) && printed.contains("/a/file"), "a site is told that it failed, and no more: " + told[0]);
+        Event why = heard(page, Event.Kind.CONSOLE, "/a/file");
+        check(why != null && why.value() == 2, "the program is told why: " + why);
+        fails(Status.NOTHING, "a script for another site", () -> page.run("1", away.substring(0, away.lastIndexOf('/')), Void.class));
+        check(!page.canGoBack() && !page.go(View.Go.BACK), "nowhere to go back to");
+
+        // The user follows a link: what the program says before it has polled where to is not for that page.
+        click(page, 50, 250);
+        for (int i = 0; i < 1000 && askedAway.size() < 2; i++) page.await(View.Until.IDLE, Duration.ofMillis(20));
+        page.await(View.Until.IDLE, LONG);
+        check(page.address().equals(origin + "/shop"), "the program is not told by the way: " + page.address());
+        fails(Status.CALL_FAILED, "a call for the page that was there", () -> page.call("twice", Integer.class, 1), "replaced");
+        check(heard(page, Event.Kind.ADDRESS).text().equals(away) && page.address().equals(away) && page.canGoBack() && !page.canGoForward(), "then it is");
+        check(askedAway.equals(List.of("/away", "/free")), "the other site has nothing: " + askedAway);
+        fails(Status.NOTHING, "a script for the site that was there", () -> page.run("1", origin, Void.class));
+        check(page.go(View.Go.BACK) && heard(page, Event.Kind.ADDRESS).text().equals(origin + "/shop") && page.canGoForward(), "back");
+        check(page.call("twice", Integer.class, 4) == 8, "and bound again");
+
+        // What a site writes is as it wants: that is no error of the program's loop.
+        printed = errors(() -> {
+            page.run("lilyframe.values.gold = 'much'", Void.class);
+            page.await(View.Until.IDLE, LONG);
+        });
+        check(golds.equals(List.of(7L)) && printed.contains("gold"), "a value of another type: " + golds + " " + printed);
+        fails(Status.INVALID_ARGUMENT, "a function's name that would be two", () -> page.allow(origin, List.of("buy own"), List.of()));
+        fails(Status.INVALID_ARGUMENT, "a value's name that would be two", () -> page.allow(origin, List.of(), List.of("gold secret")));
+        page.run("lilyframe.values.gold = 8; lilyframe.postMessage('still')", Void.class);
+        page.await(View.Until.IDLE, LONG);
+        page.allow(origin.replace("http://127.0.0.1", "HTTP://127.1"), List.of("buy"), List.of());
+        List<String> words = events(page).stream().filter(e -> e.kind() == Event.Kind.VALUE || e.kind() == Event.Kind.MESSAGE).map(Event::text).toList();
+        check(words.equals(List.of("\"still\"")), "a value the site is not given any more is not heard, and its messages are: " + words);
+
+        page.allow(origin, List.of("nobody"), List.of());
+        page.run("window.why = ''; lilyframe.app.nobody().catch((e) => { why = e.message; }); 0", Void.class);
+        page.await(View.Until.IDLE, LONG);
+        check(heard(page, Event.Kind.CALL).text().equals("nobody=[]") && page.run("why", String.class).equals("nobody failed"), "one that nobody defined fails");
+
+        page.run("lilyframe.postMessage('late')", Void.class);
+        page.await(View.Until.IDLE, LONG);
+        page.disallow(origin);
+        check(events(page).stream().noneMatch(e -> e.kind() == Event.Kind.MESSAGE), "a site that has nothing any more is not heard");
+        fails(Status.CALL_FAILED, "nor called", () -> page.call("twice", Integer.class, 4));
+        fails(Status.INVALID_ARGUMENT, "what is no origin", () -> page.allow(origin + "/shop", List.of(), List.of()));
+    }
+
+    /** A site that talks without end, faster than it is listened to: the program goes on. */
+    private static void endless() throws Exception {
+        System.out.println("a site that talks without end");
+        HttpServer server = serve("<script>let i = 0; setInterval(() => { try { for (;; i++) lilyframe.postMessage(i); } catch {} }, 0)</script>",
+            new CopyOnWriteArrayList<>());
+        try {
+            // Two threads take what it says: the older message first all the same.
+            try (Page page = new Page(new View.Options(100, 100).threaded())) {
+                page.allow(origin(server), List.of(), List.of());
+                page.show(origin(server));
+                boolean[] ends = new boolean[1];
+                FutureTask<Void> other = new FutureTask<>(() -> {
+                    while (!ends[0]) page.await(View.Until.IDLE, Duration.ofMillis(1));
+                    return null;
+                });
+                new Thread(other).start();
+                int count = 0, last = -1, late = 0;
+                for (long end = System.nanoTime() + LONG.toNanos(); count < 10_000 && System.nanoTime() < end;) {
+                    Event event = page.poll();
+                    if (event == null || event.kind() != Event.Kind.MESSAGE) continue;
+                    count++;
+                    int number = Integer.parseInt(event.text());
+                    if (number < last) late++;
+                    last = number;
+                }
+                ends[0] = true;
+                done(other);
+                check(count == 10_000 && late == 0, late + " of " + count + " messages after a younger one");
+            }
+            // In a panel, the user's own events come between.
+            LilyFramePanel panel = onEventThread(() -> new LilyFramePanel(new View.Options(100, 100).threaded()));
+            int[] heard = new int[1];
+            act(() -> {
+                panel.onEvent(event -> {
+                    if (event.kind() != Event.Kind.MESSAGE) return;
+                    for (long end = System.nanoTime() + 200_000; System.nanoTime() < end;) Thread.onSpinWait();
+                    if (++heard[0] == 30_000) panel.close();
+                });
+                panel.page().allow(origin(server), List.of(), List.of());
+                panel.page().show(origin(server));
+            });
+            check(soon(() -> heard[0] > 0), "it is heard");
+            for (int i = 0; i < 3; i++) act(() -> {});
+            check(heard[0] < 30_000, "it holds the event thread");
+            act(panel::close);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void boundExample(String address) throws Exception {
+        System.out.println("the example Bound");
+        Container shop = onEventThread(() -> {
+            Container made = Bound.shop(address);
+            made.setSize(made.getPreferredSize());
+            Show.layOut(made);
+            return made;
+        });
+        LilyFramePanel panel = Show.page(shop);
+        Container bar = (Container) shop.getComponent(1);
+        JLabel bought = (JLabel) bar.getComponent(0);
+        JButton sale = (JButton) bar.getComponent(1);
+        check(soon(() -> panel.getAddress().equals(address)), "the shop is there");
+        Callable<Void> buy = () -> {
+            Integer[] at = panel.page().run("{ const b = document.querySelector('button').getBoundingClientRect(); [b.x + 50, b.y + 20] }", Integer[].class);
+            click(panel.page(), at[0], at[1]);
+            return null;
+        };
+        onEventThread(buy);
+        check(soon(() -> bought.getText().equals("Potion bought for 12, 88 gold left")), "a potion: " + bought.getText());
+        act(sale::doClick);
+        onEventThread(buy);
+        check(soon(() -> bought.getText().equals("Potion bought for 9, 79 gold left")), "another, cheaper: " + bought.getText());
+        String seen = "document.querySelector('button b').textContent + document.getElementById('gold').textContent + document.getElementById('said').textContent";
+        check(soon(() -> panel.page().run(seen, String.class).equals("979Sold: Potion")), "what the site shows");
+        errors(() -> {
+            try {
+                check(onEventThread(() -> panel.page().run("lilyframe.app.buy('Crown').catch((e) => e.message)", String.class)).equals("buy failed"), "what is not sold");
+            } catch (Exception e) {
+                check(false, e.toString());
+            }
+        });
+        act(panel::close);
     }
 
     /** A point of the panel in the middle of what has this colour. */

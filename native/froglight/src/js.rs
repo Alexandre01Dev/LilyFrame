@@ -4,7 +4,7 @@
 //! decides where the library comes from, what the page's world is granted and gives the window's clipboard.
 
 use std::ffi::{c_char, c_void};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 use lilyframe_host::jsbridge::{Api, World};
 use lilyframe_host::scripts::JsWorld;
@@ -31,16 +31,44 @@ pub fn storage_line(app: Option<&str>, memory_only: bool) -> String {
     if memory_only { format!("\ncapability storage memory=true app={url}\n") } else { format!("\ncapability storage app={url}\n") }
 }
 
-/// The engine's wake of its event wait from any thread (`window_post_empty_event`), for the loop outside Windows.
-static POST_EMPTY_EVENT: OnceLock<unsafe extern "C" fn()> = OnceLock::new();
+/// The engine's wake of its event wait from any thread (`window_post_empty_event`), for the loop outside Windows; none any
+/// more once the program ends (`no_more_wakes`).
+static POST_EMPTY_EVENT: RwLock<Option<unsafe extern "C" fn()>> = RwLock::new(None);
+
+/// Wakes the engine's event wait, from any thread. (The lock is held through the call: the program's end waits for it.)
+fn post_empty_event() {
+    if let Some(f) = *POST_EMPTY_EVENT.read().unwrap_or_else(|e| e.into_inner()) {
+        // SAFETY: the engine's wake, callable from any thread while the program has not ended.
+        unsafe { f() };
+    }
+}
+
+/// The program is ending: what the other threads hear from now on wakes nobody. `exit` destroys the engine's own statics
+/// while they still run, and its wake then locks a mutex that is gone, which throws ("mutex lock failed: Invalid argument"):
+/// a C++ exception no Rust frame can take. An answer of the main process that came in that instant made a crash, its report
+/// with it, of a window that was closing as it should (froglight-2026-12-24-055754.ips).
+#[cfg(unix)]
+extern "C" fn no_more_wakes() {
+    *POST_EMPTY_EVENT.write().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 /// Given by main, on the loop's thread, once the engine is loaded. The host's news from other threads (a plugin's, the
 /// Electron main process's answers to a page, a program's output, a shell's outside Windows) wakes the loop through
 /// `wake`: on Windows they waited for the loop's next turn, up to 5 s at rest, for a Froglet page (no JS world to note
 /// the loop's thread).
 pub fn set_post_empty_event(f: Option<unsafe extern "C" fn()>) {
-    if let Some(f) = f {
-        let _ = POST_EMPTY_EVENT.set(f);
+    if f.is_some() {
+        *POST_EMPTY_EVENT.write().unwrap_or_else(|e| e.into_inner()) = f;
+        // (Whatever ends the program, a return of main or an `exit` anywhere: what was registered last runs first, so before
+        // the end of the engine's statics, which its loading registered. On Windows the loop is woken without the engine.)
+        #[cfg(unix)]
+        {
+            static ENDS: std::sync::Once = std::sync::Once::new();
+            // SAFETY: a function of this program's, which takes nothing.
+            ENDS.call_once(|| {
+                let _ = unsafe { libc::atexit(no_more_wakes) };
+            });
+        }
     }
     #[cfg(windows)]
     // SAFETY: a plain call.
@@ -76,10 +104,7 @@ pub fn wake() {
     if crate::page_wait::wake() {
         return;
     }
-    if let Some(f) = POST_EMPTY_EVENT.get() {
-        // SAFETY: the engine's wake, callable from any thread.
-        unsafe { f() };
-    }
+    post_empty_event();
 }
 
 /// Called by the bridge on a worker's thread: news for the page (a message, a request of the host). The page pumps at
@@ -96,10 +121,7 @@ unsafe extern "C" fn wake_loop(_: *mut c_void) {
     if crate::page_wait::wake() {
         return;
     }
-    if let Some(f) = POST_EMPTY_EVENT.get() {
-        // SAFETY: the engine's wake, callable from any thread.
-        unsafe { f() };
-    }
+    post_empty_event();
 }
 
 /// What the page's world is granted beyond the DOM (the bridge's capabilities: JSON or manifest lines), set once by
@@ -361,10 +383,8 @@ impl JsBridge {
         }
     }
 
-    pub fn collect_soon(&mut self) {
-        if let Inner::Js(w) = &mut self.0 {
-            w.collect_soon();
-        }
+    pub fn collect_soon(&mut self) -> Option<bool> {
+        if let Inner::Js(w) = &mut self.0 { w.collect_soon() } else { None }
     }
 
     /// The bridge's heaps (`lfjs_heap_stats`): the page's world and its workers', as JSON. None from an older bridge
@@ -457,5 +477,47 @@ impl JsWorld for JsBridge {
 
     fn take_scroll_axes(&mut self) -> Vec<(i32, bool, f64)> {
         self.world().take_scroll_axes()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+    use std::time::Duration;
+
+    const ENDING: &str = "FROGLIGHT_TEST_A_PROGRAM_THAT_ENDS";
+
+    /// The test runs itself again as a program that ends while another of its threads hears news without end: the engine is one
+    /// whose own end is registered as it is loaded, as a C++ library's statics are, and that ends the program with a code of its
+    /// own when it is woken after it, where the real one throws.
+    #[test]
+    fn news_that_comes_as_the_program_ends_does_not_wake_the_engine() {
+        static GONE: AtomicBool = AtomicBool::new(false);
+        static WOKEN: AtomicU32 = AtomicU32::new(0);
+        extern "C" fn engine_ends() {
+            GONE.store(true, SeqCst);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        unsafe extern "C" fn engine_wake() {
+            if GONE.load(SeqCst) {
+                // SAFETY: ends the program at once.
+                unsafe { libc::_exit(77) };
+            }
+            WOKEN.fetch_add(1, SeqCst);
+        }
+        if std::env::var_os(ENDING).is_some() {
+            // SAFETY: a function of this program's, which takes nothing.
+            assert_eq!(unsafe { libc::atexit(engine_ends) }, 0);
+            super::set_post_empty_event(Some(engine_wake));
+            std::thread::spawn(|| loop { super::wake() });
+            while WOKEN.load(SeqCst) < 100 {
+                std::thread::yield_now();
+            }
+            std::process::exit(0);
+        }
+        let itself = "js::tests::news_that_comes_as_the_program_ends_does_not_wake_the_engine";
+        let program = std::env::current_exe().unwrap();
+        let ended = std::process::Command::new(program).args(["--exact", itself, "--nocapture"]).env(ENDING, "1").output().unwrap();
+        assert_eq!(ended.status.code(), Some(0), "77: the engine was woken after its end\n{}", String::from_utf8_lossy(&ended.stderr));
     }
 }

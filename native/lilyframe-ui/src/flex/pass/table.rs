@@ -511,7 +511,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     loose = NONE;
                     // The table is at least as wide as its captions' min-content.
                     let caption = self.intrinsic(child, depth + 1, true, true, None, None)?;
-                    let margins = self.source.style(child).margin.resolve(None);
+                    let margins = self.style(child).margin.resolve(None);
                     captions_min = captions_min.max(caption + margins.horizontal());
                 }
                 // White space between table parts is nothing (CSS 2.1 §17.2.1).
@@ -1853,7 +1853,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.set_last_baseline(shifted, last)?;
         }
         self.ws.results.truncate(base);
+        if self.columns_depth > 0 {
+            self.copy_lines(laid.children, self.ws.records[shifted as usize].children, dy);
+            push(&mut self.ws.top_cells, (shifted, record))?;
+        }
         Ok(shifted)
+    }
+
+    /// A cell just laid out placed at `x` and `y` in its row, its group or its table; inside columns, with its record for
+    /// when they cut it (`Workspace::top_cells`), its content as it was before `shifted` moved it.
+    fn place_cell(&mut self, cell: u32, (x, y): (f64, f64), width: f64, height: Option<f64>) -> Result<u32, PassError> {
+        let placed = self.place(cell, x, y, Edges::default(), Some(width), height)?;
+        if let Some(&(moved, laid)) = self.ws.top_cells.last()
+            && moved == cell
+        {
+            let (laid, own) = (self.ws.records[laid as usize], self.ws.records[placed as usize]);
+            let top = self.push_record(BoxRecord { children: laid.children, child_count: laid.child_count, baseline: laid.baseline, last: laid.last, ..own })?;
+            if let Some(noted) = self.ws.top_cells.last_mut() {
+                *noted = (placed, top);
+            }
+        }
+        Ok(placed)
     }
 
     /// Whether what `node` holds is placed along the axes of the frame being laid out.
@@ -1967,7 +1987,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // The fixed layout needs the table's width; without one, the table is laid out as auto.
         let fixed_layout = style.table.fixed && width.is_some();
         let mut used_width = match width {
-            Some(width) if fixed_layout => width,
+            Some(width) if fixed_layout => width.max(grid.captions),
             Some(width) => width.max(outer_min),
             None => {
                 // What its columns' percentages ask: Blink's layout pass always takes them (Edge 158, WPT css-tables
@@ -2058,8 +2078,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child = self.ws.children[child_base + index];
             let child_style = self.source.style(child);
             if child_style.display == Display::TableCaption && !child_style.table.caption_bottom {
-                let record = self.table_caption(child, depth, used_width)?;
-                let margins = child_style.margin.resolve(Some(used_width));
+                let (record, margins) = self.table_caption(child, depth, used_width)?;
                 top_captions += self.ws.records[record as usize].height + margins.vertical();
             }
         }
@@ -2231,8 +2250,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child = self.ws.children[child_base + index];
             let child_style = self.source.style(child);
             if child_style.display == Display::TableCaption && child_style.table.caption_bottom {
-                let record = self.table_caption(child, depth, used_width)?;
-                let margins = child_style.margin.resolve(Some(used_width));
+                let (record, margins) = self.table_caption(child, depth, used_width)?;
                 bottom_captions += self.ws.records[record as usize].height + margins.vertical();
             }
         }
@@ -2390,11 +2408,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .table_cells
                 .get(self.ws.table_rows[grid.rows].first_cell as usize)
                 .is_some_and(|cell| cell.index == ANONYMOUS);
+        // That cell's children, and its place, for its lines (`Pass::copy_lines`).
+        let mut lines_of = None;
         if anonymous {
             let cell = self.ws.table_rows[grid.rows].first_cell as usize;
             let (record, x) = self.laid_cell(cell, depth, grid, (inner_width, spacing_x))?;
             let y = self.ws.table_rows[grid.rows].y;
             self.spread_cell(record, (x, y), result_base)?;
+            lines_of = Some((self.ws.records[record as usize].children, y));
         }
         let parts = if anonymous { 0 } else { child_count };
         // Where the last group, row and cell of its children were found: the next one is after it.
@@ -2405,8 +2426,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let child_style = self.source.style(child);
             let placed = match child_style.display {
                 Display::TableCaption => {
-                    let record = self.table_caption(child, depth, used_width)?;
-                    let margins = child_style.margin.resolve(Some(used_width));
+                    let (record, margins) = self.table_caption(child, depth, used_width)?;
                     let height = self.ws.records[record as usize].height + margins.vertical();
                     let top = if child_style.table.caption_bottom {
                         let top = caption_bottom;
@@ -2488,7 +2508,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         let (record, x) =
                             self.laid_cell(cell, depth, grid, (inner_width, spacing_x))?;
                         let y = self.ws.table_rows[self.ws.table_cells[cell].row as usize].y;
-                        self.place(record, x, y, Edges::default(), Some(inner_width), None)?
+                        self.place_cell(record, (x, y), inner_width, None)?
                     }
                     None => NONE,
                 },
@@ -2545,6 +2565,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // their tops, a caption below or not, gives a flex row's `last baseline` the second row's bottom, as a block
         // or a grid holding it; WPT css-flexbox `alignment/flex-align-baseline-table-001`).
         self.ws.records[record as usize].baseline = first_baseline.unwrap_or(f64::NAN);
+        if self.columns_depth > 0
+            && let Some((cell, y)) = lines_of
+        {
+            self.copy_lines(cell, self.ws.records[record as usize].children, y);
+        }
         let last = row_count.checked_sub(1).map(|last| {
             let row = self.ws.table_rows[grid.rows + last];
             row.y + row.baseline()
@@ -2869,21 +2894,33 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
     }
 
-    /// A caption laid out at the table's inner width.
-    fn table_caption(&mut self, caption: u32, depth: usize, width: f64) -> Result<u32, PassError> {
-        let margins = self.source.style(caption).margin.resolve(Some(width));
-        self.compute(
+    /// A caption laid out as a block in the table's border box, and its margins: as wide as it when it has no width of its
+    /// own, its automatic margins sharing what it leaves (Chromium 152, probed: `width: 100px; margin: 0 auto` in the
+    /// middle of a table of 230; WPT CSS2 `floats-wrap-bfc-006`).
+    fn table_caption(&mut self, caption: u32, depth: usize, width: f64) -> Result<(u32, Edges), PassError> {
+        // (In the table's writing mode: a caption `width: 20px` in a vertical table is 20 px thick, and as long as the table.)
+        let style = self.style(caption);
+        let margins = style.margin.resolve(Some(width));
+        let room = (width - margins.horizontal()).max(0.0);
+        let fills = style.width.is_auto() && (style.aspect_ratio.is_none() || style.height.is_auto());
+        let record = self.compute(
             caption,
             depth + 1,
             Some(width),
             None,
-            Some((width - margins.horizontal()).max(0.0)),
+            fills.then_some(room),
             None,
-            None,
+            (!fills).then_some(room),
             None,
             false,
             false,
-        )
+        )?;
+        let free = width - self.ws.records[record as usize].width - margins.horizontal();
+        let auto = super::auto_count(&style.margin, true);
+        if auto == 0 || free <= 0.0 {
+            return Ok((record, margins));
+        }
+        Ok((record, super::auto_margins(margins, &style.margin, true, unit_div(free, auto))))
     }
 
     /// A row's record, its cells placed in it at their columns, aligned in their rows.
@@ -2902,6 +2939,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         for _ in 0..child_count {
             push(&mut self.ws.results, NONE)?;
         }
+        // The children of its anonymous cell of all its content, for its lines (`Pass::copy_lines`).
+        let mut loose = None;
         // The row starts at the first column.
         let row_left = self
             .ws
@@ -2917,17 +2956,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // An anonymous cell's children are the row's (from its run's first).
                 let start = self.ws.table_cells[cell as usize].run as usize;
                 self.spread_cell(record, (x, 0.0), base + start)?;
+                loose = (entry.cell_count == 1 && start == 0).then(|| self.ws.records[record as usize].children);
                 continue;
             }
             let row_height = specified_height(&self.style(entry.node));
-            let placed = self.place(
-                record,
-                x,
-                0.0,
-                Edges::default(),
-                Some(inner_width),
-                row_height,
-            )?;
+            let placed = self.place_cell(record, (x, 0.0), inner_width, row_height)?;
             self.ws.results[base + index as usize] = placed;
         }
         self.finish(depth + 1, child_base, child_count, base)?;
@@ -2957,6 +2990,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             child_count,
         )?;
         self.ws.records[record as usize].baseline = entry.baseline();
+        if self.columns_depth > 0
+            && let Some(cell) = loose
+        {
+            self.copy_lines(cell, self.ws.records[record as usize].children, 0.0);
+        }
         self.ws.results.truncate(base);
         self.ws.children.truncate(child_base);
         Ok(record)
@@ -3279,14 +3317,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let (record, x) =
                     self.laid_cell(cell, depth + 1, grid, (inner_width, spacing_x))?;
                 let y = self.ws.table_rows[self.ws.table_cells[cell].row as usize].y - top;
-                self.ws.results[base + index] = self.place(
-                    record,
-                    x - left,
-                    y,
-                    Edges::default(),
-                    Some(inner_width),
-                    None,
-                )?;
+                self.ws.results[base + index] = self.place_cell(record, (x - left, y), inner_width, None)?;
                 continue;
             }
             while row < rows.end && self.ws.table_rows[row].node == NONE {

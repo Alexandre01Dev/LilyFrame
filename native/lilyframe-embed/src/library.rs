@@ -14,6 +14,8 @@ pub struct Settings {
     pub data_folder: Option<PathBuf>,
     /// Froglet's compiler, for development. None: looked for; empty: none.
     pub frog: Option<PathBuf>,
+    /// The folder of the program that shows pages of the web. None: `web`, beside this library.
+    pub page_host: Option<PathBuf>,
 }
 
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
@@ -48,21 +50,34 @@ pub fn bridge() -> Result<&'static Api, String> {
 
 /// Whether pages can run their JavaScript. (Asked before `lfe_init`, it settles nothing.)
 pub fn has_bridge() -> bool {
-    let settled =
-        BRIDGE.get().is_some() || SETTINGS.lock().unwrap_or_else(PoisonError::into_inner).is_some() || crate::view::count() > 0;
-    if settled { bridge().is_ok() } else { find_bridge().is_ok() }
+    if settled() { bridge().is_ok() } else { find_bridge().is_ok() }
+}
+
+/// Whether `lfe_init` has nothing to say any more.
+pub fn settled() -> bool {
+    BRIDGE.get().is_some() || SETTINGS.lock().unwrap_or_else(PoisonError::into_inner).is_some() || crate::view::count() > 0
 }
 
 fn find_bridge() -> Result<&'static Api, String> {
+    jsbridge::load(&bridge_file()?)
+}
+
+/// Where the JavaScript library is, or should be: nothing is loaded.
+pub fn bridge_file() -> Result<PathBuf, String> {
     if let Some(named) = settings().scripts_library {
-        return jsbridge::load(&named);
+        return Ok(named);
     }
     let beside = own_file().and_then(|f| f.parent().map(|p| p.join(BRIDGE_NAME))).filter(|p| p.is_file());
     let told = std::env::var_os("LILYFRAME_JSBRIDGE").map(PathBuf::from).filter(|p| p.is_absolute());
-    match beside.or(told) {
-        Some(path) => jsbridge::load(&path),
-        None => Err(format!("{BRIDGE_NAME} is not beside this library, nor named by lfe_init or $LILYFRAME_JSBRIDGE")),
-    }
+    beside
+        .or(told)
+        .ok_or_else(|| format!("{BRIDGE_NAME} is not beside this library, nor named by lfe_init or $LILYFRAME_JSBRIDGE"))
+}
+
+/// The folder of the page host, when `lfe_init` names one.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn page_host() -> Option<PathBuf> {
+    settings().page_host
 }
 
 fn library_name(stem: &str) -> [String; 2] {

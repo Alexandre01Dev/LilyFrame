@@ -1,0 +1,11 @@
+# LilyFrame
+
+> LilyFrame reads the HTML and the CSS of a page, lays it out and draws it in a window of its own. There is no browser inside, and the web view of the system is not used. Version 0.1.0, in development.
+
+{install}
+
+Its command is `froglight`. `froglight --site <folder>` opens the `index.html` of a folder in a window; with `--capture <file>.bmp`, no window opens and the picture of the page is written instead.
+
+The pages of the documentation, each as text:
+
+{pages}

@@ -91,7 +91,7 @@ pub(crate) enum Spot {
 }
 
 impl Spot {
-    fn node(self) -> usize {
+    pub(crate) fn node(self) -> usize {
         match self {
             Spot::Text(p) => p.leaf,
             Spot::Edge(n, _) | Spot::Inside(n) => n,
@@ -340,7 +340,7 @@ fn line_look(page: &Page, node: usize) -> Option<SharedText> {
     None
 }
 
-/// A place a caret can go, as it is laid out.
+/// A place a caret can go, where it shows.
 struct Stop {
     spot: Option<Spot>,
     line: Option<usize>,
@@ -451,7 +451,7 @@ impl View {
         })
     }
 
-    /// The places a caret can go in `nodes` (an editing host's, or the page's), as laid out.
+    /// The places a caret can go in `nodes` (an editing host's, or the page's), as laid out, where they show in the window.
     fn stops(&mut self, nodes: Range<usize>, lines: &[Line]) -> Vec<Stop> {
         let mut stops = Vec::new();
         let mut has_line = vec![false; nodes.len()];
@@ -459,7 +459,8 @@ impl View {
             has_line[l.leaf - nodes.start] = true;
             let node = &self.page.nodes[l.leaf];
             if node.selectable && !node.no_pointer {
-                stops.push(Stop { spot: None, line: Some(i), left: l.left(), right: l.end.max(l.left()), top: l.top, bottom: l.bottom });
+                let across = self.across(l.leaf);
+                stops.push(Stop { spot: None, line: Some(i), left: l.left() - across, right: l.end.max(l.left()) - across, top: l.top, bottom: l.bottom });
             }
         }
         let texts = stops.len();
@@ -476,6 +477,7 @@ impl View {
                 continue;
             };
             let Some((x, top, bottom)) = self.caret_box(spot, false, &[]) else { continue };
+            let x = x - self.across(n);
             // (A `<br>` that ends a line of text is that line's end.)
             let middle = (top + bottom) / 2.0;
             if matches!(spot, Spot::Edge(..)) && stops[..texts].iter().any(|s| s.top <= middle && middle < s.bottom && (s.right - x).abs() < 1.0) {
@@ -509,7 +511,7 @@ impl View {
         let row = stops.iter().filter(|s| s.middle() >= top && s.middle() <= bottom);
         let stop = row.min_by(|a, b| a.across(x).total_cmp(&b.across(x)).then((a.line.is_none()).cmp(&b.line.is_none())))?;
         let Some(line) = stop.line.map(|i| &lines[i]) else { return stop.spot.map(|s| (s, false)) };
-        let mut at = TextSelection::index_at(line, x);
+        let mut at = TextSelection::index_at(line, x + self.across(line.leaf));
         let count = line.characters.len();
         let goes_on = lines.iter().any(|l| l.leaf == line.leaf && l.start == line.start + count);
         let mut up = false;
@@ -531,7 +533,7 @@ impl View {
         let (ox, oy) = (self.bounds.x, self.bounds.y);
         if from == to {
             let Some((x, top, bottom)) = self.caret_box(Spot::Text(from), false, &lines) else { return };
-            out.push(format!("[{},{},0,{}]", x - ox, top - oy, bottom - top));
+            out.push(format!("[{},{},0,{}]", x - ox - self.across(from.leaf), top - oy, bottom - top));
             return;
         }
         for l in &lines {
@@ -542,7 +544,7 @@ impl View {
                 continue;
             }
             let x = |i: usize| if i < l.starts.len() { l.starts[i] } else { l.end };
-            out.push(format!("[{},{},{},{}]", x(a) - ox, l.top - oy, (x(b) - x(a)).max(0.0), l.bottom - l.top));
+            out.push(format!("[{},{},{},{}]", x(a) - ox - self.across(l.leaf), l.top - oy, (x(b) - x(a)).max(0.0), l.bottom - l.top));
         }
     }
 
@@ -624,7 +626,7 @@ impl View {
         lilyframe_compiler::css_color::color(&values.first()?.1)
     }
 
-    /// The bridge's questions (`edit.at`, `edit.rect`, `edit.rects`), answered in the viewport's coordinates.
+    /// The bridge's questions (`edit.at`, `edit.field`, `edit.rect`, `edit.rects`), answered in the viewport's coordinates.
     pub(crate) fn edit_question(&mut self, live: &LiveSite, nodes: &Places, op: &str, arg: &str) -> Option<String> {
         let asked = json::parse(arg)?;
         let v = asked.array();
@@ -645,13 +647,22 @@ impl View {
                 };
                 Some(place.json(up))
             }
+            // [x, y, a text control]: the character of its text nearest the point, by its rank in its value; none for what
+            // is not drawn as a field. (Its text is never given: a password's stays the page's own.)
+            "edit.field" => {
+                let point = (v.first()?.num()? as f32 + ox, v.get(1)?.num()? as f32 + oy);
+                let n = *nodes.element_node.get(&i32::try_from(v.get(2)?.int()?).ok()?)?;
+                let leaf = self.fields.get(&n)?.spec.leaf;
+                let lines = leaf.map(|leaf| self.read_lines(leaf, leaf)).unwrap_or_default();
+                Some(self.field_index_in(n, point, &lines.iter().collect::<Vec<_>>()).to_string())
+            }
             // A place, and whether at its line's end: the caret there, [x, top, height].
             "edit.rect" => {
                 let up = v.get(3).and_then(Json::boolean).unwrap_or(false);
                 let spot = spot_of(&self.page, live, nodes, DomPlace::of(&asked)?)?;
                 let lines = if let Spot::Text(p) = spot { self.read_lines(p.leaf, p.leaf) } else { Vec::new() };
                 let (x, top, bottom) = self.caret_box(spot, up, &lines)?;
-                Some(format!("[{},{},{}]", x - ox, top - oy, bottom - top))
+                Some(format!("[{},{},{}]", x - ox - self.across(spot.node()), top - oy, bottom - top))
             }
             // [a text, two offsets]: the boxes of what is between, one on each line (a caret's when they are the same).
             _ => {

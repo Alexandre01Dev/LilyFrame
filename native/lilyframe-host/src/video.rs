@@ -80,9 +80,9 @@ impl Drop for Slot {
         PLAYERS.fetch_sub(1, Ordering::AcqRel);
     }
 }
-/// How near the view a video's box must be for its player to open (as a lazy iframe's): one far down the page opens
+/// How near the view a video's box must be for its player to open (as a lazy image's): one far down the page opens
 /// as it is scrolled to.
-pub const OPEN_DISTANCE: f32 = crate::frames::LAZY_DISTANCE;
+pub const OPEN_DISTANCE: f32 = crate::frames::LAZY_PICTURE_DISTANCE;
 
 /// The file a video may play (the video audit's E1, E2, M3): `address` as its page names it (MEDIA), `root` the folder
 /// its page may read (the site's, or the bundle's). It must be an absolute local path (a drive letter's on Windows,

@@ -8,6 +8,7 @@
 #include "lilyframe_embed.h"
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -653,6 +654,103 @@ static void threads(void) {
         free(p);
         IS(lfe_view_destroy(views[i]), LFE_OK);
     }
+
+    /* A page that says more than is taken of it: that is told once for each time the application lags behind. */
+    lfe_view view = view_of(LFE_VIEW_THREADED);
+    IS(html(view, "<script>setInterval(() => { for (let i = 0; i < 3000; i++) lilyframe.postMessage('m') }, 1)</script>"), LFE_OK);
+    int lost = 0, taken = 0;
+    for (double end = now() + 20; taken < 9000 && now() < end; nanosleep(&(struct timespec){0, 5000000}, NULL)) {
+        char text[256];
+        lfe_event e;
+        for (int i = 0; i < 100 && next(view, 0, &e, text, sizeof text); i++, taken++)
+            lost += e.kind == LFE_EVENT_CONSOLE && strstr(text, "events are lost") != NULL;
+    }
+    CHECK(taken >= 9000 && lost == 1);
+    IS(lfe_view_destroy(view), LFE_OK);
+
+    /* A page whose view ends in the middle of its scripts: nothing on stderr that passes for a mistake of theirs. */
+    FILE *said = tmpfile();
+    fflush(stderr);
+    int kept = dup(2);
+    CHECK(said && kept >= 0 && dup2(fileno(said), 2) == 2);
+    for (int i = 0; i < 40; i++) {
+        view = view_of(LFE_VIEW_THREADED);
+        uint32_t asked = html(view, "<script>setInterval(() => { for (let i = 0; i < 1e5; i++); }, 1)</script>");
+        uint32_t there = lfe_view_wait(view, LFE_WAIT_LOADED, 20000);
+        nanosleep(&(struct timespec){0, 1000000L * (i % 10)}, NULL);
+        uint32_t ended = lfe_view_destroy(view);
+        CHECK(asked == LFE_OK && there == LFE_OK && ended == LFE_OK);
+    }
+    dup2(kept, 2);
+    close(kept);
+    char line[512];
+    int told = 0;
+    for (rewind(said); fgets(line, sizeof line, said);) told += strstr(line, "Uncaught") != NULL;
+    CHECK(told == 0);
+    fclose(said);
+}
+
+/* ---- A picture read on one thread while the page draws on another is whole, and one held does not change. ---- */
+
+typedef struct reader {
+    lfe_view view;
+    atomic_int stop;
+    int read, held, torn, moved;
+} reader;
+
+static int one_colour(const uint8_t *pixels, const lfe_frame *f) {
+    for (uint32_t y = 0; y < f->height; y++)
+        for (uint32_t x = 0; x < f->width; x++)
+            if (memcmp(pixels + (size_t)y * f->stride + 4 * (size_t)x, pixels, 4) != 0) return 0;
+    return 1;
+}
+
+static void *read_there(void *at) {
+    reader *r = at;
+    uint8_t *pixels = malloc(480 * 400 * 4);
+    uint64_t since = 0;
+    while (!atomic_load(&r->stop)) {
+        lfe_frame f = {.size = sizeof f, .since = since};
+        if (lfe_view_copy_pixels(r->view, &f, pixels, 480 * 400 * 4) != LFE_OK) continue;
+        /* (Asked whole: a rectangle's pixels alone would be laid over the picture before.) */
+        since = f.number;
+        lfe_frame whole = {.size = sizeof whole};
+        if (lfe_view_acquire(r->view, &whole) != LFE_OK) continue;
+        r->read++;
+        r->torn += !one_colour(whole.pixels, &whole);
+        uint8_t first[4];
+        memcpy(first, whole.pixels, 4);
+        if (r->read % 4 == 0) {
+            usleep(3000);
+            r->held++;
+            r->moved += memcmp(first, whole.pixels, 4) != 0 || !one_colour(whole.pixels, &whole);
+        }
+        lfe_view_release(whole.token);
+    }
+    free(pixels);
+    return NULL;
+}
+
+static void readers(void) {
+    printf("pictures read while the page draws\n");
+    for (int threaded = 0; threaded < 2; threaded++) {
+        reader r = {.view = view_of(threaded ? LFE_VIEW_THREADED : 0)};
+        IS(html(r.view, "<style>html{animation:c .3s infinite alternate linear}@keyframes c{from{background:#000}to{background:#fff}}</style>"),
+           LFE_OK);
+        IS(lfe_view_wait(r.view, LFE_WAIT_LOADED, 20000), LFE_OK);
+        pthread_t t;
+        start_thread(&t, 1, read_there, &r);
+        for (double end = now() + 2; now() < end;) {
+            if (threaded) usleep(1000);
+            else lfe_view_update(r.view, NULL);
+        }
+        atomic_store(&r.stop, 1);
+        pthread_join(t, NULL);
+        CHECK(r.read > 10 && r.held > 2);
+        CHECK(r.torn == 0);
+        CHECK(r.moved == 0);
+        IS(lfe_view_destroy(r.view), LFE_OK);
+    }
 }
 
 /* ---- A hostile page. ---- */
@@ -915,6 +1013,16 @@ static void bound(const char *scratch, uint32_t flags) {
     IS(lfe_view_result(view, call, 0, json, sizeof json, &length), LFE_INVALID_ARGUMENT);
     IS(lfe_view_get_int(view, "health", &whole), LFE_OK);
     CHECK(whole == 15);
+    /* One after the other, none waits for the next picture, 16.7 ms away. (The least of them: a busy machine is slow, not wrong.) */
+    double least = 1e9;
+    for (int n = 0; n < 40; n++) {
+        double start = now();
+        IS(lfe_view_call(view, "heal", "[0]", 3, &call), LFE_OK);
+        IS(lfe_view_result(view, call, 10000, json, sizeof json, &length), LFE_OK);
+        if (n && now() - start < least) least = now() - start;
+    }
+    if (least >= 0.008) printf("  the fastest of 39 calls took %.1f ms\n", least * 1000);
+    CHECK(least < 0.008);
     IS(lfe_view_call(view, "nothing", "", 0, &call), LFE_OK);
     CHECK(event_of(view, LFE_EVENT_RETURN, &e, text, sizeof text));
     IS(lfe_view_result(view, call, 0, json, sizeof json, &length), LFE_OK);
@@ -976,6 +1084,25 @@ static void bound(const char *scratch, uint32_t flags) {
     IS(lfe_view_style(view, "back", "red"), LFE_INVALID_ARGUMENT);
     IS(lfe_view_style(view, NULL, "red"), LFE_INVALID_ARGUMENT);
 
+    /* What is for a page of the web, where an own page is, and misused. (tests/web.c has the rest.) */
+    uint32_t may = lfe_view_allow(view, "https://example.com", "buy", "health");
+    CHECK(may == LFE_OK || may == LFE_UNSUPPORTED);
+    CHECK(lfe_view_allow(view, "https://example.com", NULL, NULL) == may);
+    IS(lfe_view_allow(view, NULL, "buy", "health"), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_allow(view, "https://ex\xFF.com", "buy", "health"), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_allow(view, "https://example.com", "\xFF", NULL), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_allow(view, "https://example.com", "", "\xFF"), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_run(view, NULL, "1", 1, &call), LFE_NOTHING);
+    IS(lfe_view_run(view, "https://example.com", "1", 1, NULL), LFE_NOTHING);
+    IS(lfe_view_run(view, "example.com", "1", 1, &call), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_run(view, NULL, NULL, 1, &call), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_run(view, NULL, "1", 0xFFFFFFFFu, &call), LFE_TOO_MANY);
+    IS(lfe_view_run(view, NULL, "\xFF", 1, &call), LFE_INVALID_ARGUMENT);
+    for (uint32_t way = LFE_GO_BACK; way <= LFE_GO_STOP; way++) IS(lfe_view_go(view, way), LFE_NOTHING);
+    IS(lfe_view_go(view, 0), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_go(view, LFE_GO_STOP + 1), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_go(view, 0xFFFFFFFFu), LFE_INVALID_ARGUMENT);
+
     /* Another page: the values are gone, the call that waits is told. Files given as texts. */
     lfe_source sources[] = {{"small/one.html", "<!doctype html><link rel=stylesheet href=one.css><i data-value=x></i>", 0, 0}, {"small/one.css", "body{background:#0f0}", 0, 0}};
     for (int i = 0; i < 2; i++) sources[i].length = (uint32_t)strlen(sources[i].text);
@@ -999,11 +1126,629 @@ static void bound(const char *scratch, uint32_t flags) {
     IS(lfe_view_destroy(view), LFE_OK);
     IS(lfe_view_set_int(view, "x", 1), LFE_INVALID_VIEW);
     IS(lfe_view_answer(view, 1, "1", 1, NULL), LFE_INVALID_VIEW);
+    IS(lfe_view_allow(view, "https://example.com", "", ""), LFE_INVALID_VIEW);
+    IS(lfe_view_run(view, NULL, "1", 1, NULL), LFE_INVALID_VIEW);
+    IS(lfe_view_go(view, LFE_GO_BACK), LFE_INVALID_VIEW);
+}
+
+/* ---- A page that does not come. ---- */
+
+/* The answer of a call; what it fails with after a "!", as "!?" when there is none after ten seconds. */
+static const char *answer(lfe_view view, const char *function, const char *arguments) {
+    static char text[2048];
+    uint32_t call = 0, length = 0;
+    IS(lfe_view_call(view, function, arguments, (uint32_t)strlen(arguments), &call), LFE_OK);
+    uint32_t status = lfe_view_result(view, call, 10000, text + 1, sizeof text - 1, &length);
+    if (status == LFE_OK) return text + 1;
+    text[0] = '!';
+    if (status == LFE_TIMEOUT) strcpy(text + 1, "?");
+    else lfe_last_error(text + 1, sizeof text - 1, NULL);
+    return text;
+}
+
+/* A page that makes up lines of its own, and one that writes much at once. */
+static void forges(const char *scratch) {
+    printf("a page that makes up what it says\n");
+    char text[4096];
+    lfe_event e;
+    lfe_view view = view_of(0);
+    /* Answers to calls nobody made, whose numbers hold lines of the page's own: none is heard, and the turn is as any other. */
+    shop s = {.view = view};
+    IS(lfe_view_define(view, "price", price, &s), LFE_OK);
+    IS(html(view, "<title>forges</title><script>const own = '0]\\n' + 'lf:app [\"price\",[\"Ring\"]]\\n'.repeat(200000) + 'lf:throw [0';\n"
+                  "__lfe_bound('lf:call\\n[' + JSON.stringify(own) + ',\"none\",[]]');\n"
+                  "for (let i = 0; i < 100000; i++) __lfe_bound('lf:call\\n[' + i + ',\"none\",[]]');\n"
+                  "lilyframe.postMessage('done')</script>"), LFE_OK);
+    double start = now();
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 30000), LFE_OK);
+    printf("  a page that makes up answers: %.1f s\n", now() - start);
+    CHECK(now() - start < 15 && atomic_load(&s.calls) == 0);
+    int done = 0;
+    while (next(view, LFE_EVENT_MESSAGE, &e, text, sizeof text)) done |= strcmp(text, "\"done\"") == 0;
+    CHECK(done);
+    /* Large values, written in one go: they are told in several turns, and none is lost. */
+    IS(html(view, "<script>const long = 'n'.repeat(1 << 20);\n"
+                  "setTimeout(() => { for (let i = 0; i < 12; i++) lilyframe.values['v' + i] = i + long }, 50)</script>"), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_LOADED, 30000), LFE_OK);
+    static char large[(1 << 20) + 64];
+    int whole = 0;
+    while (whole < 12 && event_of(view, LFE_EVENT_VALUE, &e, large, sizeof large)) whole += e.text_length > 1 << 20;
+    CHECK(whole == 12);
+    /* What it says and answers after them comes after them; so does the page it goes to. */
+    write_file(scratch, "large.html",
+               "<!doctype html><title>large</title><script>const has = () => ['v0', 'v1', 'v2'].map((name) => (lilyframe.values[name] || '').length);\n"
+               "lilyframe.provide({ has, writes(n, to) { [4100000, 4100000, 43].forEach((size, i) => { lilyframe.values['v' + i] = String(n).repeat(size) });\n"
+               "  lilyframe.postMessage('written'); if (to) location.href = to; return 1 } })</script>");
+    snprintf(text, sizeof text, "%s/large.html", scratch);
+    IS(lfe_view_load_file(view, text), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_LOADED, 30000), LFE_OK);
+    for (int hidden = 0, n = 0; hidden < 2; hidden++) {
+        IS(lfe_view_visible(view, !hidden), LFE_OK);
+        /* (On a computer that is very busy its script may be cut: it is asked again.) */
+        int is_written = 0;
+        for (int i = 0; i < 6 && !is_written; i++) {
+            while (next(view, 0, &e, large, sizeof large)) continue;
+            snprintf(text, sizeof text, "[%d%s]", ++n % 10, hidden ? ",\"large.html\"" : "");
+            is_written = strcmp(answer(view, "writes", text), "1") == 0;
+        }
+        CHECK(is_written);
+        uint32_t length = 0;
+        IS(lfe_view_get(view, "v2", NULL, 0, &length), LFE_BUFFER_TOO_SMALL);
+        CHECK(length == 43 || length == 45);
+        /* (An event too long for its room is told by its length alone, and stays: it is taken with room for it.) */
+        static char huge[4400000];
+        int values = 0, before = -1;
+        while (next(view, 0, &e, huge, sizeof huge)) {
+            values += e.kind == LFE_EVENT_VALUE;
+            if (e.kind == LFE_EVENT_MESSAGE && strcmp(huge, "\"written\"") == 0) before = values;
+        }
+        CHECK(before == 3);
+    }
+    CHECK(strcmp(answer(view, "has", "[]"), "[4100000,4100000,43]") == 0);
+    IS(lfe_view_destroy(view), LFE_OK);
+}
+
+/* The one there goes on: what it shares, what it is told and what it asks. */
+static void stays(const char *scratch, uint32_t flags) {
+    printf("a page that does not come%s\n", flags & LFE_VIEW_THREADED ? ", a thread of its own" : "");
+    char there[2048], missing[2048], wrong[2048], text[4096];
+    lfe_event e;
+    int64_t whole = 0;
+    snprintf(there, sizeof there, "%s/there.html", scratch);
+    snprintf(missing, sizeof missing, "%s/nobody-wrote-this.html", scratch);
+    snprintf(wrong, sizeof wrong, "%s/wrong.fletx", scratch);
+    write_file(scratch, "wrong.fletx", "export fun App(): Node { return <main>{nobody}</main> }\n");
+    write_file(scratch, "there.html",
+               "<!doctype html><title>There</title><script>let asked = 0, settled = 0, timer = 0;\n"
+               "const ask = () => { asked++; lilyframe.app.price('Ring').then(() => settled++, () => settled++) };\n"
+               "lilyframe.provide({ twice: (n) => n * 2, fails() { throw new Error('x'.repeat(1e5)) }, writes: (n) => { lilyframe.values.wrote = n },\n"
+               "  begins() { timer = setInterval(ask, 1) }, ends() { clearInterval(timer) }, counts: () => [asked, settled],\n"
+               "  posts() { let n = 0; timer = setInterval(() => lilyframe.postMessage(n++), 1) },\n"
+               "  has: (name) => lilyframe.values[name], style: (name) => document.documentElement.style.getPropertyValue(name) });</script>");
+    lfe_view view = view_of(flags);
+    shop s = {.view = view};
+    IS(lfe_view_define(view, "price", price, &s), LFE_OK);
+
+    /* Before there is any page: a call fails, and is not waited for. */
+    IS(lfe_view_load_file(view, missing), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_LOADED, 20000), LFE_LOAD_FAILED);
+    double start = now();
+    CHECK(strstr(answer(view, "twice", "[1]"), "!no page is there"));
+    CHECK(now() - start < 2);
+
+    IS(lfe_view_open(view, there), LFE_OK);
+    IS(lfe_view_set_int(view, "health", 10), LFE_OK);
+    CHECK(strcmp(answer(view, "twice", "[4]"), "8") == 0);
+    CHECK(strcmp(answer(view, "writes", "[1]"), "null") == 0);
+    /* (Another one that is not there, one that is wrong, and both in one turn.) */
+    for (int which = 1; which <= 3; which++) {
+        while (next(view, 0, &e, text, sizeof text)) continue;
+        int asked = 0, settled = -1;
+        CHECK(strcmp(answer(view, "begins", "[]"), "null") == 0);
+        for (start = now(); now() - start < 10 && asked < 3;) sscanf(answer(view, "counts", "[]"), "[%d,", &asked);
+        if (which & 2) IS(lfe_view_open(view, wrong), LFE_OK);
+        if (which & 1) IS(lfe_view_load_file(view, missing), LFE_OK);
+        IS(lfe_view_set_int(view, "mana", which), LFE_OK);
+        /* Said for the page that does not come: the one that stays has it. */
+        CHECK(strcmp(answer(view, "twice", "[6]"), "12") == 0);
+        CHECK(event_of(view, LFE_EVENT_LOAD_FAILED, &e, text, sizeof text));
+        CHECK(strstr(text, which & 1 ? "nobody-wrote-this" : "wrong.fletx") != NULL);
+        CHECK(strcmp(answer(view, "twice", "[5]"), "10") == 0);
+        IS(lfe_view_get_int(view, "health", &whole), LFE_OK);
+        CHECK(whole == 10);
+        IS(lfe_view_get_int(view, "mana", &whole), LFE_OK);
+        CHECK(whole == which);
+        char script[64], told[64];
+        snprintf(script, sizeof script, "[%d]", 100 + which);
+        snprintf(told, sizeof told, "wrote=%d", 100 + which);
+        CHECK(strcmp(answer(view, "writes", script), "null") == 0);
+        CHECK(event_of(view, LFE_EVENT_VALUE, &e, text, sizeof text) && strcmp(text, told) == 0);
+        IS(lfe_view_get_int(view, "wrote", &whole), LFE_OK);
+        CHECK(whole == 100 + which);
+        /* Every call it made meanwhile is answered, or refused. */
+        CHECK(strcmp(answer(view, "ends", "[]"), "null") == 0);
+        lfe_view_wait(view, LFE_WAIT_IDLE, 5000);
+        CHECK(sscanf(answer(view, "counts", "[]"), "[%d,%d]", &asked, &settled) == 2 && asked >= 3);
+        if (asked != settled) printf("  it asked %d times, and has %d answers\n", asked, settled);
+        CHECK(asked == settled);
+        /* What it says meanwhile waits, is told after the word that the other did not come, and none of it is lost. */
+        while (next(view, 0, &e, text, sizeof text)) continue;
+        CHECK(strcmp(answer(view, "posts", "[]"), "null") == 0);
+        for (int told_first = 0; told_first < 3;) told_first += event_of(view, LFE_EVENT_MESSAGE, &e, text, sizeof text);
+        int last = atoi(text), before = 0, after = 0, failed = 0, gaps = 0, heard = 0;
+        IS(which & 2 ? lfe_view_open(view, wrong) : lfe_view_load_file(view, missing), LFE_OK);
+        for (start = now(); now() - start < 20 && after < 50;) {
+            if (!next(view, 0, &e, text, sizeof text)) {
+                heard = 1; /* (what it had said before the other was asked for) */
+                lfe_view_wait(view, LFE_WAIT_IDLE, 5);
+            } else if (e.kind == LFE_EVENT_LOAD_FAILED) {
+                failed++;
+            } else if (e.kind == LFE_EVENT_MESSAGE) {
+                *(failed ? &after : &before) += failed || heard;
+                gaps += atoi(text) != last + 1;
+                last = atoi(text);
+            }
+        }
+        if (failed != 1 || before || gaps) printf("  failed %d, %d messages before it, %d after, %d gaps\n", failed, before, after, gaps);
+        CHECK(failed == 1 && before == 0 && after >= 50 && gaps == 0);
+        CHECK(strcmp(answer(view, "ends", "[]"), "null") == 0);
+    }
+
+    /* Two that do not come, one after the other or in one turn: the page and the library hold the same values. */
+    for (int apart = 0; apart < 2; apart++) {
+        IS(lfe_view_set_int(view, "mana", 1), LFE_OK);
+        CHECK(strcmp(answer(view, "has", "[\"mana\"]"), "1") == 0);
+        IS(lfe_view_load_file(view, missing), LFE_OK);
+        IS(lfe_view_set_int(view, "mana", 5), LFE_OK);
+        if (apart) CHECK(event_of(view, LFE_EVENT_LOAD_FAILED, &e, text, sizeof text));
+        IS(lfe_view_load_file(view, missing), LFE_OK);
+        CHECK(event_of(view, LFE_EVENT_LOAD_FAILED, &e, text, sizeof text));
+        CHECK(strcmp(answer(view, "has", "[\"mana\"]"), "5") == 0);
+        IS(lfe_view_get_int(view, "mana", &whole), LFE_OK);
+        CHECK(whole == 5);
+        IS(lfe_view_set_int(view, "mana", 1), LFE_OK);
+        CHECK(strcmp(answer(view, "has", "[\"mana\"]"), "1") == 0);
+    }
+    /* A style given back meanwhile is given back. */
+    IS(lfe_view_style(view, "--c", "red"), LFE_OK);
+    CHECK(strcmp(answer(view, "style", "[\"--c\"]"), "\"red\"") == 0);
+    IS(lfe_view_load_file(view, missing), LFE_OK);
+    IS(lfe_view_style(view, "--c", NULL), LFE_OK);
+    CHECK(event_of(view, LFE_EVENT_LOAD_FAILED, &e, text, sizeof text));
+    CHECK(strcmp(answer(view, "style", "[\"--c\"]"), "\"\"") == 0);
+    /* Calls made while the page goes to another of its own: one that is run is answered. */
+    static const char *const ADDS =
+        "<!doctype html><title>Adds</title><script>let ran = lilyframe.values.ran;\n"
+        "lilyframe.provide({ add() { lilyframe.app.price('Ring').catch(() => {}); return 1 }, goes: (to) => { location.href = to } })</script>";
+    write_file(scratch, "adds-1.html", ADDS);
+    write_file(scratch, "adds-2.html", ADDS);
+    snprintf(text, sizeof text, "%s/adds-1.html", scratch);
+    IS(lfe_view_open(view, text), LFE_OK);
+    CHECK(event_of(view, LFE_EVENT_LOADED, &e, text, sizeof text));
+    lfe_view_wait(view, LFE_WAIT_IDLE, 5000);
+    static uint32_t adds[400];
+    int answered = 0, ran = atomic_load(&s.calls);
+    for (int i = 0; i < 400; i++) {
+        if (i % 100 == 0) IS(lfe_view_call(view, "goes", i % 200 ? "[\"adds-1.html\"]" : "[\"adds-2.html\"]", 15, NULL), LFE_OK);
+        IS(lfe_view_call(view, "add", "[]", 2, &adds[i]), LFE_OK);
+        if (flags & LFE_VIEW_THREADED) usleep(500);
+        else if (i % 10 == 0) lfe_view_update(view, NULL);
+        if (i % 100 == 99) lfe_view_wait(view, LFE_WAIT_IDLE, 1000);
+    }
+    for (int i = 0; i < 400; i++) answered += lfe_view_result(view, adds[i], 10000, text, sizeof text, NULL) == LFE_OK;
+    lfe_view_wait(view, LFE_WAIT_IDLE, 5000);
+    ran = atomic_load(&s.calls) - ran;
+    if (answered != ran) printf("  %d calls were run, and %d answered\n", ran, answered);
+    CHECK(answered == ran && answered > 300);
+    IS(lfe_view_open(view, there), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_LOADED, 20000), LFE_OK);
+    /* As many calls at once as the application likes, up to what the library takes: each has its answer. */
+    static uint32_t calls[3000];
+    int right = 0;
+    for (int i = 0; i < 3000; i++) lfe_view_call(view, "twice", "[21]", 4, &calls[i]);
+    for (int i = 0; i < 3000; i++) right += lfe_view_result(view, calls[i], 10000, text, sizeof text, NULL) == LFE_OK && strcmp(text, "42") == 0;
+    CHECK(right == 3000);
+    /* So has one whose error is long: what there is no room for is said in a few words. */
+    for (int i = right = 0; i < 3000; i++) lfe_view_call(view, "fails", "[]", 2, &calls[i]);
+    for (int i = 0; i < 3000; i++) right += lfe_view_result(view, calls[i], 10000, text, sizeof text, NULL) == LFE_CALL_FAILED;
+    CHECK(right == 3000);
+    IS(lfe_view_destroy(view), LFE_OK);
+
+    /* A page that is saved, then called before its next turn. */
+    view = view_of(flags | LFE_VIEW_WATCH);
+    s.view = view;
+    IS(lfe_view_define(view, "price", price, &s), LFE_OK);
+    snprintf(text, sizeof text, "%s/adds-1.html", scratch);
+    IS(lfe_view_open(view, text), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    int calls_before = atomic_load(&s.calls);
+    write_file(scratch, "adds-1.html", ADDS);
+    usleep(500000);
+    CHECK(strcmp(answer(view, "add", "[]"), "1") == 0);
+    lfe_view_wait(view, LFE_WAIT_IDLE, 5000);
+    CHECK(atomic_load(&s.calls) == calls_before + 1);
+    IS(lfe_view_destroy(view), LFE_OK);
+
+    /* A call made before there is any page is for the one that comes. */
+    view = view_of(flags);
+    uint32_t call = 0;
+    IS(lfe_view_call(view, "twice", "[8]", 3, &call), LFE_OK);
+    IS(lfe_view_open(view, there), LFE_OK);
+    IS(lfe_view_result(view, call, 10000, text, sizeof text, NULL), LFE_OK);
+    CHECK(strcmp(text, "16") == 0);
+    IS(lfe_view_destroy(view), LFE_OK);
+}
+
+/* ---- Pages that Froglet's compiler builds: meanwhile, and once they were wrong. ---- */
+
+#define COUNTS(count, version)                                                                                                      \
+    "include std.dom;\nextern \"app\" fun price(item: String): Int;\nstore {\n    count: Int = " count "\n    seen: Int = 0\n}\n"                      \
+    "export fun version(): Int { return " version "; }\nexport fun more(): Int { setCount(count() + 1); return price(\"Sword\"); }\n" \
+    "export fun App(): Node { return <main>{count()}</main>; }\n"
+#define NOBODY "export fun App(): Node { return <main>{nobody}</main> }\n"
+
+/* A page of a folder, by its address. */
+static void opens(lfe_view view, const char *folder, const char *name) {
+    char path[2048];
+    snprintf(path, sizeof path, "%s/%s", folder, name);
+    IS(lfe_view_open(view, path), LFE_OK);
+}
+
+/* The next LOADED, with its value (1: the same page again). */
+static int comes(lfe_view view, int value) {
+    char text[1024];
+    lfe_event e;
+    return event_of(view, LFE_EVENT_LOADED, &e, text, sizeof text) && e.value == value;
+}
+
+static int does_not_come(lfe_view view, const char *why) {
+    char text[1024];
+    lfe_event e;
+    if (event_of(view, LFE_EVENT_LOAD_FAILED, &e, text, sizeof text) && strstr(text, why)) return 1;
+    printf("  told: %s\n", text);
+    return 0;
+}
+
+static void mended(const char *scratch, uint32_t flags) {
+    static char compiler[1024];
+    if (!compiler[0]) snprintf(compiler, sizeof compiler, "%s", getenv("LILYFRAME_FROG") ? getenv("LILYFRAME_FROG") : "");
+    if (!compiler[0]) {
+        printf("no $LILYFRAME_FROG: pages that Froglet's compiler builds are not tried\n");
+        return;
+    }
+    printf("pages built meanwhile, and mended%s\n", flags & LFE_VIEW_THREADED ? ", a thread of its own" : "");
+    /* The compiler, $LATE seconds late. */
+    char folder[1024], path[2048], script[2048], text[4096];
+    lfe_event e;
+    int64_t whole = 0;
+    snprintf(folder, sizeof folder, "%s/mended-%u", scratch, flags);
+    mkdir(folder, 0700);
+    snprintf(script, sizeof script, "#!/bin/sh\necho >> \"$0.begun\"\nsleep ${LATE:-0}\n'%s' \"$@\"\nstatus=$?\necho >> \"$0.done\"\nexit $status\n", compiler);
+    write_file(folder, "late.sh", script);
+    snprintf(path, sizeof path, "%s/late.sh", folder);
+    chmod(path, 0700);
+    setenv("LILYFRAME_FROG", path, 1);
+    setenv("LATE", "0", 1);
+
+    /* The page there is saved while another is built: that one comes all the same. */
+    lfe_view view = view_of(flags | LFE_VIEW_WATCH);
+    shop s = {.view = view};
+    IS(lfe_view_define(view, "price", price, &s), LFE_OK);
+    write_file(folder, "one.fletx", COUNTS("1", "10"));
+    write_file(folder, "two.fletx", COUNTS("2", "20"));
+    opens(view, folder, "one.fletx");
+    CHECK(comes(view, 0));
+    setenv("LATE", "1", 1);
+    opens(view, folder, "two.fletx");
+    IS(lfe_view_wait(view, LFE_WAIT_LOADED, 300), LFE_TIMEOUT);
+    write_file(folder, "one.fletx", COUNTS("1", "11"));
+    IS(lfe_view_wait(view, LFE_WAIT_LOADED, 20000), LFE_OK);
+    CHECK(comes(view, 0));
+    CHECK(strcmp(answer(view, "version", "[]"), "20") == 0);
+    /* It is saved, and one that does not come is asked for: the save is not lost. */
+    write_file(folder, "two.fletx", COUNTS("2", "21"));
+    lfe_view_wait(view, LFE_WAIT_IDLE, 600);
+    snprintf(path, sizeof path, "%s/missing.html", folder);
+    IS(lfe_view_load_file(view, path), LFE_OK);
+    CHECK(does_not_come(view, "missing.html"));
+    CHECK(comes(view, 1));
+    CHECK(strcmp(answer(view, "version", "[]"), "21") == 0);
+    setenv("LATE", "0", 1);
+    /* What is given for a page that does not come, and that the one there cannot have: it keeps its own. */
+    write_file(folder, "wrong.fletx", NOBODY);
+    opens(view, folder, "wrong.fletx");
+    IS(lfe_view_set_text(view, "count", "many", 4), LFE_OK);
+    IS(lfe_view_set_int(view, "zoom", 4), LFE_OK);
+    CHECK(does_not_come(view, "wrong.fletx:1:"));
+    IS(lfe_view_get_int(view, "count", &whole), LFE_OK);
+    CHECK(whole == 2);
+    IS(lfe_view_get_int(view, "zoom", &whole), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_destroy(view), LFE_OK);
+
+    /* A page that is wrong: the one there is still watched, and so is that one, given what was set since. */
+    static const char *const THERE = "<!doctype html><title>%s</title><script>lilyframe.provide({ goes: (to) => { location.href = to } })</script>";
+    view = view_of(flags | LFE_VIEW_WATCH);
+    s.view = view;
+    IS(lfe_view_define(view, "price", price, &s), LFE_OK);
+    snprintf(text, sizeof text, THERE, "first");
+    write_file(folder, "there.html", text);
+    opens(view, folder, "there.html");
+    IS(lfe_view_set_int(view, "count", 7), LFE_OK);
+    CHECK(comes(view, 0));
+    opens(view, folder, "wrong.fletx");
+    CHECK(does_not_come(view, "wrong.fletx:1:"));
+    IS(lfe_view_set_int(view, "count", 7), LFE_OK);
+    snprintf(text, sizeof text, THERE, "again");
+    write_file(folder, "there.html", text);
+    CHECK(event_of(view, LFE_EVENT_LOADED, &e, text, sizeof text) && e.value == 1 && strcmp(text, "again") == 0);
+    write_file(folder, "wrong.fletx", COUNTS("3", "30"));
+    CHECK(comes(view, 1));
+    IS(lfe_view_wait(view, LFE_WAIT_LOADED, 0), LFE_OK);
+    CHECK(strcmp(answer(view, "version", "[]"), "30") == 0);
+    IS(lfe_view_get_int(view, "count", &whole), LFE_OK);
+    CHECK(whole == 7);
+    IS(lfe_view_describe(view, text, sizeof text, NULL), LFE_OK);
+    CHECK(strstr(text, "count"));
+    /* It is heard, and answered. */
+    CHECK(strcmp(answer(view, "more", "[]"), "250") == 0);
+    CHECK(event_of(view, LFE_EVENT_VALUE, &e, text, sizeof text) && strcmp(text, "count=8") == 0);
+    IS(lfe_view_destroy(view), LFE_OK);
+
+    /* A page there that goes to one that was built: with what the folder gives it, after a wrong page too. */
+    write_file(folder, "wrong.fletx", NOBODY);
+    view = view_of(flags);
+    opens(view, folder, "there.html");
+    CHECK(comes(view, 0));
+    opens(view, folder, "wrong.fletx");
+    CHECK(does_not_come(view, "wrong.fletx:1:"));
+    CHECK(strcmp(answer(view, "goes", "[\"two.html\"]"), "null") == 0);
+    CHECK(comes(view, 1));
+    CHECK(strcmp(answer(view, "version", "[]"), "21") == 0);
+    IS(lfe_view_destroy(view), LFE_OK);
+
+    /* What the page there says while another is built is told though it goes to another of its own pages; a value which that
+     * one does not have is not. */
+    write_file(folder, "says.html",
+               "<!doctype html><title>says</title><script>lilyframe.provide({ leaves(to) {\n"
+               "  setTimeout(() => { lilyframe.postMessage('said'); lilyframe.values.foo = 1; lilyframe.app.price('Ring').catch(() => {}) }, 150);\n"
+               "  setTimeout(() => { location.href = to }, 350) } })</script>");
+    write_file(folder, "worse.fletx", NOBODY);
+    view = view_of(flags);
+    s.view = view;
+    IS(lfe_view_define(view, "price", price, &s), LFE_OK);
+    opens(view, folder, "says.html");
+    CHECK(comes(view, 0));
+    CHECK(strcmp(answer(view, "leaves", "[\"two.html\"]"), "null") == 0);
+    setenv("LATE", "1", 1);
+    opens(view, folder, "worse.fletx");
+    CHECK(does_not_come(view, "worse.fletx:1:"));
+    int told = 0, lost = 0, there = 0, broken = 0;
+    for (double end = now() + 10; now() < end && !(told && lost && there);) {
+        if (!next(view, 0, &e, text, sizeof text)) {
+            lfe_view_wait(view, LFE_WAIT_IDLE, 20);
+            continue;
+        }
+        told += e.kind == LFE_EVENT_MESSAGE && strcmp(text, "\"said\"") == 0;
+        lost += e.kind == LFE_EVENT_CONSOLE && strstr(text, "some of what the page said") != NULL;
+        there += e.kind == LFE_EVENT_LOADED;
+        broken += e.kind == LFE_EVENT_VALUE;
+    }
+    if (told != 1 || lost != 1 || there != 1 || broken) printf("  told %d, lost %d, there %d, values %d\n", told, lost, there, broken);
+    CHECK(told == 1 && lost == 1 && there == 1 && broken == 0);
+    CHECK(strcmp(answer(view, "version", "[]"), "21") == 0);
+    setenv("LATE", "0", 1);
+    IS(lfe_view_destroy(view), LFE_OK);
+
+    /* A page that is mended, its build done, when another that does not come is asked for: it has what was set for it. (On a
+     * thread of its own it is there as soon as it is built.) */
+    if (flags & LFE_VIEW_THREADED) goto built;
+    char begun[2100], done[2100];
+    struct stat mark;
+    snprintf(begun, sizeof begun, "%s/late.sh.begun", folder);
+    snprintf(done, sizeof done, "%s/late.sh.done", folder);
+    write_file(folder, "worse.fletx", NOBODY);
+    view = view_of(flags | LFE_VIEW_WATCH);
+    s.view = view;
+    IS(lfe_view_define(view, "price", price, &s), LFE_OK);
+    opens(view, folder, "there.html");
+    CHECK(comes(view, 0));
+    opens(view, folder, "worse.fletx");
+    CHECK(does_not_come(view, "worse.fletx:1:"));
+    IS(lfe_view_set_int(view, "count", 7), LFE_OK);
+    unlink(begun);
+    unlink(done);
+    write_file(folder, "worse.fletx", COUNTS("3", "40"));
+    for (double end = now() + 20; stat(begun, &mark) != 0 && now() < end; usleep(5000)) lfe_view_update(view, NULL);
+    for (double end = now() + 60; stat(done, &mark) != 0 && now() < end;) usleep(5000);
+    usleep(500000);
+    IS(lfe_view_load_file(view, path), LFE_OK);
+    CHECK(does_not_come(view, "missing.html"));
+    CHECK(comes(view, 1));
+    CHECK(strcmp(answer(view, "version", "[]"), "40") == 0);
+    IS(lfe_view_get_int(view, "count", &whole), LFE_OK);
+    CHECK(whole == 7);
+    IS(lfe_view_describe(view, text, sizeof text, NULL), LFE_OK);
+    IS(lfe_view_set_text(view, "count", "many", 4), LFE_INVALID_ARGUMENT);
+    CHECK(strcmp(answer(view, "more", "[]"), "250") == 0);
+    CHECK(event_of(view, LFE_EVENT_VALUE, &e, text, sizeof text) && strcmp(text, "count=8") == 0);
+    IS(lfe_view_destroy(view), LFE_OK);
+
+built:
+    /* A page there that calls without end what nobody can run: what is said to the one that is built keeps its place. */
+    write_file(folder, "index.html", "<!doctype html><title>floods</title><script>let deep = 1; for (let i = 0; i < 200; i++) deep = [deep];\n"
+                                     "setInterval(() => { for (let i = 0; i < 1000; i++) try { lilyframe.app.f(deep).catch(() => {}) } catch { break } }, 1)</script>");
+    write_file(folder, "four.fletx", COUNTS("4", "41"));
+    view = view_of(flags);
+    IS(lfe_view_load_folder(view, folder, "index.html"), LFE_OK);
+    CHECK(comes(view, 0));
+    lfe_view_wait(view, LFE_WAIT_IDLE, 200);
+    setenv("LATE", "2", 1);
+    opens(view, folder, "four.fletx");
+    int refused = 0;
+    for (double end = now() + 2; now() < end;) {
+        refused += lfe_view_set_int(view, "count", 5) != LFE_OK || lfe_view_post(view, "1", 1) != LFE_OK;
+        if (!(flags & LFE_VIEW_THREADED)) lfe_view_update(view, NULL);
+        usleep(2000);
+    }
+    CHECK(refused == 0);
+    setenv("LATE", "0", 1);
+    CHECK(strcmp(answer(view, "version", "[]"), "41") == 0);
+    IS(lfe_view_get_int(view, "count", &whole), LFE_OK);
+    CHECK(whole == 5);
+    IS(lfe_view_destroy(view), LFE_OK);
+
+    /* The page before cannot answer for the one that is built, whatever it says; nor is it told what is set for that one. */
+    view = view_of(flags);
+    write_file(folder, "index.html", "<!doctype html><title>before</title><script>lilyframe.provide({ version: () => 'forged' });\n"
+                                     "setInterval(() => { for (let n = 1; n < 50; n++) try { __lfe_bound('lf:call\\n[' + n + ',\"version\",[]]') } catch {} }, 20);\n"
+                                     "lilyframe.watch('count', (n) => lilyframe.postMessage({ told: n }))</script>");
+    IS(lfe_view_load_folder(view, folder, "index.html"), LFE_OK);
+    CHECK(comes(view, 0));
+    write_file(folder, "three.fletx", COUNTS("3", "31"));
+    setenv("LATE", "0.5", 1);
+    opens(view, folder, "three.fletx");
+    IS(lfe_view_set_int(view, "count", 4242), LFE_OK);
+    CHECK(strcmp(answer(view, "version", "[]"), "31") == 0);
+    while (next(view, LFE_EVENT_MESSAGE, &e, text, sizeof text)) CHECK(!strstr(text, "4242"));
+    setenv("LATE", "0", 1);
+    IS(lfe_view_destroy(view), LFE_OK);
+
+    /* A script without a page, given a value before it is there. */
+    write_file(folder, "rules.flet", "store var level: Int = 5;\nexport fun seen(): Int { return level; }\n");
+    for (int before = 0; before < 2; before++) {
+        view = view_of(flags);
+        if (before) IS(lfe_view_set_int(view, "level", 9), LFE_OK);
+        opens(view, folder, "rules.flet");
+        if (!before) IS(lfe_view_set_int(view, "level", 9), LFE_OK);
+        CHECK(strcmp(answer(view, "seen", "[]"), "9") == 0);
+        IS(lfe_view_wait(view, LFE_WAIT_IDLE, 10000), LFE_OK);
+        IS(lfe_view_destroy(view), LFE_OK);
+    }
+    setenv("LILYFRAME_FROG", compiler, 1);
 }
 
 /* ---- Links. ---- */
 
 /* A page whose logic is Froglet, native code beside it: never loaded without the grant, and the page is shown either way. */
+/* ---- Edit and see: no save is missed, however the application's loop and the watching thread meet. ---- */
+
+typedef struct saver {
+    const char *scratch;
+    int number, seen;
+} saver;
+
+#define SAVES 12
+
+/* A page watched by a loop without a pause, saved again and again. (The checks are the main thread's.) */
+static void *save_there(void *at) {
+    saver *s = at;
+    char name[64], path[2048], page[128], text[256];
+    lfe_event e;
+    lfe_view_options o = options(LFE_VIEW_WATCH);
+    lfe_view view = 0;
+    snprintf(name, sizeof name, "saved-%d.html", s->number);
+    snprintf(path, sizeof path, "%s/%s", s->scratch, name);
+    write_file(s->scratch, name, "<title>first</title>");
+    if (lfe_view_create(LFE_ABI_VERSION, &o, &view) != LFE_OK || lfe_view_open(view, path) != LFE_OK) return NULL;
+    lfe_view_wait(view, LFE_WAIT_IDLE, 20000);
+    for (int i = 0; i < SAVES; i++) {
+        char title[32];
+        snprintf(title, sizeof title, "save %d", i);
+        snprintf(page, sizeof page, "<title>%s</title>", title);
+        write_file(s->scratch, name, page);
+        int seen = 0;
+        for (double end = now() + 3; !seen && now() < end;) {
+            lfe_view_update(view, NULL);
+            seen = next(view, LFE_EVENT_LOADED, &e, text, sizeof text) && strcmp(text, title) == 0;
+        }
+        s->seen += seen;
+    }
+    lfe_view_destroy(view);
+    return NULL;
+}
+
+static void saves(const char *scratch) {
+    printf("files saved while the page runs\n");
+    pthread_t threads[4];
+    saver savers[4];
+    for (int i = 0; i < 4; i++) {
+        savers[i] = (saver){.scratch = scratch, .number = i};
+        start_thread(&threads[i], 4 << 20, save_there, &savers[i]);
+    }
+    int seen = 0;
+    for (int i = 0; i < 4; i++) {
+        pthread_join(threads[i], NULL);
+        seen += savers[i].seen;
+    }
+    /* What the program gave is kept: a value, and a style over the one the file has. */
+    char path[2048], json[64];
+    lfe_frame f;
+    lfe_view view = view_of(LFE_VIEW_WATCH);
+    write_file(scratch, "kept.html", "<style>:root{--back:#102030;--other:#000}html{background:var(--back)}</style><b data-value=health>?</b>");
+    snprintf(path, sizeof path, "%s/kept.html", scratch);
+    IS(lfe_view_open(view, path), LFE_OK);
+    IS(lfe_view_set_int(view, "health", 73), LFE_OK);
+    IS(lfe_view_style(view, "--other", "red"), LFE_OK);
+    IS(lfe_view_style(view, "--other", NULL), LFE_OK);
+    IS(lfe_view_style(view, "--back", "rgb(200, 0, 0)"), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    char text[256];
+    lfe_event e;
+    CHECK(next(view, LFE_EVENT_LOADED, &e, text, sizeof text) && e.value == 0);
+    write_file(scratch, "kept.html",
+               "<style>:root{--back:#405060;--other:#0f0}html{background:linear-gradient(90deg,var(--back) 50%,var(--other) 50%)}</style>"
+               "<b data-value=health>?</b>");
+    int again = 0;
+    for (double end = now() + 5; !again && now() < end; usleep(1000)) {
+        lfe_view_update(view, NULL);
+        again = next(view, LFE_EVENT_LOADED, &e, text, sizeof text) && e.value == 1;
+    }
+    CHECK(again);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    IS(lfe_view_get(view, "health", json, sizeof json, NULL), LFE_OK);
+    CHECK(strcmp(json, "73") == 0);
+    uint8_t *p = picture(view, &f);
+    CHECK(p && p[(uint64_t)f.stride * 300 + 2] == 200 && p[(uint64_t)f.stride * 300 + 1900 + 1] == 255);
+    free(p);
+    IS(lfe_view_destroy(view), LFE_OK);
+    /* Values that the page's own script starts anew: what the program gave is still what both have, and no news. */
+    static const char *const STARTS = "<b data-value=name>?</b><script>lilyframe.values.name ?\?= ''; lilyframe.values.volume = 50;"
+                                      "lilyframe.provide({ both: () => [lilyframe.values.name, lilyframe.values.volume] })</script>";
+    view = view_of(LFE_VIEW_WATCH);
+    write_file(scratch, "starts.html", STARTS);
+    snprintf(path, sizeof path, "%s/starts.html", scratch);
+    IS(lfe_view_open(view, path), LFE_OK);
+    IS(lfe_view_set_text(view, "name", "Ada", 3), LFE_OK);
+    IS(lfe_view_set_int(view, "volume", 7), LFE_OK);
+    IS(lfe_view_wait(view, LFE_WAIT_IDLE, 20000), LFE_OK);
+    while (next(view, LFE_EVENT_LOADED, &e, text, sizeof text)) {}
+    for (int i = 0; i < 5; i++) {
+        snprintf(path, sizeof path, "%s<p>%d", STARTS, i);
+        write_file(scratch, "starts.html", path);
+        again = 0;
+        for (double end = now() + 5; !again && now() < end; usleep(1000)) {
+            lfe_view_update(view, NULL);
+            uint32_t status;
+            while (!again && (status = lfe_view_poll(view, &e, text, sizeof text)) != LFE_NOTHING) {
+                CHECK(status == LFE_OK && e.kind != LFE_EVENT_VALUE);
+                again = e.kind == LFE_EVENT_LOADED;
+            }
+        }
+        CHECK(again);
+        IS(lfe_view_get(view, "name", json, sizeof json, NULL), LFE_OK);
+        CHECK(strcmp(json, "\"Ada\"") == 0);
+        IS(lfe_view_get(view, "volume", json, sizeof json, NULL), LFE_OK);
+        CHECK(strcmp(json, "7") == 0);
+        uint32_t call = 0;
+        IS(lfe_view_call(view, "both", "[]", 2, &call), LFE_OK);
+        IS(lfe_view_result(view, call, 20000, json, sizeof json, NULL), LFE_OK);
+        CHECK(strcmp(json, "[\"Ada\",7]") == 0);
+    }
+    IS(lfe_view_destroy(view), LFE_OK);
+    if (seen != 4 * SAVES) printf("  %d saves of %d were seen\n", seen, 4 * SAVES);
+    CHECK(seen == 4 * SAVES);
+}
+
 static void logic(const char *scratch) {
     printf("a page whose logic is native\n");
     char site[1024], folder[2048];
@@ -1016,7 +1761,10 @@ static void logic(const char *scratch) {
     write_file(folder, "liblogic.dylib", "not a library");
     write_file(folder, "liblogic.so", "not a library");
     write_file(site, "index.html", "<!doctype html><title>shown</title><body style='background:#123456'><p id=p>x"
+                                   "<a href=two.html style='position:absolute;left:0;top:280px;width:100px;height:60px'></a>"
                                    "<script type='application/froglet' src='logic.flet'></script>");
+    write_file(site, "two.html", "<!doctype html><title>two</title><script type='application/froglet' src='logic.flet'></script>");
+    write_file(site, "wrong.fletx", "export fun App(): Node { return <main>{nobody}</main> }\n");
     for (int granted = 0; granted < 2; granted++) {
         lfe_view_options o = options(LFE_VIEW_THREADED);
         o.grants = granted ? LFE_GRANT_NATIVE_LOGIC : LFE_GRANT_NETWORK | LFE_GRANT_CLIPBOARD_WRITE | LFE_GRANT_STORAGE;
@@ -1038,6 +1786,14 @@ static void logic(const char *scratch) {
         CHECK(pixels && pixels[0] == 0x56 && pixels[1] == 0x34 && pixels[2] == 0x12);
         free(pixels);
         IS(lfe_view_post(view, "{\"channel\":\"a\",\"payload\":\"b\"}", 29), LFE_OK);
+        /* A file of the application's own that does not open leaves this page there, with no more than it had. */
+        snprintf(folder, sizeof folder, "%s/wrong.fletx", site);
+        IS(lfe_view_open(view, folder), LFE_OK);
+        CHECK(event_of(view, LFE_EVENT_LOAD_FAILED, &e, text, sizeof text));
+        click(view, 10, 300);
+        CHECK(event_of(view, LFE_EVENT_NAVIGATE, &e, text, sizeof text) && strcmp(text, "two.html") == 0);
+        CHECK(event_of(view, LFE_EVENT_CONSOLE, &e, text, sizeof text) && strstr(text, "Froglet logic does not run"));
+        CHECK((strstr(text, "LFE_GRANT_NATIVE_LOGIC") == NULL) == granted);
         IS(lfe_view_destroy(view), LFE_OK);
     }
 }
@@ -1068,6 +1824,71 @@ static void links(const char *scratch) {
     IS(lfe_view_destroy(view), LFE_OK);
 }
 
+/* The library's file is replaced (built again, brought up to date) while a program runs: pages of Froglet there go on, and one
+ * more says what is the matter. With a copy of the library, which is opened as a second one. */
+static void replaced(const char *scratch) {
+    if (!getenv("LILYFRAME_FROG") || !*getenv("LILYFRAME_FROG")) {
+        printf("no $LILYFRAME_FROG: a library that is replaced is not tried\n");
+        return;
+    }
+    printf("the library's file replaced\n");
+    Dl_info of;
+    CHECK(dladdr((void *)(uintptr_t)lfe_abi_version, &of) != 0);
+    char folder[1024], file[2048], own[2048], command[8192], text[4096] = "";
+    snprintf(own, sizeof own, "%s", of.dli_fname);
+    char *name = strrchr(own, '/');
+    CHECK(name != NULL);
+    if (!name) return;
+    *name++ = 0;
+    snprintf(folder, sizeof folder, "%s/replaced", scratch);
+    snprintf(file, sizeof file, "%s/%s", folder, name);
+    /* (Froglet's machine lies beside it, or is found by the compiler.) */
+    snprintf(command, sizeof command, "mkdir -p '%s' && cp '%s/%s' '%s' && { cp '%s/'*fletvm_dom* '%s' 2>/dev/null; true; }", folder, own, name,
+             file, own, folder);
+    CHECK(system(command) == 0);
+    void *library = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+    CHECK(library != NULL);
+    if (!library) {
+        printf("%s\n", dlerror());
+        return;
+    }
+#define OF(name) __typeof__(&name) its_##name = (__typeof__(&name))(uintptr_t)dlsym(library, #name)
+    OF(lfe_view_create);
+    OF(lfe_view_open);
+    OF(lfe_view_wait);
+    OF(lfe_view_call);
+    OF(lfe_view_result);
+    OF(lfe_view_destroy);
+    OF(lfe_last_error);
+#undef OF
+    lfe_view_options options = {.size = sizeof options, .width = 200, .height = 100, .scale = 1};
+    lfe_view views[3];
+    char page[2048];
+    write_file(folder, "count.fletx", COUNTS("1", "10"));
+    snprintf(page, sizeof page, "%s/count.fletx", folder);
+    for (int i = 0; i < 3; i++) {
+        IS(its_lfe_view_create(LFE_ABI_VERSION, &options, &views[i]), LFE_OK);
+        IS(its_lfe_view_open(views[i], page), LFE_OK);
+        IS(its_lfe_view_wait(views[i], LFE_WAIT_LOADED, 30000), i < 2 ? LFE_OK : LFE_LOAD_FAILED);
+        if (i == 1) {
+            snprintf(command, sizeof command, "cp '%s' '%s.new' && mv -f '%s.new' '%s'", file, file, file, file);
+            CHECK(system(command) == 0);
+        }
+    }
+    its_lfe_last_error(text, sizeof text, NULL);
+    printf("  %s\n", text);
+    CHECK(strstr(text, "start the program again") != NULL && strstr(text, name) != NULL);
+    for (int i = 0; i < 3; i++) {
+        uint32_t call = 0;
+        if (i < 2) {
+            IS(its_lfe_view_call(views[i], "version", "[]", 2, &call), LFE_OK);
+            IS(its_lfe_view_result(views[i], call, 20000, text, sizeof text, NULL), LFE_OK);
+            CHECK(strcmp(text, "10") == 0);
+        }
+        IS(its_lfe_view_destroy(views[i]), LFE_OK);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
     const char *only = argc > 3 ? argv[3] : NULL;
@@ -1078,9 +1899,17 @@ int main(int argc, char **argv) {
     RUN("used", used(argv[1], 0));
     RUN("threaded", used(argv[1], LFE_VIEW_THREADED));
     RUN("threads", threads());
+    RUN("readers", readers());
     RUN("hostile", hostile(argv[2]));
+    RUN("hostile", forges(argv[2]));
     RUN("bound", bound(argv[2], 0));
     RUN("bound", bound(argv[2], LFE_VIEW_THREADED));
+    RUN("stays", stays(argv[2], 0));
+    RUN("stays", stays(argv[2], LFE_VIEW_THREADED));
+    RUN("mended", mended(argv[2], 0));
+    RUN("mended", mended(argv[2], LFE_VIEW_THREADED));
+    RUN("replaced", replaced(argv[2]));
+    RUN("saves", saves(argv[2]));
     RUN("links", links(argv[2]));
     RUN("logic", logic(argv[2]));
     printf("%d checks, %d failed\n", checks, failures);

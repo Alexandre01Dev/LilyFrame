@@ -32,3 +32,61 @@ functions, reached the page's global from one (`fn.constructor('return this')()`
 
 Not changed: a stack's text and its CallSites still name the other realm's frames (function name, file, line), as
 under V8. `Function.prototype.caller` and `arguments` are not supported by this engine (always `undefined`).
+
+## One hash seed a runtime (2026-12-23)
+
+Comments marked `LilyFrame (one hash seed a runtime)`. Tests: `a_collection_answers_the_methods_of_every_window` and
+`a_removed_iframe_inside_an_iframe_is_freed` (`src/tests.rs`).
+
+`Map`, `Set`, `WeakMap` and `WeakSet` hash their keys with a seed that upstream draws for each context. A world's realms
+are contexts of one runtime and their objects pass between them: an iframe's `Map.prototype.get` on the page's map
+looked in another bucket and found nothing, `Set.prototype.add` put in a second copy, and a table grown by an iframe's
+`add` was hashed again with the iframe's seed, where the page's own methods lost their keys. The bridge's own lists suffered
+too: an iframe inside an iframe was never freed, the iframe around it not finding in the page's Sets the WeakRefs it had to
+take out (`sameWeakList`, 086-frames.js).
+
+The seed is the runtime's: `JSRuntime.hash_seed`, drawn in `JS_NewRuntime2` from the source upstream draws a context's
+from (the time in microseconds, through `xorshift64star`). A worker has a runtime of its own, hence a seed of its own.
+`map_hash_key` was its one reader. Atoms, shapes and strings are hashed without a seed, upstream as here; `WeakRef` and
+`FinalizationRegistry` keep lists and hash nothing.
+
+The seed is not a protection, here or upstream: it is added by an exclusive or once the hash is made, so two keys that
+fall in one bucket do so whatever the seed. A page that picks colliding keys only slows itself, and its scripts already
+have a time budget. The seed is left as it is, random and not mixed into the hash.
+
+Cost: none measured. A `Map` of 100,000 keys filled then read takes 435.2 M instructions with a seed a context and 435.6 M
+with one a runtime (medians of 5 runs, release build, Apple M1 Pro; `cost_of_a_map_of_100_000_keys`, ignored by the suites).
+
+## A module graph (security, 2026-12-23)
+
+Comments marked `LilyFrame (graph)`. Tests: `src/tests/module_graph.rs`, also run under AddressSanitizer.
+
+Upstream's `js_resolve_module` marks a module `resolved` before what it imports is loaded, depth first, each module's
+imports loaded as it is compiled (the loader's `JS_Eval`). When one cannot be loaded, the modules under way are freed
+(`js_free_modules(ctx, JS_FREE_MODULE_NOT_RESOLVED)`), but one of them that had already been marked stays in the context's
+list, with its pointers to those freed. The next import that reached it read them.
+
+- `js_resolve_module` loads the graph from a queue: all the imports of a module, then theirs. When one fails, every module
+  the queue reached is unmarked: none is taken for resolved again before each of its imports was.
+- The two calls that freed what was not resolved are gone: the modules that came stay for the next import, which asks
+  again for what is missing. They go with their context.
+- `JS_EVAL_FLAG_LILY_UNRESOLVED`: the loader (`module_loader`, `lilyjs.c`) compiles a module and loads nothing of what it
+  imports. Without it each module began a graph of its own inside its importer's.
+- `lily_loading_graph`: a graph asked for while another is being loaded (a loader may run scripts) is a TypeError.
+- `js_create_module_function` goes through the graph from a queue too, and looks at each module that is not linked yet:
+  upstream did not go under one whose function was made, which a failure could leave with imports that had none.
+
+A graph is no longer a chain of native calls, one in the other, for each module under another: 200 modules in a chain
+load as before, one of 2,000 is refused by the linking (a RangeError), which still is one.
+
+`JS_SetModuleCompiledFunc`, `JS_GetModuleRequests`: the bridge hears of each module of a graph as soon as it is compiled,
+before any of its imports is loaded, and asks its host for all of them at once (`module_compiled`, `lilyjs.c`).
+
+## A Proxy's accessor (2026-12-24)
+
+Comment marked `LilyFrame (a Proxy's accessor)`. Test: `a_proxy_tells_an_accessor_as_one` (`src/tests.rs`).
+
+`js_proxy_get_own_property` kept the fields of the descriptor a `getOwnPropertyDescriptor` trap gives as fields, where its
+callers read the property's kind: an accessor was told as `{ value: undefined, writable: false }`, and one that cannot be
+reconfigured was refused with a TypeError ("proxy: inconsistent getOwnPropertyDescriptor"), the trap giving it unchanged.
+The window of an iframe is such a Proxy (`location`, 086-frames.js). Bellard's QuickJS converts them, and so do we.

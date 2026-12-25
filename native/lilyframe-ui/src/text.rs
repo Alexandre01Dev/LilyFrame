@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::flex::{in_units, of_units};
 use crate::flex::{MeasureMode, MeasureRequest, Size};
 pub use justify::TextJustify;
-pub(crate) use justify::{Shares, stretches};
+pub(crate) use justify::{Shares, ideograph, stretches};
 
 /// How many of the screen's pixels a CSS pixel covers (a double's bits; 1 unless the host says otherwise), read by
 /// `line_metrics` alone, for the half-leading: Chromium lays a page out in the screen's pixels.
@@ -239,7 +239,8 @@ impl Font {
         if !(metrics.pixel_size.is_finite() && metrics.pixel_size > 0.0)
             || !finite_nonnegative(metrics.ascent)
             || !(metrics.descent.is_finite() && metrics.descent <= 0.0)
-            || !finite_nonnegative(metrics.line_gap)
+            // (A few fonts have a negative one, their lines closer than their letters are tall.)
+            || !finite_nonnegative(metrics.ascent - metrics.descent + metrics.line_gap)
             || !finite_nonnegative(metrics.missing_advance)
             || !finite_nonnegative(metrics.x_height)
             || !finite_nonnegative(metrics.cap_height)
@@ -424,6 +425,63 @@ pub struct TextStyle {
     /// A box's: it gives its lines nothing of its own font's line box where they hold none of its text (Quirks Mode
     /// §3.1, the line height calculation quirk).
     pub hollow: bool,
+    /// CSS `text-fit` (document ABI 52): a block container's, how its lines' text is scaled to their room; and of a text's
+    /// letter and word spacings, whether they are percentages of its font size, scaled with it.
+    pub fit: TextFit,
+    /// CSS `hyphenate-character`: what a line that breaks at a soft hyphen ends with.
+    pub hyphen: Hyphen,
+}
+
+/// CSS `text-fit` (CSS Text 5): the text of a container's lines grows or shrinks until they fill their room, once they
+/// are broken at its own size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextFit {
+    pub scale: FitScale,
+    pub lines: FitLines,
+    /// How far it goes, a multiple of the font's size (0: no limit).
+    pub limit: f32,
+    /// The letter and the word spacing are percentages.
+    pub letters: bool,
+    pub words: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FitScale {
+    #[default]
+    None,
+    Grow,
+    Shrink,
+}
+
+/// The lines a [`TextFit`] scales.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FitLines {
+    /// All of them alike, as far as the one that has the least room allows.
+    #[default]
+    Consistent,
+    /// Each by itself, but the last one and those a forced break ends.
+    PerLine,
+    /// Each by itself.
+    PerLineAll,
+}
+
+impl TextFit {
+    pub const NONE: TextFit = TextFit { scale: FitScale::None, lines: FitLines::Consistent, limit: 0.0, letters: false, words: false };
+
+    /// How a line whose text takes `text` of its `width` is scaled to be `room` wide; `None` when nothing says it (no text on
+    /// it, no room known).
+    pub(crate) fn of_line(self, width: f64, text: f64, room: f64) -> Option<f64> {
+        if self.scale == FitScale::None || !(text > 0.0) || !room.is_finite() {
+            return None;
+        }
+        let scale = ((room - (width - text)) / text).max(0.0);
+        let limit = f64::from(self.limit);
+        Some(match self.scale {
+            FitScale::Shrink => scale.max(limit).min(1.0),
+            _ if limit > 0.0 => scale.min(limit).max(1.0),
+            _ => scale.max(1.0),
+        })
+    }
 }
 
 /// CSS `unicode-bidi` (CSS Writing Modes 3 §2.2): what an inline box opens for the bidi algorithm in its direction,
@@ -451,7 +509,7 @@ impl UnicodeBidi {
 }
 
 /// CSS `overflow-wrap` (`word-wrap`) and `word-break` (CSS Text 3 §5).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextWrap {
     pub overflow: OverflowWrap,
     pub word_break: WordBreak,
@@ -519,16 +577,31 @@ pub enum LineBreak {
 }
 
 /// CSS `tab-size` (CSS Text 3 §4.2): how far apart the tab stops of a text that keeps its tabs are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TabSize {
-    /// That many spaces, with their letter and word spacing.
-    Spaces(u8),
-    Pixels(u8),
+    /// That many spaces of the block container, with their letter and word spacing.
+    Spaces(f32),
+    Pixels(f32),
+}
+
+/// What the tab stops of a block container's lines are counted in: its own font's space with its letter and word spacing,
+/// whatever the text a tab is in has (CSS Text 3 §4.2; Chromium 152: a `<code>` smaller than its `<pre>`), and its letter
+/// spacing, a tab's whole advance when `tab-size` is 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stops {
+    pub space: f64,
+    pub letter: f64,
+}
+
+impl Stops {
+    pub(crate) fn of(font: &Font, style: &TextStyle) -> Stops {
+        Stops { space: space_advance(font, style), letter: style.letter_spacing }
+    }
 }
 
 impl Default for TabSize {
     fn default() -> TabSize {
-        TabSize::Spaces(8)
+        TabSize::Spaces(8.0)
     }
 }
 
@@ -539,7 +612,7 @@ impl TextWrap {
         word_break: WordBreak::Normal,
         style: WrapStyle::Auto,
         line_break: LineBreak::Auto,
-        tab: TabSize::Spaces(8),
+        tab: TabSize::Spaces(8.0),
     };
 
     /// A word wider than a line of its own breaks where it overflows (CSS Text 3 §5.5).
@@ -573,31 +646,24 @@ pub enum FontKerning {
     None,
 }
 
-/// CSS `text-indent`: a length, or a percentage of the block container's width; may be negative.
+/// CSS `text-indent`: a length and a percentage of the block container's width, added; may be negative.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextIndent {
-    pub value: f64,
-    pub percent: bool,
+    pub px: f64,
+    pub percent: f64,
 }
 
 impl TextIndent {
     /// No indent.
-    pub const NONE: TextIndent = TextIndent {
-        value: 0.0,
-        percent: false,
-    };
+    pub const NONE: TextIndent = TextIndent { px: 0.0, percent: 0.0 };
 
     /// The indent in a block container `width` wide: a percentage of an infinite width (a max-content size) is none,
     /// as Edge 158 sizes `float: left; text-indent: 20%`; within ±2^25 px, as Chromium clamps lengths (`-1e12em`
     /// takes the text out of sight without leaving the coordinates the document holds).
     pub fn resolve(self, width: f64) -> f64 {
         const LIMIT: f64 = 33_554_432.0;
-        let indent = match (self.percent, width.is_finite()) {
-            (true, true) => self.value / 100.0 * width,
-            (true, false) => 0.0,
-            (false, _) => self.value,
-        };
-        indent.clamp(-LIMIT, LIMIT)
+        let part = if width.is_finite() { self.percent / 100.0 * width } else { 0.0 };
+        (self.px + part).clamp(-LIMIT, LIMIT)
     }
 }
 
@@ -735,6 +801,17 @@ impl TextStyle {
         } == *other
     }
 
+    /// The style of the same text `fit` times as large (`text-fit`): its line height follows but for a length, and its
+    /// spacings where they are percentages.
+    pub(crate) fn fitted(&self, fit: f64) -> TextStyle {
+        TextStyle {
+            font_size: self.font_size * fit,
+            letter_spacing: if self.fit.letters { self.letter_spacing * fit } else { self.letter_spacing },
+            word_spacing: if self.fit.words { self.word_spacing * fit } else { self.word_spacing },
+            ..*self
+        }
+    }
+
     /// The line height's value (0 for `normal`).
     pub fn line_height_value(&self) -> f64 {
         match self.line_height {
@@ -765,7 +842,10 @@ impl TextStyle {
             && line_height >= 0.0
             && self.letter_spacing.is_finite()
             && self.word_spacing.is_finite()
-            && self.indent.value.is_finite()
+            && self.indent.px.is_finite()
+            && self.indent.percent.is_finite()
+            && self.fit.limit.is_finite()
+            && self.fit.limit >= 0.0
     }
 }
 
@@ -1376,14 +1456,38 @@ pub(crate) fn kern(font: &Font, style: &TextStyle, left: char, right: char) -> f
     Setter::new(font, style).kern(left, right)
 }
 
+/// `kern` without the room `text-autospace` puts between them.
+pub(crate) fn kern_alone(font: &Font, style: &TextStyle, left: char, right: char) -> f64 {
+    Setter::new(font, style).kerned(left, right)
+}
+
+/// How much of a word's `width`, `text` set in `style`, does not follow its font's size (`text-fit`): the spacings that are
+/// lengths.
+#[inline(never)]
+pub(crate) fn unfitted_width(style: &TextStyle, text: &str) -> f64 {
+    let letters = if style.fit.letters { 0.0 } else { style.letter_spacing };
+    let words = if style.fit.words { 0.0 } else { style.word_spacing };
+    if letters == 0.0 && words == 0.0 {
+        return 0.0;
+    }
+    let of = |character: char| match character {
+        ' ' | '\u{a0}' => letters + words,
+        character if ignorable(character) || justify::cursive(character) => 0.0,
+        _ => letters,
+    };
+    text.chars().map(of).sum()
+}
+
 /// A collapsed space's advance in `font` with `style`.
 pub(crate) fn space_advance(font: &Font, style: &TextStyle) -> f64 {
     Setter::new(font, style).character(' ')
 }
 
-/// The width of kept white space `gap` that holds a tab (`Word::tabs`), `x` from its line's start.
-pub(crate) fn gap_width(font: &Font, style: &TextStyle, gap: &str, x: f64) -> f64 {
-    Setter::new(font, style).gap_width(gap, x)
+/// The width of kept white space `gap` that holds a tab (`Word::tabs`), `x` from its line's start; `stops`: its block
+/// container's, its own when that has no font.
+pub(crate) fn gap_width(font: &Font, style: &TextStyle, gap: &str, x: f64, stops: Option<Stops>) -> f64 {
+    let setter = Setter::new(font, style);
+    setter.gap_between(gap, x, stops.unwrap_or_else(|| setter.stops()))
 }
 
 /// The width of `text` set as one word in `font` with `style`.
@@ -1585,6 +1689,9 @@ fn may_break_after(character: char, next: char) -> bool {
 /// The soft hyphen: a line may break after it, a hyphen then drawn there.
 pub(crate) const SOFT_HYPHEN: char = '\u{AD}';
 
+/// What an atomic inline is to the text around it.
+pub(crate) const OBJECT: &str = "\u{FFFC}";
+
 /// Whether a line may break between two texts that touch, `before` then `after`: for what they are (`line_break`), as the
 /// style has it (`word-break: break-all`, `line-break: anywhere`), after a hyphen, and around the white space the first
 /// one's `break-spaces` keeps (`letters`).
@@ -1618,6 +1725,11 @@ pub(crate) fn hyphen_width(font: &Font, style: &TextStyle) -> f64 {
     Setter::new(font, style).hyphen()
 }
 
+/// `style` for the hyphen: its letters are not spaced (Chromium 152).
+pub(crate) fn hyphen_style(style: &TextStyle) -> TextStyle {
+    TextStyle { letter_spacing: 0.0, word_spacing: 0.0, ..*style }
+}
+
 impl<'a> Setter<'a> {
     fn new(font: &'a Font, style: &'a TextStyle) -> Self {
         let scale = style.font_size / font.metrics.pixel_size;
@@ -1647,7 +1759,7 @@ impl<'a> Setter<'a> {
         }
         let separator = match character {
             ' ' | '\u{a0}' => self.style.word_spacing,
-            '\t' => return self.tab(0.0),
+            '\t' => return self.tab(0.0, self.stops()),
             _ => 0.0,
         };
         shaped(self.advance(character)) + self.spacing(character) + separator
@@ -1667,29 +1779,46 @@ impl<'a> Setter<'a> {
         if self.style.letter_spacing != 0.0 && justify::cursive(character) { 0.0 } else { self.style.letter_spacing }
     }
 
-    /// The hyphen at a line's end: no letter spacing after it (Chromium 152).
+    /// The hyphen at a line's end, its letters not spaced (`hyphen_style`): a whole number of layout units, as Blink's
+    /// (`HyphenResult`, snapped apart from its text).
     fn hyphen(&self) -> f64 {
-        self.character('-') - self.style.letter_spacing
+        ceil_unit(match self.style.hyphen.text() {
+            "-" => self.character('-') - self.style.letter_spacing,
+            text => word_width(self.font, &hyphen_style(self.style), text),
+        })
+    }
+
+    fn place_hyphen(&self, x: &mut f64, sink: &mut impl LineSink) {
+        Setter::new(self.font, &hyphen_style(self.style)).place(self.style.hyphen.text(), x, sink);
     }
 
     /// A tab's advance `x` from its line's start: to the next tab stop, or the one after it when that is nearer than half
     /// a space (CSS Text 3 §4.2; Chromium's `Font::TabWidth`).
-    fn tab(&self, x: f64) -> f64 {
+    fn tab(&self, x: f64, stops: Stops) -> f64 {
         let stop = match self.style.wrap.tab {
-            TabSize::Spaces(spaces) => f64::from(spaces) * self.character(' '),
+            TabSize::Spaces(spaces) => f64::from(spaces) * stops.space,
             TabSize::Pixels(pixels) => f64::from(pixels),
         };
         if stop <= 0.0 {
-            return self.style.letter_spacing;
+            return stops.letter;
         }
         let left = stop - x.rem_euclid(stop);
         if left < self.advance(' ') / 2.0 { left + stop } else { left }
     }
 
+    /// The tab stops of a text alone in its container, which has its font.
+    fn stops(&self) -> Stops {
+        Stops { space: self.character(' '), letter: self.style.letter_spacing }
+    }
+
     /// The width of kept white space `gap` (`Word::tabs`) that starts `x` from its line's start.
     pub(crate) fn gap_width(&self, gap: &str, x: f64) -> f64 {
+        self.gap_between(gap, x, self.stops())
+    }
+
+    fn gap_between(&self, gap: &str, x: f64, stops: Stops) -> f64 {
         gap.chars().fold(x, |at, character| {
-            at + if character == '\t' { self.tab(at) } else { self.character(character) }
+            at + if character == '\t' { self.tab(at, stops) } else { self.character(character) }
         }) - x
     }
 
@@ -1907,7 +2036,7 @@ impl<'a> Setter<'a> {
                     });
                 }
                 if hyphen {
-                    self.place("-", &mut x, sink);
+                    self.place_hyphen(&mut x, sink);
                 }
             } else
             // A line with right-to-left text goes where the bidi algorithm puts it; any other, or one too long or
@@ -1922,7 +2051,7 @@ impl<'a> Setter<'a> {
                     self.place(word.text, &mut x, sink);
                 }
                 if hyphen {
-                    self.place("-", &mut x, sink);
+                    self.place_hyphen(&mut x, sink);
                 }
             }
             sink.end_line(offset, if share > 0.0 { limit } else { width });
@@ -2235,6 +2364,8 @@ impl<'a> Setter<'a> {
 }
 
 pub(crate) mod autospace;
+mod hyphen;
+pub use hyphen::Hyphen;
 mod ideographs;
 mod justify;
 mod line_break;

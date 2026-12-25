@@ -1,0 +1,44 @@
+{
+  "name": "com.lilyframe.embed",
+  "version": "0.1.0",
+  "displayName": "LilyFrame",
+  "description": "Interfaces in Froglet and MOSS, or in HTML, CSS and JavaScript, bound to the game, in a Canvas or on a mesh. Windows, macOS and Linux.",
+  "unity": "2021.3",
+  "dependencies": {
+    "com.unity.modules.imgui": "1.0.0",
+    "com.unity.modules.physics": "1.0.0",
+    "com.unity.ugui": "1.0.0"
+  },
+  "samples": [
+    {
+      "displayName": "Hud",
+      "description": "A health bar and a bag in Froglet, over what a player has.",
+      "path": "Samples~/Hud"
+    },
+    {
+      "displayName": "Menu",
+      "description": "A settings menu in HTML, bound the same way.",
+      "path": "Samples~/Menu"
+    },
+    {
+      "displayName": "Rules",
+      "description": "The rules of a fight, a Froglet script without a page.",
+      "path": "Samples~/Rules"
+    },
+    {
+      "displayName": "Site",
+      "description": "A page of the web under an address bar.",
+      "path": "Samples~/Site"
+    },
+    {
+      "displayName": "Bound",
+      "description": "A shop on a site, bound to the game: its prices and its purse are the game's.",
+      "path": "Samples~/Bound"
+    },
+    {
+      "displayName": "Page",
+      "description": "A page that is not the game's own: messages both ways.",
+      "path": "Samples~/Page"
+    }
+  ]
+}

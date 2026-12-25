@@ -114,7 +114,7 @@ fn a_backdrop_filter_makes_a_layer_with_its_steps_and_its_opacity() {
     let page = page(
         "<!DOCTYPE html><html><head><style>\
          #a { backdrop-filter: blur(8px) saturate(1.8); background: rgba(255, 255, 255, 0.3); }\
-         #b { -webkit-backdrop-filter: grayscale(1) opacity(0.5); }\
+         #b { backdrop-filter: grayscale(1) opacity(0.5); -webkit-backdrop-filter: none; }\
          #c { backdrop-filter: none; }\
          #d { backdrop-filter: url(#x) blur(2px); }\
          </style></head><body><div id=\"a\">A</div><div id=\"b\"></div><div id=\"c\">C</div><div id=\"d\">D</div></body></html>",
@@ -123,7 +123,7 @@ fn a_backdrop_filter_makes_a_layer_with_its_steps_and_its_opacity() {
     assert_eq!(a.filter.ops.len(), 2);
     assert_eq!(a.filter.ops[0].kind, FilterOpKind::Blur);
     assert_eq!(a.opacity, 1.0);
-    // The -webkit- name the same; its opacity() the filtered picture's alpha; a transparent box still gets a fill command.
+    // (Chromium knows no -webkit-backdrop-filter, which changes nothing.) Its opacity() the filtered picture's alpha; a transparent box still gets a fill command.
     let b = node(&page, "b");
     let backdrop = b.backdrop.as_ref().expect("b's backdrop");
     assert!((backdrop.opacity - 0.5).abs() < 1e-6);

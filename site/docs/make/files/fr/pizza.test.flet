@@ -1,0 +1,15 @@
+test("une cinquième réponse, et on est cinq") {
+    page.getByLabel("Votre nom").fill("Lily");
+    page.getByLabel("Vous apportez").fill("le dessert");
+    page.getByRole("button", { name: "Je viens" }).click();
+    expect(page.locator("#count")).toHaveText("5 à table");
+    expect(page.getByRole("listitem")).toHaveCount(5);
+}
+
+test("personne ne répond deux fois") {
+    page.getByLabel("Votre nom").fill("Nour");
+    page.getByLabel("Vous apportez").fill("des olives");
+    page.getByRole("button", { name: "Je viens" }).click();
+    expect(page.locator("#answers")).toHaveText("Nour a déjà répondu");
+    expect(page.getByRole("listitem")).toHaveCount(4);
+}

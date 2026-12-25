@@ -1,0 +1,28 @@
+test("Il attend qu’on joue") {
+    page.waitForTimeout(500);
+    expect(page.locator("#say")).toHaveText("Les flèches, ou le doigt");
+}
+
+test("Une flèche le fait partir") {
+    page.keyboard.press("ArrowRight");
+    page.waitForTimeout(200);
+    expect(page.locator("#say")).toHaveText("");
+}
+
+test("Une pomme l’allonge") {
+    page.keyboard.press("ArrowRight");
+    page.waitForTimeout(700);
+    expect(page.locator("#score")).toHaveText("1");
+}
+
+test("Il ne fait jamais demi-tour") {
+    page.keyboard.press("ArrowLeft");
+    page.waitForTimeout(700);
+    expect(page.locator("#score")).toHaveText("1");
+}
+
+test("Le mur arrête la partie") {
+    page.keyboard.press("ArrowDown");
+    page.waitForTimeout(1200);
+    expect(page.locator("#say")).toContainText("Perdu");
+}

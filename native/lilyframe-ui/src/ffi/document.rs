@@ -31,7 +31,7 @@ use crate::retained::{
     access, cursor, extras, fields, pointer_flags, semantic_fields, user_select,
 };
 use crate::text::{
-    FontKerning, LineHeight, OverflowWrap, TextAlign, TextAlignLast, TextIndent, TextJustify, TextOrientation, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
+    FitLines, FitScale, FontKerning, LineHeight, OverflowWrap, TextAlign, TextAlignLast, TextFit, TextIndent, TextJustify, TextOrientation, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
     WordBreak,
 };
 
@@ -45,8 +45,9 @@ mod tree;
 pub use accessibility::lf_ui_document_read_accessibility;
 pub use tree::lf_ui_document_read_tree;
 pub use cssom::{
-    lf_ui_document_inline_containing_block, lf_ui_document_read_boxes, lf_ui_document_read_places, lf_ui_document_read_styles,
+    lf_ui_document_inline_containing_block, lf_ui_document_sticky_room, lf_ui_hyphen, lf_ui_document_read_boxes, lf_ui_document_read_places, lf_ui_document_read_styles,
 };
+pub use cssom::{lf_ui_document_is_at, lf_ui_document_read_client_rects, lf_ui_document_read_parts};
 pub use keys::{lf_ui_document_focused, lf_ui_document_key_events};
 pub use pointer::{
     lf_ui_document_cursor_at, lf_ui_document_hit_test, lf_ui_document_node_states,
@@ -731,7 +732,8 @@ pub struct RawStyle {
     pub text_indent: RawLength,
     pub word_spacing: f64,
     /// A text's `font-kerning` (`LF_UI_FONT_KERNING_*`, document ABI 39) and its `LF_UI_TEXT_FLAGS_*` (document ABI
-    /// 41: `overflow-wrap` and `word-break`), under `LF_UI_FIELD_CONTENT`.
+    /// 41: `overflow-wrap` and `word-break`), under `LF_UI_FIELD_CONTENT`. Document ABI 52: `text-fit` in bits 9 to 14, its
+    /// limit in `text_align`'s high half.
     pub font_kerning: u32,
     pub text_flags: u32,
     /// A block container's `orphans` and `widows` (0 for their initial 2) and how an inline-level box finds its
@@ -2334,8 +2336,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     field!(
         fields::ALIGN_CONTENT,
         {
-            layout.align_content = align_content(raw.align_content & !ALIGN_SAFE)?;
+            layout.align_content = align_content(raw.align_content & !(ALIGN_SAFE | ALIGN_UNSAFE))?;
             layout.align_content_safe = raw.align_content & ALIGN_SAFE != 0;
+            layout.align_content_unsafe = raw.align_content & ALIGN_UNSAFE != 0;
         },
         raw.align_content == 0
     );
@@ -2507,7 +2510,13 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         && raw.word_spacing.to_bits() == 0
         && raw.font_kerning == 0
         && raw.text_flags == 0;
-    let text_style = || {
+    let text_style = |leaf: bool| {
+        // A text's tab size where the flags cannot say it: its own `text-indent` says nothing else.
+        let sized = leaf && raw.text_flags & TEXT_FLAGS_TAB_SIZE == TEXT_FLAGS_TAB_SIZE && !zero_length(&raw.text_indent);
+        let mut wrap = text_wrap(raw.text_flags)?;
+        if sized {
+            wrap.tab = tab_size(&raw.text_indent)?;
+        }
         Some(TextStyle {
             font_size: raw.font_size,
             line_height: line_height(raw.line_height_unit, raw.line_height)?,
@@ -2522,16 +2531,18 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 _ => return None,
             },
             align_last: *TEXT_ALIGN_LASTS.get((raw.text_align >> TEXT_ALIGN_LAST_SHIFT & 0xf) as usize)?,
-            // Bits 12 to 15; a bit above them, or a value past the last one, is refused.
-            justify: *TEXT_JUSTIFIES.get((raw.text_align >> TEXT_JUSTIFY_SHIFT) as usize)?,
-            indent: text_indent(&raw.text_indent)?,
+            // Bits 12 to 15; a value past the last one is refused.
+            justify: *TEXT_JUSTIFIES.get((raw.text_align >> TEXT_JUSTIFY_SHIFT & 0xf) as usize)?,
+            indent: if sized { TextIndent::NONE } else { text_indent(&raw.text_indent)? },
             kerning: *FONT_KERNINGS.get(raw.font_kerning as usize)?,
-            wrap: text_wrap(raw.text_flags)?,
+            wrap,
             bidi: *UNICODE_BIDIS.get(((raw.text_flags & TEXT_FLAGS_UNICODE_BIDI) >> 4) as usize)?,
             orientation: TEXT_ORIENTATIONS[((raw.text_flags & TEXT_FLAGS_ORIENTATION) >> 16) as usize],
             combine_upright: raw.text_flags & TEXT_FLAGS_COMBINE_UPRIGHT != 0,
             autospace: raw.text_flags & TEXT_FLAGS_AUTOSPACE != 0,
             hollow: raw.text_flags & TEXT_FLAGS_HOLLOW != 0,
+            fit: text_fit(raw.text_flags, raw.text_align)?,
+            hyphen: if leaf { crate::text::Hyphen::numbered(raw.content)? } else { crate::text::Hyphen::DASH },
         })
     };
     field!(
@@ -2542,7 +2553,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             CONTENT_NONE if raw.content == 0 && raw.text_offset == 0 && raw.text_length == 0 => {
                 style.strut = Some(Strut {
                     font: raw.font,
-                    style: text_style()?,
+                    style: text_style(false)?,
                 })
             }
             CONTENT_MEASURED if no_text => style.content = Some(raw.content),
@@ -2550,10 +2561,10 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 style.content = Some(raw.content);
                 layout.replaced = true;
             }
-            CONTENT_TEXT if raw.content == 0 => {
+            CONTENT_TEXT => {
                 style.text = Some(Text {
                     font: raw.font,
-                    style: text_style()?,
+                    style: text_style(true)?,
                     start: raw.text_offset,
                     length: raw.text_length,
                 })
@@ -2564,7 +2575,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
                 if !no_text {
                     style.strut = Some(Strut {
                         font: raw.font,
-                        style: text_style()?,
+                        style: text_style(false)?,
                     });
                 }
             }
@@ -2713,21 +2724,48 @@ fn size(raw: &RawLength) -> Option<Length> {
     (raw.value.to_bits() == 0).then_some(keyword)
 }
 
-/// `text-indent`: auto (value zero) for none, else points or a percentage of the container's width (any sign).
+/// `text-indent`: auto (value zero) for none, else points, a percentage of the container's width, or both (any sign).
 fn text_indent(raw: &RawLength) -> Option<TextIndent> {
     match length(raw)? {
-        Length::Auto => Some(TextIndent::default()),
-        Length::Points(value) => Some(TextIndent {
-            value,
-            percent: false,
-        }),
-        Length::Percent(value) => Some(TextIndent {
-            value,
-            percent: true,
-        }),
+        Length::Auto => Some(TextIndent::NONE),
+        Length::Points(px) => Some(TextIndent { px, ..TextIndent::NONE }),
+        Length::Percent(percent) => Some(TextIndent { percent, ..TextIndent::NONE }),
+        Length::Calc { px, percent, .. } => Some(TextIndent { px: px.into(), percent: percent.into() }),
         _ => None,
     }
 }
+
+/// `text-fit`: how and on which lines from the text flags, how far from `text_align`'s high half (a thousandth each, 0 for no
+/// limit).
+fn text_fit(flags: u32, align: u32) -> Option<TextFit> {
+    Some(TextFit {
+        scale: *FIT_SCALES.get((flags >> TEXT_FIT_SHIFT & 0b11) as usize)?,
+        lines: *FIT_LINES.get((flags >> TEXT_FIT_LINES_SHIFT & 0b11) as usize)?,
+        limit: (align >> TEXT_FIT_LIMIT_SHIFT) as f32 / 1000.0,
+        letters: flags & TEXT_FLAGS_LETTER_PERCENT != 0,
+        words: flags & TEXT_FLAGS_WORD_PERCENT != 0,
+    })
+}
+
+/// `text_fit`'s part of the text flags.
+fn text_fit_flags(fit: TextFit) -> u32 {
+    let scale = FIT_SCALES.iter().position(|scale| *scale == fit.scale).unwrap_or(0) as u32;
+    let lines = FIT_LINES.iter().position(|lines| *lines == fit.lines).unwrap_or(0) as u32;
+    scale << TEXT_FIT_SHIFT
+        | lines << TEXT_FIT_LINES_SHIFT
+        | if fit.letters { TEXT_FLAGS_LETTER_PERCENT } else { 0 }
+        | if fit.words { TEXT_FLAGS_WORD_PERCENT } else { 0 }
+}
+
+const FIT_SCALES: [FitScale; 3] = [FitScale::None, FitScale::Grow, FitScale::Shrink];
+const FIT_LINES: [FitLines; 3] = [FitLines::Consistent, FitLines::PerLine, FitLines::PerLineAll];
+/// Document ABI 52: `text-fit` in bits 9 to 12, and whether the letter and the word spacing are percentages of the font size.
+const TEXT_FIT_SHIFT: u32 = 9;
+const TEXT_FIT_LINES_SHIFT: u32 = 11;
+const TEXT_FLAGS_LETTER_PERCENT: u32 = 1 << 13;
+const TEXT_FLAGS_WORD_PERCENT: u32 = 1 << 14;
+const TEXT_FLAGS_FIT: u32 = 0b1111 << TEXT_FIT_SHIFT | TEXT_FLAGS_LETTER_PERCENT | TEXT_FLAGS_WORD_PERCENT;
+const TEXT_FIT_LIMIT_SHIFT: u32 = 16;
 
 /// `LF_UI_TEXT_FLAGS_*` (document ABI 41): `overflow-wrap` in bits 0 and 1, `word-break` in bits 2 and 3, an inline
 /// box's `unicode-bidi` in bits 4 to 6, the others zero.
@@ -2782,6 +2820,7 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
             | TEXT_FLAGS_UNICODE_BIDI
             | TEXT_FLAGS_AUTOSPACE
             | TEXT_FLAGS_HOLLOW
+            | TEXT_FLAGS_FIT
             | TEXT_FLAGS_ORIENTATION
             | TEXT_FLAGS_COMBINE_UPRIGHT
             | TEXT_FLAGS_WRAP_STYLE
@@ -2798,8 +2837,8 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
         line_break: *LINE_BREAKS.get(((flags & TEXT_FLAGS_LINE_BREAK) >> 21) as usize)?,
         tab: match flags >> 24 {
             0 => crate::text::TabSize::default(),
-            spaces @ 1..=127 => crate::text::TabSize::Spaces(spaces as u8 - 1),
-            pixels => crate::text::TabSize::Pixels((pixels - 128) as u8),
+            spaces @ 1..=127 => crate::text::TabSize::Spaces((spaces - 1) as f32),
+            pixels => crate::text::TabSize::Pixels((pixels - 128) as f32),
         },
     })
 }
@@ -2816,13 +2855,31 @@ fn text_flags(text: &TextStyle) -> u32 {
         | if text.combine_upright { TEXT_FLAGS_COMBINE_UPRIGHT } else { 0 }
         | if text.autospace { TEXT_FLAGS_AUTOSPACE } else { 0 }
         | if text.hollow { TEXT_FLAGS_HOLLOW } else { 0 }
+        | text_fit_flags(text.fit)
         | (WRAP_STYLES.iter().position(|value| *value == text.wrap.style).unwrap_or(0) as u32) << 19
         | (LINE_BREAKS.iter().position(|value| *value == text.wrap.line_break).unwrap_or(0) as u32) << 21
         | match text.wrap.tab {
             tab if tab == crate::text::TabSize::default() => 0,
-            crate::text::TabSize::Spaces(spaces) => u32::from(spaces.min(126) + 1) << 24,
-            crate::text::TabSize::Pixels(pixels) => (u32::from(pixels.min(127)) + 128) << 24,
+            crate::text::TabSize::Spaces(spaces) if whole(spaces, 126) => (spaces as u32 + 1) << 24,
+            crate::text::TabSize::Pixels(pixels) if whole(pixels, 127) => (pixels as u32 + 128) << 24,
+            _ => TEXT_FLAGS_TAB_SIZE,
         }
+}
+
+/// Whether the flags can say this tab size.
+fn whole(size: f32, most: u16) -> bool {
+    size.fract() == 0.0 && (0.0..=f32::from(most)).contains(&size)
+}
+
+/// A text's tab size as its `text-indent` says it: pixels, or a percentage of a space.
+fn tab_size(raw: &RawLength) -> Option<crate::text::TabSize> {
+    let size = match length(raw)? {
+        Length::Points(pixels) => crate::text::TabSize::Pixels(pixels as f32),
+        Length::Percent(percent) => crate::text::TabSize::Spaces((percent / 100.0) as f32),
+        _ => return None,
+    };
+    let (crate::text::TabSize::Spaces(value) | crate::text::TabSize::Pixels(value)) = size;
+    (value.is_finite() && value >= 0.0).then_some(size)
 }
 
 fn zero_length(raw: &RawLength) -> bool {
@@ -3045,7 +3102,7 @@ fn wrap(value: u32) -> Option<FlexWrap> {
 /// bit of `LF_UI_JUSTIFY_SELF_SAFE`.
 const ALIGN_SAFE: u32 = 0x100;
 
-/// `LF_UI_ALIGN_UNSAFE`: or-ed into `align_self` and `justify_self`.
+/// `LF_UI_ALIGN_UNSAFE`: or-ed into `align_self` and `justify_self`, and into a block container's `align_content`.
 const ALIGN_UNSAFE: u32 = 0x200;
 
 const JUSTIFY_CONTENTS: [JustifyContent; 9] = [
@@ -3117,9 +3174,11 @@ fn position(value: u32) -> Option<Position> {
 /// The overflow word's axes (bits 0 to 11); the bits above are `overflow_extras`.
 const OVERFLOW_AXES: u32 = 0xfff;
 /// Lot 48: `scrollbar-gutter: stable` (bit 12) and `both-edges` (bit 13, with 12 only); `overflow-clip-margin`'s box
-/// (bits 14 and 15: padding, content, border; 3 is malformed) and length in 64ths of a pixel (bits 16 to 31).
+/// (bits 14 and 15: padding, content, border) and length in 64ths of a pixel (bits 16 to 31). 3 in bits 14 and 15 is no
+/// box, and goes with no length: a window's scrollbar, on its right whatever its direction (`ScrollbarGutter::on_right`).
 const OVERFLOW_GUTTER_STABLE: u32 = 1 << 12;
 const OVERFLOW_GUTTER_BOTH_EDGES: u32 = 1 << 13;
+const OVERFLOW_BAR_ON_RIGHT: u32 = 3 << 14;
 const CLIP_MARGIN_EDGES: [ClipMarginEdge; 3] =
     [ClipMarginEdge::PaddingBox, ClipMarginEdge::ContentBox, ClipMarginEdge::BorderBox];
 
@@ -3127,9 +3186,13 @@ fn overflow_extras(word: u32) -> Option<(ScrollbarGutter, OverflowClipMargin)> {
     let gutter = ScrollbarGutter {
         stable: word & OVERFLOW_GUTTER_STABLE != 0,
         both_edges: word & OVERFLOW_GUTTER_BOTH_EDGES != 0,
+        on_right: word & OVERFLOW_BAR_ON_RIGHT == OVERFLOW_BAR_ON_RIGHT,
     };
     if gutter.both_edges && !gutter.stable {
         return None;
+    }
+    if gutter.on_right {
+        return (word >> 16 == 0).then_some((gutter, OverflowClipMargin::default()));
     }
     let margin = OverflowClipMargin {
         edge: *CLIP_MARGIN_EDGES.get(((word >> 14) & 0b11) as usize)?,
@@ -3142,7 +3205,7 @@ fn overflow_extras_word(gutter: ScrollbarGutter, margin: OverflowClipMargin) -> 
     let edge = CLIP_MARGIN_EDGES.iter().position(|edge| *edge == margin.edge).unwrap_or(0) as u32;
     (if gutter.stable { OVERFLOW_GUTTER_STABLE } else { 0 })
         | (if gutter.both_edges { OVERFLOW_GUTTER_BOTH_EDGES } else { 0 })
-        | edge << 14
+        | (if gutter.on_right { OVERFLOW_BAR_ON_RIGHT } else { edge << 14 })
         | u32::from(margin.length_64ths) << 16
 }
 
@@ -3469,7 +3532,9 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             ],
         ) | if layout.align_self_safe { ALIGN_SAFE } else { 0 }
             | if layout.align_self_unsafe { ALIGN_UNSAFE } else { 0 },
-        align_content: index(layout.align_content, &ALIGN_CONTENTS) | if layout.align_content_safe { ALIGN_SAFE } else { 0 },
+        align_content: index(layout.align_content, &ALIGN_CONTENTS)
+            | if layout.align_content_safe { ALIGN_SAFE } else { 0 }
+            | if layout.align_content_unsafe { ALIGN_UNSAFE } else { 0 },
         position: index(
             layout.position,
             &[
@@ -3531,7 +3596,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             CONTENT_NONE
         },
         justify_items: justify_bits(layout.justify_items),
-        content: style.content.unwrap_or(0),
+        content: style.content.or(style.text.map(|text| u64::from(text.style.hyphen.number()))).unwrap_or(0),
         border_rgba: style.border_rgba,
         text_rgba: style.text_rgba,
         radii: RawCorners {
@@ -3579,6 +3644,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             }) | (TEXT_ALIGN_LASTS.iter().position(|last| *last == text.align_last).unwrap() as u32)
                 << TEXT_ALIGN_LAST_SHIFT
                 | (TEXT_JUSTIFIES.iter().position(|justify| *justify == text.justify).unwrap() as u32) << TEXT_JUSTIFY_SHIFT
+                | ((text.fit.limit * 1000.0).round() as u32).min(0xffff) << TEXT_FIT_LIMIT_SHIFT
         }),
         line_height_unit: text.map_or(0, |(_, text)| match text.line_height {
             LineHeight::Normal => LINE_HEIGHT_NORMAL,
@@ -3673,20 +3739,19 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         transform: style.transform.map_or([0.0; 10], |t| {
             [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh]
         }),
-        text_indent: text.map_or(RawLength::default(), |(_, text)| match text.indent {
-            TextIndent {
-                value,
-                percent: false,
-            } if value.to_bits() == 0 => RawLength::default(),
-            TextIndent { value, percent } => RawLength {
-                unit: if percent {
-                    LENGTH_PERCENT
-                } else {
-                    LENGTH_POINTS
+        text_indent: text.map_or(RawLength::default(), |(_, text)| {
+            length(match text.indent {
+                _ if style.text.is_some() && text_flags(&text) & TEXT_FLAGS_TAB_SIZE == TEXT_FLAGS_TAB_SIZE => match text.wrap.tab {
+                    crate::text::TabSize::Spaces(spaces) => Length::Percent(f64::from(spaces) * 100.0),
+                    crate::text::TabSize::Pixels(pixels) => Length::Points(f64::from(pixels)),
                 },
-                reserved: 0,
-                value,
-            },
+                TextIndent { px, percent } if percent != 0.0 && px != 0.0 => {
+                    Length::Calc { px: px as f32, percent: percent as f32, nonnegative: false }
+                }
+                TextIndent { percent, .. } if percent != 0.0 => Length::Percent(percent),
+                TextIndent { px, .. } if px != 0.0 => Length::Points(px),
+                _ => Length::Auto,
+            })
         }),
         word_spacing: text.map_or(0.0, |(_, text)| text.word_spacing),
         font_kerning: text.map_or(0, |(_, text)| match text.kerning {

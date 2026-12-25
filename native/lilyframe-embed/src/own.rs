@@ -107,6 +107,13 @@ impl Own {
         if d.page.is_some() != (self.kind == Kind::Page) {
             return Err(format!("{} was built from another kind of file", self.name));
         }
+        // (Somebody may have swept away what it names, and left it: it is to be built again.)
+        let there = |f: &Option<PathBuf>| f.as_ref().is_some_and(|f| f.is_file());
+        if d.page.as_ref().is_some_and(|page| !self.folder.join(page).is_file())
+            || (d.bytecode.is_some() || d.native.is_some()) && !there(&d.bytecode) && !there(&d.native)
+        {
+            return Err(format!("what {} was built into is gone", self.file));
+        }
         Ok(d)
     }
 
@@ -290,5 +297,35 @@ fn run(own: &Own) -> Built {
     match own.built() {
         Ok(d) => Ok((Arc::new(d), problems)),
         Err(why) => one(why),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::describe::tests::HUD;
+
+    #[test]
+    fn a_page_whose_built_files_are_gone_is_built_again() {
+        let folder = std::env::temp_dir().join(format!("lilyframe-swept-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join(".lily/embed")).unwrap();
+        std::fs::create_dir_all(folder.join(".lily/froglet")).unwrap();
+        let source = folder.join("hud.fletx");
+        std::fs::write(&source, "x").unwrap();
+        let own = Own::find(&source).unwrap();
+        assert!(own.ready().is_none());
+        std::fs::write(
+            folder.join(".lily/embed/hud.json"),
+            HUD.replace(r#""sources":[{"path":"hud.fletx","size":1,"modified":2}]"#, r#""sources":[]"#),
+        )
+        .unwrap();
+        let (page, code) = (folder.join("hud.html"), folder.join(".lily/froglet/hud_embed.fletbc"));
+        std::fs::write(&code, "x").unwrap();
+        assert_eq!(own.built().err().as_deref(), Some("what hud.fletx was built into is gone"));
+        std::fs::write(&page, "x").unwrap();
+        assert!(own.ready().is_some());
+        std::fs::remove_file(&code).unwrap();
+        assert!(own.ready().is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -1,0 +1,15 @@
+test("a fifth answer makes five at the table") {
+    page.getByLabel("Your name").fill("Lily");
+    page.getByLabel("You bring").fill("the dessert");
+    page.getByRole("button", { name: "Count me in" }).click();
+    expect(page.locator("#count")).toHaveText("5 at the table");
+    expect(page.getByRole("listitem")).toHaveCount(5);
+}
+
+test("nobody answers twice") {
+    page.getByLabel("Your name").fill("Nour");
+    page.getByLabel("You bring").fill("olives");
+    page.getByRole("button", { name: "Count me in" }).click();
+    expect(page.locator("#answers")).toHaveText("Nour has already answered");
+    expect(page.getByRole("listitem")).toHaveCount(4);
+}

@@ -261,7 +261,7 @@ impl Compilation {
     /// The text and the images `content` puts in the box, counted at its element's place.
     fn scroll_content(&mut self, node: NodeId, element: ElementId, which: &str, p: &Computed, content: &str, own: &mut HashSet<String>) {
         self.apply_counters(element, None, p);
-        let mut images: Vec<(usize, String)> = Vec::new();
+        let mut images = super::pseudo::ContentPictures::new();
         let text = self.content(element, p, content, own, Some(&mut images));
         self.add_generated_content(node, &text.unwrap_or_default(), &images, which, p, own);
     }

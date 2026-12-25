@@ -30,12 +30,14 @@ mod tests;
 
 pub use textures::{Texture, Textures};
 
+use crate::picture::Pixels;
 use damage::Mark;
 use lilyframe_host::draw::DrawList;
 use pixel::{Area, Picture, Scratch, Target, View, is_empty, meet, pixels_in};
 use scene::{Scene, What};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// The largest side and the most pixels of a picture; a larger one is not drawn (its size is then 0 by 0).
 const MOST_SIDE: u32 = 1 << 16;
@@ -56,7 +58,8 @@ pub struct Painter {
     size: (u32, u32),
     scale: f32,
     clear: u32,
-    px: Vec<u32>,
+    /// Shared with who shows it: a picture still held elsewhere is copied before it is drawn in.
+    px: Arc<Pixels>,
     /// What the picture shows; none when it is not known.
     marks: Option<Vec<Mark>>,
     scratch: Vec<Scratch>,
@@ -78,7 +81,7 @@ impl Painter {
             size: (0, 0),
             scale: 1.0,
             clear: 0,
-            px: Vec::new(),
+            px: Arc::default(),
             marks: None,
             scratch: Vec::new(),
             kept: HashMap::new(),
@@ -88,6 +91,11 @@ impl Painter {
     /// The picture: premultiplied 0xAARRGGBB, a row after another from the top.
     pub fn pixels(&self) -> &[u32] {
         &self.px
+    }
+
+    /// The same, to keep: let go before the next frame, or that one is drawn in a copy.
+    pub fn picture(&self) -> Arc<Pixels> {
+        self.px.clone()
     }
 
     /// Its width and height.
@@ -118,10 +126,11 @@ impl Painter {
             (self.marks, self.size, self.scale, self.clear) = (None, size, scale, clear);
             self.kept.clear();
             let count = size.0 as usize * size.1 as usize;
-            if self.px.capacity() / 4 > count {
-                self.px = Vec::new();
+            // (All of it is drawn: what it was is of no use, and goes before the new one comes.)
+            if Arc::get_mut(&mut self.px).is_none_or(|px| px.len() != count) {
+                self.px = Arc::default();
+                self.px = Arc::new(Pixels::new(count, clear));
             }
-            self.px.resize(count, clear);
         }
         let surface = [0, 0, size.0 as i32, size.1 as i32];
         if is_empty(&surface) {
@@ -149,7 +158,8 @@ impl Painter {
         let crew = self.threads.clamp(1, 64);
         self.scratch.resize_with(crew, Scratch::default);
         let surface = [0, 0, self.size.0 as i32, self.size.1 as i32];
-        let mut target = Target { rect: surface, px: &mut self.px };
+        let px: &mut Pixels = Arc::make_mut(&mut self.px);
+        let mut target = Target { rect: surface, px };
         for part in parts {
             for y in part[1]..part[3] {
                 if let Some(row) = target.row(y, part[0], part[2]) {

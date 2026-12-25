@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges};
 use lilyframe_compiler::html::{self, DOCUMENT};
 use lilyframe_compiler::site::{
-    desktop_options, full_path, set_scheme_files, set_scheme_pictures, set_scheme_site, site_options, PictureAnswer,
+    desktop_options, full_path, image_asked, set_scheme_files, set_scheme_pictures, set_scheme_site, site_options, PictureAnswer,
 };
 
 #[path = "support/in_place.rs"]
@@ -18,6 +18,13 @@ use in_place::{element, id, records};
 
 /// The pictures' answers come so far, and the folder their files are in.
 static COME: Mutex<Option<(HashSet<String>, String)>> = Mutex::new(None);
+/// The names pictures were asked by.
+static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether what is asked by this name has come: its address, however it is asked for.
+fn has_come(name: &str) -> bool {
+    COME.lock().unwrap().as_ref().is_some_and(|c| c.0.contains(image_asked(name).1))
+}
 /// One test at a time: what the authority answers is the process's.
 static ONE: Mutex<()> = Mutex::new(());
 
@@ -28,8 +35,8 @@ fn file_of(address: &str) -> Option<String> {
 }
 
 fn pictures(address: &str) -> PictureAnswer {
-    let come = COME.lock().unwrap().as_ref().is_some_and(|c| c.0.contains(address));
-    if come { PictureAnswer::Known(file_of(address)) } else { PictureAnswer::Coming }
+    NAMES.lock().unwrap().push(address.to_owned());
+    if has_come(address) { PictureAnswer::Known(file_of(address)) } else { PictureAnswer::Coming }
 }
 
 /// A GIF of `w` by `h` pixels (its header is what a size is read from).
@@ -120,8 +127,8 @@ fn addresses() -> Vec<String> {
 }
 
 fn bring_in(page: &mut CompiledPage) -> usize {
-    let changes = page.pictures_come(&|a| COME.lock().unwrap().as_ref().unwrap().0.contains(a));
-    let count = changes.attributes.len();
+    let changes = page.pictures_come(&|a: &str| has_come(a));
+    let count = changes.attributes.len() + changes.struts.len();
     if count > 0 {
         page.restructure(&changes).expect("in place");
     }
@@ -155,7 +162,7 @@ fn a_sheet_a_script_adds_is_taken_once_it_has_come() {
         page.dom.add(head, link);
         page.restructure(&DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }).expect("in place");
     };
-    let come = |address: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(address);
+    let come = |address: &str| has_come(address);
     let whole = |page: &CompiledPage| records(&compile_dom(page.dom.clone(), options.clone()));
     // As the page whose links are to something else than sheets. (Hidden elements have nodes here, the links theirs.)
     let without = |page: &CompiledPage| {
@@ -204,6 +211,26 @@ fn a_page_is_built_before_its_pictures_and_then_with_them() {
         same_as_whole(&page, &options, address);
     }
     assert!(!page.awaits_pictures(), "none is waited for any more");
+}
+
+/// The elements whose pictures came keep the rules they matched. (Before, each was matched against all of them again.)
+#[test]
+fn what_has_come_is_brought_in_without_matching_the_rules_again() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_site, options) = site("rules");
+    let rules: String = (0..200).map(|i| format!("div.r{i} > img {{ margin-left: {i}px }}")).collect();
+    let cards: String = (0..60).map(|i| format!("<div class=r{i}><img src='plain.gif?{i}'></div>")).collect();
+    let page = format!("<!doctype html><html><head><style>p:hover {{ color: red }} {rules}</style></head><body>{cards}</body></html>");
+    let compiled = || compile_dom(html::parse_with(&page, false, true), options.clone());
+    let mut page = compiled();
+    for i in 0..60 {
+        answer(&format!("https://app.test/plain.gif?{i}"));
+    }
+    let before = page.match_steps_this_minute();
+    assert_eq!(bring_in(&mut page), 60);
+    let steps = page.match_steps_this_minute() - before;
+    assert!(steps <= 4 * 60, "{steps} steps");
+    assert!(records(&page) == records(&compiled()), "in place differs from compiled whole");
 }
 
 #[test]
@@ -307,6 +334,202 @@ const LETTERS: &str = "<!doctype html><html><head><style>
     <p id=late>In a font <b>of the page</b></p><p id=swapped>In another</p><p id=gone>In none</p><p id=plain>In the reader's</p>
     </body></html>";
 
+/// Texts before a child element, whose font their own element's strut does not ask for: of other characters than its
+/// family's first file has; in an element that is not shown.
+const PARTS: [&str; 2] = ["<p>za\u{17c}\u{f3}\u{142}\u{107} <b>after</b></p><p><b>before</b> \u{17c}</p>", "<div style='display: none'>ab <b>cd</b></div>"];
+
+/// A font that comes is brought in to the texts that asked for it, not only to the element after them. (The child built
+/// after a text took what the text had noted: the text stayed in the next font of its list for good.)
+#[test]
+fn a_text_before_an_element_has_its_font_once_it_comes() {
+    use lilyframe_compiler::site::fonts_came;
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let font = |name: &str| std::path::PathBuf::from(format!("/System/Library/Fonts/Supplemental/{name}.ttf"));
+    if !font("Arial").exists() || !font("Georgia").exists() {
+        return;
+    }
+    let (folder, options) = site("parts");
+    std::fs::copy(font("Arial"), folder.0.join("answers").join("latin.ttf")).unwrap();
+    std::fs::copy(font("Georgia"), folder.0.join("answers").join("more.ttf")).unwrap();
+    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    let mut stayed = Vec::new();
+    for body in PARTS {
+        let page = format!(
+            "<!doctype html><html><head><style>
+            @font-face {{ font-family: Parts; src: url(latin.ttf); unicode-range: U+0-FF }}
+            @font-face {{ font-family: Parts; src: url(more.ttf); unicode-range: U+100-17F }}
+            body {{ font-family: Parts, monospace }}</style></head><body>{body}</body></html>"
+        );
+        let whole = || compile_dom(html::parse_with(&page, false, true), options.clone());
+        COME.lock().unwrap().as_mut().unwrap().0.clear();
+        let mut page = whole();
+        // (The second file is asked for once the family's first is there.)
+        for name in ["latin.ttf", "more.ttf"] {
+            answer(&format!("https://app.test/{name}"));
+            fonts_came(&come);
+            bring_in(&mut page);
+            if records(&page) != records(&whole()) {
+                stayed.push(format!("{name}: {body}"));
+            }
+        }
+    }
+    assert!(stayed.is_empty(), "in place differs from compiled whole: {stayed:#?}");
+}
+
+/// Containers of each kind around texts in fonts to come: what is not a box with nothing but elements in it is built
+/// again whole (an anonymous box, a marker, a pseudo-element, a line, a length in the font's own unit).
+const BOXES: &str = "<!doctype html><html><head><style>
+    @font-face { font-family: Late; src: url(late.ttf) }
+    @font-face { font-family: Late; font-weight: 700; src: url(bold.ttf) }
+    @font-face { font-family: Swapped; src: url(swapped.ttf); font-display: swap }
+    @font-face { font-family: Gone; src: url(missing.ttf) }
+    body { font-family: Late, Swapped, serif; line-height: normal }
+    .flex { display: flex } .grid { display: grid; grid-template-columns: 1fr 1fr } .bold { font-weight: 700 }
+    .other { font-family: Swapped, Late, monospace } .gone { font-family: Gone, Late } .none { font-family: serif }
+    .ch { width: 20ch; height: 3ex } .adjust { font-size-adjust: .4 } .before::before { content: 'b' } .empty::before { content: '' }
+    .first::first-line { color: red } .cell { display: table-cell } .item { display: list-item; margin-left: 30px }
+    .contents { display: contents } .inline { display: inline-block } .marks { text-emphasis: dot } .up { writing-mode: vertical-rl }
+    .columns { columns: 2 } .hide { display: none } .weight { font-weight: 550 } .pre { white-space: pre }
+    </style></head><body>
+    <div class=flex><div id=in-flex><p>one <b>two</b></p></div><section class=bold><p>three</p></section></div>
+    <div class='grid other'><div><p>four</p></div><div class=gone><div><p>five</p></div></div></div>
+    <div class=none><div><p>six</p></div></div><div class=ch><p>seven</p></div><div class=adjust><p>eight</p></div>
+    <div class=before><p>nine</p></div><div class=empty><p>ten</p></div><div class=first><p>eleven</p></div>
+    <div><div class=cell><p>twelve</p></div><span>thirteen</span></div><div class=item><p>fourteen</p></div>
+    <div class=contents><p>fifteen</p></div><div class=inline><p>sixteen</p></div><div class=marks><p>seventeen</p></div>
+    <div class=up><p>eighteen</p></div><div class=columns><p>nineteen</p><p>twenty</p></div><div class=hide><p>none</p></div>
+    <div class=weight><p>twenty-one</p></div><fieldset><legend>l</legend><p>twenty-two</p></fieldset><div></div>
+    <table><tr><td><p>cell</p></td></tr></table><details open><summary>s</summary><p>held</p></details>
+    <div class=flex> <div> <p>spaced</p> </div> <section class=bold> <p>out</p> </section> </div> <div> <span>in</span> <span>line</span> </div>
+    <div class='grid pre'> <div> <p>kept</p> </div> </div> <ul> <li> <p>marked</p> </li> </ul> <div class='ch other'> <div> <p>font's own</p> </div> </div>
+    <ruby><rb>base</rb><rt>text</rt></ruby><button><div><p>pressed</p></div></button><img src=plain.gif>
+    </body></html>";
+
+/// A container's font comes: its strut alone is made again, and the page is the one compiled with what has come.
+#[test]
+fn a_box_without_text_has_its_strut_made_again_alone() {
+    use lilyframe_compiler::site::{fonts_came, late_fonts};
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let font = |name: &str| std::path::PathBuf::from(format!("/System/Library/Fonts/Supplemental/{name}.ttf"));
+    if ["Arial", "Georgia", "Georgia Bold"].iter().any(|name| !font(name).exists()) {
+        return;
+    }
+    let (folder, options) = site("boxes");
+    for (from, to) in [("Georgia", "late.ttf"), ("Georgia Bold", "bold.ttf"), ("Arial", "swapped.ttf")] {
+        std::fs::copy(font(from), folder.0.join("answers").join(to)).unwrap();
+    }
+    let whole = || compile_dom(html::parse_with(BOXES, false, true), options.clone());
+    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    let fonts = ["late.ttf", "bold.ttf", "swapped.ttf", "missing.ttf"];
+    for first in 0..fonts.len() {
+        COME.lock().unwrap().as_mut().unwrap().0.clear();
+        let mut page = whole();
+        let strut = |page: &CompiledPage| page.tree[page.element_nodes().unwrap().of(id(&page.dom, "in-flex"))].strut.as_ref().unwrap().face.clone().unwrap();
+        assert!(!strut(&page).contains("late"));
+        let mut alone = 0;
+        for n in 0..fonts.len() {
+            let name = fonts[(first + n) % fonts.len()];
+            answer(&format!("https://app.test/{name}"));
+            fonts_came(&come);
+            let changes = page.pictures_come(&come);
+            alone += changes.struts.len();
+            assert!(changes.struts.iter().all(|e| !changes.attributes.contains(e)));
+            page.restructure(&changes).expect("in place");
+            assert_eq!(bring_in(&mut page), 0, "{name} brought in twice");
+            let mut fresh = whole();
+            // (A list's later font, there already but asked for by an element further on, is taken as here once looked at.)
+            if n + 1 < fonts.len() {
+                bring_in(&mut fresh);
+            }
+            if records(&page) != records(&fresh) {
+                let x = lilyframe_compiler::record::node_section(&page.tree, page.root.unwrap());
+                let y = lilyframe_compiler::record::node_section(&fresh.tree, fresh.root.unwrap());
+                panic!("{name}, {n} before it: {:?}", lilyframe_compiler::record::describe_differences(&x, &y, 6));
+            }
+        }
+        assert!(alone >= 8 && strut(&page).contains("late"), "{alone} alone");
+        answer("https://app.test/plain.gif");
+        bring_in(&mut page);
+        assert!(!page.awaits_pictures() && late_fonts().is_none());
+    }
+}
+
+/// The files of a family a text needs are asked for together, and no other of its files.
+#[test]
+fn the_files_a_text_needs_are_asked_for_together() {
+    use lilyframe_compiler::site::{fonts_came, late_fonts};
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_site, options) = site("together");
+    let mut asked = Vec::new();
+    for body in ["<p>latin</p>", "<p>latin <b>\u{43f}\u{440}\u{438}</b></p>", "<p>\u{3b1}\u{3b2}</p><p>\u{437}\u{3b3}</p>"] {
+        let page = format!(
+            "<!doctype html><html><head><style>
+            @font-face {{ font-family: Set; src: url(greek.ttf); unicode-range: U+370-3FF }}
+            @font-face {{ font-family: Set; src: url(cyrillic.ttf); unicode-range: U+400-4FF }}
+            @font-face {{ font-family: Set; src: url(latin.ttf); unicode-range: U+0-FF }}
+            body {{ font-family: Set, monospace }}</style></head><body>{body}</body></html>"
+        );
+        compile_dom(html::parse_with(&page, false, true), options.clone());
+        let mut late: Vec<String> = late_fonts().unwrap().0.iter().map(|a| a.rsplit('/').next().unwrap().trim_end_matches(".ttf").to_string()).collect();
+        late.sort();
+        asked.push(late.join(" "));
+        fonts_came(&|_| true);
+    }
+    assert_eq!(asked, ["latin", "cyrillic latin", "cyrillic greek latin"]);
+}
+
+/// The fonts of a list are asked for one after the other, each once those before it have failed; another's file is for the
+/// characters the first is not declared to have, and one that is there already is used meanwhile.
+#[test]
+fn a_font_is_not_asked_for_while_one_before_it_in_the_list_is_to_come() {
+    use lilyframe_compiler::site::{fonts_came, late_fonts};
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let arial = "/System/Library/Fonts/Supplemental/Arial.ttf";
+    if !std::path::Path::new(arial).exists() {
+        return;
+    }
+    let (folder, options) = site("lists");
+    std::fs::copy(arial, folder.0.join("answers").join("second.ttf")).unwrap();
+    let late = || late_fonts().map_or(String::new(), |l| l.0.iter().map(|a| a.rsplit('/').next().unwrap().trim_end_matches(".ttf")).collect::<Vec<_>>().join(" "));
+    let page = |body: &str, range: &str| {
+        let html = format!(
+            "<!doctype html><html><head><style>
+            @font-face {{ font-family: First; src: url(first.ttf); {range} }}
+            @font-face {{ font-family: Second; src: url(second.ttf) }}
+            p {{ font-family: First, Second, monospace }} b {{ font-family: Second, monospace }}</style></head><body>{body}</body></html>"
+        );
+        compile_dom(html::parse_with(&html, false, true), options.clone())
+    };
+    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    let face = |page: &CompiledPage| page.tree[page.element_nodes().unwrap().of(id(&page.dom, "text"))].strut.as_ref().unwrap().face.clone().unwrap_or_default();
+
+    // (The first is missing: the second is asked for then, and drawn in once it is there.)
+    let mut built = page("<p id=text>latin</p>", "");
+    assert_eq!(late(), "first");
+    for (name, then) in [("first", "second"), ("second", "")] {
+        answer(&format!("https://app.test/{name}.ttf"));
+        fonts_came(&come);
+        assert!(bring_in(&mut built) >= 1);
+        assert_eq!(late(), then);
+    }
+    assert!(face(&built).contains("second"), "{}", face(&built));
+
+    COME.lock().unwrap().as_mut().unwrap().0.clear();
+    page("<p id=text>latin \u{43f}</p>", "unicode-range: U+0-FF");
+    assert_eq!(late(), "first second");
+    fonts_came(&|_| true);
+
+    // (Another element asks for the second: it is drawn in it, the first still to come.)
+    let mut built = page("<p id=text>latin</p><b>latin</b>", "");
+    assert_eq!(late(), "first second");
+    answer("https://app.test/second.ttf");
+    fonts_came(&come);
+    assert!(bring_in(&mut built) >= 2);
+    assert_eq!(late(), "first");
+    assert!(face(&built).contains("second"), "{}", face(&built));
+    fonts_came(&|_| true);
+}
+
 /// A page's fonts to come are not waited for either: its texts are laid out in the next of their list, those of a font
 /// that does not say `swap` not seen, and set in theirs once it is there.
 #[test]
@@ -329,7 +552,7 @@ fn a_page_is_built_before_its_fonts_and_then_with_them() {
         let all = page.tree.descendants_and_self(node).into_iter().filter(|&n| page.tree[n].text.is_some());
         all.map(|n| (page.tree[n].text_style.face.clone().unwrap_or_default(), page.tree[n].text_style.rgba & 0xFF)).collect::<Vec<_>>()
     };
-    let come = |a: &str| COME.lock().unwrap().as_ref().unwrap().0.contains(a);
+    let come = |a: &str| has_come(a);
     let mut page = compiled();
     assert_eq!(late_fonts().unwrap().0.len(), 3);
     assert!(page.awaits_pictures());
@@ -357,4 +580,78 @@ fn a_page_is_built_before_its_fonts_and_then_with_them() {
     let page = compiled();
     assert!(texts(&page, "late").iter().all(|(face, seen)| !face.contains("late") && *seen == 255));
     fonts_came(&|_| true);
+}
+
+/// A lazy image that comes near the window has its picture asked for at once, its page as it was until it has come; one
+/// whose picture is there already is given back, to be shown. What came is told by the element it is for.
+#[test]
+fn a_lazy_image_is_asked_for_as_it_comes_near() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_folder, options) = site("near");
+    let options = CompileOptions { lazy_images: Some(Default::default()), ..options };
+    let page = "<!doctype html><html><head><style>p:hover { color: red }</style></head><body id=body><p><img id=plain loading=lazy src=plain.gif></p>\
+        <p><img id=sized loading=lazy src=sized.gif></p><p><img id=face src=face.gif></p></body></html>";
+    let mut page = compile_dom(html::parse_with(page, false, true), options);
+    let near = ["plain", "sized", "face"].map(|n| id(&page.dom, n));
+    let as_it_was = records(&page);
+    answer("https://app.test/sized.gif");
+    assert_eq!(page.ask_near_images(&near), (vec![near[0]], vec![near[1]]), "the last one waited for nothing");
+    assert_eq!(page.ask_near_images(&near[..1]), (vec![], vec![]), "asked for once");
+    assert!(records(&page) == as_it_was);
+    // Its answer, among those awaited.
+    let come = |a: &str| has_come(a);
+    assert!(!page.picture_came_for(&come, &mut |_| true));
+    answer("https://app.test/plain.gif");
+    let plain = page.element_nodes().unwrap().of(near[0]);
+    let mut came = Vec::new();
+    assert!(!page.picture_came_for(&come, &mut |n| {
+        came.push(n);
+        false
+    }));
+    assert_eq!(came, [plain]);
+    assert!(page.picture_came_for(&come, &mut |n| n == plain));
+    assert_eq!(bring_in(&mut page), 1);
+    assert_eq!(page.tree[page.element_nodes().unwrap().of(near[0])].natural.as_deref().map(|n| (n.0 as f64, n.1 as f64)), Some((120.0, 80.0)));
+}
+
+/// Forty thousand lazy images that come near together, the pictures of half of them there already: each goes in its list,
+/// in their order.
+#[test]
+fn many_lazy_images_are_asked_for_together() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_folder, options) = site("together");
+    let options = CompileOptions { lazy_images: Some(Default::default()), ..options };
+    let images: String = (0..40_000).map(|i| format!("<img loading=lazy src={}.gif>", if i % 2 == 0 { "plain" } else { "sized" })).collect();
+    let mut page = compile_dom(html::parse_with(&format!("<!doctype html><html><body>{images}</body></html>"), false, true), options);
+    let near: Vec<_> = page.dom.descendants_and_self(DOCUMENT).into_iter().filter(|&e| page.dom[e].tag == "img").collect();
+    assert_eq!(near.len(), 40_000);
+    answer("https://app.test/sized.gif");
+    let (asked, had) = page.ask_near_images(&near);
+    let of = |half: usize| near.iter().skip(half).step_by(2).copied().collect::<Vec<_>>();
+    assert!(asked == of(0) && had == of(1), "{} asked for, {} had", asked.len(), had.len());
+}
+
+/// A picture is asked for as one, whatever its address ends with; an img's `crossorigin` attribute asks in its own way, a
+/// picture never the same as without it. Changed by a script, it asks again.
+#[test]
+fn a_picture_is_asked_for_by_what_its_img_says_of_cors() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (_folder, options) = site("cors");
+    NAMES.lock().unwrap().clear();
+    let page = "<!doctype html><html><head><style>p { background: url(/plain) }</style></head><body id=body><p><img id=a src=/plain><img crossorigin src=/plain>\
+        <img crossorigin=use-credentials src=/plain><img crossorigin=Use-Credentials srcset='/sized 1x'><img crossorigin=anything src=/sized>\
+        <img crossorigin src=''><img crossorigin src='data:image/gif;base64,AA'></p></body></html>";
+    let mut page = compile_dom(html::parse_with(page, false, true), options);
+    let asked = || {
+        let names: std::collections::BTreeSet<String> = NAMES.lock().unwrap().drain(..).map(|n| n.replace("https://app.test/", "").replace('\n', ": ")).collect();
+        names.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(asked(), ["image cors+: plain", "image cors+: sized", "image cors: plain", "image cors: sized", "image: plain"]);
+    let img = id(&page.dom, "a");
+    page.dom[img].set_attr("crossorigin", "".into());
+    let mut changes = DomChanges::default();
+    changes.attributes.insert(img);
+    changes.note_previous(img, "crossorigin", None);
+    page.restructure(&changes).unwrap();
+    assert_eq!(asked(), ["image cors: plain"]);
 }

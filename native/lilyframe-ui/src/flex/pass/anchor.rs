@@ -945,7 +945,7 @@ pub(crate) struct AnchorBox {
     scroll: [f64; 2],
     /// It is fixed, or in a fixed box: the window's scroll does not move it.
     fixed: bool,
-    /// Something of it shows: it is visible, in no anchored box that is not (`BoxRecord::unseen`), and not scrolled out of a
+    /// Something of it shows: it is visible, in no anchored box that is not (`UNSEEN`), and not scrolled out of a
     /// scroll container below the containing block.
     seen: bool,
 }
@@ -1136,9 +1136,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 Position::Absolute | Position::Fixed => (held, held_clip),
                 _ => (flow, flow_clip),
             };
-            let unseen = unseen || laid.unseen;
+            let unseen = unseen || laid.unseen();
             let AnchorScope { cb, result_base, .. } = self.ws.anchor_scopes[at];
-            let moved = self.ws.anchor_scrolled.iter().rev().find(|moved| (moved.cb, moved.result_base, moved.node) == (cb, result_base, laid.node));
+            // (Only a box out of flow is placed by an anchor: the others look through no list.)
+            let mut scrolled = self.ws.anchor_scrolled.iter().rev().filter(|_| position.out_of_flow());
+            let moved = scrolled.find(|moved| (moved.cb, moved.result_base, moved.node) == (cb, result_base, laid.node));
             // (It is placed where its anchor's scroll moved it.)
             let back = moved.map_or([0.0; 2], |moved| turned_back(moved.scroll, self.frame));
             scroll = [scroll[0] + back[0], scroll[1] + back[1]];
@@ -1188,7 +1190,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             } else {
                 clip
             };
-            let (across, down) = self.source.scrolled(source);
+            let (across, down) = if style.scroll_container() { self.source.scrolled(source) } else { (0.0, 0.0) };
             let flow = [scroll[0] + across, scroll[1] + down];
             // (An absolute box whose containing block is around the scroll container stays.)
             let holds = position != Position::Static || self.source.contains_positioned(source);

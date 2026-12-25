@@ -755,7 +755,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * the fallback alignments (start, end) and no line count until theirs land. */
 #define LF_UI_ALIGN_SAFE 0x100u
 /* CSS unsafe, written, or-ed into align_self and justify_self (document ABI 52): an absolute box that overflows between
- * its insets stays where it is aligned, instead of being moved back into its containing block. */
+ * its insets stays where it is aligned, instead of being moved back into its containing block. Or-ed into a block
+ * container's align_content: a content higher than the container goes over its start. */
 #define LF_UI_ALIGN_UNSAFE 0x200u
 /* Lot 48. float_side above its low byte: CSS initial-letter on a ::first-letter's box, its size in 64ths of a line in
  * bits 8 to 23 (from 64; 0: none) and its sink in bits 24 to 31 (from 1: drop is the whole lines of the size, raise is
@@ -855,13 +856,15 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * The second axis is decoded and kept; the layout reads overflow-x for both until its per-axis layout lands. */
 #define LF_UI_OVERFLOW_Y_SHIFT 8u
 /* Document ABI 50, overflow's bits 12 to 31: scrollbar-gutter (STABLE, BOTH_EDGES with STABLE only), overflow-clip-margin's
- * box (bits 14 and 15: padding-box, content-box, border-box; 3 is malformed) and length in 64ths of a pixel (bits 16
- * to 31; a compiler clamps a longer one). The layout reads scrollbar-gutter; the margin is decoded and kept. */
+ * box (bits 14 and 15: padding-box, content-box, border-box) and length in 64ths of a pixel (bits 16 to 31; a compiler
+ * clamps a longer one). The layout reads scrollbar-gutter; the margin is decoded and kept. BAR_ON_RIGHT, in place of a
+ * box and with no length: the vertical scrollbar is on the right even where the lines run right to left (a window's). */
 #define LF_UI_OVERFLOW_GUTTER_STABLE (1u << 12)
 #define LF_UI_OVERFLOW_GUTTER_BOTH_EDGES (1u << 13)
 #define LF_UI_OVERFLOW_CLIP_MARGIN_CONTENT_BOX (1u << 14)
 #define LF_UI_OVERFLOW_CLIP_MARGIN_BORDER_BOX (2u << 14)
 #define LF_UI_OVERFLOW_CLIP_MARGIN_SHIFT 16u
+#define LF_UI_OVERFLOW_BAR_ON_RIGHT (3u << 14)
 #define LF_UI_BOX_SIZING_CONTENT_BOX 0u
 #define LF_UI_BOX_SIZING_BORDER_BOX 1u
 #define LF_UI_LENGTH_AUTO 0u
@@ -1015,7 +1018,8 @@ typedef struct lf_ui_corners {
  * fields are zero for MEASURED. For NONE, the text range is empty (offset and length 0) and the other
  * text fields are the container's strut and line alignment (ABI 13): font 0 (with every other field
  * zero, the usual case) is no strut, else a document font set with font_size (>= 0) and line_height
- * as for TEXT; letter_spacing and white_space are kept but change nothing. reserved is zero.
+ * as for TEXT; letter_spacing is kept but changes nothing, white_space
+ * says whether a line breaks between the boxes it holds (not of LF_UI_WHITE_SPACE_NOWRAP and PRE). reserved is zero.
  * Paint: rgba is the background, border_rgba colors every side of the border (its widths are the
  * layout's), radii round the border box, text_rgba colors a text leaf's glyphs.
  * Semantics (lf_ui_op.semantics, not lf_ui_op.fields): focus (LF_UI_FOCUS_*) with tab_index, as
@@ -1064,7 +1068,8 @@ typedef struct lf_ui_style {
     lf_ui_edges border;         /* offset 408 */
     uint32_t content_kind;      /* offset 440: LF_UI_CONTENT_* */
     uint32_t justify_items;     /* offset 444: ALIGN_ITEMS: LF_UI_JUSTIFY_SELF_* | _SAFE */
-    uint64_t content;           /* offset 448: the host's key for a MEASURED leaf; zero otherwise */
+    uint64_t content;           /* offset 448: the host's key for a MEASURED leaf; TEXT: lf_ui_hyphen's number;
+                                 * zero otherwise */
     uint32_t border_rgba;       /* offset 456: straight 0xRRGGBBAA */
     uint32_t text_rgba;         /* offset 460 */
     lf_ui_corners radii;        /* offset 464 */
@@ -1135,7 +1140,8 @@ typedef struct lf_ui_style {
     double transform[10];       /* offset 824: a b c d e f ew fw eh fh (ABI 37, FIELD_POSITION); zero for none
                                    (ABI 43: the identity is a transformation) */
     /* ABI 38, FIELD_CONTENT */
-    lf_ui_length text_indent;   /* offset 904: a block container's text-indent: AUTO for none, POINTS or PERCENT */
+    lf_ui_length text_indent;   /* offset 904: a block container's text-indent: AUTO for none, POINTS or PERCENT, or CALC
+                                   (additive in ABI 52) */
     double word_spacing;        /* offset 920: TEXT: added after each space and no-break space, any sign */
     /* ABI 39, FIELD_CONTENT */
     uint32_t font_kerning;      /* offset 928: TEXT: LF_UI_FONT_KERNING_* */
@@ -1186,6 +1192,19 @@ typedef struct lf_ui_style {
 /* A strut's, additive in ABI 52: the box gives its lines nothing of its own font's line box where they hold none of its
  * text (Quirks Mode 3.1, the line height calculation quirk). */
 #define LF_UI_TEXT_FLAGS_HOLLOW (1u << 8)
+/* text-fit, additive in ABI 52, on a block container: its lines are broken at the text's own size, then the text grows or
+ * shrinks to fill their room: as the line that allows the least (neither of the two next bits), each line by itself but the
+ * last one and those a forced break ends (PER_LINE), or each line (PER_LINE_ALL). Both bits of a pair are malformed. How far
+ * it goes is in text_align's bits 16 to 31, in thousandths of the font size (0: no limit). A LF_UI_PAINT_TEXT's font_size is
+ * then its line's. LETTER_PERCENT and WORD_PERCENT, on a text: its letter or word spacing is a percentage of its font size,
+ * and follows it. */
+#define LF_UI_TEXT_FLAGS_FIT_GROW (1u << 9)
+#define LF_UI_TEXT_FLAGS_FIT_SHRINK (2u << 9)
+#define LF_UI_TEXT_FLAGS_FIT_PER_LINE (1u << 11)
+#define LF_UI_TEXT_FLAGS_FIT_PER_LINE_ALL (2u << 11)
+#define LF_UI_TEXT_FLAGS_LETTER_PERCENT (1u << 13)
+#define LF_UI_TEXT_FLAGS_WORD_PERCENT (1u << 14)
+#define LF_UI_TEXT_FIT_LIMIT_SHIFT 16u
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_MIXED 0u
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_UPRIGHT (1u << 16)
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS (2u << 16)
@@ -1668,6 +1687,39 @@ uint32_t lf_ui_document_read_boxes(lf_ui_document *document, const lf_ui_node_id
                                    lf_ui_pointer_result *out_result);
 
 /*
+ * Whether a node's box is at a point, both as laid out (lf_ui_scene_item's coordinates; additive to document ABI 52:
+ * absent from older libraries, resolve it explicitly): *out is 1 when its rectangle holds the point and, for an inline
+ * box or a text that goes over several lines, one of them does, else 0. The rectangle of a wrapped link holds the text
+ * beside its first and last lines too: a host that looks for a point in the scene asks this of the ones that hold it.
+ * *out is written for LF_UI_OK alone. LF_UI_INVALID_ARGUMENT for a null or overlapping pointer or a point that is not
+ * finite; LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an identifier that names no live node of the document;
+ * LF_UI_STALE_REVISION while changes wait for their layout (lf_ui_document_hold_layout).
+ */
+uint32_t lf_ui_document_is_at(lf_ui_document *document, lf_ui_node_id node, double x, double y, uint32_t *out);
+
+/*
+ * A node's boxes where they are drawn, as getClientRects gives them (additive to document ABI 52: absent from older
+ * libraries, resolve it explicitly): one for each line an inline box or a text is on, from the first, else its box
+ * (lf_ui_box's drawn_x, drawn_y, drawn_width, drawn_height); none for a node without a box. rects takes four values a box:
+ * x, y, width, height, for rect_capacity boxes, and may be null when that is 0. *out_count is how many there are, written
+ * for LF_UI_OK and for LF_UI_BUFFER_TOO_SMALL (no box is written then). LF_UI_INVALID_ARGUMENT for a null or
+ * overlapping pointer; LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an identifier that names no live node of the document;
+ * LF_UI_STALE_REVISION while changes wait for their layout (lf_ui_document_hold_layout).
+ */
+uint32_t lf_ui_document_read_client_rects(lf_ui_document *document, lf_ui_node_id node, double *rects,
+                                          uint32_t rect_capacity, uint32_t *out_count);
+
+/*
+ * The parts a transformed box the columns broke is drawn in (additive to document ABI 52: absent from older libraries, resolve
+ * it explicitly): each of its fragments through the transformation about that one, with what is in it. A host that looks for a
+ * point itself takes it back through each. parts takes four values for each, part_capacity of them at most: the fragment as
+ * laid out (x, y, width, height). *out_count is how many there are, 64 at most and 0 for a box drawn at once. The rest, and
+ * the errors, as lf_ui_document_read_client_rects.
+ */
+uint32_t lf_ui_document_read_parts(lf_ui_document *document, lf_ui_node_id node, double *parts, uint32_t part_capacity,
+                                   uint32_t *out_count);
+
+/*
  * Where each node's box is (additive to document ABI 51: absent from older libraries, resolve it explicitly): the
  * record of lf_ui_document_read_boxes with its flags, its border box as laid out and as drawn, its border widths and
  * its client size, every other member zero. For a host that asks thousands of boxes a frame: the rest of the record
@@ -1688,6 +1740,24 @@ uint32_t lf_ui_document_read_places(lf_ui_document *document, const lf_ui_node_i
  * (lf_ui_document_hold_layout).
  */
 uint32_t lf_ui_document_inline_containing_block(lf_ui_document *document, lf_ui_node_id node, double *out);
+
+/*
+ * What a sticky box may move by as the window scrolls, for a host that scrolls it itself (CSS Positioned Layout 3 3.4;
+ * additive to document ABI 52: absent from older libraries, resolve it explicitly). out takes ten values, across then
+ * down: where the flow puts its border box (2), how far its margin box is from its containing block's edge before it
+ * (2) and after it (2), then its left, top, right and bottom insets in pixels, a percentage taken of the root's box,
+ * NaN for auto (4); in lf_ui_document_read_boxes' coordinates at a scroll of 0. LF_UI_INVALID_REFERENCE for a node
+ * that is no sticky box or has no box; the other errors are lf_ui_document_inline_containing_block's.
+ */
+uint32_t lf_ui_document_sticky_room(lf_ui_document *document, lf_ui_node_id node, double *out);
+
+/*
+ * The number of a string of UTF-8 (length bytes) as a TEXT leaf's `content` says it: what the lines of the text that
+ * break at a soft hyphen end with (CSS Text 4 6.3.1, hyphenate-character), 0 for "-", which is what 0 is without a call.
+ * Its characters must be the leaf's font's (as the text's own). The process keeps 1,024 strings of 64 bytes: a longer
+ * one is cut, one more is "-". Additive to document ABI 52: absent from older libraries, resolve it explicitly.
+ */
+uint32_t lf_ui_hyphen(const uint8_t *text, uint32_t length);
 
 /* Each node's committed style as the host sent it (getComputedStyle's declared values; used sizes
  * and edges are read_boxes'), its string offsets zero (they named the batch's text; lengths are kept);
@@ -1815,7 +1885,7 @@ typedef struct lf_ui_font_metrics {
     double pixel_size;      /* offset 0: > 0 */
     double ascent;          /* offset 8: >= 0 */
     double descent;         /* offset 16: <= 0 */
-    double line_gap;        /* offset 24: >= 0 */
+    double line_gap;        /* offset 24: >= descent - ascent (a few fonts have a negative one) */
     double missing_advance; /* offset 32: >= 0, for a character with no glyph (0: FrogEngine skips it) */
     double x_height;        /* offset 40: >= 0, the lowercase x's height (text ABI 3; 0: unknown) */
     double cap_height;      /* offset 48: >= 0, the capitals' height (text ABI 4, 56 bytes; 0: unknown) */

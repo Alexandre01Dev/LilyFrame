@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>In your own program, alone</title>
+<link rel="stylesheet" href="../../../../commun.css"><link rel="stylesheet" href="../../../code.css"><link rel="stylesheet" href="embed.css">
+<style>@font-face{font-family:Inter;src:url(../../../../polices/Inter-latin.woff2);font-weight:100 900}:root{--marge:max(clamp(18px,4vw,60px),calc(50% - 780px))}body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif;overflow-x:clip}</style>
+<section id="embed"></section>
+<script type="module">
+// The section alone. ?lang=fr for French, &side=others for the programs of other languages; window.section holds what the page gets, for the tests.
+import { embed } from './embed.js'
+const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang
+window.section = embed(document.querySelector('#embed'), { lang }).then(section => { const side = new URLSearchParams(location.search).get('side'); if (side) section.turn(side); return section })
+</script>
+</html>

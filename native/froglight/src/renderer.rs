@@ -690,7 +690,7 @@ impl Renderer {
                     .filter(|&k| layers[k].mask_at.is_some_and(|at| at < begin))
                     .max_by_key(|&k| layers[k].begin);
                 // A rectangle alone (an icon's: a colour through a mask) needs no picture of its own: its shader writes
-                // where it covers nothing too, and the mask layer's box is no larger than it.
+                // where it covers nothing too, and the mask layer's box is no larger than it (`covers_mask`).
                 if let Some(owner) = owner
                     && layers[l].filter.is_none()
                     && layers[l].effects.is_none()
@@ -698,6 +698,7 @@ impl Renderer {
                     && layers[owner].mask_at.is_some_and(|at| at + 1 == begin)
                     && layers[owner].end == Some(end + 1)
                     && one_rectangle(&items[begin + 1..end], list, scale)
+                    && covers_mask(&items[layers[owner].begin + 1..begin - 1], &items[begin + 1], list)
                 {
                     layers[l].mode = LayerMode::Fold;
                     continue;
@@ -1794,6 +1795,39 @@ fn one_rectangle(items: &[Item], list: &DrawList, scale: f32) -> bool {
         [item] if item.kind == ItemKind::Shape => matches!(shape_bands(item, list, scale).as_slice(), [None]),
         _ => false,
     }
+}
+
+/// Whether the quad of the one rectangle a mask shows (`one_rectangle`) lies over all the mask draws in its layer's box
+/// (`masked_box`): what the quad does not reach is not multiplied, and the mask stayed there, white. An upright quad fills
+/// its own bounds, which hold that box. One a matrix turns leaves the corners of its bounds out: it is over the mask when
+/// all four corners of each thing the mask draws lie in it, as they do where one matrix turns both (YouTube's wheel, its
+/// ring turning in a half of it that turns less: four white corners around the wheel).
+fn covers_mask(mask: &[Item], shown: &Item, list: &DrawList) -> bool {
+    let plain = |matrix: u32| match matrix {
+        0 => Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        m => list.matrices.get(m as usize - 1).filter(|_| list.tilt(m).is_none()).map(|m| m.map(f64::from)),
+    };
+    let Some([a, b, c, d, e, f]) = plain(shown.matrix) else { return false };
+    if (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0) {
+        return true;
+    }
+    let area = a * d - b * c;
+    if !(area.abs() > 1e-9) {
+        return false;
+    }
+    // (In the shown rectangle's own space. The slack: what two products of the same matrices may differ by.)
+    const SLACK: f64 = 0.01;
+    let (left, top, right, bottom) = (f64::from(shown.rect.x), f64::from(shown.rect.y), f64::from(shown.rect.right()), f64::from(shown.rect.bottom()));
+    mask.iter().filter(|i| !i.kind.is_layer_mark()).all(|item| {
+        let Some(m) = plain(item.matrix) else { return false };
+        let r = &item.rect;
+        [(r.x, r.y), (r.right(), r.y), (r.right(), r.bottom()), (r.x, r.bottom())].iter().all(|&(x, y)| {
+            let (x, y) = (f64::from(x), f64::from(y));
+            let (sx, sy) = (m[0] * x + m[2] * y + m[4] - e, m[1] * x + m[3] * y + m[5] - f);
+            let (x, y) = ((d * sx - c * sy) / area, (a * sy - b * sx) / area);
+            x >= left - SLACK && x <= right + SLACK && y >= top - SLACK && y <= bottom + SLACK
+        })
+    })
 }
 
 /// The last item of the layer `i` opens when it is one that draws nothing (planned already as skipped): what it holds

@@ -19,6 +19,7 @@ p:hover { color: red }
 .a + .b { margin-left: 10px }
 .a ~ .c { border: 2px solid green }
 .hide { display: none }
+.line { display: inline-block }
 [data-on] > i { font-weight: bold }
 .pre::before { content: '> ' }
 li:first-child { color: green }
@@ -111,6 +112,76 @@ fn fieldset_keeps_the_rendered_legend_when_its_content_or_style_changes() {
 }
 
 #[test]
+fn what_a_details_holds_stays_under_its_summary() {
+    for summary in ["", "<summary id=s>Title</summary>", "text<p>before</p><summary id=s>Title</summary>"] {
+        for (class, open) in [("", ""), ("", " open"), ("row", ""), ("row", " open"), ("pre", " open")] {
+            let markup = format!("<details id=d class='{class}'{open}>{summary}<p id=p class=x>one</p> two <i>three</i></details><p>after</p>");
+            same(&markup, |dom| attributes(&[set(dom, "d", "open", if open.is_empty() { Some("") } else { None })]));
+            same(&markup, |dom| attributes(&[set(dom, "d", "class", Some(if class == "row" { "x" } else { "row" }))]));
+            same(&markup, |dom| attributes(&[set(dom, "p", "class", Some("hide"))]));
+            same(&markup, |dom| {
+                let d = id(dom, "d");
+                let added = element(dom, "summary", &[("id", "t")], Some("Added"));
+                dom.add(d, added);
+                parents(&[d])
+            });
+            if !summary.is_empty() {
+                same(&markup, |dom| attributes(&[set(dom, "s", "class", Some("hide"))]));
+                same(&markup, |dom| attributes(&[set(dom, "s", "class", Some("line"))]));
+                same(&markup, |dom| {
+                    let (d, s) = (id(dom, "d"), id(dom, "s"));
+                    dom.detach(s);
+                    parents(&[d])
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_flex_details_holds_no_items_but_its_summary() {
+    // (The same declarations under parents of the same values: an item there, not here.)
+    let item = |held: &str| format!("<{held} class=row style='unicode-bidi:isolate' open><summary>s</summary><i>a</i></{}>", held.split(' ').next().unwrap());
+    let page = page_of(&format!("{}{}{}", item("div id=a"), item("details id=b"), item("div id=c")));
+    let display = |name: &str| {
+        let holder = &page.dom[id(&page.dom, name)];
+        let held = *holder.children.last().unwrap();
+        page.tree[page.element_nodes().unwrap().of(held)].style.display
+    };
+    use lilyframe_compiler::ui::UiDisplay;
+    assert_eq!([display("a"), display("b"), display("c")], [UiDisplay::Block, UiDisplay::Inline, UiDisplay::Block]);
+}
+
+#[test]
+fn an_input_button_has_its_line_height_while_the_page_draws_it() {
+    let markup = "<style>input { line-height: 40px } .own { background: red } .edge { border: 1px solid }</style><p><input id=a type=submit value=ab> <input id=b class=own type=button value=ab></p>";
+    for (id, class) in [("a", "own"), ("a", "edge"), ("b", ""), ("b", "edge")] {
+        same(markup, |dom| attributes(&[set(dom, id, "class", Some(class))]));
+    }
+}
+
+#[test]
+fn a_reverted_attribute_comes_back_with_its_class() {
+    let markup = "<style>.r { width: revert }</style><table id=a width=90><td>a</table><table id=b width=90 class=r><td>a</table>";
+    same(markup, |dom| attributes(&[set(dom, "a", "class", Some("r")), set(dom, "b", "class", None)]));
+}
+
+#[test]
+fn a_marker_counts_what_comes_before_its_item_only() {
+    let markup = "<style>li::marker { content: counters(list-item, '.') ' ' counter(n) } i { counter-increment: n }</style><ol id=o><li>x <i id=i>a</i><ol id=n><li id=l>x</li></ol></li><li>y</li></ol>";
+    same(markup, |dom| attributes(&[set(dom, "i", "class", Some("hide"))]));
+    for list in ["o", "n"] {
+        same(markup, |dom| {
+            let list = id(dom, list);
+            let added = element(dom, "li", &[], Some("z"));
+            dom.add(list, added);
+            parents(&[list])
+        });
+    }
+    same(markup, |dom| attributes(&[set(dom, "l", "class", Some("line"))]));
+}
+
+#[test]
 fn an_editing_host_keeps_a_line_only_while_it_is_empty() {
     // The first letter typed, then the last one taken out.
     same("<div id=e contenteditable></div><p>after</p>", |dom| {
@@ -135,6 +206,79 @@ fn a_line_break_takes_its_parents_line() {
     for class in ["tall", "gone"] {
         same(&format!("{sheet}<div id=e>a<br>b</div>"), |dom| attributes(&[set(dom, "e", "class", Some(class))]));
         same(&format!("{sheet}<div id=e class={class}>a<br>b</div>"), |dom| attributes(&[set(dom, "e", "class", None)]));
+    }
+}
+
+/// An empty button that is on no line has no baseline of its own (Edge 159, probed on 225 cases): it is a plain block
+/// until it is given a text, whose block centres it.
+#[test]
+fn a_button_on_no_line_is_centred_once_it_has_a_text() {
+    let content = |body: &str| {
+        let page = page_of(body);
+        let node = page.element_nodes().unwrap().of(id(&page.dom, "e"));
+        page.tree[node].children.iter().any(|&n| page.tree[n].name.as_deref() == Some("#button-content"))
+    };
+    for around in ["display: flex", "display: inline-grid"] {
+        let empty = format!("<div style='{around}'><button id=e> </button></div>");
+        let full = format!("<div style='{around}'><button id=e>a</button></div>");
+        assert_eq!((content(&empty), content(&full)), (false, true), "{around}");
+        same(&empty, |dom| {
+            let e = id(dom, "e");
+            let letter = dom.create(Element { tag: "#text".into(), text: Some("a".into()), ..Default::default() });
+            dom.add(e, letter);
+            parents(&[e])
+        });
+        same(&full, |dom| {
+            let e = id(dom, "e");
+            let letter = dom[e].children[0];
+            dom.detach(letter);
+            parents(&[e])
+        });
+    }
+    // On a line it keeps its content box's bottom as its baseline.
+    assert!(content("<div>a<button id=e></button></div>"));
+}
+
+#[test]
+fn a_lone_text_of_a_flex_container_follows_its_indent() {
+    let sheet = "<style>.in { text-indent: 10px } .t { display: flex } #h:hover { text-indent: 10px }</style>";
+    for body in ["<div id=e><div class=t>a<i>b</i></div></div>", "<div id=e class=t>a<i>b</i></div>"] {
+        same(&format!("{sheet}{body}"), |dom| attributes(&[set(dom, "e", "style", Some("text-indent: 10px"))]));
+        let set_already = body.replace("id=e", "id=e style='text-indent: 10px'");
+        same(&format!("{sheet}{set_already}"), |dom| attributes(&[set(dom, "e", "style", None)]));
+    }
+    let mut page = page_of(&format!("{sheet}<div id=h class=t>a<i>b</i></div>"));
+    page.set_restructures(true);
+    let host = id(&page.dom, "h");
+    let before = records(&page);
+    let node = page.element_nodes().unwrap().of(host);
+    page.apply_states(Some(node), None, None, false);
+    let hovered = &page.tree[page.element_nodes().unwrap().of(host)];
+    assert_eq!(page.tree[hovered.children[0]].name.as_deref(), Some("#text-item"));
+    page.apply_states(None, None, None, false);
+    assert_eq!(records(&page), before);
+}
+
+/// The text of a flex or a grid box is in a block of its lines while its first line is indented, by its own value or by
+/// the one it inherits.
+#[test]
+fn a_text_that_is_an_item_has_its_lines_block_while_it_is_indented() {
+    let sheet = "<style>.in { text-indent: 20px } .no { text-indent: 0 } .none { display: none }</style>";
+    for display in ["flex", "inline-grid"] {
+        for held in ["abc", "abc<i id=i>x</i>def", "<s style='display: contents'>abc</s>", "abc<br>def"] {
+            let markup = |out: &str, own: &str| format!("{sheet}<div id=out class='{out}'><div id=e class='{own}' style='display: {display}'>{held}</div></div>");
+            for (out, own) in [("", ""), ("in", ""), ("", "in"), ("in", "no")] {
+                for (name, class) in [("out", "in"), ("out", "no"), ("e", "in"), ("e", "no"), ("e", "none")] {
+                    same(&markup(out, own), |dom| attributes(&[set(dom, name, "class", Some(class))]));
+                }
+                same(&markup(out, own), |dom| {
+                    let e = id(dom, "e");
+                    let added = element(dom, "b", &[], Some("y"));
+                    dom.add(e, added);
+                    parents(&[e])
+                });
+            }
+        }
     }
 }
 
