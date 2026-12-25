@@ -13,7 +13,7 @@ const { referrerFor, referrerPolicyOf } = require('../lib/electron/network.cjs')
 
 test('each referrer policy says what the standard has it say', () => {
   // (The bridge's network has the same rule, tested with the same lines: net/cors.rs.)
-  const lines = fs.readFileSync(path.join(__dirname, 'fixtures', 'referrer-policies', 'rule.txt'), 'utf8').trimEnd().split('\n').filter((l) => !l.startsWith('#'));
+  const lines = fs.readFileSync(path.join(__dirname, 'fixtures', 'referrer-policies', 'rule.txt'), 'utf8').trimEnd().split(/\r?\n/).filter((l) => !l.startsWith('#'));
   assert.equal(lines.length, 34);
   for (const line of lines) {
     const [policy, page, to, said] = line.split(' ');

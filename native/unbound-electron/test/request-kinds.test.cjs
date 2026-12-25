@@ -9,7 +9,7 @@ const path = require('node:path');
 const { appReport, built } = require('./helpers.cjs');
 
 const FIXTURE = path.join(__dirname, 'fixtures', 'request-kinds');
-const lines = (file) => fs.readFileSync(path.join(FIXTURE, file), 'utf8').trimEnd().split('\n').filter((l) => l && !l.startsWith('#'));
+const lines = (file) => fs.readFileSync(path.join(FIXTURE, file), 'utf8').trimEnd().split(/\r?\n/).filter((l) => l && !l.startsWith('#'));
 const key = (row) => row.split(' | ')[0];
 
 test("Chromium's requests say the same whatever their addresses end with, an embed's alone apart", () => {
