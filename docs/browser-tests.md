@@ -1428,6 +1428,13 @@ pixel and the font at its size times `s`:
   (nothing at 90 %, 2 at 100 to 150 %, 4 at 200 %); without its appearance, no more than the ascent and descent. The room
   beside its caption, 18, 20, 21, 25, 30 and 40 pixels at 90 to 200 %, is a fit of those six values, not a proven rule.
 
+MDN's figures above are the tool's as much as ours: with `--hide-scrollbars`, Edge still keeps the 15 px of MDN's
+`scrollbar-gutter: stable`, and our hidden bar takes none. With real bars on both sides (`run.mjs --bars`, on Windows,
+25 December, `7c7c7285`): the whole page 0.991, 5440 px high in both, where it was 0.691 and 5440 / 5412. Pages that change at
+each load say something only from a copy kept, without its scripts, given to both: dreamnetwork.cloud's is at 0.990;
+lemonde.fr's at 0.835, 60 px higher here, its bold title font making the spaces around « » and : narrower by a contextual
+substitution not read yet (« Harry: 61.7 px, 63.5 here).
+
 Which texts Edge 159 smooths in gray on Windows (each case alone on a white page, a screen of 1; measured, **not followed
 yet**: only group opacity and filters are). A text is in subpixels unless it is in, or over, a layer of its own:
 
