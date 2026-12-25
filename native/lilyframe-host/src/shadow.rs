@@ -31,7 +31,8 @@ use std::collections::HashMap;
 /// Skia's largest blur deviation (SkBlurMask's kMAX_BLUR_SIGMA, in device pixels): a larger one is drawn at it.
 const MAX_SIGMA: f32 = 532.0;
 /// The largest texture a shadow is made of, in pixels (its blurred corners and edges; its middle stretches): a shadow
-/// whose texture would be larger (absurd lengths, a hostile page, a huge rounded box) is drawn without its blur.
+/// whose texture would be larger (a huge rounded box, a hostile page) is drawn as its shape over and over, each less far
+/// (`steps`).
 const MAX_TEXTURE_PIXELS: i64 = 4096 * 4096;
 /// Offsets, blurs and spreads beyond a million CSS pixels, or not finite, are no page's: such a shadow is not drawn.
 const MAX_LENGTH: f64 = 1.0e6;
@@ -591,21 +592,29 @@ pub fn paint_outer_xy(
         let (w, h) = (i64::from(tw).min(core_x), i64::from(th).min(core_y));
         let too_large = (w + 2 * i64::from(margin)) * (h + 2 * i64::from(margin)) > MAX_TEXTURE_PIXELS;
         if sigma * scale < 0.1 || too_large || !drawable(shape, scale) {
+            let blurred = sigma * scale >= 0.1 && drawable(shape, scale);
+            let steps = if blurred { steps(rgba, sigma) } else { vec![(0.0, rgba)] };
+            let far = steps[0].0;
             if clip_out {
                 // The rounded shape kept whole, drawn through each part around the box (in a corner's square, outside its
                 // curve only).
-                for &(k, corner) in around_parts(rect, radii, radii_y, shape).as_slice() {
+                for &(k, corner) in around_parts(rect, radii, radii_y, grown_by(shape, far)).as_slice() {
                     let way = corner.map_or(Corner::Whole, |c| corner_way(list, rect, k, c));
                     if let Corner::Cut(cut) = way {
-                        let (fx, fy) = if r == ry { (fit_corners(r, shape.w, shape.h), fit_corners(r, shape.w, shape.h)) } else { fit_corners_xy(r, ry, shape.w, shape.h) };
-                        list.cut_shape_xy(shape, rgba, fx, fy, cut, k, None);
+                        for &(by, rgba) in &steps {
+                            let (at, r, ry) = (grown_by(shape, by), r.map(|v| round_by(v, by)), ry.map(|v| round_by(v, by)));
+                            let (fx, fy) = if r == ry { (fit_corners(r, at.w, at.h), fit_corners(r, at.w, at.h)) } else { fit_corners_xy(r, ry, at.w, at.h) };
+                            list.cut_shape_xy(at, rgba, fx, fy, cut, k, None);
+                        }
                         continue;
                     }
                     list.push_clip(k);
                     if let (Corner::Masked, Some(c)) = (way, corner) {
                         outside_curve(list, rect, c);
                     }
-                    list.rect_corners_xy(shape, rgba, r, ry, scale);
+                    for &(by, rgba) in &steps {
+                        list.rect_corners_xy(grown_by(shape, by), rgba, r.map(|v| round_by(v, by)), ry.map(|v| round_by(v, by)), scale);
+                    }
                     if way == Corner::Masked {
                         list.pop_layer();
                         list.pop_layer();
@@ -613,7 +622,9 @@ pub fn paint_outer_xy(
                     list.pop_clip();
                 }
             } else {
-                list.rect_corners_xy(shape, rgba, r, ry, scale);
+                for &(by, rgba) in &steps {
+                    list.rect_corners_xy(grown_by(shape, by), rgba, r.map(|v| round_by(v, by)), ry.map(|v| round_by(v, by)), scale);
+                }
             }
             continue;
         }
@@ -1041,6 +1052,52 @@ fn squared(rx: Corners, ry: Corners) -> (Corners, Corners) {
     (x, y)
 }
 
+/// The most shapes a blur is drawn by (`steps`): 48 of them step by five 255ths at most, a 255th for a shadow of 0.19.
+const MOST_STEPS: u32 = 48;
+
+/// A blur of deviation `sigma` around a shape whose curves are far wider: how far its edge is moved, and the colour it is
+/// filled with there, the farthest first. Laid one over the other they are the Gaussian's fall across a straight edge,
+/// half of the colour at the shape's own. (What a texture of a shape's corners cannot hold: dreamnetwork.cloud's hill, a
+/// circle of 12 800 px with shadows of 4 to 24.)
+fn steps(rgba: u32, sigma: f32) -> Vec<(f32, u32)> {
+    let whole = rgba & 0xFF;
+    let count = whole.clamp(1, MOST_STEPS);
+    let mut out = Vec::with_capacity(count as usize);
+    let mut under = 0.0f64;
+    for i in 0..count {
+        // The edge where the fall is half way through the step, and what the shapes under it already cover.
+        let part = (f64::from(i) + 0.5) / f64::from(count);
+        let wanted = f64::from(whole) / 255.0 * f64::from(i + 1) / f64::from(count);
+        let alpha = ((wanted - under) / (1.0 - under).max(1e-6) * 255.0).round().clamp(0.0, 255.0);
+        if alpha > 0.0 {
+            under += (1.0 - under) * alpha / 255.0;
+            out.push((-sigma * quantile(part) as f32, rgba & !0xFF | alpha as u32));
+        }
+    }
+    if out.is_empty() {
+        out.push((0.0, rgba));
+    }
+    out
+}
+
+/// The standard normal's quantile of `p`, strictly between 0 and 1 (Abramowitz and Stegun 26.2.23: within 4.5e-4).
+fn quantile(p: f64) -> f64 {
+    let t = (-2.0 * p.min(1.0 - p).ln()).sqrt();
+    let z = t - (2.515_517 + 0.802_853 * t + 0.010_328 * t * t) / (1.0 + 1.432_788 * t + 0.189_269 * t * t + 0.001_308 * t * t * t);
+    if p < 0.5 { -z } else { z }
+}
+
+/// `shape` with its edges moved out by `by` (in when negative, to nothing at the least).
+fn grown_by(shape: Rect, by: f32) -> Rect {
+    let (w, h) = ((shape.w + 2.0 * by).max(0.0), (shape.h + 2.0 * by).max(0.0));
+    Rect::new(shape.x + (shape.w - w) / 2.0, shape.y + (shape.h - h) / 2.0, w, h)
+}
+
+/// A corner's radius with its edges moved so (a square corner stays square).
+fn round_by(radius: f32, by: f32) -> f32 {
+    if radius > 0.0 { (radius + by).max(0.0) } else { 0.0 }
+}
+
 /// The least an outer shadow's texture holds each way: its two widest corners and their margins, and a middle to
 /// stretch (across: by the radii across; down: by the radii down).
 fn cores(rd: [i32; 4], rdy: [i32; 4], margin: i32) -> (i64, i64) {
@@ -1308,6 +1365,24 @@ mod tests {
 
     fn shadow(blur: f64) -> Shadow {
         Shadow { x: 0.0, y: 0.0, blur, spread: 0.0, rgba: Some(0x0000_00FF), inset: false }
+    }
+
+    /// The shapes a blur too large for a texture is drawn by fall as its Gaussian does, to a 255th or two and half a step.
+    #[test]
+    fn the_steps_of_a_large_blur_fall_as_its_gaussian() {
+        for alpha in [1u32, 26, 128, 230, 255] {
+            let steps = steps(0x1020_3000 | alpha, 10.0);
+            assert!(steps.len() <= MOST_STEPS as usize && steps.windows(2).all(|w| w[0].0 > w[1].0), "{alpha}: {steps:?}");
+            for at in -30i32..=30 {
+                let covered = steps.iter().filter(|s| s.0 >= at as f32).fold(0.0, |under, s| under + (1.0 - under) * f64::from(s.1 & 0xFF) / 255.0);
+                // (The normal's tail past `at`, by its slices.)
+                let tail: f64 = (0..6000).map(|k| f64::from(at) / 10.0 + (f64::from(k) + 0.5) / 1000.0).map(|x| (-x * x / 2.0).exp() / 1000.0 / std::f64::consts::TAU.sqrt()).sum();
+                let wanted = tail * f64::from(alpha) / 255.0;
+                let step = f64::from(alpha) / 255.0 / f64::from(alpha.min(MOST_STEPS));
+                assert!((covered - wanted).abs() < step * 0.6 + 4.0 / 255.0, "{alpha} at {at}: {covered}, not {wanted}");
+            }
+        }
+        assert!((quantile(0.975) - 1.96).abs() < 1e-3 && (quantile(0.5)).abs() < 1e-3);
     }
 
     #[test]
