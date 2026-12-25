@@ -714,7 +714,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             break;
         }
         let Some(close) = tag_end(b, i) else { break };
-        let mut tag = &html[i + 1..close];
+        let tag = &html[i + 1..close];
         i = close + 1;
         if tag.len() >= 8 && tag.as_bytes()[..8].eq_ignore_ascii_case(b"!doctype") {
             dom[DOCUMENT].try_add_attr("#doctype", tag[8..].trim().to_string());
@@ -736,11 +736,9 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             end_tag(&dom, &mut open, &name);
             continue;
         }
-        let self_closing = tag.ends_with('/');
-        if self_closing {
-            tag = &tag[..tag.len() - 1];
-        }
         let (element, name) = parse_tag(tag, false);
+        // (The slash of `<div/>` closes nothing in HTML; that of `<a href=/>` is its address.)
+        let self_closing = tag.ends_with('/') && (matches!(name.as_str(), "svg" | "math") || in_foreign_content(&dom, &open));
         // A column group ends at any start tag but a <col> or a <template> (and an <html>, which only adds its
         // attributes): the tag is then read as in the table, a row getting its implied <tbody> there.
         if !matches!(name.as_str(), "col" | "template" | "html") && in_column_group(&dom, &open) {
@@ -800,6 +798,14 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
     dom.comments = std::sync::Arc::new(placed);
     imply_html_head_and_body(&mut dom);
     dom
+}
+
+/// Whether the current node is one of SVG's or MathML's, whose elements a slash closes (HTML's "in foreign content"): not
+/// where they hold HTML again.
+fn in_foreign_content(dom: &Dom, open: &[ElementId]) -> bool {
+    let html = ["foreignobject", "desc", "annotation-xml", "mi", "mo", "mn", "ms", "mtext"];
+    let last = open.iter().rev().map(|&e| dom[e].tag.as_str()).find(|&tag| matches!(tag, "svg" | "math") || html.contains(&tag));
+    last.is_some_and(|tag| matches!(tag, "svg" | "math"))
 }
 
 /// The text read since the last tag, decoded, added to the current node. In a column group only white space stays:
@@ -1186,13 +1192,14 @@ pub fn is_white(c: char) -> bool {
 /// XML does (a tab or a line break is a space; a character reference stays what it names).
 pub(crate) fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
     let b = tag.as_bytes();
-    let mut i = past(tag, 0, |i| white_at(tag, i) == 0);
+    // (A slash ends a name, the tag's or an attribute's; it is part of a value without quotes.)
+    let mut i = past(tag, 0, |i| b[i] != b'/' && white_at(tag, i) == 0);
     let name = tag[..i].lower_invariant();
     let mut element = Element::new(&name);
     while i < b.len() {
         i = past_white(tag, i, b'/');
         let name_start = i;
-        i = past(tag, i, |i| b[i] != b'=' && white_at(tag, i) == 0);
+        i = past(tag, i, |i| !matches!(b[i], b'=' | b'/') && white_at(tag, i) == 0);
         let attribute = tag[name_start..i].lower_invariant();
         if attribute.is_empty() {
             break;
@@ -1458,6 +1465,45 @@ mod tests {
         assert_eq!(read("p a="), is("p", "a="));
         assert_eq!(read("p a=\""), is("p", "a="));
         assert_eq!(read("p a=b/ c"), is("p", "a=b/|c="));
+    }
+
+    /// A slash at the end of a tag (Edge 159): part of a value without quotes, nothing after an element of HTML, the end of
+    /// one of SVG's or MathML's. (A page made small says `<a href=/>`: its links had no address nor text.)
+    #[test]
+    fn a_slash_ends_a_tag_in_svg_alone() {
+        fn write(dom: &Dom, e: ElementId, out: &mut String) {
+            for &c in &dom[e].children {
+                if dom[c].is_text() {
+                    out.push_str(dom[c].text.as_deref().unwrap_or(""));
+                } else {
+                    let attributes: String = dom[c].attributes.iter().map(|(k, v)| format!(" {k}={v}")).collect();
+                    out.push_str(&format!("<{}{attributes}>", dom[c].tag));
+                    write(dom, c, out);
+                    out.push_str("</>");
+                }
+            }
+        }
+        let read = |html: &str| {
+            let dom = parse(&format!("<!doctype html><html><head></head><body>{html}</body></html>"), false);
+            let body = dom.nodes.iter().position(|n| n.tag == "body").map(|i| i as ElementId).unwrap();
+            let mut out = String::new();
+            write(&dom, body, &mut out);
+            out
+        };
+        for (html, tree) in [
+            ("<a href=/>x</a>y", "<a href=/>x</>y"),
+            ("<a href=/a/>x</a>", "<a href=/a/>x</>"),
+            ("<a href='/' />x</a>", "<a href=/>x</>"),
+            ("<u/>x</u>y", "<u>x</>y"),
+            ("<b a/>x</b>", "<b a=>x</>"),
+            ("<br/>x<img src=a/>y", "<br></>x<img src=a/></>y"),
+            ("<svg><g/><path d=x /><a><g/></a></svg>y", "<svg><g></><path d=x></><a><g></></></>y"),
+            ("<svg/>x", "<svg></>x"),
+            ("<svg><foreignObject><b/>x</b><svg><g/></svg></foreignObject><g/></svg>", "<svg><foreignobject><b>x</><svg><g></></></><g></></>"),
+            ("<math><mi/><mrow/></math>x", "<math><mi></><mrow></></>x"),
+        ] {
+            assert_eq!(read(html), tree, "{html}");
+        }
     }
 
     #[test]
