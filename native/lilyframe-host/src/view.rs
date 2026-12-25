@@ -7889,6 +7889,9 @@ impl View {
                 Some((rx, ry)) => list.ring_corners_xy(ring, outline.rgba, width, grown(rx), grown(ry), scale),
                 None => list.ring_corners(ring, outline.rgba, width, grown(radii), scale),
             }
+        } else if outline.auto {
+            // The focus ring of a box with square corners has round ones all the same, a little under two widths (Edge 159).
+            list.ring_corners(ring, outline.rgba, width, [width * 1.75; 4], scale);
         } else if outline.line != crate::page::BorderLine::Solid || outline.sides.is_some() {
             let side = crate::page::BorderSide { line: outline.line, rgba: outline.rgba, inner_rgba: outline.rgba };
             paint::border_sides(list, ring, [width; 4], &outline.sides.unwrap_or([side; 4]), view);
