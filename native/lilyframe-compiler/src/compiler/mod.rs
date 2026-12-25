@@ -161,6 +161,9 @@ pub struct CompileOptions {
     /// or square goes and how big it is; None when the face is not known (0.9 em is taken then).
     pub font_ascent: Option<FontAscentFn>,
     pub resolve_image: Option<ResolveFn>,
+    /// The address a page of the web reads its own from when its `<base href>` says another than its own; the compilation's
+    /// to find (`Compilation::new`).
+    pub base: Option<Rc<str>>,
     /// A face's OpenType MATH table, by face name (`cambria math`): MathML boxes take their distances from it. None, or
     /// None for a face: MathML Core's fallbacks (no MATH table).
     pub math_font: Option<MathFontFn>,
@@ -224,6 +227,7 @@ impl Default for CompileOptions {
             font_fallback: None,
             font_ascent: None,
             resolve_image: None,
+            base: None,
             math_font: None,
             math_budget: None,
             site: None,
@@ -844,6 +848,7 @@ impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
         apply::start_substitutions();
         let (mut options, mut dom) = (options, dom);
+        read_from_base(&mut options, &dom);
         dom.match_in_any_case(in_quirks_mode(&options, &dom));
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
@@ -1137,6 +1142,41 @@ impl Compilation {
     }
 }
 
+/// The first `<base href>` of a page of the web, from which every address the page says is read (HTML §4.2.3): what the
+/// loaders are asked from then on is an address made from it. Nothing for a page of no address (a site of the disk), nor for
+/// one read already.
+fn read_from_base(options: &mut CompileOptions, dom: &Dom) {
+    if options.base.is_some() {
+        return;
+    }
+    let Some(href) = dom.descendants_and_self(DOCUMENT).into_iter().find_map(|e| dom[e].attr("href").filter(|_| dom[e].tag == "base" && dom[e].tree == 0)) else {
+        return;
+    };
+    let Some(own) = options.site.as_ref().and_then(|(_, directory)| crate::site::scheme_site_address(directory)) else { return };
+    let own = format!("{}/", own.trim_end_matches('/'));
+    let base = crate::site::join_address(&own, href);
+    if base == own || !base.contains("://") {
+        return;
+    }
+    let base: Rc<str> = Rc::from(base);
+    let from = |loader: Option<ResolveFn>| {
+        let base = base.clone();
+        loader.map(|load| Rc::new(move |src: &str| load(&crate::site::join_address(&base, src))) as ResolveFn)
+    };
+    options.load_stylesheet = from(options.load_stylesheet.take());
+    options.resolve_image = from(options.resolve_image.take());
+    if let Some(size) = options.image_size.take() {
+        let base = base.clone();
+        options.image_size = Some(Rc::new(move |src: &str| size(&crate::site::join_address(&base, src))));
+    }
+    options.base = Some(base);
+}
+
+/// What an address a page says is, read from its `<base>` when it has one.
+fn from_base<'a>(options: &CompileOptions, address: &'a str) -> std::borrow::Cow<'a, str> {
+    options.base.as_ref().map_or(address.into(), |base| crate::site::join_address(base, address).into())
+}
+
 /// The address of the style sheet a `<link>` names; None for another link (an alternate one is not the page's).
 fn sheet_link(e: &crate::html::Element) -> Option<&str> {
     let rel = e.attr("rel").filter(|_| e.tag == "link")?;
@@ -1216,7 +1256,7 @@ pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<
         let e = &dom[element];
         if let Some(href) = sheet_link(e) {
             if !linked.contains_key(href) {
-                crate::site::saying(referrer.of_element(dom, element), || crate::site::resolve_ahead(root, directory, href, AskedAs::Style));
+                crate::site::saying(referrer.of_element(dom, element), || crate::site::resolve_ahead(root, directory, &from_base(options, href), AskedAs::Style));
             }
         } else if e.tag == "link" && font_preload(e) {
             // (The fonts the page says it is about to draw with.)
@@ -1232,8 +1272,8 @@ pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<
     }
     for (element, src, mark) in later {
         crate::site::saying(referrer.of_element(dom, element), || match mark {
-            Some(mark) => crate::site::script_ahead(root, directory, src, mark),
-            None => crate::site::resolve_ahead(root, directory, src, AskedAs::Font),
+            Some(mark) => crate::site::script_ahead(root, directory, &from_base(options, src), mark),
+            None => crate::site::resolve_ahead(root, directory, &from_base(options, src), AskedAs::Font),
         });
     }
 }
@@ -1317,7 +1357,7 @@ pub(crate) fn sheet_inputs(
             }
         } else if let Some(href) = sheet_link(e).map(str::to_string) {
             if let Some(coming) = coming.as_deref_mut().filter(|_| !linked.contains_key(&href))
-                && let Some(address) = crate::site::sheet_coming(options.site.as_ref(), &href)
+                && let Some(address) = crate::site::sheet_coming(options.site.as_ref(), &from_base(options, &href))
             {
                 coming.push(address);
                 continue;
