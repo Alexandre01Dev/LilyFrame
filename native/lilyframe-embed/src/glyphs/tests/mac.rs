@@ -88,10 +88,10 @@ fn characters_and_glyph_numbers_name_glyphs() {
     assert_eq!(mask(ARIAL, 0x10_FFF0), None);
     // What is never drawn is not, even where the face has a glyph for it.
     for c in [0xAD, 0x200B, 0x200D, 0x2060, 0xFE0F, 0xFEFF, 0xE0041] {
-        let ignorable = lilyframe_truetype::default_ignorable(c);
-        assert!(!ignorable || mask(ARIAL, c).unwrap().w == 0, "{c:x}");
+        for face in [ARIAL, HELVETICA, SYSTEM] {
+            assert_eq!(mask(face, c).unwrap().w, 0, "{c:x} of {face}");
+        }
     }
-    assert_eq!(mask(ARIAL, 0x200D).unwrap().w, 0);
     // A character CoreText does not find, that the page engine does.
     let chalk = "/System/Library/Fonts/Supplemental/Chalkduster.ttf";
     if let Some(chalkduster) = outline::read_file(chalk).and_then(|data| Face::read(data, 0)) {

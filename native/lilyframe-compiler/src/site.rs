@@ -2224,7 +2224,8 @@ fn stand_ins_wanted() -> bool {
 fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
     static FONTS: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<TrueType>>>>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = fonts.lock().unwrap();
+    // (Poisoned by a font whose reading panicked: the fonts read before it are whole.)
+    let mut map = fonts.lock().unwrap_or_else(|e| e.into_inner());
     map.entry(path.to_string()).or_insert_with(|| TrueType::load(path).map(std::sync::Arc::new)).clone()
 }
 
@@ -3266,6 +3267,60 @@ mod tests {
         }
         let moved = "@import \"https://app.test/shared/now/deep/b.css\";a{b:url(https://app.test/shared/now/c.png) url(https://app.test/d.png) url(#e)}";
         assert_eq!(load("/shared/moved/a.css").as_deref(), Some(moved), "where its server sent it on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a page of the web says is read from its `<base href>` (Edge 159): its sheets, a `<style>`'s and its pictures', the
+    /// base itself from the page's own address; a page of the disk stays as it was. (A page kept with the address it
+    /// came from as its base had none of its sheets.)
+    #[test]
+    fn a_page_reads_its_addresses_from_its_base() {
+        use crate::compiler::{CompileOptions, compile};
+        let dir = std::env::temp_dir().join(format!("lf-site-base-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("web").join("a")).unwrap();
+        let (web, disk) = (full_path(&dir.join("web").to_string_lossy()), full_path(&dir.join("disk").to_string_lossy()));
+        set_scheme_site(&web, "https://app.test");
+        let asked = |root: &str, base: &str| {
+            let said = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (sheets, pictures) = (said.clone(), said.clone());
+            let options = CompileOptions {
+                load_stylesheet: Some(Rc::new(move |href: &str| {
+                    sheets.borrow_mut().push(href.to_string());
+                    Some(String::new())
+                })),
+                resolve_image: Some(Rc::new(move |src: &str| {
+                    pictures.borrow_mut().push(src.to_string());
+                    None
+                })),
+                site: Some((root.to_string(), format!("{root}\\a"))),
+                best_effort: true,
+                ..CompileOptions::default()
+            };
+            compile(
+                &format!(
+                    "<!doctype html><head>{base}<link rel=stylesheet href=/s.css><link rel=stylesheet href=t.css><link rel=stylesheet href=//c.test/u.css>\
+                     <style>p {{ background: url(p.png) }}</style></head><body><p>x</p><img src=../i.png width=1 height=1></body>"
+                ),
+                options,
+            );
+            let mut said = said.take();
+            said.sort();
+            said.dedup();
+            said
+        };
+        let own = ["../i.png", "//c.test/u.css", "/s.css", "p.png", "t.css"];
+        assert_eq!(asked(&web, ""), own);
+        assert_eq!(asked(&web, "<base target=_blank>"), own);
+        assert_eq!(asked(&disk, "<base href=/x/>"), own);
+        let of = |base: &str| ["i.png", "s.css", "x/p.png", "x/t.css"].map(|name| format!("{base}/{name}")).to_vec();
+        let with = |mut of: Vec<String>| {
+            of.push("https://c.test/u.css".into());
+            of.sort();
+            of
+        };
+        assert_eq!(asked(&web, "<base href=/x/>"), with(of("https://app.test")));
+        assert_eq!(asked(&web, "<base href=../x/y.html><base href=/z/>"), with(of("https://app.test")));
+        assert_eq!(asked(&web, "<base href=https://other.test/x/>"), with(of("https://other.test")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

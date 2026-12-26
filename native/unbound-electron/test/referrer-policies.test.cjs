@@ -224,7 +224,7 @@ test('a navigation is judged where every one of them goes through, whoever asks 
 const skip = !built && 'FrogLight, the engine or the JS bridge is not built';
 
 test('a page says of itself what Chromium 152 has it say, to each it asks', { skip, timeout: 300000 }, async () => {
-  const lines = (file) => fs.readFileSync(path.join(__dirname, 'fixtures', 'referrer-policies', file), 'utf8').trimEnd().split('\n').filter((line) => !line.startsWith('#'));
+  const lines = (file) => fs.readFileSync(path.join(__dirname, 'fixtures', 'referrer-policies', file), 'utf8').trimEnd().split(/\r?\n/).filter((line) => !line.startsWith('#'));
   // (`here.txt`: the cases that are not as in Chromium, each with why.)
   const here = new Map(lines('here.txt').map((row) => [row.split(' | ')[0], row]));
   const expected = new Map(lines('chromium.txt').map((row) => [row.split(' | ')[0], here.get(row.split(' | ')[0]) ?? row]));

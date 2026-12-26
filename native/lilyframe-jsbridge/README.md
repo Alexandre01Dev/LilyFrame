@@ -94,6 +94,21 @@ realm and reported there. Neither engine has a rejection tracker set: no realm f
 hands its page no function (`postMessage` refuses one), so no timer, observer or promise of the page runs a worker's
 code. `src/tests_microtask_realms.rs` holds these cases, run under each engine.
 
+## A panic in a native function
+
+What the engines call is `extern "C"`, and a panic that reaches the edge of such a function ends the process. So a panic
+in a native function a script called (the native DOM's, a canvas's, an image's, an operation of the bridge, `import()`)
+is caught inside it (`src/panics.rs`), with every engine, and the script gets a plain `Error` whose message is "internal
+error": nothing of the panic's text, which may hold a path or a piece of another page, and which goes to stderr and to
+FrogLight's report as every panic's does. The world goes on: borrows and locks are given back as the stack unwinds, the
+tree is linked one node at a time, a streamed parse that panicked is over, and a change stopped midway stays as far as
+it went. A panic that crosses the engine's entry (`lfjs_eval`, `lfjs_call`; V8, JavaScriptCore and Hermes) is that call's
+error.
+
+Not caught, and still the end of the process: the few functions V8's optimised code calls straight (they read a node or
+a map), the network's delegate on macOS (`src/net/apple.rs`), and Node-API's functions. A panic on a request's own thread
+leaves that request without an answer.
+
 ## The network
 
 With the `net` capability, `fetch`, `XMLHttpRequest` and `WebSocket` reach other origins than the page's site over the

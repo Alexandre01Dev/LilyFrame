@@ -2,6 +2,11 @@
 //! core's node tree. Each C# partial is a module here, each adding to `Compilation`'s `impl`.
 
 mod apply;
+mod between;
+mod changes;
+pub use between::between;
+pub(crate) use changes::{is_movable, movable, Movable};
+pub use changes::{covers, Change};
 mod border_image;
 pub(crate) use apply::{computed_where_declared, siblings_counted};
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
@@ -25,9 +30,13 @@ mod lazy_images;
 pub mod motion_path;
 pub(crate) mod mathml;
 pub use mathml::MathBudget;
+mod moments;
+pub use moments::Moment;
+pub use moments::longhands;
 pub(crate) mod paint;
 pub(crate) mod pseudo;
 pub(crate) mod resolved;
+pub(crate) use resolved::shadows_text;
 mod ruby;
 pub(crate) mod scroll_parts;
 mod small_caps;
@@ -152,6 +161,9 @@ pub struct CompileOptions {
     /// or square goes and how big it is; None when the face is not known (0.9 em is taken then).
     pub font_ascent: Option<FontAscentFn>,
     pub resolve_image: Option<ResolveFn>,
+    /// The address a page of the web reads its own from when its `<base href>` says another than its own; the compilation's
+    /// to find (`Compilation::new`).
+    pub base: Option<Rc<str>>,
     /// A face's OpenType MATH table, by face name (`cambria math`): MathML boxes take their distances from it. None, or
     /// None for a face: MathML Core's fallbacks (no MATH table).
     pub math_font: Option<MathFontFn>,
@@ -215,6 +227,7 @@ impl Default for CompileOptions {
             font_fallback: None,
             font_ascent: None,
             resolve_image: None,
+            base: None,
             math_font: None,
             math_budget: None,
             site: None,
@@ -590,7 +603,30 @@ pub struct Compilation {
     /// The declarations the host's animations give an element at this moment, for properties its runner does not
     /// interpolate (a script animation's discrete ones): the cascade's animations origin, applied by `compute` over the
     /// element's normal declarations and under its important ones (`CompiledPage::animate_declarations`).
-    pub(crate) animated: HashMap<ElementId, Vec<crate::css_parser::Declaration>>,
+    pub(crate) animated: HashMap<moments::Moved, Vec<crate::css_parser::Declaration>>,
+    /// The animations that give declarations of the moment, by whose they are, as they were last compiled: a restyle
+    /// for another moment of them (`moment`: the elements it is for) compiles none of their keyframes again. With each,
+    /// whether its keyframes read the viewport's size.
+    pub(crate) moving: HashMap<moments::Moved, (Vec<crate::motion::Animation>, bool)>,
+    pub(crate) moment: HashSet<ElementId>,
+    /// The keyframe's declarations whose computed values are being read (`moving_values`), over its element's own.
+    pub(crate) keyframe: Option<Vec<Rc<crate::css_parser::Declaration>>>,
+    /// The declarations the host's transitions give an element at this moment: the cascade's transitions origin, over
+    /// all others (CSS Cascade 5 §6.1).
+    pub(crate) moving_over: HashMap<moments::Moved, Vec<crate::css_parser::Declaration>>,
+    /// The declarations each element had, when it was last computed, of what a transition may move by such ones
+    /// (`changes.rs`); those of the element being computed.
+    pub(crate) movable_of: HashMap<moments::Moved, Movable>,
+    pub(crate) movable_now: Option<Movable>,
+    /// The elements whose `::before` or `::after` has transitions: their values are kept for it (`trim`).
+    pub(crate) pseudo_moves: HashSet<moments::Moved>,
+    /// What the changes since the host last asked gave them, before and after (`CompiledPage::take_changes`).
+    pub(crate) changes: Vec<(moments::Moved, String, String, String)>,
+    /// Whether what is built again is for another moment of the host's animations and transitions: no change of the
+    /// page.
+    pub(crate) momentary: bool,
+    /// The declaration of an element whose computed value is being read as if it won over all of its own.
+    pub(crate) last_word: Option<(moments::Moved, Rc<crate::css_parser::Declaration>)>,
     pub(crate) holds_visibility: bool,
     /// How many changes added or took out boxes.
     pub(crate) restructured: u32,
@@ -678,6 +714,11 @@ pub struct Compilation {
     pub(crate) of_pseudo: bool,
     /// The elements whose values read `sibling-index()` or `sibling-count()`: styled again as their siblings come and go.
     pub(crate) sibling_readers: HashSet<ElementId>,
+    /// The children the change under way moved among those of their element that stay (`structure.rs`).
+    pub(crate) moved: HashSet<ElementId>,
+    /// Those of a change that had a box and get another elsewhere (moved within their parent or into another), with all
+    /// that is under them: as put in anew, no transition starts from what they were (Chromium 152).
+    pub(crate) placed_anew: HashSet<ElementId>,
     /// The containers the layouts measured (`containers`).
     pub(crate) measured: HashMap<ElementId, containers::Measured>,
     /// Those of them the last layout gave another size than what they hold is styled for, first those no layout before
@@ -807,6 +848,7 @@ impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
         apply::start_substitutions();
         let (mut options, mut dom) = (options, dom);
+        read_from_base(&mut options, &dom);
         dom.match_in_any_case(in_quirks_mode(&options, &dom));
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
@@ -894,6 +936,16 @@ impl Compilation {
             visibility_held: HashMap::new(),
             visibility_set: HashSet::new(),
             animated: HashMap::new(),
+            moving: HashMap::new(),
+            moment: HashSet::new(),
+            keyframe: None,
+            moving_over: HashMap::new(),
+            movable_of: HashMap::new(),
+            movable_now: None,
+            pseudo_moves: HashSet::new(),
+            changes: Vec::new(),
+            momentary: false,
+            last_word: None,
             holds_visibility: false,
             restructured: 0,
             reparented: Vec::new(),
@@ -932,6 +984,8 @@ impl Compilation {
             container_units: HashSet::new(),
             of_pseudo: false,
             sibling_readers: HashSet::new(),
+            moved: HashSet::new(),
+            placed_anew: HashSet::new(),
             measured: HashMap::new(),
             moved_containers: Default::default(),
             current_element: None,
@@ -1088,6 +1142,41 @@ impl Compilation {
     }
 }
 
+/// The first `<base href>` of a page of the web, from which every address the page says is read (HTML §4.2.3): what the
+/// loaders are asked from then on is an address made from it. Nothing for a page of no address (a site of the disk), nor for
+/// one read already.
+fn read_from_base(options: &mut CompileOptions, dom: &Dom) {
+    if options.base.is_some() {
+        return;
+    }
+    let Some(href) = dom.descendants_and_self(DOCUMENT).into_iter().find_map(|e| dom[e].attr("href").filter(|_| dom[e].tag == "base" && dom[e].tree == 0)) else {
+        return;
+    };
+    let Some(own) = options.site.as_ref().and_then(|(_, directory)| crate::site::scheme_site_address(directory)) else { return };
+    let own = format!("{}/", own.trim_end_matches('/'));
+    let base = crate::site::join_address(&own, href);
+    if base == own || !base.contains("://") {
+        return;
+    }
+    let base: Rc<str> = Rc::from(base);
+    let from = |loader: Option<ResolveFn>| {
+        let base = base.clone();
+        loader.map(|load| Rc::new(move |src: &str| load(&crate::site::join_address(&base, src))) as ResolveFn)
+    };
+    options.load_stylesheet = from(options.load_stylesheet.take());
+    options.resolve_image = from(options.resolve_image.take());
+    if let Some(size) = options.image_size.take() {
+        let base = base.clone();
+        options.image_size = Some(Rc::new(move |src: &str| size(&crate::site::join_address(&base, src))));
+    }
+    options.base = Some(base);
+}
+
+/// What an address a page says is, read from its `<base>` when it has one.
+fn from_base<'a>(options: &CompileOptions, address: &'a str) -> std::borrow::Cow<'a, str> {
+    options.base.as_ref().map_or(address.into(), |base| crate::site::join_address(base, address).into())
+}
+
 /// The address of the style sheet a `<link>` names; None for another link (an alternate one is not the page's).
 fn sheet_link(e: &crate::html::Element) -> Option<&str> {
     let rel = e.attr("rel").filter(|_| e.tag == "link")?;
@@ -1167,7 +1256,7 @@ pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<
         let e = &dom[element];
         if let Some(href) = sheet_link(e) {
             if !linked.contains_key(href) {
-                crate::site::saying(referrer.of_element(dom, element), || crate::site::resolve_ahead(root, directory, href, AskedAs::Style));
+                crate::site::saying(referrer.of_element(dom, element), || crate::site::resolve_ahead(root, directory, &from_base(options, href), AskedAs::Style));
             }
         } else if e.tag == "link" && font_preload(e) {
             // (The fonts the page says it is about to draw with.)
@@ -1183,8 +1272,8 @@ pub(crate) fn files_ahead(options: &CompileOptions, dom: &Dom, linked: &HashMap<
     }
     for (element, src, mark) in later {
         crate::site::saying(referrer.of_element(dom, element), || match mark {
-            Some(mark) => crate::site::script_ahead(root, directory, src, mark),
-            None => crate::site::resolve_ahead(root, directory, src, AskedAs::Font),
+            Some(mark) => crate::site::script_ahead(root, directory, &from_base(options, src), mark),
+            None => crate::site::resolve_ahead(root, directory, &from_base(options, src), AskedAs::Font),
         });
     }
 }
@@ -1268,7 +1357,7 @@ pub(crate) fn sheet_inputs(
             }
         } else if let Some(href) = sheet_link(e).map(str::to_string) {
             if let Some(coming) = coming.as_deref_mut().filter(|_| !linked.contains_key(&href))
-                && let Some(address) = crate::site::sheet_coming(options.site.as_ref(), &href)
+                && let Some(address) = crate::site::sheet_coming(options.site.as_ref(), &from_base(options, &href))
             {
                 coming.push(address);
                 continue;

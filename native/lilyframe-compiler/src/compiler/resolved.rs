@@ -59,7 +59,7 @@ const OWN: &[(&[&str], &str)] = &[
     (&["touch-action"], "auto"),
     (&["scroll-behavior"], "auto"),
     (&["filter"], "none"),
-    (&["backdrop-filter", "-webkit-backdrop-filter"], "none"),
+    (&["backdrop-filter"], "none"),
     (&["clip-path"], "none"),
     (&["grid-template-columns"], "none"),
     (&["grid-template-rows"], "none"),
@@ -80,6 +80,12 @@ const OWN: &[(&[&str], &str)] = &[
     (&["view-transition-name"], "none"),
     (&["shape-outside"], "none"),
     (&["shape-margin"], "0px"),
+    (&["shape-image-threshold"], "0"),
+    (&["stop-color"], "rgb(0, 0, 0)"),
+    (&["stop-opacity"], "1"),
+    (&["flood-color"], "rgb(0, 0, 0)"),
+    (&["flood-opacity"], "1"),
+    (&["lighting-color"], "rgb(255, 255, 255)"),
     (&["text-box-trim"], "none"),
     (&["vector-effect"], "none"),
     (&["break-before"], "auto"),
@@ -129,6 +135,7 @@ const INHERITED_AS_DECLARED: &[(&[&str], &str)] = &[
     (&["image-rendering"], "auto"),
     (&["quotes"], "auto"),
     (&["tab-size"], "8"),
+    (&["text-size-adjust", "-webkit-text-size-adjust"], "auto"),
     (&["empty-cells"], "show"),
     (&["scrollbar-color"], "auto"),
     (&["-webkit-tap-highlight-color"], "rgba(0, 0, 0, 0.18)"),
@@ -309,7 +316,7 @@ impl Compilation {
 
     /// The element's declarations (or its pseudo-element's) in the order they apply, shorthands of `font` and of the
     /// logical borders split: what `compute` applies.
-    fn declared_list(&mut self, element: ElementId, pseudo: Option<&str>) -> Vec<Rc<Declaration>> {
+    pub(super) fn declared_list(&mut self, element: ElementId, pseudo: Option<&str>) -> Vec<Rc<Declaration>> {
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
         let (own, of_pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
         let ordered: Vec<Rc<Declaration>> = match pseudo {
@@ -322,6 +329,18 @@ impl Compilation {
                 ordered
             }
         };
+        // What its animations give it at this moment, or a keyframe of one: over its normal declarations, under its
+        // important ones, as `compute` applies them.
+        let mut ordered = ordered;
+        let moment = super::moments::moved(element, pseudo).and_then(|key| self.animated.get(&key));
+        let given = moment.into_iter().flatten().cloned().map(Rc::new).chain(self.keyframe.iter().flatten().cloned());
+        let at = ordered.iter().position(|d| d.important).unwrap_or(ordered.len());
+        ordered.splice(at..at, given.collect::<Vec<_>>());
+        // Over all of them, one read as if it won (`changes.rs`), then what its transitions give it at this moment.
+        if let Some(of) = super::moments::moved(element, pseudo) {
+            ordered.extend(self.last_word.iter().filter(|(whose, _)| *whose == of).map(|(_, d)| d.clone()));
+            ordered.extend(self.moving_over.get(&of).into_iter().flatten().cloned().map(Rc::new));
+        }
         // (`font` says font-variant too, which the text has no use for: small-caps or normal.)
         let mut with_variant = Vec::with_capacity(ordered.len());
         for d in ordered {
@@ -354,7 +373,7 @@ impl Compilation {
     }
 
     #[allow(clippy::cognitive_complexity)]
-    fn resolved_table(&mut self, element: ElementId, pseudo: Option<&str>, c: &Computed, parent: &Computed, used: Option<&UsedBox>, only: Option<&str>) -> Vec<(&'static str, String)> {
+    pub(super) fn resolved_table(&mut self, element: ElementId, pseudo: Option<&str>, c: &Computed, parent: &Computed, used: Option<&UsedBox>, only: Option<&str>) -> Vec<(&'static str, String)> {
         let mut out: Vec<(&'static str, String)> = Vec::with_capacity(if only.is_some() { 1 } else { 240 });
         // The declarations, read only for what the computed values do not keep.
         let mut list: Option<Vec<Rc<Declaration>>> = None;
@@ -471,6 +490,9 @@ impl Compilation {
         put!("background-image", images.iter().map(|i| tidy(i.trim(), c.color)).collect::<Vec<_>>().join(", "));
         put!("background-size", each(&c.background_sizes, &c.background_size, &fill_size));
         put!("background-position", each(&c.background_positions, &c.background_position, &place));
+        for (axis, name) in ["background-position-x", "background-position-y"].into_iter().enumerate() {
+            put!(name, each(&c.background_positions, &c.background_position, &|value| words(&place(value)).get(axis).map_or_else(|| "0%".into(), ToString::to_string)));
+        }
         put!("background-repeat", each(&c.background_repeats, &c.background_repeat, &fill_repeat));
         put!("background-origin", each(&c.background_origins, "padding-box", &|v| v.trim().to_string()));
         put!("background-clip", each(&c.background_clips, c.background_clip.as_deref().unwrap_or("border-box"), &|v| v.trim().to_string()));
@@ -685,6 +707,8 @@ impl Compilation {
         put!("flex-shrink", css_number(s.shrink));
         put!("flex-basis", match declared!(&["flex-basis", "flex"]) {
             Some((_, v)) if v.split_whitespace().next_back().is_some_and(|w| w.eq_ignore_ascii_case("content")) => "content".into(),
+            // (`flex: 1`: none of its lengths, a percentage of nothing, Blink's `flex` shorthand.)
+            Some((1, v)) if v.split_whitespace().all(|w| crate::number::parse_double(w).is_some()) && v.split_whitespace().count() < 3 => "0%".into(),
             _ => size_of(&s.basis, "auto"),
         });
         put!("order", s.order.to_string());
@@ -746,12 +770,7 @@ impl Compilation {
         put!("transform", match motion.and_then(|m| m.transform.as_deref()).and_then(|t| transform::functions_in_depth(t, &transform::compiled_length)) {
             None => "none".into(),
             Some(list) => {
-                let m = list.at(width, height);
-                if (transform::Spatial { m, ..transform::FLAT }).is_flat() {
-                    format!("matrix({})", [m[0][0], m[1][0], m[0][1], m[1][1], m[0][3], m[1][3]].map(css_number).join(", "))
-                } else {
-                    format!("matrix3d({})", (0..16).map(|i| css_number(m[i % 4][i / 4])).collect::<Vec<_>>().join(", "))
-                }
+                transform::matrix_text(list.at(width, height))
             }
         });
         put!("transform-origin", {
@@ -957,7 +976,7 @@ fn size_of(length: &UiLength, auto: &str) -> String {
 }
 
 /// A length of points and a percentage: either alone, or their `calc()`.
-fn points_and_percent(points: f64, percent: f64) -> String {
+pub(super) fn points_and_percent(points: f64, percent: f64) -> String {
     if percent == 0.0 {
         return px(points);
     }
@@ -1015,6 +1034,11 @@ fn overflow_pair<'a>(x: &'a str, y: &'a str) -> (&'a str, &'a str) {
         v => v,
     };
     (beside(x, y), beside(y, x))
+}
+
+/// A `box-shadow` whose colours are known, as computed.
+pub(crate) fn shadows_text(list: &[Shadow]) -> String {
+    shadows(Some(list), 0, true)
 }
 
 fn shadows(list: Option<&[Shadow]>, color: u32, spread: bool) -> String {
@@ -1086,8 +1110,8 @@ fn fill_repeat(value: &str) -> String {
 }
 
 /// A position: its keywords as percentages, the horizontal one first.
-fn place(value: &str) -> String {
-    let parts: Vec<&str> = value.split_whitespace().collect();
+pub(super) fn place(value: &str) -> String {
+    let parts = words(value);
     let percent = |p: &str| match p {
         "left" | "top" => "0%".to_string(),
         "center" => "50%".into(),
@@ -1233,7 +1257,7 @@ fn unquoted(text: &str) -> String {
 }
 
 /// A value's words, its strings and its functions whole; a comma and a slash are words.
-fn words(value: &str) -> Vec<&str> {
+pub(super) fn words(value: &str) -> Vec<&str> {
     let b = value.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

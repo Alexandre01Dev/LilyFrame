@@ -791,6 +791,11 @@ impl Panel {
         self.site.is_some()
     }
 
+    /// The page failed: its site goes with it.
+    pub fn forget_page(&mut self) {
+        self.site = None;
+    }
+
     /// The frame's turn for a page whose site the panel holds: compiled again when a change or a resize asked for it.
     pub fn recompile(&mut self, view: &mut View) {
         if !view.recompile_wanted && !self.inspector.recompile {

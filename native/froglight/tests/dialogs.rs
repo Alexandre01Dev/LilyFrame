@@ -130,7 +130,9 @@ fn a_folder_chosen_is_the_apps_again_at_its_next_start_and_no_other_apps() {
     let (picked, chosen) = (root.join("picked"), root.join("data").join("chosen.txt"));
     std::fs::create_dir_all(&picked).unwrap();
     std::fs::write(picked.join("note.txt"), "kept from last time").unwrap();
+    // (Named as a dialog names it: without the `\\?\` Windows puts before, under which a `/` separates nothing.)
     let picked = std::fs::canonicalize(&picked).unwrap();
+    let picked = std::path::PathBuf::from(picked.to_string_lossy().trim_start_matches(r"\\?\"));
     let page = reading_page(&picked);
 
     let Some(first) = run_site(&root.join("app"), &page, &chosen, Some(&picked)) else { return };

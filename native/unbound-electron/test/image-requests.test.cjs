@@ -11,7 +11,7 @@ const { appReport, built } = require('./helpers.cjs');
 const skip = !built && 'FrogLight, the engine or the JS bridge is not built';
 
 test('an img of another origin is one request, and its page learns what Chromium says of it', { skip, timeout: 240000 }, async () => {
-  const lines = (file) => fs.readFileSync(path.join(__dirname, 'fixtures', 'image-requests', file), 'utf8').trimEnd().split('\n').filter((l) => !l.startsWith('#'));
+  const lines = (file) => fs.readFileSync(path.join(__dirname, 'fixtures', 'image-requests', file), 'utf8').trimEnd().split(/\r?\n/).filter((l) => !l.startsWith('#'));
   // (`here.txt`: the cases that are not as in Chromium, each with why.)
   const here = new Map(lines('here.txt').map((row) => [row.split(' | ')[0], row]));
   const expected = lines('chromium.txt').map((row) => here.get(row.split(' | ')[0]) ?? row);

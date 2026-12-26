@@ -30,11 +30,15 @@ done
 
 build Example -o Example/bin/check
 example="$PWD/Example/bin/check/Example.dll"
+check="$PWD/Check/bin/net10.0/Check.dll"
+shop="$PWD/../site/shop.html"
 examples="menu plain"
-if [ -n "${LILYFRAME_FROG:-}" ] || command -v frog > /dev/null; then examples="hud rules menu plain"; fi
+if [ -n "${LILYFRAME_FROG-$(command -v frog || true)}" ]; then examples="hud rules menu plain"; fi
 pages
 cd "${pictures:-$scratch/run}"
 for name in $examples; do
   dotnet "$example" "$name" "$scratch/pages" || answer=1
 done
+dotnet "$check" --example "" dotnet "$example" site || answer=1
+dotnet "$check" --example "$shop" dotnet "$example" bound || answer=1
 exit $answer

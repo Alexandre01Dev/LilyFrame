@@ -1,5 +1,6 @@
 //! The C interface by C programs, compiled against the header with every warning an error, linked to the library as an
-//! application links it, and run: tests/interface.c, and the listing of docs/embedding.md ("In your own engine").
+//! application links it, and run: tests/interface.c, tests/web.c, and the listing of docs/embedding.md ("In your own
+//! engine").
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ fn here() -> &'static Path {
 
 /// `source` compiled in `scratch`. The library is where `cargo test` makes it: beside this test (the one a folder higher is
 /// `cargo build`'s, of another day maybe).
-fn compiled(source: &Path, scratch: &Scratch) -> PathBuf {
+fn compiled(source: &Path, scratch: &Scratch, more: &[&str]) -> PathBuf {
     let test = std::env::current_exe().expect("this test's file");
     let built = test.parent().expect("the folder of what cargo built");
     let program = scratch.0.join("program");
@@ -39,6 +40,7 @@ fn compiled(source: &Path, scratch: &Scratch) -> PathBuf {
         .arg("-L")
         .arg(built)
         .args(["-llilyframe_embed", "-lpthread", "-lm"])
+        .args(more)
         .arg(format!("-Wl,-rpath,{}", built.display()))
         .arg("-o")
         .arg(&program)
@@ -72,8 +74,22 @@ fn said(command: &mut Command) -> String {
 #[test]
 fn a_c_program_uses_it_and_misuses_it() {
     let scratch = Scratch::new("interface");
-    let program = compiled(&here().join("tests/interface.c"), &scratch);
+    let program = compiled(&here().join("tests/interface.c"), &scratch, &[]);
     said(Command::new(program).arg(here().join("../../bindings/page")).arg(&scratch.0));
+}
+
+/// Pages of the web, from a server of the program's own on 127.0.0.1. What shows them is built apart (bindings/web.sh): where it
+/// is not, this says so and tries nothing.
+#[test]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn a_c_program_shows_pages_of_the_web() {
+    let host = std::env::var_os("LILYFRAME_PAGE_HOST").map_or_else(|| here().join("../../bindings/lib/web"), PathBuf::from);
+    if !host.join("froglight").is_file() {
+        return println!("not tried: no page host in {} (bindings/web.sh makes it)", host.display());
+    }
+    let scratch = Scratch::new("web");
+    let program = compiled(&here().join("tests/web.c"), &scratch, &["-lobjc", "-framework", "Metal"]);
+    said(Command::new(program).arg(&scratch.0).arg(host.canonicalize().expect("the page host's folder")));
 }
 
 #[test]
@@ -84,7 +100,7 @@ fn the_listing_of_the_documentation_shows_a_page_over_its_scene() {
     let end = start + text[start..].find("```").expect("the listing's end");
     let source = scratch.0.join("own_engine.c");
     std::fs::write(&source, &text[start..end]).expect("the listing written");
-    let program = compiled(&source, &scratch);
+    let program = compiled(&source, &scratch, &[]);
     let picture = scratch.0.join("picture.ppm");
     said(Command::new(program).arg(here().join("../../bindings/page")).arg(&picture));
 

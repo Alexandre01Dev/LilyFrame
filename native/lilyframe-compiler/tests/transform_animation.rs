@@ -219,7 +219,9 @@ fn a_state_moves_a_generated_box() {
         p::before { content: ''; position: absolute; height: 2px } p:hover::before { animation: turn 1s }";
     let mut p = page(css, "<p id=q></p>");
     let (q, after, before) = (named(&p, "q"), generated(&p, "q", "::after"), generated(&p, "q", "::before"));
-    let specs = p.tree[after].motion.as_deref().and_then(|m| m.transitions.clone()).expect("its transitions");
+    let mut specs = p.tree[after].motion.as_deref().and_then(|m| m.transitions.clone()).expect("its transitions");
+    // (What a border in the text's own colour goes by is told beside the page's own: `motion::BORDER_OF_TEXT`.)
+    specs.retain(|s| s.property != lilyframe_compiler::motion::BORDER_OF_TEXT);
     assert_eq!((specs.len(), specs[0].property.as_str(), specs[0].duration), (1, "width", 300.0));
     assert!(p.tree[before].motion.is_none());
     let (_, patched) = p.apply_states(Some(q), None, None, false);

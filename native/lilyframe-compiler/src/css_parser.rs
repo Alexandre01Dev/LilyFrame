@@ -546,6 +546,10 @@ fn parse_declaration(declaration: &str) -> Option<Declaration> {
     }
     // (A custom property's value is what the page wrote; unicode-range's `U+0-7F` is one token.)
     let value = if property.starts_with("--") || property == "unicode-range" { value.to_string() } else { separated(value).into_owned() };
+    if let Some(standard) = crate::old_names::standard(&property) {
+        let value = crate::old_names::value(&property, &value)?.into_owned();
+        return Some(Declaration { property: standard.to_string(), value, important });
+    }
     Some(Declaration { property, value, important })
 }
 

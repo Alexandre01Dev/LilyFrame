@@ -24,7 +24,7 @@ fn webkit_match_parent_takes_the_parents_alignment_its_start_in_the_parents_dire
     let p = page(
         "<div style=\"text-align: center\"><p id=\"centred\" style=\"text-align: -webkit-match-parent\">A</p></div>\
          <div dir=\"rtl\" style=\"text-align: start\"><p id=\"right\" dir=\"ltr\" style=\"text-align: -webkit-match-parent\">B</p></div>\
-         <p id=\"decorated\" style=\"-webkit-text-decoration-color: unset\">C</p>",
+         <p id=\"decorated\" style=\"text-decoration-color: unset\">C</p>",
     );
     assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
     assert!(p.elements.iter().all(|e| e.unsupported.is_empty()), "{:?}", p.elements.iter().flat_map(|e| e.unsupported.clone()).collect::<Vec<_>>());

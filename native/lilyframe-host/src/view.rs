@@ -380,6 +380,13 @@ const MOST_GRADIENT_PIXELS: u64 = 1 << 20;
 /// the window: a thing a drawing keeps far away until it is needed makes it as large as the way there.
 const MOST_PAST_PIXELS: f32 = 4_194_304.0;
 
+/// What a motion changes of a box that moves no other box: its transformation (sent as its position), whether it is a
+/// group (its opacity), its colours and its corners.
+const MOVES_ALONE: u32 = {
+    use crate::style::field::{BORDER_RGBA, DISPLAY, POSITION, RADII, RGBA, TEXT_RGBA};
+    POSITION | DISPLAY | RGBA | BORDER_RGBA | TEXT_RGBA | RADII
+};
+
 // Chromium's form controls as Edge 158 draws them on Windows 11.
 const CONTROL_BORDER: u32 = 0x767676FF;
 const CONTROL_BORDER_HOVER: u32 = 0x4F4F4FFF;
@@ -780,6 +787,10 @@ pub struct View {
     /// changes compiled into it (`rebase`). What a host keeps by node, such as its iframes' web views, is read again
     /// when it changes.
     pub page_serial: u64,
+    /// What it shows is not its page, which failed (failed.rs): 1, the page that says so; 2, nothing, that one failed too.
+    pub(crate) failed: u8,
+    /// Its host was told (`just_failed`).
+    pub(crate) failure_told: bool,
     // Selecting with the mouse.
     pub(crate) selecting: bool,
     pub(crate) held: bool,
@@ -1053,6 +1064,10 @@ pub struct View {
     transitions: crate::motion::Transitions,
     animations: crate::motion::Animations,
     animations_started: bool,
+    /// A script set an animation's clock since the last moment worked out, and how much was worked out between two frames
+    /// for such (`bring_clocks`).
+    pub(crate) clocks_set: bool,
+    late_moments: usize,
     motion_epoch: Instant,
     /// When the page's first animations started (`motion_now`'s ms), which the inline svgs' animations count from
     /// (`Host::svg_motion_time`): kept by a page compiled again, as its animations carry on.
@@ -1060,6 +1075,8 @@ pub struct View {
     /// What transitions and animations moved out of the window and the core does not have yet, by node: sent once it
     /// comes near the window (a spinner scrolled away does not lay the page out at every frame).
     motion_stale: HashMap<usize, u32>,
+    /// Whether some of it may move other boxes.
+    motion_stale_lays: bool,
     /// For a node whose transformation waits there and became transformed or stopped being so: whether the core has it
     /// transformed (what the paint order reads, so that its stacking contexts are the core's).
     motion_core_transformed: HashMap<usize, bool>,
@@ -1506,6 +1523,8 @@ impl View {
             bounds, screen_bounds, screen, pixel_ratio, zoom, scroll_x, scroll_y, states_at, cursor, cursor_point, app_window, document_title, document_icons,
             // What its next frame brings in view: what has the focus goes on with it.
             seen,
+            // Whether its page failed: what is compiled again is the page that says so.
+            failed, failure_told,
             // Its clock, and what goes on on its elements' new nodes.
             frames, motion_epoch, svg_motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
             mut canvases, mut media, videos, retired_videos, page_serial, lazy,
@@ -1535,7 +1554,7 @@ impl View {
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
             sticky_for: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
-            animations_started: _, motion_stale: _, motion_core_transformed: _, frame_step: _,
+            animations_started: _, clocks_set: _, late_moments: _, motion_stale: _, motion_stale_lays: _, motion_core_transformed: _, frame_step: _,
             text_corrected: _, shown_rasters: _, twin_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _,
         } = old;
@@ -1557,6 +1576,7 @@ impl View {
         (self.frame_site, self.worlds, self.nested) = (frame_site, worlds, nested);
         (self.app_window, self.screen) = (app_window, screen);
         (self.document_title, self.document_icons) = (document_title, document_icons);
+        (self.failed, self.failure_told) = (failed, failure_told);
         // The shadows' textures and script canvases' bitmaps go on with the page compiled again (`Scripts::recompile`
         // remaps `canvas_at` to the new page's nodes right after).
         std::mem::swap(&mut self.shadow_textures, &mut shadow_textures);
@@ -2009,7 +2029,24 @@ impl View {
         }
         let mut events = self.animations.events.take();
         events.extend(self.transitions.events.take());
+        crate::motion::in_order(&mut events);
         events
+    }
+
+    /// Whether its page failed: what it shows is not the site's.
+    pub fn has_failed(&self) -> bool {
+        self.failed > 0
+    }
+
+    /// Whether its page failed since this was last asked: what else its host kept of that page is to be let go, and its
+    /// program told (`failed::tell`).
+    pub fn just_failed(&mut self) -> bool {
+        self.failure_untold() && !std::mem::replace(&mut self.failure_told, true)
+    }
+
+    /// Whether `just_failed` would say so.
+    pub fn failure_untold(&self) -> bool {
+        self.has_failed() && !self.failure_told
     }
 
     pub fn new(page: Page, doc: Document, options: ViewOptions) -> View {
@@ -2098,6 +2135,8 @@ impl View {
             focus_watch: None,
             seen: None,
             page_serial: 0,
+            failed: 0,
+            failure_told: false,
             selecting: false,
             held: false,
             presses: 0,
@@ -2239,9 +2278,12 @@ impl View {
             transitions: Default::default(),
             animations: Default::default(),
             animations_started: false,
+            clocks_set: false,
+            late_moments: 0,
             motion_epoch: now,
             svg_motion_epoch: None,
             motion_stale: HashMap::new(),
+            motion_stale_lays: false,
             motion_core_transformed: HashMap::new(),
             motion_virtual_clock: false,
             frame_step: None,
@@ -2371,6 +2413,7 @@ impl View {
     /// The page's animations started with its first frame, then the animated nodes and those transitions move given their
     /// values of this moment, sent to the core (the C# host's frame). Whether one was given another.
     fn advance_motion(&mut self) -> bool {
+        self.start_declared();
         let now = self.motion_now();
         // A page compiled again carries on its previous page's (`adopted`, after its states).
         if !self.animations_started {
@@ -2427,6 +2470,7 @@ impl View {
         let any = shown || declared || !moved.is_empty();
         for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
+            self.motion_stale_lays |= fields & !MOVES_ALONE != 0;
             // Becoming transformed or no longer: until it is sent, the core still has it as it was (what the paint order
             // reads); back as the core has it, nothing to remember.
             if toggled {
@@ -2479,29 +2523,113 @@ impl View {
     }
 
     /// The elements an animation gives other declarations (`Animations::declarations_wanted`, its discrete
-    /// properties): restyled by their page's compilation (`Page::animate_declarations`), what that restyled told the
-    /// document; whether one was. A change that gives the page another tree places its nodes again: the rest wait for
-    /// the next frame, which asks for them again.
+    /// properties): restyled at once by their page's compilation (`Page::animate_declarations`), what that restyled told
+    /// the document; whether one was.
+    ///
+    /// Those its transitions give with them (`Transitions::declarations_wanted`), but for what an animation gives too
+    /// (CSS Transitions 1 §3: an animation's value is over a transition's).
     fn draw_declarations_wanted(&mut self) -> bool {
-        let mut wanted = std::mem::take(&mut self.animations.declarations_wanted).into_iter();
-        let mut restyled = false;
-        while let Some((n, declarations)) = wanted.next() {
-            if n >= self.page.nodes.len() {
+        let mut moving = self.transitions.declarations_wanted(self.motion_now());
+        let mut wanted = std::mem::take(&mut self.animations.declarations_wanted);
+        let told: std::collections::HashSet<usize> = wanted.iter().map(|w| w.0).collect();
+        wanted.extend(moving.keys().filter(|n| !told.contains(n)).map(|&n| (n, self.animations.declarations_of(n))));
+        let mut moments = Vec::with_capacity(wanted.len());
+        for (node, animations) in wanted {
+            if node >= self.page.nodes.len() {
                 continue;
             }
-            let changes = self.page.animate_declarations(n, &declarations);
-            restyled |= self.restyled(changes);
-            if self.restructured() {
-                self.animations.declarations_untold(wanted.collect());
-                break;
-            }
+            let mut transitions = match moving.remove(&node) {
+                Some(list) => {
+                    self.transitions.declarations_given(node, list.clone());
+                    list
+                }
+                None => self.transitions.declarations_of(node),
+            };
+            transitions.retain(|(property, _)| !animations.iter().any(|(p, _)| p == property));
+            moments.push(crate::live::Moment { node, animations, transitions });
         }
+        if moments.is_empty() {
+            return false;
+        }
+        let changes = self.page.animate_declarations(moments);
+        self.transitions.still = true;
+        let restyled = self.restyled(changes);
+        self.restructured();
+        self.transitions.still = false;
         restyled
+    }
+
+    /// A script that set an animation's or a transition's clock (`anim.currentTime`, `pause`, `Element.animate`) and measures
+    /// in the same turn: every animation as it is now, before the page is laid out for what it asks (Chromium's
+    /// `UpdateAnimationTimingIfNeeded`). `MOST_LATE`: how much of it is done between two frames; past it, a script that sets
+    /// and measures thousands of them in turn reads what the last frame had.
+    pub(crate) fn bring_clocks(&mut self) {
+        // (A tool that stops each of a page's 600 animations at four instants and measures it: 1.6 million.)
+        const MOST_LATE: usize = 1 << 22;
+        if !std::mem::take(&mut self.clocks_set) || self.late_moments > MOST_LATE {
+            return;
+        }
+        self.late_moments += 64 + self.animations.count() + self.transitions.count();
+        self.advance_motion();
+    }
+
+    /// What the page's changes gave the properties the host does not move by itself (`Page::take_changes`), moved from
+    /// what they were where their elements' transitions name them (`Transitions::intercept_declared`); not what an
+    /// animation gives. Whether there was one.
+    pub(crate) fn intercept_declared(&mut self) -> bool {
+        let now = self.motion_now();
+        let changes = self.page.take_changes();
+        let any = !changes.is_empty();
+        for (n, property, before, after) in changes {
+            if n >= self.page.nodes.len()
+                || self.restyled_at_rest && !self.transitions.moves(n)
+                || self.animations.declarations_of(n).iter().any(|(p, _)| *p == property)
+            {
+                continue;
+            }
+            let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+            self.transitions.intercept_declared(now, n, specs.as_deref(), &property, &before, &after);
+        }
+        any
+    }
+
+    /// The transitions of such properties a change of the page starts, at their first moment at once: neither the frame
+    /// drawn next nor a script that measures sees their end.
+    pub(crate) fn start_declared(&mut self) {
+        if self.intercept_declared() && !self.transitions.still {
+            self.draw_declarations_wanted();
+        }
+    }
+
+    /// What an animation or a transition gives a property of the element at `node` now (`Animations::computed_value`,
+    /// `Transitions::computed_value`): an animation's is over a transition's.
+    pub fn value_in_motion(&self, node: usize, property: &str, size: Option<[f64; 2]>) -> Option<String> {
+        self.animations.computed_value(node, property, size).or_else(|| self.transitions.computed_value(self.motion_now(), node, property, size))
     }
 
     /// A script animation's values at a local time, as `Animation.commitStyles` writes them (`Animations::script_values`).
     pub fn script_animation_values(&self, uid: &str, local: f64) -> Option<Vec<(String, String)>> {
         self.animations.script_values(uid, local)
+    }
+
+    /// What was not sent of the boxes that move out of view (`motion_stale`), sent before a script's question is answered:
+    /// what may move other boxes and, of those that move alone (transformed, faded, coloured), what `asked` is in.
+    pub(crate) fn send_held_motion(&mut self, asked: Option<usize>) {
+        if self.motion_stale.is_empty() {
+            return;
+        }
+        let mut held: Vec<(usize, u32)> = Vec::new();
+        if std::mem::take(&mut self.motion_stale_lays) {
+            held.extend(self.motion_stale.iter().filter(|(_, f)| **f & !MOVES_ALONE != 0).map(|(&n, &f)| (n, f)));
+        }
+        let mut at = asked;
+        while let Some(n) = at {
+            held.extend(self.motion_stale.get(&n).map(|&f| (n, f)));
+            at = self.page.nodes.get(n).and_then(|node| node.parent);
+        }
+        for (n, fields) in held {
+            self.send_motion(n, fields);
+        }
     }
 
     /// Whether a node's box, where it is laid out or where its transformation draws it, is within a screen of the window
@@ -4038,6 +4166,7 @@ impl View {
     }
 
     fn restyle(&mut self, state: StateKey) -> bool {
+        let _stage = crate::failed::stage("restyle");
         let started = Instant::now();
         let changes = self.page.set_state(state);
         let count = changes.len();
@@ -4060,6 +4189,7 @@ impl View {
             app.dark = dark;
         }
         if self.page.is_live() {
+            let _stage = crate::failed::stage("restyle");
             let changes = self.page.set_dark(dark);
             self.restyled(changes);
             self.restructured();
@@ -4078,6 +4208,8 @@ impl View {
         if let Err(e) = self.rebase(&change) {
             eprintln!("froglight: a restyle's new tree cannot be shown ({e}); the page is compiled again");
             self.recompile_wanted = true;
+        } else {
+            self.start_declared();
         }
         true
     }
@@ -4254,6 +4386,7 @@ impl View {
         if changes.is_empty() {
             return false;
         }
+        let declared = self.intercept_declared() && !self.transitions.still;
         self.cursor_generation = self.cursor_generation.wrapping_add(1);
         // A state giving an element animations or taking them away (CSS Animations 1 §3): the new ones started, those
         // still listed carried on, the others cancelled (before the first frame, the page's are all started then).
@@ -4327,6 +4460,9 @@ impl View {
         // Date inputs the user changed or focused: their fields' texts and highlight back over what was restyled.
         if !self.dates_touched.is_empty() {
             self.redo_dates();
+        }
+        if declared {
+            self.draw_declarations_wanted();
         }
         true
     }
@@ -4473,6 +4609,7 @@ impl View {
     /// The page laid out at this size, what its query containers hold styled for the sizes they are laid out at (CSS
     /// Conditional 5 §2).
     pub(crate) fn lay_out(&mut self, viewport_w: f64, viewport_h: f64) -> Result<(), CoreError> {
+        let _stage = crate::failed::stage("layout");
         self.doc.layout(&self.page, viewport_w, viewport_h)?;
         if self.page.live().is_some_and(|l| l.containers_unmeasured(self.doc.geometry_revision())) {
             self.measure_containers(viewport_w, viewport_h)?;
@@ -5051,6 +5188,10 @@ impl View {
     }
 
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
+        if self.failed > 1 {
+            return Ok(());
+        }
+        let _stage = crate::failed::stage("frame");
         // What it draws is its own in the list's paint attribution (an iframe's view drawn in it, its own in turn).
         let before = list.owner_view_enter(self.inspect_id);
         let drawn = self.frame_drawn(host, list, bounds, pixel_scale);
@@ -5074,6 +5215,7 @@ impl View {
     fn frame_drawn(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         // (Outside every script's call: their worlds can go now.)
         self.retired_frames.clear();
+        self.late_moments = 0;
         // The textures of the canvases let go (their views gone, those of the frames just dropped too) given back.
         let retired = RETIRED_CANVAS_TEXTURES.lock().map(|mut keys| std::mem::take(&mut *keys)).unwrap_or_default();
         for key in retired {
@@ -8497,6 +8639,9 @@ impl View {
                 Some((rx, ry)) => list.ring_corners_xy(ring, outline.rgba, width, grown(rx), grown(ry), scale),
                 None => list.ring_corners(ring, outline.rgba, width, grown(radii), scale),
             }
+        } else if outline.auto {
+            // The focus ring of a box with square corners has round ones all the same, a little under two widths (Edge 159).
+            list.ring_corners(ring, outline.rgba, width, [width * 1.75; 4], scale);
         } else if outline.line != crate::page::BorderLine::Solid || outline.sides.is_some() {
             let side = crate::page::BorderSide { line: outline.line, rgba: outline.rgba, inner_rgba: outline.rgba };
             paint::border_sides(list, ring, [width; 4], &outline.sides.unwrap_or([side; 4]), view);

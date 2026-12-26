@@ -2,6 +2,7 @@
 // with a view model is in PageBindings.cs.
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -25,6 +26,7 @@ namespace LilyFrame.Embed;
 /// Shows a page of the application's own, in Froglet or in HTML, bound to a view model by the <see cref="Bind"/> and the
 /// <see cref="Define"/> written inside it. The page starts when the control is first seen in a window, and ends when it
 /// leaves it; back in one, it starts anew. To keep the page, hide the control instead (<see cref="Visual.IsVisible"/>).
+/// Or a page of the web, by its address: it is bound to what an <see cref="Allow"/> names for its site.
 /// </summary>
 /// <remarks>
 /// It belongs to Avalonia's thread, as any control. With the focus it takes all keys but Control+Tab, which goes to the
@@ -59,6 +61,15 @@ public class LilyFrameView : Control, ICustomHitTest
     public static readonly DirectProperty<LilyFrameView, string> TitleProperty =
         AvaloniaProperty.RegisterDirect<LilyFrameView, string>(nameof(Title), view => view.Title);
 
+    public static readonly DirectProperty<LilyFrameView, string> AddressProperty =
+        AvaloniaProperty.RegisterDirect<LilyFrameView, string>(nameof(Address), view => view.Address);
+
+    public static readonly DirectProperty<LilyFrameView, bool> CanGoBackProperty =
+        AvaloniaProperty.RegisterDirect<LilyFrameView, bool>(nameof(CanGoBack), view => view.CanGoBack);
+
+    public static readonly DirectProperty<LilyFrameView, bool> CanGoForwardProperty =
+        AvaloniaProperty.RegisterDirect<LilyFrameView, bool>(nameof(CanGoForward), view => view.CanGoForward);
+
     private const double FRAME = 1 / 60.0;
 
     private readonly DispatcherTimer _timer = new(DispatcherPriority.Input);
@@ -78,6 +89,9 @@ public class LilyFrameView : Control, ICustomHitTest
     /// <summary>Which picture of this page the bitmap holds: none yet when it is still that of the page before.</summary>
     private Frame _picture;
     private string _title = "";
+    private string _address = "";
+    private bool _canGoBack;
+    private bool _canGoForward;
     private uint _buttons;
 
     static LilyFrameView()
@@ -100,8 +114,8 @@ public class LilyFrameView : Control, ICustomHitTest
     }
 
     /// <summary>"ui/hud.fletx", "ui/menu.html", or a folder with an app.fletx, index.fletx or index.html. Its folder is
-    /// all of the disk that the page reads. A relative path starts at the program's folder. A change starts the page anew,
-    /// as one of any property below does.</summary>
+    /// all of the disk that the page reads. A relative path starts at the program's folder. Or a page of the web, by its
+    /// address: "https://example.com". A change starts the page anew, as one of any property below does.</summary>
     public string? Source
     {
         get => GetValue(SourceProperty);
@@ -149,10 +163,11 @@ public class LilyFrameView : Control, ICustomHitTest
     }
 
     /// <summary>
-    /// Whether a thread of the library's runs the page, so that a slow page does not slow the application. The functions
-    /// given to the page then run on that thread, where nothing of Avalonia's may be touched; a <see cref="Define"/>'s
-    /// Command still runs on Avalonia's. Without, all is on Avalonia's thread, which needs 1 MiB of free stack, and
-    /// 2 MiB for a page of <see cref="Html"/> with scripts: with less, <see cref="LoadFailed"/> says so.
+    /// Whether a thread of the library's runs the page, so that a slow page does not slow the application. The
+    /// functions given to the page then run on that thread, where nothing of Avalonia's may be touched, and which may
+    /// not wait for Avalonia's: that one waits for them when it takes something back. A <see cref="Define"/>'s Command
+    /// still runs on it. Without, all is on Avalonia's thread, which needs 1 MiB of free stack, and 2 MiB for a page of
+    /// <see cref="Html"/> with scripts: with less, <see cref="LoadFailed"/> says so.
     /// </summary>
     public bool IsThreaded
     {
@@ -161,7 +176,7 @@ public class LilyFrameView : Control, ICustomHitTest
     }
 
     /// <summary>What the page shares with the control's DataContext: each a <see cref="Bind"/> or a
-    /// <see cref="Define"/>.</summary>
+    /// <see cref="Define"/>; and each site that has some of it, an <see cref="Allow"/>.</summary>
     [Content]
     public AvaloniaList<PageBinding> Bindings { get; } = new() { ResetBehavior = ResetBehavior.Remove };
 
@@ -171,6 +186,16 @@ public class LilyFrameView : Control, ICustomHitTest
 
     /// <summary>The page's title.</summary>
     public string Title => _title;
+
+    /// <summary>The address of the page of the web in the picture, whatever the page says of itself: show it to the user.
+    /// Empty for a page of the application's own.</summary>
+    public string Address => _address;
+
+    /// <summary>Whether <see cref="GoBack"/> has a page of the web to go to.</summary>
+    public bool CanGoBack => _canGoBack;
+
+    /// <summary>Whether <see cref="GoForward"/> has one.</summary>
+    public bool CanGoForward => _canGoForward;
 
     /// <summary>
     /// There is a new <see cref="Page"/>: each time the control comes in a window, and after a change of what it shows.
@@ -183,8 +208,8 @@ public class LilyFrameView : Control, ICustomHitTest
     /// </summary>
     public event EventHandler<PageEvent>? PageLoaded;
 
-    /// <summary>The page is not there. The message says why: for a mistake in it, the file, the line and the column.
-    /// </summary>
+    /// <summary>The page is not there. The message says why: for a mistake in it, the file, the line and the column; for an
+    /// address, what is missing to show pages of the web (<see cref="Status.Unsupported"/>), or what went wrong.</summary>
     public event EventHandler<EmbedException>? LoadFailed;
 
     /// <summary>A fault ended the page: the control is empty until <see cref="Reload"/>, or another page. Text: which.
@@ -201,7 +226,8 @@ public class LilyFrameView : Control, ICustomHitTest
     /// address, chosen by the page.</summary>
     public event EventHandler<PageEvent>? OpenRequested;
 
-    /// <summary>The page went to another of its site. Text: its address there.</summary>
+    /// <summary>The page went to another of its site. Text: its address there. A page of the web is on its way to another,
+    /// of any site: the whole address, which <see cref="Address"/> has once it is there.</summary>
     public event EventHandler<PageEvent>? Navigated;
 
     /// <summary>Text: a line of the page's console. Value: 0 log, 1 warning, 2 error.</summary>
@@ -218,6 +244,21 @@ public class LilyFrameView : Control, ICustomHitTest
             Clear();
         }
     }
+
+    // The user's buttons for pages of the web: Command="{Binding #Site.GoBack}".
+
+    public void GoBack() => Go(Step.Back);
+
+    public void GoForward() => Go(Step.Forward);
+
+    /// <summary>Asks for the page of the web there again. (<see cref="Reload"/> starts anew, with
+    /// <see cref="Source"/>.)</summary>
+    public void Refresh() => Go(Step.Reload);
+
+    /// <summary>Gives up the page of the web on its way.</summary>
+    public void Stop() => Go(Step.Stop);
+
+    private void Go(Step where) => Give(page => page.Go(where));
 
     /// <summary>The text of the system's clipboard, asked for when the user pastes and at no other time.</summary>
     protected virtual async Task<string?> ReadClipboardAsync() =>
@@ -384,14 +425,18 @@ public class LilyFrameView : Control, ICustomHitTest
     private void Fail(EmbedException why)
     {
         End();
-        Clear();
         _over = true;
+        Clear();
         Report(this, why.Message);
         LoadFailed?.Invoke(this, why);
     }
 
     private string Located()
     {
+        if (Page.IsAddress(Source!))
+        {
+            return Source!;
+        }
         string program = AppContext.BaseDirectory;
         for (DirectoryInfo? above = Watch ? new DirectoryInfo(program).Parent : null; above != null; above = above.Parent)
         {
@@ -406,6 +451,7 @@ public class LilyFrameView : Control, ICustomHitTest
 
     private void Join(PageBinding one)
     {
+        one.Beside = Bindings;
         if (_page != null)
         {
             one.Begin(_page);
@@ -417,13 +463,10 @@ public class LilyFrameView : Control, ICustomHitTest
     {
         if (_page != null)
         {
-            // (Another of the same name may have taken its place already.)
-            if (one is Define gone && !Bindings.Any(other => other is Define && other.Name == gone.Name))
-            {
-                gone.TakeBack();
-            }
+            one.TakeBack();
             one.End();
         }
+        one.Beside = [];
     }
 
     private void End()
@@ -462,7 +505,15 @@ public class LilyFrameView : Control, ICustomHitTest
     {
         _bitmap?.Dispose();
         _bitmap = null;
+        Locate();
         InvalidateVisual();
+    }
+
+    private void Locate()
+    {
+        SetAndRaise(CanGoBackProperty, ref _canGoBack, _page?.CanGoBack == true);
+        SetAndRaise(CanGoForwardProperty, ref _canGoForward, _page?.CanGoForward == true);
+        SetAndRaise(AddressProperty, ref _address, _page?.Address ?? "");
     }
 
     /// <summary>Tells the developer: on the error stream, and in Avalonia's log, which an IDE shows.</summary>
@@ -552,7 +603,16 @@ public class LilyFrameView : Control, ICustomHitTest
                 AskFrame();
             }
         }
-        page.Poll(Hear);
+        for (var time = Stopwatch.StartNew(); _page == page && page.Poll(out PageEvent said);)
+        {
+            Hear(said);
+            if (time.Elapsed.TotalSeconds >= FRAME)
+            {
+                // A page that never stops leaves Avalonia its own time: the rest is heard after it.
+                Dispatcher.UIThread.Post(_awake, DispatcherPriority.Input);
+                return;
+            }
+        }
     }
 
     private void Hear(PageEvent said)
@@ -562,7 +622,13 @@ public class LilyFrameView : Control, ICustomHitTest
             case EventKind.Frame:
                 Copy();
                 break;
+            case EventKind.Address:
+                Renew();
+                Locate();
+                break;
             case EventKind.Loaded:
+                // (The address of the page before may still be there: that one was another view's.)
+                Locate();
                 Entitle(said);
                 PageLoaded?.Invoke(this, said);
                 break;
@@ -587,6 +653,7 @@ public class LilyFrameView : Control, ICustomHitTest
                 MessageReceived?.Invoke(this, said);
                 break;
             case EventKind.Navigate:
+                Renew();
                 Navigated?.Invoke(this, said);
                 break;
             case EventKind.Open:
@@ -611,10 +678,23 @@ public class LilyFrameView : Control, ICustomHitTest
                 break;
             case EventKind.Dead:
                 End();
-                Clear();
                 _over = true;
+                Clear();
                 PageDied?.Invoke(this, said);
                 break;
+        }
+    }
+
+    /// <summary>The site there is on its way to another page, or was: the next one starts with what the application has.
+    /// </summary>
+    private void Renew()
+    {
+        if (_page!.Address != "")
+        {
+            foreach (Bind value in Bindings.OfType<Bind>())
+            {
+                value.Renew();
+            }
         }
     }
 

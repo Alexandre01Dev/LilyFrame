@@ -41,7 +41,8 @@ if(WIN32)
   set_target_properties(lilyframe::embed PROPERTIES IMPORTED_IMPLIB "${library}.lib")
 endif()
 
-# Puts the two libraries beside a program, and has it look for them there: what it is shipped with.
+# Puts the two libraries beside a program, and has it look for them there: what it is shipped with. Also the folder `web`, the
+# program that shows pages of the web, where the library has it beside it.
 function(lilyframe_copy_libraries program)
   get_target_property(embed lilyframe::embed IMPORTED_LOCATION)
   get_filename_component(folder "${embed}" DIRECTORY)
@@ -49,6 +50,10 @@ function(lilyframe_copy_libraries program)
   string(REPLACE "lilyframe_embed" "lilyframe_jsbridge" scripts "${scripts}")
   add_custom_command(TARGET ${program} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${embed}" "${folder}/${scripts}" "$<TARGET_FILE_DIR:${program}>")
+  if(IS_DIRECTORY "${folder}/web")
+    add_custom_command(TARGET ${program} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_directory "${folder}/web" "$<TARGET_FILE_DIR:${program}>/web")
+  endif()
   if(APPLE)
     set(beside "@loader_path")
   elseif(UNIX)
@@ -60,10 +65,10 @@ endfunction()
 
 if(PROJECT_IS_TOP_LEVEL)
   add_executable(example example.c)
-  foreach(name hud rules menu view)
+  foreach(name hud rules menu view site bound)
     add_executable(${name} examples/${name}.cpp)
   endforeach()
-  foreach(program example hud rules menu view)
+  foreach(program example hud rules menu view site bound)
     set_target_properties(${program} PROPERTIES C_STANDARD 11 CXX_STANDARD 17)
     target_link_libraries(${program} PRIVATE lilyframe::embed)
     if(WIN32)

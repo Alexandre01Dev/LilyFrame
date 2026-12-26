@@ -2215,6 +2215,7 @@ impl Compilation {
         let page_scrollbar = pseudo.iter().any(|(name, _)| *name == "-webkit-scrollbar");
         // HTML's presentational attributes: after the browser's style, under the page's.
         let hints = declarations.hinted(self.hints(element));
+        self.movable_now = if self.options.states { declarations.movable(&hints) } else { None };
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
         // The pass's cache (`MatchedCache`): an element matched as one before it, under a parent of the same values,
         // computes what that one computed. Not for what sets the root's font size or the viewport's overscroll, not for
@@ -2228,7 +2229,7 @@ impl Compilation {
         // (Of what a <details> holds, only its summary is an item: `Compilation::details_content`.)
         let around = if parent.display == "contents" { parent.parent_display.as_ref().unwrap_or(&parent.display) } else { &parent.display };
         let flows = matches!(around.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid") && self.in_details_content(element);
-        let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&element) && !layered)
+        let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&(element, 0)) && !self.moving_over.contains_key(&(element, 0)) && !layered)
             // (That it flows there is in the sign of the width.)
             .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &lang, [self.root_font_size.to_bits(), (self.viewport_width - self.viewport_bars.0).to_bits() ^ u64::from(flows) << 63, (self.viewport_height - self.viewport_bars.1).to_bits()]));
         // Even an element without declarations may compute registered custom
@@ -2278,10 +2279,12 @@ impl Compilation {
         ordered.splice(at..at, hints.into_iter().map(Rc::new));
         // What the host's animations give it discretely (`animate_declarations`): the animations origin (CSS Cascade 5
         // §6.1), over the normal declarations of every origin and under the important ones.
-        if let Some(animated) = self.animated.get(&element) {
+        if let Some(animated) = self.animated.get(&(element, 0)) {
             let at = ordered.iter().position(|d| d.important).unwrap_or(ordered.len());
             ordered.splice(at..at, animated.iter().cloned().map(Rc::new));
         }
+        // Its transitions': over all of them.
+        ordered.extend(self.moving_over.get(&(element, 0)).into_iter().flatten().cloned().map(Rc::new));
         let list = self.expand_shared(ordered, sink);
         let before = is_root_element.then(|| (c.clone(), std::mem::take(&mut self.uses_viewport)));
         if before.is_some() {

@@ -12,13 +12,17 @@ use std::rc::Rc;
 use lilyframe_compiler::motion::{
     field as afield, interpolable, interpolate_transform, kind, length, length_field, length_property, lengths_of, mix, mix_font_size,
     mix_length, mix_tracks, Animation, Direction, Discrete, Easing, Fill, Keyframe, KeyframeFont, ScriptEffect, ScriptKeyframe, ScriptTiming,
-    TransitionSpec,
+    TransitionSpec, BORDER_OF_TEXT, FILL_OF_TEXT,
 };
 use lilyframe_compiler::compiler::transform::{Factors, TransformSource};
+use lilyframe_compiler::compiler::{between, covers};
 use lilyframe_compiler::ui::{UiLength, UiLengthUnit, UiTransform};
 
 use crate::page::{Page, TextStyle};
 use crate::style::{field, Style};
+
+mod runnings;
+use runnings::Runnings;
 
 /// An event of the page's CSS animations and transitions, for its scripts (CSS Animations 1 §4.2, CSS Transitions 1 §6):
 /// its element, its type, the animation's or the property's name, its `elapsedTime` in seconds.
@@ -28,9 +32,28 @@ pub struct CssEvent {
     pub kind: &'static str,
     pub name: String,
     pub elapsed: f64,
+    /// When it was due (µs), and when its transition began: what the events of one frame are told in the order of (`in_order`).
+    at: f64,
+    generation: f64,
+}
+
+/// The events of a frame in the order Chromium 152 tells them in (CSS Transitions 2 §3.2, Animations 2 §4.3): as they were
+/// due, a cancellation first; of one moment, the transitions' before the animations', element by element in the page's order
+/// (its nodes'), an element's transitions as they began, then by their properties' names. (`transitionrun` is so followed by
+/// its own `transitionstart`.)
+pub fn in_order(events: &mut [CssEvent]) {
+    events.sort_by(|a, b| {
+        let names = || if a.is_animation() { std::cmp::Ordering::Equal } else { a.generation.total_cmp(&b.generation).then_with(|| a.name.cmp(&b.name)) };
+        a.at.total_cmp(&b.at).then(a.is_animation().cmp(&b.is_animation())).then(a.target.cmp(&b.target)).then_with(names)
+    });
 }
 
 impl CssEvent {
+    /// One told by itself.
+    pub fn of(target: usize, kind: &'static str, name: &str, elapsed: f64) -> CssEvent {
+        CssEvent { target, kind, name: name.to_string(), elapsed, at: 0.0, generation: 0.0 }
+    }
+
     /// An animation's (an `AnimationEvent`) rather than a transition's (a `TransitionEvent`).
     pub fn is_animation(&self) -> bool {
         self.kind.starts_with("animation")
@@ -44,10 +67,16 @@ pub struct Events {
     seen: HashSet<(usize, &'static str, String)>,
 }
 
+/// When what a frame at `now` finds passed by `past` ms of its own time was due; a held one or one that goes back: now.
+fn due(now: f64, past: f64, rate: f64, held: bool) -> f64 {
+    if held || rate <= 0.0 { now } else { now - past.max(0.0) / rate }
+}
+
 impl Events {
-    fn add(&mut self, target: usize, kind: &'static str, name: &str, elapsed_ms: f64) {
+    fn add(&mut self, target: usize, kind: &'static str, name: &str, elapsed_ms: f64, (at, generation): (f64, f64)) {
         if self.seen.insert((target, kind, name.to_string())) {
-            self.list.push(CssEvent { target, kind, name: name.to_string(), elapsed: elapsed_ms.max(0.0) / 1000.0 });
+            // (To the microsecond: two of one moment have one time however they were reckoned.)
+            self.list.push(CssEvent { target, kind, name: name.to_string(), elapsed: elapsed_ms.max(0.0) / 1000.0, at: (at * 1000.0).round(), generation });
         }
     }
 
@@ -148,6 +177,9 @@ const OUTLINE: u8 = 252;
 /// (`lilyframe_compiler::motion::mix_tracks`): its lists on its `Running::tracks`, sent with its display.
 const COLUMNS: u8 = 251;
 const ROWS: u8 = 250;
+/// A property its host does not move by itself (`filter`, `clip-path`, `flex-grow`…): its values as text on its
+/// `Running::texts`, that of each moment a declaration of its element (`Transitions::declarations_wanted`).
+const DECLARED: u8 = 249;
 
 /// A kind's bit in a node's mask of what its animations drive (`Animations::driven`, `Transitions::masked`).
 fn mask_bit(kind: u8) -> u64 {
@@ -309,6 +341,15 @@ fn spec(specs: &[TransitionSpec], kind: u8, text_leaf: bool) -> Option<&Transiti
         }
         return specs.iter().rev().find(|s| s.property == "all" || lengths_of(&s.property).contains(&kind));
     }
+    // (A colour that is the text's own goes with the text's, or at once: but the opacity folded in it by its own.)
+    let follows = match kind {
+        BORDER => BORDER_OF_TEXT,
+        RGBA => FILL_OF_TEXT,
+        _ => "",
+    };
+    if let Some(of_text) = specs.iter().find(|s| s.property == follows) {
+        return Some(of_text).filter(|s| s.duration + s.delay > 0.0).or_else(|| specs.iter().rev().find(|s| s.property == "opacity"));
+    }
     let names: &[&str] = match kind {
         FONT_SIZE if text_leaf => &["font-size", "font"],
         LETTER_SPACING if text_leaf => &["letter-spacing"],
@@ -337,11 +378,17 @@ fn properties_of(kind: u8, property: &str) -> Vec<String> {
     if kind == OUTLINE && property != "opacity" {
         return vec!["outline-color".into()];
     }
+    if kind == DECLARED {
+        return vec![property.to_string()];
+    }
     if is_length(kind) {
         return vec![length_property(kind).to_string()];
     }
     if property == "opacity" || kind == OPACITY {
         return vec!["opacity".into()];
+    }
+    if property == BORDER_OF_TEXT || property == FILL_OF_TEXT {
+        return vec!["color".into()];
     }
     let names = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
     match kind {
@@ -425,6 +472,8 @@ struct Running {
     shadows: Option<Box<[Shadows; 3]>>,
     // A grid container's track lists, the same way.
     tracks: Option<Box<[String; 3]>>,
+    // A property moved by declarations of the moment (`DECLARED`): its computed values as text, the same way.
+    texts: Option<Box<[String; 3]>>,
     // As the page's scripts see it (CSS Transitions 2, a `CSSTransition`): its uid (`t<uid>`, shared by the runnings of
     // one transition: an element's text leaves, the colours an opacity folds into), the time it began (its generation:
     // the transitions of one style change share it), its time as a script set it (Web Animations: its rate, its time
@@ -493,6 +542,16 @@ impl Running {
         Some(mix_tracks(&lists[0], &lists[1], p).unwrap_or_else(|| lists[(p >= 0.5) as usize].clone()))
     }
 
+    /// The value it gives its property now, when it moves it by declarations (`DECLARED`).
+    fn text_at(&self, progress: f64) -> Option<String> {
+        let texts = self.texts.as_deref()?;
+        if progress >= 1.0 {
+            return Some(texts[1].clone());
+        }
+        let p = self.easing.at(progress);
+        between(&self.properties[0], &texts[0], &texts[1], p).or_else(|| Some(texts[usize::from(p >= 0.5)].clone()))
+    }
+
     /// Its transformation's maps now, for a box that leaves its plane (`Node::factors`); None: it is not one of a
     /// transformation, or one that says nothing of depth at either end.
     fn factors_at(&self, now: f64) -> Option<Option<Box<Factors>>> {
@@ -522,7 +581,7 @@ fn source_of(given: Option<&TransformSource>, v: &Values) -> Option<TransformSou
 /// The transitions of a page while they run (CSS Transitions 1 §3).
 #[derive(Default)]
 pub struct Transitions {
-    running: Vec<Running>,
+    running: Runnings,
     /// Their events (run, start, end, cancel) since they were last taken.
     pub events: Events,
     /// A node gained a group opacity or lost one since this was last cleared (the paint order's layers change).
@@ -542,6 +601,11 @@ pub struct Transitions {
     pub ended_under_animation: bool,
     /// The last uid given to a transition (`Running::uid`).
     next_uid: u32,
+    /// What is restyled is so for another moment of the page's animations and transitions (`View::draw_declarations_wanted`):
+    /// no transition starts (CSS Transitions 1 §3: the before-change style has the animations' values of that moment).
+    pub still: bool,
+    /// The declarations the page's compilation has of each node's transitions (`declarations_wanted`).
+    given: HashMap<usize, Vec<(String, String)>>,
 }
 
 impl Transitions {
@@ -550,9 +614,14 @@ impl Transitions {
         self.running.iter().any(|r| r.frozen.is_none() || r.dirty || r.cancelled)
     }
 
+    /// How many run.
+    pub fn count(&self) -> usize {
+        self.running.count()
+    }
+
     /// What runs, for FROGLIGHT_TRACE_ANIMATING: how many, and the first few (node, properties, start, duration).
     pub fn describe(&self) -> String {
-        let mut s = format!("{} running", self.running.len());
+        let mut s = format!("{} running", self.running.count());
         for r in self.running.iter().take(6) {
             s.push_str(&format!("; node {} {:?} start {:.3} dur {:.3} delay {:.3} frozen {:?} dirty {} cancelled {}", r.node,
                 r.properties, r.start, r.duration, r.delay, r.frozen, r.dirty, r.cancelled));
@@ -571,11 +640,127 @@ impl Transitions {
             }
             None => false,
         });
+        self.given = std::mem::take(&mut self.given).into_iter().filter_map(|(n, list)| Some((place(n)?, list))).collect();
+    }
+
+    /// What a change gave a property the host does not move by itself (`Page::take_changes`): its values before (as
+    /// drawn) and after (CSS Transitions 1 §3). A transition of it starts from the one to the other where the element's
+    /// name it for longer than 0 with their delay and both have values between them; one running to `after` already goes
+    /// on; one going back to where it started is shortened (§3.1). Its value of each moment is a declaration of its
+    /// element (`declarations_wanted`).
+    pub fn intercept_declared(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, property: &str, before: &str, after: &str) {
+        let old = self.running.of(node).find(|(_, r)| r.kind == DECLARED && r.node == node && r.properties[0] == property).map(|(at, _)| at);
+        if old.is_some_and(|i| self.running[i].texts.as_ref().is_some_and(|t| t[1] == after)) {
+            return;
+        }
+        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| covers(s, property));
+        // (Where the running one is now, not where the frame before drew it.)
+        let from = match old {
+            Some(i) => self.running[i].text_at(self.running[i].progress(now)).unwrap_or_else(|| before.to_string()),
+            None => before.to_string(),
+        };
+        let (mut duration, mut delay, mut shortening, mut reversing_start) = spec.map_or((0.0, 0.0, 1.0, String::new()), |s| (s.duration, s.delay, 1.0, from.clone()));
+        if let Some(r) = old.map(|i| &self.running[i])
+            && let Some(texts) = r.texts.as_deref()
+            && texts[2] == after
+        {
+            shortening = (r.easing.at(r.progress(now)) * r.shortening + (1.0 - r.shortening)).abs().clamp(0.0, 1.0);
+            duration *= shortening;
+            if delay < 0.0 {
+                delay *= shortening;
+            }
+            reversing_start = texts[1].clone();
+        }
+        self.remove_where(now, node, |r| r.kind == DECLARED && r.properties[0] == property);
+        let Some(spec) = spec.filter(|_| duration + delay > 0.0 && from != after && between(property, &from, after, 0.5).is_some()) else { return };
+        let spec = TransitionSpec { property: property.to_string(), ..spec.clone() };
+        self.begin(now, node, DECLARED, NONE, NONE, (duration, delay, shortening, NONE), &spec, node);
+        if let Some(r) = self.running.last_mut() {
+            r.texts = Some(Box::new([from, after.to_string(), reversing_start]));
+        }
+    }
+
+    /// Whether a transition moves a corner of this node by declarations (a percentage): its radii in pixels are then
+    /// what these give them.
+    fn declares_corners(&self, node: usize) -> bool {
+        self.running.of(node).any(|(_, r)| r.kind == DECLARED && r.node == node && r.properties[0].ends_with("-radius"))
+    }
+
+    /// The nodes whose transitions give them other declarations now than the page's compilation has of them, with those
+    /// (none once over).
+    pub fn declarations_wanted(&self, now: f64) -> std::collections::BTreeMap<usize, Vec<(String, String)>> {
+        let mut lists: std::collections::BTreeMap<usize, Vec<(String, String)>> = self.given.keys().map(|&n| (n, Vec::new())).collect();
+        for r in self.running.iter().filter(|r| r.kind == DECLARED && !r.cancelled) {
+            if let Some(text) = r.text_at(r.progress(now)) {
+                lists.entry(r.node).or_default().push((r.properties[0].clone(), text));
+            }
+        }
+        lists.retain(|n, list| self.given.get(n).map_or(!list.is_empty(), |given| given != list));
+        lists
+    }
+
+    /// The declarations the page's compilation has of a node's transitions.
+    pub fn declarations_of(&self, node: usize) -> Vec<(String, String)> {
+        self.given.get(&node).cloned().unwrap_or_default()
+    }
+
+    /// The page's compilation has these declarations of a node's transitions now.
+    pub fn declarations_given(&mut self, node: usize, list: Vec<(String, String)>) {
+        if list.is_empty() {
+            self.given.remove(&node);
+        } else {
+            self.given.insert(node, list);
+        }
+    }
+
+    /// What the transitions of this element give one of its properties now, as `getComputedStyle` says it (CSS Transitions
+    /// 1 §3: the computed value is the transition's), its percentages in a transformation those of a box of this `size`;
+    /// None for a property none of them moves.
+    pub fn computed_value(&self, now: f64, node: usize, property: &str, size: Option<[f64; 2]>) -> Option<String> {
+        let of = |kind: u8| {
+            self.running.of(node).map(|(_, r)| r).find(|r| r.kind == kind && !r.cancelled && !self.is_masked(node, kind))
+        };
+        let declared = self.running.of(node).map(|(_, r)| r).find(|r| r.kind == DECLARED && r.node == node && !r.cancelled && r.properties[0] == property);
+        if let Some(r) = declared {
+            return r.text_at(r.progress(now));
+        }
+        let mut k = beneath(&Held::default());
+        let mut source = None;
+        let kinds = lilyframe_compiler::motion::lengths_of(property);
+        if !kinds.is_empty() {
+            // (All of them, or those that stay where they are are not known here.)
+            let mut lengths = vec![UiLength::Points(0.0); length::COUNT];
+            for &kind in kinds {
+                lengths[usize::from(kind - length::WIDTH)] = of(kind)?.at(now).length;
+            }
+            k.lengths = Some(lengths);
+        }
+        let text = |size: f64, line_height: f64, letter_spacing: f64| Some(KeyframeFont { size, line_height, letter_spacing });
+        match property {
+            _ if !kinds.is_empty() => {}
+            "background-color" => k.rgba = of(RGBA)?.at(now).rgba,
+            "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => k.border_rgba = of(BORDER)?.at(now).rgba,
+            "color" => k.text_rgba = of(TEXT)?.at(now).rgba,
+            "outline-color" => return Some(lilyframe_compiler::motion::css_color(of(OUTLINE)?.at(now).rgba)),
+            "opacity" => k.opacity = of(OPACITY)?.at(now).length.value,
+            "visibility" => k.visibility = of(VISIBILITY)?.at(now).length.value as u8,
+            "font-size" => k.font = text(of(FONT_SIZE)?.at(now).length.value, 0.0, 0.0),
+            "letter-spacing" => k.font = text(0.0, 0.0, of(LETTER_SPACING)?.at(now).length.value),
+            "line-height" => k.font = text(1.0, of(LINE_HEIGHT)?.at(now).length.value, 0.0),
+            "box-shadow" => k.shadows = of(SHADOW)?.shadows_at(now),
+            _ if lilyframe_compiler::motion::fields_of(property) & afield::TRANSFORM != 0 => {
+                let r = of(TRANSFORM)?;
+                source = r.source_at(now);
+                k.transform = ui(&r.at(now).transform);
+            }
+            _ => return None,
+        }
+        lilyframe_compiler::motion::css_value_in(property, &k, source.as_ref(), size)
     }
 
     /// Whether one moves this node.
     pub fn moves(&self, node: usize) -> bool {
-        self.running.iter().any(|r| r.node == node)
+        self.running.of(node).any(|(_, r)| r.node == node)
     }
 
     // Whether an animation drives this kind of this node (`masked`).
@@ -584,7 +769,7 @@ impl Transitions {
     }
 
     fn find(&self, node: usize, kind: u8) -> Option<usize> {
-        self.running.iter().position(|r| r.node == node && r.kind == kind)
+        self.running.of(node).find(|(_, r)| r.node == node && r.kind == kind).map(|(at, _)| at)
     }
 
     // A transition's event for each of its properties (§6.1): its elapsed time how far a negative delay put it in at its
@@ -595,20 +780,24 @@ impl Transitions {
             "transitioncancel" => r.active_time(now).clamp(0.0, r.duration),
             _ => (-r.delay).max(0.0).min(r.duration),
         };
+        let at = match kind {
+            "transitionrun" => r.generation,
+            "transitioncancel" => f64::NEG_INFINITY,
+            _ => {
+                let from = if kind == "transitionend" { r.duration } else { (-r.delay).max(0.0) };
+                due(now, r.active_time(now) - from, r.rate, r.frozen.is_some())
+            }
+        };
         for property in &r.properties {
-            events.add(r.target, kind, property, elapsed);
+            events.add(r.target, kind, property, elapsed, (at, r.generation));
         }
     }
 
-    // Removed before its end: cancelled (§6), or ended when its time was up already.
-    fn remove_where(&mut self, now: f64, matches: impl Fn(&Running) -> bool) {
-        let mut i = self.running.len();
-        while i > 0 {
-            i -= 1;
-            if !matches(&self.running[i]) {
-                continue;
-            }
-            let r = self.running.remove(i);
+    // Those of a node removed before their end: cancelled (§6), or ended when their time was up already.
+    fn remove_where(&mut self, now: f64, node: usize, matches: impl Fn(&Running) -> bool) {
+        let found: Vec<usize> = self.running.of(node).rev().filter(|(_, r)| r.node == node && matches(r)).map(|(at, _)| at).collect();
+        for at in found {
+            let r = self.running.remove(at);
             if r.cancelled {
                 // (Cancelled by a script: its transitioncancel was given then.)
                 continue;
@@ -625,7 +814,7 @@ impl Transitions {
     }
 
     fn remove(&mut self, now: f64, node: usize, kind: u8) {
-        self.remove_where(now, |r| r.node == node && r.kind == kind);
+        self.remove_where(now, node, |r| r.kind == kind);
     }
 
     /// An element going from `current` to `target` (a state, or anything restyling it): the values to give it now, its
@@ -679,9 +868,12 @@ impl Transitions {
     ) -> Values {
         let mut shown = *target;
         let Some(specs) = specs.filter(|s| !s.is_empty()) else {
-            self.remove_where(now, |r| r.node == node && is_text(r.kind) == leaf_kinds && !matches!(r.kind, VISIBILITY | SHADOW | OUTLINE));
+            self.remove_where(now, node, |r| is_text(r.kind) == leaf_kinds && !matches!(r.kind, VISIBILITY | SHADOW | OUTLINE));
             return shown;
         };
+        // (Those the after-change style no longer names end, §3.)
+        self.remove_where(now, node, |r| r.kind == DECLARED && !specs.iter().any(|s| covers(s, &r.properties[0])));
+        let corners = self.declares_corners(node);
         for kind in KINDS {
             // A text leaf's colour and font are its text style's (intercept_text); a box's style carries none of these,
             // nor its group opacity (intercept_opacity).
@@ -693,6 +885,9 @@ impl Transitions {
                 continue;
             }
             let old = self.find(node, kind);
+            if old.is_none() && (self.still || corners && is_length(kind) && length_property(kind).ends_with("-radius")) {
+                continue;
+            }
             let mut from = match old {
                 Some(i) => self.running[i].at(now),
                 None => of(kind, current),
@@ -796,8 +991,8 @@ impl Transitions {
         let (duration, delay, shortening, reversing_start) = timing;
         let properties = properties_of(kind, &spec.property);
         // One transition of the style change for the scripts: its element's runnings of the same properties begun now.
-        let uid = match self.running.iter().find(|r| r.target == target && r.generation == now && r.properties == properties) {
-            Some(r) => r.uid,
+        let uid = match self.running.of(target).find(|(_, r)| r.target == target && r.generation == now && r.properties == properties) {
+            Some((_, r)) => r.uid,
             None => {
                 self.next_uid += 1;
                 self.next_uid
@@ -820,6 +1015,7 @@ impl Transitions {
             sources: None,
             shadows: None,
             tracks: None,
+            texts: None,
             uid,
             generation: now,
             rate: 1.0,
@@ -836,7 +1032,7 @@ impl Transitions {
     /// into them): its colours given at once, as Blink switches its visibility (its colours do not change), the running
     /// transitions of them ended there. `current` takes the target's colours (nothing to move from).
     pub fn switch_colours(&mut self, now: f64, node: usize, current: &mut Values, target: &Values) {
-        self.remove_where(now, |r| r.node == node && matches!(r.kind, RGBA | BORDER | TEXT));
+        self.remove_where(now, node, |r| matches!(r.kind, RGBA | BORDER | TEXT));
         (current.rgba, current.border_rgba, current.text_rgba) = (target.rgba, target.border_rgba, target.text_rgba);
     }
 
@@ -888,7 +1084,7 @@ impl Transitions {
             return self.running[i].shadows_at(now);
         }
         let spec = specs.unwrap_or(&[]).iter().rev().find(|s| s.covers("box-shadow"));
-        let interpolable = before != after && lilyframe_compiler::motion::mix_shadows(before, after, 0.5).is_some();
+        let interpolable = before != after && !(self.still && old.is_none()) && lilyframe_compiler::motion::mix_shadows(before, after, 0.5).is_some();
         let (Some(spec), true) = (spec, interpolable) else {
             self.remove(now, node, SHADOW);
             return None;
@@ -937,7 +1133,7 @@ impl Transitions {
         }
         let names = [if axis == 0 { "grid-template-columns" } else { "grid-template-rows" }, "grid-template", "grid"];
         let spec = specs.unwrap_or(&[]).iter().rev().find(|s| names.iter().any(|&p| s.covers(p)));
-        let interpolable = before != after && mix_tracks(before, after, 0.5).is_some();
+        let interpolable = before != after && !(self.still && old.is_none()) && mix_tracks(before, after, 0.5).is_some();
         let (Some(spec), true) = (spec, interpolable) else {
             self.remove(now, node, kind);
             return None;
@@ -986,7 +1182,7 @@ impl Transitions {
         }
         let names = ["outline-color", "outline", "opacity"];
         let spec = specs.unwrap_or(&[]).iter().rev().find(|s| names.iter().any(|&p| s.covers(p)));
-        let (Some(spec), true) = (spec, before != after) else {
+        let (Some(spec), true) = (spec, before != after && !(self.still && old.is_none())) else {
             self.remove(now, node, OUTLINE);
             return None;
         };
@@ -1013,7 +1209,7 @@ impl Transitions {
         };
         let to = points(target.unwrap_or(1.0));
         let spec = specs.unwrap_or(&[]).iter().rev().find(|s| s.property == "opacity" || s.property == "all");
-        let Some(spec) = spec.filter(|_| from != to) else {
+        let Some(spec) = spec.filter(|_| from != to && !(self.still && old.is_none())) else {
             self.remove(now, node, OPACITY);
             return target;
         };
@@ -1039,10 +1235,10 @@ impl Transitions {
         let mut fields: HashMap<usize, (u32, bool)> = HashMap::new();
         // Text leaves: their text style's values, given at once (a line height in pixels over the size of this moment).
         let mut texts: Vec<(usize, Values, Option<f64>)> = Vec::new();
-        let mut i = self.running.len();
-        while i > 0 {
-            i -= 1;
-            let r = &self.running[i];
+        let mut text_of: HashMap<usize, usize> = HashMap::new();
+        self.running.compact();
+        for i in (0..self.running.end()).rev() {
+            let Some(r) = self.running.get(i) else { continue };
             // Cancelled by a script: its effect taken away, the element at what it computes (its end), as Blink does.
             let progress = if r.cancelled { 1.0 } else { r.progress(now) };
             let value = if progress >= 1.0 { r.to } else { r.at(now) };
@@ -1068,6 +1264,8 @@ impl Transitions {
                         grid[axis] = tracks;
                         fields.entry(node).or_default().0 |= field::DISPLAY;
                     }
+                } else if kind == DECLARED {
+                    // (Its value of this moment is a declaration of its element: `declarations_wanted`.)
                 } else if kind == OUTLINE {
                     // Its outline's colour of this moment, which the host paints (nothing for the core).
                     if let Some(outline) = page.nodes[node].outline.as_deref_mut() {
@@ -1086,13 +1284,10 @@ impl Transitions {
                     // Its group opacity: drawn as its layer's alpha (the window is drawn again while this runs).
                     self.layers_changed |= set_group_opacity(page, node, Some(value.length.value));
                 } else if is_text(kind) {
-                    let at = match texts.iter().position(|t| t.0 == node) {
-                        Some(at) => at,
-                        None => {
-                            texts.push((node, Values::of_text(&page.nodes[node].text_style), None));
-                            texts.len() - 1
-                        }
-                    };
+                    let at = *text_of.entry(node).or_insert_with(|| {
+                        texts.push((node, Values::of_text(&page.nodes[node].text_style), None));
+                        texts.len() - 1
+                    });
                     if kind == LINE_HEIGHT {
                         texts[at].2 = Some(if value.length.unit == UiLengthUnit::Auto { 0.0 } else { value.length.value });
                     } else {
@@ -1135,6 +1330,7 @@ impl Transitions {
                 Self::emit(&mut self.events, &r, "transitionend", now);
             }
         }
+        self.running.compact();
         for (leaf, mut working, line) in texts {
             let before = page.nodes[leaf].text_style.clone();
             if let Some(px) = line {
@@ -1237,6 +1433,8 @@ impl Transitions {
             r.target = if leaf { parent(node).unwrap_or(node) } else { node };
             true
         });
+        // (A page compiled again has none of their declarations.)
+        self.given.clear();
     }
 }
 
@@ -1525,13 +1723,15 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
     h
 }
 
-/// The declarations an animation's discrete properties give its node at a progress, over those before them.
+/// The declarations an animation gives its node at a progress for the properties it does not move by itself, over those
+/// before them.
 fn declare(declared: &mut HashMap<usize, Vec<(String, String)>>, node: usize, discrete: &[Discrete], progress: f64) {
     for d in discrete {
-        if let Some(value) = d.at(progress) {
+        let under = declared.get(&node).and_then(|list| list.iter().find(|(p, _)| p == &d.property)).map(|(_, value)| value.clone());
+        if let Some(value) = d.at(progress, under.as_deref()) {
             let list = declared.entry(node).or_default();
             list.retain(|(p, _)| p != &d.property);
-            list.push((d.property.clone(), value.to_string()));
+            list.push((d.property.clone(), value));
         }
     }
 }
@@ -1706,6 +1906,11 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
 
 impl Animations {
     /// Whether an animation still changes something, or has values to write: the window must be drawn again.
+    /// How many there are to work out at a moment, those kept at their end among them.
+    pub fn count(&self) -> usize {
+        self.playing.len() + self.filled.len() + self.scripted.len()
+    }
+
     pub fn active(&self) -> bool {
         !self.removed.is_empty()
             || self.playing.iter().any(|p| p.frozen.is_none() || p.dirty)
@@ -1775,6 +1980,20 @@ impl Animations {
         }
     }
 
+    /// What the animations of this element gave one of its properties at the last frame, as `getComputedStyle` says it, its
+    /// percentages in a transformation those of a box of this `size`; None for a property none of them moves (or one that
+    /// they move by declarations, which its page's compilation knows).
+    pub fn computed_value(&self, node: usize, property: &str, size: Option<[f64; 2]>) -> Option<String> {
+        use lilyframe_compiler::motion::{css_value_in, fields_of, given, lengths_of};
+        let h = self.held.get(&node)?;
+        let asked = given(fields_of(property), lengths_of(property).iter().copied());
+        if asked == 0 || h.given & asked != asked {
+            return None;
+        }
+        let k = beneath(h);
+        css_value_in(property, &k, k.transform_source.as_deref(), size)
+    }
+
     /// A script animation's values at a local time (`Animation.commitStyles`, the bridge's `anim.values`), each property
     /// of its keyframes as CSS gives it computed where the runner interpolates it (`motion::css_value_of`), else as its
     /// keyframes give it (where the transformed progress is on a keyframe giving it, that keyframe's text; between two,
@@ -1812,7 +2031,13 @@ impl Animations {
             };
             let value = match on_key {
                 Some(text) => text,
-                None => interpolated().or_else(|| Discrete { property: p.to_string(), keys }.at(progress).map(str::to_string)),
+                None => interpolated().or_else(|| {
+                    // (What the declarations of the moment move, a shorthand's when they say all of it alike.)
+                    let of = |name: &str| s.discrete.iter().find(|d| d.property == name)?.at(progress, None);
+                    let mut parts = lilyframe_compiler::compiler::longhands(p).into_iter().map(of);
+                    let first = parts.next().flatten().filter(|first| parts.all(|part| part.as_ref() == Some(first)));
+                    first.or_else(|| Discrete { property: p.to_string(), keys, own: None }.at(progress, None))
+                }),
             };
             if let Some(v) = value {
                 values.push((p.to_string(), v));
@@ -1878,18 +2103,9 @@ impl Animations {
         self.visibility.contains_key(&n)
     }
 
-    /// Declarations wanted that were not told (the page's tree changed before them): asked for again at the next advance,
-    /// on the nodes renumbered by then.
-    pub fn declarations_untold(&mut self, untold: Vec<(usize, Vec<(String, String)>)>) {
-        for (n, list) in untold {
-            if list.is_empty() {
-                // (Given none any more: what it last had is something, which the next advance takes away.)
-                self.declared.insert(n, vec![(String::new(), String::new())]);
-            } else {
-                self.declared.remove(&n);
-            }
-        }
-        self.declarations_due = true;
+    /// The declarations the animations give a node now.
+    pub fn declarations_of(&self, node: usize) -> Vec<(String, String)> {
+        self.declared.get(&node).into_iter().flatten().filter(|(property, _)| !property.is_empty()).cloned().collect()
     }
 
     /// Their values written once more at the next advance (a restyle of their nodes put their own values back).
@@ -2017,7 +2233,7 @@ impl Animations {
         }
         let a = &p.animation;
         let total = a.active_duration();
-        events.add(target, "animationcancel", &a.name, (p.time(now) - a.delay).clamp(0.0, total));
+        events.add(target, "animationcancel", &a.name, (p.time(now) - a.delay).clamp(0.0, total), (f64::NEG_INFINITY, 0.0));
     }
 
     /// A node's animations as a state restyled it (a `:hover` giving it an animation, or taking it away): those whose name
@@ -2169,9 +2385,11 @@ impl Animations {
 
     // Its events at this time (§4.2): animationstart out of its delay, animationiteration at each new iteration (one a
     // frame), animationend at its end; their elapsed time is the active time at that point.
-    fn report(events: &mut Events, p: &mut Playing, time: f64) {
+    fn report(events: &mut Events, p: &mut Playing, time: f64, now: f64) {
         let a = p.animation.clone();
         let active = time - a.delay;
+        let (rate, held) = (p.rate, p.frozen.is_some());
+        let at = |from: f64| (due(now, active - from, rate, held), 0.0);
         if active < 0.0 {
             return;
         }
@@ -2179,14 +2397,14 @@ impl Animations {
         let is_ended = active >= total;
         let iteration = if a.duration > 0.0 { (active.min(total) / a.duration).floor() } else { 0.0 };
         if p.phase == 0 {
-            events.add(p.node, "animationstart", &a.name, (-a.delay).max(0.0).min(total));
+            events.add(p.node, "animationstart", &a.name, (-a.delay).max(0.0).min(total), at((-a.delay).max(0.0).min(total)));
             (p.phase, p.iteration) = (1, iteration);
         } else if p.phase == 1 && !is_ended && iteration != p.iteration {
-            events.add(p.node, "animationiteration", &a.name, iteration * a.duration);
+            events.add(p.node, "animationiteration", &a.name, iteration * a.duration, at(iteration * a.duration));
             p.iteration = iteration;
         }
         if is_ended && p.phase == 1 {
-            events.add(p.node, "animationend", &a.name, total);
+            events.add(p.node, "animationend", &a.name, total, at(total));
             p.phase = 2;
         }
     }
@@ -2220,7 +2438,7 @@ impl Animations {
             let time = p.time(now);
             // (Its events as its time goes forwards; one a script holds tells where it was put, as Blink's phases do.)
             if p.rate > 0.0 && (p.frozen.is_none() || p.scripted) {
-                Self::report(&mut self.events, p, time);
+                Self::report(&mut self.events, p, time, now);
             }
             let at = p.animation.sample(time, p.rate >= 0.0);
             write_at(&mut self.held, &mut frame, page, p, at.progress.map(|progress| (progress, at.before)));

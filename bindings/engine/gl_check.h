@@ -3,6 +3,9 @@
  * the loop sends them, and frames through frame(), as the real ones. Included by gl.c. In the environment, NO_FROG=1: the page
  * in Froglet is not checked, only the input of menu.html.
  */
+#ifndef _WIN32
+#include "../c/check_site.h"
+#endif
 
 static int failures;
 static bool expect(bool right, const char *what) {
@@ -316,6 +319,60 @@ static void check_menu(const char *pages) {
     no_gl_error("with a page in HTML");
 }
 
+#ifndef _WIN32
+/* A page of the web in the hud's place, as --page opens one: this program's own server has it. Then a page of the program's in
+ * the same view. */
+static void check_site(const char *pages, const char *capture) {
+    const char *address = site_open();
+    lfe_machine machine = {.size = sizeof machine};
+    LFE(machine_info(&machine));
+    picture.number = 0;
+    if (!open_hud(pages, address)) {
+        char why[1024];
+        lfe.last_error(why, sizeof why, NULL);
+        expect(!machine.web, "only a library without pages of the web refuses one");
+        printf("        a page of the web: not checked, %s\n", why);
+        LFE(view_destroy(hud.view));
+        sdl_page_forget(&hud);
+        return;
+    }
+    screen_of(960, 600, 1);
+    expect(lfe.view_wait(hud.view, LFE_WAIT_LOADED, 60000) == LFE_OK && machine.web, "a page of the web is there");
+    settle();
+    const char *title = SDL_GetWindowTitle(window);
+    expect(SDL_strncmp(title, "http", 4) == 0 && SDL_strcmp(title + 4, address + 4) == 0, "the window has its address");
+    expect(colour_is(300, 300, 0xc80000), "its colour");
+    check_drawing();
+    if (capture) {
+        char file[4096];
+        SDL_snprintf(file, sizeof file, "%.*s-site.bmp", (int)SDL_strlen(capture) - 4, capture);
+        expect(save(file), file);
+    }
+    click(300, 300);
+    expect(colour_is(300, 300, 0x00c800), "it answers a click");
+    for (int i = 0; i < 1000 && !site_was_asked("/clicked"); i++) {
+        frame(0);
+        SDL_Delay(10);
+    }
+    expect(site_was_asked("/clicked") && !site_was_asked("/given"), "nothing of the program's is there for it");
+
+    char path[4096];
+    int64_t volume = 0;
+    SDL_snprintf(path, sizeof path, "%s/menu.html", pages);
+    LFE(view_open(hud.view, path));
+    settle();
+    LFE(view_get_int(hud.view, "volume", &volume));
+    expect(volume == 50 && !colour_is(300, 300, 0x00c800), "a page of the program's after it");
+    expect(SDL_strcmp(SDL_GetWindowTitle(window), TITLE) == 0, "and the window has its own title again");
+    LFE(view_open(hud.view, "http://127.0.0.1:1/"));
+    expect(lfe.view_wait(hud.view, LFE_WAIT_LOADED, 60000) == LFE_LOAD_FAILED, "an address that cannot be shown is told");
+    frame(0);
+    LFE(view_destroy(hud.view));
+    sdl_page_forget(&hud);
+    no_gl_error("with a page of the web");
+}
+#endif
+
 static int check(const char *pages, const char *capture) {
     screen_of(960, 600, 1);
     if (SDL_getenv("NO_FROG")) printf("        hud.fletx: not checked, no frog here ($LILYFRAME_FROG, or on the PATH)\n");
@@ -332,6 +389,9 @@ static int check(const char *pages, const char *capture) {
     sdl_page_forget(&hud);
     frame(0);
     no_gl_error("without the page");
+#ifndef _WIN32
+    check_site(pages, capture);
+#endif
     printf("%d failed\n", failures);
     return failures != 0;
 }

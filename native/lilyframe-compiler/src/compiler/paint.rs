@@ -15,8 +15,8 @@ use std::collections::HashSet;
 pub const PAINT: &[&str] = &[
     "object-fit", "object-position", "object-view-box", "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
-    "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
-    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "shape-outside", "shape-margin", "shape-image-threshold", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
+    "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "opacity", "visibility",
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "shape-outside", "shape-margin", "shape-image-threshold", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-position-x", "background-position-y", "background-repeat", "background-origin", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "accent-color", "cursor",
@@ -581,7 +581,7 @@ impl Compilation {
                 }
                 set_corner(c, property, read[0], if read.len() > 1 { read[1] } else { read[0] });
             }
-            "text-decoration" | "text-decoration-line" | "-webkit-text-decoration" | "-webkit-text-decoration-line" => {
+            "text-decoration" | "text-decoration-line" => {
                 if wide {
                     (c.underline_own, c.overline_own, c.line_through_own) =
                         if inherit { (parent.underline_own, parent.overline_own, parent.line_through_own) } else { (false, false, false) };
@@ -592,7 +592,7 @@ impl Compilation {
                 let has = |line: &str| words.iter().any(|w| w == line);
                 (c.underline_own, c.overline_own, c.line_through_own) = (has("underline"), has("overline"), has("line-through"));
                 // The shorthand's colour, currentcolor when it names none; its style, solid when it names none.
-                if property == "text-decoration" || property == "-webkit-text-decoration" {
+                if property == "text-decoration" {
                     c.decoration_color = words.iter().filter(|w| *w != "currentcolor").filter_map(|w| try_color(w).flatten()).last();
                     c.decoration_style = words
                         .iter()
@@ -601,7 +601,7 @@ impl Compilation {
                         .cloned();
                 }
             }
-            "text-decoration-style" | "-webkit-text-decoration-style" => {
+            "text-decoration-style" => {
                 if wide || value == "solid" {
                     c.decoration_style = if wide && inherit { parent.decoration_style.clone() } else { None };
                 } else if matches!(value, "double" | "dotted" | "dashed" | "wavy") {
@@ -610,7 +610,7 @@ impl Compilation {
                     self.invalid(property, value);
                 }
             }
-            "text-decoration-color" | "-webkit-text-decoration-color" => {
+            "text-decoration-color" => {
                 if wide || value == "currentcolor" {
                     c.decoration_color = if inherit { parent.decoration_color } else { None };
                 } else if let Some(decoration) = try_color(value) {
@@ -1244,7 +1244,7 @@ impl Compilation {
                     None => self.invalid(property, value),
                 }
             }
-            "backdrop-filter" | "-webkit-backdrop-filter" => {
+            "backdrop-filter" => {
                 // Filter Effects 2 §3: what is drawn under the element, within its border box, through the same
                 // functions as filter (its opacity() the filtered picture's alpha); not inherited (the C# host's
                 // db85b9ba).
@@ -1570,7 +1570,13 @@ impl Compilation {
         if token == "0" {
             return Some((0.0, 0.0));
         }
-        px(&p).filter(|&r| r >= 0.0).map(|r| (r.min(MAX_COORDINATE), 0.0))
+        if let Some(r) = px(&p) {
+            return (r >= 0.0).then_some((r.min(MAX_COORDINATE), 0.0));
+        }
+        // A sum of both (`calc(10px + 5%)`), one below zero in its box a square corner (`Node::radii_xy`).
+        let l = super::transform::compiled_length(&p).filter(|_| p.contains('('))?;
+        let within = |v: f64| v.clamp(-MAX_COORDINATE, MAX_COORDINATE);
+        Some((within(l.points), within(l.fraction * 100.0)))
     }
 
     /// The colour part of a border shorthand (left out: currentcolor).
@@ -1611,29 +1617,7 @@ impl Compilation {
             background = 0x5A5A5AFF;
         }
         s.rgba = if image_drawn && background & 0xFF == 0 && alpha > 0.0 { FILL_MARKER } else { fade(background, alpha) };
-        // The core has one border colour: the first visible side's (top, right, bottom, left).
-        let sides = [
-            (c.styled_top && c.border_top > 0.0, c.border_color_top),
-            (c.styled_right && c.border_right > 0.0, c.border_color_right),
-            (c.styled_bottom && c.border_bottom > 0.0, c.border_color_bottom),
-            (c.styled_left && c.border_left > 0.0, c.border_color_left),
-        ];
-        // None wide yet: the first styled side's, which a border width an animation or a transition widens is drawn in.
-        let styled = [
-            (c.styled_top, c.border_color_top),
-            (c.styled_right, c.border_color_right),
-            (c.styled_bottom, c.border_color_bottom),
-            (c.styled_left, c.border_color_left),
-        ];
-        // A side that shows first: the core draws no border in a transparent colour, and a triangle made of borders
-        // (`border-left: 10px solid; border-top: 6px solid transparent`, Tadpole's pins) has its transparent sides
-        // first. The sides' own colours travel apart (BORDER_SIDES) whenever they differ.
-        let shows = |x: &&(bool, Option<u32>)| x.0 && x.1.unwrap_or(c.color) & 0xFF != 0;
-        let border = match sides.iter().find(shows).or_else(|| sides.iter().find(|x| x.0)) {
-            Some(x) => x.1.unwrap_or(c.color),
-            None => styled.iter().find(|x| x.0).map_or(c.color, |x| x.1.unwrap_or(c.color)),
-        };
-        s.border_rgba = fade(border, alpha);
+        s.border_rgba = fade(border_drawn(c).0.unwrap_or(c.color), alpha);
         s.radii = c.radii;
         s.radii_y = radii_y_of(c);
     }
@@ -1756,7 +1740,7 @@ const WILL_CHANGE_CONTEXTS: &[&str] = &[
     "opacity", "transform", "-webkit-transform", "transform-style", "-webkit-transform-style", "perspective",
     "-webkit-perspective", "translate", "rotate", "scale", "offset", "offset-path", "offset-position", "mask", "mask-image",
     "-webkit-mask", "-webkit-mask-image", "-webkit-mask-box-image", "-webkit-mask-box-image-source", "clip-path",
-    "-webkit-clip-path", "-webkit-box-reflect", "filter", "-webkit-filter", "backdrop-filter", "-webkit-backdrop-filter",
+    "-webkit-clip-path", "-webkit-box-reflect", "filter", "-webkit-filter", "backdrop-filter",
     "position", "mix-blend-mode", "isolation", "contain", "view-transition-name",
 ];
 
@@ -2268,6 +2252,32 @@ fn empty_clip_path(value: &str) -> bool {
 /// function (`css_color.rs`, within its bounds); Some(None) for currentcolor.
 pub fn try_color(value: &str) -> Option<Option<u32>> {
     lilyframe_css_color::try_color(value, crate::css_color::LIMITS)
+}
+
+/// The core has one border colour: the first visible side's (top, right, bottom, left); None for the text's own
+/// (`currentcolor`). And whether a side has a width.
+pub(super) fn border_drawn(c: &Computed) -> (Option<u32>, bool) {
+    let sides = [
+        (c.styled_top && c.border_top > 0.0, c.border_color_top),
+        (c.styled_right && c.border_right > 0.0, c.border_color_right),
+        (c.styled_bottom && c.border_bottom > 0.0, c.border_color_bottom),
+        (c.styled_left && c.border_left > 0.0, c.border_color_left),
+    ];
+    // None wide yet: the first styled side's, which a border width an animation or a transition widens is drawn in.
+    let styled = [
+        (c.styled_top, c.border_color_top),
+        (c.styled_right, c.border_color_right),
+        (c.styled_bottom, c.border_color_bottom),
+        (c.styled_left, c.border_color_left),
+    ];
+    // A side that shows first: the core draws no border in a transparent colour, and a triangle made of borders
+    // (`border-left: 10px solid; border-top: 6px solid transparent`, Tadpole's pins) has its transparent sides
+    // first. The sides' own colours travel apart (BORDER_SIDES) whenever they differ.
+    let shows = |x: &&(bool, Option<u32>)| x.0 && x.1.unwrap_or(c.color) & 0xFF != 0;
+    match sides.iter().find(shows).or_else(|| sides.iter().find(|x| x.0)) {
+        Some(x) => (x.1, true),
+        None => (styled.iter().find(|x| x.0).and_then(|x| x.1), false),
+    }
 }
 
 #[cfg(test)]

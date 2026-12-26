@@ -10,6 +10,7 @@
     <NoWarn>$(NoWarn);AVA3001</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../csharp/Check/WebSite.cs" />
     <ProjectReference Include="../Example/Example.csproj" />
   </ItemGroup>
 </Project>

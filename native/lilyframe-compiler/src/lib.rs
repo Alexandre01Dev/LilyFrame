@@ -47,6 +47,7 @@ pub mod motion;
 pub mod motion_preference;
 pub mod node;
 pub mod number;
+pub mod old_names;
 pub mod picker;
 pub mod prepared;
 pub mod quirks;
@@ -72,3 +73,10 @@ pub mod woff;
 pub mod woff2;
 pub mod xhtml;
 pub mod zlib;
+
+/// This thread as before the work a panic stopped (caught by the host): what that work set for its own length and had
+/// not put back would be read by the next page's.
+pub fn after_panic() {
+    selector::start_afresh();
+    sheets_ahead::end();
+}

@@ -114,7 +114,15 @@ impl Compilation {
         if makes_no_box(&value) {
             return None;
         }
-        let declarations: Vec<Rc<Declaration>> = all.iter().filter(|p| p.0 == which).map(|p| p.1.declaration.clone()).collect();
+        let mut declarations: Vec<Rc<Declaration>> = all.iter().filter(|p| p.0 == which).map(|p| p.1.declaration.clone()).collect();
+        // What its animations give it at this moment (`animate_declarations`), as an element's.
+        if let Some(animated) = super::moments::moved(element, Some(which)).and_then(|key| self.animated.get(&key)) {
+            let at = declarations.iter().position(|d| d.important).unwrap_or(declarations.len());
+            declarations.splice(at..at, animated.iter().cloned().map(Rc::new));
+        }
+        let of = super::moments::moved(element, Some(which));
+        declarations.extend(of.and_then(|key| self.moving_over.get(&key)).into_iter().flatten().cloned().map(Rc::new));
+        let movable = of.filter(|_| self.options.states).and_then(|(_, which)| all.movable(usize::from(which) - 1));
         (self.current_element, self.of_pseudo) = (Some(element), true);
         let mut sink = HashSet::new();
         let mut not_drawn = HashSet::new();
@@ -132,6 +140,9 @@ impl Compilation {
         self.follow_scheme(element, &p);
         if p.display == "none" {
             return None;
+        }
+        if let Some(of) = of.filter(|_| self.options.states) {
+            self.values_changed(of, movable, true, &p, c);
         }
         // Its counters: ::before's now, ::after's once the element's children are done.
         let counted = [&b"counter"[..], b"-quote"].iter().any(|w| value.as_bytes().windows(w.len()).any(|v| v.eq_ignore_ascii_case(w)));

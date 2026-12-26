@@ -26,11 +26,11 @@ import threading
 import warnings
 import weakref
 from ctypes import POINTER, Structure, byref, c_char_p, c_double, c_float, c_int32, c_uint8, c_uint32, c_uint64, c_void_p
-from typing import Any, Callable, List, NamedTuple, Optional, Union
+from typing import Any, Callable, Iterator, List, NamedTuple, Optional, Union
 
 __all__ = [
-    "Action", "Button", "Error", "Event", "EventKind", "Format", "Grant", "Mod", "Page", "Picture", "Pointer", "Rect", "Script",
-    "Status", "View", "init",
+    "Action", "Button", "Error", "Event", "EventKind", "Format", "Go", "Grant", "Mod", "Page", "Picture", "Pointer", "Rect",
+    "Script", "Status", "View", "init",
 ]  # fmt: skip
 
 _ABI = 1
@@ -77,6 +77,7 @@ class EventKind(enum.IntEnum):
     CALL = 14
     RETURN = 15
     DIAGNOSTIC = 16
+    ADDRESS = 17
 
 
 class Format(enum.IntEnum):
@@ -124,6 +125,14 @@ class Action(enum.IntEnum):
     DOWN = 1
     REPEAT = 2
 
+
+class Go(enum.IntEnum):
+    """The user's buttons over a page of the web, for `Page.go`."""
+
+    BACK = 1
+    FORWARD = 2
+    RELOAD = 3
+    STOP = 4
 
 class Error(Exception):
     """A call the library refused, or that failed: `status` is one of Status."""
@@ -182,7 +191,7 @@ _WAKE = ctypes.CFUNCTYPE(None, c_void_p, c_uint64)
 class _LibraryOptions(Structure):
     _fields_ = [
         ("size", c_uint32), ("flags", c_uint32), ("scripts_library", c_char_p), ("data_folder", c_char_p),
-        ("frog", c_char_p), ("reserved", c_void_p * 4),
+        ("frog", c_char_p), ("page_host", c_char_p), ("reserved", c_void_p * 3),
     ]  # fmt: skip
 
 
@@ -254,6 +263,9 @@ _FUNCTIONS = {
     "lfe_reply_later": [c_void_p, POINTER(c_uint32)],
     "lfe_view_answer": [c_uint64, c_uint32, c_char_p, c_uint32, c_char_p],
     "lfe_view_style": [c_uint64, c_char_p, c_char_p],
+    "lfe_view_allow": [c_uint64, c_char_p, c_char_p, c_char_p],
+    "lfe_view_run": [c_uint64, c_char_p, c_char_p, c_uint32, POINTER(c_uint32)],
+    "lfe_view_go": [c_uint64, c_uint32],
     "lfe_view_describe": [c_uint64, c_char_p, c_uint32, POINTER(c_uint32)],
 }
 
@@ -297,14 +309,17 @@ def init(
     scripts_library: Optional[_PathLike] = None,
     data_folder: Optional[_PathLike] = None,
     frog: Optional[_PathLike] = None,
+    page_host: Optional[_PathLike] = None,
 ) -> None:
-    """Optional, once, before the first view: where the two libraries are, where pages granted STORAGE keep it, and Froglet's
-    compiler, which builds the pages that changed ("" for none; else $LILYFRAME_FROG, or the PATH's)."""
+    """Optional, once, before the first view: where the two libraries are, where pages granted STORAGE keep it, Froglet's
+    compiler, which builds the pages that changed ("" for none; else $LILYFRAME_FROG, or the PATH's), and the folder of the
+    program that shows pages of the web (else `web`, beside the library)."""
     lib = _library(library)
     options = _LibraryOptions(size=ctypes.sizeof(_LibraryOptions))
     options.scripts_library = _path(scripts_library) if scripts_library is not None else None
     options.data_folder = _path(data_folder) if data_folder is not None else None
     options.frog = None if frog is None else _path(frog) if frog else b""
+    options.page_host = _path(page_host) if page_host is not None else None
     _check(lib, lib.lfe_init(_ABI, byref(options)))
 
 
@@ -312,9 +327,14 @@ def _check(lib: ctypes.CDLL, status: int) -> bool:
     """Raises what failed. False when there was nothing to do or to take, which is no failure."""
     if status in (Status.OK, Status.NOTHING):
         return status == Status.OK
-    sentence = ctypes.create_string_buffer(1024)
+    raise Error(status, _last_error(lib))
+
+def _last_error(lib: ctypes.CDLL) -> str:
+    length = c_uint32()
+    lib.lfe_last_error(None, 0, byref(length))
+    sentence = ctypes.create_string_buffer(length.value + 1)
     lib.lfe_last_error(sentence, len(sentence), None)
-    raise Error(status, sentence.value.decode("utf-8", "replace"))
+    return sentence.value.decode("utf-8", "replace")
 
 
 def _name(text: str) -> bytes:
@@ -325,7 +345,9 @@ def _name(text: str) -> bytes:
 
 
 def _path(path: _PathLike) -> bytes:
-    return _name(os.path.abspath(os.fsdecode(path)))
+    text = os.fsdecode(path)
+    # (An address of the web goes as it is.)
+    return _name(text if text.lower().startswith(("http://", "https://")) else os.path.abspath(text))
 
 
 # ---- A view. ----
@@ -339,8 +361,9 @@ def _ring(context: int, _view: int) -> None:
     # One function for all views, which lives as long as this module: no view that is gone leaves the library a function
     # that is gone too. What `wake` raises stops here, told by sys.unraisablehook.
     view = _views.get(context)
-    if view is not None and view._wake is not None:
-        view._wake()
+    wake = None if view is None else view._wake
+    if wake is not None:
+        wake()
 
 
 @atexit.register
@@ -364,6 +387,8 @@ class View:
 
     picture: Optional[Picture] = None
     _open = False
+    # Whether the address of another page has to wait, and whether one does.
+    _unread = _left = False
 
     def __init__(
         self,
@@ -408,7 +433,7 @@ class View:
         """Ends the page. Closing twice is nothing; any other call on a closed view is an Error."""
         if self._open:
             self._call("destroy")
-            self._open = False
+            self._open, self._wake = False, None
 
     @property
     def closed(self) -> bool:
@@ -432,7 +457,8 @@ class View:
     # The page.
 
     def load_folder(self, folder: _PathLike, page: str = "index.html") -> None:
-        """Shows a page of a site. It reads that folder and nothing above it. LOADED or LOAD_FAILED tells how it went."""
+        """Shows a page of a site. It reads that folder and nothing above it. LOADED or LOAD_FAILED tells how it went,
+        of the page asked for last."""
         self._call("load_folder", _path(folder), _name(page))
 
     def load_file(self, path: _PathLike) -> None:
@@ -479,21 +505,36 @@ class View:
 
     def events(self) -> List[Event]:
         """What the page said since the last call, oldest first; at most 4096, so that no page keeps the program here."""
-        events: List[Event] = []
+        return list(self._poll())
+
+    def _poll(self) -> Iterator[Event]:
+        """The events, each taken when it is asked for: what is said meanwhile is for the page of the last one taken."""
         event = _Event(size=ctypes.sizeof(_Event))
         buffer = ctypes.create_string_buffer(4096)
-        while len(events) < _MOST_EVENTS:
-            status = self._lib.lfe_view_poll(self._handle, byref(event), buffer, len(buffer))
-            if status == Status.BUFFER_TOO_SMALL and event.text_length >= len(buffer):
+        left = _MOST_EVENTS
+        while left:
+            # (Without room, an event is seen and stays.)
+            room = 0 if self._unread else len(buffer)
+            status = self._lib.lfe_view_poll(self._handle, byref(event), buffer, room)
+            if status == Status.BUFFER_TOO_SMALL and room == 0:
+                if event.kind == EventKind.ADDRESS:
+                    self._left = True
+                    return
+                room = len(buffer)
+                status = self._lib.lfe_view_poll(self._handle, byref(event), buffer, room)
+            if status == Status.BUFFER_TOO_SMALL and event.text_length >= room:
                 buffer = ctypes.create_string_buffer(event.text_length + 1)
             elif _check(self._lib, status):
                 text = ctypes.string_at(buffer, min(event.text_length, len(buffer) - 1)).decode("utf-8", "replace")
                 # (A later library may know kinds this package does not.)
                 kind = EventKind(event.kind) if event.kind in EventKind._value2member_map_ else event.kind
-                events.append(Event(kind, event.value, event.x, event.y, event.width, event.height, text))
+                left -= 1
+                yield Event(kind, event.value, event.x, event.y, event.width, event.height, text)
+                if not self._open:
+                    # (Whoever heard it closed the view.)
+                    return
             else:
-                break
-        return events
+                return
 
     # The picture.
 

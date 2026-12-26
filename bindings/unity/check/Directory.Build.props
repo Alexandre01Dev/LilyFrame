@@ -1,0 +1,11 @@
+<Project>
+  <!-- As Unity 2021.3 compiles a package: C# 9, and for .NET Standard, which check.sh names where .NET has its assemblies.
+       PACKAGE (what pack.sh made) and SYMBOLS (what Unity defines) are variables that check.sh sets. -->
+  <PropertyGroup>
+    <Framework Condition="'$(Framework)' == ''">net10.0</Framework>
+    <LangVersion>9.0</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DefineConstants>UNITY_5_3_OR_NEWER;UNITY_2021_3_OR_NEWER;$(SYMBOLS)</DefineConstants>
+    <DisableImplicitFrameworkDefines>true</DisableImplicitFrameworkDefines>
+  </PropertyGroup>
+</Project>

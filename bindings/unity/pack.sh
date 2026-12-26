@@ -12,6 +12,7 @@ cp "$bindings"/csharp/LilyFrame{Embed,Bound}.cs "$package/Runtime/"
 cp "$bindings"/examples/hud.{fletx,moss} "$package/Samples~/Hud/"
 cp "$bindings"/examples/menu.{html,css,js} "$package/Samples~/Menu/"
 cp "$bindings/examples/rules.flet" "$package/Samples~/Rules/"
+cp "$bindings/site/shop.html" "$package/Samples~/Bound/"
 cp -R "$bindings/page" "$package/Samples~/Page/page"
 
 # A file's or a folder's settings in Unity. Its identity comes from its path, so that a scene finds its scripts again after
@@ -77,6 +78,8 @@ for file in "$bindings"/lib/{lib,}{lilyframe_embed,lilyframe_jsbridge,fletvm_dom
   packed=$((packed + 1))
 done
 if [ "$packed" -eq 0 ]; then echo "No library in $bindings/lib: run bash bindings/build.sh first" >&2; exit 1; fi
+# The program that shows pages of the web, where the library has one: macOS alone so far. LilyFrameBuild.cs puts it in a player.
+if [ -d "$bindings/lib/web" ]; then cp -R "$bindings/lib/web" "$package/Runtime/Plugins/macOS/web~"; fi
 
 # (Unity does not see what ends with ~.)
 find "$package" -mindepth 1 -name '*~' -prune -o -not -name '*.meta' -print | while read -r file; do

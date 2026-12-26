@@ -83,7 +83,7 @@ final class Show {
     }
 
     /** (AWT lays out what is on a screen alone.) */
-    private static void layOut(Container container) {
+    static void layOut(Container container) {
         container.doLayout();
         for (Component c : container.getComponents()) {
             if (c instanceof Container inside) layOut(inside);

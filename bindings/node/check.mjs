@@ -1,13 +1,14 @@
 // Uses the binding as an application does, without a window, and says what is wrong; 0 when nothing is.
 //   node --experimental-ffi check.mjs
-//   deno run --allow-ffi --allow-env --allow-read --allow-write --allow-run check.mjs
-import { execFileSync } from 'node:child_process';
+//   deno run --allow-ffi --allow-env --allow-read --allow-write --allow-run --allow-net=127.0.0.1 check.mjs
+import { execFile, execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { inspect, isDeepStrictEqual } from 'node:util';
+import { inspect, isDeepStrictEqual, promisify } from 'node:util';
 import { inflateSync } from 'node:zlib';
 import { LilyFrameError, open, Page, Script, View } from './lilyframe.mjs';
 
@@ -159,6 +160,7 @@ const MENU = `<!doctype html><style>:root{--accent:#f00} body{margin:0} b{displa
   lilyframe.provide({
     heal(amount) { return lilyframe.values.health += amount; },
     async cost(item) { return (await lilyframe.app.price(item)).gold; },
+    ask(name) { return lilyframe.app[name](); },
     fail() { throw new Error('no luck'); },
   });
   </script>`;
@@ -214,6 +216,7 @@ async function bound(threaded) {
   await page.wait();
   same([...page.events()].filter(({ type }) => type === 'call').map(({ name, data }) => [name, data]), [['use', ['Sword']]],
     'a function taken back is an event');
+  await fails('CALL_FAILED', 'one that nobody defined', () => page.call('ask', 'nobody'), 'no function nobody');
 
   same(await seen(page, 150, 5), '#ff0000', 'a custom property');
   page.setStyle('--accent', '#0000ff');
@@ -358,9 +361,11 @@ function drawn(file, x, y) {
   return `#${rows.subarray(at, at + 3).toString('hex')}`;
 }
 
+/** How this runtime runs an example. */
+const run = globalThis.Deno ? ['run', '--allow-ffi', '--allow-env', '--allow-read', '--allow-write'] : process.execArgv;
+
 /** The examples, each in a process of its own, in a folder of their own. */
 function examples(folder) {
-  const run = globalThis.Deno ? ['run', '--allow-ffi', '--allow-env', '--allow-read', '--allow-write'] : process.execArgv;
   const example = (name) => {
     console.log(`the example ${name}`);
     return execFileSync(process.execPath, [...run, join(folder, 'node/examples', name)], { cwd: folder, encoding: 'utf8', timeout: 120_000 });
@@ -372,6 +377,228 @@ function examples(folder) {
   check(example('hud.mjs').includes('the bag holds 2 Potion\nhealth is now 55\nheal gives 55'), 'the sword is used');
   same([drawn(at('hud-before.png'), 40, 98), drawn(at('hud-after.png'), 40, 98)], ['#f5a524', '#2f9e44'], "the hud's pictures");
   check(example('rules.mjs').startsWith('level 1 strikes: '), 'the fight');
+}
+
+const SITE = `<!doctype html><title>Shop</title><body style="margin:0;background:#c80000" onclick="
+  document.body.style.background = '#00c800'; fetch('/clicked')"><script>window.lilyframe && fetch('/given')</script>`;
+
+/** A small server, the same page at every path: each is a site of its own. */
+async function serve(html) {
+  const asked = [];
+  const server = createServer(({ url }, response) => {
+    asked.push(url);
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => {
+    server.closeAllConnections();
+    server.close();
+  };
+  return { origin: `http://127.0.0.1:${server.address().port}`, asked, close };
+}
+
+/** A page of the web; true when the library shows them. */
+async function web(folder) {
+  const { origin, asked, close } = await serve(SITE);
+  const shown = `${origin}/shop?q=%C3%A9#top`, address = shown.replace('http', 'HTTP');
+  try {
+    using page = new Page({ width: 480, height: 400 });
+    try {
+      page.show(address);
+    } catch (error) {
+      check(error.status === 'UNSUPPORTED', `why there is none: ${error}`);
+      console.log(`a page of the web: not checked further, ${error.message}`);
+      return false;
+    }
+    console.log('a page of the web');
+    await page.wait('loaded', 60_000);
+    const told = [...page.events()].filter(({ type }) => type === 'address' || type === 'loaded').map(({ type, text }) => [type, text]);
+    same(told, [['address', shown], ['loaded', 'Shop']], 'its address and its title');
+    same(page.address, shown, 'whose page it is');
+    same(await seen(page, 150, 100), '#c80000', 'its colour');
+    page.set('secret', 1);
+    page.click(150, 100);
+    for (const until = performance.now() + 60_000; performance.now() < until; await later(20)) {
+      if (await seen(page, 150, 100) === '#00c800' && asked.includes('/clicked')) break;
+    }
+    same(await seen(page, 150, 100), '#00c800', 'it answers a click');
+    check([...page.events()].some(({ type, text }) => type === 'console' && text.includes("nothing of the application's"))
+      && asked.includes('/clicked') && !asked.includes('/given'), `nothing of the program's reaches it: ${asked}`);
+    page.show(join(site, 'index.html'));
+    await page.wait('loaded', 60_000);
+    same([await seen(page, 57, 141), page.address], ['#2f6fde', ''], "a page of the program's after it");
+    page.show(new URL('http://127.0.0.1:1/'));
+    await fails('LOAD_FAILED', 'an address where nobody answers', () => page.wait('loaded', 60_000), '127.0.0.1');
+    check([...page.events()].some(({ type }) => type === 'load-failed'), 'which is told too');
+
+    console.log('the example site.mjs');
+    same((await lines(folder, 'site.mjs', address)).at(-1), `${shown} is in site.png: Shop`, 'what it says');
+    same(drawn(join(folder, 'site.png'), 900, 600), '#c80000', 'its picture');
+    return true;
+  } finally {
+    close();
+  }
+}
+
+/** What an example prints, while the servers here answer. */
+async function lines(folder, name, address) {
+  const { stdout } = await promisify(execFile)(process.execPath, [...run, join(folder, 'node/examples', name), address], { cwd: folder });
+  return stdout.trimEnd().split('\n');
+}
+
+const BOUND_SITE = `<!doctype html><title>Bound</title><body style="margin:0">
+  <button style="position:absolute;left:0;top:0;width:100px;height:100px">Buy</button>
+  <a href="AWAY" style="position:absolute;left:0;top:200px;width:100px;height:100px">Away</a>
+  <script>
+  const L = globalThis.lilyframe;
+  fetch(L ? '/bound' : '/free');
+  if (L) {
+    L.provide({ twice: (n) => n * 2 });
+    L.onmessage = (m) => L.postMessage({ echo: m });
+    document.querySelector('button').onclick = () => L.app.buy('Sword', 2).then((v) => L.postMessage(v));
+  }
+  </script>`;
+
+/** The next event of a type, waited for; one before it is passed over. */
+async function heard(page, type, part = '') {
+  for (const until = performance.now() + 60_000; performance.now() < until; await later(10)) {
+    await page.wait('idle', 50).catch(() => {});
+    for (const event of page.events()) if (event.type === type && event.text.includes(part)) return event;
+  }
+}
+
+/** Two servers are two sites: one is bound to the program, and the user goes to the other. */
+async function boundSite(threaded) {
+  console.log(`a site bound to the program${threaded ? ', on a thread of the library' : ''}`);
+  const other = await serve(BOUND_SITE), away = `${other.origin}/away`, mine = await serve(BOUND_SITE.replace('AWAY', away));
+  const { origin } = mine, golds = [], bought = [];
+  const buy = (item, count) => {
+    bought.push(`${count} ${item}`);
+    return { left: 3 };
+  };
+  try {
+    using page = new Page({ width: 480, height: 400, threaded });
+    page.define('own', () => bought.push('own'));
+    page.on('change', ({ name, value }) => golds.push([name, value]));
+    page.allow(origin, { buy, fail: () => { throw new Error('/a/file'); } }, ['gold']);
+    page.show(`${origin}/shop`);
+    page.set('gold', 40);
+    page.set('secret', 1);
+    check(await heard(page, 'loaded'), 'the site is there');
+    same(await page.call('twice', 21), 42, 'a function the site gives');
+    page.click(50, 50);
+    same([(await heard(page, 'message'))?.data, bought], [{ left: 3 }, ['2 Sword']], 'the site calls the program');
+    page.post(['a', 1]);
+    same((await heard(page, 'message'))?.data, { echo: ['a', 1] }, 'a message, there and back');
+    same(await page.run("[lilyframe.values.gold, 'secret' in lilyframe.values, location.pathname]", origin), [40, false, '/shop'],
+      'the values that are named, and no other');
+    await page.run('lilyframe.values.gold = 7; undefined');
+    await page.wait('idle', 60_000);
+    same([golds, page.get('gold')], [[['gold', 7]], 7], 'a value the site writes');
+    await fails('CALL_FAILED', 'a function that is not named', () => page.run('lilyframe.app.own()'), 'own');
+    let told;
+    const printed = await errors(async () => (told = await page.run('lilyframe.app.fail().catch((e) => e.message)')));
+    same([told, printed.includes('/a/file')], ['fail failed', true], 'a site is told that it failed, and no more');
+    same((await heard(page, 'console', '/a/file'))?.value, 2, 'the program is told why');
+    await fails('NOTHING', 'a script for another site', () => page.run('1', other.origin));
+    same([page.canGoBack, page.go('back')], [false, false], 'nowhere to go back to');
+
+    // The user follows a link: what the program says before it has polled where to is not for that page.
+    page.click(50, 250);
+    for (const until = performance.now() + 60_000; performance.now() < until && other.asked.length < 2;) {
+      await page.wait('idle', 50).catch(() => {});
+      await later(10);
+    }
+    await page.wait('idle', 60_000);
+    same(page.address, `${origin}/shop`, 'the program is not told by the way');
+    await fails('CALL_FAILED', 'a call for the page that was there', () => page.call('twice', 1), 'replaced');
+    same((await heard(page, 'address'))?.text, away, 'then it is');
+    same([page.address, page.canGoBack, page.canGoForward], [away, true, false], 'whose page it is, and a way back');
+    same(other.asked, ['/away', '/free'], 'the other site has nothing');
+    await fails('NOTHING', 'a script for the site that was there', () => page.run('1', origin));
+    same([page.go('back'), (await heard(page, 'address'))?.text, page.canGoForward], [true, `${origin}/shop`, true], 'back');
+    same(await page.call('twice', 4), 8, 'and bound again');
+
+    // One table of functions, for the program's own pages and for all sites.
+    let refused = 0;
+    for (const again of [() => page.define('buy', () => 1), () => page.allow(other.origin, { own: () => 1 })]) {
+      try {
+        again();
+      } catch (error) {
+        if (error.message.includes('another function already')) refused++;
+      }
+    }
+    let wrong;
+    try {
+      page.define('own', undefined);
+    } catch (error) {
+      wrong = error;
+    }
+    check(wrong instanceof TypeError, `what is no function: ${wrong}`);
+    // (A name with a space in it would be two, and the site would have what is meant for the program's own pages.)
+    for (const names of [[{ 'buy own': buy }], [{ buy }, ['gold secret']]]) {
+      try {
+        page.allow(origin, ...names);
+      } catch (error) {
+        if (error.message.includes('is not the name')) refused++;
+      }
+    }
+    await fails('CALL_FAILED', 'nor by half a name', () => page.run('lilyframe.app.own()'), 'own');
+    page.allow(other.origin, { buy });
+    page.disallow(other.origin);
+    same([refused, await page.run("lilyframe.app.buy('Potion', 1)")], [4, { left: 3 }], 'two functions of one name are refused, one for two sites is not');
+
+    await page.run("lilyframe.values.gold = 8; lilyframe.postMessage('still'); 0");
+    await page.wait('idle', 60_000);
+    page.allow(origin.replace('http://127.0.0.1', 'HTTP://127.1'), { buy });
+    same([...page.events()].filter(({ type }) => type === 'change' || type === 'message').map(({ text }) => text), ['"still"'],
+      'a value the site is not given any more is not heard, and its messages are');
+    await page.run("lilyframe.postMessage('late'); 0");
+    await page.wait('idle', 60_000);
+    page.disallow(origin);
+    check(![...page.events()].some(({ type }) => type === 'message'), 'a site that has nothing any more is not heard');
+    await fails('CALL_FAILED', 'nor called', () => page.call('twice', 4));
+    page.define('buy', () => 1);
+    await fails('INVALID_ARGUMENT', 'what is no origin', async () => page.allow(`${origin}/shop`));
+    page.show(join(site, 'index.html'));
+    same([(await heard(page, 'address'))?.text, page.address, page.canGoBack], ['', '', false], "a page of the program's after it");
+  } finally {
+    mine.close();
+    other.close();
+  }
+}
+
+/** The program goes on while a site talks without end, on the library's thread, faster than it is listened to. */
+async function endless() {
+  const { origin, close } = await serve('<script>setInterval(() => { try { for (;;) lilyframe.postMessage(1); } catch {} }, 0)</script>');
+  try {
+    using page = new Page({ width: 100, height: 100, threaded: true });
+    page.allow(origin);
+    page.show(origin);
+    await page.wait('loaded', 60_000);
+    let heard = 0;
+    page.on('message', () => {
+      if (++heard > 30_000) throw new Error('the program does nothing but listen to it');
+      for (const until = performance.now() + 0.2; performance.now() < until;);
+    });
+    const end = await page.wait('idle', 100).catch((error) => error);
+    check(heard > 0 && end?.status === 'TIMEOUT', `a site that talks without end: ${end}`);
+  } finally {
+    close();
+  }
+}
+
+async function boundExample(folder) {
+  console.log('the example bound.mjs');
+  const { origin, close } = await serve(readFileSync(new URL('../site/shop.html', import.meta.url), 'utf8'));
+  try {
+    same(await lines(folder, 'bound.mjs', `${origin}/shop.html`),
+      ['Potion bought for 12, 88 gold left', 'Potion bought for 9, 79 gold left', `${origin}/shop.html is in bound.png`], 'what it says');
+    // (A button of the site's, white on its paper.)
+    same(drawn(join(folder, 'bound.png'), 500, 210), '#ffffff', 'its picture');
+  } finally {
+    close();
+  }
 }
 
 await used(false);
@@ -389,6 +616,12 @@ try {
   cpSync(join(here, '../examples'), pages, { recursive: true, filter: (name) => !name.endsWith('.lily') });
   if (existsSync(join(here, '../lib'))) symlinkSync(join(here, '../lib'), join(folder, 'lib'), 'junction');
   examples(folder);
+  if (await web(folder)) {
+    await boundSite(false);
+    await boundSite(true);
+    await endless();
+    await boundExample(folder);
+  }
   if (frog) {
     await froglet(pages);
     await firstDrawing();

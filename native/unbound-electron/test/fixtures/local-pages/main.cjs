@@ -19,7 +19,13 @@ const EVENTS = ['will-navigate', 'did-start-navigation', 'did-navigate', 'did-fa
 async function main() {
   fs.cpSync(path.join(__dirname, 'site'), site, { recursive: true });
   fs.writeFileSync(path.join(folder, 'outside.html'), '<!doctype html><title>outside</title>');
-  fs.symlinkSync(path.join(folder, 'outside.html'), path.join(site, 'link.html'));
+  // (A user of Windows may make no link to a file: one to the folder around then, out of the site as well.)
+  try {
+    fs.symlinkSync(path.join(folder, 'outside.html'), path.join(site, 'link.html'));
+  } catch (e) {
+    if (process.platform !== 'win32' || e.code !== 'EPERM') throw e;
+    fs.symlinkSync(folder, path.join(site, 'link.html'), 'junction');
+  }
   const answer = (name, title) => new Response(`<!doctype html><title>${title}</title><p>${name}`, { headers: { 'content-type': 'text/html' } });
   const own = session.fromPartition('local-pages');
   own.protocol.handle('shown', (request) => {

@@ -143,8 +143,30 @@ pub fn compact(text: &str) -> Option<String> {
     (s.at == s.s.len()).then_some(out)
 }
 
-/// The members of an object, or the items of an array (their names empty), each as it is written.
-fn parts(text: &str, open: u8) -> Option<Vec<(String, &str)>> {
+/// Whether `text` is JSON: nothing is kept of it, however long it is.
+pub fn is(text: &str) -> bool {
+    let mut s = Scan { s: text.as_bytes(), at: 0 };
+    s.space();
+    let one = s.value(DEPTH, &mut None).is_some();
+    s.space();
+    one && s.at == s.s.len()
+}
+
+/// The first item of an array, whatever comes after it.
+pub fn first(text: &str) -> Option<&str> {
+    let mut s = Scan { s: text.as_bytes(), at: 0 };
+    s.space();
+    if !s.eat(b'[') {
+        return None;
+    }
+    s.space();
+    let from = s.at;
+    s.value(DEPTH, &mut None)?;
+    text.get(from..s.at)
+}
+
+/// The members of an object, or the items of an array (their names empty), each as it is written. None: they are more than `most`.
+fn parts(text: &str, open: u8, most: usize) -> Option<Vec<(String, &str)>> {
     let close = if open == b'{' { b'}' } else { b']' };
     let mut s = Scan { s: text.as_bytes(), at: 0 };
     let mut found = Vec::new();
@@ -168,7 +190,7 @@ fn parts(text: &str, open: u8) -> Option<Vec<(String, &str)>> {
                 s.space();
             }
             let from = s.at;
-            s.value(DEPTH, &mut None)?;
+            s.value(DEPTH, &mut None).filter(|()| found.len() < most)?;
             found.push((name, &text[from..s.at]));
             s.space();
             if s.eat(close) {
@@ -184,11 +206,16 @@ fn parts(text: &str, open: u8) -> Option<Vec<(String, &str)>> {
 }
 
 pub fn items(text: &str) -> Option<Vec<&str>> {
-    Some(parts(text, b'[')?.into_iter().map(|(_, v)| v).collect())
+    few(text, usize::MAX)
+}
+
+/// The items of an array that has `most` at most: of one with millions, nothing is kept.
+pub fn few(text: &str, most: usize) -> Option<Vec<&str>> {
+    Some(parts(text, b'[', most)?.into_iter().map(|(_, v)| v).collect())
 }
 
 pub fn members(text: &str) -> Option<Vec<(String, &str)>> {
-    parts(text, b'{')
+    parts(text, b'{', usize::MAX)
 }
 
 /// The text a JSON string says.
@@ -235,8 +262,9 @@ mod tests {
             "NaN",
             "'a'",
         ] {
-            assert_eq!(compact(t), None, "{t}");
+            assert_eq!((compact(t), is(t)), (None, false), "{t}");
         }
+        assert!(is(" { \"a\" : [ 1 , 2 ] } ") && is("\"a\\u00e9\""));
     }
 
     #[test]
@@ -244,6 +272,8 @@ mod tests {
         assert_eq!(items(" [ 1, \"a,b\" , [2,3] ] "), Some(vec!["1", "\"a,b\"", "[2,3]"]));
         assert_eq!(items("[]"), Some(vec![]));
         assert_eq!(items("{}"), None);
+        assert_eq!((few("[1,[2,3]]", 2), few("[1,2,3]", 2)), (Some(vec!["1", "[2,3]"]), None));
+        assert_eq!((first(" [ \"a,b\" , 2"), first("[12,"), first("[]"), first("12")), (Some("\"a,b\""), Some("12"), None, None));
         let found = members("{\"a\\n\": 1, \"b\": {\"c\": 2}}").expect("an object");
         assert_eq!(found, vec![("a\n".to_owned(), "1"), ("b".to_owned(), "{\"c\": 2}")]);
         assert_eq!(string("\"\\u00e9\\ud83d\\ude00\""), Some("é😀".to_owned()));

@@ -339,6 +339,10 @@ window does not wait. With the word given only once the frame was laid out (the 
 screen before the scripts in 3 runs out of 3 without the wait, and the page was in 3 out of 3 with it, 11 to 30 ms after the frame
 was laid out (machine under load). The price: a window that says nothing holds a page's scripts back 100 ms, once. Quote: **no**.
 
+Open: in one visit of GitHub of those 96 (`6908e4bb`, its third round) the window's word came more than 230 ms after the page was
+known, where it takes 20 to 45 ms. What held it is not known, the visit was not traced. Past 100 ms the wait above does not help:
+that page's first picture still comes after its scripts.
+
 A page is shown before its iframes' documents have come. Until `dc8d76f0` its first frame waited for each of them, one
 after the other: an advertisement's slow server held the whole page. From the page opened to its first picture, median of
 3 first visits each, builds of `6d112ab1` and `4e79c071` in turn (2026-12-22):
@@ -678,6 +682,47 @@ The same method and pages as above, before being the build with the section abov
 
 The boxes computed are the same (363 for 20 comments), and so is what the lists hold. Quote: **with its method**, as a measure of
 the layout, not of a page in the browser.
+
+### Rows moved in a long table (2026-12-24)
+
+When a script put an element's children in another order, everything under that element was styled and built again: one row
+moved to the top of 6,000 cost as much as the table. The same happened when rows were taken out at one end and others put in at
+the other. Now as many children as are still in the order they were in keep what they have, and only the others are built.
+
+A page of ours with a table of 6,000 rows in one body, a change each second for 12 s, then the median turn of a run. Three runs of
+each build in turn, a local page, load 11 to 48. Before is `ec4179b2`, after is the same with this change alone. Instructions of
+the page's process in millions (its scripts and its pictures in them), and the time from the end of the script to the second
+frame after it, the median [least to greatest] of the three runs:
+
+| | Before | After |
+|---|---|---|
+| The last row put first | 6,615 M [6,057 to 7,198]; 666 ms [565 to 967] | **328 M** [324 to 485]; **45 ms** [40 to 47] |
+| 200 rows taken out at the start, 200 new ones at the end | 2,434 M [2,314 to 2,775]; 576 ms [287 to 586] | **647 M** [624 to 774]; **76 ms** [67 to 76] |
+| 200 rows moved from the start to the end | 2,392 M [2,391 to 2,407]; 278 ms [266 to 408] | **556 M** [538 to 584]; **66 ms** [59 to 95] |
+
+What is kept is also what the user and the page had under way on the other rows. Checked beside Chromium 152 (headless) with a
+list of five items, each with a typed field, a box scrolled by 200 pixels or so and an animation of ten seconds, 1 or 2 seconds
+after its start; `insertBefore` puts the fourth item first, or the second one last, the focus being in the item moved or in
+another:
+
+| | Chromium 152 | Before | After |
+|---|---|---|---|
+| Typed text, every item | kept | kept | kept |
+| Focus, in the item moved (`document.activeElement`) | lost, with a `blur` | the same | the same |
+| Focus, in another item | kept | kept | kept |
+| Box scrolled and animation, in the item moved | back at 0, begun again | not so in the item put first: kept, and lost by the three it passed | as Chromium |
+| Box scrolled and animation, in the others | kept | lost by the items passed | as Chromium |
+
+Two differences from Chromium stay, both from before this change. `scrollTop` still gives a script the old number for the box of
+the item moved, which is drawn from its top. And a list whose markup is written again the same (`innerHTML`) keeps its scrolled
+boxes and goes on with its animations, where Chromium starts them all again.
+
+The worst case is a little dearer. The styles and boxes alone (release build of `lilyframe-compiler`, seven changes in a row,
+processor time, median [least to greatest]), for 40,000 paragraphs turned round, where only one can stay: 318 ms [307 to 330]
+before, 364 ms [319 to 418] after; shuffled, 333 [324 to 342] and 351 [341 to 390]; one of them moved, 304 [296 to 330] and
+**43 ms** [40 to 50]. With 10,000 and 20,000 of them turned round: 80 and 169 ms, in proportion.
+
+Quote: **yes** for the table, with its date and its page.
 
 ### A grid of tens of thousands of items (2026-12-24)
 

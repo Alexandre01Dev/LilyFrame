@@ -645,7 +645,7 @@ fn source_with_hint<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], _name_hash: O
     (utf8(scope, text), None)
 }
 
-fn throw_error(scope: &v8::PinScope, message: &str) {
+pub(crate) fn throw_error(scope: &v8::PinScope, message: &str) {
     let m = utf8(scope, message.as_bytes());
     let e = v8::Exception::error(scope, m);
     scope.throw_exception(e);
@@ -1205,7 +1205,7 @@ fn install_function_to_string(scope: &mut v8::PinScope) {
     let Some(proto) = function.get(scope, k.into()).and_then(|v| v8::Local::<v8::Object>::try_from(v).ok()) else { return };
     let k = utf8(scope, b"toString");
     let Some(engine) = proto.get(scope, k.into()).filter(|v| v.is_function()) else { return };
-    let Some(ours) = v8::Function::builder(function_to_string).data(engine).length(0).constructor_behavior(v8::ConstructorBehavior::Throw).build(scope) else { return };
+    let Some(ours) = v8::Function::builder(guarded!(function_to_string)).data(engine).length(0).constructor_behavior(v8::ConstructorBehavior::Throw).build(scope) else { return };
     ours.set_name(k);
     proto.define_own_property(scope, k.into(), ours.into(), v8::PropertyAttribute::DONT_ENUM);
 }
@@ -1923,10 +1923,23 @@ fn canvas_text_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgument
     rv.set_double(n as f64);
 }
 
+/// The function `$f` as V8 is given it: a panic in it, or in one of the native DOM's under it, is thrown (panics.rs).
+macro_rules! guarded {
+    ($f:ident) => {{
+        fn called<'s>(scope: &mut v8::PinScope<'s, '_>, args: v8::FunctionCallbackArguments<'s>, rv: v8::ReturnValue<'s, v8::Value>) {
+            if $crate::panics::caught(stringify!($f), || $f(scope, args, rv)).is_none() {
+                $crate::v8world::throw_error(scope, $crate::panics::MESSAGE);
+            }
+        }
+        called
+    }};
+}
+pub(crate) use guarded;
+
 /// Each function on the object under its name (V8 takes a callback by its type: each one its own call).
 macro_rules! put_functions {
     ($scope:expr, $object:expr, $($name:literal => $f:ident),* $(,)?) => {
-        $(if let Some(function) = v8::Function::new($scope, $f) {
+        $(if let Some(function) = v8::Function::new($scope, $crate::v8world::guarded!($f)) {
             let k = utf8($scope, $name.as_bytes());
             $object.set($scope, k.into(), function.into());
         })*
@@ -2283,10 +2296,16 @@ fn resolve_module<'s>(
     referrer: v8::Local<'s, v8::Module>,
 ) -> Option<v8::Local<'s, v8::Module>> {
     v8::callback_scope!(unsafe scope, context);
-    let base = world(scope).module_names.get(&referrer.get_identity_hash().get()).cloned().unwrap_or_default();
-    let specifier = specifier.to_rust_string_lossy(scope);
-    let name = normalize(scope, &specifier, &base)?;
-    load_module(scope, &name)
+    let found = crate::panics::caught("resolve_module", || {
+        let base = world(scope).module_names.get(&referrer.get_identity_hash().get()).cloned().unwrap_or_default();
+        let specifier = specifier.to_rust_string_lossy(scope);
+        let name = normalize(scope, &specifier, &base)?;
+        load_module(scope, &name)
+    });
+    found.unwrap_or_else(|| {
+        throw_error(scope, crate::panics::MESSAGE);
+        None
+    })
 }
 
 /// import.meta.url: the module's address (the DOM's __lily_module_url), its name otherwise.
@@ -2319,6 +2338,18 @@ fn dynamic_import<'s>(
     specifier: v8::Local<'s, v8::String>,
     _attributes: v8::Local<'s, v8::FixedArray>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
+    let promise = crate::panics::caught("import()", || import_asked(scope, resource, specifier));
+    if promise.is_none() {
+        throw_error(scope, crate::panics::MESSAGE);
+    }
+    promise.flatten()
+}
+
+fn import_asked<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resource: v8::Local<'s, v8::Value>,
+    specifier: v8::Local<'s, v8::String>,
+) -> Option<v8::Local<'s, v8::Promise>> {
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
     let base = if resource.is_string() { resource.to_rust_string_lossy(scope) } else { String::new() };
@@ -2338,7 +2369,7 @@ fn dynamic_import<'s>(
         }
         let data = v8::Array::new_with_elements(tc, &[resolver.into(), specifier.into(), base_value.into()]);
         let mut queued = false;
-        if let Some(task) = v8::Function::builder(import_task).data(data.into()).build(tc) {
+        if let Some(task) = v8::Function::builder(guarded!(import_task)).data(data.into()).build(tc) {
             let undefined = v8::undefined(tc);
             queued = later.call(tc, undefined.into(), &[task.into()]).is_some();
         }
@@ -3841,8 +3872,12 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
         let scope = &mut v8::ContextScope::new(hs, context);
         v8::tc_scope!(let tc, scope);
         let w = world(tc);
-        let status = f(w, tc);
+        let status = crate::panics::caught("entry", || f(w, tc));
         let w = world(tc);
+        let status = status.unwrap_or_else(|| {
+            set_text(&mut w.error, crate::panics::MESSAGE.as_bytes());
+            LFJS_EXCEPTION
+        });
         if w.depth == 1 && w.preload.as_ref().is_some_and(preload::Pending::expired) {
             w.preload = None;
         }

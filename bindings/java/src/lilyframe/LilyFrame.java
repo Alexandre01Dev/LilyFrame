@@ -70,6 +70,9 @@ public final class LilyFrame {
         REPLY_LATER("lfe_reply_later", ADDRESS, ADDRESS),
         ANSWER("lfe_view_answer", JAVA_LONG, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS),
         STYLE("lfe_view_style", JAVA_LONG, ADDRESS, ADDRESS),
+        ALLOW("lfe_view_allow", JAVA_LONG, ADDRESS, ADDRESS, ADDRESS),
+        RUN("lfe_view_run", JAVA_LONG, ADDRESS, ADDRESS, JAVA_INT, ADDRESS),
+        GO("lfe_view_go", JAVA_LONG, JAVA_INT),
         DESCRIBE("lfe_view_describe", JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS),
         KEY_FROM_NAME("lfe_key_from_name", ADDRESS);
 
@@ -118,15 +121,25 @@ public final class LilyFrame {
      * @param frog Froglet's compiler, which builds the pages that changed; null: {@code $LILYFRAME_FROG}, then the
      *     {@code PATH}'s; "": none, as in a program that is shipped
      */
-    public static synchronized void open(Path library, Path data, String frog) {
+    public static void open(Path library, Path data, String frog) {
+        open(library, data, frog, null);
+    }
+
+    /**
+     * The same.
+     *
+     * @param pageHost the folder of the program that shows pages of the web; null: {@code web}, beside the library
+     */
+    public static synchronized void open(Path library, Path data, String frog, Path pageHost) {
         if (loaded != null) throw new IllegalStateException("LilyFrame is open already: call open before the first view");
         loaded = new LilyFrame(library != null ? library.toAbsolutePath() : find());
-        if (data == null && frog == null) return;
+        if (data == null && frog == null && pageHost == null) return;
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment options = arena.allocate(64, 8);
             options.set(JAVA_INT, 0, 64);
             if (data != null) options.set(ADDRESS, 16, name(arena, data.toAbsolutePath().toString()));
             if (frog != null) options.set(ADDRESS, 24, name(arena, frog.isEmpty() ? "" : Path.of(frog).toAbsolutePath().toString()));
+            if (pageHost != null) options.set(ADDRESS, 32, name(arena, pageHost.toAbsolutePath().toString()));
             loaded.call(Function.INIT, ABI, options);
         }
     }

@@ -40,7 +40,8 @@ pub struct LibraryOptions {
     scripts_library: *const c_char,
     data_folder: *const c_char,
     frog: *const c_char,
-    reserved: [*const c_void; 4],
+    page_host: *const c_char,
+    reserved: [*const c_void; 3],
 }
 
 #[repr(C)]
@@ -54,7 +55,7 @@ pub struct RawMachine {
     pub max_side: u32,
     pub max_pixels: u64,
     pub max_views: u32,
-    reserved: u32,
+    pub web: u32,
 }
 
 /// `lfe_view_options` without its wake: `Handle::create` adds it.
@@ -126,9 +127,10 @@ const _: () = {
     #[cfg(target_pointer_width = "64")]
     assert!(
         size_of::<LibraryOptions>() == 64
-            && offset_of!(LibraryOptions, frog) == 24
+            && offset_of!(LibraryOptions, page_host) == 32
             && size_of::<Source>() == 24
             && size_of::<RawMachine>() == 40
+            && offset_of!(RawMachine, web) == 36
             && size_of::<ViewOptions>() == 88
             && offset_of!(ViewOptions, wake) == 40
             && size_of::<RawFrame>() == 208
@@ -198,6 +200,9 @@ functions! {
     lfe_view_answer: unsafe extern "C" fn(u64, u32, *const c_char, u32, *const c_char) -> u32;
     lfe_view_style: unsafe extern "C" fn(u64, *const c_char, *const c_char) -> u32;
     lfe_view_describe: unsafe extern "C" fn(u64, *mut c_char, u32, *mut u32) -> u32;
+    lfe_view_allow: unsafe extern "C" fn(u64, *const c_char, *const c_char, *const c_char) -> u32;
+    lfe_view_run: unsafe extern "C" fn(u64, *const c_char, *const c_char, u32, *mut u32) -> u32;
+    lfe_view_go: extern "C" fn(u64, u32) -> u32;
     lfe_reply_json: unsafe extern "C" fn(*mut c_void, *const c_char, u32) -> u32;
     lfe_reply_error: unsafe extern "C" fn(*mut c_void, *const c_char) -> u32;
     lfe_reply_later: unsafe extern "C" fn(*mut c_void, *mut u32) -> u32;
@@ -372,6 +377,15 @@ pub fn path(path: &Path) -> Result<CString, Error> {
     c_text(full.to_str().ok_or_else(|| wrong("a path that is not Unicode".to_owned()))?)
 }
 
+/// What a page is opened by, as the library takes it: an address of the web as it is, else a path.
+fn place(given: &Path) -> Result<CString, Error> {
+    let is = |text: &str, scheme: &str| text.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme));
+    match given.to_str() {
+        Some(address) if is(address, "http://") || is(address, "https://") => c_text(address),
+        _ => path(given),
+    }
+}
+
 /// Why something failed, as the library takes it: a text of a page or a panic may be long, and hold a NUL.
 fn why(text: &str) -> CString {
     let text: String = text.chars().take(4000).map(|c| if c == '\0' { ' ' } else { c }).collect();
@@ -424,14 +438,21 @@ impl Api {
         unsafe { CStr::from_ptr((self.f.lfe_version)()) }.to_string_lossy().into_owned()
     }
 
-    pub fn init(&self, scripts: Option<&CStr>, data: Option<&CStr>, frog: Option<&CStr>) -> Result<(), Error> {
+    pub fn init(
+        &self,
+        scripts: Option<&CStr>,
+        data: Option<&CStr>,
+        frog: Option<&CStr>,
+        page_host: Option<&CStr>,
+    ) -> Result<(), Error> {
         let options = LibraryOptions {
             size: size_of::<LibraryOptions>() as u32,
             flags: 0,
             scripts_library: scripts.map_or(null(), CStr::as_ptr),
             data_folder: data.map_or(null(), CStr::as_ptr),
             frog: frog.map_or(null(), CStr::as_ptr),
-            reserved: [null(); 4],
+            page_host: page_host.map_or(null(), CStr::as_ptr),
+            reserved: [null(); 3],
         };
         // SAFETY: a structure and texts that outlive the call.
         self.check(unsafe { (self.f.lfe_init)(ABI, &options) }).map(drop)
@@ -637,10 +658,10 @@ impl<D: Driver> Handle<D> {
 
     // ---- What the page and the application share. ----
 
-    pub fn open(&self, file: &Path) -> Result<(), Error> {
-        let file = path(file)?;
+    pub fn open(&self, given: &Path) -> Result<(), Error> {
+        let given = place(given)?;
         // SAFETY: a text that ends with a NUL.
-        self.api.check(unsafe { (self.api.f.lfe_view_open)(self.id, file.as_ptr()) }).map(drop)
+        self.api.check(unsafe { (self.api.f.lfe_view_open)(self.id, given.as_ptr()) }).map(drop)
     }
 
     pub fn open_sources(&self, files: &[(&str, &str)]) -> Result<(), Error> {
@@ -719,6 +740,30 @@ impl<D: Driver> Handle<D> {
     pub fn describe(&self) -> Result<Option<String>, Error> {
         // SAFETY: a buffer of the size told.
         self.api.text(|text, room, length| unsafe { (self.api.f.lfe_view_describe)(self.id, text, room, length) })
+    }
+
+    /// given: the names of the functions and of the values, with a space between; None: nothing any more.
+    pub fn allow(&self, origin: &str, given: Option<(&str, &str)>) -> Result<(), Error> {
+        let origin = c_text(origin)?;
+        let given = given.map(|(functions, values)| Ok((c_text(functions)?, c_text(values)?))).transpose()?;
+        let (functions, values) = given.as_ref().map_or((null(), null()), |(f, v)| (f.as_ptr(), v.as_ptr()));
+        // SAFETY: texts that end with a NUL, or null.
+        self.api.check(unsafe { (self.api.f.lfe_view_allow)(self.id, origin.as_ptr(), functions, values) }).map(drop)
+    }
+
+    /// The number of the script's call.
+    pub fn run(&self, script: &str, origin: Option<&str>) -> Result<u32, Error> {
+        let (origin, count) = (origin.map(c_text).transpose()?, length(script.len())?);
+        let origin = origin.as_ref().map_or(null(), |origin| origin.as_ptr());
+        let mut call = 0;
+        // SAFETY: a text that ends with a NUL or null, one with its length, and a number to write.
+        let status = unsafe { (self.api.f.lfe_view_run)(self.id, origin, script.as_ptr().cast(), count, &mut call) };
+        let ran = self.api.check(status)?;
+        if ran { Ok(call) } else { Err(Error::new(Status::Nothing, self.api.last_error())) }
+    }
+
+    pub fn go(&self, place: u32) -> Result<bool, Error> {
+        self.api.check((self.api.f.lfe_view_go)(self.id, place))
     }
 
     /// After a turn of the page's on this thread: ends the views that a function let go of meanwhile.

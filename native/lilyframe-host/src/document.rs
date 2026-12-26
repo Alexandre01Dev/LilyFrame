@@ -981,6 +981,7 @@ impl Document {
         if node.corner_radius > 0.0 && style.radii() == [0.0; 4] {
             style.set_radii([node.corner_radius as f64; 4]);
         }
+        style.bound_radii();
         let set_focusable = |style: &mut Style, tab: i32| {
             style.set_u32(536, core::FOCUS_FOCUSABLE);
             style.set_i32(540, tab);
@@ -1907,6 +1908,7 @@ impl Document {
         } else {
             (*page.nodes[n].style).clone()
         };
+        style.bound_radii();
         if let Some(rgba) = p.rgba {
             style.set_rgba(rgba);
         }

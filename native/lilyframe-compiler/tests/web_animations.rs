@@ -3,7 +3,7 @@
 //! effect easing reaches, and a script's keyframes (`Element.animate`) compiled as CSS's are, property by property
 //! (Blink's `KeyframeEffectModelBase`: each property between the keyframes that give it), what cannot be interpolated
 //! applied discretely, what Blink ignores in keyframes ignored.
-use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage, Moment};
 use lilyframe_compiler::motion::{field, length, Animation, Direction, Easing, Fill, Phase, ScriptKeyframe, ScriptTiming, StepPosition};
 use lilyframe_compiler::node::NodeId;
 
@@ -239,19 +239,19 @@ fn what_cannot_be_interpolated_is_applied_discretely_and_what_blink_ignores_is_i
     assert_eq!(effect.ignored, vec!["animation-name".to_string(), "will-change".to_string()]);
     assert_eq!(effect.parts.len(), 1, "the opacity");
     let justify = effect.discrete.iter().find(|d| d.property == "justify-content").expect("justify-content");
-    assert_eq!(justify.at(0.0), Some("flex-start"));
-    assert_eq!(justify.at(0.49), Some("flex-start"));
-    assert_eq!(justify.at(0.5), Some("center"), "flipped at the eased half way");
-    assert_eq!(justify.at(1.0), Some("center"));
+    assert_eq!(justify.at(0.0, None).as_deref(), Some("flex-start"));
+    assert_eq!(justify.at(0.49, None).as_deref(), Some("flex-start"));
+    assert_eq!(justify.at(0.5, None).as_deref(), Some("center"), "flipped at the eased half way");
+    assert_eq!(justify.at(1.0, None).as_deref(), Some("center"));
     // A custom property given at its end only: the element's own (no value) until half way.
     let tone = effect.discrete.iter().find(|d| d.property == "--tone").expect("--tone");
-    assert_eq!(tone.at(0.25), None);
-    assert_eq!(tone.at(0.75), Some("dark"));
+    assert_eq!(tone.at(0.25, None).as_deref(), None);
+    assert_eq!(tone.at(0.75, None).as_deref(), Some("dark"));
     // The keyframe's easing moves the flip: ease-in reaches half way late.
     let late = ScriptKeyframe { easing: Easing::parse("ease-in").unwrap(), ..key(0.0, &[("justify-content", "flex-start")]) };
     let effect = p.script_effect(s, &[late, key(1.0, &[("justify-content", "center")])], &second()).unwrap();
-    assert_eq!(effect.discrete[0].at(0.6), Some("flex-start"));
-    assert_eq!(effect.discrete[0].at(0.7), Some("center"));
+    assert_eq!(effect.discrete[0].at(0.6, None).as_deref(), Some("flex-start"));
+    assert_eq!(effect.discrete[0].at(0.7, None).as_deref(), Some("center"));
 }
 
 #[test]
@@ -263,16 +263,17 @@ fn animated_declarations_restyle_the_element_over_its_own_and_go_away() {
     assert_eq!((p.tree[s].style.width.value, p.tree[c].style.width.value), (10.0, 10.0));
     // The animations origin: over the rules and the style attribute, under !important; what inherits follows.
     let given = [("--w", "30px"), ("height", "40px"), ("padding-left", "7px")].map(|(a, b)| (a.to_string(), b.to_string()));
-    let (count, _) = p.animate_declarations(s, &given);
+    let moment = |animations: &[(String, String)]| vec![Moment { node: s, animations: animations.to_vec(), ..Default::default() }];
+    let (count, _) = p.animate_declarations(moment(&given));
     assert!(count > 0);
     assert_eq!(p.tree[s].style.width.value, 30.0, "its var() follows the animated custom property");
     assert_eq!(p.tree[c].style.width.value, 30.0, "and its child's, which inherits it");
     assert_eq!(p.tree[s].style.height.value, 20.0, "an important declaration is over the animations");
     assert_eq!(p.tree[s].style.padding.left.value, 7.0, "the style attribute is under them");
     // The same again: nothing to do.
-    assert_eq!(p.animate_declarations(s, &given).0, 0);
+    assert_eq!(p.animate_declarations(moment(&given)).0, 0);
     // None any more: its own values.
-    p.animate_declarations(s, &[]);
+    p.animate_declarations(moment(&[]));
     assert_eq!((p.tree[s].style.width.value, p.tree[c].style.width.value), (10.0, 10.0));
     assert_eq!(p.tree[s].style.padding.left.value, 4.0);
 }

@@ -923,7 +923,8 @@ pub unsafe extern "C" fn lfcanvas_color(text: *const u8, len: usize) -> i64 {
         return -1;
     }
     // SAFETY: as the caller says.
-    color(&String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(text, len) }))
+    let text = unsafe { std::slice::from_raw_parts(text, len) };
+    crate::panics::kept("lfcanvas_color", || color(&String::from_utf8_lossy(text)), || {})
 }
 
 /// dombind.c's `canvasFill`: the path's commands (`flatten`) filled (`fill`): 1 when drawn, else 0.
@@ -939,8 +940,7 @@ pub unsafe extern "C" fn lfcanvas_fill(px: *mut u8, px_len: usize, w: u32, path:
     let px = unsafe { std::slice::from_raw_parts_mut(px, px_len) };
     let path = if path.is_null() || path_len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(path, path_len) } };
     let spec = unsafe { std::slice::from_raw_parts(spec, spec_len) };
-    let Some(polygons) = flatten(path) else { return 0 };
-    fill(px, w as usize, &polygons, spec) as u32
+    crate::panics::kept("lfcanvas_fill", || flatten(path).is_some_and(|polygons| fill(px, w as usize, &polygons, spec)) as u32, || {})
 }
 
 /// dombind.c's `canvasImage` (`image`): 1 when drawn, else 0.
@@ -956,7 +956,7 @@ pub unsafe extern "C" fn lfcanvas_image(px: *mut u8, px_len: usize, w: u32, src:
     let px = unsafe { std::slice::from_raw_parts_mut(px, px_len) };
     let src = unsafe { std::slice::from_raw_parts(src, src_len) };
     let spec = unsafe { std::slice::from_raw_parts(spec, spec_len) };
-    image(px, w as usize, src, sw as usize, spec) as u32
+    crate::panics::kept("lfcanvas_image", || image(px, w as usize, src, sw as usize, spec) as u32, || {})
 }
 
 #[cfg(test)]

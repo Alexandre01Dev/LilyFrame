@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::atom::Atom;
+use crate::compiler::{is_movable, movable, Movable};
 
 /// How far above the element the root is that `rule` matches with, `ups` being sorted; None for a rule of no @scope.
 fn up_of(ups: &[(u32, u16)], rule: u32) -> Option<u16> {
@@ -58,6 +59,8 @@ pub struct Sheets {
     /// What the cache of computed values asks of them, once asked (`MatchedKey`).
     pub(crate) plain: std::cell::OnceCell<bool>,
     pub(crate) insets: std::cell::OnceCell<bool>,
+    /// Those a transition may move by declarations of the moment, once asked (`compiler::changes`).
+    movable: std::cell::OnceCell<Option<Movable>>,
 }
 
 impl Sheets {
@@ -118,6 +121,15 @@ impl Own {
         }
         hints
     }
+
+    /// Those a transition may move by declarations of the moment, HTML's and SVG's presentational ones (`hints`) first.
+    pub(crate) fn movable(&self, hints: &[Declaration]) -> Option<Movable> {
+        if self.all.is_none() && !hints.iter().any(is_movable) {
+            return self.sheets.movable.get_or_init(|| movable(self.sheets.iter().map(|c| &c.declaration))).clone();
+        }
+        let hints: Vec<Rc<Declaration>> = hints.iter().filter(|d| is_movable(d)).cloned().map(Rc::new).collect();
+        movable(hints.iter().chain(self.iter().map(|c| &c.declaration)))
+    }
 }
 
 impl std::ops::Deref for Own {
@@ -136,6 +148,8 @@ pub struct Generated {
     pub(crate) hash: u64,
     /// Whether one is of a pseudo-element the element's own values read: its selection, its scrollbars.
     pub(crate) read_by_element: bool,
+    /// Those of `::before` and of `::after` a transition may move by declarations of the moment, once asked.
+    movable: std::cell::OnceCell<[Option<Movable>; 2]>,
 }
 
 /// One list, shared by all that keep it (a page styled with Tailwind has a hundred for each of its elements).
@@ -146,7 +160,13 @@ impl Generated {
         list.retain(|(name, c)| takes(name, &c.declaration.property));
         let hash = identity(list.iter().map(|(_, c)| &c.declaration));
         let read_by_element = list.iter().any(|(name, _)| name == "selection" || name.starts_with("-webkit-scrollbar"));
-        Generated { list: list.into(), hash, read_by_element }
+        Generated { list: list.into(), hash, read_by_element, movable: Default::default() }
+    }
+
+    /// Those of `::before` (0) or `::after` (1) a transition may move by declarations of the moment.
+    pub(crate) fn movable(&self, which: usize) -> Option<Movable> {
+        let of = |name: &str| movable(self.list.iter().filter(|(of, _)| *of == name).map(|(_, c)| &c.declaration));
+        self.movable.get_or_init(|| [of("before"), of("after")])[which].clone()
     }
 }
 

@@ -557,6 +557,15 @@ impl Style {
             self.set_f64(464 + 8 * i, *v);
         }
     }
+    /// Its radii as the core takes them, none below zero: the pixels of `calc(100% - 1px)` are, whose corners the host works
+    /// out in the box (`Node::radii_xy`). The core refuses a whole batch for one that is.
+    pub fn bound_radii(&mut self) {
+        for at in (0..4).flat_map(|i| [464 + 8 * i, 944 + 8 * i]) {
+            if self.f64_at(at) < 0.0 {
+                self.set_f64(at, 0.0);
+            }
+        }
+    }
     pub fn line_height_unit(&self) -> u32 {
         self.u32_at(576)
     }

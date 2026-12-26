@@ -901,6 +901,45 @@ mod tests {
         assert_eq!(read("p a=b/ c"), is("p", "a=b/|c="));
     }
 
+    /// A slash at the end of a tag (Edge 159): part of a value without quotes, nothing after an element of HTML, the end of
+    /// one of SVG's or MathML's. (A page made small says `<a href=/>`: its links had no address nor text.)
+    #[test]
+    fn a_slash_ends_a_tag_in_svg_alone() {
+        fn write(dom: &Dom, e: ElementId, out: &mut String) {
+            for &c in &dom[e].children {
+                if dom[c].is_text() {
+                    out.push_str(dom[c].text.as_deref().unwrap_or(""));
+                } else {
+                    let attributes: String = dom[c].attributes.iter().map(|(k, v)| format!(" {k}={v}")).collect();
+                    out.push_str(&format!("<{}{attributes}>", dom[c].tag));
+                    write(dom, c, out);
+                    out.push_str("</>");
+                }
+            }
+        }
+        let read = |html: &str| {
+            let dom = parse(&format!("<!doctype html><html><head></head><body>{html}</body></html>"), false);
+            let body = dom.nodes.iter().position(|n| n.tag == "body").map(|i| i as ElementId).unwrap();
+            let mut out = String::new();
+            write(&dom, body, &mut out);
+            out
+        };
+        for (html, tree) in [
+            ("<a href=/>x</a>y", "<a href=/>x</>y"),
+            ("<a href=/a/>x</a>", "<a href=/a/>x</>"),
+            ("<a href='/' />x</a>", "<a href=/>x</>"),
+            ("<u/>x</u>y", "<u>x</>y"),
+            ("<b a/>x</b>", "<b a=>x</>"),
+            ("<br/>x<img src=a/>y", "<br></>x<img src=a/></>y"),
+            ("<svg><g/><path d=x /><a><g/></a></svg>y", "<svg><g></><path d=x></><a><g></></></>y"),
+            ("<svg/>x", "<svg></>x"),
+            ("<svg><foreignObject><b/>x</b><svg><g/></svg></foreignObject><g/></svg>", "<svg><foreignobject><b>x</><svg><g></></></><g></></>"),
+            ("<math><mi/><mrow/></math>x", "<math><mi></><mrow></></>x"),
+        ] {
+            assert_eq!(read(html), tree, "{html}");
+        }
+    }
+
     #[test]
     fn the_top_of_a_page_ends_after_so_many_nodes() {
         let top_of = |nodes, open: &dyn Fn() -> Dom| super::top_of(TopEnd { nodes, after: 0, most_nodes: nodes, most_text: usize::MAX }, open);

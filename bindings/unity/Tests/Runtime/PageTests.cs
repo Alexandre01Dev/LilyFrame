@@ -4,7 +4,11 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using LilyFrame.Embed;
 using NUnit.Framework;
@@ -32,7 +36,26 @@ namespace LilyFrame.Tests
             });
             </script>";
 
+        /// <summary>Red, and green once it is clicked; blue where it finds lilyframe.</summary>
+        internal const string SHOP = @"<!doctype html><title>Shop</title><body style=""margin:0""><script>
+            document.body.style.background = window.lilyframe ? '#00c' : '#c80000';
+            document.onclick = () => document.body.style.background = '#00c800';
+            </script>";
+
+        /// <summary>A button that buys, a link, and what the game may call and say there.</summary>
+        private const string TRADER = @"<!doctype html><title>Trader</title>
+            <style>body{margin:0} button,a{display:block;width:100px;height:100px}</style>
+            <button>Buy</button><a>Elsewhere</a>
+            <script>
+            const program = globalThis.lilyframe, got = [];
+            document.querySelector('button').onclick = async () => program.postMessage(await program.app.buy('Sword', 2));
+            document.querySelector('a').onclick = () => { for (let i = 0; i < 20; i++) program?.postMessage(i); };
+            program?.provide({ twice: (n) => n * 2 });
+            if (program) program.onmessage = (said) => { got.push(said); program.postMessage({ echo: said }); };
+            </script>";
+
         private readonly List<PageEvent> _said = new List<PageEvent>();
+        private readonly List<LilyFrameSite> _sites = new List<LilyFrameSite>();
         private GameObject _scene;
         private Canvas _canvas;
         private LilyFramePage _page;
@@ -41,6 +64,7 @@ namespace LilyFrame.Tests
         public void SetUp()
         {
             _said.Clear();
+            _sites.Clear();
             _scene = new GameObject("Scene", typeof(EventSystem));
             var canvas = new GameObject("Canvas", typeof(Canvas));
             canvas.transform.SetParent(_scene.transform, false);
@@ -80,7 +104,7 @@ namespace LilyFrame.Tests
             Assert.AreEqual(70f, healths.Single());
             hud.SetStyle("color.accent", "#2f9e44");
             yield return Until(() => Shows(20, 49, 0x2f9e44), "a token of the page's styles");
-            Save("hud.png");
+            Save(_page.Texture, "hud.png");
             var wrong = Assert.Throws<EmbedException>(() => hud.Set("helth", 1));
             Assert.IsTrue(wrong.Message.Contains("health?"), wrong.Message);
 
@@ -92,7 +116,7 @@ namespace LilyFrame.Tests
             Assert.AreEqual(70, hud.Get<int>("health"));
             string text = File.ReadAllText(file);
             LogAssert.Expect(LogType.Error, new Regex(@"hud\.fletx:\d+:\d+: "));
-            File.WriteAllText(file, text.Replace("{health()}", "{helth()}"));
+            File.WriteAllText(file, text.Replace("value={health()}", "value={helth()}"));
             yield return Until(() => _said.Exists(e => e.Kind == EventKind.Diagnostic), "a mistake is told");
             Assert.AreEqual(71, hud.Call<int>("heal", 1));
         }
@@ -181,7 +205,7 @@ namespace LilyFrame.Tests
             Assert.AreEqual(0f, volumes.Single());
             Assert.IsTrue(menu.Get<bool>("muted"), "what the page finds of itself");
             yield return null;
-            Save("menu.png");
+            Save(_page.Texture, "menu.png");
         }
 
         [UnityTest]
@@ -203,7 +227,7 @@ namespace LilyFrame.Tests
             // The texture's first row is the page's top.
             Texture2D texture = _page.Texture;
             yield return Until(() => Shows(57, 130, 0x2f6fde), "the button is blue");
-            Save("page.png");
+            Save(_page.Texture, "page.png");
             _canvas.scaleFactor = 2;
             ((RectTransform)_page.transform).sizeDelta = new Vector2(500, 420);
             yield return Until(() => texture.width == 1000 && texture.height == 840, "the picture has its new size");
@@ -218,6 +242,220 @@ namespace LilyFrame.Tests
             page.Dispose();
         }
 
+        /// <summary>A page of the web, from a server of the test's own on this machine.</summary>
+        [UnityTest]
+        public IEnumerator APageOfTheWebIsShown([Values(false, true)] bool threaded)
+        {
+            string own = Copied("Page/page/index.html");
+            var addresses = new List<string>();
+            using (var site = new Site(SHOP))
+            {
+                // (An address is one whatever the case of its scheme.)
+                string asked = "HTTP" + site.Address.Substring(4);
+                Show("", threaded, 480, 400);
+                if (!LilyFramePage.Machine.Web)
+                {
+                    Assert.Throws<EmbedException>(() => _page.Show(asked));
+                }
+                NeedsTheWeb();
+                _page.AddressChanged.AddListener(addresses.Add);
+                _page.Show(asked);
+                yield return Until(() => _said.Exists(e => e.Kind == EventKind.Loaded), "a page of the web is there");
+                Assert.AreEqual("Shop", _said.Find(e => e.Kind == EventKind.Loaded).Text);
+                Assert.AreEqual(site.Address, addresses.Single());
+                Assert.AreEqual(site.Address, _page.Address);
+                yield return Until(() => Shows(150, 100, 0xc80000), "its colour, and it has no window.lilyframe");
+                Click(150, 100);
+                yield return Until(() => Shows(150, 100, 0x00c800), "it answers a click");
+                _page.Page.Set("secret", 1);
+                yield return Until(
+                    () => _said.Exists(e => e.Kind == EventKind.Console && e.Text.Contains("nothing of the")),
+                    "nothing of the game's reaches it");
+                Save(_page.Texture, "site.png");
+            }
+            _page.Show(own);
+            yield return Until(() => Shows(57, 130, 0x2f6fde), "a page of the game's own after it");
+            yield return Until(() => _page.Address == "" && addresses.Count == 2, "which has no address");
+            LogAssert.Expect(LogType.Error, new Regex(@"127\.0\.0\.1:1"));
+            _page.Show("http://127.0.0.1:1/");
+            yield return Until(
+                () => _said.Exists(e => e.Kind == EventKind.LoadFailed), "a refused address is told");
+        }
+
+        /// <summary>A site bound to the game, and another, which are two ports: what one is given is not the other's.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator ASiteIsBound([Values(false, true)] bool threaded)
+        {
+            NeedsTheWeb();
+            using (var one = new Site(TRADER))
+            using (var other = new Site(TRADER))
+            {
+                int sold = 0;
+                bool stolen = false;
+                var golds = new List<float>();
+                var gold = new LilyFrameValue { Name = "gold" };
+                gold.Number.AddListener(golds.Add);
+                _sites.Add(new LilyFrameSite
+                {
+                    Origin = one.Origin,
+                    Functions = { "buy", "break" },
+                    Values = { "gold" },
+                });
+                Show(one.Address, threaded, 480, 400, gold);
+                Page page = _page.Page;
+                page.Define("buy", (string item, int count) => $"Sold: {sold += count} {item}");
+                page.Define("steal", () => stolen = true);
+                page.Define("break", (string path) => path == "" ? 0 : throw new InvalidOperationException("why it fails"));
+                page.Set("gold", 40);
+                page.Set("secret", 1);
+                yield return Until(() => Arrived(one), "a site that is bound");
+
+                Click(50, 50);
+                yield return Until(() => Message("Sold: 2 Sword"), "it calls a function of the game's");
+                Assert.AreEqual(42, page.Call<int>("twice", 21));
+                page.Post("[\"a\"]");
+                yield return Until(() => Message("{\"echo\":[\"a\"]}"), "a message, there and back");
+                Assert.AreEqual("[40,false]", page.RunJson("[program.values.gold, 'secret' in program.values]", one.Origin));
+                page.RunJson("program.values.gold = 7; 0");
+                yield return Until(() => golds.Count > 0, "the scene hears of a value it writes");
+                Assert.AreEqual(7f, golds.Single());
+                Assert.AreEqual(7, page.Get<int>("gold"));
+                string Why(string call) => page.RunJson($"program.app.{call}.then(() => 'done', (e) => e.message)");
+                Assert.IsTrue(Why("steal()") != "\"done\"" && !stolen, "a function that is not named is refused");
+                LogAssert.Expect(LogType.Error, new Regex("why it fails"));
+                string why = Why("break('a')");
+                Assert.IsTrue(why.Contains("break failed") && !why.Contains("why"), $"a site is not told why one fails: {why}");
+
+                // The user follows a link.
+                void Link() => page.RunJson($"document.querySelector('a').href = '{other.Address}'; 0", one.Origin);
+                Link();
+                _said.Clear();
+                Click(50, 150);
+                yield return Until(() => Arrived(other), "a link leads elsewhere");
+                Assert.IsTrue(_page.CanGoBack && !_page.CanGoForward, "with a way back");
+                Assert.AreEqual("\"undefined\"", page.RunJson("typeof program", other.Origin));
+                var gone = Assert.Throws<EmbedException>(() => page.RunJson("1", one.Origin));
+                Assert.AreEqual(Status.Nothing, gone.Status);
+                gone = Assert.Throws<EmbedException>(() => page.Call("twice", 21));
+                Assert.AreEqual(Status.CallFailed, gone.Status);
+                Assert.AreEqual(40, page.Get<int>("gold"));
+                _page.GoBack();
+                yield return Until(() => Arrived(one), "the first is there again");
+                Assert.IsTrue(!_page.CanGoBack && _page.CanGoForward, "with a way forward");
+                Assert.AreEqual(8, page.Call<int>("twice", 4));
+                _page.GoForward();
+                yield return Until(() => Arrived(other), "the second");
+                Assert.IsTrue(!page.Go(Step.Forward), "nowhere to go");
+
+                // What the game says is for the page whose address it was told, though another is there already:
+                // after a long frame, the first one's last messages and the other's address are taken together.
+                page.Allow(other.Origin);
+                string known = _page.Address;
+                _page.AddressChanged.AddListener(address => known = address);
+                void Speak() => page.Post($"\"{known}\"");
+                _page.Said += said =>
+                {
+                    if (said.Kind == EventKind.Message && !said.Text.Contains("echo"))
+                    {
+                        Speak();
+                    }
+                };
+                foreach (int hitch in new[] { 0, threaded ? 2000 : 0 })
+                {
+                    _page.GoBack();
+                    yield return Until(() => Arrived(one), "back to it");
+                    Link();
+                    Click(50, 150);
+                    Thread.Sleep(hitch);
+                    while (known == one.Address)
+                    {
+                        Speak();
+                        yield return null;
+                    }
+                    Speak();
+                    yield return Until(() => Arrived(other), "and away");
+                    string got = page.RunJson("got.length > 0 ? got.filter((said) => said !== location.href) : 'none'", other.Origin);
+                    Assert.AreEqual("[]", got);
+                }
+
+                _page.GoBack();
+                yield return Until(() => Arrived(one), "back, to take all from it");
+                page.Disallow(one.Origin);
+                _said.Clear();
+                page.RunJson("setTimeout(() => program.postMessage('late')); program.app.buy('Sword', 1).catch(() => 0)");
+                for (int i = 0; i < 20; i++)
+                {
+                    yield return null;
+                }
+                Assert.IsTrue(sold == 2 && !Message(""), "what is taken back is over");
+
+                _said.Clear();
+                page.ShowSources(("own.html", "<title>Own</title>"));
+                yield return Until(() => _said.Exists(e => e.Kind == EventKind.Loaded), "a page of the game's own");
+                Assert.IsTrue(_page.Address == "" && !_page.CanGoBack, "which has no address");
+                int told = _said.FindIndex(e => e.Kind == EventKind.Address);
+                Assert.IsTrue(told >= 0 && told < _said.FindIndex(e => e.Kind == EventKind.Loaded), "told before it is there");
+            }
+        }
+
+        /// <summary>What a Start does, when the site goes elsewhere by itself meanwhile.</summary>
+        [UnityTest]
+        public IEnumerator WhatIsSaidBeforeTheFirstFrameIsForTheSiteOpened()
+        {
+            NeedsTheWeb();
+            using (var other = new Site(TRADER))
+            using (var one = new Site($"{TRADER}<script>location.href = '{other.Address}'</script>"))
+            {
+                Show("", false, 480, 400);
+                Page page = _page.Page;
+                page.Allow(one.Origin);
+                page.Allow(other.Origin);
+                page.Show(one.Address);
+                bool Left()
+                {
+                    try
+                    {
+                        page.RunJson("0", other.Origin);
+                        return true;
+                    }
+                    catch (EmbedException)
+                    {
+                        return false;
+                    }
+                }
+                for (float end = Time.realtimeSinceStartup + PATIENCE; Time.realtimeSinceStartup < end && !Left();)
+                {
+                    page.WaitIdle(100);
+                }
+                page.Post("\"for the first\"");
+                yield return Until(() => Arrived(other), "the other site's address is told");
+                Assert.AreEqual("[]", page.RunJson("got", other.Origin));
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator AFunctionThatThePageCallsMayDestroyIt()
+        {
+            NeedsTheWeb();
+            using (var site = new Site(TRADER))
+            {
+                Show("", false, 480, 400);
+                Page page = _page.Page;
+                GameObject shown = _page.gameObject;
+                page.Define("buy", (string item, int count) => UnityEngine.Object.DestroyImmediate(shown));
+                page.Allow(site.Origin, new[] { "buy" });
+                page.Show(site.Address);
+                yield return Until(() => Arrived(site), "a site");
+                Click(50, 50);
+                yield return Until(() => _page == null, "the page is destroyed");
+                yield return null;
+                yield return null;
+                var gone = Assert.Throws<EmbedException>(() => page.PointerMove(1, 1));
+                Assert.AreEqual(Status.InvalidView, gone.Status);
+            }
+        }
+
         [UnityTest]
         public IEnumerator APageThatDoesNotExistIsTold()
         {
@@ -228,6 +466,51 @@ namespace LilyFrame.Tests
         }
 
         // ---- What the tests share. ----
+
+        /// <summary>A server with one page.</summary>
+        internal sealed class Site : IDisposable
+        {
+            private readonly TcpListener _listener = new TcpListener(IPAddress.Loopback, 0);
+            private readonly string _page;
+
+            public Site(string page)
+            {
+                _page = page;
+                _listener.Start();
+                Origin = $"http://{_listener.LocalEndpoint}";
+                Task.Run(Serve);
+            }
+
+            public string Origin { get; }
+
+            public string Address => Origin + "/shop?q=%C3%A9#top";
+
+            public void Dispose() => _listener.Stop();
+
+            private void Serve()
+            {
+                try
+                {
+                    while (true)
+                    {
+                        using (TcpClient client = _listener.AcceptTcpClient())
+                        using (var asks = new StreamReader(client.GetStream()))
+                        {
+                            while (!string.IsNullOrEmpty(asks.ReadLine()))
+                            {
+                            }
+                            byte[] answer = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+                                + $"Content-Length: {_page.Length}\r\nConnection: close\r\n\r\n{_page}");
+                            client.GetStream().Write(answer, 0, answer.Length);
+                        }
+                    }
+                }
+                catch (SocketException)
+                {
+                    // The test has ended.
+                }
+            }
+        }
 
         private void Show(string file, bool threaded, int width, int height, params LilyFrameValue[] values)
         {
@@ -241,6 +524,7 @@ namespace LilyFrame.Tests
             _page.File = file;
             _page.Threaded = threaded;
             _page.Values.AddRange(values);
+            _page.Sites.AddRange(_sites);
             _page.Said += _said.Add;
             shown.SetActive(true);
         }
@@ -263,14 +547,23 @@ namespace LilyFrame.Tests
             return to;
         }
 
-        private static void NeedsFrog()
+        internal static void NeedsFrog()
         {
+            // (As the library looks for it: $LILYFRAME_FROG set to nothing says that there is none.)
             string named = Environment.GetEnvironmentVariable("LILYFRAME_FROG");
             string[] folders = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator);
             bool Holds(string folder, string file) => File.Exists(Path.Combine(folder, file));
-            if (string.IsNullOrEmpty(named) && !folders.Any(at => Holds(at, "frog") || Holds(at, "frog.exe")))
+            if (named == "" || (named == null && !folders.Any(at => Holds(at, "frog") || Holds(at, "frog.exe"))))
             {
                 Assert.Ignore("not checked: no frog here");
+            }
+        }
+
+        internal static void NeedsTheWeb()
+        {
+            if (!LilyFramePage.Machine.Web)
+            {
+                Assert.Ignore("not checked: no page of the web is shown here");
             }
         }
 
@@ -290,6 +583,10 @@ namespace LilyFrame.Tests
             ExecuteEvents.Execute(_page.gameObject, pointer, ExecuteEvents.pointerUpHandler);
         }
 
+        /// <summary>The page of a site is there, and nothing was said since.</summary>
+        private bool Arrived(Site site) => _page.Address == site.Address
+            && _said.LastOrDefault(e => e.Kind == EventKind.Loaded || e.Kind == EventKind.Address).Kind == EventKind.Loaded;
+
         private bool Message(string part) => _said.Exists(e => e.Kind == EventKind.Message && e.Text.Contains(part));
 
         private bool Shows(int x, int y, int rgb)
@@ -299,9 +596,8 @@ namespace LilyFrame.Tests
         }
 
         /// <summary>The page as it is seen: a PNG's first row is its top, and an image of Unity's its bottom.</summary>
-        private void Save(string name)
+        internal static void Save(Texture2D from, string name)
         {
-            Texture2D from = _page.Texture;
             var picture = new Texture2D(from.width, from.height, TextureFormat.BGRA32, false, true);
             for (int y = 0; y < from.height; y++)
             {
@@ -315,7 +611,7 @@ namespace LilyFrame.Tests
             UnityEngine.Object.Destroy(picture);
         }
 
-        private static IEnumerator Until(Func<bool> so, string what)
+        internal static IEnumerator Until(Func<bool> so, string what)
         {
             for (float end = Time.realtimeSinceStartup + PATIENCE; !so();)
             {

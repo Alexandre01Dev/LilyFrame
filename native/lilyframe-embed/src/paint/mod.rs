@@ -30,6 +30,7 @@ mod tests;
 
 pub use textures::{Texture, Textures};
 
+use crate::picture::Pixels;
 use damage::Mark;
 use lilyframe_host::draw::DrawList;
 use pixel::{Area, Picture, Scratch, Target, View, is_empty, meet, pixels_in};
@@ -58,7 +59,7 @@ pub struct Painter {
     scale: f32,
     clear: u32,
     /// Shared with who shows it: a picture still held elsewhere is copied before it is drawn in.
-    px: Arc<Vec<u32>>,
+    px: Arc<Pixels>,
     /// What the picture shows; none when it is not known.
     marks: Option<Vec<Mark>>,
     scratch: Vec<Scratch>,
@@ -93,7 +94,7 @@ impl Painter {
     }
 
     /// The same, to keep: let go before the next frame, or that one is drawn in a copy.
-    pub fn picture(&self) -> Arc<Vec<u32>> {
+    pub fn picture(&self) -> Arc<Pixels> {
         self.px.clone()
     }
 
@@ -125,10 +126,10 @@ impl Painter {
             (self.marks, self.size, self.scale, self.clear) = (None, size, scale, clear);
             self.kept.clear();
             let count = size.0 as usize * size.1 as usize;
-            // (All of it is drawn: what it was is of no use, nor a room four times too large.)
-            match Arc::get_mut(&mut self.px).filter(|px| px.capacity() / 4 <= count) {
-                Some(px) => px.resize(count, clear),
-                None => self.px = Arc::new(vec![clear; count]),
+            // (All of it is drawn: what it was is of no use, and goes before the new one comes.)
+            if Arc::get_mut(&mut self.px).is_none_or(|px| px.len() != count) {
+                self.px = Arc::default();
+                self.px = Arc::new(Pixels::new(count, clear));
             }
         }
         let surface = [0, 0, size.0 as i32, size.1 as i32];
@@ -157,7 +158,8 @@ impl Painter {
         let crew = self.threads.clamp(1, 64);
         self.scratch.resize_with(crew, Scratch::default);
         let surface = [0, 0, self.size.0 as i32, self.size.1 as i32];
-        let mut target = Target { rect: surface, px: Arc::make_mut(&mut self.px).as_mut_slice() };
+        let px: &mut Pixels = Arc::make_mut(&mut self.px);
+        let mut target = Target { rect: surface, px };
         for part in parts {
             for y in part[1]..part[3] {
                 if let Some(row) = target.row(y, part[0], part[2]) {

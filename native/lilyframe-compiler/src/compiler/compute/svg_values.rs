@@ -204,20 +204,21 @@ pub fn between(property: &str, from: &str, to: &str, p: f64) -> Option<String> {
 
 /// Two paths' data between (SVG 2 §9.3.2: of the same commands, each number moves; an arc's flags take the nearer
 /// end's); None for others.
-fn path_between(from: &str, to: &str, p: f64) -> Option<String> {
+pub(crate) fn path_between(from: &str, to: &str, p: f64) -> Option<String> {
     let (a, b) = (commands(from)?, commands(to)?);
     if a.len() != b.len() || a.iter().zip(&b).any(|(a, b)| a.0 != b.0 || a.1.len() != b.1.len()) {
         return None;
     }
     let mut out = String::with_capacity(from.len().max(to.len()));
     for ((letter, x), (_, y)) in a.iter().zip(&b) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
         out.push(*letter);
         for (i, (x, y)) in x.iter().zip(y).enumerate() {
             let flag = letter.eq_ignore_ascii_case(&'a') && matches!(i % 7, 3 | 4);
             let v = if flag { if p < 0.5 { *x } else { *y } } else { x + (y - x) * p };
-            if i > 0 {
-                out.push(' ');
-            }
+            out.push(' ');
             out.push_str(&crate::values::format((v * 1e4).round() / 1e4));
         }
     }
@@ -326,7 +327,7 @@ mod tests {
             ("transform-box", "fill-box", "view-box", 0.5, None),
             ("r", "4px", "0px", 1.5, Some("0px")),
             ("cx", "4px", "50%", 0.5, Some("calc(2px + 25%)")),
-            ("d", "path(\"M0 0L10-5a1 1 0 0110 10\")", "path(\"M 2,0 L 20 5 a 3 1 0 1 1 20 10\")", 0.5, Some("path(\"M1 0L15 0a2 1 0 1 1 15 10\")")),
+            ("d", "path(\"M0 0L10-5a1 1 0 0110 10\")", "path(\"M 2,0 L 20 5 a 3 1 0 1 1 20 10\")", 0.5, Some("path(\"M 1 0 L 15 0 a 2 1 0 1 1 15 10\")")),
             ("d", "path(\"M0 0L1 1\")", "path(\"M0 0H1\")", 0.5, None),
         ] {
             assert_eq!(between(property, from, to, p).as_deref(), told, "{property}: {from} to {to}");
