@@ -1,7 +1,7 @@
 // The first page: one writes it on the left, it opens on the right, in its window, on the water.
 const T = {
-  en: { title: 'Start with a page.', text: 'One HTML file is enough. Change this one: the window follows.', file: 'hello.html', back: 'Put the text back', about: 'The file hello.html', learn: 'Learn', reference: 'See the reference', hello: 'Hello', say: 'Say hello', thanks: 'Thank you!' },
-  fr: { title: 'Commencez par une page.', text: 'Un seul fichier HTML suffit. Changez celui-ci : la fenêtre suit.', file: 'bonjour.html', back: 'Remettre le texte', about: 'Le fichier bonjour.html', learn: 'Apprendre', reference: 'Voir la référence', hello: 'Bonjour', say: 'Dites bonjour', thanks: 'Merci !' },
+  en: { title: 'Start with a page.', text: 'One HTML file is enough. Change this one: the window follows.', file: 'hello.html', back: 'Put the text back', about: 'The file hello.html', learn: 'Learn', reference: 'See the reference', who: 'Who draws it', browser: 'In your browser', froglight: 'In FrogLight', here: 'Your browser draws this preview.', there: 'The same file, drawn by LilyFrame on a Mac. This is a picture.', first: 'The original file, drawn by LilyFrame on a Mac. This is a picture.', hello: 'Hello', say: 'Say hello', thanks: 'Thank you!' },
+  fr: { title: 'Commencez par une page.', text: 'Un seul fichier HTML suffit. Changez celui-ci : la fenêtre suit.', file: 'bonjour.html', back: 'Remettre le texte', about: 'Le fichier bonjour.html', learn: 'Apprendre', reference: 'Voir la référence', who: 'Qui la dessine', browser: 'Dans votre navigateur', froglight: 'Dans FrogLight', here: 'Votre navigateur dessine cet aperçu.', there: 'Le même fichier, dessiné par LilyFrame sur un Mac. C’est une image.', first: 'Le fichier d’origine, dessiné par LilyFrame sur un Mac. C’est une image.', hello: 'Bonjour', say: 'Dites bonjour', thanks: 'Merci !' },
 }
 const first = t => `<style>
   body { background: #F78BB6 }
@@ -20,13 +20,17 @@ const BASE = '<!doctype html><meta charset="utf-8"><style>html{height:100%}body{
 // the reflection is the same page, upside down: it gets the same clicks
 const LINK = `<script>addEventListener('click',e=>{const a=[...document.querySelectorAll('*')].indexOf(e.target);if(e.isTrusted)parent.postMessage({click:a},'*')});addEventListener('message',e=>{if(e.source===parent&&e.data&&e.data.click>=0){const n=document.querySelectorAll('*')[e.data.click];n&&n.click&&n.click()}})<\/script>`
 
+/** The same file in FrogLight, 27 December 2026: `froglight --site <folder> --size 400x310 --capture`. */
+const SHOT = lang => new URL(`start/froglight-${lang}.png`, import.meta.url).href
+
 // The page as it is before anyone changes it is drawn here, without an iframe: it is ours, and an iframe that keeps strangers' code apart costs a whole process.
 const drawn = (host, text) => { const s = host.shadowRoot ?? host.attachShadow({ mode: 'open' }); s.innerHTML = '<div class="html" style="all:initial;display:block;height:100%">' + (BASE.replace(/^.*?(?=<style>)/, '').replace('height:100%}body{', 'height:100%}body{height:100%;') + text).replace(/(<style>)([^]*?)(<\/style>)/g, (_, x, css, y) => x + css.replace(/\bhtml\b/g, '.html').replace(/\bbody\b/g, '.body') + y).replace(/(<\/style>\s*)(?=<h1)/, '$1<div class="body">') + '</div></div>'; return s }
 
+import { choice } from '../design/choice/choice.js'
 export function start(root, { lang = 'en' } = {}) {
   const t = T[lang] ?? T.en, FIRST = first(t); root.classList.add('start')
   root.innerHTML = `<div class="grid"><div><h2>${t.title}</h2><p class="lead">${t.text}</p><div class="file"><header>${t.file}<button type="button" class="back">${t.back}</button></header><div class="field"><pre class="colours" aria-hidden="true"></pre><textarea spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="${t.about}"></textarea></div></div><p class="links"><a class="first" href="../site/${lang}/learn/index.html">${t.learn}</a><a href="../site/${lang}/reference/index.html">${t.reference}</a></p></div>
-  <div class="afloat"><div class="page" role="group" aria-label="${t.file}"></div><div class="mirror" aria-hidden="true" inert></div></div></div>`
+  <div class="side"><div class="who"><div class="choice" role="radiogroup" aria-label="${t.who}"><button type="button" role="radio" data-v="browser" aria-checked="true">${t.browser}</button><button type="button" role="radio" data-v="froglight" aria-checked="false">${t.froglight}</button></div><p aria-live="polite">${t.here}</p></div><div class="afloat"><div class="page" role="group" aria-label="${t.file}"></div><div class="mirror" aria-hidden="true" inert></div>${['page', 'mirror'].map(c => `<img class="${c} shot" src="${SHOT(lang)}" width="400" height="310" alt="${c === 'page' ? t.there : ''}" loading="lazy" decoding="async">`).join('')}</div></div></div>`
   const $ = s => root.querySelector(s), text = $('textarea'), paint = $('.colours'), back = $('.back'), float = $('.afloat'), ours = [$('.page'), $('.mirror')]; let wait = 0, frames = null
   const calm = () => { frames?.forEach(f => f.remove()); frames = null; const [page, mirror] = ours.map(e => drawn(e, FIRST)); float.append(...ours); page.querySelector('button').addEventListener('click', e => { mirror.querySelector('button').textContent = e.target.textContent }) }
   /** The visitor's own page: in two frames kept apart from the site. What was there stays until they are ready. */
@@ -36,6 +40,8 @@ export function start(root, { lang = 'en' } = {}) {
   }
   const roll = () => { paint.scrollTop = text.scrollTop; paint.scrollLeft = text.scrollLeft }, write = () => { paint.innerHTML = colour(text.value); roll() }
   addEventListener('message', e => { if (frames && e.source === frames[0].contentWindow && e.data && Number.isInteger(e.data.click)) frames[1].contentWindow.postMessage({ click: e.data.click }, '*') })
-  text.value = FIRST; write(); show(); text.addEventListener('input', () => { write(); clearTimeout(wait); wait = setTimeout(show, 220) }); text.addEventListener('scroll', roll); back.addEventListener('click', () => { text.value = FIRST; write(); show(); text.focus() })
+  // who draws: the preview, or the picture of what LilyFrame draws from the file as it was at first
+  const who = $('.who p'), tell = () => { who.textContent = float.classList.contains('drawn') ? text.value === FIRST ? t.there : t.first : t.here }; choice($('.who .choice'), v => { float.classList.toggle('drawn', v === 'froglight'); tell() })
+  text.value = FIRST; write(); show(); text.addEventListener('input', () => { write(); tell(); clearTimeout(wait); wait = setTimeout(show, 220) }); text.addEventListener('scroll', roll); back.addEventListener('click', () => { text.value = FIRST; write(); show(); text.focus() })
   return {}
 }

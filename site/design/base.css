@@ -1,18 +1,10 @@
+@import url(tokens.css);
 /* What every piece of the kit stands on: the colours of the night, the type, and one ring for the keyboard.
    The values come from the pages: home.css, weights.css, enterprise.css, compile.css. A piece reads them, it never repeats them. */
 @font-face{font-family:Fira;src:url(../polices/FiraSans-Regular.woff2);font-weight:400;font-display:swap}
 @font-face{font-family:Fira;src:url(../polices/FiraSans-Medium.woff2);font-weight:500 700;font-display:swap}
 @font-face{font-family:Inter;src:url(../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
 @font-face{font-family:JB;src:url(../polices/JetBrainsMono-latin-Regular.woff2);font-display:swap}
-:root{
-  --ground:#07161B; --ink:#EFF7F2; --text:#D5E6E2; --soft:#A9C6C3; --faint:#8FAFB3;
-  --pink:#F78BB6; --pink-over:#FFA3C6; --pink-down:#E97AA7; --on-pink:#3B0B22;
-  --deep:#17414A; --deep-over:#1F525D; --deep-down:#12353D;
-  --well:#06191FE6; --rim:#CFE9E440; --veil:#CFE9E433;
-  --lagoon:radial-gradient(ellipse at 26% 120%,#2E8C97,#17414A 58%,#12333C);
-  --paper:#F3EAD0; --on-paper:#33270F; --twine:#CDBF9B;
-  --lily:#4FB36B; --iron:#5E7580; --sun:#FFCF5C;
-}
 *{box-sizing:border-box}
 html{background:var(--ground);-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--ground);color:var(--ink);font:400 18px/1.55 Fira,sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-x:clip}
