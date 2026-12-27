@@ -1,0 +1,1058 @@
+diff --git a/lilyframe-compiler/Cargo.toml b/lilyframe-compiler/Cargo.toml
+index d570882..6fc9944 100644
+--- a/lilyframe-compiler/Cargo.toml
++++ b/lilyframe-compiler/Cargo.toml
+@@ -18,3 +18,6 @@ lilyframe_html = { path = "../lilyframe-html" }
+ 
+ [profile.release]
+ panic = "unwind"
++
++[target.'cfg(target_arch = "wasm32")'.dependencies]
++lilyframe_web_std = { path = "../lilyframe-web-std" }
+diff --git a/lilyframe-compiler/src/atom.rs b/lilyframe-compiler/src/atom.rs
+index 7407024..ae5289e 100644
+--- a/lilyframe-compiler/src/atom.rs
++++ b/lilyframe-compiler/src/atom.rs
+@@ -121,7 +121,7 @@ static KEYWORDS: &[&str] = &[
+     "visible",
+ ];
+ 
+-const _: () = assert!(std::mem::align_of::<Box<str>>() >= 2 && std::mem::size_of::<Option<Atom>>() == 8);
++const _: () = assert!(std::mem::align_of::<Box<str>>() >= 2 && std::mem::size_of::<Option<Atom>>() == std::mem::size_of::<usize>());
+ 
+ impl Atom {
+     pub fn new(s: &str) -> Atom {
+diff --git a/lilyframe-compiler/src/fallback.rs b/lilyframe-compiler/src/fallback.rs
+index 96fab8e..4a444e7 100644
+--- a/lilyframe-compiler/src/fallback.rs
++++ b/lilyframe-compiler/src/fallback.rs
+@@ -349,9 +349,14 @@ fn engine() -> Option<RunsFn> {
+             let f = unsafe { GetProcAddress(module, b"font_fallback_runs\0".as_ptr()) };
+             if f.is_null() { None } else { Some(unsafe { std::mem::transmute::<*const std::ffi::c_void, RunsFn>(f) }) }
+         }
++        // In a web page there is no library to load: the host installs its own or there is none.
++        #[cfg(target_arch = "wasm32")]
++        {
++            None
++        }
+         // Elsewhere the same library by its path, for a program that does not load the engine itself (the CPU renderer,
+         // the web-platform-tests bench).
+-        #[cfg(not(windows))]
++        #[cfg(not(any(windows, target_arch = "wasm32")))]
+         {
+             use std::os::unix::ffi::OsStrExt;
+             unsafe extern "C" {
+diff --git a/lilyframe-compiler/src/ffi.rs b/lilyframe-compiler/src/ffi.rs
+index 8259c22..f39c7da 100644
+--- a/lilyframe-compiler/src/ffi.rs
++++ b/lilyframe-compiler/src/ffi.rs
+@@ -31,7 +31,7 @@ fn joined(lines: &[String]) -> Vec<u8> {
+ }
+ 
+ /// The ABI version this library implements.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub extern "C" fn lfc_abi_version() -> u32 {
+     LFC_ABI_VERSION
+ }
+@@ -42,7 +42,7 @@ pub extern "C" fn lfc_abi_version() -> u32 {
+ ///
+ /// # Safety
+ /// `folder` must be a NUL-terminated UTF-8 string; `page` NULL or one.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfc_compile_site(folder: *const c_char, page: *const c_char, width: f64, height: f64) -> *mut LfcPage {
+     if folder.is_null() {
+         return std::ptr::null_mut();
+@@ -96,7 +96,7 @@ pub unsafe extern "C" fn lfc_compile_site(folder: *const c_char, page: *const c_
+ ///
+ /// # Safety
+ /// `page` must come from `lfc_compile_site` and not be freed.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfc_page_compiled(page: *const LfcPage) -> bool {
+     // SAFETY: a live page, as documented.
+     !page.is_null() && unsafe { &*page }.compiled
+@@ -118,7 +118,7 @@ pub const LFC_MEDIA: u32 = 5;
+ ///
+ /// # Safety
+ /// `page` must come from `lfc_compile_site` and not be freed; `length` must be writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfc_page_bytes(page: *const LfcPage, kind: u32, length: *mut usize) -> *const u8 {
+     if page.is_null() || length.is_null() {
+         return std::ptr::null();
+@@ -156,7 +156,7 @@ pub unsafe extern "C" fn lfc_page_bytes(page: *const LfcPage, kind: u32, length:
+ ///
+ /// # Safety
+ /// `page` must come from `lfc_compile_site` (or be NULL) and not be used after.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfc_page_free(page: *mut LfcPage) {
+     if !page.is_null() {
+         // SAFETY: a page this library made, freed once.
+diff --git a/lilyframe-compiler/src/lib.rs b/lilyframe-compiler/src/lib.rs
+index 68040d1..24e4d8a 100644
+--- a/lilyframe-compiler/src/lib.rs
++++ b/lilyframe-compiler/src/lib.rs
+@@ -2,6 +2,9 @@
+ //! and cascade, the user-agent style sheet) ported so a host without .NET compiles pages itself. What it makes is the
+ //! C# compiler's node tree, written as the page bundle's node records (`NODE`), so both compare byte for byte.
+ 
++#[cfg(target_arch = "wasm32")]
++extern crate lilyframe_web_std as std;
++
+ // As std's, but a line to a stream nobody reads any more is dropped: std's stop the program there, and the browser that
+ // started this one may have ended (its pipe is then closed).
+ #[cfg(not(test))]
+diff --git a/lilyframe-compiler/src/site.rs b/lilyframe-compiler/src/site.rs
+index de49cbd..f23a387 100644
+--- a/lilyframe-compiler/src/site.rs
++++ b/lilyframe-compiler/src/site.rs
+@@ -334,7 +334,8 @@ pub fn native_within_root(root: &std::path::Path, path: &std::path::Path) -> boo
+     if cfg!(windows) {
+         return within_root(&root.to_string_lossy(), &path.to_string_lossy());
+     }
+-    if !root.is_absolute() || !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
++    // (has_root: is_absolute where there are no drives, and right in a web page too, where is_absolute wants one.)
++    if !root.has_root() || !path.has_root() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+         return false;
+     }
+     resolved_within(root, path)
+@@ -1292,7 +1293,7 @@ fn data_font(root: &str, address: &str) -> Option<String> {
+     let seen = SEEN.get_or_init(Default::default);
+     let known = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
+     if let Some(file) = known
+-        && file.as_ref().is_none_or(|f| std::path::Path::new(f).is_file())
++        && file.as_ref().is_none_or(|f| std::fs::metadata(f).is_ok_and(|m| m.is_file()))
+     {
+         return file;
+     }
+@@ -2934,7 +2935,7 @@ pub fn read_font_folder(folder: &str, faces: &mut HashMap<String, String>, depth
+     // In a fixed order, whatever order the file system lists them in: the same faces win on every run.
+     paths.sort();
+     for path in paths {
+-        if path.is_dir() {
++        if std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+             if depth < 4 && !cfg!(target_os = "macos") {
+                 read_font_folder(&path.to_string_lossy(), faces, depth + 1);
+             }
+diff --git a/lilyframe-css-color/Cargo.toml b/lilyframe-css-color/Cargo.toml
+index 3655039..6c42115 100644
+--- a/lilyframe-css-color/Cargo.toml
++++ b/lilyframe-css-color/Cargo.toml
+@@ -9,3 +9,6 @@ description = "LilyFrame's CSS colour reader: CSS Color 4 and 5's functions, nam
+ crate-type = ["rlib"]
+ 
+ [dependencies]
++
++[target.'cfg(target_arch = "wasm32")'.dependencies]
++lilyframe_web_std = { path = "../lilyframe-web-std" }
+diff --git a/lilyframe-css-color/src/lib.rs b/lilyframe-css-color/src/lib.rs
+index de6e0f1..36d52ec 100644
+--- a/lilyframe-css-color/src/lib.rs
++++ b/lilyframe-css-color/src/lib.rs
+@@ -6,6 +6,9 @@
+ //! One reader of CSS colours for the HTML/CSS compiler and the SVG engine (an SVG's colours read exactly as the page's),
+ //! with the colours without a function (hex, named and system colours) and the number reader they need. No dependency.
+ 
++#[cfg(target_arch = "wasm32")]
++extern crate lilyframe_web_std as std;
++
+ use std::collections::HashMap;
+ 
+ /// The compiler's white space (`html::is_white`).
+diff --git a/lilyframe-embed/src/glyphs/mod.rs b/lilyframe-embed/src/glyphs/mod.rs
+index 80b51f0..4acbb7a 100644
+--- a/lilyframe-embed/src/glyphs/mod.rs
++++ b/lilyframe-embed/src/glyphs/mod.rs
+@@ -223,7 +223,9 @@ fn characters(path: &str, index: usize) -> Option<Box<TrueType<Fractional>>> {
+ fn open(face: &str) -> Drawn {
+     let (path, index) = split_face(face);
+     #[cfg(target_os = "macos")]
+-    if let Some(font) = mac::Face::open(&path, index) {
++    if std::env::var_os("LF_OWN_GLYPHS").is_none()
++        && let Some(font) = mac::Face::open(&path, index)
++    {
+         return Drawn::System(font);
+     }
+     #[cfg(windows)]
+diff --git a/lilyframe-embed/src/paint/raster.rs b/lilyframe-embed/src/paint/raster.rs
+index b637c47..083f269 100644
+--- a/lilyframe-embed/src/paint/raster.rs
++++ b/lilyframe-embed/src/paint/raster.rs
+@@ -760,7 +760,10 @@ fn seen_at(back: &Tilt, sx: f32, sy: f32) -> Option<(Point, f32)> {
+     }
+     let (lx, ly) = (at(x) / near, at(y) / near);
+     // (The shader's: how its x changes from a pixel to the next, across and down.)
+-    let across = ((x[0] - lx * w[0]) / near).hypot((x[1] - lx * w[1]) / near);
++    // (Not `hypot`, which guards against numbers too great to be squared: it took half of the time of a tilted page drawn in
++    // a browser, whose WebAssembly has no fused multiply-add.)
++    let (right, down) = ((x[0] - lx * w[0]) / near, (x[1] - lx * w[1]) / near);
++    let across = (right * right + down * down).sqrt();
+     Some(((lx as f32, ly as f32), (across as f32).max(1e-6)))
+ }
+ 
+diff --git a/lilyframe-host/Cargo.toml b/lilyframe-host/Cargo.toml
+index e63efbc..26a83b9 100644
+--- a/lilyframe-host/Cargo.toml
++++ b/lilyframe-host/Cargo.toml
+@@ -30,10 +30,12 @@ lilyframe_truetype = { path = "../lilyframe-truetype" }
+ lilyframe_webgl = { path = "../lilyframe-webgl", optional = true }
+ # The memory budget (frog-memory), at a fixed rev of its forge repository. The forge takes SSH keys only: where the
+ # key sits in an agent cargo's own git does not reach, build with CARGO_NET_GIT_FETCH_WITH_CLI=true.
+-frog-memory = { git = "ssh://git@192.168.0.78/alexandre/frog-memory.git", rev = "59dd4db9dd7ef16b1aa697a95a5d9ad7952aab4d" }
+ 
+ # openat and O_NOFOLLOW for std.system's files (src/froglet/process_files.rs): their values differ by system and
+ # architecture.
++[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
++frog-memory = { git = "ssh://git@192.168.0.78/alexandre/frog-memory.git", rev = "59dd4db9dd7ef16b1aa697a95a5d9ad7952aab4d" }
++
+ [target.'cfg(unix)'.dependencies]
+ libc = "0.2"
+ 
+@@ -52,3 +54,6 @@ incremental = true
+ [[test]]
+ name = "keyboard"
+ harness = false
++
++[target.'cfg(target_arch = "wasm32")'.dependencies]
++lilyframe_web_std = { path = "../lilyframe-web-std" }
+diff --git a/lilyframe-host/src/desktop.rs b/lilyframe-host/src/desktop.rs
+index 9558337..7838489 100644
+--- a/lilyframe-host/src/desktop.rs
++++ b/lilyframe-host/src/desktop.rs
+@@ -175,6 +175,8 @@ pub fn reveal(path: &Path) -> std::io::Result<()> {
+         // Explorer reads its own command line: /select,"<path>" (a path holds no double quote on Windows).
+         Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", crate::grants::display(path))).spawn()?
+     };
++    #[cfg(target_arch = "wasm32")]
++    let child = Command::new("").spawn()?;
+     #[cfg(all(unix, not(target_os = "macos")))]
+     let child = Command::new("xdg-open").arg(if path.is_dir() { path } else { path.parent().unwrap_or(path) }).spawn()?;
+     // (Reaped off the loop: `open -R` ends at once, Explorer stays.)
+diff --git a/lilyframe-host/src/document.rs b/lilyframe-host/src/document.rs
+index 36cedbb..711a744 100644
+--- a/lilyframe-host/src/document.rs
++++ b/lilyframe-host/src/document.rs
+@@ -235,7 +235,7 @@ impl FontFiles {
+ /// where that file is not, macOS has the same faces under their full names in its own font folders. Unchanged when
+ /// the file is there, on Windows, or when no equivalent is found.
+ pub fn platform_font_file(path: &str) -> String {
+-    if path.is_empty() || cfg!(windows) || std::path::Path::new(path).exists() {
++    if path.is_empty() || cfg!(windows) || std::fs::exists(path).unwrap_or(false) {
+         return path.to_string();
+     }
+     let lower = path.replace('\\', "/").to_ascii_lowercase();
+diff --git a/lilyframe-host/src/ffi.rs b/lilyframe-host/src/ffi.rs
+index 371fd5c..d5ee6fa 100644
+--- a/lilyframe-host/src/ffi.rs
++++ b/lilyframe-host/src/ffi.rs
+@@ -1265,13 +1265,13 @@ pub mod inspect;
+ #[cfg(feature = "inspector")]
+ pub use inspect::*;
+ 
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub extern "C" fn lfh_abi_version() -> u32 {
+     guard(HOST_ABI_VERSION, || HOST_ABI_VERSION)
+ }
+ 
+ /// Enable complete emoji sequences for the calling thread's glyph callbacks.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub extern "C" fn lfh_enable_emoji_sequences() -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+@@ -1284,7 +1284,7 @@ pub extern "C" fn lfh_enable_emoji_sequences() -> u32 {
+ ///
+ /// # Safety
+ /// `file` is the callback's NUL-terminated face name. `out` is null or writable for `capacity` units.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_emoji_sequence(file: *const c_char, codepoint: u32, out: *mut u16, capacity: u32) -> i32 {
+     guard(0, || {
+         fault::point();
+@@ -1311,7 +1311,7 @@ pub unsafe extern "C" fn lfh_emoji_sequence(file: *const c_char, codepoint: u32,
+ ///
+ /// # Safety
+ /// `engine` is null or a table at least as large as its `size` says, its functions the engine's.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_install_engine(abi: u32, engine: *const LfhEngine) -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+@@ -1339,7 +1339,7 @@ pub unsafe extern "C" fn lfh_install_engine(abi: u32, engine: *const LfhEngine)
+ 
+ /// ABI 3: prefers-color-scheme for every page the process compiles or restyles from now on: 0 the system's, 1 light, 2
+ /// dark (FrogLight's --color-scheme).
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub extern "C" fn lfh_set_color_scheme(scheme: u32) -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+@@ -1362,7 +1362,7 @@ pub extern "C" fn lfh_set_color_scheme(scheme: u32) -> u32 {
+ ///
+ /// # Safety
+ /// `platform` and `form_factor` must each be null or a valid C string.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_set_device(platform: *const c_char, form_factor: *const c_char, touch: u32, marks_root: u32) -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+@@ -1387,7 +1387,7 @@ pub unsafe extern "C" fn lfh_set_device(platform: *const c_char, form_factor: *c
+ /// negative or non-finite one is 0; LFH_INVALID_ARGUMENT for one past 10 000, nothing changed): the system's bars over a
+ /// page laid out under them (`viewport-fit=cover`). A page
+ /// already open takes them when it is compiled again.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub extern "C" fn lfh_set_safe_area(top: f64, right: f64, bottom: f64, left: f64) -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+@@ -1488,7 +1488,7 @@ fn memory_thread(take: bool) -> bool {
+ /// thread, which alone may call the `lfh_memory_*` functions after (LFH_WRONG_THREAD elsewhere) until it ends (its
+ /// budget then gone, another thread may make one); later calls change its size. LFH_INVALID_ARGUMENT past `LFH_MAX_MEMORY_BUDGET_MB`, nothing changed; LFH_CORE_FAILED when frog-memory
+ /// cannot start. Going past the budget never stops a page: it is said, and given to the black box.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub extern "C" fn lfh_set_memory_budget(budget_mb: u64) -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+@@ -1526,7 +1526,7 @@ pub extern "C" fn lfh_set_memory_budget(budget_mb: u64) -> u32 {
+ /// one was asked (a threshold crossed, the system's pressure). LFH_OK with no budget made. Nothing wakes the host
+ /// for it: call it also while no frame is drawn (every 250 ms to 1 s), or the system's pressure waits for the next
+ /// frame.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub extern "C" fn lfh_memory_govern() -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+@@ -1551,7 +1551,7 @@ pub extern "C" fn lfh_memory_govern() -> u32 {
+ ///
+ /// # Safety
+ /// `out` must be null or point to writable memory of at least its `size` field's bytes.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_memory_stats(out: *mut LfhMemoryStats) -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+@@ -1589,7 +1589,7 @@ pub unsafe extern "C" fn lfh_memory_stats(out: *mut LfhMemoryStats) -> u32 {
+ ///
+ /// # Safety
+ /// `path` must be a valid C string and `out` writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_open(abi: u32, path: *const c_char, out: *mut *mut LfhView) -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+@@ -1628,7 +1628,7 @@ pub unsafe extern "C" fn lfh_view_open(abi: u32, path: *const c_char, out: *mut
+ ///
+ /// # Safety
+ /// `options` is null or a table at least as large as its `size` says, its strings valid; `out` writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOptions, out: *mut *mut LfhView) -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+@@ -1769,7 +1769,7 @@ pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOpt
+ ///
+ /// # Safety
+ /// `view` must come from `lfh_view_open*` and not be used afterwards.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_destroy(view: *mut LfhView) -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+@@ -1794,7 +1794,7 @@ pub unsafe extern "C" fn lfh_view_destroy(view: *mut LfhView) -> u32 {
+ ///
+ /// # Safety
+ /// `view` must be valid and `out` writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_info(view: *const LfhView, out: *mut LfhViewInfo) -> u32 {
+     guard(LFH_PANIC, || {
+         if out.is_null() {
+@@ -1857,7 +1857,7 @@ pub unsafe extern "C" fn lfh_view_info(view: *const LfhView, out: *mut LfhViewIn
+ ///
+ /// # Safety
+ /// `view` and `host` must be valid; the counts writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_frame(
+     view: *mut LfhView,
+     host: *const LfhHost,
+@@ -1901,7 +1901,7 @@ pub unsafe extern "C" fn lfh_view_frame(
+ ///
+ /// # Safety
+ /// `view` and `host` must be valid; `out` writable, at least as large as its `size` says.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_render(view: *mut LfhView, host: *const LfhHost, x: f32, y: f32, w: f32, h: f32, scale: f32, out: *mut LfhFrame) -> u32 {
+     guard(LFH_PANIC, || {
+         if out.is_null() {
+@@ -1936,7 +1936,7 @@ pub unsafe extern "C" fn lfh_view_render(view: *mut LfhView, host: *const LfhHos
+ ///
+ /// # Safety
+ /// `view` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_forget_glyphs(view: *mut LfhView) -> u32 {
+     guard(LFH_PANIC, || {
+         // SAFETY: as documented.
+@@ -1972,7 +1972,7 @@ fn local_folder(a: &str) -> bool {
+ ///
+ /// # Safety
+ /// `view` must be valid; `folder` and `page` NUL-terminated UTF-8.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_set_site(view: *mut LfhView, folder: *const c_char, page: *const c_char) -> u32 {
+     guard(LFH_PANIC, || {
+         // SAFETY: the caller's strings, valid for the call.
+@@ -2012,7 +2012,7 @@ pub unsafe extern "C" fn lfh_view_set_site(view: *mut LfhView, folder: *const c_
+ ///
+ /// # Safety
+ /// `view` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_set_virtual_clock(view: *mut LfhView, on: u32) -> u32 {
+     guard(LFH_PANIC, || {
+         if on > 1 {
+@@ -2036,7 +2036,7 @@ pub unsafe extern "C" fn lfh_view_set_virtual_clock(view: *mut LfhView, on: u32)
+ ///
+ /// # Safety
+ /// `view` and `host` must be valid; `events` has `count` entries; `taken` null or `count` writable bytes.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_events(view: *mut LfhView, host: *const LfhHost, events: *const LfhEvent, count: u32, taken: *mut u8) -> u32 {
+     guard(LFH_PANIC, || {
+         if count > LFH_MAX_EVENTS || (count > 0 && events.is_null()) {
+@@ -2073,7 +2073,7 @@ pub unsafe extern "C" fn lfh_view_events(view: *mut LfhView, host: *const LfhHos
+ ///
+ /// # Safety
+ /// `view` must be valid and `out` writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_frame_info(view: *const LfhView, out: *mut LfhFrameInfo) -> u32 {
+     guard(LFH_PANIC, || {
+         if out.is_null() {
+@@ -2108,7 +2108,7 @@ unsafe fn table<T>(view: *const LfhView, of: impl FnOnce(&Inner) -> *const T) ->
+ ///
+ /// # Safety
+ /// `view` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_matrices(view: *const LfhView) -> *const [f32; 6] {
+     guard(std::ptr::null(), || {
+         // SAFETY: as documented.
+@@ -2121,7 +2121,7 @@ pub unsafe extern "C" fn lfh_view_matrices(view: *const LfhView) -> *const [f32;
+ ///
+ /// # Safety
+ /// `view` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_filters(view: *const LfhView) -> *const LfhFilter {
+     guard(std::ptr::null(), || {
+         // SAFETY: as documented.
+@@ -2134,7 +2134,7 @@ pub unsafe extern "C" fn lfh_view_filters(view: *const LfhView) -> *const LfhFil
+ ///
+ /// # Safety
+ /// `view` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_filter_ops(view: *const LfhView) -> *const LfhFilterOp {
+     guard(std::ptr::null(), || {
+         // SAFETY: as documented.
+@@ -2146,7 +2146,7 @@ pub unsafe extern "C" fn lfh_view_filter_ops(view: *const LfhView) -> *const Lfh
+ ///
+ /// # Safety
+ /// `view` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_items(view: *const LfhView) -> *const Item {
+     guard(std::ptr::null(), || {
+         // SAFETY: as documented.
+@@ -2158,7 +2158,7 @@ pub unsafe extern "C" fn lfh_view_items(view: *const LfhView) -> *const Item {
+ ///
+ /// # Safety
+ /// `view` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_clips(view: *const LfhView) -> *const Rect {
+     guard(std::ptr::null(), || {
+         // SAFETY: as documented.
+@@ -2172,7 +2172,7 @@ pub unsafe extern "C" fn lfh_view_clips(view: *const LfhView) -> *const Rect {
+ ///
+ /// # Safety
+ /// `view` and `host` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_pointer(
+     view: *mut LfhView,
+     host: *const LfhHost,
+@@ -2209,7 +2209,7 @@ pub unsafe extern "C" fn lfh_view_pointer(
+ ///
+ /// # Safety
+ /// `view` and `host` must be valid; `taken` null or writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_key(
+     view: *mut LfhView,
+     host: *const LfhHost,
+@@ -2246,7 +2246,7 @@ pub unsafe extern "C" fn lfh_view_key(
+ ///
+ /// # Safety
+ /// `view` and `host` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_text(view: *mut LfhView, host: *const LfhHost, codepoint: u32) -> u32 {
+     guard(LFH_PANIC, || {
+         // SAFETY: as documented.
+@@ -2270,7 +2270,7 @@ pub unsafe extern "C" fn lfh_view_text(view: *mut LfhView, host: *const LfhHost,
+ ///
+ /// # Safety
+ /// `view` and `host` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_set_color_scheme(view: *mut LfhView, host: *const LfhHost, dark: u32) -> u32 {
+     guard(LFH_PANIC, || {
+         // SAFETY: as documented.
+@@ -2296,7 +2296,7 @@ pub unsafe extern "C" fn lfh_view_set_color_scheme(view: *mut LfhView, host: *co
+ ///
+ /// # Safety
+ /// `view` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_cursor(view: *const LfhView) -> u32 {
+     guard(0, || {
+         // SAFETY: as documented.
+@@ -2313,7 +2313,7 @@ pub unsafe extern "C" fn lfh_view_cursor(view: *const LfhView) -> u32 {
+ ///
+ /// # Safety
+ /// `view` must be valid; `wake` writable or null.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_animating(view: *const LfhView, wake: *mut f64) -> u32 {
+     // (After a panic, or for a view that is none: not animating, no frame wanted.)
+     let (animating, seconds) = guard((0, -1.0), || {
+@@ -2337,7 +2337,7 @@ pub unsafe extern "C" fn lfh_view_animating(view: *const LfhView, wake: *mut f64
+ 
+ /// # Safety
+ /// `view` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_scroll_y(view: *const LfhView) -> f32 {
+     guard(0.0, || {
+         // SAFETY: as documented.
+@@ -2352,7 +2352,7 @@ pub unsafe extern "C" fn lfh_view_scroll_y(view: *const LfhView) -> f32 {
+ ///
+ /// # Safety
+ /// `view` must be valid and `out` three writable floats.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_pinch(view: *const LfhView, out: *mut f32) -> u32 {
+     guard(LFH_PANIC, || {
+         if out.is_null() {
+@@ -2376,7 +2376,7 @@ pub unsafe extern "C" fn lfh_view_pinch(view: *const LfhView, out: *mut f32) ->
+ 
+ /// # Safety
+ /// `view` must be valid.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_set_scroll_y(view: *mut LfhView, y: f32) {
+     guard((), || {
+         if !y.is_finite() {
+@@ -2395,7 +2395,7 @@ pub unsafe extern "C" fn lfh_view_set_scroll_y(view: *mut LfhView, y: f32) {
+ ///
+ /// # Safety
+ /// `view` must be valid; `buffer` has `capacity` bytes (or is null with 0); `length` writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_take_navigation(view: *mut LfhView, buffer: *mut c_char, capacity: u32, length: *mut u32) -> u32 {
+     guard(LFH_PANIC, || {
+         if length.is_null() {
+@@ -2427,7 +2427,7 @@ pub unsafe extern "C" fn lfh_view_take_navigation(view: *mut LfhView, buffer: *m
+ ///
+ /// # Safety
+ /// As `lfh_view_take_navigation`.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_take_opened(view: *mut LfhView, buffer: *mut c_char, capacity: u32, length: *mut u32) -> u32 {
+     guard(LFH_PANIC, || {
+         if length.is_null() {
+@@ -2459,7 +2459,7 @@ pub unsafe extern "C" fn lfh_view_take_opened(view: *mut LfhView, buffer: *mut c
+ ///
+ /// # Safety
+ /// As `lfh_view_take_navigation`.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_title(view: *const LfhView, buffer: *mut c_char, capacity: u32, length: *mut u32) -> u32 {
+     guard(LFH_PANIC, || {
+         if length.is_null() {
+@@ -2486,7 +2486,7 @@ pub unsafe extern "C" fn lfh_view_title(view: *const LfhView, buffer: *mut c_cha
+ ///
+ /// # Safety
+ /// `view` must be valid and `out` writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_app(view: *const LfhView, out: *mut LfhAppInfo) -> u32 {
+     guard(LFH_PANIC, || {
+         if out.is_null() {
+@@ -2519,7 +2519,7 @@ pub unsafe extern "C" fn lfh_view_app(view: *const LfhView, out: *mut LfhAppInfo
+ ///
+ /// # Safety
+ /// `view` must be valid; `regions` has `capacity` entries (or is null with 0); `count` writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_title_regions(view: *const LfhView, regions: *mut LfhTitleRegion, capacity: u32, count: *mut u32) -> u32 {
+     guard(LFH_PANIC, || {
+         if count.is_null() {
+@@ -2554,7 +2554,7 @@ pub unsafe extern "C" fn lfh_view_title_regions(view: *const LfhView, regions: *
+ ///
+ /// # Safety
+ /// `view` and `host` must be valid; `state` a table at least as large as its `size` says.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_view_set_window(view: *mut LfhView, host: *const LfhHost, state: *const LfhWindowState) -> u32 {
+     guard(LFH_PANIC, || {
+         // SAFETY: as documented.
+diff --git a/lilyframe-host/src/ffi_inspect.rs b/lilyframe-host/src/ffi_inspect.rs
+index 4382c2c..7d160df 100644
+--- a/lilyframe-host/src/ffi_inspect.rs
++++ b/lilyframe-host/src/ffi_inspect.rs
+@@ -318,7 +318,7 @@ unsafe fn reader_of(table: *const LfhDocumentReader) -> Option<CoreReader> {
+ /// # Safety
+ /// `options` is a table at least as large as its `size` says (its strings NUL-terminated or NULL, its reader a table
+ /// of one `lilyframe_ui` library's exports or NULL); `out` is writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_inspect_start(abi: u32, options: *const LfhInspectOptions, out: *mut *mut LfhInspector) -> u32 {
+     guard(LFH_PANIC, || {
+         if out.is_null() {
+@@ -444,7 +444,7 @@ unsafe fn give_string(
+ ///
+ /// # Safety
+ /// `inspector` comes from `lfh_inspect_start`; `buffer` has `capacity` bytes (or is NULL with 0); `length` writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_inspect_url(inspector: *mut LfhInspector, buffer: *mut c_char, capacity: u32, length: *mut u32) -> u32 {
+     // SAFETY: as documented.
+     guard(LFH_PANIC, || unsafe { give_string(inspector, buffer, capacity, length, |i| i.embedded.url()) })
+@@ -455,7 +455,7 @@ pub unsafe extern "C" fn lfh_inspect_url(inspector: *mut LfhInspector, buffer: *
+ ///
+ /// # Safety
+ /// As for `lfh_inspect_url`.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_inspect_window_url(
+     inspector: *mut LfhInspector,
+     buffer: *mut c_char,
+@@ -471,7 +471,7 @@ pub unsafe extern "C" fn lfh_inspect_window_url(
+ ///
+ /// # Safety
+ /// As for `lfh_inspect_url`.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_inspect_info_file(
+     inspector: *mut LfhInspector,
+     buffer: *mut c_char,
+@@ -496,7 +496,7 @@ pub unsafe extern "C" fn lfh_inspect_info_file(
+ /// `inspector` comes from `lfh_inspect_start`; `host` is NULL or a valid table; `document` is NULL or a live
+ /// `lf_ui_document` of the core the inspector reads (see `lfh_inspect_options.reader`), in no other call during this
+ /// one; `overlay` is a table at least as large as its `size` says.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_inspect_frame(
+     inspector: *mut LfhInspector,
+     host: *const LfhHost,
+@@ -573,7 +573,7 @@ pub unsafe extern "C" fn lfh_inspect_frame(
+ ///
+ /// # Safety
+ /// As for `lfh_inspect_frame`; `taken` is writable.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_inspect_pointer(
+     inspector: *mut LfhInspector,
+     document: *mut core::Document,
+@@ -609,7 +609,7 @@ pub unsafe extern "C" fn lfh_inspect_pointer(
+ ///
+ /// # Safety
+ /// `inspector` comes from `lfh_inspect_start`.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_inspect_set_pick(inspector: *mut LfhInspector, on: u32) -> u32 {
+     guard(LFH_PANIC, || {
+         // SAFETY: as documented.
+@@ -628,7 +628,7 @@ pub unsafe extern "C" fn lfh_inspect_set_pick(inspector: *mut LfhInspector, on:
+ ///
+ /// # Safety
+ /// `inspector` comes from `lfh_inspect_start`.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_inspect_open_window(inspector: *mut LfhInspector) -> u32 {
+     guard(LFH_PANIC, || {
+         // SAFETY: as documented.
+@@ -651,7 +651,7 @@ pub unsafe extern "C" fn lfh_inspect_open_window(inspector: *mut LfhInspector) -
+ ///
+ /// # Safety
+ /// `inspector` comes from `lfh_inspect_start`.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_inspect_close_window(inspector: *mut LfhInspector) -> u32 {
+     guard(LFH_PANIC, || {
+         // SAFETY: as documented.
+@@ -671,7 +671,7 @@ pub unsafe extern "C" fn lfh_inspect_close_window(inspector: *mut LfhInspector)
+ ///
+ /// # Safety
+ /// `inspector` comes from `lfh_inspect_start` and was not stopped.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lfh_inspect_stop(inspector: *mut LfhInspector) -> u32 {
+     guard(LFH_PANIC, || {
+         fault::point();
+diff --git a/lilyframe-host/src/froglet/process.rs b/lilyframe-host/src/froglet/process.rs
+index a8638b7..b8f39f8 100644
+--- a/lilyframe-host/src/froglet/process.rs
++++ b/lilyframe-host/src/froglet/process.rs
+@@ -887,6 +887,9 @@ fn machine(access: &SystemAccess) -> Vec<(String, String)> {
+     if cores > 0 {
+         out.push(("cores".into(), cores.to_string()));
+     }
++    #[cfg(target_arch = "wasm32")]
++    let mb = 0u64;
++    #[cfg(not(target_arch = "wasm32"))]
+     let mb = crate::memory::machine_memory_mb();
+     if mb > 0 {
+         out.push(("memory".into(), (mb << 20).to_string()));
+diff --git a/lilyframe-host/src/lib.rs b/lilyframe-host/src/lib.rs
+index 46b7c14..2be8a76 100644
+--- a/lilyframe-host/src/lib.rs
++++ b/lilyframe-host/src/lib.rs
+@@ -5,6 +5,9 @@
+ //! `ffi` (`include/lilyframe_host.h`), becoming a thin layer over it.
+ #![deny(unsafe_op_in_unsafe_fn)]
+ 
++#[cfg(target_arch = "wasm32")]
++extern crate lilyframe_web_std as std;
++
+ // What this crate prints with `eprintln!`/`println!` (the diagnostic switches' lines) is also kept by the engine's
+ // black box (blackbox.rs): these shadow the std macros in every module below.
+ macro_rules! eprintln {
+@@ -36,6 +39,7 @@ pub mod external;
+ pub mod failed;
+ pub mod draw;
+ pub mod electron;
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod ffi;
+ pub mod field;
+ pub mod files;
+@@ -65,6 +69,7 @@ pub mod language;
+ pub mod live;
+ mod mask;
+ pub mod media;
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod memory;
+ pub mod motion;
+ pub mod node;
+diff --git a/lilyframe-html/Cargo.toml b/lilyframe-html/Cargo.toml
+index 0c4106b..4f8cd5f 100644
+--- a/lilyframe-html/Cargo.toml
++++ b/lilyframe-html/Cargo.toml
+@@ -9,3 +9,6 @@ description = "LilyFrame's HTML parser: the HTML Standard's tokenizer and tree c
+ crate-type = ["rlib"]
+ 
+ [dependencies]
++
++[target.'cfg(target_arch = "wasm32")'.dependencies]
++lilyframe_web_std = { path = "../lilyframe-web-std" }
+diff --git a/lilyframe-html/src/lib.rs b/lilyframe-html/src/lib.rs
+index 6f0db63..4570a7a 100644
+--- a/lilyframe-html/src/lib.rs
++++ b/lilyframe-html/src/lib.rs
+@@ -7,6 +7,9 @@
+ //! (`builder::FREE_WORK`). Nothing recurses with the depth of the tree, and no element is put deeper than Chromium
+ //! puts one (`builder::MAX_DEPTH`).
+ 
++#[cfg(target_arch = "wasm32")]
++extern crate lilyframe_web_std as std;
++
+ mod builder;
+ mod doctype;
+ pub mod entities;
+diff --git a/lilyframe-svg/Cargo.toml b/lilyframe-svg/Cargo.toml
+index e1e6564..c18f6a7 100644
+--- a/lilyframe-svg/Cargo.toml
++++ b/lilyframe-svg/Cargo.toml
+@@ -13,3 +13,6 @@ crate-type = ["rlib"]
+ lilyframe_truetype = { path = "../lilyframe-truetype" }
+ # The CSS colour reader, shared with the HTML/CSS compiler: no dependency of its own.
+ lilyframe_css_color = { path = "../lilyframe-css-color" }
++
++[target.'cfg(target_arch = "wasm32")'.dependencies]
++lilyframe_web_std = { path = "../lilyframe-web-std" }
+diff --git a/lilyframe-svg/src/fonts.rs b/lilyframe-svg/src/fonts.rs
+index 4af8967..2850884 100644
+--- a/lilyframe-svg/src/fonts.rs
++++ b/lilyframe-svg/src/fonts.rs
+@@ -459,7 +459,7 @@ fn read_faces() -> HashMap<String, String> {
+                 let face = strip_font_kind(&name).trim().to_lowercase();
+                 let rooted = file.starts_with('\\') || (file.len() >= 2 && file.as_bytes()[1] == b':');
+                 let path = if rooted { file.clone() } else { format!("{system}\\{file}") };
+-                if std::path::Path::new(&path).exists() {
++                if std::fs::exists(&path).unwrap_or(false) {
+                     faces.entry(face).or_insert(path);
+                 }
+             }
+@@ -512,7 +512,7 @@ fn read_faces() -> HashMap<String, String> {
+         ("consolas", "DroidSansMono.ttf"),
+     ] {
+         let path = format!("/system/fonts/{file}");
+-        if std::path::Path::new(&path).exists() {
++        if std::fs::exists(&path).unwrap_or(false) {
+             faces.entry(face.to_string()).or_insert(path);
+         }
+     }
+diff --git a/lilyframe-svg/src/lib.rs b/lilyframe-svg/src/lib.rs
+index 1adbff9..b5c22ae 100644
+--- a/lilyframe-svg/src/lib.rs
++++ b/lilyframe-svg/src/lib.rs
+@@ -19,6 +19,9 @@
+ //! It also draws the form controls the C# host draws through it: checkboxes and radio buttons (LilyTogglePainter) and a
+ //! drop-down list's chevron.
+ 
++#[cfg(target_arch = "wasm32")]
++extern crate lilyframe_web_std as std;
++
+ // As std's, but a line to a stream nobody reads any more is dropped: std's stop the program there, and the browser that
+ // started this one may have ended (its pipe is then closed).
+ #[cfg(not(test))]
+diff --git a/lilyframe-truetype/Cargo.toml b/lilyframe-truetype/Cargo.toml
+index e85f786..33aa47c 100644
+--- a/lilyframe-truetype/Cargo.toml
++++ b/lilyframe-truetype/Cargo.toml
+@@ -9,3 +9,6 @@ description = "LilyFrame's TrueType reader: a font's advances, line metrics, cha
+ crate-type = ["rlib"]
+ 
+ [dependencies]
++
++[target.'cfg(target_arch = "wasm32")'.dependencies]
++lilyframe_web_std = { path = "../lilyframe-web-std" }
+diff --git a/lilyframe-truetype/src/lib.rs b/lilyframe-truetype/src/lib.rs
+index 53bbc2b..66a48e0 100644
+--- a/lilyframe-truetype/src/lib.rs
++++ b/lilyframe-truetype/src/lib.rs
+@@ -8,6 +8,9 @@
+ //! its own `truetype` module, with the `Measure` it measures by), so that a font from a page is parsed by one code
+ //! whichever crate reads it. No dependency.
+ 
++#[cfg(target_arch = "wasm32")]
++extern crate lilyframe_web_std as std;
++
+ // As std's, but a line to a stream nobody reads any more is dropped: std's stop the program there, and the browser that
+ // started this one may have ended (its pipe is then closed).
+ #[cfg(not(test))]
+diff --git a/lilyframe-ui/Cargo.toml b/lilyframe-ui/Cargo.toml
+index 2b66d7b..8b4f2a3 100644
+--- a/lilyframe-ui/Cargo.toml
++++ b/lilyframe-ui/Cargo.toml
+@@ -20,3 +20,6 @@ record = []
+ lilyframe_svg = { path = "../lilyframe-svg" }
+ # Taffy 0.15.0 (MIT) at 1abd8ee, vendored in ../vendor/taffy with only the features the comparison builds: no other crate.
+ taffy = { path = "../vendor/taffy", optional = true, default-features = false, features = ["std", "flexbox", "block_layout", "content_size"] }
++
++[target.'cfg(target_arch = "wasm32")'.dependencies]
++lilyframe_web_std = { path = "../lilyframe-web-std" }
+diff --git a/lilyframe-ui/src/ffi.rs b/lilyframe-ui/src/ffi.rs
+index 391a6f3..b0b6fae 100644
+--- a/lilyframe-ui/src/ffi.rs
++++ b/lilyframe-ui/src/ffi.rs
+@@ -37,7 +37,7 @@ const BUFFER_TOO_SMALL: u32 = 7;
+ const PANIC: u32 = 8;
+ 
+ /// Experimental version, not a long-term ABI guarantee. This export cannot panic.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub extern "C" fn lf_ui_abi_version() -> u32 {
+     ABI_VERSION
+ }
+@@ -49,7 +49,7 @@ pub extern "C" fn lf_ui_abi_version() -> u32 {
+ /// count memory must be writable. Each used range must be in a single allocation and live throughout
+ /// the call. Input must not be mutated, and output/count must not be accessed concurrently.
+ /// See `include/lilyframe_ui.h` for how null, misaligned and overlapping addresses are rejected.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_ui_layout_batch(
+     nodes: *const UiNode,
+     node_count: u32,
+diff --git a/lilyframe-ui/src/ffi/document.rs b/lilyframe-ui/src/ffi/document.rs
+index 58cc902..c8e8a6a 100644
+--- a/lilyframe-ui/src/ffi/document.rs
++++ b/lilyframe-ui/src/ffi/document.rs
+@@ -1488,7 +1488,7 @@ pub unsafe extern "C" fn lf_ui_document_add_font(
+ /// # Safety
+ ///
+ /// `document` must be a live handle from `lf_ui_document_create`.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_ui_document_remove_font(
+     document: *mut UiDocumentHandle,
+     font: u32,
+@@ -1520,7 +1520,7 @@ pub unsafe extern "C" fn lf_ui_document_remove_font(
+ /// # Safety
+ ///
+ /// `document` must be a live handle from `lf_ui_document_create`; `replacement` a live font of this library, or null.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_ui_document_replace_font(
+     document: *mut UiDocumentHandle,
+     font: u32,
+diff --git a/lilyframe-ui/src/ffi/document/accessibility.rs b/lilyframe-ui/src/ffi/document/accessibility.rs
+index da47bf0..10afce5 100644
+--- a/lilyframe-ui/src/ffi/document/accessibility.rs
++++ b/lilyframe-ui/src/ffi/document/accessibility.rs
+@@ -104,7 +104,7 @@ impl AccessSink for Writer {
+ ///
+ /// # Safety
+ /// As for `lf_ui_document_read_paint`: an exclusively owned document, live disjoint writable ranges.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_ui_document_read_accessibility(
+     document: *mut UiDocumentHandle,
+     nodes: *mut RawAccessNode,
+diff --git a/lilyframe-ui/src/ffi/document/pointer.rs b/lilyframe-ui/src/ffi/document/pointer.rs
+index 496bf66..b102e96 100644
+--- a/lilyframe-ui/src/ffi/document/pointer.rs
++++ b/lilyframe-ui/src/ffi/document/pointer.rs
+@@ -107,7 +107,7 @@ const _: () = {
+ ///
+ /// # Safety
+ /// As for `lf_ui_document_apply`: an exclusively owned document and live, disjoint ranges.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_ui_document_pointer_events(
+     document: *mut UiDocumentHandle,
+     inputs: *const RawPointerInput,
+@@ -608,7 +608,7 @@ fn dispatch(
+ ///
+ /// # Safety
+ /// As for `lf_ui_document_apply`: an exclusively owned document and live, disjoint ranges.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_ui_document_node_states(
+     document: *mut UiDocumentHandle,
+     nodes: *const RawNodeId,
+diff --git a/lilyframe-ui/src/ffi/reuse.rs b/lilyframe-ui/src/ffi/reuse.rs
+index cbd2cce..27cb064 100644
+--- a/lilyframe-ui/src/ffi/reuse.rs
++++ b/lilyframe-ui/src/ffi/reuse.rs
+@@ -14,7 +14,7 @@ pub struct UiContext {
+ 
+ /// # Safety
+ /// `out_context` must be a live writable pointer slot, aligned and in one allocation.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_ui_context_create(
+     reserve: u32,
+     out_context: *mut *mut UiContext,
+@@ -47,7 +47,7 @@ pub unsafe extern "C" fn lf_ui_context_create(
+ /// # Safety
+ /// The context must come from create and remain exclusively owned for the call. Buffers must
+ /// satisfy the stateless batch contract and be disjoint from all context-owned storage.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_ui_context_layout_batch(
+     context: *mut UiContext,
+     nodes: *const UiNode,
+@@ -123,7 +123,7 @@ pub unsafe extern "C" fn lf_ui_context_layout_batch(
+ /// # Safety
+ /// Null is permitted. Otherwise pass exactly once the live pointer returned by create, with no
+ /// concurrent or future use. Must complete before unloading the module.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_ui_context_destroy(context: *mut UiContext) {
+     if !context.is_null() {
+         // SAFETY: caller guarantees unique ownership and no racing use.
+diff --git a/lilyframe-ui/src/ffi/svg.rs b/lilyframe-ui/src/ffi/svg.rs
+index 8b6d758..906f0fb 100644
+--- a/lilyframe-ui/src/ffi/svg.rs
++++ b/lilyframe-ui/src/ffi/svg.rs
+@@ -24,7 +24,7 @@ const INVALID_SIZE: u32 = 50;
+ const MAX_SIDE: u32 = 8192;
+ 
+ /// SVG ABI version. This export cannot panic.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub extern "C" fn lf_svg_abi_version() -> u32 {
+     SVG_ABI_VERSION
+ }
+@@ -52,7 +52,7 @@ unsafe fn text<'a>(svg: *const u8, svg_length: usize) -> Result<&'a str, u32> {
+ /// # Safety
+ /// `svg` holds `svg_length` initialized bytes; `out_width` and `out_height` are live, aligned, writable; no range is
+ /// mutated or accessed by anyone else during the call, and the outputs overlap neither the text nor each other.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_svg_natural_size(svg: *const u8, svg_length: usize, out_width: *mut f64, out_height: *mut f64) -> u32 {
+     let (Some(w), Some(h)) = (checked_range(out_width, 1), checked_range(out_height, 1)) else { return INVALID_ARGUMENT };
+     if overlaps(&w, &h) || checked_range(svg, svg_length).is_some_and(|t| overlaps(&t, &w) || overlaps(&t, &h)) {
+@@ -87,7 +87,7 @@ pub unsafe extern "C" fn lf_svg_natural_size(svg: *const u8, svg_length: usize,
+ /// # Safety
+ /// `svg` holds `svg_length` initialized bytes; `out_rgba` holds `out_length` writable bytes; neither is mutated or
+ /// accessed by anyone else during the call, and they do not overlap.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_svg_render(
+     svg: *const u8,
+     svg_length: usize,
+diff --git a/lilyframe-ui/src/ffi/text.rs b/lilyframe-ui/src/ffi/text.rs
+index 659f4b1..45c83e1 100644
+--- a/lilyframe-ui/src/ffi/text.rs
++++ b/lilyframe-ui/src/ffi/text.rs
+@@ -112,7 +112,7 @@ impl UiTextFont {
+ }
+ 
+ /// Text ABI version. This export cannot panic.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub extern "C" fn lf_ui_text_abi_version() -> u32 {
+     TEXT_ABI_VERSION
+ }
+@@ -122,7 +122,7 @@ pub extern "C" fn lf_ui_text_abi_version() -> u32 {
+ /// # Safety
+ /// `metrics` and `out_font` are live, aligned, in one allocation each; `glyphs` holds `glyph_count` initialized
+ /// records (or is unused when the count is 0); no range is mutated or accessed by anyone else during the call.
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_ui_text_font_create(
+     abi_version: u32,
+     metrics: *const RawFontMetrics,
+@@ -153,7 +153,7 @@ pub unsafe extern "C" fn lf_ui_text_font_create(
+ ///
+ /// # Safety
+ /// As `lf_ui_text_font_create`; `pairs` holds `pair_count` initialized records (or is unused when the count is 0).
+-#[unsafe(no_mangle)]
++#[cfg_attr(not(target_arch = "wasm32"), unsafe(no_mangle))]
+ pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
+     abi_version: u32,
+     metrics: *const RawFontMetrics,
+diff --git a/lilyframe-ui/src/lib.rs b/lilyframe-ui/src/lib.rs
+index 0088957..efb6edb 100644
+--- a/lilyframe-ui/src/lib.rs
++++ b/lilyframe-ui/src/lib.rs
+@@ -2,6 +2,9 @@
+ //! flexbox engine ported from L5 that they will move onto. The core is safe Rust; raw memory is confined to `ffi`.
+ #![deny(unsafe_op_in_unsafe_fn)]
+ 
++#[cfg(target_arch = "wasm32")]
++extern crate lilyframe_web_std as std;
++
+ // As std's, but a line to a stream nobody reads any more is dropped: std's stop the program there, and the browser that
+ // started this one may have ended (its pipe is then closed).
+ #[cfg(not(test))]
+@@ -13,7 +16,7 @@ macro_rules! eprintln {
+     }};
+ }
+ 
+-#[cfg(not(target_pointer_width = "64"))]
++#[cfg(not(any(target_pointer_width = "64", target_arch = "wasm32")))]
+ compile_error!("The experimental LilyFrame UI ABI requires a 64-bit target");
+ 
+ mod bidi;
