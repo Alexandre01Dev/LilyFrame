@@ -351,10 +351,16 @@ fn family_in_use(isolate: &mut v8::Isolate, w: &World) -> usize {
     family.in_use()
 }
 
+/// The limit the world is held to: its family's, which an iframe's page of the same origin raises while it is there
+/// (memory.rs's `join`), a worker's of that page as well; without a family, its own. 0 for none.
+fn limit_of(w: &World) -> usize {
+    if w.memory_limit == 0 { 0 } else { w.family.as_ref().map_or(w.memory_limit, |f| f.limit()) }
+}
+
 /// Whether the world is over its limit, after a full collection and the tasks it posted (the collected objects'
 /// reservations given back by src/wasm.js's FinalizationRegistry) if it seemed so.
 fn over_limit(isolate: &mut v8::Isolate, w: &World) -> bool {
-    let limit = w.memory_limit;
+    let limit = limit_of(w);
     if limit == 0 || family_in_use(isolate, w) <= limit {
         return false;
     }
@@ -384,7 +390,7 @@ fn check_memory(w: &mut World) {
     if w.depth == 0 || w.locker.is_none() {
         return;
     }
-    let limit = w.memory_limit;
+    let limit = limit_of(w);
     if limit == 0 {
         return;
     }
@@ -1499,7 +1505,7 @@ fn install_wasm(scope: &mut v8::PinScope) {
 
 /// The bytes the world may still take (none past its limit); None for a world without a limit.
 fn room_of(isolate: &mut v8::Isolate, w: &World) -> Option<usize> {
-    (w.memory_limit > 0).then(|| w.memory_limit.saturating_sub(family_in_use(isolate, w)))
+    (w.memory_limit > 0).then(|| limit_of(w).saturating_sub(family_in_use(isolate, w)))
 }
 
 /// prepare(bytes, validateOnly): a copy of the BufferSource's bytes made ready under the world's bounds (src/wasm.rs):

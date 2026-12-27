@@ -12,7 +12,8 @@
 //!   count their ArrayBuffers the same way (v8world.rs's allocator), and publish what they last measured of their heaps
 //!   and WebAssembly reservations (`publish`), which their memory checks add to the family's.
 //! - An iframe's page is a world of its own, with a family of its own; FrogLight gives it the page's `scripts` line and
-//!   no other capability, so it has the page's limit, never more.
+//!   no other capability, so it has the page's limit, never more. One that lives in its page's world (`lfjs_new_page`)
+//!   brings the family as much again while it is there (`join`): what the two had apart.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -90,6 +91,17 @@ impl Family {
         } else {
             less(&self.measured, published - now);
         }
+    }
+
+    /// A page of `share` bytes comes in the world, or goes: the limit from now on (0: none, as before).
+    pub fn join(&self, share: usize, comes: bool) -> usize {
+        let limit = self.limit();
+        if limit == 0 {
+            return 0;
+        }
+        let now = if comes { limit.saturating_add(share) } else { limit.saturating_sub(share).max(share) };
+        self.limit.store(now, Ordering::Relaxed);
+        now
     }
 
     /// The limit a grant of `requested` bytes gives: at most `MAX_GRANTED`, never less than the limit already there,
@@ -239,6 +251,15 @@ mod tests {
         assert_eq!(asked(r#"{"scripts": {}}"#), None);
         assert_eq!(asked(r#"{"scripts": true}"#), None);
         assert_eq!(asked(r#"{"net": "*"}"#), None);
+    }
+
+    #[test]
+    fn each_page_of_a_world_brings_its_share_and_takes_it_away() {
+        let f = Family::new(64 << 20);
+        assert_eq!((f.join(64 << 20, true), f.join(64 << 20, true)), (128 << 20, 192 << 20));
+        assert_eq!((f.join(64 << 20, false), f.join(64 << 20, false)), (128 << 20, 64 << 20));
+        assert_eq!(f.join(64 << 20, false), 64 << 20, "never under one page's");
+        assert_eq!((Family::new(0).join(64 << 20, true), Family::new(0).join(64 << 20, false)), (0, 0), "no limit stays none");
     }
 
     #[test]
