@@ -27,6 +27,8 @@ export class Stage {
     constructor(site, frog) {
         this.site = site;
         this.frog = frog;
+        // What runs these programs reads their bytecode and froglet-vm.js (shared.mjs). A frog without the option writes that form.
+        this.machine = /--no-direct-js/.test(spawnSync(frog, ["help", "build"], { encoding: "utf8" }).stdout ?? "") ? ["--no-direct-js"] : [];
         this.folder = path.join(site, ".stage", String(process.pid));
         this.count = 0;
         const clean = () => {
@@ -65,7 +67,7 @@ export class Stage {
     async page(name, text) {
         this.write(name, text);
         const out = this.file(`out/${++this.count}`);
-        const { ok, said } = await run(this.frog, ["build", "--target", "web", this.file(name), "-o", out], { cwd: this.folder });
+        const { ok, said } = await run(this.frog, ["build", "--target", "web", this.file(name), "-o", out, ...this.machine], { cwd: this.folder });
         const program = path.join(out, path.basename(name, ".fletx"));
         if (!ok || !fs.existsSync(program + ".js")) return { why: this.message(said) || "frog wrote no page and said nothing" };
         return { program };
@@ -77,7 +79,7 @@ export class Stage {
         this.write(`${folder}/project.pad`, "project live { include std }\n");
         for (const { name, text } of files) this.write(`${folder}/${name}`, text);
         const out = this.file(`out/${++this.count}`);
-        const { ok, said } = await run(this.frog, ["build", "--target", "web", this.file(`${folder}/app.fletx`), "-o", out], { cwd: this.file(folder) });
+        const { ok, said } = await run(this.frog, ["build", "--target", "web", this.file(`${folder}/app.fletx`), "-o", out, ...this.machine], { cwd: this.file(folder) });
         if (!ok || !fs.existsSync(path.join(out, "app.js"))) return { why: this.message(said) || "frog wrote no program and said nothing" };
         return { folder: out };
     }
@@ -91,7 +93,7 @@ export class Stage {
         this.write(`${folder}/index.html`, '<!doctype html><html><body><script type="application/froglet" src="main.fletx"></script></body></html>\n');
         this.write(`${folder}/main.fletx`, `import ${name}.{${functions.join(", ")}};\nexport fun start() { const kept: List<Any> = [${functions.join(", ")}]; }\n`);
         const out = this.file(`out/${name}`);
-        const { ok, said } = await run(this.frog, ["build", "--target", "web", this.file(folder), "-o", out], { cwd: this.folder });
+        const { ok, said } = await run(this.frog, ["build", "--target", "web", this.file(folder), "-o", out, ...this.machine], { cwd: this.folder });
         if (!ok || !fs.existsSync(path.join(out, "main.js"))) return { why: this.message(said) || "frog wrote no program and said nothing" };
         return { folder: out };
     }

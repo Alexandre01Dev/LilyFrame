@@ -16,7 +16,10 @@ mkdir -p $stage/src/frogengine
 git -C "${RIBBIT:-$HOME/dev/alexandre/ribbit}" archive "$COMMIT" ribbit styles/ribbit.moss | tar -x -C $stage/src/frogengine
 cp $S/small/project.pad $stage/
 cp $S/small/src/small.fletx $S/small/src/index.html $stage/src/
-(cd $stage && FROG_NO_CACHE=1 "${FROG:-$HOME/build/site-frog-3/frog}" build --target web src -o $stage/out)
+frog=${FROG:-$HOME/build/site-frog-3/frog}
+# froglet-vm.js is copied below: a frog writes it when it is asked to, or when it has no other form.
+machine=; if "$frog" help build 2>/dev/null | grep -q -- --no-direct-js; then machine=--no-direct-js; fi
+(cd $stage && FROG_NO_CACHE=1 "$frog" build --target web src -o $stage/out $machine)
 rm -rf $S/made
 mkdir -p $S/made/small
 cp $stage/out/index.html $stage/out/small.js $stage/out/froglet-vm.js $stage/out/ribbit.css $S/small/src/frame.js $S/small/src/small.css $S/made/small/
