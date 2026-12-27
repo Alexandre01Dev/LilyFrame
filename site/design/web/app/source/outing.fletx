@@ -1,0 +1,25 @@
+include std.dom;
+include "look.moss" as s;
+include week as week;
+import words.{tr, km, pace};
+import lily.router.{go};
+
+/// The page of one run.
+export fun One(id: Int): Node {
+    const run = week.runs()[id - 1];
+    effect { document.title = run.name; }
+    return <main class={s.app}>
+        <section class={s.sky}>
+            <canvas class={s.relief} data-far={str(run.far)}></canvas>
+            <p class={s.total}>{km(run.far)}</p>
+            <h1 class={s.week}>{run.name}</h1>
+        </section>
+        <section class={s.sheet}>
+            <dl class={s.facts}>
+                <dt class={s.fact}>{tr(fr: "Durée", en: "Time")}</dt><dd class={s.value}>{run.minutes} min</dd>
+                <dt class={s.fact}>{tr(fr: "Un kilomètre", en: "One kilometre")}</dt><dd class={s.value}>{pace(run.far, run.minutes)}</dd>
+            </dl>
+            <button type="button" class={s.back} onClick={fun(e: Event) { go("/"); }}>{tr(fr: "Toute la semaine", en: "The whole week")}</button>
+        </section>
+    </main>;
+}

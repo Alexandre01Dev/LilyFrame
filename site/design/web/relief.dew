@@ -1,0 +1,13 @@
+/// The map of a run: from one line to the next, one climbs ten metres.
+export shader Relief(time: Float, far: Float) {
+    pixel {
+        const top = length(uv - vec2(0.58, 0.80)) * 22.0 / far
+        const ridge = length(uv - vec2(0.02, 0.98)) * 3.4
+        const wind = sin(uv.x * 9.0 + uv.y * 5.0 + time) * 0.03
+        const high = exp(-top * top) + 0.6 * exp(-ridge * ridge)
+        const line = abs(fract((high + wind) * 11.0) - 0.5)
+        const land = mix(#FF8D6B, #1F4FD6, smoothstep(0.08, 0.4, high))
+        const drawn = smoothstep(0.03, 0.09, line)
+        color = mix(#FFEDB9, land, max(drawn, 1.0 - high * 9.0))
+    }
+}
