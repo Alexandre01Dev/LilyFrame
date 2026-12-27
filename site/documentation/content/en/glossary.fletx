@@ -13,6 +13,7 @@ export fun App(): Node {
         <p>{"The line that letters stand on."}</p>
         <h3 id="canvas">{"Canvas"}</h3>
         <p>{"An element that a script draws on, point by point or shape by shape."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="reference/web/canvas">{"Canvas"}</Xref>{"."}</p>
         <h3 id="cascade">{"Cascade"}</h3>
         <p>{"How LilyFrame chooses when several rules set the same property on the same element."}</p>
         <h3 id="component">{"Component"}</h3>
@@ -23,6 +24,7 @@ export fun App(): Node {
         <p>{"The unit of a page. On a dense screen it covers several dots."}</p>
         <h3 id="derived">{"Derived value"}</h3>
         <p>{"A value counted from others, always up to date."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="learn/02-timer">{"A tea timer, from nothing"}</Xref>{"."}</p>
         <h3 id="document">{"Document"}</h3>
         <p>{"The whole page as a tree of elements, which a script can read and change."}</p>
         <h3 id="element">{"Element"}</h3>
@@ -71,8 +73,10 @@ export fun App(): Node {
         <p>{"The step that turns the boxes into shapes, letters and pictures to draw."}</p>
         <h3 id="permission">{"Permission"}</h3>
         <p>{"What a page is allowed to touch outside itself. Nothing, until somebody says so."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="reference/web/fetch">{"Ask a server"}</Xref>{"."}{" Also in "}<Xref page="reference/web/sockets">{"A connection that stays open"}</Xref>{", "}<Xref page="reference/web/clipboard">{"Clipboard and drag"}</Xref>{"."}</p>
         <h3 id="promise">{"Promise"}</h3>
         <p>{"A value that will come later. "}<code>{"await"}</code>{" waits for it."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="reference/web/fetch">{"Ask a server"}</Xref>{"."}{" Also in "}<Xref page="reference/web/clipboard">{"Clipboard and drag"}</Xref>{", "}<Xref page="reference/web/crypto">{"Cryptography"}</Xref>{"."}</p>
         <h3 id="property">{"Property"}</h3>
         <p>{"What a CSS rule sets, such as "}<code>{"color"}</code>{" or "}<code>{"width"}</code>{"."}</p>
         <h3 id="hot-reload">{"Reload while running"}</h3>
@@ -83,23 +87,28 @@ export fun App(): Node {
         <p>{"The part of a CSS rule that says which elements it is for."}</p>
         <h3 id="shader">{"Shader"}</h3>
         <p>{"A small program that the graphics card runs for each point."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="reference/web/webgl">{"WebGL"}</Xref>{"."}</p>
         <h3 id="signing">{"Signing"}</h3>
         <p>{"A mark on a program that says who made it, which systems check."}</p>
         <h3 id="stacking">{"Stacking order"}</h3>
         <p>{"Which box is in front when two of them share a place."}</p>
         <h3 id="state">{"State"}</h3>
         <p>{"A value that the screen follows. When it changes, what shows it changes too."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="learn/02-timer">{"A tea timer, from nothing"}</Xref>{"."}</p>
         <h3 id="store">{"Store"}</h3>
         <p>{"A state in a file of its own, which several screens read."}</p>
         <h3 id="stylesheet">{"Style sheet"}</h3>
         <p>{"A file of CSS rules."}</p>
         <h3 id="texture">{"Texture"}</h3>
         <p>{"A picture held by the graphics card."}</p>
+        <h3 id="timer">{"Timer"}</h3>
+        <p>{"What the system calls back after a time that you give."}</p>
         <h3 id="view">{"View"}</h3>
         <p>{"One page shown by another program, through the C library."}</p>
         <h3 id="viewport">{"Viewport"}</h3>
         <p>{"The part of the window where the page is seen."}</p>
         <h3 id="worker">{"Worker"}</h3>
         <p>{"A script that runs beside the page, so that a long calculation does not stop it."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="reference/web/sockets">{"A connection that stays open"}</Xref>{"."}{" Also in "}<Xref page="reference/web/workers">{"Workers and messages"}</Xref>{"."}</p>
     </Page>;
 }

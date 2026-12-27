@@ -125,22 +125,22 @@ h1 { font-weight: 500; font-size: clamp(36px, 3.5vw, 50px); line-height: 1.06; l
 .state { margin-top: 18px; font-size: 16px; line-height: 1.5; color: var(--lf-soft); }
 .state b { padding: 3px 9px; border-radius: 6px; background: var(--lf-marked); color: var(--lf-lamp); font-weight: 400; }
 .note { margin-top: 20px; padding: 10px 14px; border-radius: 8px; background: var(--lf-lit); color: var(--lf-ink); font-size: 16.5px; line-height: 1.5; }
-.text > h2 { position: relative; margin-top: 68px; font-weight: 500; font-size: 29px; line-height: 1.2; letter-spacing: -.022em; color: var(--lf-ink); text-wrap: balance; }
+:is(.text, .recap) > h2 { position: relative; margin-top: 68px; font-weight: 500; font-size: 29px; line-height: 1.2; letter-spacing: -.022em; color: var(--lf-ink); text-wrap: balance; }
 .text > h3 { margin-top: 38px; font-weight: 500; font-size: 20px; line-height: 1.35; letter-spacing: -.008em; color: var(--lf-ink); }
-.text > :is(p, ul, ol):not([class]), .text > .care { margin-top: 16px; text-wrap: pretty; }
+:is(.text, .recap) > :is(p, ul, ol):not([class]), .text > .care { margin-top: 16px; text-wrap: pretty; }
 .text > h2 + p:not([class]) { margin-top: 12px; }
 .text > h3 + p:not([class]) { margin-top: 7px; }
-.text > :is(ul, ol) > li { position: relative; margin-top: 9px; padding-left: 24px; }
-.text > ul > li::before { content: ""; position: absolute; left: 2px; top: .8em; width: 10px; height: 2px; background: var(--lf-pad); }
+:is(.text, .recap) > :is(ul, ol) > li { position: relative; margin-top: 9px; padding-left: 24px; }
+:is(.text, .recap) > ul > li::before { content: ""; position: absolute; left: 2px; top: .8em; width: 10px; height: 2px; background: var(--lf-pad); }
 .text > ol { counter-reset: n; }
 .text > ol > li { counter-increment: n; }
 .text > ol > li::before { content: counter(n) "."; position: absolute; left: 0; color: var(--lf-soft); }
-:is(.text > p, .text > ul, .text > ol, .note, td, .caption) a:not([class]) { color: var(--lf-ink); text-decoration: underline; text-decoration-color: var(--lf-link); text-decoration-thickness: 1px; text-underline-offset: .2em; }
-:is(.text > p, .text > ul, .text > ol, .note, td, .caption) a:not([class]):hover { text-decoration-color: var(--lf-pink); text-decoration-thickness: 2px; }
+:is(.text > p, .text > ul, .text > ol, .recap > :is(p, ul, ol), .answer > p, .note, td, .caption) a:not([class]) { color: var(--lf-ink); text-decoration: underline; text-decoration-color: var(--lf-link); text-decoration-thickness: 1px; text-underline-offset: .2em; }
+:is(.text > p, .text > ul, .text > ol, .recap > :is(p, ul, ol), .answer > p, .note, td, .caption) a:not([class]):hover { text-decoration-color: var(--lf-pink); text-decoration-thickness: 2px; }
 .text strong { color: var(--lf-ink); }
 /* <em>: words that one reads on a button or in a field. */
 .text em { padding: .1em .42em .14em; border-radius: 5px; background: var(--lf-veil); font-style: normal; font-size: .94em; color: var(--lf-ink); }
-:is(.text > p, .text > ul, .text > ol, .text > h2, .text > h3, td) code { padding: .14em .36em .16em; border-radius: 5px; background: var(--lf-veil); color: var(--lf-ink); white-space: nowrap; }
+:is(.text > p, .text > ul, .text > ol, .recap > :is(p, ul, ol), .answer > p, .text > h2, .text > h3, td) code { padding: .14em .36em .16em; border-radius: 5px; background: var(--lf-veil); color: var(--lf-ink); white-space: nowrap; }
 a > code { color: inherit; }
 .anchor::before { content: "#"; margin-left: .35em; color: var(--lf-link); opacity: 0; }
 h2:hover > .anchor::before, .anchor:focus-visible::before { opacity: 1; }
@@ -156,8 +156,6 @@ h2:hover > .anchor::before, .anchor:focus-visible::before { opacity: 1; }
 .margin { margin: 26px 0 28px; padding: 2px 0 2px 22px; border-left: 2px solid var(--lf-line); color: var(--lf-soft); }
 .margin p { margin-top: 10px; font-size: 17px; line-height: 1.55; text-wrap: pretty; }
 .margin .margin-for { margin-top: 0; color: var(--lf-ink); font-weight: 500; }
-.recap { margin-top: 56px; }
-.recap ul { margin-top: 16px; }
 .try-it { margin-top: 24px; text-wrap: pretty; }
 .try-it strong { color: var(--lf-ink); font-weight: 500; }
 .answer { margin-top: 12px; }
@@ -484,7 +482,7 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
 @media (max-width: 760px) {
     :root { --margin: 18px; --out: 18px; }
     body { font-size: 17.5px; }
-    .text > h2 { margin-top: 56px; font-size: 26px; }
+    :is(.text, .recap) > h2 { margin-top: 56px; font-size: 26px; }
     .block { margin-left: -18px; margin-right: -18px; border-radius: 0; }
     .care { padding-left: 20px; }
     .care::before { left: 0; }
@@ -501,7 +499,7 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
     .folds .gap::after { left: 14px; }
     .lesson-line { grid-template-columns: 30px minmax(0, 1fr); }
     .lesson-line .asks-what { grid-column: 2; }
-    :is(.text > p, .text > ul, .text > ol, .text > h2, .text > h3, td) code { white-space: normal; overflow-wrap: anywhere; }
+    :is(.text > p, .text > ul, .text > ol, .recap > :is(p, ul, ol), .answer > p, .text > h2, .text > h3, td) code { white-space: normal; overflow-wrap: anywhere; }
     table, tbody, tr, td { display: block; }
     thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     tr { padding: 13px 0 14px; border-top: 1px solid var(--lf-thin); }

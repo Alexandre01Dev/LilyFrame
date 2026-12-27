@@ -1,0 +1,170 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Term, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            A small timer to keep open beside your work. You choose a tea, the circle empties, and the window turns gold
+            when it is ready.
+        </Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/02-timer"/></div>
+        <p>
+            Choose a tea, then press <em>Start</em>. You are going to make this window in five pieces. Each piece runs in
+            this page, and adds one idea to the one before.
+        </p>
+
+        <h2>A dial that stands still</h2>
+        <Example id="learn/02-timer/1-dial"/>
+        <p>
+            <strong>Your turn.</strong> Click on the number <code>240</code> in the code, and write <code>90</code> in its
+            place. The time and the circle change together.
+        </p>
+        <p>
+            <code>state left = 240;</code> keeps the number of seconds that are left. A <Term id="state">state</Term> is a
+            value that the screen follows: when it changes, what reads it is drawn again. Two things read this one.
+        </p>
+        <ul>
+            <li>The time. The function <code>clock</code>, at the top of the file, receives a whole
+                number, <code>Int</code>, and gives back a text, <code>String</code>. Out of 240 it makes <em>4:00</em>.</li>
+            <li>The circle. <code>stroke-dasharray</code> draws only a part of its outline, as long as <code>left</code>.
+                With this radius the whole outline is 360 long. So a full turn is 360 seconds, which is six minutes.</li>
+        </ul>
+        <p>
+            To have the timer on your computer, make a folder called <code>timer</code> and put the three files in it. Then
+            type the two commands that stand under the code, as in <Xref page="learn/01-window">lesson 1</Xref>. For each
+            piece that follows, copy the lines that are lit into your own file, and type the commands again. The style sheet
+            is already prepared for the buttons.
+        </p>
+
+        <h2>Choose a tea</h2>
+        <Example id="learn/02-timer/2-choose"/>
+        <p>Click on each tea. The circle goes to its time.</p>
+        <p>
+            What stands after <code>-&gt;</code> in <code>onClick</code> is done at each click. Here it is <code>choose</code>,
+            which changes two values: <code>tea</code>, the time of the tea that you chose, and <code>left</code>. Nobody
+            tells the circle to move. It reads <code>left</code>, and that is enough. In the
+            tab <em>HTML and JavaScript</em>, the function <code>draw</code> does this work.
+        </p>
+        <p>
+            <code>aria-pressed</code> says which button is chosen: the one whose time is in <code>tea</code>. The style sheet
+            colours it, and a screen reader says it aloud.
+        </p>
+        <p>
+            <strong>Your turn.</strong> For a lighter herbal tea, write <code>300</code> in the place
+            of <code>360</code>, on both lines. In <Xref page="learn/11-components">lesson 11</Xref> you will write such a
+            number once, with a component.
+        </p>
+
+        <h2>Let the time go by</h2>
+        <Example id="learn/02-timer/3-time"/>
+        <p>
+            Press <em>Start</em>. <code>setInterval(tick, 1000)</code> asks the system to call <code>tick</code> every
+            1,000 milliseconds, which is every second. <code>tick</code> takes one from <code>left</code>, down to 0, and the
+            screen follows, as it did for the click.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Write <code>100</code> in the place of <code>1000</code>: four minutes go by in
+            twenty-four seconds. Then put <code>1000</code> back, and press <em>Start</em> twice. The time goes twice as
+            fast, because each press has started a timer. The next piece repairs this.
+        </p>
+
+        <h2>Pause</h2>
+        <Example id="learn/02-timer/4-pause"/>
+        <p>
+            One button now starts the time and stops it. <code>setInterval</code> gives back a number, the one of the timer
+            that it has started. The state <code>timer</code> keeps this number, and <code>clearInterval(timer)</code> stops
+            that timer. When <code>timer</code> is 0, none is running.
+        </p>
+        <p>
+            <code>running</code> is a <Term id="derived">derived value</Term>. It is worked out from <code>timer</code>: you
+            never set it, and it is always right. The word on the button reads it. So does <code>press</code>, to know
+            whether to stop the time or to start it.
+        </p>
+        <p>
+            <strong>Your turn.</strong> In <code>stop</code>, take away the line <code>timer = 0;</code>. Press the button
+            twice: the time stops, but the button still says <em>Pause</em>. For the screen, a timer is running. Put the
+            line back.
+        </p>
+
+        <h2>It is ready</h2>
+        <Example id="learn/02-timer/5-ready"/>
+        <p>
+            This piece starts with three seconds left, so that you do not have to wait. Press <em>Start</em>. The window
+            turns gold and the circle breathes. You will see it from the corner of your eye, in the middle of your work. For
+            another cup, press <em>Start</em> again.
+        </p>
+        <p>
+            <code>ready</code> is true when <code>left</code> is 0. The screen then has the class <code>css.ready</code> in
+            the place of <code>css.steeping</code>, and the style sheet does the rest.
+        </p>
+        <Excerpt id="learn/02-timer/5-ready" file="timer.css" lines="18-27"/>
+        <p>
+            Each class gives its own colours to two names, <code>--ink</code> and <code>--ring</code>, which the other rules
+            use. <code>light-dark()</code> holds a colour for the day, then one for the night. <code>transition</code> lets
+            the gold come in two seconds. A little lower in the file, <code>.ready .ring</code> closes the circle and makes it
+            breathe.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Hibiscus tea is pink. In <code>timer.css</code>, look for <code>.ready</code>, and
+            write <code>light-dark(#f8ccd8, #4d2030)</code> as its <code>background</code>.
+        </p>
+
+        <h2>A timer for everybody</h2>
+        <ul>
+            <li><strong>Without a mouse.</strong> <kbd>Tab</kbd> goes from one button to the next, and the space bar presses
+                it. <code>button:focus-visible</code> draws a line around the one where you are.</li>
+            <li><strong>Without seeing it.</strong> A screen reader says aloud what comes
+                into <code>role="status"</code>: <em>Your tea is ready</em>.</li>
+            <li><strong>Without motion.</strong> Some people ask their system for less of it. For them, the last rule of the
+                style sheet stops all that moves: the window turns gold at once, and the circle stays still.</li>
+        </ul>
+
+        <h2>What you have now</h2>
+        <p>The whole timer, with its four minutes. Keep it beside your work.</p>
+        <Folder id="learn/02-timer"/>
+
+        <Recap>
+            <ul>
+                <li><code>state</code> keeps a value that the screen follows.
+                    In <Xref page="learn/11-components">lesson 11</Xref>, it keeps a list.</li>
+                <li><code>onClick</code> answers a click. <Xref page="learn/09-forms">Lesson 9</Xref> answers a whole
+                    form.</li>
+                <li><code>setInterval</code> asks the system to call you again. <Xref page="learn/14-modules">Lesson 14</Xref> uses
+                    its neighbour, <code>setTimeout</code>, for a long calculation.</li>
+                <li><code>derived</code> works out a value from another. <Xref page="learn/11-components">Lesson 11</Xref> counts
+                    tasks with it.</li>
+                <li>A class that follows a state changes how the screen looks. <Xref page="learn/10-motion">Lesson 10</Xref> makes
+                    it move.</li>
+            </ul>
+            <Try>
+                Under the other button, add <em>One more minute</em>. It has to work while the time runs, and when the tea
+                is ready too.
+            </Try>
+            <Answer>
+                <Change file="timer/timer.fletx" text={"         </button>\n" +
+                    "+        <button onClick={() -> { left = left + 60; }}>\n" +
+                    "+            One more minute\n" +
+                    "+        </button>\n" +
+                    "     </main>;"}/>
+                <p>
+                    When the tea is ready, a click puts 60 in <code>left</code>. Then <code>ready</code> is false again, and
+                    the window takes back its first colours. You had nothing to write for that.
+                </p>
+            </Answer>
+            <Try>After a pause, the button should say <em>Continue</em>, and not <em>Start</em>.</Try>
+            <Answer>
+                <Change file="timer/timer.fletx" text={"     derived ready = left == 0;\n" +
+                    "+    derived begun = left > 0 && left < tea;"}/>
+                <Change file="timer/timer.fletx" text={"         <button class={css.go} onClick={press}>\n" +
+                    "-            {if (running) \"Pause\" else \"Start\"}\n" +
+                    "+            {if (running) \"Pause\"\n" +
+                    "+             else if (begun) \"Continue\" else \"Start\"}\n" +
+                    "         </button>"}/>
+                <p>
+                    The time has begun when some of it is gone and some of it is left. A derived value can read two states,
+                    or ten.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

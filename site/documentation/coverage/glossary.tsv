@@ -47,3 +47,4 @@ signing	Signing	A mark on a program that says who made it, which systems check.	
 glyph	Glyph	The drawing of a letter in a font.	Glyphe	Le dessin d’une lettre dans une police.
 baseline	Baseline	The line that letters stand on.	Ligne de base	La ligne sur laquelle les lettres sont posées.
 stacking	Stacking order	Which box is in front when two of them share a place.	Ordre des plans	Quelle boîte passe devant quand deux partagent une place.
+timer	Timer	What the system calls back after a time that you give.	Minuterie	Ce que le système rappelle après un temps que vous donnez.
