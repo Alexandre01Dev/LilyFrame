@@ -541,3 +541,30 @@ fn a_shader_deleted_while_attached_stays_for_the_next_link() {
     g.expect(0, "the program deleted");
     assert_eq!(freed(), before + 2, "its shaders freed with it");
 }
+
+/// A page at rest loses the contexts it made only to know the graphics card (small, never shown, empty, not called for a
+/// while), not the others; one it had made again is kept.
+#[cfg(windows)]
+#[test]
+fn a_context_made_for_nothing_is_lost_at_rest() {
+    let still = std::time::Duration::from_millis(3100);
+    let mut p = page();
+    let (probe, _) = create(&mut p, 300.0, 150.0, 1.0, false).expect("a probe");
+    let (shown, _) = create(&mut p, 300.0, 150.0, 1.0, false).expect("one that is seen");
+    let (large, _) = create(&mut p, 400.0, 400.0, 1.0, false).expect("a large one");
+    let mut out = vec![0u8; 300 * 150 * 4];
+    G { p: &mut p, id: shown }.c("present", vec![A::B(&mut out, 1), A::N(2.0), A::N(2.0)]);
+    p.rest();
+    assert_eq!(p.count(), 3, "just called: each may be in use");
+    std::thread::sleep(still);
+    p.rest();
+    assert_eq!(p.count(), 2, "the probe alone");
+    for (id, what) in [(shown, "the one seen"), (large, "the large one")] {
+        assert_eq!(G { p: &mut p, id }.err(), 0, "{what}");
+    }
+    assert_eq!(G { p: &mut p, id: probe }.err(), 0x9242, "CONTEXT_LOST_WEBGL, as from a browser with too many");
+    assert_eq!(call(&mut p, probe, "restore", vec![]), Ret::Bool(true));
+    std::thread::sleep(still);
+    p.rest();
+    assert_eq!(p.count(), 3, "made again for the page: it has a use");
+}

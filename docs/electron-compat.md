@@ -589,6 +589,8 @@ runtime holds it: the runtime takes the page's `lilyframe` object before the pag
   `hide`, `focus`, `minimize`, `maximize`, `restore`, `setFullScreen`, zoom, the window buttons' position) is sent as
   a `COMMAND`.
 - `native/froglight/src/electron.rs` applies it through the engine and GLFW.
+- `swipe` (three fingers on a trackpad, Electron's on macOS alone) is given on Windows, read from the precision touchpad's
+  own reports (`touchpad.rs`); what the system does with three fingers is its settings' to turn off.
 - What happens to the window comes back as an `EVENT`: the user's close (`close` can be prevented), resize, move,
   focus, blur, `did-finish-load`, a menu click.
 
@@ -611,7 +613,7 @@ window the view is in.
 
 **A view's page is shown in its window, at its view's bounds, and gets its input there**, as Electron shows it. On
 macOS each view's page runs in a process of its own for its webContents' whole life, and its window shows its frames
-(below). Elsewhere, and where a window cannot show them, the window's own FrogLight draws its views' pages
+(below); so does a page from the web on Windows ([there](#page-hosts-on-windows)). Elsewhere, and where a window cannot show them, the window's own FrogLight draws its views' pages
 ([the fallback](#a-views-page-drawn-in-its-windows-process-the-fallback)).
 
 What both have in common:
@@ -736,6 +738,47 @@ How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-h
   says `view-out-failed`, gives up its socket, and the windows that connected see their link close), has its view's
   page alone drawn by its window, from then on; the window's other views keep their page hosts.
 
+<a id="page-hosts-on-windows"></a>
+**Page hosts on Windows.** A page from the web has its own process there too (`hostedApart` in `windows.cjs`), so that no
+script of a site holds the window: its longest turn while a site loads went from 1.5 s to under 25 ms. A page of the
+app's own (a menu, a new tab) stays in its window: it is small, and a process is some 60 MB.
+- The link is loopback TCP, its port written in the file the socket's name says; the first message names it (HELLO).
+- The page draws into a target of its own; each frame is copied by the GPU into one named texture with a keyed mutex
+  (`view_surface_win.rs`, the engine's `engine_share_framebuffer`), and the window takes a copy of it, which it draws in
+  its own frame at the view's place, under what is over it (`view_pages.rs`, `draw_remote`): no compositor.
+- A page out of sight and still for 8 s lets go of its graphics device (`engine_suspend_graphics`), about 40 MB, and
+  makes it again when it is seen, in some 70 ms, its last picture shown meanwhile. Not one whose film plays.
+- Out of sight and without its device, a page's scripts have their turns and nothing is prepared nor drawn (`blind`,
+  `main.rs`): a news page that changes something every half a minute had its device made again each time for no one. The
+  8 s count from when it is hidden, whatever its timers do, and its garbage is collected once a minute.
+- WebGL at rest gives back its drawing buffer (unless the page keeps it, or drew something not shown yet) and what the
+  driver holds for frames to come (`Pages::rest`, `IDXGIDevice3::Trim`). A context made only to read the graphics card's
+  name (small, never put in a page, nothing in it, not called for 3 s: `Context::is_a_probe`) is lost as by a browser that
+  has too many, and may be restored once, for good; with none left, ANGLE's device is closed: 28 MB on news sites.
+- A script's text of 64 KB or more is read by V8 from its file in the code cache's folder, mapped, as on macOS
+  (`code_cache::mapped_source`): the first visit has it in the heap while a thread writes the file, the next ones map it.
+  What may not be kept (a private window) is never written. `LFJS_MAP_SOURCES=0` copies them all as before.
+- The scripts' garbage of a page that moves is collected in steps there too: the v8 crate gives V8 the memory pressure's
+  level as a byte where it reads four, which only Apple's ABI makes good (`ask_for_marking`, `v8world.rs`). A page at rest
+  gives back the room V8 took while it was used (12 MB or more, once in 30 s at most: `room_enough`).
+- The bridge's tests with V8 (`cargo test --release --lib --features v8 -- --skip net::`) are the ones to run for all this:
+  the default ones are QuickJS's.
+- `limite-images off` (`FROGLIGHT_SWITCHES`, read as the app runs) lets go of the screen's rhythm, to see what a page
+  costs: frames follow one another as fast as they are made. For measures only.
+- `FROG_TRACE_MEMORY=1` says what is given back and when; `FROG_MEMORY_MAP=1`, where the private bytes are
+  ([the CSS control page](css-control.md#how-the-memory-is-counted)).
+- WebGL's pictures reach the page by the GPU: ANGLE draws a context into a keyed-mutex texture (`graphic-angle`'s
+  `shared_win.rs`) that the engine opens (`engine_open_shared_texture`), where every frame was read back and sent again:
+  animejs.com's page took 18 ms a frame, 7 now. `FROGLIGHT_WEBGL_COPIES=1` reads them back as before.
+- A page computes no frame while its window has not taken the last one (`ViewOut::room_in`): they share one surface.
+- `processus off` (`FROGLIGHT_SWITCHES`) and `UNBOUND_ELECTRON_VIEWS=inprocess` draw the pages in the window.
+
+**A page's files on Windows** (its document, its scripts, its sheets, its pictures) are given by the link (the
+transport's `FILE`) before they are on the disk, and written there four seconds later; the window then reads them there
+(`WRITTEN`, `lilyframe-compiler`'s `held.rs`) and lets go of its copies. Opening a file just written took some 10 ms, the
+time the system's antivirus reads it: 0.8 s of the 1.4 s GitHub's scripts took to start.
+`UNBOUND_ELECTRON_FILES_FIRST=1` writes them first, as elsewhere.
+
 <a id="a-views-page-drawn-in-its-windows-process-the-fallback"></a>
 **A view's page drawn in its window's process (the fallback).** The window's FrogLight holds its views' pages beside
 its own (`view_pages.rs`): `viewPage {id, site, page, width, height}` opens one, `viewPageDrop` drops it. Each frame,
@@ -750,6 +793,18 @@ messages, and sleeps otherwise. There:
   page navigates (the window gets a new FrogLight);
 - a page whose view is not shown is laid out unseen until it has loaded (its scripts start after its first frame),
   and once loaded and out of sight it is not laid out and asks for no frame (its timers and messages still run);
+- a page out of sight gives back what it can do without (`ViewPages::rest`): two seconds after it was last seen, its
+  shadows, its styles' and layout's room, its pictures' textures but the photos', and its scripts' garbage, in steps of
+  3 ms; every half a minute from then on, its photos' textures too. So does every page when the window comes to rest or
+  the system lacks memory. Before 2026-12-26 only the window's own page did, and each tab kept all it had made;
+- a page of the app's own granted its native Froglet logic (`UNBOUND_ELECTRON_VIEW_ARGS` with `--grant froglet-native`) runs it
+  there too, on a copy of its library where the window's page has the first, and paints no canvas with
+  `FROG_WINDOW_EFFECT=transparent` (`viewPage`'s `grant` and `clear`); a page of the web is given neither, whatever is asked;
+- each page has its own fonts by their names, and its scripts are told when nobody sees it;
+- while the user drags the window's edge, the pages are drawn at each step, laid out again only when that is quick;
+- a view turned (`View.setTransform`) or faded is so in the window's frame: its page is drawn flat into a target, and that
+  picture laid down through the plane (`DrawList::push_turned_layer`); `View.animate` takes it there in the window's own
+  frames. Not there: a mirror (`View.setMirror`) shows its background alone, and the CPU renderer draws the page flat;
 - all of the window's pages share its thread, so a busy page holds up the window and its other pages.
 
 **What is left** (the differences are also in [Not as in Electron](#not-as-in-electron)):
@@ -1277,7 +1332,9 @@ window's INIT carries the schemes registered `standard` and `secure`; the host p
 - **Menus** (`lib/electron/menu.cjs`): `Menu.setApplicationMenu` sends the template to every window, and to windows
   still to come in their `INIT`.
   - FrogLight's `desktop.rs` makes it the macOS menu bar. Windows and Linux have none yet: there an app draws its
-    menus in its page, as VS Code's custom title bar does.
+    menus in its page, as VS Code's custom title bar does. Its keys are heard there all the same (`MenuKeys`), before
+    the page: an item's accelerator by the letter of the user's keyboard, F11 for full screen; not the editing roles',
+    nor the digits and the zoom's signs, which are the page's.
   - A chosen item comes back as its id and its `click` runs in the main process. Checkboxes and radio groups change
     there.
   - The `quit` role is `app.quit()`, not the system's, so `before-quit` and the windows' `close` handlers run.
@@ -1525,6 +1582,7 @@ Run `node --test test/file-drag.test.cjs` from `native/unbound-electron` and `ca
 | --- | --- |
 | `UNBOUND_ELECTRON_NODE` | The launcher's Node: the path of a Node 22.15 or later, or `bundled` for the package's own. Default: the `node` on `PATH` when it is recent enough, else the package's own |
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
+| `FROGLIGHT_SWITCHES=<file>` | Fixes put off and on again while the window runs, a line each (`redimensionnement off`), to compare with and without (lilyframe-host's `switches.rs` names them); all on without it |
 | `UNBOUND_ELECTRON_TRACE_VIEWS=1` | Each window's views, each time their layout changes, on stderr: each view's page, whether it is shown or hidden (by itself or by a parent), its box and its clip in the window ([Windows](#windows)) |
 | `UNBOUND_ELECTRON_TRACE_SCHEMES=1` | Each request of the app's scheme, and of the web for a page from the web, and its outcome, on stderr: method, address, kind, status, size (`streamed` for a main-process request, whose body comes after its answer), each redirect's hop ([Custom schemes](#custom-schemes)) |
 | `LILYFRAME_TRACE_IMAGES=1` | Each window's (and page host's) pictures, on stderr, each line once (`images: …`, marked `[window N]`): the file the main process answered for an address of the web, and for which frame; an image of another origin a realm asked of the network, its answer (status, response type, content type, length) and the bytes a script gave the host (`image.put`); then, in the host's image store, each raster's file, size, decode (or why not: no site, no file, the codec, the page's budget, waiting for a decoder) and texture; and in the view, each node that names a picture, a line each time what would draw it changes (`named`: its tag, whether the core gave its box a fill command, the one its pictures are drawn at, none for a box compiled hidden; its fill, its opacities, its visibility, its box), where it is first drawn, or why it is not (at opacity 0, in an empty box, not in the store, no size yet: a grey box in its place, no texture); and a picture a live page names that the compiler cannot draw at all (`unresolved`: no file nor picture for it, a grey box in its place, which no node then names). The host's side only: nothing of it reaches the page. A spooled file is shown from the spool's folder on (`<spool>/https/host/a.png`) |

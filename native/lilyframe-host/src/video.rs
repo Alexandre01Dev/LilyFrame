@@ -506,7 +506,14 @@ impl Video {
         if player.wakes() {
             return self.take_picture(host);
         }
-        let Some((w, h)) = player.read_frame(&mut self.rgba) else { return false };
+        let Some((w, h)) = player.read_frame(&mut self.rgba) else {
+            // (Its texture went with the graphics device, `forget_graphics`: the last picture again.)
+            let (w, h) = (self.width, self.height);
+            if self.texture == 0 && w > 0 && h > 0 && self.rgba.len() >= w as usize * h as usize * 4 {
+                self.texture = host.replace_texture(&self.key, w, h, &self.rgba[..w as usize * h as usize * 4]);
+            }
+            return false;
+        };
         // A picture its size does not describe (a player that lied) is not drawn.
         if !fits(w, h) || self.rgba.len() < w as usize * h as usize * 4 {
             return false;
@@ -588,6 +595,11 @@ impl Video {
     /// Its pictures `bytes` from now on, within the process's budget: false when they would go beyond it.
     pub(crate) fn reserve(&mut self, bytes: u64) -> bool {
         self.slot.as_mut().is_some_and(|s| s.reserve(bytes))
+    }
+
+    /// Its picture's texture went with the graphics device: made again from its player when it is drawn.
+    pub(crate) fn forget_graphics(&mut self) {
+        self.texture = 0;
     }
 
     /// Lets it go: its player closed, its picture's texture given back to the host.

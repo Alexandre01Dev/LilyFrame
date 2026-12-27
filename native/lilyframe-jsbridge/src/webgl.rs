@@ -28,6 +28,14 @@ pub fn world(w: &mut DomWorld) -> &mut World {
     w.webgl.get_or_insert_with(Default::default)
 }
 
+/// The page is at rest: what the graphics driver keeps for its scenes given back (`Pages::rest`).
+#[cfg(feature = "webgl")]
+pub fn rest(w: &mut DomWorld) {
+    if let Some(world) = w.webgl.as_mut() {
+        world.pages.rest();
+    }
+}
+
 /// webgl.js, NUL-terminated (QuickJS's JS_Eval reads one past its length).
 #[cfg(feature = "webgl")]
 const SOURCE: &str = concat!(include_str!("webgl.js"), "\0");

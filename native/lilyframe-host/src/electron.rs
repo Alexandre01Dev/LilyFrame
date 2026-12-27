@@ -53,6 +53,12 @@ pub const REPLY_START: u8 = 6;
 pub const REPLY_PIECE: u8 = 7;
 pub const REPLY_END: u8 = 8;
 pub const INIT: u8 = 4;
+/// A file the next answer names (or INIT), before it is on the disk: a number (4 bytes), its path's length (4 bytes), its
+/// path, its bytes. Read here from then on; from the disk once `WRITTEN` says it is there, by its number. A window says
+/// it takes them in HELLO (`files`).
+pub const FILE: u8 = 9;
+/// Files of `FILE` the main process has written: `[[path, number], ...]`.
+pub const WRITTEN: u8 = 10;
 /// Frame kinds, window to main process.
 pub const HELLO: u8 = 0;
 pub const FROM_PAGE: u8 = 1;
@@ -147,6 +153,8 @@ struct Link {
     told: Mutex<HashMap<String, PictureTold>>,
     /// What its page says of itself to what it asks for (`Says::now`).
     says: AtomicU8,
+    /// Its page paints no canvas where it has no background (`set_clear_page`).
+    clear: AtomicBool,
     /// Ends the connection (a page's, when the window drops the page); None for streams that cannot say.
     closer: Option<Closer>,
 }
@@ -195,13 +203,14 @@ fn link() -> Option<Arc<Link>> {
 /// scripts' messages and requests, its files, its commands, as each webContents has its own connection to the main
 /// process. Nested calls restore the page before them.
 pub fn with_page<R>(id: u64, f: impl FnOnce() -> R) -> R {
-    struct Restore(u64);
+    struct Restore(u64, u64);
     impl Drop for Restore {
         fn drop(&mut self) {
             CURRENT.with(|c| c.set(self.0));
+            lilyframe_compiler::site::set_page(self.1);
         }
     }
-    let _restore = Restore(CURRENT.with(|c| c.replace(id)));
+    let _restore = Restore(CURRENT.with(|c| c.replace(id)), lilyframe_compiler::site::set_page(id));
     f()
 }
 
@@ -763,7 +772,7 @@ pub fn page_ids() -> Vec<u64> {
 
 /// Says who the window (or page) is, and reads the main process's `INIT`.
 fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &str, window: u64, closer: Option<Closer>) -> Result<Arc<Link>, String> {
-    let hello = format!("{{\"token\":{},\"window\":{window},\"pid\":{}}}", crate::json::quote(token), std::process::id());
+    let hello = format!("{{\"token\":{},\"window\":{window},\"pid\":{},\"files\":true}}", crate::json::quote(token), std::process::id());
     write_frame(&mut *writer, HELLO, hello.as_bytes()).map_err(|e| format!("electron: hello: {e}"))?;
     let init = loop {
         match read_frame(&mut *reader).map_err(|e| format!("electron: {e}"))? {
@@ -815,6 +824,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 }
                 break Init { text, preload, url, standard_schemes, secure_schemes, zoom, network, no_web_security, user_agent, referrer, policy, locale, root };
             }
+            Some((FILE, body)) => file_came(body),
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
             None => return Err("electron: the main process closed the connection before INIT".into()),
         }
@@ -829,6 +839,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
         ahead: Mutex::new(HashMap::new()),
         told: Mutex::new(HashMap::new()),
         says: AtomicU8::new(0),
+        clear: AtomicBool::new(false),
         asking: Mutex::default(),
         asked: Condvar::new(),
         closer,
@@ -913,6 +924,23 @@ pub(crate) fn web_address(url: &str) -> bool {
 /// Whether the window's page is from the web and the main process its network (`Init::network`).
 pub fn network_page() -> bool {
     link().is_some_and(|l| l.init.network)
+}
+
+/// `network_page`, None where the page the calls are for has no link (dropped, or never connected).
+pub(crate) fn known_network_page() -> Option<bool> {
+    link().map(|l| l.init.network)
+}
+
+/// The page the calls are for paints no canvas where it has no background: what is under its view shows (a view of
+/// `setBackgroundColor('#00000000')` loaded with FROG_WINDOW_EFFECT=transparent, a card over the web page).
+pub(crate) fn set_clear_page() {
+    if let Some(l) = link() {
+        l.clear.store(true, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn clear_page() -> bool {
+    link().is_some_and(|l| l.clear.load(Ordering::Relaxed))
 }
 
 /// Before the address of a file asked as a module, or as a script with a `crossorigin` attribute (`scheme_file`, and what is asked ahead): the main process asks it as
@@ -1493,6 +1521,14 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
         match kind {
             TO_PAGE => link.state.lock().unwrap_or_else(|e| e.into_inner()).to_page.push(String::from_utf8_lossy(&body).into_owned()),
             COMMAND => link.state.lock().unwrap_or_else(|e| e.into_inner()).commands.push_back(String::from_utf8_lossy(&body).into_owned()),
+            FILE => {
+                file_came(body);
+                continue;
+            }
+            WRITTEN => {
+                files_written(&body);
+                continue;
+            }
             REPLY if body.len() >= 8 => {
                 let id = u64::from_le_bytes(body[..8].try_into().unwrap_or_default());
                 answered(&link, id, String::from_utf8_lossy(&body[8..]).into_owned(), None);
@@ -1509,6 +1545,29 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
     crate::plugins::wake();
     if LEAVES.load(Ordering::Relaxed) && LINK.get().is_some_and(|l| Arc::ptr_eq(l, &link)) {
         leave();
+    }
+}
+
+/// A frame of `FILE`: its file read here from now on.
+fn file_came(mut frame: Vec<u8>) {
+    let number = |at: usize| Some(u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?));
+    let (Some(file), Some(length)) = (number(0), number(4)) else { return };
+    let from = 8usize.saturating_add(length as usize);
+    let Some(path) = frame.get(8..from).and_then(|p| std::str::from_utf8(p).ok()).map(str::to_owned) else { return };
+    frame.drain(..from);
+    frame.shrink_to_fit();
+    lilyframe_compiler::held::hold_until_written(&path, Arc::new(frame), std::time::SystemTime::now(), file);
+}
+
+/// A frame of `WRITTEN`: its files are the disk's.
+fn files_written(frame: &[u8]) {
+    let Some(files) = std::str::from_utf8(frame).ok().and_then(crate::json::parse) else { return };
+    for file in files.array() {
+        if let [path, number] = file.array()
+            && let (Some(path), Some(number)) = (path.str(), number.num())
+        {
+            lilyframe_compiler::held::written(path, number as u32);
+        }
     }
 }
 

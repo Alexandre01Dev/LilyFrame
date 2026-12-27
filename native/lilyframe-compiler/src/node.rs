@@ -1101,6 +1101,8 @@ pub struct Rare {
     /// The corners' vertical radii's percentages of the border box's height (document ABI 45, RADII_Y_PERCENT), as
     /// written: the horizontal ones' for a circular corner (`border-radius: 50%` is an ellipse on a rectangle).
     pub radii_y_percent: Option<Box<UiCorners>>,
+    /// The radii their box alone says (`Computed::radii_math`, RADII_MATH).
+    pub radii_math: Option<Rc<[Option<Rc<str>>; 8]>>,
     pub hover_rgba: u32,
     pub pressed_rgba: u32,
     pub counter: Option<Box<Counter>>,
@@ -1290,6 +1292,7 @@ impl Rare {
         shadows: None,
         radii_percent: None,
         radii_y_percent: None,
+        radii_math: None,
         hover_rgba: 0,
         pressed_rgba: 0,
         counter: None,

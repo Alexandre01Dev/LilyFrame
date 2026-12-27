@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 
 /** Frame kinds, main process to window. */
-const TO_WINDOW = Object.freeze({ TO_PAGE: 1, COMMAND: 2, REPLY: 3, INIT: 4, REPLY_BYTES: 5, REPLY_START: 6, REPLY_PIECE: 7, REPLY_END: 8 });
+const TO_WINDOW = Object.freeze({ TO_PAGE: 1, COMMAND: 2, REPLY: 3, INIT: 4, REPLY_BYTES: 5, REPLY_START: 6, REPLY_PIECE: 7, REPLY_END: 8, FILE: 9, WRITTEN: 10 });
 /** Frame kinds, window to main process. */
 const FROM_WINDOW = Object.freeze({ HELLO: 0, FROM_PAGE: 1, EVENT: 2, REQUEST: 3, FORGET: 4 });
 const MAX_FRAME = 512 * 1024 * 1024;
@@ -81,6 +81,8 @@ class WindowLink extends EventEmitter {
     this.socket = socket;
     this.reader = reader;
     this.closed = false;
+    /** Whether its window takes files before they are on the disk (`giveFile`): its HELLO's to say. */
+    this.takesFiles = false;
     // (Each body on its way listens for its end.)
     this.setMaxListeners(0);
     socket.on('close', () => {
@@ -95,6 +97,23 @@ class WindowLink extends EventEmitter {
   }
   sendJson(kind, value) {
     return this.send(kind, JSON.stringify(value));
+  }
+  /** A file the next answer names, given before it is on the disk: `number`, what WRITTEN calls it. */
+  giveFile(number, file, bytes) {
+    if (this.closed || !this.takesFiles || bytes.length > MAX_BYTES) return false;
+    this.widen();
+    const name = Buffer.from(file, 'utf8');
+    const head = Buffer.allocUnsafe(13);
+    head.writeUInt32LE(1 + 8 + name.length + bytes.length, 0);
+    head[4] = TO_WINDOW.FILE;
+    head.writeUInt32LE(number, 5);
+    head.writeUInt32LE(name.length, 9);
+    this.socket.cork();
+    this.socket.write(head);
+    this.socket.write(name);
+    this.socket.write(bytes);
+    this.socket.uncork();
+    return true;
   }
   /** The answer to a window's request (`id` is its u64 id, as the 8 bytes it came with). */
   reply(idBytes, text) {
@@ -264,6 +283,7 @@ class Server {
           return;
         }
         link = new WindowLink(socket, reader);
+        link.takesFiles = hello.files === true;
         this.onWindow(link, hello);
       }
     });

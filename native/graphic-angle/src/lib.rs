@@ -1,6 +1,7 @@
 //! ANGLE, loaded at run time: where its library is taken from (`places`), its EGL display (`Display`), OpenGL ES
 //! contexts made current on a thread (`Context`), its entry points (`Egl`, `Gl`: unsafe to call, as any C function
-//! is) and, on macOS, a surface the GPU and the CPU (or Metal) share (`SharedSurface`, over an IOSurface).
+//! is) and a surface shared (`SharedSurface`): on macOS by the GPU and the CPU (or Metal), over an IOSurface; on Windows
+//! by ANGLE and another Direct3D 11 device.
 //!
 //! Nothing here panics when ANGLE is missing or unusable: every step answers an `Error`. Nothing here knows what the
 //! contexts are used for.
@@ -19,10 +20,13 @@ pub mod ffi;
 mod owner;
 #[cfg(target_os = "macos")]
 mod shared;
+#[cfg(windows)]
+#[path = "shared_win.rs"]
+mod shared;
 mod tables;
 
 pub use owner::{adopt, owner};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub use shared::SharedSurface;
 pub use tables::{Egl, Gl};
 
@@ -175,7 +179,8 @@ pub struct Display {
     egl: Egl,
     gl: Gl,
     display: Handle,
-    config: Handle,
+    /// (Another once the display was closed and opened again: `reopen`.)
+    config: std::sync::atomic::AtomicPtr<std::ffi::c_void>,
     version: String,
     place: Place,
     backend: Backend,
@@ -227,7 +232,7 @@ impl Display {
             // display that is not kept is terminated before the next is asked for.
             match unsafe { Display::display_on(&egl, backend) } {
                 Ok((display, config, version, max_major)) => {
-                    return Ok(Display { egl, gl, display, config, version, place: place.clone(), backend, max_major, _libs: libs });
+                    return Ok(Display { egl, gl, display, config: config.into(), version, place: place.clone(), backend, max_major, _libs: libs });
                 }
                 // Not ANGLE at all: no other API will change that.
                 Err(e @ Error::Version(_)) => return Err(e),
@@ -235,6 +240,54 @@ impl Display {
             }
         }
         Err(Error::NoBackend(failed))
+    }
+
+    /// An entry point not every ANGLE has, by its name (NUL-terminated), or null.
+    #[cfg(windows)]
+    /// Has the driver give back what it keeps for this display's Direct3D 11 device (`IDXGIDevice3::Trim`): the memory it
+    /// sends textures and buffers through, 32 MB at a time, which it holds for good after a scene that sent some at each
+    /// frame (325 MB for three pictures of 610 px). It takes some again as it draws. Its contexts are to be idle (glFinish).
+    /// Whether it was asked.
+    #[cfg(windows)]
+    pub fn give_back(&self) -> bool {
+        #[repr(C)]
+        struct Guid(u32, u16, u16, [u8; 8]);
+        type Asked = unsafe extern "system" fn(Handle, *const Guid, *mut Handle) -> i32;
+        type Told = unsafe extern "system" fn(Handle) -> u32;
+        const DXGI_DEVICE_3: Guid = Guid(0x6007_896C, 0x3244, 0x4AFD, [0xBF, 0x18, 0xA6, 0xD3, 0xBE, 0xDA, 0x50, 0x23]);
+        let (Some(display), Some(device)) = (self.optional(b"eglQueryDisplayAttribEXT\0"), self.optional(b"eglQueryDeviceAttribEXT\0")) else {
+            return false;
+        };
+        // SAFETY: EGL_EXT_device_query's entry points by their C signatures, one value written by each; the device is ANGLE's
+        // own, alive as long as its display. An IDXGIDevice3, then: its method after IUnknown's three, IDXGIObject's four,
+        // IDXGIDevice's five, IDXGIDevice1's two and IDXGIDevice2's three, and the reference taken given back.
+        unsafe {
+            let display = std::mem::transmute::<Handle, unsafe extern "C" fn(Handle, i32, *mut isize) -> u32>(display);
+            let device = std::mem::transmute::<Handle, unsafe extern "C" fn(Handle, i32, *mut isize) -> u32>(device);
+            let (mut of, mut d3d) = (0isize, 0isize);
+            // EGL_DEVICE_EXT, EGL_D3D11_DEVICE_ANGLE
+            if display(self.display, 0x322C, &mut of) == 0 || device(of as Handle, 0x33A1, &mut d3d) == 0 || d3d == 0 {
+                return false;
+            }
+            let method = |of: Handle, at: usize| *(*(of as *const *const Handle)).add(at);
+            let mut dxgi: Handle = std::ptr::null_mut();
+            if std::mem::transmute::<Handle, Asked>(method(d3d as Handle, 0))(d3d as Handle, &DXGI_DEVICE_3, &mut dxgi) < 0 || dxgi.is_null() {
+                return false;
+            }
+            std::mem::transmute::<Handle, Told>(method(dxgi, 17))(dxgi);
+            std::mem::transmute::<Handle, Told>(method(dxgi, 2))(dxgi);
+        }
+        true
+    }
+
+    pub(crate) fn optional(&self, name: &[u8]) -> Option<Handle> {
+        let found = |p: Handle| (!p.is_null()).then_some(p);
+        let symbol = |name: &[u8]| self._libs.iter().find_map(|lib| found(lib.sym(name)));
+        symbol(name).or_else(|| {
+            // SAFETY: EGL's own function of this name; a NUL-terminated name.
+            let ask = unsafe { std::mem::transmute::<Handle, unsafe extern "C" fn(*const u8) -> Handle>(symbol(b"eglGetProcAddress\0")?) };
+            found(unsafe { ask(name.as_ptr()) })
+        })
     }
 
     /// The entry points of the library at `place` (both paths absolute), and the library itself.
@@ -254,7 +307,7 @@ impl Display {
     /// A display another copy of this crate opened, of the library at `place`: its handles (display, configuration).
     fn of(place: &Place, (display, config): (Handle, Handle), version: String, backend: Backend, max_major: u8) -> Result<Display, Error> {
         let (egl, gl, libs) = Display::library(place)?;
-        Ok(Display { egl, gl, display, config, version, place: place.clone(), backend, max_major, _libs: libs })
+        Ok(Display { egl, gl, display, config: config.into(), version, place: place.clone(), backend, max_major, _libs: libs })
     }
 
     /// An initialized EGL display of ANGLE on `backend`, its RGBA8 configuration (OpenGL ES 3, else 2), its version
@@ -284,18 +337,47 @@ impl Display {
                 (egl.Terminate)(display);
                 return Err(Error::Version(format!("{major}.{minor} {version}")));
             }
-            // SURFACE_TYPE PBUFFER_BIT, RENDERABLE_TYPE OPENGL_ES3_BIT (else OPENGL_ES2_BIT), RGBA8.
-            for (bit, es) in [(0x40, 3u8), (0x4, 2u8)] {
-                let want = [0x3033, 1, 0x3040, bit, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3038];
-                let mut config = std::ptr::null_mut();
-                let mut n = 0;
-                if (egl.ChooseConfig)(display, want.as_ptr(), &mut config, 1, &mut n) != 0 && n >= 1 {
+            for es in [3, 2] {
+                if let Some(config) = Display::configuration(egl, display, es) {
                     return Ok((display, config, version, es));
                 }
             }
             (egl.Terminate)(display);
             Err(Error::NoConfig)
         }
+    }
+
+    /// An RGBA8 configuration of an initialized display for pbuffers and contexts of OpenGL ES `es` (3 or 2).
+    unsafe fn configuration(egl: &Egl, display: Handle, es: u8) -> Option<Handle> {
+        // SURFACE_TYPE PBUFFER_BIT, RENDERABLE_TYPE OPENGL_ES3_BIT (else OPENGL_ES2_BIT), RGBA8.
+        let want = [0x3033, 1, 0x3040, if es == 3 { 0x40 } else { 0x4 }, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3038];
+        let (mut config, mut n) = (std::ptr::null_mut(), 0);
+        // SAFETY (the caller's): ANGLE's entry point; the list ends with EGL_NONE; one handle written.
+        let found = unsafe { (egl.ChooseConfig)(display, want.as_ptr(), &mut config, 1, &mut n) } != 0 && n >= 1;
+        found.then_some(config)
+    }
+
+    /// Lets go of the graphics device, the process's last context gone (owner.rs `rest`): some 30 MB of the driver's.
+    fn close(&self) {
+        let none = std::ptr::null_mut();
+        // SAFETY: an initialized display, no context of it left. Its handle stays the platform's, to be opened again.
+        unsafe {
+            (self.egl.MakeCurrent)(self.display, none, none, none);
+            (self.egl.Terminate)(self.display);
+        }
+    }
+
+    /// The display opened again after `close`; false when it cannot be.
+    fn reopen(&self) -> bool {
+        // SAFETY: the display `close` left; two numbers written.
+        let config = unsafe {
+            let (mut major, mut minor) = (0, 0);
+            if (self.egl.Initialize)(self.display, &mut major, &mut minor) == 0 {
+                return false;
+            }
+            Display::configuration(&self.egl, self.display, self.max_major)
+        };
+        config.inspect(|&config| self.config.store(config, std::sync::atomic::Ordering::Release)).is_some()
     }
 
     /// EGL's version string (it names ANGLE and its build).
@@ -322,7 +404,7 @@ impl Display {
     }
     /// The EGL display and config.
     pub fn handles(&self) -> (Handle, Handle) {
-        (self.display, self.config)
+        (self.display, self.config.load(std::sync::atomic::Ordering::Acquire))
     }
 }
 
@@ -367,10 +449,18 @@ pub fn release_turn() {
     owner::release_turn();
 }
 
+/// With this thread's turn: ANGLE's graphics device let go of when no context of the process is left, made again by the
+/// next one (some 60 ms). Whether it was.
+pub fn rest() -> bool {
+    owner::rest()
+}
+
 /// An OpenGL ES context of a display, without a surface of its own (it draws into framebuffers it makes).
 pub struct Context<'d> {
     d: &'d Display,
     ctx: Handle,
+    /// Among the owner's (`owner::enter`).
+    counted: bool,
 }
 
 impl<'d> Context<'d> {
@@ -388,13 +478,21 @@ impl<'d> Context<'d> {
             attrs.extend([0x3453, 1, 0x30BF, 1]);
         }
         attrs.push(0x3038);
+        let entered = owner::enter();
+        if let Some(config) = entered {
+            d.config.store(config, std::sync::atomic::Ordering::Release);
+        }
+        let (display, config) = d.handles();
         // SAFETY: the display's handles; the list ends with EGL_NONE.
-        let ctx = unsafe { (d.egl.CreateContext)(d.display, d.config, std::ptr::null_mut(), attrs.as_ptr()) };
+        let ctx = unsafe { (d.egl.CreateContext)(display, config, std::ptr::null_mut(), attrs.as_ptr()) };
         if ctx.is_null() {
+            if entered.is_some() {
+                owner::leave();
+            }
             // SAFETY: an entry point of the display.
             return Err(Error::Context(unsafe { (d.egl.GetError)() }));
         }
-        Ok(Context { d, ctx })
+        Ok(Context { d, ctx, counted: entered.is_some() })
     }
 
     /// Made current on this thread (a no-op when it is); false when it cannot be (its device gone).
@@ -435,5 +533,8 @@ impl Drop for Context<'_> {
         owner::let_go(self.ctx);
         // SAFETY: a context of this display, current no more on this thread, destroyed once.
         unsafe { (self.d.egl.DestroyContext)(self.d.display, self.ctx) };
+        if self.counted {
+            owner::leave();
+        }
     }
 }

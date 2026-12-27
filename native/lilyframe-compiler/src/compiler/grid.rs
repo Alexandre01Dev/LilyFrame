@@ -322,6 +322,10 @@ pub fn identifier(name: &str) -> bool {
     let rest = name.strip_prefix('-').unwrap_or(name);
     let mut chars = rest.chars();
     let start = |c: char| c == '_' || c.is_ascii_alphabetic() || c as u32 >= 0xA0;
+    // (`--name`: any after its dashes.)
+    if let Some(rest) = rest.strip_prefix('-').filter(|_| name.starts_with("--")) {
+        return rest.chars().all(|c| start(c) || c.is_ascii_digit() || c == '-');
+    }
     let Some(first) = chars.next() else { return false };
     start(first) && chars.all(|c| start(c) || c.is_ascii_digit() || c == '-')
 }

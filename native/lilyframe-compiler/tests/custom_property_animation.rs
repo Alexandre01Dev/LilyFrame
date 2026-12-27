@@ -28,9 +28,13 @@ fn a_custom_property_that_is_read_is_recorded_with_its_keys() {
 }
 
 #[test]
-fn a_custom_property_that_nothing_reads_or_that_is_registered_is_not() {
+fn a_custom_property_that_nothing_reads_is_told_to_scripts_and_a_registered_one_moves_from_one_to_the_other() {
     let frames = "@keyframes a { from { --x: 1px } to { --x: 2px } }";
-    assert_eq!(recorded(&format!("{frames} p {{ width: var(--xy); --x: 4px }}"), "<div id=t><p style='--x: 5px'></p></div>"), []);
+    assert_eq!(recorded(&format!("{frames} p {{ width: var(--xy); --x: 4px }}"), "<div id=t><p style='--x: 5px'></p></div>"), [("\u{2}--x".to_string(), vec![(0.0, Some("1px".to_string())), (1.0, Some("2px".to_string()))])]);
     let registered = "@property --x { syntax: '<length>'; inherits: true; initial-value: 0px }";
-    assert_eq!(recorded(&format!("{registered} {frames} p {{ width: var(--x) }}"), "<div id=t><p></p></div>"), []);
+    // (Read under the element: Edge 159 moves it there too. Its keys are marked as those of a type, and computed.)
+    let typed = |v: &str| Some(format!("\u{1}{v}"));
+    assert_eq!(recorded(&format!("{registered} {frames} p {{ width: var(--x) }}"), "<div id=t><p></p></div>"), [("--x".to_string(), vec![(0.0, typed("1px")), (1.0, typed("2px"))])]);
+    // By the element alone, for what its host moves by itself: sampled there, nothing is given at each frame but to scripts.
+    assert_eq!(recorded(&format!("{registered} {frames} #t {{ width: var(--x) }}"), "<div id=t></div>"), [("\u{2}--x".to_string(), vec![(0.0, typed("1px")), (1.0, typed("2px"))])]);
 }

@@ -42,12 +42,21 @@ const OUTLINE_STYLE_WORDS: &[&str] = &["none", "hidden", "auto", "solid", "dotte
 impl Compilation {
     /// A paint declaration (lower case, custom properties substituted) applied to the computed values.
     pub(crate) fn apply_paint(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str, cased: &str, not_drawn: &mut HashSet<String>) {
+        let (mut plain, plain_cased) = (crate::values::plain_math(value), crate::values::plain_math(cased));
+        if let std::borrow::Cow::Owned(done) = &mut plain
+            && let Some(near) = crate::grammar::into_range(property, done)
+        {
+            *done = near;
+        }
+        let (value, cased) = (&*plain, &*plain_cased);
         let wide = WIDE_KEYWORDS.contains(&value);
         let inherit = value == "inherit";
         if super::compute::foreign_gradient(value) {
             self.invalid(property, value);
             return;
         }
+        c.gives_wide(parent, property, value);
+        self.wide_page |= c.wide != 0;
         match property {
             "color" => {
                 if matches!(value, "inherit" | "unset" | "currentcolor" | "revert" | "revert-layer") {
@@ -108,6 +117,9 @@ impl Compilation {
                 let mut found = Some(0);
                 for token in tokens(layers.last().unwrap()) {
                     if let Some(color) = try_color(&token) {
+                        if crate::css_color::is_wide(&token) {
+                            c.wide |= crate::computed::wide::FILL;
+                        }
                         found = color;
                     }
                 }
@@ -218,7 +230,11 @@ impl Compilation {
                 if property == "outline" {
                     (c.outline_color, c.outline_width) = (None, 3.0 * f64::from(c.zoom));
                 }
-                let list = if wide { vec!["none".to_string()] } else { tokens(value) };
+                let list = match property {
+                    "outline-width" if wide => vec!["medium".to_string()],
+                    _ if wide => vec!["none".to_string()],
+                    _ => tokens(value),
+                };
                 for token in &list {
                     let t = token.as_str();
                     if OUTLINE_STYLE_WORDS.contains(&t) {
@@ -232,7 +248,7 @@ impl Compilation {
                     } else if let Some(o) = px(&self.units(t, c)) {
                         c.outline_width = o;
                     } else if property == "outline" && t != "invert" && t != "currentcolor" {
-                        if let Some(color) = try_color(t) {
+                        if let Some(color) = outline_color(t) {
                             c.outline_color = color;
                         }
                     }
@@ -247,7 +263,7 @@ impl Compilation {
             "outline-color" => {
                 if wide || value == "currentcolor" || value == "invert" {
                     c.outline_color = None;
-                } else if let Some(color) = try_color(value) {
+                } else if let Some(color) = outline_color(value) {
                     c.outline_color = color;
                 }
             }
@@ -463,6 +479,13 @@ impl Compilation {
                     }
                     return;
                 }
+                // (The browser's sheet's: the text's colour as a table has it, given to its rows, shaded where `currentcolor`'s
+                // grey is not.)
+                if value == "-lilyframe-text" {
+                    let text = Some(c.color);
+                    (c.border_color_top, c.border_color_right, c.border_color_bottom, c.border_color_left) = (text, text, text, text);
+                    return;
+                }
                 let mut colors: Vec<Option<u32>> = Vec::new();
                 for token in tokens(value) {
                     match try_color(&token) {
@@ -512,18 +535,20 @@ impl Compilation {
                         (c.radii, c.radii_percent) = (UiCorners::default(), UiCorners::default());
                         (c.radii_y, c.radii_y_percent) = (UiCorners::default(), UiCorners::default());
                     }
+                    c.radii_math = if inherit { parent.radii_math.clone() } else { None };
                     return;
                 }
                 // The horizontal radii, then after a slash the vertical ones (CSS Backgrounds 3 §5.1; document ABI 45),
                 // each half one to four values as the sides of a box.
-                let halves: Vec<&str> = value.split('/').collect();
+                // (Not a calculation's slash: `calc(1em / 2)`.)
+                let halves = crate::selector::split_top_level(value, b'/');
                 if halves.len() > 2 {
                     self.invalid(property, value);
                     return;
                 }
-                let mut axes: Vec<[(f64, f64); 4]> = Vec::new();
+                let mut axes: Vec<[Radius; 4]> = Vec::new();
                 for half in &halves {
-                    let mut radii: Vec<(f64, f64)> = Vec::new();
+                    let mut radii: Vec<Radius> = Vec::new();
                     for token in tokens(half) {
                         match self.radius(&token, c) {
                             Some(r) => radii.push(r),
@@ -537,16 +562,17 @@ impl Compilation {
                         self.invalid(property, value);
                         return;
                     }
-                    let tl = radii[0];
-                    let tr = if radii.len() > 1 { radii[1] } else { tl };
-                    let br = if radii.len() > 2 { radii[2] } else { tl };
-                    let bl = if radii.len() > 3 { radii[3] } else { tr };
+                    let given = |i: usize| radii.get(i).cloned();
+                    let tl = radii[0].clone();
+                    let tr = given(1).unwrap_or_else(|| tl.clone());
+                    let br = given(2).unwrap_or_else(|| tl.clone());
+                    let bl = given(3).unwrap_or_else(|| tr.clone());
                     axes.push([tl, tr, br, bl]);
                 }
-                let x = axes[0];
-                let y = if axes.len() > 1 { axes[1] } else { x };
+                let y = axes.pop().unwrap_or_default();
+                let x = axes.pop().unwrap_or_else(|| y.clone());
                 for (i, corner) in ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"].into_iter().enumerate() {
-                    set_corner(c, corner, x[i], y[i]);
+                    set_corner(c, corner, &x[i], &y[i]);
                 }
             }
             "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" => {
@@ -561,11 +587,13 @@ impl Compilation {
                     };
                     (c.radii, c.radii_percent) = (with_corner(c.radii, property, x.0), with_corner(c.radii_percent, property, x.1));
                     (c.radii_y, c.radii_y_percent) = (with_corner(c.radii_y, property, y.0), with_corner(c.radii_y_percent, property, y.1));
+                    let math = parent.radii_math.as_deref().filter(|_| inherit).map(|math| (math[corner_at(property)].clone(), math[corner_at(property) + 4].clone()));
+                    set_corner_math(c, property, math.unwrap_or_default());
                     return;
                 }
                 // Its horizontal radius, then its vertical one (the horizontal one when left out; document ABI 45).
                 let words = tokens(value);
-                let mut read: Vec<(f64, f64)> = Vec::new();
+                let mut read: Vec<Radius> = Vec::new();
                 for word in words.iter().take(3) {
                     match self.radius(word, c) {
                         Some(r) => read.push(r),
@@ -579,7 +607,7 @@ impl Compilation {
                     self.invalid(property, value);
                     return;
                 }
-                set_corner(c, property, read[0], if read.len() > 1 { read[1] } else { read[0] });
+                set_corner(c, property, &read[0], &read[read.len() - 1]);
             }
             "text-decoration" | "text-decoration-line" => {
                 if wide {
@@ -599,6 +627,9 @@ impl Compilation {
                         .rfind(|w| matches!(w.as_str(), "solid" | "double" | "dotted" | "dashed" | "wavy"))
                         .filter(|w| *w != "solid")
                         .cloned();
+                    // Its lines' thickness, `auto` when it says none (`underline 3px red` was drawn at the font's).
+                    let thick = words.iter().find(|w| is_thickness(w)).map_or("auto", String::as_str);
+                    self.apply_one(c, parent, "text-decoration-thickness", thick);
                 }
             }
             "text-decoration-style" => {
@@ -669,11 +700,20 @@ impl Compilation {
             }
             "opacity" => {
                 if wide {
-                    c.opacity = if inherit { parent.opacity } else { 1.0 };
+                    c.opacity = if inherit { parent.opacity * parent.group_took } else { 1.0 };
                     return;
                 }
+                // (A math function of a number or of a percentage: animejs.com's black veil, `calc(var(--overlay-opacity) *
+                // .4)`, was dropped, and drawn whole over its page.)
+                let resolved;
+                let value = if value.contains('(') {
+                    resolved = self.units(value, c);
+                    resolved.as_str()
+                } else {
+                    value
+                };
                 let percent = value.ends_with('%');
-                let Some(o) = parse_double(if percent { &value[..value.len() - 1] } else { value }) else {
+                let Some(o) = parse_double(if percent { &value[..value.len() - 1] } else { value }).filter(|o| !o.is_nan()) else {
                     self.invalid(property, value);
                     return;
                 };
@@ -755,11 +795,15 @@ impl Compilation {
                 let all = if property == "list-style" { tokens(cased) } else { vec![cased.trim().to_string()] };
                 for token in all {
                     let t = super::lower_invariant(&token);
-                    if t == "inside" || t == "outside" {
+                    // (Alone, a counter style's name.)
+                    if property == "list-style" && (t == "inside" || t == "outside") {
                         inside = Some(t == "inside");
                     } else if t.starts_with("url(") {
                         image = true;
                         c.list_style_image = url(&token, not_drawn);
+                    } else if t.contains("gradient(") || t.starts_with("image-set(") {
+                        // (Not drawn as a marker: the counter's style is, as without a picture.)
+                        not_drawn.insert(format!("list-style: {t}"));
                     } else if t != "none" || ty.is_none() {
                         // (A style of the page's keeps its case, by which it is told from others.)
                         let cased = token.starts_with(['"', '\'']) || t != token && t != "none" && !super::counter_styles::is_predefined(&t);
@@ -833,6 +877,7 @@ impl Compilation {
                 if wide {
                     let from = if inherit { parent.motion.as_deref().cloned().unwrap_or_default() } else { Default::default() };
                     c.with_motion(|m| {
+                        m.transition_discrete = from.transition_discrete;
                         (m.transition_properties, m.transition_durations, m.transition_easings, m.transition_delays) =
                             (from.transition_properties, from.transition_durations, from.transition_easings, from.transition_delays)
                     });
@@ -842,7 +887,12 @@ impl Compilation {
                     self.invalid(property, value);
                     return;
                 };
-                c.with_motion(|m| (m.transition_properties, m.transition_durations, m.transition_easings, m.transition_delays) = (Some(p), Some(d), Some(e), Some(l)));
+                let p = crate::motion::TransitionSpec::shorthand(cased).map_or(p.clone(), |written| named_as_written(p, &written.0));
+                let discrete = behaviors(value);
+                c.with_motion(|m| {
+                    m.transition_discrete = discrete;
+                    (m.transition_properties, m.transition_durations, m.transition_easings, m.transition_delays) = (Some(p), Some(d), Some(e), Some(l));
+                });
             }
             "transition-property" | "transition-duration" | "transition-timing-function" | "transition-delay" => {
                 let from = parent.motion.as_deref();
@@ -858,7 +908,7 @@ impl Compilation {
                         None
                     }
                 } else {
-                    Some(crate::motion::list(value))
+                    Some(if property == "transition-property" { named_as_written(crate::motion::list(value), &crate::motion::list(cased)) } else { crate::motion::list(value) })
                 };
                 c.with_motion(|m| match property {
                     "transition-property" => m.transition_properties = v,
@@ -867,7 +917,12 @@ impl Compilation {
                     _ => m.transition_delays = v,
                 });
             }
-            "transition-behavior" => {}
+            "transition-behavior" => {
+                let discrete = if inherit { parent.motion.as_ref().and_then(|m| m.transition_discrete.clone()) } else { behaviors(value) };
+                if discrete.is_some() || c.motion.is_some() {
+                    c.with_motion(|m| m.transition_discrete = discrete);
+                }
+            }
             "background-clip" | "-webkit-background-clip" => {
                 // The colour is clipped as the bottom layer is (CSS Backgrounds 3 §3.10); its images all so too here.
                 if wide {
@@ -971,7 +1026,8 @@ impl Compilation {
                 c.mask_repeat = if wide { None } else { Some(value.trim().to_string()) };
             }
             "mask-origin" | "-webkit-mask-origin" | "mask-clip" | "-webkit-mask-clip" | "mask-composite" | "-webkit-mask-composite" => {
-                let words: Vec<&str> = if wide { Vec::new() } else { value.split(',').map(str::trim).collect() };
+                // (The boxes by their first names.)
+                let words: Vec<&str> = if wide { Vec::new() } else { value.split(',').map(|w| first_box(w.trim()).unwrap_or(w.trim())).collect() };
                 let known = |w: &&str| match property.trim_start_matches("-webkit-") {
                     "mask-composite" => mask_composite(w).is_some(),
                     "mask-clip" => matches!(*w, "border-box" | "padding-box" | "content-box" | "fill-box" | "stroke-box" | "view-box" | "no-clip" | "border" | "padding" | "content" | "text"),
@@ -1007,8 +1063,17 @@ impl Compilation {
                     let words: Vec<String> = tokens(&space_slashes(&super::lower_invariant(&written)))
                         .into_iter()
                         .filter(|t| match t.as_str() {
-                            "border-box" | "padding-box" | "content-box" | "no-clip" => {
+                            "border-box" | "padding-box" | "content-box" | "fill-box" | "stroke-box" | "view-box" | "no-clip" => {
                                 boxes.push(t.clone());
+                                false
+                            }
+                            // (The text's shape, its old name's; drawn as the box is.)
+                            "text" if boxes.is_empty() => {
+                                boxes.extend(["border-box".to_string(), "text".to_string()]);
+                                false
+                            }
+                            t if first_box(t).is_some() => {
+                                boxes.extend(first_box(t).map(str::to_string));
                                 false
                             }
                             "add" | "subtract" | "intersect" | "exclude" => {
@@ -1239,6 +1304,10 @@ impl Compilation {
                 match blend {
                     Some(mode) => c.mix_blend = mode,
                     None if matches!(value, "plus-darker" | "plus-lighter") => {
+                        // (The nearest there is, a screen: not as light where both are light.)
+                        if value == "plus-lighter" {
+                            c.mix_blend = 2;
+                        }
                         not_drawn.insert(property.to_string());
                     }
                     None => self.invalid(property, value),
@@ -1561,22 +1630,66 @@ impl Compilation {
     /// larger than any box, drawn the same once the corners are scaled down to fit (CSS Backgrounds 3 §5.5). Tailwind 4's
     /// `rounded-full`, `calc(infinity * 1px)`, is minified to `2147483647px`: Claude desktop's window page was refused
     /// whole (status 4, INVALID_STYLE) once its style sheet was read.
-    fn radius(&mut self, token: &str, c: &Computed) -> Option<(f64, f64)> {
+    fn radius(&mut self, token: &str, c: &Computed) -> Option<Radius> {
         const MAX_COORDINATE: f64 = 1e9;
+        let plain = |points: f64, percent: f64| Radius { points, percent, math: None };
         if let Some(p) = token.strip_suffix('%') {
-            return parse_double(p).filter(|&p| p >= 0.0).map(|p| (0.0, p));
+            return parse_double(p).filter(|&p| p >= 0.0).map(|p| plain(0.0, p));
         }
         let p = self.units(token, c);
         if token == "0" {
-            return Some((0.0, 0.0));
+            return Some(plain(0.0, 0.0));
         }
         if let Some(r) = px(&p) {
-            return (r >= 0.0).then_some((r.min(MAX_COORDINATE), 0.0));
+            return (r >= 0.0).then(|| plain(r.min(MAX_COORDINATE), 0.0));
         }
         // A sum of both (`calc(10px + 5%)`), one below zero in its box a square corner (`Node::radii_xy`).
-        let l = super::transform::compiled_length(&p).filter(|_| p.contains('('))?;
         let within = |v: f64| v.clamp(-MAX_COORDINATE, MAX_COORDINATE);
-        Some((within(l.points), within(l.fraction * 100.0)))
+        if let Some(l) = super::transform::compiled_length(&p).filter(|_| p.contains('(')) {
+            return Some(plain(within(l.points), within(l.fraction * 100.0)));
+        }
+        // The least or the most of a percentage and a length (`max(0px, min(8px, calc((100vw - 4px - 100%) * 9999)))`: round,
+        // but for a card as wide as the window): kept as it is for the box laid out (`radius_of`), and in pixels of the
+        // width it is likely to have, for what asks before.
+        let of = p.contains('(').then(|| self.likely_width(c))?;
+        radius_of(&p, of).map(|points| Radius { points, percent: 0.0, math: Some(p.as_str().into()) })
+    }
+
+    /// A position or a translation's calculations that are the least or the most of a percentage and a length, in pixels of
+    /// the box it is likely to have: what draws them takes a length and a share of the box, no more.
+    pub(super) fn bounded_to_pixels<'a>(&self, value: &'a str, c: &Computed) -> std::borrow::Cow<'a, str> {
+        let bounded = |word: &str| word.contains('%') && ["min(", "max(", "clamp("].iter().any(|f| word.contains(f));
+        if !bounded(value) {
+            return value.into();
+        }
+        let height = Some(c.style.height).filter(|h| h.unit == crate::ui::UiLengthUnit::Points).map_or(0.0, |h| h.value);
+        let sizes = [self.likely_width(c), height];
+        let one = |(i, word): (usize, &str)| {
+            let points = if bounded(word) { px(&resolve_math(&percents_of(word, sizes[i.min(1)]))) } else { None };
+            points.map_or_else(|| word.to_string(), |points| format!("{}px", crate::values::format(points)))
+        };
+        super::resolved::words(value).into_iter().enumerate().map(one).collect::<Vec<_>>().join(" ").into()
+    }
+
+    /// The width in pixels a box is likely to have before any layout: its own, or the least its ancestors' widths and their
+    /// limits leave it, up to the window's.
+    fn likely_width(&self, c: &Computed) -> f64 {
+        let points = |l: &crate::ui::UiLength| (l.unit == crate::ui::UiLengthUnit::Points).then_some(l.value);
+        let mut least = points(&c.style.max_width).unwrap_or(f64::INFINITY);
+        if let Some(own) = points(&c.style.width) {
+            return own.min(least);
+        }
+        let mut at = self.current_element.and_then(|e| if self.of_pseudo { Some(e) } else { self.dom[e].parent });
+        while let Some(e) = at {
+            if let Some(around) = self.computed.get(&e) {
+                least = least.min(points(&around.style.max_width).unwrap_or(f64::INFINITY));
+                if let Some(width) = points(&around.style.width) {
+                    return least.min(width);
+                }
+            }
+            at = self.dom[e].parent;
+        }
+        least.min(self.viewport_width)
     }
 
     /// The colour part of a border shorthand (left out: currentcolor).
@@ -1591,6 +1704,7 @@ impl Compilation {
                 }
             }
         }
+        c.gives_wide(parent, property, value);
         // The shorthand resets the border's picture too (CSS Backgrounds 3 §3.4).
         if property == "border" {
             c.border_image = None;
@@ -1712,10 +1826,40 @@ pub fn unicode_bidi(value: &str) -> Option<UiTextFlags> {
     })
 }
 
+/// A corner's radius one way: pixels and a percentage of its box, or a calculation of both (`radius_of`).
+#[derive(Clone, Default)]
+struct Radius {
+    points: f64,
+    percent: f64,
+    math: Option<std::rc::Rc<str>>,
+}
+
+/// A radius that is the least or the most of a percentage and a length, in a box of this size.
+pub fn radius_of(math: &str, size: f64) -> Option<f64> {
+    px(&resolve_math(&percents_of(math, size))).map(|r| r.clamp(0.0, 1e9))
+}
+
+/// A corner's place among the four, from the top left, clockwise.
+fn corner_at(property: &str) -> usize {
+    ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"].iter().position(|corner| *corner == property).unwrap_or(0)
+}
+
+fn set_corner_math(c: &mut Computed, property: &str, (x, y): (Option<std::rc::Rc<str>>, Option<std::rc::Rc<str>>)) {
+    if c.radii_math.is_none() && x.is_none() && y.is_none() {
+        return;
+    }
+    let mut math = c.radii_math.as_deref().cloned().unwrap_or_default();
+    let at = corner_at(property);
+    (math[at], math[at + 4]) = (x, y);
+    c.radii_math = math.iter().any(Option::is_some).then(|| std::rc::Rc::new(math));
+}
+
 /// One corner's radii (document ABI 45): its horizontal and its vertical one, each px and a percentage; a corner zero on
 /// either axis is square, zero on both.
-fn set_corner(c: &mut Computed, property: &str, x: (f64, f64), y: (f64, f64)) {
-    let square = x == (0.0, 0.0) || y == (0.0, 0.0);
+fn set_corner(c: &mut Computed, property: &str, x: &Radius, y: &Radius) {
+    set_corner_math(c, property, (x.math.clone(), y.math.clone()));
+    let (apart, x, y) = (x.math.is_some() || y.math.is_some(), (x.points, x.percent), (y.points, y.percent));
+    let square = !apart && (x == (0.0, 0.0) || y == (0.0, 0.0));
     let (x, y) = if square { ((0.0, 0.0), (0.0, 0.0)) } else { (x, y) };
     (c.radii, c.radii_percent) = (with_corner(c.radii, property, x.0), with_corner(c.radii_percent, property, x.1));
     (c.radii_y, c.radii_y_percent) = (with_corner(c.radii_y, property, y.0), with_corner(c.radii_y_percent, property, y.1));
@@ -1829,7 +1973,7 @@ pub(super) fn z_index(value: &str) -> Option<i32> {
         // auto).
         return Some(value.parse::<i32>().unwrap_or(if value.starts_with('-') { i32::MIN } else { i32::MAX }));
     }
-    if !["calc(", "min(", "max(", "clamp("].iter().any(|f| value.starts_with(f)) {
+    if !crate::values::MATH_FUNCTIONS.iter().any(|f| value.starts_with(f)) {
         return None;
     }
     // (resolve_math writes a number without a unit, pixels with px and a percentage with %; only the first is one.)
@@ -2248,10 +2392,73 @@ fn empty_clip_path(value: &str) -> bool {
     false
 }
 
+/// The box an old name of `-webkit-mask` stands for.
+fn first_box(word: &str) -> Option<&'static str> {
+    match word {
+        "border" => Some("border-box"),
+        "padding" => Some("padding-box"),
+        "content" => Some("content-box"),
+        _ => None,
+    }
+}
+
 /// A CSS colour (lower case) as straight 0xRRGGBBAA: a named or system colour, hex, and every CSS Color 4 and 5
 /// function (`css_color.rs`, within its bounds); Some(None) for currentcolor.
 pub fn try_color(value: &str) -> Option<Option<u32>> {
-    lilyframe_css_color::try_color(value, crate::css_color::LIMITS)
+    lilyframe_css_color::try_color(&crate::values::plain_math(value), crate::css_color::LIMITS)
+}
+
+/// Whether a word of `text-decoration` is its lines' thickness: a length, a percentage, a calculation or the font's own.
+pub(super) fn is_thickness(word: &str) -> bool {
+    let math = word.split_once('(').is_some_and(|(name, _)| crate::supported::MATH_FUNCTIONS.contains(&name));
+    math || word == "from-font" || word.strip_prefix(['-', '+']).unwrap_or(word).starts_with(|c: char| c.is_ascii_digit() || c == '.')
+}
+
+/// `value` with each of its percentages in pixels of `whole`.
+/// The names of a list of transitions: those this engine knows in lower case, another's and a custom property's as they
+/// are written.
+fn named_as_written(names: Vec<String>, written: &[String]) -> Vec<String> {
+    if names.len() != written.len() {
+        return names;
+    }
+    let one = |(name, written): (String, &String)| if name.starts_with("--") || name != *written && !crate::supported::known(&name) { written.clone() } else { name };
+    names.into_iter().zip(written).map(one).collect()
+}
+
+/// Which of a list of transitions (or of `transition-behavior`'s words) are `allow-discrete`; None: none is.
+fn behaviors(value: &str) -> Option<Vec<bool>> {
+    value.contains("allow-discrete").then(|| split_top_level(value, ',').iter().map(|one| tokens(one).iter().any(|t| t == "allow-discrete")).collect())
+}
+
+pub(super) fn percents_of(value: &str, whole: f64) -> String {
+    let b = value.as_bytes();
+    let (mut out, mut i) = (String::with_capacity(value.len() + 16), 0);
+    while i < b.len() {
+        match crate::validity::scan_number(b, i, true) {
+            Some(end) if b.get(end) == Some(&b'%') => {
+                let share = parse_double(&value[i..end]).unwrap_or(0.0) / 100.0 * whole;
+                // (A sign that was the sum's stays one.)
+                out.push_str(&format!("{}{}px", if b[i] == b'+' { "+" } else { "" }, crate::values::format(share)));
+                i = end + 1;
+            }
+            Some(end) => {
+                out.push_str(&value[i..end]);
+                i = end;
+            }
+            None => {
+                let c = value[i..].chars().next().unwrap_or(' ');
+                out.push(c);
+                i += c.len_utf8();
+            }
+        }
+    }
+    out
+}
+
+/// An outline's colour: any other's, or the focus ring's of Chromium's own sheets (`button:focus { outline: 5px auto
+/// -webkit-focus-ring-color }`, in many a page's reset), which is this near black in Edge 159.
+fn outline_color(value: &str) -> Option<Option<u32>> {
+    if value == "-webkit-focus-ring-color" { Some(Some(0x1010_10FF)) } else { try_color(value) }
 }
 
 /// The core has one border colour: the first visible side's (top, right, bottom, left); None for the text's own

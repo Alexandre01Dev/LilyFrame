@@ -7,7 +7,8 @@
 //! is composed by the context's globalCompositeOperation (source-over, lighter, copy, destination-out, multiply,
 //! screen; others as source-over) and its globalAlpha, as Chromium composes them, premultiplied. An image is drawn
 //! through the transform, sampled bilinearly when imageSmoothingEnabled (its edges clamped to the source rectangle, as
-//! Skia's kStrict constraint), else at the nearest pixel. Kassina's background (task « canvas 2D natif »): six swirls of
+//! Skia's kStrict constraint), else at the nearest pixel. Both within the context's clip when it has one: how much of
+//! each pixel it lets through, a byte a pixel, itself filled from its path here (`Op::Cover`). Kassina's background (task « canvas 2D natif »): six swirls of
 //! three radial gradients each, `lighter`, a fifth of the size and stretched smoothly, and a grid of dots that light up.
 
 // The text of fillText, strokeText and measureText: its glyphs' outlines and metrics (Core Text on macOS).
@@ -23,6 +24,8 @@ pub enum Op {
     DestinationOut,
     Multiply,
     Screen,
+    /// No operator: the bitmap is a clip, a byte a pixel, given how much of each the path covers.
+    Cover,
 }
 
 impl Op {
@@ -34,6 +37,7 @@ impl Op {
             3 => Op::DestinationOut,
             4 => Op::Multiply,
             5 => Op::Screen,
+            6 => Op::Cover,
             _ => Op::SourceOver,
         }
     }
@@ -46,7 +50,7 @@ fn compose(px: &mut [u8], i: usize, s: [f32; 4], op: Op) {
     let d = [px[i] as f32 / 255.0 * da, px[i + 1] as f32 / 255.0 * da, px[i + 2] as f32 / 255.0 * da, da];
     let sa = s[3];
     let out = match op {
-        Op::SourceOver | Op::Copy => [s[0] + d[0] * (1.0 - sa), s[1] + d[1] * (1.0 - sa), s[2] + d[2] * (1.0 - sa), sa + da * (1.0 - sa)],
+        Op::SourceOver | Op::Copy | Op::Cover => [s[0] + d[0] * (1.0 - sa), s[1] + d[1] * (1.0 - sa), s[2] + d[2] * (1.0 - sa), sa + da * (1.0 - sa)],
         Op::Lighter => [(s[0] + d[0]).min(1.0), (s[1] + d[1]).min(1.0), (s[2] + d[2]).min(1.0), (sa + da).min(1.0)],
         Op::DestinationOut => [d[0] * (1.0 - sa), d[1] * (1.0 - sa), d[2] * (1.0 - sa), da * (1.0 - sa)],
         Op::Multiply => {
@@ -70,10 +74,56 @@ fn store(px: &mut [u8], i: usize, p: [f32; 4]) {
         return;
     }
     let k = 255.0 / a;
-    px[i] = (p[0] * k).round().clamp(0.0, 255.0) as u8;
-    px[i + 1] = (p[1] * k).round().clamp(0.0, 255.0) as u8;
-    px[i + 2] = (p[2] * k).round().clamp(0.0, 255.0) as u8;
-    px[i + 3] = (a * 255.0).round() as u8;
+    px[i] = byte(p[0] * k);
+    px[i + 1] = byte(p[1] * k);
+    px[i + 2] = byte(p[2] * k);
+    px[i + 3] = byte(a * 255.0);
+}
+
+/// The nearest byte: `round` is a call of the C library where no instruction does it, four a pixel (a cast stops at 0 and
+/// 255 by itself).
+#[inline(always)]
+fn byte(v: f32) -> u8 {
+    (v + 0.5) as u8
+}
+
+/// A colour (0..1, straight) drawn source-over at `a` onto a straight pixel: nearly all a page draws, without the way through
+/// premultiplied values where the pixel is opaque or clear, as nearly all are.
+#[inline(always)]
+fn over(px: &mut [u8; 4], colour: [f32; 3], a: f32) {
+    if a >= 1.0 {
+        *px = [byte(colour[0] * 255.0), byte(colour[1] * 255.0), byte(colour[2] * 255.0), 255];
+        return;
+    }
+    match px[3] {
+        255 => {
+            for (p, c) in px.iter_mut().zip(colour) {
+                *p = byte(c * 255.0 * a + f32::from(*p) * (1.0 - a));
+            }
+        }
+        0 => *px = [byte(colour[0] * 255.0), byte(colour[1] * 255.0), byte(colour[2] * 255.0), byte(a * 255.0)],
+        under => {
+            let da = f32::from(under) / 255.0 * (1.0 - a);
+            let all = a + da;
+            for (p, c) in px.iter_mut().zip(colour) {
+                *p = byte((c * 255.0 * a + f32::from(*p) * da) / all);
+            }
+            px[3] = byte(all * 255.0);
+        }
+    }
+}
+
+/// `s` put in place of the pixel at `i` (`copy`), as far as the clip lets it through (`within`, 0..1).
+#[inline]
+fn replace(px: &mut [u8], i: usize, s: [f32; 4], within: f32) {
+    if within >= 1.0 {
+        store(px, i, s);
+    } else if within > 0.0 {
+        let da = px[i + 3] as f32 / 255.0;
+        let d = |k: usize| px[i + k] as f32 / 255.0 * da * (1.0 - within);
+        let out = [s[0] * within + d(0), s[1] * within + d(1), s[2] * within + d(2), s[3] * within + da * (1.0 - within)];
+        store(px, i, out);
+    }
 }
 
 /// A transform's inverse (a, b, c, d, e, f as canvas's), or None when it has none.
@@ -210,13 +260,18 @@ const SUB: usize = 4;
 
 /// Fills `path` into the bitmap (`px`, `w` wide): its polygons, each `[n, x0, y0, … x(n-1), y(n-1)]` in device pixels,
 /// closed; `spec`: the operator (`Op::of`), globalAlpha, the rule (0 nonzero, 1 even-odd), then the paint
-/// (`read_paint`). False when the spec says nothing it can draw (the bitmap untouched).
-pub fn fill(px: &mut [u8], w: usize, path: &[f64], spec: &[f64]) -> bool {
-    if w == 0 || px.len() % (w * 4) != 0 || spec.len() < 4 {
+/// (`read_paint`); `clip`: how much of each pixel the clip lets through (0..255), a byte a pixel. False when the spec
+/// says nothing it can draw, or the clip is not the bitmap's (the bitmap untouched).
+pub fn fill(px: &mut [u8], w: usize, path: &[f64], spec: &[f64], clip: Option<&[u8]>) -> bool {
+    let Some(&op) = spec.first() else { return false };
+    let op = Op::of(op);
+    let each = if op == Op::Cover { 1 } else { 4 };
+    if w == 0 || px.len() % (w * each) != 0 || spec.len() < 4 || clip.is_some_and(|c| c.len() != px.len() / each) {
         return false;
     }
-    let h = px.len() / (w * 4);
-    let (op, alpha, evenodd) = (Op::of(spec[0]), spec[1].clamp(0.0, 1.0) as f32, spec[2] != 0.0);
+    let h = px.len() / (w * each);
+    let within = |x: usize, y: usize| clip.map_or(1.0, |c| c[y * w + x] as f32 / 255.0);
+    let (alpha, evenodd) = (spec[1].clamp(0.0, 1.0) as f32, spec[2] != 0.0);
     let Some(paint) = read_paint(&spec[3..]) else { return false };
     let mut edges = Vec::new();
     let mut at = 0;
@@ -242,7 +297,11 @@ pub fn fill(px: &mut [u8], w: usize, path: &[f64], spec: &[f64]) -> bool {
     // (`copy` clears what the path does not cover: the rows above and below it.)
     if op == Op::Copy {
         for y in (0..top).chain(bottom..h) {
-            px[y * w * 4..(y + 1) * w * 4].fill(0);
+            if clip.is_none() {
+                px[y * w * 4..(y + 1) * w * 4].fill(0);
+            } else {
+                (0..w).for_each(|x| replace(px, (y * w + x) * 4, [0.0; 4], within(x, y)));
+            }
         }
     }
     let mut cover = vec![0f32; w + 1];
@@ -251,6 +310,11 @@ pub fn fill(px: &mut [u8], w: usize, path: &[f64], spec: &[f64]) -> bool {
     let mut crossings: Vec<(f64, i32)> = Vec::new();
     // (The pixels a row's spans touched: only those are painted, not the whole width between the first and the last.)
     let mut touched: Vec<(usize, usize)> = Vec::new();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    let solid = match &paint {
+        Paint::Solid(c) if op == Op::SourceOver => Some(([c[0], c[1], c[2]], c[3] * alpha)),
+        _ => None,
+    };
     for y in top..bottom {
         let (mut lo, mut hi) = (w, 0usize);
         touched.clear();
@@ -288,7 +352,7 @@ pub fn fill(px: &mut [u8], w: usize, path: &[f64], spec: &[f64]) -> bool {
         let row = y * w * 4;
         if op == Op::Copy {
             for x in (0..lo.min(w)).chain(hi..w) {
-                px[row + x * 4..row + x * 4 + 4].fill(0);
+                replace(px, row + x * 4, [0.0; 4], within(x, y));
             }
         }
         if op == Op::Copy {
@@ -298,15 +362,45 @@ pub fn fill(px: &mut [u8], w: usize, path: &[f64], spec: &[f64]) -> bool {
             }
         }
         touched.sort_unstable();
-        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(touched.len());
+        merged.clear();
         for &(a, b) in &touched {
             match merged.last_mut() {
                 Some(last) if a <= last.1 => last.1 = last.1.max(b),
                 _ => merged.push((a, b)),
             }
         }
+        if op == Op::Cover {
+            for &(a, b) in &merged {
+                for x in a..b {
+                    let c = cover[x].min(1.0) * 255.0;
+                    cover[x] = 0.0;
+                    px[y * w + x] = byte(clip.map_or(c, |within| c * f32::from(within[y * w + x]) / 255.0));
+                }
+            }
+            cover[hi.min(w)] = 0.0;
+            continue;
+        }
+        if let Some((colour, alpha)) = solid {
+            for &(a, b) in &merged {
+                let (line, covers) = (&mut px[row + a * 4..row + b * 4], &mut cover[a..b]);
+                let clip = clip.map(|c| &c[y * w + a..y * w + b]);
+                for (k, (p, c)) in line.as_chunks_mut::<4>().0.iter_mut().zip(covers).enumerate() {
+                    let mut a = c.min(1.0) * alpha;
+                    *c = 0.0;
+                    if let Some(clip) = clip {
+                        a *= f32::from(clip[k]) / 255.0;
+                    }
+                    if a > 0.0 {
+                        over(p, colour, a);
+                    }
+                }
+            }
+            cover[hi.min(w)] = 0.0;
+            continue;
+        }
         for x in merged.iter().flat_map(|&(a, b)| a..b) {
-            let c = cover[x].min(1.0);
+            let let_through = within(x, y);
+            let c = cover[x].min(1.0) * if op == Op::Copy { 1.0 } else { let_through };
             cover[x] = 0.0;
             if c <= 0.0 && op != Op::Copy {
                 continue;
@@ -314,7 +408,7 @@ pub fn fill(px: &mut [u8], w: usize, path: &[f64], spec: &[f64]) -> bool {
             let i = row + x * 4;
             let Some(col) = paint.at(x as f64 + 0.5, y as f64 + 0.5) else {
                 if op == Op::Copy {
-                    px[i..i + 4].fill(0);
+                    replace(px, i, [0.0; 4], let_through);
                 }
                 continue;
             };
@@ -322,7 +416,7 @@ pub fn fill(px: &mut [u8], w: usize, path: &[f64], spec: &[f64]) -> bool {
             let s = [col[0] * a, col[1] * a, col[2] * a, a];
             if op == Op::Copy {
                 // (What the path covers replaces the bitmap, its edge blending with transparent.)
-                store(px, i, s);
+                replace(px, i, s, let_through);
             } else {
                 compose(px, i, s, op);
             }
@@ -351,9 +445,9 @@ fn span(cover: &mut [f32], a: f64, b: f64, amount: f32) {
 
 /// Draws an image into the bitmap (`px`, `w` wide): `src` (straight RGBA, `sw` wide); `spec`: the operator, globalAlpha,
 /// smoothing (0 nearest pixel, else bilinear), the transform's six numbers, the source rectangle (sx, sy, sW, sH) and
-/// where it goes in user space (dx, dy, dW, dH). False when there is nothing to draw.
-pub fn image(px: &mut [u8], w: usize, src: &[u8], sw: usize, spec: &[f64]) -> bool {
-    if w == 0 || sw == 0 || px.len() % (w * 4) != 0 || src.len() % (sw * 4) != 0 || spec.len() < 17 {
+/// where it goes in user space (dx, dy, dW, dH); `clip`: `fill`'s. False when there is nothing to draw.
+pub fn image(px: &mut [u8], w: usize, src: &[u8], sw: usize, spec: &[f64], clip: Option<&[u8]>) -> bool {
+    if w == 0 || sw == 0 || px.len() % (w * 4) != 0 || src.len() % (sw * 4) != 0 || spec.len() < 17 || clip.is_some_and(|c| c.len() != px.len() / 4) {
         return false;
     }
     let (h, shh) = (px.len() / (w * 4), src.len() / (sw * 4));
@@ -383,6 +477,10 @@ pub fn image(px: &mut [u8], w: usize, src: &[u8], sw: usize, spec: &[f64]) -> bo
     let (ix0, iy0, ix1, iy1) = (lx.floor() as usize, ly.floor() as usize, (hx.ceil() as usize - 1).min(sw - 1), (hy.ceil() as usize - 1).min(shh - 1));
     for y in y0..y1 {
         for x in x0..x1 {
+            let let_through = clip.map_or(1.0, |c| c[y * w + x] as f32 / 255.0);
+            if let_through <= 0.0 {
+                continue;
+            }
             let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
             let (u, v) = (inv[0] * cx + inv[2] * cy + inv[4], inv[1] * cx + inv[3] * cy + inv[5]);
             if u < dx || v < dy || u >= dx + dw || v >= dy + dh {
@@ -411,9 +509,12 @@ pub fn image(px: &mut [u8], w: usize, src: &[u8], sw: usize, spec: &[f64]) -> bo
                 }
                 texel(nx as usize, ny as usize)
             };
-            let s = [s[0] * alpha, s[1] * alpha, s[2] * alpha, s[3] * alpha];
             let i = (y * w + x) * 4;
-            if op == Op::Copy { store(px, i, s) } else { compose(px, i, s, op) }
+            if op == Op::Copy {
+                replace(px, i, s.map(|v| v * alpha), let_through);
+            } else {
+                compose(px, i, s.map(|v| v * alpha * let_through), op);
+            }
         }
     }
     true
@@ -930,33 +1031,58 @@ pub unsafe extern "C" fn lfcanvas_color(text: *const u8, len: usize) -> i64 {
 /// dombind.c's `canvasFill`: the path's commands (`flatten`) filled (`fill`): 1 when drawn, else 0.
 ///
 /// # Safety
-/// Each pointer has its length (or is null with 0); `px` is changed by nothing else during the call and overlaps
-/// neither of the others.
+/// Each pointer has its length (or is null with 0; a null clip is none); `px` is changed by nothing else during the call
+/// and overlaps none of the others.
+#[allow(clippy::too_many_arguments)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfcanvas_fill(px: *mut u8, px_len: usize, w: u32, path: *const f64, path_len: usize, spec: *const f64, spec_len: usize) -> u32 {
+pub unsafe extern "C" fn lfcanvas_fill(
+    px: *mut u8,
+    px_len: usize,
+    w: u32,
+    path: *const f64,
+    path_len: usize,
+    spec: *const f64,
+    spec_len: usize,
+    clip: *const u8,
+    clip_len: usize,
+) -> u32 {
     if px.is_null() || spec.is_null() {
         return 0;
     }
     let px = unsafe { std::slice::from_raw_parts_mut(px, px_len) };
     let path = if path.is_null() || path_len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(path, path_len) } };
     let spec = unsafe { std::slice::from_raw_parts(spec, spec_len) };
-    crate::panics::kept("lfcanvas_fill", || flatten(path).is_some_and(|polygons| fill(px, w as usize, &polygons, spec)) as u32, || {})
+    let clip = if clip.is_null() { None } else { Some(unsafe { std::slice::from_raw_parts(clip, clip_len) }) };
+    crate::panics::kept("lfcanvas_fill", || flatten(path).is_some_and(|polygons| fill(px, w as usize, &polygons, spec, clip)) as u32, || {})
 }
 
 /// dombind.c's `canvasImage` (`image`): 1 when drawn, else 0.
 ///
 /// # Safety
-/// Each pointer has its length (or is null with 0); `px` is changed by nothing else during the call and overlaps
-/// neither of the others.
+/// Each pointer has its length (or is null with 0; a null clip is none); `px` is changed by nothing else during the call
+/// and overlaps none of the others.
+#[allow(clippy::too_many_arguments)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfcanvas_image(px: *mut u8, px_len: usize, w: u32, src: *const u8, src_len: usize, sw: u32, spec: *const f64, spec_len: usize) -> u32 {
+pub unsafe extern "C" fn lfcanvas_image(
+    px: *mut u8,
+    px_len: usize,
+    w: u32,
+    src: *const u8,
+    src_len: usize,
+    sw: u32,
+    spec: *const f64,
+    spec_len: usize,
+    clip: *const u8,
+    clip_len: usize,
+) -> u32 {
     if px.is_null() || src.is_null() || spec.is_null() {
         return 0;
     }
     let px = unsafe { std::slice::from_raw_parts_mut(px, px_len) };
     let src = unsafe { std::slice::from_raw_parts(src, src_len) };
     let spec = unsafe { std::slice::from_raw_parts(spec, spec_len) };
-    crate::panics::kept("lfcanvas_image", || image(px, w as usize, src, sw as usize, spec) as u32, || {})
+    let clip = if clip.is_null() { None } else { Some(unsafe { std::slice::from_raw_parts(clip, clip_len) }) };
+    crate::panics::kept("lfcanvas_image", || image(px, w as usize, src, sw as usize, spec, clip) as u32, || {})
 }
 
 #[cfg(test)]
@@ -994,7 +1120,7 @@ mod tests {
         let t = std::time::Instant::now();
         let polygons = flatten(&cmds).unwrap();
         let flat = t.elapsed();
-        assert!(fill(&mut px, w, &polygons, &[0.0, 1.0, 0.0, 0.0, 255.0, 255.0, 255.0, 0.18]));
+        assert!(fill(&mut px, w, &polygons, &[0.0, 1.0, 0.0, 0.0, 255.0, 255.0, 255.0, 0.18], None));
         println!("flatten {:.2} ms, fill {:.2} ms, {} numbers", flat.as_secs_f64() * 1e3, (t.elapsed() - flat).as_secs_f64() * 1e3, polygons.len());
     }
 
@@ -1015,7 +1141,7 @@ mod tests {
     #[test]
     fn a_circle_is_filled_with_soft_edges() {
         let mut px = vec![0u8; 20 * 20 * 4];
-        assert!(fill(&mut px, 20, &circle(10.0, 10.0, 6.5), &[0.0, 1.0, 0.0, 0.0, 255.0, 0.0, 0.0, 1.0]));
+        assert!(fill(&mut px, 20, &circle(10.0, 10.0, 6.5), &[0.0, 1.0, 0.0, 0.0, 255.0, 0.0, 0.0, 1.0], None));
         assert_eq!(at(&px, 20, 10, 10), [255, 0, 0, 255]);
         assert_eq!(at(&px, 20, 1, 1)[3], 0);
         // On the edge: partly covered.
@@ -1031,9 +1157,9 @@ mod tests {
         let path: Vec<f64> = outer.iter().chain(inner.iter()).copied().collect();
         let paint = [0.0, 0.0, 0.0, 255.0, 1.0];
         let mut a = vec![0u8; 10 * 10 * 4];
-        fill(&mut a, 10, &path, &[[0.0, 1.0, 0.0].as_slice(), &paint].concat());
+        fill(&mut a, 10, &path, &[[0.0, 1.0, 0.0].as_slice(), &paint].concat(), None);
         let mut b = vec![0u8; 10 * 10 * 4];
-        fill(&mut b, 10, &path, &[[0.0, 1.0, 1.0].as_slice(), &paint].concat());
+        fill(&mut b, 10, &path, &[[0.0, 1.0, 1.0].as_slice(), &paint].concat(), None);
         assert_eq!((at(&a, 10, 5, 5)[3], at(&b, 10, 5, 5)[3], at(&b, 10, 1, 1)[3]), (255, 0, 255));
     }
 
@@ -1042,22 +1168,22 @@ mod tests {
         let rect = [4.0, 0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0];
         let paint = |op: f64, r: f64, g: f64, b: f64, a: f64| vec![op, 1.0, 0.0, 0.0, r, g, b, a];
         let mut px = vec![0u8; 4 * 4 * 4];
-        fill(&mut px, 4, &rect, &paint(0.0, 100.0, 0.0, 0.0, 1.0));
-        fill(&mut px, 4, &rect, &paint(1.0, 100.0, 50.0, 0.0, 1.0));
+        fill(&mut px, 4, &rect, &paint(0.0, 100.0, 0.0, 0.0, 1.0), None);
+        fill(&mut px, 4, &rect, &paint(1.0, 100.0, 50.0, 0.0, 1.0), None);
         assert_eq!(at(&px, 4, 1, 1), [200, 50, 0, 255]);
         // Screen of 0.5 grey on 0.5 grey: 0.75. Multiply: 0.25.
         let mut s = vec![0u8; 64];
-        fill(&mut s, 4, &rect, &paint(0.0, 128.0, 128.0, 128.0, 1.0));
-        fill(&mut s, 4, &rect, &paint(5.0, 128.0, 128.0, 128.0, 1.0));
+        fill(&mut s, 4, &rect, &paint(0.0, 128.0, 128.0, 128.0, 1.0), None);
+        fill(&mut s, 4, &rect, &paint(5.0, 128.0, 128.0, 128.0, 1.0), None);
         assert_eq!(at(&s, 4, 1, 1)[0], 192);
         let mut m = vec![0u8; 64];
-        fill(&mut m, 4, &rect, &paint(0.0, 128.0, 128.0, 128.0, 1.0));
-        fill(&mut m, 4, &rect, &paint(4.0, 128.0, 128.0, 128.0, 1.0));
+        fill(&mut m, 4, &rect, &paint(0.0, 128.0, 128.0, 128.0, 1.0), None);
+        fill(&mut m, 4, &rect, &paint(4.0, 128.0, 128.0, 128.0, 1.0), None);
         assert_eq!(at(&m, 4, 1, 1)[0], 64);
         // destination-out at half alpha halves what is there.
         let mut d = vec![0u8; 64];
-        fill(&mut d, 4, &rect, &paint(0.0, 0.0, 0.0, 255.0, 1.0));
-        fill(&mut d, 4, &rect, &paint(3.0, 0.0, 0.0, 0.0, 0.5));
+        fill(&mut d, 4, &rect, &paint(0.0, 0.0, 0.0, 255.0, 1.0), None);
+        fill(&mut d, 4, &rect, &paint(3.0, 0.0, 0.0, 0.0, 0.5), None);
         assert_eq!(at(&d, 4, 1, 1), [0, 0, 255, 128]);
     }
 
@@ -1067,7 +1193,7 @@ mod tests {
         // Centre (10.5, 10.5), radius 10: blue at 0.5 alpha to blue transparent.
         let spec = [0.0, 1.0, 0.0, 2.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 10.5, 10.5, 0.0, 10.5, 10.5, 10.0, 2.0, 0.0, 0.0, 0.0, 255.0, 0.5, 1.0, 0.0, 0.0, 255.0, 0.0];
         let mut px = vec![0u8; 21 * 21 * 4];
-        assert!(fill(&mut px, 21, &rect, &spec));
+        assert!(fill(&mut px, 21, &rect, &spec, None));
         assert_eq!(at(&px, 21, 10, 10), [0, 0, 255, 128]);
         let mid = at(&px, 21, 15, 10)[3];
         assert!((60..=68).contains(&mid), "{mid}");
@@ -1080,10 +1206,10 @@ mod tests {
         let src = [0, 0, 0, 255, 255, 255, 255, 255];
         let spec = |smooth: f64| vec![0.0, 1.0, smooth, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 0.0, 0.0, 8.0, 1.0];
         let mut near = vec![0u8; 8 * 4];
-        image(&mut near, 8, &src, 2, &spec(0.0));
+        image(&mut near, 8, &src, 2, &spec(0.0), None);
         assert_eq!((at(&near, 8, 3, 0)[0], at(&near, 8, 4, 0)[0]), (0, 255));
         let mut soft = vec![0u8; 8 * 4];
-        image(&mut soft, 8, &src, 2, &spec(1.0));
+        image(&mut soft, 8, &src, 2, &spec(1.0), None);
         let row: Vec<u8> = (0..8).map(|x| at(&soft, 8, x, 0)[0]).collect();
         assert_eq!((row[0], row[7]), (0, 255), "{row:?}");
         assert!(row.windows(2).all(|p| p[0] <= p[1]) && row[3] > 0 && row[4] < 255, "{row:?}");
@@ -1108,7 +1234,7 @@ mod tests {
     fn stroked(w: usize, cmds: &[f64]) -> Vec<u8> {
         let mut px = vec![0u8; w * w * 4];
         let outline = flatten(cmds).expect("an outline");
-        fill(&mut px, w, &outline, &BLACK);
+        fill(&mut px, w, &outline, &BLACK, None);
         px
     }
 

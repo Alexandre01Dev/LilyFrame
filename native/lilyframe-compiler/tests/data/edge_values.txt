@@ -1,0 +1,3293 @@
+-webkit-border-horizontal-spacing	-webkit-border-horizontal-spacing:12px;	inherit	0px
+-webkit-border-horizontal-spacing	-webkit-border-horizontal-spacing:12px;	0	0px
+-webkit-border-horizontal-spacing	-webkit-border-horizontal-spacing:12px;	calc(1em + 2px)	22px
+-webkit-border-horizontal-spacing	-webkit-border-horizontal-spacing:12px;	calc(-1 * 12px)	0px
+-webkit-border-horizontal-spacing	-webkit-border-horizontal-spacing:12px;	calc(1px * infinity)	3.35544e+07px
+-webkit-border-horizontal-spacing	-webkit-border-horizontal-spacing:12px;	1	12px
+-webkit-border-horizontal-spacing	-webkit-border-horizontal-spacing:12px;	1px 2px 3px 4px	12px
+-webkit-border-image	border-style:solid;-webkit-border-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+-webkit-border-image	border-style:solid;-webkit-border-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	0	none
+-webkit-border-image	border-style:solid;-webkit-border-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	calc(2 * 3)	none
+-webkit-border-image	border-style:solid;-webkit-border-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	calc(5 / 2)	none
+-webkit-border-image	border-style:solid;-webkit-border-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	calc(12% * 2)	none
+-webkit-border-vertical-spacing	-webkit-border-vertical-spacing:12px;	inherit	0px
+-webkit-border-vertical-spacing	-webkit-border-vertical-spacing:12px;	0	0px
+-webkit-border-vertical-spacing	-webkit-border-vertical-spacing:12px;	calc(1em + 2px)	22px
+-webkit-border-vertical-spacing	-webkit-border-vertical-spacing:12px;	calc(-1 * 12px)	0px
+-webkit-border-vertical-spacing	-webkit-border-vertical-spacing:12px;	calc(1px * infinity)	3.35544e+07px
+-webkit-border-vertical-spacing	-webkit-border-vertical-spacing:12px;	1	12px
+-webkit-border-vertical-spacing	-webkit-border-vertical-spacing:12px;	1px 2px 3px 4px	12px
+-webkit-box-align	-webkit-box-align:baseline;	inherit	stretch
+-webkit-box-align	-webkit-box-align:baseline;	var(--l)	stretch
+-webkit-box-align	-webkit-box-align:baseline;	var(--n)	stretch
+-webkit-box-align	-webkit-box-align:baseline;	var(--c)	stretch
+-webkit-box-align	-webkit-box-align:baseline;	var(--vide)	stretch
+-webkit-box-align	-webkit-box-align:baseline;	0	baseline
+-webkit-box-align	-webkit-box-align:baseline;	blur(2px)	baseline
+-webkit-box-direction	-webkit-box-direction:reverse;	inherit	normal
+-webkit-box-direction	-webkit-box-direction:reverse;	var(--l)	normal
+-webkit-box-direction	-webkit-box-direction:reverse;	var(--n)	normal
+-webkit-box-direction	-webkit-box-direction:reverse;	var(--c)	normal
+-webkit-box-direction	-webkit-box-direction:reverse;	var(--vide)	normal
+-webkit-box-direction	-webkit-box-direction:reverse;	0	reverse
+-webkit-box-direction	-webkit-box-direction:reverse;	blur(2px)	reverse
+-webkit-box-flex	-webkit-box-flex:1;	inherit	0
+-webkit-box-flex	-webkit-box-flex:1;	0	0
+-webkit-box-flex	-webkit-box-flex:1;	calc(2 * 3)	6
+-webkit-box-flex	-webkit-box-flex:1;	calc(5 / 2)	2.5
+-webkit-box-flex	-webkit-box-flex:1;	var(--l)	0
+-webkit-box-flex	-webkit-box-flex:1;	0px	1
+-webkit-box-flex	-webkit-box-flex:1;	invert(.3)	1
+-webkit-box-ordinal-group	-webkit-box-ordinal-group:2;	inherit	1
+-webkit-box-ordinal-group	-webkit-box-ordinal-group:2;	1	1
+-webkit-box-ordinal-group	-webkit-box-ordinal-group:2;	calc(2 * 3)	6
+-webkit-box-ordinal-group	-webkit-box-ordinal-group:2;	calc(5 / 2)	3
+-webkit-box-ordinal-group	-webkit-box-ordinal-group:2;	var(--l)	1
+-webkit-box-ordinal-group	-webkit-box-ordinal-group:2;	0	2
+-webkit-box-ordinal-group	-webkit-box-ordinal-group:2;	drop-shadow(1px 2px 3px red)	2
+-webkit-box-orient	-webkit-box-orient:vertical;	inherit	horizontal
+-webkit-box-orient	-webkit-box-orient:vertical;	var(--l)	horizontal
+-webkit-box-orient	-webkit-box-orient:vertical;	var(--n)	horizontal
+-webkit-box-orient	-webkit-box-orient:vertical;	var(--c)	horizontal
+-webkit-box-orient	-webkit-box-orient:vertical;	var(--vide)	horizontal
+-webkit-box-orient	-webkit-box-orient:vertical;	0	vertical
+-webkit-box-orient	-webkit-box-orient:vertical;	blur(2px)	vertical
+-webkit-box-pack	-webkit-box-pack:center;	inherit	start
+-webkit-box-pack	-webkit-box-pack:center;	var(--l)	start
+-webkit-box-pack	-webkit-box-pack:center;	var(--n)	start
+-webkit-box-pack	-webkit-box-pack:center;	var(--c)	start
+-webkit-box-pack	-webkit-box-pack:center;	var(--vide)	start
+-webkit-box-pack	-webkit-box-pack:center;	0	center
+-webkit-box-pack	-webkit-box-pack:center;	blur(2px)	center
+-webkit-box-reflect	-webkit-box-reflect:above;	inherit	none
+-webkit-box-reflect	-webkit-box-reflect:above;	var(--l)	none
+-webkit-box-reflect	-webkit-box-reflect:above;	var(--n)	none
+-webkit-box-reflect	-webkit-box-reflect:above;	var(--c)	none
+-webkit-box-reflect	-webkit-box-reflect:above;	var(--vide)	none
+-webkit-box-reflect	-webkit-box-reflect:above;	0	above 0px none
+-webkit-box-reflect	-webkit-box-reflect:above;	blur(2px)	above 0px none
+-webkit-font-smoothing	-webkit-font-smoothing:antialiased;	inherit	auto
+-webkit-font-smoothing	-webkit-font-smoothing:antialiased;	var(--l)	auto
+-webkit-font-smoothing	-webkit-font-smoothing:antialiased;	var(--n)	auto
+-webkit-font-smoothing	-webkit-font-smoothing:antialiased;	var(--c)	auto
+-webkit-font-smoothing	-webkit-font-smoothing:antialiased;	var(--vide)	auto
+-webkit-font-smoothing	-webkit-font-smoothing:antialiased;	0	antialiased
+-webkit-font-smoothing	-webkit-font-smoothing:antialiased;	blur(2px)	antialiased
+-webkit-line-break	-webkit-line-break:strict;	inherit	auto
+-webkit-line-break	-webkit-line-break:strict;	var(--l)	auto
+-webkit-line-break	-webkit-line-break:strict;	var(--n)	auto
+-webkit-line-break	-webkit-line-break:strict;	var(--c)	auto
+-webkit-line-break	-webkit-line-break:strict;	var(--vide)	auto
+-webkit-line-break	-webkit-line-break:strict;	0	strict
+-webkit-line-break	-webkit-line-break:strict;	blur(2px)	strict
+-webkit-line-clamp	-webkit-line-clamp:1;	inherit	none
+-webkit-line-clamp	-webkit-line-clamp:1;	2	2
+-webkit-line-clamp	-webkit-line-clamp:1;	calc(2 * 3)	6
+-webkit-line-clamp	-webkit-line-clamp:1;	calc(5 / 2)	3
+-webkit-line-clamp	-webkit-line-clamp:1;	var(--l)	none
+-webkit-line-clamp	-webkit-line-clamp:1;	0	1
+-webkit-line-clamp	-webkit-line-clamp:1;	drop-shadow(1px 2px 3px red)	1
+-webkit-locale	-webkit-locale:"a";	initial	auto
+-webkit-locale	-webkit-locale:"a";	attr(data-c)	"texte"
+-webkit-locale	-webkit-locale:"a";	"fr"	"fr"
+-webkit-locale	-webkit-locale:"a";	"x"	"x"
+-webkit-locale	-webkit-locale:"a";	0	"a"
+-webkit-locale	-webkit-locale:"a";	1 1 0 45deg	"a"
+-webkit-mask-box-image	border-style:solid;-webkit-mask-box-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+-webkit-mask-box-image	border-style:solid;-webkit-mask-box-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	0	none
+-webkit-mask-box-image	border-style:solid;-webkit-mask-box-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	calc(2 * 3)	none
+-webkit-mask-box-image	border-style:solid;-webkit-mask-box-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	calc(5 / 2)	none
+-webkit-mask-box-image	border-style:solid;-webkit-mask-box-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	calc(12% * 2)	none
+-webkit-mask-box-image-outset	border-style:solid;-webkit-mask-box-image-outset:1;	inherit	0
+-webkit-mask-box-image-outset	border-style:solid;-webkit-mask-box-image-outset:1;	0	0
+-webkit-mask-box-image-outset	border-style:solid;-webkit-mask-box-image-outset:1;	calc(6px * 2)	12px
+-webkit-mask-box-image-outset	border-style:solid;-webkit-mask-box-image-outset:1;	calc(1em + 2px)	22px
+-webkit-mask-box-image-outset	border-style:solid;-webkit-mask-box-image-outset:1;	calc(2 * 3)	6
+-webkit-mask-box-image-outset	border-style:solid;-webkit-mask-box-image-outset:1;	-1	1
+-webkit-mask-box-image-outset	border-style:solid;-webkit-mask-box-image-outset:1;	5px / 10px	1
+-webkit-mask-box-image-repeat	border-style:solid;-webkit-mask-box-image-repeat:repeat;	inherit	stretch
+-webkit-mask-box-image-repeat	border-style:solid;-webkit-mask-box-image-repeat:repeat;	var(--l)	stretch
+-webkit-mask-box-image-repeat	border-style:solid;-webkit-mask-box-image-repeat:repeat;	var(--n)	stretch
+-webkit-mask-box-image-repeat	border-style:solid;-webkit-mask-box-image-repeat:repeat;	var(--c)	stretch
+-webkit-mask-box-image-repeat	border-style:solid;-webkit-mask-box-image-repeat:repeat;	var(--vide)	stretch
+-webkit-mask-box-image-repeat	border-style:solid;-webkit-mask-box-image-repeat:repeat;	0	repeat
+-webkit-mask-box-image-repeat	border-style:solid;-webkit-mask-box-image-repeat:repeat;	blur(2px)	repeat
+-webkit-mask-box-image-slice	border-style:solid;-webkit-mask-box-image-slice:0;	inherit	0 fill
+-webkit-mask-box-image-slice	border-style:solid;-webkit-mask-box-image-slice:0;	1	1
+-webkit-mask-box-image-slice	border-style:solid;-webkit-mask-box-image-slice:0;	calc(2 * 3)	6
+-webkit-mask-box-image-slice	border-style:solid;-webkit-mask-box-image-slice:0;	calc(5 / 2)	3
+-webkit-mask-box-image-slice	border-style:solid;-webkit-mask-box-image-slice:0;	calc(12% * 2)	24%
+-webkit-mask-box-image-slice	border-style:solid;-webkit-mask-box-image-slice:0;	-1	0
+-webkit-mask-box-image-slice	border-style:solid;-webkit-mask-box-image-slice:0;	grayscale(150%)	0
+-webkit-mask-box-image-source	border-style:solid;-webkit-mask-box-image-source:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+-webkit-mask-box-image-source	border-style:solid;-webkit-mask-box-image-source:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+-webkit-mask-box-image-source	border-style:solid;-webkit-mask-box-image-source:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+-webkit-mask-box-image-source	border-style:solid;-webkit-mask-box-image-source:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+-webkit-mask-box-image-source	border-style:solid;-webkit-mask-box-image-source:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+-webkit-mask-box-image-width	border-style:solid;-webkit-mask-box-image-width:0;	inherit	auto
+-webkit-mask-box-image-width	border-style:solid;-webkit-mask-box-image-width:0;	1	1
+-webkit-mask-box-image-width	border-style:solid;-webkit-mask-box-image-width:0;	calc(6px * 2)	12px
+-webkit-mask-box-image-width	border-style:solid;-webkit-mask-box-image-width:0;	calc(50% - 10px)	calc(50% - 10px)
+-webkit-mask-box-image-width	border-style:solid;-webkit-mask-box-image-width:0;	calc(1em + 2px)	22px
+-webkit-mask-box-image-width	border-style:solid;-webkit-mask-box-image-width:0;	-1	0
+-webkit-mask-box-image-width	border-style:solid;-webkit-mask-box-image-width:0;	auto none	0
+-webkit-mask-position-x	-webkit-mask-position-x:0;	inherit	0%
+-webkit-mask-position-x	-webkit-mask-position-x:0;	12px	12px
+-webkit-mask-position-x	-webkit-mask-position-x:0;	calc(6px * 2)	12px
+-webkit-mask-position-x	-webkit-mask-position-x:0;	calc(50% - 10px)	calc(50% - 10px)
+-webkit-mask-position-x	-webkit-mask-position-x:0;	calc(1em + 2px)	22px
+-webkit-mask-position-x	-webkit-mask-position-x:0;	1	0px
+-webkit-mask-position-x	-webkit-mask-position-x:0;	2 1 10px	0px
+-webkit-mask-position-y	-webkit-mask-position-y:0;	inherit	0%
+-webkit-mask-position-y	-webkit-mask-position-y:0;	12px	12px
+-webkit-mask-position-y	-webkit-mask-position-y:0;	calc(6px * 2)	12px
+-webkit-mask-position-y	-webkit-mask-position-y:0;	calc(50% - 10px)	calc(50% - 10px)
+-webkit-mask-position-y	-webkit-mask-position-y:0;	calc(1em + 2px)	22px
+-webkit-mask-position-y	-webkit-mask-position-y:0;	1	0px
+-webkit-mask-position-y	-webkit-mask-position-y:0;	2 1 10px	0px
+-webkit-rtl-ordering	-webkit-rtl-ordering:visual;	inherit	logical
+-webkit-rtl-ordering	-webkit-rtl-ordering:visual;	var(--l)	logical
+-webkit-rtl-ordering	-webkit-rtl-ordering:visual;	var(--n)	logical
+-webkit-rtl-ordering	-webkit-rtl-ordering:visual;	var(--c)	logical
+-webkit-rtl-ordering	-webkit-rtl-ordering:visual;	var(--vide)	logical
+-webkit-rtl-ordering	-webkit-rtl-ordering:visual;	0	visual
+-webkit-rtl-ordering	-webkit-rtl-ordering:visual;	blur(2px)	visual
+-webkit-ruby-position	-webkit-ruby-position:after;	inherit	before
+-webkit-ruby-position	-webkit-ruby-position:after;	var(--l)	before
+-webkit-ruby-position	-webkit-ruby-position:after;	var(--n)	before
+-webkit-ruby-position	-webkit-ruby-position:after;	var(--c)	before
+-webkit-ruby-position	-webkit-ruby-position:after;	var(--vide)	before
+-webkit-ruby-position	-webkit-ruby-position:after;	0	after
+-webkit-ruby-position	-webkit-ruby-position:after;	blur(2px)	after
+-webkit-tap-highlight-color	-webkit-tap-highlight-color:red;	inherit	rgba(0, 0, 0, 0.18)
+-webkit-tap-highlight-color	-webkit-tap-highlight-color:red;	var(--l)	rgba(0, 0, 0, 0.18)
+-webkit-tap-highlight-color	-webkit-tap-highlight-color:red;	var(--n)	rgba(0, 0, 0, 0.18)
+-webkit-tap-highlight-color	-webkit-tap-highlight-color:red;	var(--c)	rgb(1, 2, 3)
+-webkit-tap-highlight-color	-webkit-tap-highlight-color:red;	var(--vide)	rgba(0, 0, 0, 0.18)
+-webkit-tap-highlight-color	-webkit-tap-highlight-color:red;	0	rgb(255, 0, 0)
+-webkit-tap-highlight-color	-webkit-tap-highlight-color:red;	steps(3, start)	rgb(255, 0, 0)
+-webkit-text-combine	-webkit-text-combine:horizontal;	inherit	none
+-webkit-text-combine	-webkit-text-combine:horizontal;	var(--l)	none
+-webkit-text-combine	-webkit-text-combine:horizontal;	var(--n)	none
+-webkit-text-combine	-webkit-text-combine:horizontal;	var(--c)	none
+-webkit-text-combine	-webkit-text-combine:horizontal;	var(--vide)	none
+-webkit-text-combine	-webkit-text-combine:horizontal;	0	horizontal
+-webkit-text-combine	-webkit-text-combine:horizontal;	blur(2px)	horizontal
+-webkit-text-fill-color	-webkit-text-fill-color:red;	inherit	rgb(10, 20, 30)
+-webkit-text-fill-color	-webkit-text-fill-color:red;	var(--l)	rgb(10, 20, 30)
+-webkit-text-fill-color	-webkit-text-fill-color:red;	var(--n)	rgb(10, 20, 30)
+-webkit-text-fill-color	-webkit-text-fill-color:red;	var(--c)	rgb(1, 2, 3)
+-webkit-text-fill-color	-webkit-text-fill-color:red;	var(--vide)	rgb(10, 20, 30)
+-webkit-text-fill-color	-webkit-text-fill-color:red;	0	rgb(255, 0, 0)
+-webkit-text-fill-color	-webkit-text-fill-color:red;	steps(3, start)	rgb(255, 0, 0)
+-webkit-text-security	-webkit-text-security:circle;	inherit	none
+-webkit-text-security	-webkit-text-security:circle;	var(--l)	none
+-webkit-text-security	-webkit-text-security:circle;	var(--n)	none
+-webkit-text-security	-webkit-text-security:circle;	var(--c)	none
+-webkit-text-security	-webkit-text-security:circle;	var(--vide)	none
+-webkit-text-security	-webkit-text-security:circle;	0	circle
+-webkit-text-security	-webkit-text-security:circle;	blur(2px)	circle
+-webkit-text-stroke-color	-webkit-text-stroke-color:red;	inherit	rgb(10, 20, 30)
+-webkit-text-stroke-color	-webkit-text-stroke-color:red;	var(--l)	rgb(10, 20, 30)
+-webkit-text-stroke-color	-webkit-text-stroke-color:red;	var(--n)	rgb(10, 20, 30)
+-webkit-text-stroke-color	-webkit-text-stroke-color:red;	var(--c)	rgb(1, 2, 3)
+-webkit-text-stroke-color	-webkit-text-stroke-color:red;	var(--vide)	rgb(10, 20, 30)
+-webkit-text-stroke-color	-webkit-text-stroke-color:red;	0	rgb(255, 0, 0)
+-webkit-text-stroke-color	-webkit-text-stroke-color:red;	steps(3, start)	rgb(255, 0, 0)
+-webkit-text-stroke-width	-webkit-text-stroke-width:12px;	inherit	0px
+-webkit-text-stroke-width	-webkit-text-stroke-width:12px;	0	0px
+-webkit-text-stroke-width	-webkit-text-stroke-width:12px;	calc(1em + 2px)	22px
+-webkit-text-stroke-width	-webkit-text-stroke-width:12px;	calc(-1 * 12px)	0px
+-webkit-text-stroke-width	-webkit-text-stroke-width:12px;	min(10px, 2em)	10px
+-webkit-text-stroke-width	-webkit-text-stroke-width:12px;	1	12px
+-webkit-text-stroke-width	-webkit-text-stroke-width:12px;	1px 2px 3px 4px	12px
+-webkit-user-drag	-webkit-user-drag:element;	inherit	auto
+-webkit-user-drag	-webkit-user-drag:element;	var(--l)	auto
+-webkit-user-drag	-webkit-user-drag:element;	var(--n)	auto
+-webkit-user-drag	-webkit-user-drag:element;	var(--c)	auto
+-webkit-user-drag	-webkit-user-drag:element;	var(--vide)	auto
+-webkit-user-drag	-webkit-user-drag:element;	0	element
+-webkit-user-drag	-webkit-user-drag:element;	blur(2px)	element
+-webkit-user-modify	-webkit-user-modify:read-write;	inherit	read-only
+-webkit-user-modify	-webkit-user-modify:read-write;	var(--l)	read-only
+-webkit-user-modify	-webkit-user-modify:read-write;	var(--n)	read-only
+-webkit-user-modify	-webkit-user-modify:read-write;	var(--c)	read-only
+-webkit-user-modify	-webkit-user-modify:read-write;	var(--vide)	read-only
+-webkit-user-modify	-webkit-user-modify:read-write;	0	read-write
+-webkit-user-modify	-webkit-user-modify:read-write;	blur(2px)	read-write
+accent-color	accent-color:red;	inherit	auto
+accent-color	accent-color:red;	var(--l)	auto
+accent-color	accent-color:red;	var(--n)	auto
+accent-color	accent-color:red;	var(--c)	rgb(1, 2, 3)
+accent-color	accent-color:red;	var(--vide)	auto
+accent-color	accent-color:red;	0	rgb(255, 0, 0)
+accent-color	accent-color:red;	steps(3, start)	rgb(255, 0, 0)
+align-content	align-content:first baseline;	inherit	normal
+align-content	align-content:first baseline;	var(--l)	normal
+align-content	align-content:first baseline;	var(--n)	normal
+align-content	align-content:first baseline;	var(--c)	normal
+align-content	align-content:first baseline;	var(--vide)	normal
+align-content	align-content:first baseline;	0	baseline
+align-content	align-content:first baseline;	1 1 0 45deg	baseline
+align-items	align-items:first baseline;	inherit	normal
+align-items	align-items:first baseline;	var(--l)	normal
+align-items	align-items:first baseline;	var(--n)	normal
+align-items	align-items:first baseline;	var(--c)	normal
+align-items	align-items:first baseline;	var(--vide)	normal
+align-items	align-items:first baseline;	0	baseline
+align-items	align-items:first baseline;	x 45deg	baseline
+align-self	align-self:first baseline;	inherit	auto
+align-self	align-self:first baseline;	var(--l)	auto
+align-self	align-self:first baseline;	var(--n)	auto
+align-self	align-self:first baseline;	var(--c)	auto
+align-self	align-self:first baseline;	var(--vide)	auto
+align-self	align-self:first baseline;	0	baseline
+align-self	align-self:first baseline;	x 45deg	baseline
+alignment-baseline	alignment-baseline:alphabetic;	inherit	auto
+alignment-baseline	alignment-baseline:alphabetic;	var(--l)	auto
+alignment-baseline	alignment-baseline:alphabetic;	var(--n)	auto
+alignment-baseline	alignment-baseline:alphabetic;	var(--c)	auto
+alignment-baseline	alignment-baseline:alphabetic;	var(--vide)	auto
+alignment-baseline	alignment-baseline:alphabetic;	0	alphabetic
+alignment-baseline	alignment-baseline:alphabetic;	blur(2px)	alphabetic
+anchor-name	anchor-name:--nom;	inherit	none
+anchor-name	anchor-name:--nom;	var(--l)	none
+anchor-name	anchor-name:--nom;	var(--n)	none
+anchor-name	anchor-name:--nom;	var(--c)	none
+anchor-name	anchor-name:--nom;	var(--vide)	none
+anchor-name	anchor-name:--nom;	0	--nom
+anchor-name	anchor-name:--nom;	1 1 0 45deg	--nom
+anchor-scope	anchor-scope:--nom;	inherit	none
+anchor-scope	anchor-scope:--nom;	var(--l)	none
+anchor-scope	anchor-scope:--nom;	var(--n)	none
+anchor-scope	anchor-scope:--nom;	var(--c)	none
+anchor-scope	anchor-scope:--nom;	var(--vide)	none
+anchor-scope	anchor-scope:--nom;	0	--nom
+anchor-scope	anchor-scope:--nom;	1 1 0 45deg	--nom
+animation-composition	animation-composition:accumulate;	inherit	replace
+animation-composition	animation-composition:accumulate;	var(--l)	replace
+animation-composition	animation-composition:accumulate;	var(--n)	replace
+animation-composition	animation-composition:accumulate;	var(--c)	replace
+animation-composition	animation-composition:accumulate;	var(--vide)	replace
+animation-composition	animation-composition:accumulate;	0	accumulate
+animation-composition	animation-composition:accumulate;	blur(2px)	accumulate
+animation-delay	animation-delay:1.2s;	inherit	0s
+animation-delay	animation-delay:1.2s;	300ms	0.3s
+animation-delay	animation-delay:1.2s;	var(--l)	0s
+animation-delay	animation-delay:1.2s;	var(--n)	0s
+animation-delay	animation-delay:1.2s;	var(--c)	0s
+animation-delay	animation-delay:1.2s;	0	1.2s
+animation-delay	animation-delay:1.2s;	brightness(1.5)	1.2s
+animation-direction	animation-direction:alternate;	inherit	normal
+animation-direction	animation-direction:alternate;	var(--l)	normal
+animation-direction	animation-direction:alternate;	var(--n)	normal
+animation-direction	animation-direction:alternate;	var(--c)	normal
+animation-direction	animation-direction:alternate;	var(--vide)	normal
+animation-direction	animation-direction:alternate;	0	alternate
+animation-direction	animation-direction:alternate;	blur(2px)	alternate
+animation-duration	animation-duration:1.2s;	inherit	0s
+animation-duration	animation-duration:1.2s;	300ms	0.3s
+animation-duration	animation-duration:1.2s;	var(--l)	0s
+animation-duration	animation-duration:1.2s;	var(--n)	0s
+animation-duration	animation-duration:1.2s;	var(--c)	0s
+animation-duration	animation-duration:1.2s;	0	1.2s
+animation-duration	animation-duration:1.2s;	blur()	1.2s
+animation-fill-mode	animation-fill-mode:backwards;	inherit	none
+animation-fill-mode	animation-fill-mode:backwards;	var(--l)	none
+animation-fill-mode	animation-fill-mode:backwards;	var(--n)	none
+animation-fill-mode	animation-fill-mode:backwards;	var(--c)	none
+animation-fill-mode	animation-fill-mode:backwards;	var(--vide)	none
+animation-fill-mode	animation-fill-mode:backwards;	0	backwards
+animation-fill-mode	animation-fill-mode:backwards;	blur(2px)	backwards
+animation-iteration-count	animation-iteration-count:0;	inherit	1
+animation-iteration-count	animation-iteration-count:0;	1	1
+animation-iteration-count	animation-iteration-count:0;	calc(2 * 3)	6
+animation-iteration-count	animation-iteration-count:0;	calc(5 / 2)	2.5
+animation-iteration-count	animation-iteration-count:0;	var(--l)	1
+animation-iteration-count	animation-iteration-count:0;	-1	0
+animation-iteration-count	animation-iteration-count:0;	hue-rotate(45deg)	0
+animation-name	animation-name:red;	inherit	none
+animation-name	animation-name:red;	var(--l)	none
+animation-name	animation-name:red;	var(--n)	none
+animation-name	animation-name:red;	var(--c)	none
+animation-name	animation-name:red;	var(--vide)	none
+animation-name	animation-name:red;	0	red
+animation-name	animation-name:red;	scale(50%)	red
+animation-play-state	animation-play-state:paused;	inherit	running
+animation-play-state	animation-play-state:paused;	var(--l)	running
+animation-play-state	animation-play-state:paused;	var(--n)	running
+animation-play-state	animation-play-state:paused;	var(--c)	running
+animation-play-state	animation-play-state:paused;	var(--vide)	running
+animation-play-state	animation-play-state:paused;	0	paused
+animation-play-state	animation-play-state:paused;	blur(2px)	paused
+animation-range	animation-range:0;	inherit	normal
+animation-range	animation-range:0;	12px	12px
+animation-range	animation-range:0;	calc(6px * 2)	12px
+animation-range	animation-range:0;	calc(50% - 10px)	calc(50% - 10px)
+animation-range	animation-range:0;	calc(1em + 2px)	22px
+animation-range	animation-range:0;	1	0px
+animation-range	animation-range:0;	1 2	0px
+animation-range-end	animation-range-end:0;	inherit	normal
+animation-range-end	animation-range-end:0;	12px	12px
+animation-range-end	animation-range-end:0;	calc(6px * 2)	12px
+animation-range-end	animation-range-end:0;	calc(50% - 10px)	calc(50% - 10px)
+animation-range-end	animation-range-end:0;	calc(1em + 2px)	22px
+animation-range-end	animation-range-end:0;	1	0px
+animation-range-end	animation-range-end:0;	1 2 3 4	0px
+animation-range-start	animation-range-start:0;	inherit	normal
+animation-range-start	animation-range-start:0;	12px	12px
+animation-range-start	animation-range-start:0;	calc(6px * 2)	12px
+animation-range-start	animation-range-start:0;	calc(50% - 10px)	calc(50% - 10px)
+animation-range-start	animation-range-start:0;	calc(1em + 2px)	22px
+animation-range-start	animation-range-start:0;	1	0px
+animation-range-start	animation-range-start:0;	1 2 3 4	0px
+animation-timeline	animation-timeline:--nom;	inherit	auto
+animation-timeline	animation-timeline:--nom;	var(--l)	auto
+animation-timeline	animation-timeline:--nom;	var(--n)	auto
+animation-timeline	animation-timeline:--nom;	var(--c)	auto
+animation-timeline	animation-timeline:--nom;	var(--vide)	auto
+animation-timeline	animation-timeline:--nom;	0	--nom
+animation-timeline	animation-timeline:--nom;	1 1 0 45deg	--nom
+animation-timing-function	animation-timing-function:cubic-bezier(.1, .2, .3, .4);	inherit	ease
+animation-timing-function	animation-timing-function:cubic-bezier(.1, .2, .3, .4);	var(--l)	ease
+animation-timing-function	animation-timing-function:cubic-bezier(.1, .2, .3, .4);	var(--n)	ease
+animation-timing-function	animation-timing-function:cubic-bezier(.1, .2, .3, .4);	var(--c)	ease
+animation-timing-function	animation-timing-function:cubic-bezier(.1, .2, .3, .4);	var(--vide)	ease
+animation-timing-function	animation-timing-function:cubic-bezier(.1, .2, .3, .4);	0	cubic-bezier(0.1, 0.2, 0.3, 0.4)
+animation-timing-function	animation-timing-function:cubic-bezier(.1, .2, .3, .4);	matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)	cubic-bezier(0.1, 0.2, 0.3, 0.4)
+animation-trigger		0	none
+animation-trigger		blur(2px)	none
+app-region	app-region:drag;	inherit	none
+app-region	app-region:drag;	var(--l)	none
+app-region	app-region:drag;	var(--n)	none
+app-region	app-region:drag;	var(--c)	none
+app-region	app-region:drag;	var(--vide)	none
+app-region	app-region:drag;	0	drag
+app-region	app-region:drag;	blur(2px)	drag
+appearance	appearance:auto;	inherit	none
+appearance	appearance:auto;	var(--l)	none
+appearance	appearance:auto;	var(--n)	none
+appearance	appearance:auto;	var(--c)	none
+appearance	appearance:auto;	var(--vide)	none
+appearance	appearance:auto;	0	auto
+appearance	appearance:auto;	blur(2px)	auto
+aspect-ratio	aspect-ratio:0;	inherit	auto
+aspect-ratio	aspect-ratio:0;	1	1 / 1
+aspect-ratio	aspect-ratio:0;	calc(2 * 3)	6 / 1
+aspect-ratio	aspect-ratio:0;	calc(5 / 2)	2.5 / 1
+aspect-ratio	aspect-ratio:0;	var(--l)	auto
+aspect-ratio	aspect-ratio:0;	-1	0 / 1
+aspect-ratio	aspect-ratio:0;	grayscale(1)	0 / 1
+backdrop-filter	backdrop-filter:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+backdrop-filter	backdrop-filter:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+backdrop-filter	backdrop-filter:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+backdrop-filter	backdrop-filter:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+backdrop-filter	backdrop-filter:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+backface-visibility	backface-visibility:hidden;	inherit	visible
+backface-visibility	backface-visibility:hidden;	var(--l)	visible
+backface-visibility	backface-visibility:hidden;	var(--n)	visible
+backface-visibility	backface-visibility:hidden;	var(--c)	visible
+backface-visibility	backface-visibility:hidden;	var(--vide)	visible
+backface-visibility	backface-visibility:hidden;	0	hidden
+backface-visibility	backface-visibility:hidden;	blur(2px)	hidden
+background-attachment	background-attachment:fixed;	inherit	scroll
+background-attachment	background-attachment:fixed;	var(--l)	scroll
+background-attachment	background-attachment:fixed;	var(--n)	scroll
+background-attachment	background-attachment:fixed;	var(--c)	scroll
+background-attachment	background-attachment:fixed;	var(--vide)	scroll
+background-attachment	background-attachment:fixed;	0	fixed
+background-attachment	background-attachment:fixed;	blur(2px)	fixed
+background-blend-mode	background-blend-mode:multiply, screen;	inherit	normal
+background-blend-mode	background-blend-mode:multiply, screen;	var(--l)	normal
+background-blend-mode	background-blend-mode:multiply, screen;	var(--n)	normal
+background-blend-mode	background-blend-mode:multiply, screen;	var(--c)	normal
+background-blend-mode	background-blend-mode:multiply, screen;	var(--vide)	normal
+background-blend-mode	background-blend-mode:multiply, screen;	0	multiply, screen
+background-blend-mode	background-blend-mode:multiply, screen;	blur(2px)	multiply, screen
+background-clip	background-clip:border-box, content-box;	inherit	border-box
+background-clip	background-clip:border-box, content-box;	var(--l)	border-box
+background-clip	background-clip:border-box, content-box;	var(--n)	border-box
+background-clip	background-clip:border-box, content-box;	var(--c)	border-box
+background-clip	background-clip:border-box, content-box;	var(--vide)	border-box
+background-clip	background-clip:border-box, content-box;	0	border-box, content-box
+background-clip	background-clip:border-box, content-box;	blur(2px)	border-box, content-box
+background-color	background-color:red;	inherit	rgba(0, 0, 0, 0)
+background-color	background-color:red;	var(--l)	rgba(0, 0, 0, 0)
+background-color	background-color:red;	var(--n)	rgba(0, 0, 0, 0)
+background-color	background-color:red;	var(--c)	rgb(1, 2, 3)
+background-color	background-color:red;	var(--vide)	rgba(0, 0, 0, 0)
+background-color	background-color:red;	0	rgb(255, 0, 0)
+background-color	background-color:red;	steps(3, start)	rgb(255, 0, 0)
+background-image	background-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+background-image	background-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+background-image	background-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+background-image	background-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+background-image	background-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+background-origin	background-origin:border-box, content-box;	inherit	padding-box
+background-origin	background-origin:border-box, content-box;	var(--l)	padding-box
+background-origin	background-origin:border-box, content-box;	var(--n)	padding-box
+background-origin	background-origin:border-box, content-box;	var(--c)	padding-box
+background-origin	background-origin:border-box, content-box;	var(--vide)	padding-box
+background-origin	background-origin:border-box, content-box;	0	border-box, content-box
+background-origin	background-origin:border-box, content-box;	blur(2px)	border-box, content-box
+background-position	background-position:0;	inherit	0% 0%
+background-position	background-position:0;	12px	12px 50%
+background-position	background-position:0;	calc(6px * 2)	12px 50%
+background-position	background-position:0;	calc(50% - 10px)	calc(50% - 10px) 50%
+background-position	background-position:0;	calc(1em + 2px)	22px 50%
+background-position	background-position:0;	1	0px 50%
+background-position	background-position:0;	1px 2px 3px 4px	0px 50%
+background-position-x	background-position-x:0;	inherit	0%
+background-position-x	background-position-x:0;	12px	12px
+background-position-x	background-position-x:0;	calc(6px * 2)	12px
+background-position-x	background-position-x:0;	calc(50% - 10px)	calc(50% - 10px)
+background-position-x	background-position-x:0;	calc(1em + 2px)	22px
+background-position-x	background-position-x:0;	1	0px
+background-position-x	background-position-x:0;	2 1 10px	0px
+background-position-y	background-position-y:0;	inherit	0%
+background-position-y	background-position-y:0;	12px	12px
+background-position-y	background-position-y:0;	calc(6px * 2)	12px
+background-position-y	background-position-y:0;	calc(50% - 10px)	calc(50% - 10px)
+background-position-y	background-position-y:0;	calc(1em + 2px)	22px
+background-position-y	background-position-y:0;	1	0px
+background-position-y	background-position-y:0;	2 1 10px	0px
+background-repeat	background-repeat:no-repeat repeat;	inherit	repeat
+background-repeat	background-repeat:no-repeat repeat;	var(--l)	repeat
+background-repeat	background-repeat:no-repeat repeat;	var(--n)	repeat
+background-repeat	background-repeat:no-repeat repeat;	var(--c)	repeat
+background-repeat	background-repeat:no-repeat repeat;	var(--vide)	repeat
+background-repeat	background-repeat:no-repeat repeat;	0	repeat-y
+background-repeat	background-repeat:no-repeat repeat;	1 1 0 45deg	repeat-y
+background-size	background-size:0;	inherit	auto
+background-size	background-size:0;	12px	12px auto
+background-size	background-size:0;	calc(6px * 2)	12px auto
+background-size	background-size:0;	calc(50% - 10px)	calc(50% - 10px) auto
+background-size	background-size:0;	calc(1em + 2px)	22px auto
+background-size	background-size:0;	1	0px auto
+background-size	background-size:0;	1px 2px 3px 4px	0px auto
+baseline-shift	baseline-shift:1;	inherit	0px
+baseline-shift	baseline-shift:1;	0	0px
+baseline-shift	baseline-shift:1;	calc(6px * 2)	12px
+baseline-shift	baseline-shift:1;	calc(50% - 10px)	calc(50% - 10px)
+baseline-shift	baseline-shift:1;	calc(1em + 2px)	22px
+baseline-shift	baseline-shift:1;	48deg	1px
+baseline-shift	baseline-shift:1;	10px auto	1px
+baseline-source	baseline-source:first;	inherit	auto
+baseline-source	baseline-source:first;	var(--l)	auto
+baseline-source	baseline-source:first;	var(--n)	auto
+baseline-source	baseline-source:first;	var(--c)	auto
+baseline-source	baseline-source:first;	var(--vide)	auto
+baseline-source	baseline-source:first;	0	first
+baseline-source	baseline-source:first;	blur(2px)	first
+border-bottom-color	border-bottom-color:red;	inherit	rgb(10, 20, 30)
+border-bottom-color	border-bottom-color:red;	var(--l)	rgb(10, 20, 30)
+border-bottom-color	border-bottom-color:red;	var(--n)	rgb(10, 20, 30)
+border-bottom-color	border-bottom-color:red;	var(--c)	rgb(1, 2, 3)
+border-bottom-color	border-bottom-color:red;	var(--vide)	rgb(10, 20, 30)
+border-bottom-color	border-bottom-color:red;	0	rgb(255, 0, 0)
+border-bottom-color	border-bottom-color:red;	steps(3, start)	rgb(255, 0, 0)
+border-bottom-left-radius	border-bottom-left-radius:12px;	inherit	0px
+border-bottom-left-radius	border-bottom-left-radius:12px;	0	0px
+border-bottom-left-radius	border-bottom-left-radius:12px;	calc(50% - 10px)	calc(50% - 10px)
+border-bottom-left-radius	border-bottom-left-radius:12px;	calc(1em + 2px)	22px
+border-bottom-left-radius	border-bottom-left-radius:12px;	calc(12% * 2)	24%
+border-bottom-left-radius	border-bottom-left-radius:12px;	1	12px
+border-bottom-left-radius	border-bottom-left-radius:12px;	1 2 3 4	12px
+border-bottom-right-radius	border-bottom-right-radius:12px;	inherit	0px
+border-bottom-right-radius	border-bottom-right-radius:12px;	0	0px
+border-bottom-right-radius	border-bottom-right-radius:12px;	calc(50% - 10px)	calc(50% - 10px)
+border-bottom-right-radius	border-bottom-right-radius:12px;	calc(1em + 2px)	22px
+border-bottom-right-radius	border-bottom-right-radius:12px;	calc(12% * 2)	24%
+border-bottom-right-radius	border-bottom-right-radius:12px;	1	12px
+border-bottom-right-radius	border-bottom-right-radius:12px;	1 2 3 4	12px
+border-bottom-style	border-bottom-style:dashed;	inherit	none
+border-bottom-style	border-bottom-style:dashed;	var(--l)	none
+border-bottom-style	border-bottom-style:dashed;	var(--n)	none
+border-bottom-style	border-bottom-style:dashed;	var(--c)	none
+border-bottom-style	border-bottom-style:dashed;	var(--vide)	none
+border-bottom-style	border-bottom-style:dashed;	0	dashed
+border-bottom-style	border-bottom-style:dashed;	blur(2px)	dashed
+border-bottom-width	border-style:solid;border-bottom-width:0;	inherit	3px
+border-bottom-width	border-style:solid;border-bottom-width:0;	12px	12px
+border-bottom-width	border-style:solid;border-bottom-width:0;	calc(6px * 2)	12px
+border-bottom-width	border-style:solid;border-bottom-width:0;	calc(1em + 2px)	22px
+border-bottom-width	border-style:solid;border-bottom-width:0;	calc(1px * infinity)	3.35544e+07px
+border-bottom-width	border-style:solid;border-bottom-width:0;	1	0px
+border-bottom-width	border-style:solid;border-bottom-width:0;	1px 2px 3px 4px	0px
+border-collapse	border-collapse:collapse;	inherit	separate
+border-collapse	border-collapse:collapse;	var(--l)	separate
+border-collapse	border-collapse:collapse;	var(--n)	separate
+border-collapse	border-collapse:collapse;	var(--c)	separate
+border-collapse	border-collapse:collapse;	var(--vide)	separate
+border-collapse	border-collapse:collapse;	0	collapse
+border-collapse	border-collapse:collapse;	blur(2px)	collapse
+border-image-outset	border-style:solid;border-image-outset:1;	inherit	0
+border-image-outset	border-style:solid;border-image-outset:1;	0	0
+border-image-outset	border-style:solid;border-image-outset:1;	calc(6px * 2)	12px
+border-image-outset	border-style:solid;border-image-outset:1;	calc(1em + 2px)	22px
+border-image-outset	border-style:solid;border-image-outset:1;	calc(2 * 3)	6
+border-image-outset	border-style:solid;border-image-outset:1;	-1	1
+border-image-outset	border-style:solid;border-image-outset:1;	5px / 10px	1
+border-image-repeat	border-style:solid;border-image-repeat:repeat;	inherit	stretch
+border-image-repeat	border-style:solid;border-image-repeat:repeat;	var(--l)	stretch
+border-image-repeat	border-style:solid;border-image-repeat:repeat;	var(--n)	stretch
+border-image-repeat	border-style:solid;border-image-repeat:repeat;	var(--c)	stretch
+border-image-repeat	border-style:solid;border-image-repeat:repeat;	var(--vide)	stretch
+border-image-repeat	border-style:solid;border-image-repeat:repeat;	0	repeat
+border-image-repeat	border-style:solid;border-image-repeat:repeat;	blur(2px)	repeat
+border-image-slice	border-style:solid;border-image-slice:0;	inherit	100%
+border-image-slice	border-style:solid;border-image-slice:0;	1	1
+border-image-slice	border-style:solid;border-image-slice:0;	calc(2 * 3)	6
+border-image-slice	border-style:solid;border-image-slice:0;	calc(12% * 2)	24%
+border-image-slice	border-style:solid;border-image-slice:0;	var(--l)	100%
+border-image-slice	border-style:solid;border-image-slice:0;	-1	0
+border-image-slice	border-style:solid;border-image-slice:0;	grayscale(150%)	0
+border-image-source	border-style:solid;border-image-source:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+border-image-source	border-style:solid;border-image-source:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+border-image-source	border-style:solid;border-image-source:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+border-image-source	border-style:solid;border-image-source:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+border-image-source	border-style:solid;border-image-source:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+border-image-width	border-style:solid;border-image-width:0;	inherit	1
+border-image-width	border-style:solid;border-image-width:0;	1	1
+border-image-width	border-style:solid;border-image-width:0;	calc(6px * 2)	12px
+border-image-width	border-style:solid;border-image-width:0;	calc(50% - 10px)	calc(50% - 10px)
+border-image-width	border-style:solid;border-image-width:0;	calc(1em + 2px)	22px
+border-image-width	border-style:solid;border-image-width:0;	-1	0
+border-image-width	border-style:solid;border-image-width:0;	auto none	0
+border-left-color	border-left-color:red;	inherit	rgb(10, 20, 30)
+border-left-color	border-left-color:red;	var(--l)	rgb(10, 20, 30)
+border-left-color	border-left-color:red;	var(--n)	rgb(10, 20, 30)
+border-left-color	border-left-color:red;	var(--c)	rgb(1, 2, 3)
+border-left-color	border-left-color:red;	var(--vide)	rgb(10, 20, 30)
+border-left-color	border-left-color:red;	0	rgb(255, 0, 0)
+border-left-color	border-left-color:red;	steps(3, start)	rgb(255, 0, 0)
+border-left-style	border-left-style:dashed;	inherit	none
+border-left-style	border-left-style:dashed;	var(--l)	none
+border-left-style	border-left-style:dashed;	var(--n)	none
+border-left-style	border-left-style:dashed;	var(--c)	none
+border-left-style	border-left-style:dashed;	var(--vide)	none
+border-left-style	border-left-style:dashed;	0	dashed
+border-left-style	border-left-style:dashed;	blur(2px)	dashed
+border-left-width	border-style:solid;border-left-width:0;	inherit	3px
+border-left-width	border-style:solid;border-left-width:0;	12px	12px
+border-left-width	border-style:solid;border-left-width:0;	calc(6px * 2)	12px
+border-left-width	border-style:solid;border-left-width:0;	calc(1em + 2px)	22px
+border-left-width	border-style:solid;border-left-width:0;	calc(1px * infinity)	3.35544e+07px
+border-left-width	border-style:solid;border-left-width:0;	1	0px
+border-left-width	border-style:solid;border-left-width:0;	1px 2px 3px 4px	0px
+border-right-color	border-right-color:red;	inherit	rgb(10, 20, 30)
+border-right-color	border-right-color:red;	var(--l)	rgb(10, 20, 30)
+border-right-color	border-right-color:red;	var(--n)	rgb(10, 20, 30)
+border-right-color	border-right-color:red;	var(--c)	rgb(1, 2, 3)
+border-right-color	border-right-color:red;	var(--vide)	rgb(10, 20, 30)
+border-right-color	border-right-color:red;	0	rgb(255, 0, 0)
+border-right-color	border-right-color:red;	steps(3, start)	rgb(255, 0, 0)
+border-right-style	border-right-style:dashed;	inherit	none
+border-right-style	border-right-style:dashed;	var(--l)	none
+border-right-style	border-right-style:dashed;	var(--n)	none
+border-right-style	border-right-style:dashed;	var(--c)	none
+border-right-style	border-right-style:dashed;	var(--vide)	none
+border-right-style	border-right-style:dashed;	0	dashed
+border-right-style	border-right-style:dashed;	blur(2px)	dashed
+border-right-width	border-style:solid;border-right-width:0;	inherit	3px
+border-right-width	border-style:solid;border-right-width:0;	12px	12px
+border-right-width	border-style:solid;border-right-width:0;	calc(6px * 2)	12px
+border-right-width	border-style:solid;border-right-width:0;	calc(1em + 2px)	22px
+border-right-width	border-style:solid;border-right-width:0;	calc(1px * infinity)	3.35544e+07px
+border-right-width	border-style:solid;border-right-width:0;	1	0px
+border-right-width	border-style:solid;border-right-width:0;	1px 2px 3px 4px	0px
+border-shape	border-shape:circle(10px at 5px 6px);	inherit	none
+border-shape	border-shape:circle(10px at 5px 6px);	var(--l)	none
+border-shape	border-shape:circle(10px at 5px 6px);	var(--n)	none
+border-shape	border-shape:circle(10px at 5px 6px);	var(--c)	none
+border-shape	border-shape:circle(10px at 5px 6px);	var(--vide)	none
+border-shape	border-shape:circle(10px at 5px 6px);	0	circle(10px at 5px 6px)
+border-shape	border-shape:circle(10px at 5px 6px);	grayscale(150%)	circle(10px at 5px 6px)
+border-spacing	border-spacing:12px;	inherit	0px
+border-spacing	border-spacing:12px;	0	0px
+border-spacing	border-spacing:12px;	calc(1em + 2px)	22px
+border-spacing	border-spacing:12px;	calc(-1 * 12px)	0px
+border-spacing	border-spacing:12px;	calc(1px * infinity)	3.35544e+07px
+border-spacing	border-spacing:12px;	1	12px
+border-spacing	border-spacing:12px;	1px 2px 3px 4px	12px
+border-top-color	border-top-color:red;	inherit	rgb(10, 20, 30)
+border-top-color	border-top-color:red;	var(--l)	rgb(10, 20, 30)
+border-top-color	border-top-color:red;	var(--n)	rgb(10, 20, 30)
+border-top-color	border-top-color:red;	var(--c)	rgb(1, 2, 3)
+border-top-color	border-top-color:red;	var(--vide)	rgb(10, 20, 30)
+border-top-color	border-top-color:red;	0	rgb(255, 0, 0)
+border-top-color	border-top-color:red;	steps(3, start)	rgb(255, 0, 0)
+border-top-left-radius	border-top-left-radius:12px;	inherit	0px
+border-top-left-radius	border-top-left-radius:12px;	0	0px
+border-top-left-radius	border-top-left-radius:12px;	calc(50% - 10px)	calc(50% - 10px)
+border-top-left-radius	border-top-left-radius:12px;	calc(1em + 2px)	22px
+border-top-left-radius	border-top-left-radius:12px;	calc(12% * 2)	24%
+border-top-left-radius	border-top-left-radius:12px;	1	12px
+border-top-left-radius	border-top-left-radius:12px;	1 2 3 4	12px
+border-top-right-radius	border-top-right-radius:12px;	inherit	0px
+border-top-right-radius	border-top-right-radius:12px;	0	0px
+border-top-right-radius	border-top-right-radius:12px;	calc(50% - 10px)	calc(50% - 10px)
+border-top-right-radius	border-top-right-radius:12px;	calc(1em + 2px)	22px
+border-top-right-radius	border-top-right-radius:12px;	calc(12% * 2)	24%
+border-top-right-radius	border-top-right-radius:12px;	1	12px
+border-top-right-radius	border-top-right-radius:12px;	1 2 3 4	12px
+border-top-style	border-top-style:dashed;	inherit	none
+border-top-style	border-top-style:dashed;	var(--l)	none
+border-top-style	border-top-style:dashed;	var(--n)	none
+border-top-style	border-top-style:dashed;	var(--c)	none
+border-top-style	border-top-style:dashed;	var(--vide)	none
+border-top-style	border-top-style:dashed;	0	dashed
+border-top-style	border-top-style:dashed;	blur(2px)	dashed
+border-top-width	border-style:solid;border-top-width:0;	inherit	3px
+border-top-width	border-style:solid;border-top-width:0;	12px	12px
+border-top-width	border-style:solid;border-top-width:0;	calc(6px * 2)	12px
+border-top-width	border-style:solid;border-top-width:0;	calc(1em + 2px)	22px
+border-top-width	border-style:solid;border-top-width:0;	calc(1px * infinity)	3.35544e+07px
+border-top-width	border-style:solid;border-top-width:0;	1	0px
+border-top-width	border-style:solid;border-top-width:0;	1px 2px 3px 4px	0px
+bottom	position:relative;bottom:12px;	0	0px
+bottom	position:relative;bottom:12px;	calc(1em + 2px)	22px
+bottom	position:relative;bottom:12px;	calc(-1 * 12px)	-12px
+bottom	position:relative;bottom:12px;	calc(1px * infinity)	3.35544e+07px
+bottom	position:relative;bottom:12px;	min(10px, 2em)	10px
+bottom	position:relative;bottom:12px;	1	12px
+bottom	position:relative;bottom:12px;	1 1 0	12px
+box-decoration-break	box-decoration-break:clone;	inherit	slice
+box-decoration-break	box-decoration-break:clone;	var(--l)	slice
+box-decoration-break	box-decoration-break:clone;	var(--n)	slice
+box-decoration-break	box-decoration-break:clone;	var(--c)	slice
+box-decoration-break	box-decoration-break:clone;	var(--vide)	slice
+box-decoration-break	box-decoration-break:clone;	0	clone
+box-decoration-break	box-decoration-break:clone;	blur(2px)	clone
+box-shadow	box-shadow:10px 20px;	inherit	none
+box-shadow	box-shadow:10px 20px;	var(--l)	none
+box-shadow	box-shadow:10px 20px;	var(--n)	none
+box-shadow	box-shadow:10px 20px;	var(--c)	none
+box-shadow	box-shadow:10px 20px;	var(--vide)	none
+box-shadow	box-shadow:10px 20px;	0	rgb(10, 20, 30) 10px 20px 0px 0px
+box-shadow	box-shadow:10px 20px;	perspective(100px)	rgb(10, 20, 30) 10px 20px 0px 0px
+box-sizing	box-sizing:content-box;	inherit	border-box
+box-sizing	box-sizing:content-box;	0	content-box
+box-sizing	box-sizing:content-box;	blur(2px)	content-box
+break-after	break-after:column;	inherit	auto
+break-after	break-after:column;	var(--l)	auto
+break-after	break-after:column;	var(--n)	auto
+break-after	break-after:column;	var(--c)	auto
+break-after	break-after:column;	var(--vide)	auto
+break-after	break-after:column;	0	column
+break-after	break-after:column;	blur(2px)	column
+break-before	break-before:column;	inherit	auto
+break-before	break-before:column;	var(--l)	auto
+break-before	break-before:column;	var(--n)	auto
+break-before	break-before:column;	var(--c)	auto
+break-before	break-before:column;	var(--vide)	auto
+break-before	break-before:column;	0	column
+break-before	break-before:column;	blur(2px)	column
+break-inside	break-inside:avoid;	inherit	auto
+break-inside	break-inside:avoid;	var(--l)	auto
+break-inside	break-inside:avoid;	var(--n)	auto
+break-inside	break-inside:avoid;	var(--c)	auto
+break-inside	break-inside:avoid;	var(--vide)	auto
+break-inside	break-inside:avoid;	0	avoid
+break-inside	break-inside:avoid;	blur(2px)	avoid
+buffered-rendering	buffered-rendering:static;	inherit	auto
+buffered-rendering	buffered-rendering:static;	var(--l)	auto
+buffered-rendering	buffered-rendering:static;	var(--n)	auto
+buffered-rendering	buffered-rendering:static;	var(--c)	auto
+buffered-rendering	buffered-rendering:static;	var(--vide)	auto
+buffered-rendering	buffered-rendering:static;	0	static
+buffered-rendering	buffered-rendering:static;	blur(2px)	static
+caption-side	caption-side:bottom;	inherit	top
+caption-side	caption-side:bottom;	var(--l)	top
+caption-side	caption-side:bottom;	var(--n)	top
+caption-side	caption-side:bottom;	var(--c)	top
+caption-side	caption-side:bottom;	var(--vide)	top
+caption-side	caption-side:bottom;	0	bottom
+caption-side	caption-side:bottom;	blur(2px)	bottom
+caret-animation	caret-animation:manual;	inherit	auto
+caret-animation	caret-animation:manual;	var(--l)	auto
+caret-animation	caret-animation:manual;	var(--n)	auto
+caret-animation	caret-animation:manual;	var(--c)	auto
+caret-animation	caret-animation:manual;	var(--vide)	auto
+caret-animation	caret-animation:manual;	0	manual
+caret-animation	caret-animation:manual;	blur(2px)	manual
+caret-color	caret-color:red;	inherit	rgb(10, 20, 30)
+caret-color	caret-color:red;	var(--l)	rgb(10, 20, 30)
+caret-color	caret-color:red;	var(--n)	rgb(10, 20, 30)
+caret-color	caret-color:red;	var(--c)	rgb(1, 2, 3)
+caret-color	caret-color:red;	var(--vide)	rgb(10, 20, 30)
+caret-color	caret-color:red;	0	rgb(255, 0, 0)
+caret-color	caret-color:red;	steps(3, start)	rgb(255, 0, 0)
+caret-shape	caret-shape:bar;	inherit	auto
+caret-shape	caret-shape:bar;	var(--l)	auto
+caret-shape	caret-shape:bar;	var(--n)	auto
+caret-shape	caret-shape:bar;	var(--c)	auto
+caret-shape	caret-shape:bar;	var(--vide)	auto
+caret-shape	caret-shape:bar;	0	bar
+caret-shape	caret-shape:bar;	blur(2px)	bar
+clear	clear:both;	inherit	none
+clear	clear:both;	var(--l)	none
+clear	clear:both;	var(--n)	none
+clear	clear:both;	var(--c)	none
+clear	clear:both;	var(--vide)	none
+clear	clear:both;	0	both
+clear	clear:both;	blur(2px)	both
+clip	clip:rect(1px 20px 30px 2px);	inherit	auto
+clip	clip:rect(1px 20px 30px 2px);	var(--l)	auto
+clip	clip:rect(1px 20px 30px 2px);	var(--n)	auto
+clip	clip:rect(1px 20px 30px 2px);	var(--c)	auto
+clip	clip:rect(1px 20px 30px 2px);	var(--vide)	auto
+clip-path	clip-path:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+clip-path	clip-path:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+clip-path	clip-path:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+clip-path	clip-path:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+clip-path	clip-path:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+clip-rule	clip-rule:evenodd;	inherit	nonzero
+clip-rule	clip-rule:evenodd;	var(--l)	nonzero
+clip-rule	clip-rule:evenodd;	var(--n)	nonzero
+clip-rule	clip-rule:evenodd;	var(--c)	nonzero
+clip-rule	clip-rule:evenodd;	var(--vide)	nonzero
+clip-rule	clip-rule:evenodd;	0	evenodd
+clip-rule	clip-rule:evenodd;	blur(2px)	evenodd
+color	color:red;	inherit	rgb(10, 20, 30)
+color	color:red;	var(--l)	rgb(10, 20, 30)
+color	color:red;	var(--n)	rgb(10, 20, 30)
+color	color:red;	var(--c)	rgb(1, 2, 3)
+color	color:red;	var(--vide)	rgb(10, 20, 30)
+color	color:red;	0	rgb(255, 0, 0)
+color	color:red;	steps(3, start)	rgb(255, 0, 0)
+color-interpolation	color-interpolation:auto;	inherit	srgb
+color-interpolation	color-interpolation:auto;	var(--l)	srgb
+color-interpolation	color-interpolation:auto;	var(--n)	srgb
+color-interpolation	color-interpolation:auto;	var(--c)	srgb
+color-interpolation	color-interpolation:auto;	var(--vide)	srgb
+color-interpolation	color-interpolation:auto;	0	auto
+color-interpolation	color-interpolation:auto;	blur(2px)	auto
+color-interpolation-filters	color-interpolation-filters:auto;	inherit	linearrgb
+color-interpolation-filters	color-interpolation-filters:auto;	var(--l)	linearrgb
+color-interpolation-filters	color-interpolation-filters:auto;	var(--n)	linearrgb
+color-interpolation-filters	color-interpolation-filters:auto;	var(--c)	linearrgb
+color-interpolation-filters	color-interpolation-filters:auto;	var(--vide)	linearrgb
+color-interpolation-filters	color-interpolation-filters:auto;	0	auto
+color-interpolation-filters	color-interpolation-filters:auto;	blur(2px)	auto
+color-rendering	color-rendering:optimizespeed;	inherit	auto
+color-rendering	color-rendering:optimizespeed;	var(--l)	auto
+color-rendering	color-rendering:optimizespeed;	var(--n)	auto
+color-rendering	color-rendering:optimizespeed;	var(--c)	auto
+color-rendering	color-rendering:optimizespeed;	var(--vide)	auto
+color-rendering	color-rendering:optimizespeed;	0	optimizespeed
+color-rendering	color-rendering:optimizespeed;	blur(2px)	optimizespeed
+color-scheme	color-scheme:red;	initial	normal
+color-scheme	color-scheme:red;	--nom	--nom
+color-scheme	color-scheme:red;	RED	RED
+color-scheme	color-scheme:red;	currentcolor	currentcolor
+color-scheme	color-scheme:red;	transparent	transparent
+color-scheme	color-scheme:red;	0	red
+color-scheme	color-scheme:red;	path("M 0 0 L 10 10")	red
+column-count	column-count:1;	inherit	auto
+column-count	column-count:1;	2	2
+column-count	column-count:1;	calc(2 * 3)	6
+column-count	column-count:1;	calc(5 / 2)	3
+column-count	column-count:1;	var(--l)	auto
+column-count	column-count:1;	0	1
+column-count	column-count:1;	drop-shadow(1px 2px 3px red)	1
+column-fill	column-fill:auto;	inherit	balance
+column-fill	column-fill:auto;	var(--l)	balance
+column-fill	column-fill:auto;	var(--n)	balance
+column-fill	column-fill:auto;	var(--c)	balance
+column-fill	column-fill:auto;	var(--vide)	balance
+column-fill	column-fill:auto;	0	auto
+column-fill	column-fill:auto;	blur(2px)	auto
+column-gap	column-gap:0;	inherit	normal
+column-gap	column-gap:0;	12px	12px
+column-gap	column-gap:0;	calc(6px * 2)	12px
+column-gap	column-gap:0;	calc(50% - 10px)	calc(50% - 10px)
+column-gap	column-gap:0;	calc(1em + 2px)	22px
+column-gap	column-gap:0;	1	0px
+column-gap	column-gap:0;	2 1 10px	0px
+column-height	column-height:0;	inherit	auto
+column-height	column-height:0;	12px	12px
+column-height	column-height:0;	calc(6px * 2)	12px
+column-height	column-height:0;	calc(1em + 2px)	22px
+column-height	column-height:0;	min(10px, 2em)	10px
+column-height	column-height:0;	1	0px
+column-height	column-height:0;	1px 2px 3px 4px	0px
+column-rule-break	column-rule-break:intersection;	inherit	normal
+column-rule-break	column-rule-break:intersection;	var(--l)	normal
+column-rule-break	column-rule-break:intersection;	var(--n)	normal
+column-rule-break	column-rule-break:intersection;	var(--c)	normal
+column-rule-break	column-rule-break:intersection;	var(--vide)	normal
+column-rule-break	column-rule-break:intersection;	0	intersection
+column-rule-break	column-rule-break:intersection;	blur(2px)	intersection
+column-rule-color	column-rule-color:red;	inherit	rgb(10, 20, 30)
+column-rule-color	column-rule-color:red;	var(--l)	rgb(10, 20, 30)
+column-rule-color	column-rule-color:red;	var(--n)	rgb(10, 20, 30)
+column-rule-color	column-rule-color:red;	var(--c)	rgb(1, 2, 3)
+column-rule-color	column-rule-color:red;	var(--vide)	rgb(10, 20, 30)
+column-rule-color	column-rule-color:red;	0	rgb(255, 0, 0)
+column-rule-color	column-rule-color:red;	steps(3, start)	rgb(255, 0, 0)
+column-rule-inset	column-rule-inset:12px;	inherit	0px
+column-rule-inset	column-rule-inset:12px;	0	0px
+column-rule-inset	column-rule-inset:12px;	calc(50% - 10px)	calc(50% - 10px)
+column-rule-inset	column-rule-inset:12px;	calc(1em + 2px)	22px
+column-rule-inset	column-rule-inset:12px;	calc(12% * 2)	24%
+column-rule-inset	column-rule-inset:12px;	1	12px
+column-rule-inset	column-rule-inset:12px;	1 2 3 4	12px
+column-rule-inset-cap	column-rule-inset-cap:12px;	inherit	0px
+column-rule-inset-cap	column-rule-inset-cap:12px;	0	0px
+column-rule-inset-cap	column-rule-inset-cap:12px;	calc(50% - 10px)	calc(50% - 10px)
+column-rule-inset-cap	column-rule-inset-cap:12px;	calc(1em + 2px)	22px
+column-rule-inset-cap	column-rule-inset-cap:12px;	calc(12% * 2)	24%
+column-rule-inset-cap	column-rule-inset-cap:12px;	1	12px
+column-rule-inset-cap	column-rule-inset-cap:12px;	2 1 10px	12px
+column-rule-inset-cap-end	column-rule-inset-cap-end:12px;	inherit	0px
+column-rule-inset-cap-end	column-rule-inset-cap-end:12px;	0	0px
+column-rule-inset-cap-end	column-rule-inset-cap-end:12px;	calc(50% - 10px)	calc(50% - 10px)
+column-rule-inset-cap-end	column-rule-inset-cap-end:12px;	calc(1em + 2px)	22px
+column-rule-inset-cap-end	column-rule-inset-cap-end:12px;	calc(12% * 2)	24%
+column-rule-inset-cap-end	column-rule-inset-cap-end:12px;	1	12px
+column-rule-inset-cap-end	column-rule-inset-cap-end:12px;	1 1 0	12px
+column-rule-inset-cap-start	column-rule-inset-cap-start:12px;	inherit	0px
+column-rule-inset-cap-start	column-rule-inset-cap-start:12px;	0	0px
+column-rule-inset-cap-start	column-rule-inset-cap-start:12px;	calc(50% - 10px)	calc(50% - 10px)
+column-rule-inset-cap-start	column-rule-inset-cap-start:12px;	calc(1em + 2px)	22px
+column-rule-inset-cap-start	column-rule-inset-cap-start:12px;	calc(12% * 2)	24%
+column-rule-inset-cap-start	column-rule-inset-cap-start:12px;	1	12px
+column-rule-inset-cap-start	column-rule-inset-cap-start:12px;	1 1 0	12px
+column-rule-inset-end	column-rule-inset-end:12px;	inherit	0px
+column-rule-inset-end	column-rule-inset-end:12px;	0	0px
+column-rule-inset-end	column-rule-inset-end:12px;	calc(50% - 10px)	calc(50% - 10px)
+column-rule-inset-end	column-rule-inset-end:12px;	calc(1em + 2px)	22px
+column-rule-inset-end	column-rule-inset-end:12px;	calc(12% * 2)	24%
+column-rule-inset-end	column-rule-inset-end:12px;	1	12px
+column-rule-inset-end	column-rule-inset-end:12px;	1 1 0	12px
+column-rule-inset-junction	column-rule-inset-junction:12px;	inherit	0px
+column-rule-inset-junction	column-rule-inset-junction:12px;	0	0px
+column-rule-inset-junction	column-rule-inset-junction:12px;	calc(50% - 10px)	calc(50% - 10px)
+column-rule-inset-junction	column-rule-inset-junction:12px;	calc(1em + 2px)	22px
+column-rule-inset-junction	column-rule-inset-junction:12px;	calc(12% * 2)	24%
+column-rule-inset-junction	column-rule-inset-junction:12px;	1	12px
+column-rule-inset-junction	column-rule-inset-junction:12px;	2 1 10px	12px
+column-rule-inset-junction-end	column-rule-inset-junction-end:12px;	inherit	0px
+column-rule-inset-junction-end	column-rule-inset-junction-end:12px;	0	0px
+column-rule-inset-junction-end	column-rule-inset-junction-end:12px;	calc(50% - 10px)	calc(50% - 10px)
+column-rule-inset-junction-end	column-rule-inset-junction-end:12px;	calc(1em + 2px)	22px
+column-rule-inset-junction-end	column-rule-inset-junction-end:12px;	calc(12% * 2)	24%
+column-rule-inset-junction-end	column-rule-inset-junction-end:12px;	1	12px
+column-rule-inset-junction-end	column-rule-inset-junction-end:12px;	1 1 0	12px
+column-rule-inset-junction-start	column-rule-inset-junction-start:12px;	inherit	0px
+column-rule-inset-junction-start	column-rule-inset-junction-start:12px;	0	0px
+column-rule-inset-junction-start	column-rule-inset-junction-start:12px;	calc(50% - 10px)	calc(50% - 10px)
+column-rule-inset-junction-start	column-rule-inset-junction-start:12px;	calc(1em + 2px)	22px
+column-rule-inset-junction-start	column-rule-inset-junction-start:12px;	calc(12% * 2)	24%
+column-rule-inset-junction-start	column-rule-inset-junction-start:12px;	1	12px
+column-rule-inset-junction-start	column-rule-inset-junction-start:12px;	1 1 0	12px
+column-rule-inset-start	column-rule-inset-start:12px;	inherit	0px
+column-rule-inset-start	column-rule-inset-start:12px;	0	0px
+column-rule-inset-start	column-rule-inset-start:12px;	calc(50% - 10px)	calc(50% - 10px)
+column-rule-inset-start	column-rule-inset-start:12px;	calc(1em + 2px)	22px
+column-rule-inset-start	column-rule-inset-start:12px;	calc(12% * 2)	24%
+column-rule-inset-start	column-rule-inset-start:12px;	1	12px
+column-rule-inset-start	column-rule-inset-start:12px;	1 1 0	12px
+column-rule-style	column-rule-style:dashed;	inherit	none
+column-rule-style	column-rule-style:dashed;	var(--l)	none
+column-rule-style	column-rule-style:dashed;	var(--n)	none
+column-rule-style	column-rule-style:dashed;	var(--c)	none
+column-rule-style	column-rule-style:dashed;	var(--vide)	none
+column-rule-style	column-rule-style:dashed;	0	dashed
+column-rule-style	column-rule-style:dashed;	blur(2px)	dashed
+column-rule-visibility-items	column-rule-visibility-items:all;	inherit	normal
+column-rule-visibility-items	column-rule-visibility-items:all;	var(--l)	normal
+column-rule-visibility-items	column-rule-visibility-items:all;	var(--n)	normal
+column-rule-visibility-items	column-rule-visibility-items:all;	var(--c)	normal
+column-rule-visibility-items	column-rule-visibility-items:all;	var(--vide)	normal
+column-rule-visibility-items	column-rule-visibility-items:all;	0	all
+column-rule-visibility-items	column-rule-visibility-items:all;	blur(2px)	all
+column-rule-width	column-rule-style:solid;row-rule-style:solid;column-rule-width:0;	inherit	3px
+column-rule-width	column-rule-style:solid;row-rule-style:solid;column-rule-width:0;	12px	12px
+column-rule-width	column-rule-style:solid;row-rule-style:solid;column-rule-width:0;	calc(6px * 2)	12px
+column-rule-width	column-rule-style:solid;row-rule-style:solid;column-rule-width:0;	calc(1em + 2px)	22px
+column-rule-width	column-rule-style:solid;row-rule-style:solid;column-rule-width:0;	calc(1px * infinity)	65535px
+column-rule-width	column-rule-style:solid;row-rule-style:solid;column-rule-width:0;	1	0px
+column-rule-width	column-rule-style:solid;row-rule-style:solid;column-rule-width:0;	1px 2px 3px	0px
+column-span	column-span:all;	inherit	none
+column-span	column-span:all;	var(--l)	none
+column-span	column-span:all;	var(--n)	none
+column-span	column-span:all;	var(--c)	none
+column-span	column-span:all;	var(--vide)	none
+column-span	column-span:all;	0	all
+column-span	column-span:all;	blur(2px)	all
+column-width	column-width:0;	inherit	auto
+column-width	column-width:0;	12px	12px
+column-width	column-width:0;	calc(6px * 2)	12px
+column-width	column-width:0;	calc(1em + 2px)	22px
+column-width	column-width:0;	min(10px, 2em)	10px
+column-width	column-width:0;	1	0px
+column-width	column-width:0;	1px 2px 3px 4px	0px
+column-wrap	column-wrap:nowrap;	inherit	auto
+column-wrap	column-wrap:nowrap;	var(--l)	auto
+column-wrap	column-wrap:nowrap;	var(--n)	auto
+column-wrap	column-wrap:nowrap;	var(--c)	auto
+column-wrap	column-wrap:nowrap;	var(--vide)	auto
+column-wrap	column-wrap:nowrap;	0	nowrap
+column-wrap	column-wrap:nowrap;	blur(2px)	nowrap
+contain	contain:inline-size style;	inherit	none
+contain	contain:inline-size style;	var(--l)	none
+contain	contain:inline-size style;	var(--n)	none
+contain	contain:inline-size style;	var(--c)	none
+contain	contain:inline-size style;	var(--vide)	none
+contain	contain:inline-size style;	0	inline-size style
+contain	contain:inline-size style;	x 45deg	inline-size style
+contain-intrinsic-height	contain-intrinsic-height:0;	inherit	none
+contain-intrinsic-height	contain-intrinsic-height:0;	12px	12px
+contain-intrinsic-height	contain-intrinsic-height:0;	calc(6px * 2)	12px
+contain-intrinsic-height	contain-intrinsic-height:0;	calc(1em + 2px)	22px
+contain-intrinsic-height	contain-intrinsic-height:0;	calc(1px * infinity)	3.35544e+07px
+contain-intrinsic-height	contain-intrinsic-height:0;	1	0px
+contain-intrinsic-height	contain-intrinsic-height:0;	1px 2px 3px	0px
+contain-intrinsic-size	contain-intrinsic-size:0;	inherit	none
+contain-intrinsic-size	contain-intrinsic-size:0;	12px	12px
+contain-intrinsic-size	contain-intrinsic-size:0;	calc(6px * 2)	12px
+contain-intrinsic-size	contain-intrinsic-size:0;	calc(1em + 2px)	22px
+contain-intrinsic-size	contain-intrinsic-size:0;	calc(1px * infinity)	3.35544e+07px
+contain-intrinsic-size	contain-intrinsic-size:0;	1	0px
+contain-intrinsic-size	contain-intrinsic-size:0;	10px 20%	0px
+contain-intrinsic-width	contain-intrinsic-width:0;	inherit	none
+contain-intrinsic-width	contain-intrinsic-width:0;	12px	12px
+contain-intrinsic-width	contain-intrinsic-width:0;	calc(6px * 2)	12px
+contain-intrinsic-width	contain-intrinsic-width:0;	calc(1em + 2px)	22px
+contain-intrinsic-width	contain-intrinsic-width:0;	calc(1px * infinity)	3.35544e+07px
+contain-intrinsic-width	contain-intrinsic-width:0;	1	0px
+contain-intrinsic-width	contain-intrinsic-width:0;	1px 2px 3px	0px
+container-name	container-name:red;	inherit	none
+container-name	container-name:red;	var(--l)	none
+container-name	container-name:red;	var(--n)	none
+container-name	container-name:red;	var(--c)	none
+container-name	container-name:red;	var(--vide)	none
+container-name	container-name:red;	0	red
+container-name	container-name:red;	rect(1px 20px 30px 2px)	red
+container-type	container-type:size;	inherit	normal
+container-type	container-type:size;	var(--l)	normal
+container-type	container-type:size;	var(--n)	normal
+container-type	container-type:size;	var(--c)	normal
+container-type	container-type:size;	var(--vide)	normal
+container-type	container-type:size;	0	size
+container-type	container-type:size;	blur(2px)	size
+content	content:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	normal
+content	content:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	normal
+content	content:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	normal
+content	content:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	normal
+content	content:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	normal
+content-visibility	content-visibility:auto;	inherit	visible
+content-visibility	content-visibility:auto;	var(--l)	visible
+content-visibility	content-visibility:auto;	var(--n)	visible
+content-visibility	content-visibility:auto;	var(--c)	visible
+content-visibility	content-visibility:auto;	var(--vide)	visible
+content-visibility	content-visibility:auto;	0	auto
+content-visibility	content-visibility:auto;	blur(2px)	auto
+corner-block-end-shape	corner-block-end-shape:bevel;	inherit	superellipse(1)
+corner-block-end-shape	corner-block-end-shape:bevel;	var(--l)	superellipse(1)
+corner-block-end-shape	corner-block-end-shape:bevel;	var(--n)	superellipse(1)
+corner-block-end-shape	corner-block-end-shape:bevel;	var(--c)	superellipse(1)
+corner-block-end-shape	corner-block-end-shape:bevel;	var(--vide)	superellipse(1)
+corner-block-end-shape	corner-block-end-shape:bevel;	0	superellipse(0)
+corner-block-end-shape	corner-block-end-shape:bevel;	blur(2px)	superellipse(0)
+corner-block-start-shape	corner-block-start-shape:bevel;	inherit	superellipse(1)
+corner-block-start-shape	corner-block-start-shape:bevel;	var(--l)	superellipse(1)
+corner-block-start-shape	corner-block-start-shape:bevel;	var(--n)	superellipse(1)
+corner-block-start-shape	corner-block-start-shape:bevel;	var(--c)	superellipse(1)
+corner-block-start-shape	corner-block-start-shape:bevel;	var(--vide)	superellipse(1)
+corner-block-start-shape	corner-block-start-shape:bevel;	0	superellipse(0)
+corner-block-start-shape	corner-block-start-shape:bevel;	blur(2px)	superellipse(0)
+corner-bottom-left-shape	corner-bottom-left-shape:bevel;	inherit	superellipse(1)
+corner-bottom-left-shape	corner-bottom-left-shape:bevel;	var(--l)	superellipse(1)
+corner-bottom-left-shape	corner-bottom-left-shape:bevel;	var(--n)	superellipse(1)
+corner-bottom-left-shape	corner-bottom-left-shape:bevel;	var(--c)	superellipse(1)
+corner-bottom-left-shape	corner-bottom-left-shape:bevel;	var(--vide)	superellipse(1)
+corner-bottom-left-shape	corner-bottom-left-shape:bevel;	0	superellipse(0)
+corner-bottom-left-shape	corner-bottom-left-shape:bevel;	blur(2px)	superellipse(0)
+corner-bottom-right-shape	corner-bottom-right-shape:bevel;	inherit	superellipse(1)
+corner-bottom-right-shape	corner-bottom-right-shape:bevel;	var(--l)	superellipse(1)
+corner-bottom-right-shape	corner-bottom-right-shape:bevel;	var(--n)	superellipse(1)
+corner-bottom-right-shape	corner-bottom-right-shape:bevel;	var(--c)	superellipse(1)
+corner-bottom-right-shape	corner-bottom-right-shape:bevel;	var(--vide)	superellipse(1)
+corner-bottom-right-shape	corner-bottom-right-shape:bevel;	0	superellipse(0)
+corner-bottom-right-shape	corner-bottom-right-shape:bevel;	blur(2px)	superellipse(0)
+corner-bottom-shape	corner-bottom-shape:bevel;	inherit	superellipse(1)
+corner-bottom-shape	corner-bottom-shape:bevel;	var(--l)	superellipse(1)
+corner-bottom-shape	corner-bottom-shape:bevel;	var(--n)	superellipse(1)
+corner-bottom-shape	corner-bottom-shape:bevel;	var(--c)	superellipse(1)
+corner-bottom-shape	corner-bottom-shape:bevel;	var(--vide)	superellipse(1)
+corner-bottom-shape	corner-bottom-shape:bevel;	0	superellipse(0)
+corner-bottom-shape	corner-bottom-shape:bevel;	blur(2px)	superellipse(0)
+corner-end-end-shape	corner-end-end-shape:bevel;	inherit	superellipse(1)
+corner-end-end-shape	corner-end-end-shape:bevel;	var(--l)	superellipse(1)
+corner-end-end-shape	corner-end-end-shape:bevel;	var(--n)	superellipse(1)
+corner-end-end-shape	corner-end-end-shape:bevel;	var(--c)	superellipse(1)
+corner-end-end-shape	corner-end-end-shape:bevel;	var(--vide)	superellipse(1)
+corner-end-end-shape	corner-end-end-shape:bevel;	0	superellipse(0)
+corner-end-end-shape	corner-end-end-shape:bevel;	blur(2px)	superellipse(0)
+corner-end-start-shape	corner-end-start-shape:bevel;	inherit	superellipse(1)
+corner-end-start-shape	corner-end-start-shape:bevel;	var(--l)	superellipse(1)
+corner-end-start-shape	corner-end-start-shape:bevel;	var(--n)	superellipse(1)
+corner-end-start-shape	corner-end-start-shape:bevel;	var(--c)	superellipse(1)
+corner-end-start-shape	corner-end-start-shape:bevel;	var(--vide)	superellipse(1)
+corner-end-start-shape	corner-end-start-shape:bevel;	0	superellipse(0)
+corner-end-start-shape	corner-end-start-shape:bevel;	blur(2px)	superellipse(0)
+corner-inline-end-shape	corner-inline-end-shape:bevel;	inherit	superellipse(1)
+corner-inline-end-shape	corner-inline-end-shape:bevel;	var(--l)	superellipse(1)
+corner-inline-end-shape	corner-inline-end-shape:bevel;	var(--n)	superellipse(1)
+corner-inline-end-shape	corner-inline-end-shape:bevel;	var(--c)	superellipse(1)
+corner-inline-end-shape	corner-inline-end-shape:bevel;	var(--vide)	superellipse(1)
+corner-inline-end-shape	corner-inline-end-shape:bevel;	0	superellipse(0)
+corner-inline-end-shape	corner-inline-end-shape:bevel;	blur(2px)	superellipse(0)
+corner-inline-start-shape	corner-inline-start-shape:bevel;	inherit	superellipse(1)
+corner-inline-start-shape	corner-inline-start-shape:bevel;	var(--l)	superellipse(1)
+corner-inline-start-shape	corner-inline-start-shape:bevel;	var(--n)	superellipse(1)
+corner-inline-start-shape	corner-inline-start-shape:bevel;	var(--c)	superellipse(1)
+corner-inline-start-shape	corner-inline-start-shape:bevel;	var(--vide)	superellipse(1)
+corner-inline-start-shape	corner-inline-start-shape:bevel;	0	superellipse(0)
+corner-inline-start-shape	corner-inline-start-shape:bevel;	blur(2px)	superellipse(0)
+corner-left-shape	corner-left-shape:bevel;	inherit	superellipse(1)
+corner-left-shape	corner-left-shape:bevel;	var(--l)	superellipse(1)
+corner-left-shape	corner-left-shape:bevel;	var(--n)	superellipse(1)
+corner-left-shape	corner-left-shape:bevel;	var(--c)	superellipse(1)
+corner-left-shape	corner-left-shape:bevel;	var(--vide)	superellipse(1)
+corner-left-shape	corner-left-shape:bevel;	0	superellipse(0)
+corner-left-shape	corner-left-shape:bevel;	blur(2px)	superellipse(0)
+corner-right-shape	corner-right-shape:bevel;	inherit	superellipse(1)
+corner-right-shape	corner-right-shape:bevel;	var(--l)	superellipse(1)
+corner-right-shape	corner-right-shape:bevel;	var(--n)	superellipse(1)
+corner-right-shape	corner-right-shape:bevel;	var(--c)	superellipse(1)
+corner-right-shape	corner-right-shape:bevel;	var(--vide)	superellipse(1)
+corner-right-shape	corner-right-shape:bevel;	0	superellipse(0)
+corner-right-shape	corner-right-shape:bevel;	blur(2px)	superellipse(0)
+corner-shape	corner-shape:bevel;	inherit	superellipse(1)
+corner-shape	corner-shape:bevel;	var(--l)	superellipse(1)
+corner-shape	corner-shape:bevel;	var(--n)	superellipse(1)
+corner-shape	corner-shape:bevel;	var(--c)	superellipse(1)
+corner-shape	corner-shape:bevel;	var(--vide)	superellipse(1)
+corner-shape	corner-shape:bevel;	0	superellipse(0)
+corner-shape	corner-shape:bevel;	blur(2px)	superellipse(0)
+corner-start-end-shape	corner-start-end-shape:bevel;	inherit	superellipse(1)
+corner-start-end-shape	corner-start-end-shape:bevel;	var(--l)	superellipse(1)
+corner-start-end-shape	corner-start-end-shape:bevel;	var(--n)	superellipse(1)
+corner-start-end-shape	corner-start-end-shape:bevel;	var(--c)	superellipse(1)
+corner-start-end-shape	corner-start-end-shape:bevel;	var(--vide)	superellipse(1)
+corner-start-end-shape	corner-start-end-shape:bevel;	0	superellipse(0)
+corner-start-end-shape	corner-start-end-shape:bevel;	blur(2px)	superellipse(0)
+corner-start-start-shape	corner-start-start-shape:bevel;	inherit	superellipse(1)
+corner-start-start-shape	corner-start-start-shape:bevel;	var(--l)	superellipse(1)
+corner-start-start-shape	corner-start-start-shape:bevel;	var(--n)	superellipse(1)
+corner-start-start-shape	corner-start-start-shape:bevel;	var(--c)	superellipse(1)
+corner-start-start-shape	corner-start-start-shape:bevel;	var(--vide)	superellipse(1)
+corner-start-start-shape	corner-start-start-shape:bevel;	0	superellipse(0)
+corner-start-start-shape	corner-start-start-shape:bevel;	blur(2px)	superellipse(0)
+corner-top-left-shape	corner-top-left-shape:bevel;	inherit	superellipse(1)
+corner-top-left-shape	corner-top-left-shape:bevel;	var(--l)	superellipse(1)
+corner-top-left-shape	corner-top-left-shape:bevel;	var(--n)	superellipse(1)
+corner-top-left-shape	corner-top-left-shape:bevel;	var(--c)	superellipse(1)
+corner-top-left-shape	corner-top-left-shape:bevel;	var(--vide)	superellipse(1)
+corner-top-left-shape	corner-top-left-shape:bevel;	0	superellipse(0)
+corner-top-left-shape	corner-top-left-shape:bevel;	blur(2px)	superellipse(0)
+corner-top-right-shape	corner-top-right-shape:bevel;	inherit	superellipse(1)
+corner-top-right-shape	corner-top-right-shape:bevel;	var(--l)	superellipse(1)
+corner-top-right-shape	corner-top-right-shape:bevel;	var(--n)	superellipse(1)
+corner-top-right-shape	corner-top-right-shape:bevel;	var(--c)	superellipse(1)
+corner-top-right-shape	corner-top-right-shape:bevel;	var(--vide)	superellipse(1)
+corner-top-right-shape	corner-top-right-shape:bevel;	0	superellipse(0)
+corner-top-right-shape	corner-top-right-shape:bevel;	blur(2px)	superellipse(0)
+corner-top-shape	corner-top-shape:bevel;	inherit	superellipse(1)
+corner-top-shape	corner-top-shape:bevel;	var(--l)	superellipse(1)
+corner-top-shape	corner-top-shape:bevel;	var(--n)	superellipse(1)
+corner-top-shape	corner-top-shape:bevel;	var(--c)	superellipse(1)
+corner-top-shape	corner-top-shape:bevel;	var(--vide)	superellipse(1)
+corner-top-shape	corner-top-shape:bevel;	0	superellipse(0)
+corner-top-shape	corner-top-shape:bevel;	blur(2px)	superellipse(0)
+counter-increment	counter-increment:red;	inherit	none
+counter-increment	counter-increment:red;	var(--l)	none
+counter-increment	counter-increment:red;	var(--n)	none
+counter-increment	counter-increment:red;	var(--c)	none
+counter-increment	counter-increment:red;	var(--vide)	none
+counter-increment	counter-increment:red;	0	red 1
+counter-increment	counter-increment:red;	polygon(evenodd, 0 0, 10px 0, 5px 5px)	red 1
+counter-reset	counter-reset:red;	inherit	none
+counter-reset	counter-reset:red;	var(--l)	none
+counter-reset	counter-reset:red;	var(--n)	none
+counter-reset	counter-reset:red;	var(--c)	none
+counter-reset	counter-reset:red;	var(--vide)	none
+counter-reset	counter-reset:red;	0	red 0
+counter-reset	counter-reset:red;	polygon(evenodd, 0 0, 10px 0, 5px 5px)	red 0
+counter-set	counter-set:red;	inherit	none
+counter-set	counter-set:red;	var(--l)	none
+counter-set	counter-set:red;	var(--n)	none
+counter-set	counter-set:red;	var(--c)	none
+counter-set	counter-set:red;	var(--vide)	none
+counter-set	counter-set:red;	0	red 0
+counter-set	counter-set:red;	polygon(evenodd, 0 0, 10px 0, 5px 5px)	red 0
+cursor	cursor:pointer;	inherit	auto
+cursor	cursor:pointer;	var(--l)	auto
+cursor	cursor:pointer;	var(--n)	auto
+cursor	cursor:pointer;	var(--c)	auto
+cursor	cursor:pointer;	var(--vide)	auto
+cursor	cursor:pointer;	0	pointer
+cursor	cursor:pointer;	blur(2px)	pointer
+cx	cx:1;	inherit	0px
+cx	cx:1;	0	0px
+cx	cx:1;	calc(6px * 2)	12px
+cx	cx:1;	calc(50% - 10px)	calc(50% - 10px)
+cx	cx:1;	calc(1em + 2px)	22px
+cx	cx:1;	48deg	1px
+cx	cx:1;	10px auto	1px
+cy	cy:1;	inherit	0px
+cy	cy:1;	0	0px
+cy	cy:1;	calc(6px * 2)	12px
+cy	cy:1;	calc(50% - 10px)	calc(50% - 10px)
+cy	cy:1;	calc(1em + 2px)	22px
+cy	cy:1;	48deg	1px
+cy	cy:1;	10px auto	1px
+d	d:path("M 0 0 L 10 10");	inherit	none
+d	d:path("M 0 0 L 10 10");	var(--l)	none
+d	d:path("M 0 0 L 10 10");	var(--n)	none
+d	d:path("M 0 0 L 10 10");	var(--c)	none
+d	d:path("M 0 0 L 10 10");	var(--vide)	none
+d	d:path("M 0 0 L 10 10");	0	path("M 0 0 L 10 10")
+d	d:path("M 0 0 L 10 10");	blur()	path("M 0 0 L 10 10")
+direction	direction:rtl;	inherit	ltr
+direction	direction:rtl;	var(--l)	ltr
+direction	direction:rtl;	var(--n)	ltr
+direction	direction:rtl;	var(--c)	ltr
+direction	direction:rtl;	var(--vide)	ltr
+direction	direction:rtl;	0	rtl
+direction	direction:rtl;	blur(2px)	rtl
+display	display:-webkit-box;	inherit	block
+display	display:-webkit-box;	var(--l)	inline
+display	display:-webkit-box;	var(--n)	inline
+display	display:-webkit-box;	var(--c)	inline
+display	display:-webkit-box;	var(--vide)	inline
+display	display:-webkit-box;	0	-webkit-box
+display	display:-webkit-box;	blur(2px)	-webkit-box
+dominant-baseline	dominant-baseline:alphabetic;	inherit	auto
+dominant-baseline	dominant-baseline:alphabetic;	var(--l)	auto
+dominant-baseline	dominant-baseline:alphabetic;	var(--n)	auto
+dominant-baseline	dominant-baseline:alphabetic;	var(--c)	auto
+dominant-baseline	dominant-baseline:alphabetic;	var(--vide)	auto
+dominant-baseline	dominant-baseline:alphabetic;	0	alphabetic
+dominant-baseline	dominant-baseline:alphabetic;	blur(2px)	alphabetic
+dynamic-range-limit	dynamic-range-limit:constrained;	inherit	no-limit
+dynamic-range-limit	dynamic-range-limit:constrained;	var(--l)	no-limit
+dynamic-range-limit	dynamic-range-limit:constrained;	var(--n)	no-limit
+dynamic-range-limit	dynamic-range-limit:constrained;	var(--c)	no-limit
+dynamic-range-limit	dynamic-range-limit:constrained;	var(--vide)	no-limit
+dynamic-range-limit	dynamic-range-limit:constrained;	0	constrained
+dynamic-range-limit	dynamic-range-limit:constrained;	blur(2px)	constrained
+empty-cells	empty-cells:hide;	inherit	show
+empty-cells	empty-cells:hide;	var(--l)	show
+empty-cells	empty-cells:hide;	var(--n)	show
+empty-cells	empty-cells:hide;	var(--c)	show
+empty-cells	empty-cells:hide;	var(--vide)	show
+empty-cells	empty-cells:hide;	0	hide
+empty-cells	empty-cells:hide;	blur(2px)	hide
+field-sizing	field-sizing:content;	inherit	fixed
+field-sizing	field-sizing:content;	var(--l)	fixed
+field-sizing	field-sizing:content;	var(--n)	fixed
+field-sizing	field-sizing:content;	var(--c)	fixed
+field-sizing	field-sizing:content;	var(--vide)	fixed
+field-sizing	field-sizing:content;	0	content
+field-sizing	field-sizing:content;	blur(2px)	content
+fill	fill:red;	inherit	rgb(0, 0, 0)
+fill	fill:red;	var(--l)	rgb(0, 0, 0)
+fill	fill:red;	var(--n)	rgb(0, 0, 0)
+fill	fill:red;	var(--c)	rgb(1, 2, 3)
+fill	fill:red;	var(--vide)	rgb(0, 0, 0)
+fill	fill:red;	0	rgb(255, 0, 0)
+fill	fill:red;	steps(4)	rgb(255, 0, 0)
+fill-opacity	fill-opacity:0;	inherit	1
+fill-opacity	fill-opacity:0;	1	1
+fill-opacity	fill-opacity:0;	calc(2 * 3)	1
+fill-opacity	fill-opacity:0;	calc(5 / 2)	1
+fill-opacity	fill-opacity:0;	calc(12% * 2)	0.24
+fill-opacity	fill-opacity:0;	0px	0
+fill-opacity	fill-opacity:0;	saturate(2)	0
+fill-rule	fill-rule:evenodd;	inherit	nonzero
+fill-rule	fill-rule:evenodd;	var(--l)	nonzero
+fill-rule	fill-rule:evenodd;	var(--n)	nonzero
+fill-rule	fill-rule:evenodd;	var(--c)	nonzero
+fill-rule	fill-rule:evenodd;	var(--vide)	nonzero
+fill-rule	fill-rule:evenodd;	0	evenodd
+fill-rule	fill-rule:evenodd;	blur(2px)	evenodd
+filter	filter:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+filter	filter:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+filter	filter:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+filter	filter:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+filter	filter:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+flex-basis	flex-basis:0;	inherit	auto
+flex-basis	flex-basis:0;	12px	12px
+flex-basis	flex-basis:0;	calc(6px * 2)	12px
+flex-basis	flex-basis:0;	calc(50% - 10px)	calc(50% - 10px)
+flex-basis	flex-basis:0;	calc(1em + 2px)	22px
+flex-basis	flex-basis:0;	1	0px
+flex-basis	flex-basis:0;	1 1 0	0px
+flex-direction	flex-direction:column;	inherit	row
+flex-direction	flex-direction:column;	var(--l)	row
+flex-direction	flex-direction:column;	var(--n)	row
+flex-direction	flex-direction:column;	var(--c)	row
+flex-direction	flex-direction:column;	var(--vide)	row
+flex-direction	flex-direction:column;	0	column
+flex-direction	flex-direction:column;	blur(2px)	column
+flex-grow	flex-grow:1;	inherit	0
+flex-grow	flex-grow:1;	0	0
+flex-grow	flex-grow:1;	calc(2 * 3)	6
+flex-grow	flex-grow:1;	calc(5 / 2)	2.5
+flex-grow	flex-grow:1;	var(--l)	0
+flex-grow	flex-grow:1;	-1	1
+flex-grow	flex-grow:1;	hue-rotate(45deg)	1
+flex-line-count	flex-line-count:2;	inherit	1
+flex-line-count	flex-line-count:2;	1	1
+flex-line-count	flex-line-count:2;	calc(2 * 3)	6
+flex-line-count	flex-line-count:2;	calc(5 / 2)	3
+flex-line-count	flex-line-count:2;	var(--l)	1
+flex-line-count	flex-line-count:2;	0	2
+flex-line-count	flex-line-count:2;	drop-shadow(1px 2px 3px red)	2
+flex-shrink	flex-shrink:0;	inherit	1
+flex-shrink	flex-shrink:0;	1	1
+flex-shrink	flex-shrink:0;	calc(2 * 3)	6
+flex-shrink	flex-shrink:0;	calc(5 / 2)	2.5
+flex-shrink	flex-shrink:0;	var(--l)	1
+flex-shrink	flex-shrink:0;	-1	0
+flex-shrink	flex-shrink:0;	hue-rotate(45deg)	0
+flex-wrap	flex-wrap:balance;	inherit	nowrap
+flex-wrap	flex-wrap:balance;	var(--l)	nowrap
+flex-wrap	flex-wrap:balance;	var(--n)	nowrap
+flex-wrap	flex-wrap:balance;	var(--c)	nowrap
+flex-wrap	flex-wrap:balance;	var(--vide)	nowrap
+flex-wrap	flex-wrap:balance;	0	balance
+flex-wrap	flex-wrap:balance;	blur(2px)	balance
+float	float:inline-end;	inherit	none
+float	float:inline-end;	var(--l)	none
+float	float:inline-end;	var(--n)	none
+float	float:inline-end;	var(--c)	none
+float	float:inline-end;	var(--vide)	none
+float	float:inline-end;	0	inline-end
+float	float:inline-end;	blur(2px)	inline-end
+flood-color	flood-color:red;	inherit	rgb(0, 0, 0)
+flood-color	flood-color:red;	var(--l)	rgb(0, 0, 0)
+flood-color	flood-color:red;	var(--n)	rgb(0, 0, 0)
+flood-color	flood-color:red;	var(--c)	rgb(1, 2, 3)
+flood-color	flood-color:red;	var(--vide)	rgb(0, 0, 0)
+flood-color	flood-color:red;	0	rgb(255, 0, 0)
+flood-color	flood-color:red;	steps(3, start)	rgb(255, 0, 0)
+flood-opacity	flood-opacity:0;	inherit	1
+flood-opacity	flood-opacity:0;	1	1
+flood-opacity	flood-opacity:0;	calc(2 * 3)	1
+flood-opacity	flood-opacity:0;	calc(5 / 2)	1
+flood-opacity	flood-opacity:0;	calc(12% * 2)	0.24
+flood-opacity	flood-opacity:0;	0px	0
+flood-opacity	flood-opacity:0;	saturate(2)	0
+font-family	font-family:red;	inherit	"Segoe UI"
+font-family	font-family:red;	var(--l)	"Segoe UI"
+font-family	font-family:red;	var(--n)	"Segoe UI"
+font-family	font-family:red;	var(--c)	"Segoe UI"
+font-family	font-family:red;	var(--vide)	"Segoe UI"
+font-family	font-family:red;	0	red
+font-family	font-family:red;	repeating-linear-gradient(red, blue 10px)	red
+font-feature-settings	font-feature-settings:"wght" 700;	inherit	normal
+font-feature-settings	font-feature-settings:"wght" 700;	var(--l)	normal
+font-feature-settings	font-feature-settings:"wght" 700;	var(--n)	normal
+font-feature-settings	font-feature-settings:"wght" 700;	var(--c)	normal
+font-feature-settings	font-feature-settings:"wght" 700;	var(--vide)	normal
+font-feature-settings	font-feature-settings:"wght" 700;	0	"wght" 700
+font-feature-settings	font-feature-settings:"wght" 700;	x 45deg	"wght" 700
+font-kerning	font-kerning:none;	inherit	auto
+font-kerning	font-kerning:none;	var(--l)	auto
+font-kerning	font-kerning:none;	var(--n)	auto
+font-kerning	font-kerning:none;	var(--c)	auto
+font-kerning	font-kerning:none;	var(--vide)	auto
+font-kerning	font-kerning:none;	0	none
+font-kerning	font-kerning:none;	blur(2px)	none
+font-language-override	font-language-override:"a";	inherit	normal
+font-language-override	font-language-override:"a";	var(--l)	normal
+font-language-override	font-language-override:"a";	var(--n)	normal
+font-language-override	font-language-override:"a";	var(--c)	normal
+font-language-override	font-language-override:"a";	var(--vide)	normal
+font-language-override	font-language-override:"a";	0	"a"
+font-language-override	font-language-override:"a";	1 1 0 45deg	"a"
+font-optical-sizing	font-optical-sizing:none;	inherit	auto
+font-optical-sizing	font-optical-sizing:none;	var(--l)	auto
+font-optical-sizing	font-optical-sizing:none;	var(--n)	auto
+font-optical-sizing	font-optical-sizing:none;	var(--c)	auto
+font-optical-sizing	font-optical-sizing:none;	var(--vide)	auto
+font-optical-sizing	font-optical-sizing:none;	0	none
+font-optical-sizing	font-optical-sizing:none;	blur(2px)	none
+font-palette	font-palette:--nom;	inherit	normal
+font-palette	font-palette:--nom;	var(--l)	normal
+font-palette	font-palette:--nom;	var(--n)	normal
+font-palette	font-palette:--nom;	var(--c)	normal
+font-palette	font-palette:--nom;	var(--vide)	normal
+font-palette	font-palette:--nom;	0	--nom
+font-palette	font-palette:--nom;	blur(2px)	--nom
+font-size	font-size:0;	inherit	20px
+font-size	font-size:0;	12px	12px
+font-size	font-size:0;	calc(6px * 2)	12px
+font-size	font-size:0;	calc(1em + 2px)	22px
+font-size	font-size:0;	calc(12% * 2)	4.8px
+font-size	font-size:0;	1	0px
+font-size	font-size:0;	2 1 10px	0px
+font-size-adjust	font-size-adjust:0;	inherit	none
+font-size-adjust	font-size-adjust:0;	1	1
+font-size-adjust	font-size-adjust:0;	calc(2 * 3)	6
+font-size-adjust	font-size-adjust:0;	calc(5 / 2)	2.5
+font-size-adjust	font-size-adjust:0;	var(--l)	none
+font-size-adjust	font-size-adjust:0;	-1	0
+font-size-adjust	font-size-adjust:0;	grayscale(150%)	0
+font-stretch	font-stretch:24%;	inherit	100%
+font-stretch	font-stretch:24%;	100%	100%
+font-stretch	font-stretch:24%;	var(--l)	100%
+font-stretch	font-stretch:24%;	var(--n)	100%
+font-stretch	font-stretch:24%;	var(--c)	100%
+font-stretch	font-stretch:24%;	0	24%
+font-stretch	font-stretch:24%;	brightness(1.5)	24%
+font-style	font-style:italic;	inherit	normal
+font-style	font-style:italic;	var(--l)	normal
+font-style	font-style:italic;	var(--n)	normal
+font-style	font-style:italic;	var(--c)	normal
+font-style	font-style:italic;	var(--vide)	normal
+font-style	font-style:italic;	0	italic
+font-style	font-style:italic;	blur(2px)	italic
+font-synthesis	font-synthesis:none;	inherit	weight style small-caps
+font-synthesis	font-synthesis:none;	var(--l)	weight style small-caps
+font-synthesis	font-synthesis:none;	var(--n)	weight style small-caps
+font-synthesis	font-synthesis:none;	var(--c)	weight style small-caps
+font-synthesis	font-synthesis:none;	var(--vide)	weight style small-caps
+font-synthesis	font-synthesis:none;	0	none
+font-synthesis	font-synthesis:none;	blur(2px)	none
+font-synthesis-small-caps	font-synthesis-small-caps:none;	inherit	auto
+font-synthesis-small-caps	font-synthesis-small-caps:none;	var(--l)	auto
+font-synthesis-small-caps	font-synthesis-small-caps:none;	var(--n)	auto
+font-synthesis-small-caps	font-synthesis-small-caps:none;	var(--c)	auto
+font-synthesis-small-caps	font-synthesis-small-caps:none;	var(--vide)	auto
+font-synthesis-small-caps	font-synthesis-small-caps:none;	0	none
+font-synthesis-small-caps	font-synthesis-small-caps:none;	blur(2px)	none
+font-synthesis-style	font-synthesis-style:none;	inherit	auto
+font-synthesis-style	font-synthesis-style:none;	var(--l)	auto
+font-synthesis-style	font-synthesis-style:none;	var(--n)	auto
+font-synthesis-style	font-synthesis-style:none;	var(--c)	auto
+font-synthesis-style	font-synthesis-style:none;	var(--vide)	auto
+font-synthesis-style	font-synthesis-style:none;	0	none
+font-synthesis-style	font-synthesis-style:none;	blur(2px)	none
+font-synthesis-weight	font-synthesis-weight:none;	inherit	auto
+font-synthesis-weight	font-synthesis-weight:none;	var(--l)	auto
+font-synthesis-weight	font-synthesis-weight:none;	var(--n)	auto
+font-synthesis-weight	font-synthesis-weight:none;	var(--c)	auto
+font-synthesis-weight	font-synthesis-weight:none;	var(--vide)	auto
+font-synthesis-weight	font-synthesis-weight:none;	0	none
+font-synthesis-weight	font-synthesis-weight:none;	blur(2px)	none
+font-variant	font-variant:all-petite-caps;	inherit	normal
+font-variant	font-variant:all-petite-caps;	var(--l)	normal
+font-variant	font-variant:all-petite-caps;	var(--n)	normal
+font-variant	font-variant:all-petite-caps;	var(--c)	normal
+font-variant	font-variant:all-petite-caps;	var(--vide)	normal
+font-variant	font-variant:all-petite-caps;	0	all-petite-caps
+font-variant	font-variant:all-petite-caps;	blur(2px)	all-petite-caps
+font-variant-alternates	font-variant-alternates:historical-forms;	inherit	normal
+font-variant-alternates	font-variant-alternates:historical-forms;	var(--l)	normal
+font-variant-alternates	font-variant-alternates:historical-forms;	var(--n)	normal
+font-variant-alternates	font-variant-alternates:historical-forms;	var(--c)	normal
+font-variant-alternates	font-variant-alternates:historical-forms;	var(--vide)	normal
+font-variant-alternates	font-variant-alternates:historical-forms;	0	historical-forms
+font-variant-alternates	font-variant-alternates:historical-forms;	blur(2px)	historical-forms
+font-variant-caps	font-variant-caps:all-petite-caps;	inherit	normal
+font-variant-caps	font-variant-caps:all-petite-caps;	var(--l)	normal
+font-variant-caps	font-variant-caps:all-petite-caps;	var(--n)	normal
+font-variant-caps	font-variant-caps:all-petite-caps;	var(--c)	normal
+font-variant-caps	font-variant-caps:all-petite-caps;	var(--vide)	normal
+font-variant-caps	font-variant-caps:all-petite-caps;	0	all-petite-caps
+font-variant-caps	font-variant-caps:all-petite-caps;	blur(2px)	all-petite-caps
+font-variant-east-asian	font-variant-east-asian:full-width;	inherit	normal
+font-variant-east-asian	font-variant-east-asian:full-width;	var(--l)	normal
+font-variant-east-asian	font-variant-east-asian:full-width;	var(--n)	normal
+font-variant-east-asian	font-variant-east-asian:full-width;	var(--c)	normal
+font-variant-east-asian	font-variant-east-asian:full-width;	var(--vide)	normal
+font-variant-east-asian	font-variant-east-asian:full-width;	0	full-width
+font-variant-east-asian	font-variant-east-asian:full-width;	blur(2px)	full-width
+font-variant-emoji	font-variant-emoji:emoji;	inherit	normal
+font-variant-emoji	font-variant-emoji:emoji;	var(--l)	normal
+font-variant-emoji	font-variant-emoji:emoji;	var(--n)	normal
+font-variant-emoji	font-variant-emoji:emoji;	var(--c)	normal
+font-variant-emoji	font-variant-emoji:emoji;	var(--vide)	normal
+font-variant-emoji	font-variant-emoji:emoji;	0	emoji
+font-variant-emoji	font-variant-emoji:emoji;	blur(2px)	emoji
+font-variant-ligatures	font-variant-ligatures:common-ligatures;	inherit	normal
+font-variant-ligatures	font-variant-ligatures:common-ligatures;	var(--l)	normal
+font-variant-ligatures	font-variant-ligatures:common-ligatures;	var(--n)	normal
+font-variant-ligatures	font-variant-ligatures:common-ligatures;	var(--c)	normal
+font-variant-ligatures	font-variant-ligatures:common-ligatures;	var(--vide)	normal
+font-variant-ligatures	font-variant-ligatures:common-ligatures;	0	common-ligatures
+font-variant-ligatures	font-variant-ligatures:common-ligatures;	blur(2px)	common-ligatures
+font-variant-numeric	font-variant-numeric:diagonal-fractions;	inherit	normal
+font-variant-numeric	font-variant-numeric:diagonal-fractions;	var(--l)	normal
+font-variant-numeric	font-variant-numeric:diagonal-fractions;	var(--n)	normal
+font-variant-numeric	font-variant-numeric:diagonal-fractions;	var(--c)	normal
+font-variant-numeric	font-variant-numeric:diagonal-fractions;	var(--vide)	normal
+font-variant-numeric	font-variant-numeric:diagonal-fractions;	0	diagonal-fractions
+font-variant-numeric	font-variant-numeric:diagonal-fractions;	blur(2px)	diagonal-fractions
+font-variant-position	font-variant-position:sub;	inherit	normal
+font-variant-position	font-variant-position:sub;	var(--l)	normal
+font-variant-position	font-variant-position:sub;	var(--n)	normal
+font-variant-position	font-variant-position:sub;	var(--c)	normal
+font-variant-position	font-variant-position:sub;	var(--vide)	normal
+font-variant-position	font-variant-position:sub;	0	sub
+font-variant-position	font-variant-position:sub;	blur(2px)	sub
+font-variation-settings	font-variation-settings:"wght" 700;	inherit	normal
+font-variation-settings	font-variation-settings:"wght" 700;	var(--l)	normal
+font-variation-settings	font-variation-settings:"wght" 700;	var(--n)	normal
+font-variation-settings	font-variation-settings:"wght" 700;	var(--c)	normal
+font-variation-settings	font-variation-settings:"wght" 700;	var(--vide)	normal
+font-variation-settings	font-variation-settings:"wght" 700;	0	"wght" 700
+font-variation-settings	font-variation-settings:"wght" 700;	1 1 0 45deg	"wght" 700
+font-weight	font-weight:1;	inherit	400
+font-weight	font-weight:1;	2	2
+font-weight	font-weight:1;	calc(2 * 3)	6
+font-weight	font-weight:1;	var(--l)	400
+font-weight	font-weight:1;	var(--n)	2
+font-weight	font-weight:1;	0	1
+font-weight	font-weight:1;	grayscale(1)	1
+forced-color-adjust	forced-color-adjust:none;	inherit	auto
+forced-color-adjust	forced-color-adjust:none;	var(--l)	auto
+forced-color-adjust	forced-color-adjust:none;	var(--n)	auto
+forced-color-adjust	forced-color-adjust:none;	var(--c)	auto
+forced-color-adjust	forced-color-adjust:none;	var(--vide)	auto
+forced-color-adjust	forced-color-adjust:none;	0	none
+forced-color-adjust	forced-color-adjust:none;	blur(2px)	none
+frame-sizing		0	auto
+frame-sizing		blur(2px)	auto
+grid	grid:5px / 10px;	inherit	none / none / none / row / auto / auto
+grid	grid:5px / 10px;	var(--l)	none / none / none / row / auto / auto
+grid	grid:5px / 10px;	var(--n)	none / none / none / row / auto / auto
+grid	grid:5px / 10px;	var(--c)	none / none / none / row / auto / auto
+grid	grid:5px / 10px;	var(--vide)	none / none / none / row / auto / auto
+grid	grid:5px / 10px;	0	5px / 10px / none / row / auto / auto
+grid	grid:5px / 10px;	rotate3d(1, 1, 0, 45deg)	5px / 10px / none / row / auto / auto
+grid-auto-columns	grid-auto-columns:0;	inherit	auto
+grid-auto-columns	grid-auto-columns:0;	12px	12px
+grid-auto-columns	grid-auto-columns:0;	calc(6px * 2)	12px
+grid-auto-columns	grid-auto-columns:0;	calc(50% - 10px)	calc(50% - 10px)
+grid-auto-columns	grid-auto-columns:0;	calc(1em + 2px)	22px
+grid-auto-columns	grid-auto-columns:0;	1	0px
+grid-auto-columns	grid-auto-columns:0;	1s, 200ms	0px
+grid-auto-flow	grid-auto-flow:row dense;	inherit	row
+grid-auto-flow	grid-auto-flow:row dense;	var(--l)	row
+grid-auto-flow	grid-auto-flow:row dense;	var(--n)	row
+grid-auto-flow	grid-auto-flow:row dense;	var(--c)	row
+grid-auto-flow	grid-auto-flow:row dense;	var(--vide)	row
+grid-auto-flow	grid-auto-flow:row dense;	0	dense
+grid-auto-flow	grid-auto-flow:row dense;	1 1 0 45deg	dense
+grid-auto-rows	grid-auto-rows:0;	inherit	auto
+grid-auto-rows	grid-auto-rows:0;	12px	12px
+grid-auto-rows	grid-auto-rows:0;	calc(6px * 2)	12px
+grid-auto-rows	grid-auto-rows:0;	calc(50% - 10px)	calc(50% - 10px)
+grid-auto-rows	grid-auto-rows:0;	calc(1em + 2px)	22px
+grid-auto-rows	grid-auto-rows:0;	1	0px
+grid-auto-rows	grid-auto-rows:0;	1s, 200ms	0px
+grid-column-end	grid-column-end:1;	inherit	auto
+grid-column-end	grid-column-end:1;	2	2
+grid-column-end	grid-column-end:1;	calc(2 * 3)	6
+grid-column-end	grid-column-end:1;	calc(5 / 2)	3
+grid-column-end	grid-column-end:1;	var(--l)	auto
+grid-column-end	grid-column-end:1;	0	1
+grid-column-end	grid-column-end:1;	matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)	1
+grid-column-start	grid-column-start:1;	inherit	auto
+grid-column-start	grid-column-start:1;	2	2
+grid-column-start	grid-column-start:1;	calc(2 * 3)	6
+grid-column-start	grid-column-start:1;	calc(5 / 2)	3
+grid-column-start	grid-column-start:1;	var(--l)	auto
+grid-column-start	grid-column-start:1;	0	1
+grid-column-start	grid-column-start:1;	matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)	1
+grid-row-end	grid-row-end:1;	inherit	auto
+grid-row-end	grid-row-end:1;	2	2
+grid-row-end	grid-row-end:1;	calc(2 * 3)	6
+grid-row-end	grid-row-end:1;	calc(5 / 2)	3
+grid-row-end	grid-row-end:1;	var(--l)	auto
+grid-row-end	grid-row-end:1;	0	1
+grid-row-end	grid-row-end:1;	matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)	1
+grid-row-start	grid-row-start:1;	inherit	auto
+grid-row-start	grid-row-start:1;	2	2
+grid-row-start	grid-row-start:1;	calc(2 * 3)	6
+grid-row-start	grid-row-start:1;	calc(5 / 2)	3
+grid-row-start	grid-row-start:1;	var(--l)	auto
+grid-row-start	grid-row-start:1;	0	1
+grid-row-start	grid-row-start:1;	matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)	1
+grid-template	grid-template:5px / 10px;	inherit	none
+grid-template	grid-template:5px / 10px;	var(--l)	none
+grid-template	grid-template:5px / 10px;	var(--n)	none
+grid-template	grid-template:5px / 10px;	var(--c)	none
+grid-template	grid-template:5px / 10px;	var(--vide)	none
+grid-template	grid-template:5px / 10px;	0	5px / 10px
+grid-template	grid-template:5px / 10px;	perspective(100px)	5px / 10px
+grid-template-areas	grid-template-areas:"a b" "c d";	inherit	none
+grid-template-areas	grid-template-areas:"a b" "c d";	var(--l)	none
+grid-template-areas	grid-template-areas:"a b" "c d";	var(--n)	none
+grid-template-areas	grid-template-areas:"a b" "c d";	var(--c)	none
+grid-template-areas	grid-template-areas:"a b" "c d";	var(--vide)	none
+grid-template-areas	grid-template-areas:"a b" "c d";	0	"a b" "c d"
+grid-template-areas	grid-template-areas:"a b" "c d";	matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)	"a b" "c d"
+grid-template-columns	grid-template-columns:0;	inherit	none
+grid-template-columns	grid-template-columns:0;	12px	12px
+grid-template-columns	grid-template-columns:0;	calc(6px * 2)	12px
+grid-template-columns	grid-template-columns:0;	calc(50% - 10px)	calc(50% - 10px)
+grid-template-columns	grid-template-columns:0;	calc(1em + 2px)	22px
+grid-template-columns	grid-template-columns:0;	1	0px
+grid-template-columns	grid-template-columns:0;	x 1s linear 2s 3 alternate both paused	0px
+grid-template-rows	grid-template-rows:0;	inherit	none
+grid-template-rows	grid-template-rows:0;	12px	12px
+grid-template-rows	grid-template-rows:0;	calc(6px * 2)	12px
+grid-template-rows	grid-template-rows:0;	calc(50% - 10px)	calc(50% - 10px)
+grid-template-rows	grid-template-rows:0;	calc(1em + 2px)	22px
+grid-template-rows	grid-template-rows:0;	1	0px
+grid-template-rows	grid-template-rows:0;	x 1s linear 2s 3 alternate both paused	0px
+height	height:0;	inherit	300px
+height	height:0;	12px	12px
+height	height:0;	calc(6px * 2)	12px
+height	height:0;	calc(1em + 2px)	22px
+height	height:0;	calc(1px * infinity)	3.35544e+07px
+height	height:0;	1	0px
+height	height:0;	1 1 0	0px
+hyphenate-character	hyphenate-character:"a";	inherit	auto
+hyphenate-character	hyphenate-character:"a";	var(--l)	auto
+hyphenate-character	hyphenate-character:"a";	var(--n)	auto
+hyphenate-character	hyphenate-character:"a";	var(--c)	auto
+hyphenate-character	hyphenate-character:"a";	var(--vide)	auto
+hyphenate-character	hyphenate-character:"a";	0	"a"
+hyphenate-character	hyphenate-character:"a";	1 1 0 45deg	"a"
+hyphenate-limit-chars	hyphenate-limit-chars:1;	inherit	auto
+hyphenate-limit-chars	hyphenate-limit-chars:1;	2	2
+hyphenate-limit-chars	hyphenate-limit-chars:1;	calc(2 * 3)	6
+hyphenate-limit-chars	hyphenate-limit-chars:1;	calc(5 / 2)	3
+hyphenate-limit-chars	hyphenate-limit-chars:1;	var(--l)	auto
+hyphenate-limit-chars	hyphenate-limit-chars:1;	0	1
+hyphenate-limit-chars	hyphenate-limit-chars:1;	contrast(50%)	1
+hyphens	hyphens:auto;	inherit	manual
+hyphens	hyphens:auto;	var(--l)	manual
+hyphens	hyphens:auto;	var(--n)	manual
+hyphens	hyphens:auto;	var(--c)	manual
+hyphens	hyphens:auto;	var(--vide)	manual
+hyphens	hyphens:auto;	0	auto
+hyphens	hyphens:auto;	blur(2px)	auto
+image-orientation	image-orientation:none;	inherit	from-image
+image-orientation	image-orientation:none;	var(--l)	from-image
+image-orientation	image-orientation:none;	var(--n)	from-image
+image-orientation	image-orientation:none;	var(--c)	from-image
+image-orientation	image-orientation:none;	var(--vide)	from-image
+image-orientation	image-orientation:none;	0	none
+image-orientation	image-orientation:none;	blur(2px)	none
+image-rendering	image-rendering:crisp-edges;	inherit	auto
+image-rendering	image-rendering:crisp-edges;	var(--l)	auto
+image-rendering	image-rendering:crisp-edges;	var(--n)	auto
+image-rendering	image-rendering:crisp-edges;	var(--c)	auto
+image-rendering	image-rendering:crisp-edges;	var(--vide)	auto
+image-rendering	image-rendering:crisp-edges;	0	crisp-edges
+image-rendering	image-rendering:crisp-edges;	blur(2px)	crisp-edges
+initial-letter	initial-letter:1;	inherit	normal
+initial-letter	initial-letter:1;	2	2
+initial-letter	initial-letter:1;	calc(2 * 3)	6
+initial-letter	initial-letter:1;	calc(5 / 2)	2.5
+initial-letter	initial-letter:1;	var(--l)	normal
+initial-letter	initial-letter:1;	0	1
+initial-letter	initial-letter:1;	drop-shadow(1px 2px 3px red)	1
+interactivity	interactivity:inert;	inherit	auto
+interactivity	interactivity:inert;	var(--l)	auto
+interactivity	interactivity:inert;	var(--n)	auto
+interactivity	interactivity:inert;	var(--c)	auto
+interactivity	interactivity:inert;	var(--vide)	auto
+interactivity	interactivity:inert;	0	inert
+interactivity	interactivity:inert;	blur(2px)	inert
+interest-delay	interest-delay:1.2s;	inherit	normal
+interest-delay	interest-delay:1.2s;	300ms	0.3s
+interest-delay	interest-delay:1.2s;	var(--l)	normal
+interest-delay	interest-delay:1.2s;	var(--n)	normal
+interest-delay	interest-delay:1.2s;	var(--c)	normal
+interest-delay	interest-delay:1.2s;	0	1.2s
+interest-delay	interest-delay:1.2s;	blur()	1.2s
+interest-delay-end	interest-delay-end:1.2s;	inherit	normal
+interest-delay-end	interest-delay-end:1.2s;	300ms	0.3s
+interest-delay-end	interest-delay-end:1.2s;	var(--l)	normal
+interest-delay-end	interest-delay-end:1.2s;	var(--n)	normal
+interest-delay-end	interest-delay-end:1.2s;	var(--c)	normal
+interest-delay-end	interest-delay-end:1.2s;	0	1.2s
+interest-delay-end	interest-delay-end:1.2s;	brightness(1.5)	1.2s
+interest-delay-start	interest-delay-start:1.2s;	inherit	normal
+interest-delay-start	interest-delay-start:1.2s;	300ms	0.3s
+interest-delay-start	interest-delay-start:1.2s;	var(--l)	normal
+interest-delay-start	interest-delay-start:1.2s;	var(--n)	normal
+interest-delay-start	interest-delay-start:1.2s;	var(--c)	normal
+interest-delay-start	interest-delay-start:1.2s;	0	1.2s
+interest-delay-start	interest-delay-start:1.2s;	brightness(1.5)	1.2s
+interpolate-size	interpolate-size:allow-keywords;	inherit	numeric-only
+interpolate-size	interpolate-size:allow-keywords;	var(--l)	numeric-only
+interpolate-size	interpolate-size:allow-keywords;	var(--n)	numeric-only
+interpolate-size	interpolate-size:allow-keywords;	var(--c)	numeric-only
+interpolate-size	interpolate-size:allow-keywords;	var(--vide)	numeric-only
+interpolate-size	interpolate-size:allow-keywords;	0	allow-keywords
+interpolate-size	interpolate-size:allow-keywords;	blur(2px)	allow-keywords
+isolation	isolation:isolate;	inherit	auto
+isolation	isolation:isolate;	var(--l)	auto
+isolation	isolation:isolate;	var(--n)	auto
+isolation	isolation:isolate;	var(--c)	auto
+isolation	isolation:isolate;	var(--vide)	auto
+isolation	isolation:isolate;	0	isolate
+isolation	isolation:isolate;	blur(2px)	isolate
+justify-content	justify-content:safe center;	inherit	normal
+justify-content	justify-content:safe center;	var(--l)	normal
+justify-content	justify-content:safe center;	var(--n)	normal
+justify-content	justify-content:safe center;	var(--c)	normal
+justify-content	justify-content:safe center;	var(--vide)	normal
+justify-content	justify-content:safe center;	0	safe center
+justify-content	justify-content:safe center;	1 1 0 45deg	safe center
+justify-items	justify-items:first baseline;	inherit	normal
+justify-items	justify-items:first baseline;	var(--l)	normal
+justify-items	justify-items:first baseline;	var(--n)	normal
+justify-items	justify-items:first baseline;	var(--c)	normal
+justify-items	justify-items:first baseline;	var(--vide)	normal
+justify-items	justify-items:first baseline;	0	baseline
+justify-items	justify-items:first baseline;	x 45deg	baseline
+justify-self	justify-self:first baseline;	inherit	auto
+justify-self	justify-self:first baseline;	var(--l)	auto
+justify-self	justify-self:first baseline;	var(--n)	auto
+justify-self	justify-self:first baseline;	var(--c)	auto
+justify-self	justify-self:first baseline;	var(--vide)	auto
+justify-self	justify-self:first baseline;	0	baseline
+justify-self	justify-self:first baseline;	x 45deg	baseline
+left	position:relative;left:12px;	inherit	0px
+left	position:relative;left:12px;	0	0px
+left	position:relative;left:12px;	calc(1em + 2px)	22px
+left	position:relative;left:12px;	calc(-1 * 12px)	-12px
+left	position:relative;left:12px;	calc(1px * infinity)	3.35544e+07px
+left	position:relative;left:12px;	1	12px
+left	position:relative;left:12px;	1 1 0	12px
+letter-spacing	letter-spacing:12px;	inherit	normal
+letter-spacing	letter-spacing:12px;	0	normal
+letter-spacing	letter-spacing:12px;	calc(1em + 2px)	22px
+letter-spacing	letter-spacing:12px;	calc(12% * 2)	24%
+letter-spacing	letter-spacing:12px;	calc(-1 * 12px)	-12px
+letter-spacing	letter-spacing:12px;	1	12px
+letter-spacing	letter-spacing:12px;	1 1 0	12px
+lighting-color	lighting-color:red;	inherit	rgb(255, 255, 255)
+lighting-color	lighting-color:red;	var(--l)	rgb(255, 255, 255)
+lighting-color	lighting-color:red;	var(--n)	rgb(255, 255, 255)
+lighting-color	lighting-color:red;	var(--c)	rgb(1, 2, 3)
+lighting-color	lighting-color:red;	var(--vide)	rgb(255, 255, 255)
+lighting-color	lighting-color:red;	0	rgb(255, 0, 0)
+lighting-color	lighting-color:red;	steps(3, start)	rgb(255, 0, 0)
+line-break	line-break:strict;	inherit	auto
+line-break	line-break:strict;	var(--l)	auto
+line-break	line-break:strict;	var(--n)	auto
+line-break	line-break:strict;	var(--c)	auto
+line-break	line-break:strict;	var(--vide)	auto
+line-break	line-break:strict;	0	strict
+line-break	line-break:strict;	blur(2px)	strict
+line-height	line-height:0;	inherit	30px
+line-height	line-height:0;	1	20px
+line-height	line-height:0;	calc(6px * 2)	12px
+line-height	line-height:0;	calc(1em + 2px)	22px
+line-height	line-height:0;	calc(2 * 3)	120px
+line-height	line-height:0;	-1	0px
+line-height	line-height:0;	10px, 20px	0px
+list-style-image	list-style-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+list-style-image	list-style-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+list-style-image	list-style-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+list-style-image	list-style-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+list-style-image	list-style-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+list-style-position	list-style-position:inside;	inherit	outside
+list-style-position	list-style-position:inside;	var(--l)	outside
+list-style-position	list-style-position:inside;	var(--n)	outside
+list-style-position	list-style-position:inside;	var(--c)	outside
+list-style-position	list-style-position:inside;	var(--vide)	outside
+list-style-position	list-style-position:inside;	0	inside
+list-style-position	list-style-position:inside;	blur(2px)	inside
+list-style-type	list-style-type:red;	inherit	disc
+list-style-type	list-style-type:red;	var(--l)	disc
+list-style-type	list-style-type:red;	var(--n)	disc
+list-style-type	list-style-type:red;	var(--c)	disc
+list-style-type	list-style-type:red;	var(--vide)	disc
+list-style-type	list-style-type:red;	0	red
+list-style-type	list-style-type:red;	rotateY(20deg)	red
+margin-bottom	margin-bottom:12px;	inherit	0px
+margin-bottom	margin-bottom:12px;	0	0px
+margin-bottom	margin-bottom:12px;	calc(1em + 2px)	22px
+margin-bottom	margin-bottom:12px;	calc(-1 * 12px)	-12px
+margin-bottom	margin-bottom:12px;	calc(1px * infinity)	3.35544e+07px
+margin-bottom	margin-bottom:12px;	1	12px
+margin-bottom	margin-bottom:12px;	1 1 0	12px
+margin-left	margin-left:12px;	inherit	0px
+margin-left	margin-left:12px;	0	0px
+margin-left	margin-left:12px;	calc(1em + 2px)	22px
+margin-left	margin-left:12px;	calc(-1 * 12px)	-12px
+margin-left	margin-left:12px;	calc(1px * infinity)	3.35544e+07px
+margin-left	margin-left:12px;	1	12px
+margin-left	margin-left:12px;	1 1 0	12px
+margin-right	margin-right:12px;	inherit	0px
+margin-right	margin-right:12px;	0	0px
+margin-right	margin-right:12px;	calc(1em + 2px)	22px
+margin-right	margin-right:12px;	calc(-1 * 12px)	-12px
+margin-right	margin-right:12px;	calc(1px * infinity)	3.35544e+07px
+margin-right	margin-right:12px;	1	12px
+margin-right	margin-right:12px;	1 1 0	12px
+margin-top	margin-top:12px;	inherit	0px
+margin-top	margin-top:12px;	0	0px
+margin-top	margin-top:12px;	calc(1em + 2px)	22px
+margin-top	margin-top:12px;	calc(-1 * 12px)	-12px
+margin-top	margin-top:12px;	calc(1px * infinity)	3.35544e+07px
+margin-top	margin-top:12px;	1	12px
+margin-top	margin-top:12px;	1 1 0	12px
+margin-trim	margin-trim:block;	inherit	none
+margin-trim	margin-trim:block;	var(--l)	none
+margin-trim	margin-trim:block;	var(--n)	none
+margin-trim	margin-trim:block;	var(--c)	none
+margin-trim	margin-trim:block;	var(--vide)	none
+margin-trim	margin-trim:block;	0	block
+margin-trim	margin-trim:block;	blur(2px)	block
+marker	marker:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+marker	marker:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+marker	marker:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+marker	marker:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+marker	marker:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+marker-end	marker-end:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+marker-end	marker-end:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+marker-end	marker-end:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+marker-end	marker-end:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+marker-end	marker-end:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+marker-mid	marker-mid:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+marker-mid	marker-mid:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+marker-mid	marker-mid:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+marker-mid	marker-mid:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+marker-mid	marker-mid:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+marker-start	marker-start:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+marker-start	marker-start:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+marker-start	marker-start:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+marker-start	marker-start:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+marker-start	marker-start:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+mask	mask:0;	inherit	none
+mask	mask:0;	12px	12px 50%
+mask	mask:0;	calc(6px * 2)	12px 50%
+mask	mask:0;	calc(50% - 10px)	calc(50% - 10px) 50%
+mask	mask:0;	calc(1em + 2px)	22px 50%
+mask	mask:0;	1	0px 50%
+mask	mask:0;	1 2 3 4	0px 50%
+mask-clip	mask-clip:content-box;	inherit	border-box
+mask-clip	mask-clip:content-box;	var(--l)	border-box
+mask-clip	mask-clip:content-box;	var(--n)	border-box
+mask-clip	mask-clip:content-box;	var(--c)	border-box
+mask-clip	mask-clip:content-box;	var(--vide)	border-box
+mask-clip	mask-clip:content-box;	0	content-box
+mask-clip	mask-clip:content-box;	blur(2px)	content-box
+mask-composite	mask-composite:exclude;	inherit	add
+mask-composite	mask-composite:exclude;	var(--l)	add
+mask-composite	mask-composite:exclude;	var(--n)	add
+mask-composite	mask-composite:exclude;	var(--c)	add
+mask-composite	mask-composite:exclude;	var(--vide)	add
+mask-composite	mask-composite:exclude;	0	exclude
+mask-composite	mask-composite:exclude;	blur(2px)	exclude
+mask-image	mask-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+mask-image	mask-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+mask-image	mask-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+mask-image	mask-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+mask-image	mask-image:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+mask-mode	mask-mode:alpha;	inherit	match-source
+mask-mode	mask-mode:alpha;	var(--l)	match-source
+mask-mode	mask-mode:alpha;	var(--n)	match-source
+mask-mode	mask-mode:alpha;	var(--c)	match-source
+mask-mode	mask-mode:alpha;	var(--vide)	match-source
+mask-mode	mask-mode:alpha;	0	alpha
+mask-mode	mask-mode:alpha;	blur(2px)	alpha
+mask-origin	mask-origin:content-box;	inherit	border-box
+mask-origin	mask-origin:content-box;	var(--l)	border-box
+mask-origin	mask-origin:content-box;	var(--n)	border-box
+mask-origin	mask-origin:content-box;	var(--c)	border-box
+mask-origin	mask-origin:content-box;	var(--vide)	border-box
+mask-origin	mask-origin:content-box;	0	content-box
+mask-origin	mask-origin:content-box;	blur(2px)	content-box
+mask-position	mask-position:0;	inherit	0% 0%
+mask-position	mask-position:0;	12px	12px 50%
+mask-position	mask-position:0;	calc(6px * 2)	12px 50%
+mask-position	mask-position:0;	calc(50% - 10px)	calc(50% - 10px) 50%
+mask-position	mask-position:0;	calc(1em + 2px)	22px 50%
+mask-position	mask-position:0;	1	0px 50%
+mask-position	mask-position:0;	1px 2px 3px 4px	0px 50%
+mask-repeat	mask-repeat:no-repeat repeat;	inherit	repeat
+mask-repeat	mask-repeat:no-repeat repeat;	var(--l)	repeat
+mask-repeat	mask-repeat:no-repeat repeat;	var(--n)	repeat
+mask-repeat	mask-repeat:no-repeat repeat;	var(--c)	repeat
+mask-repeat	mask-repeat:no-repeat repeat;	var(--vide)	repeat
+mask-repeat	mask-repeat:no-repeat repeat;	0	repeat-y
+mask-repeat	mask-repeat:no-repeat repeat;	1 1 0 45deg	repeat-y
+mask-size	mask-size:0;	inherit	auto
+mask-size	mask-size:0;	12px	12px auto
+mask-size	mask-size:0;	calc(6px * 2)	12px auto
+mask-size	mask-size:0;	calc(50% - 10px)	calc(50% - 10px) auto
+mask-size	mask-size:0;	calc(1em + 2px)	22px auto
+mask-size	mask-size:0;	1	0px auto
+mask-size	mask-size:0;	1px 2px 3px 4px	0px auto
+mask-type	mask-type:alpha;	inherit	luminance
+mask-type	mask-type:alpha;	var(--l)	luminance
+mask-type	mask-type:alpha;	var(--n)	luminance
+mask-type	mask-type:alpha;	var(--c)	luminance
+mask-type	mask-type:alpha;	var(--vide)	luminance
+mask-type	mask-type:alpha;	0	alpha
+mask-type	mask-type:alpha;	blur(2px)	alpha
+math-depth	math-depth:1;	inherit	0
+math-depth	math-depth:1;	0	0
+math-depth	math-depth:1;	calc(2 * 3)	6
+math-depth	math-depth:1;	calc(5 / 2)	3
+math-depth	math-depth:1;	var(--l)	0
+math-depth	math-depth:1;	1.5	1
+math-depth	math-depth:1;	grayscale(1)	1
+math-shift	math-shift:compact;	inherit	normal
+math-shift	math-shift:compact;	var(--l)	normal
+math-shift	math-shift:compact;	var(--n)	normal
+math-shift	math-shift:compact;	var(--c)	normal
+math-shift	math-shift:compact;	var(--vide)	normal
+math-shift	math-shift:compact;	0	compact
+math-shift	math-shift:compact;	blur(2px)	compact
+math-style	math-style:compact;	inherit	normal
+math-style	math-style:compact;	var(--l)	normal
+math-style	math-style:compact;	var(--n)	normal
+math-style	math-style:compact;	var(--c)	normal
+math-style	math-style:compact;	var(--vide)	normal
+math-style	math-style:compact;	0	compact
+math-style	math-style:compact;	blur(2px)	compact
+max-height	max-height:0;	inherit	none
+max-height	max-height:0;	12px	12px
+max-height	max-height:0;	calc(6px * 2)	12px
+max-height	max-height:0;	calc(50% - 10px)	calc(50% - 10px)
+max-height	max-height:0;	calc(1em + 2px)	22px
+max-height	max-height:0;	1	0px
+max-height	max-height:0;	2 1 10px	0px
+max-width	max-width:0;	inherit	none
+max-width	max-width:0;	12px	12px
+max-width	max-width:0;	calc(6px * 2)	12px
+max-width	max-width:0;	calc(50% - 10px)	calc(50% - 10px)
+max-width	max-width:0;	calc(1em + 2px)	22px
+max-width	max-width:0;	1	0px
+max-width	max-width:0;	2 1 10px	0px
+min-height	min-height:12px;	inherit	0px
+min-height	min-height:12px;	0	0px
+min-height	min-height:12px;	calc(50% - 10px)	calc(50% - 10px)
+min-height	min-height:12px;	calc(1em + 2px)	22px
+min-height	min-height:12px;	calc(12% * 2)	24%
+min-height	min-height:12px;	1	12px
+min-height	min-height:12px;	1 1 0	12px
+min-width	min-width:12px;	inherit	0px
+min-width	min-width:12px;	0	0px
+min-width	min-width:12px;	calc(50% - 10px)	calc(50% - 10px)
+min-width	min-width:12px;	calc(1em + 2px)	22px
+min-width	min-width:12px;	calc(12% * 2)	24%
+min-width	min-width:12px;	1	12px
+min-width	min-width:12px;	1 1 0	12px
+mix-blend-mode	mix-blend-mode:color;	inherit	normal
+mix-blend-mode	mix-blend-mode:color;	var(--l)	normal
+mix-blend-mode	mix-blend-mode:color;	var(--n)	normal
+mix-blend-mode	mix-blend-mode:color;	var(--c)	normal
+mix-blend-mode	mix-blend-mode:color;	var(--vide)	normal
+mix-blend-mode	mix-blend-mode:color;	0	color
+mix-blend-mode	mix-blend-mode:color;	blur(2px)	color
+object-fit	object-fit:contain;	inherit	fill
+object-fit	object-fit:contain;	var(--l)	fill
+object-fit	object-fit:contain;	var(--n)	fill
+object-fit	object-fit:contain;	var(--c)	fill
+object-fit	object-fit:contain;	var(--vide)	fill
+object-fit	object-fit:contain;	0	contain
+object-fit	object-fit:contain;	blur(2px)	contain
+object-position	object-position:0;	inherit	50% 50%
+object-position	object-position:0;	12px	12px 50%
+object-position	object-position:0;	calc(6px * 2)	12px 50%
+object-position	object-position:0;	calc(50% - 10px)	calc(50% - 10px) 50%
+object-position	object-position:0;	calc(1em + 2px)	22px 50%
+object-position	object-position:0;	1	0px 50%
+object-position	object-position:0;	1 2	0px 50%
+object-view-box	object-view-box:inset(1px 2px round 3px);	inherit	none
+object-view-box	object-view-box:inset(1px 2px round 3px);	var(--l)	none
+object-view-box	object-view-box:inset(1px 2px round 3px);	var(--n)	none
+object-view-box	object-view-box:inset(1px 2px round 3px);	var(--c)	none
+object-view-box	object-view-box:inset(1px 2px round 3px);	var(--vide)	none
+object-view-box	object-view-box:inset(1px 2px round 3px);	0	inset(1px 2px round 3px)
+object-view-box	object-view-box:inset(1px 2px round 3px);	brightness(1.5)	inset(1px 2px round 3px)
+offset	offset:0;	inherit	none 0px auto 0deg
+offset	offset:0;	12px	12px 50% none 0px auto 0deg
+offset	offset:0;	calc(6px * 2)	12px 50% none 0px auto 0deg
+offset	offset:0;	calc(50% - 10px)	calc(50% - 10px) 50% none 0px auto 0deg
+offset	offset:0;	calc(1em + 2px)	22px 50% none 0px auto 0deg
+offset	offset:0;	1	0px 50% none 0px auto 0deg
+offset	offset:0;	10px, 20px	0px 50% none 0px auto 0deg
+offset-anchor	offset-anchor:0;	inherit	auto
+offset-anchor	offset-anchor:0;	12px	12px 50%
+offset-anchor	offset-anchor:0;	calc(6px * 2)	12px 50%
+offset-anchor	offset-anchor:0;	calc(50% - 10px)	calc(50% - 10px) 50%
+offset-anchor	offset-anchor:0;	calc(1em + 2px)	22px 50%
+offset-anchor	offset-anchor:0;	1	0px 50%
+offset-anchor	offset-anchor:0;	1 2	0px 50%
+offset-distance	offset-distance:12px;	inherit	0px
+offset-distance	offset-distance:12px;	0	0px
+offset-distance	offset-distance:12px;	calc(50% - 10px)	calc(50% - 10px)
+offset-distance	offset-distance:12px;	calc(1em + 2px)	22px
+offset-distance	offset-distance:12px;	calc(12% * 2)	24%
+offset-distance	offset-distance:12px;	1	12px
+offset-distance	offset-distance:12px;	1 1 0	12px
+offset-path	offset-path:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+offset-path	offset-path:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+offset-path	offset-path:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+offset-path	offset-path:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+offset-path	offset-path:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+offset-position	offset-position:0;	inherit	normal
+offset-position	offset-position:0;	12px	12px 50%
+offset-position	offset-position:0;	calc(6px * 2)	12px 50%
+offset-position	offset-position:0;	calc(50% - 10px)	calc(50% - 10px) 50%
+offset-position	offset-position:0;	calc(1em + 2px)	22px 50%
+offset-position	offset-position:0;	1	0px 50%
+offset-position	offset-position:0;	1 2	0px 50%
+offset-rotate	offset-rotate:48deg;	inherit	auto 0deg
+offset-rotate	offset-rotate:48deg;	-30deg	-30deg
+offset-rotate	offset-rotate:48deg;	var(--l)	auto 0deg
+offset-rotate	offset-rotate:48deg;	var(--n)	auto 0deg
+offset-rotate	offset-rotate:48deg;	var(--c)	auto 0deg
+offset-rotate	offset-rotate:48deg;	0	48deg
+offset-rotate	offset-rotate:48deg;	contrast(50%)	48deg
+opacity	opacity:0;	inherit	1
+opacity	opacity:0;	1	1
+opacity	opacity:0;	calc(2 * 3)	1
+opacity	opacity:0;	calc(5 / 2)	1
+opacity	opacity:0;	calc(12% * 2)	0.24
+opacity	opacity:0;	0px	0
+opacity	opacity:0;	saturate(2)	0
+order	order:1;	inherit	0
+order	order:1;	0	0
+order	order:1;	calc(2 * 3)	6
+order	order:1;	calc(5 / 2)	3
+order	order:1;	var(--l)	0
+order	order:1;	1.5	1
+order	order:1;	grayscale(1)	1
+orphans	orphans:1;	inherit	2
+orphans	orphans:1;	2	2
+orphans	orphans:1;	calc(2 * 3)	6
+orphans	orphans:1;	calc(5 / 2)	3
+orphans	orphans:1;	var(--l)	2
+orphans	orphans:1;	0	1
+orphans	orphans:1;	drop-shadow(1px 2px 3px red)	1
+outline-color	outline-color:red;	inherit	rgb(10, 20, 30)
+outline-color	outline-color:red;	var(--l)	rgb(10, 20, 30)
+outline-color	outline-color:red;	var(--n)	rgb(10, 20, 30)
+outline-color	outline-color:red;	var(--c)	rgb(1, 2, 3)
+outline-color	outline-color:red;	var(--vide)	rgb(10, 20, 30)
+outline-color	outline-color:red;	0	rgb(255, 0, 0)
+outline-color	outline-color:red;	steps(3, start)	rgb(255, 0, 0)
+outline-offset	outline-style:solid;outline-offset:12px;	inherit	0px
+outline-offset	outline-style:solid;outline-offset:12px;	0	0px
+outline-offset	outline-style:solid;outline-offset:12px;	calc(1em + 2px)	22px
+outline-offset	outline-style:solid;outline-offset:12px;	calc(-1 * 12px)	-12px
+outline-offset	outline-style:solid;outline-offset:12px;	calc(1px * infinity)	3.35544e+07px
+outline-offset	outline-style:solid;outline-offset:12px;	1	12px
+outline-offset	outline-style:solid;outline-offset:12px;	1px 2px 3px 4px	12px
+outline-style	outline-style:auto;	inherit	none
+outline-style	outline-style:auto;	var(--l)	none
+outline-style	outline-style:auto;	var(--n)	none
+outline-style	outline-style:auto;	var(--c)	none
+outline-style	outline-style:auto;	var(--vide)	none
+outline-style	outline-style:auto;	0	auto
+outline-style	outline-style:auto;	blur(2px)	auto
+outline-width	outline-style:solid;outline-width:0;	inherit	3px
+outline-width	outline-style:solid;outline-width:0;	12px	12px
+outline-width	outline-style:solid;outline-width:0;	calc(6px * 2)	12px
+outline-width	outline-style:solid;outline-width:0;	calc(1em + 2px)	22px
+outline-width	outline-style:solid;outline-width:0;	calc(1px * infinity)	3.35544e+07px
+outline-width	outline-style:solid;outline-width:0;	1	0px
+outline-width	outline-style:solid;outline-width:0;	1px 2px 3px 4px	0px
+overflow-anchor	overflow-anchor:none;	inherit	auto
+overflow-anchor	overflow-anchor:none;	var(--l)	auto
+overflow-anchor	overflow-anchor:none;	var(--n)	auto
+overflow-anchor	overflow-anchor:none;	var(--c)	auto
+overflow-anchor	overflow-anchor:none;	var(--vide)	auto
+overflow-anchor	overflow-anchor:none;	0	none
+overflow-anchor	overflow-anchor:none;	blur(2px)	none
+overflow-block	overflow-block:scroll;	inherit	visible
+overflow-block	overflow-block:scroll;	var(--l)	visible
+overflow-block	overflow-block:scroll;	var(--n)	visible
+overflow-block	overflow-block:scroll;	var(--c)	visible
+overflow-block	overflow-block:scroll;	var(--vide)	visible
+overflow-block	overflow-block:scroll;	0	scroll
+overflow-block	overflow-block:scroll;	blur(2px)	scroll
+overflow-clip-margin	overflow-clip-margin:12px;	inherit	0px
+overflow-clip-margin	overflow-clip-margin:12px;	0px	0px
+overflow-clip-margin	overflow-clip-margin:12px;	var(--n)	0px
+overflow-clip-margin	overflow-clip-margin:12px;	var(--c)	0px
+overflow-clip-margin	overflow-clip-margin:12px;	var(--vide)	0px
+overflow-clip-margin	overflow-clip-margin:12px;	0	12px
+overflow-clip-margin	overflow-clip-margin:12px;	opacity 1s, width 2s	12px
+overflow-inline	overflow-inline:scroll;	inherit	visible
+overflow-inline	overflow-inline:scroll;	var(--l)	visible
+overflow-inline	overflow-inline:scroll;	var(--n)	visible
+overflow-inline	overflow-inline:scroll;	var(--c)	visible
+overflow-inline	overflow-inline:scroll;	var(--vide)	visible
+overflow-inline	overflow-inline:scroll;	0	scroll
+overflow-inline	overflow-inline:scroll;	blur(2px)	scroll
+overflow-wrap	overflow-wrap:anywhere;	inherit	normal
+overflow-wrap	overflow-wrap:anywhere;	var(--l)	normal
+overflow-wrap	overflow-wrap:anywhere;	var(--n)	normal
+overflow-wrap	overflow-wrap:anywhere;	var(--c)	normal
+overflow-wrap	overflow-wrap:anywhere;	var(--vide)	normal
+overflow-wrap	overflow-wrap:anywhere;	0	anywhere
+overflow-wrap	overflow-wrap:anywhere;	blur(2px)	anywhere
+overflow-x	overflow-x:scroll;	inherit	visible
+overflow-x	overflow-x:scroll;	var(--l)	visible
+overflow-x	overflow-x:scroll;	var(--n)	visible
+overflow-x	overflow-x:scroll;	var(--c)	visible
+overflow-x	overflow-x:scroll;	var(--vide)	visible
+overflow-x	overflow-x:scroll;	0	scroll
+overflow-x	overflow-x:scroll;	blur(2px)	scroll
+overflow-y	overflow-y:scroll;	inherit	visible
+overflow-y	overflow-y:scroll;	var(--l)	visible
+overflow-y	overflow-y:scroll;	var(--n)	visible
+overflow-y	overflow-y:scroll;	var(--c)	visible
+overflow-y	overflow-y:scroll;	var(--vide)	visible
+overflow-y	overflow-y:scroll;	0	scroll
+overflow-y	overflow-y:scroll;	blur(2px)	scroll
+overlay		0	none
+overlay		blur(2px)	none
+overscroll-behavior-x	overscroll-behavior-x:chain;	inherit	auto
+overscroll-behavior-x	overscroll-behavior-x:chain;	var(--l)	auto
+overscroll-behavior-x	overscroll-behavior-x:chain;	var(--n)	auto
+overscroll-behavior-x	overscroll-behavior-x:chain;	var(--c)	auto
+overscroll-behavior-x	overscroll-behavior-x:chain;	var(--vide)	auto
+overscroll-behavior-x	overscroll-behavior-x:chain;	0	chain
+overscroll-behavior-x	overscroll-behavior-x:chain;	blur(2px)	chain
+overscroll-behavior-y	overscroll-behavior-y:chain;	inherit	auto
+overscroll-behavior-y	overscroll-behavior-y:chain;	var(--l)	auto
+overscroll-behavior-y	overscroll-behavior-y:chain;	var(--n)	auto
+overscroll-behavior-y	overscroll-behavior-y:chain;	var(--c)	auto
+overscroll-behavior-y	overscroll-behavior-y:chain;	var(--vide)	auto
+overscroll-behavior-y	overscroll-behavior-y:chain;	0	chain
+overscroll-behavior-y	overscroll-behavior-y:chain;	blur(2px)	chain
+padding-bottom	padding-bottom:12px;	inherit	0px
+padding-bottom	padding-bottom:12px;	0	0px
+padding-bottom	padding-bottom:12px;	calc(1em + 2px)	22px
+padding-bottom	padding-bottom:12px;	calc(-1 * 12px)	0px
+padding-bottom	padding-bottom:12px;	calc(1px * infinity)	3.35544e+07px
+padding-bottom	padding-bottom:12px;	1	12px
+padding-bottom	padding-bottom:12px;	2 1 10px	12px
+padding-left	padding-left:12px;	inherit	0px
+padding-left	padding-left:12px;	0	0px
+padding-left	padding-left:12px;	calc(1em + 2px)	22px
+padding-left	padding-left:12px;	calc(-1 * 12px)	0px
+padding-left	padding-left:12px;	calc(1px * infinity)	3.35544e+07px
+padding-left	padding-left:12px;	1	12px
+padding-left	padding-left:12px;	2 1 10px	12px
+padding-right	padding-right:12px;	inherit	0px
+padding-right	padding-right:12px;	0	0px
+padding-right	padding-right:12px;	calc(1em + 2px)	22px
+padding-right	padding-right:12px;	calc(-1 * 12px)	0px
+padding-right	padding-right:12px;	calc(1px * infinity)	3.35544e+07px
+padding-right	padding-right:12px;	1	12px
+padding-right	padding-right:12px;	2 1 10px	12px
+padding-top	padding-top:12px;	inherit	0px
+padding-top	padding-top:12px;	0	0px
+padding-top	padding-top:12px;	calc(1em + 2px)	22px
+padding-top	padding-top:12px;	calc(-1 * 12px)	0px
+padding-top	padding-top:12px;	calc(1px * infinity)	3.35544e+07px
+padding-top	padding-top:12px;	1	12px
+padding-top	padding-top:12px;	2 1 10px	12px
+page	page:red;	inherit	auto
+page	page:red;	var(--l)	auto
+page	page:red;	var(--n)	auto
+page	page:red;	var(--c)	auto
+page	page:red;	var(--vide)	auto
+page	page:red;	0	red
+page	page:red;	rotate3d(1, 1, 0, 45deg)	red
+paint-order	paint-order:markers;	inherit	normal
+paint-order	paint-order:markers;	var(--l)	normal
+paint-order	paint-order:markers;	var(--n)	normal
+paint-order	paint-order:markers;	var(--c)	normal
+paint-order	paint-order:markers;	var(--vide)	normal
+paint-order	paint-order:markers;	0	markers
+paint-order	paint-order:markers;	1 1 0 45deg	markers
+perspective	perspective:0;	inherit	none
+perspective	perspective:0;	12px	12px
+perspective	perspective:0;	calc(6px * 2)	12px
+perspective	perspective:0;	calc(1em + 2px)	22px
+perspective	perspective:0;	min(10px, 2em)	10px
+perspective	perspective:0;	1	0px
+perspective	perspective:0;	1px 2px 3px 4px	0px
+perspective-origin	perspective-origin:0;	10px 20px	10px 20px
+perspective-origin	perspective-origin:0;	left top	0px 0px
+perspective-origin	perspective-origin:0;	10px 10px	10px 10px
+pointer-events	pointer-events:all;	inherit	auto
+pointer-events	pointer-events:all;	var(--l)	auto
+pointer-events	pointer-events:all;	var(--n)	auto
+pointer-events	pointer-events:all;	var(--c)	auto
+pointer-events	pointer-events:all;	var(--vide)	auto
+pointer-events	pointer-events:all;	0	all
+pointer-events	pointer-events:all;	blur(2px)	all
+position	position:absolute;	initial	static
+position	position:absolute;	var(--l)	static
+position	position:absolute;	var(--n)	static
+position	position:absolute;	var(--c)	static
+position	position:absolute;	var(--vide)	static
+position	position:absolute;	0	absolute
+position	position:absolute;	blur(2px)	absolute
+position-anchor	position-anchor:--nom;	inherit	normal
+position-anchor	position-anchor:--nom;	var(--l)	normal
+position-anchor	position-anchor:--nom;	var(--n)	normal
+position-anchor	position-anchor:--nom;	var(--c)	normal
+position-anchor	position-anchor:--nom;	var(--vide)	normal
+position-anchor	position-anchor:--nom;	0	--nom
+position-anchor	position-anchor:--nom;	blur(2px)	--nom
+position-area	position-area:left top;	inherit	none
+position-area	position-area:left top;	var(--l)	none
+position-area	position-area:left top;	var(--n)	none
+position-area	position-area:left top;	var(--c)	none
+position-area	position-area:left top;	var(--vide)	none
+position-area	position-area:left top;	0	left top
+position-area	position-area:left top;	x 45deg	left top
+position-try	position-try:left top;	inherit	none
+position-try	position-try:left top;	var(--l)	none
+position-try	position-try:left top;	var(--n)	none
+position-try	position-try:left top;	var(--c)	none
+position-try	position-try:left top;	var(--vide)	none
+position-try	position-try:left top;	0	left top
+position-try	position-try:left top;	matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)	left top
+position-try-fallbacks	position-try-fallbacks:left top;	inherit	none
+position-try-fallbacks	position-try-fallbacks:left top;	var(--l)	none
+position-try-fallbacks	position-try-fallbacks:left top;	var(--n)	none
+position-try-fallbacks	position-try-fallbacks:left top;	var(--c)	none
+position-try-fallbacks	position-try-fallbacks:left top;	var(--vide)	none
+position-try-fallbacks	position-try-fallbacks:left top;	0	left top
+position-try-fallbacks	position-try-fallbacks:left top;	matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)	left top
+position-try-order	position-try-order:most-block-size;	inherit	normal
+position-try-order	position-try-order:most-block-size;	var(--l)	normal
+position-try-order	position-try-order:most-block-size;	var(--n)	normal
+position-try-order	position-try-order:most-block-size;	var(--c)	normal
+position-try-order	position-try-order:most-block-size;	var(--vide)	normal
+position-try-order	position-try-order:most-block-size;	0	most-block-size
+position-try-order	position-try-order:most-block-size;	blur(2px)	most-block-size
+position-visibility	position-visibility:always;	inherit	anchor-visible
+position-visibility	position-visibility:always;	var(--l)	anchor-visible
+position-visibility	position-visibility:always;	var(--n)	anchor-visible
+position-visibility	position-visibility:always;	var(--c)	anchor-visible
+position-visibility	position-visibility:always;	var(--vide)	anchor-visible
+position-visibility	position-visibility:always;	0	always
+position-visibility	position-visibility:always;	blur(2px)	always
+print-color-adjust	print-color-adjust:exact;	inherit	economy
+print-color-adjust	print-color-adjust:exact;	var(--l)	economy
+print-color-adjust	print-color-adjust:exact;	var(--n)	economy
+print-color-adjust	print-color-adjust:exact;	var(--c)	economy
+print-color-adjust	print-color-adjust:exact;	var(--vide)	economy
+print-color-adjust	print-color-adjust:exact;	0	exact
+print-color-adjust	print-color-adjust:exact;	blur(2px)	exact
+quotes	quotes:"a b" "c d";	inherit	auto
+quotes	quotes:"a b" "c d";	var(--l)	auto
+quotes	quotes:"a b" "c d";	var(--n)	auto
+quotes	quotes:"a b" "c d";	var(--c)	auto
+quotes	quotes:"a b" "c d";	var(--vide)	auto
+quotes	quotes:"a b" "c d";	0	"a b" "c d"
+quotes	quotes:"a b" "c d";	1 1 0 45deg	"a b" "c d"
+r	r:1;	inherit	0px
+r	r:1;	0	0px
+r	r:1;	calc(6px * 2)	12px
+r	r:1;	calc(50% - 10px)	calc(50% - 10px)
+r	r:1;	calc(1em + 2px)	22px
+r	r:1;	-1	1px
+r	r:1;	10px, 20px	1px
+reading-flow	reading-flow:flex-flow;	inherit	normal
+reading-flow	reading-flow:flex-flow;	var(--l)	normal
+reading-flow	reading-flow:flex-flow;	var(--n)	normal
+reading-flow	reading-flow:flex-flow;	var(--c)	normal
+reading-flow	reading-flow:flex-flow;	var(--vide)	normal
+reading-flow	reading-flow:flex-flow;	0	flex-flow
+reading-flow	reading-flow:flex-flow;	blur(2px)	flex-flow
+reading-order	reading-order:1;	inherit	0
+reading-order	reading-order:1;	0	0
+reading-order	reading-order:1;	calc(2 * 3)	6
+reading-order	reading-order:1;	calc(5 / 2)	3
+reading-order	reading-order:1;	var(--l)	0
+reading-order	reading-order:1;	1.5	1
+reading-order	reading-order:1;	grayscale(1)	1
+resize	resize:auto;	inherit	none
+resize	resize:auto;	var(--l)	none
+resize	resize:auto;	var(--n)	none
+resize	resize:auto;	var(--c)	none
+resize	resize:auto;	var(--vide)	none
+right	position:relative;right:12px;	0	0px
+right	position:relative;right:12px;	calc(1em + 2px)	22px
+right	position:relative;right:12px;	calc(-1 * 12px)	-12px
+right	position:relative;right:12px;	calc(1px * infinity)	3.35544e+07px
+right	position:relative;right:12px;	min(10px, 2em)	10px
+right	position:relative;right:12px;	1	12px
+right	position:relative;right:12px;	1 1 0	12px
+rotate	rotate:48deg;	inherit	none
+rotate	rotate:48deg;	-30deg	-30deg
+rotate	rotate:48deg;	var(--l)	none
+rotate	rotate:48deg;	var(--n)	none
+rotate	rotate:48deg;	var(--c)	none
+rotate	rotate:48deg;	0	48deg
+rotate	rotate:48deg;	drop-shadow(1px 2px 3px red)	48deg
+row-gap	row-gap:0;	inherit	normal
+row-gap	row-gap:0;	12px	12px
+row-gap	row-gap:0;	calc(6px * 2)	12px
+row-gap	row-gap:0;	calc(50% - 10px)	calc(50% - 10px)
+row-gap	row-gap:0;	calc(1em + 2px)	22px
+row-gap	row-gap:0;	1	0px
+row-gap	row-gap:0;	2 1 10px	0px
+row-rule	row-rule:0;	inherit	3px rgb(10, 20, 30)
+row-rule	row-rule:0;	12px	12px rgb(10, 20, 30)
+row-rule	row-rule:0;	calc(6px * 2)	12px rgb(10, 20, 30)
+row-rule	row-rule:0;	calc(1em + 2px)	22px rgb(10, 20, 30)
+row-rule	row-rule:0;	calc(1px * infinity)	65535px rgb(10, 20, 30)
+row-rule	row-rule:0;	1	0px rgb(10, 20, 30)
+row-rule	row-rule:0;	10px 10px	0px rgb(10, 20, 30)
+row-rule-break	row-rule-break:intersection;	inherit	normal
+row-rule-break	row-rule-break:intersection;	var(--l)	normal
+row-rule-break	row-rule-break:intersection;	var(--n)	normal
+row-rule-break	row-rule-break:intersection;	var(--c)	normal
+row-rule-break	row-rule-break:intersection;	var(--vide)	normal
+row-rule-break	row-rule-break:intersection;	0	intersection
+row-rule-break	row-rule-break:intersection;	blur(2px)	intersection
+row-rule-color	row-rule-color:red;	inherit	rgb(10, 20, 30)
+row-rule-color	row-rule-color:red;	var(--l)	rgb(10, 20, 30)
+row-rule-color	row-rule-color:red;	var(--n)	rgb(10, 20, 30)
+row-rule-color	row-rule-color:red;	var(--c)	rgb(1, 2, 3)
+row-rule-color	row-rule-color:red;	var(--vide)	rgb(10, 20, 30)
+row-rule-color	row-rule-color:red;	0	rgb(255, 0, 0)
+row-rule-color	row-rule-color:red;	steps(3, start)	rgb(255, 0, 0)
+row-rule-inset	row-rule-inset:12px;	inherit	0px
+row-rule-inset	row-rule-inset:12px;	0	0px
+row-rule-inset	row-rule-inset:12px;	calc(50% - 10px)	calc(50% - 10px)
+row-rule-inset	row-rule-inset:12px;	calc(1em + 2px)	22px
+row-rule-inset	row-rule-inset:12px;	calc(12% * 2)	24%
+row-rule-inset	row-rule-inset:12px;	1	12px
+row-rule-inset	row-rule-inset:12px;	1 2 3 4	12px
+row-rule-inset-cap	row-rule-inset-cap:12px;	inherit	0px
+row-rule-inset-cap	row-rule-inset-cap:12px;	0	0px
+row-rule-inset-cap	row-rule-inset-cap:12px;	calc(50% - 10px)	calc(50% - 10px)
+row-rule-inset-cap	row-rule-inset-cap:12px;	calc(1em + 2px)	22px
+row-rule-inset-cap	row-rule-inset-cap:12px;	calc(12% * 2)	24%
+row-rule-inset-cap	row-rule-inset-cap:12px;	1	12px
+row-rule-inset-cap	row-rule-inset-cap:12px;	2 1 10px	12px
+row-rule-inset-cap-end	row-rule-inset-cap-end:12px;	inherit	0px
+row-rule-inset-cap-end	row-rule-inset-cap-end:12px;	0	0px
+row-rule-inset-cap-end	row-rule-inset-cap-end:12px;	calc(50% - 10px)	calc(50% - 10px)
+row-rule-inset-cap-end	row-rule-inset-cap-end:12px;	calc(1em + 2px)	22px
+row-rule-inset-cap-end	row-rule-inset-cap-end:12px;	calc(12% * 2)	24%
+row-rule-inset-cap-end	row-rule-inset-cap-end:12px;	1	12px
+row-rule-inset-cap-end	row-rule-inset-cap-end:12px;	1 1 0	12px
+row-rule-inset-cap-start	row-rule-inset-cap-start:12px;	inherit	0px
+row-rule-inset-cap-start	row-rule-inset-cap-start:12px;	0	0px
+row-rule-inset-cap-start	row-rule-inset-cap-start:12px;	calc(50% - 10px)	calc(50% - 10px)
+row-rule-inset-cap-start	row-rule-inset-cap-start:12px;	calc(1em + 2px)	22px
+row-rule-inset-cap-start	row-rule-inset-cap-start:12px;	calc(12% * 2)	24%
+row-rule-inset-cap-start	row-rule-inset-cap-start:12px;	1	12px
+row-rule-inset-cap-start	row-rule-inset-cap-start:12px;	1 1 0	12px
+row-rule-inset-end	row-rule-inset-end:12px;	inherit	0px
+row-rule-inset-end	row-rule-inset-end:12px;	0	0px
+row-rule-inset-end	row-rule-inset-end:12px;	calc(50% - 10px)	calc(50% - 10px)
+row-rule-inset-end	row-rule-inset-end:12px;	calc(1em + 2px)	22px
+row-rule-inset-end	row-rule-inset-end:12px;	calc(12% * 2)	24%
+row-rule-inset-end	row-rule-inset-end:12px;	1	12px
+row-rule-inset-end	row-rule-inset-end:12px;	1 1 0	12px
+row-rule-inset-junction	row-rule-inset-junction:12px;	inherit	0px
+row-rule-inset-junction	row-rule-inset-junction:12px;	0	0px
+row-rule-inset-junction	row-rule-inset-junction:12px;	calc(50% - 10px)	calc(50% - 10px)
+row-rule-inset-junction	row-rule-inset-junction:12px;	calc(1em + 2px)	22px
+row-rule-inset-junction	row-rule-inset-junction:12px;	calc(12% * 2)	24%
+row-rule-inset-junction	row-rule-inset-junction:12px;	1	12px
+row-rule-inset-junction	row-rule-inset-junction:12px;	2 1 10px	12px
+row-rule-inset-junction-end	row-rule-inset-junction-end:12px;	inherit	0px
+row-rule-inset-junction-end	row-rule-inset-junction-end:12px;	0	0px
+row-rule-inset-junction-end	row-rule-inset-junction-end:12px;	calc(50% - 10px)	calc(50% - 10px)
+row-rule-inset-junction-end	row-rule-inset-junction-end:12px;	calc(1em + 2px)	22px
+row-rule-inset-junction-end	row-rule-inset-junction-end:12px;	calc(12% * 2)	24%
+row-rule-inset-junction-end	row-rule-inset-junction-end:12px;	1	12px
+row-rule-inset-junction-end	row-rule-inset-junction-end:12px;	1 1 0	12px
+row-rule-inset-junction-start	row-rule-inset-junction-start:12px;	inherit	0px
+row-rule-inset-junction-start	row-rule-inset-junction-start:12px;	0	0px
+row-rule-inset-junction-start	row-rule-inset-junction-start:12px;	calc(50% - 10px)	calc(50% - 10px)
+row-rule-inset-junction-start	row-rule-inset-junction-start:12px;	calc(1em + 2px)	22px
+row-rule-inset-junction-start	row-rule-inset-junction-start:12px;	calc(12% * 2)	24%
+row-rule-inset-junction-start	row-rule-inset-junction-start:12px;	1	12px
+row-rule-inset-junction-start	row-rule-inset-junction-start:12px;	1 1 0	12px
+row-rule-inset-start	row-rule-inset-start:12px;	inherit	0px
+row-rule-inset-start	row-rule-inset-start:12px;	0	0px
+row-rule-inset-start	row-rule-inset-start:12px;	calc(50% - 10px)	calc(50% - 10px)
+row-rule-inset-start	row-rule-inset-start:12px;	calc(1em + 2px)	22px
+row-rule-inset-start	row-rule-inset-start:12px;	calc(12% * 2)	24%
+row-rule-inset-start	row-rule-inset-start:12px;	1	12px
+row-rule-inset-start	row-rule-inset-start:12px;	1 1 0	12px
+row-rule-style	row-rule-style:dashed;	inherit	none
+row-rule-style	row-rule-style:dashed;	var(--l)	none
+row-rule-style	row-rule-style:dashed;	var(--n)	none
+row-rule-style	row-rule-style:dashed;	var(--c)	none
+row-rule-style	row-rule-style:dashed;	var(--vide)	none
+row-rule-style	row-rule-style:dashed;	0	dashed
+row-rule-style	row-rule-style:dashed;	blur(2px)	dashed
+row-rule-visibility-items	row-rule-visibility-items:all;	inherit	normal
+row-rule-visibility-items	row-rule-visibility-items:all;	var(--l)	normal
+row-rule-visibility-items	row-rule-visibility-items:all;	var(--n)	normal
+row-rule-visibility-items	row-rule-visibility-items:all;	var(--c)	normal
+row-rule-visibility-items	row-rule-visibility-items:all;	var(--vide)	normal
+row-rule-visibility-items	row-rule-visibility-items:all;	0	all
+row-rule-visibility-items	row-rule-visibility-items:all;	blur(2px)	all
+row-rule-width	column-rule-style:solid;row-rule-style:solid;row-rule-width:0;	inherit	3px
+row-rule-width	column-rule-style:solid;row-rule-style:solid;row-rule-width:0;	12px	12px
+row-rule-width	column-rule-style:solid;row-rule-style:solid;row-rule-width:0;	calc(6px * 2)	12px
+row-rule-width	column-rule-style:solid;row-rule-style:solid;row-rule-width:0;	calc(1em + 2px)	22px
+row-rule-width	column-rule-style:solid;row-rule-style:solid;row-rule-width:0;	calc(1px * infinity)	65535px
+row-rule-width	column-rule-style:solid;row-rule-style:solid;row-rule-width:0;	1	0px
+row-rule-width	column-rule-style:solid;row-rule-style:solid;row-rule-width:0;	1px 2px 3px	0px
+ruby-align	ruby-align:center;	inherit	space-around
+ruby-align	ruby-align:center;	var(--l)	space-around
+ruby-align	ruby-align:center;	var(--n)	space-around
+ruby-align	ruby-align:center;	var(--c)	space-around
+ruby-align	ruby-align:center;	var(--vide)	space-around
+ruby-align	ruby-align:center;	0	center
+ruby-align	ruby-align:center;	blur(2px)	center
+ruby-overhang	ruby-overhang:none;	inherit	auto
+ruby-overhang	ruby-overhang:none;	var(--l)	auto
+ruby-overhang	ruby-overhang:none;	var(--n)	auto
+ruby-overhang	ruby-overhang:none;	var(--c)	auto
+ruby-overhang	ruby-overhang:none;	var(--vide)	auto
+ruby-position	ruby-position:under;	inherit	over
+ruby-position	ruby-position:under;	var(--l)	over
+ruby-position	ruby-position:under;	var(--n)	over
+ruby-position	ruby-position:under;	var(--c)	over
+ruby-position	ruby-position:under;	var(--vide)	over
+ruby-position	ruby-position:under;	0	under
+ruby-position	ruby-position:under;	blur(2px)	under
+rule	rule:0;	inherit	3px rgb(10, 20, 30)
+rule	rule:0;	12px	12px rgb(10, 20, 30)
+rule	rule:0;	calc(6px * 2)	12px rgb(10, 20, 30)
+rule	rule:0;	calc(1em + 2px)	22px rgb(10, 20, 30)
+rule	rule:0;	calc(1px * infinity)	65535px rgb(10, 20, 30)
+rule	rule:0;	1	0px rgb(10, 20, 30)
+rule	rule:0;	10px 10px	0px rgb(10, 20, 30)
+rule-break	rule-break:intersection;	inherit	normal
+rule-break	rule-break:intersection;	var(--l)	normal
+rule-break	rule-break:intersection;	var(--n)	normal
+rule-break	rule-break:intersection;	var(--c)	normal
+rule-break	rule-break:intersection;	var(--vide)	normal
+rule-break	rule-break:intersection;	0	intersection
+rule-break	rule-break:intersection;	blur(2px)	intersection
+rule-color	rule-color:red;	inherit	rgb(10, 20, 30)
+rule-color	rule-color:red;	var(--l)	rgb(10, 20, 30)
+rule-color	rule-color:red;	var(--n)	rgb(10, 20, 30)
+rule-color	rule-color:red;	var(--c)	rgb(1, 2, 3)
+rule-color	rule-color:red;	var(--vide)	rgb(10, 20, 30)
+rule-color	rule-color:red;	0	rgb(255, 0, 0)
+rule-color	rule-color:red;	steps(3, start)	rgb(255, 0, 0)
+rule-inset	rule-inset:12px;	inherit	0px
+rule-inset	rule-inset:12px;	0	0px
+rule-inset	rule-inset:12px;	calc(50% - 10px)	calc(50% - 10px)
+rule-inset	rule-inset:12px;	calc(1em + 2px)	22px
+rule-inset	rule-inset:12px;	calc(12% * 2)	24%
+rule-inset	rule-inset:12px;	1	12px
+rule-inset	rule-inset:12px;	1 2 3 4	12px
+rule-inset-cap	rule-inset-cap:12px;	inherit	0px
+rule-inset-cap	rule-inset-cap:12px;	0	0px
+rule-inset-cap	rule-inset-cap:12px;	calc(50% - 10px)	calc(50% - 10px)
+rule-inset-cap	rule-inset-cap:12px;	calc(1em + 2px)	22px
+rule-inset-cap	rule-inset-cap:12px;	calc(12% * 2)	24%
+rule-inset-cap	rule-inset-cap:12px;	1	12px
+rule-inset-cap	rule-inset-cap:12px;	2 1 10px	12px
+rule-inset-end	rule-inset-end:12px;	inherit	0px
+rule-inset-end	rule-inset-end:12px;	0	0px
+rule-inset-end	rule-inset-end:12px;	calc(50% - 10px)	calc(50% - 10px)
+rule-inset-end	rule-inset-end:12px;	calc(1em + 2px)	22px
+rule-inset-end	rule-inset-end:12px;	calc(12% * 2)	24%
+rule-inset-end	rule-inset-end:12px;	1	12px
+rule-inset-end	rule-inset-end:12px;	1 1 0	12px
+rule-inset-junction	rule-inset-junction:12px;	inherit	0px
+rule-inset-junction	rule-inset-junction:12px;	0	0px
+rule-inset-junction	rule-inset-junction:12px;	calc(50% - 10px)	calc(50% - 10px)
+rule-inset-junction	rule-inset-junction:12px;	calc(1em + 2px)	22px
+rule-inset-junction	rule-inset-junction:12px;	calc(12% * 2)	24%
+rule-inset-junction	rule-inset-junction:12px;	1	12px
+rule-inset-junction	rule-inset-junction:12px;	2 1 10px	12px
+rule-inset-start	rule-inset-start:12px;	inherit	0px
+rule-inset-start	rule-inset-start:12px;	0	0px
+rule-inset-start	rule-inset-start:12px;	calc(50% - 10px)	calc(50% - 10px)
+rule-inset-start	rule-inset-start:12px;	calc(1em + 2px)	22px
+rule-inset-start	rule-inset-start:12px;	calc(12% * 2)	24%
+rule-inset-start	rule-inset-start:12px;	1	12px
+rule-inset-start	rule-inset-start:12px;	1 1 0	12px
+rule-overlap	rule-overlap:column-over-row;	inherit	row-over-column
+rule-overlap	rule-overlap:column-over-row;	var(--l)	row-over-column
+rule-overlap	rule-overlap:column-over-row;	var(--n)	row-over-column
+rule-overlap	rule-overlap:column-over-row;	var(--c)	row-over-column
+rule-overlap	rule-overlap:column-over-row;	var(--vide)	row-over-column
+rule-overlap	rule-overlap:column-over-row;	0	column-over-row
+rule-overlap	rule-overlap:column-over-row;	blur(2px)	column-over-row
+rule-style	rule-style:dashed;	inherit	none
+rule-style	rule-style:dashed;	var(--l)	none
+rule-style	rule-style:dashed;	var(--n)	none
+rule-style	rule-style:dashed;	var(--c)	none
+rule-style	rule-style:dashed;	var(--vide)	none
+rule-style	rule-style:dashed;	0	dashed
+rule-style	rule-style:dashed;	blur(2px)	dashed
+rule-visibility-items	rule-visibility-items:all;	inherit	normal
+rule-visibility-items	rule-visibility-items:all;	var(--l)	normal
+rule-visibility-items	rule-visibility-items:all;	var(--n)	normal
+rule-visibility-items	rule-visibility-items:all;	var(--c)	normal
+rule-visibility-items	rule-visibility-items:all;	var(--vide)	normal
+rule-visibility-items	rule-visibility-items:all;	0	all
+rule-visibility-items	rule-visibility-items:all;	blur(2px)	all
+rule-width	column-rule-style:solid;row-rule-style:solid;rule-width:0;	inherit	3px
+rule-width	column-rule-style:solid;row-rule-style:solid;rule-width:0;	12px	12px
+rule-width	column-rule-style:solid;row-rule-style:solid;rule-width:0;	calc(6px * 2)	12px
+rule-width	column-rule-style:solid;row-rule-style:solid;rule-width:0;	calc(1em + 2px)	22px
+rule-width	column-rule-style:solid;row-rule-style:solid;rule-width:0;	calc(1px * infinity)	65535px
+rule-width	column-rule-style:solid;row-rule-style:solid;rule-width:0;	1	0px
+rule-width	column-rule-style:solid;row-rule-style:solid;rule-width:0;	1px 2px 3px	0px
+rx	rx:0;	inherit	auto
+rx	rx:0;	1	1px
+rx	rx:0;	calc(6px * 2)	12px
+rx	rx:0;	calc(50% - 10px)	calc(50% - 10px)
+rx	rx:0;	calc(1em + 2px)	22px
+rx	rx:0;	-1	0px
+rx	rx:0;	10px, 20px	0px
+ry	ry:0;	inherit	auto
+ry	ry:0;	1	1px
+ry	ry:0;	calc(6px * 2)	12px
+ry	ry:0;	calc(50% - 10px)	calc(50% - 10px)
+ry	ry:0;	calc(1em + 2px)	22px
+ry	ry:0;	-1	0px
+ry	ry:0;	10px, 20px	0px
+scale	scale:0;	inherit	none
+scale	scale:0;	1	1
+scale	scale:0;	calc(2 * 3)	6
+scale	scale:0;	calc(5 / 2)	2.5
+scale	scale:0;	calc(12% * 2)	0.24
+scale	scale:0;	0px	0
+scale	scale:0;	invert(.3)	0
+scroll-axis-lock	scroll-axis-lock:none;	inherit	auto
+scroll-axis-lock	scroll-axis-lock:none;	var(--l)	auto
+scroll-axis-lock	scroll-axis-lock:none;	var(--n)	auto
+scroll-axis-lock	scroll-axis-lock:none;	var(--c)	auto
+scroll-axis-lock	scroll-axis-lock:none;	var(--vide)	auto
+scroll-axis-lock	scroll-axis-lock:none;	0	none
+scroll-axis-lock	scroll-axis-lock:none;	blur(2px)	none
+scroll-behavior	scroll-behavior:smooth;	inherit	auto
+scroll-behavior	scroll-behavior:smooth;	var(--l)	auto
+scroll-behavior	scroll-behavior:smooth;	var(--n)	auto
+scroll-behavior	scroll-behavior:smooth;	var(--c)	auto
+scroll-behavior	scroll-behavior:smooth;	var(--vide)	auto
+scroll-behavior	scroll-behavior:smooth;	0	smooth
+scroll-behavior	scroll-behavior:smooth;	blur(2px)	smooth
+scroll-initial-target	scroll-initial-target:nearest;	inherit	none
+scroll-initial-target	scroll-initial-target:nearest;	var(--l)	none
+scroll-initial-target	scroll-initial-target:nearest;	var(--n)	none
+scroll-initial-target	scroll-initial-target:nearest;	var(--c)	none
+scroll-initial-target	scroll-initial-target:nearest;	var(--vide)	none
+scroll-initial-target	scroll-initial-target:nearest;	0	nearest
+scroll-initial-target	scroll-initial-target:nearest;	blur(2px)	nearest
+scroll-margin-bottom	scroll-margin-bottom:12px;	inherit	0px
+scroll-margin-bottom	scroll-margin-bottom:12px;	0	0px
+scroll-margin-bottom	scroll-margin-bottom:12px;	calc(1em + 2px)	22px
+scroll-margin-bottom	scroll-margin-bottom:12px;	calc(-1 * 12px)	-12px
+scroll-margin-bottom	scroll-margin-bottom:12px;	min(10px, 2em)	10px
+scroll-margin-bottom	scroll-margin-bottom:12px;	1	12px
+scroll-margin-bottom	scroll-margin-bottom:12px;	1px 2px 3px 4px	12px
+scroll-margin-left	scroll-margin-left:12px;	inherit	0px
+scroll-margin-left	scroll-margin-left:12px;	0	0px
+scroll-margin-left	scroll-margin-left:12px;	calc(1em + 2px)	22px
+scroll-margin-left	scroll-margin-left:12px;	calc(-1 * 12px)	-12px
+scroll-margin-left	scroll-margin-left:12px;	min(10px, 2em)	10px
+scroll-margin-left	scroll-margin-left:12px;	1	12px
+scroll-margin-left	scroll-margin-left:12px;	1px 2px 3px 4px	12px
+scroll-margin-right	scroll-margin-right:12px;	inherit	0px
+scroll-margin-right	scroll-margin-right:12px;	0	0px
+scroll-margin-right	scroll-margin-right:12px;	calc(1em + 2px)	22px
+scroll-margin-right	scroll-margin-right:12px;	calc(-1 * 12px)	-12px
+scroll-margin-right	scroll-margin-right:12px;	min(10px, 2em)	10px
+scroll-margin-right	scroll-margin-right:12px;	1	12px
+scroll-margin-right	scroll-margin-right:12px;	1px 2px 3px 4px	12px
+scroll-margin-top	scroll-margin-top:12px;	inherit	0px
+scroll-margin-top	scroll-margin-top:12px;	0	0px
+scroll-margin-top	scroll-margin-top:12px;	calc(1em + 2px)	22px
+scroll-margin-top	scroll-margin-top:12px;	calc(-1 * 12px)	-12px
+scroll-margin-top	scroll-margin-top:12px;	min(10px, 2em)	10px
+scroll-margin-top	scroll-margin-top:12px;	1	12px
+scroll-margin-top	scroll-margin-top:12px;	1px 2px 3px 4px	12px
+scroll-marker-group	scroll-marker-group:after;	inherit	none
+scroll-marker-group	scroll-marker-group:after;	var(--l)	none
+scroll-marker-group	scroll-marker-group:after;	var(--n)	none
+scroll-marker-group	scroll-marker-group:after;	var(--c)	none
+scroll-marker-group	scroll-marker-group:after;	var(--vide)	none
+scroll-marker-group	scroll-marker-group:after;	0	after links
+scroll-marker-group	scroll-marker-group:after;	blur(2px)	after links
+scroll-padding-bottom	scroll-padding-bottom:0;	inherit	auto
+scroll-padding-bottom	scroll-padding-bottom:0;	12px	12px
+scroll-padding-bottom	scroll-padding-bottom:0;	calc(6px * 2)	12px
+scroll-padding-bottom	scroll-padding-bottom:0;	calc(50% - 10px)	calc(50% - 10px)
+scroll-padding-bottom	scroll-padding-bottom:0;	calc(1em + 2px)	22px
+scroll-padding-bottom	scroll-padding-bottom:0;	1	0px
+scroll-padding-bottom	scroll-padding-bottom:0;	2 1 10px	0px
+scroll-padding-left	scroll-padding-left:0;	inherit	auto
+scroll-padding-left	scroll-padding-left:0;	12px	12px
+scroll-padding-left	scroll-padding-left:0;	calc(6px * 2)	12px
+scroll-padding-left	scroll-padding-left:0;	calc(50% - 10px)	calc(50% - 10px)
+scroll-padding-left	scroll-padding-left:0;	calc(1em + 2px)	22px
+scroll-padding-left	scroll-padding-left:0;	1	0px
+scroll-padding-left	scroll-padding-left:0;	2 1 10px	0px
+scroll-padding-right	scroll-padding-right:0;	inherit	auto
+scroll-padding-right	scroll-padding-right:0;	12px	12px
+scroll-padding-right	scroll-padding-right:0;	calc(6px * 2)	12px
+scroll-padding-right	scroll-padding-right:0;	calc(50% - 10px)	calc(50% - 10px)
+scroll-padding-right	scroll-padding-right:0;	calc(1em + 2px)	22px
+scroll-padding-right	scroll-padding-right:0;	1	0px
+scroll-padding-right	scroll-padding-right:0;	2 1 10px	0px
+scroll-padding-top	scroll-padding-top:0;	inherit	auto
+scroll-padding-top	scroll-padding-top:0;	12px	12px
+scroll-padding-top	scroll-padding-top:0;	calc(6px * 2)	12px
+scroll-padding-top	scroll-padding-top:0;	calc(50% - 10px)	calc(50% - 10px)
+scroll-padding-top	scroll-padding-top:0;	calc(1em + 2px)	22px
+scroll-padding-top	scroll-padding-top:0;	1	0px
+scroll-padding-top	scroll-padding-top:0;	2 1 10px	0px
+scroll-snap-align	scroll-snap-align:center center;	inherit	none
+scroll-snap-align	scroll-snap-align:center center;	var(--l)	none
+scroll-snap-align	scroll-snap-align:center center;	var(--n)	none
+scroll-snap-align	scroll-snap-align:center center;	var(--c)	none
+scroll-snap-align	scroll-snap-align:center center;	var(--vide)	none
+scroll-snap-align	scroll-snap-align:center center;	0	center
+scroll-snap-align	scroll-snap-align:center center;	x 45deg	center
+scroll-snap-stop	scroll-snap-stop:always;	inherit	normal
+scroll-snap-stop	scroll-snap-stop:always;	var(--l)	normal
+scroll-snap-stop	scroll-snap-stop:always;	var(--n)	normal
+scroll-snap-stop	scroll-snap-stop:always;	var(--c)	normal
+scroll-snap-stop	scroll-snap-stop:always;	var(--vide)	normal
+scroll-snap-stop	scroll-snap-stop:always;	0	always
+scroll-snap-stop	scroll-snap-stop:always;	blur(2px)	always
+scroll-snap-type	scroll-snap-type:x mandatory;	inherit	none
+scroll-snap-type	scroll-snap-type:x mandatory;	var(--l)	none
+scroll-snap-type	scroll-snap-type:x mandatory;	var(--n)	none
+scroll-snap-type	scroll-snap-type:x mandatory;	var(--c)	none
+scroll-snap-type	scroll-snap-type:x mandatory;	var(--vide)	none
+scroll-snap-type	scroll-snap-type:x mandatory;	0	x mandatory
+scroll-snap-type	scroll-snap-type:x mandatory;	1 1 0 45deg	x mandatory
+scroll-target-group	scroll-target-group:auto;	inherit	none
+scroll-target-group	scroll-target-group:auto;	var(--l)	none
+scroll-target-group	scroll-target-group:auto;	var(--n)	none
+scroll-target-group	scroll-target-group:auto;	var(--c)	none
+scroll-target-group	scroll-target-group:auto;	var(--vide)	none
+scroll-target-group	scroll-target-group:auto;	0	auto
+scroll-target-group	scroll-target-group:auto;	blur(2px)	auto
+scroll-timeline	scroll-timeline:--nom;	inherit	none
+scroll-timeline	scroll-timeline:--nom;	var(--l)	none
+scroll-timeline	scroll-timeline:--nom;	var(--n)	none
+scroll-timeline	scroll-timeline:--nom;	var(--c)	none
+scroll-timeline	scroll-timeline:--nom;	var(--vide)	none
+scroll-timeline	scroll-timeline:--nom;	0	--nom
+scroll-timeline	scroll-timeline:--nom;	1 1 0 45deg	--nom
+scroll-timeline-axis	scroll-timeline-axis:inline;	inherit	block
+scroll-timeline-axis	scroll-timeline-axis:inline;	var(--l)	block
+scroll-timeline-axis	scroll-timeline-axis:inline;	var(--n)	block
+scroll-timeline-axis	scroll-timeline-axis:inline;	var(--c)	block
+scroll-timeline-axis	scroll-timeline-axis:inline;	var(--vide)	block
+scroll-timeline-axis	scroll-timeline-axis:inline;	0	inline
+scroll-timeline-axis	scroll-timeline-axis:inline;	blur(2px)	inline
+scroll-timeline-name	scroll-timeline-name:--nom;	inherit	none
+scroll-timeline-name	scroll-timeline-name:--nom;	var(--l)	none
+scroll-timeline-name	scroll-timeline-name:--nom;	var(--n)	none
+scroll-timeline-name	scroll-timeline-name:--nom;	var(--c)	none
+scroll-timeline-name	scroll-timeline-name:--nom;	var(--vide)	none
+scroll-timeline-name	scroll-timeline-name:--nom;	0	--nom
+scroll-timeline-name	scroll-timeline-name:--nom;	1 1 0 45deg	--nom
+scrollbar-color	scrollbar-color:red blue;	inherit	auto
+scrollbar-color	scrollbar-color:red blue;	var(--l)	auto
+scrollbar-color	scrollbar-color:red blue;	var(--n)	auto
+scrollbar-color	scrollbar-color:red blue;	var(--c)	auto
+scrollbar-color	scrollbar-color:red blue;	var(--vide)	auto
+scrollbar-color	scrollbar-color:red blue;	0	rgb(255, 0, 0) rgb(0, 0, 255)
+scrollbar-color	scrollbar-color:red blue;	blur()	rgb(255, 0, 0) rgb(0, 0, 255)
+scrollbar-gutter	scrollbar-gutter:stable both-edges;	inherit	auto
+scrollbar-gutter	scrollbar-gutter:stable both-edges;	var(--l)	auto
+scrollbar-gutter	scrollbar-gutter:stable both-edges;	var(--n)	auto
+scrollbar-gutter	scrollbar-gutter:stable both-edges;	var(--c)	auto
+scrollbar-gutter	scrollbar-gutter:stable both-edges;	var(--vide)	auto
+scrollbar-gutter	scrollbar-gutter:stable both-edges;	0	stable both-edges
+scrollbar-gutter	scrollbar-gutter:stable both-edges;	blur(2px)	stable both-edges
+scrollbar-width	scrollbar-width:none;	inherit	auto
+scrollbar-width	scrollbar-width:none;	var(--l)	auto
+scrollbar-width	scrollbar-width:none;	var(--n)	auto
+scrollbar-width	scrollbar-width:none;	var(--c)	auto
+scrollbar-width	scrollbar-width:none;	var(--vide)	auto
+scrollbar-width	scrollbar-width:none;	0	none
+scrollbar-width	scrollbar-width:none;	blur(2px)	none
+shape-image-threshold	shape-image-threshold:1;	inherit	0
+shape-image-threshold	shape-image-threshold:1;	0	0
+shape-image-threshold	shape-image-threshold:1;	calc(12% * 2)	0.24
+shape-image-threshold	shape-image-threshold:1;	var(--l)	0
+shape-image-threshold	shape-image-threshold:1;	var(--c)	0
+shape-image-threshold	shape-image-threshold:1;	0px	1
+shape-image-threshold	shape-image-threshold:1;	saturate(2)	1
+shape-margin	shape-margin:12px;	inherit	0px
+shape-margin	shape-margin:12px;	0	0px
+shape-margin	shape-margin:12px;	calc(50% - 10px)	calc(50% - 10px)
+shape-margin	shape-margin:12px;	calc(1em + 2px)	22px
+shape-margin	shape-margin:12px;	calc(12% * 2)	24%
+shape-margin	shape-margin:12px;	1	12px
+shape-margin	shape-margin:12px;	2 1 10px	12px
+shape-outside	shape-outside:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	inherit	none
+shape-outside	shape-outside:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--l)	none
+shape-outside	shape-outside:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--n)	none
+shape-outside	shape-outside:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--c)	none
+shape-outside	shape-outside:url("data:image/gif;base64,R0lGODlhAQABAAAAACw=");	var(--vide)	none
+shape-rendering	shape-rendering:crispedges;	inherit	auto
+shape-rendering	shape-rendering:crispedges;	var(--l)	auto
+shape-rendering	shape-rendering:crispedges;	var(--n)	auto
+shape-rendering	shape-rendering:crispedges;	var(--c)	auto
+shape-rendering	shape-rendering:crispedges;	var(--vide)	auto
+shape-rendering	shape-rendering:crispedges;	0	crispedges
+shape-rendering	shape-rendering:crispedges;	blur(2px)	crispedges
+speak	speak:digits;	inherit	normal
+speak	speak:digits;	var(--l)	normal
+speak	speak:digits;	var(--n)	normal
+speak	speak:digits;	var(--c)	normal
+speak	speak:digits;	var(--vide)	normal
+speak	speak:digits;	0	digits
+speak	speak:digits;	blur(2px)	digits
+stop-color	stop-color:red;	inherit	rgb(0, 0, 0)
+stop-color	stop-color:red;	var(--l)	rgb(0, 0, 0)
+stop-color	stop-color:red;	var(--n)	rgb(0, 0, 0)
+stop-color	stop-color:red;	var(--c)	rgb(1, 2, 3)
+stop-color	stop-color:red;	var(--vide)	rgb(0, 0, 0)
+stop-color	stop-color:red;	0	rgb(255, 0, 0)
+stop-color	stop-color:red;	steps(3, start)	rgb(255, 0, 0)
+stop-opacity	stop-opacity:0;	inherit	1
+stop-opacity	stop-opacity:0;	1	1
+stop-opacity	stop-opacity:0;	calc(2 * 3)	1
+stop-opacity	stop-opacity:0;	calc(5 / 2)	1
+stop-opacity	stop-opacity:0;	calc(12% * 2)	0.24
+stop-opacity	stop-opacity:0;	0px	0
+stop-opacity	stop-opacity:0;	saturate(2)	0
+stroke	stroke:red;	inherit	none
+stroke	stroke:red;	var(--l)	none
+stroke	stroke:red;	var(--n)	none
+stroke	stroke:red;	var(--c)	rgb(1, 2, 3)
+stroke	stroke:red;	var(--vide)	none
+stroke	stroke:red;	0	rgb(255, 0, 0)
+stroke	stroke:red;	steps(4)	rgb(255, 0, 0)
+stroke-dasharray	stroke-dasharray:0;	inherit	none
+stroke-dasharray	stroke-dasharray:0;	1	1px
+stroke-dasharray	stroke-dasharray:0;	calc(6px * 2)	12px
+stroke-dasharray	stroke-dasharray:0;	calc(50% - 10px)	calc(50% - 10px)
+stroke-dasharray	stroke-dasharray:0;	calc(1em + 2px)	22px
+stroke-dasharray	stroke-dasharray:0;	-1	0px
+stroke-dasharray	stroke-dasharray:0;	auto auto	0px
+stroke-dashoffset	stroke-dashoffset:1;	inherit	0px
+stroke-dashoffset	stroke-dashoffset:1;	0	0px
+stroke-dashoffset	stroke-dashoffset:1;	calc(6px * 2)	12px
+stroke-dashoffset	stroke-dashoffset:1;	calc(50% - 10px)	calc(50% - 10px)
+stroke-dashoffset	stroke-dashoffset:1;	calc(1em + 2px)	22px
+stroke-dashoffset	stroke-dashoffset:1;	48deg	1px
+stroke-dashoffset	stroke-dashoffset:1;	10px auto	1px
+stroke-linecap	stroke-linecap:round;	inherit	butt
+stroke-linecap	stroke-linecap:round;	var(--l)	butt
+stroke-linecap	stroke-linecap:round;	var(--n)	butt
+stroke-linecap	stroke-linecap:round;	var(--c)	butt
+stroke-linecap	stroke-linecap:round;	var(--vide)	butt
+stroke-linecap	stroke-linecap:round;	0	round
+stroke-linecap	stroke-linecap:round;	blur(2px)	round
+stroke-linejoin	stroke-linejoin:bevel;	inherit	miter
+stroke-linejoin	stroke-linejoin:bevel;	var(--l)	miter
+stroke-linejoin	stroke-linejoin:bevel;	var(--n)	miter
+stroke-linejoin	stroke-linejoin:bevel;	var(--c)	miter
+stroke-linejoin	stroke-linejoin:bevel;	var(--vide)	miter
+stroke-linejoin	stroke-linejoin:bevel;	0	bevel
+stroke-linejoin	stroke-linejoin:bevel;	blur(2px)	bevel
+stroke-miterlimit	stroke-miterlimit:0;	inherit	4
+stroke-miterlimit	stroke-miterlimit:0;	1	1
+stroke-miterlimit	stroke-miterlimit:0;	calc(2 * 3)	6
+stroke-miterlimit	stroke-miterlimit:0;	calc(5 / 2)	2.5
+stroke-miterlimit	stroke-miterlimit:0;	var(--l)	4
+stroke-miterlimit	stroke-miterlimit:0;	-1	0
+stroke-miterlimit	stroke-miterlimit:0;	hue-rotate(45deg)	0
+stroke-opacity	stroke-opacity:0;	inherit	1
+stroke-opacity	stroke-opacity:0;	1	1
+stroke-opacity	stroke-opacity:0;	calc(2 * 3)	1
+stroke-opacity	stroke-opacity:0;	calc(5 / 2)	1
+stroke-opacity	stroke-opacity:0;	calc(12% * 2)	0.24
+stroke-opacity	stroke-opacity:0;	0px	0
+stroke-opacity	stroke-opacity:0;	saturate(2)	0
+stroke-width	stroke-width:0;	inherit	1px
+stroke-width	stroke-width:0;	1	1px
+stroke-width	stroke-width:0;	calc(6px * 2)	12px
+stroke-width	stroke-width:0;	calc(50% - 10px)	calc(50% - 10px)
+stroke-width	stroke-width:0;	calc(1em + 2px)	22px
+stroke-width	stroke-width:0;	-1	0px
+stroke-width	stroke-width:0;	10px, 20px	0px
+tab-size	tab-size:0;	inherit	8
+tab-size	tab-size:0;	1	1
+tab-size	tab-size:0;	calc(6px * 2)	12px
+tab-size	tab-size:0;	calc(1em + 2px)	22px
+tab-size	tab-size:0;	calc(2 * 3)	6
+tab-size	tab-size:0;	-1	0
+tab-size	tab-size:0;	24% 10px	0
+table-layout	table-layout:fixed;	inherit	auto
+table-layout	table-layout:fixed;	var(--l)	auto
+table-layout	table-layout:fixed;	var(--n)	auto
+table-layout	table-layout:fixed;	var(--c)	auto
+table-layout	table-layout:fixed;	var(--vide)	auto
+table-layout	table-layout:fixed;	0	fixed
+table-layout	table-layout:fixed;	blur(2px)	fixed
+text-align	text-align:-webkit-right;	inherit	left
+text-align	text-align:-webkit-right;	var(--l)	left
+text-align	text-align:-webkit-right;	var(--n)	left
+text-align	text-align:-webkit-right;	var(--c)	left
+text-align	text-align:-webkit-right;	var(--vide)	left
+text-align	text-align:-webkit-right;	0	-webkit-right
+text-align	text-align:-webkit-right;	blur(2px)	-webkit-right
+text-align-last	text-align-last:center;	inherit	auto
+text-align-last	text-align-last:center;	var(--l)	auto
+text-align-last	text-align-last:center;	var(--n)	auto
+text-align-last	text-align-last:center;	var(--c)	auto
+text-align-last	text-align-last:center;	var(--vide)	auto
+text-align-last	text-align-last:center;	0	center
+text-align-last	text-align-last:center;	blur(2px)	center
+text-anchor	text-anchor:end;	inherit	start
+text-anchor	text-anchor:end;	var(--l)	start
+text-anchor	text-anchor:end;	var(--n)	start
+text-anchor	text-anchor:end;	var(--c)	start
+text-anchor	text-anchor:end;	var(--vide)	start
+text-anchor	text-anchor:end;	0	end
+text-anchor	text-anchor:end;	blur(2px)	end
+text-autospace	text-autospace:normal;	inherit	no-autospace
+text-autospace	text-autospace:normal;	var(--l)	no-autospace
+text-autospace	text-autospace:normal;	var(--n)	no-autospace
+text-autospace	text-autospace:normal;	var(--c)	no-autospace
+text-autospace	text-autospace:normal;	var(--vide)	no-autospace
+text-autospace	text-autospace:normal;	0	normal
+text-autospace	text-autospace:normal;	blur(2px)	normal
+text-box	text-box:auto;	inherit	normal
+text-box	text-box:auto;	var(--l)	normal
+text-box	text-box:auto;	var(--n)	normal
+text-box	text-box:auto;	var(--c)	normal
+text-box	text-box:auto;	var(--vide)	normal
+text-box	text-box:auto;	0	trim-both
+text-box	text-box:auto;	blur(2px)	trim-both
+text-box-edge	text-box-edge:text;	inherit	auto
+text-box-edge	text-box-edge:text;	var(--l)	auto
+text-box-edge	text-box-edge:text;	var(--n)	auto
+text-box-edge	text-box-edge:text;	var(--c)	auto
+text-box-edge	text-box-edge:text;	var(--vide)	auto
+text-box-edge	text-box-edge:text;	0	text
+text-box-edge	text-box-edge:text;	blur(2px)	text
+text-box-trim	text-box-trim:trim-both;	inherit	none
+text-box-trim	text-box-trim:trim-both;	var(--l)	none
+text-box-trim	text-box-trim:trim-both;	var(--n)	none
+text-box-trim	text-box-trim:trim-both;	var(--c)	none
+text-box-trim	text-box-trim:trim-both;	var(--vide)	none
+text-box-trim	text-box-trim:trim-both;	0	trim-both
+text-box-trim	text-box-trim:trim-both;	blur(2px)	trim-both
+text-combine-upright	text-combine-upright:all;	inherit	none
+text-combine-upright	text-combine-upright:all;	var(--l)	none
+text-combine-upright	text-combine-upright:all;	var(--n)	none
+text-combine-upright	text-combine-upright:all;	var(--c)	none
+text-combine-upright	text-combine-upright:all;	var(--vide)	none
+text-combine-upright	text-combine-upright:all;	0	all
+text-combine-upright	text-combine-upright:all;	blur(2px)	all
+text-decoration-color	text-decoration-color:red;	inherit	rgb(10, 20, 30)
+text-decoration-color	text-decoration-color:red;	var(--l)	rgb(10, 20, 30)
+text-decoration-color	text-decoration-color:red;	var(--n)	rgb(10, 20, 30)
+text-decoration-color	text-decoration-color:red;	var(--c)	rgb(1, 2, 3)
+text-decoration-color	text-decoration-color:red;	var(--vide)	rgb(10, 20, 30)
+text-decoration-color	text-decoration-color:red;	0	rgb(255, 0, 0)
+text-decoration-color	text-decoration-color:red;	steps(3, start)	rgb(255, 0, 0)
+text-decoration-inset	text-decoration-inset:12px;	inherit	0px
+text-decoration-inset	text-decoration-inset:12px;	0	0px
+text-decoration-inset	text-decoration-inset:12px;	calc(50% - 10px)	calc(50% - 10px)
+text-decoration-inset	text-decoration-inset:12px;	calc(1em + 2px)	22px
+text-decoration-inset	text-decoration-inset:12px;	calc(12% * 2)	24%
+text-decoration-inset	text-decoration-inset:12px;	1	12px
+text-decoration-inset	text-decoration-inset:12px;	2 1 10px	12px
+text-decoration-line	text-decoration-line:underline;	inherit	none
+text-decoration-line	text-decoration-line:underline;	var(--l)	none
+text-decoration-line	text-decoration-line:underline;	var(--n)	none
+text-decoration-line	text-decoration-line:underline;	var(--c)	none
+text-decoration-line	text-decoration-line:underline;	var(--vide)	none
+text-decoration-line	text-decoration-line:underline;	0	underline
+text-decoration-line	text-decoration-line:underline;	1 1 0 45deg	underline
+text-decoration-skip-ink	text-decoration-skip-ink:all;	inherit	auto
+text-decoration-skip-ink	text-decoration-skip-ink:all;	var(--l)	auto
+text-decoration-skip-ink	text-decoration-skip-ink:all;	var(--n)	auto
+text-decoration-skip-ink	text-decoration-skip-ink:all;	var(--c)	auto
+text-decoration-skip-ink	text-decoration-skip-ink:all;	var(--vide)	auto
+text-decoration-skip-ink	text-decoration-skip-ink:all;	0	all
+text-decoration-skip-ink	text-decoration-skip-ink:all;	blur(2px)	all
+text-decoration-style	text-decoration-style:dashed;	inherit	solid
+text-decoration-style	text-decoration-style:dashed;	var(--l)	solid
+text-decoration-style	text-decoration-style:dashed;	var(--n)	solid
+text-decoration-style	text-decoration-style:dashed;	var(--c)	solid
+text-decoration-style	text-decoration-style:dashed;	var(--vide)	solid
+text-decoration-style	text-decoration-style:dashed;	0	dashed
+text-decoration-style	text-decoration-style:dashed;	blur(2px)	dashed
+text-decoration-thickness	text-decoration-thickness:0;	inherit	auto
+text-decoration-thickness	text-decoration-thickness:0;	0px	0px
+text-decoration-thickness	text-decoration-thickness:0;	calc(6px * 2)	12px
+text-decoration-thickness	text-decoration-thickness:0;	calc(50% - 10px)	calc(50% - 10px)
+text-decoration-thickness	text-decoration-thickness:0;	calc(1em + 2px)	22px
+text-emphasis	text-emphasis:red;	inherit	none rgb(10, 20, 30)
+text-emphasis	text-emphasis:red;	var(--l)	none rgb(10, 20, 30)
+text-emphasis	text-emphasis:red;	var(--n)	none rgb(10, 20, 30)
+text-emphasis	text-emphasis:red;	var(--c)	none rgb(1, 2, 3)
+text-emphasis	text-emphasis:red;	var(--vide)	none rgb(10, 20, 30)
+text-emphasis	text-emphasis:red;	0	none rgb(255, 0, 0)
+text-emphasis	text-emphasis:red;	url("#f")	none rgb(255, 0, 0)
+text-emphasis-color	text-emphasis-color:red;	inherit	rgb(10, 20, 30)
+text-emphasis-color	text-emphasis-color:red;	var(--l)	rgb(10, 20, 30)
+text-emphasis-color	text-emphasis-color:red;	var(--n)	rgb(10, 20, 30)
+text-emphasis-color	text-emphasis-color:red;	var(--c)	rgb(1, 2, 3)
+text-emphasis-color	text-emphasis-color:red;	var(--vide)	rgb(10, 20, 30)
+text-emphasis-color	text-emphasis-color:red;	0	rgb(255, 0, 0)
+text-emphasis-color	text-emphasis-color:red;	steps(3, start)	rgb(255, 0, 0)
+text-emphasis-position	text-emphasis-position:under left;	inherit	over
+text-emphasis-position	text-emphasis-position:under left;	var(--l)	over
+text-emphasis-position	text-emphasis-position:under left;	var(--n)	over
+text-emphasis-position	text-emphasis-position:under left;	var(--c)	over
+text-emphasis-position	text-emphasis-position:under left;	var(--vide)	over
+text-emphasis-position	text-emphasis-position:under left;	0	under left
+text-emphasis-position	text-emphasis-position:under left;	blur(2px)	under left
+text-emphasis-style	text-emphasis-style:"a";	inherit	none
+text-emphasis-style	text-emphasis-style:"a";	var(--l)	none
+text-emphasis-style	text-emphasis-style:"a";	var(--n)	none
+text-emphasis-style	text-emphasis-style:"a";	var(--c)	none
+text-emphasis-style	text-emphasis-style:"a";	var(--vide)	none
+text-emphasis-style	text-emphasis-style:"a";	0	"a"
+text-emphasis-style	text-emphasis-style:"a";	x 45deg	"a"
+text-fit	text-fit:grow;	inherit	none
+text-fit	text-fit:grow;	var(--l)	none
+text-fit	text-fit:grow;	var(--n)	none
+text-fit	text-fit:grow;	var(--c)	none
+text-fit	text-fit:grow;	var(--vide)	none
+text-fit	text-fit:grow;	0	grow
+text-fit	text-fit:grow;	blur(2px)	grow
+text-indent	text-indent:12px;	inherit	0px
+text-indent	text-indent:12px;	0	0px
+text-indent	text-indent:12px;	calc(50% - 10px)	calc(50% - 10px)
+text-indent	text-indent:12px;	calc(1em + 2px)	22px
+text-indent	text-indent:12px;	calc(12% * 2)	24%
+text-indent	text-indent:12px;	1	12px
+text-indent	text-indent:12px;	1 1 0	12px
+text-justify	text-justify:distribute;	inherit	auto
+text-justify	text-justify:distribute;	var(--l)	auto
+text-justify	text-justify:distribute;	var(--n)	auto
+text-justify	text-justify:distribute;	var(--c)	auto
+text-justify	text-justify:distribute;	var(--vide)	auto
+text-orientation	text-orientation:sideways;	inherit	mixed
+text-orientation	text-orientation:sideways;	var(--l)	mixed
+text-orientation	text-orientation:sideways;	var(--n)	mixed
+text-orientation	text-orientation:sideways;	var(--c)	mixed
+text-orientation	text-orientation:sideways;	var(--vide)	mixed
+text-orientation	text-orientation:sideways;	0	sideways
+text-orientation	text-orientation:sideways;	blur(2px)	sideways
+text-overflow	text-overflow:"a";	inherit	clip
+text-overflow	text-overflow:"a";	var(--l)	clip
+text-overflow	text-overflow:"a";	var(--n)	clip
+text-overflow	text-overflow:"a";	var(--c)	clip
+text-overflow	text-overflow:"a";	var(--vide)	clip
+text-overflow	text-overflow:"a";	0	"a"
+text-overflow	text-overflow:"a";	1 1 0 45deg	"a"
+text-rendering	text-rendering:optimizelegibility;	inherit	auto
+text-rendering	text-rendering:optimizelegibility;	var(--l)	auto
+text-rendering	text-rendering:optimizelegibility;	var(--n)	auto
+text-rendering	text-rendering:optimizelegibility;	var(--c)	auto
+text-rendering	text-rendering:optimizelegibility;	var(--vide)	auto
+text-rendering	text-rendering:optimizelegibility;	0	optimizelegibility
+text-rendering	text-rendering:optimizelegibility;	blur(2px)	optimizelegibility
+text-shadow	text-shadow:10px 20px;	inherit	none
+text-shadow	text-shadow:10px 20px;	var(--l)	none
+text-shadow	text-shadow:10px 20px;	var(--n)	none
+text-shadow	text-shadow:10px 20px;	var(--c)	none
+text-shadow	text-shadow:10px 20px;	var(--vide)	none
+text-shadow	text-shadow:10px 20px;	0	rgb(10, 20, 30) 10px 20px 0px
+text-shadow	text-shadow:10px 20px;	matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)	rgb(10, 20, 30) 10px 20px 0px
+text-size-adjust	text-size-adjust:24%;	inherit	auto
+text-size-adjust	text-size-adjust:24%;	100%	100%
+text-size-adjust	text-size-adjust:24%;	var(--l)	auto
+text-size-adjust	text-size-adjust:24%;	var(--n)	auto
+text-size-adjust	text-size-adjust:24%;	var(--c)	auto
+text-size-adjust	text-size-adjust:24%;	0	24%
+text-size-adjust	text-size-adjust:24%;	brightness(1.5)	24%
+text-spacing-trim	text-spacing-trim:space-all;	inherit	normal
+text-spacing-trim	text-spacing-trim:space-all;	var(--l)	normal
+text-spacing-trim	text-spacing-trim:space-all;	var(--n)	normal
+text-spacing-trim	text-spacing-trim:space-all;	var(--c)	normal
+text-spacing-trim	text-spacing-trim:space-all;	var(--vide)	normal
+text-spacing-trim	text-spacing-trim:space-all;	0	space-all
+text-spacing-trim	text-spacing-trim:space-all;	blur(2px)	space-all
+text-transform	text-transform:capitalize;	inherit	none
+text-transform	text-transform:capitalize;	var(--l)	none
+text-transform	text-transform:capitalize;	var(--n)	none
+text-transform	text-transform:capitalize;	var(--c)	none
+text-transform	text-transform:capitalize;	var(--vide)	none
+text-transform	text-transform:capitalize;	0	capitalize
+text-transform	text-transform:capitalize;	blur(2px)	capitalize
+text-underline-offset	text-underline-offset:0;	inherit	auto
+text-underline-offset	text-underline-offset:0;	0px	0px
+text-underline-offset	text-underline-offset:0;	calc(6px * 2)	12px
+text-underline-offset	text-underline-offset:0;	calc(50% - 10px)	calc(50% - 10px)
+text-underline-offset	text-underline-offset:0;	calc(1em + 2px)	22px
+text-underline-position	text-underline-position:under left;	inherit	auto
+text-underline-position	text-underline-position:under left;	var(--l)	auto
+text-underline-position	text-underline-position:under left;	var(--n)	auto
+text-underline-position	text-underline-position:under left;	var(--c)	auto
+text-underline-position	text-underline-position:under left;	var(--vide)	auto
+text-underline-position	text-underline-position:under left;	0	under left
+text-underline-position	text-underline-position:under left;	1 1 0 45deg	under left
+text-wrap-mode	text-wrap-mode:nowrap;	inherit	wrap
+text-wrap-mode	text-wrap-mode:nowrap;	var(--l)	wrap
+text-wrap-mode	text-wrap-mode:nowrap;	var(--n)	wrap
+text-wrap-mode	text-wrap-mode:nowrap;	var(--c)	wrap
+text-wrap-mode	text-wrap-mode:nowrap;	var(--vide)	wrap
+text-wrap-mode	text-wrap-mode:nowrap;	0	nowrap
+text-wrap-mode	text-wrap-mode:nowrap;	blur(2px)	nowrap
+text-wrap-style	text-wrap-style:balance;	inherit	auto
+text-wrap-style	text-wrap-style:balance;	var(--l)	auto
+text-wrap-style	text-wrap-style:balance;	var(--n)	auto
+text-wrap-style	text-wrap-style:balance;	var(--c)	auto
+text-wrap-style	text-wrap-style:balance;	var(--vide)	auto
+text-wrap-style	text-wrap-style:balance;	0	balance
+text-wrap-style	text-wrap-style:balance;	blur(2px)	balance
+timeline-scope	timeline-scope:--nom;	inherit	none
+timeline-scope	timeline-scope:--nom;	var(--l)	none
+timeline-scope	timeline-scope:--nom;	var(--n)	none
+timeline-scope	timeline-scope:--nom;	var(--c)	none
+timeline-scope	timeline-scope:--nom;	var(--vide)	none
+timeline-scope	timeline-scope:--nom;	0	--nom
+timeline-scope	timeline-scope:--nom;	1 1 0 45deg	--nom
+timeline-trigger	timeline-trigger:0;	inherit	none
+timeline-trigger	timeline-trigger:0;	12px	12px
+timeline-trigger	timeline-trigger:0;	calc(6px * 2)	12px
+timeline-trigger	timeline-trigger:0;	calc(50% - 10px)	calc(50% - 10px)
+timeline-trigger	timeline-trigger:0;	calc(1em + 2px)	22px
+timeline-trigger	timeline-trigger:0;	1	0px
+timeline-trigger	timeline-trigger:0;	opacity, width	0px
+timeline-trigger-activation-range	timeline-trigger-activation-range:0;	inherit	normal
+timeline-trigger-activation-range	timeline-trigger-activation-range:0;	12px	12px
+timeline-trigger-activation-range	timeline-trigger-activation-range:0;	calc(6px * 2)	12px
+timeline-trigger-activation-range	timeline-trigger-activation-range:0;	calc(50% - 10px)	calc(50% - 10px)
+timeline-trigger-activation-range	timeline-trigger-activation-range:0;	calc(1em + 2px)	22px
+timeline-trigger-activation-range	timeline-trigger-activation-range:0;	1	0px
+timeline-trigger-activation-range	timeline-trigger-activation-range:0;	1 2	0px
+timeline-trigger-activation-range-end	timeline-trigger-activation-range-end:0;	inherit	normal
+timeline-trigger-activation-range-end	timeline-trigger-activation-range-end:0;	12px	12px
+timeline-trigger-activation-range-end	timeline-trigger-activation-range-end:0;	calc(6px * 2)	12px
+timeline-trigger-activation-range-end	timeline-trigger-activation-range-end:0;	calc(50% - 10px)	calc(50% - 10px)
+timeline-trigger-activation-range-end	timeline-trigger-activation-range-end:0;	calc(1em + 2px)	22px
+timeline-trigger-activation-range-end	timeline-trigger-activation-range-end:0;	1	0px
+timeline-trigger-activation-range-end	timeline-trigger-activation-range-end:0;	1 2 3 4	0px
+timeline-trigger-activation-range-start	timeline-trigger-activation-range-start:0;	inherit	normal
+timeline-trigger-activation-range-start	timeline-trigger-activation-range-start:0;	12px	12px
+timeline-trigger-activation-range-start	timeline-trigger-activation-range-start:0;	calc(6px * 2)	12px
+timeline-trigger-activation-range-start	timeline-trigger-activation-range-start:0;	calc(50% - 10px)	calc(50% - 10px)
+timeline-trigger-activation-range-start	timeline-trigger-activation-range-start:0;	calc(1em + 2px)	22px
+timeline-trigger-activation-range-start	timeline-trigger-activation-range-start:0;	1	0px
+timeline-trigger-activation-range-start	timeline-trigger-activation-range-start:0;	1 2 3 4	0px
+timeline-trigger-active-range	timeline-trigger-active-range:0;	inherit	auto
+timeline-trigger-active-range	timeline-trigger-active-range:0;	12px	12px
+timeline-trigger-active-range	timeline-trigger-active-range:0;	calc(6px * 2)	12px
+timeline-trigger-active-range	timeline-trigger-active-range:0;	calc(50% - 10px)	calc(50% - 10px)
+timeline-trigger-active-range	timeline-trigger-active-range:0;	calc(1em + 2px)	22px
+timeline-trigger-active-range	timeline-trigger-active-range:0;	1	0px
+timeline-trigger-active-range	timeline-trigger-active-range:0;	1px 2px 3px 4px	0px
+timeline-trigger-active-range-end	timeline-trigger-active-range-end:0;	inherit	auto
+timeline-trigger-active-range-end	timeline-trigger-active-range-end:0;	12px	12px
+timeline-trigger-active-range-end	timeline-trigger-active-range-end:0;	calc(6px * 2)	12px
+timeline-trigger-active-range-end	timeline-trigger-active-range-end:0;	calc(50% - 10px)	calc(50% - 10px)
+timeline-trigger-active-range-end	timeline-trigger-active-range-end:0;	calc(1em + 2px)	22px
+timeline-trigger-active-range-end	timeline-trigger-active-range-end:0;	1	0px
+timeline-trigger-active-range-end	timeline-trigger-active-range-end:0;	1 2 3 4	0px
+timeline-trigger-active-range-start	timeline-trigger-active-range-start:0;	inherit	auto
+timeline-trigger-active-range-start	timeline-trigger-active-range-start:0;	12px	12px
+timeline-trigger-active-range-start	timeline-trigger-active-range-start:0;	calc(6px * 2)	12px
+timeline-trigger-active-range-start	timeline-trigger-active-range-start:0;	calc(50% - 10px)	calc(50% - 10px)
+timeline-trigger-active-range-start	timeline-trigger-active-range-start:0;	calc(1em + 2px)	22px
+timeline-trigger-active-range-start	timeline-trigger-active-range-start:0;	1	0px
+timeline-trigger-active-range-start	timeline-trigger-active-range-start:0;	1 2 3 4	0px
+timeline-trigger-name	timeline-trigger-name:--nom;	inherit	none
+timeline-trigger-name	timeline-trigger-name:--nom;	var(--l)	none
+timeline-trigger-name	timeline-trigger-name:--nom;	var(--n)	none
+timeline-trigger-name	timeline-trigger-name:--nom;	var(--c)	none
+timeline-trigger-name	timeline-trigger-name:--nom;	var(--vide)	none
+timeline-trigger-name	timeline-trigger-name:--nom;	0	--nom
+timeline-trigger-name	timeline-trigger-name:--nom;	1 1 0 45deg	--nom
+timeline-trigger-source	timeline-trigger-source:--nom;	inherit	auto
+timeline-trigger-source	timeline-trigger-source:--nom;	var(--l)	auto
+timeline-trigger-source	timeline-trigger-source:--nom;	var(--n)	auto
+timeline-trigger-source	timeline-trigger-source:--nom;	var(--c)	auto
+timeline-trigger-source	timeline-trigger-source:--nom;	var(--vide)	auto
+timeline-trigger-source	timeline-trigger-source:--nom;	0	--nom
+timeline-trigger-source	timeline-trigger-source:--nom;	1 1 0 45deg	--nom
+top	position:relative;top:12px;	inherit	0px
+top	position:relative;top:12px;	0	0px
+top	position:relative;top:12px;	calc(1em + 2px)	22px
+top	position:relative;top:12px;	calc(-1 * 12px)	-12px
+top	position:relative;top:12px;	calc(1px * infinity)	3.35544e+07px
+top	position:relative;top:12px;	1	12px
+top	position:relative;top:12px;	1 1 0	12px
+touch-action	touch-action:pan-x pan-y;	inherit	auto
+touch-action	touch-action:pan-x pan-y;	var(--l)	auto
+touch-action	touch-action:pan-x pan-y;	var(--n)	auto
+touch-action	touch-action:pan-x pan-y;	var(--c)	auto
+touch-action	touch-action:pan-x pan-y;	var(--vide)	auto
+touch-action	touch-action:pan-x pan-y;	0	pan-x pan-y
+touch-action	touch-action:pan-x pan-y;	blur(2px)	pan-x pan-y
+transform	transform:translate(10px, 20%);	inherit	none
+transform	transform:translate(10px, 20%);	var(--l)	none
+transform	transform:translate(10px, 20%);	var(--n)	none
+transform	transform:translate(10px, 20%);	var(--c)	none
+transform	transform:translate(10px, 20%);	var(--vide)	none
+transform-box	transform-box:border-box;	inherit	view-box
+transform-box	transform-box:border-box;	var(--l)	view-box
+transform-box	transform-box:border-box;	var(--n)	view-box
+transform-box	transform-box:border-box;	var(--c)	view-box
+transform-box	transform-box:border-box;	var(--vide)	view-box
+transform-box	transform-box:border-box;	0	border-box
+transform-box	transform-box:border-box;	blur(2px)	border-box
+transform-origin	transform-origin:0;	10px 20px	10px 20px
+transform-origin	transform-origin:0;	left top	0px 0px
+transform-origin	transform-origin:0;	1px 2px 3px	1px 2px 3px
+transform-origin	transform-origin:0;	10px 10px	10px 10px
+transform-origin	transform-origin:0;	0 0 5px	0px 0px 5px
+transform-style	transform-style:preserve-3d;	inherit	flat
+transform-style	transform-style:preserve-3d;	var(--l)	flat
+transform-style	transform-style:preserve-3d;	var(--n)	flat
+transform-style	transform-style:preserve-3d;	var(--c)	flat
+transform-style	transform-style:preserve-3d;	var(--vide)	flat
+transform-style	transform-style:preserve-3d;	0	preserve-3d
+transform-style	transform-style:preserve-3d;	blur(2px)	preserve-3d
+transition-behavior	transition-behavior:allow-discrete;	inherit	normal
+transition-behavior	transition-behavior:allow-discrete;	var(--l)	normal
+transition-behavior	transition-behavior:allow-discrete;	var(--n)	normal
+transition-behavior	transition-behavior:allow-discrete;	var(--c)	normal
+transition-behavior	transition-behavior:allow-discrete;	var(--vide)	normal
+transition-behavior	transition-behavior:allow-discrete;	0	allow-discrete
+transition-behavior	transition-behavior:allow-discrete;	blur(2px)	allow-discrete
+transition-delay	transition-delay:1.2s;	inherit	0s
+transition-delay	transition-delay:1.2s;	300ms	0.3s
+transition-delay	transition-delay:1.2s;	var(--l)	0s
+transition-delay	transition-delay:1.2s;	var(--n)	0s
+transition-delay	transition-delay:1.2s;	var(--c)	0s
+transition-delay	transition-delay:1.2s;	0	1.2s
+transition-delay	transition-delay:1.2s;	brightness(1.5)	1.2s
+transition-duration	transition-duration:1.2s;	inherit	0s
+transition-duration	transition-duration:1.2s;	300ms	0.3s
+transition-duration	transition-duration:1.2s;	var(--l)	0s
+transition-duration	transition-duration:1.2s;	var(--n)	0s
+transition-duration	transition-duration:1.2s;	var(--c)	0s
+transition-duration	transition-duration:1.2s;	0	1.2s
+transition-duration	transition-duration:1.2s;	blur()	1.2s
+transition-property	transition-property:red;	inherit	all
+transition-property	transition-property:red;	var(--l)	all
+transition-property	transition-property:red;	var(--n)	all
+transition-property	transition-property:red;	var(--c)	all
+transition-property	transition-property:red;	var(--vide)	all
+transition-property	transition-property:red;	0	red
+transition-property	transition-property:red;	skew(10deg, 5deg)	red
+transition-timing-function	transition-timing-function:cubic-bezier(.1, .2, .3, .4);	inherit	ease
+transition-timing-function	transition-timing-function:cubic-bezier(.1, .2, .3, .4);	var(--l)	ease
+transition-timing-function	transition-timing-function:cubic-bezier(.1, .2, .3, .4);	var(--n)	ease
+transition-timing-function	transition-timing-function:cubic-bezier(.1, .2, .3, .4);	var(--c)	ease
+transition-timing-function	transition-timing-function:cubic-bezier(.1, .2, .3, .4);	var(--vide)	ease
+transition-timing-function	transition-timing-function:cubic-bezier(.1, .2, .3, .4);	0	cubic-bezier(0.1, 0.2, 0.3, 0.4)
+transition-timing-function	transition-timing-function:cubic-bezier(.1, .2, .3, .4);	matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1)	cubic-bezier(0.1, 0.2, 0.3, 0.4)
+translate	translate:0;	inherit	none
+translate	translate:0;	12px	12px
+translate	translate:0;	calc(6px * 2)	12px
+translate	translate:0;	calc(50% - 10px)	calc(50% - 10px)
+translate	translate:0;	calc(1em + 2px)	22px
+translate	translate:0;	1	0px
+translate	translate:0;	2 1 10px	0px
+trigger-scope	trigger-scope:--nom;	inherit	none
+trigger-scope	trigger-scope:--nom;	var(--l)	none
+trigger-scope	trigger-scope:--nom;	var(--n)	none
+trigger-scope	trigger-scope:--nom;	var(--c)	none
+trigger-scope	trigger-scope:--nom;	var(--vide)	none
+trigger-scope	trigger-scope:--nom;	0	--nom
+trigger-scope	trigger-scope:--nom;	1 1 0 45deg	--nom
+unicode-bidi	unicode-bidi:bidi-override;	initial	normal
+unicode-bidi	unicode-bidi:bidi-override;	var(--l)	normal
+unicode-bidi	unicode-bidi:bidi-override;	var(--n)	normal
+unicode-bidi	unicode-bidi:bidi-override;	var(--c)	normal
+unicode-bidi	unicode-bidi:bidi-override;	var(--vide)	normal
+unicode-bidi	unicode-bidi:bidi-override;	0	bidi-override
+unicode-bidi	unicode-bidi:bidi-override;	blur(2px)	bidi-override
+user-select	user-select:all;	inherit	auto
+user-select	user-select:all;	var(--l)	auto
+user-select	user-select:all;	var(--n)	auto
+user-select	user-select:all;	var(--c)	auto
+user-select	user-select:all;	var(--vide)	auto
+user-select	user-select:all;	0	all
+user-select	user-select:all;	blur(2px)	all
+vector-effect	vector-effect:non-scaling-stroke;	inherit	none
+vector-effect	vector-effect:non-scaling-stroke;	var(--l)	none
+vector-effect	vector-effect:non-scaling-stroke;	var(--n)	none
+vector-effect	vector-effect:non-scaling-stroke;	var(--c)	none
+vector-effect	vector-effect:non-scaling-stroke;	var(--vide)	none
+vector-effect	vector-effect:non-scaling-stroke;	0	non-scaling-stroke
+vector-effect	vector-effect:non-scaling-stroke;	blur(2px)	non-scaling-stroke
+vertical-align	vertical-align:0;	inherit	baseline
+vertical-align	vertical-align:0;	12px	12px
+vertical-align	vertical-align:0;	calc(6px * 2)	12px
+vertical-align	vertical-align:0;	calc(1em + 2px)	22px
+vertical-align	vertical-align:0;	calc(12% * 2)	24%
+vertical-align	vertical-align:0;	1	0px
+vertical-align	vertical-align:0;	2 1 10px	0px
+view-timeline	view-timeline:--nom;	inherit	none
+view-timeline	view-timeline:--nom;	var(--l)	none
+view-timeline	view-timeline:--nom;	var(--n)	none
+view-timeline	view-timeline:--nom;	var(--c)	none
+view-timeline	view-timeline:--nom;	var(--vide)	none
+view-timeline	view-timeline:--nom;	0	--nom
+view-timeline	view-timeline:--nom;	1 1 0 45deg	--nom
+view-timeline-axis	view-timeline-axis:inline;	inherit	block
+view-timeline-axis	view-timeline-axis:inline;	var(--l)	block
+view-timeline-axis	view-timeline-axis:inline;	var(--n)	block
+view-timeline-axis	view-timeline-axis:inline;	var(--c)	block
+view-timeline-axis	view-timeline-axis:inline;	var(--vide)	block
+view-timeline-axis	view-timeline-axis:inline;	0	inline
+view-timeline-axis	view-timeline-axis:inline;	blur(2px)	inline
+view-timeline-inset	view-timeline-inset:0;	inherit	auto
+view-timeline-inset	view-timeline-inset:0;	12px	12px
+view-timeline-inset	view-timeline-inset:0;	calc(6px * 2)	12px
+view-timeline-inset	view-timeline-inset:0;	calc(50% - 10px)	calc(50% - 10px)
+view-timeline-inset	view-timeline-inset:0;	calc(1em + 2px)	22px
+view-timeline-inset	view-timeline-inset:0;	1	0px
+view-timeline-inset	view-timeline-inset:0;	1 2	0px
+view-timeline-name	view-timeline-name:--nom;	inherit	none
+view-timeline-name	view-timeline-name:--nom;	var(--l)	none
+view-timeline-name	view-timeline-name:--nom;	var(--n)	none
+view-timeline-name	view-timeline-name:--nom;	var(--c)	none
+view-timeline-name	view-timeline-name:--nom;	var(--vide)	none
+view-timeline-name	view-timeline-name:--nom;	0	--nom
+view-timeline-name	view-timeline-name:--nom;	1 1 0 45deg	--nom
+view-transition-class	view-transition-class:red;	inherit	none
+view-transition-class	view-transition-class:red;	var(--l)	none
+view-transition-class	view-transition-class:red;	var(--n)	none
+view-transition-class	view-transition-class:red;	var(--c)	none
+view-transition-class	view-transition-class:red;	var(--vide)	none
+view-transition-class	view-transition-class:red;	0	red
+view-transition-class	view-transition-class:red;	rect(1px 20px 30px 2px)	red
+view-transition-group	view-transition-group:red;	inherit	normal
+view-transition-group	view-transition-group:red;	var(--l)	normal
+view-transition-group	view-transition-group:red;	var(--n)	normal
+view-transition-group	view-transition-group:red;	var(--c)	normal
+view-transition-group	view-transition-group:red;	var(--vide)	normal
+view-transition-group	view-transition-group:red;	0	red
+view-transition-group	view-transition-group:red;	rotate3d(1, 1, 0, 45deg)	red
+view-transition-name	view-transition-name:red;	inherit	none
+view-transition-name	view-transition-name:red;	var(--l)	none
+view-transition-name	view-transition-name:red;	var(--n)	none
+view-transition-name	view-transition-name:red;	var(--c)	none
+view-transition-name	view-transition-name:red;	var(--vide)	none
+view-transition-name	view-transition-name:red;	0	red
+view-transition-name	view-transition-name:red;	rotate3d(1, 1, 0, 45deg)	red
+view-transition-scope	view-transition-scope:all;	inherit	none
+view-transition-scope	view-transition-scope:all;	var(--l)	none
+view-transition-scope	view-transition-scope:all;	var(--n)	none
+view-transition-scope	view-transition-scope:all;	var(--c)	none
+view-transition-scope	view-transition-scope:all;	var(--vide)	none
+view-transition-scope	view-transition-scope:all;	0	all
+view-transition-scope	view-transition-scope:all;	blur(2px)	all
+visibility	visibility:collapse;	inherit	visible
+visibility	visibility:collapse;	var(--l)	visible
+visibility	visibility:collapse;	var(--n)	visible
+visibility	visibility:collapse;	var(--c)	visible
+visibility	visibility:collapse;	var(--vide)	visible
+visibility	visibility:collapse;	0	collapse
+visibility	visibility:collapse;	blur(2px)	collapse
+white-space	white-space:break-spaces;	inherit	normal
+white-space	white-space:break-spaces;	var(--l)	normal
+white-space	white-space:break-spaces;	var(--n)	normal
+white-space	white-space:break-spaces;	var(--c)	normal
+white-space	white-space:break-spaces;	var(--vide)	normal
+white-space	white-space:break-spaces;	0	break-spaces
+white-space	white-space:break-spaces;	blur(2px)	break-spaces
+white-space-collapse	white-space-collapse:break-spaces;	inherit	collapse
+white-space-collapse	white-space-collapse:break-spaces;	var(--l)	collapse
+white-space-collapse	white-space-collapse:break-spaces;	var(--n)	collapse
+white-space-collapse	white-space-collapse:break-spaces;	var(--c)	collapse
+white-space-collapse	white-space-collapse:break-spaces;	var(--vide)	collapse
+white-space-collapse	white-space-collapse:break-spaces;	0	break-spaces
+white-space-collapse	white-space-collapse:break-spaces;	blur(2px)	break-spaces
+widows	widows:1;	inherit	2
+widows	widows:1;	2	2
+widows	widows:1;	calc(2 * 3)	6
+widows	widows:1;	calc(5 / 2)	3
+widows	widows:1;	var(--l)	2
+widows	widows:1;	0	1
+widows	widows:1;	drop-shadow(1px 2px 3px red)	1
+width	width:0;	inherit	400px
+width	width:0;	12px	12px
+width	width:0;	calc(6px * 2)	12px
+width	width:0;	calc(1em + 2px)	22px
+width	width:0;	calc(1px * infinity)	3.35544e+07px
+width	width:0;	1	0px
+width	width:0;	1 1 0	0px
+will-change	will-change:red;	inherit	auto
+will-change	will-change:red;	var(--l)	auto
+will-change	will-change:red;	var(--n)	auto
+will-change	will-change:red;	var(--c)	auto
+will-change	will-change:red;	var(--vide)	auto
+will-change	will-change:red;	0	red
+will-change	will-change:red;	skew(10deg, 5deg)	red
+window-drag	window-drag:move;	inherit	none
+window-drag	window-drag:move;	var(--l)	none
+window-drag	window-drag:move;	var(--n)	none
+window-drag	window-drag:move;	var(--c)	none
+window-drag	window-drag:move;	var(--vide)	none
+window-drag	window-drag:move;	0	move
+window-drag	window-drag:move;	blur(2px)	move
+word-break	word-break:auto-phrase;	inherit	normal
+word-break	word-break:auto-phrase;	var(--l)	normal
+word-break	word-break:auto-phrase;	var(--n)	normal
+word-break	word-break:auto-phrase;	var(--c)	normal
+word-break	word-break:auto-phrase;	var(--vide)	normal
+word-break	word-break:auto-phrase;	0	auto-phrase
+word-break	word-break:auto-phrase;	blur(2px)	auto-phrase
+word-spacing	word-spacing:12px;	inherit	0px
+word-spacing	word-spacing:12px;	0	0px
+word-spacing	word-spacing:12px;	calc(50% - 10px)	calc(50% - 10px)
+word-spacing	word-spacing:12px;	calc(1em + 2px)	22px
+word-spacing	word-spacing:12px;	calc(12% * 2)	24%
+word-spacing	word-spacing:12px;	1	12px
+word-spacing	word-spacing:12px;	1 1 0	12px
+writing-mode	writing-mode:sideways-lr;	inherit	horizontal-tb
+writing-mode	writing-mode:sideways-lr;	var(--l)	horizontal-tb
+writing-mode	writing-mode:sideways-lr;	var(--n)	horizontal-tb
+writing-mode	writing-mode:sideways-lr;	var(--c)	horizontal-tb
+writing-mode	writing-mode:sideways-lr;	var(--vide)	horizontal-tb
+writing-mode	writing-mode:sideways-lr;	0	sideways-lr
+writing-mode	writing-mode:sideways-lr;	blur(2px)	sideways-lr
+x	x:1;	inherit	0px
+x	x:1;	0	0px
+x	x:1;	calc(6px * 2)	12px
+x	x:1;	calc(50% - 10px)	calc(50% - 10px)
+x	x:1;	calc(1em + 2px)	22px
+x	x:1;	48deg	1px
+x	x:1;	10px auto	1px
+y	y:1;	inherit	0px
+y	y:1;	0	0px
+y	y:1;	calc(6px * 2)	12px
+y	y:1;	calc(50% - 10px)	calc(50% - 10px)
+y	y:1;	calc(1em + 2px)	22px
+y	y:1;	48deg	1px
+y	y:1;	10px auto	1px
+z-index	z-index:0;	inherit	auto
+z-index	z-index:0;	1	1
+z-index	z-index:0;	calc(2 * 3)	6
+z-index	z-index:0;	calc(5 / 2)	3
+z-index	z-index:0;	var(--l)	auto
+z-index	z-index:0;	1.5	0
+z-index	z-index:0;	grayscale(1)	0
+zoom	zoom:2;	inherit	1
+zoom	zoom:2;	0	1
+zoom	zoom:2;	calc(2 * 3)	6
+zoom	zoom:2;	calc(5 / 2)	2.5
+zoom	zoom:2;	calc(12% * 2)	0.24
+zoom	zoom:2;	-1	2
+zoom	zoom:2;	opacity(50%)	2

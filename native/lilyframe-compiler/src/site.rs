@@ -1685,10 +1685,27 @@ pub fn read_image_part(address: &str, at: u64, count: usize) -> Option<Vec<u8>> 
 /// again each time, and opening the files took a tenth of what lemonde.fr's changes did.
 pub fn image_size(address: &str) -> Option<(f64, f64)> {
     type Stamp = (u64, std::time::SystemTime);
-    static SIZES: Mutex<BTreeMap<String, (Stamp, Option<(f64, f64)>)>> = Mutex::new(BTreeMap::new());
+    // (A `data:` picture's by its text's length and hash: read again for each box it is in, a sprite in a style sheet took
+    // most of what its thousand boxes did.)
     if is_data_url(address) {
-        return image_size_read(address);
+        type Known = BTreeMap<(usize, u64), Option<(f64, f64)>>;
+        static KNOWN: Mutex<Known> = Mutex::new(BTreeMap::new());
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        address.hash(&mut hasher);
+        let key = (address.len(), hasher.finish());
+        if let Some(size) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return *size;
+        }
+        let size = image_size_read(address);
+        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        if known.len() >= 4096 {
+            known.clear();
+        }
+        known.insert(key, size);
+        return size;
     }
+    static SIZES: Mutex<BTreeMap<String, (Stamp, Option<(f64, f64)>)>> = Mutex::new(BTreeMap::new());
     let (length, modified) = crate::held::stamp(address)?;
     let Some(modified) = modified else { return image_size_read(address) };
     let stamp = (length, modified);
@@ -2005,9 +2022,9 @@ pub fn platform_faces() -> &'static HashMap<String, String> {
 
 /// The sites' own faces (@font-face with a local TrueType or OpenType file), by name as the platform's are: they come
 /// before the platform's (a site's "codicon" is its own).
-fn site_face_table() -> &'static Mutex<HashMap<String, std::sync::Arc<FaceFile>>> {
-    static SITE_FACES: OnceLock<Mutex<HashMap<String, std::sync::Arc<FaceFile>>>> = OnceLock::new();
-    SITE_FACES.get_or_init(|| Mutex::new(HashMap::new()))
+fn site_face_table() -> &'static Mutex<ByPage<FaceFile>> {
+    static SITE_FACES: OnceLock<Mutex<ByPage<FaceFile>>> = OnceLock::new();
+    SITE_FACES.get_or_init(Mutex::default)
 }
 
 /// A site's face's file, found the first time a text needs it: a page names its fonts for every weight, slant and
@@ -2038,19 +2055,19 @@ impl FaceFile {
 /// Registers a site's face (its file's full path).
 pub fn register_site_face(face: &str, file: &str) {
     let known = FaceFile { found: OnceLock::from(Some(file.to_string())), find: Box::new(|| None), maybe: false };
-    site_face_table().lock().unwrap().insert(face.to_string(), std::sync::Arc::new(known));
+    site_face_table().lock().unwrap().insert(face, std::sync::Arc::new(known));
 }
 
 /// Registers a site's face whose file `find` finds, asked the first time the face is drawn or measured. `maybe`: when
 /// it finds none, the page has no such face (`face_is_there`).
 pub fn register_site_face_later(face: &str, maybe: bool, find: impl Fn() -> Option<String> + Send + Sync + 'static) {
     let later = FaceFile { found: OnceLock::new(), find: Box::new(find), maybe };
-    site_face_table().lock().unwrap().insert(face.to_string(), std::sync::Arc::new(later));
+    site_face_table().lock().unwrap().insert(face, std::sync::Arc::new(later));
 }
 
 /// What a site's face is registered as.
 fn site_face_entry(face: &str) -> Option<std::sync::Arc<FaceFile>> {
-    site_face_table().lock().unwrap().get(face).cloned()
+    site_face_table().lock().unwrap().get(face)
 }
 
 /// Whether a face the host is told of is one: not a weight a site's font turns out not to have.
@@ -2062,6 +2079,85 @@ pub fn face_is_there(face: &str) -> bool {
 /// name. (Its file is then found: asked of a face a text is about to be set in.)
 pub fn face_reads(face: &str) -> bool {
     site_face_entry(face).is_none_or(|f| f.get().is_some()) || platform_faces().contains_key(face)
+}
+
+thread_local! {
+    /// The page this thread's calls are for, of the several one process may hold (`set_page`); 0 for its first.
+    static PAGE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// This thread's calls are for page `id` from now on (lilyframe-host's `electron::with_page`); the page they were for.
+pub fn set_page(id: u64) -> u64 {
+    PAGE.with(|p| p.replace(id))
+}
+
+/// Whether each page has its own fonts (`own_page_faces`).
+static OWN_FACES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Each page has its own fonts by their names; off, the last registered by any (lilyframe-host's `switches`, to compare).
+pub fn own_page_faces(on: bool) {
+    OWN_FACES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What the pages of one process register by a font's name, each its own: two of them give one name to two fonts (a font's
+/// file is in its page's folder, which goes with the page). `last`: by whichever page registered it last, for a thread that
+/// works for no page it knows.
+struct ByPage<T> {
+    last: HashMap<String, std::sync::Arc<T>>,
+    pages: HashMap<u64, HashMap<String, std::sync::Arc<T>>>,
+}
+
+impl<T> Default for ByPage<T> {
+    fn default() -> Self {
+        ByPage { last: HashMap::new(), pages: HashMap::new() }
+    }
+}
+
+impl<T> ByPage<T> {
+    fn insert(&mut self, name: &str, of: std::sync::Arc<T>) {
+        self.pages.entry(PAGE.with(std::cell::Cell::get)).or_default().insert(name.to_string(), of.clone());
+        self.last.insert(name.to_string(), of);
+    }
+
+    /// The page's own, else the last registered.
+    fn get(&self, name: &str) -> Option<std::sync::Arc<T>> {
+        let page = OWN_FACES.load(std::sync::atomic::Ordering::Relaxed).then(|| PAGE.with(std::cell::Cell::get));
+        let own = page.and_then(|page| self.pages.get(&page)).and_then(|own| own.get(name));
+        own.or_else(|| self.last.get(name)).cloned()
+    }
+
+    fn remove(&mut self, name: &str) {
+        let own = self.pages.get_mut(&PAGE.with(std::cell::Cell::get)).and_then(|own| own.remove(name));
+        self.unlast(name, own);
+    }
+
+    /// `gone` is no page's any more: the last registered under its name is another page's, if it was that one.
+    fn unlast(&mut self, name: &str, gone: Option<std::sync::Arc<T>>) {
+        if gone.is_none_or(|gone| self.last.get(name).is_some_and(|last| std::sync::Arc::ptr_eq(last, &gone))) {
+            match self.pages.values().find_map(|own| own.get(name)).cloned() {
+                Some(other) => _ = self.last.insert(name.to_string(), other),
+                None => _ = self.last.remove(name),
+            }
+        }
+    }
+
+    fn forget(&mut self, page: u64) {
+        for (name, gone) in self.pages.remove(&page).unwrap_or_default() {
+            self.unlast(&name, Some(gone));
+        }
+    }
+
+    fn clear(&mut self) {
+        self.last.clear();
+        self.pages.clear();
+    }
+}
+
+/// Page `id` is gone, or about to be another: its fonts' names are its no more. (Another page's text set in one of them
+/// looked for the file in the folder that went with it, and was set in Times.)
+pub fn forget_page_faces(id: u64) {
+    site_face_table().lock().unwrap_or_else(|e| e.into_inner()).forget(id);
+    face_segment_table().lock().unwrap_or_else(|e| e.into_inner()).forget(id);
 }
 
 /// Forgets the sites' faces: a process that compiles unrelated pages one after another (the WPT bench) starts each
@@ -2106,9 +2202,9 @@ pub fn is_subset_face(face: &str) -> bool {
 
 /// The sites' faces made of several @font-face rules, each with the faces of its rules and their unicode-ranges in the
 /// order a character's face is looked for (`face_segments`).
-fn face_segment_table() -> &'static Mutex<HashMap<String, std::sync::Arc<Vec<FaceSegment>>>> {
-    static SEGMENTS: OnceLock<Mutex<HashMap<String, std::sync::Arc<Vec<FaceSegment>>>>> = OnceLock::new();
-    SEGMENTS.get_or_init(|| Mutex::new(HashMap::new()))
+fn face_segment_table() -> &'static Mutex<ByPage<Vec<FaceSegment>>> {
+    static SEGMENTS: OnceLock<Mutex<ByPage<Vec<FaceSegment>>>> = OnceLock::new();
+    SEGMENTS.get_or_init(Mutex::default)
 }
 
 /// One @font-face rule of a face of several: its face's name, its unicode-range (empty: every character), and its font,
@@ -2143,14 +2239,14 @@ pub fn register_face_segments(face: &str, segments: Vec<(String, Vec<(u32, u32)>
     if segments.is_empty() {
         table.remove(face);
     } else {
-        table.insert(face.to_string(), std::sync::Arc::new(segments));
+        table.insert(face, std::sync::Arc::new(segments));
     }
 }
 
 /// A site face's segments in the order a character's face is looked for, the face's own among them; None for a face
 /// of one rule (or not a site's).
 pub fn face_segments(face: &str) -> Option<std::sync::Arc<Vec<FaceSegment>>> {
-    face_segment_table().lock().unwrap().get(face).cloned()
+    face_segment_table().lock().unwrap().get(face)
 }
 
 /// Whether a site's face (an @font-face font) has a glyph for a character in its file; None for a face that is not a
@@ -2166,12 +2262,12 @@ pub fn site_face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
 
 /// The sites' faces registered so far, by name: their files may not be found yet (`FaceFile`).
 pub fn site_faces() -> Vec<String> {
-    site_face_table().lock().unwrap().keys().cloned().collect()
+    site_face_table().lock().unwrap().last.keys().cloned().collect()
 }
 
 /// Whether a site has faces of its own.
 pub fn has_site_faces() -> bool {
-    !site_face_table().lock().unwrap().is_empty()
+    !site_face_table().lock().unwrap().last.is_empty()
 }
 
 /// The file of a site's own face.
@@ -3070,6 +3166,52 @@ pub fn desktop_options(width: f64, height: f64) -> CompileOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The size of a `data:` picture is read once, whatever the number of boxes it is in: a picture of 300 KB asked for by
+    /// 500 boxes is not decoded for each.
+    #[test]
+    fn a_data_pictures_size_is_read_once() {
+        // (A PNG's header, then what a large one has.)
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x07\0\0\0\x05\x08\x06\0\0\0".to_vec();
+        png.resize(225_000, 1);
+        let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut address = "data:image/png;base64,".to_string();
+        for three in png.chunks(3) {
+            let bits = three.iter().fold(0u32, |bits, b| bits << 8 | u32::from(*b));
+            (0..4).rev().for_each(|i| address.push(digits[(bits >> (6 * i) & 63) as usize] as char));
+        }
+        const BOXES: u32 = 500;
+        let timed = |size: &dyn Fn() -> Option<(f64, f64)>| {
+            let started = std::time::Instant::now();
+            (0..BOXES).for_each(|_| assert_eq!(size(), Some((7.0, 5.0))));
+            started.elapsed()
+        };
+        let (each, once) = (timed(&|| image_size_read(&address)), timed(&|| image_size(&address)));
+        println!("the size of a picture of 300 KB in {BOXES} boxes: {each:?} read each time, {once:?} kept");
+        assert!(once < each, "{once:?} against {each:?}");
+    }
+
+    /// Two pages of one process name two fonts alike: each has its own, and when one goes, no other is sent to its file.
+    #[test]
+    fn each_page_of_a_process_has_its_own_fonts() {
+        const FACE: &str = "each page's own sans";
+        let on = |page: u64, f: &dyn Fn()| {
+            let before = set_page(page);
+            f();
+            set_page(before);
+        };
+        let is = |file: Option<&str>| assert_eq!(site_face_file(FACE).as_deref(), file);
+        on(9101, &|| register_site_face(FACE, "C:/first/sans.ttf"));
+        on(9102, &|| register_site_face(FACE, "C:/second/sans.ttf"));
+        on(9101, &|| is(Some("C:/first/sans.ttf")));
+        on(9102, &|| is(Some("C:/second/sans.ttf")));
+        on(9103, &|| is(Some("C:/second/sans.ttf")));
+        forget_page_faces(9102);
+        on(9101, &|| is(Some("C:/first/sans.ttf")));
+        on(9103, &|| is(Some("C:/first/sans.ttf")));
+        forget_page_faces(9101);
+        on(9101, &|| is(None));
+    }
 
     #[test]
     fn paths_and_urls() {

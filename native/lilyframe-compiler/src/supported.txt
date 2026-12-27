@@ -1,7 +1,7 @@
 -webkit-align-content align-content|2|||baseline center end flex-end flex-start normal space-around space-between space-evenly start stretch|safe unsafe|
 -webkit-align-items align-items|2|||baseline center end flex-end flex-start normal self-end self-start start stretch|first last safe unsafe|
 -webkit-align-self align-self|2|||anchor-center auto baseline center end flex-end flex-start normal self-end self-start start stretch|first last safe unsafe|
--webkit-animation animation|8,|Thikstuvwz||||cubic-bezier steps
+-webkit-animation animation|8,|Thikstuvwz||||cubic-bezier linear steps
 -webkit-animation-delay -webkit-transition-delay animation-delay transition-delay|1,|Tt||||
 -webkit-animation-direction animation-direction|1,|||alternate alternate-reverse normal reverse||
 -webkit-animation-duration animation-duration|1,|t||auto||
@@ -9,9 +9,9 @@
 -webkit-animation-iteration-count animation-iteration-count|1,|hiuz||infinite||
 -webkit-animation-name animation-name|1,|ksvw||||
 -webkit-animation-play-state animation-play-state|1,|||paused running||
--webkit-animation-timing-function animation-timing-function|1|||ease ease-in ease-in-out ease-out linear step-end step-start||cubic-bezier
+-webkit-animation-timing-function animation-timing-function|1,|||ease ease-in ease-in-out ease-out linear step-end step-start||cubic-bezier linear steps
 -webkit-app-region app-region d vector-effect|1|||none||
--webkit-appearance appearance|1|||auto button none textfield||
+-webkit-appearance appearance|1|||auto base-select button none textfield||
 -webkit-backface-visibility backface-visibility|1|||hidden visible||
 -webkit-background-clip|2,|||border-box content-box padding-box text||
 -webkit-background-origin|1,|||border border-box content content-box padding padding-box||
@@ -96,7 +96,7 @@
 -webkit-transform-origin transform-origin|3|CPcpz||bottom center left right top||
 -webkit-transform-origin-z outline-offset scroll-margin-block-end scroll-margin-block-start scroll-margin-bottom scroll-margin-inline-end scroll-margin-inline-start scroll-margin-left scroll-margin-right scroll-margin-top|1|Ppz||||
 -webkit-transform-style transform-style|1|||flat preserve-3d||
--webkit-transition transition|5,|Tktvw||||cubic-bezier
+-webkit-transition transition|5,|Tktvw||||cubic-bezier linear steps
 -webkit-transition-duration transition-duration|1,|t||||
 -webkit-transition-property transition-property will-change|1,|kvw||||
 -webkit-transition-timing-function transition-timing-function|1,|||ease ease-in ease-in-out ease-out linear step-end step-start||cubic-bezier linear steps
@@ -161,6 +161,7 @@ dominant-baseline|1|||alphabetic auto central hanging ideographic mathematical m
 dynamic-range-limit|1|||no-limit||
 empty-cells|1|||hide show||
 fill stroke|1|k||none||url
+field-sizing|1|||content fixed||
 float|1|||inline-end inline-start left none right||
 font|6,/||cipsu|icon menu|arial fontawesome georgia helvetica inter italic normal roboto sans-serif serif sourcesansproregular sv|
 font-family|3,|ksvw||||
@@ -220,7 +221,7 @@ mask-mode|1,|||alpha luminance match-source||
 mask-origin|1|||border-box content-box fill-box padding-box stroke-box view-box||
 mask-type|1|||alpha luminance||
 math-shift math-style|1|||normal||
-mix-blend-mode|1|||color color-burn color-dodge darken difference exclusion hard-light hue lighten luminosity multiply normal overlay plus-lighter saturation screen soft-light||
+mix-blend-mode|1|||color color-burn color-dodge darken difference exclusion hard-light hue lighten luminosity multiply normal overlay saturation screen soft-light||
 object-fit|1|||contain cover fill none scale-down||
 offset|8/|CPcpz|d|auto border-box bottom center content-box fill-box left none normal padding-box right stroke-box top view-box|reverse|path ray url
 offset-anchor|4|CPcpz||auto bottom center left right top||
@@ -319,3 +320,18 @@ zoom|1|chiuz||normal||
 text-box|3|||normal none text trim-both trim-end trim-start|alphabetic auto cap ex|
 text-box-edge|2|||auto text|alphabetic cap ex|
 text-box-trim|1|||none trim-both trim-end trim-start||
+corner-shape|4|||bevel notch round scoop square squircle||superellipse
+corner-block-end-shape corner-block-start-shape corner-bottom-shape corner-inline-end-shape corner-inline-start-shape corner-left-shape corner-right-shape corner-top-shape|2|||bevel notch round scoop square squircle||superellipse
+corner-bottom-left-shape corner-bottom-right-shape corner-end-end-shape corner-end-start-shape corner-start-end-shape corner-start-start-shape corner-top-left-shape corner-top-right-shape|1|||bevel notch round scoop square squircle||superellipse
+interpolate-size|1|||allow-keywords numeric-only||
+animation-timeline|1,|v||auto none||scroll view
+animation-range|4,|CPcpz||contain cover entry entry-crossing exit exit-crossing normal scroll||
+animation-range-end animation-range-start|2,|CPcpz||contain cover entry entry-crossing exit exit-crossing normal scroll||
+scroll-timeline-name view-timeline-name|1,|v||none||
+scroll-timeline-axis view-timeline-axis|1,|||block inline x y||
+scroll-timeline|2,|v||none|block inline x y|
+view-timeline|4,|v|CPcpz|none|auto block inline x y|
+view-timeline-inset|2,|CPcpz||auto||
+timeline-scope|1,|v||all none||
+column-height|1|pz||auto||
+column-wrap|1|||auto nowrap wrap||

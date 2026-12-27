@@ -95,12 +95,22 @@
   // Records of what the host shows that the core does not record (a control's value, checkedness, selectedness).
   const hostRecords = [];
   let lastFlushedDomVersion = -1;
+  let movedPage = false; // Whether the last changes given may have moved an animation along its scroll (`driveAnimations`).
   function flushNative() {
     const v = N.version();
     if (v === lastFlushedDomVersion) return;
     lastFlushedDomVersion = v;
     const t = N.takeRecords();
     if (t.length > 2) hostRecords.push(t.slice(1, -1));
+  }
+  // The custom elements defined, or put in the page defined, since it was last told (their tag alone does not say it).
+  function tellDefined() {
+    if (defined.size === 0) return;
+    for (const id of defined) {
+      const h = N.hostId(id);
+      if (!numberIsNaN(h) && inDocument(id) === mainDocument) hostRecords.push(`{"o":"prop","i":${h},"n":"defined","v":true}`);
+    }
+    defined.clear();
   }
   hostProperty = (id, name, value) => {
     const h = N.hostId(id);
@@ -115,6 +125,11 @@
     const previousConnected = connectedSteps;
     connectedSteps = (id) => {
       previousConnected(id);
+      const local = N.kind(id) === 1 && N.ns(id) === 1 ? localNameOf(id) : '';
+      if (local === 'selectedcontent' || hasSelectedContent && local === 'option') {
+        hasSelectedContent = true;
+        queueTask(() => { for (let n = N.parent(id); n; n = N.parent(n)) if (isHtml(n, 'select')) { copySelected(n); break; } });
+      }
       const c = controls.size ? controls.get(id) : undefined;
       if (!c) return;
       if (c.dirty) hostProperty(id, 'value', c.value);
@@ -177,6 +192,7 @@
   forceLayout = () => {
     if (!reflows) return;
     flushNative();
+    tellDefined();
     flushAnimationRecords();
     if (hostRecords.length === 0) return;
     const out = '[' + hostRecords.join(',') + ']';
@@ -2795,7 +2811,7 @@
     }
     // (From a text field too: what is open closes, and Tab goes on. The host moved its own focus at that Tab, and the
     // page never heard of it: what was typed next, a password, went into the field left.)
-    if (!ctrl && !i.altKey && !i.isComposing && !(selectPopup && selectPopup.id === id)) {
+    if (!ctrl && !i.altKey && !i.isComposing && !(selectPopup && (selectPopup.id === id || inPicker(id)))) {
       if (key === 'Escape' && closeWatched()) return true;
       if (key === 'Tab' && editable(id)) { focusNext(shift); return true; }
     }
@@ -2888,6 +2904,8 @@
       }
     }
     if (!ctrl && isElementId(id) && isHtml(id, 'select') && selectKey(id, key, i.altKey)) return true;
+    if (!ctrl && !i.altKey && isElementId(id) && isHtml(id, 'select') && !canPick(id) && rowKey(id, key, i)) return true;
+    if (!ctrl && selectPopup && isElementId(id) && isHtml(id, 'option') && inPicker(id) && selectKey(selectPopup.id, key, i.altKey)) return true;
     if (isElementId(id) && isSlider(id) && !isDisabledControl(id) && slideKey(id, key)) return true;
     if (key === ' ' && !ctrl && !i.altKey && isElementId(id) && isHtml(id, 'input') &&
         ['checkbox', 'radio'].includes(inputType(id))) {
@@ -2992,6 +3010,7 @@
     }
     if (readStopped) return read();
     currentScript = null;
+    copyAllSelected();
     fireEvent(documentObject, new Event('readystatechange'));
     checkpoint();
     reportTitle();
@@ -3295,8 +3314,12 @@
       return '';
     },
     __lily_mutations() {
-      if (selectPopup && (!selectPopup.panel.isConnected || !canPick(selectPopup.id))) closeSelectPopup();
+      if (selectPopup && (selectPopup.panel && !selectPopup.panel.isConnected || !canPick(selectPopup.id))) closeSelectPopup();
+      // (What changed may have given an animation another place along its scroll, or its first: known once it is laid out,
+      // so asked again after.)
+      if (movedPage || N.version() !== lastFlushedDomVersion || hostRecords.length) { movedPage = !movedPage; driveAnimations(true); }
       flushNative();
+      tellDefined();
       flushAnimationRecords();
       flushCanvases();
       if (mediaApi) mediaApi.place();
@@ -3314,11 +3337,14 @@
       const r = JSON.parse(text);
       // One [host id or null, x, y], or a list of them (the window and the boxes the user scrolled in the same frame).
       for (const [h, x, y] of Array.isArray(r[0]) ? r : [r]) {
-        if (selectPopup && (h === null || N.byHostId(+h) !== idOf(selectPopup.panel))) closeSelectPopup();
+        // (A picker the page draws follows its list; its own scrolling moves neither.)
+        if (selectPopup && !selectPopup.panel) queueTask(() => { if (selectPopup && !selectPopup.panel) placePicker(selectPopup.id); });
+        else if (selectPopup && (h === null || N.byHostId(+h) !== idOf(selectPopup.panel))) closeSelectPopup();
         if (h === null) { windowScrolledTo(finite(x), finite(y)); continue; }
         const id = N.byHostId(+h);
         if (id) boxScrolledTo(id, finite(x), finite(y));
       }
+      driveAnimations(false);
     },
     // What the user selected in the page's text ([its two ends], null for nothing).
     __lily_selection(text) { invalidateLayoutCache(); selectionFromHost(text); checkpoint(); return ''; },
@@ -3333,6 +3359,7 @@
     // intersection and resize observers look again at the next frame, as a browser's do at each rendering.
     __lily_relaid() {
       layoutChanged();
+      driveAnimations(false);
     },
     __lily_viewport(text) {
       closeSelectPopup();

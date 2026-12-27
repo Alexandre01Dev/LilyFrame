@@ -7,8 +7,9 @@
 //! bounds, in the views' paint order, and sends the page host what the user does over it. Moving the view to another
 //! window re-points the link; nothing of the page is lost.
 //!
-//! The page host listens on a socket in the main process's private folder (`--view-out <path>`, 0700); a window the
-//! main process tells of it (`viewRemote`) connects there and says who it is with the main process's token (`HELLO`).
+//! The page host listens on a socket in the main process's private folder (`--view-out <path>`, 0700; on Windows a port of
+//! this machine's own, 127.0.0.1, its number in a file there); a window the main process tells of it (`viewRemote`)
+//! connects there and says who it is with the main process's token (`HELLO`).
 //! A newer window's connection replaces the older one. Frames are those of the main process's link
 //! (`electron::write_frame`): a length, a kind, a JSON body.
 //!
@@ -16,9 +17,9 @@
 //! receives is read by another and taken at the next turn of its loop. A page busy for seconds (a long parse, a
 //! synchronous request) leaves the window and its other views running, its last frame on screen.
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::collections::VecDeque;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::sync::{Arc, Mutex};
 
 use crate::composing::Composing;
@@ -63,8 +64,48 @@ pub mod kind {
 /// The longest frame a view link takes (a page's regions, at most).
 const MAX_FRAME: usize = 1 << 20;
 
-/// How long a connection has to say who it is before it is dropped.
+/// A link's connection, and how it is made: a socket at `path`; on Windows a port of 127.0.0.1's, `path` the file its
+/// number is in (whole when it is there: `listen` puts it in place). Any program of the machine can connect to a port, and
+/// is let go of unheard without the token.
 #[cfg(unix)]
+mod wire {
+    pub use std::os::unix::net::{UnixListener as Listening, UnixStream as Stream};
+
+    pub fn listen(path: &str) -> std::io::Result<Listening> {
+        Listening::bind(path)
+    }
+
+    pub fn connect(path: &str) -> std::io::Result<Stream> {
+        Stream::connect(path)
+    }
+}
+
+#[cfg(windows)]
+mod wire {
+    pub use std::net::{TcpListener as Listening, TcpStream as Stream};
+
+    pub fn listen(path: &str) -> std::io::Result<Listening> {
+        let listening = Listening::bind(("127.0.0.1", 0))?;
+        let part = format!("{path}.part");
+        std::fs::write(&part, listening.local_addr()?.port().to_string())?;
+        std::fs::rename(&part, path)?;
+        Ok(listening)
+    }
+
+    pub fn connect(path: &str) -> std::io::Result<Stream> {
+        let port: u16 = std::fs::read_to_string(path)?.trim().parse().map_err(std::io::Error::other)?;
+        let stream = Stream::connect(("127.0.0.1", port))?;
+        // (An input is a few bytes: sent at once, not kept for more.)
+        stream.set_nodelay(true)?;
+        Ok(stream)
+    }
+}
+
+#[cfg(any(unix, windows))]
+use wire::Stream;
+
+/// How long a connection has to say who it is before it is dropped.
+#[cfg(any(unix, windows))]
 const HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The view as its window lays it out: its size in points, the window's pixels per point, whether any of it is seen,
@@ -321,6 +362,17 @@ pub fn parse_regions(text: &str) -> Vec<Region> {
         .collect()
 }
 
+/// The name surface `id` of the page host listening at `path` is shared under (Windows: a texture's, view_surface_win.rs),
+/// which each end makes by itself: only who knows the main process's `token` can.
+pub fn surface_name(link: &str, id: u32) -> String {
+    format!("Local\\unbound-view-{:016x}-{id}", crate::bytecode::fnv1a64(link.as_bytes()))
+}
+
+/// What a link's surfaces are named from (`surface_name`).
+pub fn surface_link(path: &str, token: &str) -> String {
+    format!("{path}\n{token}")
+}
+
 /// Whether a press at (x, y) (the view's points) drags the window: the last region that has the point decides, as
 /// Chromium builds its draggable region (each drag region added, each no-drag one taken away, in tree order).
 pub fn drags_at(regions: &[Region], x: f32, y: f32) -> bool {
@@ -337,7 +389,24 @@ pub fn now_us() -> u64 {
         unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) };
         ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn QueryPerformanceCounter(count: *mut i64) -> i32;
+            fn QueryPerformanceFrequency(count: *mut i64) -> i32;
+        }
+        static PER_SECOND: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+        let read = |f: unsafe extern "system" fn(*mut i64) -> i32| {
+            let mut n = 0i64;
+            // SAFETY: an out-parameter; both always answer (Windows XP and later).
+            unsafe { f(&mut n) };
+            n
+        };
+        let per_second = (*PER_SECOND.get_or_init(|| read(QueryPerformanceFrequency))).max(1);
+        (i128::from(read(QueryPerformanceCounter)) * 1_000_000 / i128::from(per_second)) as u64
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         0
     }
@@ -376,13 +445,13 @@ fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<i32> {
     (ok && pid > 0).then_some(pid)
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn peer_pid(_: &std::os::unix::net::UnixStream) -> Option<i32> {
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn peer_pid(_: &Stream) -> Option<i32> {
     None
 }
 
 /// What a link's reading thread received, and whether its connection ended.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[derive(Default)]
 struct Inbox {
     frames: VecDeque<(u8, Vec<u8>)>,
@@ -392,18 +461,18 @@ struct Inbox {
 /// One end of a view link: what it sends is queued for its writing thread (never waited on), what it receives is
 /// read by its reading thread, which wakes the host's loop (`plugins::wake`, or the loop alone: `kind::only_taken`); the
 /// loop takes it (`take`).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub struct Channel {
     queue: Mutex<Option<std::sync::mpsc::Sender<(u8, Vec<u8>)>>>,
     inbox: Arc<Mutex<Inbox>>,
-    stream: std::os::unix::net::UnixStream,
+    stream: Stream,
     peer: Option<i32>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Channel {
     /// The link over a connected stream: its threads started.
-    pub fn new(stream: std::os::unix::net::UnixStream) -> std::io::Result<Channel> {
+    pub fn new(stream: Stream) -> std::io::Result<Channel> {
         stream.set_read_timeout(None)?;
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let (tx, rx) = std::sync::mpsc::channel::<(u8, Vec<u8>)>();
@@ -498,19 +567,19 @@ impl Channel {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Drop for Channel {
     fn drop(&mut self) {
         self.close();
     }
 }
 
-/// Elsewhere than Unix no page host runs out of its window (unbound-electron draws the view's page in the window's
+/// Elsewhere no page host runs out of its window (unbound-electron draws the view's page in the window's
 /// process there): a link that never connects.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub struct Channel;
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 impl Channel {
     pub fn send(&self, _: u8, _: &str) {}
     pub fn peer_pid(&self) -> Option<i32> {
@@ -525,13 +594,13 @@ impl Channel {
     pub fn close(&self) {}
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn connect(path: &str, _: &str, _: u64, _: &str) -> Result<Channel, String> {
-    Err(format!("view link: {path}: a view's page runs out of its window on Unix only"))
+    Err(format!("view link: {path}: a view's page runs in its window here"))
 }
 
 /// One frame, refused past `MAX_FRAME` (the main process's frames may be larger; a view link's never are).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn read_limited(input: &mut dyn std::io::Read) -> std::io::Result<Option<(u8, Vec<u8>)>> {
     let mut len = [0u8; 4];
     match input.read_exact(&mut len) {
@@ -578,9 +647,9 @@ pub fn parse_hello(text: &str, token: &str) -> Option<Hello> {
 }
 
 /// The window's side: connects to a page host's socket and says who it is.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn connect(path: &str, token: &str, window: u64, rendezvous: &str) -> Result<Channel, String> {
-    let stream = std::os::unix::net::UnixStream::connect(path).map_err(|e| format!("view link: {path}: {e}"))?;
+    let stream = wire::connect(path).map_err(|e| format!("view link: {path}: {e}"))?;
     let channel = Channel::new(stream).map_err(|e| format!("view link: {e}"))?;
     channel.send(kind::HELLO, &hello_json(token, window, rendezvous));
     Ok(channel)
@@ -588,7 +657,7 @@ pub fn connect(path: &str, token: &str, window: u64, rendezvous: &str) -> Result
 
 /// The page host's side: the windows that connected to its socket and said who they are with the main process's
 /// token, handed over by a thread of its own (a connection that does not is closed unheard).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub struct Listener {
     path: std::path::PathBuf,
     accepted: Arc<Mutex<Vec<(Hello, Channel)>>>,
@@ -596,12 +665,12 @@ pub struct Listener {
     given_up: Arc<std::sync::atomic::AtomicBool>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Listener {
     /// Listens at `path` (a file left there by an earlier page host of the same view is replaced).
     pub fn bind(path: &str, token: &str) -> Result<Listener, String> {
         let _ = std::fs::remove_file(path);
-        let listener = std::os::unix::net::UnixListener::bind(path).map_err(|e| format!("view link: {path}: {e}"))?;
+        let listener = wire::listen(path).map_err(|e| format!("view link: {path}: {e}"))?;
         let accepted: Arc<Mutex<Vec<(Hello, Channel)>>> = Arc::new(Mutex::new(Vec::new()));
         let given_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (into, token, over) = (accepted.clone(), token.to_owned(), given_up.clone());
@@ -611,6 +680,8 @@ impl Listener {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
                     let _ = stream.set_read_timeout(Some(HELLO_TIMEOUT));
+                    #[cfg(windows)]
+                    let _ = stream.set_nodelay(true);
                     let hello = match read_limited(&mut stream) {
                         Ok(Some((kind::HELLO, body))) => String::from_utf8(body).ok().and_then(|t| parse_hello(&t, &token)),
                         _ => None,
@@ -641,7 +712,7 @@ impl Listener {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Drop for Listener {
     /// No window connects any more, and those that did but were not taken see their link close (a page host that
     /// cannot draw its view's page gives up its listener: its view's window then draws the page itself).
@@ -653,9 +724,25 @@ impl Drop for Listener {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn pair() -> (Stream, Stream) {
+        Stream::pair().unwrap()
+    }
+
+    #[cfg(windows)]
+    fn pair() -> (Stream, Stream) {
+        let listening = wire::Listening::bind(("127.0.0.1", 0)).unwrap();
+        let one = Stream::connect(listening.local_addr().unwrap()).unwrap();
+        let other = listening.accept().unwrap().0;
+        one.set_nodelay(true).unwrap();
+        other.set_nodelay(true).unwrap();
+        (one, other)
+    }
+
     use std::time::{Duration, Instant};
 
     fn wait_for(mut f: impl FnMut() -> bool) -> bool {
@@ -750,7 +837,7 @@ mod tests {
 
     #[test]
     fn a_link_carries_frames_in_order_and_says_when_it_ends() {
-        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (a, b) = pair();
         let (window, page) = (Channel::new(a).unwrap(), Channel::new(b).unwrap());
         for n in 0..50 {
             window.send(kind::INPUT, &Input::Move { x: n as f64, y: 0.0 }.to_json(n));
@@ -807,7 +894,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_link_knows_the_process_at_its_other_end() {
-        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (a, b) = pair();
         let (window, page) = (Channel::new(a).unwrap(), Channel::new(b).unwrap());
         let me = std::process::id() as i32;
         assert_eq!((window.peer_pid(), page.peer_pid()), (Some(me), Some(me)));
@@ -817,7 +904,7 @@ mod tests {
     /// socket), measured over a thousand moves; the page host's loop is woken by `plugins::wake` and takes what came.
     #[test]
     fn an_input_crosses_the_link_in_well_under_a_millisecond() {
-        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (a, b) = pair();
         let (window, page) = (Channel::new(a).unwrap(), Channel::new(b).unwrap());
         let mut delays = Vec::new();
         for n in 0..1000 {

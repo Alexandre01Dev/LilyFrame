@@ -6,6 +6,7 @@
 -epub-text-transform text-transform
 -epub-word-break word-break
 -epub-writing-mode writing-mode
+-webkit-app-region app-region
 -webkit-align-content align-content
 -webkit-align-items align-items
 -webkit-align-self align-self

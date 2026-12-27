@@ -105,7 +105,7 @@ fn is_apart(property: &str) -> bool {
         || property.starts_with("overscroll-behavior")
         || matches!(
             property,
-            "app-region" | "-webkit-app-region" | "-lilyframe-inert" | "pointer-events" | "font" | "quotes" | "hyphenate-character" | super::compute::FONT_RESET | "counter-reset"
+            "app-region" | "-webkit-app-region" | "-lilyframe-inert" | "-lilyframe-shade" | "pointer-events" | "font" | "quotes" | "hyphenate-character" | super::compute::FONT_RESET | "counter-reset"
                 | "counter-increment" | "counter-set" | "window-border" | "window-border-inactive" | "window-radius" | "scroll-marker-group"
         )
 }
@@ -139,6 +139,8 @@ pub(super) struct Facts {
     /// None for a property that is another in the element's writing mode, or by another name.
     pub traits: Option<Traits>,
     pub says: Says,
+    /// Its value is none of its property's (`grammar`): the browser drops it, and the one before it stays.
+    pub refused: bool,
 }
 
 impl Facts {
@@ -148,16 +150,24 @@ impl Facts {
         let value = d.value.trim();
         if turn == Turn::Custom {
             let as_written = !["initial", "inherit", "unset"].iter().any(|w| value.eq_ignore_ascii_case(w)) && !super::apply::reads_attribute(value);
-            return Facts { turn, bits: turn.bit(), custom: as_written.then(|| (property.into(), CustomValue::new(value))), traits: None, says: Says::Unsure };
+            return Facts { turn, bits: turn.bit(), custom: as_written.then(|| (property.into(), CustomValue::new(value))), traits: None, says: Says::Unsure, refused: false };
         }
+        let refused = refused(property, value);
         let bits = turn.bit() | if takes(property, value) { TAKES } else { 0 };
         if property == "word-wrap" || crate::values::logical_to_physical(property) != property {
-            return Facts { turn, bits, custom: None, traits: None, says: Says::Unsure };
+            return Facts { turn, bits, custom: None, traits: None, says: Says::Unsure, refused };
         }
         let traits = Traits::of(property);
         let says = if traits.apart { Says::Unsure } else { says(property, value, traits) };
-        Facts { turn, bits, custom: None, traits: Some(traits), says }
+        Facts { turn, bits, custom: None, traits: Some(traits), says, refused }
     }
+}
+
+/// Whether a declaration's value, nothing to substitute in it, is none of its property's.
+pub(super) fn refused(property: &str, value: &str) -> bool {
+    // (A place among siblings is a number to a grammar.)
+    let lower = super::lower_invariant(value);
+    (!has_substitution(value) || super::siblings_counted(&lower).is_some()) && crate::grammar::keeps(property, &lower) == Some(false)
 }
 
 fn says(property: &str, value: &str, traits: Traits) -> Says {

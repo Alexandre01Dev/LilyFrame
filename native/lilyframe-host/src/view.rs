@@ -49,6 +49,8 @@ pub struct CanvasPicture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// The texture its picture is in, in place of pixels (`set_canvas_texture`); 0 for none.
+    pub texture: u64,
     pub version: u64,
     pub uploaded: u64,
     /// Its texture's key in the host, never another canvas's. A page and its iframes' pages draw through one host, and
@@ -67,7 +69,7 @@ static RETIRED_CANVAS_TEXTURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 impl Default for CanvasPicture {
     fn default() -> Self {
         let key = format!("canvas:{}", NEXT_CANVAS_KEY.fetch_add(1, Ordering::Relaxed));
-        Self { width: 0, height: 0, rgba: Vec::new(), version: 0, uploaded: 0, key }
+        Self { width: 0, height: 0, rgba: Vec::new(), texture: 0, version: 0, uploaded: 0, key }
     }
 }
 
@@ -75,7 +77,7 @@ impl Clone for CanvasPicture {
     /// The same pixels under a key of its own, uploaded the first time it is drawn.
     fn clone(&self) -> Self {
         let mut picture = Self::default();
-        (picture.width, picture.height, picture.rgba, picture.version) = (self.width, self.height, self.rgba.clone(), self.version);
+        (picture.width, picture.height, picture.rgba, picture.texture, picture.version) = (self.width, self.height, self.rgba.clone(), self.texture, self.version);
         picture
     }
 }
@@ -193,6 +195,10 @@ pub trait Host: Textures {
     fn pictures_ahead(&mut self, _on: bool) -> bool {
         false
     }
+    /// What stands for a picture `image` gave none of, at the size it was last drawn at (`ImageStore::meanwhile`).
+    fn image_meanwhile(&mut self, _key: &str) -> Option<ImageTexture> {
+        None
+    }
     /// Whether an image's raster is being made (a large gradient on a worker): drawn once made.
     fn image_pending(&self, _key: &str) -> bool {
         false
@@ -279,11 +285,27 @@ pub trait Host: Textures {
     /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
     /// (a window resized through font sizes in vw makes new sizes at each width).
     fn fonts_in_use(&mut self, _fonts: &[(String, f32)]) {}
+    /// The texture another graphics device of this process shares by `handle` (`View::set_canvas_texture`), under `key`, in
+    /// place of the one there; `changed`: drawn into since it was last asked for. 0 for a host that opens none.
+    fn shared_texture(&mut self, _key: &str, _width: u32, _height: u32, _handle: u64, _changed: bool) -> u32 {
+        0
+    }
+    /// The last picture another process shared under `name` (a view's page host's, `view_pages.rs`), `width` by `height`
+    /// pixels, its bottom row first: taken into `texture`, this process's own, made when it is 0. 0 taken, 1 not there yet,
+    /// -1 when nothing is shared under that name, or this host shows no such picture.
+    fn take_shared(&mut self, _name: &str, _width: i32, _height: i32, _texture: &mut u32) -> i32 {
+        -1
+    }
+    /// A texture `take_shared` made, drawn no more.
+    fn drop_shared(&mut self, _texture: u32) {}
     /// The images of another page drawn now (an Electron WebContentsView's, `view_pages.rs`, of a site of its own):
     /// swapped with the host's own, and swapped back once it is drawn. False for a host that keeps no images of its own.
     fn swap_images(&mut self, _images: &mut crate::images::ImageStore) -> bool {
         false
     }
+    /// The images of a page nobody sees now (a view's, `view_pages.rs`): their textures given back, each made again when the
+    /// page draws it; `photos`: those decoded from files too, which a worker decodes again. Nothing by default.
+    fn release_images(&mut self, _images: &mut crate::images::ImageStore, _photos: bool) {}
     /// A page's images that no page draws any more (a view's page gone): their textures given back.
     fn drop_images(&mut self, _images: crate::images::ImageStore) {}
 }
@@ -620,6 +642,9 @@ pub const FILL_MARKER: u32 = 0x0000_0001;
 
 /// How long the page rests after a scroll before the hover follows what is under the pointer (Chromium's ~100 ms).
 const HOVER_AFTER_SCROLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// How often what is under a pointer that rests is looked for again while the page itself changes: at every frame of an
+/// animated one, it was a tenth of its time.
+const HOVER_AS_IT_CHANGES: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// How far outside the window a command is still drawn (shadows, overhanging glyphs).
 const CULL_MARGIN: f32 = 128.0;
@@ -717,7 +742,9 @@ pub struct View {
     /// way scrolls to (`page_goes_back`).
     pub(crate) content_start: [f32; 2],
     pub(crate) axis_lock: Option<u8>,
-    pub(crate) fixed: Option<NodeSet>,
+    /// The nodes fixed in the window or in a box that is (`fixed_nodes`): asked for between two frames too, by a script, by
+    /// the pointer, when what is fixed has changed since.
+    pub(crate) fixed: std::cell::OnceCell<NodeSet>,
     pub(crate) clipped: Option<NodeSet>,
     outlined: Option<Vec<usize>>,
     pub(crate) hovered: Option<usize>,
@@ -732,6 +759,8 @@ pub struct View {
     /// What the hover was found for: the pointer, the page's scroll, the document's revision, its boxes' scrolling
     /// (`Document::scroll_serial`).
     pub(crate) states_key: (Option<(f32, f32)>, f32, u64, u64),
+    /// When what is under the pointer was last looked for.
+    states_looked: Option<Instant>,
     /// When the page last scrolled (the hover waits for the scroll to end, as Chromium's) and where; how far its boxes
     /// had scrolled then (`Document::scroll_serial`).
     scrolled_at: Option<Instant>,
@@ -853,7 +882,11 @@ pub struct View {
     planes: crate::planes::Planes,
     /// The transformed boxes (`moved_boxes`), found once for the document's revision, its boxes' scrolling, the scene
     /// the number of nodes and the scale they were found at.
-    turned: std::cell::RefCell<((u64, u64, u64, usize, u64), std::rc::Rc<TurnedBoxes>)>,
+    turned: std::cell::RefCell<(PlacesKey, std::rc::Rc<TurnedBoxes>)>,
+    /// Where the boxes in planes are drawn, each asked of the core once while nothing moves (`drawn_in_plane`).
+    plane_places: std::cell::RefCell<(PlacesKey, HashMap<usize, Option<[f64; 4]>>)>,
+    /// What was found at a few points since the page last changed (`found_at`).
+    lately_found: std::cell::RefCell<(FoundKey, Vec<Found>)>,
     /// The window's bars' look over a dark background (`ScrollbarStyle::on_dark`), vertical and sideways: made at its
     /// first use, again once the look changes (`bar_style`).
     dark_bars: Option<(ScrollbarStyle, ScrollbarStyle)>,
@@ -1026,6 +1059,8 @@ pub struct View {
     /// position: sticky against the window's scroll: the sticky boxes not inside another scroll container (found again
     /// when boxes may have moved), each node under one of them, and how far each is drawn from where the core put it.
     sticky_for: (u64, u64),
+    /// The scroll, the window's height and the layout they were last placed for (`follow_sticky`).
+    sticky_at: (u32, u32, u64, u64),
     pub(crate) sticky_boxes: Vec<crate::held::StickyBox>,
     pub(crate) sticky_of: HashMap<usize, usize>,
     sticky_offsets: HashMap<usize, f32>,
@@ -1283,6 +1318,17 @@ impl TurnedBoxes {
         before > 0 && n <= self.columns[before - 1].1
     }
 }
+
+/// What the places of the page's boxes hold for: the document's revision, its scroll containers' offsets', its scene's, how
+/// many nodes it has and its scale (`places_key`).
+type PlacesKey = (u64, u64, u64, usize, u64);
+
+/// What `found_at` answers for: the places of the boxes, what is fixed or clips, the page and the frame last drawn.
+type FoundKey = (PlacesKey, u64, u64, u64);
+
+/// A point of the page (its coordinates' bits), whether it was looked for among the boxes fixed in the window, and what was
+/// there.
+type Found = ((u32, u32, bool), Option<usize>);
 
 /// What draws the page's boxes elsewhere than where they are laid out, which is all the scene knows: the boxes that
 /// scroll and the transformed ones.
@@ -1544,16 +1590,16 @@ impl View {
             // Made anew (`View::new`): what is laid out and drawn of the page.
             inspect_id: _, doc: _, options: _, glyph_buf: _, quad_buf: _, canvas_at: _, dormant_key: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
             pending_element_places: _, content_height: _, content_width: _, content_start: _, fixed: _, clipped: _,
-            outlined: _, hovered: _, states_hover: _, states_key: _,
+            outlined: _, hovered: _, states_hover: _, states_key: _, states_looked: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
             least_height: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
-            refocus: _, focus_watch: _, caret_shown: _, reveal_caret: _, hold: _, scrollports: _, clip_commands: _, planes: _, turned: _, dark_bars: _,
+            refocus: _, focus_watch: _, caret_shown: _, reveal_caret: _, hold: _, scrollports: _, clip_commands: _, planes: _, turned: _, plane_places: _, lately_found: _, dark_bars: _,
             box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
             native_gutter: _, rest_look: _, cursor_key: _, cursor_generation: _,
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
-            sticky_for: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
+            sticky_for: _, sticky_at: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
             animations_started: _, clocks_set: _, late_moments: _, motion_stale: _, motion_stale_lays: _, motion_core_transformed: _, frame_step: _,
             text_corrected: _, shown_rasters: _, twin_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _,
@@ -2099,7 +2145,7 @@ impl View {
             content_width: 0.0,
             content_start: [0.0; 2],
             axis_lock: None,
-            fixed: None,
+            fixed: std::cell::OnceCell::new(),
             clipped: None,
             outlined: None,
             hovered: None,
@@ -2110,6 +2156,7 @@ impl View {
             states_active: None,
             states_hover: None,
             states_key: (None, -1.0, u64::MAX, u64::MAX),
+            states_looked: None,
             scrolled_at: None,
             scrolled_y: 0.0,
             scrolled_boxes: 0,
@@ -2177,6 +2224,8 @@ impl View {
             clip_commands: Vec::new(),
             planes: crate::planes::Planes::default(),
             turned: Default::default(),
+            plane_places: Default::default(),
+            lately_found: Default::default(),
             dark_bars: None,
             box_looks: Vec::new(),
             page_bar: false,
@@ -2256,6 +2305,7 @@ impl View {
             core_anchors: core_anchors(),
             on_paths: Vec::new(),
             sticky_for: (u64::MAX, u64::MAX),
+            sticky_at: (0, 0, u64::MAX, u64::MAX),
             sticky_boxes: Vec::new(),
             sticky_of: HashMap::new(),
             sticky_offsets: HashMap::new(),
@@ -2392,7 +2442,6 @@ impl View {
         if self.snaps() {
             self.bounds = Rect::new(0.0, 0.0, viewport_w as f32, viewport_h as f32);
             self.doc.refresh_scene()?;
-            self.fixed = Some(self.subtrees(|n| self.page.nodes[n].fixed));
             self.clipped = Some(self.clipped_nodes());
             if self.holds_scroll() {
                 self.find_content_extent();
@@ -2434,15 +2483,22 @@ impl View {
             });
         }
         let mut moved = Vec::new();
-        if self.animations.active() {
+        if self.animations.active() || self.animations.due(now) {
             moved.extend(self.animations.advance(now, &mut self.page));
         }
         // What the animations drive, no transition draws (CSS Transitions 1 §3).
         if self.transitions.masked != self.animations.driven {
             self.transitions.masked.clone_from(&self.animations.driven);
         }
-        if self.transitions.active() {
+        if self.transitions.active() || self.transitions.due(now) {
             moved.extend(self.transitions.advance(now, &mut self.page));
+        }
+        // What draws nothing asks for no frame: the page is woken for its next event.
+        if let Some(at) = [self.animations.next_report(), self.transitions.next_report()].into_iter().flatten().min_by(f64::total_cmp) {
+            // (A clock of frames, a capture's, or a parent's: it moves only as frames are drawn.)
+            let ahead = if self.motion_virtual_clock || self.motion_clock.is_some() { 0.0 } else { (at - now).max(0.0) };
+            let when = Instant::now() + std::time::Duration::from_secs_f64(ahead / 1000.0);
+            self.wake = Some(self.wake.map_or(when, |w| w.min(when)));
         }
         // A transition an animation drives ended under it: its end is the animations' own value, written over again.
         if std::mem::take(&mut self.transitions.ended_under_animation) {
@@ -2738,7 +2794,7 @@ impl View {
     /// a scrolled page with boxes fixed in the window (drawn where the core does not place them).
     pub fn node_at(&self, x: f32, y: f32) -> Option<usize> {
         let (lx, ly) = (x - self.bounds.x, y - self.bounds.y);
-        let fixed = self.fixed.as_ref().is_some_and(|f| !f.is_empty());
+        let fixed = !self.fixed_nodes().is_empty();
         if fixed && let Some(n) = self.fixed_at(lx, ly) {
             return self.over_fixed_behind(Some(n), lx, ly);
         }
@@ -2766,8 +2822,7 @@ impl View {
     /// for its paint order, `paint_order`), so a box of a higher z-index earlier in the tree was not found over a later
     /// one. Where no z-index decides, the core's answer stands (it follows rounded corners, the scene's boxes do not).
     fn over_by_z_index(&self, n: usize, x: f32, y: f32) -> Option<usize> {
-        let fixed = self.fixed.as_ref();
-        let found = self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|m| !fixed.is_some_and(|f| f.contains(&m)))?;
+        let found = self.found_at(x + self.scroll_x, y + self.scroll_y, false)?;
         if found == n {
             return None;
         }
@@ -2782,7 +2837,7 @@ impl View {
     /// under the other content of the stacking context it is in, not over everything as the boxes fixed in the window
     /// are found (`fixed_at`).
     fn fixed_behind(&self, n: usize) -> Option<usize> {
-        let fixed = self.fixed.as_ref()?;
+        let fixed = self.fixed_nodes();
         let mut root = None;
         let mut at = Some(n);
         while let Some(p) = at.filter(|p| fixed.contains(p)) {
@@ -2801,8 +2856,10 @@ impl View {
     /// in the tree or after it. Such a backdrop often closes its dialog when pressed: each press in the dialog closed
     /// it. (A fixed box of negative z-index: `over_fixed_behind`.)
     fn over_fixed(&self, n: usize, x: f32, y: f32) -> Option<usize> {
-        let fixed = self.fixed.as_ref().filter(|f| f.contains(&n))?;
-        let other = self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|m| !fixed.contains(&m))?;
+        if !self.fixed_nodes().contains(&n) {
+            return None;
+        }
+        let other = self.found_at(x + self.scroll_x, y + self.scroll_y, false)?;
         let mut top = Topmost::default();
         self.make_top(n, &mut top);
         self.paints_over(other, &top, &mut Vec::new()).then_some(other)
@@ -2890,14 +2947,14 @@ impl View {
                 z > z_box || z == z_box && q > boxed
             }
         };
-        let fixed = self.fixed.as_ref();
+        let fixed = self.fixed_nodes();
         let (wx, wy) = (x as f64, y as f64);
         let (px, py) = ((x + self.scroll_x) as f64, (y + self.scroll_y) as f64);
         let moved = self.moved_boxes();
         let asked = std::cell::Cell::new(0);
         for item in self.doc.scene.iter().rev() {
             let Some(m) = self.doc.node_of(item.id) else { continue };
-            let (x, y) = if fixed.is_some_and(|f| f.contains(&m)) { (wx, wy) } else { (px, py) };
+            let (x, y) = if fixed.contains(&m) { (wx, wy) } else { (px, py) };
             if !self.stands_at(m, item, self.laid_in(m, item, (x, y), &moved, &asked), &moved, &asked) {
                 continue;
             }
@@ -3269,7 +3326,7 @@ impl View {
     /// How far a node's commands move up: the scroll, unless it is the window's own box or placed in the window.
     pub(crate) fn shift(&self, n: Option<usize>) -> f32 {
         match n {
-            Some(n) if self.holds_scroll() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => {
+            Some(n) if self.holds_scroll() && n != self.page.root() && !self.is_fixed(n) => {
                 // A sticky box, and what is under it, held where its inset keeps it (place_sticky).
                 if !self.sticky_of.is_empty()
                     && let Some(box_node) = self.sticky_of.get(&n)
@@ -3286,7 +3343,7 @@ impl View {
     /// How far a node is to the left of where it is read for the window scrolled sideways, which moves what is drawn once
     /// drawn: for a question about where it shows.
     pub(crate) fn across(&self, n: usize) -> f32 {
-        if n == self.page.root() || self.fixed.as_ref().is_some_and(|f| f.contains(&n)) { 0.0 } else { self.scroll_x }
+        if n == self.page.root() || self.is_fixed(n) { 0.0 } else { self.scroll_x }
     }
 
     /// A scroll on a whole pixel of the screen, as Blink has every one of them (Chromium 152, on screens of 1 and of 2).
@@ -3316,7 +3373,7 @@ impl View {
                 let node = &self.page.nodes[n];
                 if node.style.position() != POSITION_STICKY
                     || scrolled.contains(&n)
-                    || self.fixed.as_ref().is_some_and(|f| f.contains(&n))
+                    || self.is_fixed(n)
                 {
                     continue;
                 }
@@ -3352,6 +3409,7 @@ impl View {
         self.sticky_offsets.clear();
         let offsets = crate::held::StickyBox::offsets(&self.sticky_boxes, self.scroll_y, self.bounds.h);
         self.sticky_offsets.extend(self.sticky_boxes.iter().map(|b| b.node).zip(offsets));
+        self.sticky_at = (self.scroll_y.to_bits(), self.bounds.h.to_bits(), self.sticky_for.0, self.sticky_for.1);
     }
 
     /// The containing block of a sticky box in `parent`: the table of a row or a row group, which are not one (the core's
@@ -3403,6 +3461,20 @@ impl View {
         out
     }
 
+    /// The nodes fixed in the window, with what they hold.
+    pub(crate) fn fixed_nodes(&self) -> &NodeSet {
+        self.fixed.get_or_init(|| self.subtrees(|n| self.page.nodes[n].fixed))
+    }
+
+    /// Whether `n` is one of them: looked for in what is around it when they are not gathered (a page that changes and asks
+    /// where a box is, over and over).
+    pub(crate) fn is_fixed(&self, n: usize) -> bool {
+        match self.fixed.get() {
+            Some(fixed) => fixed.contains(&n),
+            None => std::iter::successors(Some(n), |&p| self.page.nodes.get(p)?.parent).any(|p| self.page.nodes.get(p).is_some_and(|p| p.fixed)),
+        }
+    }
+
     /// The nodes in a box that clips, other than the root: those it holds (an absolute box is held by its containing
     /// block and what is around that one, not by the boxes between them).
     fn clipped_nodes(&self) -> NodeSet {
@@ -3437,7 +3509,7 @@ impl View {
     fn content_extent(&self) -> ((f32, f32), (f32, f32)) {
         let (mut left, mut top) = (0f64, 0f64);
         let (mut right, mut bottom) = (0f64, 0f64);
-        let (fixed, clipped) = (self.fixed.as_ref().unwrap(), self.clipped.as_ref().unwrap());
+        let (fixed, clipped) = (self.fixed_nodes(), self.clipped.as_ref().unwrap());
         for item in &self.doc.scene {
             let Some(n) = self.doc.node_of(item.id) else { continue };
             if n == self.page.root() || fixed.contains(&n) || clipped.contains(&n) {
@@ -3643,19 +3715,21 @@ impl View {
         let nearest = self.doc.hit_test(x, y).filter(|&n| self.planes.around(n).is_some());
         let context = nearest.and_then(|n| self.planes.around(n));
         let asked = std::cell::Cell::new(0);
+        let wanted = |n: usize| n != self.page.root() && include(n) && !self.page.nodes[n].no_pointer;
         let found = self.doc.scene.iter().rev().filter_map(|item| {
-            let n = self.doc.node_of(item.id)?;
+            // (Whether it is one to find is asked first: where it is drawn is dear.)
+            let n = self.doc.node_of(item.id).filter(|&n| wanted(n))?;
             let there = match self.planes.around(n) {
                 Some(plane) if Some(plane) == context => false,
-                Some(_) => self.doc.read_box(n).is_some_and(|(b, _)| {
-                    let (dx, dy) = (x - b.drawn_x, y - b.drawn_y);
-                    dx >= 0.0 && dy >= 0.0 && dx < b.drawn_width && dy < b.drawn_height
+                Some(_) => self.drawn_in_plane(n).is_some_and(|[left, top, width, height]| {
+                    let (dx, dy) = (x - left, y - top);
+                    dx >= 0.0 && dy >= 0.0 && dx < width && dy < height
                 }),
                 None => self.stands_at(n, item, self.laid_in(n, item, (x, y), moved, &asked), moved, &asked),
             };
             (there && !self.hidden_side(n)).then_some(n)
         });
-        let found = nearest.into_iter().chain(found).filter(|&n| n != self.page.root() && include(n) && !self.page.nodes[n].no_pointer);
+        let found = nearest.into_iter().filter(|&n| wanted(n)).chain(found);
         // (What clips in a plane clips there: the core's.)
         self.topmost(found, |n| Some(n) == nearest || !self.clipped_at(self.planes.around(n).unwrap_or(n), x, y, moved))
     }
@@ -3682,10 +3756,50 @@ impl View {
         out
     }
 
+    fn places_key(&self) -> PlacesKey {
+        (self.doc.revision(), self.doc.scroll_serial(), self.doc.scene_serial(), self.page.nodes.len(), self.doc.paint_scale().to_bits())
+    }
+
+    /// The bounds a box in a plane is drawn in (`read_box`'s): the core goes up all it is in to tell them, and each move of the
+    /// pointer asks them of every such box several times (animejs.com: 18 ms a move).
+    fn drawn_in_plane(&self, n: usize) -> Option<[f64; 4]> {
+        let key = self.places_key();
+        let mut kept = self.plane_places.borrow_mut();
+        if kept.0 != key {
+            *kept = (key, HashMap::new());
+        }
+        *kept.1.entry(n).or_insert_with(|| self.doc.read_box(n).map(|(b, _)| [b.drawn_x, b.drawn_y, b.drawn_width, b.drawn_height]))
+    }
+
+    /// The topmost node at a point: of the window among the boxes fixed in it (`fixed`), of the page among the others
+    /// (`hit_test_page`). A move of the pointer asks it for its hover, its cursor and the page's scripts: looked for once.
+    fn found_at(&self, x: f32, y: f32, fixed: bool) -> Option<usize> {
+        const KEPT: usize = 8;
+        let key = (self.places_key(), self.subtrees_version, self.page_serial, self.frames);
+        let at = (x.to_bits(), y.to_bits(), fixed);
+        {
+            let mut kept = self.lately_found.borrow_mut();
+            if kept.0 != key {
+                *kept = (key, Vec::new());
+            }
+            if let Some((_, found)) = kept.1.iter().find(|(asked, _)| *asked == at) {
+                return *found;
+            }
+        }
+        let nodes = self.fixed_nodes();
+        let found = self.hit_test_page(x, y, &|n| nodes.contains(&n) == fixed);
+        let mut kept = self.lately_found.borrow_mut();
+        if kept.1.len() >= KEPT {
+            kept.1.remove(0);
+        }
+        kept.1.push((at, found));
+        found
+    }
+
     /// What draws the page's boxes elsewhere than where they are laid out, now.
     pub(crate) fn moved_boxes(&self) -> Moved {
         let scrolled = self.scrolled_boxes();
-        let key = (self.doc.revision(), self.doc.scroll_serial(), self.doc.scene_serial(), self.page.nodes.len(), self.doc.paint_scale().to_bits());
+        let key = self.places_key();
         let mut kept = self.turned.borrow_mut();
         if kept.0 != key {
             *kept = (key, std::rc::Rc::new(self.turned_boxes(&scrolled)));
@@ -3975,7 +4089,7 @@ impl View {
 
     /// The nearest box fixed in the window that `n` is or is in, drawn from the root.
     fn window_box(&self, n: usize) -> Option<usize> {
-        if !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) {
+        if !self.is_fixed(n) {
             return None;
         }
         let mut at = Some(n);
@@ -4042,7 +4156,7 @@ impl View {
     /// of its ancestors' clips holds it, `paint_order`), as the core's hit test, which keeps those clips, does not see
     /// it (VS Code's menus at the window's edge).
     fn fixed_at(&self, x: f32, y: f32) -> Option<usize> {
-        let fixed = self.fixed.as_ref().filter(|f| !f.is_empty())?;
+        let fixed = Some(self.fixed_nodes()).filter(|f| !f.is_empty())?;
         let (x, y) = (x as f64, y as f64);
         let moved = self.moved_boxes();
         let found = self.boxes_at(x, y, &moved).filter(|n| fixed.contains(n) && !self.page.nodes[*n].no_pointer);
@@ -4065,8 +4179,8 @@ impl View {
 
     /// The deepest node at a point of the view: a box fixed in the window where it is drawn, the rest scrolled.
     pub(crate) fn deepest_at(&self, x: f32, y: f32) -> Option<usize> {
-        if let Some(fixed) = self.fixed.as_ref().filter(|f| !f.is_empty())
-            && let Some(still) = self.hit_test_page(x, y, &|n| fixed.contains(&n))
+        if !self.fixed_nodes().is_empty()
+            && let Some(still) = self.found_at(x, y, true)
         {
             return self.over_fixed_behind(Some(still), x, y);
         }
@@ -4075,8 +4189,7 @@ impl View {
         {
             return Some(held);
         }
-        let fixed = self.fixed.as_ref();
-        self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n)))
+        self.found_at(x + self.scroll_x, y + self.scroll_y, false)
     }
 
     /// The nearest node at a point that reacts to the pointer.
@@ -4092,8 +4205,8 @@ impl View {
             None
         };
         // (A fixed box that does not react still covers what is under it: a dialog's backdrop, a site's own scrim.)
-        if let Some(fixed) = self.fixed.as_ref().filter(|f| !f.is_empty())
-            && let Some(still) = self.over_fixed_behind(self.hit_test_page(x, y, &|n| fixed.contains(&n)), x, y)
+        if !self.fixed_nodes().is_empty()
+            && let Some(still) = self.over_fixed_behind(self.found_at(x, y, true), x, y)
         {
             return interactive(Some(still));
         }
@@ -4102,8 +4215,7 @@ impl View {
         {
             return Some(held);
         }
-        let fixed = self.fixed.as_ref();
-        interactive(self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|n| !fixed.is_some_and(|f| f.contains(&n))))
+        interactive(self.found_at(x + self.scroll_x, y + self.scroll_y, false))
     }
 
     pub(crate) fn focusable_at(&self, x: f32, y: f32) -> Option<usize> {
@@ -4151,8 +4263,14 @@ impl View {
         }
         let resting = self.scrolled_at.is_none_or(|t| now.duration_since(t) >= HOVER_AFTER_SCROLL);
         let key = (self.states_at, self.scroll_y, self.doc.revision(), boxes);
-        if key != self.states_key && (resting || key.0 != self.states_key.0) {
+        // The page alone changed, twice in a moment: looked for again once it is over.
+        let changes = (key.0, key.1, key.3) == (self.states_key.0, self.states_key.1, self.states_key.3) && key.2 != self.states_key.2;
+        let soon = self.states_looked.map(|at| at + HOVER_AS_IT_CHANGES).filter(|&at| changes && key.0.is_some() && now < at);
+        if let Some(at) = soon {
+            self.wake = Some(self.wake.map_or(at, |w| w.min(at)));
+        } else if key != self.states_key && (resting || key.0 != self.states_key.0) {
             self.states_key = key;
+            self.states_looked = Some(now);
             self.states_hover = self.states_at.and_then(|(x, y)| self.deepest_at(x, y));
         } else if !resting && key != self.states_key {
             let at = self.scrolled_at.unwrap() + HOVER_AFTER_SCROLL;
@@ -4290,6 +4408,7 @@ impl View {
         self.sticky_of.clear();
         self.sticky_boxes.clear();
         self.sticky_for = (u64::MAX, u64::MAX);
+        self.sticky_at = (0, 0, u64::MAX, u64::MAX);
         self.hovered = self.hovered.and_then(place);
         remap_in_place(&mut self.scrollports, &place);
         self.box_geometry.clear();
@@ -4312,7 +4431,8 @@ impl View {
         self.renumber_frame_messages(&place);
         self.iframe_nodes = None;
         self.invalidate_plan();
-        (self.fixed, self.clipped, self.outlined, self.height_for) = (None, None, None, None);
+        (self.clipped, self.outlined, self.height_for) = (None, None, None);
+        self.fixed.take();
         self.subtrees_version += 1;
         // What a host keeps by node (the web view's iframes) is read again: nodes moved, and an iframe's record may
         // have changed in place (a srcdoc or src set by a script).
@@ -4446,7 +4566,7 @@ impl View {
         // What is fixed or clips can change only with more than colours; the outlined nodes, only when an outline did
         // (gathering them walks every node).
         if !colours_only {
-            self.fixed = None;
+            self.fixed.take();
             self.clipped = None;
             self.subtrees_version += 1;
         }
@@ -4479,7 +4599,7 @@ impl View {
             ("snapping", self.snapping.gliding),
             ("bounce", self.bounce.is_some()),
             ("arrows", self.bar.pressed_arrow != 0 || self.hbar.pressed_arrow != 0),
-            ("selecting", self.selecting || self.field_selecting),
+            ("selecting", self.select_steps()),
             ("bars", self.bars_changing()),
             ("frames", self.frames_animating()),
             ("rasters", self.rasters_pending),
@@ -4505,8 +4625,7 @@ impl View {
             || self.bounce.is_some()
             || self.bar.pressed_arrow != 0
             || self.hbar.pressed_arrow != 0
-            || self.selecting
-            || self.field_selecting
+            || self.select_steps()
             || self.bars_changing()
             || self.frames_animating()
             || self.rasters_pending
@@ -5072,6 +5191,16 @@ impl View {
         crate::images::put_web_images_away();
     }
 
+    /// The host is about to let go of all it made on the graphics device, for a page nobody sees: the textures the view
+    /// knows by number, its shadows', are given back, those of its iframes' pages too. (Every other it asks for by name.)
+    pub fn forget_graphics(&mut self, host: &mut dyn Host) {
+        for view in self.iframes.values_mut().filter_map(|frame| frame.view.as_mut()) {
+            view.forget_graphics(host);
+        }
+        self.videos.values_mut().for_each(crate::video::Video::forget_graphics);
+        self.shadow_textures.release(host);
+    }
+
     /// `trim_idle`'s part for a page that moves without rest: only what no frame makes again (the fetched pictures' files
     /// are the caller's, `images::put_web_images_away`, for a thread of its own).
     pub fn trim_styles(&mut self) {
@@ -5185,6 +5314,18 @@ impl View {
             self.fit_screen();
             self.reflow();
         }
+        self.follow_sticky();
+    }
+
+    /// The sticky boxes where the scroll and the layout have them now, for a script that asks where a box is: they were where
+    /// the last frame had them, and one it followed through a scroll was measured as far off as the page had just moved
+    /// (animejs.com's drawings, placed from there at each step of a scroll, shook), an answer the page keeps.
+    fn follow_sticky(&mut self) {
+        let at = (self.scroll_y.to_bits(), self.bounds.h.to_bits(), self.doc.geometry_revision(), self.subtrees_version);
+        // (A node put in or taken out empties the list of them, not where they were held.)
+        if at != self.sticky_at && !(self.sticky_boxes.is_empty() && self.sticky_offsets.is_empty()) {
+            self.place_sticky();
+        }
     }
 
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
@@ -5297,9 +5438,7 @@ impl View {
         if self.focus_watch.take().is_some_and(|node| !node.is_some_and(|n| self.shows(n))) {
             self.wake_now();
         }
-        if self.fixed.is_none() {
-            self.fixed = Some(self.subtrees(|n| self.page.nodes[n].fixed));
-        }
+        self.fixed_nodes();
         if self.clipped.is_none() {
             self.clipped = Some(self.clipped_nodes());
         }
@@ -5626,7 +5765,7 @@ impl View {
                     let closing = clip_commands.last().copied();
                     if let Some(n) = self.bars_at_close(host, list, closing, clip_ends[k].last, &owners, scale)
                         && sideways != 0.0
-                        && self.fixed.as_ref().is_some_and(|f| f.contains(&n))
+                        && self.is_fixed(n)
                     {
                         still.push((items_before, list.items.len(), clips_before, list.clips.len()));
                     }
@@ -5701,7 +5840,7 @@ impl View {
                 }
             }
             let windows = sideways != 0.0 && owner.is_none_or(|n| n == self.page.root());
-            let fixed_here = windows || sideways != 0.0 && owner.is_some_and(|n| self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
+            let fixed_here = windows || sideways != 0.0 && owner.is_some_and(|n| self.is_fixed(n));
             list.clip_for(&around, fixed_here);
             let (items_before, clips_before) = (list.items.len(), list.clips.len());
             // A clip far from all that shows (a row of a list scrolled away, its picture's rounded corners): nothing it
@@ -6808,7 +6947,7 @@ impl View {
         if gradient {
             // Drawn at the area's size, as an image without one of its own; along an axis, a strip one pixel thick. No
             // finer than a long side needs: it has no detail, and only its edges are seen.
-            let Some(parsed) = lilyframe_compiler::gradient::Gradient::parse(address) else { return };
+            let Some(parsed) = gradient_of(address) else { return };
             let pixels = |v: f32| round(v * density).clamp(1.0, 2048.0) as u32;
             let (mut pw, mut ph) = (pixels(area.w), pixels(area.h));
             match parsed.axis_aligned() {
@@ -6952,7 +7091,10 @@ impl View {
         if area.w <= 0.0 || area.h <= 0.0 || picture.width == 0 || picture.height == 0 {
             return;
         }
-        let texture = if picture.uploaded != picture.version {
+        let texture = if picture.texture != 0 {
+            let changed = std::mem::replace(&mut picture.uploaded, picture.version) != picture.version;
+            host.shared_texture(&picture.key, picture.width, picture.height, picture.texture, changed)
+        } else if picture.uploaded != picture.version {
             picture.uploaded = picture.version;
             host.replace_texture(&picture.key, picture.width, picture.height, &picture.rgba)
         } else {
@@ -6966,8 +7108,18 @@ impl View {
     /// What a page's script drew into a canvas (its element's id, its node now when drawn, its bitmap's size and RGBA
     /// pixels): shown at the next frame (and once its box appears if the element had none yet).
     pub fn set_canvas(&mut self, id: i32, node: Option<usize>, width: u32, height: u32, rgba: Vec<u8>) {
+        self.show_canvas(id, node, |picture| (picture.width, picture.height, picture.rgba, picture.texture) = (width, height, rgba, 0));
+    }
+
+    /// `set_canvas`, its picture in a texture that another graphics device of the process shares by `handle`
+    /// (`lilyframe_webgl::shared`): drawn from there, the same one for as long as the canvas has its size.
+    pub fn set_canvas_texture(&mut self, id: i32, node: Option<usize>, width: u32, height: u32, handle: u64) {
+        self.show_canvas(id, node, |picture| (picture.width, picture.height, picture.rgba, picture.texture) = (width, height, Vec::new(), handle));
+    }
+
+    fn show_canvas(&mut self, id: i32, node: Option<usize>, set: impl FnOnce(&mut CanvasPicture)) {
         let picture = self.canvases.entry(id).or_default();
-        (picture.width, picture.height, picture.rgba) = (width, height, rgba);
+        set(picture);
         picture.version += 1;
         self.canvas_at.retain(|_, &mut existing| existing != id);
         if let Some(n) = node {
@@ -7038,7 +7190,7 @@ impl View {
                 // One colour, over all of its clip box (its size its box's, repeated or its box holding the clip's).
                 let covers = matches!(image.size.as_str(), "auto" | "auto auto" | "cover" | "contain" | "100% 100%") && (image.repeat == "repeat" || origin <= clip);
                 let plain = (covers && lilyframe_compiler::gradient::is_gradient(&image.address))
-                    .then(|| lilyframe_compiler::gradient::Gradient::parse(&image.address))
+                    .then(|| gradient_of(&image.address))
                     .flatten()
                     .and_then(|g| g.plain_alpha())
                     .and_then(|a| match a {
@@ -7257,10 +7409,10 @@ impl View {
     ) -> Option<Vec<painted::DrawnPicture>> {
         let mut drawn_as = Vec::new();
         let mut stays = true;
-        for image in images {
+        for (layer, image) in images.iter().enumerate() {
             // A gradient: drawn at the size it is shown at, as an image without a natural size (its area's).
             let gradient = lilyframe_compiler::gradient::is_gradient(&image.address)
-                .then(|| lilyframe_compiler::gradient::Gradient::parse(&image.address))
+                .then(|| gradient_of(&image.address))
                 .flatten();
             if lilyframe_compiler::gradient::is_gradient(&image.address) && gradient.is_none() {
                 continue;
@@ -7537,7 +7689,13 @@ impl View {
                 .then_some((area, inner));
             let inner = if own && cut.is_none() { inner } else { 0.0 };
             // A mask: its picture in white (the host's store keys it so), its raster tracked apart from a background's.
-            let tracked = if mask { format!("{}|mask", image.address) } else { image.address.clone() };
+            let mut tracked = if mask { format!("{}|mask", image.address) } else { image.address.clone() };
+            // (The same picture in two layers of the box, each at its size: neither is the size the other was. Each let the
+            // other's go, and both were made and sent to the GPU again at every frame.)
+            let same = images[..layer].iter().filter(|i| i.address == image.address).count();
+            if same > 0 {
+                tracked.push_str(&format!("|{same}"));
+            }
             if let Some((across, down)) = copies {
                 key.push_str(&format!("|*{across}x{down}"));
             }
@@ -7571,10 +7729,15 @@ impl View {
                         self.show_raster(host, n, &tracked, &small);
                     }
                 }
-            } else if texture.is_none() && host.image_pending(&key) {
-                // A raster image a worker is decoding: nothing this frame, drawn at a later one.
-                self.rasters_pending = true;
-                self.images_decoding = true;
+            } else if texture.is_none() {
+                if host.image_pending(&key) {
+                    // A raster image a worker is decoding: drawn at a later frame.
+                    self.rasters_pending = true;
+                    self.images_decoding = true;
+                }
+                // (One it had at another size is stretched until then: a background that grew with the scroll was gone for the
+                // time of a decode at each of its sizes, a flash of what is under it.)
+                texture = host.image_meanwhile(&key);
             } else if sized && texture.is_some() {
                 self.show_raster(host, n, &tracked, &key);
             }
@@ -9321,6 +9484,27 @@ fn add_band(list: &mut DrawList, texture: u32, tile: Rect, band: i32, vertical: 
     }
 }
 
+/// `Gradient::parse`, those read lately kept: a page that moves asks for each of its gradients at every frame.
+fn gradient_of(address: &str) -> Option<std::rc::Rc<lilyframe_compiler::gradient::Gradient>> {
+    type Read = HashMap<String, Option<std::rc::Rc<lilyframe_compiler::gradient::Gradient>>>;
+    const KEPT: usize = 256;
+    thread_local! {
+        static READ: std::cell::RefCell<Read> = std::cell::RefCell::new(HashMap::new());
+    }
+    READ.with_borrow_mut(|read| {
+        if let Some(gradient) = read.get(address) {
+            return gradient.clone();
+        }
+        // (One a script changes at each frame is another each time.)
+        if read.len() >= KEPT {
+            read.clear();
+        }
+        let gradient = lilyframe_compiler::gradient::Gradient::parse(address).map(std::rc::Rc::new);
+        read.insert(address.to_owned(), gradient.clone());
+        gradient
+    })
+}
+
 /// The raster each node shows each picture at, by the node then the picture's address: the last `KEPT` a node showed, the
 /// latest last. (By node first: a change of the page's tree moves the nodes, and hashing the addresses again then, an
 /// inline svg's whole text each, took 8 ms of each frame of an animated page.)
@@ -10238,7 +10422,7 @@ mod anchor_tests {
         std::fs::remove_dir_all(&dir).ok();
         view.lay_out_as_shown(600.0, 300.0).unwrap();
         view.doc.refresh_scene().unwrap();
-        (view.fixed, view.clipped) = (Some(Default::default()), Some(view.clipped_nodes()));
+        view.clipped = Some(view.clipped_nodes());
         let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
         let laid = view.doc.box_of(named(&view, "a")).unwrap().y;
         for (scale, scrolled) in [(1.0, 0.0), (2.0, 0.0), (1.25, 7.0)] {
@@ -10863,7 +11047,8 @@ mod anchor_tests {
 
     /// An unregistered custom property in keyframes switches halfway through each interval (Chromium 152, probed): for
     /// what reads it on the element or only under it, the last of two animations of it winning. The page is restyled at
-    /// a switch, not in between; keyframes of one that nothing reads are no animation.
+    /// a switch, not in between; one that nothing drawn reads is told to scripts alone, by an animation that asks for no
+    /// frame.
     #[test]
     fn an_animated_custom_property_switches_halfway_for_what_reads_it() {
         let page = "<!doctype html><html><head><style>body { margin: 0 } div, p { margin: 0; height: 20px }\
@@ -10884,7 +11069,11 @@ mod anchor_tests {
         let node = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
         let widths = ["a", "in", "c", "d", "e"].map(|id| view.doc.read_box(node(view, id)).unwrap().0.width);
         assert_eq!(widths, [50.0, 50.0, 150.0, 160.0, 50.0]);
-        assert!(view.page.nodes[node(view, "f")].motion.as_ref().is_none_or(|m| m.animations.is_none()));
+        let f = node(view, "f");
+        let unread = view.page.nodes[f].motion.as_ref().and_then(|m| m.animations.clone()).expect("its animation");
+        assert_eq!((unread.len(), unread[0].fields), (1, 0));
+        assert!(unread[0].discrete.iter().all(|d| d.told() == Some("--u")) && !unread[0].discrete.is_empty(), "told only");
+        assert_eq!(view.animations.computed_value(f, "--u", None).as_deref(), Some("1px"));
         // The running one: told to the page once in a hundred frames, at its half.
         let e = node(view, "e");
         let now = view.motion_now();
@@ -10894,6 +11083,7 @@ mod anchor_tests {
             told.extend(view.animations.declarations_wanted.drain(..).map(|(n, list)| (second, n, list)));
         }
         assert_eq!(told, [(50, e, vec![("--x".to_string(), "150px".to_string())])]);
+        assert_eq!(view.animations.computed_value(f, "--u", None).as_deref(), Some("2px"), "a script reads it past its half");
     }
 
     /// An animation whose keyframes compute other values after a restyle moves to those, at the time it was (Chromium 152,

@@ -116,6 +116,16 @@ impl ItemKind {
 /// mode 10 number them: 0 normal, 1 multiply … 15 luminosity. A LayerBegin carries it in `uv.x` (FrogUI's UIBlendMode).
 pub type BlendMode = u8;
 
+/// An image's `thickness`, which it has no other use for, when its texture is premultiplied (`DrawList::picture`).
+pub const PREMULTIPLIED: f32 = -1.0;
+
+impl Item {
+    /// Whether it is an image of a premultiplied texture.
+    pub fn is_picture(&self) -> bool {
+        self.kind == ItemKind::Image && self.thickness == PREMULTIPLIED && self.matrix == 0
+    }
+}
+
 /// One quad (64 bytes, the C ABI's `lfh_draw_item`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
@@ -535,6 +545,29 @@ impl DrawList {
         if item.kind == ItemKind::LayerBegin { item.uv.x.clamp(0.0, 15.0) as BlendMode } else { 0 }
     }
 
+    /// `push_isolated_layer` whose picture is turned as a whole: what it holds is drawn flat, its clips and their corners
+    /// upright, and the picture then laid down through the plane `map` (as `push_plane` takes it, `middle` with it), at
+    /// `alpha`. A view turned in depth, as a compositor turns the surface of its page. Its text in grayscale, as in a
+    /// filtered layer: its pixels are not the screen's. A renderer that has no target for it lays it down flat.
+    pub fn push_turned_layer(&mut self, alpha: f32, map: &Tilt, middle: (f32, f32)) {
+        self.push_plane(map, self.matrix_now(), middle);
+        let plane = self.matrix_now();
+        self.pop_matrix();
+        self.push_layer_as(alpha, None, true);
+        if let Some(begin) = self.items.last_mut() {
+            begin.uv.y = plane as f32;
+        }
+        if self.layer_filtered.pop() != Some(true) {
+            self.filtered_layers += 1;
+        }
+        self.layer_filtered.push(true);
+    }
+
+    /// The plane a LayerBegin's picture is laid down through (`push_turned_layer`), as an item names a matrix; 0: none.
+    pub fn plane_of(item: &Item) -> u32 {
+        if item.kind == ItemKind::LayerBegin { item.uv.y.max(0.0) as u32 } else { 0 }
+    }
+
     /// Whether a LayerBegin was pushed isolated (`push_isolated_layer`, `push_blend_layer`): a target whatever it holds.
     pub fn is_isolated(item: &Item) -> bool {
         item.kind == ItemKind::LayerBegin && item.radius > 0.0
@@ -937,6 +970,10 @@ impl DrawList {
                 matrix: if item.matrix == 0 { 0 } else { item.matrix + matrices },
                 ..*item
             };
+            // (A turned layer's plane is one of the matrices too.)
+            if DrawList::plane_of(item) != 0 {
+                out.uv.y = (DrawList::plane_of(item) + matrices) as f32;
+            }
             match item.kind {
                 ItemKind::Rect | ItemKind::Ring | ItemKind::Image | ItemKind::Glyph => {
                     (out.radius, out.bottom_radius, out.thickness) = (item.radius * s, item.bottom_radius * s, item.thickness * s);
@@ -1499,6 +1536,17 @@ impl DrawList {
         if let Some(item) = self.push(ItemKind::Image, rect, tint) {
             item.texture = texture;
             item.uv = uv;
+        }
+    }
+
+    /// `image`, of a texture premultiplied by its alpha (another process's picture, `view_pages.rs`): laid over what is under
+    /// it as a layer's picture is, `tint` an opaque colour it is multiplied by. (As any image, what is half there in it was
+    /// drawn darker: a grey edge around each letter.) Not through a matrix, which such a picture is never drawn in.
+    pub fn picture(&mut self, texture: u32, rect: Rect, uv: Rect, tint: u32) {
+        if let Some(item) = self.push(ItemKind::Image, rect, tint) {
+            item.texture = texture;
+            item.uv = uv;
+            item.thickness = PREMULTIPLIED;
         }
     }
 

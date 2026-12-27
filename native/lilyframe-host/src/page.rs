@@ -402,6 +402,8 @@ pub struct Rare {
     /// The corners' radii's percentages of the border box's side (RADII_PERCENT): None when none has one (boxed, as
     /// the rare members below: a node of a page of 57,000 was 808 bytes).
     pub radii_percent: Option<Box<[f64; 4]>>,
+    /// The radii that are the least or the most of a percentage and a length (`RadiiMath`).
+    pub radii_math: Option<Box<RadiiMath>>,
     /// The corners' vertical radii's percentages of the border box's height (document ABI 45, RADII_Y_PERCENT, bundle
     /// format 14): written beside RADII_PERCENT whenever the box has a percentage on either axis, absent otherwise (and
     /// in older bundles). A corner's vertical radius is `radii_y`'s px, or its horizontal px when `radii_y` is 0 and its
@@ -512,6 +514,7 @@ impl Rare {
         image: None,
         background: None,
         radii_percent: None,
+        radii_math: None,
         radii_y_percent: None,
         hover_rgba: 0,
         pressed_rgba: 0,
@@ -957,6 +960,13 @@ impl Node {
             prop::RADII_PERCENT => {
                 let pct = [r.f64()?, r.f64()?, r.f64()?, r.f64()?];
                 self.radii_percent = (pct != [0.0; 4]).then(|| Box::new(pct));
+            }
+            prop::RADII_MATH => {
+                let mut text: [String; 8] = Default::default();
+                for one in &mut text {
+                    *one = r.str()?;
+                }
+                self.radii_math = Some(Box::new(RadiiMath { text, last: Default::default() }));
             }
             prop::RADII_Y_PERCENT => self.radii_y_percent = Some(Box::new([r.f64()?, r.f64()?, r.f64()?, r.f64()?])),
             prop::HOVER => self.hover_rgba = r.u32()?,
@@ -1566,6 +1576,7 @@ impl Node {
             prop::SCROLLBAR => self.scrollbar = from.scrollbar.clone(),
             prop::TEXT_OVERFLOW => self.text_overflow = from.text_overflow,
             prop::RADII_PERCENT => self.radii_percent = from.radii_percent.clone(),
+            prop::RADII_MATH => self.radii_math = from.radii_math.clone(),
             prop::RADII_Y_PERCENT => self.radii_y_percent = from.radii_y_percent.clone(),
             prop::HOVER => self.hover_rgba = from.hover_rgba,
             prop::PRESSED => self.pressed_rgba = from.pressed_rgba,
@@ -1640,6 +1651,7 @@ impl Node {
         check(prop::MASK, self.mask == other.mask);
         check(prop::MASK_LAYERS, self.mask_layers == other.mask_layers);
         check(prop::RADII_PERCENT, self.radii_percent == other.radii_percent);
+        check(prop::RADII_MATH, self.radii_math == other.radii_math);
         check(prop::RADII_Y_PERCENT, self.radii_y_percent == other.radii_y_percent);
         check(prop::HOVER, self.hover_rgba == other.hover_rgba);
         check(prop::PRESSED, self.pressed_rgba == other.pressed_rgba);
@@ -1755,7 +1767,7 @@ impl Node {
     /// Whether a corner's radius has a percentage, across (`radii_percent`) or down (`radii_y_percent`): the host
     /// resolves such a box's corners in its border box (`radii_in`, `radii_xy`).
     pub fn radii_have_percent(&self) -> bool {
-        self.radii_percent.is_some() || self.radii_y_percent.as_deref().is_some_and(|p| *p != [0.0; 4])
+        self.radii_percent.is_some() || self.radii_math.is_some() || self.radii_y_percent.as_deref().is_some_and(|p| *p != [0.0; 4])
     }
 
     /// The radii drawn in a border box of this size: its own and its percentages, scaled down together where they overlap.
@@ -1763,7 +1775,8 @@ impl Node {
         let side = width.min(height);
         let px = self.style.radii();
         let pct = self.radii_percent.as_deref().copied().unwrap_or_default();
-        let r: Vec<f64> = (0..4).map(|i| px[i] + pct[i] / 100.0 * side).collect();
+        let math = self.radii_math.as_ref().map(|math| math.of(width, height)).unwrap_or_default();
+        let r: Vec<f64> = (0..4).map(|i| math[i].unwrap_or(px[i] + pct[i] / 100.0 * side)).collect();
         let mut f = 1.0f64;
         for (length, sum) in [(width, r[0] + r[1]), (width, r[3] + r[2]), (height, r[0] + r[3]), (height, r[1] + r[2])] {
             if sum > 0.0 {
@@ -1835,7 +1848,9 @@ impl Node {
         let pct_y = self.radii_y_percent.as_deref().copied().unwrap_or(pct);
         let mut rx: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * width);
         let mut ry: [f64; 4] = std::array::from_fn(|i| (if raw[i] == 0.0 && pct_y[i] == pct[i] { px[i] } else { raw[i] }) + pct_y[i] / 100.0 * height);
+        let math = self.radii_math.as_ref().map(|math| math.of(width, height)).unwrap_or_default();
         for i in 0..4 {
+            (rx[i], ry[i]) = (math[i].unwrap_or(rx[i]), math[i + 4].unwrap_or(ry[i]));
             if !(rx[i] > 0.0 && ry[i] > 0.0) {
                 (rx[i], ry[i]) = (0.0, 0.0);
             }
@@ -1847,6 +1862,40 @@ impl Node {
             }
         }
         (rx.map(|r| r * f), ry.map(|r| r * f))
+    }
+}
+
+/// A corner's radii in the last box asked, and that box's size.
+type LastRadii = std::cell::Cell<Option<([f64; 2], [Option<f64>; 8])>>;
+
+/// A box's radii that its size alone says (`border-radius: min(10%, 20px)`), as written: the four across from the top
+/// left, clockwise, then the four down; empty for a corner its style has.
+#[derive(Debug, Clone, Default)]
+pub struct RadiiMath {
+    text: [String; 8],
+    last: LastRadii,
+}
+
+impl PartialEq for RadiiMath {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl RadiiMath {
+    /// Those in a border box of this size (drawn at each frame, laid out seldom: the last are kept).
+    fn of(&self, width: f64, height: f64) -> [Option<f64>; 8] {
+        if let Some((size, radii)) = self.last.get()
+            && size == [width, height]
+        {
+            return radii;
+        }
+        let radii = std::array::from_fn(|i| {
+            let text = Some(&self.text[i]).filter(|text| !text.is_empty())?;
+            lilyframe_compiler::compiler::radius_of(text, if i < 4 { width } else { height })
+        });
+        self.last.set(Some(([width, height], radii)));
+        radii
     }
 }
 

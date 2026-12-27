@@ -407,7 +407,7 @@
     lineCap: 'butt', lineJoin: 'miter', miterLimit: 10, lineDashOffset: 0, dash: [], font: '10px sans-serif', textAlign: 'start',
     textBaseline: 'alphabetic', direction: 'inherit', imageSmoothingEnabled: true, imageSmoothingQuality: 'low', shadowBlur: 0,
     shadowColor: 'rgba(0, 0, 0, 0)', shadowOffsetX: 0, shadowOffsetY: 0, filter: 'none', letterSpacing: '0px', fontKerning: 'auto',
-    m: [1, 0, 0, 1, 0, 0] });
+    m: [1, 0, 0, 1, 0, 0], clip: null });
   // (Read or reset by another realm's function: made by its own, as changedAtHome says.)
   function bitmapOf(s) {
     // A WebGL context's: its drawing buffer now (src/webgl.js), at the canvas's size.
@@ -443,6 +443,7 @@
     s.state = defaultState();
     s.stack = [];
     s.path = null;
+    s.clips = null;
   }
   canvasHome.bitmapOf = bitmapOf;
   canvasHome.resetContext = resetContext;
@@ -453,7 +454,7 @@
     return ctx;
   }
   const newSlots = (element, offscreen, alpha, state, made) => ({ __proto__: null, home: canvasHome, element, offscreen, alpha, state, stack: [],
-    path: null, gl: null, px: null, w: 0, h: 0, made, clean: true });
+    path: null, clips: null, gl: null, px: null, w: 0, h: 0, made, clean: true });
   // The element a context's pixels show in (its canvas, or the placeholder of its OffscreenCanvas), or null.
   function shownBy(s) {
     if (s.element) return placeholders.has(s.element) ? null : s.element;
@@ -493,7 +494,10 @@
   function canvasPutIn(element) {
     const record = placeholders.get(element);
     const ctx = record ? record.context : elementContexts.get(element);
-    if (ctx) changed(ctx);
+    if (!ctx) return;
+    const s = contexts.get(ctx);
+    if (s && s.gl) s.gl.seen();
+    changed(ctx);
   }
   // A frame of an OffscreenCanvas drawn in another realm, for the canvas element of this realm it shows in (`record`,
   // the placeholder's: 0865-workers.js checked its size and pixels): the placeholder's bitmap from now on, which the host
@@ -534,7 +538,7 @@
     if (typeof setup === 'function') {
       try {
         webglApi = setup({
-          native: N.webgl, fail, changed, imageSource, sizeOf: canvasSizeOf, queueTask, fireEvent, Event, eventInterface,
+          native: N.webgl, fail, changed, imageSource, sizeOf: canvasSizeOf, inPage: (e) => isConnected(idOf(e)), queueTask, fireEvent, Event, eventInterface,
           imageDataOf: (v) => { const d = imageDataSlots.get(v); return d ? { __proto__: null, px: d.data, w: d.width, h: d.height } : null; },
           isBitmap: (o) => bitmapSlots.has(o),
         });
@@ -644,6 +648,13 @@
     const px = bitmapOf(s);
     if (!px) return;
     [x, y, w, h] = normRect(x, y, w, h);
+    // (Within a clip: natively, which knows it. A clear takes out what is there, or puts an opaque canvas's black back.)
+    if (s.state.clip) {
+      const paint = rgba ? [0, s.state.globalAlpha, 0, 0, rgba[0], rgba[1], rgba[2], rgba[3] / 255] : [s.alpha ? OPS['destination-out'] : 0, 1, 0, 0, 0, 0, 0, 1];
+      const m = s.state.m, path = [7, m[0], m[1], m[2], m[3], m[4], m[5], 0, x, y, 1, x + w, y, 1, x + w, y + h, 1, x, y + h, 2];
+      N.canvasFill(px, s.w, new Float64Array(path), new Float64Array(paint), s.state.clip);
+      return;
+    }
     const alpha = rgba ? (rgba[3] / 255) * s.state.globalAlpha : 0;
     const r = axisRect(s, x, y, w, h);
     if (r) {
@@ -678,13 +689,13 @@
     const px = bitmapOf(s);
     if (!px || !p.px) return;
     [x, y, w, h] = normRect(x, y, w, h);
-    const spx = p.px, galpha = s.state.globalAlpha;
+    const spx = p.px, galpha = s.state.globalAlpha, clip = s.state.clip;
     eachPixel(s, x, y, w, h, (i, u, v) => {
       let sx = Math.floor(x + u), sy = Math.floor(y + v);
       if (p.x) sx = ((sx % p.w) + p.w) % p.w; else if (sx < 0 || sx >= p.w) return;
       if (p.y) sy = ((sy % p.h) + p.h) % p.h; else if (sy < 0 || sy >= p.h) return;
       const k = (sy * p.w + sx) * 4;
-      blend(px, i, spx[k], spx[k + 1], spx[k + 2], (spx[k + 3] / 255) * galpha);
+      blend(px, i, spx[k], spx[k + 1], spx[k + 2], (spx[k + 3] / 255) * galpha * (clip ? clip[i / 4] / 255 : 1));
     });
   }
 
@@ -712,17 +723,56 @@
     const spec = paintSpec(s, style);
     if (!spec) return;
     spec[2] = rule === 'evenodd' ? 1 : 0;
-    N.canvasFill(px, s.w, new Float64Array(cmds), new Float64Array(spec));
+    N.canvasFill(px, s.w, new Float64Array(cmds), new Float64Array(spec), s.state.clip);
+  }
+  // The clip (HTML §4.12.5.1.10): `state.clip`, how much of each pixel drawing may change, a byte a pixel (null: all of
+  // each), filled natively from the path within the clip there was. Never changed once made: save() keeps it as it is.
+  // The last two are kept for the same path again: an animation clips to the same shape each frame.
+  function clipTo(s, cmds, rule) {
+    if (!bitmapOf(s) || !nativeCanvas()) return;
+    const st = s.state, clips = s.clips || (s.clips = []);
+    const same = (c) => c.within === st.clip && c.rule === rule && c.cmds.length === cmds.length && c.cmds.every((v, i) => v === cmds[i]);
+    let found = clips.find(same);
+    if (!found) {
+      let mask;
+      try { mask = newPixels(s.w * s.h); } catch { return; } // (pixels: none of the canvas's, only what a path covers)
+      N.canvasFill(mask, s.w, new Float64Array(cmds), new Float64Array([COVER, 1, rule === 'evenodd' ? 1 : 0, 0, 0, 0, 0, 1]), st.clip);
+      found = { __proto__: null, within: st.clip, rule, cmds: cmds.slice(), mask };
+      if (clips.length > 1) clips.shift();
+      clips.push(found);
+    }
+    st.clip = found.mask;
+  }
+  // Whether the point (in the bitmap's pixels, through no transform) is in the path the commands make, through `m` first:
+  // the path drawn on one pixel, a 64th of the bitmap's wide, about the point.
+  function pointIn(x, y, m, cmds, rule, stroke) {
+    if (!cmds.length || !fin(x) || !fin(y) || !nativeCanvas()) return false;
+    const near = multiply([64, 0, 0, 64, 0.5 - 64 * x, 0.5 - 64 * y], m);
+    let path = [8, near[0], near[1], near[2], near[3], near[4], near[5]].concat(cmds);
+    if (stroke) path = strokeOf(stroke, multiply([64, 0, 0, 64, 0.5 - 64 * x, 0.5 - 64 * y], stroke.m)).concat(path);
+    const hit = newPixels(1); // (pixels: none of the canvas's, only what a path covers)
+    N.canvasFill(hit, 1, new Float64Array(path), new Float64Array([COVER, 1, rule === 'evenodd' ? 1 : 0, 0, 0, 0, 0, 1]), null);
+    return hit[0] > 127;
   }
   // A path's commands stroked with the stroke style: canvas2d.rs makes the outline of the line (its width, caps, joins,
   // miter limit and dashes, in the user space of the transform now: the STROKE header) and fills it nonzero.
+  const COVER = 6; // (canvas2d.rs: Op::Cover)
+  // The Path2D given to a method (null: none, the context's own path) and the rule after it.
+  function pathAndRule(a, b, method) {
+    const what = `Failed to execute '${method}' on 'CanvasRenderingContext2D'`;
+    const given = a !== null && typeof a === 'object' ? path2DSlots.get(a) : undefined;
+    if (a !== undefined && typeof a === 'object' && !given) throw new TypeError(`${what}: parameter 1 is not of type 'Path2D'.`);
+    const rule = String(given || a === undefined ? (b ?? 'nonzero') : a);
+    if (rule !== 'nonzero' && rule !== 'evenodd') throw new TypeError(`${what}: The provided value '${rule}' is not a valid enum value of type CanvasFillRule.`);
+    return [given || null, rule];
+  }
   const LINE_CAPS = { butt: 0, round: 1, square: 2 }, LINE_JOINS = { miter: 0, round: 1, bevel: 2 };
+  const strokeOf = (st, m) => [10, st.lineWidth, LINE_CAPS[st.lineCap] ?? 0, LINE_JOINS[st.lineJoin] ?? 0, st.miterLimit, m[0], m[1], m[2], m[3], m[4], m[5],
+    st.lineDashOffset, st.dash.length].concat(st.dash);
   function strokePath(s, cmds) {
-    const st = s.state, m = st.m;
+    const st = s.state;
     if (!cmds.length || !(st.lineWidth > 0)) return;
-    const head = [10, st.lineWidth, LINE_CAPS[st.lineCap] ?? 0, LINE_JOINS[st.lineJoin] ?? 0, st.miterLimit, m[0], m[1], m[2], m[3], m[4], m[5],
-      st.lineDashOffset, st.dash.length].concat(st.dash);
-    fillPath(s, head.concat(cmds), 'nonzero', st.strokeStyle);
+    fillPath(s, strokeOf(st, st.m).concat(cmds), 'nonzero', st.strokeStyle);
   }
 
   // ---- Text: the context's `font` (CSS's font shorthand, read as a browser reads it for a canvas: its size made
@@ -1197,9 +1247,23 @@
       strokePath(s, cmds);
       changed(this);
     },
-    clip() {},
-    isPointInPath() { return false; },
-    isPointInStroke() { return false; },
+    // The clip made smaller by the path, by its rule: the context's, or a Path2D through the transform.
+    clip(a, b) {
+      const s = ctxSlots(this);
+      const [given, rule] = pathAndRule(a, b, 'clip');
+      const m = s.state.m;
+      clipTo(s, given ? [8, m[0], m[1], m[2], m[3], m[4], m[5]].concat(given.cmds) : s.path ? s.path.cmds : [], rule);
+    },
+    isPointInPath(a, b, c, d) {
+      const s = ctxSlots(this);
+      const [given, rule] = typeof a === 'object' && a !== null ? pathAndRule(a, d, 'isPointInPath') : pathAndRule(undefined, c, 'isPointInPath');
+      return given ? pointIn(+b, +c, s.state.m, given.cmds, rule, null) : pointIn(+a, +b, IDENTITY, s.path ? s.path.cmds : [], rule, null);
+    },
+    isPointInStroke(a, b, c) {
+      const s = ctxSlots(this);
+      const given = typeof a === 'object' && a !== null ? pathAndRule(a, undefined, 'isPointInStroke')[0] : null;
+      return given ? pointIn(+b, +c, s.state.m, given.cmds, 'nonzero', s.state) : pointIn(+a, +b, IDENTITY, s.path ? s.path.cmds : [], 'nonzero', s.state);
+    },
     fillText(text, x, y, maxWidth) { drawText(this, text, x, y, maxWidth, false, arguments.length); },
     strokeText(text, x, y, maxWidth) { drawText(this, text, x, y, maxWidth, true, arguments.length); },
     // As Chromium's TextMetrics: from the text's alignment point, the baseline given by textBaseline.
@@ -1361,10 +1425,10 @@
     // An image drawn at its size by a whole-pixel translation: here, as before.
     const [ma, mb, mc, md, me, mf] = s.state.m;
     const plain = ma === 1 && mb === 0 && mc === 0 && md === 1 && sw === dw && sh === dh && Number.isInteger(me + dx - sx) && Number.isInteger(mf + dy - sy);
-    if (nativeCanvas() && (s.state.globalCompositeOperation !== 'source-over' || (s.state.imageSmoothingEnabled && !plain))) {
+    if (nativeCanvas() && (s.state.clip || s.state.globalCompositeOperation !== 'source-over' || (s.state.imageSmoothingEnabled && !plain))) {
       const op = OPS[s.state.globalCompositeOperation] ?? 0;
       const spec = new Float64Array([op, galpha, s.state.imageSmoothingEnabled && !plain ? 1 : 0, ...s.state.m, sx, sy, sw, sh, dx, dy, dw, dh]);
-      N.canvasImage(px, s.w, spx === px ? copyPixels(spx, src.w * src.h * 4) : spx, src.w, spec);
+      N.canvasImage(px, s.w, spx === px ? copyPixels(spx, src.w * src.h * 4) : spx, src.w, spec, s.state.clip);
       changed(ctx);
       return;
     }

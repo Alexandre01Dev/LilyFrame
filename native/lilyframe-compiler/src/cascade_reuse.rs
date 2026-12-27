@@ -16,6 +16,8 @@ pub(super) enum Other {
     CounterStyle(String, Vec<Declaration>),
     /// An @position-try rule.
     PositionTry(String, Rc<Vec<Declaration>>),
+    /// An @function rule.
+    Function(String, Rc<crate::compiler::Function>),
     /// The sheet has @container rules.
     Container,
 }
@@ -135,6 +137,11 @@ impl Cascade {
             },
             Other::PositionTry(name, declarations) => {
                 self.position_tries.insert(name.clone(), declarations.clone());
+            }
+            Other::Function(name, function) => {
+                let all = Rc::make_mut(self.functions.get_or_insert_default()).entry(name.clone()).or_default();
+                let at = all.partition_point(|f| compare_layers(&f.layer, &function.layer) != Ordering::Greater);
+                all.insert(at, function.clone());
             }
             Other::Container => self.container_rules = true,
         }
@@ -293,7 +300,7 @@ mod tests {
             .map(|(e, order)| format!("{order} {} {} {:?} {:?} {:?}", e.sheet, e.selectors, e.layer, e.conditions, e.declarations.iter().map(|d| format!("{}:{}", d.property, d.value)).collect::<Vec<_>>()))
             .collect();
         out.push(format!("{:?} {:?} {:?} {} {}", c.layer_paths, c.layer_journal, c.unsupported_journal, c.anonymous, c.order));
-        out.push(format!("{:?} {:?} {:?}", c.warnings, c.keyframes_journal, c.counter_styles));
+        out.push(format!("{:?} {:?} {:?} {:?}", c.warnings, c.keyframes_journal, c.counter_styles, c.functions));
         let mut registered: Vec<String> = c.registered.iter().map(|(n, r)| format!("{n} {r:?}")).collect();
         registered.sort();
         out.push(format!("{registered:?} {:?} {}", c.starting.iter().map(|s| (&s.1, s.2)).collect::<Vec<_>>(), c.container_rules));

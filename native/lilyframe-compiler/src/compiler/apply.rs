@@ -144,6 +144,18 @@ impl Compilation {
         let mut own: Option<CustomValues> = None;
         let initial = |r: &crate::registered::Registered| r.initial.as_deref().map(CustomValue::new);
         let mut facts: Vec<Rc<Facts>> = list.iter().map(|d| self.facts_of(d)).collect();
+        // Those the browser drops are not there.
+        let kept: Vec<Rc<Declaration>>;
+        let list = if facts.iter().any(|f| f.refused) {
+            for (d, _) in list.iter().zip(&facts).filter(|(_, f)| f.refused) {
+                self.invalid(&d.property, &lower_invariant(d.value.trim()));
+            }
+            kept = list.iter().zip(&facts).filter(|(_, f)| !f.refused).map(|(d, _)| d.clone()).collect();
+            facts.retain(|f| !f.refused);
+            &kept
+        } else {
+            list
+        };
         for (d, facts) in list.iter().zip(&facts).filter(|(_, f)| f.turn == Turn::Custom) {
             let own = own.get_or_insert_default();
             if let Some((name, value)) = &facts.custom {
@@ -243,14 +255,15 @@ impl Compilation {
         apply_turn!(Turn::Mode);
         // color-scheme before any colour: light-dark() reads it (CSS Color 5 §6.1).
         for (d, _) in list.iter().zip(&facts).filter(|(_, f)| f.turn == Turn::ColorScheme) {
-            let value = if has_substitution(&d.value) { self.substitute(&d.value, &c.custom, 0) } else { Some(d.value.clone()) };
+            let value = if has_substitution(&d.value) { Some(self.substituted_for("color-scheme", &d.value, &c.custom)) } else { Some(d.value.clone()) };
             if let Some(scheme) = value.and_then(|v| color_scheme_of(&lower_invariant(v.trim()), parent, self.page_scheme)) {
                 c.color_scheme = scheme;
             }
         }
-        // `color` still CanvasText (no rule gave one, here or above): resolved against this element's used colour
-        // scheme, before any rule reads currentcolor.
-        if c.color_canvas_text {
+        // `color` still CanvasText at the root (no rule gave one): resolved against its used colour scheme, before any rule
+        // reads currentcolor. What is under it inherits the colour that gives (Edge 159: the text of a `color-scheme: dark`
+        // in a light page stays black; Chromium 152 kept the word, and turned it white).
+        if c.color_canvas_text && is_root_element {
             c.color = crate::computed::canvas_text(self.used_dark(c));
         }
         if is_root_element {
@@ -283,14 +296,19 @@ impl Compilation {
         let mut own = None;
         for d in list.iter().filter(|d| d.property == "zoom") {
             let value = if has_substitution(&d.value) { self.substitute(&d.value, &c.custom, 0) } else { Some(d.value.clone()) };
-            let value = lower_invariant(value.as_deref().unwrap_or("unset").trim());
+            let value = crate::values::plain_math(&lower_invariant(value.as_deref().unwrap_or("unset").trim())).into_owned();
             if !is_valid("zoom", &value) {
+                // (What a variable gave that is no zoom is none.)
+                if has_substitution(&d.value) {
+                    own = Some(1.0);
+                }
                 continue;
             }
             let number = value.strip_suffix('%').map_or_else(|| number(&value), |p| number(p).map(|p| p / 100.0));
             own = match (value.as_str(), number) {
-                ("normal" | "initial" | "unset" | "revert" | "revert-layer", _) => Some(1.0),
+                ("normal" | "initial" | "unset" | "revert" | "revert-layer" | "inherit", _) => Some(1.0),
                 (_, Some(z)) if z >= 0.0 => Some(if z == 0.0 { 1.0 } else { z as f32 }),
+                _ if has_substitution(&d.value) => Some(1.0),
                 _ => {
                     sink.insert(format!("zoom: {value}"));
                     own
@@ -327,6 +345,10 @@ impl Compilation {
     /// `apply`, what the declaration says already read.
     #[allow(clippy::too_many_arguments)]
     fn apply_known(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, facts: &Facts, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
+        if facts.refused {
+            self.invalid(&d.property, &lower_invariant(d.value.trim()));
+            return;
+        }
         match &facts.says {
             Says::Nothing => {}
             Says::Paint(value, cased) => self.apply_paint(c, parent, &d.property, value, cased.as_deref().unwrap_or(value), not_drawn),
@@ -362,6 +384,7 @@ impl Compilation {
         if traits.ignored && !traits.paint {
             return;
         }
+        self.font_now = c.font_size / f64::from(c.zoom);
         let mut value = d.value.trim().to_string();
         if let Some(quirky) = super::facts::quirky(self.quirks, d) {
             value = quirky.value;
@@ -370,7 +393,7 @@ impl Compilation {
         if has_substitution(&value) {
             // (A place among siblings is a number, not text to put there: where none is valid, the declaration is dropped, as
             // `@supports` says of it.)
-            if siblings_counted(&lower_invariant(&value)).is_some_and(|counted| !crate::supported::declaration(&d.property, &counted)) {
+            if siblings_counted(&lower_invariant(&value)).is_some_and(|counted| crate::cascade::refused_declaration(&d.property, &counted)) {
                 self.invalid(&property, &value);
                 return;
             }
@@ -380,7 +403,8 @@ impl Compilation {
                 // A CSS-wide keyword is a value alone: beside others (`var(--absent, unset) solid 1px`) invalid at
                 // computed-value time too, the property unset whatever it is, a paint one as well (VsCompiled's panel
                 // tabs drew a 1 px outline in currentColor that Edge does not draw).
-                Some(result) if wide_keyword_among_others(&result) => value = "unset".into(),
+                // Nor is nothing (a branch of an `if()` without a value) one of any property.
+                Some(result) if result.is_empty() || wide_keyword_among_others(&result) => value = "unset".into(),
                 Some(result) => {
                     value = result;
                     substituted = true;
@@ -413,6 +437,11 @@ impl Compilation {
         }
         let mut cased = value;
         value = lower_value(&property, &cased);
+        // (What a variable put there may be none of the property's values: it is then unset.)
+        if substituted && super::facts::refused(&property, &value) {
+            value = "unset".into();
+            cased.clone_from(&value);
+        }
         // A gradient CSS refuses: the declaration dropped, or unset when a variable was put in it.
         if value.contains("gradient(") && crate::gradient_grammar::refused(&value) {
             if !substituted {
@@ -568,7 +597,12 @@ impl Compilation {
             self.viewport_bars = bars;
             let math = if lengths.contains('%') && is_box_length(property) { resolve_box_math(&lengths) } else { resolve_math(&lengths) };
             // (Only what a math function gave: a negative length written as such is no valid declaration.)
-            units = if math != lengths { crate::validity::clamp_resolved_math(property, &math).unwrap_or(math) } else { math };
+            units = if math != lengths {
+                let near = crate::validity::clamp_resolved_math(property, &math).or_else(|| crate::grammar::into_range(property, &math));
+                near.unwrap_or(math)
+            } else {
+                math
+            };
             &units
         };
         if self.apply_in_place {
@@ -623,8 +657,11 @@ impl Compilation {
             return true;
         }
         // (The user agent sheet's own.)
-        if property == "-lilyframe-inert" {
-            c.inert = d.value.trim() == "inert";
+        if property.starts_with("-lilyframe-") && matches!(property, "-lilyframe-inert" | "-lilyframe-shade") {
+            // (What the pointer gives a list its page draws: `base_select_hints`.)
+            if property == "-lilyframe-inert" {
+                c.inert = d.value.trim() == "inert";
+            }
             return true;
         }
         if property == "pointer-events" {
@@ -649,7 +686,7 @@ impl Compilation {
         if matches!(property, "quotes" | "hyphenate-character") {
             let mut value = d.value.trim().to_string();
             if has_substitution(&value) {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+                value = self.substituted_for(property, &value, &c.custom);
             }
             let kept = match lower_invariant(value.trim()).as_str() {
                 "auto" | "initial" => None,
@@ -686,7 +723,7 @@ impl Compilation {
         if kept_as_written(property) {
             let mut value = d.value.trim().to_string();
             if has_substitution(&value) {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into()).trim().to_string();
+                value = self.substituted_for(property, &value, &c.custom).trim().to_string();
             }
             // (Of font-variant's other words, those of its ligatures are read too: `build::unligated`.)
             let name = if property == "font-variant" { "font-variant-numeric" } else { property };
@@ -720,7 +757,7 @@ impl Compilation {
         if matches!(property, "counter-reset" | "counter-increment" | "counter-set") {
             let mut counter = d.value.trim().to_string();
             if has_substitution(&counter) {
-                counter = self.substitute(&counter, &c.custom, 0).unwrap_or_else(|| "none".into());
+                counter = self.substituted_for(property, &counter, &c.custom);
             }
             let kept = match lower_invariant(&counter).as_str() {
                 "none" | "initial" | "unset" | "revert" | "revert-layer" => None,
@@ -742,7 +779,7 @@ impl Compilation {
         if is_root_element && matches!(property, "overscroll-behavior" | "overscroll-behavior-y" | "overscroll-behavior-block") {
             let mut value = d.value.trim().to_string();
             if has_substitution(&value) {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+                value = self.substituted_for(property, &value, &c.custom);
             }
             if let Some(y) = super::Overscroll::parse_y(&value, property == "overscroll-behavior") {
                 self.root_overscroll_y = y;
@@ -752,7 +789,7 @@ impl Compilation {
         if is_root_element && matches!(property, "window-border" | "window-border-inactive" | "window-radius") {
             let mut value = d.value.trim().to_string();
             if has_substitution(&value) {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+                value = self.substituted_for(property, &value, &c.custom);
             }
             let lower = lower_invariant(&value);
             match property {
@@ -777,10 +814,49 @@ impl Compilation {
         false
     }
 
+    /// `property`'s value with its substitutions done; `unset` when one cannot be, or when it is then none of the property's.
+    fn substituted_for(&mut self, property: &str, value: &str, custom: &CustomProperties) -> String {
+        self.substitute(value, custom, 0).filter(|value| !super::facts::refused(property, value.trim())).unwrap_or_else(|| "unset".into())
+    }
+
     /// Replaces every `var(--name, fallback)`, `env(name, fallback)` and `attr(name, fallback)`; None when one cannot be
     /// (no value, no fallback, a cycle), or when an attribute's value would be in an address.
     pub(crate) fn substitute(&mut self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
         self.substitute_any(value, custom, depth, &mut Expansion::default()).and_then(for_property)
+    }
+
+    /// The custom properties of an element of an inline svg, which is not computed as one with a box is: what the cascade
+    /// gives it (`declared`) over those of its parent (`inherited`), the same layer where it has none of its own.
+    pub(super) fn custom_over(&mut self, element: crate::html::ElementId, inherited: &Rc<CustomProperties>, declared: &[crate::cascade::Cascaded]) -> Rc<CustomProperties> {
+        let mut own = CustomValues::new();
+        // (Those that do not inherit, where its parent has another value than their initial one.)
+        if !self.cascade.registered.is_empty() {
+            let all = self.cascade.registered_names();
+            for (name, r) in inherited.away(all).iter().map(|&i| &all[i as usize]) {
+                own.insert(name.clone(), r.initial.as_deref().map(CustomValue::new));
+            }
+        }
+        let held = self.current_element.replace(element);
+        for d in declared.iter().map(|d| &d.declaration).filter(|d| d.property.starts_with("--")) {
+            let value = d.value.trim();
+            let registered = self.cascade.registered.get(&d.property).cloned();
+            let initial = || registered.as_ref().and_then(|r| r.initial.as_deref().map(CustomValue::new));
+            let inherits = registered.as_ref().is_none_or(|r| r.inherits);
+            let now = match lower_invariant(value).as_str() {
+                "initial" => initial(),
+                "inherit" | "unset" | "revert" | "revert-layer" if inherits => {
+                    own.remove(d.property.as_str());
+                    continue;
+                }
+                "inherit" => inherited.value(&d.property).cloned(),
+                "unset" | "revert" | "revert-layer" => initial(),
+                _ if reads_attribute(value) => self.substitute_attributes(value),
+                _ => Some(CustomValue::new(value)),
+            };
+            own.insert(d.property.as_str().into(), now);
+        }
+        self.current_element = held;
+        if own.is_empty() { inherited.clone() } else { self.custom_layer(inherited, own) }
     }
 
     /// A custom property's value as its element declares it, its `attr()`s replaced: they are of that element (its
@@ -794,8 +870,9 @@ impl Compilation {
     /// `substitute`, with what the value holds of the attributes.
     fn substitute_any(&mut self, value: &str, custom: &CustomProperties, depth: i32, x: &mut Expansion) -> Option<(String, Taint)> {
         let (area, width) = (self.options.titlebar_area, self.viewport_width);
-        let (mut sized, mut attributes, mut siblings) = (false, false, false);
+        let (mut sized, mut attributes, mut siblings, mut follows_scheme) = (false, false, false, false);
         let (dom, element, xhtml) = (&self.dom, self.current_element, self.options.xhtml);
+        x.functions = self.cascade.functions.clone();
         let result = substitute_in(value, custom, depth, x, &mut |from| match from {
             Outside::Environment(name) => {
                 let value = environment(name, area, width);
@@ -810,13 +887,23 @@ impl Compilation {
                 siblings = true;
                 Some((crate::selector::among_siblings(dom, element?)?[what].to_string(), Taint::Clean))
             }
+            other => {
+                if let Outside::Media(query) = other {
+                    sized = true;
+                    follows_scheme |= query.contains("scheme");
+                }
+                self.of_the_page(other)
+            }
         });
+        if follows_scheme && self.options.states {
+            self.scheme_elements.extend(self.current_element);
+        }
         self.reads_attributes |= attributes || siblings;
         if siblings {
             self.sibling_readers.extend(self.current_element);
         }
-        // The title bar area's width follows the viewport's, and the safe area turns with the screen: the element is
-        // restyled with the viewport.
+        // The title bar area's width follows the viewport's, the safe area turns with the screen, and a media query asks of
+        // both: the element is restyled with the viewport.
         if sized {
             self.uses_viewport = true;
         }
@@ -831,11 +918,33 @@ impl Compilation {
     /// `substitute_static`, with what the value holds of the attributes.
     pub(super) fn substitute_static_any(&self, value: &str, custom: &CustomProperties, depth: i32) -> Option<(String, Taint)> {
         let (area, width) = (self.options.titlebar_area, self.viewport_width);
-        substitute_in(value, custom, depth, &mut Expansion::default(), &mut |from| match from {
+        let mut x = Expansion { functions: self.cascade.functions.clone(), ..Expansion::default() };
+        substitute_in(value, custom, depth, &mut x, &mut |from| match from {
             Outside::Environment(name) => environment(name, area, width).map(|v| (v, Taint::Clean)),
             Outside::Attribute(_) => None,
             Outside::Siblings(what) => as_written(what),
+            other => self.of_the_page(other),
         })
+    }
+
+    /// What the conditions of an `if()` and the types of a function's values ask of the page.
+    fn of_the_page(&self, from: Outside) -> Option<(String, Taint)> {
+        let pixels = |number: f64, unit: &str| match unit.to_ascii_lowercase().as_str() {
+            "em" => Some(number * self.font_now),
+            "rem" => Some(number * self.root_font_size),
+            unit => self.cascade.media_unit(number, unit),
+        };
+        let told = match from {
+            Outside::Media(query) => (self.cascade.evaluate(query) == Some(true)).then(String::new),
+            Outside::Length(number, unit) => pixels(number, unit).map(|px| format!("{}px", crate::values::format(px))),
+            Outside::Typed(name, value) => self.cascade.registered.get(name).and_then(|r| {
+                let lengths = crate::values::replace_unit_numbers(value, &mut |n, unit| Some(format!("{}px", crate::values::format(pixels(number(n)?, unit)?))));
+                r.syntax.compute(&resolve_math(&lengths))
+            }),
+            Outside::Initial(name) => self.cascade.registered.get(name).and_then(|r| r.initial.clone()),
+            _ => None,
+        };
+        told.map(|text| (text, Taint::Clean))
     }
 
     /// An element's custom properties: its own declarations over what it inherits, the same layer as before when they
@@ -1022,7 +1131,7 @@ impl Compilation {
     }
 
     /// One declaration (lower case, units resolved) applied to the computed values; false when it cannot be compiled.
-    fn apply_one(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str) -> bool {
+    pub(super) fn apply_one(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str) -> bool {
         let parts: Vec<&str> = value.split(' ').filter(|p| !p.is_empty()).collect();
         macro_rules! set {
             ($target:expr, $value:expr) => {
@@ -1420,7 +1529,8 @@ impl Compilation {
                 c.font_size = parent.font_size * self.math_scale_between(parent, c);
                 true
             }
-            "font-size" => set!(c.font_size, font_size(value, parent.font_size)),
+            // (Ten thousand pixels at most: Chromium's kMaximumAllowedFontSize.)
+            "font-size" => set!(c.font_size, font_size(value, parent.font_size).map(|size| size.min(10_000.0))),
             "math-depth" => super::mathml::math_depth_of(value, parent, c),
             "math-style" | "math-shift" => {
                 if !matches!(value, "normal" | "compact") {
@@ -1446,7 +1556,8 @@ impl Compilation {
                     (c.line_height_kind, c.line_height) = (LineHeightKind::Length, percent / 100.0 * c.font_size);
                     return true;
                 }
-                if let Some(p) = px(value).filter(|&p| p >= 0.0) {
+                let of_font = || value.contains('%').then(|| crate::values::math_pixels(value, c.font_size)).flatten();
+                if let Some(p) = px(value).or_else(of_font).filter(|&p| p >= 0.0) {
                     (c.line_height_kind, c.line_height) = (LineHeightKind::Length, p);
                     return true;
                 }
@@ -1478,18 +1589,21 @@ impl Compilation {
                             700
                         }
                     }
-                    _ => {
-                        if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
-                            value.parse::<i32>().ok().filter(|w| (1..=1000).contains(w)).unwrap_or(-1)
-                        } else {
-                            -1
-                        }
-                    }
+                    // (The faces go by whole weights: a fraction is the nearest one.)
+                    _ => number(value).filter(|w| (1.0..=1000.0).contains(w)).map_or(-1, |w| w.round() as i32),
                 };
                 c.font_weight > 0
             }
             "font-style" => {
-                c.font_style = value.into();
+                c.font_style = match value.strip_prefix("oblique ") {
+                    None => value.into(),
+                    // (Straight: `normal`, as Chromium has it.)
+                    Some(angle) => match crate::registered::angle(angle.trim()) {
+                        Some(0.0) => "normal".into(),
+                        Some(degrees) if degrees.abs() <= 90.0 => format!("oblique {}deg", crate::motion::css_number(degrees)).into(),
+                        _ => return false,
+                    },
+                };
                 value == "normal" || value == "italic" || value.starts_with("oblique")
             }
             "font-stretch" => text(c, property, value, &["normal", "100%"]),
@@ -1498,6 +1612,10 @@ impl Compilation {
                     c.letter_spacing = 0.0;
                     return text(c, property, "0", &["0"]);
                 }
+                // (The least or the most of a share and a length: of the font's size, known here.)
+                let pixels = (value.contains('%') && ["min(", "max(", "clamp("].iter().any(|f| value.contains(f)))
+                    .then(|| crate::values::resolve_math(&super::paint::percents_of(value, c.font_size)));
+                let value = pixels.as_deref().unwrap_or(value);
                 let share = value.strip_suffix('%').filter(|_| !value.contains('(')).and_then(|share| share.parse::<f64>().ok());
                 let parts = share.map(|share| (0.0, share)).or_else(|| px(value).map(|px| (px, 0.0))).or_else(|| crate::values::pixels_and_percent(value));
                 let Some((px, share)) = parts else { return false };
@@ -1781,10 +1899,19 @@ impl Compilation {
             // Its lines' thickness (`build::decoration_thickness_of`), auto and from-font not recorded: kept beside the
             // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads: a percentage is
             // of that box's font size).
-            "text-decoration-thickness" => match super::build::font_length(value, c).filter(|_| value.contains('%')) {
-                Some(px) => text(c, property, &format!("{px}px"), &[]),
-                None => text(c, property, value, &["auto", "from-font"]),
-            },
+            "text-decoration-thickness" => {
+                let done;
+                let value = if value.contains('(') {
+                    done = resolve_math(&self.resolve_units(value, c.font_size, self.root_font_size, c));
+                    done.as_str()
+                } else {
+                    value
+                };
+                match super::build::font_length(value, c).filter(|_| value.contains('%')) {
+                    Some(px) => text(c, property, &format!("{px}px"), &[]),
+                    None => text(c, property, value, &["auto", "from-font"]),
+                }
+            }
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break"
             | "text-wrap-style" => {
                 text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse", "auto"])
@@ -1821,6 +1948,7 @@ impl Compilation {
                 true
             }
             "translate" | "rotate" | "scale" => {
+                let value = &*self.bounded_to_pixels(value, c);
                 let one = (value != "none").then_some(value);
                 if let Some(one) = one {
                     let pick = |name: &str| (property == name).then_some(one);
@@ -1837,6 +1965,7 @@ impl Compilation {
                 true
             }
             "transform-origin" => {
+                let value = &*self.bounded_to_pixels(value, c);
                 if super::transform::transform_origin(Some(value), &super::transform::compiled_length).is_none() {
                     return false;
                 }
@@ -1862,9 +1991,11 @@ impl Compilation {
                 true
             }
             "perspective-origin" => {
-                // (A position: no z.)
-                if value.split_ascii_whitespace().count() > 2 && !value.contains('(')
-                    || super::transform::transform_origin(Some(value), &super::transform::compiled_length).is_none()
+                // (A position: no z; from two sides, in shares of the box.)
+                let sides = super::resolved::words(value).len() > 2;
+                let value = if sides { super::resolved::place(value).into() } else { self.bounded_to_pixels(value, c) };
+                let value = &*value;
+                if super::transform::transform_origin(Some(value), &super::transform::compiled_length).is_none()
                 {
                     return false;
                 }
@@ -2020,13 +2151,7 @@ impl Compilation {
                     }) else {
                         return false;
                     };
-                    let kind = if ty == "inherit" { parent.container_type } else { kind };
-                    c.container_type = kind;
-                    match kind {
-                        1 => c.style.contain |= UiContain::InlineSize,
-                        2 => c.style.contain |= UiContain::Size,
-                        _ => {}
-                    }
+                    c.set_container(if ty == "inherit" { parent.container_type } else { kind });
                 }
                 if let Some(names) = names {
                     let words: Vec<String> = names.split_whitespace().map(str::to_string).collect();
@@ -2252,13 +2377,19 @@ pub fn first_family(families: &str) -> String {
     lower_invariant(families.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']))
 }
 
-/// Whether a value has a `var()`, an `env()`, an `attr()`, a `sibling-index()` or a `sibling-count()` to substitute.
+/// Whether a value has a `var()`, an `env()`, an `attr()`, an `if()`, a `sibling-index()`, a `sibling-count()` or one of the
+/// page's own functions to substitute.
 pub fn has_substitution(value: &str) -> bool {
     if !value.contains('(') {
         return false;
     }
     let lower = value.to_ascii_lowercase();
-    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(") || SIBLINGS.iter().any(|name| lower.contains(name))
+    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(") || SIBLINGS.iter().any(|name| lower.contains(name)) || chooses_or_calls(&lower)
+}
+
+/// Whether a value, in lower case, has an `if()` or a function of the page's own.
+pub(crate) fn chooses_or_calls(lower: &str) -> bool {
+    lower.contains("if(") && function_at(lower, "if(", 0).is_some() || lower.contains("--") && own_function_at(lower, 0).is_some()
 }
 
 /// The functions of an element's place among its siblings (CSS Values 5 §9), as `selector::among_siblings` answers them.
@@ -2272,7 +2403,7 @@ fn as_written(sibling: usize) -> Option<(String, Taint)> {
 /// `value`, a number in place of each of the `SIBLINGS`: what it is valid as. None without one, or with another function
 /// to substitute.
 pub(crate) fn siblings_counted(value: &str) -> Option<String> {
-    if !SIBLINGS.iter().any(|name| value.contains(name)) || ["var(", "env(", "attr("].iter().any(|name| value.contains(name)) {
+    if !SIBLINGS.iter().any(|name| value.contains(name)) || ["var(", "env(", "attr("].iter().any(|name| value.contains(name)) || chooses_or_calls(value) {
         return None;
     }
     let mut rest = value;
@@ -2304,13 +2435,23 @@ pub(super) fn reads_attribute(value: &str) -> bool {
 
 /// What a substitution takes from outside the custom properties.
 #[derive(Clone, Copy)]
-enum Outside<'a> {
+pub(super) enum Outside<'a> {
     /// An `env()` variable's name, in lower case.
     Environment(&'a str),
     /// An `attr()`'s first argument: the attribute's name and its type.
     Attribute(&'a str),
     /// One of the `SIBLINGS`.
     Siblings(usize),
+    /// A media query: something where it holds.
+    Media(&'a str),
+    /// A length in one of its units: in pixels, where its size is known.
+    Length(f64, &'a str),
+    /// A value of the registered custom property of this name, computed; None for another, or a value of another type.
+    Typed(&'a str, &'a str),
+    /// The initial value of a custom property.
+    Initial(&'a str),
+    /// One of the page's functions, where they are not known (`Expansion::functions`).
+    Function,
 }
 
 /// The value an `attr()` (CSS Values 5 §7.7) gives of its first argument: a string without a type, or with
@@ -2356,7 +2497,7 @@ fn attribute_value(dom: &crate::html::Dom, element: crate::html::ElementId, refe
 }
 
 /// Whether a text has a function that takes an address (any whose name ends as one's), in a string or not.
-fn holds_address(text: &str) -> bool {
+pub(super) fn holds_address(text: &str) -> bool {
     if !text.contains('(') {
         return false;
     }
@@ -2565,10 +2706,12 @@ pub(crate) fn spend(bytes: usize) -> bool {
 
 /// Replaces every `var(--name, fallback)` and `env(name, fallback)` (the variables of a window with no title bar
 /// overlay), and each `attr()` by its fallback; None when one cannot be (no value, no fallback, a cycle, longer than `MAX_VARIABLE_BYTES`).
-pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
-    substitute_in(value, custom, depth, &mut Expansion::default(), &mut |from| match from {
+pub(super) fn substitute(value: &str, custom: &CustomProperties, functions: Option<&Rc<super::Functions>>, media: &dyn Fn(&str) -> bool) -> Option<String> {
+    let mut x = Expansion { functions: functions.cloned(), ..Expansion::default() };
+    substitute_in(value, custom, 0, &mut x, &mut |from| match from {
         Outside::Environment(name) => environment(name, None, 0.0).map(|v| (v, Taint::Clean)),
-        Outside::Attribute(_) | Outside::Siblings(_) => None,
+        Outside::Media(query) => media(query).then(Default::default),
+        _ => None,
     })
     .and_then(for_property)
 }
@@ -2635,8 +2778,43 @@ fn function_at(lower: &str, name: &str, mut from: usize) -> Option<usize> {
     None
 }
 
+/// `function_at` for the first function of the page's own (`--name(`: CSS Mixins 1), where its name starts.
+fn own_function_at(lower: &str, mut from: usize) -> Option<usize> {
+    let b = lower.as_bytes();
+    while let Some(at) = function_at(lower, "--", from) {
+        let name = b[at..].iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | 0x80..)).count();
+        if name > 2 && b.get(at + name) == Some(&b'(') {
+            return Some(at);
+        }
+        from = at + name;
+    }
+    None
+}
+
+/// Where the parenthesis `open` opens closes, those in a string apart.
+pub(super) fn closing(b: &[u8], open: usize) -> Option<usize> {
+    let (mut depth, mut quote, mut i) = (0, None, open);
+    while i < b.len() {
+        match (quote, b[i]) {
+            (_, b'\\') => i += 1,
+            (Some(q), c) => quote = quote.filter(|_| c != q),
+            (None, c @ (b'"' | b'\'')) => quote = Some(c),
+            (None, b'(') => depth += 1,
+            (None, b')') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// What a substitution takes from outside, and what it holds of the attributes.
-type Reader<'a> = dyn FnMut(Outside) -> Option<(String, Taint)> + 'a;
+pub(super) type Reader<'a> = dyn FnMut(Outside) -> Option<(String, Taint)> + 'a;
 
 /// `substitute`, the environment's variables and the attributes from `env`, with what the value holds of the attributes;
 /// None past `MAX_SUBSTITUTED_BYTES`.
@@ -2651,20 +2829,24 @@ fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, x: &mut Exp
 
 /// What one substitution keeps as it goes down the custom properties.
 #[derive(Default)]
-struct Expansion {
+pub(super) struct Expansion {
     /// Each custom property expanded once at each depth (by name and depth: the same text then, as each depth is).
     expanded: HashMap<(Declared, i32), Option<(Rc<str>, Taint)>>,
     /// The custom properties being expanded, outermost first: one met again is a cycle.
-    stack: Vec<Declared>,
+    pub stack: Vec<Declared>,
     /// The custom property a cycle was found at, while the expansion unwinds back to it (CSS Variables 1 §2.3).
-    cycle: Option<Declared>,
+    pub cycle: Option<Declared>,
     /// Only the `attr()`s are replaced, those in a `var()`'s fallback with them.
     attributes_only: bool,
+    /// The page's own functions, None without one (or where they are not known).
+    pub functions: Option<Rc<super::Functions>>,
+    /// The custom properties of the calls made so far.
+    pub layers: Vec<Rc<CustomProperties>>,
 }
 
 /// A custom property where an element declares it: the layer's address, for the time of one substitution, and its name
 /// (`.a { --x: var(--y) }` under `:root { --y: var(--x); --x: 1px }` is no cycle).
-type Declared = (*const CustomProperties, String);
+pub(super) type Declared = (*const CustomProperties, String);
 
 /// `substitute_in`, each custom property expanded once at each depth, not once per reference: `--b: var(--c) var(--c)`
 /// over 32 levels was expanded 2^32 times. A custom property whose value cannot be (it refers to one that has none and
@@ -2672,7 +2854,7 @@ type Declared = (*const CustomProperties, String);
 /// while it is expanded is a cycle (CSS Variables 1 §2.3: `--a: var(--b); --b: var(--a)`): every custom property of the
 /// cycle is invalid, their fallbacks inside the cycle not taken, and a `var()` of one from outside it takes its own
 /// fallback. Cycles were only cut at a depth of 32 before, their fallbacks never taken.
-fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut Reader, x: &mut Expansion) -> Option<(String, Taint)> {
+pub(super) fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut Reader, x: &mut Expansion) -> Option<(String, Taint)> {
     if depth > 32 {
         return None;
     }
@@ -2682,14 +2864,16 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut Reader, 
     let mut i = 0;
     // The next var(, env( and attr( ahead, each searched again only once passed: searched from each var() to the end of
     // the value for an env( that is not there, a value of 50 000 var() took 4.7 s instead of 20 ms (quadratic).
-    const NAMES: [&str; 5] = ["var(", "env(", "attr(", SIBLINGS[0], SIBLINGS[1]];
-    let mut next = NAMES.map(|name| if x.attributes_only && name != "attr(" { None } else { function_at(&lower, name, 0) });
+    const NAMES: [&str; 7] = ["var(", "env(", "attr(", SIBLINGS[0], SIBLINGS[1], "if(", OWN];
+    const OWN: &str = "--";
+    let find = |name: &str, from: usize| if name == OWN { own_function_at(&lower, from) } else { function_at(&lower, name, from) };
+    let mut next = NAMES.map(|name| if x.attributes_only && name != "attr(" { None } else { find(name, 0) });
     let (mut taint, mut enclosing) = (Taint::Clean, Enclosing::default());
     let shared = |(text, taint): (String, Taint)| (Rc::<str>::from(text), taint);
     while i < b.len() {
         for (name, at) in NAMES.iter().zip(&mut next) {
             if at.is_some_and(|at| at < i) {
-                *at = function_at(&lower, name, i);
+                *at = find(name, i);
             }
         }
         let Some((at, name)) = next.iter().zip(NAMES).filter_map(|(at, name)| at.map(|at| (at, name))).min() else {
@@ -2703,23 +2887,9 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut Reader, 
         if spend(at - i) {
             return None;
         }
-        let mut depth_count = 0;
-        let mut end = at + 3;
-        while end < b.len() {
-            if b[end] == b'(' {
-                depth_count += 1;
-            } else if b[end] == b')' {
-                depth_count -= 1;
-                if depth_count == 0 {
-                    break;
-                }
-            }
-            end += 1;
-        }
-        if end >= b.len() {
-            return None;
-        }
-        let inside = &value[at + name.len()..end];
+        let open = at + value[at..].find('(')?;
+        let end = closing(b, open)?;
+        let inside = &value[open + 1..end];
         let function = name;
         let comma = inside.find(',');
         let name = comma.map_or(inside, |k| &inside[..k]).trim();
@@ -2737,6 +2907,10 @@ fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut Reader, 
             }
         } else if let Some(sibling) = SIBLINGS.iter().position(|name| *name == function) {
             shared(env(Outside::Siblings(sibling)).filter(|_| inside.trim().is_empty())?)
+        } else if function == "if(" {
+            shared(super::conditional::chosen(inside, custom, depth, env, x)?)
+        } else if function == OWN {
+            shared(super::conditional::called(&value[at..open], inside, custom, depth, env, x)?)
         } else if let Some((own, layer)) = custom.find(name) {
             let declared: Declared = (std::ptr::from_ref(layer), name.to_string());
             if x.stack.contains(&declared) {
@@ -2801,7 +2975,7 @@ fn side_of(value: &str) -> Option<&'static str> {
 #[inline(never)]
 fn legacy_box(c: &mut Computed, property: &str, value: &str) -> bool {
     let mut legacy = c.legacy_box.take().unwrap_or_default();
-    let whole = || value.parse::<i32>().ok().filter(|&n| n > 0 && value.bytes().all(|b| b.is_ascii_digit()));
+    let whole = || value.parse::<i32>().ok().filter(|&n| n > 0);
     let ok = match (property, value) {
         ("-webkit-box-orient", "horizontal" | "vertical" | "inline-axis" | "block-axis") => {
             legacy.vertical = matches!(value, "vertical" | "block-axis");
@@ -2956,6 +3130,9 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             c.set_side(crate::computed::JUSTIFY_SELF_SIDE, source.self_sides & crate::computed::JUSTIFY_SELF_SIDE != 0);
             c.set_side(crate::computed::JUSTIFY_ANCHOR_CENTER, source.self_sides & crate::computed::JUSTIFY_ANCHOR_CENTER != 0);
         }
+        "container" => return copy(c, source, "container-name") && copy(c, source, "container-type"),
+        "container-name" => c.container_names = source.container_names.clone(),
+        "container-type" => c.set_container(source.container_type),
         "contain-intrinsic-width" => s.contain_intrinsic_width = from.contain_intrinsic_width,
         "contain-intrinsic-height" => s.contain_intrinsic_height = from.contain_intrinsic_height,
         "-webkit-box-orient" | "-webkit-box-direction" | "-webkit-box-pack" | "-webkit-box-align" | "-webkit-box-flex"
@@ -3327,6 +3504,7 @@ impl Compilation {
             return;
         }
         let mut computed = CustomValues::new();
+        self.font_now = c.font_size / f64::from(c.zoom);
         for d in list.iter().filter(|d| d.property.starts_with("--")) {
             let Some(r) = self.cascade.registered.get(&d.property).cloned() else { continue };
             if r.syntax.0.is_none() || WIDE_KEYWORDS.contains(&lower_invariant(d.value.trim()).as_str()) {
@@ -3355,8 +3533,9 @@ impl Compilation {
             } else {
                 &*c
             };
-            let value = value.map(|v| resolve_math(&self.resolve_units(&v, base.font_size, rem, base)));
-            let now = match value.and_then(|v| r.syntax.compute(&v)) {
+            let value = value.map(|v| (v.contains('('), resolve_math(&self.resolve_units(&v, base.font_size, rem, base))));
+            let computed_of = |(calculated, v): (bool, String)| r.syntax.compute(&v).or_else(|| crate::registered::whole(&r.syntax, &v).filter(|_| calculated));
+            let now = match value.and_then(computed_of) {
                 Some(v) => Some(CustomValue { text: v.into(), taint }),
                 None => parent.custom.value(&d.property).filter(|_| r.inherits).cloned().or_else(|| r.initial.as_deref().map(CustomValue::new)),
             };
@@ -3389,6 +3568,7 @@ pub fn computed_where_declared(value: &CustomValue, layer: &CustomProperties) ->
         if let Outside::Siblings(what) = from {
             return as_written(what);
         }
+        // (Nor are the page's functions and what its media queries answer known there.)
         environment = true;
         None
     });

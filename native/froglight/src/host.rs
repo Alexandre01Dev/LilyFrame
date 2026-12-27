@@ -51,6 +51,8 @@ pub struct EngineHost<'a> {
     /// The text being drawn is without the system's font smoothing (`Host::smooth_text`).
     unsmoothed: bool,
     pub textures: HashMap<String, u32>,
+    /// Those of `textures` that are another device's, by their key: the handle each was opened by (`shared_texture`).
+    shared: HashMap<String, u64>,
     pub images: ImageStore,
     pub texture_bytes: usize,
     /// The web view module, when the project turned it on: the iframes it shows.
@@ -113,7 +115,7 @@ impl Uploads<'_> {
     /// An image's pixels, in the texture of one let go of or in a new one.
     fn put(&mut self, w: u32, h: u32, rgba: &[u8]) -> u32 {
         if let Some(texture) = spare_for(self.spares, (w, h), self.frame) {
-            if write_over(texture, (w, h), rgba) {
+            if write_over(self.e, texture, (w, h), rgba) {
                 *self.rewrites += 1;
                 self.sizes.insert(texture, (w, h));
                 return texture;
@@ -171,7 +173,7 @@ fn spare_for(spares: &mut Vec<Spare>, size: (u32, u32), frame: u64) -> Option<u3
 
 /// Writes `rgba` over the texture `texture`, of the same size; false where it cannot be done (no OpenGL context current).
 #[cfg(target_os = "macos")]
-fn write_over(texture: u32, (width, height): (u32, u32), rgba: &[u8]) -> bool {
+fn write_over(_: &Engine, texture: u32, (width, height): (u32, u32), rgba: &[u8]) -> bool {
     #[link(name = "OpenGL", kind = "framework")]
     unsafe extern "C" {
         fn glActiveTexture(unit: u32);
@@ -196,8 +198,30 @@ fn write_over(texture: u32, (width, height): (u32, u32), rgba: &[u8]) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn write_over(_: u32, _: (u32, u32), _: &[u8]) -> bool {
-    false
+fn write_over(e: &Engine, texture: u32, (width, height): (u32, u32), rgba: &[u8]) -> bool {
+    let whole = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)).is_some_and(|n| n <= rgba.len());
+    // SAFETY: the engine's export on its thread, which looks whether the texture is of that size; the pixels, as many as it
+    // reads, live through the call.
+    whole && e.optional.engine_rewrite_texture.is_some_and(|write| unsafe { write(texture, width as i32, height as i32, rgba.as_ptr()) } == 0)
+}
+
+/// The variable by which a page's WebGL knows that its canvases' pictures may be textures (lilyframe-webgl's `shared.rs`,
+/// which is in the script bridge too, a library of its own).
+const SHARES: &str = "LILYFRAME_WEBGL_SHARES";
+
+/// Has this process's canvases give their WebGL pictures as textures, where the engine opens another device's.
+pub fn share_canvases(e: &Engine) {
+    if cfg!(windows) && e.optional.engine_open_shared_texture.is_some() && std::env::var_os("FROGLIGHT_WEBGL_COPIES").is_none() {
+        // (Numbers from the system's generator, as each `RandomState` is made of.)
+        let random = || std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8);
+        // SAFETY: Windows's variables are read and written under a lock of its own, from any thread.
+        unsafe { std::env::set_var(SHARES, format!("{:016x}{:016x}", random(), random())) };
+    }
+}
+
+fn no_shared_canvases() {
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(SHARES) };
 }
 
 /// The pixels of the atlas pages `glyphs` are on, at device scale `s`: each page once, its size the largest a glyph
@@ -261,6 +285,7 @@ impl<'a> EngineHost<'a> {
             grayscale_surface: crate::win_polish::glass_requested() || crate::app::window_effect().is_some(),
             unsmoothed: false,
             textures: HashMap::new(),
+            shared: HashMap::new(),
             images,
             texture_bytes: 0,
             webviews: None,
@@ -278,6 +303,31 @@ impl<'a> EngineHost<'a> {
             #[cfg(target_os = "macos")]
             planes: None,
         }
+    }
+
+    /// The graphics device is let go of (`engine_suspend_graphics`), and every texture and face made on it with it: all of
+    /// them forgotten, each made again when a frame draws it.
+    pub fn forget_graphics(&mut self) {
+        self.images.begin_frame();
+        self.images.trim();
+        drop(self.images.take_textures());
+        drop(self.images.take_dropped());
+        self.textures.clear();
+        self.shared.clear();
+        self.texture_bytes = 0;
+        self.sizes.clear();
+        self.spares.clear();
+        self.fonts.clear();
+        self.fonts_by_file.clear();
+        self.last_font = None;
+        self.color_textures.clear();
+        self.glyphs.clear();
+        self.offset_glyphs.clear();
+        self.gray_glyphs.clear();
+        self.kept_glyphs.clear();
+        self.corrected.clear();
+        self.unused_since.clear();
+        self.rewrites += 1;
     }
 
     /// Starts a new frame: marks raster image textures and resets the per-frame font atlas colour-page cache.
@@ -739,6 +789,17 @@ impl Textures for EngineHost<'_> {
     }
 
     fn replace_texture(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        let foreign = self.shared.remove(key).is_some();
+        // (Direct3D: over the ones it shows, where a texture made and one deleted a frame cost 1.5 ms of a canvas of 610 px.)
+        #[cfg(windows)]
+        if !foreign
+            && let Some(&texture) = self.textures.get(key)
+            && write_over(self.e, texture, (width, height), rgba)
+        {
+            self.rewrites += 1;
+            return texture;
+        }
+        let _ = foreign;
         if let Some(old) = self.textures.remove(key)
             && old != 0
         {
@@ -860,6 +921,48 @@ impl EngineHost<'_> {
 }
 
 impl Host for EngineHost<'_> {
+    fn shared_texture(&mut self, key: &str, width: u32, height: u32, handle: u64, changed: bool) -> u32 {
+        if changed {
+            // (The same texture, another picture: the frame is drawn, as `upload` says.)
+            self.rewrites += 1;
+        }
+        if self.shared.get(key) == Some(&handle)
+            && let Some(&texture) = self.textures.get(key)
+        {
+            return texture;
+        }
+        if let Some(old) = self.textures.remove(key) {
+            // SAFETY: a texture this host made; the draw list being made no longer uses it.
+            unsafe { (self.e.texture_delete)(old, self.window) };
+        }
+        self.shared.retain(|k, _| self.textures.contains_key(k));
+        let mut texture = 0u32;
+        // SAFETY: the engine's export on its thread; one out value.
+        let opened = self.e.optional.engine_open_shared_texture.is_some_and(|open| unsafe { open(handle, width as i32, height as i32, &mut texture) } == 0);
+        if !opened || texture == 0 {
+            // (Its pixels from the next one on.)
+            no_shared_canvases();
+            return 0;
+        }
+        self.textures.insert(key.to_owned(), texture);
+        self.shared.insert(key.to_owned(), handle);
+        texture
+    }
+
+    fn take_shared(&mut self, name: &str, width: i32, height: i32, texture: &mut u32) -> i32 {
+        let Some(take) = self.e.optional.engine_take_shared_texture else { return -1 };
+        // SAFETY: the engine's export on the loop's thread; the name and the out value live through the call.
+        let taken = unsafe { take(crate::engine::c(name).as_ptr(), width, height, texture) };
+        // (Another picture under the same texture: `upload`.)
+        self.rewrites += u64::from(taken == 0);
+        taken
+    }
+
+    fn drop_shared(&mut self, texture: u32) {
+        // SAFETY: a texture `take_shared` made, drawn no more.
+        unsafe { (self.e.texture_delete)(texture, self.window) };
+    }
+
     fn page_zoom(&mut self, zoom: f32) {
         let scale = if zoom == 1.0 { self.unzoomed } else { self.unzoomed * zoom };
         if scale.to_bits() == self.scale.to_bits() {
@@ -1058,6 +1161,19 @@ impl Host for EngineHost<'_> {
         true
     }
 
+    /// A view's page out of sight: the textures of its images deleted, as the window's own at rest (`release_undrawn_images`).
+    fn release_images(&mut self, images: &mut ImageStore, photos: bool) {
+        // (A frame of its own begins, in which it draws nothing.)
+        images.begin_frame();
+        images.trim();
+        let (textures, _) = images.release_undrawn(u64::MAX);
+        self.delete_undrawn(textures);
+        if photos {
+            let (textures, _) = images.release_undrawn_rasters(u64::MAX);
+            self.delete_undrawn(textures);
+        }
+    }
+
     /// A view's page gone: the textures of its images deleted.
     fn drop_images(&mut self, mut images: ImageStore) {
         for texture in images.take_textures().into_iter().chain(images.take_dropped()) {
@@ -1077,6 +1193,10 @@ impl Host for EngineHost<'_> {
 
     fn image_pending(&self, key: &str) -> bool {
         self.images.pending(key)
+    }
+
+    fn image_meanwhile(&mut self, key: &str) -> Option<ImageTexture> {
+        self.images.meanwhile(key)
     }
 
     fn pictures_ahead(&mut self, on: bool) -> bool {

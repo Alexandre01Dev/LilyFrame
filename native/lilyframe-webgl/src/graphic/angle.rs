@@ -51,11 +51,11 @@ fn by_reading() -> bool {
 }
 
 /// What the drawing buffer is presented into: a surface the CPU reads (macOS), or nothing (ReadPixels instead).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 type Shared = graphic_angle::SharedSurface<'static>;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 struct Shared;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 impl Shared {
     fn texture(&self) -> u32 {
         0
@@ -100,9 +100,14 @@ pub struct AngleExec {
     surface: Surface,
     samples: i32,
     fb: u32,
+    /// Its drawing buffer has no memory until the next call (`rest`).
+    asleep: bool,
     color: u32,
     depth_stencil: u32,
     present: Option<Shared>,
+    /// The frames given to the graphics card that it may not have drawn yet, the oldest first (`keep_up`).
+    #[cfg(windows)]
+    given: std::collections::VecDeque<GlSync>,
     shadow: Shadow,
     syncs: HashMap<Name, Sync_>,
     next_sync: Name,
@@ -168,9 +173,12 @@ impl AngleExec {
             surface: Surface::default(),
             samples: 0,
             fb: 0,
+            asleep: false,
             color: 0,
             depth_stencil: 0,
             present: None,
+            #[cfg(windows)]
+            given: Default::default(),
             shadow: Shadow { color_mask: [true; 4], depth_mask: true, stencil_mask: [!0, !0], clear_depth: 1.0, default_draw: 0x0405, default_read: 0x0405, pack: [4, 0, 0, 0], unpack: [4, 0, 0, 0, 0, 0], ..Default::default() },
             syncs: HashMap::new(),
             next_sync: 1,
@@ -269,6 +277,51 @@ impl AngleExec {
         }
     }
 
+    /// The drawing buffer's attachments deleted: some 40 MB for a window's, four samples a pixel with their depths.
+    #[cfg(windows)]
+    fn drop_buffers(&mut self) {
+        let gl = self.gl();
+        // SAFETY: the context is current; the bindings changed are put back from the shadow. (Taken off the framebuffer
+        // first: they would live as long as it.)
+        unsafe {
+            (gl.BindFramebuffer)(0x8D40, self.fb);
+            (gl.FramebufferTexture2D)(0x8D40, 0x8CE0, 0x0DE1, 0, 0);
+            for at in [0x8D00, 0x8D20] {
+                (gl.FramebufferRenderbuffer)(0x8D40, at, 0x8D41, 0);
+            }
+            (gl.DeleteTextures)(1, &self.color);
+            (gl.DeleteRenderbuffers)(1, &self.depth_stencil);
+            (self.color, self.depth_stencil) = (0, 0);
+            (gl.BindFramebuffer)(0x8CA9, self.fb_name(self.shadow.draw_fb));
+            (gl.BindFramebuffer)(0x8CA8, self.fb_name(self.shadow.read_fb));
+        }
+        self.asleep = true;
+    }
+
+    /// Waits for the graphics card when it is two frames late. The driver keeps what each frame sent until it is drawn, in
+    /// memory it never gives back: a scene that sends pictures took as much as it could get ahead.
+    #[cfg(windows)]
+    fn keep_up(&mut self) {
+        const AHEAD: usize = 2;
+        const NANOSECONDS: u64 = 100_000_000;
+        if !self.es3 {
+            return;
+        }
+        let gl = self.gl();
+        // SAFETY: the context is current; each sync is its own, deleted once. SYNC_GPU_COMMANDS_COMPLETE; SYNC_FLUSH.
+        unsafe {
+            let sync = (gl.FenceSync)(0x9117, 0);
+            if !sync.is_null() {
+                self.given.push_back(sync);
+            }
+            while self.given.len() > AHEAD {
+                let Some(oldest) = self.given.pop_front() else { break };
+                (gl.ClientWaitSync)(oldest, 1, NANOSECONDS);
+                (gl.DeleteSync)(oldest);
+            }
+        }
+    }
+
     /// The surface presented into let go (the context is current: its texture is deleted).
     fn drop_present(&mut self) {
         self.present = None;
@@ -280,7 +333,7 @@ impl AngleExec {
         if self.present.as_ref().is_some_and(|p| p.size() != (w, h)) {
             self.drop_present();
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if self.present.is_none() {
             self.present = graphic_angle::SharedSurface::new(&self.ctx, w, h).ok();
         }
@@ -343,6 +396,10 @@ impl Drop for AngleExec {
                 for (_, s) in self.syncs.drain() {
                     (gl.DeleteSync)(s);
                 }
+                #[cfg(windows)]
+                for s in self.given.drain(..) {
+                    (gl.DeleteSync)(s);
+                }
                 (gl.Finish)();
             }
         } else {
@@ -381,7 +438,28 @@ fn shape(pname: u32) -> (usize, u8) {
 
 impl Executor for AngleExec {
     fn make_current(&mut self) -> bool {
-        self.ctx.make_current()
+        if !self.ctx.make_current() {
+            return false;
+        }
+        if std::mem::take(&mut self.asleep) {
+            if !self.make_buffers() {
+                return false;
+            }
+            self.clear_drawing_buffer();
+        }
+        true
+    }
+
+    #[cfg(windows)]
+    fn rest(&mut self, empty: bool, last: bool) {
+        if empty && !self.asleep {
+            self.drop_buffers();
+        }
+        if last {
+            // SAFETY: the context is current (the caller's).
+            unsafe { (self.gl().Finish)() };
+            self.ctx.display().give_back();
+        }
     }
 
     fn get(&mut self, pname: u32, out: &mut Vec<f64>) {
@@ -475,13 +553,16 @@ impl Executor for AngleExec {
         if w == 0 || h == 0 || out.len() < w * h * 4 {
             return false;
         }
-        let gl = self.gl();
-        let color = self.color;
-        if by_reading() || self.present_target().is_none() {
+        // (Windows's surface is no memory of the CPU's: it is another device's to draw, `present_shared`.)
+        let by_reading = by_reading() || cfg!(windows) || self.present_target().is_none();
+        if by_reading {
             if !self.present_by_reading(out, unpremultiply) {
                 return false;
             }
-        } else {
+        }
+        #[cfg(not(windows))]
+        if !by_reading {
+            let (gl, color) = (self.gl(), self.color);
             let Some(p) = self.present.as_ref() else { return false };
             // SAFETY: the context is current; both textures are its own.
             unsafe {
@@ -498,6 +579,24 @@ impl Executor for AngleExec {
             }
         }
         true
+    }
+
+    #[cfg(windows)]
+    fn present_shared(&mut self, unpremultiply: bool) -> Option<u64> {
+        let (w, h) = (self.surface.width, self.surface.height);
+        if by_reading() || w < 1 || h < 1 {
+            return None;
+        }
+        let (gl, color) = (self.gl(), self.color);
+        let to = self.present_target()?;
+        // SAFETY: the context is current; both textures are its own. Flushed: the device that draws it next has it whole.
+        unsafe {
+            (gl.CopySubTextureCHROMIUM)(color, 0, 0x0DE1, to.texture(), 0, 0, 0, 0, 0, w, h, 1, 0, unpremultiply as u8);
+            (gl.Flush)();
+        }
+        let handle = to.handle();
+        self.keep_up();
+        Some(handle)
     }
 
     fn clear_drawing_buffer(&mut self) {

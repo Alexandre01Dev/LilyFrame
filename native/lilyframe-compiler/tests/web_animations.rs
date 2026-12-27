@@ -239,8 +239,9 @@ fn what_cannot_be_interpolated_is_applied_discretely_and_what_blink_ignores_is_i
     assert_eq!(effect.ignored, vec!["animation-name".to_string(), "will-change".to_string()]);
     assert_eq!(effect.parts.len(), 1, "the opacity");
     let justify = effect.discrete.iter().find(|d| d.property == "justify-content").expect("justify-content");
-    assert_eq!(justify.at(0.0, None).as_deref(), Some("flex-start"));
-    assert_eq!(justify.at(0.49, None).as_deref(), Some("flex-start"));
+    // (`flow-start`: what Edge 159 computes of `flex-start`.)
+    assert_eq!(justify.at(0.0, None).as_deref(), Some("flow-start"));
+    assert_eq!(justify.at(0.49, None).as_deref(), Some("flow-start"));
     assert_eq!(justify.at(0.5, None).as_deref(), Some("center"), "flipped at the eased half way");
     assert_eq!(justify.at(1.0, None).as_deref(), Some("center"));
     // A custom property given at its end only: the element's own (no value) until half way.
@@ -250,7 +251,7 @@ fn what_cannot_be_interpolated_is_applied_discretely_and_what_blink_ignores_is_i
     // The keyframe's easing moves the flip: ease-in reaches half way late.
     let late = ScriptKeyframe { easing: Easing::parse("ease-in").unwrap(), ..key(0.0, &[("justify-content", "flex-start")]) };
     let effect = p.script_effect(s, &[late, key(1.0, &[("justify-content", "center")])], &second()).unwrap();
-    assert_eq!(effect.discrete[0].at(0.6, None).as_deref(), Some("flex-start"));
+    assert_eq!(effect.discrete[0].at(0.6, None).as_deref(), Some("flow-start"));
     assert_eq!(effect.discrete[0].at(0.7, None).as_deref(), Some("center"));
 }
 

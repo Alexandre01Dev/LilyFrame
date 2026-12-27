@@ -112,6 +112,10 @@ fn text_is_given_a_format_and_loses_it_as_in_brave() {
     let (mut wrong, mut n) = (Vec::new(), 0);
     for line in include_str!("tests_formatting.txt").lines() {
         let parts: Vec<&str> = line.split('\t').collect();
+        // (Recorded on macOS, where a selection has the style its start has; elsewhere, the one all of it has.)
+        if cfg!(not(target_os = "macos")) && ["<p>a[<b>b</b>c]</p>", "<p><b>[a</b>b]</p>", "<p><b>a[b</b>c]</p>"].contains(&parts[0]) && parts[1] == "bold" {
+            continue;
+        }
         let (commands, typed) = parts[1].split_once('=').unwrap_or((parts[1], ""));
         let q = crate::json::quote;
         let got = w.eval(&format!(
@@ -331,7 +335,7 @@ fn characters_and_words_are_deleted_and_blocks_joined() {
         ("a|", "Backspace", "", "|<br>"),
         ("|a", "Backspace", "", "|a"),
         ("one two|", "Backspace", WORD, "one_|"),
-        ("one |two three", "Delete", WORD, "one_| three"),
+        ("one |two three", "Delete", WORD, if cfg!(target_os = "macos") { "one_| three" } else { "one |three" }),
         ("one [two] three", "Backspace", "", "one_| three"),
         ("a x| b", "Backspace", "", "a_| b"),
         ("[a] b", "Backspace", "", "|_b"),
@@ -410,6 +414,11 @@ fn the_arrows_move_the_caret_and_shift_selects() {
         ("a[bc]d", "ArrowLeft", "", "a|bcd"),
         ("one| two", "ArrowRight", WORD, if cfg!(target_os = "macos") { "one two|" } else { "one |two" }),
         ("one two|", "ArrowLeft", WORD, "one |two"),
+        // (Signs: a word of their own but on macOS, as Edge on Windows goes.)
+        ("|one, two", "ArrowRight", WORD, "one|, two"),
+        ("one|, two", "ArrowRight", WORD, if cfg!(target_os = "macos") { "one, two|" } else { "one, |two" }),
+        ("one, |two", "ArrowLeft", WORD, if cfg!(target_os = "macos") { "|one, two" } else { "one|, two" }),
+        ("|a.b", "ArrowRight", WORD, if cfg!(target_os = "macos") { "a.b|" } else { "a|.b" }),
         ("a|<span contenteditable=\"false\">@x</span>b", "ArrowRight", "", "a<span contenteditable=\"false\">@x</span>|b"),
         ("a|bc", "ArrowRight", SHIFT, "a[b]c"),
         ("  a|  \n b", "ArrowRight", "", "  a | \n b"),

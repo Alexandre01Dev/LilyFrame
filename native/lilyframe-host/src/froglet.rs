@@ -425,7 +425,12 @@ pub fn mark_network_page() {
     NETWORK_PAGE_OF_THREAD.with(|n| n.store(true, Ordering::Release));
 }
 
+/// Of a view's page drawn in its window's process beside others (`electron::with_page`), its own link says it, whatever the
+/// pages around it are; one without a link is refused.
 fn is_network_page() -> bool {
+    if crate::electron::current_page() != 0 {
+        return crate::electron::known_network_page().unwrap_or(true);
+    }
     #[cfg(not(test))]
     return NETWORK_PAGE.load(Ordering::Acquire);
     #[cfg(test)]
@@ -520,6 +525,48 @@ pub fn load(path: &Path, prefix: &str) -> Result<&'static Library, String> {
     let lib = open(path, prefix).map(|lib| &*Box::leak(Box::new(lib)));
     loaded.push((path.to_path_buf(), prefix.to_string(), lib.clone()));
     lib
+}
+
+/// Copies of libraries that ran a page when another asked for them, each with the path it is a copy of.
+static COPIES: Mutex<Vec<(PathBuf, String, &'static Library)>> = Mutex::new(Vec::new());
+/// The folders of those copies, in the system's temporary one: this, the process's number and a count.
+const COPY_FOLDER: &str = "lilyframe-logic-";
+
+/// The library at `path`, or a copy of it where it runs a page already (Froglet's ABI has one runtime at a time in a library
+/// as it is loaded): one made before that runs none, else a new one. `path` is one `locate` gave.
+fn load_free(path: &Path, prefix: &str) -> Result<&'static Library, String> {
+    let lib = load(path, prefix)?;
+    if !lib.in_use.load(Ordering::Acquire) {
+        return Ok(lib);
+    }
+    let mut copies = COPIES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, copy)) = copies.iter().find(|(p, x, copy)| p == path && x == prefix && !copy.in_use.load(Ordering::Acquire)) {
+        return Ok(copy);
+    }
+    let file = copied(path).map_err(|e| format!("froglet: {} runs a page, and no copy of it could be made for another: {e}", path.display()))?;
+    let copy = &*Box::leak(Box::new(open(&file, prefix)?));
+    copies.push((path.to_path_buf(), prefix.to_string(), copy));
+    Ok(copy)
+}
+
+/// A copy of the library `path`, with the libraries beside it (its own dependencies), in a new folder. Those of processes
+/// that ended are taken away: Windows deletes no library a process has loaded.
+fn copied(path: &Path) -> std::io::Result<PathBuf> {
+    let (name, beside) = path.file_name().zip(path.parent()).ok_or(std::io::ErrorKind::InvalidInput)?;
+    let temporary = std::env::temp_dir();
+    let old = |e: &std::fs::DirEntry| e.metadata().and_then(|m| m.modified()).is_ok_and(|m| m.elapsed().is_ok_and(|t| t > Duration::from_secs(60)));
+    for e in std::fs::read_dir(&temporary)?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(COPY_FOLDER) && old(e)) {
+        let _ = std::fs::remove_dir_all(e.path());
+    }
+    let folder = (0..64)
+        .map(|n| temporary.join(format!("{COPY_FOLDER}{}-{n}", std::process::id())))
+        .find(|folder| std::fs::create_dir(folder).is_ok())
+        .ok_or(std::io::ErrorKind::AlreadyExists)?;
+    let kind = path.extension();
+    for e in std::fs::read_dir(beside)?.flatten().filter(|e| e.path().extension() == kind) {
+        std::fs::copy(e.path(), folder.join(e.file_name()))?;
+    }
+    Ok(folder.join(name))
 }
 
 fn open(path: &Path, prefix: &str) -> Result<Library, String> {
@@ -1095,7 +1142,16 @@ impl FrogletWorld {
 
     /// The page's world on the library at `path` (prefix `prefix`): loaded, its runtime made (its top-level code run).
     pub fn open(path: &Path, prefix: &str) -> Result<FrogletWorld, String> {
-        let lib = load(path, prefix)?;
+        Self::on(load(path, prefix)?)
+    }
+
+    /// `open`, on a copy of the library where another page of this process runs it (a view's page beside its window's, of one
+    /// site: a browser's menu over its page).
+    pub fn open_beside(path: &Path, prefix: &str) -> Result<FrogletWorld, String> {
+        Self::on(load_free(path, prefix)?)
+    }
+
+    fn on(lib: &'static Library) -> Result<FrogletWorld, String> {
         if lib.in_use.swap(true, Ordering::AcqRel) {
             return Err(format!("froglet: {} already runs a page (one runtime at a time)", lib.path.display()));
         }
@@ -3581,6 +3637,18 @@ mod tests {
         assert!(locate(&site, &logic()).is_ok());
         mark_network_page();
         assert!(locate(&site, &logic()).unwrap_err().contains("web"));
+        let _ = std::fs::remove_dir_all(&site);
+    }
+
+    /// A view's page drawn in the window's process is judged by its own link, not by the pages beside it: one without a link
+    /// runs no native logic, though the window's own page may.
+    #[test]
+    fn a_view_s_page_without_a_link_runs_no_logic() {
+        let site = scratch("view-page");
+        std::fs::create_dir_all(site.join(".lily").join("froglet")).unwrap();
+        std::fs::write(library_path(&site, &logic()), b"x").unwrap();
+        assert!(locate(&site, &logic()).is_ok(), "the window's own page");
+        assert!(crate::electron::with_page(987_654, || locate(&site, &logic())).unwrap_err().contains("web"));
         let _ = std::fs::remove_dir_all(&site);
     }
 

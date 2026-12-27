@@ -57,6 +57,11 @@ fn table() -> &'static Table {
     })
 }
 
+/// Whether a word is a colour's name in Chromium, the system's with them.
+pub(crate) fn is_color_name(word: &str) -> bool {
+    table().colours.contains(word)
+}
+
 /// Whether Chromium drops `property: value`, both in lower case; false for a property it does not know, and for a value
 /// only what it stands for can judge (`var()`, `attr()`, a function of the page's own).
 pub fn refused(property: &str, value: &str) -> bool {

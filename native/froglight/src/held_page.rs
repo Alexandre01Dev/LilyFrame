@@ -1,4 +1,4 @@
-//! macOS: a page host's page drawn in the breaks of its own scripts, moved to where the user has scrolled meanwhile
+//! A page host's page drawn in the breaks of its own scripts, moved to where the user has scrolled meanwhile
 //! (lilyframe-host's held.rs says why and how).
 
 use std::time::{Duration, Instant};
@@ -88,7 +88,7 @@ impl Keeper for HeldPage<'_, '_> {
         // SAFETY: the engine's context is this thread's (a page's WebGL has contexts of its own API); the surface is
         // `begin_held`'s.
         unsafe { (self.e.engine_bind_render_target)(fbo, w, tall) };
-        self.renderer.output = Some(fbo);
+        self.renderer.output = Some(fbo).filter(|_| cfg!(target_os = "macos"));
         self.renderer.sheet_in(fbo);
         self.renderer.draw(self.e, &picture.list, w, h, self.scale, clear);
         self.renderer.output = None;

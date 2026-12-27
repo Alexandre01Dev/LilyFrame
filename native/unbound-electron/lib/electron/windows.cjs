@@ -54,12 +54,32 @@ const PAGE_HOST = Symbol('the page host of a WebContentsView');
 /**
  * Whether a WebContentsView's page runs in its page host's FrogLight for its webContents' whole life, its frames shown
  * by the window its view is in (FrogLight's view_out.rs and view_surface.rs: a surface both processes share), as
- * Chromium keeps a renderer per webContents. macOS only for now (the surfaces are IOSurfaces); elsewhere, or with
- * UNBOUND_ELECTRON_VIEWS=inprocess, the page is drawn in its window's FrogLight and starts again when its view moves
- * (docs/electron-compat.md, "Windows").
+ * Chromium keeps a renderer per webContents. macOS and Windows; elsewhere, or with UNBOUND_ELECTRON_VIEWS=inprocess, the
+ * page is drawn in its window's FrogLight and starts again when its view moves (docs/electron-compat.md, "Windows").
  */
 function remoteViews() {
-  return process.platform === 'darwin' && process.env.UNBOUND_ELECTRON_VIEWS !== 'inprocess';
+  if (process.env.UNBOUND_ELECTRON_VIEWS === 'inprocess') return false;
+  return process.platform === 'darwin' || (process.platform === 'win32' && !switchedOff('processus'));
+}
+
+/**
+ * Whether the page `resolved` is one a page host runs. On Windows a page of the web alone: a page of the app's own (a menu,
+ * a new tab) is small and never busy, and a process for it is some 65 MB there and a tenth of a second before it shows.
+ */
+function hostedApart(resolved) {
+  return remoteViews() && (process.platform !== 'win32' || !!resolved.network);
+}
+
+/** Whether FROGLIGHT_SWITCHES' file (lilyframe-host's switches.rs) puts `name` off now: `processus off`, a line of it. */
+function switchedOff(name) {
+  const file = process.env.FROGLIGHT_SWITCHES;
+  if (!file) return false;
+  try {
+    const said = fs.readFileSync(file, 'utf8').split('\n').map((line) => line.replace(/#.*/, '').trim().toLowerCase().split(/[\s=:]+/));
+    return said.filter(([what]) => what === name).pop()?.[1] === 'off';
+  } catch {
+    return false;
+  }
 }
 
 /** The arguments a page host's FrogLight is given for debugging (UNBOUND_ELECTRON_VIEW_ARGS, a JSON array). */
@@ -71,6 +91,17 @@ function viewArgs() {
     if (Array.isArray(list) && list.every((a) => typeof a === 'string')) return list;
   } catch {}
   throw new Error('UNBOUND_ELECTRON_VIEW_ARGS: not a JSON array of strings');
+}
+
+/**
+ * What a view's page drawn in its window (`viewPage`) is given beside its site, where a page host's FrogLight has it by its
+ * arguments and its environment: the page's native Froglet logic granted (`--grant froglet-native`, viewArgs; no other name),
+ * and a clear canvas (FROG_WINDOW_EFFECT=transparent). Read in the turn that asks for the page; never a page of the web's.
+ */
+function viewGiven() {
+  const args = viewArgs();
+  const granted = args.some((name, at) => args[at - 1] === '--grant' && name.split(',').includes('froglet-native'));
+  return { ...(granted ? { grant: ['froglet-native'] } : {}), ...(process.env.FROG_WINDOW_EFFECT === 'transparent' ? { clear: true } : {}) };
 }
 
 /** Whether a page host started ahead was given the flags and the arguments a page host is given now. */
@@ -264,6 +295,7 @@ class WebContents extends EventEmitter {
     this._pagePolicy = '';
     this._windowOpenHandler = null;
     this._audioMuted = false;
+    this._audible = false; // one of its page's sounds is heard
     this._userAgent = null; // (its session's until it is set)
     this.ipc = new IpcMain();
     this.session = lazy.protocol.sessionNamed(this._prefs);
@@ -605,7 +637,12 @@ class WebContents extends EventEmitter {
     return this._audioMuted;
   }
   isCurrentlyAudible() {
-    return false;
+    return this._audible;
+  }
+  _setAudible(on) {
+    if (this._audible === on) return;
+    this._audible = on;
+    this.emit('audio-state-changed', cancelable({ audible: on }));
   }
   setUserAgent(ua) {
     this._userAgent = String(ua);
@@ -1000,6 +1037,8 @@ class BrowserWindow extends EventEmitter {
     this._remote = false;
     this._remoteShown = null;
     this._viewOut = null;
+    // (What its page is given where its window draws it: viewGiven.)
+    this._viewGiven = null;
     this._noRemote = false;
     // (A page host whose FrogLight could not draw for a window, or that a window could not reach: its page drawn by its
     // view's window from then on.)
@@ -1065,6 +1104,8 @@ class BrowserWindow extends EventEmitter {
    */
   async _navigate(url, reload, options = {}, how = {}) {
     if (this._destroyed) throw new Error('unbound-electron: the window was destroyed');
+    // (A page read again keeps what it was given.)
+    if (this._pageHost && !reload) this._viewGiven = /^https?:/i.test(url) ? null : viewGiven();
     // (Before anything is awaited: the page that asks, and what it says, are those of now.)
     const referrerPolicy = this._navigationPolicy(how.referrerPolicy ?? options?.httpReferrer?.policy, how.initiator);
     this._askToGo(!how.byPage);
@@ -1167,6 +1208,7 @@ class BrowserWindow extends EventEmitter {
         referrerPolicy: network().policyFor(null, said) || network().referrerPolicyOf(early.headers),
         policies: (earlyPolicies ??= lazy.protocol.policiesHeld(early.headers, page) || []),
         document: folder,
+        later: true,
       }),
     );
     this._early = early;
@@ -1176,6 +1218,7 @@ class BrowserWindow extends EventEmitter {
       {
         heard: this._early,
         folder,
+        later: true,
         method: posted ? 'POST' : 'GET',
         body: posted,
         headers,
@@ -1221,6 +1264,7 @@ class BrowserWindow extends EventEmitter {
       failed = e;
       loaded = empty;
     }
+    if (!failed && how.take) lazy.protocol.writeNow(loaded.file);
     if (!failed && how.take && how.take({ url: loaded.url, status: loaded.status, headers: loaded.headers, file: loaded.file })) {
       this._endAhead(ahead);
       lazy.protocol.dropDocument(folder);
@@ -1344,11 +1388,17 @@ class BrowserWindow extends EventEmitter {
     // in no window runs in a FrogLight window of its own, never shown, until its view is put in one.
     const into = this._pageHost && !this._destroyed ? viewWindow(this.webContents._view) : null;
     // (A page host of its own for the page, its frames shown by the window: unless that window cannot show them.)
-    const remote = this._pageHost && remoteViews() && !this._noRemoteHost && !(into && into._noRemote);
+    const remote = this._pageHost && hostedApart(resolved) && !this._noRemoteHost && !(into && into._noRemote);
     const ahead = this._ahead;
     this._ahead = null;
     if (into && !remote) {
       if (ahead) ahead.end();
+      // (The page before it had a page host, ended by now: `_load`.)
+      if (this._remote) {
+        this._child = null;
+        this._remote = false;
+        this._remoteShown = null;
+      }
       into._hostView(this, resolved);
       return;
     }
@@ -1444,6 +1494,8 @@ class BrowserWindow extends EventEmitter {
     });
     const wc = this.webContents;
     wc._crashed = false;
+    // (Another page's process: the one before may have ended while it was heard.)
+    wc._setAudible(false);
     const files = [];
     // (A window started on a blank page of its own for its views runs none of the app's preloads: Electron's window
     // that loaded nothing runs no page.)
@@ -1493,6 +1545,7 @@ class BrowserWindow extends EventEmitter {
     const menu = lazy.menu.Menu.getApplicationMenu();
     const prepared = this._prepared;
     this._prepared = false;
+    const hold = this._site ? lazy.protocol.giveTo(link, this._site.file).hold : false;
     link.sendJson(TO_WINDOW.INIT, {
       ...(prepared ? this._named : {}),
       // (Whether the pictures of a page at rest may be put away in a file: nothing of a session in memory, nor of a page
@@ -1521,7 +1574,7 @@ class BrowserWindow extends EventEmitter {
       url: wc._url,
       // (A page of the app's scheme served from its spool: the folder, and the address it stands for.)
       schemeSite: (this._site && this._site.schemeSite) || null,
-      ...(this._site && lazy.protocol.isNameless(this._site.file) ? { hold: this._site.file } : {}),
+      ...(hold ? { hold: this._site.file } : {}),
       // (A page from the web: its other files, fetches and cookies are this process's to answer, as its network.)
       network: !!(this._site && this._site.network),
       // (Where that page's request said it came from.)
@@ -1814,6 +1867,7 @@ class BrowserWindow extends EventEmitter {
             webContents: wc,
             resourceType: typeAsked(msg),
             askedAs: msg.for,
+            later: true,
             initiator,
             document: (frame && frame._document) || (this._site && this._site.network && wc._documents[0]),
             // (`document`: an iframe's of the page's own origin, which that page's script holds.)
@@ -1823,7 +1877,7 @@ class BrowserWindow extends EventEmitter {
             ...(msg.image ? { picture: ['include', 'same-origin'].includes(msg.image) ? msg.image : 'no-cors' } : {}),
           })
         ).then(
-          (r) => answer(JSON.stringify(r ? { path: r.file, keep: !!r.keep, ...r.picture, ...(lazy.protocol.isNameless(r.file) ? { hold: true } : {}) } : { error: 'not found' })),
+          (r) => answer(JSON.stringify(r ? { path: r.file, keep: !!r.keep, ...r.picture, ...lazy.protocol.giveTo(link, r.file) } : { error: 'not found' })),
           (e) => answer(JSON.stringify({ error: e.message })),
         );
         break;
@@ -1948,6 +2002,7 @@ class BrowserWindow extends EventEmitter {
       { webContents: wc, frame, initiator: asked ? asked.initiator : parent.url },
       {
         resourceType: 'subFrame',
+        later: true,
         ...postOf(msg.post),
         // (A step of the history is the user's to Chromium, whoever asked for it.)
         userActivation: msg.user === true || msg.step === true,
@@ -1997,7 +2052,7 @@ class BrowserWindow extends EventEmitter {
     }
     emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
     const keeps = wc.session._keeps;
-    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, referrer: loaded.referrer || '', ...(frame._referrerPolicy ? { referrerPolicy: frame._referrerPolicy } : {}), disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && !loaded.posted && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(loaded.posted ? { posted: true } : {}), ...(lazy.protocol.isNameless(loaded.file) ? { hold: true } : {}) });
+    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, referrer: loaded.referrer || '', ...(frame._referrerPolicy ? { referrerPolicy: frame._referrerPolicy } : {}), disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && !loaded.posted && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(loaded.posted ? { posted: true } : {}), ...lazy.protocol.giveTo(answer.raw && answer.raw.link, loaded.file) });
   }
   /**
    * The page asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's
@@ -2131,6 +2186,10 @@ class BrowserWindow extends EventEmitter {
       case 'ready-to-show':
         emitNative(this, 'ready-to-show');
         break;
+      case 'swipe':
+        // (Three fingers moved on a trackpad: Electron's, which has it on macOS alone.)
+        if (['up', 'right', 'down', 'left'].includes(msg.direction)) this.emit('swipe', cancelable(), msg.direction);
+        break;
       case 'held':
         lazy.protocol.dropName(String(msg.file));
         break;
@@ -2158,6 +2217,9 @@ class BrowserWindow extends EventEmitter {
         if (!e.defaultPrevented) this.setTitle(wc._title);
         break;
       }
+      case 'audio-state-changed':
+        wc._setAudible(msg.audible === true);
+        break;
       case 'theme':
         lazy.system._themeChanged(!!msg.dark);
         break;
@@ -2926,8 +2988,9 @@ function viewWebContents({ webContents, webPreferences } = {}) {
 function viewPageCommand(host) {
   const view = host.webContents._view;
   const b = view ? view._bounds : host._bounds;
+  lazy.protocol.writeNow(host._site.file);
   lazy.protocol.nameAgain(host._site.file);
-  return { op: 'viewPage', id: host.id, site: host._site.site, page: host._site.page, width: b.width, height: b.height };
+  return { op: 'viewPage', id: host.id, site: host._site.site, page: host._site.page, width: b.width, height: b.height, ...host._viewGiven };
 }
 
 /**
@@ -3002,7 +3065,7 @@ async function resolvePage(url, context = null, folder = null) {
     file = await lazy.protocol.resolveToFile(url, context, told);
   }
   const { keep } = told;
-  if (!file || !fs.existsSync(file)) return null;
+  if (!file || (!lazy.protocol.isUnwritten(file) && !fs.existsSync(file))) return null;
   const query = parsed.search || '';
   const hash = parsed.hash || '';
   // A page the scheme's handler answered with bytes: served from the spool that mirrors its scheme, at its address, so

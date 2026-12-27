@@ -2,16 +2,23 @@
 //! core's node tree. Each C# partial is a module here, each adding to `Compilation`'s `impl`.
 
 mod apply;
+mod base_select;
 mod between;
 mod changes;
 pub use between::between;
-pub(crate) use changes::{is_movable, movable, Movable};
+pub(crate) use resolved::words;
+pub use paint::radius_of;
+pub(crate) use build::{is_list_box, line_width, selected_option};
+pub(crate) use between::between_registered;
+pub(crate) use changes::{is_movable, movable, Movable, PageMoves};
 pub use changes::{covers, Change};
 mod border_image;
-pub(crate) use apply::{computed_where_declared, siblings_counted};
+pub(crate) use apply::{chooses_or_calls, computed_where_declared, has_substitution, siblings_counted};
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod combine;
+mod conditional;
+pub(crate) use conditional::{style_holds, Function, Functions};
 mod compute;
 pub use compute::svg_values;
 mod containers;
@@ -45,13 +52,14 @@ pub mod spatial;
 mod states;
 mod structure;
 mod taken;
+mod told;
 mod text_case;
 mod text_items;
 
 pub use containers::CONTAINER_ROUNDS;
 pub use resolved::UsedBox;
 pub use lazy_images::LazyImages;
-pub use structure::{DomChanges, Restructured, ASLEEP, REFUSED};
+pub use structure::{DomChanges, Restructured, ASLEEP, DEFINED, REFUSED};
 pub mod transform;
 
 /// A CSS colour as straight 0xRRGGBBAA (the C# `HtmlCssCompiler.ParseColor`): what an SVG image's paints are read with.
@@ -618,6 +626,18 @@ pub struct Compilation {
     /// (`changes.rs`); those of the element being computed.
     pub(crate) movable_of: HashMap<moments::Moved, Movable>,
     pub(crate) movable_now: Option<Movable>,
+    /// What the elements whose transitions are of `display` computed last (`hold_display`), and the registered custom
+    /// properties of those whose transitions are of them (`registered_changed`).
+    pub(crate) displayed: HashMap<ElementId, crate::atom::Atom>,
+    pub(crate) registered_was: HashMap<moments::Moved, Vec<(String, String)>>,
+    /// The drop-down lists their page draws (`base_select.rs`).
+    pub(crate) base_selects: HashSet<ElementId>,
+    /// Whether the page has colours that are not of the old notations (`Computed::wide`), and how many elements a change
+    /// of the page has given others to by declarations.
+    pub(crate) wide_page: bool,
+    /// Whether it may move sizes between a keyword and a length (`interpolate-size`, `calc-size()`).
+    pub(crate) sizes_page: bool,
+    pub(crate) colours_declared: usize,
     /// The elements whose `::before` or `::after` has transitions: their values are kept for it (`trim`).
     pub(crate) pseudo_moves: HashSet<moments::Moved>,
     /// What the changes since the host last asked gave them, before and after (`CompiledPage::take_changes`).
@@ -732,6 +752,9 @@ pub struct Compilation {
     /// Whether what is being computed read an attribute (`attr()`) or the element's place among its siblings: not another
     /// element's then.
     pub(crate) reads_attributes: bool,
+    /// The font size, out of its zoom, that an `em` in an `if()` or in a function's argument is of: the element's whose value
+    /// is being read.
+    pub(crate) font_now: f64,
     /// The last `content` declared to what declarations were just applied to.
     pub(crate) content_declared: Option<Rc<crate::css_parser::Declaration>>,
     /// The colour schemes the page supports, what `color-scheme: normal` is (CSS Color Adjust 1 §2.2): its
@@ -799,6 +822,9 @@ pub struct Compilation {
     /// The elements `:has()` was asked of when they were last built, and how (`selector::HAS_BELOW`, `HAS_AFTER`,
     /// `HAS_WIDE`): a change of the DOM they look at builds them again (`has_reach`).
     pub(crate) has_asked: HashMap<ElementId, u8>,
+    /// What those asked from another compound than their rule's subject were answered then: a change they look at that
+    /// leaves the answers what they were builds nothing again.
+    pub(crate) has_answers: HashMap<ElementId, Vec<crate::selector::HasAnswer>>,
     /// The elements around the one `prune_counters` was last asked of, by element: marked with that call's number
     /// (`around_mark`), so that each call marks them anew without clearing (or hashing) anything.
     pub(crate) around: Vec<u32>,
@@ -871,6 +897,8 @@ impl Compilation {
         let (inputs, unsupported, trees) = sheet_inputs(&options, &dom, &mut linked_sheets, None, &mut shadow_sheets);
         let read = started.elapsed();
         crate::site::mark(|| "page's sheets there".into());
+        let sizes_page = inputs.iter().any(|i| compute::moves_sizes(&i.css));
+        let wide_page = inputs.iter().any(|i| crate::css_color::is_wide(&i.css));
         cascade.add_all(inputs, options.cascade_seed.as_deref());
         crate::sheets_ahead::end();
         // LF_TRACE_SHEETS=1: how long a page's sheets took as it opened (those of a change: `reload_sheets`).
@@ -942,6 +970,12 @@ impl Compilation {
             moving_over: HashMap::new(),
             movable_of: HashMap::new(),
             movable_now: None,
+            base_selects: HashSet::new(),
+            displayed: HashMap::new(),
+            registered_was: HashMap::new(),
+            wide_page,
+            sizes_page,
+            colours_declared: 0,
             pseudo_moves: HashSet::new(),
             changes: Vec::new(),
             momentary: false,
@@ -990,6 +1024,7 @@ impl Compilation {
             moved_containers: Default::default(),
             current_element: None,
             reads_attributes: false,
+            font_now: 16.0,
             content_declared: None,
             page_scheme: 0,
             scheme_elements: HashSet::new(),
@@ -1020,6 +1055,7 @@ impl Compilation {
             shadow_sheets,
             match_window: options_window,
             has_asked: HashMap::new(),
+            has_answers: HashMap::new(),
             around: Vec::new(),
             around_mark: 0,
             face_memo: Default::default(),
@@ -1056,6 +1092,15 @@ impl Compilation {
     pub(crate) fn note_has_asked(&mut self, pass: &crate::selector::MatchPass) {
         for (element, how) in pass.take_has_asked() {
             *self.has_asked.entry(element).or_insert(0) |= how;
+        }
+        for (element, answers) in pass.take_has_answers() {
+            let all = self.has_answers.entry(element).or_default();
+            for answer in answers {
+                match all.iter_mut().find(|a| a.same_question(&answer)) {
+                    Some(before) => *before = answer,
+                    None => all.push(answer),
+                }
+            }
         }
     }
 

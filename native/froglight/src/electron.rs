@@ -182,6 +182,9 @@ pub struct ElectronWindow {
     limits: (Option<(i32, i32)>, Option<(i32, i32)>),
     /// An animated setBounds to glide to (macOS), run from the main loop inside the poll's scope (`after_poll`).
     glide: Option<Asked>,
+    /// The application menu's keys, where the system hears none for it.
+    #[cfg(not(target_os = "macos"))]
+    menu_keys: lilyframe_host::desktop::MenuKeys,
     /// macOS: to be ordered in after the next poll (Some(focus)).
     #[cfg(target_os = "macos")]
     order_in: Option<bool>,
@@ -346,6 +349,8 @@ impl ElectronWindow {
             never_show,
             limits: (start.min, start.max),
             glide: None,
+            #[cfg(not(target_os = "macos"))]
+            menu_keys: start.menu.as_deref().and_then(|menu| lilyframe_host::desktop::MenuKeys::of(menu).ok()).unwrap_or_default(),
             #[cfg(target_os = "macos")]
             order_in: None,
             #[cfg(target_os = "macos")]
@@ -688,6 +693,17 @@ impl ElectronWindow {
         }
     }
 
+    /// A key pressed that is one of the application menu's: its item is chosen, before the page hears the key, as macOS's
+    /// menu bar does it. (`again`: held down, which chooses it no more.) False for any other key.
+    #[cfg(not(target_os = "macos"))]
+    pub fn menu_key(&self, key: i32, mods: i32, again: bool) -> bool {
+        let Some(id) = self.menu_keys.item(key, mods) else { return false };
+        if !again {
+            electron::send_event(&format!("{{\"ev\":\"menu\",\"id\":{}}}", json::quote(id)));
+        }
+        true
+    }
+
     /// The items chosen in the menu bar since the last frame, for the main process (its MenuItems' `click`).
     pub fn menu_clicks(&mut self) {
         let clicks = lilyframe_host::desktop::take_clicks();
@@ -846,6 +862,12 @@ impl ElectronWindow {
                         out.visual_zoom = Some(on);
                     }
                 }
+                #[cfg(not(target_os = "macos"))]
+                "setApplicationMenu" => {
+                    let template = cmd.get("template").map(json_text).unwrap_or_default();
+                    self.menu_keys = lilyframe_host::desktop::MenuKeys::of(&template).unwrap_or_default();
+                }
+                #[cfg(target_os = "macos")]
                 "setApplicationMenu" => {
                     if lilyframe_host::desktop::menu_available() {
                         let template = cmd.get("template").map(json_text).unwrap_or_else(|| "[]".into());

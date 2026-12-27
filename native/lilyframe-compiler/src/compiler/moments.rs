@@ -4,11 +4,11 @@
 
 use super::build::{keyframe_easing, Animated};
 use super::Compilation;
-use crate::computed::Computed;
+use crate::computed::{wide, Computed};
 use crate::css_parser::Declaration;
 use crate::html::ElementId;
 use crate::node::NodeId;
-use crate::motion::{css_number, fields_of, field, ignored_in_keyframes, Animation, Discrete, Easing};
+use crate::motion::{css_number, fields_of, field, ignored_in_keyframes, Animation, Discrete, Easing, TOLD};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -43,6 +43,7 @@ pub(super) const SHORTHANDS: &[&str] = &[
     "background",
     "border",
     "border-bottom",
+    "border-color",
     "border-image",
     "border-left",
     "border-radius",
@@ -59,6 +60,7 @@ pub(super) const SHORTHANDS: &[&str] = &[
     "grid-template",
     "list-style",
     "mask",
+    "offset",
     "outline",
     "overflow",
     "overscroll-behavior",
@@ -78,17 +80,22 @@ pub fn longhands(property: &str) -> Vec<&str> {
     let list: &[&str] = match property {
         "background" => &[
             "background-image", "background-position", "background-size", "background-repeat", "background-origin", "background-clip",
-            "background-attachment",
+            "background-attachment", "background-color",
         ],
         "mask" => &["mask-image", "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip", "mask-composite"],
-        "border" => &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"],
+        "border" => &[
+            "border-top-style", "border-right-style", "border-bottom-style", "border-left-style", "border-top-color", "border-right-color",
+            "border-bottom-color", "border-left-color",
+        ],
+        "border-color" => &["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"],
         "border-style" => &["border-top-style", "border-right-style", "border-bottom-style", "border-left-style"],
-        "border-top" => &["border-top-style"],
-        "border-right" => &["border-right-style"],
-        "border-bottom" => &["border-bottom-style"],
-        "border-left" => &["border-left-style"],
+        "border-top" => &["border-top-style", "border-top-color"],
+        "border-right" => &["border-right-style", "border-right-color"],
+        "border-bottom" => &["border-bottom-style", "border-bottom-color"],
+        "border-left" => &["border-left-style", "border-left-color"],
         "border-image" => &["border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat"],
         "border-radius" => &["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"],
+        "offset" => &["offset-position", "offset-path", "offset-distance", "offset-rotate", "offset-anchor"],
         "outline" => &["outline-color", "outline-style", "outline-width"],
         "flex" => &["flex-grow", "flex-shrink", "flex-basis"],
         "flex-flow" => &["flex-direction", "flex-wrap"],
@@ -148,10 +155,11 @@ impl Compilation {
 
     /// The properties of an animation's keyframes its host does not move by itself (`corners`: nor their radii), with
     /// the computed value each keyframe gives them; those they leave as the element has them left out. `neutral`: the
-    /// easing of the first keyframe when none is at 0.
+    /// easing of the first keyframe when none is at 0. (`apart`: nor the colours of these fields,
+    /// `colours_apart`; `sizes`: nor these, `keyword_sizes`.)
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn moving_values(&mut self, of: Animated, before: &Computed, parent: &Computed, is_root: bool, keys: &[Key], neutral: &Easing, corners: bool) -> Vec<Discrete> {
-        let handled = |name: &str| fields_of(name) != field::NONE && !(corners && is_corner(name)) || name == super::compute::FONT_RESET;
+    pub(super) fn moving_values(&mut self, of: Animated, before: &Computed, parent: &Computed, is_root: bool, keys: &[Key], neutral: &Easing, corners: bool, apart: u32, sizes: &[String]) -> Vec<Discrete> {
+        let handled = |name: &str| !is_told(name) && fields_of(name) & !apart != field::NONE && !(corners && is_corner(name)) && !sizes.iter().any(|size| size == name) || name == super::compute::FONT_RESET;
         let mut names: Vec<&str> = Vec::new();
         for (_, _, declarations) in keys {
             for d in declarations.iter().filter(|d| !d.property.starts_with("--") && !ignored_in_keyframes(&d.property)) {
@@ -197,6 +205,9 @@ impl Compilation {
             d.close(neutral);
         }
         out.retain(|d| d.keys.iter().any(|k| k.2.is_some() && k.2 != d.own));
+        for d in out.iter_mut().filter(|d| is_told(&d.property)) {
+            d.property.insert(0, TOLD);
+        }
         out
     }
 
@@ -219,6 +230,12 @@ impl Compilation {
         self.apply_declarations(&mut c, parent, &list, &mut HashSet::new(), &mut HashSet::new(), is_root);
         c.parent_display = before.parent_display.clone();
         c
+    }
+
+    /// Whether an element is hidden by a moment of its own animations alone: they go on, as in a browser (CSS Display 4
+    /// §2.9), and show it again.
+    pub(super) fn hidden_by_moment(&self, element: ElementId) -> bool {
+        self.animated.get(&(element, 0)).is_some_and(|list| list.iter().any(|d| d.property == "display" && d.value == "none"))
     }
 
     /// The animations an element was last compiled with, for a restyle that only gives it the declarations of another
@@ -247,6 +264,11 @@ impl Compilation {
 
     /// Nothing kept of an element's moments: it goes, or its box does.
     pub(super) fn forget_moments(&mut self, element: ElementId) {
+        self.base_selects.remove(&element);
+        self.displayed.remove(&element);
+        if !self.registered_was.is_empty() {
+            (0..3).for_each(|which| drop(self.registered_was.remove(&(element, which))));
+        }
         if self.animated.is_empty() && self.moving.is_empty() && self.moving_over.is_empty() && self.movable_of.is_empty() && self.pseudo_moves.is_empty() {
             return;
         }
@@ -279,9 +301,100 @@ impl Compilation {
             return false;
         }
         let keys: Vec<Key> = keys.iter().map(|k| (k.0, k.1.clone(), k.2.iter().filter(|d| is_corner(&d.property)).cloned().collect())).collect();
-        let found = self.moving_values(of, before, parent, is_root, &keys, &Easing::linear(), true);
+        let found = self.moving_values(of, before, parent, is_root, &keys, &Easing::linear(), true, field::NONE, &[]);
         found.iter().any(|d| d.own.iter().chain(d.keys.iter().filter_map(|k| k.2.as_ref())).any(|v| v.contains(['%', ' '])))
     }
+}
+
+impl Compilation {
+    /// The sizes of an animation's keyframes that go between a keyword and a length, where the element says so
+    /// (`interpolate-size`) or a `calc-size()` does.
+    pub(super) fn keyword_sizes(&mut self, of: Animated, before: &Computed, parent: &Computed, is_root: bool, keys: &[Key]) -> Vec<String> {
+        use super::between::{is_sizing, keyword_size};
+        if !self.sizes_page || !keys.iter().any(|k| k.2.iter().any(|d| is_sizing(&d.property))) {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = keys.iter().flat_map(|k| &k.2).filter(|d| is_sizing(&d.property)).map(|d| d.property.clone()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let sizing: Vec<Key> = keys.iter().map(|k| (k.0, k.1.clone(), k.2.iter().filter(|d| is_sizing(&d.property)).cloned().collect())).collect();
+        let tracks = self.moving_values(of, before, parent, is_root, &sizing, &Easing::linear(), false, field::NONE, &names);
+        let allowed = self.told(of.element, of.pseudo, "interpolate-size", true, before).as_deref() == Some("allow-keywords");
+        names.retain(|name| {
+            let Some(track) = tracks.iter().find(|track| track.property == *name) else { return false };
+            let values: Vec<&str> = track.keys.iter().filter_map(|k| k.2.as_deref().or(track.own.as_deref())).collect();
+            values.iter().any(|v| keyword_size(v).is_some()) && (allowed || values.iter().any(|v| v.starts_with("calc-size(")))
+        });
+        names
+    }
+
+    /// The colours of an animation's keyframes its host does not move by itself (`field`'s): it mixes those of the old
+    /// notations, and has one for the whole of a solid border.
+    pub(super) fn colours_apart(&mut self, before: &Computed, parent: &Computed, is_root: bool, keys: &[Key]) -> u32 {
+        const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
+        let given = keys.iter().flat_map(|k| &k.2).filter(|d| !d.property.starts_with("--")).fold(0, |all, d| all | fields_of(&d.property)) & COLOURS;
+        if given == 0 || given & field::BORDER_RGBA == 0 && before.wide == 0 && !keys.iter().flat_map(|k| &k.2).any(|d| d.value.contains('(')) {
+            return field::NONE;
+        }
+        let mut names: Vec<&str> = keys.iter().flat_map(|k| &k.2).flat_map(|d| longhands(&d.property)).filter(|name| is_side_colour(name)).collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut apart = apart(before, &names);
+        for (_, _, declarations) in keys {
+            let list: Vec<Rc<Declaration>> = declarations.iter().filter(|d| fields_of(&d.property) & COLOURS != 0 || d.property.starts_with("border")).cloned().map(Rc::new).collect();
+            if !list.is_empty() {
+                let mut c = before.clone();
+                self.apply_declarations(&mut c, parent, &list, &mut HashSet::new(), &mut HashSet::new(), is_root);
+                apart |= self::apart(&c, &names);
+            }
+        }
+        apart & given
+    }
+}
+
+/// The colours of some values (`field`'s) that are not of the old notations, or not those of the whole border (`sides`:
+/// its sides asked about).
+pub(super) fn apart(c: &Computed, sides: &[&str]) -> u32 {
+    let mut fields = field::NONE;
+    if c.wide & wide::TEXT != 0 {
+        fields |= field::TEXT_RGBA;
+    }
+    if c.wide & wide::FILL != 0 {
+        fields |= field::RGBA;
+    }
+    if c.wide & wide::SIDES != 0 || sides.iter().any(|name| !of_whole_border(c, name)) {
+        fields |= field::BORDER_RGBA;
+    }
+    fields
+}
+
+/// Whether a side's colour is that of the whole border as the host draws it: one solid line around, in one colour.
+pub(super) fn of_whole_border(c: &Computed, name: &str) -> bool {
+    let sides = [
+        ("border-top-color", c.styled_top && c.border_top > 0.0, &c.border_style_top, c.border_color_top),
+        ("border-right-color", c.styled_right && c.border_right > 0.0, &c.border_style_right, c.border_color_right),
+        ("border-bottom-color", c.styled_bottom && c.border_bottom > 0.0, &c.border_style_bottom, c.border_color_bottom),
+        ("border-left-color", c.styled_left && c.border_left > 0.0, &c.border_style_left, c.border_color_left),
+    ];
+    let colour = |own: Option<u32>| own.unwrap_or(c.color);
+    let Some(drawn) = sides.iter().find(|s| s.1).map(|s| colour(s.3)) else { return false };
+    sides.iter().all(|s| if s.1 { s.2.as_str() == "solid" && colour(s.3) == drawn } else { s.0 != name || colour(s.3) == drawn })
+}
+
+/// Whether the host moves a property by itself in what it is part of (the place along a path, of a transformation), and
+/// knows not what it is: scripts are told what is between its values (`motion::TOLD`).
+pub(super) fn is_told(property: &str) -> bool {
+    matches!(property, "offset-anchor" | "offset-distance" | "offset-path" | "offset-position" | "offset-rotate")
+}
+
+/// Whether a property is a colour the host moves by itself, but for some (`apart`).
+pub(super) fn is_colour(property: &str) -> bool {
+    matches!(property, "color" | "background-color") || is_side_colour(property)
+}
+
+/// Whether a property is the colour of one side of a border.
+pub(super) fn is_side_colour(property: &str) -> bool {
+    matches!(property, "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color")
 }
 
 /// Whether a property gives corners their radii.

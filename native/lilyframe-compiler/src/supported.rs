@@ -10,8 +10,7 @@
 //! - `alone`, `beside`: the kinds (`kind`) of a value's only part, and those it takes among others only;
 //! - `words`, `words beside`: its keywords, the same way; `functions`: those at its top level.
 //!
-//! The properties Chromium has and this engine draws nothing of (scroll-driven animations, `corner-shape`,
-//! gap decorations...) are left out of it: a page that asks is told no, and keeps what it has for a browser without them.
+//! The properties Chromium has and this engine draws nothing of (view transitions, gap decorations...) are left out of it: a page that asks is told no, and keeps what it has for a browser without them.
 
 use crate::validity;
 use std::collections::HashMap;
@@ -73,8 +72,11 @@ pub fn declaration(property: &str, value: &str) -> bool {
         return declaration(property, &counted);
     }
     // (Kept until it is computed, whatever it holds.)
-    if value.contains("var(") || validity::WIDE_KEYWORDS.contains(&value) {
+    if value.contains("var(") || validity::WIDE_KEYWORDS.contains(&value) || value.contains('(') && crate::compiler::chooses_or_calls(value) {
         return true;
+    }
+    if crate::grammar::takes(property, value) == Some(false) {
+        return false;
     }
     // (This engine's own functions, which Chromium's table has not: as the filter's reader takes them, any length for one.)
     if property == "filter" && value.contains("-unbound-") {
@@ -154,7 +156,7 @@ impl Row {
     }
 }
 
-pub(crate) const COLOUR_FUNCTIONS: &[&str] = &["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark"];
+pub(crate) const COLOUR_FUNCTIONS: &[&str] = &["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark", "contrast-color"];
 pub(crate) const MATH_FUNCTIONS: &[&str] = &[
     "calc", "-webkit-calc", "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
     "hypot", "log", "exp", "abs", "sign", "progress", "env",
@@ -300,6 +302,13 @@ mod tests {
             ("appearance", "none"),
             ("inset-inline", "0 auto"),
             ("opacity", "var(--x)"),
+            ("appearance", "base-select"),
+            ("corner-shape", "squircle"),
+            ("corner-top-shape", "superellipse(3) bevel"),
+            ("interpolate-size", "allow-keywords"),
+            ("animation-timeline", "scroll()"),
+            ("animation-timeline", "--name, view(inline 10px)"),
+            ("animation-range", "entry 25% cover 50%"),
         ] {
             assert!(declaration(property, value), "{property}: {value}");
         }
@@ -328,10 +337,11 @@ mod tests {
             ("background-image", "linear-gradient(nonsense 1px, red)"),
             ("background", "red linear-gradient(left, red, blue)"),
             ("font", "99%"),
-            ("animation-timeline", "scroll()"),
+            ("animation-timeline", "scroll(any)"),
+            ("view-transition-name", "a"),
             ("text-box", "trim-both cap"),
             ("text-box-edge", "ideographic"),
-            ("interpolate-size", "allow-keywords"),
+            ("interpolate-size", "always"),
             ("hanging-punctuation", "first"),
             ("bottom", "calc(100% + )"),
             ("bottom", "calc(100% +4px)"),

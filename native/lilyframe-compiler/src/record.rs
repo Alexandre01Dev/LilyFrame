@@ -52,6 +52,9 @@ pub mod prop {
     /// doubles, top-left, top-right, bottom-right, bottom-left; written whenever the box has a percentage on either axis
     /// (absent: none, so that a host can tell an older bundle's horizontal percentages, which it applies to both axes).
     pub const RADII_Y_PERCENT: u16 = 52;
+    /// The corners' radii that are the least or the most of a percentage and a length, as written: eight strings, across
+    /// from the top left, clockwise, then down; an empty one for a corner the others say.
+    pub const RADII_MATH: u16 = 75;
     pub const HOVER: u16 = 18;
     pub const PRESSED: u16 = 19;
     pub const COUNTER: u16 = 20;
@@ -414,6 +417,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     }
     if n.radii_y_percent != Default::default() || n.radii_percent != Default::default() {
         add(prop::RADII_Y_PERCENT, &|b| write_corners(b, &crate::node::corners_of(&n.radii_y_percent)));
+    }
+    if let Some(math) = &n.radii_math {
+        add(prop::RADII_MATH, &|b| math.iter().for_each(|one| b.str(one.as_deref())));
     }
     if n.hover_rgba != 0 {
         add(prop::HOVER, &|b| b.u32(n.hover_rgba));

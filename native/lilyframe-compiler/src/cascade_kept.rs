@@ -130,7 +130,7 @@ struct Features {
     /// The state of a form's controls, which many pseudo-classes read: all that they are.
     controls: bool,
     empty: bool,
-    /// Whether it is open in the top layer (`:popover-open`, `:modal`).
+    /// Whether it is open in the top layer (`:popover-open`, `:modal`), or defined (`:defined`).
     popover: bool,
 }
 
@@ -269,7 +269,7 @@ impl Reads {
             "nth-last-child" => (FROM_END, nth.0, nth.1),
             "nth-of-type" => (TYPE_FROM_START, nth.0, nth.1),
             "nth-last-of-type" => (TYPE_FROM_END, nth.0, nth.1),
-            "root" | "scope" | "defined" => return true,
+            "root" | "scope" => return true,
             name => return self.add_state(name, of),
         };
         self.of(of).places.entry(name).or_default().insert(place);
@@ -289,17 +289,21 @@ impl Reads {
             | "picture-in-picture" | "user-invalid" | "user-valid" | "autofill" | "-webkit-autofill" | "state" | "drag" | "-webkit-drag"
             | "window-inactive" | "-internal-autofill-selected" => {}
             "link" | "any-link" | "-webkit-any-link" => there("href", &["a", "area"]),
-            "open" | "closed" => there("open", &["details", "dialog"]),
+            "open" | "closed" => {
+                there("open", &["details", "dialog", "select"]);
+                read.popover = true;
+            }
             "part" => there("part", &[]),
             "empty" => read.empty = true,
-            "popover-open" | "modal" | "fullscreen" | "-webkit-full-screen" => read.popover = true,
+            "popover-open" | "modal" | "fullscreen" | "-webkit-full-screen" | "defined" => read.popover = true,
             "read-only" | "read-write" => {
                 there("contenteditable", CONTROLS);
                 whole(read, "contenteditable");
                 read.controls = true;
             }
-            "checked" | "disabled" | "enabled" | "required" | "optional" | "placeholder-shown" | "indeterminate" | "valid" | "invalid" | "default"
-            | "in-range" | "out-of-range" | "blank" => {
+            // (What a form is, or the button that submits it, is of its other controls: matched each time.)
+            "indeterminate" | "valid" | "invalid" | "default" => return false,
+            "checked" | "disabled" | "enabled" | "required" | "optional" | "placeholder-shown" | "in-range" | "out-of-range" | "blank" => {
                 read.tags.extend(CONTROLS.iter().map(|t| text(0, t)));
                 read.controls = true;
             }
@@ -420,12 +424,16 @@ impl Features {
             h.write_u8(selector::is_empty(dom, id) as u8);
         }
         if self.popover {
-            h.write_u8((e.popover_open && e.has_attr("popover")) as u8 | (e.modal as u8) << 1 | (e.fullscreen as u8) << 2);
+            h.write_u8((e.popover_open && e.has_attr("popover")) as u8 | (e.modal as u8) << 1 | (e.fullscreen as u8) << 2 | (e.is_defined() as u8) << 3 | (e.picker.is_some() as u8) << 4);
         }
         if self.controls && CONTROLS.contains(&e.tag.as_str()) {
             h.write_u8(1 | (e.indeterminate as u8) << 1 | (selector::disabled(dom, id) as u8) << 2);
             let empty = e.children.iter().all(|&c| dom[c].text.as_deref().unwrap_or("").is_empty());
             h.write_u8(empty as u8);
+            // (The one a list shows may say nothing of it, and depends on the others.)
+            if e.tag == "option" {
+                h.write_u8(selector::option_chosen(dom, id) as u8);
+            }
             for (name, value) in &e.attributes {
                 h.write_u64(text(3, name));
                 h.write_u64(text(4, value));

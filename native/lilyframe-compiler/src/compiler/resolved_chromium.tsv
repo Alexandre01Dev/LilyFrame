@@ -76,7 +76,7 @@ place-content:center	align-content	center
 place-items:start end	align-items	start
 align-items:safe center	align-items	safe center
 align-items:first baseline	align-items	baseline
-justify-content:flex-start	justify-content	flex-start
+justify-content:flex-start	justify-content	flow-start
 justify-items:legacy center	justify-items	legacy center
 overflow:hidden	overflow-x	hidden
 overflow:clip visible	overflow-x	clip

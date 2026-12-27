@@ -143,7 +143,7 @@ fn color_count(property: &str) -> Option<usize> {
 /// colours as the paint path reads them; a value with a substitution in it is kept until it is computed, as a browser
 /// keeps it.
 fn colors_valid(property: &str, value: &str, count: usize) -> bool {
-    if value.contains("var(") || value.contains("env(") || value.contains("attr(") {
+    if value.contains("var(") || value.contains("env(") || value.contains("attr(") || value.contains('(') && crate::compiler::chooses_or_calls(value) {
         return true;
     }
     let tokens = top_level_tokens(value);
@@ -164,7 +164,7 @@ fn is_line(property: &str) -> bool {
 /// Whether `value` is one: each of the three once at most, in any order, and nothing else (`red solid 16px red`, `solid
 /// -1px` are dropped whole). What a substitution or a calculation gives is judged once it is computed.
 fn line_valid(property: &str, value: &str) -> bool {
-    if value.contains("var(") || value.contains("env(") || value.contains("attr(") {
+    if value.contains("var(") || value.contains("env(") || value.contains("attr(") || value.contains('(') && crate::compiler::chooses_or_calls(value) {
         return true;
     }
     let outline = property == "outline";
@@ -262,7 +262,8 @@ fn is_number(t: &str) -> bool {
 }
 
 fn starts_with_function(value: &str) -> bool {
-    ["calc(", "min(", "max(", "clamp(", "fit-content(", "var(", "env(", "minmax(", "repeat("].iter().any(|f| value.starts_with(f))
+    ["fit-content(", "var(", "env(", "minmax(", "repeat("].iter().any(|f| value.starts_with(f))
+        || value.split_once('(').is_some_and(|(name, _)| crate::supported::MATH_FUNCTIONS.contains(&name))
 }
 
 /// The functions no layout of the engine resolves, whatever the property: a value calling one is dropped, as a browser
@@ -360,6 +361,9 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     }
     if property == "font-size" && FONT_SIZE_KEYWORDS.contains(&value) {
         return true;
+    }
+    if property == "font-style" && let Some(angle) = value.strip_prefix("oblique ") {
+        return crate::registered::angle(angle.trim()).is_some_and(|degrees| degrees.abs() <= 90.0);
     }
     if property == "white-space" {
         return white_space(value).is_some();

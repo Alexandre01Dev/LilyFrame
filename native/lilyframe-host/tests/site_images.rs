@@ -549,6 +549,75 @@ fn a_frame_larger_than_its_header_is_not_decoded() {
     std::fs::remove_dir_all(&base).ok();
 }
 
+/// A large image drawn at two sizes at once: each has the pixels made for it, whichever looks first once a worker is done
+/// (the other took them, and stayed blurred for good). Pixels made for a size drawn no more stand for the one that is.
+#[test]
+fn each_size_of_a_large_image_has_its_own_pixels() {
+    if !windows() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-site-images-two-sizes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("big.png"), large_png(2304)).unwrap();
+    let address = dir.join("big.png").to_string_lossy().into_owned();
+    let opened = || {
+        let mut store = ImageStore::new(Default::default());
+        store.set_site(Some(dir.to_string_lossy().into_owned()));
+        store
+    };
+    let mut uploads: Vec<(String, u32)> = Vec::new();
+    let mut draw = |store: &mut ImageStore, width: f32, uploads: &mut Vec<(String, u32)>| {
+        store
+            .image(&address, None, (width, width), &mut |key, w, _, _| {
+                uploads.push((key.rsplit('@').next().unwrap().to_owned(), w));
+                uploads.len() as u32
+            })
+            .is_some()
+    };
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(2));
+    // The small one asks first, and looks last at every frame after.
+    let mut store = opened();
+    store.begin_frame();
+    while store.decodes_held() == 0 {
+        assert!(!draw(&mut store, 100.0, &mut uploads));
+        wait();
+    }
+    for _ in 0..4000 {
+        store.begin_frame();
+        let large = draw(&mut store, 500.0, &mut uploads);
+        if draw(&mut store, 100.0, &mut uploads) && large {
+            break;
+        }
+        wait();
+    }
+    uploads.sort();
+    assert_eq!(uploads, [("128x128".to_owned(), 128), ("512x512".to_owned(), 512)]);
+    assert_eq!(store.raster_texture_pixels, 128 * 128 + 512 * 512);
+    // One that was drawn small, and is large by the time its pixels are there.
+    uploads.clear();
+    let mut store = opened();
+    store.begin_frame();
+    while store.decodes_held() == 0 {
+        assert!(!draw(&mut store, 100.0, &mut uploads));
+        wait();
+    }
+    let mut stood = false;
+    for _ in 0..4000 {
+        store.begin_frame();
+        if draw(&mut store, 500.0, &mut uploads) {
+            break;
+        }
+        assert!(store.pending(&address), "neither shown nor coming: {uploads:?}");
+        stood |= store.meanwhile(&address).is_some();
+        wait();
+    }
+    assert!(stood, "nothing stood for it: {uploads:?}");
+    assert_eq!(uploads, [("128x128".to_owned(), 128), ("512x512".to_owned(), 512)]);
+    assert_eq!((store.take_dropped().len(), store.raster_texture_pixels), (1, 512 * 512), "what stood for it is given back");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// N2: a large image drawn at another size (a window resized) gives back the texture of the size it is drawn at no
 /// more, and its pixels to the page's budget (a photo in `width: 100%` kept a texture a window width: at the 99th it
 /// was shown no more, 267 MB kept). And it asks for a few sizes, by steps, not for one a pixel.
@@ -583,12 +652,15 @@ fn a_large_image_resized_gives_back_the_sizes_it_is_drawn_at_no_more() {
                 break;
             }
             assert!(store.pending(&address), "at {width} px: neither shown nor coming ({} uploads, {} decoded)", uploads.len(), store.raster_decoded_pixels);
+            // (The size it had stands for it meanwhile: a background that grew was gone for the time of each decode.)
+            assert_eq!(store.meanwhile(&address).is_some(), !uploads.is_empty(), "at {width} px: nothing stands for it");
             assert!(started.elapsed().as_secs() < 240);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
-    // 200 to 798 px by steps of 64: ten sizes or so, not 300.
-    assert!((8..=12).contains(&uploads.len()), "{} sizes uploaded: {uploads:?}", uploads.len());
+    // 200 to 798 px, each made with room to grow: a few sizes, not 300, none much larger than it is drawn.
+    assert!((3..=6).contains(&uploads.len()), "{} sizes uploaded: {uploads:?}", uploads.len());
+    assert!(uploads.last().unwrap().0 <= 1280, "{uploads:?}");
     assert!(uploads.iter().all(|u| u.0 % 64 == 0 && u.0 == u.1), "{uploads:?}");
     // All but the one drawn now given back, each once; the budget holds that one only.
     assert_eq!(dropped.len(), uploads.len() - 1, "{dropped:?}");
@@ -945,7 +1017,8 @@ fn a_warning_takes_the_pictures_not_on_screen_and_they_come_back() {
 
 /// N5 of the check of 2a70c60: a texture drawn in the frame being made is never given back in it. The probe's
 /// sequence: an image shown at 300 px; a decode at 500 px started, then ended; in one frame, 300 px drawn (its texture
-/// found), then 700 px asked for the first time (the ended decode's pixels given to it in that call, its `asked` now).
+/// found), then 700 px asked for the first time (the ended decode's pixels, drawn no more at 500 px, kept in that call to
+/// stand for it, its `asked` now).
 /// The 300 px texture, drawn earlier in that frame, was given back and FrogLight deleted it before drawing the list.
 #[test]
 fn a_texture_drawn_in_the_frame_being_made_is_never_given_back() {
@@ -979,23 +1052,28 @@ fn a_texture_drawn_in_the_frame_being_made_is_never_given_back() {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
-        // One frame: 300 px drawn (found), then 700 px asked for the first time.
-        store.begin_frame();
+        // One frame, once 500 px is drawn no more: 300 px drawn (found), then 700 px asked for the first time.
+        for _ in 0..3 {
+            store.begin_frame();
+        }
         let drawn = store.image(&address, None, (300.0, 300.0), &mut |_, _, _, _| unreachable!("found")).expect("300 px shown");
         assert_eq!(drawn.texture, small);
+        let before = made;
         let large = store.image(&address, None, (700.0, 700.0), &mut |_, _, _, _| {
             made += 1;
             made
         });
         let given_back = store.take_dropped();
-        let Some(large) = large else { continue };
+        if made == before {
+            continue;
+        }
         reproduced += 1;
+        assert!(large.is_none(), "the pixels of 500 px given for those of 700 px");
         assert!(!given_back.contains(&small), "the 300 px texture of this frame's list given back in it: {given_back:?}");
-        assert!(!given_back.contains(&large.texture));
+        assert_eq!(store.meanwhile(&address).map(|t| t.texture), Some(made), "what came stands for it");
+        assert!(!given_back.contains(&made));
         // A later frame that draws only the large size lets the small one go (N2's bound kept).
-        store.begin_frame();
-        let _ = store.image(&address, None, (700.0, 700.0), &mut |_, _, _, _| unreachable!("found"));
-        store.begin_frame();
+        let _ = shown_at(&mut store, &address, 700.0, &mut made, &mut dropped);
         let _ = shown_at(&mut store, &address, 1200.0, &mut made, &mut dropped);
         assert!(dropped.contains(&small) || store.take_dropped().contains(&small), "the small size never let go: {dropped:?}");
         if reproduced >= 2 {

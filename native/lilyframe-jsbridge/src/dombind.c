@@ -103,8 +103,10 @@ void lfimage_done(void);
 uint32_t lfimage_info(const uint8_t *source, size_t length, uint32_t base64, uint32_t *out);
 uint32_t lfimage_decode(const uint8_t *source, size_t length, uint32_t base64, uint8_t *out, size_t out_length);
 int64_t lfcanvas_color(const uint8_t *text, size_t len);
-uint32_t lfcanvas_fill(uint8_t *px, size_t px_len, uint32_t w, const double *path, size_t path_len, const double *spec, size_t spec_len);
-uint32_t lfcanvas_image(uint8_t *px, size_t px_len, uint32_t w, const uint8_t *src, size_t src_len, uint32_t sw, const double *spec, size_t spec_len);
+uint32_t lfcanvas_fill(uint8_t *px, size_t px_len, uint32_t w, const double *path, size_t path_len, const double *spec, size_t spec_len,
+                       const uint8_t *clip, size_t clip_len);
+uint32_t lfcanvas_image(uint8_t *px, size_t px_len, uint32_t w, const uint8_t *src, size_t src_len, uint32_t sw, const double *spec, size_t spec_len,
+                        const uint8_t *clip, size_t clip_len);
 int64_t lfcanvas_text(const uint8_t *spec, size_t spec_len, uint32_t outline, double *out, size_t out_len);
 uint32_t lfcrypto_output_kind(size_t index);
 /* WebGL (src/webgl.rs over native/lilyframe-webgl): a call's arguments (tag 0 none, 1 the number num, 2 a view's
@@ -1067,40 +1069,52 @@ static int canvas_overlap(const uint8_t *a, size_t an, const uint8_t *b, size_t 
     return an > 0 && bn > 0 && a0 < b0 + bn && b0 < a0 + an;
 }
 
+/* A canvas's clip, `argv[at]` when there is one: 0 and its bytes (none: NULL), else -1 (another kind of value, or the
+ * bitmap's own bytes). */
+static int canvas_clip(JSContext *ctx, int argc, JSValueConst *argv, int at, const uint8_t *px, size_t pn, uint8_t **clip, size_t *cn)
+{
+    *clip = NULL;
+    *cn = 0;
+    if (argc <= at || JS_IsNull(argv[at]) || JS_IsUndefined(argv[at]))
+        return 0;
+    return canvas_view(ctx, argv[at], 0, clip, cn) || canvas_overlap(px, pn, *clip, *cn) ? -1 : 0;
+}
+
 /*
- * __dom.canvasFill(px, width, path, spec): a path filled into a canvas's bitmap (src/canvas2d.rs: fill); true when
- * drawn, false when not (the arrays of the wrong kinds, overlapping, or nothing to draw).
+ * __dom.canvasFill(px, width, path, spec, clip): a path filled into a canvas's bitmap, within its clip if any
+ * (src/canvas2d.rs: fill); true when drawn, false when not (the arrays of the wrong kinds, overlapping, or nothing to
+ * draw).
  */
 FN(canvasFill)
 {
     (void)this_val;
-    uint8_t *px, *path, *spec;
-    size_t pn, an, sn;
+    uint8_t *px, *path, *spec, *clip;
+    size_t pn, an, sn, cn;
     uint32_t w = 0;
     if (argc < 4 || canvas_view(ctx, argv[0], 0, &px, &pn) || JS_ToUint32(ctx, &w, argv[1]) ||
         canvas_view(ctx, argv[2], 1, &path, &an) || canvas_view(ctx, argv[3], 1, &spec, &sn))
         return JS_FALSE;
-    if (canvas_overlap(px, pn, path, an) || canvas_overlap(px, pn, spec, sn))
+    if (canvas_overlap(px, pn, path, an) || canvas_overlap(px, pn, spec, sn) || canvas_clip(ctx, argc, argv, 4, px, pn, &clip, &cn))
         return JS_FALSE;
-    return JS_NewBool(ctx, lfcanvas_fill(px, pn, w, (const double *)path, an / 8, (const double *)spec, sn / 8) != 0);
+    return JS_NewBool(ctx, lfcanvas_fill(px, pn, w, (const double *)path, an / 8, (const double *)spec, sn / 8, clip, cn) != 0);
 }
 
 /*
- * __dom.canvasImage(px, width, src, srcWidth, spec): an image drawn into a canvas's bitmap (src/canvas2d.rs: image);
- * true when drawn.
+ * __dom.canvasImage(px, width, src, srcWidth, spec, clip): an image drawn into a canvas's bitmap, within its clip if any
+ * (src/canvas2d.rs: image); true when drawn.
  */
 FN(canvasImage)
 {
     (void)this_val;
-    uint8_t *px, *src, *spec;
-    size_t pn, rn, sn;
+    uint8_t *px, *src, *spec, *clip;
+    size_t pn, rn, sn, cn;
     uint32_t w = 0, sw = 0;
     if (argc < 5 || canvas_view(ctx, argv[0], 0, &px, &pn) || JS_ToUint32(ctx, &w, argv[1]) ||
         canvas_view(ctx, argv[2], 0, &src, &rn) || JS_ToUint32(ctx, &sw, argv[3]) || canvas_view(ctx, argv[4], 1, &spec, &sn))
         return JS_FALSE;
-    if (canvas_overlap(px, pn, src, rn) || canvas_overlap(px, pn, spec, sn))
+    if (canvas_overlap(px, pn, src, rn) || canvas_overlap(px, pn, spec, sn) || canvas_clip(ctx, argc, argv, 5, px, pn, &clip, &cn))
         return JS_FALSE;
-    return JS_NewBool(ctx, lfcanvas_image(px, pn, w, src, rn, sw, (const double *)spec, sn / 8) != 0);
+    return JS_NewBool(ctx, lfcanvas_image(px, pn, w, src, rn, sw, (const double *)spec, sn / 8, clip, cn) != 0);
 }
 
 /*
@@ -1432,10 +1446,10 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("imageInfo", 1, js_imageInfo),
     JS_CFUNC_DEF("imageDecode", 2, js_imageDecode),
     JS_CFUNC_DEF("imageRoom", 0, js_imageRoom),
-    JS_CFUNC_DEF("canvasFill", 4, js_canvasFill),
+    JS_CFUNC_DEF("canvasFill", 5, js_canvasFill),
     JS_CFUNC_DEF("canvasText", 3, js_canvasText),
     JS_CFUNC_DEF("cssColor", 1, js_cssColor),
-    JS_CFUNC_DEF("canvasImage", 5, js_canvasImage),
+    JS_CFUNC_DEF("canvasImage", 6, js_canvasImage),
     JS_CFUNC_DEF("webgl", 2, js_webgl),
     JS_CFUNC_DEF("webglSetup", 0, js_webglSetup),
     JS_CFUNC_DEF("mediaSetup", 0, js_mediaSetup),

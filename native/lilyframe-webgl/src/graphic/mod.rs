@@ -38,6 +38,14 @@ pub fn end_call() {
     angle::end_call();
 }
 
+/// With the turn: the graphics device let go of when the process has no context left (`graphic_angle::rest`).
+pub fn close_unused() -> bool {
+    #[cfg(windows)]
+    return graphic_angle::rest();
+    #[cfg(not(windows))]
+    return false;
+}
+
 /// This thread's turn let go (its contexts gone).
 pub fn release_turn() {
     #[cfg(any(unix, windows))]
@@ -286,6 +294,11 @@ pub trait Executor {
     fn default_framebuffer(&self) -> Name;
     /// The drawing buffer, as RGBA rows from the top, straight alpha when `unpremultiply`, into `out` (w * h * 4).
     fn present(&mut self, out: &mut [u8], unpremultiply: bool) -> bool;
+    /// The same in a texture another graphics device of the process opens by the handle given, the first row at the top:
+    /// None where there is none, or it could not be.
+    fn present_shared(&mut self, _unpremultiply: bool) -> Option<u64> {
+        None
+    }
     /// The drawing buffer cleared to its defaults, the page's state untouched (after a present that does not keep it).
     fn clear_drawing_buffer(&mut self);
 
@@ -351,6 +364,10 @@ pub trait Executor {
 
     fn flush(&mut self);
     fn finish(&mut self);
+    /// The page draws nothing for now: the drawing buffer's memory given back when nothing of it is to be kept (`empty`: it
+    /// is made again, cleared, by the next call), and with `last`, once for all the contexts, what the graphics driver keeps
+    /// for the frames to come.
+    fn rest(&mut self, _empty: bool, _last: bool) {}
     /// Its first error since asked last (WebGL's codes), or 0.
     fn error(&mut self) -> u32;
     /// Bytes it holds beyond what the front end counts (its own, the drawing buffer's).

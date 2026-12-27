@@ -453,6 +453,10 @@ impl JsWorld for JsBridge {
         self.world().trim();
     }
 
+    fn trim_step(&mut self, milliseconds: u32) -> Option<std::time::Duration> {
+        JsBridge::trim_step(self, milliseconds)
+    }
+
     fn eval(&mut self, code: &str, filename: &str) -> Result<(), String> {
         self.world().eval(code, filename)
     }

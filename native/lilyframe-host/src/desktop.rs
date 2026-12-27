@@ -474,6 +474,73 @@ pub fn parse_accelerator(text: &str) -> Option<Accelerator> {
     Some(a)
 }
 
+/// The keys of a menu's items where no system hears them for it (off macOS): each item's id, its key (GLFW's, by the
+/// character it is on the user's keyboard, `keyboard::shortcut_key`) and its modifiers.
+#[derive(Debug, Default)]
+pub struct MenuKeys(Vec<(String, i32, i32)>);
+
+impl MenuKeys {
+    /// Those of `template` (`parse_template`'s): of the items that say their key, and of the roles that have one of their
+    /// own there. (The editing roles' are the page's already; the digits' and the zoom's signs too, which an app's
+    /// page hears by their place.)
+    pub fn of(template: &str) -> Result<MenuKeys, String> {
+        fn add(items: &[MenuItem], to: &mut Vec<(String, i32, i32)>) {
+            for item in items {
+                add(&item.submenu, to);
+                let own = match item.role.as_deref() {
+                    Some("togglefullscreen") => parse_accelerator("F11"),
+                    Some("close") => parse_accelerator("Ctrl+W"),
+                    Some(_) => continue,
+                    None => None,
+                };
+                if let (Some(id), Some(a), true, true) = (&item.id, item.accelerator.clone().or(own), item.enabled, item.register_accelerator)
+                    && let Some((key, mods)) = key_of(&a)
+                {
+                    to.push((id.clone(), key, mods));
+                }
+            }
+        }
+        let mut all = Vec::new();
+        add(&parse_template(template)?, &mut all);
+        Ok(MenuKeys(all))
+    }
+
+    /// The item of a key pressed (`mods` GLFW's).
+    pub fn item(&self, key: i32, mods: i32) -> Option<&str> {
+        use crate::input::keys::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_SUPER};
+        let mods = mods & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_SUPER);
+        let key = crate::keyboard::shortcut_key(key, mods);
+        self.0.iter().find(|m| (m.1, m.2) == (key, mods)).map(|m| &*m.0)
+    }
+}
+
+/// An accelerator as GLFW's key and modifiers, Command being Control there; None for one a page hears itself.
+fn key_of(a: &Accelerator) -> Option<(i32, i32)> {
+    use crate::input::keys::{MOD_ALT, MOD_CONTROL, MOD_SHIFT};
+    let key = match a.key.as_str() {
+        "enter" | "return" => 257,
+        "tab" => 258,
+        "backspace" => 259,
+        "insert" => 260,
+        "delete" => 261,
+        "right" => 262,
+        "left" => 263,
+        "down" => 264,
+        "up" => 265,
+        "pageup" => 266,
+        "pagedown" => 267,
+        "home" => 268,
+        "end" => 269,
+        "," => 44,
+        k if k.len() == 1 && k.as_bytes()[0].is_ascii_lowercase() => i32::from(k.as_bytes()[0].to_ascii_uppercase()),
+        k => 289 + k.strip_prefix('f').filter(|n| !n.is_empty())?.parse::<i32>().ok().filter(|n| (1..=24).contains(n))?,
+    };
+    let bit = |on: bool, bit: i32| if on { bit } else { 0 };
+    let mods = bit(a.command || a.control, MOD_CONTROL) | bit(a.option, MOD_ALT) | bit(a.shift, MOD_SHIFT);
+    // (A letter alone is what the user types.)
+    (mods & (MOD_CONTROL | MOD_ALT) != 0 || key >= 290).then_some((key, mods))
+}
+
 #[cfg(windows)]
 mod win {
     //! The Common Item Dialog (IFileOpenDialog, IFileSaveDialog), through COM's vtables (as decode.rs calls WIC): in the
@@ -1361,6 +1428,30 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Off macOS the menu's keys are the window's to hear: each item's by its key, but those the page hears itself.
+    #[test]
+    fn a_menu_s_keys_choose_its_items() {
+        use crate::input::keys::{MOD_ALT, MOD_CONTROL, MOD_SHIFT};
+        let menu = r#"[{"label":"File","submenu":[
+            {"id":"t","label":"New tab","accelerator":"CmdOrCtrl+T"},{"id":"again","label":"Again","accelerator":"Shift+CmdOrCtrl+T"},
+            {"id":"off","label":"Off","accelerator":"CmdOrCtrl+J","enabled":false},{"id":"own","label":"The page's","accelerator":"CmdOrCtrl+K","registerAccelerator":false},
+            {"id":"copy","label":"Copy","role":"copy","accelerator":"CmdOrCtrl+C"},{"id":"plain","label":"A letter","accelerator":"X"},{"id":"zoom","label":"Zoom","accelerator":"CmdOrCtrl+Plus"}]},
+            {"label":"View","submenu":[{"id":"all","label":"All","accelerator":"F3"},{"id":"full","label":"Full","role":"togglefullscreen"},{"id":"next","label":"Next","accelerator":"Alt+CmdOrCtrl+Right"}]}]"#;
+        let keys = MenuKeys::of(menu).unwrap();
+        // (By the letter the key is on this computer's keyboard.)
+        let key = |c: char, mods: i32| crate::keyboard::place(c as i32, mods);
+        let of = |key: i32, mods: i32| keys.item(key, mods);
+        assert_eq!(of(key('T', MOD_CONTROL), MOD_CONTROL), Some("t"));
+        assert_eq!(of(key('T', MOD_CONTROL), MOD_CONTROL | MOD_SHIFT), Some("again"));
+        assert_eq!((of(292, 0), of(300, 0), of(262, MOD_CONTROL | MOD_ALT)), (Some("all"), Some("full"), Some("next")));
+        // (Caps Lock counts for nothing.)
+        assert_eq!(of(292, 16), Some("all"));
+        for (key, mods) in [(key('T', 0), 0), (key('J', MOD_CONTROL), MOD_CONTROL), (key('K', MOD_CONTROL), MOD_CONTROL), (key('C', MOD_CONTROL), MOD_CONTROL), (key('X', 0), 0), (61, MOD_CONTROL), (292, MOD_SHIFT)] {
+            assert_eq!(of(key, mods), None, "{key} {mods}");
+        }
+        assert!(MenuKeys::of("[]").is_err());
+    }
 
     #[test]
     fn accelerators_read_as_electron_writes_them() {

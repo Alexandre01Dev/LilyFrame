@@ -36,6 +36,7 @@ const { CookieStore } = require('./cookies.cjs');
 const { CompileCache, mayKeep } = require('./compile-cache.cjs');
 const { HttpCache, PreflightCache } = require('./http-cache.cjs');
 const { DomStorage } = require('./dom-storage.cjs');
+const { TO_WINDOW } = require('../transport.cjs');
 
 const lazy = {
   get app() {
@@ -275,10 +276,90 @@ function dropName(file) {
   }
 }
 function nameAgain(file) {
+  if (unwritten.has(file)) return;
   const bytes = unnamed.get(file);
   if (!bytes || nameless.has(file)) return;
   fs.writeFileSync(file, bytes, { mode: 0o600, flag: 'wx' });
   nameless.set(file, 1);
+}
+
+/**
+ * The files of pages given to their windows before they are written (Windows alone), by path: { bytes, number, nameless,
+ * links (the windows that have it), failed }. Written first, each was opened by its page a moment later, which waits there
+ * for what the system does of a file just made, its antivirus's reading of it for one: some 10 ms a file, 0.8 s of the
+ * 1.4 s GitHub's scripts took to start. They go by the window's link instead (`giveTo`, the transport's FILE), then to the
+ * disk once the page is no longer coming (`writeLater`), and the windows are told (WRITTEN): their bytes stay in no
+ * process's memory. A `nameless` one is never written.
+ */
+const unwritten = new Map();
+/** What was written so, by its path in lower case: the disk has one file for two addresses that differ by their case. */
+const spelled = new Map();
+const LATER = process.platform === 'win32' && process.env.UNBOUND_ELECTRON_FILES_FIRST !== '1';
+/** How long after a file came those there are written. */
+const WRITTEN_AFTER = 4000;
+let numbered = 0;
+let writing = null;
+const isUnwritten = (file) => unwritten.has(file);
+/** `file` on the disk now, for one that reads it there. */
+function writeNow(file) {
+  const later = unwritten.get(file);
+  if (!later) return;
+  unwritten.delete(file);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, later.bytes, { mode: 0o600 });
+  if (later.nameless) nameless.set(file, (nameless.get(file) || 0) + 1);
+}
+/** What the answer that names `file` to the window of `link` says of it (`hold`), its bytes sent before when it is not
+ *  written yet; written now for a window that does not take them so. */
+function giveTo(link, file) {
+  const later = unwritten.get(file);
+  if (later && link && link.giveFile && link.giveFile(later.number, file, later.bytes)) {
+    if (!later.nameless) later.links.add(link);
+    else {
+      unwritten.delete(file);
+      if (unnamed.has(file)) unnamed.set(file, later.bytes);
+    }
+    return {};
+  }
+  writeNow(file);
+  return isNameless(file) ? { hold: true } : {};
+}
+function writeLater() {
+  if (writing) return;
+  writing = setTimeout(async () => {
+    const told = new Map();
+    for (const [file, later] of [...unwritten]) {
+      if (later.nameless || later.failed || unwritten.get(file) !== later) continue;
+      const name = file.toLowerCase();
+      if ((spelled.get(name) || file) !== file) {
+        later.failed = true;
+        continue;
+      }
+      spelled.set(name, file);
+      try {
+        await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+        await fs.promises.writeFile(file, later.bytes, { mode: 0o600 });
+      } catch {
+        // (A folder where a file is, or the reverse: its windows keep its bytes.)
+        later.failed = true;
+        continue;
+      }
+      // (Its page gone meanwhile, its folder with it: not made again.)
+      const folder = path.join(spoolFolder(), '.documents', path.relative(path.join(spoolFolder(), '.documents'), file).split(path.sep)[0]);
+      if (!kept.has(folder)) {
+        await fs.promises.rm(folder, { recursive: true, force: true }).catch(() => {});
+        continue;
+      }
+      // (Another answer came at the same path: that one is written in its turn.)
+      if (unwritten.get(file) !== later) continue;
+      unwritten.delete(file);
+      for (const link of later.links) told.set(link, [...(told.get(link) || []), [file, later.number]]);
+    }
+    for (const [link, files] of told) if (!link.closed) link.sendJson(TO_WINDOW.WRITTEN, files);
+    writing = null;
+    if ([...unwritten.values()].some((later) => !later.nameless && !later.failed)) writeLater();
+  }, WRITTEN_AFTER);
+  writing.unref();
 }
 function documentFolder() {
   const folder = path.join(spoolFolder(), '.documents', String(++documents));
@@ -288,7 +369,8 @@ function documentFolder() {
 const filesOf = (folder) => folder && path.join(folder, '.files');
 function dropDocument(folder) {
   kept.delete(folder);
-  for (const names of [nameless, unnamed]) for (const file of names.keys()) if (folder && file.startsWith(folder + path.sep)) names.delete(file);
+  for (const [name, file] of spelled) if (folder && file.startsWith(folder + path.sep)) spelled.delete(name);
+  for (const names of [nameless, unnamed, unwritten]) for (const file of names.keys()) if (folder && file.startsWith(folder + path.sep)) names.delete(file);
   if (folder && spoolRoot && path.dirname(folder) === path.join(spoolRoot, '.documents')) fs.rm(folder, { recursive: true, force: true }, () => {});
 }
 
@@ -354,6 +436,12 @@ function spool(url, bytes, options = {}) {
   const file = path.join(site.root, ...names);
   const inside = path.relative(site.root, file);
   const write = (to) => {
+    if (LATER && options.later && options.within) {
+      unwritten.set(to, { bytes, number: ++numbered, nameless: !!options.nameless, links: new Set(), failed: false });
+      if (!options.nameless) writeLater();
+      return to;
+    }
+    unwritten.delete(to);
     fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
     // (A page may hold the one before it: another file, not that one written over.)
     if (options.nameless) fs.rmSync(to, { force: true });
@@ -1345,7 +1433,10 @@ async function resolveToFile(url, context = null, told = {}) {
   const apart = (answer.cors && underCors(context)) || !well ? documentFolder() : null;
   const folders = apart && context.webContents && context.webContents._documents;
   if (folders) folders.push(apart);
-  return spool(answer.url || url, answer.bytes, { query: subresource, within: apart || filesOf(page), nameless: page && staysOffDisk(answer, context) });
+  // (`context.later`: whoever asks gives it to its window by `giveTo`. Not a font's nor a film's, which the page opens by
+  // their names.)
+  const later = !!(context && context.later && page && HELD.test(type));
+  return spool(answer.url || url, answer.bytes, { query: subresource, within: apart || filesOf(page), nameless: page && staysOffDisk(answer, context), later });
 }
 
 /**
@@ -1395,7 +1486,9 @@ async function loadPage(url, context = {}, options = {}) {
   if (answer.file) return { file: answer.file, url: at, status: 200, statusText: 'OK', headers: {}, referrer };
   const folder = options.folder || documentFolder();
   const nameless = staysOffDisk(answer, context);
-  const file = spool(at, answer.bytes, { within: folder, nameless });
+  // (`options.later`: as `resolveToFile`'s. Its folder is there, which its window looks for.)
+  const file = spool(at, answer.bytes, { within: folder, nameless, later: options.later });
+  if (file && isUnwritten(file)) fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   if (file && nameless && options.resourceType !== 'subFrame') unnamed.set(file, null);
   if (!file) return { failed: network.failure('FAILED') };
   return { file, folder, url: at, status: answer.status, statusText: answer.statusText || '', headers: answer.headers || {}, referrer, posted: !!answer.posted };
@@ -1459,6 +1552,9 @@ module.exports = {
   dropLeftovers,
   isNameless,
   dropName,
+  giveTo,
+  isUnwritten,
+  writeNow,
   nameAgain,
   spool,
   originOf(url) {

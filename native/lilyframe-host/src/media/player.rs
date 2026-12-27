@@ -192,6 +192,8 @@ pub struct State {
     /// The size of the picture shown, or of the first to be.
     pub size: Option<(u32, u32)>,
     pub sound: bool,
+    /// Its sound is heard now: it plays, and is neither muted nor at no volume.
+    pub audible: bool,
     /// `readyState`.
     pub ready: u8,
     pub seeking: bool,
@@ -311,6 +313,7 @@ impl Player {
             duration: None,
             size: None,
             sound: false,
+            audible: false,
             ready: 0,
             seeking: false,
             seeks: 0,
@@ -365,6 +368,7 @@ impl Player {
             sought: true,
             turned: None,
             loaded: Vec::new(),
+            loud: Loud::default(),
         };
         std::thread::Builder::new().name("media".into()).stack_size(2 << 20).spawn(move || engine.run(&receive))?;
         Ok(Player { shared, send, sources })
@@ -608,6 +612,35 @@ struct Engine {
     turned: Option<Instant>,
     /// The bytes of a web file that came, in order.
     loaded: Vec<(u64, u64)>,
+    loud: Loud,
+}
+
+/// How many players of this process are heard. A page of the web has a process of its own: its window is told when the
+/// page starts and stops being heard (Electron's `audio-state-changed`).
+static HEARD: Mutex<usize> = Mutex::new(0);
+
+/// A player's part of it, given back with the player.
+#[derive(Default)]
+struct Loud(bool);
+
+impl Loud {
+    fn set(&mut self, on: bool) {
+        if std::mem::replace(&mut self.0, on) == on {
+            return;
+        }
+        // (Said under the lock: two players that start and stop at once are told of in their order.)
+        let mut heard = lock(&HEARD);
+        *heard = if on { *heard + 1 } else { *heard - 1 };
+        if *heard == on as usize {
+            crate::electron::send_event(&format!("{{\"ev\":\"audio-state-changed\",\"audible\":{on}}}"));
+        }
+    }
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        self.set(false);
+    }
 }
 
 struct Landing {
@@ -676,6 +709,12 @@ impl Engine {
                 next = receive.try_recv().ok();
             }
             wait = self.step();
+            let on = {
+                let mut s = self.state();
+                s.audible = self.output.is_some() && s.running && !s.muted && s.volume > 0.0;
+                s.audible
+            };
+            self.loud.set(on);
         }
         self.quit();
     }

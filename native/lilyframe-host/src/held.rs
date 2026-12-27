@@ -205,7 +205,7 @@ impl View {
     /// What moves `n` when the page scrolls (`shift`).
     pub(crate) fn part_of(&self, n: Option<usize>) -> Part {
         match n {
-            Some(n) if self.holds_scroll() && n != self.page.root() && !self.fixed.as_ref().is_some_and(|f| f.contains(&n)) => self
+            Some(n) if self.holds_scroll() && n != self.page.root() && !self.is_fixed(n) => self
                 .sticky_of
                 .get(&n)
                 .and_then(|of| self.sticky_boxes.iter().position(|b| b.node == *of))
@@ -227,7 +227,7 @@ impl View {
             && self.bounce.is_none()
             && !self.selecting
             && self.date_picker.is_none()
-            && self.fixed.is_some()
+            && self.fixed.get().is_some()
             && self.frames > 0;
         let current = self.doc.paint_is_current() && self.plan.as_ref().is_some_and(|p| p.valid && p.revision == self.doc.paint_read());
         if !plain || !current {
@@ -431,6 +431,30 @@ pub trait Keeper {
     fn keep(&mut self, view: &mut View);
     /// A frame's time went by with the page's thread still busy: the picture is drawn where the scroll is now.
     fn turn(&mut self);
+}
+
+/// Whether the page's scripts are worth a picture as they take their turn while the user scrolls: not once several turns
+/// in a row were short. It is made before what they change, whether they then last or not, and a page animated by its
+/// scripts changes at every frame: animejs.com scrolled at 20 frames a second, a fifth of each for a picture never drawn.
+#[derive(Debug, Default)]
+pub struct Worth {
+    short: u8,
+}
+
+impl Worth {
+    /// A turn this long would have stopped the scroll: two frames at 60 Hz.
+    const LONG: Duration = Duration::from_millis(33);
+    /// How many short ones in a row say that the next will be.
+    const SHORT_ENOUGH: u8 = 4;
+
+    pub fn it(&self) -> bool {
+        self.short < Self::SHORT_ENOUGH
+    }
+
+    /// A turn is over: how long the scripts took, the picture's own time left out.
+    pub fn took(&mut self, scripts: Duration) {
+        self.short = if scripts >= Self::LONG { 0 } else { self.short.saturating_add(1) };
+    }
 }
 
 /// How a script is asked for a break from another thread (`lfjs_ask_turn` and its world).

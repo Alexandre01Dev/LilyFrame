@@ -135,9 +135,10 @@ impl TransitionSpec {
 fn single_transition(single: &str) -> Option<(Option<&str>, Option<&str>, Option<&str>, Option<&str>)> {
     let (mut property, mut duration, mut easing, mut delay): (Option<&str>, Option<&str>, Option<&str>, Option<&str>) =
         (None, None, None, None);
+    let mut behavior = false;
     for token in top_level(single, ' ') {
-        if time(token).is_some() {
-            if duration.is_none() {
+        if let Some(seconds) = time(token) {
+            if duration.is_none() && seconds >= 0.0 {
                 duration = Some(token);
             } else if delay.is_none() {
                 delay = Some(token);
@@ -146,8 +147,8 @@ fn single_transition(single: &str) -> Option<(Option<&str>, Option<&str>, Option
             }
         } else if Easing::parse(token).is_some() && easing.is_none() {
             easing = Some(token);
-        } else if matches!(token, "normal" | "allow-discrete") {
-            continue;
+        } else if !behavior && matches!(token, "normal" | "allow-discrete") {
+            behavior = true;
         } else if property.is_none() && is_ident(token) {
             property = Some(token);
         } else {
@@ -1295,7 +1296,32 @@ pub struct Discrete {
     pub own: Option<String>,
 }
 
+/// What starts a keyframe's value of a registered custom property, computed: those of its keyframes are moved from one to
+/// another (CSS Properties and Values API 1 §6.2), where those of any other change halfway.
+pub(crate) const REGISTERED: char = '\u{1}';
+
+/// What starts a value of whole numbers alone (`<integer>`), after `REGISTERED`: between two of them are whole numbers.
+pub(crate) const WHOLE: char = '\u{3}';
+
+/// A value without what says how it moves (`REGISTERED`, `WHOLE`).
+pub fn unmarked(value: &str) -> &str {
+    value.trim_start_matches([REGISTERED, WHOLE])
+}
+
+/// How long an animation along a scroll's timeline lasts (Scroll-driven Animations 1 §3), in milliseconds of none's: what
+/// moves it says how far along its range it is.
+pub const DRIVEN: f64 = 1000.0;
+
+/// What starts the property of a track that only scripts are told of: nothing drawn reads a custom property, or what
+/// reads it is moved by itself (a box along its path).
+pub const TOLD: char = '\u{2}';
+
 impl Discrete {
+    /// The property a track scripts alone are told of is of (`TOLD`); None for one that is drawn.
+    pub fn told(&self) -> Option<&str> {
+        self.property.strip_prefix(TOLD)
+    }
+
     /// Neutral keyframes at 0 and at 1 where it has none (CSS Animations 1 §4), the first eased as `neutral` says.
     pub(crate) fn close(&mut self, neutral: &Easing) {
         if self.keys.first().is_none_or(|k| k.0 > 0.0) {
@@ -1310,7 +1336,8 @@ impl Discrete {
     /// Animations 1 §5.3.3's neutral keyframes); None: what it has without this animation.
     pub fn at(&self, progress: f64, under: Option<&str>) -> Option<String> {
         let k = &self.keys;
-        let whole = |value: &Option<String>| value.clone().filter(|v| under.is_some() || self.own.as_ref() != Some(v));
+        let plain = |v: &str| unmarked(v).to_string();
+        let whole = |value: &Option<String>| value.as_ref().filter(|v| under.is_some() || self.own.as_ref() != Some(v)).map(|v| plain(v));
         if k.len() < 2 {
             return k.first().and_then(|x| whole(&x.2));
         }
@@ -1322,10 +1349,17 @@ impl Discrete {
             if progress <= k[i].0 || i == k.len() - 1 {
                 let (a, b) = (&k[i - 1], &k[i]);
                 let p = a.1.at(interval_progress(a.0, b.0, progress, outside));
-                if a.2 != b.2 && !self.property.starts_with("--") {
+                if a.2 != b.2
+                    && let (Some(from), Some(to)) = (a.2.as_deref().and_then(|v| v.strip_prefix(REGISTERED)), b.2.as_deref().and_then(|v| v.strip_prefix(REGISTERED)))
+                    && let Some(moved) = crate::compiler::between_registered(from, to, p)
+                {
+                    return Some(moved);
+                }
+                let property = self.told().unwrap_or(&self.property);
+                if a.2 != b.2 && !property.starts_with("--") {
                     let value = |v: &'_ Option<String>| v.as_deref().or(under).or(self.own.as_deref()).map(str::to_string);
                     if let (Some(from), Some(to)) = (value(&a.2), value(&b.2))
-                        && let Some(moved) = crate::compiler::between(&self.property, &from, &to, p)
+                        && let Some(moved) = crate::compiler::between(property, &from, &to, p)
                     {
                         return Some(moved);
                     }
@@ -1366,6 +1400,13 @@ impl ScriptTiming {
 pub fn css_number(x: f64) -> String {
     if x == 0.0 || !x.is_finite() {
         return "0".into();
+    }
+    // (Past a million, a power of ten: `1e+06`, `3.35544e+07`.)
+    if x.abs() >= 999_999.5 {
+        let text = format!("{x:.5e}");
+        let (digits, power) = text.split_once('e').unwrap_or((&text, "0"));
+        let digits = if digits.contains('.') { digits.trim_end_matches('0').trim_end_matches('.') } else { digits };
+        return format!("{digits}e+{power:0>2}");
     }
     let digits = 6 - 1 - x.abs().log10().floor() as i32;
     let scale = 10f64.powi(digits.clamp(0, 12));
@@ -1432,6 +1473,11 @@ pub fn css_value_in(property: &str, k: &Keyframe, source: Option<&crate::compile
         let all = k.lengths.as_ref()?;
         let one = |&kind: &u8| match all.get((kind - length::WIDTH) as usize)? {
             l if l.unit == UiLengthUnit::Auto && matches!(kind, length::MAX_WIDTH | length::MAX_HEIGHT) => Some("none".to_string()),
+            l if l.unit == UiLengthUnit::Auto && matches!(kind, length::ROW_GAP | length::COLUMN_GAP) => Some("normal".to_string()),
+            // (A line's: whole pixels, as it is computed.)
+            l if property.starts_with("border") && property.ends_with("width") && l.unit == UiLengthUnit::Points => {
+                css_length(&UiLength::Points(crate::compiler::line_width(l.value)))
+            }
             l => css_length(l),
         };
         let parts: Option<Vec<String>> = lengths.iter().map(one).collect();
@@ -1847,23 +1893,28 @@ impl AnimationLists {
                 Option<String>,
                 Option<String>,
             ) = Default::default();
-            for token in top_level(single, ' ') {
+            for token in crate::compiler::words(single) {
                 let t = token.to_lowercase();
-                if time(&t).is_some() {
-                    if duration.is_none() {
+                if token.starts_with(['"', '\'']) && name.is_none() {
+                    name = Some(token.trim_matches(['"', '\'']).to_string());
+                } else if let Some(seconds) = time(&t) {
+                    // (No duration is negative: `-1s x` waits, and lasts no time.)
+                    if duration.is_none() && seconds >= 0.0 {
                         duration = Some(t);
                     } else if delay.is_none() {
                         delay = Some(t);
                     } else {
                         return None;
                     }
+                } else if t == "auto" && duration.is_none() {
+                    duration = Some("0s".into());
                 } else if easing.is_none() && Easing::parse(&t).is_some() {
                     easing = Some(t);
                 } else if count.is_none() && (t == "infinite" || parse_double(&t).is_some_and(|n| n >= 0.0)) {
                     count = Some(t);
                 } else if direction.is_none() && matches!(t.as_str(), "normal" | "reverse" | "alternate" | "alternate-reverse") {
                     direction = Some(t);
-                } else if fill.is_none() && (matches!(t.as_str(), "forwards" | "backwards" | "both") || (t == "none" && name.is_some())) {
+                } else if fill.is_none() && matches!(t.as_str(), "none" | "forwards" | "backwards" | "both") {
                     fill = Some(t);
                 } else if state.is_none() && matches!(t.as_str(), "running" | "paused") {
                     state = Some(t);

@@ -105,6 +105,8 @@ pub struct World {
     trimming: Option<Trimming>,
     /// When the last trim was, the bytes used after it, and whether it was whole (`lilyjs_collect_soon`'s is not).
     trimmed: Option<(Instant, usize, bool)>,
+    /// The bytes its heap held from the system after it.
+    held: usize,
     isolate: v8::SharedIsolate,
 }
 
@@ -185,6 +187,9 @@ struct WatchState {
     /// The world whose memory is checked while a script runs (a world with a limit), and when next.
     memory: Option<usize>,
     next_check: Instant,
+    /// Asked for, not done yet: V8 runs the interrupts asked for while it runs one before the script goes on or ends, so a
+    /// check longer than MEMORY_CHECK had the next one after it, for ever, and the script was never stopped.
+    checking: bool,
 }
 
 /// How often a running script's world has its memory checked.
@@ -192,7 +197,7 @@ const MEMORY_CHECK: Duration = Duration::from_millis(20);
 
 impl Watchdog {
     fn start(handle: v8::IsolateHandle) -> Arc<Watchdog> {
-        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, outer_native: None, memory: None, next_check: Instant::now() };
+        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, outer_native: None, memory: None, next_check: Instant::now(), checking: false };
         let dog = Arc::new(Watchdog {
             state: Mutex::new(state),
             wake: Condvar::new(),
@@ -220,14 +225,15 @@ impl Watchdog {
                     continue;
                 }
                 let mut wait = s.deadline.map(|at| at - now);
-                if let Some(world) = s.memory {
+                if let Some(world) = s.memory.filter(|_| !s.checking) {
                     if now >= s.next_check {
+                        s.checking = true;
                         // The check runs on the world's thread, between two steps of its script.
                         handle.request_interrupt(memory_interrupt, world as *mut c_void);
-                        s.next_check = now + MEMORY_CHECK;
+                    } else {
+                        let until = s.next_check - now;
+                        wait = Some(wait.map_or(until, |w| w.min(until)));
                     }
-                    let until = s.next_check.saturating_duration_since(now);
-                    wait = Some(wait.map_or(until, |w| w.min(until)));
                 }
                 s = match wait {
                     None => d.wake.wait(s).unwrap(),
@@ -249,6 +255,14 @@ impl Watchdog {
         s.outer_native = outer;
         s.next_check = Instant::now() + MEMORY_CHECK;
         crate::dom::set_native_deadline(s.deadline);
+        self.wake.notify_one();
+    }
+
+    /// A check of the memory is done: the next one, a while from now.
+    fn checked(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.checking = false;
+        s.next_check = Instant::now() + MEMORY_CHECK;
         self.wake.notify_one();
     }
 
@@ -323,6 +337,11 @@ fn out_of_memory_text(limit: usize) -> String {
 unsafe extern "C" fn memory_interrupt(_isolate: v8::UnsafeRawIsolatePtr, data: *mut c_void) {
     // SAFETY: the world outlives its isolate, which runs this only while it executes the world's script.
     let w = unsafe { &mut *(data as *mut World) };
+    check_memory(w);
+    w.watchdog.checked();
+}
+
+fn check_memory(w: &mut World) {
     if w.depth == 0 || w.locker.is_none() {
         return;
     }
@@ -606,7 +625,7 @@ fn utf8<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8]) -> v8::Local<'s, v8::Stri
 /// bytes when it was escaped: the code cache is keyed by the text compiled (a bridge that does not escape, sharing the
 /// cache's folder, then has files of its own instead of having each other's refused by V8).
 ///
-/// A big one (code_cache::MIN_MAPPED), Latin-1 so or ASCII already, is not copied into the heap at all on Unix: V8 reads
+/// A big one (code_cache::MIN_MAPPED), Latin-1 so or ASCII already, is not copied into the heap at all: V8 reads
 /// it from its file in the code cache's folder, mapped (code_cache::mapped_source), pages the system does not count in
 /// the process's footprint; one that may not be `kept` (None: code_cache::may_keep) from a file without a name.
 pub(crate) fn source_text<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], kept: Option<crate::code_cache::Site>) -> (v8::Local<'s, v8::String>, Option<Vec<u8>>) {
@@ -620,7 +639,7 @@ fn source_with_hint<'s>(scope: &v8::PinScope<'s, '_>, text: &[u8], _name_hash: O
     } else {
         None
     };
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let one_byte = match &latin1 {
             Some(l) => Some(l.as_slice()),
@@ -749,9 +768,20 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
         && let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(2))
     {
         let at = arg.len();
-        arg.resize(at + view.byte_length(), 0);
-        let copied = view.copy_contents(&mut arg[at..]);
-        arg.truncate(at + copied);
+        // (A picture a texture stands for: its mark alone, the rest is nothing.)
+        let mut length = view.byte_length();
+        #[cfg(feature = "webgl")]
+        if op == "canvas.rgba" {
+            let mut start = [0; lilyframe_webgl::shared::MARK];
+            let read = view.copy_contents(&mut start);
+            if lilyframe_webgl::shared::marked(&start[..read]).is_some() {
+                length = read;
+            }
+        }
+        arg.reserve_exact(length);
+        let copied = view.copy_contents_uninit(&mut arg.spare_capacity_mut()[..length]);
+        // SAFETY: `copied` bytes, `length` at most, written in the room reserved right after the `at` there were.
+        unsafe { arg.set_len(at + copied.min(length)) };
     }
     // `__lily_host('net.send', head, [bytes, …])`: a body's pieces, which nobody writes any more, read where they are.
     let mut pieces = None;
@@ -1844,8 +1874,20 @@ fn canvas_overlap(a: (*mut u8, usize), b: (*mut u8, usize)) -> bool {
     a.1 > 0 && b.1 > 0 && a0 < b0 + b.1 && b0 < a0 + a.1
 }
 
-/// __dom.canvasFill(px, width, path, spec), as dombind.c's: a path filled into a canvas's bitmap (src/canvas2d.rs:
-/// `fill`); true when drawn.
+/// A canvas's clip, `v` when there is one (else Some(None)): its bytes; None for another kind of value, or for the
+/// bitmap's own bytes.
+fn canvas_clip<'a>(scope: &mut v8::PinScope, v: v8::Local<v8::Value>, px: (*mut u8, usize)) -> Option<Option<&'a [u8]>> {
+    if v.is_null_or_undefined() {
+        return Some(None);
+    }
+    let clip = canvas_view(scope, v, false).filter(|&c| !canvas_overlap(px, c))?;
+    // SAFETY: the view's own bytes, alive while it is (an argument of the call that asks), apart from the bitmap's;
+    // nothing runs meanwhile.
+    Some(Some(if clip.1 == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(clip.0 as *const u8, clip.1) } }))
+}
+
+/// __dom.canvasFill(px, width, path, spec, clip), as dombind.c's: a path filled into a canvas's bitmap, within its clip
+/// if any (src/canvas2d.rs: `fill`); true when drawn.
 fn canvas_fill_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let w = args.get(1).uint32_value(scope).unwrap_or(0) as usize;
     let (Some(px), Some(path), Some(spec)) =
@@ -1856,6 +1898,7 @@ fn canvas_fill_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgument
     if canvas_overlap(px, path) || canvas_overlap(px, spec) || path.0 as usize % 8 != 0 || spec.0 as usize % 8 != 0 {
         return rv.set_bool(false);
     }
+    let Some(clip) = canvas_clip(scope, args.get(4), px) else { return rv.set_bool(false) };
     // SAFETY: the views' own bytes, alive while they are (arguments of this call), the bitmap apart from the others
     // (checked above), the numbers aligned; nothing runs meanwhile.
     let (out, path, spec) = unsafe {
@@ -1865,7 +1908,7 @@ fn canvas_fill_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgument
             if spec.1 == 0 { &[][..] } else { std::slice::from_raw_parts(spec.0 as *const f64, spec.1 / 8) },
         )
     };
-    rv.set_bool(crate::canvas2d::flatten(path).is_some_and(|polygons| crate::canvas2d::fill(out, w, &polygons, spec)));
+    rv.set_bool(crate::canvas2d::flatten(path).is_some_and(|polygons| crate::canvas2d::fill(out, w, &polygons, spec, clip)));
 }
 
 /// __dom.cssColor(text), as dombind.c's: a colour as 0xRRGGBBAA, -1 when it is none, -2 for currentcolor
@@ -1875,8 +1918,8 @@ fn css_color_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     rv.set_double(if v.is_string() { crate::canvas2d::color(&v.to_rust_string_lossy(scope)) as f64 } else { -1.0 });
 }
 
-/// __dom.canvasImage(px, width, src, srcWidth, spec), as dombind.c's: an image drawn into a canvas's bitmap
-/// (src/canvas2d.rs: `image`); true when drawn.
+/// __dom.canvasImage(px, width, src, srcWidth, spec, clip), as dombind.c's: an image drawn into a canvas's bitmap, within
+/// its clip if any (src/canvas2d.rs: `image`); true when drawn.
 fn canvas_image_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let w = args.get(1).uint32_value(scope).unwrap_or(0) as usize;
     let sw = args.get(3).uint32_value(scope).unwrap_or(0) as usize;
@@ -1888,6 +1931,7 @@ fn canvas_image_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgumen
     if canvas_overlap(px, src) || canvas_overlap(px, spec) || spec.0 as usize % 8 != 0 {
         return rv.set_bool(false);
     }
+    let Some(clip) = canvas_clip(scope, args.get(5), px) else { return rv.set_bool(false) };
     // SAFETY: as canvas_fill_call's.
     let (out, src, spec) = unsafe {
         (
@@ -1896,7 +1940,7 @@ fn canvas_image_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgumen
             if spec.1 == 0 { &[][..] } else { std::slice::from_raw_parts(spec.0 as *const f64, spec.1 / 8) },
         )
     };
-    rv.set_bool(crate::canvas2d::image(out, w, src, sw, spec));
+    rv.set_bool(crate::canvas2d::image(out, w, src, sw, spec, clip));
 }
 
 /// __dom.canvasText(spec, outline, out), as dombind.c's: a text's metrics, then its outline when `outline`, into the
@@ -2921,7 +2965,7 @@ fn collect(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v
         rv.set_uint32(0);
         return;
     }
-    scope.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+    ask_for_marking(scope);
     rv.set_uint32(1);
 }
 
@@ -3470,6 +3514,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         cache_hits: 0,
         trimming: None,
         trimmed: None,
+        held: 0,
         isolate: shared,
     }));
     let world = unsafe { &mut *w };
@@ -3556,6 +3601,9 @@ pub unsafe fn lilyjs_collect_soon(js: *mut Lfjs) -> bool {
 /// The garbage a trim is worth: an eighth of the heap, or what half a minute left. (YouTube's page, still, works a little
 /// every two seconds: it was stopped 270 ms every 2.3 s, for 2 to 5 MB.)
 const GARBAGE_WORTH: usize = 4 << 20;
+/// Or this much more room than its last trim left it, whatever is in it: a page somebody used keeps V8's young generation
+/// as large as it became (GitHub's: 58 MB held for 34 used, 33 after a trim).
+const ROOM_WORTH: usize = 12 << 20;
 const TRIM_AGAIN: Duration = Duration::from_secs(30);
 
 /// Whether a heap trimmed to `kept` bytes `since` ago, that uses `used` now, is worth collecting.
@@ -3571,7 +3619,7 @@ pub unsafe fn lilyjs_worth_trimming(js: *mut Lfjs) -> bool {
         return false;
     }
     let whole = matches!(w.trimmed, Some((_, _, true)));
-    let worth = !whole || !w.uncached.is_empty() || garbage_enough(w);
+    let worth = !whole || !w.uncached.is_empty() || garbage_enough(w) || room_enough(w);
     w.locker = None;
     worth
 }
@@ -3580,6 +3628,32 @@ pub unsafe fn lilyjs_worth_trimming(js: *mut Lfjs) -> bool {
 fn garbage_enough(w: &mut World) -> bool {
     let Some((at, kept, _)) = w.trimmed else { return true };
     worth_trimming(isolate_of(w).get_heap_statistics().used_heap_size(), kept, at.elapsed())
+}
+
+/// The bytes the heap holds now, and held after its last trim (the tests').
+#[cfg(test)]
+pub unsafe fn held_and_trimmed(js: *mut Lfjs) -> (usize, usize) {
+    let w = unsafe { &mut *(js as *mut World) };
+    let now = isolate_of(w).get_heap_statistics().total_physical_size();
+    w.locker = None;
+    (now, w.held)
+}
+
+/// The last trim said to be `ago` old, with as much used as now (the tests').
+#[cfg(test)]
+pub unsafe fn trimmed_ago(js: *mut Lfjs, ago: Duration) {
+    let w = unsafe { &mut *(js as *mut World) };
+    let used = isolate_of(w).get_heap_statistics().used_heap_size();
+    w.locker = None;
+    w.uncached.clear();
+    w.trimmed = Some((Instant::now() - ago, used, true));
+}
+
+/// Whether the heap has ROOM_WORTH to give back, some time after its last trim: for a page at rest, not one that moves,
+/// which would take the room again at once.
+fn room_enough(w: &mut World) -> bool {
+    let held = w.held;
+    w.trimmed.is_some_and(|(at, ..)| at.elapsed() >= TRIM_AGAIN) && isolate_of(w).get_heap_statistics().total_physical_size() >= held.saturating_add(ROOM_WORTH)
 }
 
 thread_local! {
@@ -3624,13 +3698,32 @@ const MARKING: Duration = Duration::from_millis(50);
 /// A collection V8 has not ended by then is left to it.
 const TRIM_PATIENCE: Duration = Duration::from_secs(5);
 
+unsafe extern "C" {
+    /// The v8 crate's own binding, its level as wide as C++ reads it (`enum class MemoryPressureLevel`, an int).
+    #[link_name = "v8__Isolate__MemoryPressureNotification"]
+    fn memory_pressure(isolate: *mut c_void, level: c_int);
+}
+
+/// Moderate memory pressure: V8 starts an incremental marking that shrinks the heap, unless one is under way. (The crate's
+/// `memory_pressure_notification` gives the level as a byte, of which C++ reads four: Apple's ABI has them zero, Windows'
+/// leaves in them what the register held, and V8 took no notice. A page that always moves was never collected.)
+fn ask_for_marking(isolate: &mut v8::Isolate) {
+    const MODERATE: c_int = 1;
+    // SAFETY: as the crate's own (isolate.rs, `as_real_ptr`): a raw isolate pointer is the isolate's address, which this
+    // thread holds.
+    unsafe {
+        let real = std::mem::transmute::<v8::UnsafeRawIsolatePtr, *mut c_void>(isolate.as_raw_isolate_ptr());
+        memory_pressure(real, MODERATE);
+    }
+}
+
 /// Asks V8 for a trim's first collection, with `left` to come after it: moderate memory pressure starts a marking that
 /// shrinks the heap, done on V8's threads and in small steps.
 fn begin_trimming(w: &mut World, left: u8) {
     let isolate = isolate_of(w);
     let before = isolate.get_heap_statistics().total_physical_size();
     let t = Trimming { left, next: None, whole: left > 0, marked: MARKED.get(), since: Instant::now(), before, steps: 0, longest: Duration::ZERO };
-    isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+    ask_for_marking(isolate);
     w.trimming = Some(t);
 }
 
@@ -3685,7 +3778,7 @@ pub unsafe fn lilyjs_trim_step(js: *mut Lfjs, milliseconds: u32) -> Option<Durat
         let next = *t.next.get_or_insert_with(|| Instant::now() + TRIMS_APART);
         if Instant::now() >= next {
             (t.left, t.next, t.marked, t.since) = (t.left - 1, None, MARKED.get(), Instant::now());
-            isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+            ask_for_marking(isolate);
         }
     }
     t.steps += 1;
@@ -3696,7 +3789,9 @@ pub unsafe fn lilyjs_trim_step(js: *mut Lfjs, milliseconds: u32) -> Option<Durat
         eprintln!("{}; trimmed in {} steps, the longest {:.1} ms", heap_report(isolate, js as usize, t.before), t.steps, t.longest.as_secs_f64() * 1000.0);
     }
     if !more {
-        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size(), t.whole));
+        let s = isolate.get_heap_statistics();
+        w.trimmed = Some((Instant::now(), s.used_heap_size(), t.whole));
+        w.held = s.total_physical_size();
     }
     w.trimming = more.then_some(t);
     w.locker = None;
@@ -3709,6 +3804,8 @@ fn trim_doms(w: &mut World) {
         // SAFETY: the world's own and its workers' realms', live as long as it; no script of its is running.
         if let Some(dom) = unsafe { dom.as_mut() } {
             dom.trim();
+            #[cfg(feature = "webgl")]
+            crate::webgl::rest(dom);
         }
     }
 }
@@ -3744,7 +3841,9 @@ pub unsafe fn lilyjs_trim(js: *mut Lfjs) {
         if let Some(before) = before {
             eprintln!("{}", heap_report(isolate, js as usize, before));
         }
-        w.trimmed = Some((Instant::now(), isolate.get_heap_statistics().used_heap_size(), true));
+        let s = isolate.get_heap_statistics();
+        w.trimmed = Some((Instant::now(), s.used_heap_size(), true));
+        w.held = s.total_physical_size();
     }
     w.locker = None;
 }

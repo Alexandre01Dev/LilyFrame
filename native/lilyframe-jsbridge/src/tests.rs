@@ -63,6 +63,7 @@ mod intl;
 mod current_script;
 /// Properties by their old names in an element's style (dom/js/03-html.js).
 mod old_names;
+mod shorthands;
 #[cfg(test)]
 mod until_found;
 
@@ -147,6 +148,8 @@ struct HostState {
     /// The page's CSS transitions and animations as lilyframe-host lists them (`anim.list`); None: the host answers
     /// nothing, as one with none.
     anim_list: Option<String>,
+    /// What it says of the rules' `animation-timeline` (`anim.driven`).
+    anim_driven: bool,
     /// The site's files the host has, by their path under file:///site/ (the canvas images' tests): `fetch` answers
     /// their bytes (body64), typed by their extension, and `image.size` the size an image shows at, as lilyframe-host
     /// answers them (decode.rs; "0" for a file it lacks or one that is no image). With none, neither is answered.
@@ -332,6 +335,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         // An animation's values at its time (commitStyles), as lilyframe-host interpolates them.
         "anim.values" => Some(r#"{"opacity":"0.3"}"#.to_string()),
         "anim.list" => state.anim_list.clone(),
+        "anim.driven" => Some(u8::from(state.anim_driven).to_string()),
         "computed" => arg.rsplit_once('\t').and_then(|(of, name)| {
             let table = state.computed.get(of)?;
             if name.is_empty() {
@@ -1757,10 +1761,17 @@ fn an_escaped_source_shows_its_escapes_and_runs_from_the_code_cache() {
 
 /// A big source, ASCII or escaped to Latin-1, is read by V8 from its file in the code cache's folder, mapped, rather than
 /// from a copy in the heap (code_cache::mapped_source): the file holds its text, a function's text comes from it, and a
-/// file damaged since (the same length, other bytes) is never used but written again.
-#[cfg(all(unix, feature = "v8"))]
+/// file damaged since (the same length, other bytes) is never used but written again. (On Windows the file is written
+/// apart, for the next world.)
+#[cfg(all(any(unix, windows), feature = "v8"))]
 #[test]
 fn a_big_source_is_read_from_its_mapped_file() {
+    let holds = |file: &std::path::Path, text: &[u8], what: &str| {
+        if cfg!(windows) {
+            wait_for(10, what, || std::fs::read(file).ok().as_deref() == Some(text));
+        }
+        assert_eq!(std::fs::read(file).ok().as_deref(), Some(text), "{what}");
+    };
     for arrow in ["'→'", "'-'"] {
         let mut source = String::from("var words = [\n");
         for i in 0..30000 {
@@ -1774,8 +1785,16 @@ fn a_big_source_is_read_from_its_mapped_file() {
         let late = "function late() { return words.length + ':' + words[12345]; }";
         let w = World::new();
         assert_eq!(w.eval(&source), "30000:word12345|1", "{arrow}");
-        assert_eq!(std::fs::read(&file).ok().as_deref(), Some(text.as_slice()), "{arrow}: the source's file");
+        holds(&file, &text, "the source's file");
         assert_eq!(w.eval("late.toString()"), late, "{arrow}");
+        drop(w);
+        // Read from the file as it is: none is kept in the heap.
+        let w = World::new();
+        let outside = || heap_stats(&w).get("worlds").unwrap().array()[0].get("code").unwrap().get("sources").and_then(|n| n.num()).unwrap();
+        let before = outside();
+        assert_eq!(w.eval(&source), "30000:word12345|1", "{arrow}");
+        assert_eq!(w.eval("late.toString()"), late, "{arrow}: from the file");
+        assert!(outside() - before >= text.len() as f64, "{arrow}: {before} then {}, for a text of {}", outside(), text.len());
         drop(w);
         // Damaged since: the function's text in the file changed, its length kept.
         let damaged = String::from_utf8_lossy(&text).replace("words[12345]", "words[54321]").into_bytes();
@@ -1785,7 +1804,7 @@ fn a_big_source_is_read_from_its_mapped_file() {
         assert_eq!(w.eval(&source), "30000:word12345|1", "{arrow}");
         assert_eq!(w.eval("late.toString()"), late, "{arrow}: the damaged file was used");
         drop(w);
-        assert_eq!(std::fs::read(&file).ok().as_deref(), Some(text.as_slice()), "{arrow}: the file was not written again");
+        holds(&file, &text, "the file written again");
         let _ = std::fs::remove_file(&file);
         for f in cache_files_of(std::str::from_utf8(&text).unwrap(), false) {
             let _ = std::fs::remove_file(f);
@@ -2201,7 +2220,9 @@ fn what_the_host_does_not_have_kept_leaves_nothing_in_the_cache() {
     }
     run(&kept, c"https://kept.test/a.js");
     assert_eq!(cache_files_of(&kept, false).len(), 1);
-    #[cfg(all(unix, feature = "v8"))]
+    #[cfg(all(windows, feature = "v8"))]
+    wait_for(10, "the text's file, written apart", || texts(&kept) == 1);
+    #[cfg(all(any(unix, windows), feature = "v8"))]
     assert_eq!(texts(&kept), 1);
     run(&kept, c"https://kept.test/a.js");
     #[cfg(feature = "v8")]
@@ -2811,6 +2832,26 @@ fn single_select_waits_for_confirmation_and_updates_the_native_caption_in_both_d
     assert_eq!(w.eval("document.activeElement.id + '|' + popup()"), "next|null");
 }
 
+/// A page that says nothing of its theme is a light one, its list too, whatever the user's theme; its list is of the field's
+/// font, against it. One with LilyFrame's own colours keeps the list of its manner.
+#[test]
+fn a_select_s_list_is_of_its_page_s_theme() {
+    let page = |style: &str| {
+        let w = World::new();
+        w.call("__lily_load", r##"{"href":"file:///site/test.html","viewport":[480,320,1],"colorScheme":"dark","document":{"i":0,"t":"#document","c":[
+            {"i":1,"t":"html","a":{"style":"STYLE"},"c":[{"i":2,"t":"body","c":[{"i":3,"t":"select","c":[{"i":4,"t":"option","c":[{"i":5,"x":"Name"}]}]}]}]}
+        ]}}"##.replace("STYLE", style).as_str());
+        w.call("__lily_run", "");
+        w.eval("const s = document.querySelector('select'), own = getComputedStyle;
+            s.getBoundingClientRect = () => ({ top: 20, left: 20, width: 140, height: 36, right: 160, bottom: 56 });
+            globalThis.getComputedStyle = window.getComputedStyle = (e, p) => own(e, p); s.focus()");
+        select_key(&w, "Enter");
+        w.eval("const l = document.querySelector('[role=listbox]'); l.style.top + ' ' + l.style.background + ' ' + l.style.borderRadius")
+    };
+    assert_eq!(page(""), "56px white ");
+    assert!(page("--lf-surface: #123456").starts_with("65px "), "{}", page("--lf-surface: #123456"));
+}
+
 #[test]
 fn single_select_handles_cancellation_custom_pickers_and_stale_options() {
     let w = select_world();
@@ -2892,6 +2933,128 @@ fn single_select_leaves_list_boxes_and_disabled_fields_alone() {
         select_key(&w, "Enter");
         assert_eq!(w.eval("String(popup())"), "null", "{setup}");
     }
+}
+
+/// A press on a list box's row chooses it, alone or with Ctrl and Shift where several can be, and tells the page and the
+/// host; the arrows go to the row beside. (The host chose it by itself: the page never heard of it.)
+#[test]
+fn a_list_boxes_rows_are_chosen_by_the_user() {
+    let w = select_world();
+    let press = |row: u32, with: &str| w.call("__lily_event", &format!(r#"{{"class":"mouse","type":"click","target":{row},"init":{{{with}}}}}"#));
+    let chosen = "[...s.selectedOptions].map(o => o.value || o.label).join() + '|' + changes.splice(0).join()";
+    w.eval("s.size = 4");
+    w.call("__lily_mutations", "");
+    press(9, "");
+    assert_eq!(w.eval(chosen), "players|input:players,change:players");
+    let records = w.call("__lily_mutations", "");
+    assert!(records.contains(r#""i":10,"n":"selected","v":false"#) && records.contains(r#""i":9,"n":"selected","v":true"#), "{records}");
+    // The same row, one that cannot be: nothing.
+    press(9, "");
+    press(7, "");
+    assert_eq!(w.eval(chosen), "players|");
+    select_key(&w, "ArrowDown");
+    assert_eq!(w.eval(chosen), "uptime|input:uptime,change:uptime");
+    w.eval("s.multiple = true");
+    press(4, "\"ctrlKey\":true");
+    assert_eq!(w.eval("s.selectedOptions.length"), "2");
+    press(4, "\"ctrlKey\":true");
+    assert_eq!(w.eval("s.selectedOptions.length + s.value"), "1uptime");
+    press(4, "");
+    press(10, "\"shiftKey\":true");
+    assert_eq!(w.eval("[...s.selectedOptions].map(o => o.value).join()"), "name,players,uptime");
+}
+
+/// A list whose page draws it and its picker (`appearance: base-select`): the host is told where the picker goes, the
+/// list's own options are in it and take the focus, and a press on one chooses it.
+#[test]
+fn a_picker_the_page_draws_holds_the_lists_own_options() {
+    let mut w = select_world();
+    w.host.computed.insert("3\t", vec![("appearance", "base-select"), ("display", "inline-flex")]);
+    w.host.computed.insert("3\tpicker(select)", vec![("appearance", "base-select")]);
+    let click = |w: &World, on: u32| w.call("__lily_event", &format!(r#"{{"class":"mouse","type":"click","target":{on}}}"#));
+    let picker = |w: &World| {
+        let records = w.call("__lily_mutations", "");
+        let at = records.rfind(r#""n":"picker","v":""#).map(|at| at + r#""n":"picker","v":""#.len());
+        at.map(|at| records[at..].split('"').next().unwrap_or("").to_string())
+    };
+    click(&w, 3);
+    // (At 265 of 320 px: over the list, where there is the most room.)
+    assert_eq!(picker(&w).as_deref(), Some("320 ^55 140 265"));
+    assert_eq!(w.eval("String(popup()) + '|' + document.activeElement.value"), "null|uptime");
+    assert_eq!(w.eval("[s.matches(':open'), s.matches(':modal'), document.querySelectorAll('select:open').length].join()"), "true,false,1");
+    select_key(&w, "ArrowUp");
+    assert_eq!(w.eval("document.activeElement.value + '|' + s.value + '|' + changes.length"), "players|uptime|0");
+    click(&w, 4);
+    assert_eq!(picker(&w).as_deref(), Some(""));
+    assert_eq!(w.eval("s.value + '|' + changes.join() + '|' + (document.activeElement === s)"), "name|input:name,change:name|true");
+    // Escape closes it, and so does the focus elsewhere.
+    click(&w, 3);
+    select_key(&w, "Escape");
+    assert_eq!(picker(&w).as_deref(), Some(""));
+    click(&w, 3);
+    w.eval("next.focus()");
+    assert_eq!(picker(&w).as_deref(), Some(""));
+    assert_eq!(w.eval("s.value + s.matches(':open')"), "namefalse");
+}
+
+/// `<selectedcontent>` in a list's button holds what its chosen option does, from the page's reading on.
+#[test]
+fn a_selectedcontent_holds_the_chosen_options_content() {
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"file:///site/test.html","viewport":[480,320,1],"document":{"i":0,"t":"#document","c":[
+        {"i":1,"t":"html","c":[{"i":2,"t":"body","c":[{"i":3,"t":"select","c":[
+            {"i":4,"t":"button","c":[{"i":5,"t":"selectedcontent"}]},
+            {"i":6,"t":"option","c":[{"i":7,"t":"b","c":[{"i":8,"x":"One"}]}]},
+            {"i":9,"t":"option","c":[{"i":10,"x":"Two"}]}
+        ]}]}]}
+    ]}}"##);
+    w.call("__lily_run", "");
+    let shown = "document.querySelector('selectedcontent').innerHTML";
+    assert_eq!(w.eval(shown), "<b>One</b>");
+    w.eval("document.querySelector('select').selectedIndex = 1");
+    assert_eq!(w.eval(shown), "Two");
+}
+
+/// The body's own offsets are 0, its margin told in those of what it holds (CSSOM View §7.1).
+#[test]
+fn the_bodys_offsets_are_none() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("[document.body.offsetTop, document.body.offsetLeft].join()"), "0,0");
+}
+
+/// `column-rule` of a repeated rule: its parts are repeated together (Edge 159).
+#[test]
+fn a_repeated_gap_rule_is_written_whole() {
+    let mut w = select_world();
+    let mut said = |width: &'static str, style: &'static str, color: &'static str| {
+        w.host.computed.insert("3\t", vec![("column-rule-width", width), ("column-rule-style", style), ("column-rule-color", color)]);
+        w.eval("document.body.dataset.n = (document.body.dataset.n || '') + 1; getComputedStyle(s).columnRule")
+    };
+    assert_eq!(said("3px", "none", "rgb(1, 2, 3)"), "3px rgb(1, 2, 3)");
+    assert_eq!(said("repeat(2, 10px)", "repeat(2, none)", "repeat(2, rgb(1, 2, 3))"), "repeat(2, 10px rgb(1, 2, 3))");
+    assert_eq!(said("repeat(2, 10px), 3px", "repeat(2, none), solid", "repeat(2, rgb(1, 2, 3)), blue"), "repeat(2, 10px rgb(1, 2, 3)), 3px solid blue");
+    assert_eq!(said("repeat(2, 10px)", "solid", "red"), "repeat(2, 10px solid red)");
+}
+
+/// The host is told of the custom elements defined, once each, and again of one put back in the page: `:defined` is of no
+/// attribute.
+#[test]
+fn the_host_is_told_which_custom_elements_are_defined() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.call("__lily_mutations", "");
+    let told = || w.call("__lily_mutations", "").matches(r#""n":"defined","v":true"#).count();
+    w.eval("document.body.innerHTML = '<x-a></x-a><x-a></x-a><x-b></x-b>'");
+    assert_eq!(told(), 0);
+    w.eval("customElements.define('x-a', class extends HTMLElement {})");
+    assert_eq!((told(), told()), (2, 0));
+    w.eval("var made = document.createElement('x-a')");
+    assert_eq!(told(), 0, "not in the page");
+    w.eval("document.body.append(made)");
+    assert_eq!(told(), 1);
 }
 
 /// `getComputedStyle` over the host's resolved values: longhands as it says them, shorthands made of them as Chromium 152
@@ -5166,7 +5329,10 @@ fn bridge_world(w: &World) -> (&'static crate::world::World, std::sync::Arc<crat
 /// One refused past the bound leaves nothing either.
 #[test]
 fn a_worker_terminated_before_it_starts_leaves_nothing_waiting_for_it() {
-    let w = World::granted("");
+    // (Room for the page and MAX_WORKERS of them: 64 MB were not enough where V8's pointers take eight bytes, and the
+    // worker that passed them, stopped for good, took no message.)
+    let w = World::with_memory(256 << 20);
+    assert_eq!(unsafe { lfjs_set_capabilities(w.js, c"".as_ptr().cast(), 0) }, 0);
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
     let (world, hub) = bridge_world(&w);
@@ -5430,15 +5596,25 @@ fn a_workers_big_script_runs_with_no_copy_of_it_kept() {
     w.call("__lily_run", "");
     w.eval(&format!(
         r#"globalThis.got = [];
-        const script = "/* " + 'x'.repeat(600000) + " */ const mark = '{marker}';"
-          + " onmessage = () => postMessage(mark + ' 🐸ā');";
-        for (const name of ['big one', 'big two']) {{
-          const wk = new Worker(URL.createObjectURL(new Blob([script])), {{ name }});
+        globalThis.script = "/* " + 'x'.repeat(600000) + " */ const mark = '{marker}';"
+          + " onmessage = () => postMessage(mark + ' 🐸ā');";"#
+    ));
+    // (On Windows the first start writes the file, for those after it.)
+    if cfg!(all(windows, feature = "v8")) {
+        w.eval("globalThis.first = new Worker(URL.createObjectURL(new Blob([script]))); first.onmessage = (e) => { globalThis.ready = e.data; }; first.postMessage('?')");
+        pump_until(&w, "typeof ready === 'string'");
+        w.eval("first.terminate()");
+        wait_for(10, "the first worker ended", || live_workers(&w) == 0);
+        wait_for(10, "the script's file", || mapped_sources_holding(&marker) == 1);
+    }
+    w.eval(
+        r#"for (const name of ['big one', 'big two']) {
+          const wk = new Worker(URL.createObjectURL(new Blob([script])), { name });
           wk.onmessage = (e) => got.push(e.data);
           wk.postMessage('?');
           globalThis[name] = wk;
-        }}"#
-    ));
+        }"#,
+    );
     pump_until(&w, "got.length === 2");
     let answer = format!("{marker} 🐸ā");
     assert_eq!(w.eval("got[0]"), answer);
@@ -7440,7 +7616,16 @@ fn a_page_that_moved_is_trimmed_whole_at_its_rest() {
 #[test]
 fn a_trim_in_steps_gives_back_the_garbage() {
     let w = World::new();
-    assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "a new world's");
+    // (What a new world has to give back first: its scripts' caches, one a step, and its own start's garbage, in steps too
+    // where a pointer takes eight bytes.)
+    for left in (0..5000).rev() {
+        let wait = unsafe { lfjs_trim_step(w.js, 3) };
+        if wait == 0 {
+            break;
+        }
+        assert!(left > 0, "a new world's has no end");
+        std::thread::sleep(std::time::Duration::from_millis(wait as u64));
+    }
     let numbers = |name: &str, count: usize| w.eval(&format!("var {name} = []; for (let i = 0; i < {count}; i++) {name}.push(new Array(12500).fill(i + 0.5)); String({name}.length)"));
     assert_eq!((numbers("kept", 50), numbers("thrown", 200)), ("50".into(), "200".into()));
     let used = || unsafe { lfjs_heap_used(w.js) } >> 20;
@@ -7460,6 +7645,30 @@ fn a_trim_in_steps_gives_back_the_garbage() {
     assert!(steps > 1);
     assert!(before - used() >= 17, "{before} MB, then {} MB in {steps} steps", used());
     assert_eq!(unsafe { lfjs_trim_step(w.js, 3) }, 0, "nothing let go of since");
+}
+
+/// A world whose heap grew, with little garbage in it, gives the room back at a rest, a while after its last trim; not
+/// before, and not while it moves.
+#[cfg(feature = "v8")]
+#[test]
+fn a_heap_that_only_grew_gives_its_room_back() {
+    let w = World::new();
+    unsafe { lfjs_trim(w.js) };
+    let held = || unsafe { v8world::held_and_trimmed(w.js) };
+    let small = held().0;
+    // (Twenty megabytes let go of, which `trimmed_ago` says were there at the last trim: no garbage, room alone.)
+    w.eval("var some = []; for (let i = 0; i < 200; i++) some.push(new Array(12500).fill(i + 0.5)); some = null; 'done'");
+    let grown = held().0;
+    assert!(grown > small + (14 << 20), "{small}, then {grown}");
+    let worth = |ago: u64| {
+        unsafe { v8world::trimmed_ago(w.js, std::time::Duration::from_secs(ago)) };
+        unsafe { v8world::lilyjs_worth_trimming(w.js) }
+    };
+    assert!(!worth(1), "just trimmed: {small}, then {grown}");
+    assert!(worth(31), "{small}, then {grown}");
+    unsafe { lfjs_trim(w.js) };
+    assert!(held().0 < grown - (10 << 20), "{grown}, then {}", held().0);
+    assert!(!worth(31), "nothing left to give back");
 }
 
 /// A world at rest is trimmed again once it let go of enough, not at each rest.
@@ -7643,7 +7852,16 @@ fn unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed() {
         assert_eq!(contexts1, contexts + 1.0, "its realm made");
     }
     w.eval("one.remove(); one = null; ctor = null;");
-    let (contexts_after, bytes_after) = realms_and_bytes(&w);
+    let (mut contexts_after, mut bytes_after) = realms_and_bytes(&w);
+    // (V8's threads, which all the worlds of the process share, hold it as long as a function of its is to be compiled:
+    // under the whole suite, some time.)
+    for _ in 0..100 {
+        if contexts_after == contexts {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        (contexts_after, bytes_after) = realms_and_bytes(&w);
+    }
     assert_eq!(contexts_after, contexts, "its realm freed");
     assert!(
         bytes_after < bytes_none + (bytes1 - bytes_none) / 2,

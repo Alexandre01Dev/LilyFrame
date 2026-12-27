@@ -397,17 +397,34 @@
     return i === 0 ? -1 : i - characterBefore(text, i);
   }
   const wordsOf = (text) => (TextSegmenter ? segmentsOf(text, 'word') : [...text.matchAll(/[\p{L}\p{N}_]+|[^\p{L}\p{N}_]+/gu)].map((m) => ({ segment: m[0], index: m.index, isWordLike: WORD.test(m[0][0]) })));
-  // A word away (macOS: to its end, or its start; elsewhere forward goes to the next one's start).
+  // A word away (macOS: to its end, or its start; elsewhere forward goes to the next one's start, and a run of signs is a
+  // word: `wordOrSigns`).
   function wordFrom(text, i, step) {
+    if (!lilyMacintosh) return wordOrSigns(text, i, step);
     if (step > 0) {
       const word = wordsOf(text.slice(i)).find((s) => s.isWordLike);
-      if (!word) return text.length === i ? -1 : text.length;
-      let to = i + word.index + word.segment.length;
-      if (!lilyMacintosh) while (to < text.length && /\s/.test(text[to])) to++;
-      return to;
+      return word ? i + word.index + word.segment.length : text.length === i ? -1 : text.length;
     }
     const word = wordsOf(text.slice(0, i)).reverse().find((s) => s.isWordLike);
     return word ? word.index : i === 0 ? -1 : 0;
+  }
+  // As Chromium on Windows and Linux: forward past the word or the signs there and the white space after, back past the
+  // white space and to the start of the word or the signs before.
+  function wordOrSigns(text, i, step) {
+    if (i === (step > 0 ? text.length : 0)) return -1;
+    const rest = step > 0 ? text.slice(i) : text.slice(0, i).trimEnd();
+    if (!rest) return 0;
+    const signs = (step > 0 ? /^[^\p{L}\p{N}\p{M}_\s]+/u : /[^\p{L}\p{N}\p{M}_\s]+$/u).exec(rest);
+    let run = signs ? signs[0] : '';
+    if (!signs && (step < 0 || !/^\s/.test(rest))) {
+      const words = wordsOf(rest), word = words[step > 0 ? 0 : words.length - 1].segment;
+      // (`a.b` is one word to who cuts them, three stops to the caret.)
+      run = (step > 0 ? /^[\p{L}\p{N}\p{M}_'\u2019]+/u : /[\p{L}\p{N}\p{M}_'\u2019]+$/u).exec(word)?.[0] ?? word;
+    }
+    if (step < 0) return rest.length - run.length;
+    let to = i + run.length;
+    while (to < text.length && /\s/.test(text[to])) to++;
+    return to;
   }
   function wordAround(text, i) {
     if (!text) return [0, 0];

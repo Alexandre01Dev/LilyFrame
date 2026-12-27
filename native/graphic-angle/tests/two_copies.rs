@@ -104,7 +104,22 @@ fn a_second_copy_takes_the_firsts_angle() {
     drop(y);
     assert!(!x.is_current() && x.make_current());
     assert_eq!(pixel!(x.gl()), [255, 0, 0, 255]);
+    // ANGLE's device is let go of once neither copy has a context left, whichever asks; the next context makes it again.
+    // (Windows: elsewhere it is kept.)
+    assert!(!first::rest() && !second::rest(), "a context is left");
+    assert_eq!(pixel!(x.gl()), [255, 0, 0, 255]);
     drop(x);
+    if cfg!(windows) {
+        for _ in 0..2 {
+            assert!(second::rest(), "none is left");
+            assert!(!first::rest(), "let go of already");
+            let z = first::Context::new(a, first::Options::default()).expect("a context after the device was let go of");
+            assert!(z.make_current());
+            target!(z.gl());
+            clear!(z.gl(), 0.0, 1.0);
+            assert_eq!(pixel!(z.gl()), [0, 0, 255, 255]);
+        }
+    }
     first::release_turn();
 }
 

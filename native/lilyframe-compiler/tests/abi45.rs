@@ -60,8 +60,8 @@ fn orphans_and_widows_are_inherited_integers_from_one() {
     // initial is 2; unset inherits.
     assert_eq!(ow("e"), (0, 4));
     assert_eq!(ow("f"), (7, 7));
-    // calc() is not taken (the initial value).
-    assert_eq!(ow("g"), (0, 0));
+    // A math function's number (Edge 159).
+    assert_eq!(ow("g"), (3, 0));
     // The body and a box without them: the initial 2.
     assert_eq!((node(&p, "body").style.orphans, node(&p, "body").style.widows), (0, 0));
 }

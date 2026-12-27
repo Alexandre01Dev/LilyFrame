@@ -46,9 +46,8 @@ fn a_variable_that_makes_it_invalid_unsets_it() {
 
 #[test]
 fn a_valid_one_is_drawn_or_grey() {
-    for value in ["linear-gradient(red 1px, transparent 1px)", "linear-gradient(rgba(0,0,0,.5)10%,red)", "radial-gradient(1px, transparent 1px)", "-webkit-linear-gradient(left, red, blue)"] {
+    for value in ["linear-gradient(red 1px, transparent 1px)", "linear-gradient(rgba(0,0,0,.5)10%,red)", "radial-gradient(1px, transparent 1px)", "-webkit-linear-gradient(left, red, blue)", "linear-gradient(contrast-color(red), blue)"] {
         let (rgba, addresses) = background(&format!("background-image: {value}"));
         assert!(rgba != GREY && addresses.len() == 1, "{value}: {rgba:08x} {addresses:?}");
     }
-    assert_eq!(background("background-image: linear-gradient(contrast-color(red), blue)"), (GREY, vec![]));
 }

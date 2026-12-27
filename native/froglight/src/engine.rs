@@ -216,6 +216,17 @@ pub struct Optional {
     /// engine_frame_share.cpp, Direct3D 11: a named NT handle with a keyed mutex): 0 copied, 1 skipped (the reader
     /// still holds the last copy), -1 where the backend cannot share.
     pub engine_share_framebuffer: Option<unsafe extern "C" fn(*const c_char, i32, i32) -> i32>,
+    /// The last copy another process shared under a name (above) taken into a texture of this one's, made when it is 0: 0
+    /// taken, 1 none new, -1 where there is none.
+    pub engine_take_shared_texture: Option<unsafe extern "C" fn(*const c_char, i32, i32, *mut u32) -> i32>,
+    /// A texture another device of this process shares by a handle (Direct3D 11's), drawn from as it is: 0 opened.
+    pub engine_open_shared_texture: Option<unsafe extern "C" fn(u64, i32, i32, *mut u32) -> i32>,
+    /// Other pixels (RGBA) in a texture made of that size: 0 written, -1 where the backend cannot (all but Direct3D 11).
+    pub engine_rewrite_texture: Option<unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>,
+    /// The graphics device let go of while nothing is drawn, and made again: 1 when done. All that was made on it, the
+    /// fonts too, is to be made again after.
+    pub engine_suspend_graphics: Option<unsafe extern "C" fn() -> i32>,
+    pub engine_resume_graphics: Option<unsafe extern "C" fn() -> i32>,
 }
 
 /// frog_cursor_from_rgba(rgba, width, height, hot x, hot y): the pixels top row first (copied), the hotspot from the top left.
@@ -364,6 +375,16 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut u8, i32, i32) -> i32>(p)),
                         engine_share_framebuffer: find(b"engine_share_framebuffer\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char, i32, i32) -> i32>(p)),
+                        engine_take_shared_texture: find(b"engine_take_shared_texture\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char, i32, i32, *mut u32) -> i32>(p)),
+                        engine_open_shared_texture: find(b"engine_open_shared_texture\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u64, i32, i32, *mut u32) -> i32>(p)),
+                        engine_rewrite_texture: find(b"engine_rewrite_texture\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>(p)),
+                        engine_suspend_graphics: find(b"engine_suspend_graphics\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
+                        engine_resume_graphics: find(b"engine_resume_graphics\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
                     };
                     // Font fallback by character (FrogEngine-CPP lf-font-fallback on): the engine's choice, as Edge's on
                     // Windows, for the pages compiled in the process (the compiler's runs and "#text-runs" boxes).

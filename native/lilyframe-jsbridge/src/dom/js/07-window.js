@@ -321,7 +321,9 @@
     frameDue = null;
     if (focusOwed && focusOwed === focused) runTask(() => showFocused(focused, false));
     if (autofocused && autofocused.size) runTask(flushAutofocus);
+    const scrolls = pendingScrolls.size > 0;
     runScrollSteps();
+    if (scrolls) driveAnimations(false);
     // HTML's "update animations and send events" (0867-animations.js).
     updateAnimations(time + PAGE_TIME_OFFSET);
     const callbacks = [...frameCallbacks];
@@ -2009,6 +2011,7 @@
   let adoptedCallbacks = false; // one of them has an adoptedCallback
   const definitionsByConstructor = new Map();
   const ceStates = new Map(); // element id -> { state, definition }
+  const defined = new Set(); // The ids of those defined, or put in the page, since the host was told (`:defined`).
   const whenDefinedPromises = new Map();
   let constructingDocument = 0;
   const ALREADY_CONSTRUCTED = -1;
@@ -2201,6 +2204,7 @@
     ceStates.set(id, { state: 'custom', definition: def });
     if (def.formAssociated) formAssociations++;
     N.setState(id, STATE_DEFINED, true);
+    defined.add(id);
     const element = wrap(id);
     if (def.callbacks.attributeChangedCallback) {
       for (let i = 0, n = N.attrCount(id); i < n; i++) {
@@ -2227,6 +2231,7 @@
       if (N.kind(id) !== 1 || N.ns(id) !== 1) return;
       const s = ceStates.get(id);
       if (s && s.state === 'custom') {
+        defined.add(id);
         const cb = s.definition.callbacks.connectedCallback;
         if (cb) callback(cb, wrap(id), []);
       } else if (definitions.size && (!s || s.state === 'undefined')) tryUpgrade(id);
@@ -2294,7 +2299,10 @@
   const LAST_EVENTS = { __proto__: null, beforeunload: true, pagehide: true, visibilitychange: true, unload: true };
   // (The host is told of the first listener of one, in this realm or an iframe's: it ends a page without any at once.)
   let hearsLeaving = false;
+  // (And of the first of `animationiteration`, on anything: what an animation that draws nothing is woken for.)
+  let hearsIterations = false;
   listenersChanged = (target, type) => {
+    if (!hearsIterations && (type === 'animationiteration' || type === 'webkitAnimationIteration')) { hearsIterations = true; hostCall('page.iterations', ''); }
     if (hearsLeaving || LAST_EVENTS[type] !== true || (target !== G && target !== documentObject)) return;
     hearsLeaving = true;
     hostCall('page.last-events', '');

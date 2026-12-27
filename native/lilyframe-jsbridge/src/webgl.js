@@ -7,7 +7,7 @@
 // as a 2D context's do (takeCanvases), at most once a call and only when drawn into. ----
 (function webglSetup(deps) {
   'use strict';
-  const { native, fail, changed, imageSource, imageDataOf, sizeOf, queueTask, fireEvent, Event } = deps;
+  const { native, fail, changed, imageSource, imageDataOf, sizeOf, inPage, queueTask, fireEvent, Event } = deps;
   const OP = Object.create(null);
   native(0, 0).forEach((name, i) => { OP[name] = i; });
   const FOREIGN = 0xFFFFFFFF; // an object of another context: INVALID_OPERATION natively
@@ -1460,6 +1460,7 @@
     slot.gl = handle(st);
     return gl;
   }
+  const NONE = new Uint8ClampedArray(0); // (pixels: none)
   // What 0864-canvas.js asks of a context.
   function handle(st) {
     return {
@@ -1473,6 +1474,8 @@
         if (r === null) { lose(st, false); return null; }
         return r ? canvasPixels(st, px) : null;
       },
+      // Its canvas was put in the page, with what it drew before (no pixels asked).
+      seen() { if (!st.lost && !st.destroyed) native(st.id, OP.present, NONE, 1, 2); },
       // OffscreenCanvas.transferToImageBitmap: the drawing buffer at the canvas's size (or null), then cleared as one
       // presented at a frame's end is, unless preserveDrawingBuffer.
       take() {
@@ -1514,7 +1517,8 @@
       if (st.lost || st.destroyed) continue;
       const px = pixelsOf(st);
       if (!px) continue;
-      const r = native(st.id, OP.present, px, frameEnded ? 2 : 1);
+      // (An element's own: the host may be given a texture in place of its pixels. An OffscreenCanvas's go to a script.)
+      const r = native(st.id, OP.present, px, frameEnded ? 2 : 1, slot.offscreen ? 0 : inPage(slot.element) ? 2 : 1);
       if (r === null) { lose(st, false); continue; }
       if (r) {
         slot.px = px;

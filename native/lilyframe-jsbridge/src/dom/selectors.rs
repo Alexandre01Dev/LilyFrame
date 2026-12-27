@@ -987,9 +987,14 @@ fn matches_pseudo(dom: &Dom, p: &Pseudo, id: Id, scope: Id) -> bool {
             }
         }
         Pseudo::Empty => dom.children(id).all(|c| !matches!(dom.kind(c), ELEMENT | TEXT | CDATA) || (dom.kind(c) != ELEMENT && dom.data(c).is_empty())),
-        Pseudo::State(s) => flags & s != 0,
+        // (A list's is that its options show: `Pseudo::Open`.)
+        Pseudo::State(s) => flags & s != 0 && (*s != MODAL || dom.local_name(id) != "select"),
         Pseudo::Open => {
-            dom.node(id).ns == NS_HTML && matches!(dom.local_name(id), "details" | "dialog") && dom.get_attr(id, "open").is_some()
+            dom.node(id).ns == NS_HTML && match dom.local_name(id) {
+                "details" | "dialog" => dom.get_attr(id, "open").is_some(),
+                "select" => flags & MODAL != 0,
+                _ => false,
+            }
         }
         Pseudo::Checked => {
             if dom.node(id).ns != NS_HTML {

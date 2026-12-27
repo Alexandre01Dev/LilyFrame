@@ -66,9 +66,15 @@ impl DomChanges {
 /// What a picture that came for an element is noted as (`DomChanges::previous`, `CompiledPage::pictures_come`).
 pub(super) const PICTURE: &str = "\0picture";
 
+/// What a form or a radio button is noted as when a control of its own changed (`Compilation::with_forms`).
+const VALIDITY: &str = "\0validity";
+
 /// What a textarea's value set by a script is noted as (`DomChanges::previous`): the compiler reads that value as the
 /// textarea's text, which no attribute holds.
 pub const TEXTAREA_VALUE: &str = "\0value";
+
+/// What a custom element is noted as when a script defines it (`DomChanges::previous`): no attribute says it.
+pub const DEFINED: &str = "\0defined";
 
 /// What an element's attribute changes can be matched by in a selector (kind 1 an id, 2 a class, 3 an attribute's
 /// name, 4 a pseudo-class), when they are all of the kinds the invalidation knows; None otherwise (a `lang`, a `dir`,
@@ -93,10 +99,18 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
             n if picture && !matches!(n, "lang" | "xml:lang" | "dir" | "href" | "xlink:href") => {}
             // Follow only the pseudo-classes that can change with the value (a textarea changes on every key).
             "value" if element.tag == "input" => {
-                features.extend(["placeholder-shown", "valid", "invalid"].map(|p| (4, p.to_string())));
+                features.extend(["placeholder-shown", "valid", "invalid", "in-range", "out-of-range"].map(|p| (4, p.to_string())));
+            }
+            DEFINED => {
+                features.push((4, "defined".to_string()));
+                continue;
+            }
+            VALIDITY => {
+                features.extend(["valid", "invalid", "indeterminate"].map(|p| (4, p.to_string())));
+                continue;
             }
             "checked" if element.tag == "input" => {
-                features.extend(["checked", "valid", "invalid"].map(|p| (4, p.to_string())));
+                features.extend(["checked", "valid", "invalid", "indeterminate", "default"].map(|p| (4, p.to_string())));
             }
             "selected" if element.tag == "option" => features.push((4, "checked".to_string())),
             // An image's picture, its size and its text: its own, and a rule sees them by an attribute selector only.
@@ -252,6 +266,14 @@ impl Compilation {
         let ratio = self.cascade.ratio_styled();
         self.set_aside.retain(|(_, c)| c.media() == media && c.ratio_styled() == ratio);
         let again = self.set_aside.iter().position(|(s, _)| s.is_of(&inputs));
+        // (Of those that changed: a megabyte of style sheets read again at each rule a script adds would be felt.)
+        if !(self.sizes_page && self.wide_page) {
+            let known = seed.as_ref().map(|seed| seed.borrow());
+            for css in inputs.iter().map(|i| &i.css).filter(|css| known.as_ref().is_none_or(|seed| !seed.holds_text(css))) {
+                self.sizes_page |= super::compute::moves_sizes(css);
+                self.wide_page |= crate::css_color::is_wide(css);
+            }
+        }
         let reused = again.is_some();
         let mut cascade = match (again, &seed) {
             (Some(at), Some(seed)) => {
@@ -352,6 +374,8 @@ impl Compilation {
     /// Compiles the DOM's changes into the tree (the DOM changed already). Err (why) when it cannot: the page must then
     /// be compiled again, and its tree may be half changed.
     pub(super) fn restructure(&mut self, changes: &DomChanges) -> Result<Restructured, &'static str> {
+        let around = self.with_forms(changes);
+        let changes = around.as_ref().unwrap_or(changes);
         let root = self.root_element.ok_or("no root element")?;
         if !self.in_document(root) || !self.node_of.contains_key(&root) {
             return Err("the root element replaced");
@@ -434,6 +458,10 @@ impl Compilation {
             keeps_rules.insert(e);
         }
         for p in parents {
+            if matches!(self.dom[p].tag.as_str(), "select" | "optgroup") {
+                let options = self.options_turned(p);
+                add_reached(&mut region, &mut reached, options);
+            }
             let turned = self.turned_for_siblings(changes, p);
             match self.reach_of_children(p, turned.then_some(&mut siblings_walked)) {
                 Some(reach) => {
@@ -495,17 +523,29 @@ impl Compilation {
         }
         let mut has_region: HashSet<ElementId> = HashSet::new();
         self.has_reach(changes, &mut has_region);
+        if tracing && !has_region.is_empty() {
+            let named: Vec<String> = has_region.iter().filter(|&&e| !self.dom[e].parent.is_some_and(|p| has_region.contains(&p))).take(4).map(|&e| self.describe(e)).collect();
+            eprintln!("trace: region: :has() asked again of {}: {}", has_region.len(), named.join(", "));
+        }
         add_reached(&mut region, &mut reached, has_region);
         // The page's states where the change left them (`states_moved`), and the elements they left or came to built
         // again, their rules matched again: Monaco's `.lines-content:hover` stayed on the lines' container when the line
         // under the pointer was replaced, until the pointer came back to it.
         let moved = self.states_moved();
+        if tracing && !moved.is_empty() {
+            eprintln!("trace: region: states moved on {}", moved.len());
+        }
         add_reached(&mut region, &mut reached, moved);
         // (Where each id is stays known while nothing is added, taken out or named otherwise.)
         let ids_stay = changes.parents.is_empty()
             && changes.attributes.iter().all(|e| changes.previous.get(e).is_some_and(|p| p.iter().all(|(n, _)| n != "id")));
         let mut restyled = self.forget_region(region, &keeps_rules, &reached, ids_stay);
         self.include_legend_groups(&mut restyled);
+        // (What is in a list its page draws is in it or in its picker: built with it.)
+        if !self.base_selects.is_empty() {
+            let lists: Vec<ElementId> = restyled.iter().filter_map(|&e| self.base_select_of(e)).collect();
+            restyled.extend(lists);
+        }
         let verify = std::env::var_os("LF_VERIFY_RESTYLE").is_some();
         if restyled.is_empty() && !verify {
             return Ok(Restructured { in_place: true, ..Restructured::default() });
@@ -587,6 +627,7 @@ impl Compilation {
         let restyled: HashSet<ElementId> = region.into_iter().filter(|e| self.node_of.contains_key(e)).collect();
         for e in &restyled {
             self.has_asked.remove(e);
+            self.has_answers.remove(e);
         }
         restyled
     }
@@ -767,6 +808,10 @@ impl Compilation {
         // (The rules followed from it, `Invalidation::wide`, and those told by their subject's names.)
         let (followed, reach) = self.cascade.invalidation(features).followed(&Names::new(&self.dom, changes), e);
         let mut elements: Vec<ElementId> = followed.into_iter().collect();
+        // (The option its list shows now, or did, may be another that nothing says changed: `selector::option_chosen`.)
+        if self.dom[e].tag == "option" && features.iter().any(|(kind, name)| *kind == 4 && name == "checked") {
+            elements.extend(self.options_turned(e));
+        }
         if reach.siblings {
             for sibling in self.dom.next_elements(e) {
                 elements.extend(self.dom.descendants_and_self(sibling));
@@ -778,6 +823,15 @@ impl Compilation {
             elements.extend(self.dom.descendants_and_self(e).into_iter().skip(1).filter(|&d| reach.may_match(&self.dom[d])));
         }
         elements
+    }
+
+    /// The other options of an option's list (`within`: it, or what is around it) that may be chosen now, or were: those that
+    /// say so, and the first that can be.
+    fn options_turned(&self, within: ElementId) -> Vec<ElementId> {
+        let Some(list) = std::iter::successors(Some(within), |&p| self.dom[p].parent).take(5).find(|&p| self.dom[p].tag == "select") else { return Vec::new() };
+        let mut first = true;
+        let turns = |&o: &ElementId| self.dom[o].tag == "option" && (self.dom[o].has_attr("selected") || !crate::selector::disabled(&self.dom, o) && std::mem::take(&mut first));
+        self.dom.descendants_and_self(list).into_iter().filter(turns).collect()
     }
 
     /// The page's states after its DOM changed, and the drawn elements a rule naming a state may now apply to otherwise.
@@ -870,9 +924,10 @@ impl Compilation {
     /// of what is under them, or before it or before an element above it, for what they ask of their later siblings.
     /// Asked from its rule's subject, the element alone (what inherits from it follows, `Compilation::kept`);
     /// from another compound, what that rule can reach from it too: what is under it, and its next siblings'. One that
-    /// is not drawn (its `:has()` took it out) is built from its nearest element that is.
+    /// is not drawn (its `:has()` took it out) is built from its nearest element that is. Nothing for one asked from
+    /// another compound alone whose answers are what they were (`selector::HasAnswer`).
     fn has_reach(&mut self, changes: &DomChanges, region: &mut HashSet<ElementId>) {
-        use crate::selector::{HAS_AFTER, HAS_BELOW, HAS_WIDE};
+        use crate::selector::{HAS_AFTER, HAS_BELOW, HAS_OWN, HAS_WIDE};
         if self.has_asked.is_empty() {
             return;
         }
@@ -889,7 +944,10 @@ impl Compilation {
                     last_changed.get(&q).is_some_and(|&last| self.dom[q].children[..last.min(self.dom[q].children.len())].contains(&a))
                 });
             if below || after {
-                found.push((a, how & HAS_WIDE != 0));
+                let wide = how & HAS_WIDE != 0 && !self.has_answers.get(&a).is_some_and(|all| all.iter().all(|x| x.still_so(&self.dom, a)));
+                if wide || how & HAS_OWN != 0 {
+                    found.push((a, wide));
+                }
             }
         }
         for (a, wide) in found {
@@ -1046,6 +1104,34 @@ impl Compilation {
             }
         }
         found
+    }
+
+    /// The changes with what a control's turn otherwise beside it, where a rule asks for it: the forms it is in, which are
+    /// `:invalid` as it is, and the other radio buttons of its group.
+    fn with_forms(&mut self, changes: &DomChanges) -> Option<DomChanges> {
+        let turned = |c: &DomChanges, dom: &crate::html::Dom, e: ElementId| {
+            matches!(dom[e].tag.as_str(), "input" | "textarea" | "select") && c.previous.get(&e).is_none_or(|p| p.iter().any(|(name, _)| !matches!(name.as_str(), "class" | "style")))
+        };
+        let controls: Vec<ElementId> = changes.attributes.iter().copied().filter(|&e| e < self.dom.nodes.len() && turned(changes, &self.dom, e)).collect();
+        if controls.is_empty() || !self.cascade.names_pseudo(&["valid", "invalid", "indeterminate"]) {
+            return None;
+        }
+        let mut all = changes.clone();
+        for e in controls {
+            let above = std::iter::successors(self.dom[e].parent, |&p| self.dom[p].parent).filter(|&p| matches!(self.dom[p].tag.as_str(), "form" | "fieldset"));
+            let mut beside: Vec<ElementId> = above.collect();
+            if self.dom[e].tag == "input" && self.dom[e].attr("type").is_some_and(|t| t.eq_ignore_ascii_case("radio")) {
+                beside.extend(crate::selector::radio_group(&self.dom, e));
+            }
+            for other in beside {
+                all.attributes.insert(other);
+                let noted = all.previous.entry(other).or_default();
+                if !noted.iter().any(|(name, _)| name == VALIDITY) {
+                    noted.push((VALIDITY.to_string(), None));
+                }
+            }
+        }
+        Some(all)
     }
 
     /// Whether what is in the element of `node` is not rendered: it is `display: none`, or it is in an element that is.
@@ -1528,6 +1614,7 @@ impl Compilation {
         let animates = p.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|l| self.animates_opacity(l));
         let filter_opacity = p.filter.as_ref().map_or(1.0, |f| f.opacity);
         if p.opacity * filter_opacity < 1.0 || animates {
+            p.group_took = p.opacity;
             p.opacity = 1.0;
         }
         super::finish::legacy_box(&mut p);
@@ -1900,6 +1987,23 @@ impl Compilation {
 /// What `CompiledPage::restructure` says of a refused page (`CompiledPage::refused` gives the reason).
 pub const REFUSED: &str = "the page is refused: its selectors' matching went past its budget";
 
+impl Compilation {
+    /// The changes without the custom elements its scripts only defined, where no rule asks (`:defined`): a page that
+    /// defines thousands has none of them to restyle. None: the changes as they are.
+    fn without_defined(&self, changes: &DomChanges) -> Option<DomChanges> {
+        let alone = |list: &Vec<(String, Option<String>)>| matches!(&list[..], [(name, _)] if name == DEFINED);
+        if !changes.previous.values().any(alone) || self.cascade.names_defined() {
+            return None;
+        }
+        let mut fewer = changes.clone();
+        for (element, _) in changes.previous.iter().filter(|(_, list)| alone(list)) {
+            fewer.previous.remove(element);
+            fewer.attributes.remove(element);
+        }
+        Some(fewer)
+    }
+}
+
 impl CompiledPage {
     /// Compiles the changes scripts made to the page's DOM (`self.dom`, changed already) into its tree, in place: the
     /// nodes whose content changed, and each old node's new id when the tree was compacted. The canvas a change of the
@@ -1921,7 +2025,8 @@ impl CompiledPage {
         // (As the page's compilation holds it. Before, a font that came had its folder asked of the system for each of
         // the elements set in it.)
         let checking = crate::site::checking();
-        let mut out = c.restructure(changes);
+        let fewer = c.without_defined(changes);
+        let mut out = c.restructure(fewer.as_ref().unwrap_or(changes));
         if let Ok(r) = out.as_mut() {
             c.struts_again(&changes.struts, r);
         }
@@ -2222,6 +2327,7 @@ impl Compilation {
             self.release_assembly_glyphs(e);
             self.math_glyphs_kept.remove(&e);
             self.has_asked.remove(&e);
+            self.has_answers.remove(&e);
             self.cascade.forget(e);
         }
         // An element whose math core a freed one was: found again when next asked.

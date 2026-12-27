@@ -1,6 +1,6 @@
 //! Modern CSS (2026-12-10): custom properties that refer to each other, cycles among them, CSS Values 4's math functions
 //! in declarations, and border-shape (CSS Borders 4 §7) with a rounded polygon (CSS Shapes 1 §3.1), as a page sets them.
-use lilyframe_compiler::clip_path::{corner_shapes, rounded_polygon_path, CORNERS, SHAPE, shape_box, split_shapes, BorderShape, ClipLength, ClipPath, POLYGON, ROUND_POLYGON};
+use lilyframe_compiler::clip_path::{corner_shape_inside, corner_shape_path, corner_shapes, corners_path, rounded_polygon_path, CORNERS, SHAPE, shape_box, split_shapes, BorderShape, ClipLength, ClipPath, POLYGON, ROUND_POLYGON};
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::{Control, Node};
 use lilyframe_compiler::ui::*;
@@ -183,6 +183,34 @@ fn shape_draws_its_commands_against_the_box() {
 }
 
 #[test]
+fn a_border_keeps_its_width_around_each_corner_shape() {
+    // Edge 159: a box of 200 px, its radius 60 px, its border 20 px. Where the outer and the inner paths cross the diagonal
+    // from the corner, and where the inner one meets the inside of the border's side.
+    let length = |px: f64| ClipLength::new(px, 0.0);
+    for (k, outer, inner, side) in [
+        (4.0, 2.5, 21.7, 60.0), (2.0, 9.5, 26.4, 60.0), (1.0, 17.6, 31.7, 60.0), (0.5, 23.3, 37.4, 64.9), (0.0, 30.0, 44.1, 68.3), (-0.5, 36.8, 50.9, 75.0),
+        (-1.0, 42.4, 56.6, 77.5), (-2.0, 50.5, 67.3, 79.9), (-3.0, 55.0, 73.4, 80.0), (f64::NEG_INFINITY, 60.0, 80.0, 80.0),
+    ] {
+        let shape = corner_shape_path([length(60.0); 4], [length(60.0); 4], [k; 4]);
+        let inside = corner_shape_inside([length(60.0); 4], [length(60.0); 4], [k; 4], [20.0; 4], [20.0; 4]);
+        let points = |path: &ClipPath| {
+            let d = corners_path(&path.values, 200.0, 200.0);
+            d.split(' ').filter_map(|w| w.trim_start_matches(['M', 'L']).split_once(',')).filter_map(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?))).collect::<Vec<_>>()
+        };
+        // (Of a round one the arc says it: its ends alone are points.)
+        let diagonal = |path: &ClipPath, radius: f64, from: f64| {
+            let all = points(path);
+            if k == 1.0 { return from + radius * (1.0 - 0.5f64.sqrt()); }
+            all.iter().filter(|p| p.0 < 100.0 && p.1 < 100.0).min_by(|a, b| (a.0 - a.1).abs().total_cmp(&(b.0 - b.1).abs())).expect("a corner").0
+        };
+        assert!((diagonal(&shape, 60.0, 0.0) - outer).abs() < 0.7, "{k}: outer {} not {outer}", diagonal(&shape, 60.0, 0.0));
+        assert!((diagonal(&inside, 40.0, 20.0) - inner).abs() < 0.7, "{k}: inner {} not {inner}", diagonal(&inside, 40.0, 20.0));
+        let met = points(&inside).into_iter().filter(|p| p.0 < 100.0 && (p.1 - 20.0).abs() < 0.01).map(|p| p.0).fold(0.0, f64::max);
+        assert!((met - side).abs() < 1.0, "{k}: met at {met}, not {side}");
+    }
+}
+
+#[test]
 fn corner_shape_keywords_are_superellipse_parameters() {
     assert_eq!(corner_shapes("round"), Some([1.0; 4]));
     assert_eq!(corner_shapes("bevel scoop"), Some([0.0, -1.0, 0.0, -1.0]));
@@ -200,12 +228,13 @@ fn a_rounded_corner_that_is_not_round_is_drawn_as_a_border_shape() {
     );
     let bevel = node(&p, "bevel").border_shape.as_deref().expect("bevel draws through a shape");
     assert_eq!(bevel.shape.kind, CORNERS);
-    assert_eq!(bevel.boxes, [shape_box::BORDER, shape_box::PADDING]);
+    assert_eq!(bevel.boxes, [shape_box::BORDER, shape_box::BORDER]);
     assert_eq!(bevel.width, 4.0);
     // Its own radii are drawn by the shape: the core's are gone.
     assert_eq!(node(&p, "bevel").style.radii.top_left, 0.0);
     let inner = bevel.inner.as_ref().unwrap();
-    assert_eq!(inner.values[0], ClipLength::new(16.0, 0.0));
+    // (Its corners and the widths it is inside of: `a_border_keeps_its_width_around_each_corner_shape`.)
+    assert_eq!((inner.values[0], inner.values[12]), (ClipLength::new(20.0, 0.0), ClipLength::new(4.0, 0.0)));
     // A bevel is a straight cut from one side to the other.
     let svg = bevel.shape.svg(108.0, 68.0, None);
     assert!(svg.contains("M0,20 L1.") || svg.contains("M0,20 L0"), "{svg}");
@@ -283,9 +312,9 @@ fn light_dark_follows_the_element_s_used_colour_scheme() {
     assert_eq!(node(&dark, "n").style.rgba, 0x0000_FFFF);
 }
 
-/// A text whose colour no rule gives is CanvasText (CSS Color 4 §6.2, `color`'s initial value): white where its used
-/// colour scheme is dark, as Chromium's, so that a page of `color-scheme: light dark` reads on its dark background. A
-/// colour given stays, inherited too, whatever scheme a descendant takes.
+/// A text whose colour no rule gives is CanvasText (CSS Color 4 §6.2, `color`'s initial value): white where the root's used
+/// colour scheme is dark, as Chromium's, so that a page of `color-scheme: light dark` reads on its dark background. What
+/// is under the root inherits that colour, whatever scheme it takes (Edge 159; Chromium 152 kept the word).
 #[test]
 fn text_with_no_colour_given_follows_the_used_colour_scheme() {
     let css = ":root { color-scheme: light dark; } .light { color-scheme: light; } .given { color: rgb(1, 2, 3); } .inside { color-scheme: dark; } .dark { color-scheme: dark; }";
@@ -298,12 +327,14 @@ fn text_with_no_colour_given_follows_the_used_colour_scheme() {
     let (light, dark) = (schemed(false, css, body), schemed(true, css, body));
     assert_eq!(text(&light, "t"), 0x0000_00FF);
     assert_eq!(text(&dark, "t"), 0xFFFF_FFFF);
-    // color-scheme: light offers no dark one.
-    assert_eq!(text(&dark, "l"), 0x0000_00FF);
+    // Inherited from the root, in a scheme of its own.
+    assert_eq!(text(&dark, "l"), 0xFFFF_FFFF);
     assert_eq!(text(&dark, "g"), 0x0102_03FF);
     assert_eq!(text(&dark, "i"), 0x0102_03FF);
-    // Without a dark platform, `dark` alone still makes it white; the page without color-scheme stays black.
-    assert_eq!(text(&light, "d"), 0xFFFF_FFFF);
+    // The same the other way; at the root, `dark` alone makes it white without a dark platform.
+    assert_eq!(text(&light, "d"), 0x0000_00FF);
+    let only = schemed(false, ":root { color-scheme: dark }", "<p id=p>dark</p>");
+    assert_eq!(text(&only, "p"), 0xFFFF_FFFF);
     let plain = schemed(true, "", "<p id=p>plain</p>");
     assert_eq!(text(&plain, "p"), 0x0000_00FF);
     // The window's canvas the page leaves to the host: Canvas's dark colour where the root's scheme is dark, white
@@ -358,7 +389,7 @@ fn system_colours_links_and_controls_follow_the_used_colour_scheme() {
         ("s", Control::Select, 0x3B3B_3BFF, 0x8585_85FF),
         ("c", Control::ColorWell, 0x6B6B_6BFF, 0x8585_85FF),
         ("date", Control::TextField, 0x3B3B_3BFF, 0x8585_85FF),
-        ("off", Control::TextField, 0x3B3B_3BFF, 0x8585_85FF),
+        ("off", Control::TextField, 0x3B3B_3BFF, 0x7676_764D),
     ] {
         for page in [&light, &dark] {
             assert_eq!(node(page, id).control, control, "{id}");
@@ -447,8 +478,11 @@ fn an_animated_registered_property_moves_what_reads_it() {
     assert_eq!(frames[8].offset, 0.5);
     assert_eq!(frames[8].rgba, 0x6432_00FF);
     assert_eq!(frames[16].rgba, 0xC864_00FF);
-    // The universal syntax does not interpolate: nothing it moves is run.
-    assert!(node(&p, "b").motion.as_ref().and_then(|m| m.animations.as_ref()).is_none());
+    // The universal syntax does not interpolate: it switches halfway, as one that is not registered.
+    let b = node(&p, "b").motion.as_ref().and_then(|m| m.animations.as_ref()).expect("an animation of --any");
+    let any = b[0].discrete.iter().find(|d| d.property == "--any").expect("given to what reads it");
+    // (Eased: past halfway before the half of its time.)
+    assert_eq!([0.0, 0.2, 0.6].map(|at| any.at(at, None)), [None, None, Some("red".into())]);
 }
 
 #[test]

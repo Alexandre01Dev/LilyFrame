@@ -780,6 +780,10 @@ impl JsWorld for World {
         World::trim(self);
     }
 
+    fn trim_step(&mut self, milliseconds: u32) -> Option<std::time::Duration> {
+        World::trim_step(self, milliseconds)
+    }
+
     fn eval(&mut self, code: &str, filename: &str) -> Result<(), String> {
         if self.js.is_null() {
             return Err(Self::gone());

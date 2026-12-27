@@ -12,7 +12,7 @@ use std::rc::Rc;
 use lilyframe_compiler::motion::{
     field as afield, interpolable, interpolate_transform, kind, length, length_field, length_property, lengths_of, mix, mix_font_size,
     mix_length, mix_tracks, Animation, Direction, Discrete, Easing, Fill, Keyframe, KeyframeFont, ScriptEffect, ScriptKeyframe, ScriptTiming,
-    TransitionSpec, BORDER_OF_TEXT, FILL_OF_TEXT,
+    TransitionSpec, BORDER_OF_TEXT, FILL_OF_TEXT, TOLD,
 };
 use lilyframe_compiler::compiler::transform::{Factors, TransformSource};
 use lilyframe_compiler::compiler::{between, covers};
@@ -355,12 +355,24 @@ fn spec(specs: &[TransitionSpec], kind: u8, text_leaf: bool) -> Option<&Transiti
         LETTER_SPACING if text_leaf => &["letter-spacing"],
         LINE_HEIGHT if text_leaf => &["line-height", "font"],
         RGBA if !text_leaf => &["background-color", "background", "opacity"],
-        BORDER if !text_leaf => &["border-color", "border", "border-top-color", "border-left-color", "opacity"],
+        // (One side's alone moves by declarations: `declares_sides`.)
+        BORDER if !text_leaf => &["border-color", "border", "opacity"],
         TEXT => &["color", "opacity"],
-        TRANSFORM if !text_leaf => &["transform", "translate", "rotate", "scale"],
+        TRANSFORM if !text_leaf => {
+            &["transform", "translate", "rotate", "scale", "offset", "offset-distance", "offset-path", "offset-position", "offset-rotate", "offset-anchor"]
+        }
         _ => &[],
     };
     specs.iter().rev().find(|s| s.property == "all" || names.contains(&s.property.as_str()))
+}
+
+/// Whether a transition is of a border or a background of the text's colour, with the text's.
+fn follows(spec: &TransitionSpec) -> bool {
+    spec.property == BORDER_OF_TEXT || spec.property == FILL_OF_TEXT
+}
+
+fn is_side_colour(property: &str) -> bool {
+    matches!(property, "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color")
 }
 
 /// The CSS properties a field's transition is of, as Chromium names them in its events: the longhands it moves (a
@@ -396,12 +408,11 @@ fn properties_of(kind: u8, property: &str) -> Vec<String> {
         LETTER_SPACING => names(&["letter-spacing"]),
         LINE_HEIGHT => names(&["line-height"]),
         RGBA => names(&["background-color"]),
-        BORDER if matches!(property, "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color") => {
-            vec![property.to_string()]
-        }
         BORDER => names(&["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"]),
         TEXT => names(&["color"]),
         _ if matches!(property, "translate" | "rotate" | "scale") => vec![property.to_string()],
+        // (Told of apart: `Running::told`.)
+        _ if property.starts_with("offset") => Vec::new(),
         _ => names(&["transform"]),
     }
 }
@@ -486,9 +497,17 @@ struct Running {
     scripted: bool,
     cancelled: bool,
     dirty: bool,
+    // Scripts alone are told of it (`motion::TOLD`): nothing drawn reads it.
+    told: bool,
 }
 
 impl Running {
+    /// When it next has an event to report, on the motion clock: its start once its delay is over, then its end.
+    fn next_report(&self) -> Option<f64> {
+        let active = if self.started { self.duration } else { 0.0 };
+        (self.frozen.is_none() && self.rate > 0.0).then(|| self.start - self.delay + (self.delay + active) / self.rate)
+    }
+
     /// Its current time (Web Animations 1 §4.4.4): from the time it began (its delay starts there), at its rate, or as
     /// held.
     fn current(&self, now: f64) -> f64 {
@@ -545,11 +564,12 @@ impl Running {
     /// The value it gives its property now, when it moves it by declarations (`DECLARED`).
     fn text_at(&self, progress: f64) -> Option<String> {
         let texts = self.texts.as_deref()?;
+        let end = |at: usize| Some(lilyframe_compiler::motion::unmarked(&texts[at]).to_string());
         if progress >= 1.0 {
-            return Some(texts[1].clone());
+            return end(1);
         }
         let p = self.easing.at(progress);
-        between(&self.properties[0], &texts[0], &texts[1], p).or_else(|| Some(texts[usize::from(p >= 0.5)].clone()))
+        between(&self.properties[0], &texts[0], &texts[1], p).or_else(|| end(usize::from(p >= 0.5)))
     }
 
     /// Its transformation's maps now, for a box that leaves its plane (`Node::factors`); None: it is not one of a
@@ -609,9 +629,20 @@ pub struct Transitions {
 }
 
 impl Transitions {
-    /// Whether a transition runs: the window must be drawn again.
+    /// Whether a transition runs: the window must be drawn again. (Not for one that scripts alone are told of, but at what it
+    /// reports: `next_report`.)
     pub fn active(&self) -> bool {
-        self.running.iter().any(|r| r.frozen.is_none() || r.dirty || r.cancelled)
+        self.running.iter().any(|r| r.frozen.is_none() && !r.told || r.dirty || r.cancelled)
+    }
+
+    /// When those that ask for no frame next have an event to report, on the motion clock.
+    pub fn next_report(&self) -> Option<f64> {
+        self.running.iter().filter(|r| r.told).filter_map(Running::next_report).min_by(f64::total_cmp)
+    }
+
+    /// Whether one of them has now: `advance` is then due.
+    pub fn due(&self, now: f64) -> bool {
+        self.next_report().is_some_and(|at| at <= now)
     }
 
     /// How many run.
@@ -649,6 +680,8 @@ impl Transitions {
     /// on; one going back to where it started is shortened (§3.1). Its value of each moment is a declaration of its
     /// element (`declarations_wanted`).
     pub fn intercept_declared(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, property: &str, before: &str, after: &str) {
+        let told = property.starts_with(TOLD);
+        let property = property.trim_start_matches(TOLD);
         let old = self.running.of(node).find(|(_, r)| r.kind == DECLARED && r.node == node && r.properties[0] == property).map(|(at, _)| at);
         if old.is_some_and(|i| self.running[i].texts.as_ref().is_some_and(|t| t[1] == after)) {
             return;
@@ -676,7 +709,7 @@ impl Transitions {
         let spec = TransitionSpec { property: property.to_string(), ..spec.clone() };
         self.begin(now, node, DECLARED, NONE, NONE, (duration, delay, shortening, NONE), &spec, node);
         if let Some(r) = self.running.last_mut() {
-            r.texts = Some(Box::new([from, after.to_string(), reversing_start]));
+            (r.texts, r.told) = (Some(Box::new([from, after.to_string(), reversing_start])), told);
         }
     }
 
@@ -686,11 +719,23 @@ impl Transitions {
         self.running.of(node).any(|(_, r)| r.kind == DECLARED && r.node == node && r.properties[0].ends_with("-radius"))
     }
 
+    /// The colours a transition moves by declarations for this node (`mask_bit`): they are then not the host's to move.
+    fn declares_colours(&self, node: usize) -> u64 {
+        self.running.of(node).filter(|(_, r)| r.kind == DECLARED && r.node == node).fold(0, |all, (_, r)| {
+            all | match r.properties[0].as_str() {
+                "color" => mask_bit(TEXT),
+                "background-color" => mask_bit(RGBA),
+                property if is_side_colour(property) => mask_bit(BORDER),
+                _ => 0,
+            }
+        })
+    }
+
     /// The nodes whose transitions give them other declarations now than the page's compilation has of them, with those
     /// (none once over).
     pub fn declarations_wanted(&self, now: f64) -> std::collections::BTreeMap<usize, Vec<(String, String)>> {
         let mut lists: std::collections::BTreeMap<usize, Vec<(String, String)>> = self.given.keys().map(|&n| (n, Vec::new())).collect();
-        for r in self.running.iter().filter(|r| r.kind == DECLARED && !r.cancelled) {
+        for r in self.running.iter().filter(|r| r.kind == DECLARED && !r.cancelled && !r.told) {
             if let Some(text) = r.text_at(r.progress(now)) {
                 lists.entry(r.node).or_default().push((r.properties[0].clone(), text));
             }
@@ -724,6 +769,10 @@ impl Transitions {
         if let Some(r) = declared {
             return r.text_at(r.progress(now));
         }
+        // (What says where a box is on its path is not known but by those.)
+        if property.starts_with("offset-") {
+            return None;
+        }
         let mut k = beneath(&Held::default());
         let mut source = None;
         let kinds = lilyframe_compiler::motion::lengths_of(property);
@@ -739,7 +788,7 @@ impl Transitions {
         match property {
             _ if !kinds.is_empty() => {}
             "background-color" => k.rgba = of(RGBA)?.at(now).rgba,
-            "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => k.border_rgba = of(BORDER)?.at(now).rgba,
+            _ if is_side_colour(property) => k.border_rgba = of(BORDER)?.at(now).rgba,
             "color" => k.text_rgba = of(TEXT)?.at(now).rgba,
             "outline-color" => return Some(lilyframe_compiler::motion::css_color(of(OUTLINE)?.at(now).rgba)),
             "opacity" => k.opacity = of(OPACITY)?.at(now).length.value,
@@ -874,6 +923,7 @@ impl Transitions {
         // (Those the after-change style no longer names end, §3.)
         self.remove_where(now, node, |r| r.kind == DECLARED && !specs.iter().any(|s| covers(s, &r.properties[0])));
         let corners = self.declares_corners(node);
+        let colours = self.declares_colours(event_target);
         for kind in KINDS {
             // A text leaf's colour and font are its text style's (intercept_text); a box's style carries none of these,
             // nor its group opacity (intercept_opacity).
@@ -882,6 +932,11 @@ impl Transitions {
             }
             // Driven by an animation: no transition starts, a running one is left as it is (`masked`).
             if self.is_masked(node, kind) {
+                continue;
+            }
+            // (A border or a background of the text's colour with it.)
+            if colours != 0 && (colours & mask_bit(kind) != 0 || colours & mask_bit(TEXT) != 0 && spec(specs, kind, leaf_kinds).is_some_and(|s| follows(s))) {
+                self.remove(now, node, kind);
                 continue;
             }
             let old = self.find(node, kind);
@@ -947,7 +1002,18 @@ impl Transitions {
             if duration + delay <= 0.0 || same {
                 continue;
             }
-            self.begin(now, node, kind, from, to, (duration, delay, shortening, reversing_start), spec, event_target);
+            // (Of the parts of a transformation, those that change and that a transition names.)
+            let names = sources.as_ref().map(|s| {
+                let parts = [
+                    ("transform", s.0.list != s.1.list),
+                    ("translate", s.0.translate != s.1.translate),
+                    ("rotate", s.0.rotate != s.1.rotate),
+                    ("scale", s.0.scale != s.1.scale),
+                ];
+                let named = parts.iter().filter(|(name, other)| *other && specs.iter().any(|s| s.covers(name))).map(|(name, _)| name.to_string());
+                named.collect::<Vec<_>>()
+            });
+            self.begin_named(now, node, kind, from, to, (duration, delay, shortening, reversing_start), spec, event_target, names);
             if let Some(r) = self.running.last_mut() {
                 r.sources = sources;
             }
@@ -988,8 +1054,13 @@ impl Transitions {
 
     #[allow(clippy::too_many_arguments)]
     fn begin(&mut self, now: f64, node: usize, kind: u8, from: Value, to: Value, timing: (f64, f64, f64, Value), spec: &TransitionSpec, target: usize) {
+        self.begin_named(now, node, kind, from, to, timing, spec, target, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_named(&mut self, now: f64, node: usize, kind: u8, from: Value, to: Value, timing: (f64, f64, f64, Value), spec: &TransitionSpec, target: usize, names: Option<Vec<String>>) {
         let (duration, delay, shortening, reversing_start) = timing;
-        let properties = properties_of(kind, &spec.property);
+        let properties = names.unwrap_or_else(|| properties_of(kind, &spec.property));
         // One transition of the style change for the scripts: its element's runnings of the same properties begun now.
         let uid = match self.running.of(target).find(|(_, r)| r.target == target && r.generation == now && r.properties == properties) {
             Some((_, r)) => r.uid,
@@ -1023,6 +1094,7 @@ impl Transitions {
             scripted: false,
             cancelled: false,
             dirty: false,
+            told: false,
         };
         Self::emit(&mut self.events, &started, "transitionrun", now);
         self.running.push(started);
@@ -1461,6 +1533,28 @@ struct Playing {
 }
 
 impl Playing {
+    /// Whether nothing drawn comes of it: scripts alone are told what it gives, by the clock when they ask (`told_value`). No
+    /// frame is made for it, but for what it reports (`next_report`).
+    fn silent(&self) -> bool {
+        self.animation.fields == afield::NONE && self.animation.discrete.iter().all(|d| d.told().is_some())
+    }
+
+    /// When it next has an event to report, on the motion clock (`report`): its start once its delay is over, an iteration
+    /// if the page listens to them, its end.
+    fn next_report(&self) -> Option<f64> {
+        if self.frozen.is_some() || self.rate <= 0.0 || self.phase == 2 {
+            return None;
+        }
+        let a = &*self.animation;
+        let total = a.active_duration();
+        let from = match self.phase {
+            0 => 0.0,
+            _ if a.duration > 0.0 && ITERATIONS_HEARD.with(|heard| heard.get()) => ((self.iteration + 1.0) * a.duration).min(total),
+            _ => total,
+        };
+        from.is_finite().then(|| self.start + (a.delay + from) / self.rate)
+    }
+
     fn time(&self, now: f64) -> f64 {
         self.frozen.unwrap_or((now - self.start) * self.rate)
     }
@@ -1595,6 +1689,26 @@ pub struct Animations {
     pub declarations_wanted: Vec<(usize, Vec<(String, String)>)>,
     /// A script animation that may give declarations was taken away: the next advance says what remains.
     declarations_due: bool,
+    /// When they were last advanced, on the motion clock and on the machine's (`told_value`).
+    clock: Option<(f64, std::time::Instant)>,
+}
+
+thread_local! {
+    /// Whether an animation began since the last advance (`begun`).
+    static BEGUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether a page of this thread listens to `animationiteration` (`hear_iterations`).
+    static ITERATIONS_HEARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A page of this thread listens to `animationiteration`: an animation that draws nothing is woken for each.
+pub fn hear_iterations() {
+    ITERATIONS_HEARD.with(|heard| heard.set(true));
+}
+
+/// Whether an animation of a page of this thread began and gave nothing yet: a script that reads a style then has what it
+/// gives at its start, as in a browser.
+pub fn begun() -> bool {
+    BEGUN.with(|begun| begun.get())
 }
 
 /// No node: a script animation's element has none (out of the tree, or not found again yet).
@@ -1726,7 +1840,7 @@ fn hold<'a>(held: &'a mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, 
 /// The declarations an animation gives its node at a progress for the properties it does not move by itself, over those
 /// before them.
 fn declare(declared: &mut HashMap<usize, Vec<(String, String)>>, node: usize, discrete: &[Discrete], progress: f64) {
-    for d in discrete {
+    for d in discrete.iter().filter(|d| d.told().is_none()) {
         let under = declared.get(&node).and_then(|list| list.iter().find(|(p, _)| p == &d.property)).map(|(_, value)| value.clone());
         if let Some(value) = d.at(progress, under.as_deref()) {
             let list = declared.entry(node).or_default();
@@ -1904,19 +2018,37 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
     }
 }
 
+impl Scripted {
+    /// Whether nothing drawn comes of it (`Playing::silent`): its scripts keep the time of its end themselves.
+    fn silent(&self) -> bool {
+        self.parts.iter().all(Playing::silent) && self.discrete.iter().all(|d| d.told().is_some())
+    }
+}
+
 impl Animations {
-    /// Whether an animation still changes something, or has values to write: the window must be drawn again.
     /// How many there are to work out at a moment, those kept at their end among them.
     pub fn count(&self) -> usize {
         self.playing.len() + self.filled.len() + self.scripted.len()
     }
 
+    /// Whether an animation still changes something, or has values to write: the window must be drawn again. (Not for one
+    /// that scripts alone are told of, but at what it reports: `next_report`.)
     pub fn active(&self) -> bool {
         !self.removed.is_empty()
-            || self.playing.iter().any(|p| p.frozen.is_none() || p.dirty)
+            || self.playing.iter().any(|p| p.dirty || p.frozen.is_none() && !p.silent())
             || self.filled.iter().any(|p| p.dirty)
-            || self.scripted.iter().any(|s| s.dirty || s.stale || s.clock.moving())
+            || self.scripted.iter().any(|s| s.dirty || s.stale || s.clock.moving() && !s.silent())
             || self.declarations_due
+    }
+
+    /// When those that ask for no frame next have an event to report, on the motion clock.
+    pub fn next_report(&self) -> Option<f64> {
+        self.playing.iter().filter(|p| p.silent()).filter_map(Playing::next_report).min_by(f64::total_cmp)
+    }
+
+    /// Whether one of them has now: `advance` is then due.
+    pub fn due(&self, now: f64) -> bool {
+        self.next_report().is_some_and(|at| at <= now)
     }
 
     /// A script's animation set (`Element.animate`, its effect's keyframes, timing or target changed): `effect` its
@@ -1985,6 +2117,9 @@ impl Animations {
     /// they move by declarations, which its page's compilation knows).
     pub fn computed_value(&self, node: usize, property: &str, size: Option<[f64; 2]>) -> Option<String> {
         use lilyframe_compiler::motion::{css_value_in, fields_of, given, lengths_of};
+        if let Some(told) = self.told_value(node, property) {
+            return Some(told);
+        }
         let h = self.held.get(&node)?;
         let asked = given(fields_of(property), lengths_of(property).iter().copied());
         if asked == 0 || h.given & asked != asked {
@@ -1992,6 +2127,20 @@ impl Animations {
         }
         let k = beneath(h);
         css_value_in(property, &k, k.transform_source.as_deref(), size)
+    }
+
+    /// What they give a property nothing drawn reads now (`Discrete::told`): None for the others.
+    fn told_value(&self, node: usize, property: &str) -> Option<String> {
+        let now = || self.clock.map_or(0.0, |(now, at)| now + at.elapsed().as_secs_f64() * 1000.0);
+        let of = |a: &Animation, progress: Option<f64>| a.discrete.iter().find(|d| d.told() == Some(property)).and_then(|d| d.at(progress?, None));
+        let mut playing = self.filled.iter().chain(&self.playing).filter(|p| p.node == node && !p.animation.discrete.is_empty());
+        let css = || playing.by_ref().filter_map(|p| of(&p.animation, p.animation.sample(p.time(now()), p.rate >= 0.0).progress)).last();
+        let mut scripted = self.scripted.iter().rev().filter(|s| s.node == node && !s.discrete.is_empty());
+        let script = scripted.find_map(|s| {
+            let d = s.discrete.iter().find(|d| d.told() == Some(property))?;
+            d.at(s.sampler.sample(s.clock.local(now())?, s.clock.rate >= 0.0).progress?, None)
+        });
+        script.or_else(css)
     }
 
     /// A script animation's values at a local time (`Animation.commitStyles`, the bridge's `anim.values`), each property
@@ -2033,7 +2182,7 @@ impl Animations {
                 Some(text) => text,
                 None => interpolated().or_else(|| {
                     // (What the declarations of the moment move, a shorthand's when they say all of it alike.)
-                    let of = |name: &str| s.discrete.iter().find(|d| d.property == name)?.at(progress, None);
+                    let of = |name: &str| s.discrete.iter().find(|d| d.told().unwrap_or(&d.property) == name)?.at(progress, None);
                     let mut parts = lilyframe_compiler::compiler::longhands(p).into_iter().map(of);
                     let first = parts.next().flatten().filter(|first| parts.all(|part| part.as_ref() == Some(first)));
                     first.or_else(|| Discrete { property: p.to_string(), keys, own: None }.at(progress, None))
@@ -2119,6 +2268,7 @@ impl Animations {
     }
 
     fn begin(&mut self, node: usize, animation: Rc<Animation>, now: f64) -> Playing {
+        BEGUN.with(|begun| begun.set(true));
         self.next_id += 1;
         self.next_uid += 1;
         let frozen = animation.paused.then_some(0.0);
@@ -2170,6 +2320,7 @@ impl Animations {
 
     /// The animations of a page's nodes, started now (a page shown, its elements styled).
     pub fn start(&mut self, now: f64, page: &Page) {
+        self.clock = Some((now, std::time::Instant::now()));
         for (n, node) in page.nodes.iter().enumerate() {
             let Some(animations) = node.motion.as_ref().and_then(|m| m.animations.as_ref()) else { continue };
             for a in animations {
@@ -2416,7 +2567,9 @@ impl Animations {
     /// with a forwards fill.
     pub fn advance(&mut self, now: f64, page: &mut Page) -> Vec<(usize, u32, bool)> {
         let mut changed = Vec::new();
-        if !self.active() {
+        BEGUN.with(|begun| begun.set(false));
+        self.clock = Some((now, std::time::Instant::now()));
+        if !self.active() && !self.due(now) {
             return changed;
         }
         let mut frame = Frame::default();
@@ -2436,8 +2589,9 @@ impl Animations {
         let mut finished: Vec<u64> = Vec::new();
         for p in self.playing.iter_mut() {
             let time = p.time(now);
-            // (Its events as its time goes forwards; one a script holds tells where it was put, as Blink's phases do.)
-            if p.rate > 0.0 && (p.frozen.is_none() || p.scripted) {
+            // (Its events as its time goes forwards; one held, by a script or paused as it began, tells where it was put, as
+            // Blink's phases do.)
+            if p.rate > 0.0 {
                 Self::report(&mut self.events, p, time, now);
             }
             let at = p.animation.sample(time, p.rate >= 0.0);
@@ -2643,6 +2797,100 @@ mod tests {
             discrete: Vec::new(),
             gaps: Vec::new(),
         }
+    }
+
+    /// `widening`, but of a property that scripts alone are told of.
+    fn told(delay: f64, iterations: f64) -> Animation {
+        let keys = vec![(0.0, Easing::linear(), Some("1px".to_string())), (1.0, Easing::linear(), Some("2px".to_string()))];
+        let discrete = vec![Discrete { property: format!("{TOLD}--u"), keys, own: None }];
+        Animation { fields: af::NONE, lengths: None, discrete, delay, iterations, ..widening() }
+    }
+
+    /// An animation that gives scripts alone something asks for a frame at what it reports, and for none between.
+    #[test]
+    fn an_animation_that_draws_nothing_asks_for_no_frame_but_at_its_events() {
+        let playing = |animation: Animation| {
+            let motion = NodeMotion { animations: Some(vec![animation]), ..NodeMotion::default() };
+            let page = page(Some(motion));
+            let mut a = Animations::default();
+            a.start(0.0, &page);
+            (page, a)
+        };
+        let (mut p, mut a) = playing(told(500.0, 2.0));
+        assert!(a.active(), "new: its first frame");
+        assert!(a.advance(0.0, &mut p).is_empty());
+        assert_eq!((a.active(), a.next_report()), (false, Some(500.0)), "its start");
+        assert!(a.advance(400.0, &mut p).is_empty() && !a.due(499.0) && a.due(500.0));
+        a.advance(500.0, &mut p);
+        assert_eq!((a.active(), a.next_report()), (false, Some(2500.0)), "its end: nobody listens to its iterations");
+        a.advance(2500.0, &mut p);
+        assert_eq!((a.active(), a.next_report()), (false, None));
+        assert_eq!(kinds(a.events.take()), vec![("animationstart", "w".into(), 0.0), ("animationend", "w".into(), 2.0)]);
+        // One without an end reports its start and wakes nothing more, until its iterations are listened to.
+        let (mut p, mut a) = playing(told(0.0, f64::INFINITY));
+        a.advance(0.0, &mut p);
+        assert_eq!((a.active(), a.next_report()), (false, None));
+        assert_eq!(kinds(a.events.take()), vec![("animationstart", "w".into(), 0.0)]);
+        std::thread::scope(|threads| {
+            // (Heard on its own thread: the others' tests are of pages that listen to nothing.)
+            threads.spawn(|| {
+                hear_iterations();
+                let (mut p, mut a) = playing(told(0.0, f64::INFINITY));
+                a.advance(0.0, &mut p);
+                assert_eq!((a.active(), a.next_report()), (false, Some(1000.0)));
+                a.advance(1000.0, &mut p);
+                assert_eq!(a.next_report(), Some(2000.0));
+            });
+        });
+        // One that draws asks for each.
+        let (mut p, mut a) = playing(widening());
+        a.advance(0.0, &mut p);
+        assert_eq!((a.active(), a.next_report()), (true, None));
+    }
+
+    /// A page whose only animation is one of those is at rest between its start and its end, woken by then, and its scripts
+    /// are told that it ended.
+    #[test]
+    fn a_page_whose_only_animation_draws_nothing_is_at_rest_until_its_end() {
+        let page = "<!doctype html><style>@keyframes u { from { --u: 1px } to { --u: 2px } } #a { animation: u 300ms }</style><body><div id=a>a</div></body>";
+        let dir = std::env::temp_dir().join(format!("lf-told-rest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.lay_out_in_motion(400.0, 300.0).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        let mut told: Vec<&str> = view.take_css_events().into_iter().map(|e| e.kind).collect();
+        assert_eq!(told, ["animationstart"]);
+        assert!(!view.animating_why().contains("animations"), "{}", view.animating_why());
+        let wake = view.wake_at().expect("woken for its end");
+        assert!(wake <= end, "{:?} late", wake - end);
+        std::thread::sleep(wake.saturating_duration_since(std::time::Instant::now()));
+        view.lay_out_in_motion(400.0, 300.0).unwrap();
+        told.extend(view.take_css_events().into_iter().map(|e| e.kind));
+        assert_eq!(told, ["animationstart", "animationend"]);
+        assert!(!view.animating_why().contains("animations"));
+    }
+
+    /// The same of a transition.
+    #[test]
+    fn a_transition_that_draws_nothing_asks_for_no_frame_but_at_its_events() {
+        let spec = |property: &str| TransitionSpec { property: property.into(), duration: 400.0, delay: 100.0, easing: Easing::linear() };
+        let mut page = page(None);
+        let mut t = Transitions::default();
+        t.intercept_declared(0.0, 0, Some(&[spec("--u")]), &format!("{TOLD}--u"), "1px", "3px");
+        assert_eq!((t.active(), t.next_report()), (false, Some(100.0)));
+        t.advance(100.0, &mut page);
+        assert_eq!((t.active(), t.next_report()), (false, Some(500.0)));
+        assert_eq!(t.computed_value(300.0, 0, "--u", None).as_deref(), Some("2px"));
+        t.advance(500.0, &mut page);
+        assert_eq!((t.active(), t.next_report()), (false, None));
+        let names = |events: Vec<CssEvent>| events.into_iter().map(|e| e.kind).collect::<Vec<_>>();
+        assert_eq!(names(t.events.take()), ["transitionrun", "transitionstart", "transitionend"]);
+        // Read by something drawn, it asks for each.
+        t.intercept_declared(600.0, 0, Some(&[spec("--u")]), "--u", "1px", "3px");
+        assert_eq!((t.active(), t.next_report()), (true, None));
     }
 
     #[test]

@@ -14,7 +14,7 @@
   // The element around one in the flat tree: its slot, its parent, its shadow root's host. A select's list is in its
   // select (0895-select.js puts it in the body): the press on it is on what holds the select, inert as it is.
   function flatParent(id) {
-    if (selectPopup && idOf(selectPopup.panel) === id) return selectPopup.id;
+    if (selectPopup?.panel && idOf(selectPopup.panel) === id) return selectPopup.id;
     const slot = findSlot(id);
     if (slot) return slot;
     const p = N.parent(id);

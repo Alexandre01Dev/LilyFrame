@@ -22,6 +22,8 @@ pub struct Element {
     /// IDL state. Setting this property must not create a matching HTML attribute.
     pub indeterminate: bool,
     pub popover_open: bool,
+    /// A custom element its page's scripts defined (`Element::is_defined`).
+    pub defined: bool,
     /// Attributes in their first order (names lower case; looked up ignoring ASCII case, as the C# dictionary does).
     pub attributes: Vec<(String, String)>,
     /// Elements and text nodes, in document order.
@@ -36,6 +38,25 @@ pub struct Element {
     pub shadow: i32,
     /// What few elements have (`RareElement`; read as the element's own members).
     pub rare: Apart<RareElement>,
+}
+
+/// Where an open `::picker(select)` is: its place in the top layer, and the offsets and the limits its scripts found for it,
+/// in CSS pixels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picker {
+    pub order: u32,
+    pub place: Vec<(&'static str, f64)>,
+}
+
+impl Picker {
+    /// `left`, then `top` or (after a `^`) `bottom`, the least width and the most height, separated by spaces.
+    pub fn parse(order: u32, text: &str) -> Option<Picker> {
+        let words: Vec<&str> = text.split(' ').collect();
+        let [left, edge, width, height] = words[..] else { return None };
+        let (side, edge) = edge.strip_prefix('^').map_or(("top", edge), |bottom| ("bottom", bottom));
+        let of = |name: &'static str, value: &str| Some((name, value.parse::<f64>().ok().filter(|v| v.is_finite())?));
+        Some(Picker { order, place: vec![of("left", left)?, of(side, edge)?, of("min-width", width)?, of("max-height", height)?] })
+    }
 }
 
 /// The members of `Element` few elements have, apart: a page of 20,000 nodes held 1.4 MB of them, all empty.
@@ -55,6 +76,8 @@ pub struct RareElement {
     pub fullscreen: bool,
     /// An element of the top layer (a modal dialog, an open popover, one in full screen): the order it was opened in, from 1; 0 out of it.
     pub top_layer: u32,
+    /// The box of options its page's scripts opened for a drop-down list the page draws (`appearance: base-select`).
+    pub picker: Option<Box<Picker>>,
     /// What a `<template>` was written with: the children of its contents, a document fragment of a document of its own
     /// (HTML §4.12.3), and none of its `children`, so that no style, selector, sheet, script nor picture in there is the
     /// page's. Their `parent` is the template all the same, which holds them (`Element::held`, `Dom::detach`).
@@ -66,7 +89,7 @@ pub struct RareElement {
 
 impl OrNone for RareElement {
     fn none() -> &'static RareElement {
-        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, fullscreen: false, top_layer: 0, contents: Vec::new(), lower: None };
+        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, fullscreen: false, top_layer: 0, picker: None, contents: Vec::new(), lower: None };
         &NONE
     }
 }
@@ -100,6 +123,13 @@ impl Element {
 
     pub fn is_foreign(&self) -> bool {
         self.namespace.is_some()
+    }
+
+    /// `:defined`: an element of a name of its own, or `is` one, once its page's scripts defined it; any other.
+    pub fn is_defined(&self) -> bool {
+        const TAKEN: [&str; 8] =
+            ["annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri", "font-face-format", "font-face-name", "missing-glyph"];
+        self.defined || self.is_foreign() || !(self.tag.contains('-') && !TAKEN.contains(&self.tag.as_str()) || self.attr("is").is_some_and(|is| is.contains('-')))
     }
 
     pub fn attr(&self, name: &str) -> Option<&str> {

@@ -133,14 +133,14 @@ impl super::super::Compilation {
         while let Some(x) = at {
             if x == svg {
                 if let Some(v) = last_declaration(root_page, property).or_else(|| self.dom[x].attr(property).map(str::to_string)) {
-                    return svg_value(&v, custom, color);
+                    return svg_value(&v, custom.of(x), color);
                 }
                 break;
             }
             let own = self.dom[x].attr("style").and_then(|s| last_declaration(s, property));
             let page = page_styles.get(&x).and_then(|s| last_declaration(s, property));
             if let Some(v) = own.or(page).or_else(|| self.dom[x].attr(property).map(str::to_string)) {
-                return svg_value(&v, custom, color);
+                return svg_value(&v, custom.of(x), color);
             }
             if !inherited {
                 break;
@@ -221,8 +221,10 @@ fn svg_value(value: &str, custom: PageValues, color: &str) -> String {
 
 /// The last value of `property` among a style attribute's declarations.
 pub(super) fn last_declaration(style: &str, property: &str) -> Option<String> {
-    style
-        .split(';')
+    // (Not those of an `if()`.)
+    let parts = |text: &str| crate::motion::top_level(text, ';').into_iter().map(str::to_string).collect::<Vec<_>>();
+    parts(style)
+        .iter()
         .filter_map(|d| d.split_once(':'))
         .filter(|(p, _)| p.trim().eq_ignore_ascii_case(property))
         .map(|(_, v)| v.trim().trim_end_matches("!important").trim().to_string())

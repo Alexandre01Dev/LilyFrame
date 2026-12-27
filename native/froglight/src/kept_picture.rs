@@ -1,4 +1,4 @@
-//! macOS: the first picture of a page from the web, kept for its next visit (`--keep-compiled` with `"pictures": true`).
+//! The first picture of a page from the web, kept for its next visit (`--keep-compiled` with `"pictures": true`).
 //! The same HTML, style sheets and fonts in a view of the same size, scale, zoom and theme give the same first frame: it
 //! is shown as soon as they are known to be the same, while the page itself is compiled, and the page takes its place.
 //! No script hears of it, and what the user does over it waits for the page.
@@ -18,13 +18,71 @@ use crate::kept_pages::Page;
 use crate::view_out::ViewOut;
 use crate::view_surface::Shot;
 
-#[link(name = "compression")]
-unsafe extern "C" {
-    fn compression_encode_buffer(to: *mut u8, room: usize, from: *const u8, size: usize, scratch: *mut u8, how: u32) -> usize;
-    fn compression_decode_buffer(to: *mut u8, room: usize, from: *const u8, size: usize, scratch: *mut u8, how: u32) -> usize;
+/// The system's own fast packing: each gives how many bytes it wrote into `to`, 0 when it could not.
+#[cfg(target_os = "macos")]
+mod packing {
+    #[link(name = "compression")]
+    unsafe extern "C" {
+        fn compression_encode_buffer(to: *mut u8, room: usize, from: *const u8, size: usize, scratch: *mut u8, how: u32) -> usize;
+        fn compression_decode_buffer(to: *mut u8, room: usize, from: *const u8, size: usize, scratch: *mut u8, how: u32) -> usize;
+    }
+    /// COMPRESSION_LZ4.
+    const LZ4: u32 = 0x100;
+
+    pub fn pack(from: &[u8], to: &mut [u8]) -> usize {
+        // SAFETY: both slices live through the call, with their lengths; no scratch buffer: it makes its own.
+        unsafe { compression_encode_buffer(to.as_mut_ptr(), to.len(), from.as_ptr(), from.len(), std::ptr::null_mut(), LZ4) }
+    }
+
+    pub fn unpack(from: &[u8], to: &mut [u8]) -> usize {
+        // SAFETY: both slices live through the call, with their lengths: nothing is written past `to`.
+        unsafe { compression_decode_buffer(to.as_mut_ptr(), to.len(), from.as_ptr(), from.len(), std::ptr::null_mut(), LZ4) }
+    }
 }
-/// COMPRESSION_LZ4.
-const LZ4: u32 = 0x100;
+
+/// Windows's (Compression API, Windows 8 and later).
+#[cfg(windows)]
+mod packing {
+    use std::ffi::c_void;
+
+    #[link(name = "cabinet")]
+    unsafe extern "system" {
+        fn CreateCompressor(algorithm: u32, allocate: *const c_void, handle: *mut *mut c_void) -> i32;
+        fn Compress(handle: *mut c_void, from: *const c_void, size: usize, to: *mut c_void, room: usize, written: *mut usize) -> i32;
+        fn CloseCompressor(handle: *mut c_void) -> i32;
+        fn CreateDecompressor(algorithm: u32, allocate: *const c_void, handle: *mut *mut c_void) -> i32;
+        fn Decompress(handle: *mut c_void, from: *const c_void, size: usize, to: *mut c_void, room: usize, written: *mut usize) -> i32;
+        fn CloseDecompressor(handle: *mut c_void) -> i32;
+    }
+    const COMPRESS_ALGORITHM_XPRESS: u32 = 3;
+
+    pub fn pack(from: &[u8], to: &mut [u8]) -> usize {
+        let (mut handle, mut written) = (std::ptr::null_mut(), 0usize);
+        // SAFETY: a compressor of this call's, closed once; both slices live through it, with their lengths.
+        unsafe {
+            if from.is_empty() || CreateCompressor(COMPRESS_ALGORITHM_XPRESS, std::ptr::null(), &mut handle) == 0 {
+                return 0;
+            }
+            let done = Compress(handle, from.as_ptr().cast(), from.len(), to.as_mut_ptr().cast(), to.len(), &mut written);
+            CloseCompressor(handle);
+            if done == 0 { 0 } else { written }
+        }
+    }
+
+    pub fn unpack(from: &[u8], to: &mut [u8]) -> usize {
+        let (mut handle, mut written) = (std::ptr::null_mut(), 0usize);
+        // SAFETY: as `pack`: nothing is written past `to`.
+        unsafe {
+            if from.is_empty() || CreateDecompressor(COMPRESS_ALGORITHM_XPRESS, std::ptr::null(), &mut handle) == 0 {
+                return 0;
+            }
+            let done = Decompress(handle, from.as_ptr().cast(), from.len(), to.as_mut_ptr().cast(), to.len(), &mut written);
+            CloseDecompressor(handle);
+            if done == 0 { 0 } else { written }
+        }
+    }
+}
+
 /// The picture is packed, and unpacked, in as many parts, each on its own.
 const BANDS: usize = 8;
 /// A page made of more files keeps no picture: asking for them all again would take the time it saves.
@@ -88,8 +146,9 @@ impl Opening {
     }
 
     /// The picture kept of this page shown where the window shows it, `whole` saying that the page itself is ready,
-    /// which ends it. Whether it was shown.
-    pub fn show(&mut self, out: &mut ViewOut, zoom: f32, whole: impl Fn() -> bool) -> bool {
+    /// which ends it. Whether it was shown. `put` shows a picture of a size in pixels, which it has filled (each pixel four
+    /// bytes, premultiplied, the bottom row first).
+    pub fn show(&mut self, out: &mut ViewOut, zoom: f32, whole: impl Fn() -> bool, put: impl FnOnce(&mut ViewOut, i32, i32, &dyn Fn(&mut [u8]) -> bool) -> bool) -> bool {
         let Some(bytes) = self.page.read() else { return false };
         let Some((of, packed)) = read(&bytes) else { return false };
         let Some(layout) = out.wait_shown(&whole) else { return false };
@@ -103,7 +162,7 @@ impl Opening {
             }
         }
         self.same = true;
-        out.show_pixels(w, h, |pixels| unpack(&packed, pixels, h as usize))
+        put(out, w, h, &|pixels| unpack(&packed, pixels, h as usize))
     }
 
     /// The page is compiled: the files read until now are what its first frame depends on.
@@ -175,8 +234,7 @@ fn pack(pixels: &[u8], rows: usize) -> Option<Vec<Vec<u8>>> {
         .map(|band| {
             let from = &pixels[band.start * stride..band.end * stride];
             let mut to = vec![0u8; from.len() + from.len() / 64 + 256];
-            // SAFETY: both slices live through the call, with their lengths; no scratch buffer: it makes its own.
-            let size = unsafe { compression_encode_buffer(to.as_mut_ptr(), to.len(), from.as_ptr(), from.len(), std::ptr::null_mut(), LZ4) };
+            let size = packing::pack(from, &mut to);
             to.truncate(size);
             to.shrink_to_fit();
             (size > 0 || from.is_empty()).then_some(to)
@@ -196,9 +254,7 @@ fn unpack(packed: &[&[u8]], pixels: &mut [u8], rows: usize) -> bool {
             let to;
             (to, rest) = rest.split_at_mut(band.len() * stride);
             parts.push(scope.spawn(move || {
-                // SAFETY: both slices live through the call, with their lengths: nothing is written past `to`.
-                let size = unsafe { compression_decode_buffer(to.as_mut_ptr(), to.len(), from.as_ptr(), from.len(), std::ptr::null_mut(), LZ4) };
-                size == to.len()
+                packing::unpack(from, to) == to.len()
             }));
         }
         // (Every part waited for, whatever the first says.)

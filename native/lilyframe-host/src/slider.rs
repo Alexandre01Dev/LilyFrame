@@ -45,7 +45,7 @@ impl View {
             return None;
         }
         let (laid, (b, _)) = (self.doc.box_of(n)?, self.doc.read_box(n)?);
-        let still = self.fixed.as_ref().is_some_and(|f| f.contains(&n));
+        let still = self.is_fixed(n);
         let x = f64::from(x) + if still { 0.0 } else { f64::from(self.scroll_x) };
         let y = f64::from(y) - f64::from(self.shift(Some(n)));
         let (x, y) = self.laid_at(n, (x, y), &self.moved_boxes());

@@ -542,7 +542,7 @@ impl ClipPath {
                     s.push_str(&format!("<path {paint}{rule} d=\"{d}\"/>"));
                 }
             }
-            CORNERS if v.len() == 12 => s.push_str(&format!("<path {paint} d=\"{}\"/>", corners_path(v, width, height))),
+            CORNERS if matches!(v.len(), 12 | 20) => s.push_str(&format!("<path {paint} d=\"{}\"/>", corners_path(v, width, height))),
             ROUND_POLYGON if !v.is_empty() => {
                 let points: Vec<(f64, f64)> = v[1..].chunks_exact(2).map(|p| (p[0].of(width), p[1].of(height))).collect();
                 // The radius is a length: its percentage, if any, of the box's diagonal over √2 as a circle's.
@@ -1281,10 +1281,16 @@ pub fn corner_shape_parameter(value: &str) -> Option<f64> {
     }
 }
 
-/// A box's corners (`CORNERS`: radii x, radii y, parameters K) as SVG path data in a `width` × `height` box: the radii
-/// scaled down together where they would overlap (CSS Backgrounds 3 §5.5), each corner a quarter of the superellipse
-/// |x|^n + |y|^n = 1, n = 2^K, in the ellipse of its radii (an arc when K is 1, the corner's point when K is
-/// +infinity, the ellipse's centre when -infinity).
+/// How far from its corner, of its radius, the middle of a superellipse of parameter `k` (positive) is on each axis.
+fn half_of(k: f64) -> f64 {
+    0.5f64.powf(1.0 / k.clamp(0.0, 10.0).exp2())
+}
+
+/// A box's corners (`CORNERS`: radii x, radii y, parameters K, then the widths of the border the path is inside of, on
+/// each corner's vertical side and on its horizontal one) as SVG path data in a `width` × `height` box: the radii
+/// scaled down together where two of a side go past it, each corner a superellipse. A concave one (K below 0) is turned
+/// about the box's corner. Inside a border, a corner is as far from the outer one as the border is wide at its middle
+/// (Edge 159, measured on each keyword and between them).
 pub fn corners_path(v: &[ClipLength], width: f64, height: f64) -> String {
     let mut rx: [f64; 4] = std::array::from_fn(|i| v[i].of(width).max(0.0));
     let mut ry: [f64; 4] = std::array::from_fn(|i| v[4 + i].of(height).max(0.0));
@@ -1300,41 +1306,58 @@ pub fn corners_path(v: &[ClipLength], width: f64, height: f64) -> String {
         }
     }
     let (rx, ry) = (rx.map(|r| r * fit), ry.map(|r| r * fit));
-    let k: [f64; 4] = std::array::from_fn(|i| v[8 + i].px);
-    // Each corner: its ellipse's centre, its signs (towards the corner), whether it runs from the vertical side (θ 0)
-    // to the horizontal one, clockwise from the top left.
-    let corners = [
-        ((rx[0], ry[0]), (-1.0, -1.0), true),
-        ((width - rx[1], ry[1]), (1.0, -1.0), false),
-        ((width - rx[2], height - ry[2]), (1.0, 1.0), true),
-        ((rx[3], height - ry[3]), (-1.0, 1.0), false),
-    ];
+    let inside = |at: usize| v.get(at).map_or(0.0, |l| l.px.max(0.0));
+    // Each corner of the box, the way in from it, and whether it runs from the vertical side to the horizontal one,
+    // clockwise from the top left.
+    let corners = [((0.0, 0.0), (1.0, 1.0), true), ((width, 0.0), (-1.0, 1.0), false), ((width, height), (-1.0, -1.0), true), ((0.0, height), (1.0, -1.0), false)];
     let mut d = String::new();
-    for (i, &((cx, cy), (sx, sy), up)) in corners.iter().enumerate() {
-        let at = |theta: f64, n: f64| {
-            let (c, s) = (theta.cos().max(0.0), theta.sin().max(0.0));
-            (cx + sx * rx[i] * c.powf(2.0 / n), cy + sy * ry[i] * s.powf(2.0 / n))
-        };
-        let (start, end) = if up { (0.0, std::f64::consts::FRAC_PI_2) } else { (std::f64::consts::FRAC_PI_2, 0.0) };
-        let first = at(start, 2.0);
-        d.push_str(&format!("{}{},{}", if i == 0 { "M" } else { " L" }, f(first.0), f(first.1)));
-        if rx[i] == 0.0 {
-            continue;
-        }
-        let last = at(end, 2.0);
-        match k[i] {
-            kk if kk == 1.0 => d.push_str(&format!(" A{},{} 0 0 1 {},{}", f(rx[i]), f(ry[i]), f(last.0), f(last.1))),
-            kk if kk == f64::INFINITY => d.push_str(&format!(" L{},{} L{},{}", f(cx + sx * rx[i]), f(cy + sy * ry[i]), f(last.0), f(last.1))),
-            kk if kk == f64::NEG_INFINITY => d.push_str(&format!(" L{},{} L{},{}", f(cx), f(cy), f(last.0), f(last.1))),
-            kk => {
-                let n = 2f64.powf(kk.clamp(-10.0, 10.0));
-                const STEPS: usize = 24;
-                for step in 1..=STEPS {
-                    let t = step as f64 / STEPS as f64;
-                    let p = at(start + (end - start) * t, n);
-                    d.push_str(&format!(" L{},{}", f(p.0), f(p.1)));
-                }
+    for (i, &((px, py), (sx, sy), up)) in corners.iter().enumerate() {
+        let (k, across, down) = (v[8 + i].px, inside(12 + i), inside(16 + i));
+        // Its points, from the box's corner in: from the vertical side to the horizontal one.
+        let mut points: Vec<(f64, f64)> = Vec::new();
+        const STEPS: usize = 24;
+        let n = k.abs().clamp(0.0, 10.0).exp2();
+        let curve = |from: f64, to: f64, points: &mut Vec<(f64, f64)>, at: &dyn Fn(f64, f64) -> (f64, f64)| {
+            for step in 0..=STEPS {
+                let theta = from + (to - from) * step as f64 / STEPS as f64;
+                points.push(at(theta.cos().max(0.0).powf(2.0 / n), theta.sin().max(0.0).powf(2.0 / n)));
             }
+        };
+        let quarter = std::f64::consts::FRAC_PI_2;
+        if k < 0.0 && rx[i] > 0.0 {
+            let more = (std::f64::consts::FRAC_1_SQRT_2 / half_of(-k)).max(1.0);
+            let (ex, ey) = (rx[i] + across * more, ry[i] + down * more);
+            if k == f64::NEG_INFINITY {
+                points.extend([(across, ey), (ex, ey), (ex, down)]);
+            } else {
+                // (From where it meets the one side of the border to where it meets the other.)
+                let (from, to) = ((across / ex).powf(n / 2.0).acos(), (down / ey).powf(n / 2.0).asin());
+                curve(from, to, &mut points, &|c, s| (ex * c, ey * s));
+            }
+        } else {
+            let less = ((1.0 - std::f64::consts::FRAC_1_SQRT_2) / (1.0 - half_of(k.max(0.0)))).min(1.0);
+            let (ex, ey) = (rx[i] - across * less, ry[i] - down * less);
+            if rx[i] <= 0.0 || ex <= 0.0 || ey <= 0.0 || k == f64::INFINITY {
+                points.push((across, down));
+            } else if k == 1.0 {
+                points.extend([(across, down + ey), (across + ex, down)]);
+            } else {
+                curve(0.0, quarter, &mut points, &|c, s| (across + ex * (1.0 - c), down + ey * (1.0 - s)));
+            }
+            if k == 1.0 && points.len() == 2 {
+                if !up {
+                    points.reverse();
+                }
+                let place = |(x, y): (f64, f64)| format!("{},{}", f(px + sx * x), f(py + sy * y));
+                d.push_str(&format!("{}{} A{},{} 0 0 1 {}", if i == 0 { "M" } else { " L" }, place(points[0]), f(ex), f(ey), place(points[1])));
+                continue;
+            }
+        }
+        if !up {
+            points.reverse();
+        }
+        for (x, y) in points {
+            d.push_str(&format!("{}{},{}", if d.is_empty() { "M" } else { " L" }, f(px + sx * x), f(py + sy * y)));
         }
     }
     d.push_str(" Z");
@@ -1360,4 +1383,11 @@ pub fn corner_shape_path(rx: [ClipLength; 4], ry: [ClipLength; 4], k: [f64; 4]) 
     let mut values: Vec<ClipLength> = rx.into_iter().chain(ry).collect();
     values.extend(k.map(|k| ClipLength::new(k, 0.0)));
     ClipPath::new(CORNERS, false, values)
+}
+
+/// The same inside a border: `across` its width on each corner's vertical side, `down` on its horizontal one.
+pub fn corner_shape_inside(rx: [ClipLength; 4], ry: [ClipLength; 4], k: [f64; 4], across: [f64; 4], down: [f64; 4]) -> ClipPath {
+    let mut path = corner_shape_path(rx, ry, k);
+    path.values.extend(across.into_iter().chain(down).map(|px| ClipLength::new(px, 0.0)));
+    path
 }

@@ -347,6 +347,12 @@ pub struct Context {
     pub max_pixels: i64,
     /// Shown since the last frame's end (cleared then unless preserved).
     shown: bool,
+    /// Its canvas was in the page when it was drawn, or was put there since.
+    pub seen: bool,
+    /// When the page last called it.
+    pub used: std::time::Instant,
+    /// It was lost, and made again for the page: it has a use.
+    restored: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -539,6 +545,9 @@ impl Context {
             lost_told: false,
             max_pixels,
             shown: false,
+            seen: false,
+            used: std::time::Instant::now(),
+            restored: false,
         };
         c.setup();
         c
@@ -949,10 +958,35 @@ impl Context {
         let (w, h) = self.asked;
         *self = Context::new(self.version, self.attrs, exec, (w, h), self.max_pixels);
         self.next = next;
+        self.restored = true;
+    }
+
+    /// Whether it was only made to look at the graphics card, as many a site does (Le Monde, YouTube, Reddit: a canvas of
+    /// 300 by 150 in no page, for its name and its limits) and is kept for nothing: small, never seen, with next to nothing
+    /// in it, not called for a while. It may be lost: a page that has a use for it after all is told, as by a browser with
+    /// too many of them, and may have it made again, for good.
+    pub fn is_a_probe(&self) -> bool {
+        const PIXELS: i64 = 100_000;
+        const BYTES: i64 = 1 << 20;
+        const STILL: std::time::Duration = std::time::Duration::from_secs(3);
+        !self.seen
+            && !self.restored
+            && self.width as i64 * self.height as i64 <= PIXELS
+            && self.bytes < BYTES
+            && self.used.elapsed() >= STILL
     }
 
     pub fn executor(&mut self) -> Option<&mut (dyn Executor + 'static)> {
         self.exec.as_deref_mut()
+    }
+
+    /// `Executor::rest`: its drawing buffer is kept when the page asked for that, or drew something not shown yet. Whether
+    /// it was given back.
+    pub fn rest(&mut self, last: bool) -> bool {
+        let empty = !(self.attrs.preserve || self.dirty || self.shown);
+        let Some(e) = self.exec.as_mut().and_then(|e| e.make_current().then_some(e)) else { return false };
+        e.rest(empty, last);
+        empty
     }
 }
 
@@ -3870,13 +3904,24 @@ impl Context {
     /// end, after which a buffer not preserved is cleared if it was shown (as a browser does once it composited it).
     /// Whether `out` was written.
     pub fn present(&mut self, out: &mut [u8], mode: u8) -> bool {
+        self.presented(out, mode, false)
+    }
+
+    /// `present`, `out` going to the canvas's box alone: a texture may stand for its pixels (`shared::mark`).
+    pub fn present_shown(&mut self, out: &mut [u8], mode: u8) -> bool {
+        self.presented(out, mode, true)
+    }
+
+    fn presented(&mut self, out: &mut [u8], mode: u8, shown: bool) -> bool {
         if self.lost || out.len() as i64 != self.width as i64 * self.height as i64 * 4 {
             return false;
         }
         let read = mode == 0 || self.dirty;
         let unpremultiply = self.attrs.premultiplied && self.attrs.alpha;
         let Some(e) = self.exec.as_mut() else { return false };
-        let ok = read && e.present(out, unpremultiply);
+        // (By the GPU alone, where the program that shows it says it can.)
+        let shared = read && shown && crate::shared::wanted() && e.present_shared(unpremultiply).is_some_and(|handle| crate::shared::mark(out, handle));
+        let ok = shared || read && e.present(out, unpremultiply);
         if mode != 0 && read {
             self.dirty = false;
             self.shown = true;

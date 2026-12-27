@@ -11,7 +11,7 @@ use super::{Backend, Display, Error, Handle, Place};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -55,7 +55,17 @@ pub struct Owner {
     make_current: unsafe extern "C" fn(*const Target) -> u32,
     let_go: unsafe extern "C" fn(Handle),
     display: unsafe extern "C" fn(path: *const u8, length: usize, out: *mut Opened),
+    // (From here on, a table made before 2026-12-27 has nothing: `FIRST`, `whole`.)
+    /// A context is about to be made: the display opened again if `rest` closed it. Its configuration, NULL without one.
+    enter: unsafe extern "C" fn() -> Handle,
+    /// One was let go of, or could not be made.
+    leave: unsafe extern "C" fn(),
+    /// The display closed when no context is left: 1.
+    rest: unsafe extern "C" fn() -> u32,
 }
+
+/// How long the first tables were.
+const FIRST: usize = std::mem::offset_of!(Owner, enter);
 
 static OWN: Owner = Owner {
     version: VERSION,
@@ -67,6 +77,9 @@ static OWN: Owner = Owner {
     make_current: own_make_current,
     let_go: own_let_go,
     display: own_display,
+    enter: own_enter,
+    leave: own_leave,
+    rest: own_rest,
 };
 
 /// The table this copy goes by: its own from its first use, unless it was handed another before.
@@ -89,7 +102,7 @@ pub fn owner() -> *const c_void {
 pub unsafe fn adopt(owner: *const c_void) -> bool {
     let given = owner.cast::<Owner>();
     // SAFETY: as the caller says; the version and size come first in every version of the table.
-    if given.is_null() || unsafe { (*given).version != VERSION || (*given).size < size_of::<Owner>() as u32 } {
+    if given.is_null() || unsafe { (*given).version != VERSION || (*given).size < FIRST as u32 } {
         return false;
     }
     // SAFETY: as the caller says, alive for the process's life.
@@ -117,6 +130,24 @@ pub(super) fn make_current(target: &Target) -> bool {
 }
 pub(super) fn let_go(context: Handle) {
     unsafe { (table().let_go)(context) }
+}
+
+/// The table when it has what came after the first ones. (Read by its size, never by reference past it.)
+fn whole() -> Option<&'static Owner> {
+    let table = table();
+    (table.size >= size_of::<Owner>() as u32).then_some(table)
+}
+pub(super) fn enter() -> Option<Handle> {
+    let config = unsafe { (whole()?.enter)() };
+    (!config.is_null()).then_some(config)
+}
+pub(super) fn leave() {
+    if let Some(table) = whole() {
+        unsafe { (table.leave)() }
+    }
+}
+pub(super) fn rest() -> bool {
+    whole().is_some_and(|table| unsafe { (table.rest)() != 0 })
 }
 
 /// The process's display for this copy: the owner's own, or its library, display and configuration taken here with this
@@ -221,6 +252,40 @@ fn flush_current() {
         // SAFETY: the context is current on this thread, so its library's entry point may be called.
         unsafe { (t.flush)() };
     }
+}
+
+/// The contexts of the process, and whether the display is closed: read and written with the turn at ANGLE.
+static CONTEXTS: AtomicUsize = AtomicUsize::new(0);
+static CLOSED: AtomicBool = AtomicBool::new(false);
+/// Whether a context was ever made.
+static OPENED: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn own_enter() -> Handle {
+    let Ok(display) = shared(None) else { return std::ptr::null_mut() };
+    if CLOSED.load(Ordering::Acquire) {
+        if !display.reopen() {
+            return std::ptr::null_mut();
+        }
+        CLOSED.store(false, Ordering::Release);
+    }
+    OPENED.store(true, Ordering::Release);
+    CONTEXTS.fetch_add(1, Ordering::AcqRel);
+    display.handles().1
+}
+
+unsafe extern "C" fn own_leave() {
+    let _ = CONTEXTS.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+}
+
+unsafe extern "C" fn own_rest() -> u32 {
+    // (Opened by no context: it is not opened to be closed.)
+    if CONTEXTS.load(Ordering::Acquire) > 0 || CLOSED.load(Ordering::Acquire) || !OPENED.load(Ordering::Acquire) {
+        return 0;
+    }
+    let Ok(display) = shared(None) else { return 0 };
+    display.close();
+    CLOSED.store(true, Ordering::Release);
+    1
 }
 
 unsafe extern "C" fn own_current() -> Handle {

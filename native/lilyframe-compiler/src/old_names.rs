@@ -45,16 +45,31 @@ pub fn value<'a>(name: &str, value: &'a str) -> Option<Cow<'a, str>> {
     let rule = NAMES.get(name).map_or("", |n| n.1);
     let is = |word: &str| value.eq_ignore_ascii_case(word);
     // (A keyword of every property, a `var()` whose value is not known yet.)
-    if rule.is_empty() || ["inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|w| is(w)) || value.contains("var(") {
+    if rule.is_empty()
+        || ["inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|w| is(w))
+        || crate::compiler::has_substitution(value) && crate::compiler::siblings_counted(&value.to_ascii_lowercase()).is_none()
+    {
         return Some(value.into());
     }
     let each = |one: &dyn Fn(&str) -> String| Cow::from(crate::motion::top_level(value, ',').into_iter().map(|part| one(part.trim())).collect::<Vec<_>>().join(", "));
     let parts = |part: &str| crate::motion::top_level(part, ' ').into_iter().filter(|w| !w.trim().is_empty()).count();
     Some(match rule {
-        "twice" => each(&|part| if parts(part) == 1 && part.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-')) || part.starts_with("calc(") && parts(part) == 1 { format!("{part} {part}") } else { part.to_string() }),
+        // (Of the last layer alone.)
+        "twice" => {
+            let last = crate::motion::top_level(value, ',').last().map(|part| part.trim());
+            let length = |part: &str| {
+                let lower = part.to_ascii_lowercase();
+                crate::grammar::takes("padding-top", crate::compiler::siblings_counted(&lower).as_deref().unwrap_or(&lower)) == Some(true)
+            };
+            let one = |part: &str| parts(part) == 1 && part.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-')) || part.ends_with(')') && length(part);
+            each(&|part| if last == Some(part) && one(part) { format!("{part} {part}") } else { part.to_string() })
+        }
         "slash" if !value.contains('/') && parts(value) == 2 => crate::motion::top_level(value, ' ').into_iter().map(str::trim).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" / ").into(),
         "box" => each(&|part| if ["content", "padding", "border"].iter().any(|w| part.eq_ignore_ascii_case(w)) { format!("{part}-box") } else { part.to_string() }),
         "pixels" if crate::number::parse_double(value).is_some() => format!("{value}px").into(),
+        "pixels" if value.contains('(') && crate::number::parse_double(&crate::values::plain_math(&value.to_ascii_lowercase())).is_some() => {
+            format!("{}px", crate::values::plain_math(&value.to_ascii_lowercase())).into()
+        }
         "turned" if is("sideways-right") => "sideways".into(),
         "turned" if is("vertical-right") => "mixed".into(),
         "page" | "column" if is("always") => rule.into(),

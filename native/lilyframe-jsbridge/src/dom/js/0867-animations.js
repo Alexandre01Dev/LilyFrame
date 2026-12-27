@@ -1400,6 +1400,132 @@
     }
   }
 
+  // ---- Animations along a scroll (Scroll-driven Animations 1): `animation-timeline: scroll()`, `view()` or a name. The host
+  // keeps such an animation at rest, a second long from the start of its range to its end (motion.rs, DRIVEN); where it is
+  // comes from here, at each scroll and each change of the layout, as a script's `currentTime` does. ----
+
+  const drivenTimes = new Map(); // host uid -> the time last given
+  let drives; // Whether a rule of the page asks for it (undefined: to be asked).
+  function driveAnimations(changed) {
+    if (changed) drives = undefined;
+    drives ??= hostCall('anim.driven', '') === '1';
+    if (!drives) return;
+    forceLayout();
+    const list = hostJson('anim.list', '{}');
+    if (!Array.isArray(list)) return;
+    const seen = new Set();
+    for (const l of list) {
+      const owner = l && l.k === 'a' ? N.byHostId(+l.i) : 0;
+      if (!owner) continue;
+      const element = wrap(owner), style = getComputedStyle(element, l.p || undefined);
+      const nth = (name, initial) => { const all = splitValue(style.getPropertyValue(name) || initial, ','); return all[(+l.x || 0) % all.length].trim(); };
+      const timeline = nth('animation-timeline', 'auto');
+      if (timeline === 'auto' || timeline === 'none') continue;
+      seen.add(l.u);
+      const wrapper = cssWrappers.get(l.u);
+      if (wrapper && anims.get(wrapper).css.controlled) continue;
+      const total = (+l.t.d || 0) * (l.t.n === null ? 1 : +l.t.n);
+      const part = partOfTimeline(owner, timeline, nth('animation-range-start', 'normal'), nth('animation-range-end', 'normal'));
+      // (A timeline without a scroll gives no time: before the start, where only a fill backwards shows.)
+      const time = part === null ? -1 : Math.max(-1, Math.min(2, part)) * total;
+      if (drivenTimes.get(l.u) === time) continue;
+      drivenTimes.set(l.u, time);
+      hostAnimation(0, { o: 'anim', k: 'state', u: l.u, s: { st: null, h: time, r: 1 } });
+    }
+    for (const uid of [...drivenTimes.keys()]) if (!seen.has(uid)) drivenTimes.delete(uid);
+  }
+  const scrollsAlong = (id, down) => /auto|scroll|hidden/.test(getComputedStyle(wrap(id)).getPropertyValue(down ? 'overflow-y' : 'overflow-x'));
+  const pageRoot = () => idOf(documentObject.documentElement);
+  // The nearest box around an element that scrolls, the page's when none does.
+  function scrollerOf(id, down) {
+    for (let n = flatParent(id); n && n !== pageRoot(); n = flatParent(n)) if (scrollsAlong(n, down) && !isHtml(n, 'body')) return n;
+    return pageRoot();
+  }
+  const goesDown = (axis, id) => {
+    const across = getComputedStyle(wrap(id)).writingMode.startsWith('horizontal');
+    return axis === 'y' || (axis !== 'x' && (axis === 'inline') !== across);
+  };
+  // How far a box is scrolled, how far it can be, and how much of it shows.
+  function scrollOf(id, down) {
+    const root = id === pageRoot(), box = root ? documentObject.scrollingElement || documentObject.documentElement : wrap(id);
+    const view = root ? viewport[down ? 1 : 0] : down ? box.clientHeight : box.clientWidth;
+    return { at: Math.abs(down ? box.scrollTop : box.scrollLeft), most: (down ? box.scrollHeight : box.scrollWidth) - view, view };
+  }
+  // Where a box starts in what its scroller scrolls, as it is laid out: its own transformations, which these animations
+  // move, are not in it.
+  function startIn(id, scroller, down) {
+    let at = 0;
+    for (let n = wrap(id); n; n = n.offsetParent) {
+      at += down ? n.offsetTop : n.offsetLeft;
+      const parent = n.offsetParent;
+      if (!parent || idOf(parent) === scroller || isHtml(idOf(parent), 'body')) break;
+      at += down ? parent.clientTop : parent.clientLeft;
+      if (N.contains(idOf(parent), scroller)) { at -= startIn(scroller, idOf(parent), down); break; }
+    }
+    return at;
+  }
+  // A name's timeline: declared by the element or by one around it, or in the scope one around it gives (`timeline-scope`).
+  function namedTimeline(id, name) {
+    const declares = (n) => {
+      const style = getComputedStyle(wrap(n));
+      for (const kind of ['scroll', 'view']) {
+        const at = splitValue(style.getPropertyValue(`${kind}-timeline-name`), ',').findIndex((one) => one.trim() === name);
+        const nth = (part) => { const all = splitValue(style.getPropertyValue(`${kind}-timeline-${part}`), ','); return all[at % all.length].trim(); };
+        if (at >= 0) return { kind, source: n, axis: nth('axis'), inset: kind === 'view' ? nth('inset') : '' };
+      }
+      return null;
+    };
+    for (let n = id; n; n = flatParent(n)) { const found = declares(n); if (found) return found; }
+    for (let n = id; n; n = flatParent(n)) {
+      const scope = getComputedStyle(wrap(n)).getPropertyValue('timeline-scope');
+      if (scope !== 'all' && !splitValue(scope, ',').some((one) => one.trim() === name)) continue;
+      for (const inside of wrap(n).querySelectorAll('*')) { const found = declares(idOf(inside)); if (found) return found; }
+    }
+    return null;
+  }
+  // A length and a share of `whole`, a calculation of both too, in pixels.
+  function lengthOf(value, whole) {
+    let sum = 0;
+    for (const [, sign, number, unit] of value.matchAll(/([+-]?)\s*([\d.]+(?:e[+-]?\d+)?)(px|%)/g)) sum += (sign === '-' ? -1 : 1) * number * (unit === '%' ? whole / 100 : 1);
+    return sum;
+  }
+  // How far along its range an animation is: 0 at its start, 1 at its end; null for a timeline that is not there.
+  function partOfTimeline(id, timeline, from, to) {
+    const call = /^(scroll|view)\((.*)\)$/.exec(timeline), words = call ? splitValue(call[2], ' ').filter(Boolean) : [];
+    const axisIn = (list) => list.find((word) => ['block', 'inline', 'x', 'y'].includes(word)) || 'block';
+    let kind, source, axis, inset = 'auto';
+    if (call) {
+      [kind, axis] = [call[1], axisIn(words)];
+      const own = words.includes('self'), down = goesDown(axis, id);
+      source = kind === 'view' ? id : own ? id : words.includes('root') ? pageRoot() : scrollerOf(id, down);
+      if (kind === 'view') inset = words.filter((word) => word !== axis).join(' ') || 'auto';
+    } else {
+      const found = namedTimeline(id, timeline);
+      if (!found) return null;
+      ({ kind, source, axis, inset } = found);
+    }
+    const scroller = kind === 'view' ? scrollerOf(source, goesDown(axis, source)) : source, down = goesDown(axis, scroller);
+    const { at, most, view } = scrollOf(scroller, down);
+    if (kind === 'scroll') {
+      if (most <= 0) return null;
+      const edge = (value, initial) => (value === 'normal' ? initial : lengthOf(value.replace(/^[a-z-]+\s*/, ''), most));
+      const [start, end] = [edge(from, 0), edge(to, most)];
+      return end > start ? (at - start) / (end - start) : +(at >= end);
+    }
+    const [before, after = before] = inset.split(' ').map((one) => (one === 'auto' ? 0 : lengthOf(one, view)));
+    const box = wrap(source), size = down ? box.offsetHeight : box.offsetWidth, first = startIn(source, scroller, down);
+    // (The scroll at which its start comes in at the far edge, its end does, its start leaves at the near one, its end does.)
+    const enters = first - view + after, entered = enters + size, leaves = first - before, left = leaves + size;
+    const [whole, wholeEnd] = [Math.min(entered, leaves), Math.max(entered, leaves)];
+    const ranges = { cover: [enters, left], contain: [whole, wholeEnd], entry: [enters, whole], exit: [wholeEnd, left], 'entry-crossing': [enters, entered], 'exit-crossing': [leaves, left], scroll: [0, most] };
+    const edge = (value, last) => {
+      const name = /^[a-z][a-z-]*/.exec(value)?.[0], [a, b] = ranges[name] || ranges.cover, rest = value.slice(ranges[name] ? name.length : 0).trim();
+      return value === 'normal' || rest === '' ? (last ? b : a) : a + lengthOf(rest, b - a);
+    };
+    const [start, end] = [edge(from, false), edge(to, true)];
+    return end > start ? (at - start) / (end - start) : +(at >= end);
+  }
+
   // ---- View transitions (CSS View Transitions 1 and 2, Chromium's view_transition.cc). LilyFrame captures neither the
   // old state nor the new one, so each transition is skipped as the specification skips one it cannot run ("skip the
   // view transition"): the update callback still runs, as a task (the update callback queue); updateCallbackDone

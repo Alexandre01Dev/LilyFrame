@@ -226,6 +226,13 @@ fn names_read(value: &str, names: &mut HashSet<String>) {
             names.insert(name.to_string());
         }
     }
+    // (Those an `if()` asks of are named alone, `style(--a: 1)`: each name in it is taken for one.)
+    if lower.contains("style(") {
+        for (at, _) in value.match_indices("--") {
+            let name = value[at..].split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_').next().unwrap_or("");
+            names.insert(name.to_string());
+        }
+    }
 }
 
 /// One selector of a rule. What it shares is reached through it as its own members: the rule's (`RuleShared`), and through
@@ -609,6 +616,11 @@ impl SeedSnapshot {
 }
 
 impl CascadeSeed {
+    /// Whether the style sheets it was made of have one of this text.
+    pub(crate) fn holds_text(&self, css: &Rc<str>) -> bool {
+        self.inputs.iter().any(|known| Rc::ptr_eq(&known.css, css) || known.css == *css)
+    }
+
     /// Whether no compilation gave it anything yet: the next one parses all its stylesheets.
     pub fn is_new(&self) -> bool {
         self.inputs.is_empty()
@@ -643,11 +655,14 @@ impl CascadeSeed {
 /// names, its content box's width and height (NaN: unknown) and its font size (a query's em).
 #[derive(Clone, Debug)]
 pub struct ContainerBox {
+    /// (0: one a `style()` alone may ask, or a name.)
     pub kind: u8,
     pub names: Option<Rc<[String]>>,
     pub width: f64,
     pub height: f64,
     pub font_size: f64,
+    /// Its custom properties, where a `style()` may ask them (`Cascade::asks_styles`).
+    pub custom: Option<Rc<crate::computed::CustomProperties>>,
 }
 
 /// What an @container rule's condition is kept as among a rule's conditions: this mark, its container's name (empty
@@ -711,6 +726,9 @@ pub struct Cascade {
     container_queries: std::cell::OnceCell<Box<[(Box<str>, Box<str>)]>>,
     /// Whether one of those rules is a pseudo-element's (`asks_own_container`), for as many rules.
     contained_pseudo: std::cell::OnceCell<bool>,
+    contained_styles: std::cell::OnceCell<bool>,
+    /// The custom properties and the font size of the container a query is being answered for (`query_box`).
+    query_style: std::cell::RefCell<Option<(Rc<crate::computed::CustomProperties>, f64)>>,
     /// The compounds of the state rules that name a state before a combinator (`.nav:hover .item`, `tr:hover td`,
     /// `a:focus + span`), and whether a sibling combinator follows: only an element one of them matches reaches beyond
     /// itself when its state changes; None until first asked.
@@ -733,12 +751,16 @@ pub struct Cascade {
     /// The rules naming each id, class, attribute and pseudo-class (kinds 1, 2, 3, 4 at 0, 1, 2, 3) in a compound
     /// (`invalidation`); None until first asked.
     invalidation_index: Option<Rc<[Lists; 4]>>,
+    /// Whether a rule names `:defined` (`names_defined`), once asked.
+    names_defined: std::cell::OnceCell<bool>,
+    /// Whether a rule gives an `animation-timeline` (`names_timeline`), once asked.
+    names_timeline: std::cell::OnceCell<bool>,
     /// What the rules' `:has()` name in their arguments (`has_may_see`), for so many rules and so many starting ones.
     has_names: Option<(usize, usize, HashSet<(u8, selector::Name)>)>,
     /// Whether a rule styles a part of a scroll container (`has_scroll_parts`), for as many rules.
     scroll_parts: Option<(usize, bool)>,
     /// The custom properties its rules and keyframes read (`reads_custom`), for as many of both.
-    custom_read: Option<((usize, usize), HashSet<String>)>,
+    custom_read: Option<((usize, usize), HashMap<String, u32>)>,
     /// Whether a rule styles a first line (`has_first_line`), for as many rules.
     first_line: Option<(usize, bool)>,
     /// What a change of each reaches, found once asked.
@@ -758,6 +780,8 @@ pub struct Cascade {
     /// The custom properties the page's @property rules register (CSS Properties and Values API 1 §3), by name: the
     /// last valid rule of a name wins.
     pub registered: HashMap<String, Rc<crate::registered::Registered>>,
+    /// Its @function rules (CSS Mixins 1), None without one.
+    pub(crate) functions: Option<Rc<crate::compiler::Functions>>,
     /// Whether what was made of the rules is forgotten already for the sheet being added.
     rules_added: bool,
     /// The same, listed once asked for.
@@ -1093,7 +1117,7 @@ fn names_animation(entry: &Entry, names: &[&str]) -> Option<bool> {
         if property != "animation" && property != "animation-name" {
             continue;
         }
-        if d.value.contains("var(") {
+        if crate::compiler::has_substitution(&d.value) {
             return None;
         }
         found |= d.value.split(|c: char| c.is_whitespace() || c == ',').map(|t| t.trim_matches(['"', '\''])).any(|t| names.contains(&t));
@@ -1723,6 +1747,8 @@ impl Cascade {
             all_conditions: None,
             container_queries: std::cell::OnceCell::new(),
             contained_pseudo: std::cell::OnceCell::new(),
+            contained_styles: std::cell::OnceCell::new(),
+            query_style: std::cell::RefCell::new(None),
             state_ancestors: None,
             state_reach_unbounded: false,
             state_reach: HashMap::default(),
@@ -1732,6 +1758,8 @@ impl Cascade {
             kept: None,
             inline_styles: InlineStyles::default(),
             invalidation_index: None,
+            names_defined: std::cell::OnceCell::new(),
+            names_timeline: std::cell::OnceCell::new(),
             has_names: None,
             scroll_parts: None,
             custom_read: None,
@@ -1743,6 +1771,7 @@ impl Cascade {
             warnings: Vec::new(),
             keyframes: HashMap::default(),
             registered: HashMap::default(),
+            functions: None,
             registered_names: Default::default(),
             rules_added: false,
             starting: Vec::new(),
@@ -2052,12 +2081,12 @@ impl Cascade {
                     // container of that name (`container_holds`).
                     let prelude = prelude.trim();
                     let (container, query) = match prelude.split_once(|ch: char| ch.is_whitespace() || ch == '(') {
-                        _ if prelude.starts_with('(') || prelude.starts_with("not") => ("", prelude),
+                        _ if prelude.starts_with('(') || prelude.starts_with("not") || prelude.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("style(")) => ("", prelude),
                         Some((n, _)) => (n, prelude[n.len()..].trim()),
                         None => (prelude, ""),
                     };
                     self.container_rules = true;
-                    let condition = format!("{CONTAINER_MARK}{container}{CONTAINER_MARK}{}", query.lower_invariant());
+                    let condition = format!("{CONTAINER_MARK}{container}{CONTAINER_MARK}{}", lowered_query(query));
                     self.with_condition(Some(&condition), |c| c.flatten(rules, origin, sheet, layer, layer_name, unknown));
                 }
                 // (A shadow tree's are not kept: they would be matched in every tree.)
@@ -2076,6 +2105,14 @@ impl Cascade {
                     self.scope = outer;
                 }
                 Rule::Block { name, prelude, rules } if name == "keyframes" || name == "-webkit-keyframes" => self.add_keyframes(&prelude, &rules),
+                // (A shadow tree's name is its own: it does not take the document's.)
+                Rule::Block { name, prelude, rules } if name == "function" => {
+                    if let Some((name, function)) = crate::compiler::Function::read(&prelude, &rules, &self.conditions, layer)
+                        && (self.adding == DOCUMENT_SHEETS || self.functions.as_ref().is_none_or(|f| !f.contains_key(&name)))
+                    {
+                        self.add_other(reuse::Other::Function(name, Rc::new(function)));
+                    }
+                }
                 Rule::Block { .. } => {}
                 Rule::At { name, prelude } if name == "layer" => {
                     for n in prelude.split(',').map(str::trim).filter(|n| !n.is_empty()) {
@@ -2128,7 +2165,8 @@ impl Cascade {
         let frames: Vec<(String, Vec<Declaration>)> = rules
             .iter()
             .filter_map(|r| match r {
-                Rule::Style { selectors, declarations } => Some((selectors.clone(), declarations.clone())),
+                // (An important declaration has no place in a keyframe: CSS Animations 1 §3.)
+                Rule::Style { selectors, declarations } => Some((selectors.clone(), declarations.iter().filter(|d| !d.important).cloned().collect())),
                 _ => None,
             })
             .collect();
@@ -2355,6 +2393,7 @@ impl Cascade {
         self.all_conditions = None;
         self.container_queries = std::cell::OnceCell::new();
         self.contained_pseudo = std::cell::OnceCell::new();
+        self.contained_styles = std::cell::OnceCell::new();
         self.invalidation_index = None;
         self.has_names = None;
         self.scroll_parts = None;
@@ -2631,6 +2670,10 @@ impl Cascade {
         }
         let text = text.trim();
         if text.starts_with("not ") || text.starts_with("not(") {
+            // (One not known is no truer turned round: CSS Conditional 5 §2.)
+            if self.query_box.get().is_none() && unknown_feature(&text[3..]) {
+                return Ok(Some(false));
+            }
             return Ok(self.condition(&text[3..], nesting + 1)?.map(|b| !b));
         }
         let Some((parts, joins)) = condition_parts(text) else { return Ok(Some(false)) };
@@ -2730,6 +2773,15 @@ impl Cascade {
             && *self.contained_pseudo.get_or_init(|| self.entries.iter().any(|e| e.contained && e.selector.pseudo_element().is_some()))
     }
 
+    /// Whether an @container rule asks a `style()`: any element is then a container (CSS Conditional 5 §3.3).
+    pub fn asks_styles(&self) -> bool {
+        self.container_rules
+            && *self.contained_styles.get_or_init(|| {
+                let asks = |c: &String| c.starts_with(CONTAINER_MARK) && c.contains("style(");
+                self.entries.iter().any(|e| e.contained && e.conditions.iter().any(asks))
+            })
+    }
+
     /// Whether each @container condition among `conditions` holds for `element`, or for a pseudo-element of it
     /// (`of_pseudo`; CSS Conditional 5 §3.1): its query against its nearest ancestor container of the name it gives (any,
     /// without one), the element being the first ancestor of its pseudo-elements; false without such a container.
@@ -2738,10 +2790,12 @@ impl Cascade {
         for condition in conditions {
             let Some(rest) = condition.strip_prefix(CONTAINER_MARK) else { continue };
             let Some((name, query)) = rest.split_once(CONTAINER_MARK) else { return false };
+            let least = axes_asked(query);
             let mut e = if of_pseudo { Some(element) } else { dom[element].parent };
             let found = loop {
                 let Some(p) = e else { break None };
                 if let Some(b) = self.containers.get(&p)
+                    && b.kind >= least
                     && (name.is_empty() || b.names.as_ref().is_some_and(|n| n.iter().any(|n| n == name)))
                 {
                     break Some(b);
@@ -2763,8 +2817,10 @@ impl Cascade {
     fn container_answers(&self, b: &ContainerBox, query: &str) -> bool {
         let height = if b.kind == 2 { b.height } else { f64::NAN };
         self.query_box.set(Some((b.width, height, b.font_size)));
+        *self.query_style.borrow_mut() = b.custom.clone().map(|custom| (custom, b.font_size));
         let holds = self.condition(query, 0).unwrap_or(Some(false)) == Some(true);
         self.query_box.set(None);
+        *self.query_style.borrow_mut() = None;
         holds
     }
 
@@ -2853,6 +2909,10 @@ impl Cascade {
     }
 
     fn feature(&self, feature: &str) -> Option<bool> {
+        if let Some(asked) = feature.strip_prefix("style(").and_then(|f| f.strip_suffix(')')) {
+            let style = self.query_style.borrow().clone();
+            return style.map_or(Some(false), |(custom, font_size)| crate::compiler::style_holds(self, asked, &custom, font_size));
+        }
         if self.query_box.get().is_some() {
             return Some(self.container_feature(feature));
         }
@@ -2890,7 +2950,7 @@ impl Cascade {
             ("prefers-reduced-transparency", Some("no-preference"))
             | ("prefers-contrast", Some("no-preference"))
             | ("forced-colors", Some("none"))
-            | ("inverted-colors", Some("none"))
+            | ("overflow-block" | "overflow-inline", Some("scroll"))
             | ("update", Some("fast"))
             | ("display-mode", Some("browser"))
             | ("color-gamut", Some("srgb"))
@@ -2962,7 +3022,7 @@ impl Cascade {
     }
 
     /// `number` of `unit` in pixels as a media query has it: em and rem the initial font's 16 px, the viewport's units.
-    fn media_unit(&self, number: f64, unit: &str) -> Option<f64> {
+    pub(crate) fn media_unit(&self, number: f64, unit: &str) -> Option<f64> {
         let vw = self.viewport.width;
         let vh = self.viewport.height;
         match unit {
@@ -3179,17 +3239,26 @@ impl Cascade {
 
     /// Whether a rule or a keyframe reads a custom property with `var()`.
     pub fn reads_custom(&mut self, name: &str) -> bool {
+        self.times_read(name) > 0
+    }
+
+    /// How many declarations of the page's rules and keyframes read a custom property.
+    pub fn times_read(&mut self, name: &str) -> u32 {
         let of = (self.entries.len(), self.keyframes_journal.len());
         if self.custom_read.as_ref().is_none_or(|(at, _)| *at != of) {
-            let mut names = HashSet::default();
+            let (mut names, mut times) = (HashSet::default(), HashMap::<String, u32>::default());
             let rules = self.entries.iter().flat_map(|e| e.declarations.iter().map(|d| d.value.as_str()));
             let keyframes = self.keyframes.values().flatten().flat_map(|(_, ds)| ds.iter().map(|d| d.value.as_str()));
-            for value in rules.chain(keyframes) {
+            let functions = self.functions.iter().flat_map(|f| f.values().flatten()).flat_map(|f| f.values());
+            for value in rules.chain(keyframes).chain(functions) {
                 names_read(value, &mut names);
+                for name in names.drain() {
+                    *times.entry(name).or_default() += 1;
+                }
             }
-            self.custom_read = Some((of, names));
+            self.custom_read = Some((of, times));
         }
-        self.custom_read.as_ref().is_some_and(|(_, names)| names.contains(name))
+        self.custom_read.as_ref().and_then(|(_, times)| times.get(name)).copied().unwrap_or(0)
     }
 
     /// Whether a rule is for the parts of a scroll container (`::scroll-button()`, `::scroll-marker-group`,
@@ -3375,6 +3444,27 @@ impl Cascade {
         names.iter().any(|name| index.get_key_value(name).is_some())
     }
 
+    /// Whether a rule moves an animation along something else than the clock (`animation-timeline`): the scripts' side then
+    /// says where, at each scroll.
+    pub fn names_timeline(&self) -> bool {
+        *self.names_timeline.get_or_init(|| self.entries.iter().any(|entry| entry.declarations.iter().any(|d| d.property == "animation-timeline")))
+    }
+
+    /// Whether a rule names `:defined`: a page of custom elements has it told of each, for nothing where none does.
+    pub fn names_defined(&self) -> bool {
+        *self.names_defined.get_or_init(|| {
+            let mut found = Vec::new();
+            self.entries.iter().any(|entry| {
+                found.clear();
+                for compound in entry.selector.compounds.iter() {
+                    compound_features(compound, &mut found, &mut false);
+                    has_features(compound, &mut found);
+                }
+                found.iter().any(|(kind, name)| *kind == 4 && &**name == "defined")
+            })
+        })
+    }
+
     /// What a change of these (kind 1 an id, 2 a class, 3 an attribute's name, 4 a pseudo-class whose match it may turn,
     /// as `compiler::structure` finds them) on an element can restyle besides the element itself, as a browser's invalidation sets: for every rule naming one in a
     /// compound before a descendant or child combinator, the elements under it its subject may be (by its type, id or
@@ -3424,6 +3514,11 @@ impl Cascade {
         };
         if self.registered != before.registered {
             why_all("the @property registrations changed");
+            out.all = true;
+            return out;
+        }
+        if self.functions != before.functions {
+            why_all("the @function rules changed");
             out.all = true;
             return out;
         }
@@ -3712,6 +3807,14 @@ fn condition_parts(text: &str) -> Option<(Vec<&str>, Vec<&str>)> {
         if i >= b.len() {
             break;
         }
+        // (A `style()` is a part with its name.)
+        if text[i..].starts_with("style(") {
+            let start = i;
+            i = closing_parenthesis(b, i + 5);
+            parts.push(&text[start..(i + 1).min(b.len())]);
+            i += 1;
+            continue;
+        }
         if b[i] != b'(' {
             let word = match text[i..].find(' ') {
                 Some(s) => &text[i..i + s],
@@ -3730,6 +3833,62 @@ fn condition_parts(text: &str) -> Option<(Vec<&str>, Vec<&str>)> {
         i += 1;
     }
     Some((parts, joins))
+}
+
+/// Whether a condition is one media feature of a name nothing here knows.
+fn unknown_feature(text: &str) -> bool {
+    let Some(inside) = text.trim().strip_prefix('(').and_then(|t| t.strip_suffix(')')) else { return false };
+    let name = inside.split(':').next().unwrap_or("").trim();
+    let bare = name.strip_prefix("min-").or_else(|| name.strip_prefix("max-")).unwrap_or(name);
+    name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !name.starts_with("-webkit-")
+        && !matches!(
+            bare,
+            "width" | "height" | "device-width" | "device-height" | "aspect-ratio" | "device-aspect-ratio" | "orientation" | "resolution" | "scan" | "grid"
+                | "update" | "overflow-block" | "overflow-inline" | "color" | "color-index" | "monochrome" | "color-gamut" | "dynamic-range" | "video-dynamic-range"
+                | "pointer" | "hover" | "any-pointer" | "any-hover" | "scripting" | "prefers-reduced-motion" | "prefers-reduced-transparency" | "prefers-contrast"
+                | "prefers-color-scheme" | "prefers-reduced-data" | "forced-colors" | "display-mode" | "viewport-segments" | "horizontal-viewport-segments"
+                | "vertical-viewport-segments" | "device-posture" | "shape" | "display-state" | "resizable"
+        )
+}
+
+/// What an @container query asks of its container: nothing of its size (0), its width (1), or its height too (2). One
+/// that cannot say it is passed over for the next one above (CSS Conditional 5 §3.1).
+fn axes_asked(query: &str) -> u8 {
+    let mut most = 0;
+    let mut rest = query;
+    loop {
+        // (What a `style()` holds is no size: the names in it are the page's.)
+        let (before, after) = match rest.find("style(") {
+            Some(at) => (&rest[..at], rest.get(closing_parenthesis(rest.as_bytes(), at + 5) + 1..).unwrap_or("")),
+            None => (rest, ""),
+        };
+        if ["height", "block-size", "aspect-ratio", "orientation"].iter().any(|n| before.contains(n)) {
+            return 2;
+        }
+        if !before.is_empty() && ["width", "inline-size"].iter().any(|n| before.contains(n)) {
+            most = 1;
+        }
+        if after.is_empty() {
+            return most;
+        }
+        rest = after;
+    }
+}
+
+/// An @container query in lower case, but what its `style()`s hold: a custom property's name and its value are as they
+/// are written.
+fn lowered_query(query: &str) -> String {
+    let mut out = String::with_capacity(query.len());
+    let mut rest = query;
+    while let Some(at) = rest.get(..).and_then(|r| r.to_ascii_lowercase().find("style(")) {
+        let end = (closing_parenthesis(rest.as_bytes(), at + 5) + 1).min(rest.len());
+        out.push_str(&rest[..at + 6].lower_invariant());
+        out.push_str(&rest[at + 6..end]);
+        rest = &rest[end..];
+    }
+    out.push_str(&rest.lower_invariant());
+    out
 }
 
 /// The index of the `)` closing the `(` at `start`, or the end.
@@ -3751,7 +3910,7 @@ fn closing_parenthesis(b: &[u8], start: usize) -> usize {
 }
 
 /// Three-valued `or` (`is_or`) or `and` of the result so far and the next part's (None: unknown).
-fn join_known(is_or: bool, result: Option<bool>, value: Option<bool>) -> Option<bool> {
+pub(crate) fn join_known(is_or: bool, result: Option<bool>, value: Option<bool>) -> Option<bool> {
     let decisive = Some(is_or);
     if result == decisive || value == decisive {
         decisive
@@ -4075,6 +4234,11 @@ pub fn refused_declaration(property: &str, value: &str) -> bool {
     }
     let property = property.to_ascii_lowercase();
     let value = crate::css_parser::separated(value.trim()).lower_invariant();
+    if (!crate::compiler::has_substitution(&value) || crate::compiler::siblings_counted(&value).is_some())
+        && let Some(takes) = crate::grammar::keeps(&property, &value)
+    {
+        return !takes;
+    }
     crate::accepted::refused(&property, &value) && !supports_declaration(&property, &value)
 }
 
@@ -4152,7 +4316,9 @@ fn supports_part(part: &str, nesting: usize) -> Result<bool, TooDeep> {
     let Some(colon) = p.find(':') else { return Ok(false) };
     let property = p[..colon].trim().lower_invariant();
     let value = crate::css_parser::separated(p[colon + 1..].trim()).lower_invariant();
-    Ok(crate::supported::declaration(&property, &value))
+    // (A declaration, and it may be an important one.)
+    let value = value.strip_suffix("important").and_then(|v| v.trim_end().strip_suffix('!')).map_or(value.as_str(), str::trim_end);
+    Ok(crate::supported::declaration(&property, value))
 }
 
 /// Whether a selector names a state on a compound before its last one (an ancestor's or a sibling's state), or in a
@@ -5236,12 +5402,12 @@ mod tests {
         let text = c.entries[5].source().to_string();
         assert_eq!(text, format!("{long}: .r5"));
         // A rule the compiler cannot evaluate names its sheet and its selectors.
-        let dom = parse("<select id=p></select>", false);
+        let dom = parse("<input type=file required id=p>", false);
         let mut c = Cascade::new(media, None);
-        c.add("select:valid { color: red }", Origin::Author, "b.css", None, None);
+        c.add("input:valid { color: red }", Origin::Author, "b.css", None, None);
         let mut pseudo = Vec::new();
         c.cascade(&dom, dom.find_by_id(DOCUMENT, "p").unwrap(), None, &mut pseudo);
-        assert!(c.unsupported.iter().any(|u| u.ends_with("(b.css: select:valid)")), "{:?}", c.unsupported);
+        assert!(c.unsupported.iter().any(|u| u.ends_with("(b.css: input:valid)")), "{:?}", c.unsupported);
     }
 
     /// The cache of matched rules keeps a rule's place and a declaration's index (`matched_rules`). Should it name a

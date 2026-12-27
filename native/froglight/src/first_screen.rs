@@ -1,4 +1,4 @@
-//! macOS: the top of a long page shown by its host while the whole of it is compiled on another thread, as a browser
+//! The top of a long page shown by its host while the whole of it is compiled on another thread, as a browser
 //! shows what it has read of a page that is still arriving. One picture of it: nothing of the top is kept, no script
 //! hears of it, and what the user does over it waits for the page.
 

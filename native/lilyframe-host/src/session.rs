@@ -340,6 +340,26 @@ impl LiveScripts {
         self.scripts.as_ref().is_some_and(Scripts::reads_page)
     }
 
+    /// `Scripts::visibility_changed`, once they started: whether they were told.
+    pub fn visibility_changed(&mut self, view: &mut View, hidden: bool) -> bool {
+        let (Some(w), Some(s)) = (self.world.as_mut(), self.scripts.as_mut()) else { return false };
+        s.visibility_changed(w.as_mut(), view, hidden);
+        true
+    }
+
+    /// The page at rest: its scripts' sources given back (`Scripts::trim_idle`); their garbage goes in steps (`trim_step`).
+    pub fn trim_idle(&mut self) {
+        if let Some(s) = self.scripts.as_mut() {
+            s.trim_idle();
+        }
+    }
+
+    /// A step of `JsWorld::trim_step`, once the scripts started: how long to wait for the next, None when none is left.
+    pub fn trim_step(&mut self, milliseconds: u32) -> Option<std::time::Duration> {
+        self.scripts.as_ref()?;
+        self.world.as_mut()?.trim_step(milliseconds)
+    }
+
     /// What the page's world was granted.
     pub fn grants(&self) -> &Grants {
         &self.grants

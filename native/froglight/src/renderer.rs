@@ -35,6 +35,8 @@ const BLEND_MULTIPLY: i32 = 2;
 const BLEND_REPLACE: i32 = 10;
 /// A turned image is nine quads (`write_feathered`).
 const FEATHER_QUADS: usize = 9;
+/// The clear pixels a turned layer's picture keeps around what it holds (the margin `on_surface` gives each item).
+const TURNED_EDGE: i32 = 2;
 
 /// FROG_UI_LAYER_TRACE=1 prints each layer of each frame: its items, its alpha, how it is drawn, its bounds.
 fn trace_layers() -> bool {
@@ -85,6 +87,8 @@ struct Layer {
     /// Its mix-blend-mode (`DrawList::push_blend_layer`, on an engine with UI shader mode 10; 0 normal): its picture and
     /// what is under it copied side by side into its second target (twice its width), then blended in place.
     blend: u8,
+    /// The plane its picture is laid down through (`DrawList::push_turned_layer`), as an item names a matrix; 0: flat.
+    plane: u32,
     mode: LayerMode,
     // Its bounds on the surface (physical pixels), and its target's size (at least as big).
     x: i32,
@@ -198,6 +202,8 @@ enum Batch {
     /// A layer's picture over what is under it, within a clip (a filtered layer's: the clip it was opened in) or none; a
     /// blend's result, which holds what was under it, written in place when `replace`.
     Composite { first: usize, texture: u32, clip: i32, replace: bool },
+    /// A turned layer's picture over what is under it, through its plane (`Layer::plane`), wherever that takes it.
+    Turned { first: usize, texture: u32, plane: u32 },
     /// One step of a layer's filter: from one of its targets (`texture`) into another (`target`, 0 to 2), cleared first
     /// when `clear`, multiplied into it when `multiply` (a backdrop's corners, through that matrix of the list, 0 none).
     Pass { first: usize, texture: u32, layer: usize, target: usize, clear: bool, multiply: Option<u32> },
@@ -581,6 +587,7 @@ impl Renderer {
                         is_root: false,
                         on_output: false,
                         blend: if self.blend_composite && !effects { DrawList::blend_of(item) } else { 0 },
+                        plane: DrawList::plane_of(item),
                         mode: LayerMode::Fold,
                         x: 0,
                         y: 0,
@@ -799,8 +806,10 @@ impl Renderer {
                 layers[l].mode = LayerMode::Fold;
                 continue;
             }
-            let (bx, by) = ((x0.floor() as i32).max(0), (y0.floor() as i32).max(0));
-            let (bw, bh) = ((x1.ceil() as i32).min(fb_w) - bx, (y1.ceil() as i32).min(fb_h) - by);
+            // (A turned picture keeps the clear pixels around it where it ends at the surface's edge too: it is smoothed there.)
+            let edge = if layers[l].plane != 0 { TURNED_EDGE } else { 0 };
+            let (bx, by) = ((x0.floor() as i32).max(-edge), (y0.floor() as i32).max(-edge));
+            let (bw, bh) = ((x1.ceil() as i32).min(fb_w + edge) - bx, (y1.ceil() as i32).min(fb_h + edge) - by);
             if bw <= 0 || bh <= 0 {
                 layers[l].mode = LayerMode::Skip;
                 continue;
@@ -852,6 +861,7 @@ impl Renderer {
                         is_root: true,
                         on_output: output.is_some(),
                         blend: 0,
+                        plane: 0,
                         mode: LayerMode::Target,
                         x: 0,
                         y: 0,
@@ -937,6 +947,7 @@ impl Renderer {
             is_root: false,
             on_output: false,
             blend: 0,
+            plane: 0,
             mode: LayerMode::Skip,
             x: 0,
             y: 0,
@@ -1257,6 +1268,11 @@ impl Renderer {
                 } else if let Some(f) = layer.effects {
                     // Its filter's steps from target to target, then its picture laid over what is under it.
                     write_filter_steps(&mut self.vertices, &mut cursor, &mut batches, &layer, index as usize, &list.filters[f]);
+                } else if layer.plane != 0 {
+                    // Its picture turned, premultiplied, at its alpha.
+                    write_composite(&mut self.vertices, &layer);
+                    batches.push(Batch::Turned { first: cursor, texture: layer.color, plane: layer.plane });
+                    cursor += 1;
                 } else {
                     // Its picture laid over what is under it, premultiplied, at its alpha.
                     write_composite(&mut self.vertices, &layer);
@@ -1300,6 +1316,17 @@ impl Renderer {
             } else {
                 item
             };
+            // Another process's picture, premultiplied: laid down as a layer's is.
+            if item.is_picture() {
+                if run > 0 {
+                    batches.push(Batch::Draw { first: start, count: run, texture, clip, matrix });
+                }
+                write_premultiplied(&mut self.vertices, item, scale);
+                batches.push(Batch::Composite { first: cursor, texture: item.texture, clip: item.clip, replace: false });
+                cursor += 1;
+                (start, run, clip, texture) = (cursor, 0, i32::MIN, 0);
+                continue;
+            }
             // (A shape's `texture` names its corners in the list's shapes, not a texture: a cut shape's texture is its
             // shape's `image`.)
             let item_texture = if item.kind == ItemKind::Shape {
@@ -1520,6 +1547,19 @@ impl Renderer {
                         {
                             cut(&mut block, round, scale);
                         }
+                        (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
+                        (e.texture_bind_rt)(texture, 0);
+                        (e.draw_elements_instanced_base_rt)(GL_TRIANGLES, INDICES_PER_QUAD as i32, GL_UNSIGNED_INT, 0, 1, first as u32);
+                        self.rebind(e, surface.pipeline);
+                        (active_matrix, active, bound) = (u32::MAX, i32::MIN, 0);
+                    }
+                    Batch::Turned { first, texture, plane } => {
+                        // The picture as one quad of its plane: its texture follows the plane's slant, each vertex keeping
+                        // its w (`through_matrix`).
+                        unclipped(e, &surface);
+                        self.rebind(e, if surface.pipeline == self.mask_pipeline { self.mask_pipeline } else { self.composite_pipeline });
+                        let mut block = frame_block(&surface);
+                        through_matrix(&mut block, list, plane, scale);
                         (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
                         (e.texture_bind_rt)(texture, 0);
                         (e.draw_elements_instanced_base_rt)(GL_TRIANGLES, INDICES_PER_QUAD as i32, GL_UNSIGNED_INT, 0, 1, first as u32);
@@ -2225,6 +2265,17 @@ fn write_picture_from(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, sx: i32,
         1.0 - (y + h - sy) as f32 / th,
     ]);
     v.extend_from_slice(&[lo, hi, lo, hi, lo, hi, lo, hi, w as f32 * 0.5, h as f32 * 0.5, 0.0, COMPOSITE_MODE]);
+    v.extend_from_slice(&[0.0; 12]);
+}
+
+/// An image of a premultiplied texture (`DrawList::picture`) in mode 6, times its colour.
+fn write_premultiplied(v: &mut Vec<f32>, item: &Item, scale: f32) {
+    let a = item.rgba & 0xFF;
+    let c = |shift: u32| (((item.rgba >> shift) & 0xFF) * a + 127) / 255;
+    let (lo, hi) = packed(c(24) << 24 | c(16) << 16 | c(8) << 8 | a);
+    let (r, uv) = (item.rect, item.uv);
+    v.extend_from_slice(&[r.x * scale, r.y * scale, (r.x + r.w) * scale, (r.y + r.h) * scale, uv.x, uv.y, uv.x + uv.w, uv.y + uv.h]);
+    v.extend_from_slice(&[lo, hi, lo, hi, lo, hi, lo, hi, r.w * scale * 0.5, r.h * scale * 0.5, 0.0, COMPOSITE_MODE]);
     v.extend_from_slice(&[0.0; 12]);
 }
 

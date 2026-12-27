@@ -853,6 +853,7 @@ impl Compilation {
         self.state_rules.remove(&e);
         self.conditions_of.remove(&e);
         self.has_asked.remove(&e);
+        self.has_answers.remove(&e);
         self.pseudo_of.remove(&e);
         self.beside_of.remove(&e);
         self.holders.remove(&e);
@@ -1095,10 +1096,10 @@ impl Compilation {
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
             // The canvas's images stay where the viewport put them (the root element's).
             let background = if self.moved_to_viewport.get(&old).is_some_and(|m| m.1) { &o.background } else { &f.background };
-            if o.image != f.image || o.background != *background || o.radii_percent != f.radii_percent || o.radii_y_percent != f.radii_y_percent || o.mask != f.mask {
-                let (image, background, radii, radii_y, mask) = (f.image.clone(), background.clone(), f.radii_percent.clone(), f.radii_y_percent.clone(), f.mask.clone());
+            if o.image != f.image || o.background != *background || o.radii_percent != f.radii_percent || o.radii_y_percent != f.radii_y_percent || o.radii_math != f.radii_math || o.mask != f.mask {
+                let (image, background, radii, radii_y, math, mask) = (f.image.clone(), background.clone(), f.radii_percent.clone(), f.radii_y_percent.clone(), f.radii_math.clone(), f.mask.clone());
                 let o = &mut self.tree[old];
-                (o.image, o.background, o.radii_percent, o.radii_y_percent, o.mask) = (image, background, radii, radii_y, mask);
+                (o.image, o.background, o.radii_percent, o.radii_y_percent, o.radii_math, o.mask) = (image, background, radii, radii_y, math, mask);
                 changed = true;
             }
             if self.tree[old].strut != self.tree[fresh].strut {
@@ -1568,6 +1569,11 @@ impl CompiledPage {
     /// A custom property of an element, or of its pseudo-element, as `getComputedStyle` gives it; None without one.
     pub fn resolved_custom(&mut self, element: ElementId, pseudo: Option<&str>, name: &str) -> Option<String> {
         self.with_question(|c| c.resolved_custom(element, pseudo, name))?
+    }
+
+    /// Whether an animation of the page goes along something else than the clock (`Cascade::names_timeline`).
+    pub fn names_timeline(&self) -> bool {
+        self.compilation.as_ref().is_some_and(|c| c.cascade.names_timeline())
     }
 
     /// `f`, a script's question, on the page's compilation, its matching counted in a budget of its own: a script asking

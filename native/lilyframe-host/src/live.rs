@@ -428,6 +428,8 @@ impl LiveStates {
         let t1 = std::time::Instant::now();
         let r = self.page.restructure(&with_unheld(with_woken(changes, &woken), &unheld))?;
         let t2 = std::time::Instant::now();
+        // (Not a style sheet's change, measured on 300 boxes a rule reaches: placing the page again costs nothing beside
+        // computing them again.)
         let out = if !changes.sheets && self.patches_in_place(&r) {
             self.patched_in_place(&r)
         } else {
@@ -1023,6 +1025,11 @@ impl LiveStates {
     pub fn resolved_style(&mut self, element: ElementId, pseudo: Option<&str>, used: Option<&UsedBox>, only: Option<&str>) -> Option<Vec<(&'static str, String)>> {
         self.resume().ok()?;
         self.page.resolved_style(element, pseudo, used, only)
+    }
+
+    /// Whether an animation of the page goes along something else than the clock (`CompiledPage::names_timeline`).
+    pub fn names_timeline(&self) -> bool {
+        self.page.names_timeline()
     }
 
     /// A custom property of an element, or of its pseudo-element (`CompiledPage::resolved_custom`).
@@ -1674,6 +1681,11 @@ pub fn set_window_canvas(rgba: u32) {
     WINDOW_CANVAS.store(rgba, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The colour under the page the calls are for: `WINDOW_CANVAS`, none for a view's clear page (`electron::clear_page`).
+fn window_canvas() -> u32 {
+    if crate::electron::clear_page() { 0 } else { WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed) }
+}
+
 /// A file's address: `file:///` and its path in forward slashes, `file:///C:/site/page.html` on Windows and
 /// `file:///Users/me/site/page.html` on macOS and Linux (a path there starts with its slash: `file:///` and it made
 /// `file:////Users/...`, whose addresses the host's site files did not match, so a site's bytecode was never used).
@@ -2125,7 +2137,7 @@ impl LiveSite {
             return None;
         }
         let mut data = b"LFEL\x03".to_vec();
-        let canvas = WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed);
+        let canvas = window_canvas();
         data.extend_from_slice(&canvas.to_le_bytes());
         data.push(self.color_scheme_dark() as u8 | (lilyframe_compiler::motion_preference::reduced_motion() as u8) << 1);
         for value in [self.width, self.height, o.scrollbar_width, o.thin_scrollbar_width] {
@@ -2205,7 +2217,7 @@ impl LiveSite {
             less_motion: Some(lilyframe_compiler::motion_preference::reduced_motion()),
             ..self.options.clone()
         };
-        let canvas = WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed);
+        let canvas = window_canvas();
         self.epoch += 1;
         self.compiles += 1;
         self.dom.dom = dom;
@@ -2329,7 +2341,7 @@ impl LiveSite {
     fn bundle(&self, mut page: CompiledPage, dom: &Dom) -> Result<Bundle, String> {
         let (canvas, no_scrolling) = match self.frame {
             Some(no_scrolling) => (0, no_scrolling),
-            None => (WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed), false),
+            None => (window_canvas(), false),
         };
         let overscroll = page.viewport.as_ref().map(|v| v.overscroll_y).unwrap_or_default();
         let window_border = page.viewport.as_ref().map(|v| v.window_border).unwrap_or_default();
@@ -2931,6 +2943,13 @@ impl LiveSite {
             Record::Prop { i, n: name, v: value } => {
                 let Some(e) = get(self, *i) else { return false };
                 let name = name.as_str();
+                // (Restyled where a rule asks for it alone.)
+                if name == "defined" {
+                    self.dom.el(e).defined = true;
+                    self.changes.attributes.insert(e);
+                    self.changes.note_previous(e, lilyframe_compiler::compiler::DEFINED, None);
+                    return true;
+                }
                 self.changes.attributes.insert(e);
                 // Noted as the attribute the compiler reads it from, with its value before (a textarea's value, its
                 // text): what a rule naming it can reach is restyled, no more (`[value]`, `:checked`, `:empty`). Monaco
@@ -2978,6 +2997,12 @@ impl LiveSite {
                         } else if on || !(element.modal || element.popover_open || element.fullscreen) {
                             element.top_layer = order;
                         }
+                    }
+                    "picker" => {
+                        self.opened += 1;
+                        let order = self.opened;
+                        let text = if let crate::record::PropValue::Text(text) = value { text.as_str() } else { "" };
+                        self.dom.el(e).picker = lilyframe_compiler::html::Picker::parse(order, text).map(Box::new);
                     }
                     // (What the scripts show over the page, a dialog and its popover included: a select's list.)
                     "topLayer" => {

@@ -105,6 +105,12 @@ pub trait JsWorld {
     fn set_budget(&mut self, _ms: u32) {}
     /// `lfjs_trim`: hints the JS engine to compact its heap when idle.
     fn trim(&mut self) {}
+    /// `lfjs_trim_step`: the garbage of a page at rest given back in steps of about `milliseconds`, when there is enough of
+    /// it: how long to wait for the next, None when none is left. (Whole at once in a world without steps.)
+    fn trim_step(&mut self, _milliseconds: u32) -> Option<std::time::Duration> {
+        self.trim();
+        None
+    }
     /// `lfjs_eval`: a classic script run in the page's realm (`filename` names it in stack traces); its error otherwise.
     /// A world that cannot evaluate a host's script says so.
     fn eval(&mut self, _code: &str, _filename: &str) -> Result<(), String> {
@@ -449,10 +455,16 @@ pub fn host_op_bytes(op: &str, arg: &[u8]) -> Option<String> {
     let id = parts.next()?.parse::<i32>().ok()?;
     let (w, h) = (parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
     let rgba = &arg[line + 1..];
+    let node = data.borrow().element_node.get(&id).copied();
+    // (A WebGL canvas's, that stand for a texture of the GPU's: their mark may come alone.)
+    #[cfg(feature = "webgl")]
+    if let Some(handle) = lilyframe_webgl::shared::marked(rgba) {
+        view.set_canvas_texture(id, node, w, h, handle);
+        return Some("1".into());
+    }
     if rgba.len() as u64 != w as u64 * h as u64 * 4 {
         return Some("0".into());
     }
-    let node = data.borrow().element_node.get(&id).copied();
     Some(show_canvas(view, id, node, w, h, rgba.to_vec()))
 }
 
@@ -469,7 +481,7 @@ fn show_canvas(view: &mut View, id: i32, node: Option<usize>, w: u32, h: u32, rg
 
 /// Whether a property's resolved value is read from the box laid out (CSSOM §9, `UsedBox`).
 fn asks_a_box(property: &str) -> bool {
-    matches!(property, "width" | "height" | "top" | "right" | "bottom" | "left" | "transform" | "transform-origin")
+    matches!(property, "width" | "height" | "top" | "right" | "bottom" | "left" | "transform" | "transform-origin" | "perspective-origin")
         || property.starts_with("margin-")
         || property.starts_with("padding-")
 }
@@ -657,6 +669,10 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         let values = view.script_animation_values(asked.get("u")?.str()?, asked.get("t")?.num()?)?;
         let fields: Vec<String> = values.iter().map(|(p, v)| format!("{}:{}", json::quote(p), json::quote(v))).collect();
         return Some(format!("{{{}}}", fields.join(",")));
+    }
+    if op == "anim.driven" {
+        // Whether a rule moves an animation of the page along a scroll (0867-animations.js says where they are).
+        return Some(u8::from(view.page.live_mut()?.names_timeline()).to_string());
     }
     if op == "anim.list" {
         // `Document.getAnimations()`, `Element.getAnimations()`: the page's CSS transitions and animations (`{}`: all;
@@ -976,7 +992,16 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let pseudo = parts.next().filter(|p| !p.is_empty());
             let only = parts.next().filter(|p| !p.is_empty());
             let element = unsafe { &*scripts }.live.as_ref()?.element(id)?;
+            if crate::motion::begun() {
+                view.clocks_set = true;
+                view.bring_clocks();
+            }
             if let Some(name) = only.filter(|p| p.starts_with("--")) {
+                // (One an animation or a transition moves; the transitions its last change starts.)
+                view.start_declared();
+                if let Some(now) = styled_node(view, data.element_node.get(&id).copied(), pseudo).and_then(|node| view.value_in_motion(node, name, None)) {
+                    return Some(json::quote(&now));
+                }
                 return Some(json::quote(&view.page.live_mut()?.resolved_custom(element, pseudo, name).unwrap_or_default()));
             }
             // (The transitions its last change starts.)
@@ -989,7 +1014,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 let boxed = used.as_ref().filter(|b| !b.inline);
                 let relative = view.page.nodes[node].style.position() == crate::style::POSITION_RELATIVE;
                 for (name, value) in values.iter_mut() {
-                    let laid_out = boxed.filter(|_| asks_a_box(name) && !name.starts_with("transform"));
+                    let laid_out = boxed.filter(|_| asks_a_box(name) && !name.starts_with("transform") && *name != "perspective-origin");
                     // (A width and a height are the box's own already.)
                     if matches!((*name, laid_out), ("width" | "height", Some(_))) {
                         continue;
@@ -1817,6 +1842,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 Some(p) => Some(crate::files::fetch_path(&p)),
                 None => Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()),
             }
+        }
+        "page.iterations" => {
+            // It listens to `animationiteration`: its animations that draw nothing are woken for each.
+            crate::motion::hear_iterations();
+            None
         }
         "page.last-events" => {
             // It listens to one of the events a page that is left gets: the main process, told once, gives it the time for

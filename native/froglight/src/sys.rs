@@ -306,6 +306,42 @@ pub fn stdin_within(wait: std::time::Duration) -> bool {
     }
 }
 
+/// The same: a pipe the main process holds the other end of, looked at now and then (Windows waits on no pipe's data).
+#[cfg(windows)]
+pub fn stdin_within(wait: std::time::Duration) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn PeekNamedPipe(pipe: *mut std::ffi::c_void, buffer: *mut u8, size: u32, read: *mut u32, available: *mut u32, left: *mut u32) -> i32;
+    }
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    let until = std::time::Instant::now() + wait;
+    loop {
+        let mut available = 0u32;
+        // SAFETY: the process's own standard input; null buffers of no size, one out value.
+        let open = unsafe { PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut available, std::ptr::null_mut()) } != 0;
+        // (No pipe, or its other end gone: its end is something.)
+        if !open || available > 0 {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+}
+
+/// Whether a window is minimized: nothing of it is seen.
+#[cfg(windows)]
+pub fn is_minimized(window: *mut std::ffi::c_void) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsIconic(window: *mut std::ffi::c_void) -> i32;
+    }
+    // SAFETY: a window's handle, only asked about (0 for one that is none).
+    unsafe { IsIconic(window) != 0 }
+}
+
 /// Sleeps until a window message arrives for this thread or `ms` pass (or, resident, another FrogLight signals it).
 pub fn wait_for_input(ms: u32) {
     #[cfg(windows)]
@@ -444,6 +480,43 @@ pub fn in_background() {
     const QOS_CLASS_UTILITY: u32 = 0x11;
     // SAFETY: this thread's own class.
     unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
+}
+
+/// The modifier keys held now, as GLFW's bits (Shift 1, Control 2, Alt 4, the Windows key 8): the keyboard's own word. What
+/// the last key event said may be late: a key let go while another window had the keys was never heard.
+#[cfg(windows)]
+pub fn modifiers() -> i32 {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    // SAFETY: a key's state asked by its number.
+    let held = |key: i32| unsafe { GetAsyncKeyState(key) } < 0;
+    i32::from(held(0x10)) | i32::from(held(0x11)) << 1 | i32::from(held(0x12)) << 2 | i32::from(held(0x5B) || held(0x5C)) << 3
+}
+
+/// Whether AltGr is held, which GLFW says as Control and Alt: what it writes with a letter (`€`) is no shortcut.
+#[cfg(windows)]
+pub fn alt_gr() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    // SAFETY: the right Alt key's state asked.
+    unsafe { GetAsyncKeyState(0xA5) < 0 }
+}
+
+/// This thread's work waits for whatever the user waits for.
+#[cfg(windows)]
+pub fn in_background() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+    }
+    const THREAD_PRIORITY_LOWEST: i32 = -2;
+    // SAFETY: this thread's own handle.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
 }
 
 /// Whether the standard input has something to read, or has ended: a host started before its page is told of it there.

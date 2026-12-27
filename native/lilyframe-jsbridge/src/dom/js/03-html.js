@@ -140,7 +140,21 @@
     'writing-mode x y z-index zoom -webkit-box-orient ' +
     '-webkit-font-smoothing -webkit-line-clamp -webkit-tap-highlight-color ' +
     '-webkit-text-fill-color -webkit-text-stroke -webkit-text-stroke-width -webkit-text-stroke-color ' +
-    '-webkit-box-align -webkit-box-pack -webkit-box-flex -webkit-user-drag').split(' ');
+    '-webkit-box-align -webkit-box-pack -webkit-box-flex -webkit-user-drag ' +
+    // (Those the compiler draws that were not here: a script that set one was not heard, and `in` said it was not there.)
+    'app-region baseline-source -webkit-text-decorations-in-effect font-synthesis-small-caps font-synthesis-style font-synthesis-weight font-variant-emoji ' +
+    'font-variant-position initial-letter object-view-box offset-anchor offset-position overflow-block overflow-inline ruby-align ' +
+    'scroll-margin-block-end scroll-margin-block-start scroll-margin-inline-end scroll-margin-inline-start scroll-padding-block-end ' +
+    'scroll-padding-block-start scroll-padding-inline-end scroll-padding-inline-start text-autospace text-justify text-spacing-trim ' +
+    'text-wrap-mode text-wrap-style ' +
+    // (And those it came to draw since: `'animationTimeline' in style` is how a page asks.)
+    'anchor-name animation-range animation-range-end animation-range-start animation-timeline border-shape column-height column-wrap ' +
+    'corner-block-end-shape corner-block-start-shape corner-bottom-left-shape corner-bottom-right-shape corner-bottom-shape ' +
+    'corner-end-end-shape corner-end-start-shape corner-inline-end-shape corner-inline-start-shape corner-left-shape ' +
+    'corner-right-shape corner-shape corner-start-end-shape corner-start-start-shape corner-top-left-shape corner-top-right-shape ' +
+    'corner-top-shape interpolate-size position-anchor position-area position-try position-try-fallbacks position-visibility ' +
+    'scroll-marker-group scroll-timeline scroll-timeline-axis scroll-timeline-name text-box text-box-edge text-box-trim ' +
+    'timeline-scope view-timeline view-timeline-axis view-timeline-inset view-timeline-name').split(' ');
   const CSS_KNOWN = new Set(CSS_PROPERTIES);
   const camel = (p) => p.replace(/^-webkit-/, 'webkit-').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const dashed = (p) => (p.startsWith('--') ? p : p.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()).replace(/^webkit-/, '-webkit-'));
@@ -187,6 +201,9 @@
   // which is what is kept, listed and written; what each reads otherwise in its value is said in the compiler's
   // old_names.rs, whose table this is (OLD_NAMES).
   const RENAMED = new Map(OLD_NAMES.trim().split('\n').map((line) => { const [old, name, rule] = line.split(' '); return [old, { name, rule }]; }));
+  // What a computed value is called by an old name.
+  const OLD_WORDS = { '-webkit-text-orientation': { mixed: 'vertical-right' }, 'page-break-after': { page: 'always' }, 'page-break-before': { page: 'always' },
+    '-webkit-column-break-after': { column: 'always' }, '-webkit-column-break-before': { column: 'always' } };
   const standardName = (name) => RENAMED.get(name)?.name ?? name;
   const propertyName = (property) => (property.startsWith('--') ? property : standardName(property.toLowerCase()));
   function renamedValue(old, value) {
@@ -196,7 +213,8 @@
     const parts = (text) => splitValue(text, ' ').map((part) => part.trim()).filter(Boolean);
     const word = value.toLowerCase();
     switch (rule) {
-      case 'twice': return each((part) => (parts(part).length === 1 && /^(?:[-+.\d]|calc\()/i.test(part) ? `${part} ${part}` : part));
+      // (Of the last layer alone.)
+      case 'twice': { const all = splitValue(value, ',').map((part) => part.trim()), part = all.pop(); return [...all, parts(part).length === 1 && /^(?:[-+.\d]|calc\()/i.test(part) ? `${part} ${part}` : part].join(', '); }
       case 'slash': return !value.includes('/') && parts(value).length === 2 ? parts(value).join(' / ') : value;
       case 'box': return each((part) => (/^(?:content|padding|border)$/i.test(part) ? `${part}-box` : part));
       case 'pixels': return /^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(value) ? `${value}px` : value;
@@ -255,12 +273,41 @@
     }
     return out;
   }
+  // A value as a browser writes it back, where that is not what was written: its numbers in six digits, a `stroke-dasharray`'s
+  // commas, the sides and the corners of an `inset()` said once. (Only what is read: the page is drawn with what was written.)
+  const LONG_NUMBER = /\d\.\d{3,}|\d{5,}\.\d|\d[eE][-+]?\d/;
+  const SHAPED = new Set(['clip-path', 'offset-path', 'shape-outside', 'object-view-box']);
+  function readBack(name, value) {
+    if (name.startsWith('--') || value.includes('var(')) return value;
+    let said = value;
+    if (LONG_NUMBER.test(value)) {
+      // (Not in a string, an address, a colour's `#` or a name.)
+      said = value.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|url\([^)]*\)|#[\w-]+|-?[A-Za-z_][\w-]*|(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g, (part) => {
+        if (!/^[\d.]/.test(part) || (!part.includes('.') && !/e/i.test(part))) return part;
+        const n = Number(part), text = n.toPrecision(6);
+        return Math.abs(n) >= 999999.5 ? `${Number(text).toExponential().replace(/e\+(\d)$/, 'e+0$1')}` : String(Number(text));
+      });
+    }
+    if (name === 'stroke-dasharray') return splitValue(said.replace(/,/g, ' '), ' ').filter(Boolean).join(', ');
+    if (SHAPED.has(name) && /(?:inset|rect|xywh)\(/.test(said)) {
+      const once = (text) => { const s = splitValue(text, ' ').filter(Boolean).map((side) => (side === '0' ? '0px' : side)); return s.length > 4 ? text.trim() : sidesOf([s[0], s[1] ?? s[0], s[2] ?? s[0], s[3] ?? s[1] ?? s[0]]); };
+      return said.replace(/\b(inset|rect|xywh)\(([^()]*)\)/, (whole, shape, inside) => {
+        const [sides, round] = inside.split(' round ');
+        const written = shape === 'inset' ? once(sides) : sides.trim();
+        if (round === undefined) return `${shape}(${written})`;
+        const [across, down] = round.split('/').map(once);
+        const corners = down === undefined || down === across ? across : `${across} / ${down}`;
+        return corners === '0px' ? `${shape}(${written})` : `${shape}(${written} round ${corners})`;
+      });
+    }
+    return said;
+  }
   const serializeDeclarations = (decls) => decls.map(([k, v, imp]) => `${k}: ${v}${imp ? ' !important' : ''};`).join(' ');
 
   const styleState = new WeakMap(); // declaration -> { element, text, decls, computed }
   class CSSStyleDeclaration {
     constructor() { throw new TypeError('Illegal constructor'); }
-    get cssText() { return serializeDeclarations(declarations(this)); }
+    get cssText() { return serializeDeclarations(declarations(this).map(([k, v, imp]) => [k, readBack(k, v), imp])); }
     set cssText(v) {
       const s = styleState.get(this);
       if (s.readOnly) throw fail('NoModificationAllowedError', 'The declaration is read-only.');
@@ -272,9 +319,12 @@
     getPropertyValue(property) {
       const name = propertyName(String(property));
       const { value } = styleState.get(this);
-      if (value) return value(name);
+      if (value) {
+        const said = value(name);
+        return OLD_WORDS[property]?.[said] ?? said;
+      }
       const d = declarations(this).find((x) => x[0] === name);
-      return d ? d[1] : '';
+      return d ? readBack(name, d[1]) : '';
     }
     getPropertyPriority(property) {
       if (styleState.get(this).readOnly) return '';
@@ -336,7 +386,10 @@
   const UNITLESS = new Set(['opacity', 'z-index', 'flex', 'flex-grow', 'flex-shrink', 'order', 'line-height', 'font-weight', 'zoom',
     'orphans', 'widows', 'column-count', 'fill-opacity', 'stroke-opacity', 'stop-opacity', 'flood-opacity', 'stroke-miterlimit',
     'animation-iteration-count', 'tab-size', 'hyphenate-limit-chars', 'scale', 'line-clamp', '-webkit-line-clamp', 'grid-row', 'grid-column', 'grid-row-start',
-    'grid-row-end', 'grid-column-start', 'grid-column-end', 'grid-area', 'math-depth', 'shape-image-threshold', 'aspect-ratio']);
+    'grid-row-end', 'grid-column-start', 'grid-column-end', 'grid-area', 'math-depth', 'shape-image-threshold', 'aspect-ratio',
+    'animation', 'baseline-shift', 'border-image', 'border-image-outset', 'border-image-slice', 'border-image-width', 'columns', 'cx', 'cy',
+    'font-size-adjust', 'initial-letter', 'r', 'rx', 'ry', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-width', 'x', 'y',
+    '-webkit-box-flex', '-webkit-box-ordinal-group', '-webkit-mask-box-image-outset', '-webkit-mask-box-image-slice', '-webkit-mask-box-image-width']);
   // (Bound now: a page replacing String.prototype.isWellFormed later changes nothing here.)
   const wellFormed = typeof String.prototype.isWellFormed === 'function'
     ? Function.prototype.call.bind(String.prototype.isWellFormed)
@@ -491,7 +544,20 @@
   shorthand('margin padding scroll-margin scroll-padding', (v, name) => sidesOf(PHYSICAL.map((s) => v(`${name}-${s}`))));
   shorthand('inset', (v) => sidesOf(PHYSICAL.map(v)));
   shorthand('border-width border-style border-color', (v, name) => sidesOf(PHYSICAL.map((s) => v(`border-${s}-${name.slice(7)}`))));
-  shorthand('border-top border-right border-bottom border-left column-rule', (v, name) => present(v(`${name}-width`), v(`${name}-style`), v(`${name}-color`)));
+  shorthand('border-top border-right border-bottom border-left outline', (v, name) => present(v(`${name}-width`), v(`${name}-style`), v(`${name}-color`)));
+  // (Each gap's own; no style is not said.)
+  shorthand('column-rule', (v) => {
+    const [widths, styles, colors] = ['width', 'style', 'color'].map((part) => splitValue(v(`column-rule-${part}`), ','));
+    const of = (list, i) => list[i % list.length];
+    // (A repeated one: the others are repeated with it.)
+    const repeated = (one) => /^repeat\(([^,]+), ?(.*)\)$/.exec(one);
+    return widths.map((width, i) => {
+      const all = [width, of(styles, i), of(colors, i)], times = all.map(repeated).find(Boolean);
+      const [w, style, color] = all.map((one) => repeated(one)?.[2] ?? one);
+      const line = present(w, style !== 'none' && style, color);
+      return times ? `repeat(${times[1]}, ${line})` : line;
+    }).join(', ');
+  });
   const same = (values) => (values.every((x) => x === values[0]) ? values[0] : '');
   shorthand('border', (v) => same(PHYSICAL.map((s) => v(`border-${s}`))));
   shorthand('border-inline border-block', (v, name) => same([v(`${name}-start`), v(`${name}-end`)]));
@@ -509,19 +575,20 @@
   shorthand('overflow overscroll-behavior', (v, name) => pairOf(v(`${name}-x`), v(`${name}-y`)));
   shorthand('gap', (v) => pairOf(v('row-gap'), v('column-gap')));
   shorthand('place-content place-items place-self', (v, name) => pairOf(v(`align-${name.slice(6)}`), v(`justify-${name.slice(6)}`)));
-  shorthand('outline', (v) => present(v('outline-color'), v('outline-style'), v('outline-width')));
   shorthand('flex', (v) => present(v('flex-grow'), v('flex-shrink'), v('flex-basis')));
   shorthand('flex-flow', (v) => present(v('flex-direction'), v('flex-wrap')));
   shorthand('columns', (v) => {
-    const width = v('column-width'), count = v('column-count');
-    return present(width !== 'auto' && width, count !== 'auto' && count) || 'auto';
+    const width = v('column-width'), count = v('column-count'), height = v('column-height');
+    const across = present(width !== 'auto' && width, count !== 'auto' && count) || 'auto';
+    return !height || height === 'auto' ? across : `${across} / ${height}`;
   });
   shorthand('list-style', (v) => present(v('list-style-position'), v('list-style-image'), v('list-style-type')));
   shorthand('container', (v) => (v('container-type') === 'normal' ? v('container-name') : `${v('container-name')} / ${v('container-type')}`));
   shorthand('-webkit-text-stroke', (v) => present(v('-webkit-text-stroke-width'), v('-webkit-text-stroke-color')));
   shorthand('text-decoration', (v) => {
     const thickness = v('text-decoration-thickness'), style = v('text-decoration-style'), color = v('text-decoration-color');
-    return present(v('text-decoration-line'), thickness !== 'auto' && thickness, style !== 'solid' && style, color !== v('color') && color);
+    const line = v('text-decoration-line');
+    return present(line !== 'none' && line, thickness !== 'auto' && thickness, style !== 'solid' && style, color !== v('color') && color) || 'none';
   });
   shorthand('text-wrap', (v) => (v('text-wrap-mode') === 'nowrap' ? 'nowrap' : v('text-wrap-style') === 'auto' ? 'wrap' : v('text-wrap-style')));
   const STRETCHES = { '50%': 'ultra-condensed', '62.5%': 'extra-condensed', '75%': 'condensed', '87.5%': 'semi-condensed', '112.5%': 'semi-expanded',
@@ -541,23 +608,27 @@
   shorthand('background-position-x background-position-y', (v, name) => splitValue(v('background-position'), ',')
     .map((p) => splitValue(p, ' ')[name.endsWith('x') ? 0 : 1] ?? '50%').join(', '));
   shorthand('transition', (v) => {
-    const [durations, easings, delays] = ['duration', 'timing-function', 'delay'].map((p) => splitValue(v(`transition-${p}`), ','));
+    const [durations, easings, delays, behaviors] = ['duration', 'timing-function', 'delay', 'behavior'].map((p) => splitValue(v(`transition-${p}`) || 'normal', ','));
     return splitValue(v('transition-property'), ',').map((property, i) => {
       const duration = durations[i % durations.length], easing = easings[i % easings.length], delay = delays[i % delays.length];
-      const times = present((duration !== '0s' || delay !== '0s') && duration, easing !== 'ease' && easing, delay !== '0s' && delay);
+      const behavior = behaviors[i % behaviors.length];
+      const times = present((duration !== '0s' || delay !== '0s') && duration, easing !== 'ease' && easing, delay !== '0s' && delay, behavior !== 'normal' && behavior);
       return present((property !== 'all' || !times) && property, times);
     }).join(', ');
   });
   shorthand('animation', (v) => {
-    const parts = [['duration', '0s'], ['timing-function', 'ease'], ['delay', '0s'], ['iteration-count', '1'], ['direction', 'normal'], ['fill-mode', 'none'], ['play-state', 'running']]
-      .map(([p, initial]) => [splitValue(v(`animation-${p}`), ','), initial]);
+    const parts = [['duration', '0s'], ['timing-function', 'ease', /^(?:ease(?:-in|-out|-in-out)?|linear|step-(?:start|end))$/], ['delay', '0s'],
+      ['iteration-count', '1', /^infinite$/], ['direction', 'normal', /^(?:normal|(?:alternate-)?reverse|alternate)$/],
+      ['fill-mode', 'none', /^(?:forwards|backwards|both)$/], ['play-state', 'running', /^(?:running|paused)$/]]
+      .map(([p, initial, words]) => [splitValue(v(`animation-${p}`), ','), initial, words]);
     return splitValue(v('animation-name'), ',').map((name, i) => {
-      const [duration, ...rest] = parts.map(([list, initial]) => { const x = list[i % list.length]; return x === initial ? '' : x; });
-      return present(duration || (rest[1] && '0s'), ...rest, name);
+      // (One of no name says nothing of it; one named as a word of another part has that part said before it.)
+      const [duration, ...rest] = parts.map(([list, initial, words]) => { const x = list[i % list.length]; return x === initial && !words?.test(name) ? '' : x; });
+      return present(duration || (rest[1] && '0s'), ...rest, name !== 'none' && name) || 'none';
     }).join(', ');
   });
   // The grid lines: an end left out when it is what its start says of it (CSS Grid 1 §8.4).
-  const implied = (start) => (/^-?\d|^auto$|^span\b|\s/.test(start) ? 'auto' : start);
+  const implied = (start) => (/^-?\d|^auto$|^span$|\s/.test(start) ? 'auto' : start);
   const linesOf = (lines) => {
     while (lines.length > 1 && lines[lines.length - 1] === implied(lines[lines.length === 4 ? 1 : lines.length === 3 ? 0 : 0])) lines.pop();
     return lines.join(' / ');
@@ -795,8 +866,9 @@
       }
       return wrap(p);
     }
-    get offsetTop() { const l = layoutOf(this[ID]); return Math.round(l ? l.offsetY : boxOf(this[ID]).top); }
-    get offsetLeft() { const l = layoutOf(this[ID]); return Math.round(l ? l.offsetX : boxOf(this[ID]).left); }
+    // (The body's own are 0: what is in it is told from the page's corner, its margin in it.)
+    get offsetTop() { if (isHtml(this[ID], 'body')) return 0; const l = layoutOf(this[ID]); return Math.round(l ? l.offsetY : boxOf(this[ID]).top); }
+    get offsetLeft() { if (isHtml(this[ID], 'body')) return 0; const l = layoutOf(this[ID]); return Math.round(l ? l.offsetX : boxOf(this[ID]).left); }
     get offsetWidth() { const l = layoutOf(this[ID]); return Math.round(l ? l.width : boxOf(this[ID]).width); }
     get offsetHeight() { const l = layoutOf(this[ID]); return Math.round(l ? l.height : boxOf(this[ID]).height); }
     get hidden() {
@@ -932,6 +1004,7 @@
   }
   function takesFocus(id) {
     if (isDisabledControl(id)) return false;
+    if (selectPopup && isHtml(id, 'option') && inPicker(id)) return true;
     if (getA(id, 'tabindex') !== null && parseInteger(getA(id, 'tabindex')) !== null) return true;
     // (A link being edited is text: it takes no focus from its editor, and is not followed.)
     if (focusableByDefault(id)) return !['a', 'area'].includes(localNameOf(id)) || !editingHost(id);
@@ -984,7 +1057,7 @@
     }
     if (id === focused) return;
     if (by && by !== 'gone') focusRing.pressed = by === 'press';
-    if (selectPopup && selectPopup.id !== id) closeSelectPopup();
+    if (selectPopup && selectPopup.id !== id && !(id && inPicker(id))) closeSelectPopup();
     invalidateLayoutCache();
     settleComposition();
     const old = focused, enters = showsPage(id), left = showsPage(old), told = !left || frameHeard;
@@ -1355,8 +1428,10 @@
     if (size > 1) return 0;
     return options.find((o) => !N.matches(o, ':disabled')) || 0;
   }
+  let choices = 0; // How many times an option was chosen or not (`selectedOptions`): no change of the document says it.
   function setSelectedState(option, on, notify) {
     const c = control(option);
+    choices++;
     const was = c.selectedDirty ? c.selected : getA(option, 'selected') !== null;
     c.selected = !!on;
     c.selectedDirty = true;
@@ -1372,7 +1447,9 @@
       for (const o of optionsOf(select)) if (o !== option) setSelectedState(o, false, !fromUser);
     }
     setSelectedState(option, on, !fromUser);
+    if (hasSelectedContent) copySelected(select);
   }
+  let hasSelectedContent = false; // An element of this name was put in the page (`copySelected`, 0895-select.js).
   function textareaValue(id) {
     const c = controls.get(id);
     return c && c.dirty ? c.value : N.string(id, 4).replace(/\r\n?/g, '\n');
@@ -1394,6 +1471,7 @@
   function resetControl(id) {
     controls.delete(id);
     N.setState(id, STATE_CHECKED_DIRTY | STATE_CHECKED, false);
+    choices++;
   }
   cloningHooked = () => controls.size > 0 || alreadyStarted.size > 0;
   cloningSteps = (from, to) => {
@@ -1420,9 +1498,20 @@
       const managed = getA(id, 'aria-expanded') === 'true';
       return { run(event) {
         if (!eventTrusted.has(event) || event.button > 0) return;
+        if (owned && inPicker(idOf(event.target))) return;
         if (owned) closeSelectPopup();
         else if (!managed && getA(id, 'aria-expanded') !== 'true') openSelectPopup(id);
       } };
+    }
+    // (A row of a list box: chosen alone, Ctrl adding or taking away and Shift going to it where several can be.)
+    if (local === 'option' && !(selectPopup && inPicker(id))) {
+      const list = selectOf(id);
+      if (list && (isMultiple(list) || (parseNonNegative(getA(list, 'size') ?? '') || 1) > 1)) {
+        return { run(event) { if (eventTrusted.has(event) && !(event.button > 0)) chooseRow(list, id, event); } };
+      }
+    }
+    if (local === 'option' && selectPopup && inPicker(id)) {
+      return { run(event) { if (eventTrusted.has(event) && !(event.button > 0)) commitChoice(selectPopup.id, id); } };
     }
     if (local === 'input') {
       const type = inputType(id);
@@ -3386,13 +3475,14 @@
         configurable: true,
       },
       length: { get() { return optionsOf(this[ID]).length; }, set(n) { this.options.length = n; }, configurable: true },
-      selectedOptions: { get() { const id = this[ID]; return cachedCollection(id, '\u0004selected', () => liveList(HTMLCollection.prototype, () => optionsOf(id).filter(optionSelected))); }, configurable: true },
+      selectedOptions: { get() { const id = this[ID]; return cachedCollection(id, '\u0004selected', () => liveList(HTMLCollection.prototype, () => optionsOf(id).filter(optionSelected), () => anyChange() + choices)); }, configurable: true },
       selectedIndex: {
         get() { return optionsOf(this[ID]).findIndex(optionSelected); },
         set(i) {
           const list = optionsOf(this[ID]);
           i = toLong(i);
           for (const o of list) setSelectedState(o, o === list[i], true);
+          if (hasSelectedContent) copySelected(this[ID]);
           hostProperty(this[ID], 'selectedIndex', i);
         },
         configurable: true,

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>CSS check</title>
+<script src="edge.js"></script><script src="edge-gen.js"></script><script src="edge-fam.js"></script><script src="perf-data.js"></script><script src="memory-data.js"></script>
+<style>
+@function --double(--v) { result: calc(var(--v) * 2); }
+:root { --bon:#1f8a4c; --trou:#d0342c; --absent:#d98a00; --rien:#d9dce1; --encre:#1b1f26; --doux:#667080; --fond:#fff; --bande:#f5f6f8; color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 "Segoe UI", system-ui, sans-serif; color: var(--encre); background: var(--fond); }
+header { padding: 20px 24px 14px; border-bottom: 1px solid #e3e6ea; background: var(--fond); }
+h1 { margin: 0 0 4px; font-size: 22px; }
+header p { margin: 0; color: var(--doux); max-width: 860px; }
+.bilan { display: flex; gap: 28px; margin: 14px 0 0; flex-wrap: wrap; }
+.bilan div { min-width: 90px; }
+.bilan b { display: block; font-size: 26px; line-height: 1.1; }
+.bilan span { color: var(--doux); }
+nav { padding: 10px 24px; display: flex; gap: 18px; align-items: center; background: var(--bande); border-bottom: 1px solid #e3e6ea; flex-wrap: wrap; }
+.puce { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+section { padding: 18px 24px 6px; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+h2 small { font-weight: 400; color: var(--doux); margin-left: 8px; }
+table { border-collapse: collapse; }
+th { text-align: left; font-weight: 400; padding: 2px 10px 2px 0; white-space: nowrap; font-family: Consolas, monospace; font-size: 12.5px; }
+thead th { padding: 0 3px 6px; color: var(--doux); font-size: 11.5px; vertical-align: bottom; writing-mode: vertical-rl; transform: rotate(180deg); }
+thead th:first-child { writing-mode: horizontal-tb; transform: none; }
+td { padding: 1px; }
+td i { display: block; width: 20px; height: 16px; border-radius: 3px; background: var(--rien); }
+td i.bon { background: var(--bon); } td i.trou { background: var(--trou); } td i.absent { background: var(--absent); }
+body.trous tr.ok, body.trous section.ok { display: none; }
+#detail { position: fixed; right: 16px; bottom: 16px; width: 420px; max-width: calc(100vw - 32px); background: #1b1f26; color: #fff; padding: 12px 14px; border-radius: 8px; font: 12.5px/1.5 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; display: none; }
+.generateur { border-bottom: 1px solid #e3e6ea; padding-bottom: 18px; }
+.g-outils { display: flex; gap: 18px; align-items: center; margin: 14px 0 10px; }
+.g-outils input[type=search] { font: inherit; padding: 5px 10px; border: 1px solid #ccd1d8; border-radius: 6px; width: 280px; }
+.g-vieux { color: var(--trou); }
+#g-liste details { border-top: 1px solid #eceef1; }
+#g-liste summary { display: flex; gap: 12px; align-items: center; padding: 4px 0; cursor: pointer; }
+#g-liste summary b { font: 12.5px Consolas, monospace; width: 270px; }
+#g-liste summary span { color: var(--doux); width: 90px; }
+#g-liste summary .g-barre { width: 160px; height: 7px; border-radius: 4px; background: var(--trou); overflow: hidden; }
+#g-liste .g-ok .g-barre, #g-liste .g-trop .g-barre { background: var(--bon); }
+#g-liste summary u { display: block; height: 100%; background: var(--bon); }
+#g-liste summary em { font-style: normal; color: var(--trou); width: 80px; } #g-liste summary em.g-t { color: #7a5cd0; }
+.g-trous .g-ok { display: none; }
+.p-table td { white-space: nowrap; } .p-bar { display: block; width: 160px; height: 8px; border-radius: 4px; background: var(--bande); } .p-bar u { display: block; height: 100%; border-radius: 4px; } .p-note { color: var(--doux); max-width: 860px; } #p-zone h3 { font-size: 13px; margin: 16px 0 6px; }
+.f-famille { margin: 14px 0 0; } .f-famille h3 { font-size: 13px; margin: 0 0 4px; } .f-famille small { font-weight: 400; color: var(--doux); margin-left: 8px; }
+.g-cases { display: flex; flex-wrap: wrap; gap: 2px; margin: 4px 0 8px; } .g-cases i { width: 14px; height: 12px; border-radius: 2px; }
+.g-table { margin: 0 0 12px; font: 12px/1.45 Consolas, monospace; } .g-table td, .g-table th { padding: 2px 14px 2px 8px; vertical-align: top; max-width: 480px; overflow-wrap: anywhere; border-bottom: 1px solid #f0f1f4; }
+#banc { position: absolute; left: -3000px; top: 0; width: 400px; height: 300px; font-size: 20px; }
+</style></head>
+<body>
+<header>
+  <h1>CSS check</h1>
+  <p>The same page run in our engine and in Edge, which is the reference. First, tables: each row is a property, each column another way to write the same value, green when it gives the same result as the plain value, grey where Edge does not take it either. Then the generator: every property Edge knows, tried with a large common set of values.</p>
+  <div id="bilan" class="bilan"></div>
+</header>
+<nav><label><input type="checkbox" id="seuls"> Show only the holes</label>
+  <span><span class="puce" style="background:var(--bon)"></span>supported</span><span><span class="puce" style="background:var(--trou)"></span>hole</span><span><span class="puce" style="background:var(--absent)"></span>property missing</span><span><span class="puce" style="background:var(--rien)"></span>not in Edge either</span></nav>
+<section id="g-zone" class="generateur"></section>
+<section id="f-zone" class="generateur"></section>
+<section id="p-zone" class="generateur"></section>
+<main id="tables"></main>
+<div id="detail"></div>
+<div id="banc"><div id="cible" data-n="1.5" data-l="6px" data-c="red" data-a="45deg" data-t="2s" data-p="25%">x</div><svg width="40" height="40"><rect id="forme" width="10" height="10"/></svg></div>
+<script src="generator.js"></script><script src="families.js"></script>
+<script src="performance.js"></script>
+<script src="check.js"></script>
+<script src="memory.js"></script>
+</body></html>

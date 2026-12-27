@@ -476,3 +476,49 @@ fn get_animations_orders_transitions_css_animations_then_scripts() {
     w.call("__lily_pump", "200");
     assert_eq!(w.eval("[width.playState, seen.join()].join()"), "idle,cancel width");
 }
+
+/// An animation along a scroll (Scroll-driven Animations 1): the host keeps it at rest, and is told where it is at each
+/// scroll, the user's or a script's; nothing is asked of a page whose rules have none.
+#[test]
+fn an_animation_along_a_scroll_is_told_where_it_is() {
+    let mut w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let id = w.eval("var el = document.getElementById('label'); Object.defineProperty(document.scrollingElement, 'scrollHeight', { get: () => 700 + innerHeight }); ''");
+    assert_eq!(id, "");
+    let owner: i32 = 5;
+    let entry = |k: &str| format!(r#"[{{"u":"a7","k":"{k}","i":{owner},"p":"","n":"grow","x":0,"g":0,"t":{{"d":1000,"de":0,"n":1,"di":"normal","fi":"both"}},"s":{{"st":null,"h":0,"r":1}},"c":0}}]"#);
+    w.host.anim_list = Some(entry("a"));
+    let style = |timeline: &'static str, from: &'static str, to: &'static str| {
+        vec![("animation-timeline", timeline), ("animation-range-start", from), ("animation-range-end", to), ("writing-mode", "horizontal-tb"), ("overflow-x", "visible"), ("overflow-y", "visible")]
+    };
+    for other in ["1\t", "2\t", "3\t", "4\t"] {
+        w.host.computed.insert(other, style("auto", "normal", "normal"));
+    }
+    w.host.computed.insert("5\t", style("scroll()", "normal", "normal"));
+    let at = |w: &World| -> Option<f64> {
+        let all = records(w);
+        let last = all.iter().rev().find(|r| r.contains(r#""u":"a7""#))?;
+        last.split(r#""h":"#).nth(1)?.split(',').next()?.parse().ok()
+    };
+    // No rule moves one along a scroll: nothing is told.
+    w.call("__lily_scrolled", "[null,0,70]");
+    assert_eq!(at(&w), None);
+    w.host.anim_driven = true;
+    w.eval("document.body.append('x')");
+    at(&w);
+    w.call("__lily_scrolled", "[null,0,350]");
+    assert_eq!(at(&w), Some(500.0), "half of what can be scrolled");
+    // Between two places of it.
+    w.host.computed.insert("5\t", style("scroll()", "350px", "100%"));
+    w.call("__lily_scrolled", "[null,0,420]");
+    assert_eq!(at(&w), Some(200.0));
+    // Scrolled by a script: told at the frame its scroll event comes in.
+    w.eval("document.documentElement.scrollTop = 437.5");
+    w.call("__lily_pump", "1000");
+    assert_eq!(at(&w), Some(250.0));
+    // Along no scroll, or a name nothing declares: before its start.
+    w.host.computed.insert("5\t", style("--nothing", "normal", "normal"));
+    w.call("__lily_scrolled", "[null,0,430]");
+    assert_eq!(at(&w), Some(-1.0));
+}

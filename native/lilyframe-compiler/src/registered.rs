@@ -105,6 +105,20 @@ impl Syntax {
     }
 }
 
+/// `value` where what a calculation gave is no whole number and `syntax` asks one: the nearest (CSS Values 4 §10.12).
+pub(crate) fn whole(syntax: &Syntax, value: &str) -> Option<String> {
+    let integers = syntax.0.as_ref().is_some_and(|c| c.iter().any(|c| c.kind == Kind::Integer && c.list.is_none()));
+    let number = parse_double(value.trim()).filter(|n| integers && n.is_finite())?;
+    Some(format((number + 0.5).floor()))
+}
+
+/// A computed value as an animation or a transition moves it: after `motion::WHOLE` where it is of whole numbers alone.
+pub(crate) fn moving(syntax: &Syntax, value: &str) -> String {
+    let has = |kind: Kind| syntax.0.as_ref().is_some_and(|c| c.iter().any(|c| c.kind == kind));
+    let whole = has(Kind::Integer) && !has(Kind::Number) && value.split([' ', ',']).filter(|v| !v.is_empty()).all(|v| v.parse::<i64>().is_ok());
+    if whole { format!("{}{value}", crate::motion::WHOLE) } else { value.to_string() }
+}
+
 /// One value of one type, computed; None when it is not of it.
 fn compute_one(kind: &Kind, value: &str) -> Option<String> {
     let lower = value.to_ascii_lowercase();

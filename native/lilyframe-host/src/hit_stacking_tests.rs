@@ -509,6 +509,45 @@ fn deep_boxes_in_parts() {
     }
 }
 
+/// A script that asks where a sticky box is as the page scrolls is told where it is held, before any frame has it there;
+/// a box fixed in the window that is in it, where the window has it, when the page changed since that frame.
+#[test]
+fn a_sticky_box_is_where_the_scroll_has_it_at_once() {
+    let mut o = open("sticky-now", "<div style='height:3000px;padding-top:200px'><div id=held style='position:sticky;top:10px;height:50px'><svg id=drawn width=20 height=20></svg><svg id=still width=9 height=9 style='position:fixed;top:5px'></svg></div></div>");
+    let top = |view: &mut View, id: &str| {
+        let n = (0..view.page.nodes.len()).find(|&n| view.page.nodes[n].name.as_deref() == Some(id)).unwrap();
+        view.ensure_viewport_layout();
+        view.doc.box_of(n).unwrap().y as f32 + view.shift(Some(n))
+    };
+    assert_eq!((top(&mut o.view, "held"), top(&mut o.view, "drawn")), (200.0, 200.0));
+    for (scroll, held) in [(100.0, 100.0), (700.0, 10.0), (1500.0, 10.0), (0.0, 200.0)] {
+        o.view.set_scroll_y(scroll);
+        o.view.fixed.take();
+        assert_eq!((top(&mut o.view, "held"), top(&mut o.view, "drawn")), (held, held), "scrolled to {scroll}");
+        assert_eq!(top(&mut o.view, "still"), 5.0, "scrolled to {scroll}");
+    }
+}
+
+/// A box fixed in the window that is in a sticky one is where the window has it, however far the sticky one was moved to stay
+/// in its place: one in a track laid from its bottom, above the page (animejs.com's lines were drawn 61,232 px down).
+#[test]
+fn a_fixed_box_in_a_sticky_one_that_moved_stays_in_the_window() {
+    let mut o = open(
+        "fixed-in-stuck",
+        "<div style='height:1000px'></div><div style='position:relative;height:0'><div style='position:absolute;bottom:-50px;left:0;width:300px;height:3000px'>\
+         <div id=held style='position:sticky;top:0;height:100px'><div style='position:absolute;left:0;top:0'><svg id=still width=9 height=9 style='position:fixed;top:5px;left:0'></svg></div></div></div></div><div style='height:3000px'></div>",
+    );
+    for scroll in [0.0, 700.0] {
+        o.view.set_scroll_y(scroll);
+        o.view.ensure_viewport_layout();
+        let top = |id: &str| {
+            let n = (0..o.view.page.nodes.len()).find(|&n| o.view.page.nodes[n].name.as_deref() == Some(id)).unwrap();
+            o.view.doc.box_of(n).unwrap().y as f32 + o.view.shift(Some(n))
+        };
+        assert_eq!((top("held"), top("still")), (0.0, 5.0), "scrolled to {scroll}");
+    }
+}
+
 /// The core is asked where its columns broke a box for those in columns alone.
 #[test]
 fn a_box_in_no_columns_is_not_asked_of_the_core() {

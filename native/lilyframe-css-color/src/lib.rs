@@ -215,6 +215,17 @@ pub fn try_parse(value: &str, named: Named, limits: Limits) -> Option<Rgb> {
     if function == "color-mix" {
         return mix(inner, named, limits);
     }
+    // Black or white, whichever is read best on it (CSS Color 5 §5; WCAG 2.1's contrast, black where they are even).
+    if function == "contrast-color" {
+        let [r, g, b, _] = pack(try_parse(inner, named, limits)?).to_be_bytes();
+        let linear = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let light = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+        let black = (light + 0.05) / 0.05 >= 1.05 / (light + 0.05);
+        return Some(unpack(if black { 0x0000_00FF } else { 0xFFFF_FFFF }));
+    }
     let mut args = tokens(inner);
     // The relative syntax: from <origin>, then the channels, in which the origin's channels are keywords.
     let mut bound: Option<Bound> = None;
@@ -225,6 +236,62 @@ pub fn try_parse(value: &str, named: Named, limits: Limits) -> Option<Rgb> {
         bound = Some(channels(origin, &space)?);
     }
     from_function(function, args, bound.as_ref(), limits.math)
+}
+
+/// A colour as a computed value writes it where it is not of the old notations: its space, its three channels in it and
+/// its alpha, None for `none`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spelled {
+    pub space: String,
+    pub channels: [Option<f64>; 3],
+    pub alpha: Option<f64>,
+}
+
+/// How a computed value writes `value` (as `try_parse` reads it): None for a colour of the old notations, which is an
+/// `rgb()`, and for what is no colour (CSS Color 4 §15, CSS Color 5 §4.2: `rgb(from …)` and a mix in hsl are `color(srgb …)`).
+pub fn spelled(value: &str, named: Named, limits: Limits) -> Option<Spelled> {
+    let color = try_parse(value, named, limits)?;
+    let value = value.trim_matches(is_white);
+    let open = value.find('(')?;
+    let (function, inner) = (&value[..open], &value[open + 1..value.len() - 1]);
+    let of = |space: &str, c: [f64; 3], alpha: f64| Some(Spelled { space: space.into(), channels: c.map(Some), alpha: Some(alpha) });
+    let in_srgb = || of("srgb", [color.r, color.g, color.b], color.a);
+    if function == "color-mix" {
+        let (space, c, alpha) = mixed(inner, named, limits)?;
+        return if matches!(space.as_str(), "srgb" | "hsl" | "hwb") { in_srgb() } else { of(if space == "xyz" { "xyz-d65" } else { &space }, c, alpha) };
+    }
+    let mut args = tokens(inner);
+    let mut bound = None;
+    if args.len() > 1 && args[0] == "from" {
+        if matches!(function, "rgb" | "rgba" | "hsl" | "hsla" | "hwb") {
+            return in_srgb();
+        }
+        let origin = try_parse(&args[1], named, limits)?;
+        args.drain(0..2);
+        bound = Some(channels(origin, args.first().filter(|_| function == "color").map_or(function, |space| space.as_str()))?);
+    }
+    let (space, scale, hue) = match function {
+        "color" if !args.is_empty() => (args.remove(0), [1.0, 1.0, 1.0], -1),
+        "lab" => (function.to_string(), [100.0, 125.0, 125.0], -1),
+        "lch" => (function.to_string(), [100.0, 150.0, 0.0], 2),
+        "oklab" => (function.to_string(), [1.0, 0.4, 0.4], -1),
+        "oklch" => (function.to_string(), [1.0, 0.4, 0.0], 2),
+        _ => return None,
+    };
+    let (mut c, alpha) = components(&args, bound.as_ref(), scale, hue, limits.math)?;
+    if function != "color" {
+        c[0] = clamp(c[0], 0.0, scale[0]);
+        if hue == 2 {
+            (c[1], c[2]) = (max(c[1], 0.0), c[2].rem_euclid(360.0));
+        }
+    }
+    let given: Vec<&String> = args.iter().filter(|a| *a != "/").collect();
+    let kept = |i: usize, v: f64| (given.get(i).is_none_or(|text| *text != "none")).then_some(v);
+    Some(Spelled {
+        space: if space == "xyz" { "xyz-d65".into() } else { space },
+        channels: [kept(0, c[0]), kept(1, c[1]), kept(2, c[2])],
+        alpha: kept(3, alpha),
+    })
 }
 
 /// A colour function's colour from its channels (`args`, the origin's channels `bound` in the relative syntax).
@@ -633,6 +700,7 @@ fn from_space(space: &str, x: f64, y: f64, z: f64, alpha: f64) -> Option<Rgb> {
             Some(from_xyz65(xx, yy, zz, alpha))
         }
         "xyz" | "xyz-d65" => Some(from_xyz65(x, y, z, alpha)),
+        "xyz-d50" => Some(from_xyz50(x, y, z, alpha)),
         "lab" => Some(from_lab(x, y, z, alpha)),
         "lch" => {
             let h = z * std::f64::consts::PI / 180.0;
@@ -664,17 +732,38 @@ fn from_xyz65(x: f64, y: f64, z: f64, alpha: f64) -> Rgb {
     )
 }
 
-fn to_xyz65(c: Rgb) -> (f64, f64, f64) {
+/// From linear sRGB to XYZ (D50, D65), to Oklab's cones and to linear Display P3, by the rounded matrices Chromium goes
+/// through (Skia's gamuts and its adaptation of D65 to D50): what a script reads of a mix has their digits.
+const TO_XYZ50: [[f64; 3]; 3] = [
+    [0.4360656740, 0.3851470950, 0.1430664060],
+    [0.2224884030, 0.7168731690, 0.0606079100],
+    [0.0139160160, 0.0970764160, 0.7140960690],
+];
+const TO_XYZ65: [[f64; 3]; 3] = [
+    [0.4124258767, 0.3576280210, 0.1804516101],
+    [0.2126476970, 0.7151425692, 0.0721746463],
+    [0.0193173134, 0.1191749419, 0.9504053047],
+];
+const TO_CONES: [[f64; 3]; 3] = [
+    [0.4122550859, 0.5363614199, 0.0514320480],
+    [0.2119122436, 0.6806760055, 0.1073749897],
+    [0.0882978921, 0.2817014746, 0.6298922619],
+];
+const TO_P3: [[f64; 3]; 3] = [
+    [0.8225471425, 0.1776785327, -0.0000048381],
+    [0.0331798180, 0.9667237517, -0.0000100821],
+    [0.0170703088, 0.0723818654, 0.9103984127],
+];
+
+fn through(m: &[[f64; 3]; 3], c: Rgb) -> [f64; 3] {
     let (r, g, b) = (linear(c.r), linear(c.g), linear(c.b));
-    (
-        0.41239079926595934 * r + 0.357584339383878 * g + 0.1804807884018343 * b,
-        0.21263900587151027 * r + 0.715168678767756 * g + 0.07219231536073371 * b,
-        0.01933081871559182 * r + 0.11919477979462598 * g + 0.9505321522496607 * b,
-    )
+    m.map(|row| row[0] * r + row[1] * g + row[2] * b)
 }
 
 const LAB_EPSILON: f64 = 216.0 / 24389.0;
 const LAB_KAPPA: f64 = 24389.0 / 27.0;
+/// The white Chromium divides by, going to lab.
+const WHITE: [f64; 3] = [0.9642, 1.0, 0.8251];
 const D50: [f64; 3] = [0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585];
 
 fn from_lab(l: f64, a: f64, b: f64, alpha: f64) -> Rgb {
@@ -684,8 +773,11 @@ fn from_lab(l: f64, a: f64, b: f64, alpha: f64) -> Rgb {
     let x = if fx.powf(3.0) > LAB_EPSILON { fx.powf(3.0) } else { (116.0 * fx - 16.0) / LAB_KAPPA };
     let y = if l > LAB_KAPPA * LAB_EPSILON { fy.powf(3.0) } else { l / LAB_KAPPA };
     let z = if fz.powf(3.0) > LAB_EPSILON { fz.powf(3.0) } else { (116.0 * fz - 16.0) / LAB_KAPPA };
-    let (x, y, z) = (x * D50[0], y * D50[1], z * D50[2]);
-    // D50 to D65 (Bradford, CSS Color 4 §17).
+    from_xyz50(x * D50[0], y * D50[1], z * D50[2], alpha)
+}
+
+/// D50 to D65 (Bradford, CSS Color 4 §17).
+fn from_xyz50(x: f64, y: f64, z: f64, alpha: f64) -> Rgb {
     let xx = 0.955473421488075 * x - 0.02309845494876471 * y + 0.06325924320057072 * z;
     let yy = -0.0283697093338637 * x + 1.0099953980813041 * y + 0.021041441191917323 * z;
     let zz = 0.012314014864481998 * x - 0.020507649298898964 * y + 1.330365926242124 * z;
@@ -693,13 +785,9 @@ fn from_lab(l: f64, a: f64, b: f64, alpha: f64) -> Rgb {
 }
 
 fn to_lab(c: Rgb) -> (f64, f64, f64) {
-    let (xx, yy, zz) = to_xyz65(c);
-    // D65 to D50 (Bradford).
-    let x = 1.0479298208405488 * xx + 0.022946793341019088 * yy - 0.05019222954313557 * zz;
-    let y = 0.029627815688159344 * xx + 0.990434484573249 * yy - 0.01707382502938514 * zz;
-    let z = -0.009243058152591178 * xx + 0.015055144896577895 * yy + 0.7518742899580008 * zz;
+    let [x, y, z] = through(&TO_XYZ50, c);
     let f = |t: f64| if t > LAB_EPSILON { t.cbrt() } else { (LAB_KAPPA * t + 16.0) / 116.0 };
-    let (fx, fy, fz) = (f(x / D50[0]), f(y / D50[1]), f(z / D50[2]));
+    let (fx, fy, fz) = (f(x / WHITE[0]), f(y / WHITE[1]), f(z / WHITE[2]));
     (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
 }
 
@@ -716,11 +804,13 @@ fn from_oklab(l: f64, a: f64, b: f64, alpha: f64) -> Rgb {
     )
 }
 
+/// A colour's lightness and its two axes in Oklab, where two colours that are not both of the old notations mix.
+pub fn oklab(c: Rgb) -> (f64, f64, f64) {
+    to_oklab(c)
+}
+
 fn to_oklab(c: Rgb) -> (f64, f64, f64) {
-    let (r, g, b) = (linear(c.r), linear(c.g), linear(c.b));
-    let l = (0.4122214694707629 * r + 0.5363325372617349 * g + 0.0514459932675022 * b).cbrt();
-    let m = (0.2119034958178251 * r + 0.6806995506452344 * g + 0.1073969535369406 * b).cbrt();
-    let s = (0.0883024591900564 * r + 0.2817188391361215 * g + 0.6299787016738222 * b).cbrt();
+    let [l, m, s] = through(&TO_CONES, c).map(f64::cbrt);
     (
         0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
         1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
@@ -774,6 +864,18 @@ fn hwb(hue: f64, white: f64, black: f64, alpha: f64) -> Rgb {
 
 /// color-mix(in <space> [<hue> hue], <color> [p], <color> [p]) (CSS Color 5 §2).
 fn mix(inner: &str, named: Named, limits: Limits) -> Option<Rgb> {
+    let (space, c, alpha) = mixed(inner, named, limits)?;
+    let color = match space.as_str() {
+        "srgb" => rgb(c[0], c[1], c[2], alpha),
+        "hsl" => hsl(c[0], c[1], c[2], alpha),
+        "hwb" => hwb(c[0], c[1], c[2], alpha),
+        _ => from_space(&space, c[0], c[1], c[2], alpha).unwrap_or_default(),
+    };
+    matches!(space.as_str(), "srgb" | "hsl" | "hwb" | "srgb-linear" | "lab" | "lch" | "oklab" | "oklch" | "xyz" | "xyz-d65" | "xyz-d50" | "display-p3").then_some(color)
+}
+
+/// A mix's space, its channels there and its alpha.
+fn mixed(inner: &str, named: Named, limits: Limits) -> Option<(String, [f64; 3], f64)> {
     let parts = split_top_level(inner, ',');
     if parts.len() != 3 {
         return None;
@@ -821,13 +923,7 @@ fn mix(inner: &str, named: Named, limits: Limits) -> Option<Rgb> {
         }
     }
     alpha *= alpha_scale;
-    let color = match space {
-        "srgb" => rgb(mixed[0], mixed[1], mixed[2], alpha),
-        "hsl" => hsl(mixed[0], mixed[1], mixed[2], alpha),
-        "hwb" => hwb(mixed[0], mixed[1], mixed[2], alpha),
-        _ => from_space(space, mixed[0], mixed[1], mixed[2], alpha).unwrap_or_default(),
-    };
-    matches!(space, "srgb" | "hsl" | "hwb" | "srgb-linear" | "lab" | "lch" | "oklab" | "oklch" | "xyz" | "xyz-d65" | "display-p3").then_some(color)
+    Some((space.to_string(), mixed, alpha))
 }
 
 /// Whether a colour's hue says nothing in a polar space (`coordinates`): no saturation, no chroma but what converting an
@@ -894,10 +990,9 @@ fn coordinates(c: Rgb, space: &str) -> Option<[f64; 3]> {
             let (l, a, b) = to_oklab(c);
             Some(if space == "oklab" { [l, a, b] } else { [l, (a * a + b * b).sqrt(), hue(a, b)] })
         }
-        "xyz" | "xyz-d65" => {
-            let (x, y, z) = to_xyz65(c);
-            Some([x, y, z])
-        }
+        "xyz" | "xyz-d65" => Some(through(&TO_XYZ65, c)),
+        "xyz-d50" => Some(through(&TO_XYZ50, c)),
+        "display-p3" => Some(through(&TO_P3, c).map(gamma)),
         _ => None,
     }
 }
@@ -939,7 +1034,7 @@ pub fn try_color(value: &str, limits: Limits) -> Option<Option<u32>> {
 }
 
 /// A colour without a function: hex, a named or system colour, transparent (straight 0xRRGGBBAA).
-fn simple(value: &str) -> Option<u32> {
+pub fn simple(value: &str) -> Option<u32> {
     if let Some(digits) = value.strip_prefix('#') {
         if !matches!(digits.len(), 3 | 4 | 6 | 8) || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
             return None;
@@ -991,7 +1086,11 @@ yellowgreen 9acd32 \
 canvas ffffff canvastext 000000 linktext 0000ee visitedtext 551a8b activetext ff0000 buttonface efefef \
 buttontext 000000 buttonborder 767676 field ffffff fieldtext 000000 highlight 3399ff highlighttext ffffff \
 selecteditem 3399ff selecteditemtext ffffff mark ffff00 marktext 000000 graytext 6d6d6d accentcolor 0075ff \
-accentcolortext ffffff -webkit-link 0000ee";
+accentcolortext ffffff -webkit-link 0000ee \
+activeborder 000000 activecaption ffffff appworkspace ffffff background ffffff buttonhighlight f0f0f0 buttonshadow f0f0f0 \
+captiontext 000000 inactiveborder 000000 inactivecaption ffffff inactivecaptiontext 808080 infobackground ffffff infotext 000000 \
+menu ffffff menutext 000000 scrollbar ffffff threeddarkshadow 000000 threedface f0f0f0 threedhighlight 000000 \
+threedlightshadow 000000 threedshadow 000000 window ffffff windowframe 000000 windowtext 000000";
 
 /// CSS Color 4's named colours, and the system colours as Chromium has them in a light page.
 fn named_colors() -> &'static std::collections::HashMap<&'static str, u32> {
@@ -1090,5 +1189,31 @@ mod tests {
         assert!(try_parse(chain, named, Limits { colors: 2, math: 3 }).is_none());
         assert_eq!(try_color("rgb(calc(((255))) 0 0)", Limits::NONE), Some(Some(0xFF0000FF)));
         assert_eq!(try_color("rgb(calc(((255))) 0 0)", Limits { colors: 1, math: 2 }), None);
+    }
+
+    /// A mix's digits are Chromium's, whose conversions go through rounded matrices (Edge 159's own answers).
+    #[test]
+    fn a_mix_is_written_with_chromiums_digits() {
+        let named = &|s: &str| Some(match s { "red" => 0xFF0000FF, "blue" => 0x0000FFFF, "lime" => 0x00FF00FF, "white" => 0xFFFFFFFF, "#808080" => 0x808080FF, "transparent" => 0, _ => return None });
+        for (value, space, channels) in [
+            ("color-mix(in oklab, red 50%, transparent)", "oklab", [0.627966, 0.22488, 0.125859]),
+            ("color-mix(in oklab, blue 50%, transparent)", "oklab", [0.451981, -0.0324624, -0.311523]),
+            ("color-mix(in oklab, lime 50%, transparent)", "oklab", [0.866435, -0.23384, 0.179502]),
+            ("color-mix(in oklab, red, blue)", "oklab", [0.539974, 0.0962086, -0.0928316]),
+            ("oklab(from red l a b)", "oklab", [0.627966, 0.22488, 0.125859]),
+            ("lab(from red l a b)", "lab", [54.29, 80.8198, 69.8997]),
+            ("color-mix(in lab, red, blue)", "lab", [41.9277, 74.5607, -21.0676]),
+            ("color-mix(in lch, red, blue)", "lch", [41.9277, 119.034, 351.112]),
+            ("color-mix(in xyz, red, blue)", "xyz-d65", [0.296439, 0.142411, 0.484861]),
+            ("color-mix(in xyz-d50, red, blue)", "xyz-d50", [0.289566, 0.141548, 0.364006]),
+            ("color-mix(in display-p3, red, blue)", "display-p3", [0.458734, 0.100055, 0.549017]),
+            ("color-mix(in srgb-linear, red, #808080)", "srgb-linear", [0.60793, 0.10793, 0.10793]),
+        ] {
+            let said = spelled(value, named, Limits::NONE).unwrap_or_else(|| panic!("{value}"));
+            assert_eq!(said.space, space, "{value}");
+            for (is, wanted) in said.channels.iter().zip(channels) {
+                assert!((is.unwrap() - wanted).abs() < 1e-5 * wanted.abs().max(0.5), "{value}: {:?}, not {channels:?}", said.channels);
+            }
+        }
     }
 }

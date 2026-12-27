@@ -6,7 +6,7 @@
 
 use super::compute::expand;
 use super::{lower_invariant, transform, Compilation};
-use crate::computed::{context, Computed, LineHeightKind};
+use crate::computed::{context, wide, Computed, LineHeightKind};
 use crate::css_parser::Declaration;
 use crate::html::{ElementId, DOCUMENT};
 use crate::motion::{css_color, css_length, css_number, top_level, Easing, StepPosition};
@@ -61,11 +61,6 @@ const OWN: &[(&[&str], &str)] = &[
     (&["filter"], "none"),
     (&["backdrop-filter"], "none"),
     (&["clip-path"], "none"),
-    (&["grid-template-columns"], "none"),
-    (&["grid-template-rows"], "none"),
-    (&["grid-template-areas"], "none"),
-    (&["grid-auto-columns"], "auto"),
-    (&["grid-auto-rows"], "auto"),
     (&["perspective"], "none"),
     (&["contain"], "none"),
     (&["content-visibility"], "visible"),
@@ -86,7 +81,6 @@ const OWN: &[(&[&str], &str)] = &[
     (&["flood-color"], "rgb(0, 0, 0)"),
     (&["flood-opacity"], "1"),
     (&["lighting-color"], "rgb(255, 255, 255)"),
-    (&["text-box-trim"], "none"),
     (&["vector-effect"], "none"),
     (&["break-before"], "auto"),
     (&["break-after"], "auto"),
@@ -97,12 +91,15 @@ const OWN: &[(&[&str], &str)] = &[
     (&["clip"], "auto"),
     (&["-webkit-box-orient"], "horizontal"),
     (&["object-view-box"], "none"),
-    (&["offset-path"], "none"),
-    (&["offset-distance"], "0px"),
-    (&["offset-position"], "normal"),
-    (&["offset-rotate"], "auto"),
-    (&["offset-anchor"], "auto"),
     (&["overflow-clip-margin"], "0px"),
+    (&["x"], "0px"),
+    (&["y"], "0px"),
+    (&["cx"], "0px"),
+    (&["cy"], "0px"),
+    (&["r"], "0px"),
+    (&["rx"], "auto"),
+    (&["ry"], "auto"),
+    (&["d"], "none"),
 ];
 
 /// Those a shorthand of one to four values gives, by their side (top, right, bottom, left) or their axis (x, y).
@@ -117,18 +114,12 @@ const PARTS: &[(&str, &str, usize, &str)] = &[
     ("scroll-padding-right", "scroll-padding", 1, "auto"),
     ("scroll-padding-bottom", "scroll-padding", 2, "auto"),
     ("scroll-padding-left", "scroll-padding", 3, "auto"),
-    ("-webkit-text-stroke-width", "-webkit-text-stroke", 0, "0px"),
-    ("-webkit-text-stroke-color", "-webkit-text-stroke", 1, "currentcolor"),
-    ("column-rule-width", "column-rule", 0, "3px"),
-    ("column-rule-style", "column-rule", 1, "none"),
-    ("column-rule-color", "column-rule", 2, "currentcolor"),
 ];
 
 /// The same, inherited: the nearest ancestor's that declares one. (`fill` and `stroke` are presentation attributes too.)
 const INHERITED_AS_DECLARED: &[(&[&str], &str)] = &[
     (&["hyphens"], "manual"),
     (&["hyphenate-limit-chars"], "auto"),
-    (&["text-box-edge"], "auto"),
     (&["font-feature-settings"], "normal"),
     (&["-webkit-font-smoothing"], "auto"),
     (&["text-rendering"], "auto"),
@@ -179,6 +170,7 @@ impl Compilation {
     /// if it has one; `only` one property of them, computed alone. None for an element out of the document; empty for a
     /// pseudo-element there is none of.
     pub(super) fn resolved_style(&mut self, element: ElementId, pseudo: Option<&str>, used: Option<&UsedBox>, only: Option<&str>) -> Option<Vec<(&'static str, String)>> {
+        let pseudo = pseudo.map(|name| if name == "picker(select)" { "picker" } else { name });
         self.with_resolved(element, pseudo, |it, c, parent| {
             let mut told = if c.zoom == 1.0 {
                 it.resolved_table(element, pseudo, c, parent, used, only)
@@ -191,6 +183,24 @@ impl Compilation {
             // Its own zoom, not its ancestors' with it.
             if let Some((_, zoom)) = told.iter_mut().find(|(name, _)| *name == "zoom") {
                 *zoom = css_number((f64::from(c.zoom) / f64::from(parent.zoom) * 1e6).round() / 1e6);
+            }
+            // What is told as it was written is told with its calculations done, as any computed value is.
+            for (name, value) in &mut told {
+                // (But for an svg's length of a number a calculation gives, `without_unit`.)
+                if value.starts_with("calc(") && matches!(*name, "cx" | "cy" | "r" | "rx" | "ry" | "x" | "y" | "baseline-shift") || name.starts_with("stroke-") && value.contains("calc(") {
+                    continue;
+                }
+                if let std::borrow::Cow::Owned(done) = crate::values::plain_math(value) {
+                    *value = done;
+                }
+            }
+            for (name, value) in &mut told {
+                if let Some(said) = said_otherwise(name, value) {
+                    *value = said;
+                }
+                if let Some(said) = six_digits(value) {
+                    *value = said;
+                }
             }
             told
         })
@@ -297,7 +307,7 @@ impl Compilation {
         let known = matches!(
             name,
             "before" | "after" | "marker" | "placeholder" | "selection" | "first-line" | "first-letter" | "backdrop" | "file-selector-button"
-                | "highlight" | "target-text" | "spelling-error" | "grammar-error" | "details-content"
+                | "highlight" | "target-text" | "spelling-error" | "grammar-error" | "details-content" | "picker" | "picker-icon" | "checkmark"
         ) || name.starts_with("-webkit-");
         if !known {
             return None;
@@ -320,11 +330,13 @@ impl Compilation {
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
         let (own, of_pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
         let ordered: Vec<Rc<Declaration>> = match pseudo {
+            Some(name) if matches!(name, "picker" | "picker-icon" | "checkmark") => self.base_select_part(element, name).unwrap_or_default(),
             Some(name) => of_pseudo.iter().filter(|(which, _)| which == name).map(|(_, d)| d.declaration.clone()).collect(),
             None => {
                 let at = own.iter().position(|d| !d.source.starts_with("the browser's defaults")).unwrap_or(own.len());
                 let mut ordered: Vec<Rc<Declaration>> = own.iter().map(|d| d.declaration.clone()).collect();
-                let hints = own.hinted(self.hints(element));
+                let mut hints = own.hinted(self.hints(element));
+                self.base_select_hints(element, &own, &mut hints);
                 ordered.splice(at..at, hints.into_iter().map(Rc::new));
                 ordered
             }
@@ -356,24 +368,329 @@ impl Compilation {
 
     /// The last of `list`'s declarations of one of `names`: which it is and its value, `var()` substituted, trimmed.
     /// None without one, or when it says the initial value.
-    fn declared(&mut self, list: &[Rc<Declaration>], names: &[&str], c: &Computed) -> Option<(usize, String)> {
-        let d = list.iter().rev().find(|d| names.contains(&d.property.as_str()))?;
-        let which = names.iter().position(|n| *n == d.property)?;
-        let value = if super::apply::has_substitution(&d.value) { self.substitute(&d.value, &c.custom, 0)? } else { d.value.clone() };
-        let value = value.trim();
-        (!value.is_empty() && !WIDE_KEYWORDS.contains(&lower_invariant(value).as_str())).then(|| (which, value.to_string()))
+    pub(super) fn declared(&mut self, list: &[Rc<Declaration>], names: &[&str], c: &Computed) -> Option<(usize, String)> {
+        self.font_now = c.font_size / f64::from(c.zoom);
+        for d in list.iter().rev() {
+            let Some(which) = names.iter().position(|n| *n == d.property) else { continue };
+            let (put, substituted) = put_there(&d.value);
+            let value = if put { self.substitute(&d.value, &c.custom, 0)? } else { d.value.clone() };
+            let value = value.trim();
+            if value.is_empty() || WIDE_KEYWORDS.contains(&lower_invariant(value).as_str()) {
+                return None;
+            }
+            // (One the browser drops gives way to the one before it; a value put there by a `var()`, to the initial one.)
+            if crate::cascade::refused_declaration(&d.property, value) {
+                if substituted {
+                    return None;
+                }
+                continue;
+            }
+            return Some((which, value.to_string()));
+        }
+        None
     }
 
     /// A declared value written as a computed one: its lengths in px, its colours `rgb()`, its spaces and commas as
     /// Chromium's.
     fn tidy_declared(&mut self, value: &str, c: &Computed) -> String {
+        self.tidied(value, c, Some(c.color))
+    }
+
+    /// The same for `property`: its names left as they are, what a calculation gives brought to what it takes.
+    fn tidy_of(&mut self, property: &str, value: &str, c: &Computed) -> String {
+        let colored = property.contains("color") && property != "color-scheme"
+            || matches!(property, "fill" | "stroke" | "filter" | "backdrop-filter" | "content" | "shape-outside" | "clip-path" | "-webkit-box-reflect")
+            || property.contains("image");
+        let value = self.tidied(value, c, colored.then_some(c.color));
+        let mut value = crate::grammar::into_range(property, &value).unwrap_or(value);
+        // (A mix of the text's own colour, known only now.)
+        if colored && value.starts_with("color-mix(")
+            && let Some(mixed) = crate::css_color::spelled(&value, c.color)
+        {
+            value = mixed;
+        }
+        // Four sides, or two of a kind, said once.
+        if super::told::is_minimal(property) {
+            value = super::told::minimal(&words(&value));
+        }
+        // (A zero is a length where no other number is one.)
+        let zero = |word: &str| crate::grammar::takes(property, word) == Some(true);
+        if words(&value).contains(&"0") && (zero("0px") && !zero("7") || property == "baseline-shift") {
+            value = words(&value).into_iter().map(|w| if w == "0" { "0px" } else { w }).collect::<Vec<_>>().join(" ").replace(" ,", ",");
+        }
+        value
+    }
+
+    fn tidied(&mut self, value: &str, c: &Computed, color: Option<u32>) -> String {
         let rem = self.root_font_size;
+        let picked = lower_invariant(value).contains("light-dark(").then(|| super::apply::pick_light_dark(value, self.used_dark(c))).flatten();
+        let value = picked.as_deref().unwrap_or(value);
         let resolved = if value.contains("url(") { value.to_string() } else { self.resolve_units(value, c.font_size, rem, c) };
-        tidy(&crate::values::resolve_math(&resolved), c.color)
+        tidy(&crate::values::resolve_math(&resolved), color)
+    }
+
+    /// The computed values of an element (or of its pseudo-element) as `getComputedStyle` writes them, or the one asked for.
+    pub(super) fn resolved_table(&mut self, element: ElementId, pseudo: Option<&str>, c: &Computed, parent: &Computed, used: Option<&UsedBox>, only: Option<&str>) -> Vec<(&'static str, String)> {
+        let mut out = self.told_table(element, pseudo, c, parent, used, only);
+        for (name, value) in &mut out {
+            if let Some(told) = self.told_apart(element, pseudo, name, value, c, used) {
+                *value = told;
+            }
+        }
+        if self.wide_page {
+            for (name, value) in &mut out {
+                if let Some(wide) = self.told_wide(element, pseudo, name, value, c) {
+                    *value = wide;
+                }
+            }
+        }
+        out
+    }
+
+    /// What Edge 159 tells of a few properties where the values computed here say less: a calculation the layout keeps no
+    /// more, a picture chosen among several, a name. None: what the table says.
+    fn told_apart(&mut self, element: ElementId, pseudo: Option<&str>, name: &str, value: &str, c: &Computed, used: Option<&UsedBox>) -> Option<String> {
+        // (Asked for each value of the table: by the names alone.)
+        macro_rules! own {
+            ($names:expr) => {{
+                let list = self.declared_list(element, pseudo);
+                self.declared(&list, $names, c).map(|(_, value)| value)
+            }};
+        }
+        let bounded = |value: &str| ["min(", "max(", "clamp("].iter().any(|f| value.contains(f)) && value.contains('%');
+        match name {
+            "cx" | "cy" | "r" | "rx" | "ry" | "x" | "y" | "baseline-shift" => without_unit(&own!(&[name])?, value),
+            "stroke-dasharray" | "stroke-dashoffset" | "stroke-width" => {
+                let given = self.nearest_declared(element, pseudo, &[name], c)?.1;
+                without_unit(&given, value)
+            }
+            "-webkit-locale" => Some(self.locale(element, c)),
+            // (What is drawn on its text, its own lines and those of what is around it: nothing sets it.)
+            "-webkit-text-decorations-in-effect" => Some(self.lines_in_effect(element, pseudo)),
+            "app-region" => (own!(&["app-region", "-webkit-app-region"])? == "none").then(|| "no-drag".into()),
+            "unicode-bidi" if value == "normal" => {
+                let mut at = element;
+                while pseudo.is_none() {
+                    let list = self.declared_list(at, None);
+                    let last = list.iter().rev().find(|d| d.property == name)?;
+                    if !last.value.trim().eq_ignore_ascii_case("inherit") {
+                        return self.declared(&list, &[name], c).map(|(_, value)| as_computed(name, lower_invariant(&value), c.color));
+                    }
+                    at = self.dom[at].parent.filter(|&p| p != DOCUMENT)?;
+                }
+                None
+            }
+            "translate" => own!(&[name]).filter(|value| bounded(value)).map(|value| self.tidy_declared(&value, c)),
+            "transform-origin" | "perspective-origin" => {
+                let given = own!(&[name, if name == "transform-origin" { "-webkit-transform-origin" } else { "-webkit-perspective-origin" }]).filter(|value| bounded(value))?;
+                let size = used.filter(|u| !u.inline)?.size;
+                let given = self.tidy_declared(&given, c);
+                let mut axis = 0;
+                let words = words(&given).into_iter().map(|word| {
+                    let of = size[axis.min(1)];
+                    axis += 1;
+                    if bounded(word) { crate::values::px(&crate::values::resolve_math(&super::paint::percents_of(word, of))).map_or_else(|| word.to_string(), px) } else { word.to_string() }
+                });
+                let (x, y) = transform::transform_origin(Some(&words.collect::<Vec<_>>().join(" ")), &transform::compiled_length)?;
+                Some(format!("{} {}", px(x.points + x.fraction * size[0]), px(y.points + y.fraction * size[1])))
+            }
+            "letter-spacing" => {
+                let given = self.nearest_declared(element, pseudo, &[name], c)?.1;
+                given.contains('%').then_some(given).filter(|given| given.contains('(')).map(|given| self.tidy_declared(&given, c))
+            }
+            "vertical-align" => {
+                let given = own!(&[name])?;
+                (given.contains('%') && given.contains('(')).then(|| self.tidy_declared(&given, c))
+            }
+            "font-weight" => {
+                let given = crate::values::plain_math(&self.nearest_declared(element, pseudo, &[name], c)?.1).into_owned();
+                crate::number::parse_double(given.trim()).filter(|n| n.fract() != 0.0 && *n >= 1.0).map(css_number)
+            }
+            "font-kerning" | "line-break" if value == "auto" => (self.nearest_declared(element, pseudo, &[name], c)?.1.eq_ignore_ascii_case("normal")).then(|| "normal".into()),
+            // (A tag of four letters at most: what an attribute brings may be none.)
+            "font-language-override" => (value.starts_with('"') && value.chars().count() > 6).then(|| "normal".into()),
+            "mix-blend-mode" => own!(&[name]).map(|value| lower_invariant(&value)).filter(|value| value == "plus-lighter"),
+            "min-width" | "min-height" | "max-width" | "max-height" | "flex-basis" => {
+                // (A size by the lines' directions says which it is.)
+                let (axis, sides) = if name.ends_with("width") { ("width", ["inline-size", "block-size"]) } else { ("height", ["block-size", "inline-size"]) };
+                let side = sides[usize::from(c.writing_mode != "horizontal-tb")];
+                let of = [name, &match name { "flex-basis" => "flex".to_string(), _ => name.replace(axis, side) }];
+                let given = lower_invariant(&own!(&of)?);
+                let size = words(&given).into_iter().find(|word| word.starts_with("calc-size("))?;
+                Some(calc_size_text(&self.tidy_declared(size, c)))
+            }
+            "background-image" | "mask-image" => {
+                let names: &[&str] = if name == "mask-image" { &["mask-image", "-webkit-mask-image", "mask", "-webkit-mask"] } else { &["background-image", "background"] };
+                let given = own!(names).filter(|value| value.contains("image-set("))?;
+                let pictures: Vec<String> = super::paint::split_top_level(&given, ',').iter().map(|layer| {
+                    let picture = words(layer).into_iter().find(|word| ["url(", "gradient(", "image-set(", "cross-fade("].iter().any(|f| word.contains(f))).unwrap_or("none").to_string();
+                    self.tidy_declared(&picture, c)
+                }).collect();
+                Some(pictures.join(", "))
+            }
+            "transition-behavior" => {
+                let discrete = c.motion.as_ref()?.transition_discrete.as_ref()?;
+                Some(discrete.iter().map(|&one| if one { "allow-discrete" } else { "normal" }).collect::<Vec<_>>().join(", "))
+            }
+            "-webkit-mask-position-x" | "-webkit-mask-position-y" => {
+                let layers = c.mask_image.as_deref().map_or(1, |m| super::paint::split_top_level(m, ',').len());
+                let given = super::paint::split_top_level(value, ',');
+                (given.len() > layers).then(|| given[..layers].join(", "))
+            }
+            "column-width" | "column-height" | "perspective" | "-webkit-text-stroke-width" | "tab-size" => endless(value),
+            _ if name.starts_with("scroll-margin-") => endless(value),
+            _ => None,
+        }
+    }
+
+    /// The lines of the decorations an element's text is drawn with, `none` without any.
+    fn lines_in_effect(&mut self, element: ElementId, pseudo: Option<&str>) -> String {
+        let (mut at, mut pseudo) = (Some(element), pseudo);
+        let mut lines = [false; 3];
+        while let Some(e) = at.filter(|&e| e != DOCUMENT) {
+            let c = if pseudo.is_some() { None } else { self.computed.get(&e).cloned() };
+            let list = self.declared_list(e, pseudo);
+            let of = c.as_deref().cloned().unwrap_or_else(Computed::initial);
+            if let Some((_, value)) = self.declared(&list, &["text-decoration-line", "text-decoration", "-webkit-text-decoration"], &of) {
+                for word in words(&lower_invariant(&value)) {
+                    if let Some(i) = ["underline", "overline", "line-through"].iter().position(|line| *line == word) {
+                        lines[i] = true;
+                    }
+                }
+            }
+            // (They go to no box out of the flow, nor into an inline block's.)
+            if pseudo.is_none() && (matches!(of.position.as_str(), "absolute" | "fixed") || of.display.starts_with("inline-") || of.style.float != UiFloat::None) {
+                break;
+            }
+            if pseudo.take().is_none() {
+                at = self.dom[e].parent;
+            }
+        }
+        let said: Vec<&str> = ["underline", "overline", "line-through"].into_iter().zip(lines).filter(|(_, on)| *on).map(|(line, _)| line).collect();
+        if said.is_empty() { "none".into() } else { said.join(" ") }
+    }
+
+    /// The language Edge has an element's `-webkit-locale` say: its own, or the `lang` nearest above it.
+    fn locale(&mut self, element: ElementId, c: &Computed) -> String {
+        let mut at = element;
+        loop {
+            let list = self.declared_list(at, None);
+            if let Some(last) = list.iter().rev().find(|d| d.property == "-webkit-locale") {
+                match lower_invariant(last.value.trim()).as_str() {
+                    "initial" => return "auto".into(),
+                    "inherit" | "unset" | "revert" | "revert-layer" => {}
+                    _ => {
+                        if let Some((_, value)) = self.declared(&list, &["-webkit-locale"], c) {
+                            return tidy(&value, None);
+                        }
+                    }
+                }
+            }
+            if let Some(lang) = self.dom[at].attr("lang") {
+                return if lang.is_empty() { "auto".into() } else { quoted(lang) };
+            }
+            match self.dom[at].parent.filter(|&p| p != DOCUMENT) {
+                Some(parent) => at = parent,
+                None => return "auto".into(),
+            }
+        }
+    }
+
+    /// A colour that is not of the old notations, as it is written (the table has the bytes it is drawn with): declared so
+    /// for `name`, or the text's where it is `currentcolor`. None for the others, whose `value` stands.
+    fn told_wide(&mut self, element: ElementId, pseudo: Option<&str>, name: &str, value: &str, c: &Computed) -> Option<String> {
+        if name == "color" {
+            return if c.wide & wide::TEXT != 0 { self.wide_text(element, pseudo, c) } else { None };
+        }
+        let shadows = matches!(name, "box-shadow" | "text-shadow");
+        if !shadows && !name.contains("color") && !matches!(name, "fill" | "stroke") || crate::css_color::is_wide(value) || matches!(name, "color-scheme" | "color-interpolation" | "color-rendering") {
+            return None;
+        }
+        let list = self.declared_list(element, pseudo);
+        let longhand = [name];
+        let names: &[&str] = match name {
+            "background-color" => &["background-color", "background"],
+            "border-top-color" => &["border-top-color", "border-top", "border-color", "border"],
+            "border-right-color" => &["border-right-color", "border-right", "border-color", "border"],
+            "border-bottom-color" => &["border-bottom-color", "border-bottom", "border-color", "border"],
+            "border-left-color" => &["border-left-color", "border-left", "border-color", "border"],
+            "outline-color" => &["outline-color", "outline"],
+            "text-decoration-color" => &["text-decoration-color", "-webkit-text-decoration-color", "text-decoration", "-webkit-text-decoration"],
+            "text-emphasis-color" => &["text-emphasis-color", "-webkit-text-emphasis-color", "text-emphasis", "-webkit-text-emphasis"],
+            "column-rule-color" => &["column-rule-color", "-webkit-column-rule-color", "column-rule", "-webkit-column-rule"],
+            "-webkit-text-stroke-color" => &["-webkit-text-stroke-color", "-webkit-text-stroke"],
+            "box-shadow" => &["box-shadow", "-webkit-box-shadow"],
+            _ => &longhand,
+        };
+        let is_colour = |word: &&str| super::paint::try_color(&lower_invariant(word)).is_some();
+        let Some((which, declared)) = self.declared(&list, names, c) else {
+            // (Nothing said: `currentcolor` where the text's colour is what is told.)
+            return (c.wide & wide::TEXT != 0 && !shadows && value == css_color(c.color)).then(|| self.wide_text(element, pseudo, c)).flatten();
+        };
+        let picked = if lower_invariant(&declared).contains("light-dark(") { super::apply::pick_light_dark(&declared, self.used_dark(c)) } else { None };
+        let declared = picked.unwrap_or(declared);
+        if shadows {
+            let given = super::paint::split_top_level(&declared, ',');
+            let mut told: Vec<String> = super::paint::split_top_level(value, ',');
+            let mut any = false;
+            for (told, given) in told.iter_mut().zip(&given) {
+                let wide = match words(given).into_iter().find(is_colour).map(lower_invariant).as_deref() {
+                    Some(colour) if colour != "currentcolor" => crate::css_color::spelled(colour, c.color),
+                    _ if c.wide & wide::TEXT != 0 => self.wide_text(element, pseudo, c),
+                    _ => None,
+                };
+                if let (Some(wide), Some(end)) = (wide, told.find(')')) {
+                    (*told, any) = (format!("{wide}{}", &told[end + 1..]), true);
+                }
+            }
+            return any.then(|| told.join(", "));
+        }
+        let words = words(&declared);
+        let mut colours = words.iter().copied().filter(|w| is_colour(w));
+        let colour = if names[which] == "border-color" {
+            let all: Vec<&str> = colours.collect();
+            let side = ["border-top-color", "border-right-color", "border-bottom-color", "border-left-color"].iter().position(|side| *side == name)?;
+            *match (side, all.len()) {
+                (3, 4..) => all.get(3),
+                (3 | 1, 2..) => all.get(1),
+                (2, 3..) => all.get(2),
+                _ => all.first(),
+            }?
+        } else {
+            colours.next().unwrap_or("currentcolor")
+        };
+        let colour = lower_invariant(colour);
+        if colour != "currentcolor" {
+            return crate::css_color::spelled(&colour, c.color);
+        }
+        if c.wide & wide::TEXT == 0 || value != css_color(c.color) { None } else { self.wide_text(element, pseudo, c) }
+    }
+
+    /// The colour of a text that is not of the old notations, as it was written where it was given: on the element, or on
+    /// one above it.
+    fn wide_text(&mut self, element: ElementId, pseudo: Option<&str>, c: &Computed) -> Option<String> {
+        let (mut at, mut pseudo, mut c) = (element, pseudo, std::borrow::Cow::Borrowed(c));
+        loop {
+            let list = self.declared_list(at, pseudo);
+            if let Some((_, value)) = self.declared(&list, &["color"], &c) {
+                let picked = if value.contains('(') { super::apply::pick_light_dark(&value, self.used_dark(&c)) } else { None };
+                let value = lower_invariant(&picked.unwrap_or(value));
+                if value != "currentcolor" {
+                    // (`currentcolor` in it is what the element would inherit, not what it makes of it.)
+                    let around = if pseudo.is_some() { Some(at) } else { self.dom[at].parent };
+                    let colour = around.filter(|_| value.contains("currentcolor")).and_then(|p| self.computed.get(&p)).map_or(c.color, |p| p.color);
+                    return crate::css_color::spelled(&value, colour);
+                }
+            }
+            if pseudo.take().is_none() {
+                at = self.dom[at].parent.filter(|&p| p != DOCUMENT)?;
+            }
+            c = std::borrow::Cow::Owned(Computed::clone(self.computed.get(&at)?));
+        }
     }
 
     #[allow(clippy::cognitive_complexity)]
-    pub(super) fn resolved_table(&mut self, element: ElementId, pseudo: Option<&str>, c: &Computed, parent: &Computed, used: Option<&UsedBox>, only: Option<&str>) -> Vec<(&'static str, String)> {
+    fn told_table(&mut self, element: ElementId, pseudo: Option<&str>, c: &Computed, parent: &Computed, used: Option<&UsedBox>, only: Option<&str>) -> Vec<(&'static str, String)> {
         let mut out: Vec<(&'static str, String)> = Vec::with_capacity(if only.is_some() { 1 } else { 240 });
         // The declarations, read only for what the computed values do not keep.
         let mut list: Option<Vec<Rc<Declaration>>> = None;
@@ -397,7 +714,8 @@ impl Compilation {
         let color = |own: Option<u32>| css_color(own.unwrap_or(c.color));
         let root = pseudo.is_none() && self.dom[element].parent == Some(DOCUMENT);
         let out_of_flow = c.position == "absolute" || c.position == "fixed";
-        let around = if parent.display == "contents" { parent.parent_display.as_ref().unwrap_or(&parent.display) } else { &parent.display };
+        let picked = pseudo.is_none() && !self.base_selects.is_empty() && self.base_select_holds(element);
+        let around = if parent.display == "contents" || picked { if picked { c.parent_display.as_ref() } else { parent.parent_display.as_ref() }.unwrap_or(&parent.display) } else { &parent.display };
         let item = matches!(around.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid") && !out_of_flow;
         let boxed = used.filter(|u| !u.inline);
 
@@ -412,6 +730,10 @@ impl Compilation {
             };
             let block = root || out_of_flow || item || s.float != UiFloat::None;
             match if block { blockified(display) } else { display } {
+                // (`flow` on what is no element of MathML: `finish`.)
+                "inline-math" | "block-math" if pseudo.is_some() || !super::mathml::is_math(&self.dom[element].tag) => {
+                    if display == "block-math" { "block" } else { "inline" }
+                }
                 "inline-math" => "math",
                 "block-math" => "block math",
                 other => other,
@@ -419,8 +741,9 @@ impl Compilation {
             .to_string()
         });
         put!("position", c.position.to_string());
-        put!("float", if out_of_flow { "none" } else { match s.float { UiFloat::Left => "left", UiFloat::Right => "right", _ => "none" } }.into());
-        put!("clear", match s.clear { UiClear::Left => "left", UiClear::Right => "right", UiClear::Both => "both", _ => "none" }.into());
+        put!("float", if let Some(side) = declared!(&["float"]).map(|(_, v)| lower_invariant(&v)).filter(|v| !out_of_flow && v.starts_with("inline-")) { side } else { if out_of_flow { "none" } else { match s.float { UiFloat::Left => "left", UiFloat::Right => "right", _ => "none" } }.into() });
+        let flowing = |v: Option<(usize, String)>| v.map(|(_, v)| lower_invariant(&v)).filter(|v| v.starts_with("inline-"));
+        put!("clear", if let Some(side) = flowing(declared!(&["clear"])) { side } else { match s.clear { UiClear::Left => "left", UiClear::Right => "right", UiClear::Both => "both", _ => "none" }.into() });
         put!("visibility", if c.visible || c.skipped { "visible" } else if c.collapsed { "collapse" } else { "hidden" }.into());
         put!("opacity", css_number(c.opacity));
         put!("z-index", c.z_index.map_or("auto".into(), |z| z.to_string()));
@@ -432,6 +755,17 @@ impl Compilation {
         put!("overflow-y", overflow_y.into());
         put!("box-sizing", if s.box_sizing == UiBoxSizing::BorderBox { "border-box" } else { "content-box" }.into());
         put!("zoom", "1".into());
+        put!("math-depth", c.math_depth.to_string());
+        put!("math-style", if c.math_compact { "compact" } else { "normal" }.into());
+        put!("math-shift", if c.math_shift_compact { "compact" } else { "normal" }.into());
+        put!("initial-letter", declared!(&["initial-letter"]).map_or_else(|| "normal".into(), |(_, v)| crate::values::plain_math(&lower_invariant(&v)).into_owned()));
+        for (axis, name) in ["contain-intrinsic-width", "contain-intrinsic-height"].into_iter().enumerate() {
+            let logical = ["contain-intrinsic-inline-size", "contain-intrinsic-block-size"]
+                .into_iter()
+                .find(|logical| crate::values::logical_to_physical_in(logical, &c.writing_mode, &c.direction) == name)
+                .unwrap_or(name);
+            put!(name, declared!(&[name, "contain-intrinsic-size", logical]).map_or_else(|| "none".into(), |(_, v)| intrinsic(&self.tidy_of(name, &v, c), axis)));
+        }
         put!("isolation", if c.context_reasons & context::ISOLATION != 0 { "isolate" } else { "auto" }.into());
         put!("mix-blend-mode", BLENDS.get(c.mix_blend as usize).copied().unwrap_or("normal").into());
         put!("pointer-events", match declared!(&["pointer-events"]) {
@@ -450,17 +784,25 @@ impl Compilation {
             Some(cursor) => CURSOR_NAMES[cursor.keyword as usize].into(),
         });
         put!("appearance", c.appearance.to_string());
-        put!("container-type", match c.container_type { 1 => "inline-size", 2 => "size", _ => "normal" }.into());
+        put!("container-type", match declared!(&["container-type", "container"]) {
+            // (The kinds that contain nothing.)
+            Some((which, v)) if (which == 0 || v.contains('/')) && (v.contains("scroll-state") || v.contains("anchored")) => {
+                lower_invariant(v.split_once('/').map_or(&*v, |(_, kind)| kind).trim())
+            }
+            _ => match c.container_type { 1 => "inline-size", 2 => "size", _ => "normal" }.into(),
+        });
         put!("container-name", c.container_names.as_ref().map_or("none".into(), |n| n.join(" ")));
+        let named = |v: &str| v.split_whitespace().any(|w| !matches!(w.to_ascii_lowercase().as_str(), "light" | "dark" | "only" | "normal"));
         put!("color-scheme", match c.color_scheme & 7 {
-            1 => "light",
-            2 => "dark",
-            3 => "light dark",
-            5 => "only light",
-            6 => "only dark",
-            7 => "only light dark",
-            _ => "normal",
-        }.into());
+            _ if let Some((_, v)) = self.nearest_declared(element, pseudo, &["color-scheme"], c).filter(|(_, v)| named(v)) => tidy(&v, None),
+            1 => "light".into(),
+            2 => "dark".into(),
+            3 => "light dark".into(),
+            5 => "only light".into(),
+            6 => "only dark".into(),
+            7 => "only light dark".into(),
+            _ => "normal".into(),
+        });
         put!("scrollbar-width", c.scrollbar_keyword.to_string());
         put!("scrollbar-gutter", match c.scrollbar_gutter {
             0 => "auto",
@@ -483,9 +825,15 @@ impl Compilation {
             images.resize(top_level(&v, ',').len().max(images.len()), "none".into());
         }
         let layers = images.len().max(1);
+        let moving = super::moments::moved(element, pseudo).is_some_and(|key| {
+            let given = self.animated.get(&key).into_iter().chain(self.moving_over.get(&key)).flatten();
+            given.into_iter().any(|d| d.property.starts_with("background-"))
+        });
         let each = |list: &Option<Vec<String>>, one: &str, write: &dyn Fn(&str) -> String| -> String {
+            // (As many as are declared, whatever pictures there are; one to a picture on the way from a value to another.)
             let list: &[String] = list.as_deref().unwrap_or(&[]);
-            (0..layers).map(|i| write(if list.is_empty() { one } else { &list[i % list.len()] })).collect::<Vec<_>>().join(", ")
+            let list = if moving { &list[..list.len().min(layers)] } else { list };
+            if list.is_empty() { write(one) } else { list.iter().map(|v| write(v)).collect::<Vec<_>>().join(", ") }
         };
         put!("background-image", images.iter().map(|i| tidy(i.trim(), c.color)).collect::<Vec<_>>().join(", "));
         put!("background-size", each(&c.background_sizes, &c.background_size, &fill_size));
@@ -515,14 +863,15 @@ impl Compilation {
             put!(style_name, style.to_string());
             put!(color_name, color(rgba));
         }
-        for (x, xp, y, yp, name) in [
+        for (at, (x, xp, y, yp, name)) in [
             (c.radii.top_left, c.radii_percent.top_left, c.radii_y.top_left, c.radii_y_percent.top_left, "border-top-left-radius"),
             (c.radii.top_right, c.radii_percent.top_right, c.radii_y.top_right, c.radii_y_percent.top_right, "border-top-right-radius"),
             (c.radii.bottom_right, c.radii_percent.bottom_right, c.radii_y.bottom_right, c.radii_y_percent.bottom_right, "border-bottom-right-radius"),
             (c.radii.bottom_left, c.radii_percent.bottom_left, c.radii_y.bottom_left, c.radii_y_percent.bottom_left, "border-bottom-left-radius"),
-        ] {
+        ].into_iter().enumerate() {
             put!(name, {
-                let (x, y) = (points_and_percent(x, xp), points_and_percent(y, yp));
+                let math = |at: usize| c.radii_math.as_ref().and_then(|math| math[at].as_ref()).map(|one| tidy(one, None));
+                let (x, y) = (math(at).unwrap_or_else(|| points_and_percent(x, xp)), math(at + 4).unwrap_or_else(|| points_and_percent(y, yp)));
                 if x == y { x } else { format!("{x} {y}") }
             });
         }
@@ -534,18 +883,29 @@ impl Compilation {
         put!("object-fit", c.object_fit.to_string());
         put!("object-position", place(&c.object_position));
         put!("mask-image", c.mask_image.as_deref().map_or("none".into(), |m| tidy(m, c.color)));
-        let each = |list: &str, f: fn(&str) -> String| super::paint::split_top_level(list, ',').iter().map(|v| f(v.trim())).collect::<Vec<_>>().join(", ");
+        // (As many layers as pictures, those that are `none` too: asked of what is declared, and only for a mask's.)
+        let pictures = match c.mask_image.as_deref() {
+            Some(m) => super::paint::split_top_level(m, ',').len(),
+            None if only.is_none_or(|o| o.contains("mask")) => declared!(&["mask-image", "mask"]).map_or(1, |(_, v)| super::paint::split_top_level(&v, ',').len()),
+            None => 1,
+        };
+        let each = |list: &str, f: fn(&str) -> String| {
+            let list = super::paint::split_top_level(list, ',');
+            (0..pictures).map(|i| f(list[i % list.len()].trim())).collect::<Vec<_>>().join(", ")
+        };
         put!("mask-size", c.mask_size.as_deref().map_or("auto".into(), |l| each(l, fill_size)));
         put!("mask-position", c.mask_position.as_deref().map_or("0% 0%".into(), |l| each(l, place)));
         put!("mask-repeat", c.mask_repeat.as_deref().map_or("repeat".into(), |l| each(l, fill_repeat)));
         put!("mask-origin", c.mask_origin.as_deref().map_or("border-box".into(), |l| each(l, str::to_string)));
         put!("mask-clip", c.mask_clip.as_deref().map_or("border-box".into(), |l| each(l, str::to_string)));
-        put!("mask-composite", c.mask_composite.as_deref().map_or("add".into(), |l| each(l, str::to_string)));
+        put!("mask-composite", if let Some((_, v)) = declared!(&["mask-composite", "mask"]).filter(|(which, v)| *which == 0 && !["add", "subtract", "intersect", "exclude"].contains(&v.as_str()) && !v.contains(',')) { lower_invariant(&v) } else { c.mask_composite.as_deref().map_or("add".into(), |l| each(l, str::to_string)) });
 
         // Text.
         let other = |name: &str, initial: &str| c.text_other.get(name).cloned().unwrap_or_else(|| initial.to_string());
         put!("font-size", px(c.font_size));
-        put!("font-family", self.family_as_written(&c.font_family));
+        // (As this element's own declaration has it: another's may be in other letters.)
+        let own_family = self.nearest_declared(element, pseudo, &["font-family"], c).map(|(_, v)| v).filter(|v| lower_invariant(v) == *c.font_family);
+        put!("font-family", self.family_as_written(&c.font_family, own_family.as_deref()));
         put!("font-weight", c.font_weight.to_string());
         put!("font-style", c.font_style.to_string());
         put!("font-stretch", match c.text_other.get("font-stretch").map(String::as_str) {
@@ -584,7 +944,10 @@ impl Compilation {
         put!("text-fit", other("text-fit", "none"));
         put!("text-indent", tidy(&other("text-indent", "0px"), c.color));
         put!("text-transform", other("text-transform", "none"));
-        put!("text-decoration-line", {
+        put!("text-decoration-line", if let Some((_, v)) = declared!(&["text-decoration-line", "text-decoration"]).filter(|(_, v)| ["blink", "spelling-error", "grammar-error"].iter().any(|w| v.contains(w))) {
+            // (Those nothing is drawn of.)
+            words(&v).into_iter().filter(|w| crate::grammar::takes("text-decoration-line", w) == Some(true)).collect::<Vec<_>>().join(" ")
+        } else {
             let lines: Vec<&str> = [(c.underline_own, "underline"), (c.overline_own, "overline"), (c.line_through_own, "line-through")]
                 .iter()
                 .filter(|l| l.0)
@@ -597,20 +960,30 @@ impl Compilation {
         put!("text-decoration-thickness", match declared!(&["text-decoration-thickness", "text-decoration"]) {
             Some((0, v)) => self.tidy_declared(&v, c),
             Some((_, v)) => {
-                let given = words(&v).into_iter().find(|w| w.eq_ignore_ascii_case("from-font") || w.starts_with(|c: char| c.is_ascii_digit() || c == '.') || w.starts_with("calc("));
+                let given = words(&v).into_iter().find(|w| super::paint::is_thickness(&lower_invariant(w)));
                 given.map_or_else(|| "auto".into(), |w| self.tidy_declared(w, c))
             }
             None => "auto".into(),
         });
         put!("text-underline-offset", tidy(&other("text-underline-offset", "auto"), c.color));
         put!("hyphenate-character", c.text_other.get("hyphenate-character").map_or_else(|| "auto".into(), |string| quoted(&unquoted(string))));
-        put!("text-emphasis-style", other("text-emphasis-style", "none"));
+        put!("text-emphasis-style", match other("text-emphasis-style", "none") {
+            // (The mark a fill alone is of: a dot along a line, a sesame down one.)
+            fill if matches!(fill.as_str(), "filled" | "open") => {
+                let mark = if c.writing_mode.starts_with("horizontal") { "dot" } else { "sesame" };
+                if fill == "open" { format!("open {mark}") } else { mark.into() }
+            }
+            style => style,
+        });
         put!("text-emphasis-color", color(c.text_other.get("text-emphasis-color").and_then(|v| super::paint::try_color(v)).flatten()));
         put!("text-emphasis-position", match other("text-emphasis-position", "over") {
             position if position.ends_with(" right") => position[..position.len() - 6].into(),
             position => position,
         });
-        put!("text-overflow", if c.text_overflow_ellipsis { "ellipsis" } else { "clip" }.into());
+        put!("text-overflow", match declared!(&["text-overflow"]) {
+            Some((_, v)) if v.starts_with(['"', '\'']) => tidy(&v, None),
+            _ => if c.text_overflow_ellipsis { "ellipsis" } else { "clip" }.into(),
+        });
         put!("text-shadow", shadows(c.text_shadows.as_ref().map(|s| s.as_slice()), c.color, false));
         let area = pseudo.is_none() && self.dom[element].tag == "textarea";
         put!("white-space", if area && declared!(&["white-space"]).is_none() { "pre-wrap".into() } else { c.white_space.to_string() });
@@ -631,7 +1004,7 @@ impl Compilation {
         put!("text-orientation", match other("text-orientation", "mixed") { v if v == "sideways-right" => "sideways".into(), v => v });
         put!("direction", c.direction.to_string());
         put!("writing-mode", c.writing_mode.to_string());
-        put!("unicode-bidi", match declared!(&["unicode-bidi"]) { Some((_, v)) => lower_invariant(&v), None => "normal".into() });
+        put!("unicode-bidi", match declared!(&["unicode-bidi"]) { Some((_, v)) => as_computed("unicode-bidi", lower_invariant(&v), c.color), None => "normal".into() });
         put!("field-sizing", if c.field_sizing { "content" } else { "fixed" }.into());
         put!("baseline-source", match s.baseline_flags {
             crate::ui::UiBaselineFlags::SourceFirst => "first",
@@ -661,7 +1034,14 @@ impl Compilation {
             name => name.to_string(),
         });
         put!("list-style-position", if c.list_inside { "inside" } else { "outside" }.into());
-        put!("list-style-image", c.list_style_image.as_deref().map_or("none".into(), |u| format!("url({})", quoted(u))));
+        put!("list-style-image", match self.nearest_declared(element, pseudo, &["list-style-image", "list-style"], c) {
+            // (Kept as an address alone: any other picture is as it is declared.)
+            Some((_, v)) if v.contains("gradient(") || v.contains("image-set(") => {
+                let image = words(&v).into_iter().find(|w| w.contains("gradient(") || w.contains("image-set(")).unwrap_or("none").to_string();
+                self.tidy_declared(&image, c)
+            }
+            _ => c.list_style_image.as_deref().map_or("none".into(), |u| format!("url({})", quoted(u))),
+        });
         put!("user-select", {
             // `auto` computes to its parent's none, all or text (CSS UI 4 §6.1).
             let kept = self.nearest_declared(element, pseudo, &["user-select", "-webkit-user-select"], c).map(|(_, v)| lower_invariant(&v));
@@ -691,7 +1071,7 @@ impl Compilation {
             put!(inset, inset_of(i, &sides(&s.inset), &c.position, used));
         }
         put!("aspect-ratio", match declared!(&["aspect-ratio"]) {
-            Some((_, v)) => ratio(&v),
+            Some((_, v)) => ratio(&crate::values::plain_math(&v)),
             None => self.attribute_ratio(element, pseudo).unwrap_or_else(|| "auto".into()),
         });
 
@@ -724,17 +1104,23 @@ impl Compilation {
         ] {
             put!(name, match declared!(&[name, both]) {
                 None => initial.into(),
-                Some((0, v)) => lower_invariant(v.strip_prefix("first ").unwrap_or(&v)),
+                Some((0, v)) => alignment(&v),
                 Some((_, v)) => {
                     let groups = crate::validity::alignment_groups(&lower_invariant(&v)).unwrap_or_default();
-                    if second { groups.last().cloned() } else { groups.first().cloned() }.unwrap_or_else(|| initial.into())
+                    // (A baseline alone is the lines' own: `place-content` in `apply`.)
+                    if both == "place-content" && second && groups.len() == 1 && groups[0].ends_with("baseline") {
+                        "start".into()
+                    } else {
+                        if second { groups.last() } else { groups.first() }.map_or_else(|| initial.into(), |group| alignment(group))
+                    }
                 }
             });
         }
+        // (`dense` alone, the rows' flow left out: Chromium.)
         put!("grid-auto-flow", match (c.grid_flow.has(UiGridFlow::Column), c.grid_flow.has(UiGridFlow::Dense)) {
             (false, false) => "row",
             (true, false) => "column",
-            (false, true) => "row dense",
+            (false, true) => "dense",
             (true, true) => "column dense",
         }.into());
         put!("grid-row-start", grid_line(&c.grid_row_start));
@@ -742,7 +1128,12 @@ impl Compilation {
         put!("grid-column-start", grid_line(&c.grid_column_start));
         put!("grid-column-end", grid_line(&c.grid_column_end));
         put!("column-count", if c.column_count == 0 { "auto".into() } else { c.column_count.to_string() });
-        put!("column-width", if c.column_width == 0.0 { "auto".into() } else { px(c.column_width) });
+        put!("column-width", match declared!(&["column-width", "columns"]) {
+            // (Kept at none for auto: a length of none is said as it is.)
+            Some((_, v)) if c.column_width == 0.0 && words(&v).into_iter().any(|w| crate::grammar::takes("padding-top", &lower_invariant(w)) == Some(true)) => "0px".into(),
+            _ if c.column_width == 0.0 => "auto".into(),
+            _ => px(c.column_width),
+        });
         put!("column-height", match c.column_height {
             0.0 => "auto".into(),
             // (What stands for a height of 0, at any zoom: `UiMulticol::LEAST_HEIGHT`.)
@@ -784,7 +1175,7 @@ impl Compilation {
             }
         });
         put!("perspective-origin", {
-            let given = declared!(&["perspective-origin"]).map(|(_, v)| v);
+            let given = declared!(&["perspective-origin"]).map(|(_, v)| self.tidy_declared(&v, c)).map(|v| if words(&v).len() > 2 { place(&v) } else { v });
             match transform::transform_origin(given.as_deref(), &transform::compiled_length) {
                 Some((x, y)) if used.is_some() => format!("{} {}", px(x.points + x.fraction * width), px(y.points + y.fraction * height)),
                 Some((x, y)) => format!("{} {}", points_and_percent(x.points, x.fraction * 100.0), points_and_percent(y.points, y.fraction * 100.0)),
@@ -793,9 +1184,9 @@ impl Compilation {
             }
         });
         let written = |value: Option<&String>| value.map_or("none".into(), |v| tidy(v, c.color));
-        put!("translate", written(motion.and_then(|m| m.translate.as_ref())));
+        put!("translate", as_computed("translate", written(motion.and_then(|m| m.translate.as_ref())), c.color));
         put!("rotate", as_computed("rotate", written(motion.and_then(|m| m.rotate.as_ref())), c.color));
-        put!("scale", written(motion.and_then(|m| m.scale.as_ref())));
+        put!("scale", as_computed("scale", written(motion.and_then(|m| m.scale.as_ref())), c.color));
         let several = |list: Option<&Vec<String>>, initial: &str, write: &dyn Fn(&str) -> String| match list {
             Some(l) if !l.is_empty() => l.iter().map(|v| write(v)).collect::<Vec<_>>().join(", "),
             _ => initial.to_string(),
@@ -806,30 +1197,46 @@ impl Compilation {
         put!("transition-timing-function", several(motion.and_then(|m| m.transition_easings.as_ref()), "ease", &easing));
         put!("transition-delay", several(motion.and_then(|m| m.transition_delays.as_ref()), "0s", &time));
         let animations = motion.and_then(|m| m.animations.as_ref());
-        put!("animation-name", several(animations.map(|a| &a.names), "none", &same));
+        put!("animation-name", several(animations.map(|a| &a.names), "none", &|v| v.replace(' ', "\\ ")));
         put!("animation-duration", several(animations.map(|a| &a.durations), "0s", &time));
         put!("animation-timing-function", several(animations.map(|a| &a.easings), "ease", &easing));
         put!("animation-delay", several(animations.map(|a| &a.delays), "0s", &time));
-        put!("animation-iteration-count", several(animations.map(|a| &a.iterations), "1", &same));
+        put!("animation-iteration-count", several(animations.map(|a| &a.iterations), "1", &|v| crate::number::parse_double(v).map_or_else(|| v.to_string(), css_number)));
         put!("animation-direction", several(animations.map(|a| &a.directions), "normal", &same));
         put!("animation-fill-mode", several(animations.map(|a| &a.fills), "none", &same));
         put!("animation-play-state", several(animations.map(|a| &a.states), "running", &same));
 
         put!("content", {
-            let given = declared!(&["content"]).map(|(_, v)| content(&v, c.color));
+            let given = declared!(&["content"]).map(|(_, v)| content(&v, c.color)).filter(|v| v != "none" || pseudo.is_some());
             given.unwrap_or_else(|| if matches!(pseudo, Some("before" | "after")) { "none" } else { "normal" }.into())
         });
         for (names, initial) in OWN {
             put!(names[0], match declared!(names) {
-                Some((_, v)) => as_computed(names[0], self.tidy_declared(&v, c), c.color),
+                Some((_, v)) => as_computed(names[0], self.tidy_of(names[0], &v, c), c.color),
                 None if area && names[0] == "resize" => "both".into(),
                 None => initial.to_string(),
             });
         }
         for &(name, short, at, initial) in PARTS {
             put!(name, {
-                let value = match declared!(&[name, short]) {
+                // (Its logical name, and those of the axis's two sides or of the whole axis.)
+                let logical: Vec<String> = ["-inline", "-block", "-inline-start", "-inline-end", "-block-start", "-block-end"]
+                    .iter()
+                    .map(|part| format!("{short}{part}"))
+                    .collect();
+                let physical = |logical: &str| crate::values::logical_to_physical_in(logical, &c.writing_mode, &c.direction) == name;
+                let of = |logical: &&String| match logical.strip_suffix("-inline").or_else(|| logical.strip_suffix("-block")) {
+                    Some(_) => physical(&format!("{logical}-start")) || physical(&format!("{logical}-end")) || physical(logical),
+                    None => physical(logical),
+                };
+                let names: Vec<&str> = [name, short].into_iter().chain(logical.iter().filter(of).map(String::as_str)).collect();
+                let value = match declared!(&names) {
                     Some((0, v)) => v,
+                    Some((which @ 2.., v)) => {
+                        let parts = words(&v);
+                        let end = usize::from(physical(&format!("{}-end", names[which])));
+                        parts.get(end).or(parts.first()).map_or_else(|| initial.to_string(), |p| p.to_string())
+                    }
                     Some((_, v)) => {
                         let parts = words(&v);
                         // (A side left out is the opposite's, a left the right's, all the first's.)
@@ -838,14 +1245,30 @@ impl Compilation {
                     }
                     None => initial.to_string(),
                 };
-                as_computed(name, self.tidy_declared(&value, c), c.color)
+                as_computed(name, self.tidy_of(name, &value, c), c.color)
             });
         }
         for (names, initial) in INHERITED_AS_DECLARED {
             put!(names[0], match self.nearest_declared(element, pseudo, names, c) {
-                Some((_, v)) => as_computed(names[0], self.tidy_declared(&v, c), c.color),
+                Some((_, v)) => as_computed(names[0], self.tidy_of(names[0], &v, c), c.color),
                 None => initial.to_string(),
             });
+        }
+        for &(names, initial, inherits) in super::told::LONGHANDS {
+            for name in names.split(' ') {
+                put!(name, self.told(element, pseudo, name, inherits, c).unwrap_or_else(|| if initial == "currentcolor" { css_color(c.color) } else { initial.to_string() }));
+            }
+        }
+        // (Asked by their name alone: a list of the values has the longhands.)
+        if let Some(asked) = only
+            && out.is_empty()
+            && let Some(name) = super::told::SHORTHANDS.split(' ').find(|name| *name == asked)
+        {
+            let told = super::told::together(name, &mut |longhand| {
+                self.resolved_table(element, pseudo, c, parent, used, Some(longhand)).pop().map(|(name, value)| said_otherwise(name, &value).unwrap_or(value)).unwrap_or_default()
+            });
+            out.push((name, told));
+            return out;
         }
         if only.is_none_or(|o| o.starts_with("font-variant")) {
             let mut every: Vec<String> = Vec::new();
@@ -857,12 +1280,26 @@ impl Compilation {
                 every.extend((!of.is_empty()).then(|| of.join(" ")));
                 put!(name, if of.is_empty() { "normal".into() } else { of.join(" ") });
             }
+            if only == Some("font-variant") {
+                for name in ["font-variant-alternates", "font-variant-east-asian", "font-variant-position", "font-variant-emoji"] {
+                    // (The alternates after the capitals, the others last.)
+                    let at = if name == "font-variant-alternates" { usize::from(!every.is_empty() && every.len() > 1) } else { every.len() };
+                    if let Some(own) = self.told(element, pseudo, name, true, c) {
+                        every.insert(at.min(every.len()), own);
+                    }
+                }
+            }
             put!("font-variant", if every.is_empty() { "normal".into() } else { every.join(" ") });
         }
         for (name, initial) in [("border-image-source", "none"), ("border-image-slice", "100%"), ("border-image-width", "1"), ("border-image-outset", "0"), ("border-image-repeat", "stretch")] {
-            put!(name, match declared!(&[name, "border-image"]) {
-                Some((0, v)) => self.tidy_declared(&v, c),
-                Some((_, v)) => border_image_part(name, &v).map_or_else(|| initial.to_string(), |v| self.tidy_declared(&v, c)),
+            put!(name, match declared!(&[name, "border-image", "-webkit-border-image"]) {
+                Some((0, v)) => self.tidy_of(name, &v, c),
+                // (Its old name fills the middle where it says a slice.)
+                Some((2, v)) if name == "border-image-slice" && border_image_part(name, &v).is_some_and(|v| !v.contains("fill")) => {
+                    let sides = border_image_part(name, &v).unwrap_or_default();
+                    self.tidy_of(name, &format!("{sides} fill"), c)
+                }
+                Some((_, v)) => border_image_part(name, &v).map_or_else(|| initial.to_string(), |v| self.tidy_of(name, &v, c)),
                 None => initial.to_string(),
             });
         }
@@ -887,6 +1324,43 @@ impl Compilation {
             "img" | "canvas" | "video" | "iframe" | "object" | "embed" | "select" => Some("clip"),
             _ => None,
         }
+    }
+
+    /// The value of a longhand of `told::LONGHANDS`, from the declarations of it or of a shorthand that gives it; None for
+    /// its initial one.
+    pub(super) fn told(&mut self, element: ElementId, pseudo: Option<&str>, name: &str, inherits: bool, c: &Computed) -> Option<String> {
+        self.font_now = c.font_size / f64::from(c.zoom);
+        let mut at = Some((element, pseudo));
+        while let Some((e, which)) = at.filter(|(e, _)| *e != DOCUMENT) {
+            let mut up = inherits;
+            for d in self.declared_list(e, which).iter().rev().filter(|d| d.property == name || super::told::gives(&d.property, name)) {
+                let (put, substituted) = put_there(&d.value);
+                let value = if put { self.substitute(&d.value, &c.custom, 0).unwrap_or_else(|| "unset".into()) } else { d.value.trim().to_string() };
+                match lower_invariant(&value).as_str() {
+                    "initial" => return None,
+                    "inherit" => up = true,
+                    // (Nothing at all is a list of no trigger.)
+                    "" if put && name == "timeline-trigger" => return Some(String::new()),
+                    "" | "unset" | "revert" | "revert-layer" => {}
+                    _ if crate::cascade::refused_declaration(&d.property, &value) => {
+                        if !substituted {
+                            continue;
+                        }
+                    }
+                    _ => {
+                        let value = if d.property == name { value } else { super::told::part_of(&d.property, name, &self.tidied(&value, c, Some(c.color)))? };
+                        let value = self.tidy_of(name, &value, c);
+                        return Some(as_computed(name, super::told::written(name, value), c.color));
+                    }
+                }
+                break;
+            }
+            if !up {
+                return None;
+            }
+            at = if which.is_some() { Some((e, None)) } else { self.dom[e].parent.map(|p| (p, None)) };
+        }
+        None
     }
 
     /// An inherited property's declaration nearest above the element (its own first), or its SVG presentation attribute.
@@ -914,8 +1388,9 @@ impl Compilation {
 
     /// The families of a font-family list as Chromium writes them: as the page wrote them, a name of one word as it is,
     /// another in double quotes.
-    fn family_as_written(&self, families: &str) -> String {
-        let written = self.family_names.get(families).map(String::as_str).unwrap_or(if families == "times new roman" { "Times New Roman" } else { families });
+    fn family_as_written(&self, families: &str, own: Option<&str>) -> String {
+        let known = own.or_else(|| self.family_names.get(families).map(String::as_str));
+        let written = known.unwrap_or(if families == "times new roman" { "Times New Roman" } else { families });
         top_level(written, ',')
             .into_iter()
             .map(|f| {
@@ -949,6 +1424,138 @@ impl Compilation {
     }
 }
 
+/// `value` with six digits at most in each of its numbers with a point, as Chromium writes any (`328.234375px`: 328.234px);
+/// None where none has more. What is in a string, an address or a name is left as it is.
+fn six_digits(value: &str) -> Option<String> {
+    let b = value.as_bytes();
+    // (Asked of every value told: nearly none has a long number.)
+    let long = b.len() >= 8 && b.contains(&b'.') || b.windows(2).any(|w| w[0].is_ascii_digit() && w[1] | 32 == b'e');
+    if !long {
+        return None;
+    }
+    let mut out = String::new();
+    let (mut i, mut copied) = (0, 0);
+    while i < b.len() {
+        match b[i] {
+            quote @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != quote {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            c if c.is_ascii_alphabetic() || matches!(c, b'_' | b'#' | b'\\') || c >= 0x80 || c == b'-' && b.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == b'-') => {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'-' | b'_' | b'#' | b'\\') || b[i] >= 0x80) {
+                    i += 1;
+                }
+                if b.get(i) == Some(&b'(') && value[start..i].eq_ignore_ascii_case("url") {
+                    i = value[i..].find(')').map_or(b.len(), |end| i + end);
+                }
+            }
+            c if c.is_ascii_digit() || c == b'.' => {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+                    i += 1;
+                }
+                // (Its power of ten, not the unit after it: `2em`.)
+                if matches!(b.get(i), Some(b'e' | b'E')) {
+                    let sign = usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
+                    if b.get(i + 1 + sign).is_some_and(u8::is_ascii_digit) {
+                        i += 1 + sign;
+                        i += b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+                    }
+                }
+                let number = &value[start..i];
+                if (number.len() > 7 && number.contains('.') || number.contains(['e', 'E']))
+                    && let Some(n) = crate::number::parse_double(number)
+                {
+                    let written = css_number(n);
+                    if written != number {
+                        out.push_str(&value[copied..start]);
+                        out.push_str(&written);
+                        copied = i;
+                    }
+                }
+                // (Its unit is no name.)
+                i += b[i..].iter().take_while(|c| c.is_ascii_alphabetic() || **c == b'%').count();
+            }
+            _ => i += 1,
+        }
+    }
+    (copied > 0).then(|| out + &value[copied..])
+}
+
+/// What Edge 159 says otherwise than it was written, of the few properties whose value is kept as text: the shorter of two
+/// ways, the word another one is of.
+fn said_otherwise(name: &str, value: &str) -> Option<String> {
+    let word = |from: &str, to: &str| (value == from).then(|| to.to_string());
+    match name {
+        "animation-duration" => word("auto", "0s"),
+        "baseline-shift" => word("baseline", "0px"),
+        "text-decoration-thickness" | "text-underline-offset" => word("0", "0px"),
+        "color-scheme" => value.strip_prefix("only ").map(|scheme| format!("{scheme} only")),
+        "justify-items" => word("legacy", "normal"),
+        "overlay" => word("auto", "none"),
+        "position-visibility" => word("anchors-visible", "anchor-visible"),
+        "resize" => word("auto", "both"),
+        "ruby-overhang" => word("none", "spaces"),
+        "text-justify" => word("distribute", "inter-character"),
+        "page-break-after" | "page-break-before" => word("page", "always"),
+        "-webkit-column-break-after" | "-webkit-column-break-before" => word("column", "always"),
+        "clip" if value.starts_with("rect(") && !value.contains(',') => Some(value.replace(' ', ", ")),
+        "view-timeline-inset" if value.contains(" ,") => Some(value.replace(" ,", ",")),
+        "font-size-adjust" | "initial-letter" if value.contains('+') => Some(value.replace('+', "")),
+        "border-image-slice" | "-webkit-mask-box-image-slice" if value.contains('.') || value.contains('e') => {
+            let whole = |w: &str| crate::number::parse_double(w).map_or_else(|| w.to_string(), |n| css_number((n + 0.5).floor()));
+            Some(words(value).into_iter().map(whole).collect::<Vec<_>>().join(" "))
+        }
+        "hyphenate-limit-chars" => {
+            let mut parts: Vec<String> = words(value).into_iter().map(|w| w.parse::<u32>().map_or_else(|_| w.to_string(), |n| n.min(255).to_string())).collect();
+            while parts.len() > 1 && parts.last().is_some_and(|last| last == "auto") {
+                parts.pop();
+            }
+            Some(parts.join(" "))
+        }
+        // (Turned by half a turn from where the path goes.)
+        "offset-rotate" => value.strip_prefix("reverse ").and_then(|a| a.strip_suffix("deg")).and_then(crate::number::parse_double).map(|a| format!("auto {}deg", css_number(a + 180.0))),
+        "scale" => match words(value)[..] {
+            [x, y] if x == y => Some(x.to_string()),
+            _ => None,
+        },
+        // By the tags' names.
+        "font-variation-settings" if value.contains(',') => {
+            let mut all: Vec<String> = super::paint::split_top_level(value, ',').iter().map(|one| one.trim().to_string()).collect();
+            all.sort_unstable();
+            Some(all.join(", "))
+        }
+        // What the others follow in anyway is left out.
+        "paint-order" => {
+            let given = words(value);
+            let first = *given.first()?;
+            let rest: Vec<&str> = ["fill", "stroke", "markers"].into_iter().filter(|w| *w != first).collect();
+            (given.len() > 1 && given[1..] == rest[..given.len() - 1]).then(|| first.to_string())
+        }
+        "position-area" | "position-try-fallbacks" => {
+            let across = |w: &str| ["left", "right"].iter().any(|s| w.ends_with(s)) || w.contains("x-");
+            let down = |w: &str| ["top", "bottom"].iter().any(|s| w.ends_with(s)) || w.contains("y-");
+            match words(value)[..] {
+                ["center", "center"] => Some("center".into()),
+                [y, x] if down(y) && across(x) => Some(format!("{x} {y}")),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether a declared value has something to put in it, and whether that is more than a place among siblings: only then is
+/// a value that is none of its property's unset, not dropped for the one before it.
+fn put_there(value: &str) -> (bool, bool) {
+    let put = super::apply::has_substitution(value);
+    (put, put && super::apply::siblings_counted(&lower_invariant(value)).is_none())
+}
+
 fn px(v: f64) -> String {
     format!("{}px", css_number(v))
 }
@@ -971,8 +1578,33 @@ fn size_of(length: &UiLength, auto: &str) -> String {
         UiLengthUnit::FitContent => "fit-content".into(),
         UiLengthUnit::Stretch => "stretch".into(),
         UiLengthUnit::Calc => points_and_percent(length.value, length.calc_percent() as f64),
+        unit if unit.0 & 0xFF == UiLengthUnit::Size.0 => calc_size_of(length),
         _ => css_length(length).unwrap_or_else(|| auto.into()),
     }
+}
+
+/// A `calc-size()` of a keyword, as this engine keeps it.
+fn calc_size_of(length: &UiLength) -> String {
+    let bits = length.value.to_bits();
+    let [times, points] = [bits as u32, (bits >> 32) as u32].map(|bits| f64::from(f32::from_bits(bits)));
+    let percent = f64::from(f32::from_bits(length.reserved));
+    let keyword = ["auto", "min-content", "max-content", "fit-content", "stretch"][(length.unit.0 >> 8 & 0xF).min(4) as usize];
+    let mut sum = if times == 1.0 { "size".to_string() } else { format!("size * {}", css_number(times)) };
+    match length.unit.0 >> 12 & 0xF {
+        0 => {
+            if points != 0.0 {
+                sum.push_str(&format!(" + {}", px(points)));
+            }
+            if percent != 0.0 {
+                sum.push_str(&format!(" + {}%", css_number(percent)));
+            }
+        }
+        bound => {
+            let sum_points = if points == 0.0 { sum.clone() } else { format!("{sum} + {}", px(points)) };
+            sum = format!("{}({sum_points}, {})", if bound == 1 { "min" } else { "max" }, px(percent));
+        }
+    }
+    format!("calc-size({keyword}, {sum})")
 }
 
 /// A length of points and a percentage: either alone, or their `calc()`.
@@ -993,6 +1625,8 @@ fn inset_of(i: usize, insets: &[UiLength; 4], position: &str, used: Option<&Used
     let given = &insets[i];
     let Some(u) = used else { return size_of(given, "auto") };
     match position {
+        // (One given in pixels is what it says, where the other side is what holds the box.)
+        "absolute" | "fixed" if given.unit == UiLengthUnit::Points => px(given.value),
         "absolute" | "fixed" => u.insets.map_or_else(|| size_of(given, "auto"), |at| px(at[i])),
         "relative" => {
             let of = u.container[i % 2];
@@ -1000,7 +1634,7 @@ fn inset_of(i: usize, insets: &[UiLength; 4], position: &str, used: Option<&Used
                 UiLengthUnit::Points => Some(l.value),
                 UiLengthUnit::Percent => Some(l.value / 100.0 * of),
                 UiLengthUnit::Calc => Some(l.value + l.calc_percent() as f64 / 100.0 * of),
-                _ => None,
+                _ => l.bounds().and_then(|_| l.resolve(of)),
             };
             px(length(given).or_else(|| length(&insets[(i + 2) % 4]).map(|v| -v)).unwrap_or(0.0))
         }
@@ -1070,7 +1704,7 @@ fn length(word: &str) -> String {
 }
 
 fn fill_size(value: &str) -> String {
-    let parts = value.split_whitespace().map(length).collect::<Vec<_>>();
+    let parts = words(value).into_iter().map(length).collect::<Vec<_>>();
     match parts.as_slice() {
         [w, h] if w == "auto" && h == "auto" => w.clone(),
         [w] if !matches!(w.as_str(), "auto" | "cover" | "contain") => format!("{w} auto"),
@@ -1080,7 +1714,7 @@ fn fill_size(value: &str) -> String {
 
 /// What a `border-image` gives one of its longhands: the picture, the numbers before its first slash (the slice), after
 /// it (the width) and after its second (the outset), the words of the repeat.
-fn border_image_part(name: &str, value: &str) -> Option<String> {
+pub(super) fn border_image_part(name: &str, value: &str) -> Option<String> {
     let mut slashes = 0;
     let mut parts: [Vec<&str>; 5] = Default::default();
     for word in words(value) {
@@ -1091,7 +1725,7 @@ fn border_image_part(name: &str, value: &str) -> Option<String> {
             }
             "stretch" | "repeat" | "round" | "space" => 4,
             "fill" => 1,
-            w if w.starts_with(|c: char| c.is_ascii_digit() || c == '.') || w == "auto" || w.starts_with("calc(") => 1 + slashes.min(2),
+            w if w.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+')) || w == "auto" || w.starts_with("calc(") => 1 + slashes.min(2),
             _ => 0,
         };
         parts[at].push(word);
@@ -1107,6 +1741,37 @@ fn fill_repeat(value: &str) -> String {
         [a, b] if a == b => a.to_string(),
         other => other.join(" "),
     }
+}
+
+/// Numbers of an svg's lengths that a calculation gives, as Edge tells them: `calc(6px)` for `calc(2 * 3)`.
+fn without_unit(given: &str, told: &str) -> Option<String> {
+    let calculated = |word: &str| word.contains('(') && crate::number::parse_double(&crate::values::plain_math(word)).is_some();
+    let given: Vec<&str> = words(given).into_iter().filter(|w| *w != ",").collect();
+    if !given.iter().any(|word| calculated(word)) {
+        return None;
+    }
+    let told: Vec<&str> = words(told).into_iter().filter(|w| *w != ",").collect();
+    let one = |(word, told): (&&str, &&str)| if calculated(word) { format!("calc({told})") } else { told.to_string() };
+    (told.len() == given.len()).then(|| given.iter().zip(&told).map(one).collect::<Vec<_>>().join(", "))
+}
+
+/// A length without end where Edge keeps it a number of its own, not of the layout's: the greatest there is.
+fn endless(value: &str) -> Option<String> {
+    value.contains("3.35544e+07px").then(|| value.replace("3.35544e+07px", "3.40282e+38px"))
+}
+
+/// A `calc-size()` as Edge tells it: a number before what it multiplies.
+fn calc_size_text(value: &str) -> String {
+    let words = words(value.strip_prefix("calc-size(").and_then(|v| v.strip_suffix(')')).unwrap_or(value));
+    let mut words: Vec<&str> = words;
+    let mut at = 1;
+    while at + 1 < words.len() {
+        if words[at] == "*" && crate::number::parse_double(words[at - 1]).is_none() && crate::number::parse_double(words[at + 1]).is_some() {
+            words.swap(at - 1, at + 1);
+        }
+        at += 1;
+    }
+    format!("calc-size({})", words.join(" ").replace(" ,", ","))
 }
 
 /// A position: its keywords as percentages, the horizontal one first.
@@ -1152,8 +1817,8 @@ pub(super) fn place(value: &str) -> String {
 }
 
 fn ratio(value: &str) -> String {
-    let text = lower_invariant(value).replace('/', " / ");
-    let words: Vec<&str> = text.split_whitespace().collect();
+    let text = lower_invariant(value);
+    let words = words(&text);
     let numbers = words.iter().filter(|w| **w != "/" && **w != "auto").count();
     let one = |w: &&str| if matches!(*w, "/" | "auto") { w.to_string() } else { crate::number::parse_double(w).map_or_else(|| w.to_string(), css_number) };
     let mut out = words.iter().filter(|w| **w != "auto").map(one).collect::<Vec<_>>().join(" ");
@@ -1165,6 +1830,26 @@ fn ratio(value: &str) -> String {
         (true, false) => format!("auto {out}"),
         _ => out,
     }
+}
+
+/// An alignment as Chromium 159 writes it: `flow-start` for `flex-start`, `baseline` for the first one.
+fn alignment(value: &str) -> String {
+    let value = lower_invariant(value);
+    value.strip_prefix("first ").unwrap_or(&value).replace("flex-start", "flow-start").replace("flex-end", "flow-end")
+}
+
+/// One axis of `contain-intrinsic-size` (both its longhand's one): `none` or a length, `auto` before it.
+fn intrinsic(value: &str, axis: usize) -> String {
+    let mut sides: Vec<String> = Vec::new();
+    let mut auto = false;
+    for word in words(value) {
+        if word.eq_ignore_ascii_case("auto") {
+            auto = true;
+        } else {
+            sides.push(format!("{}{word}", if std::mem::take(&mut auto) { "auto " } else { "" }));
+        }
+    }
+    sides.get(axis).or(sides.first()).cloned().unwrap_or_else(|| "none".into())
 }
 
 fn grid_line(line: &GridLine) -> String {
@@ -1227,6 +1912,9 @@ fn content(value: &str, color: u32) -> String {
 
 /// A CSS identifier, written without quotes.
 fn identifier(name: &str) -> bool {
+    if name.starts_with("--") {
+        return false;
+    }
     let start = name.strip_prefix('-').unwrap_or(name);
     start.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || (c == '-' && name.len() > 1) || !c.is_ascii())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii())
@@ -1257,7 +1945,7 @@ fn unquoted(text: &str) -> String {
 }
 
 /// A value's words, its strings and its functions whole; a comma and a slash are words.
-pub(super) fn words(value: &str) -> Vec<&str> {
+pub(crate) fn words(value: &str) -> Vec<&str> {
     let b = value.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -1303,8 +1991,9 @@ pub(super) fn words(value: &str) -> Vec<&str> {
 
 /// A value as Chromium writes a computed one: colours `rgb()` (`currentcolor` being `color`), numbers and their units,
 /// addresses and strings in double quotes, one space between words, one after a comma, around a slash. A `calc()` stays
-/// as it is.
-fn tidy(value: &str, color: u32) -> String {
+/// as it is. Without a `color`, a colour's name is a name.
+fn tidy(value: &str, color: impl Into<Option<u32>>) -> String {
+    let color = color.into();
     let mut out = String::new();
     for word in words(value) {
         if word == "," {
@@ -1328,15 +2017,27 @@ fn tidy(value: &str, color: u32) -> String {
                     out.push_str(&format!("url({})", quoted(&if address.starts_with(['"', '\'']) { unquoted(address) } else { address.to_string() })));
                 }
                 "calc" | "min" | "max" | "clamp" | "attr" | "counter" | "counters" => out.push_str(word),
-                name => match super::paint::try_color(&lower) {
-                    Some(c) => out.push_str(&css_color(c.unwrap_or(color))),
+                // (Its centre is not said, nor a density in x.)
+                name @ ("conic-gradient" | "repeating-conic-gradient") => {
+                    out.push_str(&format!("{name}({})", tidy(&inner.replacen(" at 50% 50%", "", 1), color)));
+                }
+                name @ ("image-set" | "-webkit-image-set") => {
+                    let inner = tidy(inner, color);
+                    let dense = |w: &str| w.strip_suffix('x').filter(|n| crate::number::parse_double(n).is_some()).map(|n| format!("{n}dppx"));
+                    let written: Vec<String> = words(&inner).into_iter().map(|w| dense(w).unwrap_or_else(|| w.to_string())).collect();
+                    out.push_str(&format!("{name}({})", written.join(" ").replace(" ,", ",")));
+                }
+                name => match color.and_then(|own| Some((super::paint::try_color(&lower)?, own))) {
+                    Some((c, own)) => out.push_str(&crate::css_color::spelled(&lower, own).unwrap_or_else(|| css_color(c.unwrap_or(own)))),
                     None => out.push_str(&format!("{name}({})", tidy(inner, color))),
                 },
             }
             continue;
         }
-        if let Some(c) = super::paint::try_color(&lower) {
-            out.push_str(&css_color(c.unwrap_or(color)));
+        if let Some(own) = color
+            && let Some(c) = super::paint::try_color(&lower)
+        {
+            out.push_str(&css_color(c.unwrap_or(own)));
             continue;
         }
         let digits = lower.len() - lower.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-')).len();
@@ -1345,8 +2046,8 @@ fn tidy(value: &str, color: u32) -> String {
                 let unit = &lower[digits..];
                 match unit {
                     "ms" => out.push_str(&format!("{}s", css_number(n / 1000.0))),
-                    "" | "%" => out.push_str(&format!("{}{unit}", css_number(n))),
-                    _ if unit.bytes().all(|b| b.is_ascii_lowercase()) => out.push_str(&format!("{}{unit}", css_number(n))),
+                    "" => out.push_str(&css_number(n)),
+                    _ if unit == "%" || unit.bytes().all(|b| b.is_ascii_lowercase()) => out.push_str(&format!("{}{unit}", css_number(n))),
                     _ => out.push_str(word),
                 }
             }
@@ -1354,6 +2055,52 @@ fn tidy(value: &str, color: u32) -> String {
         }
     }
     out
+}
+
+/// `rect()` and `xywh()` as the `inset()` they are (CSS Shapes 1 §3.1, computed).
+fn inset_shape(shape: &str) -> Option<String> {
+    let (name, inside) = shape.strip_suffix(')')?.split_once('(')?;
+    let (sides, round) = inside.split_once(" round ").map_or((inside, None), |(sides, round)| (sides, Some(round)));
+    let sides = words(sides);
+    let [a, b, c, d] = sides[..] else { return None };
+    // (From the far side: what is left of the whole.)
+    let far = |length: String| {
+        let whole = crate::values::px(&length).map(|points| (points, 0.0));
+        let share = || length.strip_suffix('%').and_then(crate::number::parse_double).map(|percent| (0.0, percent));
+        let (points, percent) = whole.or_else(share).or_else(|| crate::values::pixels_and_percent(&length)).unwrap_or_default();
+        points_and_percent(-points, 100.0 - percent)
+    };
+    let inset = match name {
+        "rect" => {
+            let near = |side: &str| if side == "auto" { "0px".to_string() } else { side.to_string() };
+            let end = |side: &str| if side == "auto" { "0px".to_string() } else { far(side.to_string()) };
+            [near(a), end(b), end(c), near(d)]
+        }
+        "xywh" => [b.to_string(), far(format!("calc({a} + {c})")), far(format!("calc({b} + {d})")), a.to_string()],
+        _ => return None,
+    };
+    let round = round.map(|r| format!(" round {r}")).unwrap_or_default();
+    Some(format!("inset({}{round})", super::told::minimal(&inset.each_ref().map(String::as_str))))
+}
+
+/// An `inset()` with its sides said once, and its corners (a `rect()`'s and an `xywh()`'s too), as Chromium writes both what
+/// was written and what is computed: `inset(1px 2px 1px 2px round 4px 4px)` is `inset(1px 2px round 4px)`.
+fn inset_sides(shape: &str) -> Option<String> {
+    let (name, inside) = shape.strip_suffix(')')?.split_once('(')?;
+    if !matches!(name, "inset" | "rect" | "xywh") {
+        return None;
+    }
+    let (sides, round) = inside.split_once(" round ").map_or((inside, None), |(sides, round)| (sides, Some(round)));
+    let sides = if name == "inset" { super::told::minimal(&words(sides)) } else { sides.trim().to_string() };
+    let Some(round) = round else { return Some(format!("{name}({sides})")) };
+    let (across, down) = round.split_once('/').map_or((round, None), |(across, down)| (across, Some(super::told::minimal(&words(down)))));
+    let across = super::told::minimal(&words(across));
+    let round = match down.filter(|down| *down != across) {
+        Some(down) => format!("{across} / {down}"),
+        None => across,
+    };
+    // (Square corners are none.)
+    Some(if matches!(round.as_str(), "0" | "0px") { format!("{name}({sides})") } else { format!("{name}({sides} round {round})") })
 }
 
 /// What a tidied value of `property` still has to have as Chromium's computed one: zero lengths in px, angles in deg,
@@ -1371,7 +2118,7 @@ fn as_computed(property: &str, value: String, color: u32) -> String {
             if !out.is_empty() {
                 out.push(' ');
             }
-            match word.find('(').filter(|_| word.ends_with(')') && !word.starts_with(['"', '\'']) && !word.starts_with("url(") && !word.starts_with("calc(")) {
+            match word.find('(').filter(|_| word.ends_with(')') && !word.starts_with(['"', '\'']) && !["url(", "calc(", "rgb(", "rgba("].iter().any(|f| word.starts_with(f))) {
                 Some(open) => out.push_str(&format!("{}({})", &word[..open], each(&word[open + 1..word.len() - 1], f))),
                 None => out.push_str(&f(word).unwrap_or_else(|| word.to_string())),
             }
@@ -1380,15 +2127,70 @@ fn as_computed(property: &str, value: String, color: u32) -> String {
     }
     let degrees = |w: &str| crate::registered::angle(w).filter(|_| w != "0").map(|a| format!("{}deg", css_number(a)));
     match property {
-        "clip" | "clip-path" | "shape-outside" | "perspective" | "overflow-clip-margin" | "-webkit-text-stroke-width"
+        "overflow-clip-margin" if value == "padding-box" => "0px".into(),
+        "clip" | "perspective" | "overflow-clip-margin"
         | "grid-template-columns" | "grid-template-rows" | "grid-auto-columns" | "grid-auto-rows" => {
             each(&value, &|w| (w == "0").then(|| "0px".into()))
         }
-        "column-rule-width" => each(&value, &|w| crate::values::border_width(w).map(|v| px(super::build::line_width(v)))),
+        "column-rule-width" | "row-rule-width" => each(&value, &|w| crate::values::border_width(w).map(|v| px(super::build::line_width(v).min(65_535.0)))),
+        // (Its keywords, in the text's own scale: Chromium's.)
+        "-webkit-text-stroke-width" => each(&value, &|w| match w {
+            "0" => Some("0px".into()),
+            "thin" | "medium" | "thick" => crate::values::border_width(w).map(|v| px(v / 2.4)),
+            _ => None,
+        }),
+        "text-size-adjust" if value == "none" => "100%".into(),
+        "clip-path" | "offset-path" | "border-shape" | "object-view-box" | "shape-outside" => {
+            let zeros = each(&value, &|w| (w == "0").then(|| "0px".into())).replace(" closest-side)", ")");
+            let written: Vec<String> = words(&zeros).into_iter().map(|w| inset_shape(w).unwrap_or_else(|| w.to_string())).map(|w| inset_sides(&w).unwrap_or(w)).collect();
+            match written.join(" ") {
+                // (The box a shape is of by itself is not said.)
+                one if property != "border-shape" && property != "object-view-box" && one.contains('(') => {
+                    one.strip_suffix(if property == "shape-outside" { " margin-box" } else { " border-box" }).unwrap_or(&one).to_string()
+                }
+                one => one,
+            }
+        }
         name if name.starts_with("scroll-margin") || name.starts_with("scroll-padding") => each(&value, &|w| (w == "0").then(|| "0px".into())),
-        "stroke-width" | "stroke-dashoffset" | "stroke-dasharray" => each(&value, &|w| number(w).map(px)),
+        "stroke-dasharray" => {
+            let each = each(&value, &|w| number(w).map(px));
+            words(&each).into_iter().filter(|w| *w != ",").collect::<Vec<_>>().join(", ")
+        }
+        "stroke-width" | "stroke-dashoffset" | "x" | "y" | "cx" | "cy" | "r" | "rx" | "ry" => each(&value, &|w| number(w).map(px)),
         "rotate" => each(&value, &degrees),
+        "offset-rotate" => {
+            let value = each(&value, &degrees);
+            if value.contains("deg") { value } else { format!("{value} 0deg") }
+        }
+        "scale" => each(&value, &|w| w.strip_suffix('%').and_then(crate::number::parse_double).map(|p| css_number(p / 100.0))),
+        "translate" => each(&value, &|w| (w == "0").then(|| "0px".into())),
+        "scroll-marker-group" if value != "none" && !value.contains("tabs") && !value.contains("links") => format!("{value} links"),
+        "scroll-snap-align" => match value.split_once(' ') {
+            Some((a, b)) if a == b => a.to_string(),
+            _ => value,
+        },
+        "-webkit-box-reflect" if value != "none" => match words(&value).len() {
+            1 => format!("{value} 0px none"),
+            2 => format!("{value} none"),
+            _ => value,
+        },
+        "offset-position" | "offset-anchor" if !matches!(value.as_str(), "auto" | "normal") => place(&value),
+        "fill-opacity" | "stroke-opacity" | "stop-opacity" | "flood-opacity" | "shape-image-threshold" => {
+            let share = value.strip_suffix('%').and_then(crate::number::parse_double).map(|p| p / 100.0).or_else(|| crate::number::parse_double(&value));
+            share.map_or(value, |n| css_number(n.clamp(0.0, 1.0)))
+        }
+        "baseline-shift" => each(&value, &|w| number(w).map(px)),
         "text-rendering" => lower_invariant(&value),
+        // (Whole numbers: of the picture's pixels.)
+        "border-image-slice" | "-webkit-mask-box-image-slice" => super::told::minimal(&words(&each(&value, &|w| number(w).map(|n| css_number((n + 0.5).floor()))))),
+        "unicode-bidi" => value.strip_prefix("-webkit-").unwrap_or(&value).to_string(),
+        "scroll-snap-type" => value.strip_suffix(" proximity").unwrap_or(&value).to_string(),
+        "-webkit-mask-position-x" | "-webkit-mask-position-y" => each(&value, &|w| match w {
+            "left" | "top" => Some("0%".into()),
+            "center" => Some("50%".into()),
+            "right" | "bottom" => Some("100%".into()),
+            _ => None,
+        }),
         "counter-reset" | "counter-increment" | "counter-set" if value != "none" => {
             let mut out: Vec<String> = Vec::new();
             let mut named = false;
@@ -1420,6 +2222,8 @@ fn as_computed(property: &str, value: String, color: u32) -> String {
         "filter" | "backdrop-filter" => {
             let one = |word: &&str| -> String {
                 let Some((name, inner)) = word.strip_suffix(')').and_then(|w| w.split_once('(')) else { return word.to_string() };
+                // (What each is of nothing.)
+                let inner = if inner.trim().is_empty() { match name { "blur" => "0px", "hue-rotate" => "0deg", _ => "1" } } else { inner };
                 let inner = match name {
                     "blur" => each(inner, &|w| (w == "0").then(|| "0px".into())),
                     "hue-rotate" => each(inner, &|w| if w == "0" { Some("0deg".into()) } else { degrees(w) }),
@@ -1433,8 +2237,10 @@ fn as_computed(property: &str, value: String, color: u32) -> String {
                         parts.join(" ")
                     }
                     "url" => inner.to_string(),
-                    _ => match inner.strip_suffix('%').and_then(crate::number::parse_double) {
-                        Some(p) => css_number(p / 100.0),
+                    _ => match inner.strip_suffix('%').and_then(crate::number::parse_double).map(|p| p / 100.0).or_else(|| crate::number::parse_double(inner)) {
+                        // (Whole at most, for those of a share.)
+                        Some(n) if matches!(name, "grayscale" | "invert" | "opacity" | "sepia") => css_number(n.min(1.0)),
+                        Some(n) => css_number(n),
                         None => inner.to_string(),
                     },
                 };
@@ -1493,7 +2299,7 @@ mod tests {
         assert_eq!(value(&mut p, "back", None, None, "color"), "rgb(1, 2, 3)");
     }
 
-    /// Each declaration's longhands as Chromium 152's getComputedStyle writes them (`resolved_chromium.tsv`: the
+    /// Each declaration's longhands as Chromium 152's getComputedStyle writes them, or 159's where it changed since (`resolved_chromium.tsv`: the
     /// declaration, the property, the value; on a div of 200 by 40 in the body).
     #[test]
     fn longhands_are_written_as_chromium_writes_them() {

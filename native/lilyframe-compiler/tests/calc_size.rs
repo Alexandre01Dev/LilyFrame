@@ -12,6 +12,8 @@ fn a_calculation_of_a_keyword_s_size_is_a_sum_or_one_bound() {
         ("calc-size(fit-content, min(size, 100px))", UiLength::CalcSize(3, 1, 1.0, 0.0, 100.0)),
         ("calc-size(stretch, max(20px, size - 5px))", UiLength::CalcSize(4, 2, 1.0, -5.0, 20.0)),
         ("calc-size(calc-size(auto, size * 2), size + 1px)", UiLength::CalcSize(0, 0, 2.0, 1.0, 0.0)),
+        ("calc-size(auto, max(size, 24px, 30px))", UiLength::CalcSize(0, 2, 1.0, 0.0, 30.0)),
+        ("calc-size(auto, min(24px, size + 1px, 30px))", UiLength::CalcSize(0, 1, 1.0, 1.0, 24.0)),
         // Of a length, the calculation itself.
         ("calc-size(100px, size / 4 + 5px)", UiLength::Calc(30.0, 0.0)),
         ("calc-size(50%, size + 5px)", UiLength::Calc(5.0, 50.0)),
@@ -30,6 +32,7 @@ fn what_the_core_cannot_hold_is_not_taken() {
         "calc-size(auto, 5)",
         "calc-size(auto, size * size)",
         "calc-size(auto, min(size, 50%))",
+        "calc-size(auto, max(size, 9px, size + 1px))",
         "calc-size(auto, clamp(1px, size, 9px))",
         "calc-size(auto, 1px + min(size, 9px))",
         "calc-size(auto, sizes)",

@@ -29,21 +29,29 @@ const MOVING: &[(&str, Kind)] = &[
     ("-webkit-text-fill-color", Kind::Any),
     ("-webkit-text-stroke-color", Kind::Any),
     ("accent-color", Kind::Any),
+    ("background-color", Kind::Any),
+    ("border-bottom-color", Kind::Any),
     ("border-bottom-left-radius", Kind::Positive),
     ("border-bottom-right-radius", Kind::Positive),
     ("border-image-outset", Kind::Positive),
     ("border-image-slice", Kind::Positive),
     ("border-image-width", Kind::Positive),
+    ("border-left-color", Kind::Any),
+    ("border-right-color", Kind::Any),
     ("border-spacing", Kind::Positive),
+    ("border-top-color", Kind::Any),
     ("border-top-left-radius", Kind::Positive),
     ("border-top-right-radius", Kind::Positive),
     ("bottom", Kind::Any),
     ("caret-color", Kind::Any),
+    ("color", Kind::Any),
     ("column-count", Kind::Whole(1.0)),
     ("column-gap", Kind::Positive),
     ("column-rule-color", Kind::Any),
     ("column-rule-width", Kind::Positive),
     ("column-width", Kind::Positive),
+    ("contain-intrinsic-height", Kind::Positive),
+    ("contain-intrinsic-width", Kind::Positive),
     ("fill", Kind::Any),
     ("fill-opacity", Kind::Part),
     ("flex-basis", Kind::Positive),
@@ -64,11 +72,15 @@ const MOVING: &[(&str, Kind)] = &[
     ("margin-left", Kind::Any),
     ("margin-right", Kind::Any),
     ("margin-top", Kind::Any),
+    ("math-depth", Kind::Whole(f64::NEG_INFINITY)),
     ("max-height", Kind::Positive),
     ("max-width", Kind::Positive),
     ("min-height", Kind::Positive),
     ("min-width", Kind::Positive),
     ("object-position", Kind::Any),
+    ("offset-anchor", Kind::Any),
+    ("offset-distance", Kind::Any),
+    ("offset-position", Kind::Any),
     ("order", Kind::Whole(f64::NEG_INFINITY)),
     ("orphans", Kind::Whole(1.0)),
     ("outline-color", Kind::Any),
@@ -110,6 +122,10 @@ const MOVING: &[(&str, Kind)] = &[
 
 /// Properties beside `MOVING`'s that move by rules of their own (`between`).
 const MOVING_APART: &[&str] = &[
+    "corner-bottom-left-shape",
+    "corner-bottom-right-shape",
+    "corner-top-left-shape",
+    "corner-top-right-shape",
     "aspect-ratio",
     "backdrop-filter",
     "background-position",
@@ -125,6 +141,7 @@ const MOVING_APART: &[&str] = &[
     "mask-position",
     "mask-size",
     "offset-path",
+    "offset-rotate",
     "shape-outside",
     "stroke-dasharray",
     "text-shadow",
@@ -146,12 +163,36 @@ pub(crate) fn moves(property: &str) -> bool {
 pub fn between(property: &str, from: &str, to: &str, p: f64) -> Option<String> {
     let (from, to) = (from.trim(), to.trim());
     match property {
+        _ if property.starts_with("--") => between_registered(from, to, p),
         "filter" | "backdrop-filter" => filters(from, to, p),
         "text-shadow" => shadows(from, to, p),
         "clip-path" | "shape-outside" | "offset-path" => shape(from, to, p),
         "background-position" | "background-position-x" | "background-position-y" | "background-size" | "mask-position" | "mask-size" => layers(from, to, p, property.ends_with("size")),
         "stroke-dasharray" => dashes(from, to, p),
         "aspect-ratio" => ratio(from, to, p),
+        "corner-top-left-shape" | "corner-top-right-shape" | "corner-bottom-right-shape" | "corner-bottom-left-shape" => corner(from, to, p),
+        // (Upright is a slant of none.)
+        "font-style" if from != to && (from == "normal" || to == "normal") => {
+            let slant = |v: &'_ str| if v == "normal" { "oblique 0deg".to_string() } else { v.to_string() };
+            write_lists(&mix_lists(&parse(&slant(from)), &parse(&slant(to)), p)?, Kind::Any)
+        }
+        // (Along the path and from it: one turn does not become the other.)
+        "offset-rotate" => {
+            let turn = |v: &str| match v.strip_prefix("auto") {
+                Some("") => (true, "0deg".to_string()),
+                Some(angle) => (true, angle.trim().to_string()),
+                None => (false, v.to_string()),
+            };
+            let ((along, a), (other, b)) = (turn(from), turn(to));
+            let (along, angle) = if along == other {
+                (along, write_lists(&mix_lists(&parse(&a), &parse(&b), p)?, Kind::Any)?)
+            } else if p < 0.5 {
+                (along, a)
+            } else {
+                (other, b)
+            };
+            Some(if along { format!("auto {angle}") } else { angle })
+        }
         "grid-template-columns" | "grid-template-rows" => crate::motion::mix_tracks(from, to, p),
         // Shown as soon and as long as one of the two shows it (CSS Display 4 §2.9; CSS Contain 3 §4.5).
         "display" | "content-visibility" => {
@@ -162,6 +203,7 @@ pub fn between(property: &str, from: &str, to: &str, p: f64) -> Option<String> {
             let (from, to) = (sorted(from), sorted(to));
             write_lists(&mix_lists(&parse(&from), &parse(&to), p)?, Kind::Any)
         }
+        _ if is_sizing(property) && (keyword_size(from).is_some() || keyword_size(to).is_some()) => sizes(from, to, p),
         _ => {
             let kind = MOVING[MOVING.binary_search_by_key(&property, |&(name, _)| name).ok()?].1;
             // (`normal` spacing is none: Blink's length types.)
@@ -179,6 +221,86 @@ pub fn between(property: &str, from: &str, to: &str, p: f64) -> Option<String> {
     }
 }
 
+/// The sizes of a box, which a keyword may give (CSS Values 5 §10.4).
+pub(super) fn is_sizing(property: &str) -> bool {
+    matches!(property, "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height")
+}
+
+const SIZES: [&str; 5] = ["auto", "min-content", "max-content", "fit-content", "stretch"];
+
+/// The keyword a size is of, alone or in a `calc-size()`, with how many times it, the pixels and the percentage.
+pub(super) fn keyword_size(value: &str) -> Option<(usize, [f64; 3])> {
+    if let Some(at) = SIZES.iter().position(|keyword| *keyword == value) {
+        return Some((at, [1.0, 0.0, 0.0]));
+    }
+    let size = crate::values::calc_size(value, true).filter(|_| value.starts_with("calc-size("))?;
+    let (basis, bound) = (size.unit.0 >> 8 & 0xF, size.unit.0 >> 12 & 0xF);
+    if size.unit.0 & 0xFF != crate::ui::UiLengthUnit::Size.0 || bound != 0 {
+        return None;
+    }
+    let bits = size.value.to_bits();
+    let [times, points] = [bits as u32, (bits >> 32) as u32].map(|bits| f64::from(f32::from_bits(bits)));
+    Some((basis as usize, [times, points, f64::from(f32::from_bits(size.reserved))]))
+}
+
+/// Between a size keyword and a length, or two calculations of the same keyword's: `calc-size()` of it.
+fn sizes(from: &str, to: &str, p: f64) -> Option<String> {
+    let of = |value: &str| {
+        keyword_size(value).map(|(keyword, parts)| (Some(keyword), parts)).or_else(|| {
+            let length = match &parse(value)[..] {
+                [one] if one.len() == 1 => length_of(&one[0])?,
+                _ => return None,
+            };
+            Some((None, [0.0, length.points, length.fraction * 100.0]))
+        })
+    };
+    let ((a, from), (b, to)) = (of(from)?, of(to)?);
+    let keyword = SIZES[a.or(b).filter(|at| a.is_none_or(|a| a == *at) && b.is_none_or(|b| b == *at))?];
+    let [times, points, percent] = std::array::from_fn(|i| lerp(from[i], to[i], p));
+    // (All of the keyword and nothing else is the keyword.)
+    if (times, points, percent) == (1.0, 0.0, 0.0) {
+        return Some(keyword.into());
+    }
+    let percent = if percent == 0.0 { String::new() } else { format!(" + {}%", css_number(percent)) };
+    Some(format!("calc-size({keyword}, size * {} + {}px{percent})", css_number(times), css_number(points)))
+}
+
+/// The value of a registered custom property between two computed ones; None where they do not interpolate.
+pub(crate) fn between_registered(from: &str, to: &str, p: f64) -> Option<String> {
+    use crate::motion::{unmarked, WHOLE};
+    let moved = write_lists(&mix_lists(&parse(unmarked(from)), &parse(unmarked(to)), p)?, Kind::Any)?;
+    if !(from.contains(WHOLE) && to.contains(WHOLE)) {
+        return Some(moved);
+    }
+    // (The nearest whole number, away from 0 halfway.)
+    let whole = |word: &str| match word.strip_suffix(',') {
+        Some(number) => crate::number::parse_double(number).map(|n| format!("{},", css_number(n.round() + 0.0))),
+        None => crate::number::parse_double(word).map(|n| css_number(n.round() + 0.0)),
+    };
+    moved.split(' ').map(whole).collect::<Option<Vec<_>>>().map(|all| all.join(" "))
+}
+
+/// Two superellipses, by how far each one's middle is from its corner (CSS Borders 4 §corner-shape-interpolation).
+fn corner(from: &str, to: &str, p: f64) -> Option<String> {
+    let middle = |v: &str| -> Option<f64> {
+        let s = match v.strip_prefix("superellipse(")?.strip_suffix(')')? {
+            "infinity" => return Some(1.0),
+            "-infinity" => return Some(0.0),
+            s => crate::number::parse_double(s)?,
+        };
+        let half = 0.5f64.powf(1.0 / s.abs().exp2());
+        Some(if s < 0.0 { 1.0 - half } else { half })
+    };
+    let at = lerp(middle(from)?, middle(to)?, p).clamp(0.0, 1.0);
+    let of = |half: f64| (0.5f64.ln() / half.ln()).log2();
+    let s = match at {
+        1.0 => "infinity".to_string(),
+        0.0 => "-infinity".to_string(),
+        _ => css_number(if at < 0.5 { -of(1.0 - at) } else { of(at) } + 0.0),
+    };
+    Some(format!("superellipse({s})"))
+}
+
 /// A part of a value.
 #[derive(Clone, Debug, PartialEq)]
 enum Part {
@@ -189,6 +311,8 @@ enum Part {
     /// A number and its unit, an angle's or a time's.
     Unit(f64, String),
     Color(u32),
+    /// One not of the old notations: its lightness, its two axes in Oklab and its alpha.
+    Wide([f64; 4]),
     Function(String, Vec<Vec<Part>>),
     /// A word, a string, a slash.
     Text(String),
@@ -214,6 +338,12 @@ fn part(word: &str) -> Part {
     let lower = word.to_ascii_lowercase();
     if let Some(n) = crate::number::parse_double(&lower).filter(|n| n.is_finite()) {
         return Part::Number(n);
+    }
+    if crate::css_color::is_wide(&lower)
+        && let Some(c) = crate::css_color::try_parse(&lower, &crate::css_color::simple)
+    {
+        let (l, a, b) = crate::css_color::oklab(c);
+        return Part::Wide([l, a, b, c.a]);
     }
     if let Some(Some(color)) = super::paint::try_color(&lower) {
         return Part::Color(color);
@@ -259,10 +389,31 @@ fn mix_part(a: &Part, b: &Part, p: f64) -> Option<Part> {
         (Part::Number(_) | Part::Length(_) | Part::Percent(_), Part::Number(_) | Part::Length(_) | Part::Percent(_)) => Part::Length(mix_length(length_of(a)?, length_of(b)?, p)),
         (Part::Unit(a, unit), Part::Unit(b, other)) if unit == other => Part::Unit(lerp(*a, *b, p), unit.clone()),
         (Part::Color(a), Part::Color(b)) => Part::Color(mix(*a, *b, p)),
+        (Part::Color(_) | Part::Wide(_), Part::Color(_) | Part::Wide(_)) => Part::Wide(mix_wide(wide_of(a)?, wide_of(b)?, p)),
         (Part::Function(name, a), Part::Function(other, b)) if name == other && !name.ends_with("gradient") => Part::Function(name.clone(), mix_lists(a, b, p)?),
         _ if a == b => a.clone(),
         _ => return None,
     })
+}
+
+/// A colour in Oklab, with its alpha.
+fn wide_of(part: &Part) -> Option<[f64; 4]> {
+    match part {
+        Part::Wide(c) => Some(*c),
+        Part::Color(c) => {
+            let channel = |shift: u32| f64::from(c >> shift & 0xFF) / 255.0;
+            let (l, a, b) = crate::css_color::oklab(crate::css_color::Rgb { r: channel(24), g: channel(16), b: channel(8), a: channel(0) });
+            Some([l, a, b, channel(0)])
+        }
+        _ => None,
+    }
+}
+
+/// Between two colours in Oklab, by their alpha (CSS Color 4 §12.3).
+fn mix_wide(from: [f64; 4], to: [f64; 4], p: f64) -> [f64; 4] {
+    let alpha = lerp(from[3], to[3], p);
+    let mixed = |i: usize| if alpha > 0.0 { lerp(from[i] * from[3], to[i] * to[3], p) / alpha } else { 0.0 };
+    [mixed(0), mixed(1), mixed(2), alpha.clamp(0.0, 1.0)]
 }
 
 fn mix_list(a: &[Part], b: &[Part], p: f64) -> Option<Vec<Part>> {
@@ -292,6 +443,10 @@ fn write_part(part: &Part, kind: Kind) -> Option<String> {
         Part::Percent(n) => format!("{}%", css_number(n.max(least))),
         Part::Unit(n, unit) => format!("{}{unit}", css_number(n.max(least))),
         Part::Color(c) => css_color(*c),
+        Part::Wide([l, a, b, alpha]) => {
+            let alpha = if *alpha < 1.0 { format!(" / {}", css_number(*alpha)) } else { String::new() };
+            format!("oklab({} {} {}{alpha})", css_number(*l), css_number(*a), css_number(*b))
+        }
         Part::Function(name, lists) => format!("{name}({})", write_lists(lists, kind)?),
         Part::Text(text) => text.clone(),
     })

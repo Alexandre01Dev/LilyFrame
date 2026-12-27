@@ -157,7 +157,7 @@ impl Compilation {
     /// summary, is not rendered (`leave_child`).
     pub(super) fn build_alone(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool) -> NodeId {
         let closed = |parent: ElementId| self.dom[parent].tag == "details" && !self.dom[parent].has_attr("open");
-        let unrendered = self.dom[element].parent.is_some_and(closed) && self.in_details_content(element);
+        let unrendered = self.dom[element].parent.is_some_and(closed) && self.in_details_content(element) || !self.base_selects.is_empty() && self.in_closed_picker(element);
         let built = self.build(element, parent, is_root, hidden, &mut Vec::new());
         if unrendered {
             self.tree[built].style.display = UiDisplay::None;
@@ -197,10 +197,16 @@ impl Compilation {
         // it). Its other children are built hidden, its own text left out. (Pico's dropdown, `nav details.dropdown {
         // display: inline; margin: -1rem 0 }`: its list, a block shown inside the inline <details>, made the vertical
         // margins take effect, the button 17 px too high and the page under it 16 px too high.)
-        let closed = open.tag == "details" && !self.dom[element].has_attr("open");
+        // (A list its page draws, closed, shows its button alone: `base_select.rs`.)
+        let picker = open.tag == "select" && self.dom[element].picker.is_none() && self.base_selects.contains(&element);
+        let closed = picker || open.tag == "details" && !self.dom[element].has_attr("open");
         let entered = self.pass.as_ref().map(|pass| pass.first_line);
         let line = entered.map_or(FirstLine::No, |entered| self.starts_line(&open, entered));
-        let summary = closed.then(|| open.children_ids.iter().copied().find(|&ch| self.dom[ch].tag == "summary")).flatten();
+        let summary = match closed {
+            true if picker => self.base_select_button(element),
+            true => open.children_ids.iter().copied().find(|&ch| self.dom[ch].tag == "summary"),
+            false => None,
+        };
         Ok((open, Around { closed, summary, line, unrendered: false, said: Said::Nothing }))
     }
 
@@ -416,6 +422,10 @@ impl Compilation {
             self.recomputed(element, &c);
         }
         if self.options.states {
+            if !was_hidden && !hidden && (c.motion.is_some() || self.displayed.contains_key(&element)) {
+                let tag = self.dom[element].tag.clone();
+                self.hold_display(element, &tag, &mut c, parent);
+            }
             let movable = self.movable_now.take();
             self.values_changed((element, 0), movable, !was_hidden, &c, parent);
         }
@@ -439,7 +449,7 @@ impl Compilation {
         let (group_opacity, animated_opacity) = self.group_opacity(&mut c);
         let animated = c.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some();
         // (Its keyframes are computed from its own visibility, not from the one an animation or a transition draws.)
-        let before_finish = (animated && !hidden && !none).then(|| {
+        let before_finish = (animated && !hidden && (!none || self.hidden_by_moment(element))).then(|| {
             let mut before = c.clone();
             if let Some(h) = self.visibility_held.get(&element) {
                 (before.visible, before.collapsed) = h.base;
@@ -586,6 +596,8 @@ impl Compilation {
         // lays such an input out as any inline-block and draws nothing of its own. It stays a toggle to the host (a
         // click checks it, :checked restyles it), drawn with the page's look (`page_look`).
         let page_toggle = is_toggle(&self.dom, element).is_some() && c.appearance == "none";
+        // A drop-down list its page draws (`appearance: base-select`): a box as another.
+        let base = tag == "select" && !inside && self.base_selects.contains(&element);
         if !inside
             && fallback.is_none()
             && field.is_none()
@@ -593,6 +605,7 @@ impl Compilation {
             && !iframe
             && !page_toggle
             && !is_button(&self.dom, element)
+            && !base
             && !is_file_input(&self.dom, element)
             && date_input_type(&self.dom, element).is_none()
             && (shown || replaced_tags.contains(&tag.as_str()))
@@ -662,7 +675,7 @@ impl Compilation {
         {
             let e = &self.dom[element];
             node.line_break = breaks && !parent.ruby_inside;
-            node.strut = if inside || shown || fallback.is_none() && is_replaced(&self.dom, element) {
+            node.strut = if inside || shown || fallback.is_none() && !base && is_replaced(&self.dom, element) {
                 None
             } else if matches!(style.display, UiDisplay::Block | UiDisplay::Flex | UiDisplay::Grid)
                 && field.is_none() && fallback.is_none() && !list_item
@@ -697,6 +710,7 @@ impl Compilation {
             node.shadows = shadows;
             node.radii_percent = crate::node::boxed_corners(c.radii_percent);
             node.radii_y_percent = crate::node::boxed_corners(c.radii_y_percent);
+            node.radii_math = c.radii_math.clone();
             node.media = media.clone().map(Box::new);
             node.href = if !inside && tag == "a" { e.attr("href").map(str::to_string) } else { None };
             node.fixed = c.is_fixed;
@@ -750,7 +764,8 @@ impl Compilation {
             _ if inside => Control::None,
             _ => self.control_of(element, &tag, &c, &own),
         };
-        node.page_look = matches!(node.control, Control::Select | Control::ListBox | Control::Checkbox | Control::Radio) && c.appearance == "none";
+        self.theme_paint(&mut node, element, &c);
+        node.page_look = matches!(node.control, Control::Select | Control::ListBox | Control::Checkbox | Control::Radio) && c.appearance == "none" || base;
         self.form_attributes(&mut node, element, &tag, &c, inside);
         node.field = field.map(Box::new);
         node.iframe = if iframe { Some(Box::new(self.iframe_of(element))) } else { None };
@@ -901,6 +916,10 @@ impl Compilation {
             let fits = c.field_sizing && !self.tree[node].children.is_empty();
             let rows = list_box_rows(&self.dom, element) as f64;
             let style = &mut self.tree[node].style;
+            // (The sheet's own corners: the platform's frame has them.)
+            if [c.radii.top_left, c.radii.top_right, c.radii.bottom_right, c.radii.bottom_left] == [2.0; 4] {
+                style.radii = UiCorners::default();
+            }
             // (Its scrollbar's room is the core's to add to its intrinsic width, Edge 159, probed; a vertical one's is in the
             // height written for it.)
             let gutter = if is_turned(style) && lot48::overflow_axes(style.overflow).1 == UiOverflow::Scroll { style.scrollbar_width } else { 0.0 };
@@ -908,7 +927,7 @@ impl Compilation {
             return Err(Opened::Done(node));
         }
         // A drop-down list: its chosen option's text on one line; its options are elements without a box.
-        if node_control == Control::Select {
+        if node_control == Control::Select && !base {
             self.drop_down_text(element, node, &c, node_options.as_deref(), node_selected, elements);
             return Err(Opened::Done(node));
         }
@@ -937,6 +956,14 @@ impl Compilation {
         let mut children: Vec<NodeId> = Vec::new();
         if let Some(b) = before {
             children.push(b);
+        }
+        // The mark of an option chosen, in such a list.
+        if !inside && tag == "option" && self.base_select_of(element).is_some() {
+            let mark = self.base_select_box(element, "checkmark", &c, &mut own, &mut paint);
+            children.extend(mark);
+        }
+        if !inside && tag == "optgroup" && self.base_select_of(element).is_some() {
+            children.extend(self.base_select_label(element, &c));
         }
         // The inline formatter already treats U+200B as a soft break.
         // Keep it out of DOM text and the user's selection.
@@ -1194,8 +1221,8 @@ impl Compilation {
         *widest = px(widest_text.ceil());
         let disabled = selector::disabled(&self.dom, element);
         // Disabled in the platform's look: the field painted #F8F8F8 by the theme (Edge 158), whatever its CSS background.
-        if disabled && self.native_field_look(c) {
-            self.tree[node].style.rgba = if self.used_dark(c) { 0x3B3B3BFF } else { 0xF8F8F8FF };
+        if disabled && self.native_field_look(c, true) {
+            self.tree[node].style.rgba = SheetColors::disabled_field(self.used_dark(c));
         }
         let indicator = self.picker_indicator(date_type == "time", c, disabled, self.used_dark(c));
         self.tree.add(node, &[edit, indicator]);
@@ -1319,6 +1346,9 @@ impl Compilation {
         }
         if !inside && tag == "details" {
             self.details_content(element, node, &c, &mut children);
+        }
+        if !inside && self.base_selects.contains(&element) {
+            self.base_select_boxes(element, &c, &mut children);
         }
         // An editing host with nothing in it is as high as a line of its text, where the caret goes (Blink's
         // `LayoutBlockFlow::HasLineIfEmpty`; Chromium 152, WPT css-ui `caret-shape-block-empty-001`).
@@ -1452,6 +1482,9 @@ impl Compilation {
 
     /// Whether an element is in the block of what a <details> holds: a child of it, not its summary.
     pub(super) fn in_details_content(&mut self, element: ElementId) -> bool {
+        if !self.base_selects.is_empty() && self.dom[element].parent.is_some_and(|p| self.base_selects.contains(&p) && self.base_select_button(p) != Some(element)) {
+            return true;
+        }
         let Some(details) = self.dom[element].parent.filter(|&parent| self.dom[parent].tag == "details") else {
             return false;
         };
@@ -1929,6 +1962,32 @@ impl Compilation {
         }
     }
 
+    /// What the platform's theme paints of a control in place of its box: a slider has no background nor border (Blink paints
+    /// none of a box its theme painted), a colour well of the browser's own colours has the frame of the others.
+    fn theme_paint(&self, node: &mut Node, element: ElementId, c: &Computed) {
+        if c.appearance == "none" {
+            return;
+        }
+        match node.control {
+            Control::Range => {
+                // (Marked: the host draws the slider at its fill command, and a transparent box has none.)
+                (node.style.rgba, node.style.border_rgba, node.background, node.border_sides) = (FILL_MARKER, 0, None, None);
+            }
+            Control::ColorWell => {
+                let (dark, disabled) = (self.used_dark(c), selector::disabled(&self.dom, element));
+                let colors = SheetColors::of(dark, disabled);
+                let shown = |rgba: u32| fade(rgba, if c.shows_contents() { c.group_opacity() } else { 0.0 });
+                if c.border_color_top.unwrap_or(c.color) == colors.button_border {
+                    node.style.border_rgba = shown(colors.field_border);
+                }
+                if c.background == Some(colors.button) {
+                    node.style.rgba = shown(if dark { 0x6B6B6BFF } else if disabled { 0xEEEEEEFF } else { 0xEFEFEFFF });
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Whether a replaced element's size is known here (otherwise it is reported, and drawn only in best effort).
     fn replaced_sized(&mut self, element: ElementId, tag: &str, c: &Computed) -> bool {
         match tag {
@@ -1959,13 +2018,13 @@ impl Compilation {
     fn control_of(&self, element: ElementId, tag: &str, c: &Computed, own: &HashSet<String>) -> Control {
         let select = tag == "select" && !own.contains("<select>");
         match () {
-            _ if is_button(&self.dom, element) && self.native_button(c) => Control::Button,
+            _ if is_button(&self.dom, element) && self.native_button(c, selector::disabled(&self.dom, element)) => Control::Button,
             _ if is_toggle(&self.dom, element).is_some() => is_toggle(&self.dom, element).unwrap(),
             _ if select && !is_list_box(&self.dom, element) => Control::Select,
             _ if select => Control::ListBox,
             _ if input_type(&self.dom, element).as_deref() == Some("range") => Control::Range,
             _ if input_type(&self.dom, element).as_deref() == Some("color") => Control::ColorWell,
-            _ if date_input_type(&self.dom, element).is_some() && self.native_field_look(c) => Control::TextField,
+            _ if date_input_type(&self.dom, element).is_some() && self.native_field_look(c, selector::disabled(&self.dom, element)) => Control::TextField,
             _ if tag == "progress" => Control::Progress,
             _ if tag == "meter" => Control::Meter,
             _ => Control::None,
@@ -2163,15 +2222,18 @@ impl Compilation {
         let focus = field_focus(&focused, c);
         // The platform's look: auto, and the border and background the browser's.
         let default_edge = if area { 1.0 } else { 2.0 };
-        let colors = SheetColors::of(self.used_dark(c));
+        let colors = SheetColors::of(self.used_dark(c), disabled);
         let native = matches!(c.appearance.as_str(), "auto" | "textfield" | "textarea")
             && [c.border_color_top, c.border_color_right, c.border_color_bottom, c.border_color_left]
                 .iter().all(|edge| *edge == Some(colors.field_border))
             && [&c.border_style_top, &c.border_style_right, &c.border_style_bottom, &c.border_style_left]
-                .iter().all(|edge| edge.as_str() == "solid")
+                .iter().all(|edge| edge.as_str() == if area { "solid" } else { "inset" })
             && [s.border.top, s.border.right, s.border.bottom, s.border.left] == [default_edge; 4]
             && c.background == Some(colors.field)
             && c.radii == UiCorners::default();
+        if native && disabled && c.shows_contents() {
+            s.rgba = fade(SheetColors::disabled_field(self.used_dark(c)), c.group_opacity());
+        }
         let mut field = Field::new(k, &value, &placeholder);
         field.name = name;
         field.read_only = read_only;
@@ -2798,7 +2860,9 @@ impl Compilation {
             n.name = Some(shared_name(e.id().unwrap_or(&tag)));
             n.tag = Some(shared_name(&tag));
             n.control = if group { Control::None } else { Control::ListOption };
-            n.checked = !group && e.has_attr("selected");
+            n.checked = !group && selector::option_chosen(&self.dom, item);
+            // (Its background is its own box's, square: not a control's face.)
+            n.page_look = !group;
             n.disabled = e.has_attr("disabled") || self.tree[parent_node].disabled;
             n.background = backdrop.map(Box::new);
             n.shadows = shadows_of(&row);
@@ -3120,8 +3184,12 @@ pub(super) fn transform_source_of(c: &Computed, s: &UiStyle) -> Option<Box<super
 pub(super) fn top_layer_of(dom: &crate::html::Dom, element: ElementId) -> u32 {
     match dom[element].top_layer {
         0 => 0,
-        order => order.saturating_mul(2).saturating_add(1),
+        order => layer_of_order(order),
     }
+}
+
+pub(super) fn layer_of_order(order: u32) -> u32 {
+    order.saturating_mul(2).saturating_add(1)
 }
 
 /// A filter that draws (even brightness(1) or opacity() alone): a filtered layer, an empty filter at least, so its text
@@ -3513,37 +3581,40 @@ fn date_input_type(dom: &crate::html::Dom, element: ElementId) -> Option<String>
 /// The colours the browser's sheet (`ua.rs`) gives controls: one that has others is styled by the page.
 struct SheetColors {
     field: u32,
-    /// A disabled date input's, whatever its opacity.
-    field_disabled: u32,
     field_border: u32,
     button: u32,
     button_border: u32,
 }
 
 impl SheetColors {
-    fn of(dark: bool) -> SheetColors {
-        if dark {
-            SheetColors { field: 0x3B3B3BFF, field_disabled: 0x3B3B3B00, field_border: 0x858585FF, button: 0x6B6B6BFF, button_border: 0xFFFFFFFF }
-        } else {
-            SheetColors { field: 0xFFFFFFFF, field_disabled: 0xEFEFEF00, field_border: 0x767676FF, button: 0xF0F0F0FF, button_border: 0x000000FF }
+    fn of(dark: bool, disabled: bool) -> SheetColors {
+        match (dark, disabled) {
+            (true, false) => SheetColors { field: 0x3B3B3BFF, field_border: 0x858585FF, button: 0x6B6B6BFF, button_border: 0xFFFFFFFF },
+            (true, true) => SheetColors { field: 0x3B3B3B4D, field_border: 0x7676764D, button: 0x1301014D, button_border: 0xC3C3C34D },
+            (false, false) => SheetColors { field: 0xFFFFFFFF, field_border: 0x767676FF, button: 0xF0F0F0FF, button_border: 0x000000FF },
+            (false, true) => SheetColors { field: 0xEFEFEF4D, field_border: 0x7676764D, button: 0xEFEFEF4D, button_border: 0x7676764D },
         }
+    }
+
+    /// What Edge's theme fills a disabled field of its own look with, whatever its background.
+    fn disabled_field(dark: bool) -> u32 {
+        if dark { 0x3B3B3BFF } else { 0xF8F8F8FF }
     }
 }
 
 impl Compilation {
-    /// A field's platform look: auto, the browser's border and background (a page that styles either gets CSS's; a
-    /// disabled one's background is the browser's at 0.3 opacity).
-    fn native_field_look(&self, c: &Computed) -> bool {
-        let colors = SheetColors::of(self.used_dark(c));
+    /// A field's platform look: auto, the browser's border and background (a page that styles either gets CSS's).
+    fn native_field_look(&self, c: &Computed, disabled: bool) -> bool {
+        let colors = SheetColors::of(self.used_dark(c), disabled);
         matches!(c.appearance.as_str(), "auto" | "textfield")
             && c.border_color_top.unwrap_or(c.color) == colors.field_border
-            && c.background.is_some_and(|b| b == colors.field || b & 0xFFFFFF00 == colors.field_disabled)
+            && c.background == Some(colors.field)
             && c.radii == UiCorners::default()
     }
 
     /// A button in the platform's look.
-    fn native_button(&self, c: &Computed) -> bool {
-        let colors = SheetColors::of(self.used_dark(c));
+    fn native_button(&self, c: &Computed, disabled: bool) -> bool {
+        let colors = SheetColors::of(self.used_dark(c), disabled);
         matches!(c.appearance.as_str(), "auto" | "button" | "push-button")
             && c.border_style_top == "outset"
             && c.border_color_top.unwrap_or(c.color) == colors.button_border
@@ -3562,7 +3633,7 @@ pub fn is_file_input(dom: &crate::html::Dom, element: ElementId) -> bool {
 /// A file input's button and text in the platform's interface language, as Chromium's strings say them.
 fn file_input_labels(multiple: bool) -> (&'static str, &'static str) {
     match crate::site::ui_language() {
-        "fr" => (if multiple { "Choisir des fichiers" } else { "Choisir un fichier" }, "Aucun fichier choisi"),
+        "fr" => (if multiple { "Choisir des fichiers" } else { "Choisir un fichier" }, "Aucun fichier n’a été sélectionné"),
         "de" => (if multiple { "Dateien auswählen" } else { "Datei auswählen" }, "Keine ausgewählt"),
         "es" => (if multiple { "Elegir archivos" } else { "Elegir archivo" }, "No se eligió ningún archivo"),
         _ => (if multiple { "Choose Files" } else { "Choose File" }, "No file chosen"),
@@ -3672,6 +3743,7 @@ impl Compilation {
             Some(which) => self.pseudo_dependents(element, which),
         };
         let mut result: Option<Vec<Animation>> = None;
+        let timelines = if self.cascade.names_timeline() { self.timelines_of(&of, before) } else { Vec::new() };
         for (i, name) in lists.names.iter().enumerate() {
             if name == "none" {
                 continue;
@@ -3679,11 +3751,24 @@ impl Compilation {
             let Some(rules) = self.cascade.keyframes.get(name).cloned() else { continue };
             // (One of no duration has its start until its delay is over and its end from then on, as its fill keeps them:
             // `animation-duration: 0s` under reduced motion leaves what fades in shown.)
-            let timing = lists.timing(i);
+            let mut timing = lists.timing(i);
+            // (Along a timeline that is not the clock's, or along none: at rest, `Animation::DRIVEN` from its start to its
+            // end, until its page's side says where it is, 0867-animations.js.)
+            if let Some(timeline) = timelines.get(i % timelines.len().max(1)).filter(|timeline| *timeline != "auto") {
+                if timeline == "none" {
+                    continue;
+                }
+                timing.duration = crate::motion::DRIVEN;
+                timing.iterations = if timing.iterations.is_finite() { timing.iterations } else { 1.0 };
+                (timing.delay, timing.paused) = (0.0, true);
+            }
             let mut by_offset = keyframes_by_offset(&rules);
             for (_, declarations) in &mut by_offset {
                 *declarations = self.keyframe_declarations(declarations, before);
             }
+            // Those of registered custom properties that more than what its host moves reads: given at each moment, as the
+            // others' (`custom_keys`), and what reads them computed again.
+            let registered = self.registered_keys(&of, before, parent, is_root, &mut by_offset, &timing.easing, &dependents);
             // Keyframes of registered custom properties alone: each interval sampled, as their values interpolate
             // (`registered_frames`).
             if let Some(sampled) = self.registered_frames(&by_offset, before, &timing.easing) {
@@ -3691,11 +3776,16 @@ impl Compilation {
             }
             // Those its host does not move by itself (`between.rs`), its corners among them where they are more than pixels.
             let mut moving = Vec::new();
-            let mut corners = false;
+            let mut apart = field::NONE;
             if self.options.states {
                 let keys = super::moments::keys_of(&by_offset, &timing.easing);
-                corners = self.uneven_radii(of, before, parent, is_root, &keys);
-                moving = self.moving_values(of, before, parent, is_root, &keys, &timing.easing, corners);
+                let corners = self.uneven_radii(of, before, parent, is_root, &keys);
+                apart = self.colours_apart(before, parent, is_root, &keys);
+                let sizes = self.keyword_sizes(of, before, parent, is_root, &keys);
+                moving = self.moving_values(of, before, parent, is_root, &keys, &timing.easing, corners, apart, &sizes);
+                if !sizes.is_empty() {
+                    by_offset.iter_mut().for_each(|k| k.1.retain(|d| !sizes.contains(&d.property)));
+                }
                 if corners {
                     by_offset.iter_mut().for_each(|k| k.1.retain(|d| !super::moments::is_corner(&d.property)));
                 }
@@ -3715,6 +3805,7 @@ impl Compilation {
                 let (mut own, mut moved) = (field::NONE, std::collections::BTreeSet::new());
                 let made =
                     this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, &mut own, &mut moved, &dependents, &important);
+                own &= !apart;
                 let key = (offset, crate::motion::given(own, moved.iter().copied()));
                 keys.insert(if offset > 0.0 { keys.len() } else { 0 }, key);
                 fields |= own;
@@ -3736,10 +3827,10 @@ impl Compilation {
             }
             // (Custom properties' values of the moment are an element's to be given, not a pseudo-element's.)
             let mut discrete = if pseudo.is_none() { self.custom_keys(element, &rules, &timing.easing) } else { Vec::new() };
+            discrete.extend(registered);
             discrete.extend(moving);
-            if fields == field::NONE && discrete.is_empty() {
-                continue;
-            }
+            // (One that gives nothing plays all the same: its events are how a page is told that a rule came to match,
+            // `@keyframes seen {}`. No frame is made for it.)
             finish_frames(&mut frames, fields);
             result.get_or_insert_with(Vec::new).push(Animation {
                 name: name.clone(),
@@ -3764,8 +3855,94 @@ impl Compilation {
         result
     }
 
-    /// The unregistered custom properties a @keyframes rule gives, with their keys, those that nothing under the element
-    /// reads left out: such an animation would have its page drawn for nothing.
+    /// An element's `animation-timeline`, which its `animation` sets back to `auto` where it comes after.
+    fn timelines_of(&mut self, of: &Animated, c: &Computed) -> Vec<String> {
+        let list = self.declared_list(of.element, of.pseudo);
+        match self.declared(&list, &["animation-timeline", "animation"], c) {
+            Some((0, value)) => crate::motion::list(&super::lower_invariant(&value)),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The registered custom properties of these keyframes that something reads its host does not move by itself (a
+    /// gradient's angle, a counter, an element under this one): their keys, computed, taken out of the keyframes. The
+    /// others are left there, sampled (`registered_frames`): nothing is computed again for them.
+    #[allow(clippy::too_many_arguments)]
+    fn registered_keys(
+        &mut self,
+        of: &Animated,
+        before: &Computed,
+        parent: &Computed,
+        is_root: bool,
+        by_offset: &mut [(f64, Vec<crate::css_parser::Declaration>)],
+        easing: &crate::motion::Easing,
+        dependents: &[crate::css_parser::Declaration],
+    ) -> Vec<crate::motion::Discrete> {
+        use crate::motion::{fields_of, lengths_of, Discrete, REGISTERED};
+        if self.cascade.registered.is_empty() || !self.options.states {
+            return Vec::new();
+        }
+        let mut names: Vec<(String, std::rc::Rc<crate::registered::Registered>)> = Vec::new();
+        for d in by_offset.iter().flat_map(|k| &k.1).filter(|d| d.property.starts_with("--")) {
+            if let Some(r) = self.cascade.registered.get(&d.property).filter(|r| r.syntax.0.is_some())
+                && !names.iter().any(|n| n.0 == d.property)
+            {
+                names.push((d.property.clone(), r.clone()));
+            }
+        }
+        // (Those nothing reads but what the host moves are told to scripts: they stay among the keyframes.)
+        let drawn = |(name, r): &(String, std::rc::Rc<crate::registered::Registered>)| {
+            let mut own = dependents.iter().filter(|d| d.value.contains(name.as_str())).peekable();
+            let read_here = own.peek().is_some();
+            // (A shorthand may give more than what it is said to move here.)
+            let moved = |d: &crate::css_parser::Declaration| {
+                let whole = d.property == "background" && ["gradient(", "url(", "image("].iter().any(|f| d.value.contains(f)) || d.property == "offset";
+                !whole && (fields_of(&d.property) != 0 || !lengths_of(&d.property).is_empty())
+            };
+            if !own.all(moved) {
+                return true;
+            }
+            let holds = of.pseudo.is_none() && (self.dom.elements(of.element).next().is_some() || self.pseudo_of.get(&of.element).is_some_and(|p| p.iter().next().is_some()));
+            r.inherits && holds && self.cascade.times_read(name) > u32::from(read_here)
+        };
+        let drawn: Vec<bool> = names.iter().map(drawn).collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        // (Its values without what an animation gives it at this moment.)
+        let given = super::moments::moved(of.element, of.pseudo).and_then(|key| self.animated.remove(&key).map(|list| (key, list)));
+        let own = given.is_some().then(|| self.computed_unmoved(of, before, parent, is_root));
+        let base = own.as_ref().unwrap_or(before);
+        let mut out = Vec::new();
+        for ((name, r), drawn) in names.into_iter().zip(drawn) {
+            let own = base.custom.get(&name).map(str::to_string).or_else(|| r.initial.clone()).map(|v| format!("{REGISTERED}{}", crate::registered::moving(&r.syntax, &v)));
+            let mut keys = Vec::new();
+            for (offset, declarations) in by_offset.iter_mut() {
+                let Some(d) = declarations.iter().rev().find(|d| d.property == name) else { continue };
+                let value = if super::apply::has_substitution(&d.value) { self.substitute_static(&d.value, &base.custom, 0) } else { Some(d.value.clone()) };
+                let value = value.map(|v| crate::values::resolve_math(&self.resolve_units(v.trim(), base.font_size, self.root_font_size, base)));
+                let value = value.and_then(|v| r.syntax.compute(&v));
+                keys.push((*offset, keyframe_easing(declarations, easing.clone()), value.map(|v| format!("{REGISTERED}{}", crate::registered::moving(&r.syntax, &v))).or_else(|| own.clone())));
+                if drawn {
+                    declarations.retain(|d| d.property != name);
+                }
+            }
+            if keys.first().is_none_or(|k: &(f64, _, _)| k.0 > 0.0) {
+                keys.insert(0, (0.0, easing.clone(), own.clone()));
+            }
+            if keys.last().is_none_or(|k| k.0 < 1.0) {
+                keys.push((1.0, easing.clone(), own));
+            }
+            out.push(Discrete { property: if drawn { name } else { format!("{}{name}", crate::motion::TOLD) }, keys, own: None });
+        }
+        if let Some((key, list)) = given {
+            self.animated.insert(key, list);
+        }
+        out
+    }
+
+    /// The unregistered custom properties a @keyframes rule gives, with their keys; those that nothing under the element
+    /// reads are told to scripts alone: such an animation would have its page drawn for nothing.
     fn custom_keys(
         &mut self,
         element: ElementId,
@@ -3775,14 +3952,15 @@ impl Compilation {
         let mut names: Vec<&str> = Vec::new();
         for d in rules.iter().flat_map(|(_, declarations)| declarations) {
             let name = d.property.as_str();
-            if name.starts_with("--") && !names.contains(&name) && !self.cascade.registered.contains_key(name) {
+            // (One of any syntax, `*`, switches as those that are not registered do.)
+            if name.starts_with("--") && !names.contains(&name) && self.cascade.registered.get(name).is_none_or(|r| r.syntax.0.is_none()) {
                 names.push(name);
             }
         }
-        names.retain(|name| self.reads_custom(element, name));
         if names.is_empty() {
             return Vec::new();
         }
+        let names: Vec<(&str, bool)> = names.into_iter().map(|name| (name, self.reads_custom(element, name))).collect();
         let keyframes: Vec<crate::motion::ScriptKeyframe> = keyframes_by_offset(rules)
             .into_iter()
             .map(|(offset, declarations)| crate::motion::ScriptKeyframe {
@@ -3793,13 +3971,13 @@ impl Compilation {
             .collect();
         names
             .into_iter()
-            .map(|name| {
+            .map(|(name, drawn)| {
                 let mut keys = discrete_keys(&keyframes, name);
                 // (The implicit first keyframe is eased as the animation is.)
                 if let Some(first) = keys.first_mut().filter(|k| k.2.is_none()) {
                     first.1 = easing.clone();
                 }
-                crate::motion::Discrete { property: name.to_string(), keys, own: None }
+                crate::motion::Discrete { property: if drawn { name.to_string() } else { format!("{}{name}", crate::motion::TOLD) }, keys, own: None }
             })
             .collect()
     }
@@ -3964,7 +4142,7 @@ impl Compilation {
     /// Of a pseudo-element's declarations, those that read custom properties (what a registered one's animation moves,
     /// `keyframe_of`) and the important ones (`important_of`).
     #[allow(clippy::type_complexity)]
-    fn pseudo_dependents(&mut self, element: ElementId, which: &str) -> (std::rc::Rc<Vec<crate::css_parser::Declaration>>, Vec<std::rc::Rc<crate::css_parser::Declaration>>) {
+    pub(super) fn pseudo_dependents(&mut self, element: ElementId, which: &str) -> (std::rc::Rc<Vec<crate::css_parser::Declaration>>, Vec<std::rc::Rc<crate::css_parser::Declaration>>) {
         let own: Vec<_> = self
             .pseudo_of
             .get(&element)
@@ -4019,6 +4197,7 @@ impl Compilation {
         // Registered custom properties (CSS Properties and Values API 1 §6.2): their values in the keyframe, and the
         // element's declarations that read them applied again, so that what they move is interpolated.
         let mut moved: Vec<String> = Vec::new();
+        let mut opacity = false;
         let mut own = crate::computed::CustomValues::new();
         for d in declarations.iter().filter(|d| d.property.starts_with("--")) {
             let Some(r) = self.cascade.registered.get(&d.property).cloned() else { continue };
@@ -4036,12 +4215,12 @@ impl Compilation {
             // (In the element's own layer where it has one: what it declares from them moves with them.)
             k.custom = if std::rc::Rc::ptr_eq(&k.custom, &parent.custom) { self.custom_layer(&k.custom, own) } else { self.custom_layer_with(&k.custom, own) };
             for d in dependents.iter().filter(|d| moved.iter().any(|m| d.value.contains(m.as_str()))) {
+                opacity |= d.property == "opacity";
                 *fields |= fields_of(&d.property);
                 lengths.extend(crate::motion::lengths_of(&d.property).iter().copied());
                 self.apply(&mut k, parent, d, &mut ignored, &mut unseen, is_root);
             }
         }
-        let mut opacity = false;
         for d in declarations.iter().filter(|d| !d.property.starts_with("--")) {
             *fields |= fields_of(&d.property);
             lengths.extend(crate::motion::lengths_of(&d.property).iter().copied());
@@ -4167,11 +4346,14 @@ impl Compilation {
             })
             .collect();
         let corners = self.uneven_radii(of, &before, &parent, is_root, &keys);
-        effect.discrete = self.moving_values(of, &before, &parent, is_root, &keys, &Easing::linear(), corners);
+        let apart = self.colours_apart(&before, &parent, is_root, &keys);
+        let sizes = self.keyword_sizes(of, &before, &parent, is_root, &keys);
+        effect.discrete = self.moving_values(of, &before, &parent, is_root, &keys, &Easing::linear(), corners, apart, &sizes);
         let colours = field::RGBA | field::BORDER_RGBA | field::TEXT_RGBA | field::SHADOW;
         let writes = |p: &str| -> (u32, Vec<u8>) {
             let f = fields_of(p) & !field::LENGTH;
             let f = if f & field::VISIBILITY != 0 { f | colours } else { f };
+            let f = f & !apart;
             (f, lengths_of(p).to_vec())
         };
         let mut groups: Vec<(Vec<String>, u32, Vec<u8>)> = Vec::new();
@@ -4182,13 +4364,26 @@ impl Compilation {
             }
             if p.starts_with("--") {
                 // Applied discretely: its keyframes, and neutral ones at 0 and 1 where it has none.
-                effect.discrete.push(Discrete { property: p.clone(), keys: discrete_keys(keyframes, p), own: None });
+                let mut keys = discrete_keys(keyframes, p);
+                // (One of a type, as in `registered_keys`.)
+                if let Some(r) = self.cascade.registered.get(p).filter(|r| r.syntax.0.is_some()).cloned() {
+                    let own = before.custom.get(p).map(str::to_string).or_else(|| r.initial.clone());
+                    for key in &mut keys {
+                        let value = key.2.take().filter(|v| !super::apply::has_substitution(v));
+                        let value = value.map(|v| crate::values::resolve_math(&self.resolve_units(v.trim(), before.font_size, self.root_font_size, &before)));
+                        key.2 = value.and_then(|v| r.syntax.compute(&v)).or_else(|| own.clone()).map(|v| format!("{}{}", crate::motion::REGISTERED, crate::registered::moving(&r.syntax, &v)));
+                    }
+                }
+                effect.discrete.push(Discrete { property: p.clone(), keys, own: None });
                 continue;
             }
-            if fields_of(p) == field::NONE || corners && super::moments::is_corner(p) {
+            if fields_of(p) == field::NONE || corners && super::moments::is_corner(p) || sizes.contains(p) {
                 continue;
             }
             let (f, l) = writes(p);
+            if f == field::NONE && l.is_empty() {
+                continue;
+            }
             merge_group(&mut groups, (vec![p.clone()], f, l));
         }
         // Each group's keyframes, in the order its properties first appear.
@@ -4226,6 +4421,7 @@ impl Compilation {
             if !transformable {
                 fields &= !field::TRANSFORM;
             }
+            fields &= !apart;
             if fields == field::NONE {
                 continue;
             }
@@ -4623,6 +4819,7 @@ pub(crate) fn border_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate
     node.style.radii_y = Default::default();
     node.radii_percent = Default::default();
     node.radii_y_percent = Default::default();
+    node.radii_math = None;
     (shape.width, shape.rgba, shape.borders) = (width, node.style.border_rgba, [b.top, b.right, b.bottom, b.left]);
     Some(Box::new(shape))
 }
@@ -4636,9 +4833,8 @@ fn asleep_box(style: &mut UiStyle, height: f64) {
 }
 
 /// An element's corner-shape (CSS Borders 4 §6) where a corner is rounded and not round: drawn as a border-shape of two
-/// shapes, its border box's corners and its padding box's (each radius less its sides' border widths), its border
-/// filled between them. None where every rounded corner is round: the core draws those. Its percentages of the padding
-/// box are taken of the padding box (they are of the border box's).
+/// shapes, its border box's corners and what is inside its border, its border filled between them. None where every
+/// rounded corner is round: the core draws those.
 pub(crate) fn corner_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate::clip_path::BorderShape>> {
     use crate::clip_path::{corner_shape_path as corners, shape_box, BorderShape, ClipLength};
     let (r, ry, p, py) = (node.style.radii, node.style.radii_y, crate::node::corners_of(&node.radii_percent), crate::node::corners_of(&node.radii_y_percent));
@@ -4653,12 +4849,11 @@ pub(crate) fn corner_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate
     let b = node.style.border;
     // Each corner's horizontal side and vertical side: top-left's left and top, clockwise.
     let (across, down) = ([b.left, b.right, b.right, b.left], [b.top, b.top, b.bottom, b.bottom]);
-    let less = |l: ClipLength, by: f64| ClipLength::new(l.px - by, l.percent);
-    let inner = corners(std::array::from_fn(|i| less(rx[i], across[i])), std::array::from_fn(|i| less(rv[i], down[i])), c.corner_shape);
+    let inner = crate::clip_path::corner_shape_inside(rx, rv, c.corner_shape, across, down);
     let shape = BorderShape {
         shape: corners(rx, rv, c.corner_shape),
         inner: Some(inner),
-        boxes: [shape_box::BORDER, shape_box::PADDING],
+        boxes: [shape_box::BORDER, shape_box::BORDER],
         ..Default::default()
     };
     let mut c2 = c.clone();

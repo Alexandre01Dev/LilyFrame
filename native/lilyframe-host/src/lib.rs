@@ -89,6 +89,7 @@ pub mod scrollbar;
 mod snap;
 pub mod selection;
 pub mod session;
+pub mod switches;
 pub mod view_link;
 pub mod view_pages;
 pub mod shadow;

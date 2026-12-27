@@ -437,6 +437,37 @@ fn a_has_above_or_before_a_change_is_asked_again() {
     }
 }
 
+/// A `:has()` asked from another compound than its rule's subject builds nothing again while its answer is what it was:
+/// animejs.com's `body:has(#docs-nav) #docs-versions` built its 1,300 elements again at each one its scripts put in the
+/// page, 208 times as it started (10 s).
+#[test]
+fn a_has_with_the_same_answer_builds_nothing_again() {
+    let many = "<section><b class=leaf2>leaf</b><i>i</i></section>".repeat(20);
+    let page = |inside: &str| format!("<div class=card><p id=p>x{inside}</p>{many}</div>");
+    let added = |class: Option<&'static str>| {
+        move |dom: &mut Dom| {
+            let p = id(dom, "p");
+            let attrs: Vec<(&str, &str)> = class.map(|c| ("class", c)).into_iter().collect();
+            let e = element(dom, "b", &attrs, Some("new"));
+            dom.add(p, e);
+            parents(&[p])
+        }
+    };
+    // No flag before nor after; one already there.
+    for (inside, class) in [("", None), ("", Some("other")), ("<u class=flag>f</u>", None), ("<u class=flag>f</u>", Some("flag"))] {
+        let restyled = same_restyled(&page(inside), added(class));
+        assert!(restyled <= 3, "{inside:?} {class:?}: {restyled} restyled");
+    }
+    // The first flag, and the last one gone: what the rule reaches.
+    assert!(same_restyled(&page(""), added(Some("flag"))) > 20);
+    let gone = same_restyled(&page("<u class=flag id=f>f</u>"), |dom| {
+        let (p, f) = (id(dom, "p"), id(dom, "f"));
+        dom.detach(f);
+        parents(&[p])
+    });
+    assert!(gone > 20, "{gone}");
+}
+
 /// An attribute no `:has()` names asks none of them again (each picture a Wikipedia article's script gave its address
 /// built the 590 elements before it again, those of a `:has(+ …)`); one that a `:has()` names does, an image's too.
 #[test]
@@ -2540,4 +2571,33 @@ fn a_logical_side_taken_by_name_follows_the_parent() {
         );
         assert!(same(&body, |dom| noted(dom, "b", "class", Some("two"))) > 0, "{changed}, {rule}");
     }
+}
+
+/// `:defined` (Selectors 4 §5.1): a custom element is once its page's scripts say so (`Element::defined`), any other is at
+/// once; the change restyles what a rule asks of it, and nothing where none does.
+#[test]
+fn a_custom_element_is_defined_when_its_scripts_say_so() {
+    let page = |css: &str| {
+        let html = format!("<!doctype html><style>p:hover {{ color: red }} {css}</style><body><x-a id=a>a</x-a><i id=b>b</i><b id=c is=x-b>c</b>");
+        compile_dom(html::parse_with(&html, false, true), options())
+    };
+    let colour = |p: &mut CompiledPage, id: &str| {
+        let element = p.dom.find_by_id(html::DOCUMENT, id).expect("there");
+        (element, p.resolved_style(element, None, None, Some("color")).and_then(|mut all| all.pop()).map_or(String::new(), |(_, value)| value))
+    };
+    let mut p = page(":not(:defined) { color: rgb(1, 2, 3) }");
+    let undefined = "rgb(1, 2, 3)";
+    let (a, said) = colour(&mut p, "a");
+    assert_eq!([said, colour(&mut p, "b").1, colour(&mut p, "c").1], [undefined, "rgb(0, 0, 0)", undefined]);
+    let define = |p: &mut CompiledPage| {
+        p.dom[a].defined = true;
+        let mut changes = DomChanges::default();
+        changes.attributes.insert(a);
+        changes.note_previous(a, lilyframe_compiler::compiler::DEFINED, None);
+        p.restructure(&changes).expect("in place").restyled
+    };
+    assert!(define(&mut p) > 0);
+    assert_eq!(colour(&mut p, "a").1, "rgb(0, 0, 0)");
+    // No rule asks: nothing to restyle.
+    assert_eq!(define(&mut page("x-a { color: red }")), 0);
 }

@@ -173,7 +173,7 @@ fn selectors_of(rules: &[Rule], into: &mut Selectors) {
                 into.insert(selectors.as_ptr() as usize, selector::parse(selectors, false));
             }
             // (A keyframe's selectors are percentages.)
-            Rule::Block { name, rules, .. } if !name.ends_with("keyframes") => selectors_of(rules, into),
+            Rule::Block { name, rules, .. } if !name.ends_with("keyframes") && name != "function" => selectors_of(rules, into),
             _ => {}
         }
     }

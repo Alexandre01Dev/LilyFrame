@@ -574,10 +574,11 @@ pub fn load(path: &Path, engine: &str, module: bool, source: &SourceId) -> Optio
     }
 }
 
-// ---- Sources mapped (V8's, on Unix). ----
+// ---- Sources mapped (V8's). ----
 
-/// The smallest source worth mapping rather than copying into V8's heap.
-pub const MIN_MAPPED: usize = 256 * 1024;
+/// The smallest source worth mapping rather than copying into V8's heap. (Smaller on Windows, where the files are written
+/// apart: a site's many scripts of 100 KB add up.)
+pub const MIN_MAPPED: usize = if cfg!(windows) { 64 * 1024 } else { 256 * 1024 };
 
 /// A big source's Latin-1 text mapped read-only from its file in the cache's folder (`latin1-<FNV-1a>-<length>-t.bin`),
 /// the file written first when it is not there yet: V8 then reads the text from pages the system can drop and read back
@@ -621,6 +622,43 @@ pub fn mapped_source(engine: &str, text: &[u8], name_hash: Option<u64>, kept: Op
     Mapped::of(&path, text)
 }
 
+/// The same on Windows, where the file is written for the next page that has the text, on a thread of its own: this one has
+/// it in its heap. (The system's antivirus reads a new file as it is closed, some 10 ms.) A text that may not be kept is
+/// in the heap: a file has a name there.
+#[cfg(all(windows, feature = "v8"))]
+pub fn mapped_source(engine: &str, text: &[u8], name_hash: Option<u64>, kept: Option<Site>) -> Option<Mapped> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if text.len() < MIN_MAPPED || !*ON.get_or_init(|| std::env::var("LFJS_MAP_SOURCES").map_or(true, |v| v != "0")) {
+        return None;
+    }
+    let (dir, site) = (dir()?, kept?);
+    if !crate::private_dir::claim(&dir) {
+        return None;
+    }
+    let path = of_site(dir.join(format!("latin1-{:016x}-{}-t.bin", name_hash.unwrap_or_else(|| fnv1a(text)), text.len())), site);
+    if let Some(m) = Mapped::of(&path, text) {
+        mark_used(&path);
+        trace("source mapped", &path, text.len());
+        return Some(m);
+    }
+    let (text, engine) = (text.to_vec(), engine.to_owned());
+    let _ = std::thread::Builder::new().name("lfjs-source".into()).stack_size(256 << 10).spawn(move || {
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
+        let temporary = dir.join(crate::private_dir::temporary_name(&name));
+        let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary).and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(&text)
+        });
+        if written.is_err() || std::fs::rename(&temporary, &path).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+            return;
+        }
+        trace("source written", &path, text.len());
+        housekeep(&dir, &engine);
+    });
+    None
+}
+
 /// `text` mapped from a file of the temporary folder made for it alone, which has no name by the time it is written.
 #[cfg(all(unix, feature = "v8"))]
 fn nameless(text: &[u8]) -> Option<Mapped> {
@@ -634,7 +672,7 @@ fn nameless(text: &[u8]) -> Option<Mapped> {
 }
 
 /// A read-only mapping of a whole file, unmapped by `unmap` (V8's destructor of the external string it holds).
-#[cfg(all(unix, feature = "v8"))]
+#[cfg(all(any(unix, windows), feature = "v8"))]
 pub struct Mapped {
     pub address: *mut u8,
     pub length: usize,
@@ -672,6 +710,64 @@ impl Mapped {
         }
         Some(mapped)
     }
+}
+
+#[cfg(all(windows, feature = "v8"))]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateFileMappingW(file: *mut std::ffi::c_void, security: *const std::ffi::c_void, protect: u32, high: u32, low: u32, name: *const u16) -> *mut std::ffi::c_void;
+    fn MapViewOfFile(mapping: *mut std::ffi::c_void, access: u32, high: u32, low: u32, bytes: usize) -> *mut std::ffi::c_void;
+    fn UnmapViewOfFile(address: *const std::ffi::c_void) -> i32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(all(windows, feature = "v8"))]
+impl Mapped {
+    /// The file mapped when it is a plain file holding exactly `text` (its folder is this user's alone: `claim`).
+    fn of(path: &Path, text: &[u8]) -> Option<Mapped> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::windows::io::AsRawHandle;
+        const SHARED: u32 = 0x1 | 0x4; // FILE_SHARE_READ, FILE_SHARE_DELETE: written by nobody meanwhile
+        const NO_LINK: u32 = 0x0020_0000; // FILE_FLAG_OPEN_REPARSE_POINT
+        const REPARSE: u32 = 0x400; // FILE_ATTRIBUTE_REPARSE_POINT
+        let file = std::fs::OpenOptions::new().read(true).share_mode(SHARED).custom_flags(NO_LINK).open(path).ok()?;
+        let m = file.metadata().ok()?;
+        if !m.is_file() || m.file_attributes() & REPARSE != 0 || m.len() != text.len() as u64 {
+            return None;
+        }
+        // SAFETY: a read-only mapping (PAGE_READONLY, FILE_MAP_READ) of an open file of `text.len()` bytes; its handle is
+        // closed once the view holds it.
+        let address = unsafe {
+            let mapping = CreateFileMappingW(file.as_raw_handle(), std::ptr::null(), 0x2, 0, 0, std::ptr::null());
+            if mapping.is_null() {
+                return None;
+            }
+            let address = MapViewOfFile(mapping, 0x4, 0, 0, text.len());
+            CloseHandle(mapping);
+            address
+        };
+        if address.is_null() {
+            return None;
+        }
+        let mapped = Mapped { address: address.cast(), length: text.len() };
+        // SAFETY: the view is `text.len()` readable bytes.
+        if unsafe { std::slice::from_raw_parts(mapped.address, mapped.length) } != text {
+            // SAFETY: the view just made.
+            unsafe { unmap(mapped.address.cast(), mapped.length) };
+            return None;
+        }
+        Some(mapped)
+    }
+}
+
+/// `unmap` on Windows.
+///
+/// # Safety
+/// `address` must be a `Mapped`'s, unmapped once.
+#[cfg(all(windows, feature = "v8"))]
+pub unsafe extern "C" fn unmap(address: *mut std::os::raw::c_char, _length: usize) {
+    // SAFETY: a view `Mapped::of` made, per the caller.
+    unsafe { UnmapViewOfFile(address.cast()) };
 }
 
 /// Unmaps a `Mapped` (an `extern "C"` function: V8 calls it as the external string's destructor).
@@ -1296,6 +1392,28 @@ mod tests {
         let total: u64 = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".bin")).map(|e| e.metadata().unwrap().len()).sum();
         assert!(total <= 1 << 20, "{total} bytes in a folder of 1 MB");
         assert!(last.exists() && !other_engine.exists());
+        done(&dir);
+    }
+
+    /// A text a page reads from its file can be deleted meanwhile (the site's data cleared, the folder over its quota):
+    /// the page keeps its text, the name is free for another file.
+    #[cfg(all(windows, feature = "v8"))]
+    #[test]
+    fn a_mapped_text_s_file_can_be_deleted_while_it_is_read() {
+        let dir = folder("mapped");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, text) = (dir.join("latin1-0-t.bin"), vec![b'm'; MIN_MAPPED]);
+        std::fs::write(&path, &text).unwrap();
+        assert!(Mapped::of(&path, &vec![b'n'; MIN_MAPPED]).is_none(), "another text of that length");
+        assert!(Mapped::of(&path, &text[1..]).is_none(), "another length");
+        let mapped = Mapped::of(&path, &text).expect("mapped");
+        std::fs::remove_file(&path).expect("deleted while it is mapped");
+        assert!(!path.exists());
+        std::fs::write(&path, b"another").unwrap();
+        // SAFETY: the view just made, of that length, unmapped after this.
+        assert!(unsafe { std::slice::from_raw_parts(mapped.address, mapped.length) } == text);
+        // SAFETY: unmapped once.
+        unsafe { unmap(mapped.address.cast(), mapped.length) };
         done(&dir);
     }
 

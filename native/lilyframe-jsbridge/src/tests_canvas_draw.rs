@@ -179,3 +179,85 @@ fn a_canvas_takes_every_css_colour() {
          #00ff00=0,255,0,255|#00ff00=0,255,0,255|rgba(255, 0, 0, 0.5)=255,0,0,128|#000000=0,0,0,255|SyntaxError|#ff0000|true"
     );
 }
+
+/// clip(): what is drawn after it, whatever draws it, is within the path; save and restore keep it; a second one is within
+/// the first; clearRect keeps to it, putImageData does not.
+#[test]
+fn a_clip_keeps_what_is_drawn_within_its_path() {
+    let out = eval(
+        "var c = document.createElement('canvas'); c.width = 40; c.height = 40; var x = c.getContext('2d');
+         var p = (X, Y) => Array.from(x.getImageData(X, Y, 1, 1).data).join(',');
+         var at = () => [p(20, 20), p(8, 8), p(2, 2)].join(' ');
+         var out = [];
+         var im = document.createElement('canvas'); im.width = 40; im.height = 40;
+         var y = im.getContext('2d'); y.fillStyle = '#ff0000'; y.fillRect(0, 0, 40, 40);
+         x.fillStyle = '#ff0000'; x.strokeStyle = '#ff0000';
+         x.save(); x.beginPath(); x.rect(5, 5, 30, 30); x.clip();
+         x.fillRect(0, 0, 40, 40); out.push('rect ' + at());
+         x.clearRect(0, 0, 40, 40); out.push('clear ' + at());
+         x.beginPath(); x.rect(0, 0, 40, 40); x.fill(); out.push('path ' + at()); x.clearRect(0, 0, 40, 40);
+         x.drawImage(im, 0, 0); out.push('image ' + at()); x.clearRect(0, 0, 40, 40);
+         x.fillStyle = x.createPattern(im, 'repeat'); x.fillRect(0, 0, 40, 40); out.push('pattern ' + at()); x.clearRect(0, 0, 40, 40);
+         x.fillStyle = '#ff0000';
+         x.save(); x.beginPath(); x.arc(20, 20, 10, 0, 7); x.clip(); x.fillRect(0, 0, 40, 40); out.push('two ' + at()); x.restore();
+         x.globalCompositeOperation = 'copy'; x.fillRect(0, 0, 40, 40); out.push('copy ' + at());
+         x.restore();
+         x.fillRect(0, 0, 40, 40); out.push('restored ' + at());
+         x.beginPath(); x.rect(0, 0, 1, 1); x.clip(); x.clearRect(0, 0, 40, 40); out.push('kept ' + at());
+         x.putImageData(new ImageData(40, 40), 0, 0); out.push('put ' + at());
+         c.width = 40; x.fillStyle = '#ff0000'; x.fillRect(0, 0, 40, 40); out.push('reset ' + at());
+         x.beginPath(); x.clip(); x.clearRect(0, 0, 40, 40); out.push('empty ' + at());
+         out.join('|')",
+    );
+    let inside = [RED, RED, NONE].join(" ");
+    let all = [RED, RED, RED].join(" ");
+    let nothing = [NONE, NONE, NONE].join(" ");
+    let expected = [
+        format!("rect {inside}"),
+        format!("clear {nothing}"),
+        format!("path {inside}"),
+        format!("image {inside}"),
+        format!("pattern {inside}"),
+        format!("two {}", [RED, NONE, NONE].join(" ")),
+        format!("copy {inside}"),
+        format!("restored {all}"),
+        format!("kept {all}"),
+        format!("put {nothing}"),
+        format!("reset {all}"),
+        format!("empty {all}"),
+    ];
+    assert_eq!(out.split('|').collect::<Vec<_>>(), expected);
+}
+
+/// A clip's edge lets through what of each pixel it covers, and its rule is the one given.
+#[test]
+fn a_clip_is_smooth_and_follows_its_rule() {
+    let out = eval(
+        "var c = document.createElement('canvas'); c.width = 20; c.height = 20; var x = c.getContext('2d');
+         var p = (X, Y) => Array.from(x.getImageData(X, Y, 1, 1).data).join(',');
+         x.fillStyle = '#ff0000';
+         x.save(); x.beginPath(); x.rect(5.5, 0, 10, 20); x.clip(); x.fillRect(0, 0, 20, 20); var edge = [p(4, 9), p(5, 9), p(6, 9)]; x.restore();
+         x.clearRect(0, 0, 20, 20);
+         var path = new Path2D(); path.rect(0, 0, 20, 20); path.rect(5, 5, 10, 10);
+         x.save(); x.clip(path, 'evenodd'); x.fillRect(0, 0, 20, 20); var hole = [p(2, 2), p(10, 10)]; x.restore();
+         var threw = []; for (const f of [() => x.clip('other'), () => x.clip({})]) try { f(); threw.push('no'); } catch (e) { threw.push(e.constructor.name); }
+         [edge.join(' '), hole.join(' '), threw.join(' ')].join('|')",
+    );
+    assert_eq!(out, format!("{NONE} 255,0,0,128 {RED}|{RED} {NONE}|TypeError TypeError"));
+}
+
+/// isPointInPath and isPointInStroke: the point through no transform, a Path2D through the context's.
+#[test]
+fn a_point_is_in_a_path_or_on_its_stroke() {
+    let out = eval(
+        "var c = document.createElement('canvas'); c.width = 40; c.height = 40; var x = c.getContext('2d');
+         x.scale(2, 2); x.beginPath(); x.rect(5, 5, 10, 10);
+         var own = [x.isPointInPath(12, 12), x.isPointInPath(8, 8), x.isPointInPath(29, 29), x.isPointInPath(31, 31), x.isPointInPath(NaN, 1)];
+         var path = new Path2D(); path.rect(5, 5, 10, 10); path.rect(7, 7, 6, 6);
+         var given = [x.isPointInPath(path, 20, 20), x.isPointInPath(path, 20, 20, 'evenodd'), x.isPointInPath(path, 12, 12, 'evenodd'), x.isPointInPath(path, 8, 8)];
+         x.lineWidth = 2; x.beginPath(); x.rect(5, 5, 10, 10);
+         var line = [x.isPointInStroke(10, 20), x.isPointInStroke(11.5, 20), x.isPointInStroke(13, 20), x.isPointInStroke(path, 14, 20), x.isPointInStroke(path, 20, 20)];
+         x.beginPath(); [own, given, line, [x.isPointInPath(10, 10)]].map((l) => l.map(Number).join('')).join('|')",
+    );
+    assert_eq!(out, "10100|1010|11010|0");
+}

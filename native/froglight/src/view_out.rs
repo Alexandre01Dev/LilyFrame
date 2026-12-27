@@ -1,9 +1,9 @@
-//! macOS: a WebContentsView's page host (`--view-out <socket>`): the FrogLight that runs a view's page for its
+//! A WebContentsView's page host (`--view-out <socket>`; macOS and Windows): the FrogLight that runs a view's page for its
 //! webContents' whole life, whichever window shows it (docs/electron-compat.md, "Windows").
 //!
 //! The window its view is in connects to its socket (lilyframe-host's view_link.rs) and tells it the view's layout and
 //! the user's input over it; the page host lays its page out at the view's size, gives it the input as its own window's,
-//! and draws each frame into a surface it shares with the window's process (view_surface.rs), saying FRAME on the link
+//! and draws each frame into a surface it shares with the window's process (view_surface.rs, view_surface_win.rs), saying FRAME on the link
 //! once the frame is whole. Its own window is never shown. A view moved to another window: the new window connects,
 //! and the page goes on as it was (its scripts, its timers, its state); the old window's link is closed.
 
@@ -42,6 +42,8 @@ pub struct ViewOut {
     retry: Option<(Instant, u32)>,
     /// When the last frame was started: the next one of an animation is a beat of the screen later (`beat_in`).
     beat: Option<Instant>,
+    /// When the last frame was sent to the window.
+    sent_at: Option<Instant>,
     /// The page is seen: the system does not let this process nap.
     awake: Option<Awake>,
     /// The pointer over the page (moved over it, not left): it leaves when its window lets the view go or hides it.
@@ -77,7 +79,10 @@ impl ViewOut {
             sender: None,
             layout: None,
             last: None,
+            #[cfg(target_os = "macos")]
             pool: Pool::default(),
+            #[cfg(windows)]
+            pool: Pool::of_link(view_link::surface_link(path, token)),
             gpu: None,
             awake: None,
             seq: 0,
@@ -88,6 +93,7 @@ impl ViewOut {
             starved: false,
             retry: None,
             beat: None,
+            sent_at: None,
             pointer_in: false,
             early: Polled::default(),
             withheld: false,
@@ -135,6 +141,15 @@ impl ViewOut {
         Some(due.max(room)).filter(|w| *w >= Duration::from_micros(300))
     }
 
+    /// How long the next frame may wait for the window to take the last one (Windows: they have one surface, and one is
+    /// shown at each of the screen's frames): made sooner it has nowhere to go, and is made again; every other frame of
+    /// an animated page were. None: none is waited for, or not by a window that shows none any more.
+    #[cfg(windows)]
+    pub fn room_in(&self, now: Instant) -> Option<Duration> {
+        let until = self.sent_at.filter(|_| self.pool.full())? + self.step() * 2;
+        until.checked_duration_since(now).filter(|w| *w >= Duration::from_micros(300))
+    }
+
     /// A frame starts: the beats go on from it, or from the time it was due when it is only a little late.
     pub fn beaten(&mut self, now: Instant) {
         let due = self.beat.map(|b| b + self.step());
@@ -153,6 +168,7 @@ impl ViewOut {
 
     /// The layout the window shows the view at, waited for: it says it as it links to the view, about when the page is
     /// asked for. None once `whole` says the page itself is ready.
+    #[cfg(any(target_os = "macos", windows))]
     pub fn wait_shown(&mut self, whole: impl Fn() -> bool) -> Option<Layout> {
         loop {
             self.meet();
@@ -198,6 +214,7 @@ impl ViewOut {
 
     /// A picture already made (`w` by `h` pixels) shown as a frame: `fill` puts it in the surface's rows, and says whether
     /// it could. Whether it was sent.
+    #[cfg(target_os = "macos")]
     pub fn show_pixels(&mut self, w: i32, h: i32, fill: impl FnOnce(&mut [u8]) -> bool) -> bool {
         if self.begin_held(w, h).is_none() {
             return false;
@@ -210,6 +227,7 @@ impl ViewOut {
     }
 
     /// Calls `done` with the last frame's surface once the GPU has drawn it.
+    #[cfg(any(target_os = "macos", windows))]
     pub fn with_last(&mut self, done: Box<dyn FnOnce(crate::view_surface::Shot) + Send>) {
         let Some(shot) = self.pool.last() else { return };
         if let Some(Some(gpu)) = &self.gpu {
@@ -255,9 +273,12 @@ impl ViewOut {
                         }
                         lilyframe_host::session::set_screen_origin(layout.origin.0, layout.origin.1);
                         let on = |l: &Layout| (l.visible, l.focused, l.scale, l.hz);
+                        #[cfg(target_os = "macos")]
                         if self.layout.as_ref().map(on) != Some(on(&layout)) {
                             crate::no_window::screen_may_differ();
                         }
+                        #[cfg(windows)]
+                        let _ = on;
                         // (The window moved with it: nothing of the page changes.)
                         out.changed |= self.layout.map(|was| Layout { origin: layout.origin, ..was }) != Some(layout);
                         self.layout = Some(layout);
@@ -356,12 +377,14 @@ impl ViewOut {
     }
 
     /// The input the window sent that no turn has taken yet (it stays for `poll`).
+    #[cfg(any(target_os = "macos", windows))]
     pub fn input_waiting(&self) -> Vec<Input> {
         self.link.as_ref().map(|l| l.input_waiting()).unwrap_or_default()
     }
 
     /// As `begin`, for a frame drawn while the page is busy: the surfaces given back meanwhile are taken in; none free is
     /// no matter, the next one comes a frame later.
+    #[cfg(any(target_os = "macos", windows))]
     pub fn begin_held(&mut self, w: i32, h: i32) -> Option<u32> {
         let link = self.link.as_ref()?;
         for body in link.take_kind(kind::RELEASE) {
@@ -394,6 +417,7 @@ impl ViewOut {
             return false;
         };
         self.seq += 1;
+        self.sent_at = Some(Instant::now());
         trace_sent("sent: frame", self.seq);
         let frame = view_link::Frame { surface: id, width: w, height: h, seq: self.seq, input: std::mem::take(&mut self.input_sent), dropped, page, scale, apart: apart.to_vec() };
         let (link, frame) = (link.clone(), frame.to_json());
@@ -471,7 +495,7 @@ pub fn premultiplied(rgba: u32) -> u32 {
     c(24) | c(16) | c(8) | a
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use crate::view_surface::Rendezvous;

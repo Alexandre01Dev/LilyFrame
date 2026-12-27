@@ -1630,6 +1630,34 @@ impl Document {
         // The new nodes in pre-order, a batch at most LF_UI_MAX_OPERATIONS long (a parent in an earlier batch is named by
         // its id).
         self.text.clear();
+        // A box that had nothing in it may have been a picture (`content: url()`), under which the core takes nothing: it is
+        // told what the box is now before what is put in it. (Refused, the page was compiled again whole at each such change.)
+        for &(p, _) in &change.records {
+            let node = &page.nodes[p];
+            if change.is_new(p) || node.children.is_empty() || !node.children.iter().all(|&c| change.is_new(c)) {
+                continue;
+            }
+            if self.batch_is_full(&ops) {
+                self.flush_inserts(page, &mut ops, &mut Vec::new())?;
+            }
+            let style = self.pending_style(page, p, &Pending { fields: field::CONTENT, ..Pending::default() }).masked(field::CONTENT, 0);
+            ops.push(Op {
+                kind: core::OP_PATCH,
+                fields: field::CONTENT,
+                target: core::NodeRef::existing(self.ids[p]),
+                parent: core::NodeRef::default(),
+                before: core::NodeRef::default(),
+                style,
+                semantics: 0,
+                extras: 0,
+                math: core::Math::default(),
+                multicol: core::Multicol::default(),
+                shape_offset: 0,
+                shape_length: 0,
+                depth_offset: 0,
+                depth_length: 0,
+            });
+        }
         let mut batch: Vec<usize> = Vec::new();
         let mut in_batch: HashMap<usize, u32> = HashMap::new();
         for p in change.inserted() {
@@ -2861,6 +2889,40 @@ mod recolour_tests {
         assert!(doc.paint.iter().all(|cmd| doc.node_of(cmd.node).is_some()), "a command of a node the page no longer has");
         assert_eq!(fill_of(doc, c), Some(0xEEEEEEFF), "the new box drawn");
         assert_eq!(fill_of(doc, a), Some(0xFF0000FF), "the hover's colour kept");
+    }
+
+    /// A box shown by its `content: url()`, a picture to the core, then by what is in it again: told so before its text is put
+    /// in it. The core refused the text, and the page was compiled again whole.
+    #[test]
+    fn a_box_that_was_a_picture_takes_its_content_again() {
+        let Some(mut opened) = opened("was-a-picture") else { return };
+        let view = &mut opened.view;
+        let (doc, page) = (&mut view.doc, &mut view.page);
+        let a = page.nodes.iter().position(|n| n.name.as_deref() == Some("b")).expect("#b");
+        assert!(page.nodes[a].children.is_empty());
+        page.nodes[a].natural = Some(Box::new((7.0, 5.0)));
+        doc.pending_for(a).fields |= field::ALL;
+        doc.layout(page, 400.0, 300.0).unwrap();
+        // Its picture taken away, a box put in it.
+        page.nodes[a].natural = None;
+        let c = a + 1;
+        let mut child = page.nodes[a].clone();
+        (child.parent, child.name) = (Some(a), Some("c".into()));
+        child.style.set_height(Length::Points(37.0));
+        assert_eq!(c, page.nodes.len(), "the last node");
+        page.nodes.push(child);
+        page.nodes[a].children.push(c);
+        let change = crate::live::TreeChange {
+            old_count: c,
+            count: c + 1,
+            splices: vec![crate::live::Splice { at: c, removed: 0, inserted: 1, to: c }],
+            inserted_parents: vec![a],
+            records: vec![(a, 0), (c, 0)],
+            ..Default::default()
+        };
+        doc.rebase(page, &change).expect("taken as it is");
+        doc.layout(page, 400.0, 300.0).unwrap();
+        assert_eq!(doc.read_box(c).map(|(b, _)| b.height), Some(37.0));
     }
 
     /// Changes the scripts made one after another (`rebase`) are laid out once, by the next `layout` though nothing else

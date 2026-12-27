@@ -1,0 +1,7 @@
+{"note": "One run in our browser with the window behind the others, one in front, on 2026-12-27, once the boxes really moved. Edge was not measured this way.",
+ "rows": [
+  {"name": "plain page (nothing to see in the boxes)", "gpu": [0.02, 0.02], "cpu": [2.8, 2.8], "ms": [16.7, 16.7], "ram": 0, "gmem": 0},
+  {"name": "box-shadow, 40 px", "gpu": [4.1, 4.1], "cpu": [3.7, 3.5], "ms": [16.7, 16.7], "ram": 5, "gmem": 1},
+  {"name": "conic-gradient", "gpu": [1.8, 1.8], "cpu": [5.1, 4.8], "ms": [16.7, 16.7], "ram": 7, "gmem": 1},
+  {"name": "filter: blur(12px)", "gpu": [40.0, 42.1], "cpu": [11.8, 11.6], "ms": [50, 50], "ram": 17, "gmem": 11},
+  {"name": "backdrop-filter: blur(20px)", "gpu": [37.0, 26.4], "cpu": [12.4, 11.6], "ms": [50, 33.3], "ram": 22, "gmem": 20}]}

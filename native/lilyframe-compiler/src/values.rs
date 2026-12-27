@@ -112,6 +112,16 @@ pub fn logical_to_physical(property: &str) -> &str {
         "padding-inline-end" | "-webkit-padding-end" => "padding-right",
         "padding-block-start" | "-webkit-padding-before" => "padding-top",
         "padding-block-end" | "-webkit-padding-after" => "padding-bottom",
+        "scroll-margin-inline-start" => "scroll-margin-left",
+        "scroll-margin-inline-end" => "scroll-margin-right",
+        "scroll-margin-block-start" => "scroll-margin-top",
+        "scroll-margin-block-end" => "scroll-margin-bottom",
+        "scroll-padding-inline-start" => "scroll-padding-left",
+        "scroll-padding-inline-end" => "scroll-padding-right",
+        "scroll-padding-block-start" => "scroll-padding-top",
+        "scroll-padding-block-end" => "scroll-padding-bottom",
+        "overscroll-behavior-inline" => "overscroll-behavior-x",
+        "overscroll-behavior-block" => "overscroll-behavior-y",
         "inset-inline-start" => "left",
         "inset-inline-end" => "right",
         "inset-block-start" => "top",
@@ -189,7 +199,8 @@ pub fn font_size(value: &str, parent_size: f64) -> Option<f64> {
             return Some(parent_size * percent / 100.0);
         }
     }
-    px(value).filter(|&s| s >= 0.0)
+    // (A comparison of percentages: of the parent's size.)
+    px(value).or_else(|| value.contains('%').then(|| math_pixels(value, parent_size)).flatten()).map(|s| s.max(0.0))
 }
 
 /// `flex-wrap` (CSS Flexbox 2): `nowrap`, or `wrap` or `wrap-reverse` and `balance` in either order (Edge 159).
@@ -551,15 +562,15 @@ pub fn calc_size(value: &str, allowed: bool) -> Option<UiLength> {
         None => (0, linear(&calculation)?),
         Some((bound, inner)) => {
             let parts = crate::selector::split_top_level(inner.strip_suffix(')')?, b',');
-            let [a, b] = parts.as_slice() else { return None };
-            let (mut a, mut b) = (linear(a.trim())?, linear(b.trim())?);
-            if a[0] == 0.0 {
-                std::mem::swap(&mut a, &mut b);
-            }
-            if b[0] != 0.0 || a[2] != 0.0 || b[2] != 0.0 {
+            let parts = parts.iter().map(|part| linear(part.trim())).collect::<Option<Vec<_>>>()?;
+            // (One is of the size, the others lengths: the least or the greatest of them.)
+            let at = parts.iter().position(|part| part[0] != 0.0).unwrap_or(0);
+            let others = parts.iter().enumerate().filter(|&(i, _)| i != at).map(|(_, part)| part);
+            if parts.len() < 2 || parts.iter().any(|part| part[2] != 0.0) || others.clone().any(|part| part[0] != 0.0) {
                 return None;
             }
-            (bound, [a[0], a[1], b[1]])
+            let other = others.map(|part| part[1]).reduce(if bound == 1 { f64::min } else { f64::max })?;
+            (bound, [parts[at][0], parts[at][1], other])
         }
     };
     let parts = [times as f32, px as f32, percent as f32].map(|n| n + 0.0);
@@ -856,6 +867,17 @@ fn closing_parenthesis(b: &[u8], open: usize) -> usize {
 /// Evaluates the math functions of `value` that reduce to one pixel or percentage value.
 pub fn resolve_math(value: &str) -> String {
     reduce_math(value, false)
+}
+
+/// `value` with what `resolve_math` reduces of it as it is written, borrowed when that is nothing: for a value read whole,
+/// where a function would be no number (`transition-duration: calc(var(--n) * 1ms)`), or its slash the value's own. One of
+/// lengths that depend on the element, and one with an address in it, are left.
+pub fn plain_math(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value.contains('(') || value.contains("url(") || math_function(value, 0).is_none() {
+        return value.into();
+    }
+    let reduced = resolve_math(value);
+    if reduced == value { value.into() } else { reduced.into() }
 }
 
 /// `resolve_math` for a box's size, its limits, an inset, a margin, padding, a gap or a flex basis: a sum whose percentage

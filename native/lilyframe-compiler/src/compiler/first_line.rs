@@ -153,7 +153,7 @@ impl Compilation {
         node.background = boxed.background.clone();
         node.background_clip = boxed.background_clip;
         node.shadows = boxed.shadows.clone();
-        (node.radii_percent, node.radii_y_percent) = (boxed.radii_percent.clone(), boxed.radii_y_percent.clone());
+        (node.radii_percent, node.radii_y_percent, node.radii_math) = (boxed.radii_percent.clone(), boxed.radii_y_percent.clone(), boxed.radii_math.clone());
         node.visibility = boxed.visibility;
         (node.selectable, node.no_pointer) = (false, true);
         (Rc::new(p), self.tree.add_node(node))

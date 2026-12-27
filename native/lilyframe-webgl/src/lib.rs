@@ -28,6 +28,7 @@ pub mod formats;
 pub mod front;
 pub mod glsl;
 pub mod graphic;
+pub mod shared;
 
 use front::{Budget, Context, Op};
 use std::collections::BTreeMap;
@@ -83,6 +84,35 @@ impl Pages {
         let r = call(self, args);
         graphic::end_call();
         r
+    }
+    /// The page draws nothing for now: what its contexts hold for the frames to come given back (`Executor::rest`), those it
+    /// made for nothing lost (`Context::is_a_probe`), and the graphics device let go of when none is left (Windows).
+    pub fn rest(&mut self) {
+        if self.contexts.is_empty() || !graphic::take_turn() {
+            return;
+        }
+        let trace = std::env::var_os("FROG_TRACE_MEMORY").is_some();
+        for c in self.contexts.values_mut().filter(|c| !c.lost && cfg!(windows) && c.is_a_probe()) {
+            if trace {
+                let (w, h) = c.size();
+                eprintln!("memory: a WebGL context of {w} x {h} never seen: lost");
+            }
+            lose(c, &mut self.budget);
+        }
+        // (One device draws them all: it is asked once.)
+        let mut left = self.count();
+        for c in self.contexts.values_mut().filter(|c| !c.lost) {
+            left -= 1;
+            let given = c.rest(left == 0);
+            if trace {
+                let (w, h) = c.size();
+                eprintln!("memory: a WebGL context of {w} x {h} at rest, its drawing buffer {}", if given { "given back" } else { "kept" });
+            }
+        }
+        if graphic::close_unused() && trace {
+            eprintln!("memory: WebGL's graphics device let go of");
+        }
+        graphic::end_call();
     }
     /// Bytes the world's contexts hold.
     pub fn memory(&self) -> i64 {
@@ -154,6 +184,7 @@ fn call(p: &mut Pages, args: &[Arg]) -> Ret {
     }
     let budget = &mut p.budget;
     let Some(c) = p.contexts.get_mut(&id) else { return Ret::Null };
+    c.used = std::time::Instant::now();
     match op {
         Op::lose => {
             lose(c, budget);
@@ -201,7 +232,11 @@ fn call(p: &mut Pages, args: &[Arg]) -> Ret {
                     Some(Arg::Bytes { ptr, len, .. }) => {
                         // SAFETY: the view's bytes, alive during the call, nothing else of it read in the call.
                         let out = if *len == 0 { &mut [][..] } else { unsafe { std::slice::from_raw_parts_mut(*ptr, *len) } };
-                        Ret::Bool(c.present(out, num(rest.get(1)).clamp(0.0, 2.0) as u8))
+                        // (`out` for the canvas's box alone, no script's to read: a texture may stand for it. 2: a box in the
+                        // page.)
+                        let shown = num(rest.get(2)) >= 1.0;
+                        c.seen |= num(rest.get(2)) >= 2.0;
+                        Ret::Bool(if shown { c.present_shown(out, num(rest.get(1)).clamp(1.0, 2.0) as u8) } else { c.present(out, num(rest.get(1)).clamp(0.0, 2.0) as u8) })
                     }
                     _ => Ret::Null,
                 },

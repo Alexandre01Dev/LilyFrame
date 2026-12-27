@@ -3,7 +3,7 @@
 
 use crate::atom::Atom;
 use crate::node::{Always, Apart, BorderImageLength, Cursor, GridLine, OrNone, Shadow, SharedStyle};
-use crate::ui::{UiCorners, UiGridFlow, UiGridLineKind, UiStyle, UiTextFlags};
+use crate::ui::{UiContain, UiCorners, UiGridFlow, UiGridLineKind, UiStyle, UiTextFlags};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -113,7 +113,34 @@ pub struct CustomProperties {
     away: std::cell::RefCell<Option<(RegisteredNames, Rc<[u32]>)>>,
 }
 
+impl Computed {
+    /// The kind of query container it is, contained as that one is and no longer as the one before.
+    pub(crate) fn set_container(&mut self, kind: u8) {
+        let contained = |kind: u8| match kind {
+            1 => UiContain::InlineSize,
+            2 => UiContain::Size,
+            _ => UiContain(0),
+        };
+        self.style.contain = UiContain(self.style.contain.0 & !contained(self.container_type).0 | contained(kind).0);
+        self.container_type = kind;
+    }
+
+    /// Whether its text leans: `italic`, or an `oblique` of 14 degrees or more, what Blink slants a face from
+    /// (`ItalicThreshold`).
+    pub(crate) fn slanted(&self) -> bool {
+        match self.font_style.strip_prefix("oblique ") {
+            Some(angle) => crate::registered::angle(angle).is_some_and(|degrees| degrees >= 14.0),
+            None => self.font_style != "normal",
+        }
+    }
+}
+
 impl CustomProperties {
+    /// The names of those the element declares itself.
+    pub fn declared(&self) -> impl Iterator<Item = &Rc<str>> {
+        self.own.keys()
+    }
+
     /// A property's value as it was declared: the nearest layer that declares it.
     pub fn get(&self, name: &str) -> Option<&str> {
         self.find(name).map(|(v, _)| &*v.text)
@@ -144,6 +171,12 @@ impl CustomProperties {
         }
         let base = CustomProperties::base(inherited);
         CustomProperties { own, inherited: Some(base.clone()), depth: base.depth + 1, ..CustomProperties::default() }
+    }
+
+    /// What a function of the page's own reads (CSS Mixins 1 §4): its own over those of the element that calls it.
+    pub(crate) fn in_call(&self, own: CustomValues) -> CustomProperties {
+        let caller = CustomProperties { own: self.own.clone(), inherited: self.inherited.clone(), depth: self.depth, ..CustomProperties::default() };
+        CustomProperties { own, depth: self.depth + 1, inherited: Some(Rc::new(caller)), ..CustomProperties::default() }
     }
 
     /// The layer one over `inherited` is put on: itself, or past 16 layers its declarations in fewer, made once and shared
@@ -252,6 +285,8 @@ pub struct ComputedMotion {
     pub transition_durations: Option<Vec<String>>,
     pub transition_easings: Option<Vec<String>>,
     pub transition_delays: Option<Vec<String>>,
+    /// Which of them are `allow-discrete`, in the order of the properties (repeated as the others are); None: none is.
+    pub transition_discrete: Option<Vec<bool>>,
 }
 
 /// perspective, perspective-origin and backface-visibility (CSS Transforms 2).
@@ -339,6 +374,9 @@ pub struct RareComputed {
     /// the horizontal ones for a circular corner; a corner zero on either axis is zero on both.
     pub radii_y: UiCorners,
     pub radii_y_percent: UiCorners,
+    /// The radii that are the least or the most of a percentage and a length, as written (`paint::radius_of`): the four
+    /// across from the top left, clockwise, then the four down.
+    pub radii_math: Option<Rc<[Option<Rc<str>>; 8]>>,
     /// text-decoration-style the same way (not inherited; None: solid), and the style of the lines its ancestors give.
     pub decoration_style: Option<String>,
     /// `app-region` (not inherited): `node::APP_REGION_DRAG`, `APP_REGION_NO_DRAG` or 0 (none).
@@ -577,6 +615,8 @@ pub struct Computed {
     /// The style of the lines its ancestors give its text (`decoration_style`).
     pub decoration_inherited_style: Option<String>,
     pub opacity: f64,
+    /// What a parent's opacity was before its group took it (`as_parent_computed`): only `opacity: inherit` asks.
+    pub group_took: f64,
     pub inherited_opacity: f64,
     pub visible: bool,
     /// `pointer-events: none` (inherited): never the target of the pointer.
@@ -626,9 +666,11 @@ pub struct Computed {
     pub column_gap_normal: bool,
     /// color-scheme (inherited, CSS Color Adjust 1 §2): bit 1 light, 2 dark, 4 only; 0 normal.
     pub color_scheme: u8,
-    /// `color` is CanvasText, its initial value (inherited with it): resolved against each element's used colour
-    /// scheme, black for light and white for dark, as Chromium's; false once a rule gives a colour.
+    /// `color` is CanvasText, its initial value (inherited with it): resolved against the root's used colour scheme, black
+    /// for light and white for dark, as Chromium's; false once a rule gives a colour.
     pub color_canvas_text: bool,
+    /// Which of its colours are not of the old notations (`wide`): what moves them mixes them in Oklab.
+    pub wide: u8,
     pub border_style_top: Atom,
     pub border_style_right: Atom,
     pub border_style_bottom: Atom,
@@ -686,6 +728,7 @@ impl RareComputed {
             radii_percent: NO_CORNERS,
             radii_y: NO_CORNERS,
             radii_y_percent: NO_CORNERS,
+            radii_math: None,
             decoration_style: None,
             app_region: 0,
             scroll_marker_group: 0,
@@ -1058,6 +1101,7 @@ impl Computed {
             decoration_inherited_rgba: 0,
             decoration_inherited_style: None,
             opacity: 1.0,
+            group_took: 1.0,
             inherited_opacity: 1.0,
             visible: true,
             pointer_none: false,
@@ -1101,6 +1145,7 @@ impl Computed {
             accent_color: None,
             color_scheme: 0,
             color_canvas_text: true,
+            wide: 0,
             text_overflow_ellipsis: false,
             column_gap_normal: true,
             list_style_image: None,
@@ -1150,6 +1195,7 @@ impl Computed {
         c.custom = parent.custom.clone();
         c.color = parent.color;
         c.color_canvas_text = parent.color_canvas_text;
+        c.wide = parent.wide & wide::TEXT;
         c.visible = parent.visible;
         c.collapsed = parent.collapsed;
         c.pointer_none = parent.pointer_none;
@@ -1297,4 +1343,49 @@ pub mod text_box {
     pub const CAP: u8 = 4;
     pub const EX: u8 = 8;
     pub const ALPHABETIC: u8 = 16;
+}
+
+impl Computed {
+    /// Which colours a declaration (lower case) gives in the new notations (`Computed::wide`).
+    pub(crate) fn gives_wide(&mut self, parent: &Computed, property: &str, value: &str) {
+        // (Asked of each declaration painted.)
+        let bits = if matches!(property.as_bytes().first(), Some(b'c' | b'b')) { wide::of(property) } else { 0 };
+        if bits == 0 {
+            return;
+        }
+        let inherits = value == "inherit" || bits == wide::TEXT && matches!(value, "unset" | "currentcolor" | "revert" | "revert-layer");
+        let now = if inherits {
+            parent.wide & bits
+        } else if property != "background" && crate::css_color::is_wide(value) {
+            bits
+        } else {
+            0
+        };
+        self.wide = self.wide & !bits | now;
+    }
+}
+
+/// The colours of `Computed::wide`: the text's, the background's, each side's of the border.
+pub(crate) mod wide {
+    pub const TEXT: u8 = 1;
+    pub const FILL: u8 = 2;
+    pub const TOP: u8 = 4;
+    pub const RIGHT: u8 = 8;
+    pub const BOTTOM: u8 = 16;
+    pub const LEFT: u8 = 32;
+    pub const SIDES: u8 = TOP | RIGHT | BOTTOM | LEFT;
+
+    /// Those a property gives (a background's by its own token).
+    pub fn of(property: &str) -> u8 {
+        match property {
+            "color" => TEXT,
+            "background-color" | "background" => FILL,
+            "border" | "border-color" => SIDES,
+            "border-top" | "border-top-color" => TOP,
+            "border-right" | "border-right-color" => RIGHT,
+            "border-bottom" | "border-bottom-color" => BOTTOM,
+            "border-left" | "border-left-color" => LEFT,
+            _ => 0,
+        }
+    }
 }

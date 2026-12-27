@@ -13,7 +13,8 @@ The map of the repository is in the [README](../README.md). This page lists the 
 - Measured against others:
   - [layout conformance against Chromium](rust-ui-layout-conformance.md);
   - [layout speed against Taffy](rust-ui-layout-speed.md);
-  - [fidelity against Edge](fidelity.md).
+  - [fidelity against Edge](fidelity.md);
+  - [the CSS control page](css-control.md): every property and value against Edge, what each costs in time and memory.
 
 ## Hosts and applications
 

@@ -94,6 +94,13 @@ function roleAction(role, win) {
     case 'toggledevtools':
       if (win) win.inspector.toggle();
       return true;
+    // (macOS's menu bar does these itself; elsewhere their keys are heard for them: desktop.rs, `MenuKeys`.)
+    case 'togglefullscreen':
+      if (win) win.setFullScreen(!win.isFullScreen());
+      return true;
+    case 'close':
+      if (win) win.close();
+      return true;
     default:
       return false;
   }

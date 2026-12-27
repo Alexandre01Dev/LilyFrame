@@ -464,8 +464,11 @@ impl Compilation {
         let overflow_visible = matches!(c.overflow_x.as_str(), "visible" | "auto");
         // A value naming the page's custom properties (fill="var(--bs-secondary-color)", Bootstrap's theme colours) takes
         // their values here, as Edge resolves them: the SVG renderer reads plain colours (the C# host's 0e5a24f9).
-        let custom = c.custom.clone();
-        let custom = PageValues { custom: &custom, dark: self.used_dark(c) };
+        let own_custom = c.custom.clone();
+        let functions = self.cascade.functions.clone();
+        let asked = std::cell::Cell::new(false);
+        let (dark, media) = (self.used_dark(c), self.cascade.media());
+        let mut layers: std::collections::HashMap<ElementId, Rc<crate::computed::CustomProperties>> = std::collections::HashMap::new();
         // The page's rules on what the svg holds (and on what its uses point to elsewhere): their SVG properties, as a
         // style before the element's own, since Edge cascades the page's CSS into an inline svg and presentation
         // attributes lose to it (sb-new-age's gradient stops take their stop-color from the page).
@@ -515,10 +518,22 @@ impl Compilation {
             walk.extend(self.dom[e].children.iter().copied());
             // (Its rules known and none naming what is read below: nothing to resolve.)
             let named = |p: &str| {
-                SVG_PAGE_PROPERTIES.contains(&p) || svg_values::OWN_PROPERTIES.contains(&p) || p.starts_with("animation") || p.eq_ignore_ascii_case("all")
+                p.starts_with("--") || SVG_PAGE_PROPERTIES.contains(&p) || svg_values::OWN_PROPERTIES.contains(&p) || p.starts_with("animation") || p.eq_ignore_ascii_case("all")
             };
             let declared = self.cascade.may_declare(e, named).then(|| self.cascade.cascade_shared(&self.dom, e, None).0);
             let cascaded = declared.as_deref().unwrap_or_default();
+            // Its custom properties, its own style's with the rules': its parent's were read before it.
+            let styled = self.dom[e].attr("style").filter(|s| s.contains("--")).map(str::to_string);
+            let styled = styled.map(|style| self.cascade.cascade_shared(&self.dom, e, Some(&style)).0);
+            let mut layer = self.dom[e].parent.and_then(|p| layers.get(&p)).unwrap_or(&own_custom).clone();
+            let declared_here = styled.as_deref().unwrap_or(cascaded);
+            if !self.cascade.registered.is_empty() || declared_here.iter().any(|d| d.declaration.property.starts_with("--")) {
+                layer = self.custom_over(e, &layer, declared_here);
+            }
+            if !Rc::ptr_eq(&layer, &own_custom) {
+                layers.insert(e, layer);
+            }
+            let custom = PageValues { custom: &own_custom, root: &own_custom, layers: &layers, dark, functions: functions.as_ref(), media, asked: &asked }.of(e);
             let mut parts: Vec<String> = Vec::new();
             for property in SVG_PAGE_PROPERTIES {
                 if let Some(d) = cascaded.iter().rev().find(|d| d.declaration.property == property) {
@@ -568,6 +583,7 @@ impl Compilation {
                 page_motion.insert(e, motion);
             }
         }
+        let custom = PageValues { custom: &own_custom, root: &own_custom, layers: &layers, dark, functions: functions.as_ref(), media, asked: &asked };
         // Its root's style: the page's SVG properties on it (an icon's paths inherit their stroke and fill from the
         // svg's classes; without them a stroked path, its fill none, drew nothing at all), and for a svg holding text the
         // font it inherits from the page (the SVG engine would set it in Times New Roman 16 px otherwise).
@@ -598,8 +614,8 @@ impl Compilation {
             if c.font_weight != 400 {
                 root_style.push(format!("font-weight:{}", c.font_weight));
             }
-            if c.font_style == "italic" || c.font_style == "oblique" {
-                root_style.push(format!("font-style:{}", c.font_style));
+            if c.slanted() {
+                root_style.push(format!("font-style:{}", if c.font_style == "italic" { "italic" } else { "oblique" }));
             }
         }
         let root_style = (!root_style.is_empty()).then(|| root_style.join(";"));
@@ -613,7 +629,8 @@ impl Compilation {
             color: &str,
             root_style: &Option<String>,
             referenced: &[(String, Option<ElementId>)],
-            custom: PageValues,
+            // (By its address, and nothing made of it here: this calls itself for each level of the svg, on a small stack.)
+            page: &PageValues,
             page_styles: &std::collections::HashMap<ElementId, String>,
             page_motion: &std::collections::HashMap<ElementId, String>,
             own_styles: &std::collections::HashMap<ElementId, String>,
@@ -653,11 +670,7 @@ impl Compilation {
                         {
                             continue;
                         }
-                        markup.push(' ');
-                        markup.push_str(name);
-                        markup.push_str("=\"");
-                        push_encoded(markup, &replace_current_color(&resolved(value, custom), color));
-                        markup.push('"');
+                        write_svg_attribute(markup, name, value, page, e, color);
                     }
                     match shape {
                         Some(shape) => {
@@ -697,7 +710,7 @@ impl Compilation {
                 }
                 // (A paint that names a custom property the page does not have is as if it were not there: `fill="var(--x)"`
                 // is the inherited fill, black at the root.)
-                if super::apply::has_substitution(value) && SVG_PAGE_PROPERTIES.contains(&name.as_str()) && super::apply::substitute(value, custom.custom, 0).is_none() {
+                if super::apply::has_substitution(value) && SVG_PAGE_PROPERTIES.contains(&name.as_str()) && page.of(e).substituted(value).is_none() {
                     continue;
                 }
                 let attribute = match name.as_str() {
@@ -705,11 +718,7 @@ impl Compilation {
                     "preserveaspectratio" => "preserveAspectRatio",
                     n => n,
                 };
-                markup.push(' ');
-                markup.push_str(attribute);
-                markup.push_str("=\"");
-                push_encoded(markup, &replace_current_color(&resolved(value, custom), color));
-                markup.push('"');
+                write_svg_attribute(markup, attribute, value, page, e, color);
             }
             if root {
                 if let Some(style) = root_style {
@@ -718,20 +727,8 @@ impl Compilation {
                     markup.push('"');
                 }
             }
-            if let Some(page) = page_style {
-                // The page's declarations, then the element's own style (which wins over them).
-                let own = el.attr("style").map(|s| replace_current_color(&resolved(s, custom), color).into_owned());
-                let mut style = match own {
-                    Some(own) => format!("{page};{own}"),
-                    None => page.clone(),
-                };
-                if let Some(after) = own_styles.get(&e) {
-                    style.push(';');
-                    style.push_str(after);
-                }
-                markup.push_str(" style=\"");
-                markup.push_str(&html_encode(&style));
-                markup.push('"');
+            if let Some(rules) = page_style {
+                write_svg_style(markup, rules, el.attr("style"), own_styles.get(&e).map(String::as_str), page, e, color);
                 // Its animations, right after its style (lilyframe-host's svg_motion.rs reads them there).
                 if let Some(motion) = page_motion.get(&e) {
                     markup.push_str(" data-lily-motion=\"");
@@ -745,20 +742,24 @@ impl Compilation {
                 for (_, target) in referenced {
                     if let Some(target) = *target {
                         if !is_inside(dom, target, svg) {
-                            write(dom, target, false, svg, color, root_style, referenced, custom, page_styles, page_motion, own_styles, pictures, undrawn, markup);
+                            write(dom, target, false, svg, color, root_style, referenced, page, page_styles, page_motion, own_styles, pictures, undrawn, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, child, false, svg, color, root_style, referenced, custom, page_styles, page_motion, own_styles, pictures, undrawn, markup);
+                write(dom, child, false, svg, color, root_style, referenced, page, page_styles, page_motion, own_styles, pictures, undrawn, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, svg, true, svg, &color, &root_style, &referenced, custom, &page_styles, &page_motion, &own_styles, &pictures, &undrawn, &mut markup);
+        write(&self.dom, svg, true, svg, &color, &root_style, &referenced, &custom, &page_styles, &page_motion, &own_styles, &pictures, &undrawn, &mut markup);
+        // (Drawn again with the window: a media query of an `if()` was asked for it.)
+        if asked.get() && self.options.states {
+            self.viewport_elements.insert(svg);
+        }
         if overflow_visible {
             // (First among its attributes: the page's rules win over its own overflow attribute.)
             const ROOT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"";
@@ -1001,7 +1002,9 @@ impl Compilation {
         let (x, y, room_w, room_h) = (place("x", 0)?, place("y", 1)?, place("width", 0)?, place("height", 1)?);
         let inline = self.dom[inner].attr("style").map(str::to_string);
         let (cascaded, _) = self.cascade.cascade_shared(&self.dom, inner, inline.as_deref());
-        let page = PageValues { custom: &c.custom, dark: self.used_dark(c) };
+        let (functions, asked) = (self.cascade.functions.clone(), std::cell::Cell::new(false));
+        let layers = std::collections::HashMap::new();
+        let page = PageValues { custom: &c.custom, root: &c.custom, layers: &layers, dark: self.used_dark(c), functions: functions.as_ref(), media: self.cascade.media(), asked: &asked };
         // Its size: the foreignObject's width unless it says otherwise, no height unless it has one.
         let side = |name: &str, room: f64, auto: f64| -> f64 {
             let value = cascaded.iter().rev().find(|d| d.declaration.property == name).map(|d| d.declaration.value.trim().to_ascii_lowercase());
@@ -1594,7 +1597,7 @@ impl Compilation {
     /// (`face_settings`): both found once, as the rule asked again for each text matched every face of the family anew
     /// (MDN, whose variable font has settings: 200 of the 460 million instructions its page is opened in).
     fn found_face(&self, c: &Computed) -> super::FoundFace {
-        let italic = c.font_style != "normal";
+        let italic = c.slanted();
         // What the face lacks a browser makes, unless the page says not to (`font-synthesis`).
         let made = |what: &str| c.text_other.get(what).is_none_or(|v| v != "none");
         let style = (italic, made("font-synthesis-weight"), made("font-synthesis-style"));
@@ -1737,7 +1740,7 @@ impl Compilation {
         if !self.cascade.font_faces.iter().any(|r| r.family == family) {
             return Some(true);
         }
-        let face = self.matched_face(family, c.font_weight, c.font_style != "normal").0;
+        let face = self.matched_face(family, c.font_weight, c.slanted()).0;
         let spaced = || crate::site::face_segments(&face).is_none_or(|all| all.iter().any(|s| crate::cascade::range_covers(&s.ranges, 0x20)));
         crate::site::face_reads(&face).then(spaced)
     }
@@ -1904,7 +1907,7 @@ impl Compilation {
     /// them (`unicode-range`): each character's in the first family whose rules have it. Before, they were once the first
     /// had come: a Russian or a Greek text waited for two answers, one after the other.
     pub(super) fn ask_parts(&self, text: &str, c: &Computed) {
-        let italic = c.font_style != "normal";
+        let italic = c.slanted();
         let mut asked = self.parts_asked.borrow_mut();
         let at = asked.iter().position(|a| a.of.0 == c.font_family && a.of.1 == c.font_weight && a.of.2 == italic).unwrap_or_else(|| {
             let (of, faces) = ((c.font_family.clone(), c.font_weight, italic), self.ranged_faces(c));
@@ -1961,7 +1964,7 @@ impl Compilation {
                 if !self.cascade.font_faces.iter().any(|r| r.family == name) {
                     break;
                 }
-                let face = crate::site::without_asking(!faces.is_empty(), || self.matched_face(&name, c.font_weight, c.font_style != "normal").0);
+                let face = crate::site::without_asking(!faces.is_empty(), || self.matched_face(&name, c.font_weight, c.slanted()).0);
                 let segments = crate::site::face_segments(&face);
                 faces.push((face, segments));
             }
@@ -2048,7 +2051,7 @@ impl Compilation {
             families: rest,
             first_family: first,
             weight: c.font_weight,
-            italic: c.font_style != "normal",
+            italic: c.slanted(),
             monospace,
             locale: c.lang.as_deref().unwrap_or_default().to_string(),
         };
@@ -2150,7 +2153,7 @@ impl Compilation {
     /// regular face; None when the host has neither (the run stays in the text's face).
     fn fallback_face(&self, family: &str, c: &Computed) -> Option<String> {
         let name = super::lower_invariant(family);
-        let weighted = self.weighted_face(&name, c.font_weight, c.font_style != "normal");
+        let weighted = self.weighted_face(&name, c.font_weight, c.slanted());
         let Some(faces) = &self.options.font_faces else { return Some(weighted) };
         let face = if faces.contains(&weighted) && crate::site::face_reads(&weighted) {
             weighted
@@ -2210,12 +2213,15 @@ impl Compilation {
         (self.current_element, self.of_pseudo) = (Some(element), false);
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
+        self.wide_page |= inline.is_some_and(crate::css_color::is_wide);
+        self.sizes_page |= inline.is_some_and(moves_sizes);
         let (declarations, pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
         let webkit_scrollbar = pseudo.read_by_element.then(|| webkit_scrollbar_width(&pseudo, sink)).flatten();
         let page_scrollbar = pseudo.iter().any(|(name, _)| *name == "-webkit-scrollbar");
         // HTML's presentational attributes: after the browser's style, under the page's.
-        let hints = declarations.hinted(self.hints(element));
-        self.movable_now = if self.options.states { declarations.movable(&hints) } else { None };
+        let mut hints = declarations.hinted(self.hints(element));
+        self.base_select_hints(element, &declarations, &mut hints);
+        self.movable_now = if self.options.states { declarations.movable(&hints, self.page_moves()) } else { None };
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
         // The pass's cache (`MatchedCache`): an element matched as one before it, under a parent of the same values,
         // computes what that one computed. Not for what sets the root's font size or the viewport's overscroll, not for
@@ -2321,6 +2327,10 @@ impl Compilation {
         if layered {
             layered_position(&mut c);
         }
+        // (In a list its page draws, its options are in its picker, a block.)
+        if !self.base_selects.is_empty() && self.base_select_holds(element) {
+            c.parent_display = Some("block".into());
+        }
         if !self.cascade.registered.is_empty() && c.motion.as_ref().is_some_and(|m| m.animations.is_some()) {
             let dependents: Vec<crate::css_parser::Declaration> =
                 list.iter().filter(|d| !d.property.starts_with("--") && super::apply::has_substitution(&d.value)).map(|d| (**d).clone()).collect();
@@ -2367,15 +2377,19 @@ impl Compilation {
             self.uses_viewport = true;
         }
         let was_container = self.cascade.containers.contains_key(&element);
-        if c.container_type != 0 {
-            let (width, height) = self.query_box(element, &c);
-            let now = crate::cascade::ContainerBox { kind: c.container_type, names: c.container_names.clone(), width, height, font_size: c.font_size };
+        // (One of no type answers a `style()`, or for its name alone.)
+        let styles = self.cascade.asks_styles();
+        let queried = c.container_type != 0 || styles || self.cascade.has_container_queries() && c.container_names.is_some();
+        if queried {
+            let (width, height) = if c.container_type != 0 { self.query_box(element, &c) } else { (f64::NAN, f64::NAN) };
+            let custom = styles.then(|| Rc::clone(&c.custom));
+            let now = crate::cascade::ContainerBox { kind: c.container_type, names: c.container_names.clone(), width, height, font_size: c.font_size, custom };
             self.container_computed(element, Some(now));
         } else if !self.cascade.containers.is_empty() {
             self.container_computed(element, None);
         }
         // (Its pseudo-elements' rules were matched before its size was known.)
-        if (was_container || c.container_type != 0) && self.cascade.asks_own_container() {
+        if (was_container || queried) && self.cascade.asks_own_container() {
             self.cascade.forget_matched(element);
             let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
             let (_, pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
@@ -2424,7 +2438,7 @@ impl Compilation {
     fn under_container(&self, element: ElementId) -> bool {
         let mut e = self.dom[element].parent;
         while let Some(p) = e {
-            if self.cascade.containers.contains_key(&p) {
+            if self.cascade.containers.get(&p).is_some_and(|b| b.kind != 0) {
                 return true;
             }
             e = self.dom[p].parent;
@@ -2495,6 +2509,7 @@ impl Compilation {
         let mut e = self.current_element.and_then(|e| if self.of_pseudo { Some(e) } else { self.dom[e].parent });
         while let Some(p) = e {
             if let Some(b) = self.cascade.containers.get(&p)
+                && b.kind != 0
                 && (!height || b.kind == 2)
             {
                 return (b.width, if b.height.is_nan() { self.viewport_height } else { b.height });
@@ -2742,6 +2757,19 @@ pub(crate) fn font_longhands(d: &Declaration, text: &str, sink: &mut HashSet<Str
     if WIDE_KEYWORDS.contains(&value.as_str()) {
         return Some(["font-style", "font-weight", "font-size", "line-height", "font-family", "font-kerning", FONT_RESET].iter().map(|p| with(p, &value)).collect());
     }
+    // The system's fonts, as Edge has them on Windows.
+    let system = match value.as_str() {
+        "caption" | "icon" | "message-box" => Some("16px Arial"),
+        "menu" | "small-caption" | "status-bar" => Some("12px \"Segoe UI\""),
+        _ => None,
+    };
+    if let Some(font) = system {
+        return font_longhands(d, font, sink, warnings);
+    }
+    if super::facts::refused("font", &value) {
+        warnings.insert(format!("{}font: {value}", super::INVALID_PREFIX));
+        return None;
+    }
     let Some(m) = font_shorthand(&value) else {
         if font_shorthand(&format!("{value} a")).is_some() {
             warnings.insert(format!("{}font: {value}", super::INVALID_PREFIX));
@@ -2793,6 +2821,12 @@ pub(crate) const FONT_RESET_PROPERTIES: [&str; 8] = [
 ];
 
 /// border-inline is border-left and border-right; border-block-width: 1px 3px the top's 1px and the bottom's 3px.
+/// Whether a style sheet, or a style attribute, may move sizes between a keyword and a length.
+pub(super) fn moves_sizes(css: &str) -> bool {
+    // (Asked of each style attribute: few have a `z`.)
+    css.as_bytes().contains(&b'z') && (css.contains("interpolate-size") || css.contains("calc-size("))
+}
+
 fn logical_border(d: &Declaration) -> Option<Vec<Declaration>> {
     let (first, second, part) = match d.property.as_str() {
         "border-inline" => ("inline-start", "inline-end", ""),
@@ -2802,6 +2836,10 @@ fn logical_border(d: &Declaration) -> Option<Vec<Declaration>> {
         _ => return None,
     };
     let value = d.value.trim();
+    // (Refused whole: not a side of it alone.)
+    if !part.is_empty() && super::facts::refused(&d.property, value) {
+        return Some(Vec::new());
+    }
     let parts: Vec<&str> = if part.is_empty() || value.contains('(') { vec![value] } else { value.split(' ').filter(|p| !p.is_empty()).collect() };
     if parts.is_empty() || parts.len() > 2 {
         return Some(vec![d.clone()]);
@@ -3035,19 +3073,74 @@ fn is_inside(dom: &crate::html::Dom, e: ElementId, ancestor: ElementId) -> bool 
     false
 }
 
+/// An attribute of an inline svg's element, its values the page's. (Out of what writes the elements one in the other: that
+/// nests as deep as the parser lets it, on a stack of 1 MiB.)
+#[inline(never)]
+fn write_svg_attribute(markup: &mut String, name: &str, value: &str, page: &PageValues, e: ElementId, color: &str) {
+    markup.push(' ');
+    markup.push_str(name);
+    markup.push_str("=\"");
+    let value = resolved(value, page.of(e));
+    // (A style's calculations done, as a rule's: the SVG engine reads none.)
+    let done = if name == "style" { crate::values::plain_math(&value) } else { std::borrow::Cow::from(&*value) };
+    push_encoded(markup, &replace_current_color(&done, color));
+    markup.push('"');
+}
+
+/// The style of an inline svg's element: the page's declarations (`rules`), then its own (which wins over them), then those
+/// of its own that are written again in px (`after`). Out of what writes the elements, as `write_svg_attribute`.
+#[inline(never)]
+fn write_svg_style(markup: &mut String, rules: &str, own: Option<&str>, after: Option<&str>, page: &PageValues, e: ElementId, color: &str) {
+    let mut style = rules.to_string();
+    if let Some(own) = own {
+        style.push(';');
+        style.push_str(&replace_current_color(&crate::values::plain_math(&resolved(own, page.of(e))), color));
+    }
+    if let Some(after) = after {
+        style.push(';');
+        style.push_str(after);
+    }
+    markup.push_str(" style=\"");
+    markup.push_str(&html_encode(&style));
+    markup.push('"');
+}
+
 /// What the values of an inline svg's page are read with: the svg's custom properties, and whether its used colour scheme is
 /// dark (`light-dark()`).
 #[derive(Clone, Copy)]
 struct PageValues<'a> {
     custom: &'a crate::computed::CustomProperties,
+    /// The svg's own, and those of the elements in it that have others: what one declares, and what is in it
+    /// (`<circle style="--pitch: 19.6px">`: animejs.com's dials were drawn as whole rings, their dashes not read).
+    root: &'a crate::computed::CustomProperties,
+    layers: &'a std::collections::HashMap<ElementId, Rc<crate::computed::CustomProperties>>,
     dark: bool,
+    /// The page's own functions, and what answers a media query of an `if()`; whether one asked.
+    functions: Option<&'a Rc<super::Functions>>,
+    media: crate::cascade::Media,
+    asked: &'a std::cell::Cell<bool>,
+}
+
+impl<'a> PageValues<'a> {
+    /// What the values of an element of the svg are read with.
+    fn of(&self, e: ElementId) -> PageValues<'a> {
+        PageValues { custom: self.layers.get(&e).map_or(self.root, |layer| layer), ..*self }
+    }
+
+    /// `value` with its substitutions done; None when one cannot be.
+    fn substituted(&self, value: &str) -> Option<String> {
+        super::apply::substitute(value, self.custom, self.functions, &|query| {
+            self.asked.set(true);
+            crate::cascade::Cascade::new(self.media, None).evaluate(query) == Some(true)
+        })
+    }
 }
 
 /// A value with its `var()` replaced by the custom properties' values (unchanged when one is missing), as the C# InlineSvg's
 /// `Resolved`, and each `light-dark()` by the colour of the svg's scheme (MDN's logo was not drawn).
 fn resolved<'v>(value: &'v str, page: PageValues) -> std::borrow::Cow<'v, str> {
     let value: std::borrow::Cow<str> = if super::apply::has_substitution(value) {
-        super::apply::substitute(value, page.custom, 0).map_or(value.into(), Into::into)
+        page.substituted(value).map_or(value.into(), Into::into)
     } else {
         value.into()
     };

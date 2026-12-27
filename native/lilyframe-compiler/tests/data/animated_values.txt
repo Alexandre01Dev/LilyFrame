@@ -170,3 +170,30 @@ text-size-adjust	50%	150%		80%	text-size-adjust	80%
 -webkit-text-fill-color	red	blue		rgb(179, 0, 77)	-webkit-text-fill-color	rgb(179, 0, 77)
 interpolate-size	numeric-only	allow-keywords		numeric-only	interpolate-size	numeric-only
 height	0px	auto	interpolate-size:allow-keywords	5.39062px	height	5.39062px
+color	red	oklch(0.5 0.1 120)			color	oklab(0.589576 0.142416 0.114082)
+color	rgba(255, 0, 0, 0.5)	oklch(0.5 0.1 120 / 0.25)			color	oklab(0.605457 0.176528 0.118954 / 0.426373)
+color	lab(50 20 30)	lch(40 30 200)			color	oklab(0.543355 0.0113245 0.0412726)
+color	red	color-mix(in srgb, red, blue)			color	oklab(0.565494 0.206693 0.0577501)
+color	color(srgb 1 0 0)	color(srgb 0 0 1)			color	oklab(0.575171 0.147677 -0.00535521)
+color	transparent	oklch(0.5 0.1 120)			color	oklab(0.5 -0.05 0.0866025 / 0.3)
+background-color	red	oklch(0.5 0.1 120)			background-color	oklab(0.589576 0.142416 0.114082)
+outline-color	red	oklch(0.5 0.1 120)			outline-color	oklab(0.589576 0.142416 0.114082)
+fill	red	oklch(0.5 0.1 120)			fill	oklab(0.589576 0.142416 0.114082)
+text-shadow	0 0 1px red	0 0 5px oklch(0.5 0.1 120)			text-shadow	oklab(0.589576 0.142416 0.114082) 0px 0px 2.2px
+border-top-color	red	lime	border: 1px solid blue		border-top-color	rgb(179, 77, 0)
+border-top-color	red	lime	border: 1px solid blue		border-left-color	rgb(0, 0, 255)
+border-left-color	red	lime			border-left-color	rgb(179, 77, 0)
+border-color	red	lime	border: 2px dashed		border-right-color	rgb(179, 77, 0)
+border	2px solid red	6px solid lime			border-bottom-color	rgb(179, 77, 0)
+border	2px solid red	6px solid lime			border-top-width	3px
+border-color	red blue	lime red	border: 1px solid		border-right-color	rgb(77, 0, 179)
+border-bottom-color	red	oklch(0.5 0.1 120)	border-bottom: 2px solid		border-bottom-color	oklab(0.589576 0.142416 0.114082)
+offset-distance	0%	100%			offset-distance	30%
+offset-distance	10px	100%			offset-distance	calc(30% + 7px)
+offset-distance	0%	100%	offset-path: path("M0 0H100")		offset-distance	30%
+offset-rotate	auto	90deg			offset-rotate	auto 0deg
+offset-rotate	auto 10deg	auto 90deg			offset-rotate	auto 34deg
+offset-position	0% 0%	100% 100%			offset-position	30% 30%
+offset-anchor	auto	10% 20%			offset-anchor	auto
+offset-path	path("M0 0H100")	path("M0 0H200")			offset-path	path("M 0 0 H 130")
+offset	path("M0 0H100") 0%	path("M0 0H100") 100%			offset-distance	30%

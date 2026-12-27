@@ -39,6 +39,10 @@ fn numbers(value: &str) -> (String, Vec<f64>) {
         let starts = |s: &str| s.starts_with(|c: char| c.is_ascii_digit()) || s.starts_with('.');
         let signed = c == '-' && starts(&rest[1..]);
         let end = usize::from(signed) + rest[usize::from(signed)..].find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(rest.len() - usize::from(signed));
+        let end = match rest[end..].strip_prefix("e-").map(|power| power.len() - power.trim_start_matches(|c: char| c.is_ascii_digit()).len()) {
+            Some(digits) if digits > 0 && (signed || starts(rest)) => end + 2 + digits,
+            _ => end,
+        };
         if (signed || starts(rest)) && let Ok(n) = rest[..end].parse::<f64>() {
             text.push('#');
             all.push(n);
@@ -60,14 +64,6 @@ fn near(a: &str, b: &str) -> bool {
 const LEFT: &[(&str, &str, &str)] = &[
     ("clip-path", "circle(closest-side)", "the first until halfway here and there: Chromium leaves out the size a circle has anyway"),
     ("background-image", "conic-gradient(from 0deg, red, blue)", "the same: it leaves out `from 0deg`"),
-    ("offset-distance", "0%", "kept only with an `offset-path` to go along"),
-    ("offset-rotate", "0deg", "the same"),
-    ("offset-anchor", "0% 0%", "the same"),
-    ("offset-path", "path(\"M0 0L10 10\")", "drawn, its path not written"),
-    ("font-style", "oblique 0deg", "slanted or not, no angle"),
-    ("color", "color(display-p3 1 0 0)", "mixed in sRGB, not in Oklab"),
-    ("background-color", "oklch(0.5 0.1 0)", "the same"),
-    ("interpolate-size", "numeric-only", "not known"),
     ("height", "0px", "to `auto`, by `interpolate-size`"),
 ];
 
@@ -80,13 +76,15 @@ fn values_on_the_way_are_chromiums() {
     for (row, &(element, node)) in rows.iter().zip(&elements) {
         let [property, expected] = [row[5], row[6]];
         let animations = p.tree[node].motion.as_ref().and_then(|m| m.animations.clone()).unwrap_or_default();
-        let given: Vec<(String, String)> = animations.iter().flat_map(|a| &a.discrete).filter_map(|d| Some((d.property.clone(), d.at(0.3, None)?))).collect();
+        let given: Vec<(String, String)> = animations.iter().flat_map(|a| &a.discrete).filter(|d| d.told().is_none()).filter_map(|d| Some((d.property.clone(), d.at(0.3, None)?))).collect();
         p.animate_declarations(vec![Moment { node, animations: given.clone(), ..Default::default() }]);
         // (A matrix's percentages are of the box: 200 by 100 there.)
         let size = (property == "transform").then_some([200.0, 100.0]);
         let moves = |a: &&lilyframe_compiler::motion::Animation| a.fields & fields_of(property) != 0 && !given.iter().any(|(p, _)| p == property);
         let moved = animations.iter().filter(moves).find_map(|a| css_value_in(property, &a.at(0.3), a.transform_over(0.3, false, None).as_ref(), size));
-        let value = moved.unwrap_or_else(|| {
+        // (What scripts alone are told of, `Discrete::told`.)
+        let told = animations.iter().flat_map(|a| &a.discrete).find(|d| d.told() == Some(property)).and_then(|d| d.at(0.3, None));
+        let value = told.or(moved).unwrap_or_else(|| {
             p.resolved_style(element, None, None, Some(property)).and_then(|mut all| all.pop()).map_or("(none)".into(), |(_, value)| value)
         });
         let left = LEFT.iter().any(|l| l.0 == row[0] && l.1 == row[1]) && (row[0] != "height" || row[2] == "auto");

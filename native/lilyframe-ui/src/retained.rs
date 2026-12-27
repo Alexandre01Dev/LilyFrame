@@ -3347,6 +3347,7 @@ impl UiDocument {
             flex::pass::frame::Frame::HORIZONTAL,
             (0.0, 0.0),
             1,
+            (0.0, 0.0),
         )? {
             self.push_placement(frame)?;
         }
@@ -3378,6 +3379,7 @@ impl UiDocument {
                         top.frame,
                         (top.rect.width, top.rect.height),
                         top.depth + 1,
+                        top.stuck,
                     )? {
                         Some(frame) => self.push_placement(frame)?,
                         None => {
@@ -3551,6 +3553,7 @@ impl UiDocument {
             absolute: false,
             contents: true,
             frame: outer.frame,
+            stuck: outer.stuck,
         })
     }
 
@@ -3595,6 +3598,7 @@ impl UiDocument {
         frame: flex::pass::frame::Frame,
         parent: (f64, f64),
         depth: u32,
+        stuck: (f64, f64),
     ) -> Result<Option<Placement>, Failure> {
         let laid_out = *self.engine.record(record);
         if depth > MAX_DEPTH {
@@ -3605,16 +3609,26 @@ impl UiDocument {
             frame,
             parent,
         );
+        let position = self.styles[slot as usize].layout.position;
+        let (mut stuck, (origin_x, origin_y)) = if position == flex::Position::Fixed {
+            ((0.0, 0.0), (origin_x - stuck.0, origin_y - stuck.1))
+        } else {
+            (stuck, (origin_x, origin_y))
+        };
         let mut rect = Rect {
             x: origin_x + x,
             y: origin_y + y,
             width,
             height,
         };
-        if self.styles[slot as usize].layout.position == flex::Position::Sticky {
+        if position == flex::Position::Sticky {
             let (dx, dy) = self.sticky_shift(slot, rect, &laid_out);
             rect.x += dx;
             rect.y += dy;
+            stuck = (stuck.0 + dx, stuck.1 + dy);
+        }
+        if self.contains_fixed(slot) {
+            stuck = (0.0, 0.0);
         }
         let within = |value: f64| value.is_finite() && value.abs() <= MAX_COORDINATE;
         if !(within(rect.x)
@@ -3676,6 +3690,7 @@ impl UiDocument {
             absolute: false,
             contents: false,
             frame: layout_frame,
+            stuck,
         }))
     }
 
@@ -4612,14 +4627,18 @@ impl UiDocument {
             .expect("the committed tree lays out (measured leaves need `verify_measurer`)");
         // Absolute boxes, bit for bit, and the subtree bounds the hit test relies on.
         let mut absolute = vec![Rect::EMPTY; self.slots.len()];
+        // (`Placement::stuck`.)
+        let mut stuck = vec![(0.0, 0.0); self.slots.len()];
         for &slot in &order {
             let node = self.slots[slot as usize].node.unwrap();
             let relative = layout.node(flex::NodeId(tree_ids[slot as usize])).bounds;
             // Placed in its box's parent; a contents node is an empty box at the origin.
-            let origin = self
-                .boxes()
-                .parent(slot)
-                .map_or(Rect::EMPTY, |parent| absolute[parent as usize]);
+            let around = self.boxes().parent(slot);
+            let mut origin = around.map_or(Rect::EMPTY, |parent| absolute[parent as usize]);
+            let mut held = around.map_or((0.0, 0.0), |parent| stuck[parent as usize]);
+            if self.styles[slot as usize].layout.position == flex::Position::Fixed {
+                (origin.x, origin.y, held) = (origin.x - held.0, origin.y - held.1, (0.0, 0.0));
+            }
             let mut expected = if self.boxes().contents(slot) && node.parent.is_some() {
                 Rect::EMPTY
             } else {
@@ -4684,7 +4703,9 @@ impl UiDocument {
                 );
                 expected.x += dx;
                 expected.y += dy;
+                held = (held.0 + dx, held.1 + dy);
             }
+            stuck[slot as usize] = if self.contains_fixed(slot) { (0.0, 0.0) } else { held };
             assert!(
                 node.rect.is_some_and(|rect| rect.same_bits(expected)),
                 "slot {slot}: committed {:?}, stateless layout {expected:?}",
@@ -5207,6 +5228,9 @@ struct Placement {
     contents: bool,
     /// The frame its children's records are in.
     frame: flex::pass::frame::Frame,
+    /// How far the sticky boxes it is and is in moved it, up to the box that holds what is fixed in it: a fixed box is
+    /// placed from where they were laid out (CSS Positioned Layout 3 §3.4 moves what they hold, not what the window does).
+    stuck: (f64, f64),
 }
 
 mod paint;

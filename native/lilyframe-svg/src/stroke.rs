@@ -142,6 +142,15 @@ pub(crate) fn dash_array(text: &str, font_size: f64) -> Vec<f32> {
     v
 }
 
+/// How long a shape's outline is, in user units, each closed part back to its start.
+pub(crate) fn long(shape: &Shape) -> f32 {
+    let part = |(points, closed): &(Vec<V2>, bool)| {
+        let open: f32 = points.windows(2).map(|w| length(w[1] - w[0])).sum();
+        open + if let (true, Some(&first), Some(&last)) = (*closed, points.first(), points.last()) { length(first - last) } else { 0.0 }
+    };
+    shape.iter().map(part).sum()
+}
+
 fn length(v: V2) -> f32 {
     (v.x * v.x + v.y * v.y).sqrt()
 }

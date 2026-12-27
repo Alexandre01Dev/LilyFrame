@@ -582,9 +582,8 @@ pub struct ImageStore {
     /// drawn, and let go once uploaded.
     rasters: RefCell<AddressMap<Option<(u32, u32)>>>,
     /// The raster images being decoded on a worker, by address (when it started), those waiting for a worker, and those
-    /// that failed (not decoded, too slow, past the page's budgets): not asked for again. With the frame that last asked
-    /// for it (`UNASKED`).
-    decoding: AddressMap<(std::sync::mpsc::Receiver<Option<Decoded>>, std::time::Instant, u64)>,
+    /// that failed (not decoded, too slow, past the page's budgets): not asked for again.
+    decoding: AddressMap<Decoding>,
     queued: AddressSet,
     refused: AddressSet,
     /// The page's budgets (the audit of site-images, E1): the pixels its raster images' textures hold, and all those
@@ -694,6 +693,29 @@ struct Variant {
     texture: u32,
 }
 
+/// How wide the texture kept under `made` is, when it is one of the image `key` made smaller (`raster_image`'s key), with
+/// the corners `rounded` and the ending `suffix`.
+fn made_width(made: &str, key: &str, rounded: Option<(f32, f32, f32)>, suffix: &str) -> Option<u32> {
+    let rest = made.strip_prefix(key)?;
+    let rest = match rounded {
+        Some((w, h, r)) => rest.strip_prefix(format!("|{w:.0}x{h:.0}|{r:.1}").as_str())?,
+        None => rest,
+    };
+    rest.strip_prefix('@')?.strip_suffix(suffix)?.split_once('x')?.0.parse().ok()
+}
+
+/// A raster image a worker is decoding.
+struct Decoding {
+    pixels: std::sync::mpsc::Receiver<Option<Decoded>>,
+    since: std::time::Instant,
+    /// The frame that last asked for the image (`UNASKED`).
+    asked: u64,
+    /// The size its pixels are made for (None: its own), and the frame that last asked for that one: an image drawn at two
+    /// sizes has one worker at a time, whose pixels are not the other size's.
+    at: Option<(u32, u32)>,
+    at_asked: u64,
+}
+
 /// A raster image decoded by a worker: its natural size, and its pixels at the size they are kept at (its own, or the
 /// smaller one it was asked at: `width`, `height`).
 struct Decoded {
@@ -719,6 +741,10 @@ pub const DECODES_AT_ONCE: usize = 2;
 pub const NATURAL_TEXTURE_PIXELS: u64 = 1 << 22;
 /// The step of the widths such an image is uploaded at, in pixels.
 pub const SIZE_STEP: f64 = 64.0;
+/// How much wider than it is drawn the texture of a large image may be: one there is taken, one that grows is made so.
+const ROOM: f64 = 1.5;
+/// For how many frames after it was last drawn a smaller texture says that the image grows.
+const GROWING: u64 = 30;
 /// The most pixels the frames of a page's animated images may hold together (2^25: 128 MB of RGBA, each image within
 /// `decode::MAX_ANIMATION_PIXELS`), kept in memory for their loops and uploaded one frame at a time (one texture an
 /// image and size, replaced when its frame changes). Past it, a newly decoded animation shows its first frame still.
@@ -1421,21 +1447,27 @@ impl ImageStore {
     /// A raster image's pixels once a worker has decoded them: None while it has not (`pending` says so: the view
     /// draws it at a later frame), and for good when it cannot be (`refused`). The paint's thread reads and decodes
     /// nothing: at most `DECODES_AT_ONCE` workers do, each image within `decode::MAX_TIME`, the page within
-    /// `PAGE_DECODED_PIXELS`.
-    fn raster_pixels(&mut self, address: &str, shrunk: Option<(u32, u32)>) -> Option<Decoded> {
+    /// `PAGE_DECODED_PIXELS`. With the size they were made for: another than `shrunk` when nothing asks for that one any more.
+    fn raster_pixels(&mut self, address: &str, shrunk: Option<(u32, u32)>) -> Option<(Decoded, Option<(u32, u32)>)> {
         use std::sync::atomic::Ordering;
         if self.refused.contains(address) {
             return None;
         }
-        if let Some((receiver, started, asked)) = self.decoding.get_mut(address) {
-            *asked = self.frame;
-            let decoded = match receiver.try_recv() {
+        if let Some(coming) = self.decoding.get_mut(address) {
+            coming.asked = self.frame;
+            if coming.at == shrunk {
+                coming.at_asked = self.frame;
+            } else if coming.at_asked + 1 >= self.frame {
+                // (The size it is made for is still drawn: that one takes it.)
+                return None;
+            }
+            let decoded = match coming.pixels.try_recv() {
                 Ok(decoded) => decoded,
-                Err(std::sync::mpsc::TryRecvError::Empty) if started.elapsed() <= self.decode_time => return None,
+                Err(std::sync::mpsc::TryRecvError::Empty) if coming.since.elapsed() <= self.decode_time => return None,
                 // Too slow, or its worker gone: not shown (the worker ends on its own, its place kept until then).
                 Err(_) => None,
             };
-            let took = started.elapsed().as_millis();
+            let (took, at) = (coming.since.elapsed().as_millis(), coming.at);
             self.decoding.remove(address);
             match &decoded {
                 Some(d) => trace_image!("decoded", address, "{}: decoded, {}x{} kept at {}x{}, {took} ms", traced(address), d.natural.0, d.natural.1, d.width, d.height),
@@ -1445,7 +1477,7 @@ impl ImageStore {
                 self.refused.insert(address.to_owned());
                 self.rasters.borrow_mut().insert(address.to_owned(), None);
             }
-            return decoded;
+            return decoded.map(|d| (d, at));
         }
         let Some((width, height)) = self.raster_size(address) else {
             self.refused.insert(address.to_owned());
@@ -1459,7 +1491,7 @@ impl ImageStore {
             return None;
         }
         let frame = self.frame;
-        self.decoding.retain(|_, (_, _, asked)| *asked + UNASKED >= frame);
+        self.decoding.retain(|_, d| d.asked + UNASKED >= frame);
         // A worker's place, taken here and given back by the worker when it ends.
         let taken = DECODING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < DECODES_AT_ONCE).then_some(n + 1)).is_ok();
         if !taken && self.ahead {
@@ -1531,7 +1563,8 @@ impl ImageStore {
             return None;
         }
         self.raster_decoded_pixels += pixels;
-        self.decoding.insert(address.to_owned(), (receive, std::time::Instant::now(), self.frame));
+        let coming = Decoding { pixels: receive, since: std::time::Instant::now(), asked: self.frame, at: shrunk, at_asked: self.frame };
+        self.decoding.insert(address.to_owned(), coming);
         None
     }
 
@@ -1765,8 +1798,17 @@ impl ImageStore {
             // a window resized pixel by pixel asks for a few sizes, not for one a width (each is a decode of the whole
             // image; 300 widths spent the page's budget of decodes).
             let scale = (f64::from(shown.0) / f64::from(width)).max(f64::from(shown.1) / f64::from(height));
-            let w = ((f64::from(width) * scale / SIZE_STEP).ceil() * SIZE_STEP).min(f64::from(width)).max(1.0);
-            (w as u32, ((f64::from(height) * w / f64::from(width)).ceil() as u32).clamp(1, height))
+            let step = |w: f64| ((w / SIZE_STEP).ceil() * SIZE_STEP).min(f64::from(width)).max(1.0);
+            let w = step(f64::from(width) * scale);
+            let of = |w: f64| (w as u32, ((f64::from(height) * w / f64::from(width)).ceil() as u32).clamp(1, height));
+            // A box that grows or shrinks with a scroll (animejs.com's editor): one of its textures not much larger does,
+            // and one that grew out of its texture is given room to grow, not a decode of the whole image at each step.
+            let made = |v: &Variant| made_width(&v.key, key, rounded, suffix).map(f64::from);
+            let near = |v: &&Variant| v.frame + GROWING >= self.frame;
+            let all = self.variants.get(key).map_or(&[][..], |all| all);
+            let larger = all.iter().filter_map(made).filter(|&m| m >= w && m <= w * ROOM).reduce(f64::min);
+            let grows = || all.iter().filter(near).filter_map(made).any(|m| m < w && m * ROOM >= w);
+            of(larger.unwrap_or_else(|| if grows() { step(w * ROOM) } else { w }))
         } else if self.displayed && smaller {
             (shown.0.ceil() as u32, shown.1.ceil() as u32)
         } else if large {
@@ -1776,15 +1818,20 @@ impl ImageStore {
         } else {
             (width, height)
         };
-        let mut cache_key = match rounded {
-            Some((w, h, r)) => format!("{key}|{w:.0}x{h:.0}|{r:.1}"),
-            None => key.to_owned(),
+        // (The texture's key, before its suffix and with it.)
+        let keys = |at: Option<(u32, u32)>| {
+            let mut upload_key = match rounded {
+                Some((w, h, r)) => format!("{key}|{w:.0}x{h:.0}|{r:.1}"),
+                None => key.to_owned(),
+            };
+            if let Some((tw, th)) = at {
+                upload_key.push_str(&format!("@{tw}x{th}"));
+            }
+            let cache_key = format!("{upload_key}{suffix}");
+            (upload_key, cache_key)
         };
-        if (tw, th) != (width, height) {
-            cache_key.push_str(&format!("@{tw}x{th}"));
-        }
-        let upload_key = cache_key.clone();
-        cache_key.push_str(suffix);
+        let wanted = ((tw, th) != (width, height)).then_some((tw, th));
+        let (mut upload_key, mut cache_key) = keys(wanted);
         if let Some(t) = self.uploaded.get(&cache_key).copied() {
             let drawn = self.drawn_now();
             if let Some(v) = self.variants.get_mut(key).and_then(|all| all.iter_mut().find(|v| v.key == cache_key)) {
@@ -1800,16 +1847,23 @@ impl ImageStore {
         }
         // When this texture was first asked for: those of the image not drawn since are no longer shown.
         let asked = *self.asked.entry(cache_key.clone()).or_insert(self.clock);
-        let decoded = self.raster_pixels(key, ((tw, th) != (width, height)).then_some((tw, th)));
-        let Some(decoded) = decoded else {
+        let Some((decoded, made)) = self.raster_pixels(key, wanted) else {
             if self.refused.contains(key) {
                 self.asked.remove(&cache_key);
             }
             return None;
         };
+        // Pixels of a size no longer drawn (a window resized): kept as that size's, they stand for this one meanwhile
+        // (`meanwhile`), whose own are asked for at once. Kept as this one's, they left it blurred for good.
+        if made != wanted {
+            (upload_key, cache_key) = keys(made);
+            if self.uploaded.contains_key(&cache_key) {
+                self.raster_pixels(key, wanted);
+                return None;
+            }
+        }
         self.asked.remove(&cache_key);
-        // (Its pixels as the worker kept them: at the size asked when it started, which another draw may have changed
-        // since; and its natural size as the codec gave it, an icon's being its first image's.)
+        // (Its pixels as the worker kept them; and its natural size as the codec gave it, an icon's being its first image's.)
         let (tw, th, mut rgba) = (decoded.width, decoded.height, decoded.rgba);
         let (width, height) = decoded.natural;
         // An animated one: its frames kept for its loops (within the page's `PAGE_ANIMATION_PIXELS`), started when
@@ -1887,7 +1941,31 @@ impl ImageStore {
             self.made.insert(texture, (self.uploads, Some(of)));
         }
         self.uploaded.insert(cache_key, t);
+        if made != wanted {
+            // (As if asked for from now: what stands for it goes once it is there.)
+            self.asked.insert(keys(wanted).1, self.clock + 1);
+            self.raster_pixels(key, wanted);
+            return None;
+        }
         Some(t)
+    }
+
+    /// What stands for a raster image not ready at the size it is drawn at (`raster_image` gave none): the last of its
+    /// textures drawn, which is stretched. None when it has none, and for another kind of image.
+    pub fn meanwhile(&mut self, key: &str) -> Option<ImageTexture> {
+        let (key, white) = key.strip_suffix("|mask").map_or((key, false), |base| (base, true));
+        let key = self.drawable(key).to_owned();
+        let (drawn, frame) = (self.drawn_now(), self.frame);
+        let all = self.variants.get_mut(&key)?;
+        let last = all.iter_mut().filter(|v| v.key.ends_with("|mask") == white && !v.key.contains("|*")).max_by_key(|v| (v.frame, v.pixels))?;
+        // (Drawn in this frame, so not let go in it; not asked for again: it goes once the other is there.)
+        last.frame = last.frame.max(drawn);
+        let shown = self.uploaded.get(&last.key).copied()?;
+        if let Some(held) = self.held.get_mut(&shown.texture) {
+            held.1 = frame;
+        }
+        self.steady = None;
+        Some(shown)
     }
 
     /// An SVG image the bundle does not carry drawn at the size its key gives (`address|WxH`; its natural size for its

@@ -21,10 +21,10 @@
 //! in the views' paint order.
 
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::composing::{Composing, TextCaret};
-use crate::draw::{DrawList, Rect};
+use crate::draw::{DrawList, Rect, Tilt};
 use crate::failed::Broken;
 use crate::frames::{FrameSite, Worlds};
 use crate::grants::Grants;
@@ -33,11 +33,33 @@ use crate::input::{Pointer, PointerKind, keys};
 use crate::json::{self, Json};
 use crate::scripts::JsWorld;
 use crate::session::LiveScripts;
+use crate::switches;
 use crate::view::{CursorShape, Host, View, ViewOptions};
 use crate::view_link::{self, Frame, Input, Layout, Region};
 
 /// A view's page's JS world, and the factory of its iframes' worlds (which share its ports): None without a JS bridge.
 pub type PageWorlds = Rc<dyn Fn() -> Option<(Box<dyn JsWorld>, Option<Worlds>)>>;
+
+/// A view's page's Froglet logic as its world, from its script, its site's folder and its document: None where it does not
+/// run. Asked for only for a page the main process grants it (`Given::native`), never for one of the web.
+pub type NativeWorlds = Rc<dyn Fn(&crate::froglet::Script, &str, &str) -> Option<Box<dyn JsWorld>>>;
+
+/// What a page is given beside its site (`viewPage`'s `grant` and `clear`): its native Froglet logic, and a clear canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Given {
+    pub native: bool,
+    pub clear: bool,
+}
+
+impl Given {
+    fn parse(cmd: &Json) -> Given {
+        let names = cmd.get("grant").map(Json::array).unwrap_or(&[]);
+        Given {
+            native: names.iter().any(|n| n.str() == Some(crate::grants::FROGLET_NATIVE)),
+            clear: cmd.get("clear").and_then(Json::boolean) == Some(true),
+        }
+    }
+}
 
 /// The size a page is compiled for when the window does not say its view's (its first frame lays it out again).
 const DEFAULT_SIZE: (f64, f64) = (800.0, 600.0);
@@ -50,8 +72,9 @@ pub const DEFAULT_BACKGROUND: u32 = 0xFFFF_FFFF;
 /// and the colour under the page (RRGGBBAA; 0 for none). A plain `View` (`plain`, id 0) has no page: its background
 /// alone is drawn, in its place in the paint order. `radius`: its corners', in points, what it shows cut to them.
 /// `transform`: how its page is turned about its centre (the 16 numbers of a CSS matrix3d; None: flat), `opacity`: how
-/// opaque it is, both where a compositor shows it (`layers`): drawn in the window's own frame, it stays flat. So does a
-/// `mirror` there: a plain view that shows what a page shows (its reflection, its side when it is turned).
+/// opaque it is, both where a compositor shows it (`layers`) and in the window's own frame (`frame`: `Placement::plane`).
+/// `mirror`: a plain view that shows what a page shows (its reflection, its side when it is turned); in the window's own
+/// frame, its background alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub id: u64,
@@ -90,6 +113,34 @@ impl Placement {
     /// What of the page is seen: its bounds within its clip.
     pub fn shown(&self) -> Rect {
         self.bounds.intersect(&self.clip)
+    }
+
+    /// The plane it is seen on when it is turned: its turn about the centre of what is seen of it, as Core Animation turns a
+    /// layer about its own, of the window's points; and that centre.
+    fn plane(&self) -> Option<(Tilt, (f32, f32))> {
+        let t = self.transform?.map(f64::from);
+        let r = self.shown();
+        let middle = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let (cx, cy) = (f64::from(middle.0), f64::from(middle.1));
+        // (What of a matrix3d a box without depth shows: its third row and column are left out.)
+        let from_centre = |row: [f64; 3]| [row[0], row[1], row[2] - row[0] * cx - row[1] * cy];
+        let w = from_centre([t[3], t[7], t[15]]);
+        let back = |row: [f64; 3], c: f64| -> [f64; 3] { std::array::from_fn(|k| from_centre(row)[k] + c * w[k]) };
+        Some(([back([t[0], t[4], t[12]], cx), back([t[1], t[5], t[13]], cy), w], middle))
+    }
+
+    /// What it shows from here on, until `true` is answered by a `pop_layer`: turned and faded as it is. False: it is flat
+    /// and opaque, and nothing was pushed.
+    fn begin(&self, list: &mut DrawList) -> bool {
+        if !self.visible || self.shown().is_empty() || !switches::on(switches::RELIEF) {
+            return false;
+        }
+        match self.plane() {
+            Some((plane, middle)) => list.push_turned_layer(self.opacity, &plane, middle),
+            None if self.opacity < 1.0 => list.push_layer(self.opacity),
+            None => return false,
+        }
+        true
     }
 
     /// The view kept within `room`, the part of the window the inspector's panel leaves (`ViewPages::set_room`): what
@@ -267,7 +318,34 @@ pub struct RemotePage {
     pub frame: Option<Frame>,
     /// Its session's number, as the main process says it (`viewRemote`): one profile's, or one private window's.
     session: Option<u64>,
+    /// Without a compositor (`ViewPages::draws_remotes`): what its surfaces are named from (`view_link::surface_link`), the
+    /// window's own copy of the last frame it took and what that frame is, whether one is still to be taken, how many
+    /// could not be, and when the window last showed it.
+    link_name: String,
+    texture: u32,
+    taken: Option<Frame>,
+    waits: bool,
+    refused: u32,
+    seen_at: Instant,
 }
+
+/// The picture of a page that is gone, shown until its view's next page has one (`viewPageDrop` then `viewRemote`, as a
+/// browser goes from one address to the next), or for `LEFT_FOR`.
+struct Left {
+    id: u64,
+    texture: u32,
+    frame: Frame,
+    until: Instant,
+}
+
+const LEFT_FOR: Duration = Duration::from_secs(6);
+
+/// How many views nobody sees keep their last picture, those seen last: shown at once when one comes back to them, while
+/// their page draws again.
+const PICTURES_KEPT: usize = 2;
+
+/// Frames in a row a page host's surface could not be opened before its page is left to the window to draw.
+const REFUSED_MOST: u32 = 30;
 
 impl RemotePage {
     /// Its page host's process, as its link's socket tells it (what the window checks its surfaces came from).
@@ -337,6 +415,50 @@ fn turned_about(turn: Turn, d: (f32, f32)) -> Turn {
     m
 }
 
+/// The views drawn in the window's frame on their way to a layout (`viewLayout`'s `over`), as Core Animation moves those a
+/// compositor shows: their turns, opacities and corners go from one to the other; their bounds, which lay their pages
+/// out, are the new ones at once.
+struct Glide {
+    from: Vec<Placement>,
+    start: Instant,
+    /// In seconds.
+    long: f64,
+}
+
+impl Glide {
+    fn is_over(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start).as_secs_f64() >= self.long
+    }
+
+    /// Where a view asked to be at `to` is now. One that was not seen before is there at once.
+    fn at(&self, to: &Placement, now: Instant) -> Placement {
+        let Some(from) = self.from.iter().find(|p| !p.plain && !to.plain && p.id == to.id && p.visible).filter(|_| !self.is_over(now)) else {
+            return *to;
+        };
+        let t = (now.saturating_duration_since(self.start).as_secs_f64() / self.long) as f32;
+        let eased = t * t * (3.0 - 2.0 * t);
+        let between = |a: f32, b: f32| a + (b - a) * eased;
+        const FLAT: Turn = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let transform = (from.transform.is_some() || to.transform.is_some()).then(|| {
+            let (a, b) = (from.transform.unwrap_or(FLAT), to.transform.unwrap_or(FLAT));
+            std::array::from_fn(|k| between(a[k], b[k]))
+        });
+        Placement { transform, opacity: between(from.opacity, to.opacity), radius: between(from.radius, to.radius), ..*to }
+    }
+}
+
+/// A page that takes longer to be laid out anew, in milliseconds, is not at each step of its window's edge under the user's
+/// hand (`ViewPages::frame_resized`): the edge follows the hand.
+const LAID_OUT_LIVE: f64 = 10.0;
+
+/// How long a page out of sight is left as it was before what it can do without is given back, then how often again: as a
+/// page host of its own does for a tab nobody sees.
+const RESTS_AFTER: Duration = Duration::from_secs(2);
+const RESTS_AGAIN: Duration = Duration::from_secs(30);
+
+/// How long a step of a page's scripts' garbage given back takes, in milliseconds: the window's other pages share its thread.
+const TRIM_STEP_MS: u32 = 3;
+
 /// What the views' page hosts said since the compositor last asked (`ViewPages::poll_remotes`).
 #[derive(Debug, Default)]
 pub struct RemoteNews {
@@ -367,6 +489,17 @@ pub struct ViewPage {
     size: (f64, f64),
     /// Where its main process last put a pointer in it (`webContents.sendInputEvent`), in its own points.
     given_at: (f64, f64),
+    /// When it gives back what it can do without, out of sight (`ViewPages::rest`), and whether it has since it was seen;
+    /// None: it is seen, or loading.
+    rests_at: Option<(Instant, bool)>,
+    /// The size its view was last laid out at, and how long that took, in milliseconds (`ViewPages::frame_resized`).
+    laid_at: (f32, f32),
+    laid_in: f64,
+    /// It was seen since it was opened, and what its scripts were last told: that nobody sees it (`ViewPages::rest`).
+    ever_seen: bool,
+    told_hidden: bool,
+    /// When the next step of its scripts' garbage comes (`LiveScripts::trim_step`); None: none is under way.
+    trims_at: Option<Instant>,
 }
 
 impl ViewPage {
@@ -442,6 +575,24 @@ impl ViewPage {
         }
     }
 
+    /// What its next frame makes again given back: its shadows, its styles' and layout's room, its scripts' sources, and,
+    /// out of sight, its pictures' textures (`photos`: those decoded from files too, which come back a moment after the page
+    /// does). Its scripts' garbage goes in steps from `now` (`ViewPages::rest`).
+    fn give_back(&mut self, host: &mut dyn Host, now: Instant, photos: bool) {
+        let swapped = host.swap_images(&mut self.images);
+        self.run(|view, session| {
+            view.trim_idle(host);
+            session.trim_idle();
+        });
+        if swapped {
+            host.swap_images(&mut self.images);
+        }
+        if !self.seen() {
+            host.release_images(&mut self.images, photos);
+        }
+        self.trims_at = Some(now);
+    }
+
     fn event(&self, json: &str) {
         if self.linked {
             crate::electron::with_page(self.id, || crate::electron::send_event(json));
@@ -476,6 +627,8 @@ impl ViewPage {
 pub struct ViewPages {
     pages: Vec<ViewPage>,
     worlds: Option<PageWorlds>,
+    /// Makes the worlds of the pages whose logic is native; None: none runs.
+    pub native_worlds: Option<NativeWorlds>,
     grants: Grants,
     options: ViewOptions,
     /// The page the keys go to (None: the window's).
@@ -515,12 +668,21 @@ pub struct ViewPages {
     awake: bool,
     /// The seconds the last layout is reached in, until the compositor takes it (`viewLayout`'s `over`).
     over: f64,
+    /// The views drawn here on their way there, without a compositor.
+    glide: Option<Glide>,
+    /// The window's size when the views were last drawn as they are laid out (`set_size`).
+    window: (f32, f32),
     /// The frames a second of the window's screen (0: not known).
     hz: f32,
     /// Where the window is on the screen, as the page hosts were last told.
     origin: (f32, f32),
     /// Pages dropped since the compositor last asked.
     gone: Vec<u64>,
+    /// The page hosts' frames are drawn in the window's own, among its other pages: there is no compositor (Windows).
+    pub draws_remotes: bool,
+    /// The pictures of pages that are gone, and the textures nothing shows any more.
+    left: Vec<Left>,
+    loose: Vec<u32>,
     /// The screen the window is on, as its views' pages see it at 100 % (`View::screen`, CSS pixels; `ViewPage::see`); None
     /// until the window says it (their viewports stand for it).
     screen: Option<[f32; 6]>,
@@ -533,6 +695,7 @@ impl ViewPages {
         ViewPages {
             pages: Vec::new(),
             worlds,
+            native_worlds: None,
             grants,
             options,
             focused: None,
@@ -555,9 +718,14 @@ impl ViewPages {
             covered: false,
             awake: false,
             over: 0.0,
+            glide: None,
+            window: (0.0, 0.0),
             hz: 0.0,
             origin: (0.0, 0.0),
             gone: Vec::new(),
+            draws_remotes: false,
+            left: Vec::new(),
+            loose: Vec::new(),
             screen: None,
         }
     }
@@ -574,6 +742,14 @@ impl ViewPages {
             if page.see(self.screen) {
                 page.session.window_changed(&mut page.view);
             }
+        }
+    }
+
+    /// The time between two frames of the window's screen (`View::frame_step`), which the animation frames of the pages drawn
+    /// here follow, as the window's own page's do.
+    pub fn set_frame_step(&mut self, step: Duration) {
+        for page in &mut self.pages {
+            page.view.frame_step = Some(step);
         }
     }
 
@@ -608,7 +784,7 @@ impl ViewPages {
     /// Whether a page host's frames are shown over the window (its compositor in use): the plain views' backgrounds
     /// are then its to show too, in the paint order.
     pub fn composited(&self) -> bool {
-        !self.remotes.is_empty()
+        !self.draws_remotes && !self.remotes.is_empty()
     }
 
     /// Who the window is for its views' page hosts: the main process's `token`, its `window` id, and `rendezvous`, the
@@ -705,10 +881,7 @@ impl ViewPages {
         if self.pages.iter().any(|p| p.id == id) {
             self.drop_page(host, id);
         }
-        if self.remotes.iter().any(|r| r.id == id) {
-            self.remotes.retain(|r| r.id != id);
-            self.gone.push(id);
-        }
+        self.remove_remote(id);
         let place = self.order.iter().find(|p| !p.plain && p.id == id).copied().unwrap_or(Placement {
             id,
             bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -721,11 +894,96 @@ impl ViewPages {
             plain: false,
             mirror: None,
         });
-        self.remotes.push(RemotePage { id, place, link, sent: None, pointer: None, cursor: CursorShape::Default, regions: Vec::new(), caret: None, frame: None, session: None });
+        // (The picture of the page before it in its view stays until its own first.)
+        let left = self.left.iter().position(|l| l.id == id).map(|i| self.left.swap_remove(i));
+        let (texture, taken) = left.map_or((0, None), |l| (l.texture, Some(l.frame)));
+        self.remotes.push(RemotePage {
+            id,
+            place,
+            link,
+            sent: None,
+            pointer: None,
+            cursor: CursorShape::Default,
+            regions: Vec::new(),
+            caret: None,
+            frame: None,
+            session: None,
+            link_name: view_link::surface_link(socket, &token),
+            texture,
+            taken,
+            waits: false,
+            refused: 0,
+            seen_at: Instant::now(),
+        });
         self.reorder_remotes();
         self.send_layouts();
         self.settle = 3;
         Ok(())
+    }
+
+    /// The page host of view `id` shown no more, its last picture kept for its view's next page.
+    fn remove_remote(&mut self, id: u64) -> bool {
+        let Some(i) = self.remotes.iter().position(|r| r.id == id) else { return false };
+        let r = self.remotes.remove(i);
+        self.gone.push(id);
+        if let Some(frame) = r.taken.filter(|_| r.texture != 0) {
+            self.loose.extend(self.left.extract_if(.., |l| l.id == id).map(|l| l.texture));
+            // (Not of one that said itself nothing: another page's, on its way out.)
+            self.left.push(Left { id, texture: r.texture, frame, until: Instant::now() + LEFT_FOR });
+        }
+        true
+    }
+
+    /// Without a compositor: the page hosts' new frames taken for the window's next one, each surface given back at once, and
+    /// the pictures nothing shows any more let go of. Whether there is something new to draw.
+    pub fn take_frames(&mut self, host: &mut dyn Host) -> bool {
+        let mut new = false;
+        let mut given_up = Vec::new();
+        for r in &mut self.remotes {
+            r.waits = false;
+            let Some(frame) = r.frame.take() else { continue };
+            match host.take_shared(&view_link::surface_name(&r.link_name, frame.surface), frame.width, frame.height, &mut r.texture) {
+                0 => {
+                    r.link.send(view_link::kind::RELEASE, &format!("{{\"surface\":{}}}", frame.surface));
+                    (r.taken, r.refused) = (Some(frame), 0);
+                    new |= r.place.visible;
+                }
+                1 => (r.frame, r.waits) = (Some(frame), true),
+                // (Another size since: that frame is on its way.)
+                _ => {
+                    r.link.send(view_link::kind::RELEASE, &format!("{{\"surface\":{}}}", frame.surface));
+                    r.refused += 1;
+                    if r.refused >= REFUSED_MOST {
+                        given_up.push(r.id);
+                    }
+                }
+            }
+        }
+        for id in given_up {
+            eprintln!("electron: the frames of view {id}'s page host cannot be opened here");
+            self.remove_remote(id);
+            crate::electron::send_event(&format!("{{\"ev\":\"view-remote-failed\",\"id\":{id},\"window\":false,\"why\":\"its frames cannot be opened\"}}"));
+        }
+        // (The views out of sight, those seen last first.)
+        let mut hidden: Vec<usize> = (0..self.remotes.len()).filter(|&i| self.remotes[i].texture != 0 && !self.remotes[i].place.visible).collect();
+        hidden.sort_unstable_by_key(|&i| std::cmp::Reverse(self.remotes[i].seen_at));
+        for i in hidden.into_iter().skip(PICTURES_KEPT) {
+            self.loose.push(std::mem::take(&mut self.remotes[i].texture));
+            self.remotes[i].taken = None;
+        }
+        let now = Instant::now();
+        let (order, remotes) = (&self.order, &self.remotes);
+        let over = |l: &mut Left| now >= l.until || !order.iter().any(|p| p.id == l.id && p.visible) || remotes.iter().any(|r| r.id == l.id);
+        let ended: Vec<u32> = self.left.extract_if(.., over).map(|l| l.texture).collect();
+        new |= !ended.is_empty();
+        self.loose.extend(ended);
+        for texture in self.loose.drain(..) {
+            host.drop_shared(texture);
+        }
+        if new {
+            self.settle = self.settle.max(1);
+        }
+        new
     }
 
     /// The page hosts in the layout's order (the pages not in it first, hidden).
@@ -773,7 +1031,8 @@ impl ViewPages {
         for id in ended {
             eprintln!("electron: the page host of view {id} is gone");
             self.forget(id);
-            self.remotes.retain(|r| r.id != id);
+            self.remove_remote(id);
+            self.gone.retain(|g| *g != id);
             news.gone.push(id);
         }
         news
@@ -795,17 +1054,30 @@ impl ViewPages {
             return out;
         }
         for place in &self.order {
-            let part = place.mirror.is_some_and(|m| m.part != 0);
-            if !place.visible || (!part && place.shown().is_empty()) {
-                continue;
-            }
+            self.layers_of(place, &mut out);
+        }
+        out
+    }
+
+    /// The last frame of a page host's page the window can show.
+    fn frame_of(&self, id: u64) -> Option<&Frame> {
+        let r = self.remote(id)?;
+        if self.draws_remotes { r.taken.as_ref() } else { r.frame.as_ref() }
+    }
+
+    /// What a view shows as it is placed, above what it has shown already (`layers`).
+    fn layers_of(&self, place: &Placement, out: &mut Vec<Layer>) {
+        let part = place.mirror.is_some_and(|m| m.part != 0);
+        if !place.visible || (!part && place.shown().is_empty()) {
+            return;
+        }
             if place.plain {
                 let Mirror { id: of, light, part } = place.mirror.unwrap_or(Mirror { id: 0, light: 1.0, part: 0 });
                 if part != 0 {
                     // One thing of the page: nothing while the page's last frame has it not (gone, or out of what is seen).
-                    let Some((page, f)) = self.remote(of).and_then(|r| r.frame.as_ref().map(|f| (r.place, f))) else { continue };
+                    let Some((page, f)) = self.remote(of).map(|r| r.place).zip(self.frame_of(of)) else { return };
                     if f.scale <= 0.0 || !page.visible {
-                        continue;
+                        return;
                     }
                     // (A page may give one number to several: each is shown.)
                     for a in f.apart.iter().filter(|a| a.number == part) {
@@ -818,19 +1090,73 @@ impl ViewPages {
                         let clip = if transform.is_some() { bounds } else { place.clip };
                         out.push(Layer { id: 0, bounds, clip, radius: 0.0, transform, opacity: place.opacity, background: 0, of, light, surface: Some((f.surface, f.width, f.height)), part: (a.u, a.v, a.w, a.h) });
                     }
-                    continue;
+                    return;
                 }
-                let surface = self.remote(of).and_then(|r| r.frame.as_ref()).map(|f| (f.surface, f.width, f.height));
+                let surface = self.frame_of(of).map(|f| (f.surface, f.width, f.height));
                 // (Darkened: what is under a frame less than whole.)
                 let background = if surface.is_some() { 0x0000_00FF } else { place.background };
-                let part = self.remote(of).and_then(|r| r.frame.as_ref()).map_or((0, 0, 0, 0), page_part);
+                let part = self.frame_of(of).map_or((0, 0, 0, 0), page_part);
                 out.push(Layer { id: 0, bounds: place.bounds, clip: place.clip, radius: place.radius, transform: place.transform, opacity: place.opacity, background, of, light, surface, part });
-            } else if let Some(r) = self.remote(place.id) {
-                let surface = r.frame.as_ref().map(|f| (f.surface, f.width, f.height));
-                out.push(Layer { id: r.id, bounds: r.place.bounds, clip: r.place.clip, radius: r.place.radius, transform: r.place.transform, opacity: r.place.opacity, background: r.place.background, of: r.id, light: 1.0, surface, part: r.frame.as_ref().map_or((0, 0, 0, 0), page_part) });
+            } else if self.remote(place.id).is_some() {
+                let frame = self.frame_of(place.id);
+                let surface = frame.map(|f| (f.surface, f.width, f.height));
+                out.push(Layer { id: place.id, bounds: place.bounds, clip: place.clip, radius: place.radius, transform: place.transform, opacity: place.opacity, background: place.background, of: place.id, light: 1.0, surface, part: frame.map_or((0, 0, 0, 0), page_part) });
             }
+    }
+
+    /// Draws a layer in the window's own frame, there being no compositor for it, from the window's copy of its page's last
+    /// frame: at the size it was drawn, from its view's corner, as a compositor shows one (a page takes a moment to be laid
+    /// out for its view's new size: its picture is not stretched meanwhile).
+    fn draw_layer(&self, list: &mut DrawList, l: &Layer, texture: u32, scale: f32) {
+        let place = Placement { id: l.id, bounds: l.bounds, clip: l.clip, radius: l.radius, transform: l.transform, opacity: l.opacity, visible: true, background: l.background, plain: false, mirror: None };
+        let shown = place.shown();
+        if shown.is_empty() {
+            return;
         }
-        out
+        let turned = place.begin(list);
+        let rounded = list.push_rounded_clip(shown, [if shown == l.bounds { l.radius } else { 0.0 }; 4], scale);
+        let picture = l.surface.filter(|&(_, w, h)| texture != 0 && w > 0 && h > 0).map(|(_, w, h)| {
+            let (u, v, pw, ph) = l.part;
+            let (w, h) = (w as f32, h as f32);
+            // (Its rows go up, from the bottom one.)
+            let uv = Rect::new(u as f32 / w, 1.0 - v as f32 / h, pw as f32 / w, -(ph as f32) / h);
+            (Rect::new(l.bounds.x, l.bounds.y, pw as f32 / scale, ph as f32 / scale), uv)
+        });
+        let whole = picture.is_some_and(|(r, _)| r.w + 0.01 >= l.bounds.w && r.h + 0.01 >= l.bounds.h);
+        if !whole && l.background & 0xFF != 0 {
+            list.rect(l.bounds, l.background, 0.0, None);
+        }
+        if let Some((at, uv)) = picture {
+            let light = (l.light.clamp(0.0, 1.0) * 255.0).round() as u32;
+            list.picture(texture, at, uv, light << 24 | light << 16 | light << 8 | 0xFF);
+        }
+        list.pop_rounded_clip(rounded);
+        if turned {
+            list.pop_layer();
+        }
+    }
+
+    /// A view as it is placed, when a page host's frames are what it shows, or the last picture of its page before.
+    fn draw_remote(&mut self, list: &mut DrawList, place: &Placement, scale: f32) {
+        let mut layers = Vec::new();
+        self.layers_of(place, &mut layers);
+        if layers.is_empty()
+            && !place.plain
+            && place.visible
+            && let Some(left) = self.left.iter().find(|l| l.id == place.id)
+        {
+            let f = &left.frame;
+            let layer = Layer { id: 0, bounds: place.bounds, clip: place.clip, radius: place.radius, transform: place.transform, opacity: place.opacity, background: place.background, of: 0, light: 1.0, surface: Some((f.surface, f.width, f.height)), part: page_part(f) };
+            self.draw_layer(list, &layer, left.texture, scale);
+        }
+        for layer in &layers {
+            self.draw_layer(list, layer, self.remote(layer.of).map_or(0, |r| r.texture), scale);
+        }
+        if place.visible
+            && let Some(r) = self.remotes.iter_mut().find(|r| r.id == place.id)
+        {
+            r.seen_at = Instant::now();
+        }
     }
 
     /// How long the compositor takes to show the last layout, in seconds: once (0 after, at once).
@@ -922,7 +1248,7 @@ impl ViewPages {
                 match crate::electron::connect_page(id) {
                     Ok(_) => {
                         let preload = crate::electron::with_page(id, crate::electron::preload);
-                        if let Err(e) = self.open_page(host, id, site, page, size, preload, true) {
+                        if let Err(e) = self.open_given(host, id, site, page, size, preload, true, Given::parse(&cmd)) {
                             eprintln!("electron: the page of view {id} could not be opened: {e}");
                             crate::electron::drop_page(id);
                         }
@@ -991,18 +1317,42 @@ impl ViewPages {
         preload: Option<String>,
         linked: bool,
     ) -> Result<(), String> {
+        self.open_given(host, id, site, page, size, preload, linked, Given::default())
+    }
+
+    /// `open_page`, the page `given` something of its own.
+    #[allow(clippy::too_many_arguments)]
+    fn open_given(
+        &mut self,
+        host: &mut dyn Host,
+        id: u64,
+        site: &str,
+        page: &str,
+        size: (f64, f64),
+        preload: Option<String>,
+        linked: bool,
+        given: Given,
+    ) -> Result<(), String> {
+        // (A page of the web is given nothing, whatever is asked for it.)
+        let given = if linked && !crate::electron::with_page(id, crate::electron::network_page) { given } else { Given::default() };
+        if given.clear {
+            crate::electron::with_page(id, crate::electron::set_clear_page);
+        }
+        // (The fonts of the page before it in its view are read no more: their folder is gone.)
+        lilyframe_compiler::site::own_page_faces(switches::on(switches::FONTS));
+        lilyframe_compiler::site::forget_page_faces(id);
         // (Zoomed as its main process says it is: `webPreferences.zoomFactor`, or the page before it in its view.)
         let zoom = if linked { crate::electron::with_page(id, crate::electron::zoom_factor) } else { None }.unwrap_or(1.0);
         let within = f64::from(zoom);
         let own = (size.0 / within, size.1 / within);
         let open = || crate::open_site(site, page, own.0, own.1, Some(self.options.clone()));
+        let started = Instant::now();
         let mut opened = as_page(linked, id, || crate::failed::opening(Some(self.options.clone()), own, open))?;
+        slow(id, "compiled", started);
         let failed = opened.view.has_failed();
         // (Its page host's frames shown until now: this page drawn here instead.)
-        if self.remotes.iter().any(|r| r.id == id) {
-            self.remotes.retain(|r| r.id != id);
-            self.gone.push(id);
-        }
+        self.remove_remote(id);
+        self.loose.extend(self.left.extract_if(.., |l| l.id == id).map(|l| l.texture));
         let place = match self.pages.iter().position(|p| p.id == id) {
             Some(i) => {
                 let old = self.pages.remove(i);
@@ -1033,16 +1383,33 @@ impl ViewPages {
         });
         images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
         view.motion_virtual_clock = self.virtual_clock;
-        let (world, frame_worlds) = match self.worlds.as_ref().filter(|_| !failed).and_then(|make| make()) {
-            Some((w, f)) => (Some(w), f),
-            None => (None, None),
+        // Its logic native, when it is given that: no JS world then, as for a window's page. (Asked for as the page's: what may
+        // run is judged by its own link, `froglet::locate`.)
+        let script = match opened.dom.as_ref().filter(|_| given.native && !failed).map(|d| crate::froglet::script_of(&d.document)) {
+            Some(Ok(script)) => script,
+            Some(Err(why)) => {
+                eprintln!("{why}");
+                None
+            }
+            None => None,
         };
+        let (world, frame_worlds) = if let Some(script) = script {
+            let document = opened.dom.as_ref().map_or("", |d| d.document.as_str());
+            (as_page(linked, id, || self.native_worlds.as_ref().and_then(|make| make(&script, site, document))), None)
+        } else {
+            match self.worlds.as_ref().filter(|_| !failed).and_then(|make| make()) {
+                Some((w, f)) => (Some(w), f),
+                None => (None, None),
+            }
+        };
+        // (What the window's own page is granted of native code is not its views' pages'.)
+        let grants = Grants { froglet_native: given.native, system: false, project: false, unbound: false, ..self.grants.clone() };
         view.worlds = frame_worlds;
-        let mut session = LiveScripts::new(world, opened.dom.take(), std::mem::take(&mut opened.scripts), opened.live.take(), self.grants.clone());
+        let mut session = LiveScripts::new(world, opened.dom.take(), std::mem::take(&mut opened.scripts), opened.live.take(), grants);
         if let Some(code) = preload.filter(|_| !failed) {
             session = session.with_preload("unbound-electron-preload.js", code);
         }
-        let mut opened = ViewPage { id, view, session, images, place, linked, loaded: false, title: None, size, given_at: (0.0, 0.0) };
+        let mut opened = ViewPage { id, view, session, images, place, linked, loaded: false, title: None, size, given_at: (0.0, 0.0), rests_at: None, laid_at: (0.0, 0.0), laid_in: 0.0, ever_seen: false, told_hidden: false, trims_at: None };
         opened.set_zoom(zoom, self.screen);
         opened.failed();
         self.pages.push(opened);
@@ -1053,9 +1420,7 @@ impl ViewPages {
     /// View `id`'s page gone (its link closed, its images given back); one in a page host is no longer shown here
     /// (its link closed: the page host goes on, for the window its view is in now).
     pub fn drop_page(&mut self, host: &mut dyn Host, id: u64) {
-        if let Some(i) = self.remotes.iter().position(|r| r.id == id) {
-            self.remotes.remove(i);
-            self.gone.push(id);
+        if self.remove_remote(id) {
             self.forget(id);
             self.settle = 3;
             return;
@@ -1066,6 +1431,7 @@ impl ViewPages {
             crate::electron::drop_page(id);
         }
         host.drop_images(page.images);
+        lilyframe_compiler::site::forget_page_faces(id);
         self.forget(id);
         self.settle = 3;
     }
@@ -1094,6 +1460,12 @@ impl ViewPages {
             None => placements,
         };
         let changed = self.order.as_slice() != placements;
+        if changed && !self.composited() {
+            // (From where they are now, on their way to the layout before this one or not.)
+            let (over, now) = (std::mem::take(&mut self.over), Instant::now());
+            let from = || self.order.iter().map(|p| self.glide.as_ref().map_or(*p, |g| g.at(p, now))).collect();
+            self.glide = (over > 0.0 && !self.virtual_clock).then(|| Glide { from: from(), start: now, long: over });
+        }
         self.order = placements.to_vec();
         for r in &mut self.remotes {
             match placements.iter().find(|p| !p.plain && p.id == r.id) {
@@ -1193,10 +1565,12 @@ impl ViewPages {
             }
             let size = page.size();
             // Its scripts' turn before its frame: where it asked to go.
+            let started = Instant::now();
             let navigation = page.run(|view, session| {
                 session.before_frame(view, size);
                 session.take_navigation()
             });
+            slow(id, "scripts", started);
             let navigation = navigation.flatten();
             if !page.loaded && page.has_loaded() {
                 page.loaded = true;
@@ -1291,32 +1665,80 @@ impl ViewPages {
     /// drawn here: `layers`.)
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, scale: f32) {
         let composited = self.composited();
+        // (Once they are there, they are drawn there: no frame is asked for after that one.)
+        let now = Instant::now();
+        let glide = self.glide.take().filter(|g| !g.is_over(now));
         // The pages here are in the layout's order (`layout`), those out of it last: the plain views go between them.
         let mut drawn = 0;
-        for place in &self.order {
+        let order = std::mem::take(&mut self.order);
+        for place in &order {
+            let place = glide.as_ref().map_or(*place, |g| g.at(place, now));
+            if self.draws_remotes && (place.mirror.is_some() || !place.plain && self.pages.get(drawn).is_none_or(|p| p.id != place.id)) {
+                self.draw_remote(list, &place, scale);
+                continue;
+            }
             if place.plain {
                 if !composited && place.visible && !place.shown().is_empty() {
+                    let turned = place.begin(list);
                     list.push_clip(place.shown());
                     list.rect(place.bounds, place.background, place.radius, None);
                     list.pop_clip();
+                    if turned {
+                        list.pop_layer();
+                    }
                 }
                 continue;
             }
             if self.pages.get(drawn).is_some_and(|p| p.id == place.id) {
+                self.pages[drawn].place = place;
+                let turned = place.begin(list);
                 draw_page(&mut self.pages[drawn], host, list, scale);
+                if turned {
+                    list.pop_layer();
+                }
                 drawn += 1;
             }
         }
+        self.order = order;
+        self.glide = glide;
         for page in &mut self.pages[drawn..] {
             draw_page(page, host, list, scale);
         }
         self.settle = self.settle.saturating_sub(1);
     }
 
+    /// The window's size, in the unit of the views' places, as they are laid out for it: before `frame`.
+    pub fn set_size(&mut self, size: (f32, f32)) {
+        self.window = size;
+    }
+
+    /// `frame` while the user drags the window's edge, the window `size` now: the main process hears of it, and lays the views
+    /// out, once the drag is over. Until then the views that span the window are made larger or smaller with it, and a page
+    /// that takes long to lay out is cut to its place as it is. (They were not drawn at all in these frames: the pages went
+    /// and came back as the window was resized.)
+    pub fn frame_resized(&mut self, host: &mut dyn Host, list: &mut DrawList, scale: f32, size: (f32, f32)) {
+        let laid = self.order.clone();
+        let (was, grown) = (self.window, (size.0 - self.window.0, size.1 - self.window.1));
+        if was.0 > 0.0 && was.1 > 0.0 {
+            let along = |long: f32, all: f32, by: f32| if long > all / 2.0 { (long + by).max(1.0) } else { long };
+            let sized = |r: Rect| Rect::new(r.x, r.y, along(r.w, was.0, grown.0), along(r.h, was.1, grown.1));
+            for place in self.order.iter_mut().filter(|p| p.transform.is_none()) {
+                let whole = place.plain || self.pages.iter().find(|p| p.id == place.id).is_none_or(|p| p.laid_in <= LAID_OUT_LIVE);
+                place.clip = sized(place.clip);
+                if whole {
+                    place.bounds = sized(place.bounds);
+                }
+            }
+        }
+        self.frame(host, list, scale);
+        self.order = laid;
+    }
+
     /// Whether the pages want a frame now: a change to settle, an animation, a page loading, a timer due, a message or a
     /// command for a page.
     pub fn wants_frame(&self, now: Instant) -> bool {
         self.settle > 0
+            || self.glide.is_some()
             || self.pages.iter().any(|p| {
                 p.laid_out() && (p.view.animating() || p.view.wake_at().is_some_and(|t| now >= t))
                     || (p.session.has_world() && !p.session.started())
@@ -1332,6 +1754,9 @@ impl ViewPages {
         let mut on = Vec::new();
         if self.settle > 0 {
             on.push("settle".to_string());
+        }
+        if self.glide.is_some() {
+            on.push("glide".to_string());
         }
         for p in &self.pages {
             if p.laid_out() && p.view.animating() {
@@ -1359,9 +1784,58 @@ impl ViewPages {
         on.join(", ")
     }
 
-    /// When a page wants its next frame (its timers, its view's animations), for the loop's sleep.
+    /// When a page wants its next frame (its timers, its view's animations) or gives something back (`rest`), for the loop's
+    /// sleep.
     pub fn wake_at(&self) -> Option<Instant> {
-        self.pages.iter().flat_map(|p| [p.view.wake_at().filter(|_| p.laid_out()), p.session.next_wake()]).flatten().min()
+        // (A page host's frame still on its way to the window's copy: a moment later. The picture of a page gone: its end.)
+        let taken = self.remotes.iter().any(|r| r.waits).then(|| Instant::now() + Duration::from_millis(1));
+        let left = self.left.iter().map(|l| l.until).min();
+        taken.into_iter().chain(left).chain(self.of_pages_wake()).min()
+    }
+
+    fn of_pages_wake(&self) -> Option<Instant> {
+        self.pages.iter().flat_map(|p| [p.view.wake_at().filter(|_| p.laid_out()), p.session.next_wake(), p.rests_at.map(|(at, _)| at), p.trims_at]).flatten().min()
+    }
+
+    /// Each turn of the window's loop, a frame drawn or not: the pages drawn here that nobody sees give back what they can
+    /// do without, two seconds after they went out of sight and every half a minute from then on, and the garbage of the
+    /// pages' scripts goes in short steps. (The window's own page was the only one that rested: every tab kept all it had
+    /// ever made for as long as the window was open, where a page host of its own gives it back.)
+    pub fn rest(&mut self, host: &mut dyn Host, now: Instant) {
+        for page in &mut self.pages {
+            // (Its scripts told so, once it has been seen: a page being opened is not a hidden one. Never told, a tab left with
+            // an animation went on with it, its frames paced by no screen: thousands a second, on the window's thread.)
+            page.ever_seen |= page.seen();
+            let hidden = page.ever_seen && !page.seen() && switches::on(switches::HIDDEN_TABS);
+            if hidden != page.told_hidden && page.run(|view, session| session.visibility_changed(view, hidden)) == Some(true) {
+                page.told_hidden = hidden;
+            }
+            if page.seen() || !page.loaded || !switches::on(switches::REST) {
+                page.rests_at = None;
+            } else {
+                // (Its photos the second time only: a tab one comes back to at once has them.)
+                let (at, before) = *page.rests_at.get_or_insert((now + RESTS_AFTER, false));
+                if now >= at {
+                    page.rests_at = Some((now + RESTS_AGAIN, true));
+                    page.give_back(host, now, before);
+                }
+            }
+            if page.trims_at.is_some_and(|at| now >= at) {
+                let wait = page.run(|_, session| session.trim_step(TRIM_STEP_MS)).flatten();
+                page.trims_at = wait.map(|wait| Instant::now() + wait);
+            }
+        }
+    }
+
+    /// The window at rest, or the system short of memory (`short`): every page drawn here gives back what it can do without,
+    /// but one that moves.
+    pub fn trim_idle(&mut self, host: &mut dyn Host, now: Instant, short: bool) {
+        if !switches::on(switches::REST) {
+            return;
+        }
+        for page in self.pages.iter_mut().filter(|p| p.loaded && !(p.seen() && p.view.animating())) {
+            page.give_back(host, now, short);
+        }
     }
 
     /// The pointer's look: the page's it is over, None over the window's.
@@ -1474,6 +1948,12 @@ impl ViewPages {
             }
         }
         if p.kind == PointerKind::Up {
+            // (A release whose press was not heard here: the window's page had it, before there was any view. It hears the
+            // release too. A window opened under the user's press, its page then covered by a view's, went on selecting text
+            // for good, and drew itself at each of the screen's frames: a quarter of a core, at rest.)
+            if self.buttons & bit == 0 {
+                route.taken = false;
+            }
             self.buttons &= !bit;
             if self.buttons == 0 {
                 self.held = None;
@@ -1702,7 +2182,12 @@ fn draw_page(page: &mut ViewPage, host: &mut dyn Host, list: &mut DrawList, scal
     page.images.begin_frame();
     host.page_zoom(zoom);
     let swapped = host.swap_images(&mut page.images);
+    let started = Instant::now();
     let drawn = page.run(|view, _| view.frame(host, target, bounds, scale));
+    slow(page.id, "laid out", started);
+    if std::mem::replace(&mut page.laid_at, (bounds.w, bounds.h)) != (bounds.w, bounds.h) {
+        page.laid_in = started.elapsed().as_secs_f64() * 1000.0;
+    }
     if swapped {
         host.swap_images(&mut page.images);
     }
@@ -1719,6 +2204,16 @@ fn draw_page(page: &mut ViewPage, host: &mut dyn Host, list: &mut DrawList, scal
         }
         // (Stopped within its clips and its layers, which nothing closes: this frame has nothing, the next draws again.)
         None => target.clear(),
+    }
+}
+
+/// FROGLIGHT_TRACE_VIEW_TIMES=<ms>: each step of a view's page drawn here that took that long or more, on stderr.
+fn slow(id: u64, step: &str, started: Instant) {
+    static LEAST: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    let least = *LEAST.get_or_init(|| std::env::var("FROGLIGHT_TRACE_VIEW_TIMES").ok().and_then(|v| v.parse().ok()));
+    let took = started.elapsed().as_secs_f64() * 1000.0;
+    if least.is_some_and(|least| took >= least) {
+        eprintln!("view {id}: {step} in {took:.1} ms");
     }
 }
 
@@ -2017,14 +2512,14 @@ mod tests {
     }
 
     /// A page host's side of a test: the window connects to it as to a view's page host.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     struct FakePageHost {
         listener: crate::view_link::Listener,
         link: Option<crate::view_link::Channel>,
         dir: std::path::PathBuf,
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     impl FakePageHost {
         fn new(name: &str) -> FakePageHost {
             let dir = std::env::temp_dir().join(format!("lfh-view-pages-{name}-{}", std::process::id()));
@@ -2062,7 +2557,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     impl Drop for FakePageHost {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.dir).ok();
@@ -2076,7 +2571,7 @@ mod tests {
     /// A view's page in a page host of its own: told its layout and whether it has the keys, given the pointer in its
     /// points, the wheel sideways and down, a key with the character it types; its frames are what the window shows,
     /// in the views' paint order with the plain views' backgrounds; when its page host is gone, its layer goes.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_page_host_s_page_is_shown_and_given_its_input() {
         let mut page_host = FakePageHost::new("remote");
@@ -2173,10 +2668,132 @@ mod tests {
         assert_eq!(pages.hit(150.0, 10.0), None);
     }
 
+    /// Without a compositor (Windows): a page host's frames are drawn in the window's own, each from a copy the window takes of
+    /// it and gives back at once; the picture of a page stays while its view's next one has none, then goes.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_page_host_s_frames_are_drawn_in_the_window() {
+        /// Takes any picture but while `late`, as texture 40, 41…
+        #[derive(Default)]
+        struct Shares {
+            late: bool,
+            made: u32,
+            names: Vec<String>,
+            dropped: Vec<u32>,
+        }
+        impl crate::scrollbar::Textures for Shares {
+            fn texture(&mut self, _: &str, _: u32, _: u32, _: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+                1
+            }
+        }
+        impl Host for Shares {
+            fn glyph(&mut self, _: &str, _: f32, _: u32) -> Option<crate::view::Glyph> {
+                None
+            }
+            fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<crate::view::ImageTexture> {
+                None
+            }
+            fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+                None
+            }
+            fn has_image(&self, _: &str) -> bool {
+                false
+            }
+            fn is_svg(&self, _: &str) -> bool {
+                false
+            }
+            fn clipboard_set(&mut self, _: &str) {}
+            fn clipboard_get(&mut self) -> Option<String> {
+                None
+            }
+            fn take_shared(&mut self, name: &str, _: i32, _: i32, texture: &mut u32) -> i32 {
+                if self.late {
+                    return 1;
+                }
+                if self.names.last().is_none_or(|n| n != name) {
+                    self.names.push(name.to_owned());
+                    self.made += 1;
+                    *texture = 39 + self.made;
+                }
+                0
+            }
+            fn drop_shared(&mut self, texture: u32) {
+                self.dropped.push(texture);
+            }
+        }
+        let frame = |surface, seq| Frame { surface, width: 400, height: 200, seq, ..Frame::default() }.to_json();
+        let turn = |pages: &mut ViewPages, host: &mut Shares, done: &dyn Fn(&ViewPages) -> bool| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while !done(pages) && Instant::now() < deadline {
+                pages.poll_remotes();
+                pages.take_frames(host);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(done(pages));
+        };
+        let drawn = |pages: &mut ViewPages, host: &mut Shares| {
+            let mut list = DrawList::new();
+            pages.frame(host, &mut list, 2.0);
+            list.items.iter().map(|i| (i.kind, i.texture, i.rect, i.uv.y, i.uv.h, i.rgba)).collect::<Vec<_>>()
+        };
+        let mut page_host = FakePageHost::new("drawn");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = Shares { late: true, ..Shares::default() };
+        pages.set_remote_identity("tok", 1, Some("here".into()));
+        pages.draws_remotes = true;
+        pages.set_window(2.0, true);
+        pages.layout(&[placed(5, 100.0, 200.0)]);
+        pages.open_remote(&mut host, 5, &page_host.socket()).unwrap();
+        assert!(!pages.composited() && pages.layers().is_empty());
+        let empty = drawn(&mut pages, &mut host);
+        assert_eq!((empty.len(), empty[0].0), (1, crate::draw::ItemKind::Rect), "its view's colour until it has a frame");
+
+        // One not whole yet is asked for again a moment later, and is no other frame of the window's.
+        page_host.heard(1);
+        page_host.send(crate::view_link::kind::FRAME, &frame(7, 1));
+        turn(&mut pages, &mut host, &|p| p.remotes[0].waits);
+        assert!(pages.wake_at().is_some_and(|t| t <= Instant::now() + std::time::Duration::from_millis(5)));
+        assert_eq!(drawn(&mut pages, &mut host).len(), 1);
+        host.late = false;
+        turn(&mut pages, &mut host, &|p| p.remotes[0].taken.is_some());
+        assert!(pages.wants_frame(Instant::now()), "drawn in the window's next frame");
+        assert_eq!(page_host.heard(1).iter().map(|(k, _)| *k).collect::<Vec<_>>(), [crate::view_link::kind::RELEASE], "given back at once");
+        // (Its rows go up: it is drawn from its last one.)
+        let place = Rect::new(100.0, 0.0, 200.0, 100.0);
+        assert_eq!(drawn(&mut pages, &mut host), [(crate::draw::ItemKind::Image, 40, place, 1.0, -1.0, 0xFFFF_FFFF)]);
+
+        // Its view made larger: the picture at its own size meanwhile, the view's colour around it.
+        pages.layout(&[placed(5, 100.0, 300.0)]);
+        let larger = drawn(&mut pages, &mut host);
+        assert_eq!((larger.len(), larger[0].2.w, larger[1].2), (2, 300.0, place));
+        pages.layout(&[placed(5, 100.0, 200.0)]);
+
+        // Gone to another address: the page before stays until the next one's first frame.
+        drop(page_host);
+        turn(&mut pages, &mut host, &|p| p.remotes.is_empty());
+        assert_eq!(drawn(&mut pages, &mut host)[0].1, 40);
+        assert_eq!(pages.hit(150.0, 10.0), None, "a picture, no page");
+        let mut next = FakePageHost::new("drawn-next");
+        pages.open_remote(&mut host, 5, &next.socket()).unwrap();
+        assert_eq!(drawn(&mut pages, &mut host)[0].1, 40);
+        next.heard(1);
+        next.send(crate::view_link::kind::FRAME, &frame(1, 1));
+        turn(&mut pages, &mut host, &|p| p.remotes[0].texture == 41);
+        assert_eq!(drawn(&mut pages, &mut host)[0].1, 41);
+        assert!(host.names[0] != host.names[1] && host.names.iter().all(|n| n.starts_with("Local\\unbound-view-")), "{:?}", host.names);
+
+        // Closed for good: nothing of it is left.
+        pages.layout(&[]);
+        pages.drop_page(&mut host, 5);
+        pages.take_frames(&mut host);
+        assert_eq!(host.dropped, [41]);
+        assert!(drawn(&mut pages, &mut host).is_empty());
+    }
+
     /// The inspector's panel docked beside the views (`set_room`): a view that reached under it is given what the panel
     /// leaves, its page laid out there, no press on the panel is its; the panel gone, it has its size again. A layout
     /// sent meanwhile is kept within the room too.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_view_keeps_out_of_the_inspector_s_panel() {
         let mut page_host = FakePageHost::new("room");
@@ -2238,9 +2855,163 @@ mod tests {
         assert!(list.items.iter().any(|i| i.kind == crate::draw::ItemKind::Rect && i.rgba == 0x16A3_4AFF), "in the frame");
     }
 
+    /// A page drawn in the window's frame (no compositor) is turned there as a compositor turns its layer: its picture, drawn
+    /// flat, laid down through a plane about its centre; a plain view (the side of a page that leans) with it; flat again,
+    /// nothing of it is left.
+    #[test]
+    fn a_view_s_page_drawn_in_the_window_is_turned_there() {
+        use crate::draw::ItemKind;
+        let dir = std::env::temp_dir().join(format!("lilyframe-host-view-page-turned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><body style='margin:0;background:#16a34a'>").unwrap();
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.open_page(&mut host, 7, &dir.to_string_lossy(), "index.html", (200.0, 100.0), None, false).unwrap();
+        let place = Rect::new(40.0, 20.0, 200.0, 100.0);
+        let (sin, cos) = 0.6f32.sin_cos();
+        // perspective(400px) rotateY(0.6rad), as CSS multiplies them.
+        let turn: Turn = [cos, 0.0, -sin, sin / 400.0, 0.0, 1.0, 0.0, 0.0, sin, 0.0, cos, -cos / 400.0, 0.0, 0.0, 0.0, 1.0];
+        let page = Placement { transform: Some(turn), opacity: 0.5, ..Placement::whole(7, place, DEFAULT_BACKGROUND) };
+        let side = Placement { id: 0, plain: true, ..Placement { opacity: 1.0, ..page } };
+        pages.layout(&[side, page]);
+        let mut list = DrawList::new();
+        pages.frame(&mut host, &mut list, 1.0);
+        let begins: Vec<_> = list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin && DrawList::plane_of(i) != 0).collect();
+        assert_eq!(begins.iter().map(|i| i.thickness).collect::<Vec<_>>(), [1.0, 0.5], "the side, then the page over it, as faded as it is");
+        assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::LayerEnd).count(), list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).count());
+        assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.matrix == 0), "what it holds is drawn flat");
+        // Its centre stays where it is, the side that comes nearer is the higher.
+        let seen = |x: f32, y: f32| list.drawn_bounds(DrawList::plane_of(begins[1]), Rect::new(x, y, 0.0, 0.0));
+        let centre = seen(140.0, 70.0);
+        assert!((centre.x - 140.0).abs() < 0.01 && (centre.y - 70.0).abs() < 0.01, "{centre:?}");
+        let high = |x: f32| seen(x, 120.0).y - seen(x, 20.0).y;
+        assert!((high(40.0) - high(240.0)).abs() > 10.0, "{} and {}", high(40.0), high(240.0));
+        // Flat again.
+        pages.layout(&[Placement::whole(7, place, DEFAULT_BACKGROUND)]);
+        let mut list = DrawList::new();
+        pages.frame(&mut host, &mut list, 1.0);
+        assert!(!list.items.iter().any(|i| DrawList::plane_of(i) != 0));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// While the window's edge is dragged, a page stays drawn: made larger with the window when it is quickly laid out, cut to
+    /// its place as it was when it is not; a view that does not span the window stays as it is. Then all are as laid out.
+    #[test]
+    fn a_page_stays_drawn_while_its_window_is_resized() {
+        let dir = std::env::temp_dir().join(format!("lilyframe-host-view-page-resized-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><body style='margin:0;background:#16a34a'>").unwrap();
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.open_page(&mut host, 1, &dir.to_string_lossy(), "index.html", (400.0, 260.0), None, false).unwrap();
+        let place = Placement::whole(1, Rect::new(0.0, 40.0, 400.0, 260.0), DEFAULT_BACKGROUND);
+        pages.layout(&[place]);
+        pages.set_size((400.0, 300.0));
+        pages.frame(&mut host, &mut DrawList::new(), 1.0);
+        let mut drawn = |pages: &mut ViewPages, size: (f32, f32)| {
+            let mut list = DrawList::new();
+            pages.frame_resized(&mut host, &mut list, 1.0, size);
+            assert!(!list.items.is_empty(), "drawn at {size:?}");
+            pages.pages[0].place
+        };
+        pages.pages[0].laid_in = 1.0;
+        assert_eq!(drawn(&mut pages, (500.0, 340.0)).bounds, Rect::new(0.0, 40.0, 500.0, 300.0), "as large as the window");
+        pages.pages[0].laid_in = 160.0;
+        let cut = drawn(&mut pages, (300.0, 200.0));
+        assert_eq!((cut.bounds, cut.shown()), (place.bounds, Rect::new(0.0, 40.0, 300.0, 160.0)), "long to lay out: cut");
+        assert_eq!(pages.order, [place], "as the main process laid them out");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `viewLayout`'s `over` without a compositor: the views go to their new places, a frame asked for until they are there,
+    /// and none after.
+    #[test]
+    fn the_views_drawn_in_the_window_go_to_their_layout() {
+        let flat = Placement { plain: false, ..Placement::whole(3, Rect::new(0.0, 0.0, 100.0, 100.0), DEFAULT_BACKGROUND) };
+        let start = Instant::now();
+        let glide = Glide { from: vec![Placement { opacity: 0.0, ..flat }], start, long: 1.0 };
+        let mut moved: Turn = [0.0; 16];
+        (moved[0], moved[5], moved[10], moved[15], moved[12]) = (1.0, 1.0, 1.0, 1.0, 80.0);
+        let to = Placement { transform: Some(moved), ..flat };
+        let half = glide.at(&to, start + Duration::from_millis(500));
+        assert!((half.opacity - 0.5).abs() < 1e-3 && (half.transform.unwrap()[12] - 40.0).abs() < 1e-2, "{half:?}");
+        assert_eq!(glide.at(&to, start + Duration::from_secs(2)), to, "there");
+        assert_eq!(glide.at(&Placement { id: 4, ..to }, start), Placement { id: 4, ..to }, "one not seen before is there at once");
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        pages.layout(&[flat]);
+        pages.over = 0.05;
+        pages.layout(&[to]);
+        let mut frames = 0;
+        while pages.wants_frame(Instant::now()) && frames < 1000 {
+            pages.frame(&mut NoHost, &mut DrawList::new(), 1.0);
+            frames += 1;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!((3..1000).contains(&frames) && pages.glide.is_none(), "{frames} frames");
+    }
+
+    /// A press the window's page had before there was any view, released over a view's page that came under it: both hear the
+    /// release. (The window's page went on selecting text for good.) One pressed on the view's page is its own.
+    #[test]
+    fn a_release_whose_press_was_the_window_s_is_the_window_s_too() {
+        let dir = std::env::temp_dir().join(format!("lilyframe-host-view-page-release-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><body style=margin:0>").unwrap();
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.open_page(&mut host, 1, &dir.to_string_lossy(), "index.html", (200.0, 100.0), None, false).unwrap();
+        pages.layout(&[Placement::whole(1, Rect::new(0.0, 0.0, 200.0, 100.0), DEFAULT_BACKGROUND)]);
+        let at = |kind| Pointer { kind, x: 50.0, y: 50.0, button: 0, notches: 0.0, shift: false };
+        assert!(!pages.pointer(&mut host, at(PointerKind::Up), 0).taken, "pressed before there was a view");
+        assert!(pages.pointer(&mut host, at(PointerKind::Down), 0).taken);
+        assert!(pages.pointer(&mut host, at(PointerKind::Up), 0).taken, "pressed on its page");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What the main process gives a page of its own beside its site: its native logic by its one name, a clear canvas.
+    #[test]
+    fn a_page_is_given_its_native_logic_by_name_only() {
+        let given = |text: &str| Given::parse(&json::parse(text).unwrap());
+        assert_eq!(given(r#"{"op":"viewPage"}"#), Given::default());
+        assert_eq!(given(r#"{"grant":["froglet-native"],"clear":true}"#), Given { native: true, clear: true });
+        assert_eq!(given(r#"{"grant":["system","unbound"],"clear":1}"#), Given::default());
+    }
+
+    /// A page out of sight gives back what it can do without, once two seconds after it was last seen, its photos only the
+    /// next time; one seen, or seen again, does not.
+    #[test]
+    fn a_page_out_of_sight_rests() {
+        let dir = std::env::temp_dir().join(format!("lilyframe-host-view-page-rests-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><body style=margin:0>").unwrap();
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.open_page(&mut host, 1, &dir.to_string_lossy(), "index.html", (200.0, 100.0), None, false).unwrap();
+        let place = Placement::whole(1, Rect::new(0.0, 0.0, 200.0, 100.0), DEFAULT_BACKGROUND);
+        pages.layout(&[place]);
+        pages.pages[0].loaded = true;
+        let now = Instant::now();
+        let after = |s: u64| now + Duration::from_secs(s);
+        pages.rest(&mut host, now);
+        assert_eq!(pages.pages[0].rests_at, None, "seen");
+        pages.layout(&[Placement { visible: false, ..place }]);
+        pages.rest(&mut host, now);
+        assert_eq!(pages.pages[0].rests_at, Some((after(2), false)));
+        assert_eq!(pages.wake_at(), Some(after(2)), "the loop comes round for it");
+        pages.rest(&mut host, after(1));
+        assert_eq!(pages.pages[0].rests_at, Some((after(2), false)), "not yet");
+        pages.rest(&mut host, after(2));
+        assert_eq!(pages.pages[0].rests_at, Some((after(32), true)), "then every half a minute");
+        assert_eq!(pages.pages[0].trims_at, None, "no scripts: no garbage of theirs");
+        pages.layout(&[place]);
+        pages.rest(&mut host, after(3));
+        assert_eq!(pages.pages[0].rests_at, None, "seen again");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// `webContents.focus()` of a view whose page runs in a page host (`viewFocus`): its page has the keys, told so by
     /// its layout, and the keys go to it.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn web_contents_focus_gives_a_page_host_s_page_the_keys() {
         let mut page_host = FakePageHost::new("focus");
@@ -2264,7 +3035,7 @@ mod tests {
     /// Another tab chosen, the picture of the one left still there until the new page has drawn (`set_standing`): a press
     /// and its release, a wheel and a trackpad's scroll on it reach neither page, a letter never the hidden one. The page
     /// drawn, it has them all. Pages are of one session only when the main process gave both the same number.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn what_is_pressed_on_the_picture_of_another_tab_reaches_no_page() {
         let (mut left, mut chosen) = (FakePageHost::new("tab-left"), FakePageHost::new("tab-chosen"));
@@ -2325,7 +3096,7 @@ mod tests {
 
     /// A covered window's page is hidden, as another tab's is, unless its app has it go on (`backgroundThrottling: false`,
     /// `--disable-backgrounding-occluded-windows`).
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_covered_window_s_pages_rest_unless_kept_awake() {
         let mut page_host = FakePageHost::new("covered");
@@ -2350,7 +3121,7 @@ mod tests {
 
     /// A view's page host connected to again (the window told `viewRemote` once more): the earlier link is gone first,
     /// so the compositor forgets its surfaces, and gives none of them back to the new page host.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_page_host_linked_again_is_gone_first() {
         let mut page_host = FakePageHost::new("again");
@@ -2368,7 +3139,7 @@ mod tests {
 
     /// A trackpad's scroll that began over one view's page stays with it over the other's, and one that began over the
     /// window's page stays the window's; the sideways wheel and a pinch reach a view's page.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_trackpad_gesture_is_not_split_at_a_view_s_edge() {
         use crate::input::scroll_phase::{BEGAN, CHANGED, ENDED, NONE};
@@ -2402,7 +3173,7 @@ mod tests {
 
     /// A press on a view's page's draggable region drags a frameless window (the page hears nothing of it), and a
     /// framed window's is the page's, as Electron's.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_view_s_draggable_region_moves_a_frameless_window() {
         let mut page_host = FakePageHost::new("drag");
@@ -2437,7 +3208,7 @@ mod tests {
 
     /// A scripted click (a test's `--click`) on a draggable region is the window's, as a press is: the page hears neither
     /// its press nor its release; one on a no-drag part is the page's, both.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_click_on_a_draggable_region_is_not_the_page_s() {
         let mut page_host = FakePageHost::new("drag-click");

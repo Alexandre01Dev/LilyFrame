@@ -310,7 +310,7 @@ impl View {
                 lane = inside;
             }
             let style = &self.page.nodes[p].style;
-            if style.position() == crate::style::POSITION_FIXED && self.fixed.as_ref().is_some_and(|f| f.contains(&p)) {
+            if style.position() == crate::style::POSITION_FIXED && self.is_fixed(p) {
                 lane = lanes.of(Moves::Not);
             } else if self.sticky_offsets.contains_key(&p) {
                 lane = lanes.of(Moves::Held(p));

@@ -48,6 +48,7 @@ pub mod motion_preference;
 pub mod node;
 pub mod number;
 pub mod old_names;
+mod pattern;
 pub mod picker;
 pub mod prepared;
 pub mod quirks;
@@ -65,6 +66,8 @@ pub mod ui;
 pub mod unicode_classes;
 mod ui_gen;
 mod accepted;
+#[doc(hidden)]
+pub mod grammar;
 mod supported;
 pub mod validity;
 pub mod values;

@@ -468,8 +468,8 @@ impl View {
                     if Some(p) == over && !dom_release && let Some(control) = self.labelled(p) {
                         self.doc.focus(&self.page, Some(control), false);
                     }
-                    // Preserve native press cleanup, but never flip a DOM checkbox a second time.
-                    if Some(p) == over && !(dom_release && self.toggle_of(p).is_some()) {
+                    // Preserve native press cleanup, but never flip a DOM checkbox a second time, nor choose a list's row again.
+                    if Some(p) == over && !(dom_release && (self.toggle_of(p).is_some() || self.page.nodes[p].control == Control::ListOption)) {
                         if let Some(player) = self.audio_player(p) {
                             player.audio_click(e.x, e.y);
                         } else if !self.play_wanted(p) {
@@ -552,7 +552,8 @@ impl View {
     }
 
     /// A list box's option chosen: the only one (a click), or added or taken away (`toggle`, Ctrl on a multiple one);
-    /// the chosen ones white on #767676, the others in the list's colour (Edge 158).
+    /// the chosen ones white on #767676, or near black on #C3C3C3 where the list is dark, the others in the list's colour
+    /// (Edge 159). For a page without scripts: theirs choose it (0895-select.js), and its rules say how it looks.
     pub fn choose_list_option(&mut self, option: usize, toggle: bool) {
         let mut list = self.page.nodes[option].parent;
         while let Some(l) = list.filter(|&l| self.page.nodes[l].control != Control::ListBox) {
@@ -564,6 +565,7 @@ impl View {
         }
         let multiple = self.page.nodes[list].multiple;
         let text_rgba = self.page.nodes[list].list_text_rgba;
+        let (chosen_rgba, chosen_text) = if self.page.nodes[list].control_dark { (0xC3C3C3FF, 0x101010FF) } else { (0x767676FF, 0xFFFFFFFF) };
         // The list's subtree: the nodes after it in preorder while they are under it.
         let mut options = Vec::new();
         let mut stack = vec![list];
@@ -581,11 +583,11 @@ impl View {
             }
             self.page.nodes[other].checked = chosen;
             // Its own background too: the pointer leaving it puts that back.
-            let rgba = if chosen { 0x767676FF } else { 0 };
+            let rgba = if chosen { chosen_rgba } else { 0 };
             self.page.nodes[other].style.set_rgba(rgba);
             self.doc.set_background(other, rgba);
             if let Some(leaf) = self.page.nodes[other].children.iter().copied().find(|&c| self.page.nodes[c].text.is_some()) {
-                self.page.nodes[leaf].text_style.rgba = if chosen { 0xFFFFFFFF } else { text_rgba };
+                self.page.nodes[leaf].text_style.rgba = if chosen { chosen_text } else { text_rgba };
                 self.doc.text_changed(&self.page, leaf);
             }
         }
@@ -1151,6 +1153,18 @@ impl View {
         }
     }
 
+    /// Whether `select_step` has something to do at the next frame: the word held to be selected, or the page scrolled under
+    /// a drag past its edge. A press held still asks for none, its moves ask for their own.
+    pub(crate) fn select_steps(&self) -> bool {
+        if !self.selecting {
+            return false;
+        }
+        let style = &self.options.selection;
+        let waits = !self.held && self.presses == 1 && style.hold_selects_word && self.down_at.elapsed().as_secs_f64() <= style.hold_delay + 0.1;
+        let past = self.drag_point.1 < self.bounds.y || self.drag_point.1 > self.bounds.y + self.bounds.h;
+        waits || past && self.scrolls()
+    }
+
     /// Each frame while selecting: hold still to select the word; drag past the window's edge to scroll.
     pub(crate) fn select_step(&mut self) {
         if !self.selecting {
@@ -1624,6 +1638,11 @@ impl View {
         }
         self.sync_field_focus();
         self.sync_date_focus(false);
+    }
+
+    /// Whether Control is held, by the event that comes (the wheel's): what the last key said may be late.
+    pub fn control_held(&mut self, held: bool) {
+        self.ctrl = held;
     }
 
     /// A key, as GLFW reports it (key code, action, modifiers).

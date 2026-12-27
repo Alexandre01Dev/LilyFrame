@@ -340,7 +340,7 @@ mod mac {
         let p = platform(
             "macos",
             "input { font-size: 13.333px } #h, #h5 { font-family: Helvetica } #lower { font-family: helvetica }\
-             #second { font-family: Arial, Helvetica } #first { font-family: \"Courier\", Arial } #dot { font-family: .AppleSystemUIFont }",
+             #second { font-family: Arial, Helvetica } #first { font-family: \"Courier\", Arial } #dot { font-family: \".AppleSystemUIFont\" }",
             "<input id=h><input id=h5 size=5><input id=lower><input id=second><input id=first><input id=dot>",
         );
         assert_eq!(intrinsic(&p, "h"), 149.0, "ceil(7.413 × 20)");

@@ -1723,14 +1723,24 @@ impl Context<'_> {
                 }
                 outline
             } else {
-                let dashes = stroke::dash_array(&paint.dash_array, paint.font_size);
+                let mut dashes = stroke::dash_array(&paint.dash_array, paint.font_size);
+                let mut dash_offset = paint.dash_offset as f32;
+                // (Its author's own measure of its length, which its dashes are in (SVG 2 §9.6.1): a line drawn little by little
+                // by a script has a `pathLength` of 1 or 1000, whatever it is long.)
+                if !dashes.is_empty()
+                    && let Some(said) = length(e.attr("pathLength")).filter(|&l| l > 0.0 && l.is_finite())
+                {
+                    let ratio = stroke::long(&shape) / said as f32;
+                    dashes.iter_mut().for_each(|d| *d *= ratio);
+                    dash_offset *= ratio;
+                }
                 let style = stroke::Style {
                     width: paint.stroke_width as f32,
                     cap: paint.cap,
                     join: paint.join,
                     miter_limit: paint.miter_limit as f32,
                     dashes: &dashes,
-                    dash_offset: paint.dash_offset as f32,
+                    dash_offset,
                     pixel: if scale > 0.0 { (1.0 / scale) as f32 } else { 1.0 },
                 };
                 stroke::outline(&shape, &style).into_iter().map(|c| c.into_iter().map(|p| local.apply(p)).collect()).collect()

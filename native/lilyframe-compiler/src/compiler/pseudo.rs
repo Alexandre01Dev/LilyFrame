@@ -122,7 +122,7 @@ impl Compilation {
         }
         let of = super::moments::moved(element, Some(which));
         declarations.extend(of.and_then(|key| self.moving_over.get(&key)).into_iter().flatten().cloned().map(Rc::new));
-        let movable = of.filter(|_| self.options.states).and_then(|(_, which)| all.movable(usize::from(which) - 1));
+        let movable = of.filter(|_| self.options.states).and_then(|(_, which)| all.movable(usize::from(which) - 1, self.page_moves()));
         (self.current_element, self.of_pseudo) = (Some(element), true);
         let mut sink = HashSet::new();
         let mut not_drawn = HashSet::new();
@@ -308,6 +308,7 @@ impl Compilation {
         node.shadows = shadows;
         node.radii_percent = crate::node::boxed_corners(p.radii_percent);
         node.radii_y_percent = crate::node::boxed_corners(p.radii_y_percent);
+        node.radii_math = p.radii_math.clone();
         node.z_index = p.z_index;
         // Fixed in the window, as an element's: without it the host scrolled a `body::before { position: fixed }` band
         // (a status bar's backdrop under a safe-area inset) away with the page instead of keeping it at the top.
@@ -1522,6 +1523,7 @@ impl Compilation {
         node.background = backdrop.map(Box::new);
         node.radii_percent = crate::node::boxed_corners(p.radii_percent);
         node.radii_y_percent = crate::node::boxed_corners(p.radii_y_percent);
+        node.radii_math = p.radii_math.clone();
         self.own_line(&mut node, &p);
         let boxed = self.tree.add_node(node);
         let letter = self.text_leaf(letter, &p);

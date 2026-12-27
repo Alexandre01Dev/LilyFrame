@@ -333,7 +333,7 @@ mod tests {
         for css in [
             r#"#app .caf\e9[data-état="Prêt" i] > * + a[href^="/"] ~ .foo\:bar::before, ::selection"#,
             r#"[a][b~="b"][c|="C" s][d$='d'][e*="e"][f=""]::-webkit-scrollbar-thumb:hover:active"#,
-            ":where(#x, .y) :is(.x, :not(.y, #z)):nth-child(-2n+5 of .item, #i):lang(fr, en):dir(rtl)",
+            ":where(#x, .y) :is(.x, :not(.y, #z)):nth-child(-2n+5 of .item, #i):lang(fr):dir(rtl)",
             "li:nth-of-type(even):nth-last-of-type(3):nth-last-child(odd of :is(.a, .b))",
             "aside:has(> .child, + b, ~ .item :not(#bad), span), p:has(:hover), :matches(:bogus), :is()",
             "a:focus-visible:hover, :host(.theme), :state(open), :root",

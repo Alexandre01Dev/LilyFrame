@@ -42,7 +42,8 @@ pub fn encode(dom: &Dom) -> Vec<u8> {
             | ((node.local.is_some() as u8) << 2)
             | ((node.namespace.is_some() as u8) << 3)
             | ((node.text.is_some() as u8) << 4)
-            | ((parted as u8) << 5);
+            | ((parted as u8) << 5)
+            | ((node.defined as u8) << 6);
         out.push(flags);
         out.extend_from_slice(&node.parent.map_or(0, |id| id as u32 + 1).to_le_bytes());
         out.extend_from_slice(&(node.attributes.len() as u32).to_le_bytes());
@@ -147,6 +148,7 @@ pub fn decode(data: &[u8]) -> Option<Dom> {
             tag,
             indeterminate: flags & 1 != 0,
             popover_open: flags & 2 != 0,
+            defined: flags & 64 != 0,
             attributes,
             children,
             parent,

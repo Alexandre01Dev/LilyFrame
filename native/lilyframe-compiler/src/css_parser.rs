@@ -16,7 +16,7 @@ pub struct Declaration {
 pub enum Rule {
     /// A style rule: its selector list as written and its declarations.
     Style { selectors: String, declarations: Vec<Declaration> },
-    /// A conditional or layer block: `@media`, `@supports`, `@layer name { }` and the like.
+    /// A conditional or layer block: `@media`, `@supports`, `@layer name { }` and the like. An `@function` too.
     Block { name: String, prelude: String, rules: Vec<Rule> },
     /// An at-rule without a block, or one whose block holds no style rules (`@page`, `@counter-style`…).
     At { name: String, prelude: String },
@@ -235,6 +235,15 @@ fn at_rule(s: &str, i: &mut usize, depth: usize, budget: &mut Budget) -> Option<
         "counter-style" => Rule::CounterStyle { name: prelude, descriptors: descriptors(s, i) },
         "position-try" => Rule::PositionTry { name: prelude, declarations: descriptors(s, i) },
         "property" => Rule::Property { name: prelude, descriptors: descriptors(s, i) },
+        // (Its declarations, and its conditional rules with theirs: CSS Mixins 1 §2.)
+        "function" if depth + 1 < MAX_NESTING => {
+            let end = block_end(s, *i);
+            let close = if end > *i && b[end - 1] == b'}' { end - 1 } else { end };
+            let mut rules = Vec::new();
+            style_rule(None, &s[*i..close], &mut rules, depth + 1, budget);
+            *i = end;
+            Rule::Block { name, prelude, rules }
+        }
         _ => {
             *i = block_end(s, *i);
             Rule::At { name, prelude }
@@ -277,8 +286,8 @@ fn descriptors(s: &str, i: &mut usize) -> Vec<Declaration> {
 }
 
 /// What `&` is in an @scope rule, and its own declarations are for (CSS Cascade 6 §2.5.2): the scoping root, without
-/// specificity.
-const SCOPING_ROOT: &str = ":where(:scope)";
+/// specificity. What the declarations of an @function rule are for too: nothing else is in it.
+pub(crate) const SCOPING_ROOT: &str = ":where(:scope)";
 
 /// An @scope rule (CSS Cascade 6 §2.5) in a style rule of the selectors `parent` or in none: its prelude, any `&` in it
 /// made absolute, and its rules. None when the prelude is not one: the rule is dropped.
@@ -549,6 +558,13 @@ fn parse_declaration(declaration: &str) -> Option<Declaration> {
     if let Some(standard) = crate::old_names::standard(&property) {
         let value = crate::old_names::value(&property, &value)?.into_owned();
         return Some(Declaration { property: standard.to_string(), value, important });
+    }
+    // (What only the prefixed name of a property takes, written with its own.)
+    if crate::grammar::WIDER_ONCE.contains(&property.as_str())
+        && !crate::compiler::has_substitution(&value)
+        && crate::grammar::takes(&property, &value.lower_invariant()) == Some(false)
+    {
+        return None;
     }
     Some(Declaration { property, value, important })
 }

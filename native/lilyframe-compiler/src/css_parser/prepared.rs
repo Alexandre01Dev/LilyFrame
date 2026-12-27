@@ -4,7 +4,7 @@
 
 use super::{Declaration, MAX_NESTING, Rule, Stylesheet};
 
-const MAGIC: &[u8] = b"LFCSS\x03";
+const MAGIC: &[u8] = b"LFCSS\x04";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 // Across the entire tree. Charge a list before allocating it, including the siblings of each open block.
 const MAX_ITEMS: usize = 512 * 1024;
@@ -230,7 +230,8 @@ mod tests {
                 .é, #b { --Ink: green; color: red; color: var(--Ink) !important; &:hover { opacity: .8 } }
             } }
             @keyframes pulse { from { opacity: 0 } to { opacity: 1 } }
-            .empty {}
+            @function --Half(--n <length>: 2px, --m) returns <length> { --h: 2; result: 1px; @media print { result: calc(var(--n) / var(--h)) } }
+            .empty { width: if(media(print): 1px; else: --Half(3px)) }
         "#;
         for source in ["", css] {
             let sheet = parse_stylesheet(source);

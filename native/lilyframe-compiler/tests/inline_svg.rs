@@ -310,3 +310,31 @@ fn a_light_dark_paint_and_a_missing_custom_property() {
     assert!(dark.contains("fill:#445566") && dark.contains("fill=\"#040506\""), "{dark}");
     assert!(!dark.contains("light-dark") && !dark.contains("var(") && !dark.contains("stroke"), "{dark}");
 }
+
+/// animejs.com's dials: each circle says its own pitch, which the page's rule reads. It stayed unread in the markup, so the
+/// dashes were dropped and a whole ring drawn.
+#[test]
+fn an_element_of_the_svg_has_its_own_custom_properties() {
+    let rule = "circle { stroke-dasharray: calc(1.5px / var(--scale, 2)) calc(var(--pitch) - 1.5px / var(--scale, 2)) }";
+    // In its style; the others keep the svg's.
+    let m = markup(&format!("<!DOCTYPE html><style>svg {{ --pitch: 9.75px }} {rule}</style><svg width=9 height=9><circle style=\"--pitch:19.635px\"/><circle/></svg>"));
+    assert!(m.contains("stroke-dasharray:0.75px 18.885px") && m.contains("stroke-dasharray:0.75px 9px"), "{m}");
+    // From a rule, and inherited through a group; what reads it is in an attribute, a style, or of the element's own geometry.
+    let m = markup("<!DOCTYPE html><style>.g { --w: 3px; --c: rgb(1, 2, 3) } rect { x: var(--w) }</style><svg width=9 height=9 style='--w: 1px'><g class=g><g><path stroke-width='var(--w)' style='fill: var(--c); stroke-dashoffset: calc(var(--w) * 2)'/><rect/></g></g><path stroke-width='var(--w)'/></svg>");
+    assert!(m.contains("stroke-width=\"3px\"") && m.contains("stroke-width=\"1px\""), "{m}");
+    assert!(m.contains("fill: rgb(1, 2, 3)") && m.contains("stroke-dashoffset: 6px") && m.contains("x:3px"), "{m}");
+    // One of its own over its parent's, and taken away again.
+    let m = markup("<!DOCTYPE html><svg width=9 height=9><g style='--w: 3px'><path style='--w: initial' stroke-width='var(--w, 7px)'/><path style='--w: inherit' stroke-width='var(--w, 7px)'/></g></svg>");
+    assert!(m.contains("stroke-width=\"7px\"") && m.contains("stroke-width=\"3px\""), "{m}");
+    // A registered one that does not inherit is its initial value again below.
+    let m = markup("<!DOCTYPE html><style>@property --w { syntax: '<length>'; inherits: false; initial-value: 2px }</style><svg width=9 height=9><g style='--w: 5px' stroke-width='var(--w)'><path stroke-width='var(--w)'/></g></svg>");
+    assert!(m.contains("stroke-width=\"5px\"") && m.contains("stroke-width=\"2px\""), "{m}");
+}
+
+/// Its keyframes and what they go back to read them too.
+#[test]
+fn an_animation_in_the_svg_reads_its_elements_custom_properties() {
+    let m = markup("<!DOCTYPE html><style>@keyframes d { to { stroke-dashoffset: var(--to) } } path { animation: d 1s }</style><svg width=9 height=9><g style='--from: 4px' stroke-dashoffset='var(--from)'><path style='--to: 8px'/></g></svg>");
+    let m = m.replace("&quot;", "\"");
+    assert!(m.contains("[[\"stroke-dashoffset\",\"8px\"]]") && m.contains("\"b\":[[\"stroke-dashoffset\",\"4px\"]]"), "{m}");
+}

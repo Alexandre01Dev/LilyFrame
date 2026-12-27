@@ -516,6 +516,26 @@ fn what_an_output_that_gave_up_had_is_given_to_the_next() {
     assert!(log.heard[..50] == first && log.heard[50..] == first, "{:?}", log.heard);
 }
 
+/// What a browser asks before it puts a page's process to sleep.
+#[test]
+fn a_player_is_heard_while_it_plays_aloud() {
+    let (p, _) = player(From::Disk(fixture("tone.wav")));
+    p.set_looping(true);
+    wait("its sound", &p, |s| s.ready == 4);
+    assert!(!p.state().audible, "not played yet");
+    p.play();
+    wait("heard", &p, |s| s.audible);
+    p.set_volume(1.0, true);
+    wait("muted", &p, |s| !s.audible);
+    p.set_volume(0.0, false);
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(!p.state().audible, "at no volume");
+    p.set_volume(0.5, false);
+    wait("heard again", &p, |s| s.audible);
+    p.pause();
+    wait("paused", &p, |s| !s.audible);
+}
+
 #[test]
 fn a_file_plays_to_its_end() {
     let (p, log) = player(From::Disk(fixture("film.mp4")));

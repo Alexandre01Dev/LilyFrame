@@ -48,7 +48,11 @@ impl Compilation {
             (None, None) => false,
             (Some(b), Some(n)) if (b.kind, &b.names) == (n.kind, &n.names) => {
                 let resized = !alike((b.width, b.height), (n.width, n.height), n.kind == 2);
-                resized && !units_restyled || (resized || b.font_size != n.font_size) && self.cascade.container_flips(b, n, &mut read)
+                let restyled = match (&b.custom, &n.custom) {
+                    (Some(b), Some(n)) => !Rc::ptr_eq(b, n),
+                    _ => b.custom.is_some() != n.custom.is_some(),
+                };
+                resized && !units_restyled || (resized || restyled || b.font_size != n.font_size) && self.cascade.container_flips(b, n, &mut read)
             }
             _ => true,
         };
@@ -77,7 +81,7 @@ impl Compilation {
         let (mut asked, mut read): (HashMap<Asked, bool>, usize) = Default::default();
         for &(node, width, height) in sizes {
             let Some(element) = self.element_of.get(&node) else { continue };
-            let Some(styled) = self.cascade.containers.get(&element) else { continue };
+            let Some(styled) = self.cascade.containers.get(&element).filter(|b| b.kind != 0) else { continue };
             let both = styled.kind == 2;
             let size = (width, if both { height } else { f64::NAN });
             let known = self.measured.contains_key(&element);
@@ -153,7 +157,7 @@ impl CompiledPage {
     /// The nodes of its containers, those size containment applies to: another is sized by what it holds.
     pub fn containers(&self) -> Vec<NodeId> {
         let Some(c) = self.compilation.as_ref() else { return Vec::new() };
-        let nodes = c.cascade.containers.keys().filter_map(|e| c.node_of.get(e));
+        let nodes = c.cascade.containers.iter().filter(|(_, b)| b.kind != 0).filter_map(|(e, _)| c.node_of.get(e));
         nodes.filter(|&n| self.tree[n].style.contain.has(UiContain::InlineSize)).collect()
     }
 

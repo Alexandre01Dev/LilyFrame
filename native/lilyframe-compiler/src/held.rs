@@ -21,17 +21,60 @@ impl AsRef<[u8]> for Held {
     }
 }
 
-static HELD: RwLock<BTreeMap<String, Held>> = RwLock::new(BTreeMap::new());
+enum Kept {
+    /// `number`: what `written` says of it; 0 for one that is never written.
+    Here { file: Held, number: u32 },
+    /// Read from the disk from now on, its length and its date still those it came with: what was made of it holds.
+    Written { length: u64, modified: SystemTime },
+}
+
+static HELD: RwLock<BTreeMap<String, Kept>> = RwLock::new(BTreeMap::new());
 
 /// Has `bytes` read at `path` from now on, in place of a file there.
 pub fn hold(path: &str, bytes: Arc<dyn AsRef<[u8]> + Send + Sync>, modified: SystemTime) {
-    HELD.write().unwrap_or_else(|e| e.into_inner()).insert(crate::site::os_path(path).into_owned(), Held { bytes, modified });
+    hold_until_written(path, bytes, modified, 0);
+}
+
+/// `hold`, for a file that is to be on the disk in a while: until `written` says so, of the same `number`.
+pub fn hold_until_written(path: &str, bytes: Arc<dyn AsRef<[u8]> + Send + Sync>, modified: SystemTime, number: u32) {
+    let file = Held { bytes, modified };
+    HELD.write().unwrap_or_else(|e| e.into_inner()).insert(crate::site::os_path(path).into_owned(), Kept::Here { file, number });
+}
+
+/// The file held at `path` as `number` is on the disk: its bytes are read from there, and let go here.
+pub fn written(path: &str, number: u32) {
+    let mut all = HELD.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(kept) = all.get_mut(&*crate::site::os_path(path))
+        && let Kept::Here { file, number: of } = kept
+        && *of == number
+        && number != 0
+    {
+        *kept = Kept::Written { length: file.as_ref().len() as u64, modified: file.modified };
+    }
 }
 
 /// The file held at `path`.
 pub fn held(path: &str) -> Option<Held> {
     let all = HELD.read().unwrap_or_else(|e| e.into_inner());
-    if all.is_empty() { None } else { all.get(&*crate::site::os_path(path)).cloned() }
+    if all.is_empty() {
+        return None;
+    }
+    match all.get(&*crate::site::os_path(path))? {
+        Kept::Here { file, .. } => Some(file.clone()),
+        Kept::Written { .. } => None,
+    }
+}
+
+/// The length and the date of the file at `path` that was held, or is.
+fn known(path: &str) -> Option<(u64, SystemTime)> {
+    let all = HELD.read().unwrap_or_else(|e| e.into_inner());
+    if all.is_empty() {
+        return None;
+    }
+    Some(match all.get(&*crate::site::os_path(path))? {
+        Kept::Here { file, .. } => (file.as_ref().len() as u64, file.modified),
+        Kept::Written { length, modified } => (*length, *modified),
+    })
 }
 
 /// A file of the page open to be read, held or of the disk.
@@ -87,8 +130,8 @@ pub fn read(path: &str) -> io::Result<Vec<u8>> {
 
 /// A file's length and its date; None for what is no file.
 pub fn stamp(path: &str) -> Option<(u64, Option<SystemTime>)> {
-    if let Some(file) = held(path) {
-        return Some((file.as_ref().len() as u64, Some(file.modified)));
+    if let Some((length, modified)) = known(path) {
+        return Some((length, Some(modified)));
     }
     let file = std::fs::metadata(&*crate::site::os_path(path)).ok().filter(|m| m.is_file())?;
     Some((file.len(), file.modified().ok()))
@@ -129,6 +172,17 @@ mod tests {
             // An iframe's page is there when its page is compiled again.
             assert!(crate::site::frame_page(&at(""), &at(""), name).0.is_some_and(|f| f.ends_with(name)), "{name}");
         }
+        // One written meanwhile: read from the disk, by the date it came with; not another's that came since at its path.
+        let came = SystemTime::now() - std::time::Duration::from_secs(9);
+        hold_until_written(&at("late.gif"), Arc::new(picture.to_vec()), came, 7);
+        written(&at("late.gif"), 6);
+        assert!(held(&at("late.gif")).is_some(), "another's number");
+        std::fs::write(at("late.gif"), picture).unwrap();
+        written(&at("late.gif"), 7);
+        assert!(held(&at("late.gif")).is_none());
+        assert_eq!((read(&at("late.gif")).unwrap(), stamp(&at("late.gif"))), (picture.to_vec(), Some((13, Some(came)))));
+        written(&at("held.gif"), 0);
+        assert!(held(&at("held.gif")).is_some(), "one that is never written");
         assert!(!is_file(&at("neither.gif")) && open(&at("neither.gif")).is_err() && read(&at("neither.gif")).is_err());
         std::fs::remove_dir_all(&folder).unwrap();
     }
