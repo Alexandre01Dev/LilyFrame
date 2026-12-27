@@ -19,6 +19,6 @@ export function edge(root) {
   slide.value = rest; tell()
   // the first time it is seen the line glides once to its place, to say that it moves; the first gesture stops it
   if (calm) return
-  put(70)
+  put(parseFloat(root.dataset.from) || 70)
   new IntersectionObserver((seen, eye) => { if (!seen.some(e => e.isIntersecting)) return; eye.disconnect(); if (!mine) go(rest, 1500, k => k * k * (3 - 2 * k), 500) }, { threshold: .6 }).observe(root)
 }

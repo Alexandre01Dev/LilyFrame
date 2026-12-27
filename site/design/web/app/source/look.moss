@@ -50,16 +50,16 @@ style run {
     text-align: left
     font-variant-numeric: tabular-nums
     :hover { color: near }
-    :focus { outline: 3px solid #FFB000; outline-offset: 1px }
+    :focus { outline: 3px solid ink; outline-offset: 1px }
     @phone { padding: 9px 4px }
 }
 style name { font-weight: 500 }
 style time { text-align: right; opacity: 0.72 }
 style adding { display: grid; grid: 44px 76px 44px minmax(0, 1fr); gap: 6px; align: center }
-style step { height: 44px; radius: 14px; background: #1F4FD61F; color: ink; font-size: 22px; line-height: 1; :focus { outline: 3px solid #FFB000; outline-offset: 2px }; :disabled { opacity: 0.5; cursor: default } }
+style step { height: 44px; radius: 14px; background: #1F4FD61F; color: ink; font-size: 22px; line-height: 1; :focus { outline: 3px solid ink; outline-offset: 2px }; :disabled { opacity: 0.5; cursor: default } }
 style far { text-align: center; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap }
-style add { height: 48px; :disabled { opacity: 0.5; cursor: default }; margin-left: 8px; radius: 14px; background: near; color: #ffffff; font-weight: 500; :focus { outline: 3px solid #FFB000; outline-offset: 2px } }
+style add { height: 48px; :disabled { opacity: 0.5; cursor: default }; margin-left: 8px; radius: 14px; background: near; color: #ffffff; font-weight: 500; :focus { outline: 3px solid ink; outline-offset: 2px } }
 style facts { display: grid; gap: 2px }
 style fact { font-size: 16px; opacity: 0.72 }
 style value { margin: 0 0 14px; font-weight: 500; font-size: 40px; line-height: 1.1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums }
-style back { height: 48px; radius: 14px; background: near; color: #ffffff; font-weight: 500; :focus { outline: 3px solid #FFB000; outline-offset: 2px } }
+style back { height: 48px; radius: 14px; background: near; color: #ffffff; font-weight: 500; :focus { outline: 3px solid ink; outline-offset: 2px } }

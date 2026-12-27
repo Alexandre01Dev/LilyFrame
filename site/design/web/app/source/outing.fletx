@@ -2,6 +2,7 @@ include std.dom;
 include "look.moss" as s;
 include week as week;
 import words.{tr, km, pace};
+import map.{Map};
 import lily.router.{go};
 
 /// The page of one run.
@@ -10,7 +11,7 @@ export fun One(id: Int): Node {
     effect { document.title = run.name; }
     return <main class={s.app}>
         <section class={s.sky}>
-            <canvas class={s.relief} data-far={str(run.far)}></canvas>
+            <Map far={run.far}/>
             <p class={s.total}>{km(run.far)}</p>
             <h1 class={s.week}>{run.name}</h1>
         </section>
