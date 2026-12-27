@@ -1,0 +1,4 @@
+/* the thermostat's face, 300 x 300 and round */
+.six.dial{background:none;color:#fff;text-align:center;font-variant-numeric:tabular-nums;
+.ember,svg,b,span{position:absolute}.ember{inset:0;border-radius:50%;background:radial-gradient(circle at 50% 50%,color-mix(in srgb,var(--warm) 42%,#0B0B0C) 0,color-mix(in srgb,var(--warm) 13%,#0B0B0C) 48%,#0B0B0C 74%)}svg{inset:0;width:100%;height:100%;fill:none;stroke-linecap:round}.rest{stroke:#ffffff4d;stroke-width:2.4}.lit{stroke:var(--warm);stroke-width:3.4}.mark{stroke:#fff;stroke-width:6}
+b{left:0;right:0;top:101px;font-size:87px;font-weight:500;line-height:1;letter-spacing:-.055em;text-indent:.16em}.room{left:0;right:0;top:69px;font-size:20px;line-height:1.2;color:#ffffffc7}.says{left:0;right:0;top:203px;font-size:17px;line-height:1.2;color:#ffffffc7}}

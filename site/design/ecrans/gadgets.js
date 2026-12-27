@@ -5,7 +5,7 @@ import { slab, move, turnX, mul } from '../../home/pond/solid.js'
 const { PI, sin, cos, tan, abs, min, max } = Math, part = (mesh, look, at = [0, 0, 0], box) => ({ mesh, ...look, at, box }), BLACK = { colour: '#0B0E11', skin: [.16, 0, .9, 0] }, rise = h => u => move(0, -h * (1 - u))
 /** The leaf of LilyFrame, flat, on the back of a device: whoever turns it finds it. */
 const disc = (r, a0, a1, n = 40) => { const p = [0, 0, 0], q = [0, 0, -1], i = []; for (let k = 0; k <= n; k++) { const a = a0 + (a1 - a0) * k / n; p.push(r * cos(a), r * sin(a), 0); q.push(0, 0, -1); if (k) i.push(0, k, k + 1) } return { p, n: q, i } }
-const leaf = (r, x, y, z) => [part(disc(r, PI, 2.5 * PI), { colour: '#4FB36B', skin: [.55, 0, .3, .1] }, [x, y, z]), part(disc(r * .34, 0, 2 * PI), { colour: '#F78BB6', skin: [.55, 0, .3, .12] }, [x - r * .52, y + r * .52, z])]
+export const leaf = (r, x, y, z) => [part(disc(r, PI, 2.5 * PI), { colour: '#4FB36B', skin: [.55, 0, .3, .1] }, [x, y, z]), part(disc(r * .34, 0, 2 * PI), { colour: '#F78BB6', skin: [.55, 0, .3, .12] }, [x - r * .52, y + r * .52, z])]
 const lenses = (x, y, z, k, l) => [part(slab(66 * k, 66 * k, 9, 19 * k, 3), l, [x, y, z - 3]), ...[[-14, 14], [14, -14]].map(([a, b]) => part(slab(25 * k, 25 * k, 6, 12.5 * k, 2), BLACK, [x + a * k, y + b * k, z - 8])), part(slab(9 * k, 9 * k, 4, 4.5 * k, 1), { colour: '#FFF2D0', skin: [.4, 0, .4, .5] }, [x + 14 * k, y + 14 * k, z - 7])]
 const paint = (dev, from, to) => { const one = p => from.includes(p.colour) ? { ...p, colour: to[from.indexOf(p.colour)] } : p; return { ...dev, body: dev.body.map(one), around: dev.around.map(one) } }
 
@@ -27,6 +27,7 @@ const LAYERS = {
   heat: [['.dial svg', 34], ['.dial b', 88], ['.told strong', 62], ['.told span', 42]],
   talk: [['header .about', 40], ['header .list', 62], ['.foot form', 56], ['li:not(.me) .bubble', 50], ['li.me .bubble', 92]],
   notebook: [['header', 14], ['canvas[data-key]', 40], ['canvas[data-key]+svg', 40], ['.tool', 78], ['.ink', 84], ['.sheet', 60], ['.drop', 78]],
+  cockpit: [[".speed", 56], [".range", 40], [".turn", 48], [".eta", 26], [".song", 20], [".air", 24]], dial: [["b", 40], [".room", 24], [".says", 24], ["svg", 10]],
   drive: [['.speed', 76], ['.unit', 58], [':scope>svg', 30], ['.route', 54], ['nav', 34]], charge: [['.sum', 80], ['.told', 58], ['.go', 84], ['.how', 66], ['.plot', 30], ['.left', 50], ['.tongue', 50]],
 }
 export function layers(app, id, wide, high) {

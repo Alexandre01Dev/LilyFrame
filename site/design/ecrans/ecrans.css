@@ -36,7 +36,7 @@ body{margin:0;background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-seri
 .d .win>.sheen{position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;background:linear-gradient(104deg,#fff0 34%,#ffffff2e 46%,#ffffff14 54%,#fff0 62%) calc(50% + var(--turn,0)*190%) 0/260% 100% no-repeat}.d .through .sheen{opacity:1}
 .d .win .pond-open{padding-bottom:15px;border-radius:inherit}.d .win .pond-open:focus-visible{outline:4px solid #FFCF5C;outline-offset:-6px}
 .d .front.out .notebook .tool{z-index:4}.d .front:focus{outline:none}.d .front.out .talk.device .thread{left:-90px;right:-90px;padding-inline:104px}
-.d .opened .front{cursor:grab}.d .turning,.d .turning *{cursor:grabbing!important}.d .front .pane{pointer-events:none}
+.d .win.whole{background:none;box-shadow:none}.d .whole>.sheen,.d .whole:before,.d .whole:after{display:none}.d .opened .front{cursor:grab}.d .turning,.d .turning *{cursor:grabbing!important}.d .front .pane{pointer-events:none}
 .d .pond>.shut{position:absolute;z-index:6;left:50%;top:84px;translate:-50% 0;min-height:44px;padding:0 20px;border-radius:12px;background:#17414A;color:#EFF7F2;font-weight:500;font-size:16px;clip-path:inset(50%);opacity:0}.d .pond>.shut:focus-visible{clip-path:none;opacity:1;outline:3px solid #FFCF5C;outline-offset:2px}
 
 /* The words change with what one sees: the windows, then the whole objects. */
