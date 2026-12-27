@@ -33,7 +33,7 @@ addEventListener('keydown', e => { if (e.key === 'Escape' && bar.classList.conta
 const follow = () => $('.site-bar').classList.toggle('follows', scrollY > 24); addEventListener('scroll', follow, { passive: true }); follow()
 
 // ---- the door to Unbound, the first page, the footer
-$('#unbound').innerHTML = `<img src="door.jpg" width="1760" height="900" alt="${t.door.picture}" loading="lazy" decoding="async"><div><h2>${t.door.title}</h2><p>${t.door.text}</p><p class="links"><a href="../computer/page/?lang=${lang}">${t.door.go}</a></p></div>`
+$('#unbound').innerHTML = `<img src="door.webp" width="1760" height="900" alt="${t.door.picture}" loading="lazy" decoding="async"><div><h2>${t.door.title}</h2><p>${t.door.text}</p><p class="links"><a href="../computer/page/?lang=${lang}">${t.door.go}</a></p></div>`
 const there = n => DOCS || /^(#|\.\.\/(computer|enterprise))/.test(to[n] ?? '')
 if (!DOCS) { t.foot.learn[1] = [t.attempt, t.weight]; to[t.attempt] = '#start'; to[t.weight] = '#weights' }
 const list = ([title, items]) => `<div><h3>${title}</h3><ul>${items.filter(there).map(n => `<li><a href="${to[n]}">${n}</a></li>`).join('')}</ul></div>`
@@ -110,7 +110,7 @@ const aim = document.getElementById(location.hash.slice(1)); if (aim) aim.scroll
 const earlyGame = new IntersectionObserver(events => {
   if (!events.some(e => e.isIntersecting)) return
   earlyGame.disconnect(); bring('game')
-}, { rootMargin: '3600px 0px' })
+}, { rootMargin: '1800px 0px' }) // two screens ahead: not with the first view
 earlyGame.observe($('#game'))
 page.pond = await script('./pond/pond.js').then(m => m.pond($('#pond'), { lang, learn: '#start' })).catch(e => { $('#pond').hidden = true; console.warn('pond: not shown,', e) }); window.scene = page.pond; visibility()
 if (!aim) await page.pond?.ready?.catch(e => console.warn('pond: a window is missing,', e)); await rest()
