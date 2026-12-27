@@ -308,9 +308,6 @@
     "group/learn/Go further": [
         "16477171"
     ],
-    "group/learn/Appendices": [
-        "54cb1bfb"
-    ],
     "group/guides/Start from what you have": [
         "4b62b801"
     ],
@@ -322,6 +319,9 @@
     ],
     "group/guides/Finish it": [
         "67ac68eb"
+    ],
+    "group/guides/When you need it": [
+        "37c59642"
     ],
     "group/froglight/Every day": [
         "c5085fcd"
@@ -370,7 +370,8 @@
     ],
     "chapters/I": [
         "fe01e0b4",
-        "ad901f91"
+        "ad901f91",
+        "66eba758"
     ],
     "chapters/II": [
         "8729d5de",
@@ -412,14 +413,11 @@
     "page/learn/index": [
         "6313ace5"
     ],
-    "page/learn/before": [
-        "7e94a3b7"
-    ],
     "page/learn/01-window": [
         "232980cd"
     ],
-    "page/learn/02-game": [
-        "c6fc4680"
+    "page/learn/02-timer": [
+        "cebf9d6d"
     ],
     "page/learn/03-change": [
         "af3c2be5"
@@ -467,7 +465,8 @@
         "0f74054e"
     ],
     "page/learn/17-orders": [
-        "4674ff3f"
+        "4674ff3f",
+        "a24b6557"
     ],
     "page/learn/18-identity": [
         "1312cfa7"
@@ -506,19 +505,8 @@
         "510a4b3b"
     ],
     "page/learn/30-journal": [
-        "d2ade8c6"
-    ],
-    "page/learn/appendix-a-commands": [
-        "a1ef81c4"
-    ],
-    "page/learn/appendix-b-trouble": [
-        "7cf4a13e"
-    ],
-    "page/learn/appendix-c-from": [
-        "41b8556f"
-    ],
-    "page/learn/appendix-d-froglet": [
-        "04ec5d0e"
+        "d2ade8c6",
+        "46eb1158"
     ],
     "page/guides/index": [
         "933c4704"
@@ -601,6 +589,18 @@
     ],
     "page/guides/release": [
         "45fa09b1"
+    ],
+    "page/guides/commands": [
+        "973033f7"
+    ],
+    "page/guides/trouble": [
+        "06745422"
+    ],
+    "page/guides/words": [
+        "3244558f"
+    ],
+    "page/guides/froglet": [
+        "c674fbc6"
     ],
     "page/platforms/index": [
         "b58d142d"
@@ -1088,14 +1088,11 @@
     "page/inside/fidelity": [
         "7d4d10bf"
     ],
-    "question/learn/before": [
-        "39383c4a"
-    ],
     "question/learn/01-window": [
         "8897bd2d"
     ],
-    "question/learn/02-game": [
-        "8b54962e"
+    "question/learn/02-timer": [
+        "542531cb"
     ],
     "question/learn/03-change": [
         "e94f7df8"
@@ -1142,7 +1139,8 @@
         "02ed6ba5"
     ],
     "question/learn/17-orders": [
-        "37dac173"
+        "37dac173",
+        "357f9614"
     ],
     "question/learn/18-identity": [
         "360c3566"
@@ -1257,6 +1255,18 @@
     ],
     "question/guides/release": [
         "c85a4275"
+    ],
+    "question/guides/commands": [
+        "65030f58"
+    ],
+    "question/guides/trouble": [
+        "c2fe84f3"
+    ],
+    "question/guides/words": [
+        "eb36440e"
+    ],
+    "question/guides/froglet": [
+        "8b874066"
     ],
     "question/platforms/index": [
         "73685ff6"

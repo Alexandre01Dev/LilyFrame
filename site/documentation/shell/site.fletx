@@ -123,7 +123,7 @@ export fun Yet(children: List<Node>? = null): Node {
     return <span class="yet"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/></svg>{if (children != null) <span>{children}</span> else <Words id="yet.label"/>}</span>;
 }
 
-// ---- The book
+// ---- The lessons
 
 // A word of the glossary (coverage/glossary.tsv), where a page uses it first.
 export fun Term(id: String, children: List<Node>): Node { return <a class="term" href={href("glossary") + "#" + id}>{children}</a>; }
@@ -134,12 +134,12 @@ export fun Margin(kind: String, children: List<Node>): Node {
     return <aside class="margin"><p class="margin-for"><Words id={"margin." + kind}/></p>{children}</aside>;
 }
 
-// The end of a chapter: what the reader can now do, in three to five lines of a list, then one or two <Try>.
+// The end of a lesson: what the reader can now do, in three to five lines of a list, then one or two <Try>.
 export fun Recap(children: List<Node>): Node {
     return <section class="recap"><h2 data-label="recap.title"><Words id="recap.title"/></h2>{children}</section>;
 }
 
-// Something to do alone, a little harder than the chapter. <Answer> follows it.
+// Something to do alone, a little harder than the lesson. <Answer> follows it.
 export fun Try(children: List<Node>): Node { return <p class="try-it"><strong><Words id="recap.try"/>{" "}</strong>{children}</p>; }
 
 // The answer of a <Try>, folded.

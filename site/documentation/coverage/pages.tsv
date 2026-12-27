@@ -7,9 +7,8 @@ licence	all	The licence
 measures	all	Measurements
 glossary	all	Glossary
 learn/index	all	Your first application
-learn/before	all	Before you begin		Is this book for me?
 learn/01-window	all	A page in a window	First steps	How do I put my page in a window?
-learn/02-game	all	A small game, in one sitting	First steps	What does a whole application look like?
+learn/02-timer	all	A tea timer, from nothing	First steps	Can I make something real right away?
 learn/03-change	all	Change it while it runs	First steps	Must I start again at each change?
 learn/04-layout	all	One page, every width	The page	Does my CSS work?
 learn/05-scripts	all	Your HTML and CSS, as they are	The page	Can I keep the HTML that I have?
@@ -24,7 +23,7 @@ learn/13-share	all	What the screens share	A screen that grows	Where do I keep wh
 learn/14-modules	all	Several files, a long calculation	A screen that grows	How do I compute without stopping the page?
 learn/15-data	all	Data from elsewhere	A screen that grows	What do I show while it loads, and when it fails?
 learn/16-tests	all	Test your page	A screen that grows	How do I know that it still works?
-learn/17-orders	all	Project: Lily’s order book	A screen that grows	Can I build one from start to end?
+learn/17-orders	all	To build: Lily’s order book	A screen that grows	Can I make a whole application alone?
 learn/18-identity	all	Its name, its icon, its title bar	The application	How does it become an application?
 learn/19-files	all	Open and save, with permission	The application	How do I open and save a file?
 learn/20-keep	all	Keep what was written	The application	Is my text there tomorrow?
@@ -37,11 +36,7 @@ learn/26-systems	all	One application for each system	Hand it over	What do I give
 learn/27-web	all	The same project, on the web	Go further	Can it be a website too?
 learn/28-embed	all	Inside your own program	Go further	Can my C, C# or Python program show it?
 learn/29-draw	all	Draw it yourself	Go further	What if no element does what I want?
-learn/30-journal	all	Final project: the pond journal	Go further	What does a finished application hold?
-learn/appendix-a-commands	all	A. Commands at a glance	Appendices
-learn/appendix-b-trouble	all	B. When something does not work	Appendices
-learn/appendix-c-from	all	C. The words you know	Appendices
-learn/appendix-d-froglet	all	D. Froglet in two pages	Appendices
+learn/30-journal	all	To build: the pond journal	Go further	What does a finished application hold?
 guides/index	all	One task, one page
 guides/compilation	all	From HTML and CSS to a native window	Start from what you have
 guides/frameworks	all	With your framework	Start from what you have	Does my framework work here?
@@ -69,13 +64,17 @@ guides/memory	all	Find what takes the memory	Finish it	What takes all this memor
 guides/picture-of-a-page	all	Take a picture of a page	Finish it	How do I make a picture of my page?
 guides/package	all	Hand over your application	Finish it	What do I send to somebody?
 guides/release	all	Prepare a release	Finish it	What do I check before I send it?
+guides/commands	all	The commands, at a glance	When you need it	What was that command again?
+guides/trouble	all	When something does not work	When you need it	Why is my window empty?
+guides/words	all	The words that you know already	When you need it	What is the name of that here?
+guides/froglet	all	Froglet, what a screen needs	When you need it	Where do I learn the language?
 platforms/index	all	One application, everywhere		Where does my application run?
 platforms/macos	all	On macOS		How do I make a Mac application?
 platforms/windows	all	On Windows		How do I make a Windows application?
 platforms/web	all	On the web		Can the same application be a website?
-platforms/linux	soon	On Linux		When does it run on Linux?
-platforms/iphone	soon	On iPhone and iPad		When does it run on an iPhone?
-platforms/android	soon	On Android		When does it run on Android?
+platforms/linux	all	On Linux		When does it run on Linux?
+platforms/iphone	all	On iPhone and iPad		When does it run on an iPhone?
+platforms/android	all	On Android		When does it run on Android?
 platforms/one-code	all	One code for all		What changes from one system to another?
 platforms/from-here	all	Build for another system		Can I build for Windows on a Mac?
 platforms/inside	all	Inside another program		Can I show a page in my game or my program?

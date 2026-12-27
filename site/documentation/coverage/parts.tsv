@@ -1,6 +1,6 @@
 # The course, part by part, for <Lessons/>. title: the group of its pages in pages.tsv.
 numeral	title	blurb	chapters
-I	First steps	A page in its window, then a whole small game.	learn/01-window learn/02-game learn/03-change
+I	First steps	A page in its window, then a timer that you keep.	learn/01-window learn/02-timer learn/03-change
 II	The page	Layout, words, pictures, forms, movement.	learn/04-layout learn/05-scripts learn/06-place learn/07-text learn/08-pictures learn/09-forms learn/10-motion
 III	A screen that grows	Components, several screens, tests, and a first project.	learn/11-components learn/12-screens learn/13-share learn/14-modules learn/15-data learn/16-tests learn/17-orders
 IV	The application	A name and an icon, real files, a menu.	learn/18-identity learn/19-files learn/20-keep learn/21-menu learn/22-node

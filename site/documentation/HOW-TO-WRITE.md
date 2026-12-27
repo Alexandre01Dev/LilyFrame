@@ -4,14 +4,14 @@
 > style a plain `notes.css`; the same window in HTML and JavaScript is the second tab. `learn/index` and `learn/01-window` are written in
 > this form, in both languages: copy their shape. Nobody has to redo them.
 
-**What this documentation is** (27 December 2026, asked by the owner): complete, as easy to follow and as interesting as the Rust book, and
-progressive. Three kinds of pages:
+**What this documentation is** (27 December 2026, asked by the owner): complete, easy to follow, interesting and progressive. **It is not a book**, and
+takes nothing of the shape of another language's book: no chapter, no foreword, no appendix, no guessing game. Three kinds of pages:
 
-- **The book** (`learn/`). Thirty chapters that follow each other, then appendices. Each one builds on what the chapters before have
-  taught, and on nothing else: a word or a tag that no earlier chapter has shown is explained there, or is a `<Term>`. A chapter starts from
-  something that the reader wants to do, shows it running in the first screen, lets them break it, then says why it works. It ends
-  with `<Recap>` (three to five things they can do now) and one or two `<Try>` with an `<Answer>`. Chapters 2, 17 and 30 are whole
-  applications, written piece by piece, and every piece runs.
+- **The lessons** (`learn/`). One makes something, and sees it in a window, from the first minute. Each lesson adds one thing to what the reader has already
+  made, takes five to ten minutes, and builds on the lessons before it and on nothing else: a word or a tag that no earlier lesson has shown is
+  explained there, or is a `<Term>`. It opens on the finished window, which runs in the page; the reader changes it, breaks it, repairs it, then
+  learns why it works. It ends with `<Recap>` (three to five things they can do now) and one or two `<Try>` with an `<Answer>`. Lessons 2, 17 and
+  30 are whole applications, that the reader keeps and uses.
 - **The guides** (`guides/`, `platforms/`, `embed/`). One task, one page: somebody arrives from the search with a question, and leaves with it done.
 - **The reference** (`reference/`, `embed/functions`, `froglight/messages`, `packages/`, `inside/`). Everything that LilyFrame has, by name. One page a
   family: two sentences on what the family is for, one example that runs, then a `<table>` or an `<h3>` a name: what it does, its values, its
@@ -154,7 +154,7 @@ gives it a name and its language; `type="json"` its language alone.
 | `<Aside>…</Aside>` | a small line: where and when something was measured |
 | `<Term id="state">state</Term>` | a word of `coverage/glossary.tsv`, where the page uses it first. Only the ids that are there: ask for another one in your result |
 | `<Margin kind="electron">…</Margin>` | two or three lines for some readers: `electron`, `tauri`, `web`, `react`, `hood` (how it works inside), `froglet`. Its children are `<p>`. One or two a page, never what everybody needs |
-| `<Recap><ul>…</ul><Try>…</Try><Answer><p>…</p></Answer></Recap>` | the end of a chapter of the book. The answer is code or words that were run |
+| `<Recap><ul>…</ul><Try>…</Try><Answer><p>…</p></Answer></Recap>` | the end of a lesson. The answer is code or words that were run |
 
 ### Pictures
 
