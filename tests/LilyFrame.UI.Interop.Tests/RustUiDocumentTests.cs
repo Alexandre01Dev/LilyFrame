@@ -409,7 +409,7 @@ public sealed class RustUiDocumentTests
     }
 
     [Fact]
-    public void StyleValuesL5RefusesAreInvalidStylesThatNameTheNode()
+    public void InvalidDocumentStylesNameTheNodeAndLeaveTheSceneIntact()
     {
         using Harness harness = new();
         harness.ApplyOk([Insert(UiNodeRef.None, 100, 100), Insert(UiNodeRef.Inserted(0), 10, 10)]);
@@ -423,7 +423,7 @@ public sealed class RustUiDocumentTests
             box with { Basis = UiLength.Points(double.NaN) },
             box with { Grow = double.NaN },
             box with { Shrink = -1 },
-            box with { AspectRatio = -2 },
+            box with { AspectRatio = double.NegativeInfinity },
             box with { AspectRatio = double.PositiveInfinity },
             box with { RowGap = UiLength.Points(-1) },
             box with { Padding = UiEdgeLengths.All(UiLength.Points(-0.5)) },
@@ -446,6 +446,19 @@ public sealed class RustUiDocumentTests
             Assert.Equal(info.DocumentRevision, result.DocumentRevision);
         }
         Assert.Equal(before, harness.Scene());
+
+        // A negative ratio denotes the natural ratio of the content box, even with border-box sizing.
+        UiStyle picture = box with
+        {
+            Width = UiLength.Points(24),
+            Height = UiLength.Auto,
+            BoxSizing = UiBoxSizing.BorderBox,
+            Padding = UiEdgeLengths.All(UiLength.Points(2)),
+            AspectRatio = -2,
+        };
+        harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(leaf), UiStyleFields.All, picture)]);
+        UiSceneItem image = harness.Scene()[1];
+        Assert.Equal((24.0, 14.0), (image.Width, image.Height));
 
         // Negative margins and insets, zero sizes and percentages are valid CSS.
         UiStyle accepted = box with
