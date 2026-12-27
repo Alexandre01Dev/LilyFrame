@@ -6,7 +6,7 @@
 >   renderer, but its host and bridge are not yet implemented.
 > - Froglet and LilyFrame live in separate repositories. An eventual native integration needs an explicit public
 >   interface; LilyFrame does not directly reference Core or FrogUI projects.
-> - Licence: Studio, in `studio/`, and the rest of LilyFrame follow the root `LICENSE`.
+> - Studio follows the root [LICENSE](../LICENSE), like the rest of LilyFrame.
 > - LilyFrame Studio is not implemented. The existing FrogStudio editor and operation log are separate projects;
 >   cross-target UI editing, MOSS/CSS integration, AI and plugin panels remain future work.
 
