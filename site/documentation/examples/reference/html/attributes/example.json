@@ -1,1 +1,1 @@
-{"id": "reference/html/attributes", "folder": "attributes", "order": ["index.html", "try.js", "style.css"], "run": {"html": "froglight --site attributes --size 480x300"}, "window": {"height": 300}}
+{"id": "reference/html/attributes", "folder": "attributes", "order": ["index.html", "try.js", "style.css"], "run": {"html": "froglight --site attributes --size 480x300"}, "window": {"height": 190}}

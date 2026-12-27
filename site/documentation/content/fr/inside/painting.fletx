@@ -1,11 +1,11 @@
-// from: b9bef675
+// from: ec2b1fd6
 include std.dom;
 import site.{Page, Lead, Window, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Les boîtes ont leur place. Cette étape écrit la liste de tout ce qu’il faut dessiner, dans l’ordre où le dessiner.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>L’ordre</h2>
         <p>Ce qui est dessiné après recouvre ce qui est dessiné avant. Pour chaque groupe de couches, CSS dit : son fond et sa bordure, puis les boîtes à <code>z-index</code> négatif, puis le flux de la page dans l’ordre du fichier, puis les boîtes placées à <code>z-index</code> 0 ou auto, puis les positives.</p>

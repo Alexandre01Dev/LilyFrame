@@ -7,6 +7,6 @@
     ],
     "run": "froglight --site demo --size 640x280",
     "window": {
-        "height": 280
+        "height": 274
     }
 }

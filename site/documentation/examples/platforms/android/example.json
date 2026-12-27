@@ -1,9 +1,16 @@
 {
     "id": "platforms/android",
     "folder": "notes",
-    "order": ["index.html", "notes.css"],
+    "order": [
+        "index.html",
+        "notes.css"
+    ],
     "run": {
         "html": "froglight --site notes --device mobile --platform android --size 411x640"
     },
-    "window": { "height": 460, "width": true, "under": true }
+    "window": {
+        "height": 262,
+        "width": true,
+        "under": true
+    }
 }

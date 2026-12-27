@@ -1,6 +1,6 @@
 body {
   margin: 0;
-  padding: 18px;
+  padding: 20px 22px;
   font: 15px/1.5 system-ui, sans-serif;
   background: #f4f7f5;
   color: #17352c;
@@ -17,6 +17,7 @@ button {
   border-radius: 99px;
   background: #1f6f55;
   color: #fff;
+  cursor: pointer;
 }
 button:disabled { opacity: 0.45; }
 input:not([type=checkbox], [type=radio],
@@ -24,15 +25,16 @@ input:not([type=checkbox], [type=radio],
     [type=image], [type=submit], [type=reset],
     [type=button]),
 textarea, select {
+  box-sizing: border-box;
+  width: 100%;
   font: inherit;
   color: inherit;
-  padding: 5px 10px;
+  padding: 7px 12px;
   border: 1px solid #b9cdc4;
   border-radius: 10px;
   background: #fff;
 }
 select { appearance: base-select; }
-input, progress, meter { accent-color: #1f6f55; }
 input[type=submit], input[type=reset],
 input[type=button] {
   font: inherit;
@@ -45,6 +47,34 @@ input[type=button] {
 fieldset {
   border: 1px solid #cddbd4;
   border-radius: 14px;
-  margin: 0 0 12px;
+  margin: 0 0 14px;
+  padding: 8px 16px 14px;
 }
-label { display: block; margin: 6px 0; }
+input[type=reset] { background: #dcebe4; color: inherit; }
+legend { padding: 0 6px; font-weight: 600; }
+label { display: grid; gap: 4px; margin-bottom: 12px; }
+label:has([type=checkbox]) {
+  display: block;
+  margin: 0;
+}
+[type=checkbox] {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin: 0 6px 0 0;
+  border: 1px solid #6d8a80;
+  border-radius: 6px;
+  background: #fff;
+  vertical-align: -4px;
+}
+[type=checkbox]:checked { background: #1f6f55; }
+[type=checkbox]:checked::before {
+  content: "";
+  display: block;
+  width: 5px;
+  height: 10px;
+  margin: 1px 0 0 6px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+}

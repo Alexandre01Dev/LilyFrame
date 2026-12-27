@@ -1,9 +1,14 @@
 {
     "id": "platforms/linux",
     "folder": "notes",
-    "order": ["index.html", "notes.css"],
+    "order": [
+        "index.html",
+        "notes.css"
+    ],
     "run": {
         "html": "froglight --site notes --platform linux --size 640x360"
     },
-    "window": { "height": 340, "under": true }
+    "window": {
+        "height": 262
+    }
 }

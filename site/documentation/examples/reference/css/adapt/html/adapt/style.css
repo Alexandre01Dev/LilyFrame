@@ -16,6 +16,9 @@ body {
   container-type: inline-size;
 }
 
+b { font-size: 19px; }
+p { margin: 4px 0 0; }
+
 article {
   display: flex;
   flex-direction: column;
@@ -26,7 +29,7 @@ article {
 }
 
 .pad {
-  height: 90px;
+  height: 120px;
   border-radius: 12px;
   background: linear-gradient(#8fc7dd, #3f8f6a);
 }
@@ -34,5 +37,5 @@ article {
 /* Change 420px, then narrow the window. */
 @container (width > 420px) {
   article { flex-direction: row; }
-  .pad { width: 180px; flex: none; }
+  .pad { width: 240px; flex: none; }
 }

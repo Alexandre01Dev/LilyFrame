@@ -3,7 +3,7 @@ const out = document.querySelector("#out");
 
 function measure() {
   const box = pad.getBoundingClientRect();
-  out.textContent = "Boîte à l'écran: "
+  out.textContent = "Boîte à l’écran : "
     + Math.round(box.width) + " × "
     + Math.round(box.height);
 }

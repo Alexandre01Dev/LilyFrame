@@ -6,8 +6,15 @@ body {
   color: #14342c;
 }
 
+body {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+}
+
 svg {
-  margin-right: 24px;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: visible;
 }
 

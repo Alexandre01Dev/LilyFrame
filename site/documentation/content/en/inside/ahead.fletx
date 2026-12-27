@@ -4,7 +4,7 @@ import site.{Page, Lead, Window, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>What can be prepared before the window opens is prepared, so that the page is there sooner.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>Scripts already read</h2>
         <p>An engine reads a script and turns it into its own short form before it runs it. That form is kept on the disk, so the next start of the same file skips the reading.</p>

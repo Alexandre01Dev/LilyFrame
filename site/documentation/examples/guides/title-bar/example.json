@@ -14,7 +14,7 @@
         "on": "macOS, Windows"
     },
     "window": {
-        "height": 300,
+        "height": 240,
         "bar": "page"
     }
 }

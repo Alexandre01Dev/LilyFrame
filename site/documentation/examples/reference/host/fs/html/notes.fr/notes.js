@@ -17,7 +17,7 @@ function show() {
 
   for (const [name] of lily.fs.readdir(folder).sort()) {
     const bytes = lily.fs.readFile(folder + '/' + name);
-    say(name + ': ' + new TextDecoder().decode(bytes));
+    say(name + ' : ' + new TextDecoder().decode(bytes));
   }
 }
 

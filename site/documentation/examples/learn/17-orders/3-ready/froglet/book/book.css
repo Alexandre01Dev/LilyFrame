@@ -100,6 +100,7 @@ li {
   background: var(--card);
 }
 li .dots { grid-row: 2; }
+li b:nth-last-child(2) { grid-row: 1 / 3; }
 li button, li > span:last-child {
   grid-area: 1 / 2 / 3;
   align-self: center;

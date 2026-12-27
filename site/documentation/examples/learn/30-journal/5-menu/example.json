@@ -24,6 +24,7 @@
         "on": "macOS"
     },
     "window": {
+        "light": "light-dark(#e6f2ef, #17323b)",
         "height": 520,
         "under": true,
         "page": "index.html",

@@ -7,5 +7,5 @@
         "html": "froglight --site crossing --size 720x480",
         "on": "Windows, macOS"
     },
-    "window": { "height": 440 }
+    "window": { "height": 450 }
 }

@@ -27,7 +27,7 @@ fun OnePad(id: String): Node {
     derived frog = find(id)?.frog ?? "";
     if (name == "") { return <p>There is no such lily pad. <a href="#/">Back to the pond</a></p>; }
     return <section>
-        <p><a href="#/">← Back to the pond</a></p>
+        <p><a href="#/">Back to the pond</a></p>
         <h1>{name}</h1>
         {if (frog != "") <p>{frog} is on it.</p> else <div>
             <p>Nobody is on it.</p>

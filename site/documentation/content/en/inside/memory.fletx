@@ -4,7 +4,7 @@ import site.{Page, Lead, Window, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>A page keeps some things so that it need not make them again. When memory is short, it gives them back.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>A budget</h2>
         <p>FrogLight gives an application a budget of memory. On a computer it is an eighth of the machine’s memory, between 256 MB and 1 GB; on a phone a sixteenth, between 96 and 256 MB. You choose your own with <code>--memory-budget</code> and a number of MB.</p>

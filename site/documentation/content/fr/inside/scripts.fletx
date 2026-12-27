@@ -1,11 +1,11 @@
-// from: d208e845
+// from: fe31aa22
 include std.dom;
 import site.{Page, Lead, Window, Excerpt, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Le script d’une page a besoin d’un moteur pour tourner, et d’un document à qui parler. LilyFrame apporte les deux.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
         <Excerpt id="inside/page" file="notes.js"/>
 
         <h2>Un document à lui</h2>

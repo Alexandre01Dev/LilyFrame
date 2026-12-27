@@ -2,7 +2,7 @@
   color-scheme: light dark;
   font: 15px/1.4 system-ui, sans-serif;
   --ink: light-dark(#1c2340, #e9ecff);
-  --soft: light-dark(#5a628a, #97a0cf);
+  --soft: light-dark(#4d5479, #97a0cf);
 }
 body {
   display: grid;

@@ -1,11 +1,11 @@
-// from: 17d2394a
+// from: cb922827
 include std.dom;
 import site.{Page, Lead, Window, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Le moteur est comparé à Chromium, boîte par boîte, sur 30 822 pages des essais communs du web.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>Le chiffre</h2>
         <p>Avec la révision <code>a42cd2cf</code>, le 24 décembre 2026, 29 958 des 30 822 pages ont réussi : 97,2 %.</p>

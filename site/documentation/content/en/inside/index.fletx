@@ -4,7 +4,7 @@ import site.{Page, Lead, Window, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>One small page, followed from its file to the screen. Each step has a page of its own.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
         <p>A title, a note and a button. Press the button: the note changes. Here is what happens in between, in the order it happens.</p>
         <svg viewBox="0 0 360 716" width="100%" style={{"max-width": "440px", "display": "block", "margin": "36px auto 0"}} role="group" aria-label="The way from a file to the screen, in seven steps">
         <a href="reading.html">

@@ -1,11 +1,11 @@
-// from: a126dfdd
+// from: 1338350e
 include std.dom;
 import site.{Page, Lead, Window, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Une page garde certaines choses pour ne pas les refaire. Quand la mémoire manque, elle les rend.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>Un budget</h2>
         <p>FrogLight donne à une application un budget de mémoire. Sur un ordinateur, un huitième de la mémoire de la machine, entre 256 Mo et 1 Go ; sur un téléphone un seizième, entre 96 et 256 Mo. Vous fixez le vôtre avec <code>--memory-budget</code> et un nombre de Mo.</p>

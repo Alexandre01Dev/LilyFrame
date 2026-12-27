@@ -18,7 +18,17 @@ article {
   background: light-dark(#ffffff, #172b23);
 }
 p { margin: 0; }
-button { min-height: 44px; font: inherit; }
+button {
+  min-height: 44px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 10px;
+  background: light-dark(#1f7a45, #6fce8b);
+  color: light-dark(#ffffff, #0f2019);
+  font: inherit;
+  cursor: pointer;
+}
 @media (width > 600px) {
   main { grid-template-columns: 1fr 1fr; }
+  button { grid-column: 1 / -1; justify-self: start; }
 }

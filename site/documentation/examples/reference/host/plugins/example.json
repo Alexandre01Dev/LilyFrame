@@ -3,7 +3,7 @@
     "folder": "notes",
     "order": ["notes.js", "hello.c", "index.html", "notes.css"],
     "run": {
-        "html": "clang -dynamiclib notes/hello.c -o hello.dylib\nfroglight --site notes --app --plugin hello=hello.dylib --wait 800 --size 640x220",
+        "html": "clang -dynamiclib notes/hello.c -o hello.dylib\nfroglight --site notes --app --plugin hello=hello.dylib --wait 800 --size 640x240",
         "on": "macOS"
     }
 }

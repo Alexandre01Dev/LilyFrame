@@ -1,1 +1,1 @@
-{"id": "reference/html/structure", "folder": "structure", "order": ["index.html", "style.css"], "run": {"html": "froglight --site structure --size 520x440"}, "window": {"height": 440}}
+{"id": "reference/html/structure", "folder": "structure", "order": ["index.html", "style.css"], "run": {"html": "froglight --site structure --size 520x440"}, "window": {"height": 392}}

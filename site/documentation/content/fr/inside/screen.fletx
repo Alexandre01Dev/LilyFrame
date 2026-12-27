@@ -1,11 +1,11 @@
-// from: 7382898b
+// from: 22737f72
 include std.dom;
 import site.{Page, Lead, Window, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>La liste est prête. FrogLight la donne à la carte graphique, qui remplit la fenêtre.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>Une forme, une petite fiche</h2>
         <p>Chaque forme de la liste devient une courte fiche. FrogLight les envoie toutes à la carte d’un coup à chaque image, et dessine en une fois les formes qui se suivent avec la même image et la même découpe. Le programme de la carte qui colore les points est celui de l’interface de FrogEngine.</p>

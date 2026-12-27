@@ -22,7 +22,7 @@ img {
 .glass {
   position: absolute;
   inset: auto 16px 16px;
-  padding: 14px;
+  padding: 12px 14px;
   border-radius: 12px;
   background: rgb(255 255 255 / 35%);
   backdrop-filter: blur(9px) saturate(1.6);
@@ -38,7 +38,7 @@ img {
 .row img {
   width: 25%;
   min-width: 0;
-  height: 80px;
+  height: 76px;
   object-fit: cover;
 }
 

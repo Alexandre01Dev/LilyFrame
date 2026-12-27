@@ -1,6 +1,6 @@
 body {
   margin: 0;
-  padding: 18px;
+  padding: 20px 22px;
   font: 15px/1.5 system-ui, sans-serif;
   background: #f4f7f5;
   color: #17352c;
@@ -17,16 +17,48 @@ button {
   border-radius: 99px;
   background: #1f6f55;
   color: #fff;
+  cursor: pointer;
 }
 button:disabled { opacity: 0.45; }
 h1 { font-size: 20px; }
 input:not([type=checkbox]) {
   font: inherit;
-  padding: 5px 10px;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 4px;
+  padding: 7px 12px;
   border: 1px solid #b9cdc4;
   border-radius: 10px;
 }
-input { accent-color: #1f6f55; }
+[type=checkbox] {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin: 0 6px 0 0;
+  border: 1px solid #6d8a80;
+  border-radius: 6px;
+  background: #fff;
+  vertical-align: -4px;
+}
+[type=checkbox]:checked { background: #1f6f55; }
+[type=checkbox]:checked::before {
+  content: "";
+  display: block;
+  width: 5px;
+  height: 10px;
+  margin: 1px 0 0 6px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+}
+main > button {
+  position: absolute;
+  top: 18px;
+  right: 22px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+}
 /* Read, not shown */
 .sr {
   position: absolute;

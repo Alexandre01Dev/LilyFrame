@@ -1,4 +1,4 @@
-// from: 07c21006
+// from: 545dde13
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Pair, Shot, InFroglet, InHtml, Care, Xref};
 
@@ -8,7 +8,7 @@ export fun App(): Node {
         <Example id="guides/dark"/>
         <Pair>
             <Shot src="examples/guides/dark/output/froglet.fr.png" alt="La page le jour : vert pâle, texte foncé"/>
-            <Shot src="examples/guides/dark/output/froglet.dark.fr.png" alt="La même page la nuit : vert foncé, texte pâle, et la liste des choix est sombre aussi"/>
+            <Shot src="examples/guides/dark/output/froglet.dark.fr.png" alt="La même page la nuit : vert foncé, texte pâle, et les trois choix sont sombres aussi"/>
         </Pair>
 
         <h2>Suivre le système</h2>

@@ -4,7 +4,7 @@ import site.{Page, Lead, Window, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>The engine is compared with Chromium, box by box, on 30,822 pages of the web’s shared tests.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>The figure</h2>
         <p>With revision <code>a42cd2cf</code>, on 24 December 2026, 29,958 of the 30,822 pages passed: 97.2 %.</p>

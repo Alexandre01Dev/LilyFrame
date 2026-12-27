@@ -1,11 +1,11 @@
-// from: ad1c94cf
+// from: 9d9fae4a
 include std.dom;
 import site.{Page, Lead, Window, Excerpt, Code, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Une page arrive sous forme de texte. La première étape en fait un arbre : chaque élément, avec ce qu’il contient.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>Le fichier</h2>
         <Excerpt id="inside/page" file="index.html"/>

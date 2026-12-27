@@ -27,7 +27,7 @@ fun OnePad(id: String): Node {
     derived frog = find(id)?.frog ?? "";
     if (name == "") { return <p>Ce nénuphar n’existe pas. <a href="#/">Retour à la mare</a></p>; }
     return <section>
-        <p><a href="#/">← Retour à la mare</a></p>
+        <p><a href="#/">Retour à la mare</a></p>
         <h1>{name}</h1>
         {if (frog != "") <p>{frog} est dessus.</p> else <div>
             <p>Personne n’est dessus.</p>

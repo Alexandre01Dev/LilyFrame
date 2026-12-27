@@ -22,7 +22,7 @@ document.querySelector("#seal").onclick = async () => {
   const open =
     await crypto.subtle.decrypt(how, key, sealed);
   document.querySelector("#out").textContent =
-    `${sealed.byteLength} octets scellés, ouverts: ` +
+    `${sealed.byteLength} octets scellés, ouverts : ` +
     new TextDecoder().decode(open);
 };
 

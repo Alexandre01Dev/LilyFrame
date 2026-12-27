@@ -1,9 +1,14 @@
 {
     "id": "froglight/bundle",
     "folder": "notes",
-    "order": ["index.html", "notes.css"],
+    "order": [
+        "index.html",
+        "notes.css"
+    ],
     "run": {
         "html": "froglight --site notes --app --size 640x220 --build notes.lfb\nfroglight notes.lfb"
     },
-    "window": { "height": 220, "under": true }
+    "window": {
+        "height": 196
+    }
 }

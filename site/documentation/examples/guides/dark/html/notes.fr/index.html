@@ -9,11 +9,11 @@
   <main data-look="system">
     <h1>L’étang, jour et nuit</h1>
     <p class="card">Lily a commandé cinq nénuphars. Un pour vous.</p>
-    <select aria-label="Aspect">
-      <option value="system">Comme le système</option>
-      <option value="light">Clair</option>
-      <option value="dark">Sombre</option>
-    </select>
+    <div class="pick" role="group" aria-label="Aspect">
+      <button value="system" aria-pressed="true">Comme le système</button>
+      <button value="light" aria-pressed="false">Clair</button>
+      <button value="dark" aria-pressed="false">Sombre</button>
+    </div>
   </main>
   <script src="notes.js"></script>
 </body>

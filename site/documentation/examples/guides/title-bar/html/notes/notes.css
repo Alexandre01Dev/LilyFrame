@@ -16,10 +16,11 @@ header {
     - env(titlebar-area-width, 100vw) + 16px);
   background: light-dark(#c9e8d2, #16301f);
 }
-h1 { margin: 0; font-size: 16px; }
+h1 { margin: 0; font-size: 16px; white-space: nowrap; }
 input {
   app-region: no-drag;
   width: 180px;
+  min-width: 0;
   margin-left: auto;
   height: 26px;
   box-sizing: border-box;

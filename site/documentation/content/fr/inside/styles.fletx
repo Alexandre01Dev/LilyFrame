@@ -1,11 +1,11 @@
-// from: abce01ab
+// from: a7ca7edb
 include std.dom;
 import site.{Page, Lead, Window, Excerpt, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>L’arbre dit ce qu’il y a sur la page. Les feuilles de style disent à quoi chaque chose ressemble. Cette étape donne ses valeurs à chaque élément.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>La feuille de notre page</h2>
         <Excerpt id="inside/page" file="notes.css"/>

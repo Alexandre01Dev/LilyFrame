@@ -34,3 +34,13 @@ footer {
   li { padding: 14px; }
   button { min-height: 44px; padding: 8px 18px; }
 }
+button {
+  border: 0;
+  border-radius: 8px;
+  background: light-dark(#1f7a45, #6fce8b);
+  color: light-dark(#ffffff, #0f2019);
+  font: inherit;
+  cursor: pointer;
+}
+button:hover { background: light-dark(#17603a, #8adca2); }
+body { padding-bottom: 56px; }

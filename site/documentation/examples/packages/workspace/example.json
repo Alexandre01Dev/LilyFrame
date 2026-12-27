@@ -9,7 +9,7 @@
     "window": {
         "from": "out",
         "page": "main.html",
-        "height": 380,
+        "height": 374,
         "under": true
     },
     "run": {

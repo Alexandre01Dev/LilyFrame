@@ -4,7 +4,7 @@ const size = document.querySelector("#size");
 
 function tell() {
   count.textContent =
-    "Lignes: " + list.children.length;
+    "Lignes : " + list.children.length;
 }
 
 new MutationObserver(tell)
@@ -12,7 +12,7 @@ new MutationObserver(tell)
 
 new ResizeObserver(([entry]) => {
   const { width, height } = entry.contentRect;
-  size.textContent = "Liste: "
+  size.textContent = "Liste : "
     + Math.round(width) + " × " + Math.round(height);
 }).observe(list);
 

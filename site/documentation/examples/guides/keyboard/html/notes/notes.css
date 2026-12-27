@@ -2,25 +2,27 @@ body {
   margin: 0;
   background: #f4f7f5;
   color: #173b36;
-  font: 16px system-ui, sans-serif;
+  font: 16px/1.45 system-ui, sans-serif;
 }
-main { padding: 16px 20px; }
-h1 { font-size: 22px; margin: 0 0 10px; }
+main { padding: 22px 24px; }
+h1 { margin: 0 0 14px; font-size: 22px; line-height: 1.25; }
+ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 button {
-  font: inherit;
-  padding: 7px 12px;
-  border: 0;
-  border-radius: 8px;
-  background: #173b36;
-  color: #fff;
-}
-ul { list-style: none; margin: 0; padding: 0; }
-li button {
-  display: block;
   width: 100%;
-  margin-bottom: 6px;
-  text-align: left;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 10px;
   background: #dff3e4;
-  color: #173b36;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 button:focus-visible { outline: 3px solid #b4466f; }
+p { margin: 16px 0 0; }

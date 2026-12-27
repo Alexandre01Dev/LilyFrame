@@ -7,7 +7,7 @@
         "html": "froglight --site notes --size 520x200"
     },
     "window": {
-        "height": 200
+        "height": 190
     },
     "order": [
         "notes.fletx",

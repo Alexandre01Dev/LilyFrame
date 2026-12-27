@@ -2,18 +2,21 @@ body {
   margin: 0;
   background: #f4f7f5;
   color: #173b36;
-  font: 16px system-ui, sans-serif;
+  font: 16px/1.45 system-ui, sans-serif;
 }
-main { padding: 16px 20px; }
-h1 { font-size: 22px; margin: 0 0 10px; }
-button {
-  font: inherit;
-  padding: 7px 12px;
-  border: 0;
+nav {
+  display: flex;
+  gap: 4px;
+  padding: 10px 14px;
+  background: #dff3e4;
+}
+a {
+  padding: 5px 12px;
   border-radius: 8px;
-  background: #173b36;
-  color: #fff;
+  color: inherit;
+  text-decoration: none;
 }
-nav { display: flex; gap: 16px; padding: 12px 20px; }
-a { color: #173b36; }
-a[aria-current] { font-weight: 700; }
+a[aria-current] { background: #fff; font-weight: 600; }
+main { padding: 22px 26px; }
+h1 { margin: 0 0 8px; font-size: 22px; line-height: 1.25; }
+p { margin: 0; }

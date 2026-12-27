@@ -10,7 +10,6 @@
         "on": "Windows, macOS"
     },
     "window": {
-        "height": 220,
-        "under": true
+        "height": 160
     }
 }

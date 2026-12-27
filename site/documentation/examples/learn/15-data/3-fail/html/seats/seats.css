@@ -76,7 +76,7 @@ section:has(.free)::before {
 .room { display: grid; align-content: end; justify-items: center; }
 .free { font-size: 68px; font-weight: 700; line-height: 1.15; }
 .free + p { font-size: 17px; font-weight: 600; }
-.curve { width: 100%; margin-top: 8px; }
+.curve { width: 100%; margin-top: 8px; overflow: visible; }
 .line {
   fill: none;
   stroke: var(--lamp);

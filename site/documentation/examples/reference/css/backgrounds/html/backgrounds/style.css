@@ -13,9 +13,10 @@ body {
 }
 
 .paper {
-  flex: 1 1 110px;
-  height: 130px;
-  padding: 12px;
+  box-sizing: border-box;
+  flex: 1 1 140px;
+  height: 112px;
+  padding: 14px 16px;
   border-radius: 14px;
 }
 
@@ -24,7 +25,7 @@ body {
   background:
     linear-gradient(160deg, #ffd9a0, #ff8f70 55%,
       #7a5cc4);
-  color: white;
+  color: #4a1d14;
 }
 
 /* One dot, repeated. */
@@ -34,10 +35,19 @@ body {
       0 0 / 22px 22px #e3f2ea;
 }
 
+.dots b {
+  margin: -4px -8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #e3f2ea;
+}
+
 .lined {
   background:
     repeating-linear-gradient(
       transparent 0 25px, #9cc3e0 25px 26px) white;
+  padding-top: 26px;
+  line-height: 26px;
 }
 
 .wheel {
@@ -50,7 +60,8 @@ body {
 .ink {
   width: fit-content;
   font-size: 54px;
-  margin: 18px 0 0;
+  line-height: 1.2;
+  margin: 14px 0 0;
   background: linear-gradient(90deg,
     #12806a, #3d8ad6, #c4508c);
   background-clip: text;

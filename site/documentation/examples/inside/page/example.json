@@ -2,5 +2,5 @@
     "id": "inside/page",
     "folder": "notes",
     "run": { "html": "froglight --site notes --size 480x300" },
-    "window": { "height": 300 }
+    "window": { "height": 186 }
 }

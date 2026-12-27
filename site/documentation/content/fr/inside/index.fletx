@@ -1,11 +1,11 @@
-// from: e158869b
+// from: 4c3f9427
 include std.dom;
 import site.{Page, Lead, Window, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Une petite page, suivie de son fichier jusqu’à l’écran. Chaque étape a sa page.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
         <p>Un titre, une note et un bouton. Appuyez sur le bouton : la note change. Voici ce qui se passe entre les deux, dans l’ordre où cela se passe.</p>
         <svg viewBox="0 0 360 716" width="100%" style={{"max-width": "440px", "display": "block", "margin": "36px auto 0"}} role="group" aria-label="Le chemin du fichier à l’écran, en sept étapes">
         <a href="reading.html">

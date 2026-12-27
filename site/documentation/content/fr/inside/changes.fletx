@@ -1,11 +1,11 @@
-// from: cea38c77
+// from: 8f9b6a6c
 include std.dom;
 import site.{Page, Lead, Window, Excerpt, Shot, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Vous appuyez sur le bouton, et une phrase change. Le moteur fait le travail que demande cette phrase, pas toute la page de nouveau.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
         <Excerpt id="inside/page" file="notes.js" mark="4"/>
         <Shot src="examples/inside/page/output/after.fr.png" alt="La même page après l’appui sur le bouton : la note dit maintenant Trois nénuphars chacun, sur une seule ligne">
             Après l’appui. La note tient sur une ligne, et le bouton est remonté.

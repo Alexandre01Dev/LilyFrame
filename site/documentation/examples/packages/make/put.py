@@ -11,9 +11,9 @@ spec={
  'graphic':('packages/graphic','notes','notes','index.html',420,['main.flet','pond.dew','index.html','project.pad']),
  'shader':('packages/shader','notes','notes','index.html',420,['rain.dew','main.flet','index.html','project.pad']),
  'willow':('packages/willow','notes','notes/main.fletx','main.html',460,['main.fletx','scene.css','project.pad']),
- 'router':('packages/router','notes','notes/main.fletx','main.html',340,['main.fletx','notes.css','project.pad']),
- 'workspace':('packages/workspace','notes','notes/main.fletx','main.html',380,['main.fletx','notes.css','project.pad']),
- 'app':('packages/app','notes','src/main.fletx','main.html',520,['app.flet','src/screens.fletx','src/rules.flet','src/main.fletx','src/app.css','project.pad']),
+ 'router':('packages/router','notes','notes/main.fletx','main.html',272,['main.fletx','notes.css','project.pad']),
+ 'workspace':('packages/workspace','notes','notes/main.fletx','main.html',374,['main.fletx','notes.css','project.pad']),
+ 'app':('packages/app','notes','src/main.fletx','main.html',520,['app.flet','src/screens.fletx','src/rules.flet','src/main.fletx','src/app.css','src/notes.css','project.pad']),
 }
 for name,(pid,folder,entry,page,height,order) in spec.items():
     own=f'{site}/examples/{pid}'
@@ -49,7 +49,7 @@ for name,(pid,folder,entry,page,height,order) in spec.items():
         if os.path.exists(dst): shutil.rmtree(dst)
         shutil.copytree(f'{work}/out',dst)
         print(name,lang,'built',os.listdir(dst))
-    meta={"id":pid,"folder":folder,"order":order,"window":{"from":"out","page":page,"height":height,"under":True}}
+    meta={"id":pid,"folder":folder,"order":order,"window":{"from":"out","page":page,"height":height,**({} if name=="router" else {"under":True})}}
     build='frog build --target web '+(entry)+' -o out'
     if name=='app':
         meta["run"]={"froglet":"cd notes\nfrog install --allow-capability fs\nfrog x lily gen\nfrog build --target web src/main.fletx -o out\nfroglight --site out --page main.html --size 900x560"}

@@ -4,6 +4,7 @@ tokens @dark { ink: #e3efe8; ground: #0f2019; paper: #172b23; line: #2f4a3e; lea
 page {
     body { margin: 0; background: ground; color: ink; font: 16px 1.5 system-ui, sans-serif }
     a { color: inherit }
+    h1 { margin: 0 0 16px; font-size: 26px }
 }
 
 style page { max-width: 420px; margin: 0 auto; padding: 24px }

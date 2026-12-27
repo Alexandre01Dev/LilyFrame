@@ -8,6 +8,6 @@ document.querySelector("#load").onclick = async () => {
     out.textContent =
       `${pond.lilies} nénuphars, ${pond.frogs} grenouilles`;
   } catch (error) {
-    out.textContent = `Pas lu: ${error.message}`;
+    out.textContent = `Pas lu : ${error.message}`;
   }
 };

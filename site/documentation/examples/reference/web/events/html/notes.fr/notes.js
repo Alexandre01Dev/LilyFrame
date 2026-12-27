@@ -15,5 +15,5 @@ sheet.addEventListener("click", say, {
 
 stop.addEventListener("click", () => {
   cancel.abort();
-  out.textContent = "Plus personne n'écoute.";
+  out.textContent = "Plus personne n’écoute.";
 });

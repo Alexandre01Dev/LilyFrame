@@ -9,7 +9,8 @@ body {
 body {
   display: flex;
   flex-wrap: wrap;
-  gap: 24px 70px;
+  gap: 32px 70px;
+  justify-content: center;
   padding: 36px 30px;
 }
 
@@ -32,7 +33,7 @@ body {
 /* Change an angle. */
 .a { rotate: -12deg; }
 .b { translate: 0 -8px; }
-.c { rotate: 12deg; }
+.c { rotate: 12deg; margin-right: 0; }
 
 .card:hover {
   translate: 0 -24px;

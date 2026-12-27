@@ -7,7 +7,7 @@ const start = performance.now();
 function seconds() {
   const passed = (performance.now() - start) / 1000;
   clock.textContent =
-    Math.floor(passed) + " s depuis l'ouverture";
+    Math.floor(passed) + " s depuis l’ouverture";
 }
 setInterval(seconds, 1000);
 seconds();

@@ -7,7 +7,7 @@ function describe(element) {
   }
   const inside = element.childNodes.length;
   out.textContent = path.join(" > ")
-    + ", nœuds dedans: " + inside;
+    + ", nœuds dedans : " + inside;
 }
 
 document.addEventListener("click", (event) => {

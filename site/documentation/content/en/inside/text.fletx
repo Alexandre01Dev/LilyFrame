@@ -4,7 +4,7 @@ import site.{Page, Lead, Window, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>A sentence is a row of letters. This step cuts it into lines that fit, and places each letter.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
         <p>The note is narrow, so <em>Nine lily pads, shared in</em> stands on a first line and <em>three.</em> on a second.</p>
 
         <h2>Where a line may end</h2>

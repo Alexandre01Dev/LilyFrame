@@ -9,8 +9,7 @@
     "window": {
         "from": "out",
         "page": "main.html",
-        "height": 340,
-        "under": true
+        "height": 272
     },
     "run": {
         "froglet": "frog build --target web notes/main.fletx -o out\nfroglight --site out --page main.html --size 720x460"

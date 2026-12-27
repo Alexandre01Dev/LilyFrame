@@ -13,9 +13,13 @@ body {
   background: #d6ece4;
 }
 
+p { margin: 0 0 14px; }
+
 .track {
   height: 44px;
 }
+
+.track:last-child { height: 34px; }
 
 i {
   display: block;

@@ -4,7 +4,7 @@ import site.{Page, Lead, Window, Excerpt, Shot, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>You press the button and one sentence changes. The engine does the work that this sentence asks for, not the whole page again.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
         <Excerpt id="inside/page" file="notes.js" mark="4"/>
         <Shot src="examples/inside/page/output/after.png" alt="The same page after the button was pressed: the note now says Three lily pads each, on one line">
             After the press. The note now fits on one line, and the button has moved up.

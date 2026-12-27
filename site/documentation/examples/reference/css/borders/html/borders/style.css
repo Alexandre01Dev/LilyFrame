@@ -9,15 +9,15 @@ body {
 .cards {
   display: flex;
   flex-wrap: wrap;
-  gap: 24px;
+  gap: 24px 20px;
   padding: 8px;
 }
 
 article {
-  flex: 1 1 90px;
-  max-width: 160px;
-  height: 66px;
-  padding: 14px;
+  box-sizing: border-box;
+  flex: 1 1 130px;
+  height: 94px;
+  padding: 14px 16px;
   background: white;
 }
 
@@ -34,9 +34,10 @@ article {
 }
 
 .stamp {
-  border: 4px double #c4508c;
+  border: 4px double #b03a78;
   border-radius: 50%;
-  color: #c4508c;
+  color: #b03a78;
+  line-height: 58px;
   text-align: center;
 }
 

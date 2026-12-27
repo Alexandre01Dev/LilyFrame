@@ -18,5 +18,13 @@ textarea {
   color: inherit;
   font: inherit;
 }
-button { padding: 6px 14px; font: inherit; }
+button {
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 8px;
+  background: light-dark(#1f7a45, #6fce8b);
+  color: light-dark(#ffffff, #0f2019);
+  font: inherit;
+  cursor: pointer;
+}
 output { font: 14px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }

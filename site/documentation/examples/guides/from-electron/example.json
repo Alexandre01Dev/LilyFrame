@@ -7,7 +7,7 @@
         "html": "mkdir -p \"$HOME/PondNotes\"\nfroglight --site notes --app --grant \"fs=$HOME/PondNotes\" --size 520x260"
     },
     "window": {
-        "height": 260
+        "height": 256
     },
     "order": [
         "notes.fletx",

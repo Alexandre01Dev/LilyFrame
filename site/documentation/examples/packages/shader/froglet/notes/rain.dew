@@ -1,6 +1,6 @@
 /// A fixed number between 0 and 1 for a whole number.
 fun chance(n: Float): Float {
-    return fract(sin(n * 91.3458) * 47453.5453)
+    return fract(n * (n * 0.3337 + 0.7899))
 }
 
 export shader Rain(time: Float, heavy: Float = 0.5,

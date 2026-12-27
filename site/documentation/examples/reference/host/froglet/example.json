@@ -1,10 +1,17 @@
 {
     "id": "reference/host/froglet",
     "folder": "notes",
-    "order": ["notes.fletx", "keep.js", "index.html", "notes.css"],
+    "order": [
+        "notes.fletx",
+        "keep.js",
+        "index.html",
+        "notes.css"
+    ],
     "run": {
         "froglet": "frog build --target web notes -o out\nfroglight --site out --app --grant \"fs=$HOME/PondNotes\" --size 640x260",
         "on": "macOS"
     },
-    "window": { "height": 270, "under": true }
+    "window": {
+        "height": 276
+    }
 }

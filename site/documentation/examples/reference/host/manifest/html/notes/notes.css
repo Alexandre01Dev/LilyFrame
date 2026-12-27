@@ -6,19 +6,38 @@ body {
   font: 16px/1.5 system-ui, sans-serif;
 }
 main { padding: 20px 24px; }
-h1 { margin: 0 0 12px; font-size: 18px; }
-p { margin: 0 0 10px; }
-ul { margin: 0; padding-left: 20px; }
+h1 { margin: 0 0 14px; font-size: 20px; line-height: 1.3; }
+p { margin: 0; }
+button + p { margin-top: 12px; }
+ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+li, pre {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: light-dark(#ffffff, #172b23);
+}
 pre { margin: 0; white-space: pre-wrap; }
 textarea {
   display: block;
   box-sizing: border-box;
   width: 100%;
   height: 90px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid light-dark(#b9d3c2, #2f4a3e);
+  border-radius: 8px;
+  background: light-dark(#ffffff, #172b23);
+  color: inherit;
   font: inherit;
 }
-button { padding: 6px 14px; font: inherit; }
+button {
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 8px;
+  background: light-dark(#1f7a45, #6fce8b);
+  color: light-dark(#ffffff, #0f2019);
+  font: inherit;
+  cursor: pointer;
+}
 
 header {
   app-region: drag;
@@ -30,4 +49,4 @@ header {
   padding-right: 8px;
   background: light-dark(#c9e8d2, #16301f);
 }
-header button { app-region: no-drag; padding: 0 10px; }
+header button { app-region: no-drag; padding: 3px 12px; font-size: 14px; }

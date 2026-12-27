@@ -312,6 +312,9 @@ pre code { display: block; width: max-content; min-width: 100%; font: inherit; }
 }
 /* Its edge is that of its bar: a dark page would be lost in the night, and a light one in the day. */
 .window-bar, .window iframe { box-shadow: 0 0 0 1px var(--lf-frameBar); }
+/* A page that draws its own bar keeps the three points of the window, in the middle of it. */
+.own-bar .window-bar { top: auto; height: 44px; box-shadow: none; }
+.own-bar .window-bar::before { top: 17px; }
 /* By day a page is no lamp: the water under it is tinted by its frame. */
 :root:not([data-theme="dark"]) .glow { background: color-mix(in srgb, var(--light, #fff) 30%, var(--lf-frameBar)); }
 
@@ -506,7 +509,7 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
     tbody tr:last-child { border-bottom: 1px solid var(--lf-thin); }
     td, tbody tr:last-child td { padding: 0; border: 0; }
     td + td { margin-top: 5px; }
-    td[data-name]:nth-child(n+3)::before { content: attr(data-name) " "; color: var(--lf-soft); }
+    td[data-name]:nth-child(n+3)::before, td[data-name]:nth-child(2):not(:last-child)::before { content: attr(data-name) " "; color: var(--lf-soft); }
     td dl { grid-template-columns: 118px minmax(0, 1fr); gap: 6px 12px; margin-top: 8px; }
     /* The systems where a command runs go under it, with its copy: it has the whole width. */
     :is(.runs > .head, .does) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; }

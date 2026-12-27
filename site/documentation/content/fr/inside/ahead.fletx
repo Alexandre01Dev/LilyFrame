@@ -1,11 +1,11 @@
-// from: 925f8b0c
+// from: 06e56df0
 include std.dom;
 import site.{Page, Lead, Window, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Ce qui peut être préparé avant l’ouverture de la fenêtre l’est, pour que la page arrive plus tôt.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>Des scripts déjà lus</h2>
         <p>Un moteur lit un script et le met sous sa propre forme courte avant de le faire tourner. Cette forme est gardée sur le disque : au démarrage suivant, le même fichier n’est pas relu.</p>

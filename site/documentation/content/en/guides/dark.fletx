@@ -7,7 +7,7 @@ export fun App(): Node {
         <Example id="guides/dark"/>
         <Pair>
             <Shot src="examples/guides/dark/output/froglet.png" alt="The page by day: pale green, dark text"/>
-            <Shot src="examples/guides/dark/output/froglet.dark.png" alt="The same page at night: dark green, pale text, and the list of choices is dark too"/>
+            <Shot src="examples/guides/dark/output/froglet.dark.png" alt="The same page at night: dark green, pale text, and the three choices are dark too"/>
         </Pair>
 
         <h2>Follow the system</h2>

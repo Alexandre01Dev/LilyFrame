@@ -1,6 +1,6 @@
 body {
   margin: 0;
-  padding: 18px;
+  padding: 20px 22px;
   font: 15px/1.5 system-ui, sans-serif;
   background: #f4f7f5;
   color: #17352c;
@@ -17,5 +17,10 @@ button {
   border-radius: 99px;
   background: #1f6f55;
   color: #fff;
+  cursor: pointer;
 }
 button:disabled { opacity: 0.45; }
+a { color: #1f6f55; }
+h1 { font-size: 28px; line-height: 1.2; }
+ul { margin: 0 0 14px; padding-left: 20px; }
+output { margin-left: 8px; font-weight: 600; }

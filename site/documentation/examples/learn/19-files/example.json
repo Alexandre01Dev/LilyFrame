@@ -8,5 +8,5 @@
         "html": "mkdir -p \"$HOME/PondNotes\"\nfroglight --site notes --app --grant \"fs=$HOME/PondNotes\" --size 720x480",
         "on": "macOS"
     },
-    "window": { "height": 360, "under": true, "bar": "page", "page": "index.html" }
+    "window": { "height": 384, "under": true, "bar": "page", "page": "index.html" }
 }

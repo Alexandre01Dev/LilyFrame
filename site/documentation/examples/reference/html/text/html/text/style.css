@@ -1,6 +1,6 @@
 body {
   margin: 0;
-  padding: 18px;
+  padding: 20px 22px;
   font: 15px/1.5 system-ui, sans-serif;
   background: #f4f7f5;
   color: #17352c;
@@ -17,3 +17,5 @@ kbd {
   background: #fff;
 }
 pre { margin: 0; }
+mark { padding: 0 3px; border-radius: 3px; background: #ffe58a; }
+rt { font-size: 10px; }

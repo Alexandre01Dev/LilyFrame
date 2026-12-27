@@ -1,16 +1,16 @@
 body {
-  margin: 16px;
-  font: 16px system-ui, sans-serif;
+  margin: 20px;
+  font: 16px/1.4 system-ui, sans-serif;
   color: #1d3326;
   background: #f4f7f5;
 }
-h2 { margin: 0 0 8px; font-size: 18px; }
+h2 { margin: 0 0 10px; font-size: 20px; }
 .list { margin: 0; padding: 0; list-style: none; }
-.list li { padding: 8px 12px; }
+.list li { padding: 9px 14px; border-radius: 8px; }
 .list li:nth-child(odd) { background: white; }
 .list li:hover { background: #cfe6d6; }
 .list li.done {
-  color: #6b7d72;
+  color: #5a6b61;
   text-decoration: line-through;
 }
 .list li:first-child::before {

@@ -1,11 +1,11 @@
-// from: 4bfb6b4e
+// from: a1bb4b48
 include std.dom;
 import site.{Page, Lead, Window, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Une phrase est une suite de lettres. Cette étape la coupe en lignes qui tiennent, et place chaque lettre.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
         <p>La note est étroite : <em>Neuf nénuphars, partagés</em> se tient sur une première ligne, la fin sur une seconde.</p>
 
         <h2>Où une ligne peut finir</h2>

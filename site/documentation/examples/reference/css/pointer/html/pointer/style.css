@@ -13,13 +13,17 @@ body {
 
 label {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
+
+[type="range"] { flex: 1; margin: 0; }
+[type="checkbox"] { width: 20px; height: 20px; margin: 0; }
 
 textarea {
   field-sizing: content;
+  box-sizing: border-box;
   min-width: 180px;
   max-width: 100%;
   padding: 10px;
@@ -42,7 +46,7 @@ textarea {
 }
 
 .tiles div {
-  padding: 16px;
+  padding: 10px 14px;
   border-radius: 10px;
   background: #d6ece4;
   user-select: none;

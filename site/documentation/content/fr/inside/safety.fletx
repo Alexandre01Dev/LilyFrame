@@ -1,11 +1,11 @@
-// from: c19f5522
+// from: 32d5c488
 include std.dom;
 import site.{Page, Lead, Window, Aside, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Une page est un contenu. L’ouvrir donne à ses scripts la page et ses propres fichiers. Tout le reste doit être accordé, par vous.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
         <p>Cette page ne demande rien. Son script change sa propre note, et c’est tout ce qu’il atteint sur la machine.</p>
 
         <h2>Qui décide</h2>

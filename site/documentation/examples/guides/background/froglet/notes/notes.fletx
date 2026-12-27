@@ -1,7 +1,7 @@
 include std.dom;
 
 export fun App(): Node {
-    state found = "";
+    state found = "Nothing counted yet.";
     state taps = 0;
 
     // What the script answers comes as a message of the document.

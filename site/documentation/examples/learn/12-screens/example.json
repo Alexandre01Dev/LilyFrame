@@ -3,5 +3,5 @@
     "folder": "pond",
     "order": ["pond.fletx", "pads.fletx", "pond.moss"],
     "run": "frog build --target web pond/pond.fletx -o out\nfroglight --site out --page pond.html --size 480x360",
-    "window": { "height": 340 }
+    "window": { "height": 290 }
 }

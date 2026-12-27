@@ -4,7 +4,7 @@ import site.{Page, Lead, Window, Aside, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>A page is content. Opening one gives its scripts the page and its own files. Everything more has to be granted, by you.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
         <p>This page asks for nothing. Its script changes its own note, and that is all it can reach on the machine.</p>
 
         <h2>Who decides</h2>

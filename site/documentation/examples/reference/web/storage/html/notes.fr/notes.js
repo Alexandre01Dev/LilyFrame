@@ -5,7 +5,7 @@ function show() {
   const kept = localStorage.getItem("draft");
   out.textContent = kept === null
     ? "Rien de gardé."
-    : `Gardé: ${kept}`;
+    : `Gardé : ${kept}`;
 }
 
 text.value =

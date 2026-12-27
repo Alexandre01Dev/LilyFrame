@@ -21,7 +21,7 @@ body {
 }
 
 @keyframes fill {
-  from { scale: 0 1; }
+  from { scale: 0.06 1; }
 }
 
 /* Swipe sideways: a card always stops square. */

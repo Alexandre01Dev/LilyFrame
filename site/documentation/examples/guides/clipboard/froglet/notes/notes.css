@@ -2,22 +2,35 @@ body {
   margin: 0;
   background: #f4f7f5;
   color: #173b36;
-  font: 16px system-ui, sans-serif;
+  font: 16px/1.45 system-ui, sans-serif;
 }
-main { padding: 16px 20px; }
-h1 { font-size: 22px; margin: 0 0 10px; }
+main {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px 8px;
+  align-items: center;
+  padding: 22px 24px;
+}
+p { margin: 0; font-weight: 600; }
 button {
-  font: inherit;
-  padding: 7px 12px;
+  padding: 9px 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   background: #173b36;
   color: #fff;
+  font: inherit;
+  cursor: pointer;
 }
 input {
   box-sizing: border-box;
   width: 100%;
-  margin-top: 10px;
-  padding: 8px;
+  padding: 8px 12px;
+  border: 1px solid #a9c3b9;
+  border-radius: 10px;
+  background: #fff;
+  color: inherit;
   font: inherit;
 }
+input, span { grid-column: 1 / -1; }
+input { order: 1; }
+span { order: 2; min-height: 24px; }

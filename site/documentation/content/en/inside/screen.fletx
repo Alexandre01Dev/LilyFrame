@@ -4,7 +4,7 @@ import site.{Page, Lead, Window, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>The list is ready. FrogLight hands it to the graphics card, which fills the window.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>One shape, one small copy</h2>
         <p>Each shape of the list becomes a short record. FrogLight sends them all to the card at once for each picture, and draws in one go the shapes that follow one another with the same picture and the same cut. The program on the card that colours the points is the one of FrogEngine’s interface.</p>

@@ -24,7 +24,7 @@ for word in "$@"; do
         pictures+=("$word")
         word=$CACHE/spoken/picture-$#pictures.bmp
     elif [[ $previous == --site && -n $language && -d $word.$language ]]; then
-        rsync -a --delete "$word/" "$CACHE/spoken/${word:t}/" && rsync -a "$word.$language/" "$CACHE/spoken/${word:t}/"
+        rsync -aI --delete "$word/" "$CACHE/spoken/${word:t}/" && rsync -aI "$word.$language/" "$CACHE/spoken/${word:t}/"
         word=$CACHE/spoken/${word:t}
     fi
     words+=("$word")

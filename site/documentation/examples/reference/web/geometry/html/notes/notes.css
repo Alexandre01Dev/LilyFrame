@@ -15,22 +15,28 @@ button, input, select {
   background: light-dark(#ffffff, #172b23);
   border: 1px solid light-dark(#b9d3c2, #2f4a3e);
   border-radius: 8px;
-  padding: 6px 12px;
+  padding: 7px 14px;
+}
+button {
+  border-color: transparent;
+  background: light-dark(#1f7a45, #6fce8b);
+  color: light-dark(#ffffff, #0f2019);
+  cursor: pointer;
 }
 .card {
-  background: light-dark(#ffffff, #172b23);
-  border: 1px solid light-dark(#b9d3c2, #2f4a3e);
+  background: light-dark(#c9e8d2, #1a3a29);
   border-radius: 8px;
-  padding: 10px 14px;
+  padding: 11px 14px;
 }
 .out { font-weight: 600; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
+.row input { flex: 1; min-width: 0; }
 #pond { display: grid; place-items: center; height: 170px; }
 #pad {
   width: 160px;
   padding: 28px 0;
   text-align: center;
   border-radius: 12px;
-  background: #2f9e62;
+  background: #1f7a45;
   color: white;
 }

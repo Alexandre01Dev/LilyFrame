@@ -7,7 +7,7 @@ function read() {
   const url = URL.parse(link.value);
   put("#address", url
     ? url.hostname + " " + url.searchParams.get("tag")
-    : "ce n'est pas une adresse");
+    : "ce n’est pas une adresse");
 }
 link.addEventListener("input", read);
 read();

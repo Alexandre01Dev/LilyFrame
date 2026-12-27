@@ -8,5 +8,5 @@
         "html": "froglight --site notes --app --size 720x480 --build notes.lfb\nfroglight notes.lfb --app --grant \"fs=$HOME/PondNotes\"",
         "on": "macOS"
     },
-    "window": { "height": 360, "under": true, "bar": "page", "page": "index.html" }
+    "window": { "height": 384, "under": true, "bar": "page", "page": "index.html" }
 }

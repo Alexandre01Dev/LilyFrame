@@ -15,22 +15,39 @@ button, input, select {
   background: light-dark(#ffffff, #172b23);
   border: 1px solid light-dark(#b9d3c2, #2f4a3e);
   border-radius: 8px;
-  padding: 6px 12px;
+  padding: 7px 14px;
+}
+button {
+  border-color: transparent;
+  background: light-dark(#1f7a45, #6fce8b);
+  color: light-dark(#ffffff, #0f2019);
+  cursor: pointer;
 }
 .card {
-  background: light-dark(#ffffff, #172b23);
-  border: 1px solid light-dark(#b9d3c2, #2f4a3e);
+  background: light-dark(#c9e8d2, #1a3a29);
   border-radius: 8px;
-  padding: 10px 14px;
+  padding: 11px 14px;
 }
 .out { font-weight: 600; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
-#track { position: relative; height: 24px; margin: 8px 16px; }
+.row input { flex: 1; min-width: 0; }
+#track {
+  position: relative;
+  height: 24px;
+  margin: 12px 0 14px;
+  padding: 14px 0;
+  border: solid light-dark(#a9d8dc, #17414a);
+  border-width: 0 26px;
+  border-radius: 12px;
+  background: light-dark(#a9d8dc, #17414a);
+}
+#text { box-sizing: border-box; width: 100%; }
 #frog {
   position: absolute;
   width: 24px;
   height: 24px;
   margin-left: -12px;
   border-radius: 50%;
-  background: #2f9e62;
+  background: conic-gradient(from 110deg,
+    #0000 45deg, light-dark(#1f7a45, #58c26a) 0);
 }

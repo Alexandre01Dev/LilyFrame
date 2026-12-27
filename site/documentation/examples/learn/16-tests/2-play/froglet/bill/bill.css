@@ -33,6 +33,7 @@ h1 {
 }
 input {
   box-sizing: border-box;
+  justify-self: end;
   width: 92px;
   padding: 6px 8px;
   border: 0;

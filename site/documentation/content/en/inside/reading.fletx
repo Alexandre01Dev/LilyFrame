@@ -4,7 +4,7 @@ import site.{Page, Lead, Window, Excerpt, Code, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>A page arrives as text. The first step turns it into a tree: each element, with what it holds.</Lead>
-        <Window id="inside/page"/>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
 
         <h2>The file</h2>
         <Excerpt id="inside/page" file="index.html"/>
