@@ -3,15 +3,15 @@ import {address} from './bar.js'
 const lang=document.documentElement.lang
 const t=(fr,en)=>lang==='fr'?fr:en
 const root=document.querySelector('#pilot')
-const site='../../site/'+lang+'/enterprise.html#agent'
+const site='../../docs/'+lang+'/enterprise.html#agent'
 const guide=address('docs',lang)+'&topic=automation'
 const names=[t('Connexion','Sign-in'),t('Recherche','Search'),t('Panier','Cart')]
 const ready=t('Réussi','Passed'),failed=t('Échec','Failed')
-const region=t('Boutique · Tests avant publication','Store · Release checks')
+const region=t('Boutique, Tests avant publication','Store, Release checks')
 const approve=t('Valider la note','Approve note')
 root.innerHTML=`
   <div class="pilot-intro">
-    <small>${t('Navigateur agentique · Prototype','Agentic browser · Prototype')}</small>
+    <small>${t('Navigateur agentique, Prototype','Agentic browser, Prototype')}</small>
     <h2>${t('L’agent vérifie.<br>Vous décidez.','The agent checks.<br>You decide.')}</h2>
     <p>${t('Votre équipe s’apprête à livrer une nouvelle version. L’agent lit les résultats affichés, repère les échecs et prépare une note pour l’équipe. Modifiez un résultat en cours de route pour voir comment il réagit.','Your team is about to ship a new release. The agent reads the results on the page, finds failures and drafts a note for the team. Change a result along the way to see how it responds.')}</p>
     <p class="pilot-disclaimer">${t('Simulation locale sur données fictives. Des règles jouent le rôle de l’IA. Aucun envoi ni déploiement.','Local simulation with sample data. Rules stand in for AI. Nothing is sent or deployed.')}</p>
@@ -24,7 +24,7 @@ root.innerHTML=`
       <div class="pilot-checks">${names.map((name,i)=>`<label class="pilot-row"><span>${name}</span><select><option value="pass">${ready}</option><option value="fail" ${i===2?'selected':''}>${failed}</option></select></label>`).join('')}</div>
     </div>
     <div class="pilot-assistant">
-      <small>${t('Assistant · Simulation','Assistant · Simulation')}</small>
+      <small>${t('Assistant, Simulation','Assistant, Simulation')}</small>
       <p role="status"></p>
       <label class="pilot-note" hidden>${t('Note modifiable','Editable note')}<textarea maxlength="500" rows="3" spellcheck="false"></textarea></label>
       <div class="pilot-actions">
@@ -83,7 +83,7 @@ function run(){
     }
     if(i<inputs.length){
       inputs[i].closest('label').classList.add('inspecting')
-      message.textContent=t('Lecture','Reading')+' '+(i+1)+' / '+data.length+' · '+data[i].name
+      message.textContent=t('Lecture','Reading')+' '+(i+1)+' / '+data.length+', '+data[i].name
       i++
       timer=setTimeout(visit,reduced?0:430)
       return

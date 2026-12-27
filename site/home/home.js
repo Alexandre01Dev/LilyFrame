@@ -17,9 +17,9 @@ const t = {
 }[lang]
 // Whether the documentation is built beside this folder (../site). Until it is, the page has no link to it: the bar and the footer
 // say what one can do here, and Enterprise writes to us.
-const DOCS = false
+const DOCS = true
 document.documentElement.classList.toggle('no-docs', !DOCS)
-const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>', learn = DOCS ? `../site/${lang}/learn/index.html` : '#start', firms = DOCS ? `../site/${lang}/enterprise.html` : `../enterprise/?lang=${lang}`, to = { [t.foot.learn[1][2]]: `../site/${lang}/reference/index.html`, [t.foot.learn[1][0]]: learn, [t.foot.learn[1][1]]: `../site/${lang}/guides/index.html`, [t.foot.around[1][0]]: '#studio', [t.foot.around[1][1]]: `../computer/page/?lang=${lang}`, [t.foot.around[1][2]]: `../froglet/?lang=${lang}`, [t.foot.project[1][0]]: `../site/${lang}/measures.html`, [t.foot.project[1][1]]: firms, [t.foot.project[1][2]]: `../site/${lang}/licence.html`, [t.foot.project[1][3]]: `/${lang}/ai.html` }
+const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>', learn = DOCS ? `../docs/${lang}/learn/index.html` : '#start', firms = DOCS ? `../docs/${lang}/enterprise.html` : `../enterprise/?lang=${lang}`, to = { [t.foot.learn[1][2]]: `../docs/${lang}/reference/index.html`, [t.foot.learn[1][0]]: learn, [t.foot.learn[1][1]]: `../docs/${lang}/guides/index.html`, [t.foot.around[1][0]]: '#studio', [t.foot.around[1][1]]: `../computer/page/?lang=${lang}`, [t.foot.around[1][2]]: `../froglet/?lang=${lang}`, [t.foot.project[1][0]]: `../docs/${lang}/measures.html`, [t.foot.project[1][1]]: firms, [t.foot.project[1][2]]: `../docs/${lang}/licence.html`, [t.foot.project[1][3]]: `/${lang}/ai.html` }
 
 // ---- the door to Unbound, the first page, the footer
 $('#unbound').innerHTML = `<img src="door.webp" width="1760" height="900" alt="${t.door.picture}" loading="lazy" decoding="async"><div><h2>${t.door.title}</h2><p>${t.door.text}</p><p class="links"><a href="../computer/page/?lang=${lang}">${t.door.go}</a></p></div>`

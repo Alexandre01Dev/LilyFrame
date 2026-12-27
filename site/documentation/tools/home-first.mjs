@@ -17,7 +17,7 @@ const words=['fr','en'].map(lang=>{
     if(!value)throw Error('Missing literal '+lang+'.'+key)
     return esc(value)
   }
-  return `<div class="pond-words" data-copy="${lang}"><h1>${say('title')}</h1><div><p>${say('text')}</p><p class="pond-links"><a class="first" href="../site/${lang}/learn/index.html">${say('learn')}</a><a href="#weights">${say('weigh')}</a></p></div></div>`
+  return `<div class="pond-words" data-copy="${lang}"><h1>${say('title')}</h1><div><p>${say('text')}</p><p class="pond-links"><a class="first" href="../docs/${lang}/learn/index.html">${say('learn')}</a><a href="#weights">${say('weigh')}</a></p></div></div>`
 })
 const water=`<picture class="pond-still" aria-hidden="true"><source media="(max-width:859px)" srcset="pond/still/narrow.webp"><source media="(min-width:1500px),(min-resolution:1.5dppx)" srcset="pond/still/wide-2.webp"><img src="pond/still/wide.webp" alt="" fetchpriority="high" style="width:100%;height:100%;object-fit:cover"></picture>`
 const css='<style>html[lang=fr] #pond [data-copy=en],html[lang=en] #pond [data-copy=fr]{display:none}</style>'

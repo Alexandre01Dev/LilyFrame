@@ -4,8 +4,8 @@ import { mount, options } from './pieces.js'
 const lang = document.documentElement.lang, id = document.body.dataset.section
 const fr = lang === 'fr', names = titles(lang), pos = sections.indexOf(id)
 const root = document.getElementById(id), home = address(null, lang)
-document.title = names[pos] + ' · Unbound'
-document.querySelector('h1').textContent = document.title
+document.title = names[pos] + ' | Unbound'
+document.querySelector('h1').textContent = names[pos]
 bar(document.querySelector('.site-bar'), document.querySelector('.site-foot'), { lang, home: '../../home/' })
 const adjacent = document.querySelector('.topic-links')
 adjacent.ariaLabel = fr ? 'Parcourir Unbound' : 'Explore Unbound'
