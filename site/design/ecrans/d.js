@@ -1,6 +1,7 @@
 // D: the pond as it is (A), and one app that goes through all its windows (C). Nobody presses anything: it is a scene that plays by itself.
 //   wide     six windows, the six apps of the site. Then one of them dives, and a wave goes out from it: each window goes down into the water and comes back up as another
 //            screen (tablet, phone, computer, watch, browser) that holds the same app. The water rings where they go through it, and takes the app's colour.
+//   alone    then all of them go under, and large things come by from the right, one after the other, each the whole object: a car, a thermostat to touch, a watch. The title changes with them.
 //   narrow   one row, larger, that glides slowly past, without an end: the same app on one screen after another, then the next app. A finger can push it.
 //   the hand   a window under the mouse holds everything still. Pressed, it comes forward as its device, in 3D, while the others go back under the water; one turns it by
 //              hand, and its page comes off the screen in layers (gadgets.js). Escape, « Fermer » or the water: it goes back.
@@ -29,13 +30,13 @@ const APPS = await Promise.all(IDS.map(async id => { const p = from((['notebook'
 const REST = [[200, 290, 1, 9], [160, 256, 0, 40], [252, 252, 1, 26], [212, 228, 0, 26], [268, 226, 1, 26], [262, 228, 0, 22]].map(v => [...v, 0, 0, ''])
 const tablet = [212, 284, 1, 20, 7, 0, 'tablet'], android = [140, 276, 0, 23, 5, 0, 'android'], iphone = [138, 268, 0, 28, 6, 0, 'iphone'], watch = [150, 178, 0, 44, 7, 0, 'watch'], mac = [384, 246, 1, 11, 0, 26, 'mac'], windows = [384, 246, 1, 8, 0, 26, 'windows'], web = [330, 250, 1, 11, 0, 30, 'web']
 const SCREENS = { run: [tablet, android, mac, watch, web, iphone], heat: [iphone, web, watch, tablet, android, windows], notebook: [mac, iphone, tablet, web, watch, android], talk: [web, watch, android, windows, iphone, tablet] }
-/** What plays, in order; '' is the six apps. On a phone, the same without it. */
+/** What plays, in order; '' is the six apps, and after it come the things that stand alone. On a phone, the same without it. */
 const PLAY = ['run', 'heat', 'talk', 'notebook', ''], LINE = PLAY.slice(0, 4)
 const BARS = { mac: n => `<i></i><i></i><i></i><b>${n}</b>`, windows: n => `<b>${n}</b><svg viewBox="0 0 66 12" width="66" height="12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1 6.5h10M28 1.500h9v9h-9zM55 1l10 10M65 1L55 11"/></svg>`, web: () => '<i></i><i></i><i></i><span>votre-site.fr</span>' }
 
 const root = document.querySelector('#pond'); root.className = 'pond'
 root.innerHTML = `<canvas class="water" aria-hidden="true"></canvas><canvas class="wet" aria-hidden="true"></canvas><button type="button" class="hush">Arrêter l’animation</button><div class="screens" role="group" aria-label="Six écrans, à ouvrir"></div><canvas class="wet fore" aria-hidden="true"></canvas><canvas class="solid" aria-hidden="true"></canvas><div class="pond-flora" aria-hidden="true">${leaf(150, 0, 'p1')}${leaf(96, 1, 'p2')}${leaf(120, 2, 'p3')}${leaf(74, 3, 'p4')}${flower(92, 'pf')}</div>
-<div class="pond-words"><h1>${t.title}</h1><div><p>${t.text}</p><p class="pond-links"><a class="first" href="../../home/?lang=fr#start">${t.learn}</a><a href="../../compare/?lang=fr">${t.weigh}</a></p></div></div><button type="button" class="shut" hidden>Fermer</button>`
+<div class="pond-words"><h1><span class="said">${t.title}</span><span class="then" aria-hidden="true">Possibilités <br>illimitées.</span></h1><div><p><span class="said">${t.text}</span><span class="then" aria-hidden="true">Un tableau de bord, un thermostat, une montre : c’est toujours votre HTML et votre CSS, dessinés par le même moteur.</span></p><p class="pond-links"><a class="first" href="../../home/?lang=fr#start">${t.learn}</a><a href="../../compare/?lang=fr">${t.weigh}</a></p></div></div><button type="button" class="shut" hidden>Fermer</button>`
 const $ = s => root.querySelector(s), row = $('.screens'), words = $('.pond-words'), plants = [...$('.pond-flora').children]
 
 /** The thermostat, set half a degree at a time from its 21.5: the same on every screen. */
@@ -79,14 +80,15 @@ const change = w => { const { id, shape, at } = w.next; w.next = null; put(w, id
 /** The pond's own rings, faint: one where a window goes under or comes out. (The water keeps twelve of them, no more.) */
 const splash = (w, force) => view?.ring(w.x + w.shape[0] * w.s / 2, w.foot + 4, time, force)
 const go = s => {
-  if (narrow) return glide(s); moving = false
+  if (alone) return parade(s)
+  if (narrow) { if (!hushed && !calm && !open && !over && !hand && (rest += s) > 12) { rest = 0; return begin() } return glide(s) } moving = false
   for (const w of wins) {
     if (w.clock < 0) continue; moving = true; w.clock += s; const c = w.clock - w.wait; if (c < 0) continue
     if (c < DOWN && w.next) { w.dip = sink(c / DOWN); continue }
     if (w.next) { change(w); w.dip = 1; w.clock = w.wait + DOWN }
     const k = clamp((w.clock - w.wait - DOWN - UNDER) / UP, 0, 1); w.dip = 1 - sink(k ** .8); if (k >= 1) { w.clock = -1; w.dip = 0 } // (slowly, as something heavy that is let down into still water, and drawn up again)
   }
-  if (!moving && !hushed && !open && !over && (rest += s) > ({ heat: 5, '': 2.4 }[shown] ?? 3.4)) { rest = 0; spread(PLAY[act++ % PLAY.length]) }
+  if (!moving && !hushed && !open && !over && (rest += s) > ({ heat: 5, '': 2.4 }[shown] ?? 3.4)) { rest = 0; shown ? spread(PLAY[act++ % PLAY.length]) : begin() }
 }
 /** Narrow: the row goes by. What leaves on one side comes back on the other as the next screen. */
 let hand = null, push = 0; const PACE = 30
@@ -97,6 +99,27 @@ const glide = s => {
   if (d > 0) { const w = line[0], z = line[5]; if (w.x + w.shape[0] * w.s < -40) { turn(w, z.n + 1); w.x = z.x + z.shape[0] * z.s + gap } } else { const w = line[5], a = line[0]; if (a.x > -40) { turn(w, a.n - 1); w.x = a.x - gap - w.shape[0] * w.s } }
 }
 
+// ---- alone: when every window is under the water, whole objects come by over it, from the right to the left, one after the other
+const SHOWS = [['drive', 'heat', 'run'], ['drive', 'charge', 'notebook']], COME = 2.2, STAY = 4.6, LEAVE = 1.5; let alone = null, shows = 0
+const begin = () => { alone = { ids: SHOWS[shows++ % 2], n: -1, t: 0, w: null }; hover(null); for (const w of wins) { w.late = abs(w.i - 2.5) * .13; w.goal = 1 } }
+const parade = s => {
+  const { w } = alone; if (!w) { if (wins.every(w => w.hide.v > .985)) star(); return }
+  if (!hushed && !(alone.t > COME && !alone.leaves && (press || alone.touched))) alone.t += s; const { t: T } = alone, was = w.slide
+  if (!alone.leaves) { w.slide = (1 - clamp(T / COME, 0, 1)) ** 3; if (T > COME + STAY) leave() } else { w.slide = -(clamp(T / LEAVE, 0, 1) ** 2.4); if (T >= LEAVE) { drop(); star(); return } }
+  if (abs(was - w.slide) > s * .12 && (alone.wake = (alone.wake ?? 0) + s) > .32) { alone.wake = 0; view?.ring(w.ox + w.slide * P.W * .7, w.oy, time, .3) } // (what it leaves on the water)
+}
+const star = () => {
+  const id = alone.last ? null : alone.ids[++alone.n]; if (!id) return again(); const w = wins[IDS.indexOf(id)]; put(w, id, REST[w.i]); Object.assign(alone, { w, t: 0, leaves: false, touched: false }); open = w; w.dev = ownDevice(w.pane.app); if (tools()) tool.warm([...w.dev.body, ...w.dev.around]); aim(w)
+  w.m = { linked: false, end() {} }; dress(w, w.dev.page, 'device'); w.pane.handle.shape?.('device'); w.hide.set(0); w.goal = 0; w.dip = 0; w.slide = 1; w.o.set(1); w.b.hidden = true; w.e.classList.add('front'); w.e.classList.toggle('through', !['car', 'wall'].includes(w.pane.app.device)); root.classList.add('opened'); close.hidden = false; turn.set(-.7); arrived(w); root.classList.add('free')
+}
+const leave = last => { if (alone.leaves || !alone.w) { alone.last ||= !!last; return } Object.assign(alone, { leaves: true, t: 0, last: alone.last || !!last }) }
+const drop = () => { const { w } = alone; alone.w = null; w.pop?.end(); w.pop = null; w.e.classList.remove('out'); open = null; close.hidden = true; root.classList.remove('opened', 'turning'); w.o.set(0); w.slide = undefined; landed(w); w.hide.set(1); w.goal = 1 }
+/** The windows come back, with the next app. */
+const again = () => {
+  alone = null; rest = 0; root.classList.remove('free'); if (narrow) wins.forEach(w => { put(w, ...content(w.n)); w.foot = footOf(w) }); else { const id = PLAY[act++ % PLAY.length], all = shapes(id), at = stand(all); shown = id; if (id === 'heat') { degrees = 0; way = -1 } wins.forEach((w, i) => { put(w, id || IDS[i], all[i]); Object.assign(w, at[i]) }) }
+  for (const w of wins) { w.hide.set(1); w.late = .1 + abs(w.i - 2.5) * .14; w.goal = 0 }
+}
+
 // ---- a window becomes a device. The way there and back is the pond's (live.js); here every screen has its solid, and one turns it by hand
 let tool, area = null, held = 0, pin = null, queued = null; const lean = spring(0, 40),
   // It turns a little, and less and less: the further one pulls, the more it holds back. Let go, it swings back by itself.
@@ -104,11 +127,11 @@ let tool, area = null, held = 0, pin = null, queued = null; const lean = spring(
 const flatly = (w, read) => { const { transform, clipPath } = w.e.style; w.e.style.transform = w.e.style.clipPath = 'none'; try { return read() } finally { w.e.style.transform = transform; w.e.style.clipPath = clipPath } }
 const dress = (w, [a, b], how) => { const { s } = w.pane; s.classList.toggle('small', how === 'small'); s.classList.toggle('device', how === 'device'); for (const e of [w.e, s]) { e.style.width = a + 'px'; e.style.height = b + 'px' } }
 /** Where it stands when it is open: in the middle, large, nearer to us than anything else. */
-const aim = w => { const { W, H } = P, d = w.dev, top = narrow ? 76 : 86, low = P.low - (narrow ? 34 : 26); w.c = min(d.most, (low - top) / d.tall, W * (narrow ? .84 : .62) / d.wide); w.ox = W / 2; w.oy = low - max(0, low - top - d.tall * w.c) * .3; w.K = w.c * d.screen.w / d.page[0]; w.k0 = w.pane.own ? max(w.K, w.shape[0] * w.s / d.page[0], w.shape[1] * w.s / d.page[1]) : w.s }
+const aim = w => { const { W, H } = P, d = w.dev, top = narrow ? 76 : 86, low = P.low - (narrow ? 34 : 26) - (alone ? narrow ? 14 : 34 : 0); w.c = min(d.most, (low - top) / d.tall, W * (narrow ? .84 : .62) / d.wide); w.ox = W / 2; w.oy = low - max(0, low - top - d.tall * w.c) * .3; w.K = w.c * d.screen.w / d.page[0]; w.k0 = w.pane.own ? max(w.K, w.shape[0] * w.s / d.page[0], w.shape[1] * w.s / d.page[1]) : w.s }
 /** How far the others go down while one is open: enough to leave it alone, not so far that one could not choose them. */
 const LOW = .56, swap = w => { if (w === open || w.out < .2) return; queued = w; shut() }
 const choose = w => {
-  if (!w || open || w.dev || w.out < .2) return; const { pane, shape } = w; w.dev = pane.own ? ownDevice(pane.app) : gadget(shape[6], shape); open = w; over = null; turn.set(0); aim(w); if (tools()) tool.warm([...w.dev.body, ...w.dev.around])
+  if (!w || open || alone || w.dev || w.out < .2) return; const { pane, shape } = w; w.dev = pane.own ? ownDevice(pane.app) : gadget(shape[6], shape); open = w; over = null; turn.set(0); aim(w); if (tools()) tool.warm([...w.dev.body, ...w.dev.around])
   if (w.clock >= 0) { if (w.next) w.later = w.next; w.next = null; w.clock = -1; w.hide.set(w.dip); w.hide.to = w.goal = 0; w.dip = 0 } w.hide.to = w.goal = 0; close.hidden = false // (the wave had not come to it yet: it changes when it is back)
   if (pane.own) { w.m = morph(pane.s); flatly(w, () => { const a = look(pane.s); dress(w, w.dev.page, 'device'); pane.handle.shape?.('device'); w.m.link(a, look(pane.s), w.s / w.k0) }) } else { const [, , , r, edge] = shape; w.e.style.borderRadius = r + 'px'; w.hold.style.bottom = edge + 'px'; const c = max(0, r - edge), z = c / (pane.scale || 1); w.hold.style.borderRadius = shape[5] ? `0 0 ${c}px ${c}px` : c + 'px'; pane.s.style.setProperty('--corner', shape[5] ? `0 0 ${z}px ${z}px` : z + 'px') }
   w.b.hidden = true; w.e.classList.add('front'); w.e.classList.toggle('through', !['car', 'wall'].includes(pane.own ? pane.app.device : '')); w.o.to = 1; for (const o of wins) o.duck.to = o.rise.to = 0; splash(w, .4); root.classList.add('opened')
@@ -116,7 +139,7 @@ const choose = w => {
   if (calm) still()
 }
 const shut = now => {
-  const w = open; if (!w) return; open = null; lean.to = 0; w.pop?.end(); w.pop = null; w.e.classList.remove('out'); w.had = w.keyed || w.e.contains(document.activeElement) || document.activeElement === close; close.hidden = true; w.o.to = 0; w.pane.s.inert = true; root.classList.remove('opened', 'turning')
+  const w = open; if (!w) return; if (alone) { lean.to = 0; if (now) { drop(); alone.last = true; star() } else leave(true); return } open = null; lean.to = 0; w.pop?.end(); w.pop = null; w.e.classList.remove('out'); w.had = w.keyed || w.e.contains(document.activeElement) || document.activeElement === close; close.hidden = true; w.o.to = 0; w.pane.s.inert = true; root.classList.remove('opened', 'turning')
   if (w.pane.own) flatly(w, () => { if (w.m.linked) return; const { s } = w.pane, page = w.dev.page, b = look(s); dress(w, w.shape, 'small'); const a = look(s); dress(w, page, 'device'); w.m.link(a, b, w.s / w.k0) })
   const back = () => { for (const o of wins) if (o !== w) { o.late = .15 + abs(o.x - w.x) / P.W * .7; o.goal = 0 } }; if (queued) ; else if (w.later) w.changed = back; else back()
   if (now || calm) { w.o.set(0); landed(w); if (w.later) { w.next = w.later; w.later = null; change(w) } still() }
@@ -143,11 +166,11 @@ root.addEventListener('pointermove', e => {
     press.X = x; press.t = e.timeStamp
     if (hand) { const d = hand.x - e.clientX, s = max(1, e.timeStamp - hand.at) / 1000; hand.v = mix(hand.v, d / s, .4); hand.d += d; hand.x = e.clientX; hand.at = e.timeStamp; if (calm) { glide(0); draw(0) } } return
   }
-  if (e.pointerType !== 'mouse') return; const w = winOf(e); if (open) { for (const o of wins) o.rise.to = o === w && o !== open ? 1 : 0 } else if (w !== over) hover(w && w.out > .5 ? w : null)
+  if (e.pointerType !== 'mouse') return; const w = winOf(e); if (alone) alone.touched = !!w && w === open; if (open) { for (const o of wins) o.rise.to = o === w && o !== open ? 1 : 0 } else if (w !== over) hover(w && w.out > .5 ? w : null)
 })
 const hover = w => { over = w ?? null; for (const o of wins) { o.duck.to = over && o !== over ? 1 : 0; o.rise.to = o === over ? 1 : 0 } if (over) { rest = min(rest, 1.6); if (!calm) for (const k of [.1, .9]) view?.ring(over.x + over.shape[0] * over.s * k, over.foot + 4, time, .45) } if (calm) draw(0) }
 const lift = e => { if (!press) return; const p = press; press = null; root.classList.remove('turning'); lean.to = 0; if (hand) { push = p.moved && e.timeStamp - hand.at < 80 ? clamp(hand.v, -1400, 1400) : 0; hand = null } if (p.moved) { if (e.timeStamp - p.t > 90) turn.d = 0; return } if (e.type === 'pointercancel') return; if (!open) { if (p.w) choose(p.w) } else if (p.w && p.w !== open) swap(p.w); else if (!p.w && !p.turns) shut() }
-for (const n of ['pointerup', 'pointercancel']) root.addEventListener(n, lift); root.addEventListener('pointerleave', () => { eye = null; if (!press && !open) hover(null) })
+for (const n of ['pointerup', 'pointercancel']) root.addEventListener(n, lift); root.addEventListener('pointerleave', () => { eye = null; if (alone) alone.touched = false; if (!press && !open) hover(null) })
 for (const w of wins) { w.b.addEventListener('click', e => { if (e.detail) return; w.keyed = true; open ? swap(w) : choose(w) }); w.b.addEventListener('focus', () => { if (!open && w.b.matches(':focus-visible')) hover(w) }); w.b.addEventListener('blur', () => { if (!open) hover(null) }) }
 const close = $('.shut'); close.addEventListener('click', () => shut())
 document.addEventListener('keydown', e => { if (!open || e.defaultPrevented) return; if (e.key === 'Escape') return shut(); const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d && open.e.contains(document.activeElement)) { if (calm) { turn.set(clamp(turn.v + d * .3, -1, 1)); draw(0) } else turn.d = clamp(turn.d + d * 4.2, -6, 6); e.preventDefault() } })
@@ -164,7 +187,7 @@ let warm = 0, way = -1; const live = s => {
 const LAMPS = [[.045, 9, .9, .9], [.118, 15, .75, .5], [.332, 7, 1, .75], [.655, 11, .2, .55], [.742, 8, .95, 1], [.872, 13, .85, .6], [.958, 7, .1, .5]], light = c => /^#/.test(c) ? [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255) : [1, .55, .42], glowOf = w => light(w.pane.handle.glow ?? w.pane.app.glow), CUT = { x: 0, y: 0, x2: 0, y2: 0 }
 const cam = spring(0, 7), quiet = spring(1, 14); let time = 40, count = 0, seen = true, printed = 0
 /** The part of the picture where the device is: its canvas is no larger. */
-const frame = w => { const { W, H } = P, r = w.p.box, x = max(0, r.x), y = max(0, r.y), R = { x, y, w: min(W, r.x + r.w) - x, h: min(H, r.y + r.h) - y }; if (!area || R.x < area.x || R.y < area.y || R.x + R.w > area.x + area.w || R.y + R.h > area.y + area.h) { const k = min(2, devicePixelRatio || 1), g = 40, X = max(0, Math.floor(R.x - g)), y0 = max(0, Math.floor(R.y - g)); area = { x: X, y: y0, w: min(W, Math.ceil(R.x + R.w + g)) - X, h: min(H, Math.ceil(R.y + R.h + g)) - y0, k }; solid.style.cssText = `display:block;left:${area.x}px;top:${area.y}px;width:${area.w}px;height:${area.h}px`; solid.width = round(area.w * k); solid.height = round(area.h * k) } return area }
+const frame = w => { const { W, H } = P, r = w.p.box, all = w.slide !== undefined, x = all ? 0 : max(0, r.x), y = max(0, r.y), R = { x, y, w: (all ? W : min(W, r.x + r.w)) - x, h: min(H, r.y + r.h) - y }; if (!area || R.x < area.x || R.y < area.y || R.x + R.w > area.x + area.w || R.y + R.h > area.y + area.h) { const k = min(2, devicePixelRatio || 1), g = 40, X = max(0, Math.floor(R.x - g)), y0 = max(0, Math.floor(R.y - g)); area = { x: X, y: y0, w: min(W, Math.ceil(R.x + R.w + g)) - X, h: min(H, Math.ceil(R.y + R.h + g)) - y0, k }; solid.style.cssText = `display:block;left:${area.x}px;top:${area.y}px;width:${area.w}px;height:${area.h}px`; solid.width = round(area.w * k); solid.height = round(area.h * k) } return area }
 const bright = w => glowOf(w).map(v => v ** 2.2), solids = w => { if (!tools()) return; const R = frame(w); tool.draw(w.p.parts, { ...w.p.view(R), glow: bright(w) }, [0, 0, solid.width, solid.height]) }
 const below = (w, x, q) => { if (!tools()) return; const R = frame(w), top = w.now.foot - 60, tall = min(P.H - top, R.h), a = round(R.w * q), b = round(tall * q); if (b < 2) return; tool.page(w.i, w.picture, printed); tool.draw(w.p.parts, { ...w.p.view({ x: R.x, y: top, w: R.w, h: tall }, true), glow: bright(w), dim: .84 }, [0, 0, a, b]); x.setTransform(1, 0, 0, 1, 0, 0); x.drawImage(solid, 0, solid.height - b, a, b, R.x * q, top * q, a, b) }
 const draw = s => {
@@ -181,10 +204,11 @@ const draw = s => {
     }
     if (w.o.to && w.o.v > .9985 && !w.pop) { w.o.set(1); arrived(w) } if (!w.o.to && w.o.v < .006) { w.o.set(0); landed(w); w.now = { left: x, foot, width: a * k, height: b * k, sink: under }; continue }
     const d = w.dev, base = mix(foot, w.oy, o), yaw = d.yaw * ease(0, 1, o) * (1 - ease(.86, 1, o)) + d.swing * sin(PI * o ** .8) * 1.15 + given(turn.v) * ease(.5, 1, o); if (o < .9) held = time; w.dev.pitch0 ??= d.pitch ?? 0; d.pitch = w.dev.pitch0 + lean.v; w.yaw = yaw
-    const p = w.p = inSpace(d, { o, x: mix(x + a * k / 2, w.ox, o), foot: base, eye: base - Y, sink: under * (1 - o), a: a * k, b: b * k, k0: w.k0, K: w.K, c: w.c, yaw }), [pw, ph] = d.page, m = w.pane.own && w.m.linked ? w.m.at(o, p.w, p.h) : null; if (m) w.pane.handle.grow?.(o, p.w, p.h)
+    const mid = w.ox + (w.slide ?? 0) * (W / 2 + d.wide * w.c * .8); if (w.slide !== undefined) w.out = 1
+    const p = w.p = inSpace(d, { o, x: mix(x + a * k / 2, mid, o), foot: base, eye: base - Y, sink: under * (1 - o), a: a * k, b: b * k, k0: w.k0, K: w.K, c: w.c, yaw }), [pw, ph] = d.page, m = w.pane.own && w.m.linked ? w.m.at(o, p.w, p.h) : null; if (m) w.pane.handle.grow?.(o, p.w, p.h)
     const out = w.pop ? w.pop.set(yaw, lean.v, o) : 0, R = d.screen.r * w.c / w.K, r4 = v => m ? m[v] + R * o : R, foot4 = p.under > .5 ? 0 : mix(0, R, ease(.3, 1, o)); w.e.classList.toggle('out', out > .004)
     w.e.style.transform = p.css; w.e.style.visibility = cos(yaw) > .03 ? '' : 'hidden'; if (w.pane.own) w.pane.e.style.borderRadius = out > .004 ? R + 'px' : ''; w.e.style.clipPath = out > .004 ? 'none' : `inset(0 ${(pw - p.w).toFixed(2)}px ${(ph - p.h + p.under).toFixed(2)}px 0 round ${[r4(0), r4(1), foot4, foot4].map(v => v.toFixed(1) + 'px').join(' ')})`; w.e.style.setProperty('--turn', sin(yaw).toFixed(3))
-    const half = max(a * k / 2 * (1 - o), d.wide * w.c / 2 * o); w.now = { left: mix(x, w.ox - d.wide * w.c / 2, o), foot: base, width: mix(a * k, d.wide * w.c, o), height: p.H, sink: 0, middle: p.middle, tall: p.H, W: p.W * mix(1, max(.12, abs(cos(yaw))), o), half }
+    const half = max(a * k / 2 * (1 - o), d.wide * w.c / 2 * o); w.now = { left: mix(x, mid - d.wide * w.c / 2, o), foot: base, width: mix(a * k, d.wide * w.c, o), height: p.H, sink: 0, middle: p.middle, tall: p.H, W: p.W * mix(1, max(.12, abs(cos(yaw))), o), half }
   }
   const o = busy ? clamp(busy.o.v, 0, 1) : 0; for (const bed of beds) { let away = 0; if (open) { const half = open.dev.wide * open.c / 2; for (const i of bed) { const p = plants[i], [x, , k] = p.at; away = max(away, half + p.wide * k * 1.06 + 12 + (bed[0] ? x - open.ox : open.ox - x)) } } for (const i of bed) plants[i].away.to = bed[0] ? -away : away }
   plants.forEach((p, i) => { p.away.step(s); if (calm) p.away.set(p.away.to); p.style.translate = `${(p.away.v + (narrow ? 0 : cam.v * 1.7)).toFixed(2)}px ${calm ? 0 : (sin(time * .7 + (i === 4 ? 0 : i) * 2.1) * 1.4 * p.at[2]).toFixed(2)}px` })
@@ -200,4 +224,4 @@ size(); new ResizeObserver(size).observe(root); document.fonts.ready.then(size);
 if (!calm && !narrow) [2, 1, 3, 0, 4, 5].forEach((i, n) => { wins[i].clock = -0; wins[i].wait = .35 + n * STEP - DOWN }) // it begins: they come up out of the water, one after the other
 let last = 0; const loop = now => { const gap = now - last; if (seen && !document.hidden && gap > 14) { const s = last ? min(.05, gap / 1000) : 0; last = now; go(s); live(s); draw(s) } requestAnimationFrame(loop) }
 if (!calm) requestAnimationFrame(loop)
-window.scene = { wins, spread, choose, swap, shut, hover, turn(v) { pin = v }, get P() { return P }, get open() { return open } }; window.done = true
+window.scene = { begin, get alone() { return alone }, wins, spread, choose, swap, shut, hover, turn(v) { pin = v }, get P() { return P }, get open() { return open } }; window.done = true

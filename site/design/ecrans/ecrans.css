@@ -38,3 +38,7 @@ body{margin:0;background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-seri
 .d .front.out .notebook .tool{z-index:4}.d .front:focus{outline:none}.d .front.out .talk.device .thread{left:-90px;right:-90px;padding-inline:104px}
 .d .opened .front{cursor:grab}.d .turning,.d .turning *{cursor:grabbing!important}.d .front .pane{pointer-events:none}
 .d .pond>.shut{position:absolute;z-index:6;left:50%;top:84px;translate:-50% 0;min-height:44px;padding:0 20px;border-radius:12px;background:#17414A;color:#EFF7F2;font-weight:500;font-size:16px;clip-path:inset(50%);opacity:0}.d .pond>.shut:focus-visible{clip-path:none;opacity:1;outline:3px solid #FFCF5C;outline-offset:2px}
+
+/* The words change with what one sees: the windows, then the whole objects. */
+.d .pond-words :is(h1,p:not(.pond-links)){display:grid}.d .pond-words :is(.said,.then){grid-area:1/1;transition:opacity .5s,transform .9s cubic-bezier(.2,.8,.25,1),filter .5s}
+.d .then,.d .free .said{opacity:0;transform:translateY(-.34em);filter:blur(7px)}.d .then{transform:translateY(.34em)}.d .free .then{opacity:1;transform:none;filter:none;transition-delay:.28s}.d :not(.free)>.pond-words .said{transition-delay:.28s}
