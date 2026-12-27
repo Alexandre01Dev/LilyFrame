@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>Points de vue</title><style>body{margin:0;background:#000}canvas{width:100vw;height:100vh;display:block}</style><canvas></canvas>
+<script type="module">
+import { marsh } from './world.js'
+const p = JSON.parse(new URLSearchParams(location.search).get('v')), c = document.querySelector('canvas'), m = await marsh(c); m.size(innerWidth, innerHeight, 1)
+for (let i = 0; i < 60; i++) m.step(1 / 30)
+setInterval(() => m.draw({ ...p, lamps: p.lamps ?? [1, 1, 1, 1, 1], glow: p.glow ?? 1 }), 200)
+</script>

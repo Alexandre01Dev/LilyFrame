@@ -104,8 +104,8 @@ const glide = s => {
 }
 
 // ---- alone: when every window is under the water, whole objects come by over it, from the right to the left, one after the other
-const SHOWS = [['drive', 'heat', 'run'], ['drive', 'charge', 'notebook']], COME = 2.2, STAY = 4.6, LEAVE = 1.5; let alone = null, shows = 0
-const begin = () => { alone = { ids: SHOWS[shows++ % 2], n: -1, t: 0, w: null }; hover(null); for (const w of wins) { w.late = abs(w.i - 2.5) * .13; w.goal = 1 } }
+const SHOW = ['drive', 'heat', 'run'], COME = 2.2, STAY = 4.6, LEAVE = 1.5; let alone = null
+const begin = () => { alone = { ids: SHOW, n: -1, t: 0, w: null }; hover(null); for (const w of wins) { w.late = abs(w.i - 2.5) * .13; w.goal = 1 } }
 const parade = s => {
   const { w } = alone; if (!w) { if (wins.every(w => w.hide.v > .985)) star(); return }
   if (!hushed && !(alone.t > COME && !alone.leaves && (press || alone.touched))) alone.t += s; const { t: T } = alone, was = w.slide
