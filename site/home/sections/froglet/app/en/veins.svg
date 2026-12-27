@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <!-- The veins of a lily pad, and its light: laid over the colour that pond.moss gives it -->
+  <radialGradient id="light"><stop stop-color="#fff" stop-opacity=".2"/><stop offset=".62" stop-color="#fff" stop-opacity=".04"/><stop offset="1" stop-color="#04211C" stop-opacity=".34"/></radialGradient>
+  <path fill="url(#light)" d="M100 100L158.8 19.1A100 100 0 1 1 100 0Z"/>
+  <path fill="none" stroke="#D9FFE4" stroke-opacity=".3" stroke-width="1.3" stroke-linecap="round" d="M100 100L166.2 48.3M137.1 71.0L154.4 41.6M137.1 71.0L169.8 61.3M100 100L187.1 81.5M148.8 89.6L178.9 69.7M148.8 89.6L184.4 95.6M100 100L186.9 123.3M148.7 113.0L185.0 108.9M148.7 113.0L178.1 134.8M100 100L165.8 161.4M136.9 134.4L170.9 147.8M136.9 134.4L152.6 167.4M100 100L126.6 187.0M114.9 148.7L137.9 177.7M114.9 148.7L112.0 185.6M100 100L73.1 188.0M84.9 149.3L87.8 186.5M84.9 149.3L61.7 178.6M100 100L29.3 157.3M60.4 132.1L42.2 164.2M60.4 132.1L25.1 143.2M100 100L11.1 114.1M50.2 107.9L18.7 126.4M50.2 107.9L14.5 100.0M100 100L14.9 70.7M52.3 83.6L15.8 85.2M52.3 83.6L24.5 59.9M100 100L38.2 36.0M65.4 64.1L32.5 49.1M65.4 64.1L51.5 30.7M100 100L74.0 20.1M85.5 55.3L63.8 28.9M85.5 55.3L87.5 21.2"/>
+</svg>

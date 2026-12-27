@@ -16,6 +16,6 @@ mkdir -p $S/.cache
 /usr/bin/lockf -s -k -t 0 $S/.cache/building true || echo "Another build is running: this one waits for it."
 exec /usr/bin/lockf -k -t 900 $S/.cache/building nice -n 5 \
     node $S/tools/build.mjs --frog "${FROG:-$HOME/build/site-frog-3/frog}" \
-    --page "${PAGE-$HOME/build/froglet-site/.work/page-compiler/dist}" \
+    --page "${PAGE-$HOME/build/ribbit-kit/froglet}" \
     --ribbit $HOME/dev/alexandre/ribbit --lilyframe $HOME/dev/alexandre/lilyframe \
-    --out "${OUT:-${S:h}/maquettes/site}" "$@"
+    --desk "$S/ribbit/made" --out "${OUT:-${S:h}/maquettes/site}" "$@"

@@ -1,0 +1,28 @@
+include std.dom;
+include "crossing.css" as css;
+import ways.{ways};
+import bars.{Bars};
+
+export fun App(): Node {
+    state found: List<Int> = [];
+    derived last: Int = if (found.length == 0) 0 else found[found.length - 1];
+
+    fun next(): Void {
+        const more = found[:];
+        more.add(ways(more.length + 1));
+        found = more;
+        if (found.length < 28) { setTimeout(next, 0); }
+    }
+
+    return <main class={css.crossing}>
+        <h1>Across the pond</h1>
+        <p>
+            A frog jumps one lily pad or two.
+            How many ways to cross?
+        </p>
+        <Bars values={found}/>
+        <button disabled={found.length > 0}
+            onClick={next}>Count</button>
+        <p>{found.length} lily pads, {last} ways</p>
+    </main>;
+}

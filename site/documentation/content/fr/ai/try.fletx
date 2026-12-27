@@ -1,0 +1,13 @@
+// from: a6a589c9
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Donnez à l’assistant <Xref page="froglight/tests">le fichier de test</Xref> avec la page.</Lead>
+        <p><em>Lance le test avant de toucher à la page. Garde le test intact. Rends le champ plus lisible sur un écran étroit. Relance le même test et montre-moi le changement dans notes.css.</em></p>
+        <InFroglet><Run command="froglight --site out --hidden --test notes.test.flet --test-reporter jsonl"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --hidden --test notes.test.flet --test-reporter jsonl"/></InHtml>
+        <p>Ce contrôle indique si le champ accepte toujours Lily. Pour juger la lisibilité, <Xref page="ai/see">comparez les images</Xref>.</p>
+    </Page>;
+}

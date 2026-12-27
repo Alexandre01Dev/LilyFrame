@@ -23,16 +23,15 @@ header p{margin-top:12px;color:#9BA9B4;font-size:clamp(15px,1.25vw,18px);line-he
 .dessus{position:absolute;visibility:hidden;z-index:5}
 .dessus.vue{visibility:visible}
 
-/* Before leaving for the rest of the web (outside.js): the question, then the line under the page. */
+/* Before leaving for the rest of the web (outside.js): the first request only. */
 .leaving{position:absolute;inset:0;z-index:3;display:grid;place-items:center;padding:18px;background:rgb(9 13 17/.62);-webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px);color:#EDF2F4;font:400 16px/1.5 Fira,system-ui,sans-serif;animation:leaving-in .22s ease-out}
 .leaving>div{width:min(100%,430px);max-height:100%;overflow:auto;padding:26px 26px 20px;border-radius:18px;background:#1C2329;box-shadow:0 0 0 1px rgb(255 255 255/.09),0 30px 70px -20px rgb(0 0 0/.8);outline:0;animation:leaving-up .28s cubic-bezier(.2,.8,.3,1)}
 .leaving h2{font-weight:500;font-size:23px;line-height:1.2;letter-spacing:-.015em;overflow-wrap:anywhere}.leaving p{margin-top:10px;color:#B9C5CB;text-wrap:pretty}
 .leaving div div{display:flex;gap:10px;margin-top:20px}.leaving button{flex:1;height:46px;border:0;border-radius:12px;background:#2C363E;color:#EDF2F4;font:500 16.5px/1 Fira,sans-serif;cursor:pointer}.leaving button:hover{background:#36424B}.leaving .go{background:#F78BB6;color:#1A0F16}.leaving .go:hover{background:#FF9FC5}
-.leaving a{display:block;width:fit-content;margin:14px auto 0;padding:4px 6px;color:#B9C5CB;font-size:15.5px;text-decoration:underline;text-decoration-color:#B9C5CB66;text-underline-offset:4px}.leaving a:hover{color:#EDF2F4}
-.leaving :is(button,a):focus-visible,.outside a:focus-visible{outline:3px solid #FFCF5C;outline-offset:2px;border-radius:12px}
+.leaving :is(button,a):focus-visible{outline:3px solid #FFCF5C;outline-offset:2px;border-radius:12px}
 @keyframes leaving-in{from{opacity:0}}@keyframes leaving-up{from{transform:translateY(14px) scale(.98)}}
-.outside{position:absolute;left:0;right:0;bottom:0;height:44px;margin:0;padding:0 16px;display:flex;align-items:center;justify-content:space-between;gap:16px;background:#1C2329;color:#B9C5CB;font:400 14.5px/1.2 Fira,system-ui,sans-serif}.outside span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.outside a{flex:none;color:#EDF2F4;text-underline-offset:4px;text-decoration-color:#EDF2F466}
-@media (max-width:560px){.outside span{white-space:normal;font-size:12.5px;max-height:2.5em}.outside a{font-size:13.5px}.leaving>div{padding:20px 18px 14px}.leaving h2{font-size:20px}.leaving p{font-size:15px;line-height:1.42}}
+.page canvas.public-web{display:block;width:100%;height:100%;outline:0}
+@media (max-width:560px){.leaving>div{padding:20px 18px 14px}.leaving h2{font-size:20px}.leaving p{font-size:15px;line-height:1.42}}
 @media (prefers-reduced-motion:reduce){.leaving,.leaving>div{animation:none}}
 
 /* Toutes les pages : ce qu'on y presse est à la fenêtre, dessous, qui a dessiné leurs cartes. */

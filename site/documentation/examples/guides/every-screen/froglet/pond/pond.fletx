@@ -1,0 +1,17 @@
+include std.dom;
+
+const pads = ["Near the shore", "In the shade", "By the reeds", "In the middle"];
+
+export fun App(): Node {
+    state mine = "None is yours yet.";
+
+    return <div>
+        <h1>Four lily pads</h1>
+        <ul>{pads.map(fun(pad: String): Node => <Pad name={pad} onTake={fun() { mine = "Yours: " + pad; }}/>)}</ul>
+        <footer>{mine}</footer>
+    </div>;
+}
+
+fun Pad(name: String, onTake: fun(): Void): Node {
+    return <li>{name} <button onClick={fun(e: Event) { onTake(); }}>Take</button></li>;
+}

@@ -2,16 +2,16 @@ include std.dom;
 include "index.html" as page;
 include "style.css" as css;
 
-var left = 480;     // seconds before dinner
+var left = 480;     // seconds before it is here
 var ticking = 0;    // the clock that runs, 0 when it waits
 
 fun step(): BoardStep {
     return if (ticking == 0) BoardStep.ready
-        else if (left > 180) BoardStep.sauce
-        else if (left > 60) BoardStep.cheese
-        else if (left > 10) BoardStep.basil
+        else if (left > 180) BoardStep.picked
+        else if (left > 60) BoardStep.cut
+        else if (left > 10) BoardStep.sent
         else if (left > 0) BoardStep.ten
-        else BoardStep.table;
+        else BoardStep.here;
 }
 
 fun clock(s: Int): String {
@@ -25,20 +25,20 @@ fun show(): Void {
     const text = if (now == BoardStep.ten) "${s}" else clock(s);
     page.time.setText(text);
     page.what.setText(match (now) {
-        .ready => "[[The oven is hot|Le four est chaud]]",
-        .sauce => "[[Dough and sauce|La pâte et la sauce]]",
-        .cheese => "[[The cheese|Le fromage]]",
-        .table => "[[Dinner!|À table !]]",
-        _ => "[[The basil|Le basilic]]"
+        .ready => "[[One lily pad|Un nénuphar]]",
+        .picked => "[[Picking it|On le cueille]]",
+        .cut => "[[Cutting it in five|On le coupe en cinq]]",
+        .here => "[[It’s here!|Il est là !]]",
+        _ => "[[On its way|Il est en route]]"
     });
     page.next.setText(match (now) {
-        .ready => "[[Dinner at 7:30|À table à 19 h 30]]",
-        .sauce => "[[Cheese in|Le fromage dans]] ${clock(left - 180)}",
-        .cheese => "[[Basil in|Le basilic dans]] ${clock(left - 60)}",
-        .table => "[[It is getting cold|Elle refroidit]]",
+        .ready => "[[Here in eight minutes|Livré en huit minutes]]",
+        .picked => "[[Cut in|Coupé dans]] ${clock(left - 180)}",
+        .cut => "[[On its way in|En route dans]] ${clock(left - 60)}",
+        .here => "[[It is drying out|Il commence à sécher]]",
         _ => "[[Call everybody|Appelez tout le monde]]"
     });
-    page.start.setText(if (ticking == 0) "[[Start|Lancer]]" else "[[Reset|Remettre]]");
+    page.start.setText(if (ticking == 0) "[[Order|Commander]]" else "[[Cancel|Annuler]]");
 }
 
 fun tick(): Void { left -= 1; show(); }

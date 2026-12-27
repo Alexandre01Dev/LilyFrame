@@ -1,0 +1,12 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Start with <Xref page="learn/01-window">lesson 1</Xref>. Take a picture, click inside the note, type Lily and take a second picture.</Lead>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --exit-after 2 --shot before.bmp --click 80,110 --type-text Lily --wait 200 --shot after.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --exit-after 2 --shot before.bmp --click 80,110 --type-text Lily --wait 200 --shot after.bmp"/></InHtml>
+        <p>Look at after.bmp. Lily should appear near the top left of the field. The click is 80 points from the left and 110 from the top of the window. Keep those numbers even when the picture is twice the size.</p>
+        <p>The pause lasts 200 milliseconds. If a change moves the field, <Xref page="froglight/tests">find it by its tag</Xref>.</p>
+    </Page>;
+}

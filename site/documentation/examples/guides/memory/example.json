@@ -1,0 +1,14 @@
+{
+    "id": "guides/memory",
+    "folder": "pond",
+    "order": [
+        "pond.fletx",
+        "pond.css",
+        "index.html"
+    ],
+    "run": {
+        "froglet": "frog build --target web pond -o out\nfroglight --site out --size 640x240",
+        "html": "froglight --site pond --size 640x240",
+        "on": "macOS"
+    }
+}

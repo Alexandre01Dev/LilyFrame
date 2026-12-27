@@ -1,0 +1,23 @@
+include std.dom;
+
+export fun App(): Node {
+    state name = "No file yet.";
+    state text = "";
+
+    window.addEventListener("message", fun(e: Event) {
+        const answer = e.data ?? "\n";
+        const end = answer.indexOf("\n");
+        name = answer.substring(0, end);
+        text = answer.substring(end + 1);
+    });
+
+    return <main>
+        <textarea aria-label="Your note" value={text}
+            onInput={fun(e: Event) { text = e.target.value; }}></textarea>
+        <div>
+            <button onClick={fun(e: Event) { send("open", ""); }}>Open…</button>
+            <button onClick={fun(e: Event) { send("save", text); }}>Save as…</button>
+        </div>
+        <p>{name}</p>
+    </main>;
+}

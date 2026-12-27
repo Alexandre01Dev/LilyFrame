@@ -1,0 +1,17 @@
+// from: 310399f2
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Exécutez <Xref page="froglight/tests">le test du carnet</Xref> après chaque construction. Partez d’un dossier vide sur une machine disposant d’une session graphique.</Lead>
+        <InFroglet><Run command="frog build --target web notes -o out"/></InFroglet>
+        <InFroglet><Run command="froglight --site out --hidden --test notes.test.flet --test-list"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --hidden --test notes.test.flet --test-list"/></InHtml>
+        <InFroglet><Run command="froglight --site out --hidden --test notes.test.flet --test-reporter jsonl"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --hidden --test notes.test.flet --test-reporter jsonl"/></InHtml>
+        <ol><li>Vérifiez que la liste contient notes. Afficher la liste ne lance aucun test.</li>
+        <li>Arrêtez la tâche si le code de sortie est différent de zéro. Pour ce fichier, exigez aussi un événement end avec une réussite et zéro échec.</li>
+        <li>Gardez le journal et les captures d’échec ensemble. Employez du texte d’exemple pour que les images ne contiennent aucune note privée.</li></ol>
+    </Page>;
+}

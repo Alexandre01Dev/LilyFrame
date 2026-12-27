@@ -1,0 +1,13 @@
+// from: 0cd4b580
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Faites une copie de travail du carnet de <Xref page="learn/01-window">la leçon 1</Xref>. Confiez à l’assistant ce dossier et un dossier pour les images.</Lead>
+        <p>Nommez le fichier qu’il peut modifier, notes.css. Gardez une seconde copie de l’original. Précisez que le titre et le dernier mot du rappel doivent rester visibles.</p>
+        <InFroglet><Run command="frog build --target web notes -o out"/></InFroglet>
+        <p>Demandez-lui d’abord d’ouvrir la copie intacte à deux largeurs. Si la commande échoue, conservez l’erreur et corrigez le chemin avant de modifier la page.</p>
+        <p><Xref page="ai/see">Comparer les images</Xref></p>
+    </Page>;
+}

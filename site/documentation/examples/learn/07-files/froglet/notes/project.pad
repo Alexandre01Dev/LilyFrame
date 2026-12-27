@@ -1,0 +1,5 @@
+project notes {
+    include std
+
+    capability fs "saved"
+}

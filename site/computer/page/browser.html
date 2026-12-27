@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="pond.svg">
+<title>Browser · Unbound</title>
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="../../home/home.css"><link rel="stylesheet" href="../../home/code.css"><link rel="stylesheet" href="../style.css"><link rel="stylesheet" href="page.css">
+<link rel="stylesheet" href="../night/night.css">
+<link rel="stylesheet" href="far/far.css">
+<link rel="stylesheet" href="pilot.css">
+</head>
+<body data-section="browser">
+<div class="site-bar" role="banner"></div>
+<main>
+  <h1 class="topic-title">Browser</h1>
+  <div class="rest"><section id="browser" aria-busy="true"></section></div>
+  <section class="pilot" id="pilot" tabindex="-1"></section>
+  <nav class="topic-links"></nav>
+</main>
+<footer class="site-foot"></footer>
+<script type="module" src="topic.js"></script>
+<script type="module" src="pilot.js"></script>
+</body>
+</html>

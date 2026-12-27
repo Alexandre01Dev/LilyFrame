@@ -1,0 +1,16 @@
+// from: f43ccc12
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Retrouvez un nom dans une commande, dans une page ou dans un test.</Lead>
+        <p><Xref page="reference/native">API de rendu natif</Xref>. Ouvrir une vue, traiter une image et rendre la main au système.</p>
+        <h2>Ouvrir une page</h2>
+        <p><Xref page="froglight/options">Options de FrogLight</Xref> indique la valeur à placer après chaque option. Pour --grant, consultez les <Xref page="reference/permissions">autorisations</Xref>.</p>
+        <h2>Dans une page</h2>
+        <p><Xref page="reference/host">window.lilyframe</Xref> recense les services que le programme hôte peut fournir. Vérifiez la présence de celui dont vous avez besoin avant de l’utiliser.</p>
+        <h2>Contrôler le résultat</h2>
+        <p><Xref page="reference/tests">Tests de page</Xref> indique comment trouver un champ, agir dessus et relire le résultat. Consultez les <Xref page="reference/examples">exemples</Xref> pour voir des pages entières.</p>
+    </Page>;
+}

@@ -1,0 +1,76 @@
+// from: ebaefae9
+include std.dom;
+import site.{Page, Lead, Run, Code, Care, Yet, InFroglet, InHtml, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une application démarre sans rien : ni fichier, ni réseau, ni autre programme. Qui la lance lui donne ce qu’il lui faut, par son nom.</Lead>
+        <InFroglet>
+            <h2>Deux verrous, deux personnes</h2>
+            <p>
+                Un programme Froglet compilé pour la machine a deux verrous. <strong>Vous</strong>, qui l’écrivez, dites dans <code>project.pad</code> à
+                quoi il touche. <code>frog</code> refuse de le compiler s’il fait autre chose :
+            </p>
+            <Code file="project.pad" text={"project notes {\n    include std\n\n    capability fs \"saved\"\n}"}/>
+            <p>
+                <strong>La personne qui le lance</strong> dit s’il a le droit de tourner :
+            </p>
+            <Run command="froglight --site notes --page notes.html --app --grant froglet-native" answer="froglight: the page is granted froglet-native"/>
+            <Care>
+                Pour cette personne, <code>froglet-native</code> veut dire « je fais confiance à ce programme comme à n’importe quel autre ». Ce n’est
+                pas une cage : ne le donnez qu’à un programme dont vous connaissez l’origine.
+            </Care>
+            <p>
+                Tout ce qui suit concerne une page dont la logique tourne dans LilyFrame : celle que fait <code>frog build --target web</code>, avec ses
+                scripts.
+            </p>
+        </InFroglet>
+
+        <h2>Ce que vous pouvez donner</h2>
+        <InFroglet><Run command="froglight --site out --app --grant &quot;fs=$HOME/PondNotes,clipboard-write&quot;" answer="froglight: the page is granted fs, clipboard-write"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --grant &quot;fs=$HOME/PondNotes,clipboard-write&quot;" answer="froglight: the page is granted fs, clipboard-write"/></InHtml>
+        <p>Une virgule sépare les noms. Le terminal répète ce qui a été donné : lisez cette ligne.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce que la page peut faire avec</th></tr></thead>
+            <tbody>
+                <tr><td><code>{"fs=<dossier>"}</code></td><td>lire, écrire et effacer dans ce dossier. Plusieurs dossiers : <code>;</code> entre eux</td></tr>
+                <tr><td><code>{"fs-read=<dossier>"}</code></td><td>lire dans ce dossier, sans rien changer</td></tr>
+                <tr><td><code>clipboard-write</code></td><td>mettre du texte dans le presse-papiers, pendant un clic ou une touche</td></tr>
+                <tr><td><code>clipboard-read</code></td><td>lire le presse-papiers, pendant un clic ou une touche</td></tr>
+                <tr><td><code>open-external</code></td><td>ouvrir une adresse web ou un courriel dans une autre application, sans clic</td></tr>
+                <tr><td><code>node</code></td><td>lancer son propre programme Node (<Xref page="learn/10-node">leçon 10</Xref>)</td></tr>
+                <tr><td><code>pty</code></td><td>ouvrir un terminal et y lancer des commandes</td></tr>
+                <tr><td><code>froglet-native</code></td><td>faire tourner du Froglet compilé pour cette machine</td></tr>
+            </tbody>
+        </table>
+        <Care>
+            <code>node</code>, <code>pty</code> et <code>froglet-native</code> donnent tout ce que vous pouvez faire vous-même. Avec l’un des trois, les
+            autres ne protègent plus rien.
+        </Care>
+        <p>Le réseau a sa propre option, <code>--net</code> : voyez <Xref page="guides/network">Utiliser le réseau</Xref>.</p>
+
+        <h2>Ce qui se passe de permission</h2>
+        <ul>
+            <li>Un fichier que la personne choisit dans une fenêtre du système. Choisir, c’est permettre (<Xref page="guides/open-save">Ouvrir et enregistrer des fichiers</Xref>).</li>
+            <li>Copier et coller avec les touches habituelles, dans un champ.</li>
+            <li>Un lien vers un site, quand on clique dessus : il s’ouvre dans le navigateur.</li>
+            <li><code>localStorage</code>, qui garde le texte de chaque application à part.</li>
+        </ul>
+
+        <h2>Une application qui demande</h2>
+        <p>
+            <Yet/> L’application dira ce qu’il lui faut, la personne répondra une fois, et sa réponse sera retenue. D’ici là,
+            c’est <code>--grant</code> qui le fait.
+        </p>
+
+        <h2>Quand il refuse</h2>
+        <p><strong>Le nom est faux.</strong> Rien ne démarre, et le terminal donne la liste :</p>
+        <Run command="froglight --site notes --app --grant files" answer="froglight: --grant: no capability 'files' (known: fs, fs-read, pty, node, clipboard-read, clipboard-write, trusted-bytecode, open-external, plugin, froglet-native, system, project, unbound)"/>
+        <p><strong>Le dossier manque.</strong> Il n’est jamais créé à votre place :</p>
+        <Run command="froglight --site notes --app --grant &quot;fs=$HOME/Ailleurs&quot;" answer="froglight: fs: /Users/vous/Ailleurs: No such file or directory (os error 2)"/>
+        <p>
+            <strong>Cela marche dans la page, mais pas dans un cadre de la page.</strong> C’est voulu : un <code>iframe</code> et un worker ne
+            reçoivent aucun de ces pouvoirs.
+        </p>
+    </Page>;
+}

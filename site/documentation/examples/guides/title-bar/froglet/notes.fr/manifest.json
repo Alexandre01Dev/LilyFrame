@@ -1,0 +1,6 @@
+{
+  "name": "Notes de l’étang",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay"],
+  "theme_color": "#c9e8d2"
+}

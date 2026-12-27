@@ -4251,6 +4251,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let anchor_mark = self.anchor_mark();
         self.end_anchor_scope(frame.node, result_base, anchor_mark);
         for index in 0..child_count {
+            self.resolve_in_order(frame.node, depth, (result_base, child_count, index), (width, height), gutters, padding, Some(grid))?;
             let child = self.ws.children[child_base + index];
             let child_style = self.style(child);
             if child_style.position != Position::Absolute || child_style.display == Display::None {

@@ -1,0 +1,20 @@
+test("Five of seven are painted") {
+    expect(page.locator("#count")).toHaveText("5 of 7 painted");
+}
+
+test("A bare plank gets its primer first") {
+    page.locator("#fifth").click();
+    expect(page.locator("#fifth")).toContainText("Paint");
+}
+
+test("A primed plank gets its paint") {
+    page.locator("#fourth").click();
+    expect(page.locator("#count")).toHaveText("6 of 7 painted");
+}
+
+test("All painted, she is ready for Saturday") {
+    page.locator("#fourth").click();
+    page.locator("#fifth").click();
+    page.locator("#fifth").click();
+    expect(page.locator("#count")).toHaveText("Ready for Saturday");
+}

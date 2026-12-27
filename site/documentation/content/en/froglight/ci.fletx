@@ -1,0 +1,16 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Run <Xref page="froglight/tests">the note test</Xref> after each build. Start in a fresh folder with a graphics session available.</Lead>
+        <InFroglet><Run command="frog build --target web notes -o out"/></InFroglet>
+        <InFroglet><Run command="froglight --site out --hidden --test notes.test.flet --test-list"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --hidden --test notes.test.flet --test-list"/></InHtml>
+        <InFroglet><Run command="froglight --site out --hidden --test notes.test.flet --test-reporter jsonl"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --hidden --test notes.test.flet --test-reporter jsonl"/></InHtml>
+        <ol><li>Check that the list contains notes. Listing a test does not run it.</li>
+        <li>Stop on a nonzero exit code. For this file also require an end event with one pass and zero failures.</li>
+        <li>Keep the log and failure pictures together. Use sample text so that the pictures contain no private notes.</li></ol>
+    </Page>;
+}

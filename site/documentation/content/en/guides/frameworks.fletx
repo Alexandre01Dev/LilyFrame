@@ -1,0 +1,51 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>You have a project in React, Vue or another framework. Build it as you always do, and give LilyFrame the folder that comes out.</Lead>
+        <Run command={"npm run build\nfroglight --site dist --size 900x600"}/>
+        <p>
+            LilyFrame runs the JavaScript of the page as it is: no plugin, no adapted version. A screen in Froglet needs none of this: the <Xref page="learn/index">course</Xref> starts
+            from there. This page is for what you already have.
+        </p>
+
+        <h2>Two settings to change</h2>
+        <p>
+            A project for the web expects a server. Here there is only a folder, and that changes two things.
+        </p>
+        <p>
+            <strong>The addresses must be relative.</strong> A tool often writes <code>/assets/app.js</code>, from the root of the site. Ask it
+            for <code>./assets/app.js</code>. With Vite, it is one line:
+        </p>
+        <Code file="vite.config.js" text={"export default { base: './' };"}/>
+        <p>Without it, the window stays empty and the terminal says why:</p>
+        <Code type="text" text={"console.error: Uncaught TypeError: Failed to fetch the module '/assets/chunk-1.js'."}/>
+        <p>
+            <strong>The screens must be after a #.</strong> A route like <code>/pads/2</code> is asked again from the server when the page reloads. A
+            route like <code>#/pads/2</code> stays in the page. Every router has this mode: <code>HashRouter</code> in React
+            Router, <code>createWebHashHistory</code> in Vue Router.
+        </p>
+
+        <h2>Which ones run</h2>
+        <p>
+            The same application, a list of tasks, is written in each of these, with the library as its authors publish it. Its nine steps give the same
+            page in LilyFrame as in a browser:
+        </p>
+        <p>React 18, Preact 10, Vue 3, Alpine 3, jQuery 3, Lit 3, Solid 1.9.</p>
+
+        <h2>Without a build</h2>
+        <p>
+            A library that comes as one file needs no tool. Put it in your folder and name it in the page:
+        </p>
+        <Code file="index.html" text={"<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Jumps</title>\n</head>\n<body>\n  <div id=\"app\"></div>\n  <script src=\"lib/react.production.min.js\"></script>\n  <script src=\"lib/react-dom.production.min.js\"></script>\n  <script>\n    const { createElement, useState } = React;\n    function Jumps() {\n      const [jumps, setJumps] = useState(0);\n      return createElement('button', { onClick: () => setJumps(jumps + 1) }, `\${jumps} jumps`);\n    }\n    ReactDOM.createRoot(document.getElementById('app')).render(createElement(Jumps));\n  </script>\n</body>\n</html>"}/>
+        <Run command="froglight --site notes"/>
+
+        <h2>What to know before you start</h2>
+        <ul>
+            <li>The page may read the files of its own folder. For an address outside, see <Xref page="guides/network">Use the network</Xref>.</li>
+            <li>The tools of the browser, such as React’s extension, do not come along. LilyFrame has its own <Xref page="learn/12-inside">inspector</Xref>.</li>
+            <li>While you work, <code>npm run build -- --watch</code> writes the folder at each change, and <code>froglight --site dist --watch</code> shows it.</li>
+        </ul>
+    </Page>;
+}

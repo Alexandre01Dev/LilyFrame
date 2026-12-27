@@ -1,0 +1,19 @@
+// from: 046630a2
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Où afficher la page ? Une fenêtre à côté de votre programme demande moins de travail qu’une page dessinée à l’intérieur.</Lead>
+        <h2>Une fenêtre séparée</h2>
+        <p>Gardez le carnet de <Xref page="learn/01-window">la leçon 1</Xref>. Lancez FrogLight comme processus enfant. Passez le dossier en un seul argument, même si son nom contient des espaces.</p>
+        <InFroglet><Run command="froglight --site out --size 720x480"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480"/></InHtml>
+        <h2>Une image dans votre programme</h2>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture panel.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture panel.bmp"/></InHtml>
+        <p>Attendez que le programme se termine sans erreur avant de lire panel.bmp. Relevez les dimensions de l’image. Elle convient à un aperçu. Un clic dessus ne permet pas de modifier la note.</p>
+        <h2>Une surface interactive</h2>
+        <p>Pour dessiner la page dans votre fenêtre, le programme hôte doit lui transmettre la taille, les positions du pointeur, le texte et les changements de focus. Vérifiez d’abord l’échelle. Un clic au centre doit tomber au centre même sur un second écran.</p>
+    </Page>;
+}

@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LilyFrame, the page that turns</title>
+<base href="../../home/">
+<link rel="stylesheet" href="../tilt/next/panel.css">
+<!-- In the head, and before the first picture: the night comes first, then the page in it. -->
+<script type="module" blocking="render" src="../tilt/next/page.js"></script>
+<script>
+// The rest is the home page itself, as it is at this moment. It is still being worked on, and a copy would soon be a wrong one.
+{ const ask = new XMLHttpRequest(); ask.open('GET', './?' + Date.now(), false); ask.send(); document.write(ask.responseText) } // (`./` is ../home/, because of <base>)
+</script>

@@ -1,0 +1,12 @@
+{
+    "id": "learn/04-scripts",
+    "folder": "notes",
+    "after": "learn/03-layout",
+    "order": ["main.flet", "notes.js", "index.html", "notes.css"],
+    "run": {
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --size 720x480 --watch",
+        "html": "froglight --site notes --size 720x480 --watch",
+        "on": "Windows, macOS"
+    },
+    "window": { "height": 440 }
+}

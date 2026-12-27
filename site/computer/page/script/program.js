@@ -26,7 +26,7 @@ export async function start(instance, { address, code, presses }) {
   const press = (at, clientX = 0, clientY = 0) => all[at]?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, clientX, clientY }))
 
   await world.run()
-  try { (0, eval)(`${guarded(code)}\n//# sourceURL=pizza.js`) } catch (error) { say({ fault: error.message }) }
+  try { (0, eval)(`${guarded(code)}\n//# sourceURL=order.js`) } catch (error) { say({ fault: error.message }) }
   presses.forEach((at) => press(at))
   if (presses.length) await new Promise((then) => setTimeout(then, 60))
   flush(); still = false

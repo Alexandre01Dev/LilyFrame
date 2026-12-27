@@ -1,0 +1,15 @@
+include std.fs as fs;
+
+/// The notes, in the folder `saved` beside the application.
+export fun names(): List<String> {
+    fs.createFolder("saved");
+    return fs.list("saved");
+}
+
+export fun read(name: String): String {
+    return fs.readText("saved/" + name);
+}
+
+export fun write(name: String, text: String): Void {
+    fs.writeText("saved/" + name, text);
+}

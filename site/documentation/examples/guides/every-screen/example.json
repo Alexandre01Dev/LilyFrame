@@ -1,0 +1,18 @@
+{
+    "id": "guides/every-screen",
+    "folder": "pond",
+    "order": [
+        "pond.fletx",
+        "pond.css",
+        "index.html",
+        "pond.js"
+    ],
+    "run": {
+        "froglet": "frog build --target web pond -o out\nfroglight --site out --size 720x300",
+        "html": "froglight --site pond --size 720x300",
+        "on": "macOS, Windows"
+    },
+    "window": {
+        "height": 340
+    }
+}

@@ -1,0 +1,20 @@
+include std.dom;
+import site.{Page, Lead, Xref, Code, Run};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>If your C or Rust program already owns a window, LilyFrame’s C interface gives you a view, its drawing operations and the time until it wants another frame.</Lead>
+        <h2>Open the view</h2>
+        <p>Use <code>native/lilyframe-host/include/lilyframe_host.h</code> and the matching library. Pass <code>LFH_ABI_VERSION</code> and a pointer to your <code>lfh_view *</code>. You own the view when the call returns <code>LFH_OK</code>.</p>
+        <p><code>lfh_view_open</code> takes a bundle path. For a site directory, <code>lfh_view_open_site</code> takes an <code>lfh_site_options</code> structure. The host supplies services and selects the page capabilities. Allow enough stack space on the thread opening a live site.</p>
+        <h2>Build a frame</h2>
+        <p>This function expects an open view and host callbacks. Width and height are logical pixels. Scale is the number of physical pixels per logical pixel.</p>
+        <Code file="host.c" text={"#include \"lilyframe_host.h\"\n\nuint32_t draw(lfh_view *view, const lfh_host *host,\n              float width, float height, float scale) {\n    uint32_t items = 0, clips = 0;\n    uint32_t rc = lfh_view_frame(view, host, 0, 0, width,\n                                 height, scale, &items, &clips);\n    if (rc != LFH_OK) return rc;\n    const lfh_draw_item *list = lfh_view_items(view);\n    const lfh_rect *rects = lfh_view_clips(view);\n    // Consume list[0..items) and rects[0..clips) here.\n    (void)list;\n    (void)rects;\n    return LFH_OK;\n}"}/>
+        <p>Your program draws the items using the clip rectangles. The arrays belong to the view. Read them before the next frame and leave their storage to the view.</p>
+        <h2>Process input and wait</h2>
+        <p>Use <code>lfh_view_pointer</code> for pointer input, <code>lfh_view_key</code> for keys and <code>lfh_view_text</code> for one code point. Redraw after a change. <code>lfh_view_animating(view, &amp;wake)</code> returns 1 during animation. The delay <code>wake</code> is in seconds. A negative value means no scheduled wake.</p>
+        <h2>Close and handle errors</h2>
+        <p>Call <code>lfh_view_destroy</code> once on the owning thread. <code>LFH_WRONG_THREAD</code> leaves the view alive. A nested call can return <code>LFH_BUSY</code>. Destruction requested in a callback waits for the outer call to end. After <code>LFH_POISONED</code>, only destruction remains available.</p>
+        <p><Xref page="guides/compilation">Build a bundle</Xref> · <Xref page="reference/host">Call services from JavaScript</Xref></p>
+    </Page>;
+}

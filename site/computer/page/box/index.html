@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Where to begin, alone</title>
+<link rel="stylesheet" href="../../../commun.css"><style>:root{--marge:max(clamp(18px,4vw,60px),calc(50% - 780px))}body{background:#07161B}</style>
+<section id="begin"></section>
+<script type="module">
+import { box } from './box.js'
+const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang
+const section = document.getElementById("begin"), scene = globalThis.scene = box(section, { lang, to: { docs: "../../../site/" + lang + "/learn/index.html", home: "../../../home/?lang=" + lang } })
+new IntersectionObserver(([e]) => e.isIntersecting ? scene.resume() : scene.pause()).observe(section)
+</script>
+</html>

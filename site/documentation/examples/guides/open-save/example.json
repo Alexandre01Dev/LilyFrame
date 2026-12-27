@@ -1,0 +1,11 @@
+{
+    "id": "guides/open-save",
+    "folder": "notes",
+    "order": ["notes.fletx", "system.js", "notes.js", "index.html", "notes.css"],
+    "run": {
+        "froglet": "mkdir -p \"$HOME/PondNotes\"\nfrog build --target web notes -o out\nfroglight --site out --app --grant \"fs=$HOME/PondNotes\" --size 560x340",
+        "html": "mkdir -p \"$HOME/PondNotes\"\nfroglight --site notes --app --grant \"fs=$HOME/PondNotes\" --size 560x340",
+        "on": "macOS, Windows"
+    },
+    "window": { "height": 320 }
+}

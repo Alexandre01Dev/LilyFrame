@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tk, alone</title>
+<!-- For us, never linked: the window of Tk with the page in it, and under it the real picture at the same size.
+     ?lang=fr   ?see=live, real, both or diff (the live window over the picture, their difference in white)   ?real=<name of a picture in real/> -->
+<link rel="stylesheet" href="../../../../../commun.css"><link rel="stylesheet" href="tk.css">
+<style>
+body{background:#07161B;color:#EFF7F2;font:400 16px/1.5 Fira,sans-serif;margin:0;padding:40px max(18px,calc(50% - 662px))}
+.embed-window{--tall:290px;position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-radius:var(--window-radius,11px);background:var(--window-ground,#143640);box-shadow:var(--window-shadow,0 0 0 1px #CFE9E41f,0 30px 80px #0008);overflow:var(--window-overflow,hidden)}
+.embed-window>:first-child{grid-column:1/-1}.embed-page{width:100%;height:var(--tall);border:0;display:block}.embed-host{min-width:0;height:var(--tall)}
+.real{display:block;width:100%;margin-top:40px}[data-see=live] .real,[data-see=real] .embed-window{display:none}[data-see=diff] .real{position:absolute;inset:40px auto auto max(18px,50% - 662px);width:min(1324px,100% - 36px);margin:0;mix-blend-mode:difference}
+@media(max-width:760px){.embed-window{display:block}.embed-page{height:216px}.embed-host{height:auto}}
+</style>
+<div class="embed-window"></div>
+<img class="real" alt="">
+<script type="module">
+import { host as make } from './tk.js'
+import { WORDS } from '../../words.js'
+const ask = new URLSearchParams(location.search), lang = document.documentElement.lang = ask.get('lang') === 'fr' ? 'fr' : 'en', w = WORDS[lang], C = ['#FFC24D', '#F78BB6', '#5CC582', '#EFF7F2'], clamp = (v, a, b) => Math.min(b, Math.max(a, v))
+document.body.dataset.see = ask.get('see') ?? 'both'; document.querySelector('.real').src = 'real/' + (ask.get('real') ?? `tk/${lang}-clam.png`)
+const home = window.home = { at: 0, by: 10, said: ['lamp.fletx', `${w.rooms[0]} 73`], program: { name: 'Node', run: 'node --experimental-ffi lights.mjs', picture: 'lamp.png' }, lamps: [[73, 0], [40, 3], [0, 0], [20, 1], [0, 2]].map(([light, c]) => ({ light, colour: C[c], last: light || 60 })) }
+if (ask.get('program') === 'rust') home.program = { name: 'Rust', run: 'cargo run', picture: 'lamp.bmp' }
+const host = make(w), box = document.querySelector('.embed-window')
+box.innerHTML = `${host.frame}<iframe class="embed-page" src="../../app/lamp.html" title=""></iframe><div class="embed-host">${host.html}</div>`
+const frame = box.querySelector('iframe'), lamp = () => home.lamps[home.at], say = text => home.said.push(text)
+let call
+function show() { call?.('setRoom', w.rooms[home.at]); call?.('setLight', lamp().light); frame.contentDocument?.documentElement.style.setProperty('--lf-color-lamp', lamp().colour); host.show(box, home) }
+const set = v => { lamp().light = clamp(Math.round(v), 0, 100); lamp().last = lamp().light || lamp().last; show() }
+const run = { dim() { set(lamp().light - home.by); say(`dim(${home.by}) = ${lamp().light}`); show() }, turn(on = !lamp().light) { say(`turn(${on})`); set(on ? lamp().last : 0) } }
+frame.onload = () => { frame.contentDocument.documentElement.lang = lang; frame.contentWindow.program = { turn: run.turn }; call = frame.contentWindow.held.call; show() }
+box.addEventListener('click', e => { const room = e.target.closest('[data-room]'), act = e.target.closest('[data-run]')?.dataset.run; if (act) return run[act]?.(); if (room && +room.dataset.room !== home.at) { home.at = +room.dataset.room; say(`${w.rooms[home.at]} ${lamp().light}`); show() } })
+box.addEventListener('change', e => { if (e.target.name === 'embed-colour') { lamp().colour = e.target.value; say(`color.lamp ${e.target.value}`); show() } })
+box.addEventListener('pointerdown', e => { const node = e.target.closest('[data-pull]'); if (!node || e.button) return
+  const move = e => { const r = node.getBoundingClientRect(), inset = +(node.dataset.inset ?? 0); set(node.getAttribute('aria-orientation') === 'vertical' ? 100 - (e.clientY - r.top - inset) * 100 / (r.height - 2 * inset) : (e.clientX - r.left - inset) * 100 / (r.width - 2 * inset)) }
+  e.preventDefault(); node.setPointerCapture(e.pointerId); node.focus({ preventScroll: true }); move(e); node.addEventListener('pointermove', move); node.addEventListener('lostpointercapture', () => node.removeEventListener('pointermove', move), { once: true }) })
+box.addEventListener('keydown', e => { if (!e.target.closest('[data-pull]')) return; const by = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10, Home: -100, End: 100 }[e.key]; if (by && !e.defaultPrevented) { e.preventDefault(); set(lamp().light + by) } })
+show()
+</script>
+</html>

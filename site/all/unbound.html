@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LilyFrame Unbound</title>
+<base href="../computer/page/">
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="../../home/home.css"><link rel="stylesheet" href="../../home/code.css"><link rel="stylesheet" href="../style.css"><link rel="stylesheet" href="script/script.css"><link rel="stylesheet" href="page.css"><link rel="stylesheet" href="../../all/unbound.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body>
+<div class="site-bar" role="banner"></div>
+<main>
+  <div class="pond">
+    <div class="words"><h1></h1><p class="sentence"></p><p class="state"></p></div>
+    <div class="machine"><script>document.currentScript.outerHTML = (l => `<picture><source media="(max-aspect-ratio:13/20) and (min-height:580px)" srcset="../set/tall-${l}.webp" width="884" height="1742"><img srcset="../set/wide-${l}.webp 1800w, ../set/wide-${l}-large.webp 3000w" sizes="min(170vw,calc(281vh - 275px))" width="1800" height="1170" alt="" fetchpriority="high" decoding="async"></picture>`)(document.documentElement.lang)</script></div>
+    <div class="under"><p class="note"></p></div>
+  </div>
+  <div class="rest"></div>
+</main>
+<footer class="site-foot"></footer>
+<script type="module" src="../../all/unbound.js"></script>
+</body>
+</html>

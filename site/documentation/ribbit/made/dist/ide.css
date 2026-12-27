@@ -1,0 +1,42 @@
+/* What the page around Ribbit's workbench needs: ribbit.css has the rest, in layers, so these rules win. */
+@font-face { font-family: "JetBrains Mono"; src: local("JetBrains Mono"), url(jetbrains-mono-400.woff2) format("woff2"); font-weight: 400; font-display: block; }
+@font-face { font-family: "JetBrains Mono"; src: local("JetBrains Mono SemiBold"), url(jetbrains-mono-600.woff2) format("woff2"); font-weight: 600; font-display: block; }
+
+html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; background: transparent; }
+body { --rb-mono: "JetBrains Mono", ui-monospace, monospace; }
+body > [data-theme] { position: absolute; inset: 0; }
+
+/* The window's close button (ribbit-ide.js) lies over the end of the top bar. */
+[data-wb="titlebar"] { box-sizing: border-box; width: 100%; padding-right: 54px; }
+
+/* Rules that Ribbit's own pages have beside their style sheet (demo/src/tools.css). */
+[data-tree-row], [data-tree-row] * { cursor: pointer; user-select: none; }
+[data-tree-row] * { pointer-events: none; }
+[data-ribbit-pane] { isolation: isolate; }
+.rbCorners, .rbAppearance:empty, .rbSmear, .rbPulse { display: none; }
+
+/* While a card or a divider is dragged, the pointer is Ribbit's: the page that the code draws (the Preview panel) would keep it. */
+body:has([data-sizing="true"], [data-carry="true"]) [data-preview-stage] { pointer-events: none; }
+
+/* What styles/ribbit.moss should say itself (NOTES.md, for Ribbit). The rows of a list keep their height when there are
+   more than it can show; an error count and a dot of change stay together; a long problem goes to the next line. */
+.moss-menuRow { flex: none; }
+.moss-wbErrCount + .moss-wbDot { margin-left: 0; }
+[data-zone="problems"] .moss-wbRow { white-space: normal; align-items: baseline; padding-block: 3px; }
+[data-zone="problems"] .moss-wbRow > .moss-wbMuted, [data-zone="problems"] .moss-wbSev { flex: none; }
+
+/* A phone: no words that only a wide bar can hold, no keys, and the lists under the close button. */
+@media (max-width: 639.98px) {
+  [data-wb="command-pill"] > :is(.moss-wbPillSep, .moss-wbPillAsk, .moss-wbKbd), [data-wb="ribbit.search"] > span, .moss-menuKey { display: none; }
+  [data-wb="command-pill"] { justify-content: center; width: auto; padding-inline: 16px; }
+  [data-wb="titlebar"] { gap: 6px; }
+  [data-wb="titlebar"] > .moss-wbTopBtn { flex: none; min-width: 34px !important; height: 34px; margin: 0 !important; padding: 0 !important; }
+  [data-popup="quick"] { top: 48px !important; width: calc(100% - 16px) !important; }
+}
+
+/* As in the small editors of the site: the signs of an arrow or of a tag stay apart, in the code, the lists and what is printed. */
+* { font-variant-ligatures: none !important; }
+
+:focus-visible { outline: 2px solid var(--lf-accent, #71d7a2); outline-offset: 2px; }
+[data-path]:focus-visible, [data-wb]:focus-visible, [data-side]:focus-visible, [data-panel]:focus-visible { outline-offset: -2px; }
+textarea:focus-visible, input:focus-visible { outline: none; }

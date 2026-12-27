@@ -1,0 +1,81 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Folder, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Put the calculation in a file of its own, and test it there. Then do it a step at a time: between two steps, the
+            window draws and answers.
+        </Lead>
+        <Example id="learn/05-modules"/>
+        <p>
+            For this lesson, a small application of its own. Press <em>Count</em>: the bars come one after the other, and the
+            last ones are the slowest.
+        </p>
+
+        <h2>One file, one thing</h2>
+        <p>Three files of Froglet, and each can be read alone:</p>
+        <ul>
+            <li><code>ways.flet</code> holds the calculation. It knows nothing of a page.</li>
+            <li><code>bars.fletx</code> holds the drawing. It is given some numbers, and makes a bar of each.</li>
+            <li><code>crossing.fletx</code> is the screen, and uses the two others.</li>
+        </ul>
+        <p>
+            In a file, <code>export</code> goes before what the others may use.
+            In another, <code>import ways.{"{"}ways{"}"}</code> takes it: first the name of the file, without its ending, then
+            the names that you want. A function that gives a <code>Node</code> becomes a
+            tag, <code>&lt;Bars values={"{"}found{"}"}/&gt;</code>.
+        </p>
+
+        <h2>Test it without a window</h2>
+        <p>
+            Since <code>ways.flet</code> does not need the page, neither does its test. In <code>ways_test.flet</code>, each
+            function whose name starts with <code>test</code> is one:
+        </p>
+        <Run command="frog test crossing" output="learn/05-modules/output/test.txt"/>
+
+        <h2>Let the window have its turn</h2>
+        <p>
+            While a function works, the page stands still. If this one did the 28 calculations in a row, the window would show
+            nothing before the last one.
+        </p>
+        <p>
+            So <code>next</code> does one, puts the number in the list, and asks to be called again
+            with <code>setTimeout(next, 0)</code>. Before that call, LilyFrame draws and hears the keys and the mouse.
+        </p>
+        <p>
+            <code>state found</code> is what the screen follows: give it another value, and what uses it is drawn again. From
+            it, <code>derived last</code> gets the last number, by itself. The list has to be another one, which is why <code>next</code> takes a copy, <code>found[:]</code>, before it adds to
+            it.
+        </p>
+
+        <h2>When one step alone is too long</h2>
+        <p>
+            Then it needs a thread of its own. Froglet has them, <code>Worker.spawn</code>, in an application that is compiled
+            for the machine. <Xref page="learn/07-files">Lesson 7</Xref> shows how to build one. Built for the web, as here, the
+            page has no worker, and frog warns you.
+        </p>
+        <Excerpt id="learn/05-worker" file="crossing.fletx" lines="10-20" mark="11,13,15"/>
+        <p>
+            The calculation runs beside. Every 16 milliseconds the page asks whether it has ended, and takes the answer
+            with <code>joinBlocking()</code>, which has nothing left to wait for. (An <code>await</code> would say it in one line,
+            but in such a page what follows it does not run yet.)
+        </p>
+        <Shot src="examples/learn/05-worker/output/counted.png" alt="Forty-two bars, the last ones very high, and the words: 42 lily pads, 433494437 ways"/>
+
+        <h2>When something is wrong</h2>
+        <p>
+            <strong>The other file does not give the name.</strong> The word <code>export</code> is missing, and frog says
+            it:
+        </p>
+        <Run command="frog build --target web crossing -o out" output="learn/05-modules/output/not-exported.txt"/>
+        <p>
+            <strong>You look for a canvas.</strong> From Froglet, a page cannot draw in a 2D canvas yet. For bars like these,
+            elements and a style are enough.
+        </p>
+
+        <h2>What you have now</h2>
+        <p>A calculation that is tested, and a window that answers while it runs. Next, the notebook gets its name.</p>
+        <Folder id="learn/05-modules"/>
+    </Page>;
+}

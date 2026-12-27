@@ -1,0 +1,13 @@
+// from: a89860a5
+include std.dom;
+import site.{Page, Lead, Xref, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Trouvez un champ, agissez dessus et vérifiez ce qu’il contient. Le même test fonctionne avec le carnet français et le carnet anglais.</Lead>
+        <Code file="notes.test.flet" text={"test(\"notes\") {\n    const field = page.locator(\"textarea\");\n    expect(field).toBeVisible();\n    field.fill(\"Lily\");\n    expect(field).toHaveValue(\"Lily\");\n}"}/>
+        <table><thead><tr><th>Nom</th><th>Rôle</th></tr></thead><tbody><tr><td><code>locator</code></td><td>Sélectionner par CSS. Le carnet contient un seul textarea.</td></tr><tr><td><code>getByText</code> <code>getByRole</code> <code>getByLabel</code> <code>getByPlaceholder</code> <code>getByTestId</code></td><td>Trouver un élément par son texte, son rôle, son étiquette, son indication ou son identifiant de test.</td></tr><tr><td><code>filter</code> <code>first</code> <code>last</code> <code>nth</code></td><td>Filtrer avec hasText ou choisir un résultat. Le premier porte le numéro zéro.</td></tr><tr><td><code>click</code> <code>dblclick</code> <code>hover</code> <code>focus</code></td><td>Cliquer une ou deux fois, survoler ou donner le focus.</td></tr><tr><td><code>check</code> <code>uncheck</code></td><td>Cocher ou décocher une case.</td></tr><tr><td><code>fill</code> <code>clear</code> <code>type</code> <code>pressSequentially</code> <code>press</code></td><td>Remplacer une valeur, effacer le champ, taper du texte ou appuyer sur une touche.</td></tr><tr><td><code>toBeVisible</code> <code>toBeHidden</code> <code>toBeAttached</code> <code>toHaveCount</code></td><td>Vérifier la visibilité, la présence dans la page ou le nombre de résultats.</td></tr><tr><td><code>toHaveText</code> <code>toContainText</code> <code>toHaveValue</code></td><td>Comparer tout ou partie du texte, ou la valeur d’un champ.</td></tr><tr><td><code>toBeChecked</code> <code>toBeDisabled</code> <code>toBeEnabled</code> <code>toBeFocused</code></td><td>Vérifier l’état d’une commande.</td></tr><tr><td><code>toHaveScreenshot</code></td><td>Comparer la page à une image placée à côté du test. Employez expect(page).</td></tr></tbody></table>
+        <p>Si plusieurs éléments correspondent, vérifiez d’abord leur nombre. Pour lire une valeur, il faut un seul champ. Placez not après expect(field) pour inverser une vérification sur ce champ.</p>
+        <p><Xref page="froglight/tests">Lancer le test</Xref> · <Xref page="froglight/results">Lire un échec</Xref></p>
+    </Page>;
+}

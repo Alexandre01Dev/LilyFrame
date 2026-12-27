@@ -1823,7 +1823,9 @@ a size the anchor's border box's, taken as the `width` or `height` property woul
 minimum or a maximum size) is a formula (entry 8, terms in postfix order), which the host's own resolution does not read; a rule whose anchor is not found
 keeps the style's value (the declaration's fallback). With fallbacks, the box is laid out in its own rules, then in
 each flip of them, until its margin box stays in its inset-modified containing block; with none that fits, in its own.
-Absolute boxes placed earlier in the same containing block are anchors for the later ones (chains in one layout).
+Absolute boxes placed earlier in the same containing block are anchors for the later ones (chains in one layout); they are
+placed in tree order, whichever box they are right in (Chromium 152, probed), but in a table, a row group or a row, whose
+own children go first.
 A box whose default anchor is found in a scroll container's padding box, or in the root's, has all the in-flow content as
 its containing block (`Pass::scrollable_block`). With a `position-area` (entry 6), its containing block is that area: its
 percentages, margins and insets are of it, `normal` aligns it toward its anchor, and a box larger than its area is moved

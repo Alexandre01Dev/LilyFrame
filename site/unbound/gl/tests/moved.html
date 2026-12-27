@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>What moves or leaves under the hand: tests</title>
+<!-- A script changes the page between a press and its release, or while a field has the keys. Played as tests/program.html is. -->
+<style>
+body { margin: 20px; width: 640px; font: 16px/24px Inter, sans-serif; color: #12302c; background: #f4f8f5; }
+#said { height: 24px; overflow: hidden; margin: 0; }
+.row { display: flex; gap: 8px; margin: 12px 0; }
+.row > *, .row button { box-sizing: border-box; width: 120px; height: 40px; font: inherit; }
+</style>
+</head>
+<body>
+<p id="said"></p>
+<div class="row" id="order"><button><b>One</b></button><button><b>Two</b></button><button><b>Three</b></button></div>
+<div class="row" id="fields"><i>Before</i><input id="field"><button id="up">Up</button></div>
+<div class="row" id="pressed"><button id="gone"><b>Gone</b></button><button id="swap"><b>Swap</b></button><button id="text">Text</button></div>
+<div class="row"><button id="wrap"><b>Wrap</b></button><button id="after">After</button></div>
+<script type="module">
+const $ = at => document.querySelector(at), said = $('#said'), say = (...words) => { said.textContent = words.join(' '); };
+for (const type of ['click', 'focusout', 'focusin']) document.addEventListener(type, e => { document.body.dataset[type] = e.target.id || e.target.textContent; });
+
+// Moved in its row while it is held.
+let held = null;
+$('#order').addEventListener('pointerdown', e => { held = e.target.closest('button'); });
+addEventListener('pointermove', () => { if (held && held !== $('#order').firstChild) $('#order').prepend(held); });
+addEventListener('pointerup', () => { held = null; });
+
+// A field moved while it has the keys.
+$('#up').addEventListener('mousedown', e => e.preventDefault());
+$('#up').addEventListener('click', () => { $('#fields').prepend($('#field')); say('has the keys:', document.activeElement.id || 'nobody'); });
+
+// Taken away, emptied, written again or put elsewhere as soon as it is pressed.
+$('#gone').addEventListener('pointerdown', e => e.currentTarget.remove());
+$('#swap').addEventListener('pointerdown', e => { e.currentTarget.innerHTML = '<b>Swapped</b>'; });
+$('#text').addEventListener('pointerdown', e => { e.currentTarget.textContent = 'Written'; });
+$('#wrap').addEventListener('pointerdown', e => { const wrap = e.currentTarget, around = document.createElement('div'); wrap.replaceWith(around); around.append(wrap); });
+</script>
+</body>
+</html>

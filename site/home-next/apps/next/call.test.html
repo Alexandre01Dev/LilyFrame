@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Halyard, alone</title>
+<link rel="stylesheet" href="../../../commun.css"><link rel="stylesheet" href="call.css">
+<style>
+@font-face{font-family:Inter;src:url(../../../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
+body{min-height:100vh;display:grid;place-items:center;background:#07161B;overflow-x:hidden}
+.place{position:relative;transform-origin:50% 50%}
+.app{position:absolute;overflow:hidden}
+.pond{display:block;overflow:hidden;background:linear-gradient(#07171D,#0C2A32 60%,#12363F)}.pond canvas.water{position:absolute;left:0;width:100%}.pond .place{position:absolute;transform-origin:50% 100%}
+</style>
+<body>
+<script type="module">
+// The window alone, at scale 1; on a phone it takes the whole screen. ?lang=fr for French, ?shape=small|full|narrow for its three layouts, ?pond to see it stand on the water, a little turned.
+// For the tests: ?speed=3 runs the scene faster, ?calm shows the still version, ?dpr=2 draws the canvases as on a dense screen, ?long gives long texts.
+import { app, strings } from './call.js'
+const q = new URLSearchParams(location.search), lang = q.get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang
+if (+q.get('speed') > 1) { const v = +q.get('speed'), now = performance.now.bind(performance), raf = requestAnimationFrame.bind(window); performance.now = () => now() * v; window.requestAnimationFrame = f => raf(() => f(performance.now())) }
+if (q.has('calm')) { const real = window.matchMedia.bind(window); window.matchMedia = m => /reduced-motion/.test(m) ? { matches: true } : real(m) }
+if (q.get('dpr')) Object.defineProperty(window, 'devicePixelRatio', { get: () => +q.get('dpr') })
+const t = strings[lang]; if (q.has('long')) { t.title += ', and what we do if the wind comes early'; t.club += ', section of the old harbour'; t.script[0] = 'Then north, up the Sound, close to the red buoys because the green side is shallow, and slowly, since the ferry leaves at ten past ten and never waits for anybody, not even for us.' }
+const phone = innerWidth < 700, shape = q.get('shape') || (phone && !q.has('pond') ? 'narrow' : 'full'), { width: w, height: h } = shape === 'small' ? app.small : shape === 'full' ? app : phone ? { width: innerWidth, height: innerHeight } : { width: 380, height: 620 }
+const place = document.createElement('div'), e = document.createElement('section'); place.className = 'place'; e.className = `app ${app.id} ${shape}`; place.style.cssText = e.style.cssText = `width:${w}px;height:${h}px`; e.setAttribute('aria-label', app.name[lang])
+const fit = () => { const k = Math.min(1, innerWidth / w); place.style.transform = k < 1 ? `scale(${k})` : ''; place.style.margin = k < 1 ? `0 ${(innerWidth - w) / 2}px` : '' }; if (!q.has('pond')) { fit(); addEventListener('resize', fit) }
+e.innerHTML = app.html(t); place.append(e); document.body.append(place); window.changes = 0; window.stale = true; const began = performance.now(); window.call = app.mount(e, () => { window.changes++; window.stale = true }, t); window.mountMs = performance.now() - began
+document.addEventListener('visibilitychange', () => document.hidden ? window.call.pause() : window.call.resume())
+if (q.has('pond')) { // the water of the first page, with this window alone on it
+  const { eau, empreinte } = await import('../../../accueil/eau.js'), c = document.createElement('canvas'), pic = document.createElement('canvas'), shore = innerHeight * .66, k = +q.get('pond') || .8; c.className = 'water'; c.style.top = shore + 'px'; c.style.height = innerHeight - shore + 'px'; document.body.className = 'pond'; document.body.prepend(c)
+  place.style.left = innerWidth * .4 - w / 2 + 'px'; place.style.top = shore - h + 14 + 'px'; const turned = `perspective(1800px) rotateY(7deg) scale(${k})`; place.style.transform = turned; const E = eau(c); E.taille(innerWidth, innerHeight - shore); let s = 40, was = 0; window.paints = []
+  const turn = w => { requestAnimationFrame(turn); s += .016; if (window.stale && w - was > 60) { window.stale = false; was = w; place.style.transform = `scale(${k})`; const a = performance.now(); empreinte(e, pic, k * E.q * 1.25); window.paints.push(performance.now() - a); place.style.transform = turned } const X = E.x, r = e.getBoundingClientRect(); X.setTransform(1, 0, 0, 1, 0, 0); X.clearRect(0, 0, X.canvas.width, X.canvas.height); X.setTransform(E.q, 0, 0, -E.q, r.left * E.q, (r.height + 14) * E.q); X.drawImage(pic, 0, 0, r.width, r.height); E.dessine(s) }; requestAnimationFrame(turn)
+}
+</script>
+</body>
+</html>

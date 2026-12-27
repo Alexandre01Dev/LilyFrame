@@ -1,0 +1,13 @@
+// from: cbd27810
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Donnez à l’assistant une modification que vous pouvez vérifier. Reprenez les notes de <Xref page="learn/01-window">la leçon 1</Xref>.</Lead>
+        <h2>Une demande à essayer</h2>
+        <p><em>Fais tenir le titre dans une fenêtre de 390 points de large. Garde tous les mots et la taille des caractères. Change seulement la feuille de style. Montre-moi la page avant et après à 390 et à 720 points de large.</em></p>
+        <p>Relisez le changement dans notes.css. Vérifiez les images avec <Xref page="froglight/index">FrogLight</Xref>. Si le titre tient déjà, gardez le fichier de départ.</p>
+        <p><Xref page="ai/allow">Quelles permissions faut-il donner ?</Xref></p>
+    </Page>;
+}

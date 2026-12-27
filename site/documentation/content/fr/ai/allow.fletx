@@ -1,0 +1,13 @@
+// from: e5b623c5
+include std.dom;
+import site.{Page, Lead, Xref, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Pour vérifier un titre, l’assistant a besoin de la page, de sa feuille de style et d’un dossier où écrire les images. La page elle-même n’a besoin d’aucune permission supplémentaire.</Lead>
+        <h2>Lisez la commande avant de la lancer</h2>
+        <p>Si vous voyez --grant, demandez quelle action exige chaque nom. Pour le presse-papiers, clipboard-write et clipboard-read sont distincts. Accordez seulement le sens dont le bouton a besoin.</p>
+        <Care>Avec pty ou node, la page peut lancer des programmes en votre nom. Écartez les deux pour une simple capture. Écartez aussi open-external si la page doit rester dans sa fenêtre.</Care>
+        <p><Xref page="guides/permissions">Lire ce que permet chaque autorisation</Xref>.</p>
+    </Page>;
+}

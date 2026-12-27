@@ -1,0 +1,25 @@
+test("It waits at eight minutes") {
+    expect(page.locator("#time")).toHaveText("8:00");
+    expect(page.locator("#what")).toHaveText("One lily pad");
+}
+
+test("Order: it is picked") {
+    page.getByRole("button", { name: "Order" }).click();
+    expect(page.locator("#what")).toHaveText("Picking it");
+}
+
+test("At three minutes, it is cut") {
+    page.getByRole("button", { name: "3:00" }).click();
+    expect(page.locator("#what")).toHaveText("Cutting it in five");
+}
+
+test("At one minute, it is on its way") {
+    page.getByRole("button", { name: "1:00" }).click();
+    expect(page.locator("#what")).toHaveText("On its way");
+}
+
+test("At zero, it is here") {
+    page.getByRole("button", { name: "0:10" }).click();
+    page.waitForTimeout(11000);
+    expect(page.locator("#what")).toHaveText("It’s here!");
+}

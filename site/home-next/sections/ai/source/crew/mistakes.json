@@ -1,0 +1,5 @@
+{
+  "name": { "right": "    page.sheet.addStyle(css.sheet(crew: crew));", "wrong": "    page.sheet.addStyle(css.sheet(full: !free));" },
+  "look": { "by": "inspector", "size": "1160x640", "select": ".jib", "tab": "1054,345", "crop": [700, 0, 460, 520], "right": ".when, .place { color: #6A6353 }", "wrong": ".when, .place { color: #C9BCA0 }" },
+  "window": "700x580"
+}

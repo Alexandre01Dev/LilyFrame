@@ -1,0 +1,44 @@
+include std.dom
+include "pond.moss" as s
+
+record Pad { x: Int, y: Int, size: Int, flower: Bool }
+const pads = [
+    Pad(x: 36, y: 43, size: 24, flower: false),
+    Pad(x: 72, y: 50, size: 32, flower: true),
+    Pad(x: 26, y: 60, size: 36, flower: true),
+    Pad(x: 78, y: 70, size: 42, flower: false),
+    Pad(x: 35, y: 83, size: 58, flower: true),
+]
+
+export fun App(): Node {
+    state here = pads[0]
+    state up = false
+    state back = false
+    fun hop(to: Pad) {
+        back = to.x < here.x
+        here = to
+        up = true
+        setTimeout(() -> { up = false }, 380)
+    }
+    effect {
+        document.body.setAttribute("style", "--x: ${here.x}; --y: ${here.y}")
+    }
+
+    return <main>
+        <img class={s.pond} src="glints.svg" alt=""/>
+        {for (pad in pads)
+            <button class={s.pad(low: pad == here)} onClick={e -> hop(pad)}
+                style={{"--x": "${pad.x}", "--y": "${pad.y}",
+                    "--size": "${pad.size}"}}>
+                <i class={s.ring(wide: pad == here)}/>
+                <i class={s.edge}/>
+                <img class={s.leaf} src="veins.svg" alt=""/>
+                {if (pad.flower) <b class={s.flower}>
+                    {for (n in [-3, 3, -2, 2, -1, 1, 0])
+                        <i class={s.petal(open: pad == here)}
+                            style={{"--n": "${n}"}}/>}</b>}
+            </button>}
+        <img class={s.frog(up: up, back: back)} alt=""
+            src={if (up) "jump.svg" else "frog.svg"}/>
+    </main>
+}

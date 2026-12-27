@@ -1,0 +1,152 @@
+/* Halyard, the call. Every rule starts with .app.call. The window is 800 by 520; the chart 656 by 426. */
+.app.call{display:grid;grid-template:50px minmax(0,1fr) 44px/minmax(0,1fr) 144px;border-radius:10px;background:#1A1C1F;color:#ECEEF0;font:400 13px/1.35 Inter,system-ui,sans-serif;letter-spacing:-.003em;-webkit-user-select:none;user-select:none}
+.app.call *{box-sizing:border-box;margin:0;padding:0}
+.app.call [hidden]{display:none!important}
+.app.call ul,.app.call ol{list-style:none}
+.app.call button{border:0;background:none;color:inherit;font:inherit;letter-spacing:inherit;cursor:pointer}
+.app.call [aria-disabled=true]{cursor:default;color:#5E656D}
+.app.call :focus-visible{outline:2px solid #A9CEFF;outline-offset:1px}
+.app.call .icon{display:block;flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.app.call .icon .gap{stroke:var(--ground,#1A1C1F);stroke-width:1.9}
+
+/* title and buttons in one bar */
+.app.call header{grid-column:1/3;display:flex;align-items:center;gap:16px;padding:0 8px 0 14px}
+.app.call .wins{flex:none;width:48px;height:12px;fill:#444A50}
+.app.call .what{flex:1;min-width:0;white-space:nowrap}
+.app.call .what b{display:block;overflow:hidden;text-overflow:ellipsis;font-weight:600;font-size:13.5px;line-height:17px;letter-spacing:-.012em}
+.app.call .what p{overflow:hidden;display:flex;gap:9px;font-size:11.5px;line-height:15px;color:#959CA4}
+.app.call time{font-variant-numeric:tabular-nums}
+.app.call .what time{color:#C9CED3}
+.app.call .tools{display:flex;gap:3px}
+.app.call .tools button{display:flex;align-items:center;justify-content:center;gap:7px;height:32px;min-width:36px;padding:0 9px;border-radius:7px;font-weight:500;font-size:12.5px;color:#DDE1E4}
+.app.call .tools button:hover{background:#2C3035;--ground:#2C3035}
+.app.call .tools button.on{background:#E9ECEE;color:#17191C;--ground:#E9ECEE}
+.app.call .tools button.on:hover{background:#fff;--ground:#fff}
+.app.call .tools [data-do=share].on{background:#31363C;color:#fff}
+.app.call .tools [data-do=share].on:hover{background:#3B4147}
+.app.call .tools [aria-disabled=true]{background:none;color:#5E656D}
+.app.call .tools .leave{margin-left:9px;padding:0 13px;background:#BF3E30;color:#fff;font-weight:600}
+.app.call .tools .leave:hover{background:#D14A3B}
+
+/* the chart, and what lies on it */
+.app.call .stage{position:relative;overflow:hidden;background:#FCFBF5}
+.app.call .sheet,.app.call .ink{position:absolute;left:0;top:0;width:100%;height:100%}
+.app.call .corner{position:absolute;width:0;height:0}
+.app.call:not(.ready) .pad>*{visibility:hidden}
+.app.call .pad{position:absolute;inset:0;z-index:0;overflow:hidden;cursor:crosshair;touch-action:pan-y}
+.app.call .pad:focus-visible{outline-offset:-3px;outline-color:#1C5DB8}
+.app.call .pad.near{cursor:grab;touch-action:none}
+.app.call.drawing .pad{cursor:crosshair;touch-action:none}
+.app.call.dragging .pad,.app.call.dragging .knot{cursor:grabbing}
+.app.call .knot{position:absolute;left:-11px;top:-11px;width:22px;height:22px;display:grid;place-items:center;border-radius:50%;cursor:grab;touch-action:none}
+.app.call .knot i{width:9px;height:9px;border-radius:50%;background:#FFFFFC;border:2px solid #CF4320;pointer-events:none}
+.app.call .knot:hover i,.app.call .knot:focus-visible i{width:13px;height:13px;border-width:3px}
+.app.call .knot:focus-visible{outline-color:#1C5DB8;outline-offset:-2px}
+.app.call .pointer{position:absolute;left:-2px;top:-2px;color:#fff;pointer-events:none}
+.app.call .pointer svg{display:block;width:16px;height:18px;stroke:#fff;stroke-width:1.2;stroke-linejoin:round}
+.app.call .pointer b{position:absolute;left:11px;top:14px;padding:0 6px;border-radius:4px;font-weight:600;font-size:10.5px;line-height:16px;letter-spacing:0;white-space:nowrap}
+.app.call .pointer.nour svg{fill:#1C5DB8}.app.call .pointer.nour b{background:#1C5DB8}
+.app.call .pointer.basile svg{fill:#CF4320}.app.call .pointer.basile b{background:#CF4320}
+.app.call .pointer.out svg{display:none}.app.call .pointer.out b{left:0;top:2px}
+.app.call .mark{position:absolute;left:-5px;top:-16px;color:#0C7A62}
+.app.call .mark button{display:flex;align-items:center;gap:3px;max-width:172px;font-weight:600;font-size:11px;line-height:16px;cursor:pointer}
+.app.call .mark :focus-visible{border-radius:4px;outline-color:#1C5DB8}
+.app.call .mark .icon{stroke-width:1.9;fill:#0C7A6240}
+.app.call .mark span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 5px;border-radius:4px;background:#0C7A62;color:#fff}
+.app.call .mark input{display:none;position:absolute;left:21px;top:-3px;width:142px;height:22px;padding:0 6px;border:0;border-radius:4px;background:#0C7A62;color:#fff;font:600 11px/22px Inter,sans-serif;-webkit-user-select:text;user-select:text}
+.app.call .mark input::placeholder{color:#B9E5DA;opacity:1}
+.app.call .mark.edit input{display:block}.app.call .mark.edit span{display:none}
+.app.call .mark.left button{flex-direction:row-reverse;transform:translateX(-100%) translateX(18px)}
+.app.call .mark.left input{left:auto;right:21px}
+.app.call .read{position:absolute;left:0;top:0;padding:0 6px;border-radius:4px;background:#1A1C1F;color:#fff;font-weight:500;font-size:11px;line-height:18px;white-space:nowrap;pointer-events:none}
+.app.call .mark{z-index:1}.app.call .pointer{z-index:2}.app.call .read,.app.call .cross{z-index:3}
+.app.call .read.thing{width:max-content;max-width:196px;padding:5px 8px;line-height:15px;white-space:normal}
+.app.call .beam{position:absolute;left:-19px;top:-19px;width:38px;height:38px;border-radius:50%;background:radial-gradient(circle,#FFE48CF2,#FFD75C99 45%,#FFD75C00 70%);pointer-events:none}
+.app.call .beam.red,.app.call .beam.red2{background:radial-gradient(circle,#FF6A58F2,#FF5A4A8C 45%,#FF5A4A00 70%)}.app.call .beam.green{background:radial-gradient(circle,#4BE694F2,#3DDC848C 45%,#3DDC8400 70%)}
+.app.call .cross{position:absolute;left:0;top:0;pointer-events:none}
+.app.call .cross::before,.app.call .cross::after{content:"";position:absolute;background:#17191C}
+.app.call .cross::before{left:-10px;top:-.5px;width:20px;height:1px}.app.call .cross::after{left:-.5px;top:-10px;width:1px;height:20px}
+.app.call .tick{position:absolute;left:0;top:0;background:#C21E7D;pointer-events:none}
+.app.call .tick.x{top:9px;width:2px;height:7px;margin-left:-1px}.app.call .tick.y{left:9px;width:7px;height:2px;margin-top:-1px}
+.app.call .place{position:absolute;right:23px;bottom:23px;padding:0 7px;background:#FCFBF5;color:#23211C;font:400 11px/19px Fira,sans-serif;font-variant-numeric:tabular-nums;white-space:pre;pointer-events:none}
+.app.call .zoom{position:absolute;left:24px;bottom:23px;display:flex;border-radius:6px;background:#1A1C1F}
+.app.call .zoom button{display:grid;place-items:center;height:26px;width:28px;border-radius:6px}
+.app.call .zoom .icon{width:16px;height:16px}
+.app.call .zoom .scale{width:62px;font-weight:500;font-size:11px;font-variant-numeric:tabular-nums}
+.app.call .zoom button:not([aria-disabled=true]):hover{background:#33383D}
+.app.call .pens{position:absolute;left:322px;bottom:21px;display:flex;align-items:center;gap:2px;padding:3px;border-radius:9px;background:#1A1C1F}
+.app.call .pens button{display:grid;place-items:center;width:32px;height:30px;border-radius:6px}
+.app.call .pens button:not([aria-disabled=true]):hover{background:#33383D}
+.app.call .pens button.on{background:#E9ECEE;color:#17191C}
+.app.call .pens>i{width:1px;height:18px;margin:0 3px;background:#41474D}
+
+/* the people */
+.app.call .people{display:grid;grid-template-rows:repeat(4,minmax(0,1fr));gap:3px;padding:0 6px 0 5px;background:#1A1C1F}
+.app.call .people li{padding:2px;border-radius:9px}
+.app.call .people li>div{position:relative;height:100%;overflow:hidden;border-radius:7px;background:var(--ground)}
+.app.call .people .nour{--ground:#453E55}.app.call .people .basile{--ground:#5C6B66}.app.call .people .ines{--ground:#F4E4C6}.app.call .people .you{--ground:#A8483A}
+.app.call .face{position:absolute;left:50%;top:50%;width:92px;height:92px;margin:-53px 0 0 -46px}
+.app.call .people canvas{position:absolute;left:0;top:0;width:100%;height:100%}
+.app.call .sea{left:0;right:0;top:50%;bottom:0;margin-top:8px;background:#8E3A2E}.app.call .you .face :is(circle,path:first-of-type){display:none}
+.app.call .people b{position:absolute;left:9px;bottom:6px;font-weight:600;font-size:12px;line-height:16px}
+.app.call .people i{position:absolute}.app.call .people .ines{color:#33281A}
+.app.call .people .icon{width:14px;height:14px}
+.app.call .people .mute{right:8px;bottom:7px}
+.app.call .people .hand{left:8px;top:8px;padding:3px;border-radius:5px;background:#F2C04A;color:#241A04}
+.app.call .people .level{display:none;position:absolute;right:9px;bottom:8px;width:12px;height:12px;fill:currentColor;overflow:visible}
+.app.call .people .open .level{display:block}.app.call .people .open .mute{display:none}
+.app.call.alone .stage{display:none}
+.app.call.alone .people{grid-column:1/3;grid-template:repeat(2,minmax(0,1fr))/repeat(2,minmax(0,1fr));gap:6px;padding:0 10px}
+.app.call.alone .face{width:176px;height:176px;margin:-96px 0 0 -88px}.app.call.alone .sea{margin-top:21px}.app.call.alone .people b{left:14px;bottom:11px;font-size:14px}.app.call.alone .people :is(.mute,.level){right:14px;bottom:13px}
+
+/* what is being said, and the length of the route */
+.app.call footer{display:flex;align-items:center;gap:10px;min-width:0;padding:0 8px 0 16px}
+.app.call .said{flex:1;min-width:0;display:flex;gap:10px}
+.app.call .said b{flex:none;font-weight:600;font-size:12.5px;line-height:18px}
+.app.call .said p{max-height:36px;overflow:hidden;font-size:13.5px;line-height:18px;-webkit-user-select:text;user-select:text}
+.app.call .said.nour b,.app.call .log .nour b{color:#93BDF8}.app.call .said.basile b,.app.call .log .basile b{color:#FF9F80}.app.call .said.ines b,.app.call .log .ines b{color:#FFC374}
+.app.call footer button{display:grid;place-items:center;width:32px;height:30px;border-radius:7px;color:#A3A9B0}
+.app.call footer button:hover{background:#2C3035;color:#fff}
+.app.call footer button.on{background:#E9ECEE;color:#17191C}
+.app.call .sum{display:flex;flex-direction:column;justify-content:center;padding-left:16px;white-space:nowrap}
+.app.call .sum b{font-weight:600;font-size:12.5px;line-height:16px;font-variant-numeric:tabular-nums}
+.app.call .sum span{font-size:11.5px;line-height:15px;color:#959CA4;font-variant-numeric:tabular-nums}
+.app.call .log{position:absolute;left:0;bottom:44px;width:656px;height:204px;overflow:auto;overscroll-behavior:contain;padding:12px 16px 10px;background:#1A1C1F;scrollbar-width:thin;scrollbar-color:#4A5057 #1A1C1F}
+.app.call .log:focus-visible{outline-offset:-2px}
+.app.call .log li{display:grid;grid-template-columns:38px 46px 1fr;gap:10px;padding:3px 0;font-size:12.5px;line-height:18px}
+.app.call .log time{color:#7E858D}
+.app.call .log b{font-weight:600}
+.app.call .log p{-webkit-user-select:text;user-select:text}
+
+/* after leaving */
+.app.call.left .tools{visibility:hidden}
+.app.call .gone{position:absolute;left:0;right:0;top:50px;bottom:0;display:grid;grid-template-columns:342px minmax(0,1fr);gap:34px;align-items:center;padding:0 44px 26px;background:#1A1C1F}
+.app.call .gone canvas{width:342px;height:222px;border-radius:3px}
+.app.call .gone div>b{display:block;font-weight:600;font-size:21px;line-height:27px;letter-spacing:-.02em}
+.app.call .gone p{color:#A7AEB5;font-size:13px}
+.app.call .gone dl{margin:16px 0 18px}
+.app.call .gone dl div{display:flex;justify-content:space-between;max-width:230px;font-size:12.5px;line-height:22px}
+.app.call .gone dt{color:#959CA4}.app.call .gone dd{font-weight:500;font-variant-numeric:tabular-nums}
+.app.call .gone button{height:34px;padding:0 16px;border-radius:7px;background:#E9ECEE;color:#17191C;font-weight:600}
+.app.call .gone button:hover{background:#fff}
+.app.call .gone .kept{margin-top:12px;font-size:12px;color:#7E858D}
+.app.call .tip{position:absolute;left:0;top:0;z-index:9;display:flex;gap:8px;padding:0 8px;border-radius:5px;background:#101214;color:#ECEEF0;font-weight:500;font-size:11.5px;line-height:23px;white-space:nowrap;pointer-events:none}
+.app.call .tip b{font-weight:500;color:#8D949C}
+
+/* on a phone: the chart, the people in a row under it, the buttons at the foot; the view goes along with whoever draws */
+.app.call.narrow{grid-template:50px minmax(0,1fr) 92px 48px 60px/minmax(0,1fr);border-radius:0}
+.app.call.narrow header{grid-column:1;padding:0 112px 0 14px}.app.call.narrow :is(.wins,.place,.tick,.scale,.tools span){display:none}
+.app.call.narrow .sum{position:absolute;right:14px;top:0;height:50px;padding:0;text-align:right}
+.app.call.narrow .people{grid-template:minmax(0,1fr)/repeat(4,minmax(0,1fr));gap:2px;padding:5px 6px 2px}.app.call.narrow .people b{left:7px;bottom:4px}.app.call.narrow .people :is(.mute,.level){right:6px;bottom:5px}.app.call.narrow .face{width:66px;height:66px;margin:-41px 0 0 -33px}.app.call.narrow .sea{margin-top:3px}
+.app.call.narrow footer{padding:0 10px 0 14px}.app.call.narrow footer button{width:40px;height:40px}
+.app.call.narrow .tools{position:absolute;left:0;right:0;bottom:0;height:60px;padding:0 12px 6px;align-items:center;justify-content:space-between;gap:0}.app.call.narrow .tools button{width:48px;height:44px;border-radius:9px;background:#26292D}.app.call.narrow .tools button.on{background:#E9ECEE}.app.call.narrow .tools [data-do=share].on{background:#454C54}.app.call.narrow .tools .leave{width:auto;margin:0;background:#BF3E30}
+.app.call.narrow .zoom{left:22px}.app.call.narrow .pens{left:auto;right:20px}.app.call.narrow .log{width:100%;bottom:108px;height:260px}
+.app.call.narrow.alone .people{grid-column:1;grid-row:2/4;grid-template:repeat(2,minmax(0,1fr))/repeat(2,minmax(0,1fr));padding:4px 8px}.app.call.narrow.alone .face{width:132px;height:132px;margin:-76px 0 0 -66px}.app.call.narrow.alone .sea{margin-top:12px}
+.app.call.narrow .gone{grid-template:auto auto/minmax(0,1fr);align-content:center;gap:22px;padding:0 22px 40px}.app.call.narrow .gone canvas{width:100%;height:auto}
+/* small, on the pond: the chart that is being drawn, and the four colours of the people at the foot */
+.app.call.small{grid-template:30px minmax(0,1fr) 62px/minmax(0,1fr);border-radius:9px}.app.call.small :is(footer,.sum,.tools,.zoom,.pens,.place,.tick,.read,.log,.people b,.mute,.level,.what p){display:none!important}
+.app.call.small header{grid-column:1;gap:11px;padding:0 10px}.app.call.small .wins{width:30px;height:7.5px}.app.call.small .what b{font-size:12px}
+.app.call.small .people{grid-template:minmax(0,1fr)/repeat(4,minmax(0,1fr));gap:0;padding:3px}.app.call.small .people li>div{border-radius:4px}.app.call.small .face{width:50px;height:50px;margin:-25px 0 0 -25px}.app.call.small .sea{margin-top:8px}
+
+@media (pointer:coarse){.app.call .knot{left:-18px;top:-18px;width:36px;height:36px}.app.call .zoom button,.app.call .pens button{height:34px;width:38px}}
+@media (prefers-reduced-motion:no-preference){.app.call button{transition:background-color .12s}.app.call .knot i{transition:width .1s,height .1s}}

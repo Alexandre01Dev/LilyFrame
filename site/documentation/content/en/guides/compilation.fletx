@@ -1,0 +1,24 @@
+include std.dom;
+import site.{Page, Lead, Xref, Code, Run};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Write a button in HTML. LilyFrame uses its own engine to measure the text and draw the button. You can prepare some of that work before shipping the app.</Lead>
+        <h2>What draws the window?</h2>
+        <p>In a native LilyFrame app the compiler reads HTML and CSS. The engine lays out the page and produces a display list. FrogLight opens the window, receives input and presents the result. The JavaScript engine runs the button handler. Changing that engine leaves the renderer in place.</p>
+        <p>By default, <a href="https://v2.tauri.app/concept/architecture/">Tauri</a> uses the system web view. <a href="https://www.electronjs.org/docs/latest/">Electron</a> ships Chromium and Node.js. LilyFrame supplies its own native renderer. For a page published on the web, the visitor’s browser still handles rendering.</p>
+        <h2>Compile a counter</h2>
+        <p>In an empty directory, create <code>card/index.html</code>. The counter lets you check that the compiled page still responds to input.</p>
+        <Code file="card/index.html" text={"<!doctype html>\n<meta charset=\"utf-8\">\n<style>\nbody { background:#07161b; color:#eff7f2; font:24px sans-serif }\nbutton { padding:16px; background:#f78bb6; color:#07161b }\n</style>\n<button id=\"add\">+1</button>\n<output id=\"count\">0</output>\n<script>\nlet n = 0\ndocument.getElementById('add').onclick = () => {\n  document.getElementById('count').textContent = String(++n)\n}\n</script>"}/>
+        <Run command="froglight --site card --page index.html --app --size 720x480 --build card.lfb"/>
+        <p>The file contains the document tree, style rules, prepared selectors and an initial paint plan. It still needs FrogLight, a compatible graphics engine and, for this counter, the JavaScript bridge. The file is not a standalone executable.</p>
+        <Run command="froglight card.lfb --app --size 400x320"/>
+        <p>Press +1 and resize the window. The value stays at 1. Size, theme, fonts and document changes may require new styles or positions. A matching static page can reuse more of the prepared work.</p>
+        <h2>Check the same interaction twice</h2>
+        <p>Save <code>card.test.flet</code> beside <code>card.lfb</code>. Run it against the directory and then against the bundle. Both runs should change 0 to 1.</p>
+        <Code file="card.test.flet" text={"test(\"counter\") {\n    const count = page.locator(\"#count\");\n    expect(count).toHaveText(\"0\");\n    page.locator(\"#add\").click();\n    expect(count).toHaveText(\"1\");\n}"}/>
+        <Run command="froglight --site card --app --hidden --test card.test.flet"/>
+        <Run command="froglight card.lfb --app --hidden --test card.test.flet"/>
+        <p>Next, <Xref page="measures">compare application sizes</Xref>. To render inside your own event loop, see the <Xref page="reference/native">native API</Xref>.</p>
+    </Page>;
+}

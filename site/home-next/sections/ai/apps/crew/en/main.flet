@@ -1,0 +1,23 @@
+include std.dom;
+include "index.html" as page;
+include "style.css" as css;
+
+var helm = "";    // who has the tiller, "" when it is free
+
+fun show(): Void {
+    const free = helm == "";
+    page.you.setText(if (free) "free" else helm);
+    page.left.setText(if (free) "One place left."
+        else "The crew is complete.");
+    page.go.setText(if (free) "Sign" else "Change");
+    page.name.setHidden(!free);
+    const crew = if (free) SheetCrew.open else SheetCrew.complete;
+    page.sheet.addStyle(css.sheet(crew: crew));
+}
+
+page.sign.onSubmit(fun(e: Event) {
+    e.preventDefault();
+    helm = if (helm == "") page.name.value().trim() else "";
+    page.name.setValue("");
+    show();
+});

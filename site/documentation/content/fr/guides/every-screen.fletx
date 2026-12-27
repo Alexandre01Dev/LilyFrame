@@ -1,0 +1,53 @@
+// from: 3d809840
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Code, Shot, InFroglet, InHtml, Yet, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Écrivez une seule page. Laissez-la compter ses colonnes, donnez aux doigts plus de place qu’à la souris, et regardez-la en taille de téléphone, sur votre ordinateur.</Lead>
+        <Example id="guides/every-screen"/>
+
+        <h2>La voir comme sur un téléphone</h2>
+        <InFroglet><Run command="froglight --site out --device mobile --size 390x480"/></InFroglet>
+        <InHtml><Run command="froglight --site pond --device mobile --size 390x480"/></InHtml>
+        <Shot src="examples/guides/every-screen/output/phone.fr.png" alt="Dans une fenêtre de 390 pixels de large : un nénuphar par ligne, des boutons plus grands, et la barre du bas dit : Le vôtre : À l’ombre"/>
+        <p>
+            <code>--device mobile</code> dit à la page qu’on la tient dans la main, et <code>--size</code> lui donne l’écran. Il faut les deux : l’un ne
+            va pas avec l’autre. <code>--device tablet</code> existe aussi.
+        </p>
+
+        <h2>Trois habitudes</h2>
+        <p><strong>Des colonnes qui se comptent toutes seules.</strong> Pas de liste de tailles d’écran à tenir à jour :</p>
+        <Excerpt id="guides/every-screen" file="pond.css" lines="9-15" mark="11"/>
+        <p>Chaque nénuphar demande 210 pixels. Il s’en met autant qu’il en tient sur une ligne : quatre, trois, ou un.</p>
+        <p><strong>Plus de place pour un doigt.</strong> La question est de savoir avec quoi l’on montre, pas quelle largeur a l’écran :</p>
+        <Excerpt id="guides/every-screen" file="pond.css" lines="33-36"/>
+        <p>
+            Un doigt ne survole pas non plus : ce qui n’apparaît que sous la souris, avec <code>:hover</code>, n’existe pas pour lui.
+        </p>
+        <p>
+            <strong>Les bords de l’écran.</strong> Un téléphone a des coins ronds, une caméra, une barre en bas. Avec <code>viewport-fit=cover</code> dans la
+            page, <code>env(safe-area-inset-bottom)</code> donne la hauteur à laisser libre. Sur un ordinateur elle vaut 0, et la même ligne sert aux deux.
+        </p>
+
+        <h2>Quand un appareil est vraiment différent</h2>
+        <p>LilyFrame écrit deux mots sur la page avant de rien dessiner, et votre style peut les lire :</p>
+        <Code file="pond.css" text={"[data-form-factor=\"mobile\"] h1 { text-align: center; }\n[data-platform=\"macos\"] .keys { display: none; }"}/>
+        <p>
+            <code>data-form-factor</code> vaut <code>desktop</code>, <code>tablet</code> ou <code>mobile</code>. <code>data-platform</code> est le nom du
+            système, ou <code>web</code>. Gardez-les pour ce qu’une largeur ne peut pas dire.
+        </p>
+
+        <h2>Une page trop grande pour changer</h2>
+        <p>
+            Certaines pages ne tiendront jamais : un grand tableau, une planche à dessin. Donnez-leur la largeur d’un ordinateur, et le téléphone montre le
+            tout, plus petit, à agrandir avec deux doigts :
+        </p>
+        <Code file="index.html" text={"<meta name=\"viewport\" content=\"width=1000\">"}/>
+
+        <h2>Sur un vrai téléphone</h2>
+        <p>
+            <Yet/> Le même dossier s’ouvrira sur iPhone, iPad et Android, sans deuxième version de la page. Ce que vous vérifiez ici est ce qu’elle devra faire là-bas.
+        </p>
+    </Page>;
+}

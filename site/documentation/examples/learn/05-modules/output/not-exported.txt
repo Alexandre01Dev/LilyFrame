@@ -1,0 +1,5 @@
+error FLET1306: Module 'ways' does not export 'ways'.
+  --> crossing/crossing.fletx:3:1
+  |
+3 | import ways.{ways};
+  | ^^^^^^^^^^^^^^^^^^

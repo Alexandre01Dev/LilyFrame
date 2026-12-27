@@ -34,6 +34,23 @@ parent.postMessage({ lesson: true, stopped: { file: files[file]?.replace(/^\\//,
 export const { call } = froglet({ limit: 2000, beat: (work) => setTimeout(work, 0), at, fail, document, window, console, history, location, setTimeout, setInterval, clearTimeout, clearInterval, queueMicrotask, requestAnimationFrame, cancelAnimationFrame, IntersectionObserver, ResizeObserver, MutationObserver })(${JSON.stringify(program)});
 `;
 
+/** The programs that a page names in its tags. Without one, the program is main, which has its own page or includes one. */
+const programsOf = (texts, page) => {
+    const named = [...(texts[page] ?? "").matchAll(TAG)].map(([tag]) => /\bsrc=["'](?:\.\/)?([^"']+)["']/.exec(tag)?.[1] ?? "");
+    return { named, all: named.length > 0 ? named : ["main.fletx", "main.flet"].filter((name) => name in texts).slice(0, 1) };
+};
+
+/** What the compiler has against the files, for Ribbit over the page: the answer of compile, of the first program that it refuses. */
+export async function check({ from, texts, page }) {
+    const { compile } = await bring(from);
+    let answer = { problems: [] };
+    for (const entry of programsOf(texts, page).all) {
+        answer = await compile(texts, { entry });
+        if (answer.cancelled || answer.problems.length > 0) break;
+    }
+    return answer;
+}
+
 /**
  * An application, as frog writes it. from is the folder of the compiler, texts are its files, { name: text }, and page the one that
  * its window shows. It gives { files }, [{ name, text }]; { problems } when the compiler refuses it; or null when a newer change
@@ -41,11 +58,10 @@ export const { call } = froglet({ limit: 2000, beat: (work) => setTimeout(work, 
  */
 export async function make({ from, texts, page }) {
     const { compile, runtime } = await bring(from);
-    // A page names its programs in its tags. Without one, the program is main, which has its own page or includes one.
-    const named = [...(texts[page] ?? "").matchAll(TAG)].map(([tag]) => /\bsrc=["'](?:\.\/)?([^"']+)["']/.exec(tag)?.[1] ?? "");
+    const { named, all } = programsOf(texts, page);
     const out = Object.fromEntries(Object.entries(texts).filter(([name]) => !/\.(?:fletx?|moss|pad)$/.test(name)));
     let templates = "", css = "";
-    for (const entry of named.length > 0 ? named : [["main.fletx", "main.flet"].find((name) => name in texts)]) {
+    for (const entry of all) {
         const { module, problems, cancelled } = await compile(texts, { entry });
         if (cancelled) return null;
         const wrong = problems.filter(({ severity }) => severity === "error");

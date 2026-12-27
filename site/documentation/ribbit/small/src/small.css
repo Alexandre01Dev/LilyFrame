@@ -1,0 +1,7 @@
+/* What the page of the editor needs: ribbit.css has the rest, in layers, so these rules win. */
+@font-face { font-family: "JetBrains Mono"; src: local("JetBrains Mono"), url(jetbrains-mono-400.woff2) format("woff2"); font-weight: 400; font-display: block; }
+html, body { height: 100%; margin: 0; overflow: hidden; background: transparent; }
+body { --rb-mono: "JetBrains Mono", ui-monospace, monospace; }
+body > [data-theme] { position: absolute; inset: 0; }
+* { font-variant-ligatures: none !important; }
+textarea:focus-visible, input:focus-visible { outline: none; }

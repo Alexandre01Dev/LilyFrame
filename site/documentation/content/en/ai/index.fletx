@@ -1,0 +1,12 @@
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Give an assistant a change you can check. Take the notes from <Xref page="learn/01-window">lesson 1</Xref>.</Lead>
+        <h2>A request to try</h2>
+        <p><em>Make the title fit in a window 390 points wide. Keep every word and the current type size. Change only the style sheet. Show me the page before and after at widths of 390 and 720.</em></p>
+        <p>Read the change to notes.css. Check the pictures with <Xref page="froglight/index">FrogLight</Xref>. If the title already fits, keep the original file.</p>
+        <p><Xref page="ai/allow">Which permissions does this need?</Xref></p>
+    </Page>;
+}

@@ -1,0 +1,12 @@
+{
+    "id": "learn/11-one-file",
+    "folder": "notes",
+    "after": "learn/09-menu",
+    "order": ["files.flet", "project.pad", "notes.fletx", "notes.js", "about.html", "files.web.flet", "index.html", "notes.css", "manifest.json"],
+    "run": {
+        "froglet": "frog build --lib notes/notes.fletx -o notes/.lily/froglet\nfroglight --site notes --page notes.html --app --size 720x480 --build notes.lfb\nfroglight notes.lfb --app --grant froglet-native",
+        "html": "froglight --site notes --app --size 720x480 --build notes.lfb\nfroglight notes.lfb --app --grant \"fs=$HOME/PondNotes\"",
+        "on": "macOS"
+    },
+    "window": { "height": 360, "under": true, "bar": "page", "page": "index.html" }
+}

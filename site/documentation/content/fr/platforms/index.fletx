@@ -1,0 +1,17 @@
+// from: 777be05e
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Gardez les notes de <Xref page="learn/01-window">la leçon 1</Xref>. Choisissez où la personne qui les reçoit les ouvrira.</Lead>
+        <table><thead><tr><th>Où</th><th>Ce que vous donnez</th></tr></thead>
+        <tbody>
+        <tr><td><Xref page="platforms/web">Dans un navigateur</Xref></td><td>Une adresse. Déposez le dossier entier sur le serveur.</td></tr>
+        <tr><td><Xref page="platforms/macos">macOS</Xref></td><td>Une application qui contient FrogLight et les notes.</td></tr>
+        <tr><td>Windows</td><td><Xref page="guides/package">Un dossier avec le programme et les notes</Xref></td></tr>
+        <tr><td>Linux, iPhone, iPad, Android</td><td>Application native bientôt disponible.</td></tr>
+        </tbody></table>
+        <p>Avant de l’envoyer, essayez <Xref page="platforms/one-code">la même page à deux largeurs</Xref>.</p>
+    </Page>;
+}

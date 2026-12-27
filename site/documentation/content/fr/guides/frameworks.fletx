@@ -1,0 +1,52 @@
+// from: 201efb0d
+include std.dom;
+import site.{Page, Lead, Run, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Vous avez un projet en React, en Vue ou avec un autre framework. Construisez-le comme d’habitude, et donnez à LilyFrame le dossier qui en sort.</Lead>
+        <Run command={"npm run build\nfroglight --site dist --size 900x600"}/>
+        <p>
+            LilyFrame fait tourner le JavaScript de la page tel qu’il est : pas de plugin, pas de version adaptée. Un écran en Froglet n’a besoin de rien de
+            tout cela : le <Xref page="learn/index">cours</Xref> commence par là. Cette page est pour ce que vous avez déjà.
+        </p>
+
+        <h2>Deux réglages à changer</h2>
+        <p>
+            Un projet pour le web s’attend à un serveur. Ici, il n’y a qu’un dossier, et cela change deux choses.
+        </p>
+        <p>
+            <strong>Les adresses doivent être relatives.</strong> Un outil écrit souvent <code>/assets/app.js</code>, depuis la racine du site.
+            Demandez-lui <code>./assets/app.js</code>. Avec Vite, c’est une ligne :
+        </p>
+        <Code file="vite.config.js" text={"export default { base: './' };"}/>
+        <p>Sans elle, la fenêtre reste vide et le terminal dit pourquoi :</p>
+        <Code type="text" text={"console.error: Uncaught TypeError: Failed to fetch the module '/assets/chunk-1.js'."}/>
+        <p>
+            <strong>Les écrans doivent venir après un #.</strong> Une route comme <code>/pads/2</code> est redemandée au serveur quand la page se
+            recharge. Une route comme <code>#/pads/2</code> reste dans la page. Tous les routeurs ont ce mode : <code>HashRouter</code> dans React
+            Router, <code>createWebHashHistory</code> dans Vue Router.
+        </p>
+
+        <h2>Lesquels tournent</h2>
+        <p>
+            La même application, une liste de tâches, est écrite avec chacun de ceux-ci, et la bibliothèque telle que ses auteurs la publient. Ses neuf
+            étapes donnent la même page dans LilyFrame et dans un navigateur :
+        </p>
+        <p>React 18, Preact 10, Vue 3, Alpine 3, jQuery 3, Lit 3, Solid 1.9.</p>
+
+        <h2>Sans construction</h2>
+        <p>
+            Une bibliothèque qui tient dans un fichier n’a besoin d’aucun outil. Mettez-la dans votre dossier et nommez-la dans la page :
+        </p>
+        <Code file="index.html" text={"<!doctype html>\n<html lang=\"fr\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Sauts</title>\n</head>\n<body>\n  <div id=\"app\"></div>\n  <script src=\"lib/react.production.min.js\"></script>\n  <script src=\"lib/react-dom.production.min.js\"></script>\n  <script>\n    const { createElement, useState } = React;\n    function Jumps() {\n      const [jumps, setJumps] = useState(0);\n      return createElement('button', { onClick: () => setJumps(jumps + 1) }, `\${jumps} sauts`);\n    }\n    ReactDOM.createRoot(document.getElementById('app')).render(createElement(Jumps));\n  </script>\n</body>\n</html>"}/>
+        <Run command="froglight --site notes"/>
+
+        <h2>À savoir avant de commencer</h2>
+        <ul>
+            <li>La page peut lire les fichiers de son propre dossier. Pour une adresse au-dehors, voyez <Xref page="guides/network">Utiliser le réseau</Xref>.</li>
+            <li>Les outils du navigateur, comme l’extension de React, ne suivent pas. LilyFrame a son propre <Xref page="learn/12-inside">inspecteur</Xref>.</li>
+            <li>Pendant le travail, <code>npm run build -- --watch</code> écrit le dossier à chaque changement, et <code>froglight --site dist --watch</code> le montre.</li>
+        </ul>
+    </Page>;
+}

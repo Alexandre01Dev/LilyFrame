@@ -1,0 +1,16 @@
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Keep the notes from <Xref page="learn/01-window">lesson 1</Xref>. Decide where the reader will open them.</Lead>
+        <table><thead><tr><th>Where</th><th>What to give someone</th></tr></thead>
+        <tbody>
+        <tr><td><Xref page="platforms/web">In a browser</Xref></td><td>An address. Put the whole folder on the server.</td></tr>
+        <tr><td><Xref page="platforms/macos">macOS</Xref></td><td>An application containing FrogLight and the notes.</td></tr>
+        <tr><td>Windows</td><td><Xref page="guides/package">A folder with the program and the notes</Xref></td></tr>
+        <tr><td>Linux, iPhone, iPad, Android</td><td>Native application coming soon.</td></tr>
+        </tbody></table>
+        <p>Before you send it, try <Xref page="platforms/one-code">the same page at two widths</Xref>.</p>
+    </Page>;
+}

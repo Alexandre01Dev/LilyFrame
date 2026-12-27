@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>bend</title>
+<style>body{margin:0;background:#222;display:grid;grid-template-columns:repeat(2,500px);gap:10px}.b{position:relative;width:500px;height:380px;overflow:hidden;background:#000}iframe{position:absolute;left:0;top:0;width:800px;height:600px;border:0;transform-origin:0 0;transform:matrix3d(.55,-.02,0,-.00005,.01,.58,0,0,0,0,1,0,10,20,0,1)}</style>
+<svg width="0" height="0" style="position:absolute"><filter id="bulge" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB"><feImage id="map" x="0" y="0" width="800" height="600" preserveAspectRatio="none" result="m"/><feDisplacementMap id="move" in="SourceGraphic" in2="m" xChannelSelector="R" yChannelSelector="G" scale="100"/></filter></svg>
+<div class="b"><iframe src="../../unbound/?alone&lang=en"></iframe></div><div class="b"><iframe id="bent" src="../../unbound/?alone&lang=en"></iframe></div>
+<script type="module">
+const c=document.createElement('canvas');c.width=160;c.height=120;const x=c.getContext('2d'),d=x.createImageData(160,120),W=800,H=600,SC=100
+for(let j=0;j<120;j++)for(let i=0;i<160;i++){const u=(i+.5)/160*2-1,v=(j+.5)/120*2-1,r=u*u*.62+v*v*.38,ax=u*v*v*.045-.05*r,ay=v*u*u*.06;const k=(j*160+i)*4;d.data[k]=128+ax*W/2/SC*255;d.data[k+1]=128+ay*H/2/SC*255;d.data[k+2]=0;d.data[k+3]=255}
+x.putImageData(d,0,0);document.querySelector('#map').setAttribute('href',c.toDataURL());document.querySelector('#bent').style.filter='url(#bulge)'
+</script>

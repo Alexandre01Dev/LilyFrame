@@ -1,0 +1,5 @@
+error FLET4202: 'std.fs' needs the 'fs' capability (reading and writing files), which project.pad does not grant, so every call fails when it runs (FLET3006): add 'capability fs "<folder>"' (or 'capability fs-read "<folder>"' to read only) to project.pad.
+  --> notes/files.flet:1:1
+  |
+1 | include std.fs as fs;
+  | ^^^^^^^^^^^^^^^^^^^^

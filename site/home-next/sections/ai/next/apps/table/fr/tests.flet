@@ -1,0 +1,29 @@
+test("Il reste une place") {
+    expect(page.locator("#left")).toHaveText("Il reste une place.");
+    expect(page.locator("#you")).toHaveText("libre");
+}
+
+test("Un nom prend la place") {
+    page.getByLabel("Il reste une place.").fill("Vous");
+    page.getByRole("button", { name: "Je viens" }).click();
+    expect(page.locator("#you")).toHaveText("Vous");
+}
+
+test("Alors tout le monde a sa place") {
+    page.locator("#name").fill("Vous");
+    page.keyboard.press("Enter");
+    expect(page.locator("#left")).toHaveText("Tout le monde a sa place.");
+    expect(page.locator("#name")).toBeHidden();
+}
+
+test("Changer libère la place") {
+    page.locator("#name").fill("Vous");
+    page.locator("#go").click();
+    page.locator("#go").click();
+    expect(page.locator("#you")).toHaveText("libre");
+}
+
+test("Un nom vide ne change rien") {
+    page.locator("#go").click();
+    expect(page.locator("#left")).toHaveText("Il reste une place.");
+}

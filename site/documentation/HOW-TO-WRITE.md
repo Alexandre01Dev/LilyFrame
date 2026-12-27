@@ -1,6 +1,6 @@
 # How to write a page of LilyFrame's documentation
 
-> **Froglet comes first, from lesson 1** (`brief-9.md`, section 6, 24 December, 10:50). The screen of the course is `main.fletx`, its
+> **Froglet comes first, from lesson 1** (`brief-9.md`, section 6, 24 December, 10:50). The screen of the course is `notes.fletx`, its
 > style a plain `notes.css`; the same window in HTML and JavaScript is the second tab. `learn/index` and `learn/01-window` are written in
 > this form, in both languages: copy their shape. Nobody has to redo them.
 
@@ -9,7 +9,7 @@ page is written), and your pages in `../notes/documentation.md` (the JavaScript 
 
 The model: `content/en/learn/index.fletx` and `content/en/learn/01-window.fletx`, with their French in `content/fr/learn/`. Open them
 beside this file, and look at them: <http://localhost:8125/lilyframe/site/en/learn/01-window.html>. Change the title in the code there,
-then write `css.dya`: that is what your pages do too, with nothing more to write.
+then write `css.remidner`: that is what your pages do too, with nothing more to write.
 
 ```
 site/
@@ -44,7 +44,7 @@ export fun App(): Node {
         <Lead>You write a screen with the tags that you know. Two commands open it in a window of its own.</Lead>
         <Example id="learn/01-window"/>
         <p>
-            Write another title in <code>main.fletx</code>, or another colour in <code>notes.css</code>: the window
+            Write another title in <code>notes.fletx</code>, or another colour in <code>notes.css</code>: the window
             follows.
         </p>
 
@@ -147,11 +147,11 @@ examples/learn/02-change/
   example.json        what the page must know
   froglet/            the first tab
     notes/              the application, as the reader has it
-      main.fletx          the screen
+      notes.fletx          the screen
       index.html          the page around it
       notes.css
     notes.fr/           the files that have words in them, in French
-      main.fletx
+      notes.fletx
       index.html
   html/               the second tab: the same window
     notes/
@@ -182,7 +182,7 @@ examples/learn/02-change/
 | `folder` | the name of the application's folder. It is `notes` for the whole course |
 | `after` | the example that this one starts from: only what changed since, on the same side, is lit and unfolded |
 | `run` | what one types, for each side; it stands under the files. `on` when it does not run everywhere |
-| `order` | the files in the order of the tabs. Without it `main.fletx`, `main.flet`, `index.html`, then the alphabet. The first file that changed is in front |
+| `order` | the files in the order of the tabs. Without it `notes.fletx`, `main.flet`, `index.html`, then the alphabet. The first file that changed is in front |
 | `window` | the window beside the code; without this key there is none. `height` in pixels (380); `"under": true` puts it under the code, on the whole width; `"bar": "page"` when the page draws its own title bar (lesson 6); `"width": true` lets the reader make it narrower (lesson 3: put it under the code); `"scheme": true` lets them see the page by day and at night; `"from": "out"` below |
 
 Pictures and fonts can be in the folder: they are not shown as code, the window has them, and `<Folder>` gives them.
@@ -192,7 +192,9 @@ Pictures and fonts can be in the folder: they are not shown as code, the window 
 **The build makes the window in Froglet itself**, with the command of `run`, and stops with frog's own words when it refuses the program.
 Keep no `out/`.
 
-**Where it does not run from Froglet today**, the lesson has `html/` alone: no tabs, and no remark. Say in your result which one, and give
+**The screen is called `notes.fletx`**, never `main.fletx`: a library built for the machine cannot be called `main` (FLETC1516).
+
+**Where it does not run from Froglet today**, one honest line on the page, and the gap in `FROGLET-GAPS.md`. Show what works. Say in your result which one, and give
 the exact message. The lesson after it, when it has both sides again, is compared in Froglet with the last lesson that had that side.
 
 **The application speaks French on the French page.** `notes.fr/` holds the files whose words change (*Pond notes* is *Carnet*, *Write
@@ -208,14 +210,14 @@ same place as `notes/` (`out.fr/` for the French one). Such code is read, and ca
 
 One command builds them all: `frog build --target web notes -o out`, then `froglight --site out`.
 
-1. **A screen with your own CSS** (lesson 1). `main.fletx` exports `App()`; `include "notes.css" as css;` gives the names of the classes; `index.html`
-   links the sheet and names the screen, `<script type="application/froglet" src="main.fletx"></script>`. Without that `index.html`, frog
-   writes a `main.html` that does **not** load `notes.css`: the page has no style. That is why the folder has its own page.
+1. **A screen with your own CSS** (lesson 1). `notes.fletx` exports `App()`; `include "notes.css" as css;` gives the names of the classes; `index.html`
+   links the sheet and names the screen, `<script type="application/froglet" src="notes.fletx"></script>`. Without that `index.html`, frog
+   writes a `notes.html` that does **not** load `notes.css`: the page has no style. That is why the folder has its own page.
 2. **Your HTML, kept as it is** (lesson 4). `index.html` is an ordinary page, without any tag for Froglet; `main.flet` says `include "index.html" as
    page;`, and each `id` is a member: `page.text.onInput(fun(e: Event) { page.count.setText("${page.text.value().length} letters"); });`,
    `page.today.onClick(…)`, `page.text.setValue("…")`. A fragment, `include "badge.html" as Badge;`, is a component of a `.fletx`.
 3. **A style in MOSS** (lesson 13). `include "tasks.moss" as s;`. frog writes `tasks.css` in `out`; an `index.html` of your own has to link it,
-   `<link rel="stylesheet" href="tasks.css">`. Without `index.html`, open `--page main.html`: that one links it.
+   `<link rel="stylesheet" href="tasks.css">`. Without `index.html`, open `--page notes.html`: that one links it.
 4. **The page's own script, beside Froglet** (what asks the system: files, a menu, what is kept). `index.html` names a second script after the
    first, `<script type="module" src="keep.js"></script>`. From Froglet to it, `send("keep", note)`; there, `globalThis.froglet = {
    send(channel, text) { localStorage.setItem('note', text); } };`. From it to Froglet, `document.dispatchEvent(new MessageEvent('note',
@@ -253,7 +255,7 @@ For one command, from the folder of the example (`froglet/` or `html/`):
 
 ```sh
 cd examples/learn/02-change/froglet
-../../../../frog check notes/main.fletx
+../../../../frog check notes/notes.fletx
 ../../../../froglight --site ../html/notes --click 60,330 --type-text "Records" --wait 300 --capture ../output/after.png
 ```
 
@@ -306,7 +308,16 @@ the text names its buttons as one reads them there.
 - [ ] Froglet's tab is the one that the text follows. Both sides were run, and draw the same window.
 - [ ] Everything on it was run today, or is marked in `documentation.md`. The pictures are LilyFrame's.
 - [ ] On the page, a change in each file is followed by the window, on both tabs.
-- [ ] `story.md`: the notebook, Saturday, pizza, the first names. No boat, tide, bird or soup, in the code either.
+- [ ] The notebook, everyday notes, the first names. No pizza, boat, tide, bird or soup, in the code either. The frogs who order lily
+      pads and share them (24 December, wins over `story.md`) are a light wink, now and then, not the subject of each example.
+- [ ] The people of the examples are **Lily, Mint, Moss and Dew**, the same in both languages (owner, 24 December). Nour, Basile, Inès and Théo
+      are gone. On a page about MOSS or DEW, the languages, only Lily and Mint, so that nobody mixes them up.
+- [ ] No "Saturday 26 December, 19:30, at Nour's" (owner, 24 December): that thread of `story.md` is dropped, with its guests. A date, a day
+      or a time is there only when the lesson needs one.
+- [ ] **Tried, or coming.** A page never says that something is written and not tried. Either the steps are there, because we ran them or because the
+      repository proves that they run (its tests, its recorded runs), or the page says `<Yet/>` ("Coming soon", « Bientôt ») and one or two sentences on
+      what it will bring, with no date, no excuse and no steps. What is tried and what is not goes to `PROGRESS.md`. `node data/check.mjs` finds the words
+      (`data/jamais.json`), and a build refuses the page.
 - [ ] `claims.md`: no other engine named, no "open source", no figure without its date and its system.
 - [ ] What runs on one system only says so in `on`, and nowhere else.
 - [ ] A limit is where the reader meets it, in one line, with what to do instead. No list of what is missing.

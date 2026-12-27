@@ -33,12 +33,12 @@ function blackBox() {
         zone(MAIN, "frame", "frame", at, whole);
         let inner = at + 0.1;
         zone(MAIN, "scripts", "run scripts", inner, scripts + cover);
-        if (slow) zone(MAIN, "picture", "decode pizza-cover.jpg", inner + scripts * 0.6, cover, { alloc_bytes: 48 * 1048576 });
+        if (slow) zone(MAIN, "picture", "decode petal-cover.jpg", inner + scripts * 0.6, cover, { alloc_bytes: 48 * 1048576 });
         inner += scripts + cover + 0.1;
         zone(MAIN, "layout", "place the pictures", inner, layout);
         zone(MAIN, "draw", "draw the page", inner + layout + 0.05, draw);
-        frames.push({ at, ms: whole, parts: { "run scripts": scripts, "place the pictures": layout, "draw the page": draw, "decode pizza-cover.jpg": cover } });
-        if (slow) say(at + scripts + 1, "W", "photos", "pizza-cover.jpg is 6000 x 4000 and is drawn at 640 x 427");
+        frames.push({ at, ms: whole, parts: { "run scripts": scripts, "place the pictures": layout, "draw the page": draw, "decode petal-cover.jpg": cover } });
+        if (slow) say(at + scripts + 1, "W", "photos", "petal-cover.jpg is 6000 x 4000 and is drawn at 640 x 427");
         at += Math.max(16.667, whole + 1.2);
     }
     const end = at;
@@ -63,7 +63,7 @@ function blackBox() {
     const slowest = [...frames].sort((a, b) => b.ms - a.ms).slice(0, 5).map((f) => `- ${clock(f.at)}, ${one(f.ms)} ms: ${Object.entries(f.parts).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${one(v)} ms (${Math.round((v / f.ms) * 100)} %)`).join(" ; ")}`);
     const sum = (key) => frames.reduce((a, f) => a + f.parts[key], 0);
     const seconds = (end - BASE) / 1000;
-    const where = [["draw", "draw the page", sum("draw the page"), 150], ["picture", "decode a picture", pictures, 6], ["scripts", "run scripts", sum("run scripts"), 150], ["picture", "decode pizza-cover.jpg", 171.8, 1], ["layout", "place the pictures", sum("place the pictures"), 150]].sort((a, b) => b[2] - a[2]);
+    const where = [["draw", "draw the page", sum("draw the page"), 150], ["picture", "decode a picture", pictures, 6], ["scripts", "run scripts", sum("run scripts"), 150], ["picture", "decode petal-cover.jpg", 171.8, 1], ["layout", "place the pictures", sum("place the pictures"), 150]].sort((a, b) => b[2] - a[2]);
     const reason = `slow frame: frame of ${one(longest)} ms (threshold 50 ms)`;
     const summary = `# Black box: Team Chat — slow frame
 
@@ -81,7 +81,7 @@ ${where.map(([cat, name, ms, n]) => `- ${cat}: ${name}: ${one(ms)} ms (${((ms / 
 ## Errors and warnings (1 error, 3 warnings)
 - E the search service did not answer in 1500 ms
 - W 7 pictures of a closed window are still held (×2)
-- W pizza-cover.jpg is 6000 x 4000 and is drawn at 640 x 427
+- W petal-cover.jpg is 6000 x 4000 and is drawn at 640 x 427
 `;
     const trace = { displayTimeUnit: "ms", otherData: { reason, app: "Team Chat" }, traceEvents: [
         { ph: "M", pid: 1, tid: 0, name: "process_name", args: { name: "Team Chat" } },
@@ -116,7 +116,7 @@ function tracy() {
         events.push({ ph: "C", pid: 1, tid: 0, ts: us(at), name: "private_mb", args: { value: Math.round((96 + n * 0.8) * 10) / 10 } });
         at += Math.max(16.6, whole);
     }
-    events.push({ ph: "i", s: "t", pid: 1, tid: 1, ts: us(34 * 16.6 + 30), cat: "log", name: "pizza-cover.jpg is decoded on the main thread", args: { level: "warn", text: "pizza-cover.jpg is decoded on the main thread" } });
+    events.push({ ph: "i", s: "t", pid: 1, tid: 1, ts: us(34 * 16.6 + 30), cat: "log", name: "petal-cover.jpg is decoded on the main thread", args: { level: "warn", text: "petal-cover.jpg is decoded on the main thread" } });
     events.sort((a, b) => a.ts - b.ts);
     const mb = 1048576;
     return { "capture.json": lines({

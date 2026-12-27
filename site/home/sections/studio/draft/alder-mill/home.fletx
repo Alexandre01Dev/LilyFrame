@@ -1,0 +1,65 @@
+include std.dom;
+include "site.moss" as s;
+import shared.{Top, Foot};
+
+record Bread { name: String, made: String, weight: String, price: String }
+
+/// What comes out of the oven this week.
+fun breads(): List<Bread> {
+    return [
+        Bread(name: "Wednesday loaf", made: "Wheat, rye, 20 h rise", weight: "1 kg", price: "€6.40"),
+        Bread(name: "Seeded tin", made: "Sunflower, flax, oats", weight: "700 g", price: "€5.20"),
+        Bread(name: "Buckwheat round", made: "Naturally gluten free", weight: "500 g", price: "€5.80"),
+        Bread(name: "Butter brioche", made: "Saturday only", weight: "400 g", price: "€7.00")
+    ];
+}
+
+/// The mill wheel, drawn.
+fun Wheel(): Node {
+    return <svg class={s.wheel} viewBox="0 0 300 300" aria-hidden="true">
+        <g fill="none" stroke="#1c1b18" stroke-width="7">
+            <circle cx="150" cy="150" r="118"/>
+            <circle cx="150" cy="150" r="88"/>
+            <circle cx="150" cy="150" r="20" fill="#1c1b18"/>
+            <path d="M150 20V130M150 170V280M20 150H130M170 150H280M58 58L136 136M164 164L242 242M242 58L164 136M136 164L58 242"/>
+        </g>
+    </svg>;
+}
+
+export fun App(): Node {
+    return <main class={s.page}>
+        <Top/>
+        <section class={s.hero}>
+            <div class={s.words}>
+                <h1 class={s.title}>Ground on Tuesday. Baked on Wednesday.</h1>
+                <p class={s.lead}>We mill one tonne of wheat a week and sell what comes out of the oven.</p>
+                <a class={s.action} href="visit.html">Order for Wednesday</a>
+            </div>
+            <Wheel/>
+        </section>
+        <section class={s.list}>
+            <h2 class={s.heading}>This week's bread</h2>
+            {for (b in breads()) key(b.name) <div class={s.row}>
+                <strong>{b.name}</strong>
+                <span class={s.detail}>{b.made}</span>
+                <span class={s.weight}>{b.weight}</span>
+                <span class={s.price}>{b.price}</span>
+            </div>}
+        </section>
+        <section class={s.figures}>
+            <div class={s.figure}>
+                <b class={s.number}>1 t</b>
+                <p>of wheat milled each week, from two farms.</p>
+            </div>
+            <div class={s.figure}>
+                <b class={s.number}>20 h</b>
+                <p>of slow rise before the oven.</p>
+            </div>
+            <div class={s.figure}>
+                <b class={s.number}>9 km</b>
+                <p>from the field to the stone.</p>
+            </div>
+        </section>
+        <Foot/>
+    </main>;
+}

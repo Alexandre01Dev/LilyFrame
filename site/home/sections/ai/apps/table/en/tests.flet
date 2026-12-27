@@ -4,20 +4,20 @@ test("One seat is left") {
 }
 
 test("A name takes the seat") {
-    page.getByLabel("One seat left.").fill("Ada");
+    page.getByLabel("One seat left.").fill("You");
     page.getByRole("button", { name: "I’m in" }).click();
-    expect(page.locator("#you")).toHaveText("Ada");
+    expect(page.locator("#you")).toHaveText("You");
 }
 
 test("Then everyone has a seat") {
-    page.locator("#name").fill("Ada");
+    page.locator("#name").fill("You");
     page.keyboard.press("Enter");
     expect(page.locator("#left")).toHaveText("Everyone has a seat.");
     expect(page.locator("#name")).toBeHidden();
 }
 
 test("Change frees the seat") {
-    page.locator("#name").fill("Ada");
+    page.locator("#name").fill("You");
     page.locator("#go").click();
     page.locator("#go").click();
     expect(page.locator("#you")).toHaveText("free");

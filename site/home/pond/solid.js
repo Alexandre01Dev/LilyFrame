@@ -1,5 +1,6 @@
 // Solids and the light that shows them: what the devices of the pond are made of. A solid is a list of triangles with their normals, in
 // pixels: x to the right, y up, z towards us. Nothing is loaded, everything is made of numbers.
+import { free } from '../gl.js'
 const { PI, sin, cos, sqrt, hypot, max, min, abs } = Math
 
 // ---- matrices, by columns
@@ -77,7 +78,7 @@ export function bench(canvas) {
     const known = {}; at = new Proxy(known, { get: (o, k) => o[k] ??= gl.getUniformLocation(P, k) }); meshes = new WeakMap(); pages = new Map(); gl.enable(gl.DEPTH_TEST)
   }
   try { start() } catch (e) { console.warn('devices: drawn without their bodies,', e.message); return null }
-  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true }); canvas.addEventListener('webglcontextrestored', () => { lost = false; start() })
+  canvas.addEventListener('webglcontextlost', e => { if (!lost) e.preventDefault(); lost = true }); canvas.addEventListener('webglcontextrestored', () => { lost = false; start() })
   const load = m => { let k = meshes.get(m); if (k) return k; const a = gl.createVertexArray(); gl.bindVertexArray(a); for (const [i, l] of [[0, m.p], [1, m.n]]) { gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(l), gl.STATIC_DRAW); gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 0, 0) } gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(m.i), gl.STATIC_DRAW); k = { a, n: m.i.length }; meshes.set(m, k); return k }
   return {
     gl, size(w, h) { if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h } },
@@ -85,6 +86,7 @@ export function bench(canvas) {
     page(key, picture, when) { let k = pages.get(key); if (!k) { k = { tex: gl.createTexture(), when: -1 }; pages.set(key, k); gl.bindTexture(gl.TEXTURE_2D, k.tex); for (const [a, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, v) } gl.bindTexture(gl.TEXTURE_2D, k.tex); if (k.when !== when) { k.when = when; gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, picture) } },
     /** Is there something solid at this dot of the canvas? Right after a drawing only. */
     solid(x, y) { const d = new Uint8Array(4); gl.readPixels(x, canvas.height - y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, d); return d[3] > 90 },
+    free() { lost = true; free(gl, canvas) },
     warm(parts) { for (const q of parts) load(q.mesh) },
     /** parts: { mesh, at (its matrix), colour, skin, glass }. view: { M (the whole device), V (to the picture), box, glow, lamp… } */
     draw(parts, view, [x, y, w, h], wipe = true) {

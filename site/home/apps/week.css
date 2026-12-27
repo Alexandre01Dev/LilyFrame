@@ -1,0 +1,37 @@
+/* Almanac. Every rule starts with .app.week. The window is the night itself; the days light it. */
+.app.week{border-radius:10px;background:#140A36;color:#F4EFFF;font:500 13px/18px Inter,system-ui,sans-serif;letter-spacing:-.005em;-webkit-user-select:none;user-select:none}
+.app.week *{box-sizing:border-box;margin:0;padding:0}
+.app.week button{border:0;background:none;font:inherit;color:inherit;cursor:pointer}.app.week button:disabled{opacity:.35;cursor:default}
+.app.week .days{position:absolute;left:40px;right:0;top:88px;bottom:0;display:flex}
+.app.week .day{position:relative;flex:1;height:100%}
+.app.week .sea{position:absolute;left:0;top:0;display:block}
+.app.week .water{fill:#35D0C8;opacity:.16}.app.week .slip{fill:#35D0C8;opacity:.5}.app.week .edge{fill:none;stroke:#35D0C8;stroke-width:1.25;opacity:.9}
+.app.week .heads{position:absolute;left:40px;right:0;top:44px;height:44px;display:flex}.app.week .head{flex:1;display:flex;align-items:baseline;gap:7px;padding-left:7px}
+.app.week .head b{font:500 28px/38px News,serif;letter-spacing:-.02em}.app.week .head span{color:#C9BFEA}.app.week .head i{display:none;font-style:normal}.app.week .head.on b{color:#FFC93C}.app.week .day+.day{border-left:0}
+.app.week .hours{position:absolute;left:0;width:40px;top:88px;bottom:0}.app.week .hours i{position:absolute;right:9px;margin-top:-8px;font-style:normal;font-size:12px;line-height:16px;color:#B9AEDD}.app.week .hours i:nth-child(odd){display:none}
+.app.week header{position:absolute;left:0;right:0;top:0;height:44px;display:flex;align-items:center;gap:18px;padding:0 14px}.app.week .wins{flex:none;width:48px;height:12px;fill:#56479A}
+.app.week header strong{margin-right:auto;font:500 20px/24px News,serif}.app.week .facts{display:none}
+/* an event is a block of one colour, and the sea passes over it */
+.app.week .event{position:absolute;overflow:hidden;padding:4px 6px;border-radius:4px;color:#1B0D45;cursor:grab;outline:0;touch-action:none}
+.app.week .event:focus-visible{outline:2px solid #fff;outline-offset:1px}
+.app.week .event b,.app.week .event span{position:relative;display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.app.week .event b{font-weight:600;font-size:12.5px;line-height:15px}.app.week .event span{font-size:12px;line-height:15px;opacity:.78}
+.app.week .event.line{padding:0 6px;display:flex;align-items:center;gap:6px}.app.week .event.line b{flex:0 1 auto}.app.week .event.line span{flex:1 9999 0;min-width:0;text-overflow:clip}
+.app.week .pink{background:#FF6FA5}.app.week .gold{background:#FFC93C}.app.week .aqua{background:#35D0C8}.app.week .fire{background:#FF8A3D}.app.week .pale{background:#E4DAFF}
+.app.week .done{opacity:.84}.app.week .held{z-index:3;cursor:grabbing}
+.app.week .wet{position:absolute;left:0;top:0}.app.week .deep{fill:#2A1760;opacity:.13}.app.week .glint{fill:none;stroke:#fff;stroke-width:1;opacity:.5}.app.week .event .edge{stroke:#fff;opacity:.75;stroke-width:1.25}
+.app.week .grip{position:absolute;left:0;right:0;bottom:0;height:7px;cursor:ns-resize}
+.app.week .hand{position:absolute;left:0;width:100%;height:0;z-index:2;pointer-events:none}.app.week .hand b{position:absolute;right:100%;margin-right:4px;top:-8px;padding:0 4px;border-radius:3px;background:#FFF6E3;color:#1B0D45;font-weight:600;font-size:12px;line-height:16px}
+.app.week.full .hand{border-top:0}.app.week .hand::before{content:"";position:absolute;left:0;right:0;top:-.75px;height:1.5px;background:#FFF6E3}
+/* small, on the pond: Saturday alone. The whole window is one day, and its number stands in the night before it */
+.app.week.small{border-radius:9px;font-size:11px;line-height:14px}
+.app.week.small .days,.app.week.small .hours{left:0;top:-94px;bottom:auto;height:600px;display:block;right:0;width:auto}.app.week.small .day{position:absolute;left:0;width:100%;height:100%;display:none}.app.week.small .day.on{display:block}
+.app.week.small .hours{width:28px}.app.week.small .hours i{right:6px;margin-top:-7px;font-size:10.5px;line-height:14px;color:#2A1760}.app.week.small .hours i:nth-child(odd){display:block}.app.week.small .hours i:nth-child(-n+7){display:none}
+.app.week.small .heads{left:12px;top:26px;height:auto;display:block}.app.week.small .head{display:none}.app.week.small .head.on{display:flex;flex-direction:column-reverse;gap:0;padding:0;align-items:flex-start}.app.week.small .head b{margin-left:-3px;font-size:74px;line-height:56px;letter-spacing:-.05em}.app.week.small .head span{margin-bottom:5px;font-size:12px;line-height:15px;color:#F4EFFF}
+.app.week.small header{height:24px;padding:0 9px}.app.week.small .wins{width:32px;height:8px}.app.week.small strong,.app.week.small header button{display:none}
+.app.week.small .facts{position:absolute;right:12px;top:66px;display:block;text-align:right;color:#CFC4F2}.app.week.small .facts span{display:block}.app.week.small .facts b{font-weight:600;color:#fff}
+.app.week.small .event b{font-size:11.5px;line-height:14px}.app.week.small .event span{font-size:10.5px;line-height:13px}.app.week.small .event{border-radius:3px}
+.app.week.small .hand b{right:auto;left:0;margin:0;top:-7px;padding:0 3px;font-size:10.5px;line-height:14px}
+.app.week.small .head.on b{color:#F4EFFF}
+/* narrow, on a phone: one day at a time, the others above it */
+.app.week.narrow .days,.app.week.narrow .hours{top:106px}.app.week.narrow .day{display:none}.app.week.narrow .day.on{display:block}.app.week.narrow .heads{left:6px;right:6px;height:56px}.app.week.narrow .head{flex-direction:column-reverse;align-items:center;justify-content:center;gap:0;padding:0;border-radius:6px;cursor:pointer}.app.week.narrow .head b{font-size:23px;line-height:26px}.app.week.narrow .head span{display:none}.app.week.narrow .head i{display:block;font-size:12px;line-height:16px;color:#C9BFEA}.app.week.narrow .head.on{background:#ffffff1f}

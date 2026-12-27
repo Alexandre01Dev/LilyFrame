@@ -1,0 +1,14 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Keep a single page for both widths. Begin with <Xref page="learn/01-window">lesson 1</Xref>.</Lead>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture wide.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture wide.bmp"/></InHtml>
+        <InFroglet><Run command="froglight --site out --size 390x480 --hidden --capture narrow.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 390x480 --hidden --capture narrow.bmp"/></InHtml>
+        <p>Compare the last word of the title and the right edge of the note. If either disappears, look for a fixed width on the element and its parents. Let the text wrap before reducing its size.</p>
+        <p>Width alone tells you nothing about the pointer. To try larger buttons, see <Xref page="guides/every-screen">Telephones and small screens</Xref>.</p>
+    </Page>;
+}

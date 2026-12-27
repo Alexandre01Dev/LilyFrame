@@ -1,0 +1,25 @@
+test("Cinq lettres, cinq lignes") {
+    expect(page.locator("#line li")).toHaveCount(5);
+}
+
+test("S, ce sont trois éclats courts") {
+    page.getByLabel("Votre mot").fill("S");
+    expect(page.locator("#line li")).toHaveText("S...");
+}
+
+test("Envoyer commence par la première lettre") {
+    page.getByRole("button", { name: "Envoyer" }).click();
+    expect(page.locator("#said")).toHaveText("Envoi de H");
+}
+
+test("Arrêter interrompt le mot") {
+    page.getByRole("button", { name: "Envoyer" }).click();
+    page.getByRole("button", { name: "Arrêter" }).click();
+    expect(page.locator("#said")).toHaveText("Votre mot");
+}
+
+test("Le mot est envoyé jusqu’au bout") {
+    page.locator("#word").fill("S");
+    page.locator("#go").click();
+    expect(page.locator("#said")).toHaveText("Envoyé");
+}

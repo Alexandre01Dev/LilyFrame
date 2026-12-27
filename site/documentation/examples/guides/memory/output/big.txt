@@ -1,0 +1,8 @@
+pid 87493: 1 process, 143 MB footprint (MB)
+  role                 ×   total │  native heap  graphics  code & data  mapped files  page tables   other
+  window               1     143 │            7       126            5             1            1       4
+  ───────────────────────────────────────────────────────────────────────────────────────────────────────
+  all                  1     143 │            7       126            5             1            1       4
+
+pid 87493, the biggest categories of each role (MB):
+  window             GPU memory, unmapped 121 · MALLOC_SMALL 5 · app-specific tag 16 3 · IOSurface 2

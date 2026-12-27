@@ -1,0 +1,12 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Make a working copy of the notes from <Xref page="learn/01-window">lesson 1</Xref>. Give the assistant just that folder and a folder for the pictures.</Lead>
+        <p>Name the file it may edit, notes.css. Keep a second copy of the original. Tell it the title and the last word of the reminder must stay visible.</p>
+        <InFroglet><Run command="frog build --target web notes -o out"/></InFroglet>
+        <p>First ask it to open the unchanged copy at two widths. If the command fails, keep the error and fix the path before editing the page.</p>
+        <p><Xref page="ai/see">Compare the pictures</Xref></p>
+    </Page>;
+}

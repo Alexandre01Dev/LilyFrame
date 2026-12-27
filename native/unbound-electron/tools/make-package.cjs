@@ -105,10 +105,17 @@ function copyRuntime(out, version) {
     makeExecutable(path.join(out, 'cli', name));
   }
   fs.copyFileSync(path.join(ROOT, 'package', 'README.md'), path.join(out, 'README.md'));
-  if (fs.existsSync(path.join(REPO, 'LICENSE'))) fs.copyFileSync(path.join(REPO, 'LICENSE'), path.join(out, 'LICENSE'));
+  // Unbound and the included LilyFrame runtime carry the same terms.
+  fs.copyFileSync(path.join(REPO, 'LICENSE'), path.join(out, 'LICENSE'));
   fs.mkdirSync(path.join(out, 'LICENSES'), { recursive: true });
   for (const file of ['AGPL-3.0-only.txt', 'Community.md', 'Enterprise.md', 'EXCLUSIONS.md']) {
     fs.copyFileSync(path.join(REPO, 'LICENSES', file), path.join(out, 'LICENSES', file));
+  }
+  const coreTerms = path.join(out, 'LilyFrame');
+  fs.mkdirSync(path.join(coreTerms, 'LICENSES'), { recursive: true });
+  fs.copyFileSync(path.join(REPO, 'LICENSE'), path.join(coreTerms, 'LICENSE'));
+  for (const file of ['AGPL-3.0-only.txt', 'Community.md', 'Enterprise.md', 'EXCLUSIONS.md']) {
+    fs.copyFileSync(path.join(REPO, 'LICENSES', file), path.join(coreTerms, 'LICENSES', file));
   }
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const own = {

@@ -1,0 +1,25 @@
+// from: 69e7810a
+include std.dom;
+import site.{Page, Lead, Xref, Code, Run};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Écrivez un bouton en HTML. LilyFrame calcule la place du texte et dessine le bouton avec son propre moteur. Vous pouvez préparer une partie de ce travail avant de livrer l’application.</Lead>
+        <h2>Qui dessine la fenêtre ?</h2>
+        <p>Dans une application native LilyFrame, le compilateur lit le HTML et le CSS. Le moteur calcule la disposition et produit une liste de dessin. FrogLight ouvre la fenêtre, reçoit les gestes et présente le résultat. Le moteur JavaScript exécute le code du bouton. Il peut changer sans remplacer le moteur de rendu.</p>
+        <p>Par défaut, <a href="https://v2.tauri.app/concept/architecture/">Tauri</a> utilise la vue web du système. <a href="https://www.electronjs.org/docs/latest/">Electron</a> livre Chromium et Node.js. LilyFrame fournit son propre rendu natif. Pour une page publiée sur le web, le navigateur de la personne reste chargé de l’affichage.</p>
+        <h2>Compiler un compteur</h2>
+        <p>Dans un dossier vide, créez <code>card/index.html</code>. Le compteur permet de vérifier que la page réagit encore après compilation.</p>
+        <Code file="card/index.html" text={"<!doctype html>\n<meta charset=\"utf-8\">\n<style>\nbody { background:#07161b; color:#eff7f2; font:24px sans-serif }\nbutton { padding:16px; background:#f78bb6; color:#07161b }\n</style>\n<button id=\"add\">+1</button>\n<output id=\"count\">0</output>\n<script>\nlet n = 0\ndocument.getElementById('add').onclick = () => {\n  document.getElementById('count').textContent = String(++n)\n}\n</script>"}/>
+        <Run command="froglight --site card --page index.html --app --size 720x480 --build card.lfb"/>
+        <p>Le fichier contient la structure du document, les règles de style, les sélecteurs préparés et un plan de dessin initial. Il faut encore FrogLight, un moteur graphique compatible et, pour ce compteur, le pont JavaScript. Le fichier ne constitue pas un exécutable autonome.</p>
+        <Run command="froglight card.lfb --app --size 400x320"/>
+        <p>Appuyez sur +1, puis redimensionnez la fenêtre. La valeur reste à 1. La taille, le thème, les polices et les changements du document peuvent demander un nouveau calcul de style ou de position. Une page fixe compatible peut réutiliser davantage du travail préparé.</p>
+        <h2>Vérifier le même geste des deux côtés</h2>
+        <p>Placez <code>card.test.flet</code> à côté de <code>card.lfb</code>. Exécutez le test sur le dossier, puis sur le fichier compilé. Dans les deux cas, le texte doit passer de 0 à 1.</p>
+        <Code file="card.test.flet" text={"test(\"counter\") {\n    const count = page.locator(\"#count\");\n    expect(count).toHaveText(\"0\");\n    page.locator(\"#add\").click();\n    expect(count).toHaveText(\"1\");\n}"}/>
+        <Run command="froglight --site card --app --hidden --test card.test.flet"/>
+        <Run command="froglight card.lfb --app --hidden --test card.test.flet"/>
+        <p>Comparez ensuite <Xref page="measures">le poids de deux applications</Xref>. Pour intégrer ce rendu dans votre propre boucle, consultez <Xref page="reference/native">l’API native</Xref>.</p>
+    </Page>;
+}
