@@ -170,24 +170,24 @@ fn a_template_s_contents_emptied_into_the_page_stay_its_contents() {
 fn freed_nodes_lose_their_host_ids_and_the_records_of_what_follows_stay_right() {
     let mut dom = Dom::new();
     let (body, list) = page(&mut dom);
-    dom.take_records();
+    dom.take_records(NONE);
     rewrite(&mut dom, list, 0);
-    let records = dom.take_records();
+    let records = dom.take_records(NONE);
     assert!(records.contains("row 0.0"), "{records}");
     let row = dom.node(list).first;
-    let h = dom.host_id_of(row).expect("a row the host was given has its host id");
+    let h = dom.host_id_of(NONE, row).expect("a row the host was given has its host id");
     rewrite(&mut dom, list, 1);
-    let removal = dom.take_records();
-    assert!(removal.contains(&format!("{{\"o\":\"remove\",\"p\":{},\"i\":{h}}}", dom.host_id_of(list).unwrap())), "{removal}");
+    let removal = dom.take_records(NONE);
+    assert!(removal.contains(&format!("{{\"o\":\"remove\",\"p\":{},\"i\":{h}}}", dom.host_id_of(NONE, list).unwrap())), "{removal}");
     let freed = dom.reclaim(Instant::now(), &[]);
     assert!(freed.contains(&row));
-    assert_eq!(dom.node_of_host_id(h), NONE);
-    assert_eq!(dom.host_id_of(row), None);
+    assert_eq!(dom.node_of_host_id(NONE, h), NONE);
+    assert_eq!(dom.host_id_of(NONE, row), None);
     // New nodes get host ids the host never had (the freed ones are not given again).
     let p = dom.create_element(dom.main, NS_HTML, "", "p");
     dom.insert(body, p, NONE);
-    let inserted = dom.take_records();
-    let new_h = dom.host_id_of(p).unwrap();
+    let inserted = dom.take_records(NONE);
+    let new_h = dom.host_id_of(NONE, p).unwrap();
     assert!(new_h < h, "{new_h} {h}");
     assert!(inserted.contains(&format!("\"i\":{new_h}")), "{inserted}");
 }

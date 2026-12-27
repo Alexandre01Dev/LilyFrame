@@ -3,12 +3,18 @@
   /* global observing:writable, queueChildList:writable, queueCharacterData:writable, queueAttribute:writable */
   /* global beforeRemove:writable, slotsChanged:writable, attributeSteps:writable */
 
-  const registered = new Map(); // node id -> [{ observer, options, source }] (source: the registration a transient one came from)
-  const observerState = new WeakMap(); // observer -> { callback, queue, nodes:Set }
-  const pendingObservers = new Set();
-  const signalSlots = new Set();
-  let notifyQueued = false;
-  const allObservers = [];
+  // (One for the world's pages, as the DOM Standard has them for an agent: a page observes a document of its iframe, whose
+  // own scripts change it. An observer is held by what it observes alone.)
+  const mutation = shared.mutation || (shared.mutation = {
+    __proto__: null,
+    registered: new Map(), // node id -> [{ observer, options, source }] (source: the registration a transient one came from)
+    observerState: new WeakMap(), // observer -> { callback, queue, nodes:Set, made: its rank }
+    pending: new Set(),
+    signalSlots: new Set(),
+    queued: false,
+    made: 0,
+  });
+  const { registered, observerState, pending: pendingObservers, signalSlots } = mutation;
   observing = () => registered.size > 0;
 
   class MutationRecord {
@@ -54,13 +60,13 @@
     queueNotify();
   }
   function queueNotify() {
-    if (notifyQueued) return;
-    notifyQueued = true;
+    if (mutation.queued) return;
+    mutation.queued = true;
     queueMicrotask(notifyObservers);
   }
   function notifyObservers() {
-    notifyQueued = false;
-    const observers = allObservers.filter((o) => pendingObservers.has(o));
+    mutation.queued = false;
+    const observers = [...pendingObservers].sort((a, b) => observerState.get(a).made - observerState.get(b).made);
     pendingObservers.clear();
     const slots = [...signalSlots];
     signalSlots.clear();
@@ -113,8 +119,7 @@
   class MutationObserver {
     constructor(callback) {
       if (typeof callback !== 'function') throw new TypeError("Failed to construct 'MutationObserver': parameter 1 is not of type 'MutationCallback'.");
-      observerState.set(this, { callback, queue: [], nodes: new Set() });
-      allObservers.push(this);
+      observerState.set(this, { callback, queue: [], nodes: new Set(), made: ++mutation.made });
     }
     observe(target, options = {}) {
       const id = idOf(target);
@@ -220,6 +225,7 @@
     }
     observe(target, options) {
       const s = layoutObserverState.get(this);
+      if (awayPage(idOf(target)) !== null) observesAway = true;
       s.targets.set(idOf(target), { last: null, box: (options && options.box) || 'content-box' });
       queueRenderingStep();
     }
@@ -319,6 +325,7 @@
       const id = idOf(target);
       // Observed already: as it was. A new target's first observation is always given (no index before it).
       if (s.targets.has(id)) return;
+      if (awayPage(id) !== null) observesAway = true;
       s.targets.set(id, { index: -1, visible: false });
       queueRenderingStep();
     }
@@ -335,9 +342,12 @@
       for (const o of set) if (layoutObserverState.get(o).targets.size) return true;
     return false;
   }
+  // Whether this page observes an element of another page of its world (the page in its iframe, whose height it follows).
+  let observesAway = false;
   function layoutChanged() {
     invalidateLayoutCache();
     if (layoutWatched()) queueRenderingStep();
+    if (worldPages.count > 1) for (const n of Object.keys(worldPages.all)) if (worldPages.all[n] !== ownPage) worldPages.all[n].layoutMoved();
   }
   // An element around a target that neither scrolls nor is fixed: nothing of it is read but that.
   const PLAIN = Object.freeze({ flags: 0 });
@@ -362,8 +372,9 @@
     const layout = (id) => {
       let l = read.get(id);
       if (l !== undefined) return l;
-      l = null;
-      const h = N.hostId(id);
+      const away = awayPage(id);
+      l = away === null ? null : away.layoutOf(id);
+      const h = away === null ? N.hostId(id) : Number.NaN;
       if (!numberIsNaN(h)) {
         forceLayout();
         const r = hostJson('layout', String(h));
@@ -387,7 +398,7 @@
       const ids = [];
       let whole = '', only = '';
       for (const id of targets) {
-        if (read.has(id)) continue;
+        if (read.has(id) || awayPage(id) !== null) continue;
         const h = N.hostId(id);
         if (numberIsNaN(h)) { read.set(id, null); continue; }
         whole += ids.length ? ',' + h : h;

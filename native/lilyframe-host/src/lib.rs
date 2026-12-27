@@ -34,6 +34,7 @@ mod dates;
 pub mod document;
 pub mod external;
 pub mod failed;
+pub mod family;
 pub mod draw;
 pub mod electron;
 pub mod ffi;

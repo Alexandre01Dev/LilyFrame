@@ -143,6 +143,23 @@ pub trait JsWorld {
         None
     }
 
+    /// What makes other pages in this world, for the iframes' pages of its page's origin (`family.rs`): None for a world that
+    /// holds one page alone.
+    fn pages(&self) -> Option<crate::family::Pages> {
+        None
+    }
+
+    /// The wake its workers call from their threads with news for the page (`lfjs_set_wake`), for a page made by `pages`.
+    fn set_wake(&self, _wake: crate::jsbridge::WakeFn) {}
+
+    /// The number of the page this is in its world (`pages`): 0 the first.
+    fn page_number(&self) -> Option<i32> {
+        None
+    }
+
+    /// The page its host operations are answered from, whichever page's script is under way in its world.
+    fn answers(&mut self, _page: &Rc<crate::family::Answers>) {}
+
     /// Element offsets written by the last timer batch, in order (host id, horizontal, value).
     fn take_scroll_axes(&mut self) -> Vec<(i32, bool, f64)> {
         Vec::new()
@@ -312,6 +329,15 @@ fn scripted_answer(dialog: &Dialog) -> Option<Vec<std::path::PathBuf>> {
 const MAX_DIALOGS: usize = 2;
 
 impl HostData {
+    pub(crate) fn node_of(&self, element: i32) -> Option<usize> {
+        self.element_node.get(&element).copied()
+    }
+
+    /// The element of the page's DOM that node `n` of the view is of.
+    pub(crate) fn element_of(&self, n: usize) -> Option<i32> {
+        self.node_element.get(&n).copied()
+    }
+
     /// Whether the user gave this page a gesture in the last 5 s.
     fn activation_fresh(&self) -> bool {
         self.activated != 0 && process_ms() - self.activated <= 5000
@@ -420,7 +446,33 @@ pub(crate) fn back_to_call(call: Option<UnderWay>) {
     HOST.with(|h| *h.borrow_mut() = call);
 }
 
-pub(crate) type UnderWay = (Rc<RefCell<HostData>>, *mut View, *mut Scripts);
+pub(crate) type UnderWay = (Rc<RefCell<HostData>>, *mut View, *mut Running);
+
+/// Runs `f`, what a world asks for `page`, answered from that page when it is another than the one whose call is under way: a
+/// script of an iframe's page that called a function of the page around it, both in one world. As that page asks: its frame
+/// for the main process, its view, its scripts. (None: a world told no page of its own.)
+pub(crate) fn answered_from<T>(page: Option<&crate::family::Answers>, f: impl FnOnce() -> T) -> T {
+    struct Back(Option<UnderWay>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            back_to_call(self.0.take());
+        }
+    }
+    let Some(page) = page else { return f() };
+    let now = call_under_way();
+    if now.as_ref().is_some_and(|(data, ..)| Rc::ptr_eq(data, &page.data)) {
+        return f();
+    }
+    let there = page.under_way();
+    // SAFETY: a page's view is known only while it lives where it was last told to be (`Answers::at`).
+    let asker = there.as_ref().map(|(_, view, _)| unsafe { &**view }.asker.clone());
+    let _back = Back(now);
+    back_to_call(there);
+    match asker {
+        Some(asker) => crate::electron::asked_by(&asker, f),
+        None => f(),
+    }
+}
 
 /// Whether a call of `Scripts` into a world is in progress on this thread (host operations have a page to answer from).
 pub fn in_call() -> bool {
@@ -656,6 +708,34 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
     }
     let (data, view, scripts) = HOST.with(|h| h.borrow().clone())?;
+    if op == "page.wake" {
+        // Another page of its world left it something to do or to show: its turn is now.
+        let scripts = unsafe { &mut *scripts };
+        scripts.next_due = Some(0.0);
+        unsafe { &mut *view }.wake_now();
+        return None;
+    }
+    if op == "frame.blank" {
+        // An iframe's empty page that a script put something in: its element, its realm, its document's mode.
+        let mut words = arg.split(' ').map(|w| w.parse::<i32>().ok());
+        let (element, realm, mode) = (words.next()??, words.next()??, words.next()??);
+        let view = unsafe { &mut *view };
+        view.framed.families().write(crate::family::Written { around: view.serial(), element, realm, mode: mode as u8, waited: 0 });
+        view.wake_now();
+        return Some("1".into());
+    }
+    if op == "frame.show" {
+        // The same, whose layout a script asks for: shown now, as a browser lays it out then and there.
+        let node = data.borrow().element_node.get(&arg.trim().parse::<i32>().ok()?).copied()?;
+        unsafe { &mut *view }.show_frame_now(node);
+        return Some("1".into());
+    }
+    if op == "frame.open" {
+        // The window of an iframe's page of this origin that has no script, which this page reaches for (0869-pages.js).
+        let node = data.borrow().element_node.get(&arg.trim().parse::<i32>().ok()?).copied()?;
+        unsafe { &mut *view }.open_frame(node);
+        return None;
+    }
     // SAFETY: the pointers are set only for the duration of a call made by `Scripts` with an exclusive borrow of the
     // view, which uses the view and itself for nothing else meanwhile.
     let view = unsafe { &mut *view };
@@ -1420,7 +1500,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             };
             Some(found.map_or_else(String::new, |s| {
                 let same = !s.origin.is_empty() && s.origin != "null" && s.origin == view.origin;
-                format!("{}\n{}", s.serial, if s.serial == *within { "in" } else if same { "same" } else { "other" })
+                let number = view.number_of(s.serial).map(|n| format!("\n{n}")).unwrap_or_default();
+                format!("{}\n{}{number}", s.serial, if s.serial == *within { "in" } else if same { "same" } else { "other" })
             }))
         }
         // Another iframe of the page around this one (`parent.frames[name]`, `parent[1]`), by its name or its place there:
@@ -1440,7 +1521,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some(found.map_or_else(String::new, |s| {
                 let same = !s.origin.is_empty() && s.origin != "null" && s.origin == view.origin;
                 let (relation, address) = if s.serial == *own { ("self", "") } else if same { ("same", s.address.as_str()) } else { ("other", "") };
-                format!("{}\n{relation}\n{address}", s.serial)
+                let number = view.number_of(s.serial).map(|n| format!("\n{n}")).unwrap_or_default();
+                format!("{}\n{relation}\n{address}{number}", s.serial)
             }))
         }
         // How many iframes the page around has (`parent.length`).
@@ -2383,9 +2465,28 @@ pub struct KeyInput<'a> {
     pub mods: i32,
 }
 
-/// The scripts of a page, running.
-pub struct Scripts {
+/// The scripts of a page, running. (Where they are does not change while they live: another page of their world may ask
+/// something of them, `family::Answers`.)
+pub struct Scripts(Box<Running>);
+
+impl std::ops::Deref for Scripts {
+    type Target = Running;
+    fn deref(&self) -> &Running {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Scripts {
+    fn deref_mut(&mut self) -> &mut Running {
+        &mut self.0
+    }
+}
+
+/// What a page's scripts are, running (`Scripts`).
+pub struct Running {
     data: Rc<RefCell<HostData>>,
+    /// Where their world finds them.
+    pub(crate) answers: Rc<crate::family::Answers>,
     /// A text node's element (from the DOM tree, and the text nodes scripts give).
     text_parent: HashMap<i32, i32>,
     /// The boxes of a view transition the scripts animate, by their pseudo-elements: their ids by their places
@@ -2442,8 +2543,9 @@ pub struct Scripts {
 
 /// A page's Node programs end with it (its view destroyed, the page replaced): a back-end is its page's, as a renderer's
 /// is in a browser, never left running for nobody.
-impl Drop for Scripts {
+impl Drop for Running {
     fn drop(&mut self) {
+        self.answers.gone();
         let (granted, owner) = {
             let data = self.data.borrow();
             (data.grants.node, data.node_owner)
@@ -2606,8 +2708,16 @@ impl Scripts {
         }
         let element_node: HashMap<i32, usize> = dom.map.iter().map(|&(e, n)| (e, n as usize)).collect();
         let node_element = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
-        let mut scripts = Scripts {
-            data: Rc::new(RefCell::new(HostData {
+        // The world it lives in with the pages of its origin, when it is granted nothing that they would reach through it.
+        let serial = view.serial();
+        let key = view.family_key(&dom.href, live.as_ref().map(|l| l.root())).filter(|_| !grants.powers(crate::plugins::has_loaded()));
+        let place = key.clone().zip(world.page_number());
+        if let (Some(key), Some(pages)) = (&key, world.pages())
+            && place.as_ref().is_some_and(|(_, number)| *number == 0)
+        {
+            view.framed.families().begin(key, pages);
+        }
+        let data = Rc::new(RefCell::new(HostData {
                 browser: None,
                 opens_pages: view.opens_pages,
                 sources: dom.sources.clone(),
@@ -2645,7 +2755,13 @@ impl Scripts {
                 next_later: 1,
                 bodies: HashMap::new(),
                 answer_bytes: None,
-            })),
+            }));
+        let answers = crate::family::Answers::new(data.clone(), place);
+        world.answers(&answers);
+        view.framed.families().seat(serial, &answers);
+        let mut scripts = Scripts(Box::new(Running {
+            data,
+            answers,
             text_parent,
             transition_boxes: Vec::new(),
             styles,
@@ -2673,7 +2789,7 @@ impl Scripts {
             less_motion: lilyframe_compiler::motion_preference::reduced_motion(),
             selection: None,
             left: false,
-        };
+        }));
         // E1 (audit 2026-11-25): the content's bytecode only when the host trusts it; else its sources are compiled.
         if trusted_bytecode {
             for code in bytecode {
@@ -2722,9 +2838,17 @@ impl Scripts {
             // compares them; the frame's world reaches it as HTML's cross-origin WindowProxy then, 09-host.js.)
             // (And whether this one is opaque, a sandbox's without allow-same-origin or a data: page's: no storage, no
             // cookies, none of its address's origin, `load_fields`.)
-            load_fields(frame, &view.origin, view.parent_origin.as_deref()) + &place_fields(frame, &dom.href, view),
+            load_fields(frame, &view.origin, view.parent_origin.as_deref()) + &place_fields(frame, &dom.href, view) + &view.family_fields(frame),
             dom.document
         );
+        if frame && view.framed.families().shown(serial).written {
+            // (Its realm ran before the host showed it: its clock goes on.)
+            let said = scripts.call(world, view, "__lily_attach", &load);
+            if let Some(started) = said.parse::<f64>().ok().and_then(|ms| scripts.started.checked_sub(std::time::Duration::try_from_secs_f64(ms / 1000.0).ok()?)) {
+                scripts.started = started;
+            }
+            return scripts;
+        }
         scripts.call(world, view, "__lily_load", &load);
         if let Some((filename, code)) = preload
             && world.runs_host_scripts()
@@ -2735,19 +2859,23 @@ impl Scripts {
         scripts
     }
 
+}
+
+impl Running {
     /// A host's script run in the page's realm with the host's answers in place (as `call` does), then its promise jobs
     /// and its DOM changes.
     fn eval(&mut self, world: &mut dyn JsWorld, view: &mut View, code: &str, filename: &str) {
         self.sync_view_rebase(view);
-        let me = self as *mut Scripts;
+        let me = self as *mut Running;
         let asker = view.asker.clone();
-        HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
+        self.answers.at(view, me);
+        let around = HOST.with(|h| h.borrow_mut().replace((self.data.clone(), view as *mut View, me)));
         let (result, jobs, changes) = crate::electron::asked_by(&asker, || {
             let result = world.eval(code, filename);
             let jobs = world.run_jobs();
             (result, jobs, Changes::of(world))
         });
-        HOST.with(|h| *h.borrow_mut() = None);
+        back_to_call(around);
         if let Err(e) = &result {
             eprintln!("script: Uncaught {e} ({filename})");
         }
@@ -2806,9 +2934,10 @@ impl Scripts {
         }
         self.sync_view_rebase(view);
         let started = std::time::Instant::now();
-        let me = self as *mut Scripts;
+        let me = self as *mut Running;
         let asker = view.asker.clone();
-        HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
+        self.answers.at(view, me);
+        let around = HOST.with(|h| h.borrow_mut().replace((self.data.clone(), view as *mut View, me)));
         // The page's clock first: what a script reads (`performance.now()`, an event's time) and what it asks for (a
         // timer, an animation's start) is counted from now, not from the last pump, seconds ago after a rest.
         let now = self.clock(view);
@@ -2834,7 +2963,7 @@ impl Scripts {
                 (a, b) => a.or(b),
             };
         }
-        HOST.with(|h| *h.borrow_mut() = None);
+        back_to_call(around);
         let js = started.elapsed();
         let records = changes.as_ref().map(Changes::size).unwrap_or_default();
         if let Err(e) = &result {
@@ -2882,8 +3011,18 @@ impl Scripts {
         result.unwrap_or_default()
     }
 
-    /// The frame's turn: the timers due by now (requestAnimationFrame among them), what they changed applied.
+    /// The frame's turn: the timers due by now (requestAnimationFrame among them), what they changed applied; then its
+    /// iframes', whose scripts may change this page: never while it is drawn.
     pub fn frame(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        self.own_turn(world, view);
+        if view.scripted && !self.left {
+            let me = self as *mut Running;
+            self.answers.at(view, me);
+            view.frames_turn();
+        }
+    }
+
+    fn own_turn(&mut self, world: &mut dyn JsWorld, view: &mut View) {
         let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"scripts: frame (timers, tasks, changes)");
         view.go_on_scrolling();
         // The screen's scale or the page's zoom changed (the window moved to another screen, a zoom step): its

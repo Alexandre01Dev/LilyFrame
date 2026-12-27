@@ -5909,6 +5909,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(not(any(target_os = "macos", windows)))]
         let drawn_first = false;
         if let Some(w) = world.as_mut() {
+            // (Its iframes' scripts start after the page's own, and have their turn before it is drawn.)
+            if scripts.is_none() && lilyframe_host::scripts::JsWorld::runs_host_scripts(&*w) {
+                view.frames_follow_scripts();
+            }
             match scripts.as_mut() {
                 Some(s) => {
                     let events = view.take_css_events();

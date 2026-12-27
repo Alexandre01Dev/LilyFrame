@@ -172,11 +172,11 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
     }),
     ("setHostId", Place::Dom, |w, a| {
         let (id, host) = (a.u32(0), a.f64(1));
-        unsafe { dom::lfdom_set_host_id(w.dom, id, host) };
+        unsafe { dom::lfdom_set_host_id(w.dom, 0, id, host) };
         Ret::Undefined
     }),
-    ("hostId", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_host_id(w.dom, a.u32(0)) })),
-    ("byHostId", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_by_host_id(w.dom, a.f64(0)) } as f64)),
+    ("hostId", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_host_id(w.dom, 0, a.u32(0)) })),
+    ("byHostId", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_by_host_id(w.dom, 0, a.f64(0)) } as f64)),
     ("setRecording", Place::Dom, |w, a| {
         let on = a.bool(0);
         unsafe { dom::lfdom_set_recording(w.dom, on as u32) };
@@ -184,9 +184,10 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
     }),
     ("takeRecords", Place::Dom, |w, _| {
         let mut n = 0usize;
-        let p = unsafe { dom::lfdom_take_records(w.dom, &mut n) };
+        let p = unsafe { dom::lfdom_take_records(w.dom, 0, &mut n) };
         Ret::Str(bytes_of(p, n))
     }),
+    ("waiting", Place::Dom, |w, _| Ret::Bool(unsafe { dom::lfdom_waiting(w.dom, 0) } != 0)),
     ("version", Place::Dom, |w, _| Ret::Num(unsafe { dom::lfdom_version(w.dom) })),
     ("moved", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_moved(w.dom, a.u32(0)) })),
     ("fieldName", Place::Dom, field_name),
@@ -957,6 +958,17 @@ pub unsafe fn lilyjs_interrupt(js: *mut Lfjs) {
 
 /// (No breaks in these engines' scripts.)
 pub unsafe fn lilyjs_ask_turn(_js: *mut Lfjs) {}
+
+/// These engines have no realms: an iframe's page gets a world of its own (`lfjs_new_page` 0).
+pub unsafe fn lilyjs_new_page(_js: *mut Lfjs, _user: *mut c_void, _realm: c_int) -> c_int {
+    0
+}
+
+pub unsafe fn lilyjs_enter_page(_js: *mut Lfjs, _page: c_int) -> c_int {
+    0
+}
+
+pub unsafe fn lilyjs_free_page(_js: *mut Lfjs, _page: c_int) {}
 
 pub unsafe fn lilyjs_user(js: *mut Lfjs) -> *mut c_void {
     if js.is_null() { std::ptr::null_mut() } else { unsafe { (*(js as *mut World)).user } }

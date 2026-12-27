@@ -154,6 +154,10 @@ LILYJS_API void lilyjs_ask_turn(lilyjs *js);
 /* The main realm's kind (0 main, 2 a worker's world), set before its scripts run. */
 LILYJS_API void lilyjs_set_main_kind(lilyjs *js, int kind);
 LILYJS_API void *lilyjs_user(lilyjs *js);
+/* The pages of a world: its own (0), and those of its iframes of the same origin (lilyjs.c). */
+LILYJS_API int lilyjs_new_page(lilyjs *js, void *user, int realm);
+LILYJS_API int lilyjs_enter_page(lilyjs *js, int page);
+LILYJS_API void lilyjs_free_page(lilyjs *js, int page);
 
 #ifdef __cplusplus
 }

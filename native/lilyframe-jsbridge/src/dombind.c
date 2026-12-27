@@ -13,6 +13,7 @@
 typedef struct DomWorld DomWorld;
 
 DomWorld *lilyjs_dom_of(JSContext *ctx);
+uint32_t lilyjs_root_of(JSContext *ctx);
 int lilyjs_past_budget(JSContext *ctx);
 
 /* A native query that stopped at the scripts' budget (dom/selectors.rs): the script is interrupted, not answered. */
@@ -59,12 +60,13 @@ void lfdom_stream_free(DomWorld *w, uint32_t handle);
 void lfdom_stream_no_shadow_hosts(DomWorld *w, uint32_t handle, const char *names, size_t n);
 uint32_t lfdom_template_host(DomWorld *w, uint32_t fragment);
 void lfdom_set_quirks(DomWorld *w, uint32_t doc, uint32_t mode);
-void lfdom_set_host_id(DomWorld *w, uint32_t id, double host);
-double lfdom_host_id(DomWorld *w, uint32_t id);
-uint32_t lfdom_by_host_id(DomWorld *w, double host);
+void lfdom_set_host_id(DomWorld *w, uint32_t page, uint32_t id, double host);
+double lfdom_host_id(DomWorld *w, uint32_t page, uint32_t id);
+uint32_t lfdom_by_host_id(DomWorld *w, uint32_t page, double host);
 void lfdom_set_recording(DomWorld *w, uint32_t on);
-const char *lfdom_take_records(DomWorld *w, size_t *length);
+const char *lfdom_take_records(DomWorld *w, uint32_t page, size_t *length);
 double lfdom_version(DomWorld *w);
+uint32_t lfdom_waiting(DomWorld *w, uint32_t page);
 double lfdom_moved(DomWorld *w, uint32_t elements);
 uint32_t lfdom_field_name(DomWorld *w, const char *name, size_t n);
 const char *lfdom_user_agent(DomWorld *w, size_t *length);
@@ -118,6 +120,8 @@ const uint8_t *lfwebgl_source(size_t *length);
 const uint8_t *lfmedia_source(size_t *length); /* src/media.rs, ends with a NUL */
 
 #define W lilyjs_dom_of(ctx)
+/* The document of the page this realm is of (0: the world's own). */
+#define PAGE lilyjs_root_of(ctx)
 
 /* src/panics.rs: how many of the functions above panicked in this process, and whether one did under this call. */
 extern volatile uint32_t lfjs_panics;
@@ -177,7 +181,7 @@ LINKFN(parent) LINKFN(first) LINKFN(last) LINKFN(prev) LINKFN(next) LINKFN(owner
 LINKFN(index) LINKFN(child_count) LINKFN(template_content) LINKFN(quirks) LINKFN(inert) LINKFN(inert_of) LINKFN(brings)
 LINKFN(name_key)
 
-FN(main) { (void)this_val; (void)argc; (void)argv; return JS_NewUint32(ctx, lfdom_main(W)); }
+FN(main) { (void)this_val; (void)argc; (void)argv; uint32_t page = PAGE; return JS_NewUint32(ctx, page ? page : lfdom_main(W)); }
 FN(contains) { (void)this_val; return JS_NewBool(ctx, lfdom_contains(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
 FN(compare) { (void)this_val; return JS_NewUint32(ctx, lfdom_compare(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
 FN(child_at) { (void)this_val; return JS_NewUint32(ctx, lfdom_child_at(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
@@ -474,11 +478,11 @@ FN(set_host_id)
     double h = 0;
     if (argc > 1)
         JS_ToFloat64(ctx, &h, argv[1]);
-    lfdom_set_host_id(W, u(ctx, argc, argv, 0), h);
+    lfdom_set_host_id(W, PAGE, u(ctx, argc, argv, 0), h);
     return JS_UNDEFINED;
 }
 
-FN(host_id) { (void)this_val; return JS_NewFloat64(ctx, lfdom_host_id(W, u(ctx, argc, argv, 0))); }
+FN(host_id) { (void)this_val; return JS_NewFloat64(ctx, lfdom_host_id(W, PAGE, u(ctx, argc, argv, 0))); }
 
 FN(by_host_id)
 {
@@ -486,7 +490,7 @@ FN(by_host_id)
     double h = 0;
     if (argc > 0)
         JS_ToFloat64(ctx, &h, argv[0]);
-    return JS_NewUint32(ctx, lfdom_by_host_id(W, h));
+    return JS_NewUint32(ctx, lfdom_by_host_id(W, PAGE, h));
 }
 
 FN(set_recording) { (void)this_val; lfdom_set_recording(W, argc > 0 && JS_ToBool(ctx, argv[0])); return JS_UNDEFINED; }
@@ -497,10 +501,11 @@ FN(take_records)
     (void)argc;
     (void)argv;
     size_t n = 0;
-    const char *p = lfdom_take_records(W, &n);
+    const char *p = lfdom_take_records(W, PAGE, &n);
     return JS_NewStringLen(ctx, p, n);
 }
 
+FN(waiting) { (void)this_val; (void)argc; (void)argv; return JS_NewBool(ctx, lfdom_waiting(W, PAGE) != 0); }
 FN(version) { (void)this_val; (void)argc; (void)argv; return JS_NewFloat64(ctx, lfdom_version(W)); }
 FN(field_name)
 {
@@ -1435,6 +1440,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("keep", 1, js_keep),
     JS_CFUNC_DEF("reclaim", 0, js_reclaim),
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),
+    JS_CFUNC_DEF("waiting", 0, js_waiting),
     JS_CFUNC_DEF("version", 0, js_version),
     JS_CFUNC_DEF("moved", 1, js_moved),
     JS_CFUNC_DEF("fieldName", 1, js_field_name),

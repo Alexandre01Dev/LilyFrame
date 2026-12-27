@@ -469,6 +469,25 @@ impl JsWorld for JsBridge {
         self.world_ref().asker()
     }
 
+    /// The pages of its iframes in this same world, each waking the loop as this one does (`in_port_hub`).
+    fn pages(&self) -> Option<lilyframe_host::family::Pages> {
+        let pages = self.world_ref().pages()?;
+        let Inner::Js(_) = &self.0 else { return Some(pages) };
+        Some(std::rc::Rc::new(move |realm| {
+            let page = pages(realm)?;
+            page.set_wake(wake_loop);
+            Some(page)
+        }))
+    }
+
+    fn page_number(&self) -> Option<i32> {
+        self.world_ref().page_number()
+    }
+
+    fn answers(&mut self, page: &std::rc::Rc<lilyframe_host::family::Answers>) {
+        self.world().answers(page);
+    }
+
     fn runs_host_scripts(&self) -> bool {
         self.world_ref().runs_host_scripts()
     }

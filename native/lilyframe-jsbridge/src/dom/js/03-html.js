@@ -653,6 +653,12 @@
     try { return `url("${new URL(address, documentBaseURL(N.owner(id))).href}")`; } catch { return whole; }
   }) : value);
   function resolvedStyle(id, pseudo) {
+    const own = ownResolvedStyle(id, pseudo);
+    // (Of the page the element is in now: `getComputedStyle` of one of another page of this world.)
+    const of = () => layoutPage(id)?.resolvedStyle(id, pseudo) ?? own;
+    return { readOnly: true, computed: () => of().computed(), value: (name) => of().value(name) };
+  }
+  function ownResolvedStyle(id, pseudo) {
     const ask = (name) => { const h = N.hostId(id); return numberIsNaN(h) ? undefined : hostJson('computed', `${h}\t${pseudo}\t${name}`); };
     // The values known since the last change; `own`: a host that does not resolve them, whose answers are these declarations.
     const kept = () => {

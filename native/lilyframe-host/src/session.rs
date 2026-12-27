@@ -341,7 +341,7 @@ impl LiveScripts {
 
     /// `Scripts::reads_page`, once they started.
     pub fn reads_page(&self) -> bool {
-        self.scripts.as_ref().is_some_and(Scripts::reads_page)
+        self.scripts.as_ref().is_some_and(|s| s.reads_page())
     }
 
     /// `Scripts::visibility_changed`, once they started: whether they were told.
@@ -394,6 +394,9 @@ impl LiveScripts {
             view.take_field_inputs();
             return;
         };
+        if self.scripts.is_none() && w.runs_host_scripts() {
+            view.frames_follow_scripts();
+        }
         match self.scripts.as_mut() {
             Some(s) => {
                 if let Some((at, mods)) = self.pending_move.take() {
@@ -630,26 +633,26 @@ impl LiveScripts {
 
     /// When the scripts want their next turn (a timer), and whether their shells have output coming.
     pub fn next_wake(&self) -> Option<Instant> {
-        self.scripts.as_ref().and_then(Scripts::next_wake)
+        self.scripts.as_ref().and_then(|s| s.next_wake())
     }
 
     pub fn io_pending(&self) -> bool {
-        self.scripts.as_ref().is_some_and(Scripts::io_pending)
+        self.scripts.as_ref().is_some_and(|s| s.io_pending())
     }
 
     /// Where the page asked to go since the last call.
     pub fn take_navigation(&mut self) -> Option<String> {
-        self.scripts.as_mut().and_then(Scripts::take_navigation)
+        self.scripts.as_mut().and_then(|s| s.take_navigation())
     }
 
     /// The addresses the page asked to open outside the app (on a gesture or with `open-external`, `external::allowed`).
     pub fn take_opened(&mut self) -> Vec<String> {
-        self.scripts.as_mut().map(Scripts::take_opened).unwrap_or_default()
+        self.scripts.as_mut().map(|s| s.take_opened()).unwrap_or_default()
     }
 
     /// The site's folder, for a page compiled from one.
     pub fn site_root(&self) -> Option<String> {
-        self.scripts.as_ref().and_then(Scripts::site_root)
+        self.scripts.as_ref().and_then(|s| s.site_root())
     }
 
     /// The page's scripts, once started.

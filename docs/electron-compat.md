@@ -990,9 +990,9 @@ and a page whose iframe is of another origin, `localhost` on the same server (`c
 between it and its page are LilyFrame's, and work in plain FrogLight without unbound-electron; only the frame tree, its
 events and the network are the Electron layer's.
 - LilyFrame (`lilyframe_host::frames` and the JS bridge, any host):
-  - each iframe's page runs in a JS world of its own. The host tells that world whether its page is of another origin
-    than the page around it (`crossOrigin` in `__lily_load`): an opaque origin (a `sandbox` without
-    `allow-same-origin`) or another origin;
+  - an iframe's page of another origin than the page around it runs in a JS world of its own (one of the same origin is a
+    realm of its page's world, `family.rs`). The host tells it that it is (`crossOrigin` in `__lily_load`): an opaque origin (a
+    `sandbox` without `allow-same-origin`) or another origin;
   - the two sides reach each other only as HTML's cross-origin `WindowProxy` and `Location` (`086-frames.js`,
     `09-host.js`; Blink's `v8_cross_origin_property_support.cc` and `binding_security.cc`): `window`, `self`,
     `frames`, `top`, `parent`, `length`, `closed`, `opener`, `location` (set, and `replace`, only), `postMessage`,
