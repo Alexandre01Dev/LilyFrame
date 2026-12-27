@@ -129,6 +129,7 @@ export class Navigateur {
     if (nom === 'devant') win.addEventListener('pointermove', (e) => e.target.closest?.('#relief') || this.commande({ type: 'relief-at', x: e.clientX, y: e.clientY }));
     for (const canal of Object.keys(this.ui)) this.donne(nom, canal);
     if (nom === 'fenetre') this.doigt(win), this.touched(win), this.boite.classList.add('prete');
+    if (nom === 'fenetre') queueMicrotask(() => this.repose()); // (when it is the last to come, nothing else says that the first page is there)
   }
   /** Un doigt qui glisse sur « toutes les pages » y marche, comme la molette. */
   doigt(win) {
@@ -169,7 +170,8 @@ export class Navigateur {
     if (!this.tenu) return;
     const page = this.cles === 'page' && this.actif && this.actif.montrable && !this.cartes;
     if (page) this.donneA = Date.now();
-    (page ? this.actif.cadre : this.fenetre).contentWindow.focus();
+    if (page && this.actif.web) this.actif.web.focus();
+    else (page ? this.actif.cadre : this.fenetre).contentWindow.focus();
   }
   champ(nom) {
     if (!this.tenu) return;

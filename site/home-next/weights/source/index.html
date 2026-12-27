@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The still pictures of the weights</title>
+<link rel="stylesheet" href="../../../commun.css"><link rel="stylesheet" href="../weights.css">
+<style>body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif;overflow-x:hidden}</style>
+<section id="weights"></section>
+<script type="module">
+// Opened by bake.mjs, with ?level=high: the water that moves is stopped at one instant, and gives its pictures.
+import { weights } from '../weights.js'
+import { PICTURES } from '../still/pictures.js'
+const s = weights(document.querySelector('#weights'), { lang: 'fr', water: 'lit' }), wait = ms => new Promise(r => setTimeout(r, ms)); while (!s.shows.bake) await wait(100); s.pause(); await wait(300)
+self.bake = look => { const { scene, shows } = s, { water } = scene; scene.rest(); shows.place(); scene.place({ W: water.W, H: scene.H, y0: scene.y0, room: scene.room, windows: scene.rafts.map(r => [r.w0, r.h0]), homes: scene.rafts.map(r => r.home / water.W), sides: [scene.world.left, scene.world.right], margin: water.W < 861 ? 40 : 58 }); water.u.fill(0); water.v.fill(0); water.calm = 1; water.t = PICTURES.time; return shows.bake(look) }
+self.done = true
+</script>
+</html>

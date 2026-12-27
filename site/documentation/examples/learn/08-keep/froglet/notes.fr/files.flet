@@ -1,0 +1,24 @@
+include std.fs as fs;
+
+/// Les notes, dans le dossier `saved` à côté de l’application.
+export fun names(): List<String> {
+    fs.createFolder("saved");
+    return fs.list("saved").filter(fun(name: String): Bool => !name.startsWith("."));
+}
+
+export fun read(name: String): String {
+    return fs.readText("saved/" + name);
+}
+
+export fun write(name: String, text: String): Void {
+    fs.writeText("saved/" + name, text);
+}
+
+/// Ce qui était en train de s’écrire quand la fenêtre s’est fermée.
+export fun draft(): String {
+    return if (fs.exists("saved/.draft")) read(".draft") else "";
+}
+
+export fun keep(text: String): Void {
+    write(".draft", text);
+}

@@ -1,0 +1,33 @@
+include std.dom;
+include "crossing.css" as css;
+import ways.{ways};
+import bars.{Bars};
+
+export fun App(): Node {
+    state found: List<Int> = [];
+    derived last: Int = if (found.length == 0) 0 else found[found.length - 1];
+
+    fun next(): Void {
+        const worker = Worker.spawn(ways, found.length + 1);
+        fun look(): Void {
+            if (worker.isRunning()) { setTimeout(look, 16); return; }
+            const more = found[:];
+            more.add(worker.joinBlocking());
+            found = more;
+            if (found.length < 42) { next(); }
+        }
+        look();
+    }
+
+    return <main class={css.crossing}>
+        <h1>Traverser la mare</h1>
+        <p>
+            Une grenouille saute un nénuphar ou deux.
+            Combien de chemins ?
+        </p>
+        <Bars values={found}/>
+        <button disabled={found.length > 0}
+            onClick={next}>Compter</button>
+        <p>{found.length} nénuphars, {last} chemins</p>
+    </main>;
+}

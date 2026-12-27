@@ -1,0 +1,14 @@
+// The rules of the evening lights. They have no page:
+// the program reads them and calls level.
+
+store var dusk: Int = 18
+store var night: Int = 23
+store var low: Int = 20
+
+extern "app" fun someone(room: String): Bool
+
+export fun level(room: String, hour: Int): Int {
+    if (hour < dusk) { return 0 }
+    if (hour >= night || !someone(room)) { return low }
+    return 100
+}

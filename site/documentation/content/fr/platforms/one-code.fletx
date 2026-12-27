@@ -1,0 +1,15 @@
+// from: b0c90ae0
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Gardez une seule page pour les deux largeurs. Partez de <Xref page="learn/01-window">la leçon 1</Xref>.</Lead>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture wide.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture wide.bmp"/></InHtml>
+        <InFroglet><Run command="froglight --site out --size 390x480 --hidden --capture narrow.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 390x480 --hidden --capture narrow.bmp"/></InHtml>
+        <p>Comparez le dernier mot du titre et le bord droit de la note. Si l’un des deux disparaît, cherchez une largeur fixe sur l’élément et ses parents. Laissez le texte passer à la ligne avant de réduire sa taille.</p>
+        <p>La largeur seule ne dit pas si la personne utilise un doigt ou une souris. Pour essayer des boutons plus grands, voyez <Xref page="guides/every-screen">Téléphones et petits écrans</Xref>.</p>
+    </Page>;
+}

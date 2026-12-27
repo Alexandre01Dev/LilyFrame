@@ -1,0 +1,22 @@
+/* The memory of an application, as blocks on the pond: the scene takes the whole section, the words stand in its night. */
+.memory{--side:var(--marge,max(clamp(18px,4vw,60px),calc(50% - 780px)));position:relative;color:#EFF7F2;font:400 18px/1.5 Fira,sans-serif}
+.memory-place{position:relative;height:clamp(740px,94svh,1040px)}
+.memory-view{position:absolute;inset:0}.memory-words{position:relative;z-index:2;width:min(36vw,500px);margin-left:var(--side);padding-top:clamp(74px,10svh,140px);pointer-events:none}.memory-words>*{pointer-events:auto}
+.memory h2{font-weight:500;font-size:clamp(34px,3.7vw,60px);line-height:1.05;letter-spacing:-.034em;text-wrap:balance}
+.memory-lead{margin-top:18px;font-size:clamp(17px,1.25vw,20px);color:#C9DEDB;text-wrap:pretty}
+.memory-all{margin-top:26px;font-weight:500;font-size:clamp(24px,2vw,32px);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.memory-said{margin-top:4px;min-height:3em;max-width:22em;color:#C9DEDB;text-wrap:pretty}
+.memory-do{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.memory-code{margin-top:14px;font:400 14.5px/1.5 JB,monospace;color:#C3D6D3;font-variant-ligatures:none}.memory-code code{font:inherit}.memory-code i{font-style:normal;color:#95DDB0}.memory [hidden]{display:none}
+.memory-names{position:absolute;inset:0;z-index:1;margin:0;pointer-events:none;text-align:center}.memory-names>div{position:absolute;left:0;top:0;width:0;white-space:nowrap;display:flex;flex-direction:column;align-items:center;transition:opacity .3s}
+.memory-names dt{font-size:16px;line-height:1.25;color:#DCEAE6}.memory-names dd{margin:0;font-weight:500;font-size:19px;line-height:1.3;color:var(--ink);font-variant-numeric:tabular-nums}.memory-names .none{opacity:.55}
+.memory-note{margin-top:22px;max-width:20em;font-size:15.5px;line-height:1.4;color:#A9C6C3;text-wrap:balance}
+.memory-more{position:relative;z-index:2;margin:0 var(--side) clamp(60px,9vh,110px)}.memory-more summary{display:inline-flex;align-items:center;min-height:44px;cursor:pointer;font-weight:500;text-decoration:underline;text-decoration-color:#3E7C82;text-decoration-thickness:2px;text-underline-offset:6px;list-style:none}.memory-more summary::-webkit-details-marker{display:none}.memory-more summary:hover{text-decoration-color:#F78BB6}.memory-more summary:focus-visible{outline:3px solid #FFCF5C;outline-offset:3px;border-radius:6px}
+.memory-more>p{margin-top:8px;max-width:36em;color:#C9DEDB}.memory-tool{margin:0 calc(-1*var(--side))}
+@media(max-width:899px){
+  .memory-place{height:auto;display:flex;flex-direction:column;padding-top:84px}.memory-words{display:contents}.memory-words>*{margin-left:var(--side);margin-right:var(--side)}
+  .memory h2{order:1}.memory-lead{order:2}.memory-view{order:3;position:relative;inset:auto;height:min(126vw,940px);margin:8px 0 0}.memory-all{order:4;margin-top:4px}.memory-said{order:5;min-height:4.5em}.memory-do{order:6}.memory-code{order:7}.memory-note{order:8}
+  .memory-names dt{font-size:14.5px}.memory-names dd{font-size:16.5px}.memory-more{margin-top:14px}
+}
+/* (its title and its words are already above) */
+.memory-tool .scalpel-section,.memory-tool.scalpel-section{padding-top:0;background:linear-gradient(#07161B,#0A232B 40%,#12363F calc(100% - var(--shore)),#07161B 0)}.memory-tool .words{display:none}

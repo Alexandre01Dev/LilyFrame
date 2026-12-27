@@ -1,0 +1,20 @@
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page scripts="enterprise">
+        <Lead>From desktop apps to embedded displays</Lead>
+        <p class="pitch">Keep your HTML and CSS. LilyFrame compiles your interface and draws it with its native engine. Try four scenarios, then choose one screen from your own product to test.</p>
+        <div class="lab" data-lab="" aria-label="Interactive demonstrations"></div>
+        <h2>Evaluate your application</h2>
+        <p>Choose a frequent action. Opening a folder, dragging a curve or confirming an order will do. Keep the same data, fonts and screen dimensions in both versions.</p>
+        <ol>
+            <li><Xref page="guides/compilation">Compile a first screen</Xref>. If your program already owns a window, see the <Xref page="reference/native">native API</Xref>.</li>
+            <li><Xref page="guides/memory">Measure memory</Xref> at rest and under load on the target hardware. Compare touch response, frame timing and distribution size.</li>
+            <li><Xref page="froglight/tests">Replay the action</Xref> on every release. Keep screenshots and record differences from the existing app.</li>
+        </ol>
+        <p>These are web simulations. For embedded devices, verify platform support, graphics drivers, startup and offline operation with your team. The automotive demo only illustrates cabin comfort information.</p>
+        <h2>Enterprise</h2>
+        <p>LilyFrame and Unbound offer three choices. Anyone may use the AGPLv3 option. Community permits production use of a proprietary application below EUR 1 million in group revenue in the last completed financial year. Enterprise requires a written agreement. See LICENSE and LICENSES/EXCLUSIONS.md.</p>
+    </Page>;
+}

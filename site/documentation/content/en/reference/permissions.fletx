@@ -1,0 +1,13 @@
+include std.dom;
+import site.{Page, Lead, Xref, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Read these names when a program asks for access. For the steps to grant a folder, see <Xref page="guides/permissions">the permissions guide</Xref>.</Lead>
+        <Care>Only run a program you trust with your account when it can start a terminal, load native code or start Node. These programs can act with your rights.</Care>
+        <table><thead><tr><th>Name</th><th>Use</th></tr></thead><tbody><tr><td><code>fs-read</code></td><td>Read files in the chosen folders.</td></tr><tr><td><code>fs</code></td><td>Read, change and delete files in those folders.</td></tr><tr><td><code>clipboard-read</code></td><td>Read the clipboard during a user gesture.</td></tr><tr><td><code>clipboard-write</code></td><td>Write to the clipboard during a user gesture.</td></tr><tr><td><code>open-external</code></td><td>Open web and email links in other applications without waiting for a click.</td></tr><tr><td><code>pty</code></td><td>Run programs in a terminal and read its environment.</td></tr><tr><td><code>node</code></td><td>Start a Node program provided by the application.</td></tr><tr><td><code>trusted-bytecode</code></td><td>Run the precompiled code that comes with the application.</td></tr><tr><td><code>froglet-native</code></td><td>Run native Froglet code.</td></tr><tr><td><code>plugin</code></td><td>Call a plugin loaded by the host.</td></tr><tr><td><code>system</code></td><td>Read the process list and memory used by each process.</td></tr><tr><td><code>project</code></td><td>Run a selection of frog commands to read, create or change projects.</td></tr><tr><td><code>unbound</code></td><td>Start application code with unbound-electron and Node.</td></tr></tbody></table>
+        <h2>Two other settings</h2>
+        <p>A manifest can use net for network access and scripts for a memory limit shared across the page, its scripts and workers. Check the addresses and the amount separately.</p>
+        <p><Xref page="ai/allow">Review a command proposed by an assistant</Xref></p>
+    </Page>;
+}

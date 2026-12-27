@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>The HUD of Five Lamps</title>
+<link rel="stylesheet" href="hud.css">
+<script src="alone.js"></script>
+<main>
+  <section class="task">
+    <h1 data-value="task"></h1>
+    <p data-value="until"></p>
+    <time></time>
+    <ol class="lamps"></ol>
+    <svg class="sea" viewBox="0 0 250 100"><path d="M0 7Q12.5 0 25 7T50 7T75 7T100 7T125 7T150 7T175 7T200 7T225 7T250 7V100H0Z"/></svg>
+  </section>
+
+  <section class="map">
+    <div class="ground"></div>
+    <div class="marks"></div>
+    <img class="me" src="art/me.svg" alt="">
+    <b class="north">N</b>
+  </section>
+
+  <ol class="news"></ol>
+
+  <section class="health">
+    <div><svg class="level" viewBox="0 0 250 100"><path d="M0 7Q12.5 0 25 7T50 7T75 7T100 7T125 7T150 7T175 7T200 7T225 7T250 7V100H0Z"/></svg></div>
+    <img src="art/boat.svg" alt="">
+    <b data-value="health">100</b>
+  </section>
+
+  <ol class="bag"></ol>
+</main>
+
+<div class="aim">
+  <svg viewBox="-24 -24 48 48">
+    <circle r="16"/><circle class="part" r="16"/>
+  </svg>
+  <p></p>
+</div>
+<i class="hurt"></i>
+<section class="over" hidden>
+  <h2></h2>
+  <p></p>
+  <div class="friends"></div>
+  <button data-call="again"></button>
+</section>
+<script src="hud.js"></script>
+</html>

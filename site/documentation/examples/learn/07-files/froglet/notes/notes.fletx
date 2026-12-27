@@ -1,0 +1,46 @@
+include std.dom;
+include files as files;
+include "notes.css" as css;
+
+record Note { name: String, text: String }
+
+export fun App(): Node {
+    state names: List<String> = files.names();
+    state note = Note(name: "note.txt", text: "");
+
+    fun save(name: String, text: String): Void {
+        files.write(name, text);
+        names = files.names();
+    }
+
+    fun open(name: String): Void {
+        note = Note(name: name, text: files.read(name));
+    }
+
+    return <div>
+        <header class={css.bar}><h1>Pond notes</h1></header>
+        <main class={css.notes}>
+            <div class={css.sheet}>
+                {Editor(note, save)}
+                <aside>
+                    <h2>Saved</h2>
+                    {for (name in names) key(name)
+                        <button onClick={fun(e: Event) { open(name); }}>{name}</button>}
+                </aside>
+            </div>
+        </main>
+    </div>;
+}
+
+/// One note, to write in.
+fun Editor(note: Note, onSave: fun(String, String): Void): Node {
+    var name = note.name;
+    var text = note.text;
+    return <section>
+        <input class={css.name} aria-label="Name" value={name}
+            onInput={fun(e: Event) { name = e.target.value; }}/>
+        <textarea class={css.text} aria-label="Your note"
+            onInput={fun(e: Event) { text = e.target.value; }}>{text}</textarea>
+        <button onClick={fun(e: Event) { onSave(name, text); }}>Save</button>
+    </section>;
+}

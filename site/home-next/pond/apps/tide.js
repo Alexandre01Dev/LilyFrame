@@ -1,0 +1,22 @@
+// The tide: the sea is the curve of the day. On the watch, one pulls the boat along the hours
+import { $, $$, PI, sin, cos, atan2, mix, rgb, shade, number, clock, HULL } from './tools.js'
+const SKY = [[0, '#17205C'], [6.6, '#2C2F80'], [7.6, '#C2558C'], [8.2, '#FF8C6B'], [9.6, '#FFD08A'], [11, '#86D3F5'], [14.6, '#86D3F5'], [15.8, '#FFC566'], [16.5, '#FF7A59'], [17.4, '#A8478F'], [18.6, '#2C2F80'], [24, '#17205C']]
+const tideAt = h => 2.75 + 1.9 * cos((h - 12.97) / 12.42 * 2 * PI)
+export default {
+  id: 'tide', device: 'watch', near: 0, small: [212, 228], glow: '#FF8C6B', name: { en: 'Tide', fr: 'Marée' },
+  words: { en: { up: 'The tide is rising', down: 'The tide is going out', high: 'High water', low: 'Low water', day: 'The hour' }, fr: { up: 'La mer monte', down: 'La mer descend', high: 'Pleine mer', low: 'Basse mer', day: 'L’heure' } },
+  html: t => `<svg class="view" data-key="box" aria-hidden="true"><circle class="sun"/><circle class="dark"/><g class="sail">${HULL}</g><path class="sea" fill="#3D7DF6"/><path class="sea front" fill="#1D4FD0"/></svg><b class="hour" data-key></b><span class="told" data-key></span><em></em><div class="pull" role="slider" tabindex="0" aria-label="${t.day}" aria-valuemin="0" aria-valuemax="24"></div>`,
+  mount(e, changed, t, lang) {
+    const handle = { glow: '#FF8C6B' }, view = $('.view', e), pull = $('.pull', e), sun = $('.sun', e), dark = $('.dark', e), [back, front] = $$('.sea', e); let h = 8.17, W = 212, H = 228, m = 0 // m: 0 on the poster, 1 on the watch
+    const draw = () => {
+      const now = mix(8.17, h, m), a = mix(4.6, now - 3.6, m), b = mix(11.4, now + 3.6, m), X = v => (v - a) / (b - a) * W, Y = v => H * mix(.86, .84, m) - (tideAt(v) - .85) / 3.8 * H * mix(.34, .30, m), edge = (shift, low) => { let d = `M-2 ${H + 2}`; for (let i = 0; i <= 48; i++) { const v = a + (b - a) * i / 48; d += `L${(i === 0 ? -2 : i === 48 ? W + 2 : X(v)).toFixed(1)} ${(Y(v + shift) + low).toFixed(1)}` } return d + `L${W + 2} ${H + 2}Z` }
+      const day = now > 7.4 && now < 16.9, p = day ? (now - 7.4) / 9.5 : ((now - 16.9 + 24) % 24) / 14.5, r = mix(40, 27, m), sky = shade(SKY, now), x = mix(W * .6, mix(.14, .86, p) * W, m), y = mix(Y(a + .6 * (b - a)) + 2, H * .60 - sin(p * PI) * H * .10, m), light = rgb(sky).reduce((s, v, i) => s + v * [.3, .59, .11][i], 0) > 178
+      handle.glow = sky; e.style.setProperty('--sky', sky); e.style.color = light ? '#0C1B4D' : '#fff'; view.setAttribute('viewBox', `0 0 ${W.toFixed(1)} ${H.toFixed(1)}`); back.setAttribute('d', edge(0, 0)); front.setAttribute('d', edge(-.9, H * mix(.1, .11, m))); sun.setAttribute('cx', x); sun.setAttribute('cy', y); sun.setAttribute('r', r); sun.style.fill = day || m < .5 ? '#FFF3C9' : '#EDEBFF'; dark.style.display = day || m < .5 ? 'none' : ''; dark.style.fill = sky; dark.setAttribute('cx', x + r * .42); dark.setAttribute('cy', y - r * .2); dark.setAttribute('r', r * .84)
+      const lean = .5 * atan2(Y(now + .1) - Y(now - .1), X(now + .1) - X(now - .1)) * 180 / PI; $('.sail', e).setAttribute('transform', `translate(${X(now).toFixed(1)} ${Y(now).toFixed(1)}) rotate(${lean.toFixed(1)}) scale(${(.36 * m).toFixed(3)}) translate(-152 -138)`)
+      const near = tideAt(now) > 4.6 ? t.high : tideAt(now) < .9 ? t.low : tideAt(now + .05) > tideAt(now) ? t.up : t.down; $('.hour', e).textContent = clock(now); $('.told', e).textContent = near; $('em', e).textContent = number(tideAt(now), lang, 2) + ' m'; pull.setAttribute('aria-valuenow', now.toFixed(2)); pull.setAttribute('aria-valuetext', `${clock(now)}, ${near}, ${number(tideAt(now), lang, 2)} m`); changed()
+    }
+    let from = null; pull.addEventListener('pointerdown', v => { pull.setPointerCapture(v.pointerId); from = [v.offsetX, h] }); pull.addEventListener('pointermove', v => { if (from) { h = (from[1] - (v.offsetX - from[0]) / 200 * 7.2 + 24) % 24; draw() } }); for (const n of ['pointerup', 'pointercancel']) pull.addEventListener(n, () => { from = null })
+    pull.addEventListener('wheel', v => { v.preventDefault(); h = (h + v.deltaY / 240 + 24) % 24; draw() }, { passive: false }); pull.addEventListener('keydown', v => { const d = { ArrowUp: .25, ArrowRight: .25, ArrowDown: -.25, ArrowLeft: -.25 }[v.key]; if (d) { v.preventDefault(); h = (h + d + 24) % 24; draw() } })
+    handle.grow = (o, w, k) => { m = o; W = w; H = k; draw() }; handle.shape = mode => { if (mode === 'small') { m = 0; h = 8.17; [W, H] = [212, 228] } draw() }; return handle
+  },
+}

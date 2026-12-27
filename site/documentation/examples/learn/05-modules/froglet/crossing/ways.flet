@@ -1,0 +1,6 @@
+/// In how many ways a frog crosses `pads` lily pads, when it jumps
+/// one or two at a time.
+export fun ways(pads: Int): Int {
+    if (pads < 2) { return 1; }
+    return ways(pads - 1) + ways(pads - 2);
+}

@@ -1,0 +1,8 @@
+include std.dom;
+
+export fun App(): Node {
+    return <main>
+        <h1>Carnet</h1>
+        <a href="about.html" target="_blank">À propos</a>
+    </main>;
+}

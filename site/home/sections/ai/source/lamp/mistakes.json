@@ -1,0 +1,13 @@
+{
+  "name": {
+    "right": "    shine(LampLight.lit);",
+    "wrong": "    shine(LampLight.bright);"
+  },
+  "look": {
+    "by": "picture",
+    "size": "700x580",
+    "right": ".glass { aspect-ratio: 1; border: 14px solid }",
+    "wrong": ".glass { height: 40vh; border: 14px solid }"
+  },
+  "window": "700x580"
+}

@@ -1,0 +1,14 @@
+include std.dom;
+include "tasks.moss" as s;
+
+export record Task { id: Int, title: String, done: Bool }
+
+/// One line of the list. Whoever shows it says what the box does.
+export fun Row(task: Task, onToggle: fun(Int): Void): Node {
+    return <li class={s.row(done: task.done)}>
+        <label>
+            <input type="checkbox" checked={task.done} onChange={fun(e: Event) { onToggle(task.id); }}/>
+            {task.title}
+        </label>
+    </li>;
+}

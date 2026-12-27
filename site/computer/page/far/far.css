@@ -1,0 +1,7 @@
+/* Unbound Browser: the water takes the whole section, the words stand on the near side. */
+.far{--side:var(--marge,max(clamp(18px,4vw,60px),calc(50% - 780px)));position:relative;color:#EFF7F2;font:400 18px/1.5 Fira,sans-serif}
+.far-words{position:relative;z-index:1;box-sizing:border-box;width:min(39vw,560px);min-height:clamp(760px,102svh,1040px);margin-left:var(--side);padding:clamp(110px,15svh,180px) 0 100px}
+.far h2{font-weight:500;font-size:clamp(34px,4vw,64px);line-height:1.04;letter-spacing:-.036em;text-wrap:balance}
+.far p{margin-top:20px;color:#C9DEDB;text-wrap:pretty}.far .far-first{font-size:clamp(18px,1.4vw,22px);color:#E3EFEB}
+.far button{margin:26px 0 14px}
+@media(max-width:899px){.far-words{width:auto;min-height:0;margin-right:var(--side);padding:84px 0 min(108vw,860px)}.far-scene.night-box{top:auto;height:min(118vw,940px)}}

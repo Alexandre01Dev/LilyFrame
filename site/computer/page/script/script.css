@@ -8,9 +8,12 @@
 .script .name{display:flex;align-items:baseline;gap:14px;height:34px;color:var(--soft,#A9C6C3);font-size:16px}.script .name code{font:15px JB,monospace;color:#EFF7F2}.script .sheet .name span{color:#FFD98A}
 
 /* the page: a window lit from inside, standing on the water */
-.script .stage{position:relative;height:clamp(500px,62vh,640px);border-radius:14px;background:#FCEFD9;box-shadow:0 0 90px -10px #FCEFD92E;-webkit-box-reflect:below 5px linear-gradient(transparent 87%,#0003)}
+.script .stage{position:relative;height:clamp(500px,62vh,640px);border-radius:14px;background:#B5E6D9;}:root[data-level=high] .script .stage{box-shadow:0 0 90px -10px #B5E6D92E;-webkit-box-reflect:below 5px linear-gradient(transparent 87%,#0003)}
+/* (without the reflection: the light of the page on the water, two plain gradients) */
+:root:not([data-level=high]) .script .stage::after{content:"";position:absolute;left:0;right:0;top:calc(100% + 5px);height:84px;background:linear-gradient(#07161B00,#07161B),repeating-linear-gradient(#B5E6D926 0 2px,#B5E6D90D 2px 7px)}
+:root:not([data-level=high]) .script *{transition:none}.script .spark{position:absolute;z-index:3;left:-15px;top:-15px;width:30px;height:30px;background:radial-gradient(#FFF1CF 0 14%,#FFC24D 22%,#FFC24D40 40%,#FFC24D00 68%);pointer-events:none}
 .script :is(iframe,canvas){position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:inherit}.script .coming{visibility:hidden}.script canvas{z-index:1;pointer-events:none}
-.script .stage>i{position:absolute;z-index:2;pointer-events:none}.script .touched{border:3px solid #FFA91F;box-shadow:0 0 0 5px #FFC24D59,0 0 26px 4px #FFC24D80;opacity:0;animation:script-ring 1.05s ease-out}.script .keys{border:3px solid #2F6FB5}
+.script .stage>i{position:absolute;z-index:2;pointer-events:none}.script .touched{border:3px solid #FFA91F;box-shadow:0 0 0 5px #FFC24D59;opacity:0;animation:script-ring 1.05s ease-out}:root[data-level=high] .script .touched{box-shadow:0 0 0 5px #FFC24D59,0 0 26px 4px #FFC24D80}.script .keys{border:3px solid #173D2B}
 @keyframes script-ring{0%{opacity:0;transform:scale(1.03)}14%{opacity:1;transform:none}55%{opacity:1}100%{opacity:0}}
 
 /* the lines */
@@ -48,12 +51,12 @@
 
 /* not wide enough for the three: the page, the two pads side by side, the lines */
 @media (max-width:1019px){
-  .script .bench{grid-template:"sheet" auto "way" auto "lines" auto/minmax(0,1fr)}.script .stage,.script .paper{height:auto}.script .stage{height:clamp(380px,48vh,560px);-webkit-box-reflect:unset}
+  .script .bench{grid-template:"sheet" auto "way" auto "lines" auto/minmax(0,1fr)}.script .stage,.script .paper{height:auto}.script .stage.stage{height:clamp(380px,48vh,560px);-webkit-box-reflect:unset!important}.script .stage.stage::after{content:none!important}
   .script .way{flex-direction:column-reverse;gap:18px;padding:34px 0 20px}.script .station,.script .lily{flex-direction:row-reverse;justify-content:flex-end;gap:18px;text-align:left}.script .station svg{flex:none;width:92px}.script .station p{width:auto}.script .lily small{height:auto}.script .station :is(b,span){display:inline;margin-right:6px}.script .lines .name{padding-left:110px}
   .script textarea{height:calc(100% - 76px)}.script .foot{min-height:76px}
 }
 @media (max-width:540px){
-  .script{--code:12px}.script .lines{margin:0 calc(-1*var(--side))}.script .lines .name{padding:0 var(--side) 0 calc(var(--side) + 80px)}.script .paper{border-radius:0}.script li{padding:0 8px 0 32px}.script li::before{width:22px}.script textarea{padding:18px 8px 18px 32px}.script .stage{height:288px}
+  .script{--code:12px}.script .lines{margin:0 calc(-1*var(--side))}.script .lines .name{padding:0 var(--side) 0 calc(var(--side) + 80px)}.script .paper{border-radius:0}.script li{padding:0 8px 0 32px}.script li::before{width:22px}.script textarea{padding:18px 8px 18px 32px}.script .stage.stage{height:326px}
   .script{--row:19.5px}.script .way{gap:12px;padding:30px 0 10px}.script .station,.script .lily{gap:14px}.script .station svg{width:66px}.script .station b{font-size:18px}.script .station span{font-size:16px}.script .station small{margin-top:1px;font-size:13.5px}
 }
 @media (prefers-reduced-motion:reduce){.script *{transition:none!important}.script .touched{animation-timing-function:step-start}}

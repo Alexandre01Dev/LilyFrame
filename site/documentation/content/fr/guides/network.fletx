@@ -1,0 +1,68 @@
+// from: 0f8ba033
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, InFroglet, InHtml, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page n’atteint rien hors de son dossier tant que la commande ne nomme pas une adresse. Après <code>--net</code>, elle peut parler à celle-là.</Lead>
+        <Example id="guides/network"/>
+        <Shot src="examples/guides/network/output/froglet.fr.png" alt="La fenêtre : Qu’est-ce qu’un nénuphar, un bouton Expliquer, et dessous les premières lignes de l’article de Wikipédia"/>
+        <InFroglet><p>
+            Froglet ne sait pas encore aller chercher une adresse lui-même : un petit script le fait, <code>network.js</code>. L’écran
+            dit <code>send("ask", address)</code>, le script va chercher, et la réponse revient comme un message de la fenêtre.
+        </p></InFroglet>
+        <InHtml><p>
+            C’est le <code>fetch</code> des navigateurs. <code>XMLHttpRequest</code> et <code>WebSocket</code> sont là aussi, avec la même règle.
+        </p></InHtml>
+
+        <h2>Quoi écrire après --net</h2>
+        <table>
+            <thead><tr><th>Vous écrivez</th><th>La page atteint</th></tr></thead>
+            <tbody>
+                <tr><td><code>--net https://fr.wikipedia.org</code></td><td>cette adresse seulement</td></tr>
+                <tr><td><code>--net "https://*.wikipedia.org"</code></td><td>tous les noms qui finissent ainsi</td></tr>
+                <tr><td><code>--net https://a.org,https://b.org</code></td><td>plusieurs, avec des virgules</td></tr>
+                <tr><td><code>--net "*"</code></td><td>tout internet, mais pas votre propre réseau</td></tr>
+                <tr><td><code>--net off</code></td><td>rien, même si le projet en demande plus</td></tr>
+            </tbody>
+        </table>
+        <p>
+            Nommez les adresses dont vous vous servez, plutôt que <code>*</code>. Le jour où quelque chose de mauvais se glisse dans la page, il ne
+            peut envoyer que là. Les guillemets empêchent le terminal de lire l’étoile pour lui.
+        </p>
+
+        <h2>Un serveur sur cet ordinateur</h2>
+        <p>
+            Votre propre machine n’est jamais comprise, même dans <code>*</code>. Donnez son port :
+        </p>
+        <InFroglet><Run command="froglight --site out --net-local 8770"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --net-local 8770"/></InHtml>
+        <InFroglet>
+            <p>
+                Un programme compilé pour la machine, comme dans la <Xref page="learn/07-files">leçon 7</Xref>, se passe de script. Un mot dans la
+                page donne l’adresse où va chaque <code>send</code> :
+            </p>
+            <Code file="notes.html" text={"<script type=\"application/froglet\" src=\"notes.fletx\"\n        data-channel=\"fetch:http://127.0.0.1:8770/pond\"></script>"}/>
+            <p>
+                Le serveur reçoit <code>{"{\"channel\":\"stock\",\"payload\":\"lily pads\"}"}</code> et répond de la même façon. L’écran l’entend
+                dans <code>onMessage(fun(channel: String, text: String) …)</code>. Cela ne marche que pour cet ordinateur.
+            </p>
+        </InFroglet>
+
+        <h2>Lire le refus</h2>
+        <p>Chaque message commence par <code>TypeError: Failed to fetch</code>. La suite dit lequel des quatre c’est :</p>
+        <table>
+            <thead><tr><th>Vous lisez</th><th>Ce qu’il faut faire</th></tr></thead>
+            <tbody>
+                <tr><td><code>the host did not grant the 'net' capability</code></td><td>il n’y a pas de <code>--net</code> du tout : ajoutez-le</td></tr>
+                <tr><td><code>the 'net' capability lists no origin</code></td><td>il n’y a que <code>--net-local</code> : ajoutez <code>--net</code> et l’adresse</td></tr>
+                <tr><td><code>FrogLight's --net-local 8770 grants this one</code></td><td>c’est votre propre machine : ajoutez cette option</td></tr>
+                <tr><td><code>could not connect</code>, <code>the name does not resolve</code></td><td>c’était permis, mais personne n’a répondu : voyez le serveur, ou l’adresse</td></tr>
+            </tbody>
+        </table>
+        <p>
+            Pour voir les demandes une par une, avec ce qui est revenu, ouvrez l’inspecteur et son onglet Network, comme dans
+            la <Xref page="learn/12-inside">leçon 12</Xref>.
+        </p>
+    </Page>;
+}

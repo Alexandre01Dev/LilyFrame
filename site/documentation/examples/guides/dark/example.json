@@ -1,0 +1,18 @@
+{
+    "id": "guides/dark",
+    "folder": "notes",
+    "order": [
+        "notes.fletx",
+        "notes.css",
+        "index.html",
+        "notes.js"
+    ],
+    "run": {
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --size 520x240",
+        "html": "froglight --site notes --size 520x240",
+        "on": "macOS, Windows"
+    },
+    "window": {
+        "height": 280
+    }
+}

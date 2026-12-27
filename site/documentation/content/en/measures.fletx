@@ -1,0 +1,16 @@
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The weights on the pond compare two ways to display a one-line page on Windows. Each figure comes from one run.</Lead>
+        <p>FrogLight opened the folder directly with <code>--site</code>. LilyFrame used its own renderer and QuickJS in one process. Electron used four processes. This compares two complete applications. It does not isolate the effect of <Xref page="guides/compilation">ahead-of-time compilation</Xref>.</p>
+        <h2>Memory at rest</h2>
+        <p>After ten seconds with the windows hidden, all processes together used <strong>41.5 MB with LilyFrame</strong> and <strong>157.1 MB with Electron</strong> on Windows 11.</p>
+        <h2>Disk space</h2>
+        <p>The folder to ship on Windows x64 took <strong>33.7 MB for LilyFrame</strong> and <strong>375.1 MB for Electron 45.6.1</strong>. A tool that uses the system web view can ship an even smaller folder.</p>
+        <h2>Comparing your own application</h2>
+        <p>Open <Xref page="learn/01-window">the same notebook</Xref> at the same size in both engines. Allow the same time at rest, add up the memory of all processes, then measure the distribution folder separately. Repeat each run and keep track of the variation.</p>
+        <p>The weights do not measure browser memory for this website or the performance of the game. Comparisons of the notebook on macOS and Linux are still to come.</p>
+    </Page>;
+}

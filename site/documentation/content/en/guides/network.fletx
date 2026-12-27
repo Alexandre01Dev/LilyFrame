@@ -1,0 +1,66 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, InFroglet, InHtml, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page reaches nothing outside its own folder until the command names an address. After <code>--net</code>, it may talk to that one.</Lead>
+        <Example id="guides/network"/>
+        <Shot src="examples/guides/network/output/froglet.png" alt="The window: What is a water lily, a button Explain, and under it the first lines of the article of Wikipedia"/>
+        <InFroglet><p>
+            Froglet cannot fetch an address by itself yet, so a small script does it: <code>network.js</code>. The screen
+            says <code>send("ask", address)</code>, the script fetches, and the answer comes back as a message of the window.
+        </p></InFroglet>
+        <InHtml><p>
+            It is the <code>fetch</code> of browsers. <code>XMLHttpRequest</code> and <code>WebSocket</code> are there too, under the same rule.
+        </p></InHtml>
+
+        <h2>What to write after --net</h2>
+        <table>
+            <thead><tr><th>You write</th><th>The page reaches</th></tr></thead>
+            <tbody>
+                <tr><td><code>--net https://en.wikipedia.org</code></td><td>this address alone</td></tr>
+                <tr><td><code>--net "https://*.wikipedia.org"</code></td><td>every name that ends like this</td></tr>
+                <tr><td><code>--net https://a.org,https://b.org</code></td><td>several, with commas</td></tr>
+                <tr><td><code>--net "*"</code></td><td>the whole internet, but not your own network</td></tr>
+                <tr><td><code>--net off</code></td><td>nothing, even if the project asks for more</td></tr>
+            </tbody>
+        </table>
+        <p>
+            Name the addresses that you use, rather than <code>*</code>. The day something wrong slips into the page, it can only send
+            to those. The quotation marks keep the terminal from reading the star itself.
+        </p>
+
+        <h2>A server on this computer</h2>
+        <p>
+            Your own machine is never included, even in <code>*</code>. Give its port:
+        </p>
+        <InFroglet><Run command="froglight --site out --net-local 8770"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --net-local 8770"/></InHtml>
+        <InFroglet>
+            <p>
+                A program built for the machine, as in <Xref page="learn/07-files">lesson 7</Xref>, can do it without a script. One word in the page
+                gives the address where every <code>send</code> goes:
+            </p>
+            <Code file="notes.html" text={"<script type=\"application/froglet\" src=\"notes.fletx\"\n        data-channel=\"fetch:http://127.0.0.1:8770/pond\"></script>"}/>
+            <p>
+                The server receives <code>{"{\"channel\":\"stock\",\"payload\":\"lily pads\"}"}</code> and answers in the same form. The screen hears it
+                in <code>onMessage(fun(channel: String, text: String) …)</code>. It works for this computer only.
+            </p>
+        </InFroglet>
+
+        <h2>Read the refusal</h2>
+        <p>Every message starts with <code>TypeError: Failed to fetch</code>. What follows says which of the four it is:</p>
+        <table>
+            <thead><tr><th>You read</th><th>What to do</th></tr></thead>
+            <tbody>
+                <tr><td><code>the host did not grant the 'net' capability</code></td><td>there is no <code>--net</code> at all: add it</td></tr>
+                <tr><td><code>the 'net' capability lists no origin</code></td><td>there is only <code>--net-local</code>: add <code>--net</code> with the address</td></tr>
+                <tr><td><code>FrogLight's --net-local 8770 grants this one</code></td><td>it is your own machine: add this option</td></tr>
+                <tr><td><code>could not connect</code>, <code>the name does not resolve</code></td><td>it was allowed, but nobody answered: the server, or the address</td></tr>
+            </tbody>
+        </table>
+        <p>
+            To see the requests one by one, with what came back, open the inspector and its Network tab, as in <Xref page="learn/12-inside">lesson 12</Xref>.
+        </p>
+    </Page>;
+}

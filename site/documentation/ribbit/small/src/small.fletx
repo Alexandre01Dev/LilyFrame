@@ -1,0 +1,141 @@
+/// Ribbit's editor alone, on the files of a lesson: one of them is shown, and each keeps its own history. The page owns
+/// the files. It gives them (`open`), says which one to show (`show`) and what its compiler has against them
+/// (`problems`), and hears of every change.
+include std.dom;
+include std.ui;
+include std.json as json;
+import frogengine.ribbit.core.buffer.{Pos, Range, TextBuffer};
+import frogengine.ribbit.core.editor.{EditorModel, TextChange};
+import frogengine.ribbit.core.keymap.{Keymap};
+import frogengine.ribbit.core.keypresets.{presetBindings};
+import frogengine.ribbit.core.settings.{Settings};
+import frogengine.ribbit.lang.language.{LanguageDef, LanguageRegistry};
+import frogengine.ribbit.lang.providers.{Diagnostic, Features};
+import frogengine.ribbit.ui.editor.{EditorOptions, EditorView, createEditor};
+import frogengine.ribbit.ui.host.{EditorHost};
+import frogengine.ribbit.ui.i18n.{setLocale};
+
+var views: List<EditorView> = [];
+var names: List<String> = [];
+var models: List<EditorModel> = [];
+/// While the page puts a text in, its change is not told back.
+var giving: Bool = false;
+
+fun view(): EditorView { return views[0]; }
+
+fun tell(op: String, members: String) { send("ribbit", "{\"op\":" + json.quote(op) + members + "}"); }
+
+fun member(name: String, text: String): String { return "," + json.quote(name) + ":" + json.quote(text); }
+
+fun textOf(o: Json, name: String): String {
+    const v = o.get(name);
+    if (v == null || !v.isString) { return ""; }
+    return v.text;
+}
+
+fun numberOf(o: Json, name: String): Int {
+    const v = o.get(name);
+    if (v == null || !v.isNumber) { return 0; }
+    return v.int;
+}
+
+fun itemsOf(o: Json, name: String): List<Json> {
+    const v = o.get(name);
+    if (v == null || !v.isArray) { return List<Json>(); }
+    return v.items();
+}
+
+class LessonHost extends EditorHost {
+    init() { super(); }
+
+    override fun clipboardWrite(text: String) { tell("copy", member("text", text)); }
+}
+
+fun build(o: Json) {
+    setLocale(textOf(o, "locale"));
+    const options = EditorOptions();
+    options.host = LessonHost();
+    options.chrome = false;
+    options.theme = textOf(o, "theme");
+    options.themeColors = textOf(o, "colors");
+    const settings: Settings = options.settings;
+    settings.setUserText(textOf(o, "settings"));
+    // On a Mac the command key does what the control key does elsewhere.
+    const keys: Keymap = options.keymap;
+    const preset = settings.string("keyboard.preset", "", "ribbit");
+    keys.setBase(presetBindings(preset, textOf(o, "platform")), preset);
+    for (f in itemsOf(o, "files")) {
+        const name = textOf(f, "name");
+        const model = EditorModel(textOf(f, "text"), LanguageRegistry().forPath(name).id);
+        model.uri = "file:///" + name;
+        model.onTextChange(fun(changes: List<TextChange>) {
+            if (giving) { return; }
+            const buffer: TextBuffer = model.buffer;
+            tell("change", member("name", name) + member("text", buffer.text(true)));
+        });
+        names.add(name);
+        models.add(model);
+    }
+    const editor = createEditor(models[0], options);
+    views.add(editor);
+    document.body.append(editor.root);
+}
+
+fun show(name: String) {
+    const at = names.indexOf(name);
+    if (at < 0) { return; }
+    const editor = view();
+    editor.setModel(models[at]);
+    editor.setLanguage(LanguageRegistry().forPath(name).id);
+}
+
+fun put(name: String, text: String) {
+    const at = names.indexOf(name);
+    if (at < 0) { return; }
+    giving = true;
+    models[at].replaceAll(text, "host");
+    giving = false;
+}
+
+/// The compiler's problems, { file, line, column, length, severity, message, help, code }, from 1.
+fun problems(o: Json) {
+    var at = 0;
+    for (model in models) {
+        var found: List<Diagnostic> = [];
+        for (p in itemsOf(o, "problems")) {
+            if (textOf(p, "file") != names[at]) { continue; }
+            const line = within(numberOf(p, "line") - 1, model.lineCount() - 1);
+            const size = model.line(line).length;
+            const from = within(numberOf(p, "column") - 1, size);
+            const to = within(from + numberOf(p, "length"), size);
+            const help = textOf(p, "help");
+            found.add(Diagnostic(range: Range(start: Pos(line: line, col: from), end: Pos(line: line, col: to)),
+                severity: if (textOf(p, "severity") == "warning") 2 else 1, message: textOf(p, "message") + (if (help == "") "" else " " + help),
+                code: "", source: textOf(p, "code")));
+        }
+        const features: Features = view().opts.features;
+        features.publish(model.uri, found);
+        at += 1;
+    }
+}
+
+fun within(n: Int, last: Int): Int { return if (n < 0) 0 else if (n > last) last else n; }
+
+/// The door for frame.js: `op` says what, `payload` is a JSON object.
+export fun receive(op: String, payload: String) {
+    const o = json.parse(payload);
+    if (op == "open") { build(o); }
+    if (op == "open" || op == "show") { show(textOf(o, "active")); }
+    if (op == "put") { put(textOf(o, "name"), textOf(o, "text")); }
+    if (op == "problems") { problems(o); }
+    if (op == "theme") { view().setTheme(textOf(o, "theme"), textOf(o, "colors")); }
+    if (op == "at") {
+        const editor = view();
+        const line = within(numberOf(o, "line") - 1, editor.model.lineCount() - 1);
+        editor.model.setCursor(Pos(line: line, col: within(numberOf(o, "column") - 1, editor.model.line(line).length)));
+    }
+    if (op == "open" || op == "at" || op == "focus") { view().focus(); }
+}
+
+/// The page calls `receive`: named here so that frog keeps it.
+export fun start() { const kept: List<Any> = [receive]; }

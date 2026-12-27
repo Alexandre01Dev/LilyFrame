@@ -6,14 +6,14 @@ export fun App(): Node {
         <Lead>You write a screen with the tags that you know. Two commands open it in a window of its own.</Lead>
         <Example id="learn/01-window"/>
         <p>
-            Write another title in <code>main.fletx</code>, or another colour in <code>notes.css</code>: the window
+            Write another title in <code>notes.fletx</code>, or another colour in <code>notes.css</code>: the window
             follows.
         </p>
 
         <h2>Make the folder</h2>
         <p>Make a folder called <code>notes</code> and put the three files in it.</p>
         <ul>
-            <li><code>main.fletx</code> is the screen, in Froglet. <code>App</code> gives what one sees, and the tags
+            <li><code>notes.fletx</code> is the screen, in Froglet. <code>App</code> gives what one sees, and the tags
                 are those of HTML.</li>
             <li><code>notes.css</code> is an ordinary style sheet. The screen includes it, and the
                 class <code>.notes</code> becomes <code>css.notes</code>.</li>
@@ -73,7 +73,7 @@ export fun App(): Node {
             No window opens this time. FrogLight draws the page, writes it in <code>notes.bmp</code> and stops. Here
             is that picture. On a screen with two dots for each pixel, it is twice as wide and twice as high.
         </p>
-        <Shot src="examples/learn/01-window/output/froglet.png" alt="Pond notes: a white field where one reads “Write here”, and under it a note for Saturday"/>
+        <Shot src="examples/learn/01-window/output/froglet.png" alt="Pond notes: a white field where one reads “Write here”, and under it a reminder"/>
 
         <h2>What you have now</h2>
         <p>One folder, and its page in a window.</p>

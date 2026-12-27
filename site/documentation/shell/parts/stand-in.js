@@ -4,13 +4,15 @@
 export const STAND_IN = `{
 const HOME = "/Users/you", text = new TextEncoder();
 const french = /^fr/.test(document.documentElement.lang), say = (english, words) => (french ? words : english);
-const files = new Map([[say("friday.txt", "vendredi.txt"), say("Records for Basile.\\nThe game is at Inès's.", "Des disques pour Basile.\\nLe jeu est chez Inès.")], ["pizza.txt", say("Nour: the dough.\\nThéo: the cheese.\\nDessert: me.", "Nour : la pâte.\\nThéo : le fromage.\\nLe dessert : moi.")]].map(([name, words]) => [HOME + "/PondNotes/" + name, text.encode(words)]));
+const files = new Map([["lily.txt", say("Five lily pads.\\nOne is yours.\\n", "Cinq nénuphars.\\nUn pour vous.\\n")]].map(([name, words]) => [HOME + "/PondNotes/" + name, text.encode(words)]));
 const refuse = (name, words) => { throw Object.assign(new Error(words), { name }); };
 const fs = {
 home: () => HOME,
 exists: (path) => files.has(path),
 readFile: (path) => files.get(path) ?? refuse("NotFoundError", "there is no file " + path),
 writeFile: (path, bytes) => { files.set(path, bytes); },
+readdir: (folder) => [...files.keys()].filter((path) => path.startsWith(folder + "/")).map((path) => [path.slice(folder.length + 1), 1]),
+mkdir: () => {},
 unlink: (path) => { files.delete(path); },
 };
 const box = (title, inside) => new Promise((answer) => {

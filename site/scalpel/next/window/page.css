@@ -1,0 +1,40 @@
+/* page.css: what Scalpel's window does differently in this page. Written by hand; its own sheet is scalpel.css. */
+
+/* What cannot answer here: this window writes no file. */
+.moss-tool[data-key="s"]{display:none}
+
+/* Its bar is its title bar too, as on a Mac: the room of the three dots, which scalpel.js draws there. */
+@media (min-width:600px){.moss-header>.moss-top{padding-left:60px}}
+
+/* Beside another window it has less room than on a desk: the name of what it measures stays whole, the themes keep their discs. */
+@media (min-width:600px) and (max-width:1120px){
+  .moss-pill-tone-plain,.moss-pill-tone-live,.moss-themeWord{display:none}
+  .moss-themeButton{padding:0 10px}
+}
+.moss-crumb-last{min-width:0;overflow:hidden;text-overflow:ellipsis}
+
+/* Narrower, its eight measures keep one size and one line: the figure in gold is written large just under them. */
+@media (max-width:920px){
+  .moss-mvWhole{display:none}
+  .moss-measure-withWhole{flex-grow:1}
+  .moss-mv,.moss-ml{white-space:nowrap}
+}
+/* Under its curve, "now" went out of the card in French: the last bar says it. */
+@media (min-width:600px){.moss-trendAxis>:last-child{display:none}}
+
+/* On a phone the figures take the room: its buttons on one line, its commands on another that goes on under the finger. */
+@media (max-width:599px){
+  .moss-pill-tone-mark,.moss-hint:not(.moss-hint-button),.moss-hint .moss-keyKbd{display:none}
+  .moss-tools{height:32px;align-items:stretch}.moss-tool,.moss-stepper{height:auto}
+  .moss-keys{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -18px;padding:0 9px}
+  .moss-hint-button{flex:none;height:32px;padding:0 9px;font-size:13px}
+  .moss-footer{padding-top:3px;padding-bottom:3px}
+  .moss-message{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
+
+/* What scrolls stops a little under the message, not against it. */
+.moss-message{margin-bottom:10px}
+.moss-messageBox:not(:empty)+.moss-main{padding-top:4px}
+
+/* No word in capitals. */
+.moss-tag,.moss-planHead,.moss-rexampleBadge{text-transform:none;letter-spacing:0}.moss-tag{font-size:10.5px}

@@ -1,0 +1,28 @@
+include std.env as env;
+include std.fs as fs;
+
+const HOME = env.get("HOME") ?? env.get("USERPROFILE") ?? ".";
+const FOLDER = HOME + "/PondNotes";
+
+/// Les notes, dans le dossier de la personne qui se sert de l’application.
+export fun names(): List<String> {
+    fs.createFolder(FOLDER);
+    return fs.list(FOLDER).filter(fun(name: String): Bool => !name.startsWith("."));
+}
+
+export fun read(name: String): String {
+    return fs.readText(FOLDER + "/" + name);
+}
+
+export fun write(name: String, text: String): Void {
+    fs.writeText(FOLDER + "/" + name, text);
+}
+
+/// Ce qui était en train de s’écrire quand la fenêtre s’est fermée.
+export fun draft(): String {
+    return if (fs.exists(FOLDER + "/.draft")) read(".draft") else "";
+}
+
+export fun keep(text: String): Void {
+    write(".draft", text);
+}

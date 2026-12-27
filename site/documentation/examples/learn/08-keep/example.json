@@ -1,0 +1,12 @@
+{
+    "id": "learn/08-keep",
+    "folder": "notes",
+    "after": "learn/07-files",
+    "order": ["notes.fletx", "files.flet", "project.pad", "notes.js", "files.web.flet", "index.html", "notes.css", "manifest.json"],
+    "run": {
+        "froglet": "frog build --lib notes/notes.fletx -o notes/.lily/froglet\nfroglight --site notes --page notes.html --app --grant froglet-native --size 720x480",
+        "html": "mkdir -p \"$HOME/PondNotes\"\nfroglight --site notes --app --grant \"fs=$HOME/PondNotes\" --size 720x480",
+        "on": "macOS"
+    },
+    "window": { "height": 360, "under": true, "bar": "page", "page": "index.html" }
+}

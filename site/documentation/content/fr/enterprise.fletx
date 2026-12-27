@@ -1,0 +1,21 @@
+// from: 05b52469
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page scripts="enterprise">
+        <Lead>Du poste de travail à l’écran embarqué</Lead>
+        <p class="pitch">Gardez vos interfaces en HTML et CSS. LilyFrame les compile et les dessine avec son moteur natif. Essayez quatre scénarios, puis choisissez un écran de votre produit à tester.</p>
+        <div class="lab" data-lab="" aria-label="Démonstrations interactives"></div>
+        <h2>Évaluer votre application</h2>
+        <p>Choisissez un geste fréquent. Ouvrir un dossier, déplacer une courbe ou valider une commande suffit. Gardez les mêmes données, polices et dimensions pour les deux versions.</p>
+        <ol>
+            <li><Xref page="guides/compilation">Compilez un premier écran</Xref>. Si votre équipe possède déjà une fenêtre, consultez <Xref page="reference/native">l’API native</Xref>.</li>
+            <li><Xref page="guides/memory">Mesurez la mémoire</Xref> au repos et en charge sur le matériel cible. Comparez les délais au toucher, la cadence et le poids à distribuer.</li>
+            <li><Xref page="froglight/tests">Rejouez le geste</Xref> à chaque livraison. Conservez les captures et les écarts avec votre application actuelle.</li>
+        </ol>
+        <p>Les scènes ci-dessus sont des simulations web. Pour un équipement embarqué, validez la plateforme, les pilotes, le démarrage et le fonctionnement hors ligne avec votre équipe. La démonstration automobile se limite à l’affichage de confort.</p>
+        <h2>Enterprise</h2>
+        <p>LilyFrame et Unbound proposent trois choix. L’AGPLv3 est ouverte à tous. Community permet une application propriétaire en production si le chiffre d’affaires du groupe au dernier exercice clos est strictement inférieur à un million d’euros. Enterprise nécessite un accord écrit. Voir LICENSE et LICENSES/EXCLUSIONS.md.</p>
+    </Page>;
+}

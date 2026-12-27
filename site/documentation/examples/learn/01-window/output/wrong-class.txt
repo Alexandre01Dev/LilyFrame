@@ -1,7 +1,7 @@
-error FLET1343: `css.dya`: notes.css has no class that gives the member `dya`.
-  --> notes/main.fletx:9:27
+error FLET1343: `css.remidner`: notes.css has no class that gives the member `remidner`.
+  --> notes/notes.fletx:9:27
   |
-9 |         <aside class={css.dya}>
-  |                           ^^^
-  = help: the nearest classes of notes.css: `css.day` (.day), `css.text` (.text), `css.notes` (.notes).
-  = write: <aside class={css.day}>
+9 |         <aside class={css.remidner}>
+  |                           ^^^^^^^^
+  = help: the nearest classes of notes.css: `css.reminder` (.reminder), `css.notes` (.notes), `css.text` (.text).
+  = write: <aside class={css.reminder}>

@@ -1,0 +1,68 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, InFroglet, InHtml, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Open the system’s own dialogs. What the person chooses there, your page may read and write, and nothing else.</Lead>
+        <Example id="guides/open-save"/>
+        <InFroglet>
+            <p>
+                Froglet has no name for these dialogs yet, so a small script opens them: <code>system.js</code>. The screen
+                says <code>send("save", text)</code>, and the answer comes back as a message of the window. Copy the script as it is.
+            </p>
+            <p>
+                If your application always writes in the same folder, you do not need this: <code>std.fs</code> does it in Froglet, as
+                in <Xref page="learn/07-files">lesson 7</Xref>.
+            </p>
+        </InFroglet>
+        <InHtml><p>
+            Read <code>window.lilyframe</code> once, in the <code>load</code> event, and keep what you need: the second time, it
+            is <code>undefined</code>.
+        </p></InHtml>
+
+        <h2>What a dialog asks, and what it answers</h2>
+        <table>
+            <thead><tr><th>Call</th><th>You can give</th><th>You get</th></tr></thead>
+            <tbody>
+                <tr><td><code>dialog.showOpenDialog(…)</code></td><td><code>properties</code>, <code>title</code>, <code>message</code>, <code>buttonLabel</code>, <code>defaultPath</code></td><td><code>canceled</code>, <code>filePaths</code></td></tr>
+                <tr><td><code>dialog.showSaveDialog(…)</code></td><td><code>title</code>, <code>message</code>, <code>buttonLabel</code>, <code>defaultPath</code></td><td><code>canceled</code>, <code>filePath</code></td></tr>
+            </tbody>
+        </table>
+        <p>
+            <code>properties</code> is a list: <code>openFile</code> or <code>openDirectory</code>, and <code>multiSelections</code> to choose several. Always
+            look at <code>canceled</code> first: people change their mind.
+        </p>
+
+        <h2>Reading and writing</h2>
+        <p>
+            The dialog gives a path. <code>fs</code> does the rest, at once, without a
+            promise: <code>readFile</code>, <code>writeFile</code>, <code>readdir</code>, <code>mkdir</code>, <code>rename</code>, <code>copy</code>, <code>delete</code>, <code>stat</code>.
+            Files are bytes, hence <code>TextDecoder</code> and <code>TextEncoder</code>.
+        </p>
+        <p>
+            <code>shell.showItemInFolder(path)</code> shows a file in the Finder or the Explorer.
+        </p>
+
+        <h2>What the person has given</h2>
+        <p>
+            A file that was chosen stays open to the application while the window lives, and at its next start too. A folder that was chosen gives
+            everything inside.
+        </p>
+        <Care>
+            <code>fs</code> exists only when the application starts with a folder: <code>--grant "fs=…"</code>, and that folder must exist. Choose a
+            small one. The dialogs add the rest, one choice at a time.
+        </Care>
+
+        <h2>When nothing opens</h2>
+        <ul>
+            <li>A dialog comes from a click or a key. At the start, or in a timer, the answer is an error, <code>NotAllowedError</code>.</li>
+            <li>One click opens one dialog. For a second, wait for a second click.</li>
+            <li><code>--app</code> or the grant is missing: <code>window.lilyframe</code> lacks <code>fs</code>, and the text never comes.</li>
+        </ul>
+
+        <h2>Try it without a hand</h2>
+        <p>For a test, a variable answers in the place of the person:</p>
+        <InFroglet><Run command="LILYFRAME_DIALOG_ANSWER=$HOME/Desktop/lily.txt froglight --site out --app --grant &quot;fs=$HOME/PondNotes&quot;"/></InFroglet>
+        <InHtml><Run command="LILYFRAME_DIALOG_ANSWER=$HOME/Desktop/lily.txt froglight --site notes --app --grant &quot;fs=$HOME/PondNotes&quot;"/></InHtml>
+    </Page>;
+}

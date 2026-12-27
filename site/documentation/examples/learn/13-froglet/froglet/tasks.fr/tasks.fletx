@@ -1,0 +1,39 @@
+include std.dom;
+include "tasks.moss" as s;
+import row.{Row, Task};
+
+export fun App(): Node {
+    state tasks: List<Task> = [
+        Task(id: 1, title: "Commander cinq nénuphars", done: true),
+        Task(id: 2, title: "En donner un à Mint", done: false),
+    ];
+    state title = "";
+    derived left = tasks.filter(fun(task: Task): Bool => !task.done).length;
+
+    fun toggle(id: Int): Void {
+        tasks = tasks.map(fun(task: Task): Task {
+            if (task.id != id) { return task; }
+            return Task(id: id, title: task.title, done: !task.done);
+        });
+    }
+
+    fun add(e: Event): Void {
+        e.preventDefault();
+        if (title == "") { return; }
+        const more = tasks[:];
+        more.add(Task(id: tasks.length + 1, title: title, done: false));
+        tasks = more;
+        title = "";
+    }
+
+    return <main class={s.page}>
+        <h1>À faire</h1>
+        <form onSubmit={add}>
+            <input class={s.field} aria-label="Une nouvelle tâche" value={title}
+                onInput={fun(e: Event) { title = e.target.value; }}/>
+            <button class={s.add}>Ajouter</button>
+        </form>
+        <ul class={s.list}>{for (task in tasks) key(task.id) <Row task={task} onToggle={toggle}/>}</ul>
+        <p>{left} à faire</p>
+    </main>;
+}

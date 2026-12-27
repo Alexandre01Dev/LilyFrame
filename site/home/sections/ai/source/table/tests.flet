@@ -4,20 +4,20 @@ test("[[One seat is left|Il reste une place]]") {
 }
 
 test("[[A name takes the seat|Un nom prend la place]]") {
-    page.getByLabel("[[One seat left.|Il reste une place.]]").fill("Ada");
+    page.getByLabel("[[One seat left.|Il reste une place.]]").fill("[[You|Vous]]");
     page.getByRole("button", { name: "[[I’m in|Je viens]]" }).click();
-    expect(page.locator("#you")).toHaveText("Ada");
+    expect(page.locator("#you")).toHaveText("[[You|Vous]]");
 }
 
 test("[[Then everyone has a seat|Alors tout le monde a sa place]]") {
-    page.locator("#name").fill("Ada");
+    page.locator("#name").fill("[[You|Vous]]");
     page.keyboard.press("Enter");
     expect(page.locator("#left")).toHaveText("[[Everyone has a seat.|Tout le monde a sa place.]]");
     expect(page.locator("#name")).toBeHidden();
 }
 
 test("[[Change frees the seat|Changer libère la place]]") {
-    page.locator("#name").fill("Ada");
+    page.locator("#name").fill("[[You|Vous]]");
     page.locator("#go").click();
     page.locator("#go").click();
     expect(page.locator("#you")).toHaveText("[[free|libre]]");

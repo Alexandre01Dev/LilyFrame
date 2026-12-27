@@ -10,12 +10,12 @@
     "links": {
         "home": "../home/?lang={language}",
         "studio": "../home/?lang={language}#studio",
-        "unbound": "../computer/?lang={language}",
-        "enterprise": "",
+        "unbound": "../computer/page/?lang={language}",
+        "enterprise": "{language}/enterprise.html",
         "froglet": "/{language}/index.html",
         "froglet-ai": "/{language}/ai.html"
     },
-    "compiler": ["froglet-page.js", "froglet-compiler.js", "compiler.js", "froglet-run.js"],
+    "compiler": ["froglet-page.js", "froglet-compiler.js", "compiler.js", "froglet-run.js", "frog-cli.js", "frog-disk.js", "frog-home.json", "frog-worker.js", "frog.js"],
     "release": { "address": "", "date": "", "commands": [] },
-    "phrases": "list"
+    "phrases": "refuse"
 }

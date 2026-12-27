@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Where the memory goes, alone</title>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="memory.css"><link rel="stylesheet" href="../night/night.css">
+<style>:root{--marge:max(clamp(18px,4vw,60px),calc(50% - 780px))}body{background:#07161B}</style>
+<section id="memory"></section>
+<script type="module">
+import { memory } from './memory.js'
+const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang
+const section = document.getElementById('memory'), piece = globalThis.piece = globalThis.scene = memory(section, { lang })
+if (!new URLSearchParams(location.search).has('still')) new IntersectionObserver(([e]) => e.isIntersecting ? piece.resume() : piece.pause()).observe(section)
+</script>
+</html>

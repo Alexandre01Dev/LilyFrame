@@ -1,0 +1,15 @@
+include std.dom;
+
+const address = "https://fr.wikipedia.org/api/rest_v1/page/summary/Nymphaea";
+
+export fun App(): Node {
+    state answer = "";
+
+    window.addEventListener("message", fun(e: Event) { answer = e.data ?? ""; });
+
+    return <main>
+        <h1>Qu’est-ce qu’un nénuphar ?</h1>
+        <button onClick={fun(e: Event) { send("ask", address); }}>Expliquer</button>
+        <p>{answer}</p>
+    </main>;
+}

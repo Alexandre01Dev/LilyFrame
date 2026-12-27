@@ -1,0 +1,15 @@
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Look up a name in a command, in a page or in a test.</Lead>
+        <p><Xref page="reference/native">Native rendering API</Xref>. Open a view, draw a frame and give control back to the system.</p>
+        <h2>Opening a page</h2>
+        <p><Xref page="froglight/options">FrogLight options</Xref> gives the argument to put after each switch. For --grant, check the <Xref page="reference/permissions">permissions</Xref>.</p>
+        <h2>Inside a page</h2>
+        <p><Xref page="reference/host">window.lilyframe</Xref> lists the services the host can expose. Check for the one you need before using it.</p>
+        <h2>Checking the result</h2>
+        <p><Xref page="reference/tests">Page tests</Xref> lists ways to find a field, act on it and read the result. See the <Xref page="reference/examples">examples</Xref> for complete pages.</p>
+    </Page>;
+}

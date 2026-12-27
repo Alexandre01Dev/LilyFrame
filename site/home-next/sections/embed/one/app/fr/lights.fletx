@@ -1,0 +1,78 @@
+// Les lumières d’une maison : la lampe choisie, en grand, et la maison à côté.
+include std.dom
+include "lights.moss" as s
+import lamp.{Lamp, Light}
+import house.{Walls, Cat}
+
+export fun App(): Node {
+    return <main class={s.app}>
+        <Lamp light={here} set={set} />
+        <Street />
+    </main>
+}
+
+fun House(): Node {
+    return <div class={s.house}>
+        <div class={s.walls}><Walls /></div>
+        <div class={s.upstairs}>
+            <Room name="Chambre" /> <Room name="Bureau" />
+        </div>
+        <div class={s.downstairs}>
+            <Room name="Cuisine" /> <Room name="Entrée" door />
+            <Room name="Salon" wide />
+        </div>
+        <small class={s.plate}>127.0.0.1</small>
+    </div>
+}
+
+state at = "Salon"
+state lights = [
+    Light(name: "Salon", level: 73, colour: "#FFC24D"),
+    Light(name: "Cuisine", level: 40, colour: "#EFF7F2"),
+    Light(name: "Entrée", level: 20, colour: "#FFC24D"),
+    Light(name: "Chambre", level: 0, colour: "#F78BB6"),
+    Light(name: "Bureau", level: 55, colour: "#5CC582"),
+]
+
+fun find(name: String): Light { return lights.find(light -> light.name == name) ?? lights[0] }
+fun here(): Light { return find(at) }
+fun change(light: Light) { lights = lights.map(old -> if (old.name == light.name) light else old).toList() }
+fun set(level: Int) { change(here() with { level: level }) }
+
+// Une pièce, c’est sa fenêtre : on la touche, et sa lampe vient en grand.
+fun Room(name: String, wide: Bool = false, door: Bool = false): Node {
+    const glass: Element = <i class={s.glass}></i>
+    effect {
+        const light = find(name)
+        glass.style.setProperty("color", light.colour)
+        glass.style.setProperty("opacity", if (light.level == 0) "0" else "${50 + light.level / 2}%")
+    }
+    return <button class={s.room(wide: wide, door: door, here: at == name)} onClick={e -> { at = name }}>
+        {glass}{if (wide) <span class={s.cat}><Cat /></span>}
+        <span class={s.sign(here: at == name)}>{name}</span>
+    </button>
+}
+
+// L’eau montre la maison une deuxième fois, à l’envers.
+fun Street(): Node {
+    return <section class={s.street}>
+        <House />
+        <div class={s.mirror} aria-hidden="true" inert><House /></div>
+        <div class={s.water}></div>
+        <div class={s.hands}>
+            {for (scene in scenes) <button class={s.scene} onClick={e -> play(scene)}>{scene.name}</button>}
+            <div class={s.wells}>{for (colour in colours) <button class={s.well} style={{background: colour}}
+                aria-label={colour} onClick={e -> change(here() with { colour: colour })}></button>}</div>
+        </div>
+    </section>
+}
+
+record Scene { name: String, levels: List<Int> }
+const scenes = [
+    Scene(name: "Soirée", levels: [73, 40, 20, 0, 55]),
+    Scene(name: "Film", levels: [15, 0, 10, 0, 0]),
+    Scene(name: "Nuit", levels: [0, 0, 6, 0, 0]),
+]
+const colours = ["#FFC24D", "#F78BB6", "#5CC582", "#EFF7F2"]
+
+fun play(scene: Scene) { lights = lights.enumerate().map((i, light) -> light with { level: scene.levels[i] }).toList() }

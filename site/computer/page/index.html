@@ -2,17 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="pond.svg">
 <title>LilyFrame Unbound</title>
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
 <link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="../../home/home.css"><link rel="stylesheet" href="../../home/code.css"><link rel="stylesheet" href="../style.css"><link rel="stylesheet" href="script/script.css"><link rel="stylesheet" href="page.css">
 </head>
 <body>
 <div class="site-bar" role="banner"></div>
-<main>
-  <div class="pond">
+<main id="overview">
+  <div class="pond" id="intro">
     <div class="words"><h1></h1><p class="sentence"></p><p class="state"></p></div>
-    <div class="machine"></div>
-    <div id="screen"><iframe id="page"></iframe></div>
-    <canvas id="night" aria-hidden="true"></canvas>
+    <div class="machine"><script>document.currentScript.outerHTML = (l => `<picture><source media="(max-aspect-ratio:13/20) and (min-height:580px)" srcset="../set/tall-${l}.webp" width="884" height="1742"><img srcset="../set/wide-${l}.webp 1800w, ../set/wide-${l}-large.webp 3000w" sizes="min(135vw,calc(215vh - 200px))" width="1800" height="1170" alt="" fetchpriority="high" decoding="async"></picture>`)(document.documentElement.lang)</script></div>
     <div class="under"><p class="note"></p></div>
   </div>
   <div class="rest"></div>
@@ -20,19 +20,20 @@
 <footer class="site-foot"></footer>
 <script type="module">
 // To look at the whole: the computer as it is today, then the page. ?under leaves the computer out, for work on what is below it.
-import { bar } from './bar.js'
+import { address, bar, sections } from './bar.js'
 import { under } from './page.js'
 const $ = (what) => document.querySelector(what), query = new URLSearchParams(location.search), lang = query.get('lang') === 'fr' ? 'fr' : 'en'
-document.documentElement.lang = lang
+// Old bookmarks point directly to the new standalone page.
+const oldSection = location.hash.slice(1)
+if (sections.includes(oldSection)) location.replace(address(oldSection, lang))
 if (/iPhone|iPod/.test(navigator.userAgent)) $('meta[name=viewport]').content += ',maximum-scale=1'   // (it brings a small field nearer when one writes in it, and leaves the page so)
 bar($('.site-bar'), $('.site-foot'), { lang, home: '../../home/' })
 let first = null
 if (query.has('under')) $('.pond').remove()
 else {
-  const [{ computer }, { browser }, { strings }] = await Promise.all([import('../computer.js'), import('../../unbound/embed.js'), import('../strings.js')]), t = strings[lang]
-  $('h1').textContent = t.title; $('.sentence').textContent = t.sentence; $('.state').textContent = t.state; $('.note').textContent = t.note; $('#page').title = t.frame
-  const unbound = browser($('#page'), { lang }), pc = computer({ canvas: $('#night'), screen: $('#screen'), place: $('.machine'), lang, tape: 0, drawn: unbound.ready })
-  first = { pause() { pc.pause(); unbound.pause() }, resume() { unbound.resume(); pc.resume() } }   // (the machine, and the browser on its screen)
+  const [{ machine }, { strings }] = await Promise.all([import('../machine.js'), import('../strings.js')]), t = strings[lang]
+  $('h1').textContent = t.title; $('.sentence').textContent = t.sentence; $('.state').textContent = t.state; $('.note').textContent = t.note; $('.machine img').alt = t.picture
+  first = window.machine = machine($('.pond'), { lang, words: t })
 }
 window.all = under($('.rest'), { lang, first, firstPlace: $('.pond') })
 </script>

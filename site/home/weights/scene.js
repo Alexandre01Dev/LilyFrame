@@ -11,7 +11,7 @@ const iron = s => { const b = s * .515, t = s * .39, h = s * .94, k = s * .07; r
 
 export class Scene {
   constructor({ calm = false } = {}) {
-    this.calm = calm; this.water = new Surface(); this.water.calm = calm ? 0 : 1; this.world = new World(); this.world.line = x => this.water.at(x); this.came = false; this.zoom = 2; this.far = [0, 0]; this.scale = 200; this.n = 0; this.W = 0
+    this.calm = calm; this.water = new Surface(); this.water.calm = calm ? 0 : 1; this.world = new World(); this.world.line = x => this.flat ? this.y0 : this.water.at(x); this.came = false; this.flat = false; this.zoom = 2; this.far = [0, 0]; this.scale = 200; this.n = 0; this.W = 0
     this.rafts = [0, 1].map(i => { const s = this.world.add(new Solid('window ' + i, { rub: .8 })); s.slow = 5.5; s.deck = true; return s }); this.irons = [0, 1].map(i => { const s = this.world.add(new Solid('weight ' + i, { rub: .6 })); s.load = 3; s.mb = 0; s.idle = 99; return s }); this.ropes = this.irons.map((w, i) => this.world.rope(this.rafts[i], [0, 0], w, [0, 0])); this.lines = [null, null]
     // a window is a floor, not a wall: a weight goes behind it on its way up, and rests on it when it comes from above
     this.world.gate = (a, b) => { if (!a.deck === !b.deck) return true; const [r, w] = a.deck ? [a, b] : [b, a]; let low = -1e9; for (const [X, Y] of w.world) low = max(low, (Y - r.y) * r.c - (X - r.x) * r.s); return low < 16 - r.h0 / 2 }
@@ -40,7 +40,8 @@ export class Scene {
       if (held) w.fw += (-sin(w.a) * 34 - w.w * 5) / w.ii // the heavy end is the lower one
     })
     for (const r of rafts) { r.push((r.home - r.x) * r.m * 3.2 - r.vx * r.m * 1.2, 0); r.fw += -sin(r.a) * (95 / r.ii + 3.4e7) - r.w * 7 / r.ii } // a window wants to stay upright
-    world.step(h); for (const s of world.solids) { water.press(s); if (!this.calm) water.splash(s) } if (this.n++ % 2) water.step(2 * h)
+    if (this.flat && !world.hand) for (const s of world.solids) if (abs(s.vy) < 60) s.push(0, -s.vy * s.m * 2.4) // no waves to carry the swing away: the water that stands still wears it out
+    world.step(h); if (this.flat) return; for (const s of world.solids) { water.press(s); if (!this.calm) water.splash(s) } if (this.n++ % 2) water.step(2 * h)
   }
   /** The ropes as one sees them: a row of points that hang between the window and the ring. */
   hang(h) {
@@ -48,5 +49,9 @@ export class Scene {
       for (const a of P) { const wet = a[1] > this.y0, vx = (a[0] - a[2]) * (wet ? .93 : .99), vy = (a[1] - a[3]) * (wet ? .93 : .99); a[2] = a[0]; a[3] = a[1]; a[0] += vx; a[1] += vy + (wet ? 420 : 1400) * h * h }
       for (let k = 0; k < 24; k++) { P[0][0] = p[0]; P[0][1] = p[1]; P[n - 1][0] = q[0]; P[n - 1][1] = q[1]; for (let j = 1; j < n; j++) { const a = P[j - 1], b = P[j], dx = b[0] - a[0], dy = b[1] - a[1], d = hypot(dx, dy) || 1; if (d <= L) continue; const f = (d - L) / d / 2; a[0] += dx * f; a[1] += dy * f; b[0] -= dx * f; b[1] -= dy * f } } P[0][0] = p[0]; P[0][1] = p[1]; P[n - 1][0] = q[0]; P[n - 1][1] = q[1] })
   }
+  /** Puts everything where it ends, at once: no need to live the seconds that lead there. */
+  rest() { const q = FULL / this.scale; this.came = true; this.zoom = q; this.irons.forEach((w, i) => { w.mb = this.far[i]; w.load = w.mb * q; this.cast(w, i) }); this.W = 0 }
+  /** Does nothing move any more? Told from where things are, `seconds` after the last time one asked. */
+  quiet(seconds) { const now = [...this.rafts, ...this.irons].flatMap(s => [s.x, s.y, s.a * 60]).concat(this.irons.map(w => w.mb)), was = this.was ?? []; this.was = now; return !this.world.hand && now.every((v, i) => abs(v - was[i]) < seconds * .9) && this.irons.every((_, i) => abs(this.ropes[i].long - this.rope(i)) < 1) }
   live(seconds) { for (let i = 0, n = seconds * RATE; i < n; i++) { this.step(1 / RATE); if (i % 4 === 3) this.hang(1 / 60) } }
 }

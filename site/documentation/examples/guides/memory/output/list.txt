@@ -1,0 +1,2 @@
+    pid  kind       processes  RSS MB  CPU %  name
+  87493  froglight          1     242    0.0  FrogLight 87493 · out

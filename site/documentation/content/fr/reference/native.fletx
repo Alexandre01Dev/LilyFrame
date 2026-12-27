@@ -1,0 +1,21 @@
+// from: 4f80a675
+include std.dom;
+import site.{Page, Lead, Xref, Code, Run};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Vous gérez déjà une fenêtre dans un programme en C ou en Rust. L’interface C de LilyFrame vous donne une vue, les opérations de dessin et le moment où la page veut une autre image.</Lead>
+        <h2>Ouvrir la vue</h2>
+        <p>Utilisez <code>native/lilyframe-host/include/lilyframe_host.h</code> et la bibliothèque correspondante. Passez <code>LFH_ABI_VERSION</code> et un pointeur vers votre <code>lfh_view *</code>. La vue vous appartient quand le résultat est <code>LFH_OK</code>.</p>
+        <p><code>lfh_view_open</code> prend le chemin du fichier compilé. Pour un dossier, <code>lfh_view_open_site</code> prend une structure <code>lfh_site_options</code>. Le programme hôte fournit les services et choisit les capacités de la page. Pour le second appel, prévoyez une pile de travail suffisante sur le fil qui ouvre la vue.</p>
+        <h2>Calculer une image</h2>
+        <p>Cette fonction attend une vue ouverte et les rappels de l’hôte. Largeur et hauteur sont en pixels logiques. Le facteur indique combien de pixels physiques représentent un pixel logique.</p>
+        <Code file="host.c" text={"#include \"lilyframe_host.h\"\n\nuint32_t draw(lfh_view *view, const lfh_host *host,\n              float width, float height, float scale) {\n    uint32_t items = 0, clips = 0;\n    uint32_t rc = lfh_view_frame(view, host, 0, 0, width,\n                                 height, scale, &items, &clips);\n    if (rc != LFH_OK) return rc;\n    const lfh_draw_item *list = lfh_view_items(view);\n    const lfh_rect *rects = lfh_view_clips(view);\n    // Consume list[0..items) and rects[0..clips) here.\n    (void)list;\n    (void)rects;\n    return LFH_OK;\n}"}/>
+        <p>Le programme doit dessiner les éléments en respectant les rectangles de découpe. Les tableaux appartiennent à la vue. Lisez-les avant l’image suivante et ne les libérez pas.</p>
+        <h2>Traiter les entrées et attendre</h2>
+        <p><code>lfh_view_pointer</code> transmet le pointeur, <code>lfh_view_key</code> les touches et <code>lfh_view_text</code> un point de code. Après un changement, redessinez. <code>lfh_view_animating(view, &amp;wake)</code> renvoie 1 pendant une animation. Le délai <code>wake</code> est en secondes. Une valeur négative indique qu’aucun réveil n’est prévu.</p>
+        <h2>Fermer et gérer les erreurs</h2>
+        <p>Appelez <code>lfh_view_destroy</code> une fois sur le fil propriétaire. <code>LFH_WRONG_THREAD</code> laisse la vue en vie. Un appel imbriqué peut renvoyer <code>LFH_BUSY</code>. Une destruction demandée pendant un rappel attend la fin de l’appel. Après <code>LFH_POISONED</code>, seule la destruction reste possible.</p>
+        <p><Xref page="guides/compilation">Créer le fichier compilé</Xref> · <Xref page="reference/host">Appeler les services depuis JavaScript</Xref></p>
+    </Page>;
+}

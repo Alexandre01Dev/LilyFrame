@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8"><title>The sets</title>
+<script type="module">
+import { trace } from './trace.js'
+import * as shapes from './shapes.js'
+const b64 = async blob => { const a = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (let i = 0; i < a.length; i += 32768) s += String.fromCharCode(...a.subarray(i, i + 32768)); return btoa(s) }
+/** One view of one set: its three pictures, in base 64. */
+window.bake = async (name, options) => { const from = performance.now(), out = await trace(shapes[name], options), o = {}; for (const k in out) o[k] = await b64(out[k]); o.ms = Math.round(performance.now() - from); return o }
+window.ready = true
+</script>

@@ -1,0 +1,17 @@
+// from: 501801b5
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Demandez à FrogLight de dessiner une page, d’enregistrer l’image et de quitter. Prenez les notes de <Xref page="learn/01-window">la leçon 1</Xref>.</Lead>
+        <InFroglet><Run command="frog build --target web notes -o out"/></InFroglet>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture notes.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture notes.bmp"/></InHtml>
+        <p>Le dossier suit --site. La taille de la fenêtre suit --size. Le dernier nom désigne l’image qui apparaîtra dans le dossier courant. Changez de nom pour garder l’image précédente.</p>
+        <h2>Que voulez-vous vérifier ?</h2>
+        <ul><li><Xref page="platforms/one-code">Lire la page dans une fenêtre plus étroite</Xref></li>
+        <li><Xref page="guides/picture-of-a-page">Comparer deux images après un clic</Xref></li>
+        <li><Xref page="learn/12-inside">Trouver la règle qui a dessiné un élément</Xref></li></ul>
+    </Page>;
+}

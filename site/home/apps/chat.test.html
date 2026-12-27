@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harbour, alone</title>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="chat.css">
+<style>
+@font-face{font-family:Inter;src:url(../../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
+body{min-height:100vh;display:grid;place-items:center;background:#07161B;overflow-x:hidden}
+.place{position:relative}.app{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0}
+</style>
+<body>
+<script type="module">
+// The window alone, at scale 1; on a phone it takes the whole screen. ?lang=fr for French, ?shape=small|full|narrow for its three layouts,
+// ?scale=.8 and ?tilt=-12 to see it as a page may show it.
+import { app, strings } from './chat.js'
+const q = new URLSearchParams(location.search), lang = q.get('lang') === 'fr' ? 'fr' : 'en', phone = innerWidth < 700, shape = q.get('shape') || (phone ? 'narrow' : 'full'); document.documentElement.lang = lang
+const { width: w, height: h } = shape === 'small' ? app.small : shape === 'full' ? app : phone ? { width: innerWidth, height: innerHeight } : { width: 380, height: 620 }
+const k = +q.get('scale') || Math.min(1, innerWidth / w), place = document.createElement('div'), e = document.createElement('section'); place.className = 'place'; place.style.cssText = `width:${w * k}px;height:${h * k}px`
+e.className = `app ${app.id} ${shape}`; e.style.cssText = `width:${w}px;height:${h}px;transform:${q.get('tilt') ? `perspective(1600px) rotateY(${+q.get('tilt')}deg) ` : ''}scale(${k})`; e.setAttribute('aria-label', app.name[lang])
+e.innerHTML = app.html(strings[lang]); place.append(e); document.body.append(place)
+window.changes = 0; window.chat = app.mount(e, () => window.changes++, strings[lang])
+document.addEventListener('visibilitychange', () => document.hidden ? window.chat.pause() : window.chat.resume())
+</script>
+</body>
+</html>

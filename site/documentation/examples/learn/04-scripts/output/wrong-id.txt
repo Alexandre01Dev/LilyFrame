@@ -1,0 +1,6 @@
+error FLET1771: The page 'index.html' has no element with the id 'cuont' (2 id(s); nearest: count).
+  --> notes/main.flet:21:10
+   |
+21 |     page.cuont.setText("${words} ${unit}");
+   |          ^^^^^
+  = help: 'index.html' has the id 'count': page.count.

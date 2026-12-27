@@ -1,5 +1,5 @@
 /* What the site adds inside the page, and nothing else: the face its sheet names, the ring of the keyboard, the finger. */
-@font-face{font-family:Fira;src:url(../../../../../polices/FiraSans-Medium.woff2);font-weight:500}
+@font-face{font-family:Fira;src:url(../../../../fonts/FiraSans-Medium.woff2);font-weight:500}
 html{-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 button:focus{outline:none}button:focus-visible{outline:3px solid #10262E;outline-offset:3px;box-shadow:0 0 0 3px #EFF7F2}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}

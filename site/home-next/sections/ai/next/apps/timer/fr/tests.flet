@@ -1,0 +1,25 @@
+test("Il attend à huit minutes") {
+    expect(page.locator("#time")).toHaveText("8:00");
+    expect(page.locator("#what")).toHaveText("Un nénuphar");
+}
+
+test("Commander : on le cueille") {
+    page.getByRole("button", { name: "Commander" }).click();
+    expect(page.locator("#what")).toHaveText("On le cueille");
+}
+
+test("À trois minutes, on le coupe") {
+    page.getByRole("button", { name: "3:00" }).click();
+    expect(page.locator("#what")).toHaveText("On le coupe en cinq");
+}
+
+test("À une minute, il est en route") {
+    page.getByRole("button", { name: "1:00" }).click();
+    expect(page.locator("#what")).toHaveText("Il est en route");
+}
+
+test("À zéro, il est là") {
+    page.getByRole("button", { name: "0:10" }).click();
+    page.waitForTimeout(11000);
+    expect(page.locator("#what")).toHaveText("Il est là !");
+}

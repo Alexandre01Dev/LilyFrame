@@ -1,0 +1,20 @@
+test("[[Five of seven are painted|Cinq bordés sur sept sont peints]]") {
+    expect(page.locator("#count")).toHaveText("[[5 of 7 painted|5 sur 7 peints]]");
+}
+
+test("[[A bare plank gets its primer first|Le bois nu reçoit d’abord l’apprêt]]") {
+    page.locator("#fifth").click();
+    expect(page.locator("#fifth")).toContainText("[[Paint|Peindre]]");
+}
+
+test("[[A primed plank gets its paint|L’apprêt reçoit sa peinture]]") {
+    page.locator("#fourth").click();
+    expect(page.locator("#count")).toHaveText("[[6 of 7 painted|6 sur 7 peints]]");
+}
+
+test("[[All painted, she is ready for Saturday|Tout est peint, il est prêt pour samedi]]") {
+    page.locator("#fourth").click();
+    page.locator("#fifth").click();
+    page.locator("#fifth").click();
+    expect(page.locator("#count")).toHaveText("[[Ready for Saturday|Prêt pour samedi]]");
+}

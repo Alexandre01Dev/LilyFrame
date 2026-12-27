@@ -1,0 +1,128 @@
+include std.dom;
+include "index.html" as page;
+include "style.css" as css;
+
+record Spot { x: Int, y: Int }    // a square of the grid is 10 by 10
+
+const WAYS = {
+    "ArrowUp": Spot(x: 0, y: -1), "ArrowDown": Spot(x: 0, y: 1),
+    "ArrowLeft": Spot(x: -1, y: 0), "ArrowRight": Spot(x: 1, y: 0),
+};
+
+var snake: List<Spot> = [];       // its back, the tail first
+var turns: List<Spot> = [];       // asked for, not made yet
+var way = Spot(x: 1, y: 0);
+var apple = Spot(x: 90, y: 40);
+var long = 71;
+var seed = 0;
+var clock = 0;                    // 0 while nobody plays
+
+fun ready(): Void {
+    turns.clear();
+    for (x in 10..30) { snake.add(Spot(x: x, y: 60)); }
+    for (y in 0..20) { snake.add(Spot(x: 30, y: 60 - y)); }
+    for (x in 30..61) { snake.add(Spot(x: x, y: 40)); }
+    way = Spot(x: 1, y: 0);
+    apple = Spot(x: 90, y: 40);
+    long = 71;
+}
+
+/* A tenth of a square further. It turns in the middle of a square. */
+fun step(): Void {
+    const head = snake.last;
+    const middle = head.x % 10 == 0 && head.y % 10 == 0;
+    if (middle && turns.length > 0) { way = turns.removeAt(0); }
+    const to = Spot(x: head.x + way.x, y: head.y + way.y);
+    const out = to.x < 0 || to.x > 130 || to.y < 0 || to.y > 90;
+    if (out || snake.any(s -> s == to)) {
+        now(BoardGame.wait,
+            "Lost. Touch to play again.");
+        snake.clear();
+        setTimeout(ready, 500);   // a late key does nothing
+        return;
+    }
+    snake.add(to);
+    if (to == apple) { long += 20; }
+    if (snake.length > long) { snake.removeAt(0); }
+    seed += 1;
+    if (snake.any(s -> s == apple)) {
+        seed += 1;
+        const n = seed * 37 % 96;     // 12 by 8, off the walls
+        apple = Spot(x: 10 + n % 12 * 10, y: 10 + n / 12 * 10);
+    }
+    draw();
+}
+
+fun at(s: Spot): String { return "${s.x},${s.y}"; }
+
+/* A curve through each square, from side to side, by its middle. */
+fun draw(): Void {
+    const neck = snake[17];
+    var line = "M${at(neck)}";
+    for (s in snake.skip(17)) {
+        const along = (s.x + s.y) % 10;
+        if (along == 0) { line += "Q${at(s)}"; }
+        if (along == 5) { line += " ${at(s)}L${at(s)}"; }
+    }
+    page.line.setAttribute("d", "${line} ${at(snake.last)}");
+    const tip = snake[0];
+    const x = (neck.y - tip.y) * 0.18;
+    const y = (tip.x - neck.x) * 0.18;
+    const left = "${neck.x + x},${neck.y + y}";
+    const right = "${neck.x - x},${neck.y - y}";
+    page.tail.setAttribute("points", "${at(tip)} ${left} ${right}");
+    const angle = if (way.x < 0) 180 else way.y * 90;
+    page.head.setAttribute("transform",
+        "translate(${at(snake.last)}) rotate(${angle})");
+    page.apple.setAttribute("transform", "translate(${at(apple)})");
+    page.score.setText("${(long - 71) / 20}");
+}
+
+fun now(game: BoardGame, said: String): Void {
+    clearInterval(clock);
+    clock = if (game == BoardGame.play) setInterval(step, 16) else 0;
+    page.say.setText(said);
+    page.board.addStyle(css.board(game: game));
+}
+
+fun play(): Void {
+    if (clock == 0 && snake.length > 0) { now(BoardGame.play, ""); }
+}
+
+/* To one side: it never turns back on itself. */
+fun turn(to: Spot): Void {
+    const last = if (turns.length > 0) turns.last else way;
+    const aside = to.x * last.x + to.y * last.y == 0;
+    if (aside && turns.length < 2) { turns.add(to); }
+    play();
+}
+
+ready();
+page.board.onClick(fun(e: Event) { play(); });
+document.addEventListener("keydown", fun(e: Event) {
+    const to = WAYS.get(e.key);
+    if (to != null) { turn(to); }
+    else if (e.key == " ") { play(); }
+    else { return; }
+    e.preventDefault();
+});
+window.addEventListener("blur", fun(e: Event) {
+    if (clock != 0) { now(BoardGame.wait, "Paused"); }
+});
+
+/* While one plays, a finger turns it each time it slides a little. */
+var from: Spot? = null;
+document.addEventListener("pointerup", fun(e: Event) { from = null; });
+document.addEventListener("pointerdown", fun(e: Event) {
+    from = Spot(x: e.clientX, y: e.clientY);
+});
+document.addEventListener("pointermove", fun(e: Event) {
+    const start = from;
+    if (start == null || clock == 0) { return; }
+    const x = e.clientX - start.x;
+    const y = e.clientY - start.y;
+    if (x * x + y * y < 400) { return; }
+    from = Spot(x: e.clientX, y: e.clientY);
+    turn(if (x * x > y * y) Spot(x: if (x > 0) 1 else -1, y: 0)
+        else Spot(x: 0, y: if (y > 0) 1 else -1));
+});

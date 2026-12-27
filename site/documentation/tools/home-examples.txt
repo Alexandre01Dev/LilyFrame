@@ -1,0 +1,24 @@
+# Only the sources shown to readers of the LilyFrame home page.
+sections/froglet/app/fr/pond.moss
+sections/froglet/app/fr/pond.fletx
+sections/embed/live/app/fr/lamp.moss
+sections/embed/live/app/fr/lamp.fletx
+sections/embed/live/app/fr/lights.moss
+sections/embed/live/app/fr/lights.fletx
+sections/embed/live/app/fr/page.fletx
+sections/ai/apps/timer/fr/main.flet
+sections/ai/apps/table/fr/main.flet
+sections/ai/apps/snake/fr/main.flet
+sections/froglet/app/en/pond.moss
+sections/froglet/app/en/pond.fletx
+sections/embed/live/app/en/lamp.moss
+sections/embed/live/app/en/lamp.fletx
+sections/embed/live/app/en/lights.moss
+sections/embed/live/app/en/lights.fletx
+sections/embed/live/app/en/page.fletx
+sections/ai/apps/timer/en/main.flet
+sections/ai/apps/table/en/main.flet
+sections/ai/apps/snake/en/main.flet
+sections/studio/alder-mill/home.fletx
+sections/studio/alder-mill/shared.fletx
+sections/studio/alder-mill/site.moss

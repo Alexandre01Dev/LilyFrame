@@ -1,0 +1,13 @@
+// from: 260b9089
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Reprenez <Xref page="learn/01-window">la leçon 1</Xref>. Prenez une image, cliquez dans la note, tapez Lily et prenez une seconde image.</Lead>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --exit-after 2 --shot before.bmp --click 80,110 --type-text Lily --wait 200 --shot after.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --exit-after 2 --shot before.bmp --click 80,110 --type-text Lily --wait 200 --shot after.bmp"/></InHtml>
+        <p>Ouvrez after.bmp. Lily doit apparaître en haut à gauche du champ. Le clic se trouve à 80 points du bord gauche et à 110 du haut de la fenêtre. Gardez ces nombres même si l’image est deux fois plus grande.</p>
+        <p>La pause dure 200 millisecondes. Si une modification déplace le champ, <Xref page="froglight/tests">retrouvez-le par sa balise</Xref>.</p>
+    </Page>;
+}

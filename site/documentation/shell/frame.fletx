@@ -132,7 +132,7 @@ fun Bar(page: PageData): Node {
         <button class="menu" type="button" aria-expanded="false" aria-controls="menu" data-menu-open="">{t.menuButton()}</button>
         <div class="panel" id="menu">
             <Doors page={page}/>
-            <nav class="beside" aria-label={t.menuBeside()}><a class="door" href={beside("unbound")}>Unbound</a><a class="door" href={beside("enterprise")}>{t.menuEnterprise()}</a></nav>
+            <nav class="beside" aria-label={t.menuBeside()}><a class="door" href={beside("unbound")}>Unbound</a><a class="door" href={href("enterprise")}>{t.menuEnterprise()}</a></nav>
             <Languages page={page}/>
             <button class="turn" type="button" data-theme-turn="" aria-label={t.themeTurn()}><Moon/><Sun/></button>
         </div>
@@ -196,7 +196,7 @@ fun Pages(page: PageData): Node {
     if (entry == null) { return <div class="side"></div>; }
     const parts: List<Part> = entry.parts;
     return <div class="side">
-        <button type="button" aria-expanded="false" aria-controls="pages" data-pages-open=""><span>{parts[0].title}</span>{page.title}</button>
+        <button type="button" aria-expanded="false" aria-controls="pages" data-pages-open=""><span>{parts[0].title}</span><b>{page.title}</b></button>
         <nav id="pages" aria-label={t.pagesLabel()}>
             {for (part in parts) key(part.id) <div>
                 <h2>{part.title}</h2>
@@ -239,7 +239,9 @@ fun Foot(): Node {
             <div><div class="logo"><Logo/>LilyFrame</div><p>{t.footSay()}</p><p class="by">{t.footBy()}</p></div>
             <div><h3>{t.footDocs()}</h3><ul>{for (entry in entries) key(entry.title) <li><a class="to" href={href(entry.parts[0].groups[0].pages[0].id)}>{entry.parts[0].title}</a></li>}</ul></div>
             <div><h3>{t.footAround()}</h3><ul><li><a class="to" href={beside("studio")}>LilyFrame Studio</a></li><li><a class="to" href={beside("unbound")}>Unbound</a></li><li><a class="to" href={beside("froglet")}>Froglet</a></li></ul></div>
-            <div><h3>{t.footProject()}</h3><ul><li><a class="to" href={beside("home")}>{t.footHome()}</a></li><li><a class="to" href={beside("enterprise")}>{t.menuEnterprise()}</a></li></ul></div>
+            <div><h3>{t.footProject()}</h3><ul><li><a class="to" href={beside("home")}>{t.footHome()}</a></li><li><a class="to" href={href("enterprise")}>{t.menuEnterprise()}</a></li>
+                <li><a class="to" href={href("licence")}>{if (t.locale() == "fr") "La licence" else "The licence"}</a></li>
+                <li><a class="to" href={href("measures")}>{if (t.locale() == "fr") "Les mesures" else "Measurements"}</a></li></ul></div>
         </div>
         <p class="last"><span>{t.footAuthor()}</span><span>{t.footLicence()}</span><span>{t.footMade()}</span><Lights/></p>
     </footer>;

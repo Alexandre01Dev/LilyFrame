@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>charge, flat</title>
+<link rel="stylesheet" href="../../../../commun.css"><link rel="stylesheet" href="../../six.css"><link rel="stylesheet" href="charge.css">
+<style>body{background:#07161B;color:#EFF7F2;font:400 14px/1.4 Fira,sans-serif}main{display:flex;flex-wrap:wrap;gap:22px;padding:20px}main>div{position:relative;flex:none}main .app{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0}main .device{border-radius:20px}</style>
+<main></main>
+<script type="module">
+// The application flat, without the water. ?lang=fr, ?scale=1 (its size on a screen of 1440), ?n=6 posts, ?bare (no poster), ?calm (as if less motion was asked); window.apps for the tests.
+const q = new URLSearchParams(location.search); if (q.has('calm')) window.matchMedia = () => ({ matches: true, addEventListener() {} })
+const app = (await import('./charge.js')).default, lang = q.get('lang') === 'fr' ? 'fr' : 'en', k = +(q.get('scale') ?? 1), t = app.words[lang]
+window.apps = []; window.changes = 0
+const show = (mode, w, h, k) => { const box = document.createElement('div'), e = document.createElement('section'); box.style.cssText = `width:${w * k}px;height:${h * k}px`; e.className = `app six ${app.id} ${mode}`; e.style.cssText = `width:${w}px;height:${h}px;transform:scale(${k})`; e.innerHTML = app.html(t, app.name[lang]); box.append(e); document.querySelector('main').append(box); const a = app.mount(e, () => { changes++ }, t, lang); a.shape(mode); a.resume(); apps.push({ e, a }); return e }
+if (!q.has('bare')) show('small', ...app.small, 1); for (let i = 0; i < +(q.get('n') ?? 1); i++) show('device', 236, 268, k)
+</script>
+</html>

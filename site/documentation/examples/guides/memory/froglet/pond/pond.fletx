@@ -1,0 +1,9 @@
+include std.dom;
+
+const photos = [1, 2, 3, 4, 5, 6, 7, 8];
+
+export fun App(): Node {
+    return <main>
+        {photos.map(fun(n: Int): Node => <img src={"photos/pond-" + str(n) + ".jpg"} alt=""/>)}
+    </main>;
+}

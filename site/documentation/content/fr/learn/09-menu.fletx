@@ -1,0 +1,101 @@
+// from: 4f274327
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Folder, InFroglet, InHtml, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Votre page peut dessiner son menu elle-même, le même sur tous les systèmes. macOS a en plus sa barre, en haut de l’écran.</Lead>
+        <Example id="learn/09-menu"/>
+        <InFroglet><p>
+            Appuyez sur <em>Note</em>, puis sur <em>Nouvelle</em> : une note vide, avec un nouveau nom. Tapez quelque chose et
+            faites <kbd>⌘ S</kbd>, ou <kbd>Ctrl S</kbd>.
+        </p></InFroglet>
+        <InHtml><p>
+            Lancez-la sur un Mac et regardez en haut de l’écran : <em>Note</em> contient <em>Nouvelle</em>, <em>Enregistrer</em> et leurs
+            touches. Un navigateur n’a pas cette barre : la fenêtre de cette page ne montre que le bouton.
+        </p></InHtml>
+
+        <h2>La barre que vous avez déjà</h2>
+        <p>
+            Sur macOS, FrogLight donne à chaque application une barre de menus, avec son nom,
+            puis <em>File</em>, <em>Edit</em>, <em>View</em>, <em>Window</em> et <em>Help</em>. On y trouve copier, coller, le zoom et le plein
+            écran, et vous n’avez rien écrit pour cela. Sur Windows il n’y a pas de barre : le menu est dans la fenêtre.
+        </p>
+        <InHtml>
+            <p>
+                <code>setApplicationMenu</code> met la vôtre à sa place. Un <code>role</code> est un menu ou une commande que le système
+                connaît, avec ses mots et ses touches. <code>CmdOrCtrl+S</code> veut dire <kbd>⌘ S</kbd>. Là où il n’y a pas de
+                barre, <code>menu</code> n’existe pas non plus : c’est à cela que sert <code>?.</code>.
+            </p>
+            <p>
+                LilyFrame donne <code>window.lilyframe</code> une seule fois : lisez-le une fois, et gardez ce qu’il vous faut. À la
+                deuxième lecture, il vaut <code>undefined</code>.
+            </p>
+        </InHtml>
+
+        <h2>Un menu est une liste qui s’ouvre</h2>
+        <InFroglet>
+            <p>
+                <code>state menu</code> dit s’il est ouvert. Le bouton change cette valeur, et <code>{"{if (menu) …}"}</code> met la
+                liste dans la page ou l’enlève.
+            </p>
+            <p>
+                Le bouton est dans la barre de titre, et appuyer sur la barre de titre déplace la
+                fenêtre. <code>app-region: no-drag</code>, dans la feuille de style, rend son clic au bouton.
+            </p>
+            <Shot src="examples/learn/09-menu/output/froglet.fr.png" alt="Le menu Note est ouvert sous la barre de titre, avec Nouvelle, Enregistrer et leurs touches"/>
+        </InFroglet>
+        <InHtml><p>
+            Sans la barre, vous le dessinez : un bouton, et une liste qu’il montre ou cache. L’onglet Froglet de cette leçon le fait.
+        </p></InHtml>
+
+        <InFroglet>
+            <h2>Les touches</h2>
+            <p>
+                <code>window.addEventListener("keydown", …)</code> entend toutes les touches, où que soit le
+                curseur. <code>metaKey</code> est ⌘ et <code>ctrlKey</code> est Ctrl : le programme accepte les
+                deux. <code>preventDefault</code> dit que la touche a servi.
+            </p>
+            <p>
+                Pour écrire le bon nom à côté de la commande, il le demande à FrogLight, qui laisse le nom du système sur la page,
+                dans <code>data-platform</code>.
+            </p>
+
+            <h2>Pourquoi la note est montée</h2>
+            <p>
+                Dans la leçon précédente, les champs gardaient le texte pour eux. Maintenant, le menu et les touches veulent
+                l’enregistrer aussi. Les champs le disent donc à l’écran, et <code>written</code> tient la note. Le
+                bouton <em>Enregistrer</em> a disparu de la page.
+            </p>
+        </InFroglet>
+
+        <h2>Une deuxième fenêtre</h2>
+        <p>Un lien avec <code>target="_blank"</code> ouvre une autre page de votre application, dans une fenêtre à elle :</p>
+        <Example id="learn/09-window"/>
+        <p>
+            <code>frog build --target web</code> compile les deux pages, chacune avec son écran. La nouvelle fenêtre est un autre
+            FrogLight, lancé avec les mêmes options. Les deux ne partagent aucune variable. Ce que les deux doivent savoir va dans
+            un fichier.
+        </p>
+        <InFroglet><p>
+            Cela marche dans une page compilée pour le web. Dans un programme compilé pour la machine, comme nos notes depuis la
+            leçon 7, les liens n’ouvrent encore rien, et Froglet ne peut pas changer la barre de macOS. L’autre onglet de cette
+            leçon fait les deux en JavaScript.
+        </p></InFroglet>
+
+        <h2>Quand quelque chose ne va pas</h2>
+        <p>
+            <strong>Appuyer sur le bouton déplace la fenêtre.</strong> Le bouton est dans une zone qui déplace la fenêtre, et il lui
+            manque <code>app-region: no-drag</code>.
+        </p>
+        <p>
+            <strong>Aucune fenêtre ne s’ouvre.</strong> LilyFrame n’en ouvre une que si quelqu’un vient de cliquer dans la page. Un
+            minuteur ne peut pas le faire.
+        </p>
+        <InHtml><p>Aujourd’hui, un élément de la barre ne peut pas en ouvrir non plus : mettez un lien ou un bouton dans la page.</p></InHtml>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Une application rapide au clavier. Ensuite, <Xref page="learn/10-node">votre code Node, à l’intérieur</Xref>.</p>
+        <Folder id="learn/09-menu"/>
+    </Page>;
+}

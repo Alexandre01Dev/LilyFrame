@@ -1,0 +1,50 @@
+{"event": "pass", "name": "counts the words"}
+{"event": "pass", "name": "says one word, not one words"}
+{"event": "fail", "name": "2 without line 2", "line": 17, "message": "expect(locator(\"#count\")).toHaveText(\"3 words\") : obtenu \"0 words\""}
+{"event": "fail", "name": "3 without line 3", "line": 23, "message": "expect(locator(\"#count\")).toHaveText(\"3 words\") : obtenu \"0 words\""}
+{"event": "pass", "name": "4 without line 4"}
+{"event": "pass", "name": "5 Message cut"}
+{"event": "pass", "name": "6 Message small"}
+{"event": "pass", "name": "7 Message nothing"}
+{"event": "pass", "name": "8 HERON HOME SUNDAY cut"}
+{"event": "pass", "name": "9 HERON HOME SUNDAY small"}
+{"event": "fail", "name": "10 HERON HOME SUNDAY nothing", "line": 65, "message": "expect(locator(\"#count\")).toHaveText(\"3 words\") : obtenu \"0 words\""}
+{"event": "fail", "name": "11 button cut", "line": 70, "message": "getByRole(\"butto\", { name: \"Count\" }): no element"}
+{"event": "pass", "name": "12 button small"}
+{"event": "fail", "name": "13 button nothing", "line": 82, "message": "getByRole(\"\", { name: \"Count\" }): 4 elements (strict mode: add .first() or narrow it)"}
+{"event": "pass", "name": "14 Count cut"}
+{"event": "pass", "name": "15 Count small"}
+{"event": "pass", "name": "16 Count nothing"}
+{"event": "fail", "name": "17 #count cut", "line": 107, "message": "expect(locator(\"#coun\")).toHaveText(\"3 words\") : obtenu locator(\"#coun\"): no element"}
+{"event": "pass", "name": "18 #count small"}
+{"event": "fail", "name": "19 #count nothing", "line": 119, "message": "expect(locator(\"\")).toHaveText(\"3 words\") : obtenu locator(\"\"): no element"}
+{"event": "fail", "name": "20 3 words cut", "line": 125, "message": "expect(locator(\"#count\")).toHaveText(\"3 word\") : obtenu \"3 words\""}
+{"event": "pass", "name": "21 3 words small"}
+{"event": "fail", "name": "22 3 words nothing", "line": 137, "message": "expect(locator(\"#count\")).toHaveText(\"\") : obtenu \"3 words\""}
+{"event": "fail", "name": "23 not.toHaveText", "line": 143, "message": "expect(locator(\"#count\")).not.toHaveText(\"3 words\") : obtenu \"3 words\""}
+{"event": "pass", "name": "24 toContainText"}
+{"event": "fail", "name": "25 toHaveValue", "line": 155, "message": "expect(locator(\"#count\")).toHaveValue(\"3 words\") : obtenu \"\""}
+{"event": "fail", "name": "26 without line 8", "line": 161, "message": "expect(locator(\"#count\")).toHaveText(\"1 word\") : obtenu \"0 words\""}
+{"event": "fail", "name": "27 without line 9", "line": 167, "message": "expect(locator(\"#count\")).toHaveText(\"1 word\") : obtenu \"0 words\""}
+{"event": "pass", "name": "28 without line 10"}
+{"event": "fail", "name": "29 Message cut", "line": 179, "message": "expect(locator(\"#count\")).toHaveText(\"1 word\") : obtenu \"0 words\""}
+{"event": "pass", "name": "30 Message small"}
+{"event": "pass", "name": "31 Message nothing"}
+{"event": "pass", "name": "32 ARRIVED cut"}
+{"event": "pass", "name": "33 ARRIVED small"}
+{"event": "fail", "name": "34 ARRIVED nothing", "line": 209, "message": "expect(locator(\"#count\")).toHaveText(\"1 word\") : obtenu \"0 words\""}
+{"event": "fail", "name": "35 button cut", "line": 214, "message": "getByRole(\"butto\", { name: \"Count\" }): no element"}
+{"event": "pass", "name": "36 button small"}
+{"event": "fail", "name": "37 button nothing", "line": 226, "message": "getByRole(\"\", { name: \"Count\" }): 4 elements (strict mode: add .first() or narrow it)"}
+{"event": "pass", "name": "38 Count cut"}
+{"event": "pass", "name": "39 Count small"}
+{"event": "pass", "name": "40 Count nothing"}
+{"event": "fail", "name": "41 #count cut", "line": 251, "message": "expect(locator(\"#coun\")).toHaveText(\"1 word\") : obtenu locator(\"#coun\"): no element"}
+{"event": "pass", "name": "42 #count small"}
+{"event": "fail", "name": "43 #count nothing", "line": 263, "message": "expect(locator(\"\")).toHaveText(\"1 word\") : obtenu locator(\"\"): no element"}
+{"event": "fail", "name": "44 1 word cut", "line": 269, "message": "expect(locator(\"#count\")).toHaveText(\"1 wor\") : obtenu \"1 word\""}
+{"event": "pass", "name": "45 1 word small"}
+{"event": "fail", "name": "46 1 word nothing", "line": 281, "message": "expect(locator(\"#count\")).toHaveText(\"\") : obtenu \"1 word\""}
+{"event": "fail", "name": "47 not.toHaveText", "line": 287, "message": "expect(locator(\"#count\")).not.toHaveText(\"1 word\") : obtenu \"1 word\""}
+{"event": "pass", "name": "48 toContainText"}
+{"event": "fail", "name": "49 toHaveValue", "line": 299, "message": "expect(locator(\"#count\")).toHaveValue(\"1 word\") : obtenu \"\""}

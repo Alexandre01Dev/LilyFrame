@@ -1,0 +1,10 @@
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;
+:root{--lf-color-lamp:#ffc24d;--lf-color-night:#10262e;}
+@layer lf-elements{body{margin:0;}}
+@layer lf-base{.moss-figure{position:absolute;left:3.6vw;bottom:26vh;margin:0;font:500 min(46vw, 92vh)/0.72 Fira;letter-spacing:-0.05em;}
+.moss-lit{position:absolute;left:0;right:0;bottom:0;overflow:hidden;color:var(--lf-color-night);background:var(--lf-color-lamp);}
+.moss-name{position:absolute;left:4.6vw;bottom:7.5vh;margin:0;font:500 max(5vw, 21px)/1.1 Fira;letter-spacing:-0.02em;}
+.moss-room{position:relative;height:100vh;overflow:hidden;cursor:pointer;-webkit-user-select:none;user-select:none;color:var(--lf-color-lamp);background:var(--lf-color-night);}
+.moss-switch{position:absolute;right:4.6vw;bottom:7.5vh;width:66px;height:38px;padding:0;cursor:pointer;border:2px solid var(--lf-color-lamp);border-radius:19px;background:var(--lf-color-night);}
+.moss-switch::after{content:"";position:absolute;left:4px;top:4px;width:26px;height:26px;border-radius:13px;background:var(--lf-color-lamp);transition:transform 160ms ease;}}
+@layer lf-variants.v0{.moss-switch-up::after{transform:translateX(28px);}}

@@ -7,6 +7,24 @@ import * as G from './glsl.js'
 const WIDE = 512 // the baked light lies in pictures this wide: one point for each corner of the solids, then a map of the planks
 const DECKMAP = 384
 
+async function geometry(lang, upright) {
+  if (typeof Worker === 'undefined' || location.protocol === 'file:') return model(lang, upright)
+  let worker, timer
+  try {
+    worker = new Worker(new URL('./model-worker.js', import.meta.url), { type: 'module' })
+    return await new Promise((resolve, reject) => {
+      timer = setTimeout(reject, 4000)
+      worker.onmessage = e => resolve(e.data)
+      worker.onerror = e => { e.preventDefault(); reject(e) }
+      worker.onmessageerror = reject
+      worker.postMessage({ lang, upright })
+    })
+  } catch {
+    // Module workers may be blocked independently of WebGL.
+    return model(lang, upright)
+  } finally { clearTimeout(timer); worker?.terminate() }
+}
+
 export async function scene(canvas, { lang = 'en', tall: upright = false } = {}) {
   const g = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: 'high-performance' }); if (!g) return null
   if (!g.getExtension('EXT_color_buffer_float') && !g.getExtension('EXT_color_buffer_half_float')) return null // (the light is baked in numbers a plain texture cannot hold)
@@ -14,7 +32,7 @@ export async function scene(canvas, { lang = 'en', tall: upright = false } = {})
 
   // ---- Programs: made all at once, and what they want is asked from them.
   const make = (v, f) => { const id = g.createProgram(), parts = [[g.VERTEX_SHADER, v], [g.FRAGMENT_SHADER, f]].map(([t, s]) => { const o = g.createShader(t); g.shaderSource(o, s); g.compileShader(o); g.attachShader(id, o); return o }); g.linkProgram(id); return { id, parts } }
-  const M = model(lang, upright), PICTURE = M.measures.picture, { hull } = M
+  const M = await geometry(lang, upright), PICTURE = M.measures.picture, { hull } = M
   const P = { solid: make(G.SOLID_V, G.SOLID_F({ ...M.measures.front, FACE_H: M.measures.face.h, WELL_X: hull[4] - 1.75, WELL_Z: hull[6] - 1.6 })), water: make(G.WATER_V, G.WATER_F), night: make(G.FULL, G.NIGHT_F), emit: make(G.EMIT_V, G.EMIT_F), glass: make(G.GLASS_V, G.GLASS_F), blur: make(G.FULL, G.BLUR_F), still: make(G.FULL, G.STILL_F), soft: make(G.FULL, G.SOFT_F), film: make(G.FULL, G.FILM_F), wood: make(G.FULL, G.WOOD_F), grain: make(G.FULL, G.GRAIN_F), bake: make(G.FULL, G.BAKE_F) }
   if (wait) for (;;) { if (Object.values(P).every(p => g.getProgramParameter(p.id, wait.COMPLETION_STATUS_KHR))) break; await new Promise(r => setTimeout(r, 8)) }
   for (const [name, p] of Object.entries(P)) {
@@ -38,8 +56,8 @@ export async function scene(canvas, { lang = 'en', tall: upright = false } = {})
 
   // ---- The solids go to the card.
   const S = M.solid, vao = g.createVertexArray(); g.bindVertexArray(vao)
-  const put = (i, n, a) => { g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer()); g.bufferData(g.ARRAY_BUFFER, new Float32Array(a), g.STATIC_DRAW); g.enableVertexAttribArray(i); g.vertexAttribPointer(i, n, g.FLOAT, false, 0, 0) }
-  const index = a => { g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, g.createBuffer()); g.bufferData(g.ELEMENT_ARRAY_BUFFER, new Uint32Array(a), g.STATIC_DRAW) }
+  const put = (i, n, a) => { g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer()); g.bufferData(g.ARRAY_BUFFER, a instanceof Float32Array ? a : new Float32Array(a), g.STATIC_DRAW); g.enableVertexAttribArray(i); g.vertexAttribPointer(i, n, g.FLOAT, false, 0, 0) }
+  const index = a => { g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, g.createBuffer()); g.bufferData(g.ELEMENT_ARRAY_BUFFER, a instanceof Uint32Array ? a : new Uint32Array(a), g.STATIC_DRAW) }
   put(0, 3, S.where); put(1, 3, S.way); put(2, 3, S.own); put(3, 4, S.what); index(S.faces)
   const lens = g.createVertexArray(); g.bindVertexArray(lens); put(0, 3, M.glass.where); put(1, 3, M.glass.way); index(M.glass.faces)
   const quad = g.createVertexArray(); g.bindVertexArray(quad); put(0, 2, [0, 0, 1, 0, 0, 1, 1, 1]); g.bindVertexArray(null)
@@ -55,7 +73,9 @@ export async function scene(canvas, { lang = 'en', tall: upright = false } = {})
     M.keys.forEach(({ label, w }, i) => { const X = i % 12 * 64, Y = (i / 12 | 0) * 64, long = label.length > 1; if (!label) return; x.font = `500 ${long ? (/^F\d/.test(label) ? 26 : 19) : 34}px Fira,Inter,sans-serif`; x.textAlign = 'left'; x.save(); x.translate(X + 9, Y + (long ? 20 : 25)); x.fillText(label, 0, 0, 52); x.restore() })
     g.bindTexture(g.TEXTURE_2D, caps); g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, false); g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, g.RGBA, g.UNSIGNED_BYTE, c); g.generateMipmap(g.TEXTURE_2D)
   }
-  letters(); document.fonts?.load('500 20px Fira').then(letters)
+  letters()
+  // The headings request the same weight. Wait for them without fetching every fallback face.
+  document.fonts?.ready.then(() => { if (!g.isContextLost()) letters() })
 
   // ---- The light, baked: what the lamp cannot reach, and what bounces. It is made a little at a time while the tube warms up.
   const rows0 = Math.ceil(S.count / WIDE), tall = rows0 + DECKMAP, where = new Float32Array(WIDE * tall * 4), way = new Float32Array(WIDE * tall * 4)

@@ -1,0 +1,54 @@
+// from: 0aa6de50
+include std.dom;
+import site.{Page, Lead, Run, Pair, Shot, InFroglet, InHtml, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une commande ouvre la page sans la montrer, la dessine, écrit l’image et s’arrête. Une autre dit ce qui a changé entre deux images.</Lead>
+        <InFroglet><Run command="froglight --site out --size 390x480 --capture pond.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site pond --size 390x480 --capture pond.bmp"/></InHtml>
+        <p>
+            Aucune fenêtre n’apparaît, et vous gardez la main sur la vôtre. La page est celle de <Xref page="guides/every-screen">Téléphones et petits écrans</Xref>.
+        </p>
+        <p>
+            L’image est un <code>.bmp</code>, quel que soit le nom que vous lui donnez. Sur macOS, <code>sips -s format png pond.bmp --out pond.png</code> en fait
+            un PNG. Sur un écran fin, elle a deux fois plus de pixels que la taille demandée.
+        </p>
+
+        <h2>Après un clic</h2>
+        <p>
+            Les gestes se jouent dans l’ordre où vous les écrivez, et <code>--shot</code> prend une photo au passage :
+        </p>
+        <InFroglet><Run command={"froglight --site out --size 390x480 --device mobile --hidden --exit-after 3 \\\n  --shot 1-before.bmp --click 318,187 --wait 300 --shot 2-after.bmp"} answer={"shot: 1-before.bmp\nclick: no field focused\nshot: 2-after.bmp"}/></InFroglet>
+        <InHtml><Run command={"froglight --site pond --size 390x480 --device mobile --hidden --exit-after 3 \\\n  --shot 1-before.bmp --click 318,187 --wait 300 --shot 2-after.bmp"} answer={"shot: 1-before.bmp\nclick: no field focused\nshot: 2-after.bmp"}/></InHtml>
+        <Pair>
+            <Shot src="examples/guides/every-screen/output/1-before.fr.png" alt="Avant le clic : Aucun n’est à vous."/>
+            <Shot src="examples/guides/every-screen/output/2-after.fr.png" alt="Après : Le vôtre : À l’ombre"/>
+        </Pair>
+        <p>
+            Un point se compte en pixels depuis le coin en haut à gauche. La deuxième ligne dit seulement que le clic n’était pas dans un champ. Outre le
+            clic, il y a le clavier, la molette, la souris qui passe
+            dessus : <code>--type-text</code>, <code>--key</code>, <code>--wheel-at</code>, <code>--hover</code>.
+        </p>
+
+        <h2>Qu’est-ce qui a changé ?</h2>
+        <p>
+            Gardez une image qui vous plaît. Le jour où vous touchez au style, prenez-en une autre et comparez :
+        </p>
+        <Run command="froglight --diff 1-before.bmp 2-after.bmp --diff-out what-changed.bmp" answer="diff 1-before.bmp | 2-after.bmp: 780x960 compared, identical 97.29 %, within 8 97.37 %, mean |d| 0.874"/>
+        <Shot src="examples/guides/every-screen/output/what-changed.fr.png" alt="La page en gris. Le deuxième bouton est en jaune et la phrase du bas en rouge : c’est ce qui a changé"/>
+        <p>
+            <em>identical</em> est la part des points qui n’ont pas bougé. <em>within 8</em> pardonne les plus petits écarts de couleur. Dans l’image, ce qui est
+            pareil est gris, et ce qui diffère est en couleur.
+        </p>
+        <Care>
+            Deux images de la même page sont égales, point par point, sur le même ordinateur. Sur un autre système, les lettres ne sont pas dessinées tout à
+            fait de la même façon : gardez une série d’images pour chacun.
+        </Care>
+
+        <h2>Toute la page, pas seulement la fenêtre</h2>
+        <p>L’image a la taille de la fenêtre, et une fenêtre n’est jamais plus haute que l’écran. Pour une longue page, prenez-en plusieurs, chacune un peu plus bas :</p>
+        <InFroglet><Run command={"froglight --site out --size 720x600 --capture top.bmp\nfroglight --site out --size 720x600 --scroll 600 --capture next.bmp"}/></InFroglet>
+        <InHtml><Run command={"froglight --site pond --size 720x600 --capture top.bmp\nfroglight --site pond --size 720x600 --scroll 600 --capture next.bmp"}/></InHtml>
+    </Page>;
+}

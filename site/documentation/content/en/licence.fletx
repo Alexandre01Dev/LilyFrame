@@ -1,0 +1,8 @@
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>LilyFrame and Unbound offer three choices. Anyone may use the AGPLv3 option. Community permits production use of a proprietary application below EUR 1 million in group revenue in the last completed financial year. Enterprise requires a written agreement. See LICENSE and LICENSES/EXCLUSIONS.md.</Lead>
+    </Page>;
+}

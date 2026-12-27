@@ -1,0 +1,22 @@
+/* Where to begin: three things on the planks, each with its words under it. */
+.box{--side:var(--marge,max(clamp(18px,4vw,60px),calc(50% - 780px)));position:relative;color:#EFF7F2;font:400 18px/1.5 Fira,sans-serif}
+.box h2{position:relative;z-index:1;margin:0 var(--side);padding-top:clamp(80px,12vh,140px);font-weight:500;font-size:clamp(34px,4vw,64px);line-height:1.04;letter-spacing:-.036em}
+.box-place{position:relative;height:clamp(720px,64vw,1180px);margin-top:-64px}
+.box ul{position:absolute;inset:0;margin:0;padding:0;list-style:none;z-index:1;pointer-events:none}
+.box li{position:absolute;left:max(var(--l),var(--side));top:calc(var(--d) + 20px);width:min(25vw,360px);pointer-events:auto}
+.box :is(a,b){font-weight:500;font-size:clamp(24px,2vw,31px);line-height:1.25;letter-spacing:-.02em;color:#EFF7F2;text-shadow:0 1px 10px #07161B}
+.box a{text-decoration:underline;text-decoration-color:#8FB1AE;text-decoration-thickness:2px;text-underline-offset:6px}.box li:hover a{text-decoration-color:#F78BB6}
+.box :is(a,b)::before{content:"";position:absolute;left:calc(var(--l) - max(var(--l),var(--side)));top:calc(var(--u) - var(--d) - 20px);width:calc(var(--r) - var(--l));height:calc(var(--d) - var(--u) + 20px)}
+.box a:focus-visible{outline:3px solid #FFCF5C;outline-offset:4px;border-radius:4px}
+.box p{margin-top:6px;color:#DCEAE6;text-shadow:0 1px 8px #07161B;text-wrap:pretty}
+/* the still picture's own light: a veil, the lit thing, three fireflies */
+.box-lights{position:absolute;inset:0;overflow:hidden;pointer-events:none}.box-lights[hidden]{display:none}
+.box-lights>b,.box-lights>img{position:absolute;left:0;top:0;max-width:none;transform-origin:0 0;opacity:0;transition:opacity .45s}.box-lights>b{width:100%;height:100%;background:#050F13}.box-lights.on>b{opacity:.42}.box-lights>img.on{opacity:1}
+.box-lights>i{position:absolute;left:-14px;top:-14px;width:28px;height:28px;background:radial-gradient(#FFF3C4 0 9%,#FFC85A 16%,#FFB74033 34%,#FFB74000 68%);transition:transform .8s cubic-bezier(.4,0,.2,1)}
+@media(prefers-reduced-motion:reduce){.box-lights>i{transition:none}}
+@media(max-width:899px){
+  .box-place{height:min(159vw,1240px);margin-top:0}
+  .box li{top:var(--u);left:calc(var(--r) + 16px);right:var(--side);width:auto}.box li:nth-child(2){left:var(--side);right:calc(100% - var(--l) + 16px)}
+  .box :is(a,b)::before{left:calc(var(--l) - var(--r) - 16px);top:0;height:calc(var(--d) - var(--u))}.box li:nth-child(2) :is(a,b)::before{left:calc(100% + 16px)}
+  .box p{font-size:clamp(15px,3.9vw,19px);line-height:1.4}
+}

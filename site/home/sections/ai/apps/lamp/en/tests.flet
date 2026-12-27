@@ -1,0 +1,25 @@
+test("Five letters, five lines") {
+    expect(page.locator("#line li")).toHaveCount(5);
+}
+
+test("S is three short flashes") {
+    page.getByLabel("Your word").fill("S");
+    expect(page.locator("#line li")).toHaveText("S...");
+}
+
+test("Send starts with the first letter") {
+    page.getByRole("button", { name: "Send" }).click();
+    expect(page.locator("#said")).toHaveText("Sending H");
+}
+
+test("Stop interrupts the word") {
+    page.getByRole("button", { name: "Send" }).click();
+    page.getByRole("button", { name: "Stop" }).click();
+    expect(page.locator("#said")).toHaveText("Your word");
+}
+
+test("The word is sent to its end") {
+    page.locator("#word").fill("S");
+    page.locator("#go").click();
+    expect(page.locator("#said")).toHaveText("Sent");
+}

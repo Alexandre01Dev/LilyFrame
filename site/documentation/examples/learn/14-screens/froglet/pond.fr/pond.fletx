@@ -1,0 +1,37 @@
+include std.dom;
+include "pond.moss" as s;
+import pads.{find, pads, take};
+
+/// L’adresse dit quel écran : #/pads/2 est le deuxième nénuphar.
+export fun App(): Node {
+    state address = location.hash;
+    window.addEventListener("hashchange", fun(e: Event) { address = location.hash; });
+
+    return <main class={s.page}>
+        {if (address.startsWith("#/pads/")) OnePad(address.substring(7)) else Pond()}
+    </main>;
+}
+
+fun Pond(): Node {
+    return <section>
+        <h1>La mare</h1>
+        <ul class={s.list}>{for (pad in pads()) key(pad.id)
+            <li><a class={s.pad(taken: pad.frog != "")} href={"#/pads/" + pad.id}>
+                {pad.name} <span>{if (pad.frog == "") "libre" else pad.frog}</span>
+            </a></li>}</ul>
+    </section>;
+}
+
+fun OnePad(id: String): Node {
+    derived name = find(id)?.name ?? "";
+    derived frog = find(id)?.frog ?? "";
+    if (name == "") { return <p>Ce nénuphar n’existe pas. <a href="#/">Retour à la mare</a></p>; }
+    return <section>
+        <p><a href="#/">← Retour à la mare</a></p>
+        <h1>{name}</h1>
+        {if (frog != "") <p>{frog} est dessus.</p> else <div>
+            <p>Personne n’est dessus.</p>
+            <button class={s.take} onClick={fun(e: Event) { take(id, "Mint"); }}>Le prendre</button>
+        </div>}
+    </section>;
+}

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The weights, alone</title>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="weights.css">
+<style>
+@font-face{font-family:Inter;src:url(../../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
+body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif;overflow-x:hidden}
+</style>
+<section id="weights"></section>
+<script type="module">
+// The section alone. ?lang=fr for French, ?water=calm for the plain water; window.scene holds its solids for the tests.
+import { weights } from './weights.js'
+const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang; window.scene = weights(document.querySelector('#weights'), { lang, water: new URLSearchParams(location.search).get('water') ?? 'lit' })
+</script>
+</html>

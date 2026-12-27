@@ -1,0 +1,52 @@
+// One lamp, for any screen: it is given a light, and says when a finger changes it.
+include std.dom
+include "lamp.moss" as s
+
+export record Light { name: String, level: Int, colour: String }
+
+export fun Lamp(light: fun(): Light, set: fun(Int): Void): Node {
+    const glow: Element = <div class={s.glow}>
+        <Words light={light} lit />
+    </div>
+    const lamp: Element = <section class={s.lamp}>
+        <Words light={light} />
+        {glow}
+        <Hand light={light} set={set} />
+    </section>
+    effect {
+        lamp.style.setProperty("color", light().colour)
+        const dark = 100 - light().level
+        glow.style.setProperty("clip-path", "inset(${dark}% 0 0)")
+    }
+    return lamp
+}
+
+// Shown twice: in the dark, and in the light that covers it.
+fun Words(light: fun(): Light, lit: Bool = false): Node {
+    return <div class={s.words(lit: lit)}>
+        <p class={s.figure}>{light().level}</p>
+        <h1 class={s.name}>{light().name}</h1>
+    </div>
+}
+
+// A finger, a mouse or the arrows pull the light up and down.
+fun Hand(light: fun(): Light, set: fun(Int): Void): Node {
+    var held = false
+    const hand: Element = <div class={s.hand} role="slider" tabindex="0" style={{"touch-action": "none"}}></div>
+    fun pull(e: Event) {
+        const box = hand.getBoundingClientRect()
+        if (held) { set(clamp(100 - (e.clientY - box.top) * 100 / box.height, 0, 100)) }
+    }
+    hand.addEventListener("pointerdown", e -> { held = true; pull(e) })
+    window.addEventListener("pointermove", pull)
+    window.addEventListener("pointerup", e -> { held = false })
+    hand.addEventListener("keydown", e -> {
+        const step: Int = if (e.key == "ArrowUp") 5 else if (e.key == "ArrowDown") -5 else 0
+        if (step != 0) { set(clamp(light().level + step, 0, 100)); e.preventDefault() }
+    })
+    effect {
+        hand.setAttribute("aria-label", light().name)
+        hand.setAttribute("aria-valuenow", "${light().level}")
+    }
+    return hand
+}

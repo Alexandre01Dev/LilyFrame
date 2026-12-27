@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The notebook, flat</title>
+<link rel="stylesheet" href="../../../../commun.css"><link rel="stylesheet" href="../../six.css"><link rel="stylesheet" href="notebook.css">
+<style>body{background:#0A232B;color:#EFF7F2;font:400 16px/1.5 Fira,sans-serif}#stage{position:absolute;left:20px;top:20px;transform-origin:0 0}.app{position:relative;outline:0}#keys{position:fixed;right:12px;bottom:10px;display:flex;gap:8px}#keys button{padding:6px 12px;border-radius:8px;background:#17414A}</style>
+<script>if (location.search.includes('calm')) { const m = matchMedia; window.matchMedia = q => q.includes('reduced-motion') ? { matches: true, addEventListener() {} } : m(q) }</script>
+<div id="stage"></div><div id="keys"><button id="turn">poster / device</button></div>
+<script type="module">
+// The application alone, without the water. ?lang=fr, ?k=.86 for its size on the screen at 1440 wide, ?poster to begin with the poster, ?calm without movement.
+import app from './notebook.js'
+import { morph, look } from '../../morph.js'
+const q = new URLSearchParams(location.search), lang = q.get('lang') === 'fr' ? 'fr' : 'en', t = app.words[lang], k = +(q.get('k') ?? 1), page = [760, 475], s = document.createElement('section'), stage = document.querySelector('#stage')
+s.className = `app six ${app.id} small`; s.tabIndex = -1; s.innerHTML = app.html(t, app.name[lang]); stage.append(s); stage.style.scale = k; window.changes = 0; await document.fonts.ready
+const handle = app.mount(s, () => { window.changes++ }, t, lang), m = morph(s), dress = mode => { const [a, b] = mode === 'small' ? app.small : page; s.classList.toggle('small', mode === 'small'); s.classList.toggle('device', mode !== 'small'); s.style.width = a + 'px'; s.style.height = b + 'px' }
+const wear = mode => { dress(mode); s.inert = mode === 'small'; handle.shape(mode) }; let open = 0; wear('small'); handle.resume?.()
+const frame = o => { const w = app.small[0] + (page[0] - app.small[0]) * o, h = app.small[1] + (page[1] - app.small[1]) * o; m.at(o, w, h); handle.grow?.(o, w, h); s.style.clipPath = `inset(0 ${page[0] - w}px ${page[1] - h}px 0)` }
+window.go = async (to, ms = 900, until = 1) => { // the same way as in the pond, but flat
+  if (to === open) return; if (to) { const a = look(s); wear('device'); m.link(a, look(s), 1) } else { const b = look(s); dress('small'); const a = look(s); dress('device'); m.link(a, b, 1) }
+  const t0 = performance.now(); await new Promise(ok => { const f = now => { const v = Math.min(until, (now - t0) / ms), o = to ? v : 1 - v; frame(o); if (v < until) requestAnimationFrame(f); else ok() }; requestAnimationFrame(f) }); if (until < 1) return
+  m.end(); s.style.clipPath = ''; if (to) { handle.grow?.(1, ...page); s.focus({ preventScroll: true }) } else wear('small'); open = to
+}
+window.handle = handle; window.app = s; document.querySelector('#turn').onclick = () => go(open ? 0 : 1); if (!q.has('poster')) go(1, 1)
+</script>
+</html>

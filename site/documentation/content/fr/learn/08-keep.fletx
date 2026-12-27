@@ -1,0 +1,85 @@
+// from: 80841939
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Folder, InFroglet, InHtml, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Écrivez, fermez la fenêtre, ouvrez-la de nouveau : le texte est revenu. L’application garde un brouillon, sans rien dire.</Lead>
+        <Example id="learn/08-keep"/>
+        <p>
+            Compilez, écrivez une ligne et comptez jusqu’à un. Quittez ensuite l’application avec son bouton, et relancez-la avec la
+            deuxième commande. Dans la fenêtre de cette page, rien n’est gardé : votre navigateur n’a pas de dossier pour cela.
+        </p>
+        <Shot src="examples/learn/08-keep/output/froglet.fr.png" alt="Carnet vient de s’ouvrir : le champ contient déjà « Du pain et du café. »">
+            Le deuxième démarrage. Personne n’a encore rien tapé.
+        </Shot>
+
+        <h2>Une demi-seconde de calme</h2>
+        <InFroglet><p>
+            <code>typed</code> est appelée à chaque lettre. Elle n’écrit pas tout de suite : elle demande à <code>setTimeout</code> de le
+            faire dans une demi-seconde, et <code>clearTimeout</code> annule ce que la lettre d’avant avait demandé. Le fichier est
+            donc écrit une seule fois, quand vous vous arrêtez pour réfléchir.
+        </p></InFroglet>
+        <InHtml><p>
+            La fonction est appelée à chaque lettre. Elle n’écrit pas tout de suite : elle demande à <code>setTimeout</code> de le
+            faire dans une demi-seconde, et <code>clearTimeout</code> annule ce que la lettre d’avant avait demandé. Le fichier est
+            donc écrit une seule fois, quand vous vous arrêtez pour réfléchir.
+        </p></InHtml>
+
+        <h2>Le premier démarrage</h2>
+        <InFroglet>
+            <Excerpt id="learn/08-keep" file="files.flet"/>
+            <p>
+                La première fois, il n’y a pas de brouillon : <code>fs.exists</code> le demande avant de lire. Le nom commence par un
+                point, et <code>names</code> laisse ces fichiers de côté : le brouillon n’est pas parmi vos notes.
+            </p>
+        </InFroglet>
+        <InHtml><p>
+            La première fois, il n’y a pas de brouillon et <code>readFile</code> lève une erreur : <code>catch</code> la prend, et le
+            champ reste vide. Le nom commence par un point, et <code>list</code> laisse ces fichiers de côté : le brouillon n’est
+            pas parmi vos notes.
+        </p></InHtml>
+
+        <h2>Le brouillon est une copie</h2>
+        <p>
+            Ouvrez <em>lily.txt</em> et ajoutez un mot : <code>lily.txt</code> ne change pas tant que vous n’appuyez pas
+            sur <em>Enregistrer</em>. Le brouillon, lui, a ce mot. Au démarrage suivant, vous le trouvez sous le
+            nom <code>note.txt</code>, car le brouillon garde le texte et pas le nom.
+        </p>
+
+        <h2>Si vous venez du web</h2>
+        <p>
+            Vous pensez à <code>localStorage</code>. Une page peut s’en servir dans FrogLight, mais il dure autant que la fenêtre : au
+            démarrage suivant, il est vide. Pour garder quelque chose, il faut un fichier.
+        </p>
+
+        <h2>Pendant que vous travaillez</h2>
+        <p>
+            Vous pouvez ajouter <code>--watch</code> à la deuxième commande, comme dans
+            la <Xref page="learn/02-change">leçon 2</Xref>. Un nouveau style arrive dans la fenêtre ouverte.
+        </p>
+        <InFroglet><p>
+            Un nouvel écran, non : ce programme n’est chargé qu’une fois, et le terminal dit alors <code>needsRestart</code>. Quittez et
+            relancez. Le texte revient tout seul, et c’est pour cela que cette leçon vient tôt.
+        </p></InFroglet>
+        <InHtml><p>Un nouveau script fait recommencer la page, et le texte revient tout seul.</p></InHtml>
+
+        <h2>Quand le texte ne revient pas</h2>
+        <p>
+            <strong>Vous avez été plus rapide que le brouillon.</strong> Ce que vous tapez dans la dernière demi-seconde avant de
+            quitter n’est pas écrit. Diminuez le 500 si c’est trop.
+        </p>
+        <p>
+            <strong>Le dossier n’est pas là où vous pensez.</strong> Cherchez le fichier :
+        </p>
+        <InFroglet><Run command="ls -a notes/saved" output="learn/08-keep/output/saved.txt"/></InFroglet>
+        <InHtml><Run command="ls -a &quot;$HOME/PondNotes&quot;" output="learn/08-keep/output/saved.txt"/></InHtml>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>
+            Des notes qui pardonnent une fenêtre fermée trop vite. Ensuite, <Xref page="learn/09-menu">un menu et une deuxième
+            fenêtre</Xref>.
+        </p>
+        <Folder id="learn/08-keep"/>
+    </Page>;
+}

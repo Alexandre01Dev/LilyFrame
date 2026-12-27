@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Two ways to give a scene the picture of a page</title>
+<!-- `await measure()`: the same lists, of a page that scrolls, drawn (list) by the scene's own context into a texture, (picture) by a
+     worker that gives its picture, copied into a texture. Milliseconds for each frame, the card's work waited for. -->
+<style>body { background: #07161B; color: #A9C6C3; font: 14px/1.5 ui-monospace, monospace; }</style>
+</head>
+<body>
+<pre id="said">…</pre>
+<script type="module">
+import { Engine } from '../engine.js';
+import { Renderer } from '../renderer.js';
+
+const asked = new URLSearchParams(location.search), FRAMES = +asked.get('frames') || 60, scale = +asked.get('scale') || 2, W = 1280, H = 800;
+const middle = list => list.toSorted((a, b) => a - b)[list.length >> 1], figures = list => ({ middle: +middle(list).toFixed(2), worst: +Math.max(...list).toFixed(2) });
+
+/** The lists of a page that scrolls, as the worker gives them. */
+async function lists() {
+  const page = new Engine().open({ address: new URL(asked.get('page') || '/en/book/01-hello.html', location.href).href, width: W, height: H, scale }), all = [];
+  page.on('frame', ({ list }) => { all.push(list); page.drawn(); });
+  await page.ready;
+  await new Promise(then => { const wait = setInterval(() => { page.scroll(600, 400, 0, 37); if (all.length > FRAMES) { clearInterval(wait); then(); } }, 16); });
+  page.close();
+  return all.slice(0, FRAMES);
+}
+
+window.measure = async () => {
+  const all = await lists(), size = { width: W * scale, height: H * scale, scale };
+  const gl = new OffscreenCanvas(64, 64).getContext('webgl2', { antialias: false }), pixel = new Uint8Array(4), done = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+
+  const renderer = new Renderer(gl), sheet = renderer.sheet(), list = { ours: [], whole: [] };
+  for (const buffer of all) {
+    const start = performance.now();
+    sheet.take(buffer, size);
+    const { frame } = renderer.texture(sheet);
+    list.ours.push(performance.now() - start);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    done();
+    list.whole.push(performance.now() - start);
+  }
+
+  const worker = new Worker('measure-worker.js', { type: 'module' }), picture = { ours: [], whole: [] }, texture = gl.createTexture(), frame = gl.createFramebuffer();
+  const answer = message => new Promise(then => { worker.onmessage = ({ data }) => then(data); worker.postMessage(message); });
+  await answer({ size });
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size.width, size.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  for (const buffer of all) {
+    const start = performance.now(), bitmap = await answer({ buffer }), came = performance.now();
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+    bitmap.close();
+    picture.ours.push(performance.now() - came);
+    done();
+    picture.whole.push(performance.now() - start);
+  }
+  worker.terminate();
+  const card = gl.getExtension('WEBGL_debug_renderer_info');
+  const said = {
+    card: gl.getParameter(card.UNMASKED_RENDERER_WEBGL), error: gl.getError(), frames: all.length, size: [size.width, size.height], kilobytes: Math.round(middle(all.map(b => b.byteLength)) / 1024),
+    list: { mainThread: figures(list.ours), untilDrawn: figures(list.whole) }, picture: { mainThread: figures(picture.ours), untilDrawn: figures(picture.whole) },
+  };
+  document.getElementById('said').textContent = JSON.stringify(said, null, 1);
+  return said;
+};
+</script>
+</body>
+</html>

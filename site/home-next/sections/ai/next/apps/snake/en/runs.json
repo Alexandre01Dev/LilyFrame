@@ -1,0 +1,47 @@
+{
+ "name": {
+  "right": "    snake.add(to);",
+  "wrong": "    snake.push(to);",
+  "code": "FLET1218",
+  "says": "Type 'List<Spot>' has no method 'push'.",
+  "at": "main.flet:44:11",
+  "from": 10,
+  "length": 4,
+  "line": "    snake.push(to);",
+  "help": [
+   "help: List has no method 'push'; Froglet's is 'add(value: Any)'.",
+   "write: snake.add(to);"
+  ],
+  "errors": 1,
+  "then": "OK main.flet (266 functions, 5182 instructions)"
+ },
+ "look": {
+  "by": "picture",
+  "size": "700x500",
+  "right": ".snake { fill: none; stroke-linejoin: round }",
+  "wrong": ".snake { stroke-linejoin: round }"
+ },
+ "tests": [
+  {
+   "name": "It waits until somebody plays",
+   "ms": 886
+  },
+  {
+   "name": "An arrow sets it going",
+   "ms": 2659
+  },
+  {
+   "name": "An apple makes it longer",
+   "ms": 4268
+  },
+  {
+   "name": "It never turns back on itself",
+   "ms": 3876
+  },
+  {
+   "name": "The wall ends the game",
+   "ms": 3569
+  }
+ ],
+ "end": "5 passed, 0 failed, 5 in all, 15261 ms"
+}

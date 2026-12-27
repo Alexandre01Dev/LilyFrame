@@ -1,0 +1,61 @@
+include std.dom;
+include "index.html" as page;
+include "style.css" as css;
+
+var left = 480;     // seconds before it is here
+var ticking = 0;    // the clock that runs, 0 when it waits
+
+fun step(): BoardStep {
+    return if (ticking == 0) BoardStep.ready
+        else if (left > 180) BoardStep.picked
+        else if (left > 60) BoardStep.cut
+        else if (left > 10) BoardStep.sent
+        else if (left > 0) BoardStep.ten
+        else BoardStep.here;
+}
+
+fun clock(s: Int): String {
+    return "${s / 60}:${s % 60 / 10}${s % 10}";
+}
+
+fun show(): Void {
+    const now = step();
+    page.board.addStyle(css.board(step: now));
+    const s = if (left < 0) -left else left;
+    const text = if (now == BoardStep.ten) "${s}" else clock(s);
+    page.time.setText(text);
+    page.what.setText(match (now) {
+        .ready => "[[One lily pad|Un nénuphar]]",
+        .picked => "[[Picking it|On le cueille]]",
+        .cut => "[[Cutting it in five|On le coupe en cinq]]",
+        .here => "[[It’s here!|Il est là !]]",
+        _ => "[[On its way|Il est en route]]"
+    });
+    page.next.setText(match (now) {
+        .ready => "[[Here in eight minutes|Livré en huit minutes]]",
+        .picked => "[[Cut in|Coupé dans]] ${clock(left - 180)}",
+        .cut => "[[On its way in|En route dans]] ${clock(left - 60)}",
+        .here => "[[It is drying out|Il commence à sécher]]",
+        _ => "[[Call everybody|Appelez tout le monde]]"
+    });
+    page.start.setText(if (ticking == 0) "[[Order|Commander]]" else "[[Cancel|Annuler]]");
+}
+
+fun tick(): Void { left -= 1; show(); }
+
+fun jump(seconds: Int): Void {
+    if (ticking == 0) { ticking = setInterval(tick, 1000); }
+    left = seconds;
+    show();
+}
+
+page.start.onClick(fun(e: Event) {
+    if (ticking == 0) { jump(480); return; }
+    clearInterval(ticking);
+    ticking = 0; left = 480;
+    show();
+});
+page.eight.onClick(fun(e: Event) { jump(480); });
+page.three.onClick(fun(e: Event) { jump(180); });
+page.one.onClick(fun(e: Event) { jump(60); });
+page.ten.onClick(fun(e: Event) { jump(10); });

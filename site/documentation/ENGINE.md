@@ -54,6 +54,19 @@ It must say the same thing as the frog that builds the pages. When the site take
 
 `PAGE= zsh build.sh` builds a site without it: the code in Froglet is then read, its style sheets can still be changed.
 
+## Ribbit, the editor of the pages
+
+The code of an example is text in the page: it is read without JavaScript. When a reader puts the hand on it, `shell/parts/edit.js` asks
+`shell/parts/ribbit.js`, **the only file that knows Ribbit**, for one of two things: `Small`, the editor alone, in the place of the code; `large`,
+the whole of Ribbit over the page, with the files in its explorer, what they draw at the right and frog's command line in its terminal.
+
+Both come from `ribbit/made/`, which `zsh ribbit/build.sh` makes from the kit `~/build/ribbit-kit` (its file `READY` says its version, kept in
+`ribbit/made/READY`). Nothing of it is loaded before it is needed; frog's command line (5 MB) comes with the first command. `build.sh` takes the
+compiler of the pages from the kit too. For a new kit: `zsh ribbit/build.sh`, `zsh build.sh --lang en,fr`, then a page of each kind.
+
+An example that is built for the machine (`frog build --lib`) has a window too: `tools/examples.mjs` builds it for the web, without its
+`project.pad`; what a browser has not is in a file beside, such as `files.web.flet`.
+
 ## What is here
 
 | | |

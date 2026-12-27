@@ -1,0 +1,52 @@
+/* Tk's theme "clam" on a Mac, as .work/embed/real/tk/en-clam.png shows it. */
+.lights-tk{--ground:#E3E1DD;--line:#AEAAA2;--light:#F1EFEC;--dark:#D8D6D2;--trough:#C6C2B9;--shadow:#969592;
+  container-type:inline-size;height:100%;background:var(--ground);color:#000;font:400 13px/16px -apple-system,system-ui,sans-serif;letter-spacing:0;text-align:left;-webkit-font-smoothing:auto;cursor:default;user-select:none;-webkit-user-select:none}
+.lights-tk :focus,.lights-tk :focus-visible{outline:0}.lights-tk :is(button,input){cursor:default}
+.lights-tk-panel{display:grid;grid-template:minmax(0,1fr) auto/73px minmax(0,1fr);gap:10px;height:100%;padding:10px}
+
+/* the window of macOS 26 */
+.embed-window:has(>.lights-tk-bar,>*>.lights-tk-bar){--window-radius:16px;--window-ground:#E3E1DD}
+.lights-tk-bar{display:flex;align-items:center;gap:9px;height:32px;padding-left:9px;background:linear-gradient(#E6E6E6 0 0) 0 100%/100% 1px no-repeat #fff;color:#1F1F1F;font:700 13px/32px -apple-system,system-ui,sans-serif;-webkit-font-smoothing:auto}
+.lights-tk-bar i{width:14px;height:14px;border-radius:50%;background:#FF5C5F;box-shadow:inset 0 0 0 .6px #FF1519}.lights-tk-bar i+i{background:#FAC800;box-shadow:inset 0 0 0 .6px #F8AF00}.lights-tk-bar i+i+i{background:#34C759;box-shadow:inset 0 0 0 .6px #00AF14}.lights-tk-bar b{margin-left:6px;font-weight:700}
+
+/* what clam draws round everything: a line that leaves the corners open, and inside it a light edge and a dark one */
+.lights-tk-edge{--e:linear-gradient(var(--line) 0 0) no-repeat;--l:linear-gradient(var(--light) 0 0) no-repeat;--d:linear-gradient(var(--dark) 0 0) no-repeat;--w:calc(100% - 3px);
+  background:var(--e) 1.5px 0/var(--w) 1px,var(--e) 1.5px 100%/var(--w) 1px,var(--e) 0 1.5px/1px var(--w),var(--e) 100% 1.5px/1px var(--w),
+    var(--d) calc(100% - 1px) 1.5px/1px var(--w),var(--d) 1.5px calc(100% - 1px)/var(--w) 1px,var(--l) 1.5px 1px/var(--w) 1px,var(--l) 1px 1.5px/1px var(--w),var(--fill,var(--ground))}
+
+/* tk.Scale: 100 at the top; its middle goes from sixteen pixels under the edge of the trough to sixteen over the other */
+.lights-tk-scale{grid-row:1/3;position:relative}.lights-tk-scale>span>span{position:absolute;left:0;width:25px;top:calc(10px + (100% - 34px)*(100 - var(--n))/100);text-align:right}
+.lights-tk-trough{position:absolute;inset:1px auto 1px 55px;width:17px;border:1px solid;border-color:var(--shadow) #fff #fff var(--shadow);background:var(--trough);touch-action:none}
+.lights-tk-trough i{--up:#fff;--down:var(--shadow);position:absolute;left:0;top:calc((100% - 30px)*(100 - var(--at))/100);top:round(calc((100% - 30px)*(100 - var(--at))/100),1px);width:15px;height:30px;border:1px solid;border-color:var(--up) var(--down) var(--down) var(--up);
+  background:linear-gradient(var(--up) 1px,#0000 0 13px,var(--down) 0 14px,var(--up) 0 15px,#0000 0 27px,var(--down) 0),linear-gradient(90deg,var(--up) 1px,var(--fill,var(--ground)) 0 12px,var(--down) 0)}
+.lights-tk-trough b{position:absolute;right:16.5px;top:6.5px;font-style:normal;font-weight:400}
+.lights-tk-trough:active i{--up:#9F9E9D;--down:#fff}.lights-tk-trough:focus-visible:not(.held){box-shadow:0 0 0 1px #000}
+
+/* ttk.Treeview */
+.lights-tk-tree{--dark:var(--light);--fill:#fff;display:flex;flex-direction:column;min-height:0;padding:2px;overflow:hidden}
+.lights-tk-tree>*{display:grid;grid-template-columns:251fr 132fr 172fr;align-items:center;flex:0 1 26px;min-height:22px;white-space:nowrap}
+.lights-tk-tree>:first-child{--dark:#D8D6D2;--fill:var(--ground);flex:none;height:24px;font-size:11px;line-height:24px;text-align:center}
+.lights-tk-tree [role=gridcell]{min-width:0;padding-left:4px}.lights-tk-tree [role=gridcell]:first-child{display:flex;align-items:center;gap:6px;padding-left:18px}.lights-tk-tree i{flex:none;width:12px;height:12px}
+.lights-tk-tree [aria-selected=true]{background:#5B7D96;color:#fff}.lights-tk-tree :focus [role=gridcell]>span{outline:1px dotted #000;outline-offset:0}
+
+/* ttk.Labelframe, tk.Label, ttk.Checkbutton, ttk.Button */
+.lights-tk-group{min-width:0;margin:0;padding:0;border:0}.lights-tk-group legend{display:block;height:20px;padding:0}.lights-tk-group>div{display:flex;align-items:center;gap:14px;padding:10px}
+.lights-tk-squares{display:flex;flex:1;gap:4px;min-width:0}.lights-tk-squares input{-webkit-appearance:none;appearance:none;flex:0 1 38px;min-width:0;height:22px;margin:0;border:2px solid;border-radius:0;border-color:var(--raised) var(--sunken) var(--sunken) var(--raised);background:var(--c)}
+.lights-tk-squares input:checked{border-color:var(--sunken) var(--raised) var(--raised) var(--sunken)}.lights-tk-squares input:focus-visible{box-shadow:0 0 0 1px #000}
+.lights-tk-check{display:flex;align-items:center;flex:none;width:calc-size(max-content,round(up,size,1px));height:22px;padding:2px;font:inherit}.lights-tk-check i{width:11px;height:11px;margin:0 4px 0 1px;border:1px solid;border-color:var(--line) var(--dark) var(--dark) var(--line);background:#fff}
+.lights-tk-check[aria-checked=true] i{background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'%3E%3Cpath stroke='%23000' stroke-width='2.4' stroke-linecap='round' d='M2.2 2.2l4.6 4.6M6.8 2.2L2.2 6.8'/%3E%3C/svg%3E") #fff}
+.lights-tk-button{flex:none;min-width:104px;height:32px;padding:0 10px;font:inherit;white-space:nowrap}
+.lights-tk-button:focus{outline:1px dotted #000;outline-offset:-3px}.lights-tk-check:focus span{outline:1px dotted #000;outline-offset:0}
+@media(hover:hover){.lights-tk-button:hover,.lights-tk-tree [role=columnheader]:hover,.lights-tk-trough:hover i{--fill:#F1EFEC}.lights-tk-check:hover{background:#F1EFEC}}
+.lights-tk-button:active{--fill:var(--trough);--light:var(--trough);--dark:var(--trough)}.lights-tk-check:active i{background-color:var(--ground)}
+
+@media(pointer:coarse){.lights-tk-trough::after{content:"";position:absolute;inset:0 -15px}}
+/* half of a small window: the group goes under the scale too */
+@container(max-width:459px){
+  .lights-tk-tree>*{grid-template-columns:128fr 60fr 62fr}.lights-tk-tree [role=gridcell]:first-child{padding-left:8px}.lights-tk-scale{grid-row:1}.lights-tk-group{grid-area:2/1/3/3}
+}
+/* on a telephone, under the page: wide enough for a finger */
+@media(max-width:760px){@container(max-width:459px){
+  .lights-tk-tree>[data-room]{flex:none;height:38px}.lights-tk-group>div{flex-wrap:wrap;gap:10px 14px}.lights-tk-squares{flex:none;width:100%;gap:6px}.lights-tk-squares input{flex:1;height:40px}
+  .lights-tk-check{height:40px;margin-right:auto;padding-right:12px}.lights-tk-button{height:40px}
+}}

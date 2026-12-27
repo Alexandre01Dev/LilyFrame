@@ -1,0 +1,12 @@
+# native/froglight/src/main.rs, parse(), fcfc0731. English group, French group, options with a value after =.
+Open a page	Ouvrir une page	site=folder page=file app app-name=text app-id=id icon=file channel=name title-bar-overlay-color=CSS title-bar-overlay-symbol-color=CSS
+Build and reload	Construire et recharger	watch watch-capture=file live=parts compiled=parts runtime=parts prepare build=file fletvm=file fletvm-only=file prepare-window warm keep-compiled=value resident quit-resident
+Size and appearance	Taille et apparence	size=WxH viewport=WxH resize-window=WxH layout-width=device/px device=mobile/tablet/desktop platform=android/ios/windows/macos/linux/web color-scheme=light/dark/system reduced-motion=on/off/system scrollbar=style system-bars=shown/navigation/all user-agent=text
+Zoom and scroll	Zoom et défilement	scroll=y wheel=mode wheel-at=x,y,n trackpad=px,n page-zoom=on/off pinch-zoom=on/off wheel-zoom=on/off zoom=% pinch-at=x,y pinch=scale,n
+Pointer and keyboard	Pointeur et clavier	click=x,y dblclick=x,y rclick=x,y drag=x,y,x,y move=x,y hover=x,y press=x,y tab=n key=name chord=name menu=name select-all select-word-at=x,y select=x,y,x,y edit=name=text type=text type-text=text
+Pictures and timing	Images et durée	capture=file shot=file capture-steps=prefix frames=n hidden wait=ms steps-after=ms exit-after=seconds batch=file view-out=file frames-out=folder frames-rate=n
+Tests	Tests	test=file test-list test-grep=text test-reporter=jsonl test-isolation=file test-serve test-server test-addr=address test-workers=n test-watch self-test
+Inspector and scripts	Inspection et scripts	inspect inspect-port=port inspector-window inspector=off/program/keys eval=text scripts=on/off
+Permissions and extensions	Autorisations et extensions	grant=list folder-access=limited/user plugin=name=library allow-clipboard-read net=value net-local=ports
+Project and host	Projet et programme hôte	project=value project-frog=file project-dir=folder project-mode=mode project-folder=folder project-name=text project-result=file project-root=folder electron=value electron-window=id unbound-launcher=file unbound-node=file
+Drawing and memory	Dessin et mémoire	renderer=name memory memory-budget=value memory-profile=on/off trim=on/off redraw=always states=on/off images=displayed stats bench=scroll/resize

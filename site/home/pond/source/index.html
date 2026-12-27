@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The still pictures of the pond</title>
+<link rel="stylesheet" href="../../../commun.css"><link rel="stylesheet" href="../pond.css"><link rel="stylesheet" href="../six.css">
+<style>:root{--marge:60px}body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif;overflow:hidden}</style>
+<section id="pond"></section>
+<script type="module">
+// Opened by bake.mjs, with ?level=high: the pond that moves is stopped at one instant, and gives its pictures.
+import { pond } from '../pond.js'
+const p = await pond(document.querySelector('#pond'), { lang: 'fr', dark: 1, size: +new URLSearchParams(location.search).get('size') }), wait = ms => new Promise(r => setTimeout(r, ms)), { round } = Math
+await p.ready; while (!p.live) await wait(100); p.pause(); await document.fonts.ready; await wait(600)
+const { live, wins } = p, { bake } = live, copy = (c, x, y, w, h, W = w, H = h) => { const o = document.createElement('canvas'); o.width = round(W); o.height = round(H); const g = o.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(c, x, y, w, h, 0, 0, o.width, o.height); return o }
+/** The whole water, from `up` units over the horizon to `down` under it, `k` dots for a unit of the row. */
+self.scene = (up, down, k, time = 63) => { const { W, H, S, Y } = bake.at(), K = k / S; bake.time(time); live.view.size(W, H, K); live.advance(.1); const h = (up + down) * S * K; return { url: copy(bake.water, 0, (Y - up * S) * K, W * K, h).toDataURL(), width: W / S, height: up + down, horizon: up, S, Y, H } }
+self.device = (i, k) => {
+  const w = wins[i], d = w.dev; live.choose(i); for (const o of wins) o.on = o === w ? 1 : 0; const { W, H, density } = bake.at(); live.view.size(W, H, 1.5); bake.settle(); live.advance(.1); live.advance(.1)
+  const { area, S, Y } = bake.at(), v = n => +n.toFixed(2), D = w.dev, half = D.wide * w.c / 2, x = Math.max(0, w.ox - half - 40), y = w.oy - 14, wide = Math.min(W, w.ox + half + 40) - x, high = Math.min(H - y, 330), wet = copy(bake.water, x * 1.5, y * 1.5, wide * 1.5, high * 1.5, wide, high), g = wet.getContext('2d')
+  g.globalCompositeOperation = 'destination-in'; for (const [a, b, c, e, l] of [[0, 0, wide, 0, [[0, 0], [100 / wide, 1], [1 - 100 / wide, 1], [1, 0]]], [0, 0, 0, high, [[0, 0], [26 / high, 1], [.5, 1], [1, 0]]]]) { const f = g.createLinearGradient(a, b, c, e); for (const [t, o] of l) f.addColorStop(t, `rgba(0,0,0,${o})`); g.fillStyle = f; g.fillRect(0, 0, wide, high) }
+  // only what is drawn: the box of the dots that are not empty
+  const s = bake.solid, whole = copy(s, 0, 0, s.width, s.height), { data } = whole.getContext('2d').getImageData(0, 0, s.width, s.height); let l = s.width, r = 0, t = s.height, b = 0; for (let Y = 0; Y < s.height; Y++) for (let X = 0; X < s.width; X++) if (data[(Y * s.width + X) * 4 + 3] > 2) { l = Math.min(l, X); r = Math.max(r, X); t = Math.min(t, Y); b = Math.max(b, Y) }
+  l &= ~1; t &= ~1; const w2 = (r - l + 2) & ~1, h2 = (b - t + 2) & ~1, big = copy(whole, l, t, w2, h2), small = copy(whole, l, t, w2, h2, w2 / 2, h2 / 2), out = { name: w.app.device, page: D.page, tall: D.tall, wide: D.wide, most: D.most, c: v(w.c), at: [v(w.ox), v(w.oy)], css: w.e.style.transform, clip: w.e.style.clipPath, body: [area.x + l / area.k, area.y + t / area.k, w2 / area.k, h2 / area.k].map(v), water: [x, y, wet.width, wet.height].map(v), files: { [w.app.device]: small.toDataURL(), [w.app.device + '-2']: big.toDataURL(), [w.app.device + '-water']: wet.toDataURL() } }
+  live.choose(-1, false); bake.settle(); live.advance(.1); return out
+}
+self.done = true
+</script>
+</html>

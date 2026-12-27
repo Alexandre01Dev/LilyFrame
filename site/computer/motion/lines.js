@@ -1,0 +1,29 @@
+// lines.js: the ruler of the film, and the lines that make it (film/score.js, as it is), with what can be changed in them.
+import { COUNT, RATE, PETALS, FEW, MANY } from './film/score.js'
+const BEATS = ['arrives', 'measure', 'cut', 'leave', 'words'], KINDS = Object.keys(PETALS), escape = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`)
+const PAINT = /('[^']*'|~\w+~)|(\/\/.*)|(\w+)(?=:)|(\b\d+(?:\.\d+)?\b)|(\b(?:import|from)\b)/g, NAMES = ['', 'st', 'co', 'at', 'nu', 'tg']
+
+/** Fills `root`; `score` holds what the film says; `changed(what, picture)` is called when something is another; `go(picture)` when the ruler is moved. */
+export function lines(root, t, score, { changed, go, toggle }) {
+  const beats = BEATS.map(k => Math.round(score[k] * RATE)), text = ["import { film } from './film.js'", '', 'film({', "  title: '~title~',", "  below: '~below~',", '  shares: ~shares~,', "  petals: '~petals~',", ...BEATS.map(k => `  ${k}: ${score[k]},`), '})']
+  root.innerHTML = `
+<div class="motion-time"><button type="button" class="motion-play"></button><div class="motion-ruler" role="slider" tabindex="0" aria-label="${t.ruler}" aria-valuemin="1" aria-valuemax="${COUNT}"><svg viewBox="0 0 ${COUNT} 1" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="${Array.from({ length: COUNT }, (_, i) => `M${i + .5} 0V${beats.includes(i) ? 1 : .55}`).join('')}"/></svg><p aria-hidden="true">${beats.map((n, i) => `<span style="left:${(n + .5) / COUNT * 100}%">${t.beats[BEATS[i]]}</span>`).join('')}</p><i></i></div></div>
+<div class="motion-code"><div class="motion-say"><h3>${t.code}</h3><p>${t.change}</p><span class="motion-petals" role="radiogroup" aria-label="${t.petals}">${KINDS.map(k => `<button type="button" role="radio" style="--c:${PETALS[k][1]}" aria-label="${t.colours[k]}"></button>`).join('')}</span></div><ol></ol></div>`
+  const $ = s => root.querySelector(s), $$ = s => [...root.querySelectorAll(s)], ruler = $('.motion-ruler'), code = $('ol'), button = $('.motion-play'), LAST = COUNT - 1
+  const field = k => `<span contenteditable="plaintext-only" role="textbox" spellcheck="false" autocapitalize="off" ${k === 'shares' ? 'inputmode="numeric" ' : ''}aria-label="${t.edit[k]}" data-word="${k}">${escape(score[k])}</span>`
+  code.innerHTML = text.map(l => { const beat = BEATS.findIndex(k => l.startsWith(`  ${k}:`)); return `<li${beat < 0 ? '' : ` data-beat="${beat}"`}><code>${l.split(/('?~\w+~'?)/).map((s, i) => { if (i % 2) { const quote = s[0] === "'" ? `<i class="st">'</i>` : ''; return quote + field(s.replace(/['~]/g, '')) + quote }
+    let out = '', last = 0; for (const m of s.matchAll(PAINT)) { out += escape(s.slice(last, m.index)) + `<i class="${NAMES[m.findIndex((g, j) => j && g !== undefined)]}">${escape(m[0])}</i>`; last = m.index + m[0].length } return out + escape(s.slice(last)) }).join('')}</code></li>` }).join('')
+  const rows = $$('[data-beat]'), petals = $$('.motion-petals button'), mark = () => petals.forEach((b, i) => { const on = KINDS[i] === score.petals; b.setAttribute('aria-checked', on); b.tabIndex = on ? 0 : -1 })
+  code.addEventListener('input', ({ target }) => {
+    const k = target.dataset.word, v = target.textContent.trim().slice(0, k === 'below' ? 60 : 22)
+    if (k === 'shares') { const n = +v; if (Number.isInteger(n) && n >= FEW && n <= MANY) changed({ shares: n }, beats[2] - 2) } else if (k === 'petals') { if (PETALS[v]) { changed({ petals: v }, LAST); mark() } } else changed({ [k]: v }, LAST)
+  })
+  code.addEventListener('keydown', e => { const k = e.target.dataset.word; if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.target.blur() } else if (k === 'shares' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); const n = Math.min(MANY, Math.max(FEW, score.shares + (e.key === 'ArrowUp' ? 1 : -1))); e.target.textContent = n; changed({ shares: n }, beats[2] - 2) } })
+  code.addEventListener('focusin', ({ target }) => { if (target.dataset.word) getSelection().selectAllChildren(target) }); code.addEventListener('focusout', ({ target }) => { if (target.dataset.word) target.textContent = score[target.dataset.word] })
+  petals.forEach((b, i) => { const pick = j => { changed({ petals: KINDS[j] }, LAST); $('[data-word=petals]').textContent = KINDS[j]; mark() }; b.onclick = () => pick(i); b.onkeydown = e => { const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (by) { e.preventDefault(); const j = (i + by + petals.length) % petals.length; pick(j); petals[j].focus() } } })
+  let at = 0, beat = -2; const needle = ruler.querySelector(':scope>i'), from = e => { const r = ruler.getBoundingClientRect(); go(Math.floor((e.clientX - r.left) / r.width * COUNT)) }
+  ruler.onpointerdown = e => { if (e.button) return; ruler.setPointerCapture(e.pointerId); from(e); ruler.onpointermove = from; ruler.onpointerup = ruler.onpointercancel = () => { ruler.onpointermove = null } }
+  ruler.onkeydown = e => { const n = { ArrowRight: at + 1, ArrowUp: at + 1, ArrowLeft: at - 1, ArrowDown: at - 1, PageUp: at + 15, PageDown: at - 15, Home: 0, End: LAST }[e.key]; if (n !== undefined) { e.preventDefault(); go(n) } else if (e.key === ' ') { e.preventDefault(); toggle() } }
+  button.onclick = toggle; mark()
+  return { at(n, still = true) { at = n; needle.style.transform = `translateX(${(n + .5) / COUNT * 100}%)`; const now = beats.findLastIndex(b => n >= b); if (now === beat && !still) return; beat = now; ruler.setAttribute('aria-valuenow', n + 1); ruler.setAttribute('aria-valuetext', t.at(n + 1)); rows.forEach((row, i) => row.classList.toggle('on', i === now)) }, going(on) { button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${on ? 'M8 6v12M16 6v12' : 'M8 5.5v13L18.5 12Z'}"/></svg>`; button.setAttribute('aria-label', on ? t.stop : t.play) } }
+}

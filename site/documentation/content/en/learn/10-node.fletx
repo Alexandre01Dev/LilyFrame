@@ -1,0 +1,75 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Folder, Care, InFroglet, InHtml, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>You have code written for Node. LilyFrame runs it inside the application: nobody has to install Node to use it.</Lead>
+        <p>
+            This lesson leaves the notes for a moment. Here is a Node program that takes a text and answers with its
+            fingerprint: 64 characters that change as soon as one letter does.
+        </p>
+        <Example id="learn/10-node"/>
+        <Shot src="examples/learn/10-node/output/froglet.png" alt="The word Lily in a field, the button “Ask Node”, and 64 characters under it"/>
+
+        <h2>The Node side</h2>
+        <p>
+            <code>backend.js</code> is a Node program like any other. It hears a message with <code>process.on("message")</code> and
+            answers with <code>process.send</code>: this is how a Node program already talks to the one that started it. Yours
+            can <code>require</code> its own files and packages.
+        </p>
+
+        <InFroglet>
+            <h2>The screen side</h2>
+            <p>
+                Froglet has two words for the outside. <code>send("node", text)</code> gives a text to the page, and a listener
+                of <code>message</code> receives what comes back. The screen does not know that Node is there.
+            </p>
+
+            <h2>Ten lines between the two</h2>
+            <p>
+                <code>node.js</code> is the only file that knows both. It starts the program, hands its answers to the
+                window, and gives <code>window.froglet</code> the function that Froglet’s <code>send</code> calls. Froglet cannot start the program
+                by itself yet, so these lines are in JavaScript. You can copy them as they are.
+            </p>
+        </InFroglet>
+        <InHtml>
+            <h2>The page side</h2>
+            <p>
+                <code>node.start</code> starts the program and answers with its number. With this number, <code>listen</code> says
+                what to do with what it gives, and <code>send</code> talks to it. Read <code>window.lilyframe</code> once: the
+                second time it is <code>undefined</code>.
+            </p>
+        </InHtml>
+
+        <h2>What it may do</h2>
+        <Care>
+            <code>--grant node</code> gives your program everything that you can do: read and write your files, use the network, start
+            other programs. Nothing keeps it in one folder. Give it to code that you know.
+        </Care>
+        <p>
+            The program lives as long as the window, and stops with it. It takes no process of its own: it runs in FrogLight’s. Node
+            inside works on macOS.
+        </p>
+
+        <h2>When something is wrong</h2>
+        <p><strong>Nothing answers.</strong> <code>--grant node</code> is missing:</p>
+        <InFroglet><Run command="froglight --site out --app" output="learn/10-node/output/no-grant.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app" output="learn/10-node/output/no-grant.txt"/></InHtml>
+        <p>
+            <strong>Your program has failed.</strong> <code>onStderr</code> brings what it writes into the terminal. Here, <code>sha257</code> was
+            typed in the place of <code>sha256</code>:
+        </p>
+        <InFroglet><Run command="froglight --site out --app --grant node" output="learn/10-node/output/thrown.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --grant node" output="learn/10-node/output/thrown.txt"/></InHtml>
+        <p>
+            <strong>A part of Node is missing.</strong> LilyFrame has <code>fs</code>, <code>http</code>, <code>crypto</code>, child processes and most of the rest. It does not
+            have <code>zlib</code>, <code>worker_threads</code> or <code>http2</code> yet. The call says so:
+        </p>
+        <InFroglet><Run command="froglight --site out --app --grant node" output="learn/10-node/output/zlib.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --grant node" output="learn/10-node/output/zlib.txt"/></InHtml>
+
+        <h2>What you have now</h2>
+        <p>A way to bring your Node code without rewriting it. Next, <Xref page="learn/11-one-file">one file to hand over</Xref>.</p>
+        <Folder id="learn/10-node"/>
+    </Page>;
+}

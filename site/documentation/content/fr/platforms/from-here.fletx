@@ -1,0 +1,14 @@
+// from: e057b505
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Regardez ce que vous voulez envoyer. Un site, une bibliothèque native et le programme qui ouvre votre page ne voyagent pas de la même façon.</Lead>
+        <h2>Un site</h2>
+        <p>Construisez le dossier une fois comme dans <Xref page="platforms/web">Sur le web</Xref>. Ouvrez la même adresse sur chaque appareil. Vérifiez le plus petit écran et essayez au doigt sur un téléphone.</p>
+        <h2>Une application native</h2>
+        <p>Choisissez FrogLight pour le système qui ouvrira l’application. Pour une bibliothèque créée avec frog build --lib, respectez aussi le type de processeur. Une bibliothèque pour Mac ne remplace pas celle de Windows.</p>
+        <p>Construisez le code natif sur une machine du même type. Vérifiez le dossier final avec <Xref page="guides/package">Donner votre application</Xref>.</p>
+    </Page>;
+}

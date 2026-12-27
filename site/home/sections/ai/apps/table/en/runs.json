@@ -12,35 +12,35 @@
    "help: the nearest options: `RoomSeat.free`, `RoomSeat.taken`."
   ],
   "errors": 1,
-  "then": "OK main.flet (242 functions, 4187 instructions)"
+  "then": "OK main.flet (243 functions, 4192 instructions)"
  },
  "look": {
   "by": "inspector",
   "size": "1160x640",
-  "right": ".card { color: #6B5F4C }",
+  "right": ".card { color: #1B3A31 }",
   "wrong": ".card { color: #CFC6B4 }"
  },
  "tests": [
   {
    "name": "One seat is left",
-   "ms": 11
+   "ms": 19
   },
   {
    "name": "A name takes the seat",
-   "ms": 885
+   "ms": 98
   },
   {
    "name": "Then everyone has a seat",
-   "ms": 1257
+   "ms": 127
   },
   {
    "name": "Change frees the seat",
-   "ms": 1128
+   "ms": 89
   },
   {
    "name": "An empty name changes nothing",
-   "ms": 760
+   "ms": 74
   }
  ],
- "end": "5 passed, 0 failed, 5 in all, 4045 ms"
+ "end": "5 passed, 0 failed, 5 in all, 410 ms"
 }

@@ -1,0 +1,24 @@
+include std.dom;
+include "index.html" as page;
+include "style.css" as css;
+
+var guest = "";    // who takes the fifth seat, "" while it is free
+
+fun show(): Void {
+    var seat = RoomSeat.free;
+    if (guest != "") { seat = RoomSeat.taken; }
+    const free = seat == RoomSeat.free;
+    page.room.addStyle(css.room(seat: seat));
+    page.you.setText(if (free) "libre" else guest);
+    page.left.setText(if (free) "Il reste une place."
+        else "Tout le monde a sa place.");
+    page.go.setText(if (free) "Je viens" else "Changer");
+    page.name.setHidden(!free);
+}
+
+page.sign.onSubmit(fun(e: Event) {
+    e.preventDefault();
+    guest = if (guest == "") page.name.value().trim() else "";
+    page.name.setValue("");
+    show();
+});

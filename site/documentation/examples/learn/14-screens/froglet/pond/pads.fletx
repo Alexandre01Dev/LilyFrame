@@ -1,0 +1,24 @@
+/// What every screen of the application shares.
+export record Pad { id: String, name: String, frog: String }
+
+store {
+    pads: List<Pad> = [
+        Pad(id: "1", name: "Near the shore", frog: "Lily"),
+        Pad(id: "2", name: "Under the willow", frog: ""),
+        Pad(id: "3", name: "In the middle", frog: ""),
+    ]
+}
+
+export fun find(id: String): Pad? {
+    for (pad in pads()) {
+        if (pad.id == id) { return pad; }
+    }
+    return null;
+}
+
+export fun take(id: String, frog: String): Void {
+    setPads(pads().map(fun(pad: Pad): Pad {
+        if (pad.id != id) { return pad; }
+        return Pad(id: id, name: pad.name, frog: frog);
+    }));
+}

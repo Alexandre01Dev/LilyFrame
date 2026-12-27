@@ -1,0 +1,18 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Where do the pixels go? A window beside your program needs less work than a page drawn inside it.</Lead>
+        <h2>A separate window</h2>
+        <p>Keep the notes from <Xref page="learn/01-window">lesson 1</Xref>. Start FrogLight as a child process. Pass the folder as one argument even if its name contains spaces.</p>
+        <InFroglet><Run command="froglight --site out --size 720x480"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480"/></InHtml>
+        <h2>A picture in your program</h2>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture panel.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture panel.bmp"/></InHtml>
+        <p>Wait for the program to finish successfully before reading panel.bmp. Use its actual dimensions. A picture works for a preview. Clicking it cannot edit the note.</p>
+        <h2>An interactive surface</h2>
+        <p>To draw the page in your own window, the host has to send the size, pointer positions, text and focus changes back to the page. Start by checking the scale. A click at the centre must land at the centre even on a second monitor.</p>
+    </Page>;
+}

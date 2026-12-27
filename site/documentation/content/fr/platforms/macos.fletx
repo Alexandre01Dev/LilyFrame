@@ -1,0 +1,14 @@
+// from: 478bd8a4
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Vérifiez les notes sur votre Mac avant de les distribuer. Reprenez <Xref page="learn/01-window">la leçon 1</Xref>.</Lead>
+        <p>Dans Terminal, revenez au dossier de la leçon. Si Terminal trouve FrogLight, dessinez la fenêtre sans la mettre au premier plan.</p>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture notes.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture notes.bmp"/></InHtml>
+        <p>Ouvrez notes.bmp dans Aperçu. Sur un Mac à deux pixels par point, l’image mesure 1 440 pixels sur 960. Si Terminal ne trouve pas froglight, indiquez le chemin complet de l’exécutable entre guillemets doubles.</p>
+        <p>Ensuite, <Xref page="learn/11-one-file">réunissez les fichiers</Xref> et vérifiez <Xref page="guides/package">le contenu de l’application</Xref>.</p>
+    </Page>;
+}

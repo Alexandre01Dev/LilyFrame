@@ -11,8 +11,8 @@ export const strings = {
         title: "Where does the memory go?",
         lead: "Scalpel looks inside an application while it runs, on a Mac. It shows what takes memory, and which part of the application it comes from. Mark a moment, go on using the application, and you see what has changed since.",
         invented: "The application and all its figures are invented for this demonstration.",
-        app: "Team Chat", day: "Saturday night", frame: "Scalpel, measuring the chat",
-        entries: [["19:42", "Inès", "Who takes the last slice?"], ["19:43", "Théo", "Already gone. Sorry."], ["19:58", "Nour", "The photos of tonight!"]],
+        app: "Team Chat", day: "Today", frame: "Scalpel, measuring the chat",
+        entries: [["10:32", "Lily", "Who takes the last share?"], ["10:33", "Mint", "Too late. Sorry."], ["10:40", "Moss", "The photos are in the album!"]],
         open: "Open the photos", close: "Close the photos", photos: "Photos",
         steps: ["Open the first line in Scalpel. It is this chat.", "Press Mark. Scalpel remembers this moment.", "Open the photos. The memory goes up.", "Close them. It comes down, but not all the way.", "Open main, at the bottom of Scalpel. What stayed is there."],
         found: "That is a leak: main still holds the pictures of a window that is closed.",
@@ -22,8 +22,8 @@ export const strings = {
         title: "Où passe la mémoire ?",
         lead: "Scalpel regarde dans une application pendant qu’elle tourne, sur un Mac. Il montre ce qui pèse, et de quelle partie de l’application cela vient. Posez un repère, continuez à vous servir de l’application, et vous voyez ce qui a changé depuis.",
         invented: "L’application et tous ses chiffres sont inventés pour cette démonstration.",
-        app: "Team Chat", day: "Samedi soir", frame: "Scalpel mesure la messagerie",
-        entries: [["19 h 42", "Inès", "Qui prend la dernière part ?"], ["19 h 43", "Théo", "Trop tard. Désolé."], ["19 h 58", "Nour", "Les photos de ce soir !"]],
+        app: "Team Chat", day: "Aujourd’hui", frame: "Scalpel mesure la messagerie",
+        entries: [["10 h 32", "Lily", "Qui prend la dernière part ?"], ["10 h 33", "Mint", "Trop tard. Désolé."], ["10 h 40", "Moss", "Les photos sont dans l’album !"]],
         open: "Ouvrir les photos", close: "Fermer les photos", photos: "Photos",
         steps: ["Ouvrez la première ligne dans Scalpel. C’est cette messagerie.", "Appuyez sur Repère. Scalpel retient ce moment.", "Ouvrez les photos. La mémoire monte.", "Fermez-les. Elle redescend, mais pas jusqu’en bas.", "Ouvrez main, en bas de Scalpel. Ce qui est resté est là."],
         found: "C’est une fuite : main garde les images d’une fenêtre fermée.",
@@ -153,12 +153,10 @@ export function scalpel(root, { lang = "en" } = {}) {
     };
 
     // ---- It works only while it is looked at. ----
-    let near = false, held = false, turn = 0, watch = 0, last = 0;
+    let near = false, held = false, turn = 0, watch = 0, pace = 0;
     const picture = (now) => {
         turn = 0;
-        if (!still.matches) turn = requestAnimationFrame(picture);
-        if (now - last < 30) return;                   // (thirty pictures a second are enough for calm water)
-        last = now;
+        if (!still.matches) pace = setTimeout(() => { turn = requestAnimationFrame(picture); }, 26);   // (thirty pictures a second are enough for calm water)
         const fresh = stale && now - painted > 400;
         if (fresh) { stale = false; painted = now; paintMap(); }
         pond.draw(still.matches ? 40 : seconds(), fresh);
@@ -169,6 +167,7 @@ export function scalpel(root, { lang = "en" } = {}) {
         frame.contentWindow?.hold?.(!on);
         clearInterval(watch);
         cancelAnimationFrame(turn);
+        clearTimeout(pace);
         turn = 0;
         if (!on) return;
         watch = setInterval(() => { follow(); if (still.matches && pond && stale) requestAnimationFrame(picture); }, 400);
