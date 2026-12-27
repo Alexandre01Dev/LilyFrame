@@ -2175,6 +2175,11 @@ impl LiveSite {
     /// Only used by LiveSite::open, whose site callbacks come from the
     /// current platform. Files inside the build directory are never inputs.
     fn prepared_inputs(&self, dom: &Dom, document: &str, picture: &[u8]) -> Option<Vec<u8>> {
+        // A prebuilt page's text runs were split for the system fonts. A custom face
+        // may cover only some sequences and must be applied before that split.
+        if crate::font_fallback::emoji_file().is_some() {
+            return None;
+        }
         let o = &self.options;
         if o.xhtml || !o.scripting || !o.keep_compilation || !o.states || !o.best_effort || !o.stylesheets.is_empty()
             || o.root_id.is_some() || o.standards_mode.is_some() || o.small_viewport.is_some() || o.large_viewport.is_some()
@@ -2407,8 +2412,7 @@ impl LiveSite {
         let (at, _) = Placement::of(&page.tree, page.tree.placed(root));
         let mut bundle = Bundle { nodes: node_records(&page.tree, root), page_scrollbar, ..Bundle::default() };
         // The fonts: the page's own (Times New Roman), then each face its texts and struts name.
-        let faces = platform_faces();
-        bundle.faces.push((String::new(), faces.get("times new roman").cloned().unwrap_or_default()));
+        bundle.faces.push((String::new(), lilyframe_compiler::site::default_font_file().unwrap_or_default()));
         let mut used: Vec<String> = Vec::new();
         for &n in &at.nodes {
             let node = &page.tree[n];

@@ -4976,17 +4976,13 @@ fun testScalpelsOwnTreeListedWithAllItsProcesses() {
     model = m.update(model, 1, m.keyInput("x"));
     same(effects(model), noLines());
     same(digest(model, 1), [
-        "screen=trees lang=en",
-        "crumbs=running trees",
+        "screen=unbound lang=en",
+        "crumbs=running trees › unbound-electron · Unbound options",
         "status busy=false at='15:00:01' auto=false every=5 mark=null gone=false",
-        "message='unbound-electron 750 already runs on FrogLight'",
-        "keys=↑↓:move | ⏎:open | 1-9:open # | p:type a pid | s:pick processes | r:list again | o:open a report | t:Tracy | n:open in a new pane | L:→ Français | q:quit",
-        "tint=accent",
-        "trees listed=true forCompare=null typing=null cpu=false prompt=false",
-        "item 0 1 unbound-electron 'unbound-electron (FrogLight)' tags=without the JS bridge library native=false self=false unbound=false pid=750 'unbound-electron 750' 'Resources/app' processes=2 rss=48.8281 ram=null total=null cpu=null selected=true",
-        "item 1 2 electron 'Electron' tags= native=false self=false unbound=true pid=710 'Claude 710' '' processes=2 rss=126.9531 ram=null total=null cpu=null selected=false",
-        "item 2 3 froglight 'FrogLight' tags=self,JS bridge,Node native=true self=true unbound=false pid=730 'Scalpel 730' 'tools/scalpel-window' processes=6 rss=155.6641 ram=null total=null cpu=null selected=false"
+        "message=null",
+        "tint=warn"
     ]);
+    model = m.update(model, 1, m.keyInput("q"));
     model = m.update(model, 1, m.pickInput(2));
     same(effects(model), [
         "pane=1 sample a 730 except=[750]"

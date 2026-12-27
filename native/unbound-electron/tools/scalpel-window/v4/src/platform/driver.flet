@@ -10,6 +10,9 @@ include std.system as system;
 include std.unbound as unbound;
 include model.model as md;
 include model.trees_model as tm;
+include model.unbound_options as opt;
+include model.sample as sampleTypes;
+import model.unbound_options.{Checked};
 include model.sampling as sl;
 include model.procs as pr;
 include model.tiles as tl;
@@ -169,8 +172,7 @@ fun perform(e: Effect) {
             });
         } else if (e.kind == "processes") {
             const found = sl.processesNow();
-            const noElectron: List<String> = [];
-            dispatch(e.pane, md.processesInput(pr.processRows(found, tm.findTrees(found, system.pid(), noElectron))));
+            dispatch(e.pane, md.processesInput(pr.processRows(found, tm.findTrees(found, system.pid(), knownBundles(found)))));
         } else if (e.kind == "sample") {
             var picks: List<Int>? = null;
             if (e.pids.length > 0) { picks = e.pids; }
@@ -187,15 +189,9 @@ fun perform(e: Effect) {
             dispatch(e.pane, md.reportInput(makeExample(e.tracy), title, e.tracy));
         } else if (e.kind == "unbound-probe") {
             // (The app's bundle read by the host, std.unbound: FrogLight's `--grant unbound`; without it, said why.)
-            probed(e.pane, e.pid, e.bundle);
+            probed(e);
         } else if (e.kind == "unbound") {
-            runPanes[e.id] = e.pane;
-            liveRuns = liveRuns + 1;
-            // (install: the offer named the official Electron to download, and the user started the run.)
-            var install = "false";
-            if (installs.containsKey(e.bundle) && installs[e.bundle] == 1) { install = "true"; }
-            const request = "{\"id\":" + str(e.id) + ",\"bundle\":" + json.quote(e.bundle) + ",\"settings\":null,\"vscode\":false,\"install\":" + install + "}";
-            unbound.start(request);
+            startChecked(e);
         } else if (e.kind == "unbound-stop") {
             unbound.stop(e.id);
         } else if (e.kind == "open-report" || e.kind == "save") {
@@ -203,7 +199,13 @@ fun perform(e: Effect) {
             dispatch(e.pane, md.errorInput("report", said("This window cannot choose a file: it only reads the machine. Open the web version (drop the files on its page) or the Node window to read a report.")));
         }
     } catch (error: Error) {
-        dispatch(e.pane, md.errorInput(e.kind, error.message));
+        if (e.kind == "unbound-probe") {
+            refuse(e, error.message);
+        } else if (e.kind == "unbound") {
+            dispatch(e.pane, md.runFailedInput(e.id, error.message));
+        } else {
+            dispatch(e.pane, md.errorInput(e.kind, error.message));
+        }
     }
 }
 
@@ -216,6 +218,73 @@ var runPanes: Map<Int, Int> = {};
 var liveRuns = 0;
 /// The bundles whose run first installs the official Electron of their version (1), as their offer said.
 var installs: Map<String, Int> = {};
+var verified: List<Checked> = [];
+var proofs: Map<Int, String> = {};
+var previewBundle = "";
+
+/// Only the native entry point supplies this local application, never the UI.
+export fun setPreviewBundle(path: String) { previewBundle = path; }
+
+fun knownBundles(found: List<sampleTypes.Process>): List<String> {
+    verified = opt.stillRunning(found, verified);
+    var out: List<String> = [];
+    for (check in verified) { out.add(check.bundle); }
+    return out;
+}
+
+fun refuse(e: Effect, reason: String) {
+    proofs[e.pane] = "";
+    if (e.website != "") {
+        dispatch(e.pane, md.websiteCheckedInput(e.pid, e.website, reason));
+    } else {
+        dispatch(e.pane, md.checkedInput(e.pid, e.bundle, reason, ""));
+    }
+}
+
+/// A fresh identity check at review and confirmation. No command line is retained or forwarded.
+fun identity(e: Effect): Checked? {
+    for (p in sl.processesNow()) {
+        if (p.pid == e.pid) {
+            const check = Checked(pid: p.pid, bundle: e.bundle, started: p.started ?? 0);
+            if (e.website != "" || opt.matches(p, check)) { return check; }
+            return null;
+        }
+    }
+    return null;
+}
+
+fun targetBundle(e: Effect): String {
+    if (e.website == "") { return e.bundle; }
+    if (!opt.websiteOK(e.website)) { return ""; }
+    return previewBundle;
+}
+
+fun proof(p: Checked, answer: String): String {
+    return str(p.pid) + "/" + str(p.started) + "/" + p.bundle + "/" + answer;
+}
+
+fun startChecked(e: Effect) {
+    const target = targetBundle(e);
+    const same = identity(e);
+    const changed = said("The process changed. Select it again.");
+    if (!unbound.available() || target == "" || same == null || !proofs.containsKey(e.pane)) {
+        dispatch(e.pane, md.runFailedInput(e.id, changed));
+        return;
+    }
+    const p: Checked = same;
+    const previous = proofs[e.pane];
+    proofs[e.pane] = "";
+    const answer = unbound.probe(target);
+    if (previous != proof(p, answer)) {
+        dispatch(e.pane, md.runFailedInput(e.id, changed));
+        return;
+    }
+    const install = installs.containsKey(target) && installs[target] == 1;
+    const request = opt.reviewedLaunch(e.id, target, e.website, e.vscode, install, answer);
+    unbound.start(request);
+    runPanes[e.id] = e.pane;
+    liveRuns = liveRuns + 1;
+}
 
 fun jsonAt(a: Json, i: Int): Json {
     const v = a.at(i);
@@ -231,18 +300,54 @@ fun runOver(id: Int) {
 }
 
 /// An app's bundle read: what its code is, or why it cannot start.
-fun probed(pane: Int, pid: Int, bundle: String) {
+fun probed(e: Effect) {
+    proofs[e.pane] = "";
     if (!unbound.available()) {
-        dispatch(pane, md.probedInput(pid, said("This window is not granted unbound: start Scalpel with --grant unbound (scalpel.cmd does)."), ""));
+        refuse(e, said("This window is not granted unbound: start Scalpel with --grant unbound (scalpel.cmd does)."));
         return;
     }
-    const found = json.parse(unbound.probe(bundle));
+    const bundle = targetBundle(e);
+    if (bundle == "") {
+        refuse(e, said("Website preview is unavailable in this build."));
+        return;
+    }
+    const same = identity(e);
+    if (same == null) {
+        refuse(e, said("The process changed. Select it again."));
+        return;
+    }
+    const p: Checked = same;
+    const answer = unbound.probe(bundle);
+    const found = json.parse(answer);
     const problem = textOf(found, "problem");
     if (problem != "") {
-        dispatch(pane, md.probedInput(pid, problem, ""));
+        if (e.website == "" && problem.startsWith("no app.asar and no app folder")) {
+            var family = "no-package";
+            if (textOf(found, "family") == "cef") { family = "cef"; }
+            dispatch(e.pane, md.checkedInput(e.pid, e.bundle, family, ""));
+        } else {
+            refuse(e, problem);
+        }
         return;
     }
-    var code = said("Its code, the folder Contents/Resources/app, is started on unbound-electron from there, as a packaged app.");
+    const kind = textOf(found, "kind");
+    if (!opt.packageOK(bundle, kind, textOf(found, "path").replace("\\", "/"), textOf(found, "resources").replace("\\", "/"))) {
+        refuse(e, said("This process has no compatible Electron package."));
+        return;
+    }
+    if (e.website != "") {
+        if (kind != "folder") {
+            refuse(e, said("Website preview is unavailable in this build."));
+            return;
+        }
+        proofs[e.pane] = proof(p, answer);
+        dispatch(e.pane, md.websiteCheckedInput(e.pid, e.website, ""));
+        return;
+    }
+    verified = opt.remember(verified, p);
+    proofs[e.pane] = proof(p, answer);
+    installs[bundle] = 0;
+    var code = said("Its code is read from {path}…").replace("{path}", "Contents/Resources/app");
     if (textOf(found, "kind") == "asar") {
         const mb = Float(intOf(found, "bytes")) / 1048576.0;
         const text = said("Its code, Contents/Resources/app.asar ({files} files, {mb} MB), is unpacked to a scratch folder and started on unbound-electron, as a packaged app.");
@@ -253,7 +358,7 @@ fun probed(pane: Int, pid: Int, bundle: String) {
         const r: Json = runtime;
         code = code + " " + runnerSaid(r, bundle);
     }
-    dispatch(pane, md.probedInput(pid, "", code));
+    dispatch(e.pane, md.checkedInput(e.pid, e.bundle, "", code));
 }
 
 /// What runs the app's main process (the probe's runtime), said: its own Electron as Node, the official Electron of
@@ -262,6 +367,9 @@ fun runnerSaid(r: Json, bundle: String): String {
     const runner = textOf(r, "runner");
     const version = textOf(r, "electron");
     installs[bundle] = 0;
+    if (runner == "app" && version != "") {
+        return said("The app permits Electron {version} to run as Node. Confirm to use its executable in that mode for the main process. Native modules still depend on the app.").replace("{version}", version);
+    }
     if (runner == "app") {
         return said("Its main process runs on the app's own Electron as Node, so its native modules load.");
     }
@@ -277,6 +385,9 @@ fun runnerSaid(r: Json, bundle: String): String {
             const text = said("Its native modules are built for Electron {version}, whose own Node the app does not lend: starting it first downloads the official Electron {version} (about {mb} MB) from {url}, checks its SHA-256 and keeps it in {dir} for the next runs.");
             return text.replace("{version}", version).replace("{mb}", str(intOf(install, "approxMb"))).replace("{url}", textOf(install, "url")).replace("{dir}", textOf(install, "dir"));
         }
+    }
+    if (runner == "node" && version != "") {
+        return said("Electron {version} cannot serve as Node here. Scalpel will use local Node without downloading anything. Native modules may be incompatible.").replace("{version}", version);
     }
     return said("Its main process runs on Node: native modules built for its Electron may not load.");
 }
@@ -299,7 +410,10 @@ fun pollRuns() {
             const got = ev.get("lines");
             if (got != null) {
                 const list: Json = got;
-                for (j in 0..list.length) { lines.add(jsonAt(list, j).text); }
+                for (j in 0..list.length) {
+                    const line = jsonAt(list, j).text;
+                    if (!line.contains("SCALPEL_PREVIEW_URL=")) { lines.add(line); }
+                }
             }
             dispatch(pane, md.runLogInput(id, lines));
         } else if (type == "unbound-exit") {
@@ -314,14 +428,13 @@ fun pollRuns() {
 
 /// The running trees from the system's table, given to the pane that listed them.
 fun listed(pane: Int, table: List<Process>) {
-    const noElectron: List<String> = [];
     const found = sl.processesOf(table);
     const read = nowMs();
     var rates = tm.cpuRates(found, listCpu, 0);
     if (listAt > 0) { rates = tm.cpuRates(found, listCpu, read - listAt); }
     listCpu = tm.cpuTimes(found);
     listAt = read;
-    dispatch(pane, md.treesInput(tm.withCpu(tm.findTrees(found, system.pid(), noElectron), rates)));
+    dispatch(pane, md.treesInput(tm.withCpu(tm.findTrees(found, system.pid(), knownBundles(found)), rates)));
 }
 
 /// A tree's sample with what its processes took of the machine since the tree's sample before (sampling.flet's
@@ -460,6 +573,7 @@ fun textOf(j: Json, name: String): String {
     const v = j.get(name);
     if (v == null) { return ""; }
     const known: Json = v;
+    if (!known.isString) { return ""; }
     return known.text;
 }
 
@@ -487,7 +601,8 @@ fun inputOf(j: Json): Input? {
     if (type == "measure") { return md.measureInput(textOf(j, "key")); }
     if (type == "pick") { return md.pickInput(intOf(j, "index")); }
     if (type == "back") { return md.backInput(intOf(j, "depth")); }
-    if (type == "unbound") { return md.unboundInput(intOf(j, "index")); }
+    if (type == "unbound") { return md.unboundInput(intOf(j, "index")) with { pid: intOf(j, "pid") }; }
+    if (type == "website") { return md.websiteInput(textOf(j, "text")); }
     if (type == "lang") { return md.langInput(textOf(j, "lang")); }
     if (type == "select") {
         if (j.has("id")) { return md.selectInput(textOf(j, "id")); }

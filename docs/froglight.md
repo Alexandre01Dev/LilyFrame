@@ -336,6 +336,28 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   captures and PNG screenshots over their common area: the share of identical pixels, the share within 8, the mean
   difference, and a picture of where they differ.
 
+### Choosing an emoji font
+
+FrogLight uses the system's font selection by default. Pass `--emoji-font system` to request it explicitly,
+or give the path to a local TrueType or OpenType face for this launch. For a collection, append `#` and
+the zero-based face number. The file stays local and FrogLight does not install it.
+
+```sh
+froglight --site ./app --page index.html --emoji-font system
+froglight --site ./app --page index.html --emoji-font "./fonts/Emoji.ttf"
+froglight app.lfb --emoji-font "./fonts/Faces.ttc#1"
+```
+
+For a live page FrogLight chooses the font before layout. A sequence stays together, including skin tones,
+flags and joined characters. If the file lacks a visible character, the entire sequence keeps its usual
+font selection. Text presentation (U+FE0E) also keeps the usual selection. The engine shapes the chosen
+face and draws colour when it supports the font's colour format. An unreadable file stops startup with
+an error. Restart with `--emoji-font system` to undo the choice.
+
+With a custom font FrogLight skips saved startup pictures and recomputes text runs from the application's
+page when available. In a legacy bundle containing only prebuilt text nodes, a node changes face only
+when all its text is covered emoji. Text and emoji baked into one mixed node keep their original face.
+
 ## Choosing what to compile at launch
 
 A site can put `lilyframe.launch.json` in the folder passed to `--site`. Each field is optional.
@@ -1205,6 +1227,13 @@ Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a ho
   in script (Bootstrap's color-modes.js: bs5-album) is drawn dark on a dark system, as Edge draws it.
 - **Each frame**: `__lily_pump(now)` runs the timers due, `requestAnimationFrame` among them; the window wakes when the
   next one is due.
+- **Between two frames**: a timer due before the screen's next beat, or news for the scripts (the network, a worker),
+  has its turn without a frame; the frame comes at the beat, which is the one of the page's animation frames
+  (`Scripts::beat_after`). Timers of no delay that follow each other have a turn each millisecond.
+- **A busy screen (macOS)**: a picture made while the window's three drawables are all on their way to the screen is not
+  drawn, for drawing it would wait for one; the scripts and the input go on, and a picture is drawn as soon as there is
+  room, or at the next beat. A thread waits for the drawable (`screen_room.rs`). After a tenth of a second without a
+  picture the loop waits as it did.
 - **Input**: presses and releases become `mousedown`, `mouseup` and `click` on the element under the pointer; keys
   become `keydown` and `keyup` on the focused element.
 - **Host operations**: `console`, `box`, `script.load` (from the bundle), `focus` and `active` are answered.

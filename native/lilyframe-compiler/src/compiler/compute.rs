@@ -290,13 +290,13 @@ impl Compilation {
                 (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
                 _ => view_box_ratio(self.dom[element].attr("viewbox")),
             };
-            self.svg_natural(s, width, height, ratio);
+            self.svg_natural(s, c, width, height, ratio);
             return drawn;
         }
         if let Some(shown) = super::build::shown_by_content(&self.dom, &self.options, element, c) {
             let density = self.density_of(shown);
             match self.natural_of(shown, density, c) {
-                Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, None, None, stretched),
+                Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, c, None, None, stretched),
                 Some(Natural { width, height, ratio: true, .. }) => self.natural(s, width, height),
                 Some(Natural { width, height, .. }) => self.natural = Some((width, height)),
                 None => self.natural = Some((0.0, 0.0)),
@@ -316,7 +316,7 @@ impl Compilation {
             // An SVG is a document of its own, whose sides and ratio count one by one; an image is as an img's; another
             // document, a plugin or nothing has the default object size and no ratio.
             if let Some(sides) = shown.as_deref().filter(|_| self.options.site.is_some()).and_then(crate::site::svg_sides) {
-                self.svg_natural(s, sides.width, sides.height, sides.ratio.unwrap_or(0.0));
+                self.svg_natural(s, c, sides.width, sides.height, sides.ratio.unwrap_or(0.0));
             } else if let Some((w, h)) = self.object_size(element) {
                 let [_, _, w, h] = shown_part(c, w, h);
                 self.natural(s, w, h);
@@ -340,7 +340,7 @@ impl Compilation {
         let natural = self.natural_size(element, c);
         let mut part = None;
         match natural {
-            Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, None, None, stretched),
+            Some(Natural { stretched, .. }) if stretched > 0.0 => self.svg_natural(s, c, None, None, stretched),
             Some(Natural { width, height, ratio: true, .. }) => {
                 let shown = shown_part(c, width, height);
                 part = (shown != [0.0, 0.0, width, height]).then_some((shown, width, height));
@@ -1894,6 +1894,24 @@ impl Compilation {
     /// character is drawn in the first of its rules (the last declared first) whose range holds it and whose file has
     /// it; the characters none of them has go on to the font group and the system's fallback, as a face's own.
     pub(crate) fn fallback_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        let Some(emoji) = crate::fallback::emoji_runs(text) else { return self.normal_runs(text, face, c) };
+        let mut parts = Vec::new();
+        let ordinary = |part: &str, parts: &mut Vec<_>| {
+            if !part.is_empty() {
+                parts.extend(self.normal_runs(part, face, c).unwrap_or_else(|| vec![(part.to_owned(), None)]));
+            }
+        };
+        let mut at = 0;
+        for range in emoji {
+            ordinary(&text[at..range.start], &mut parts);
+            at = range.end;
+            parts.push((text[range].to_owned(), Some(crate::fallback::EMOJI_FACE.to_owned())));
+        }
+        ordinary(&text[at..], &mut parts);
+        Some(parts)
+    }
+
+    fn normal_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
         let before: Vec<_> = self.spaceless_families(c).iter().filter_map(|f| crate::site::face_segments(&self.fallback_face(f, c)?)).collect();
         if before.is_empty() {
             return self.face_runs(text, face, c);
@@ -2957,7 +2975,7 @@ impl Compilation {
 
     /// An svg's natural size, its element's or its document's: the sides and the ratio (0 for none) it gives, each on its
     /// own.
-    fn svg_natural(&mut self, s: &mut UiStyle, width: Option<f64>, height: Option<f64>, ratio: f64) {
+    fn svg_natural(&mut self, s: &mut UiStyle, c: &Computed, width: Option<f64>, height: Option<f64>, ratio: f64) {
         let ratio = if s.contain.has(UiContain::Size) { 0.0 } else { ratio };
         // (A size its content gives is as none: Chromium 152, WPT css-sizing `svg-intrinsic-size-003`, `-006`, where a ratio
         // of `aspect-ratio` counts as a view box's too.)
@@ -2974,6 +2992,19 @@ impl Compilation {
         } else if ratio > 0.0 {
             if s.aspect_ratio <= 0.0 {
                 s.aspect_ratio = -ratio;
+            }
+            // An in-flow grid item with a view box alone has no natural lengths. While a percentage height
+            // waits for its row, the column sizes the ratio box. Once the row is known the height sizes it.
+            // A measured 300px fallback would instead enlarge both implicit tracks.
+            if width.is_none()
+                && height.is_none()
+                && s.width == UiLength::Auto
+                && (s.height.unit == UiLengthUnit::Percent || s.height.calc_percent() != 0.0)
+                && matches!(c.parent_display.as_deref(), Some("grid" | "inline-grid"))
+                && !matches!(s.position, UiPosition::Absolute | UiPosition::Fixed)
+            {
+                self.natural = None;
+                return;
             }
             let across = width.unwrap_or_else(|| height.map_or(DEFAULT_OBJECT_SIZE.0, |h| h * ratio));
             self.natural = Some((across, height.unwrap_or(across / ratio)));
@@ -3261,7 +3292,8 @@ pub fn tokens(value: &str) -> Vec<String> {
 /// Whether a site's page, whose pictures the host decodes itself (its decode.rs), shows a WebP and an AVIF on this
 /// system: a `picture`'s source of that kind is then taken, as Chromium takes it. (Windows reads an AVIF only where its
 /// AV1 extension is installed: passed over there.) A bundle's pictures are decoded by its writer, which has neither.
-pub(crate) const WEBP_HERE: bool = cfg!(any(windows, target_os = "macos"));
+pub(crate) const WEBP_HERE: bool = cfg!(any(windows, target_os = "macos", target_os = "android"));
+// Android's minimum API 30 has no guaranteed AVIF decoder. Keep a picture's fallback available.
 pub(crate) const AVIF_HERE: bool = cfg!(target_os = "macos");
 
 /// A picture this host does not decode by its address (JPEG XL; a WebP and an AVIF but `here`, in a site's page on a

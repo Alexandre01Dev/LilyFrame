@@ -72,6 +72,7 @@ export fun startSource() {
         send("ready", "");
         return;
     }
+    d.setPreviewBundle(example.previewBundle());
     m.answerLocally(fun(channel: String, payload: String) { d.answer(channel, payload); });
     d.drive(fun(pane: Int, view: View, tree: Tree?) { m.showView(pane, view, tree); },
         fun(tiles: Tiles) { m.showTiles(tiles); },
@@ -81,7 +82,7 @@ export fun startSource() {
 }
 
 /// The example a window that chooses no file shows (a black box report, or a Tracy capture): what Scalpel's reader
-/// says of the examples' files, written at build time (native_example.flet, made by build-native.ps1: the reader is
+/// says of the examples' files, written at build time (native_example.flet, made by generate-native-example.cjs: the reader is
 /// Froglet the C backend does not compile yet) and made the model's records here, said to be an example.
 fun exampleReport(tracy: Bool): ReportView {
     if (tracy) {

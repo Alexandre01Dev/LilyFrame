@@ -3160,6 +3160,35 @@ fn an_inserted_script_runs_once_its_file_came() {
     assert_eq!(w.eval("loaded.join()"), "/quick.js,/slow.js,/one.js,../two.js,https://cdn.test/three.js");
 }
 
+/// Resuming the parser after one slow download must not put every remaining
+/// deferred script into one entry to the engine, beyond the host's deadline.
+#[test]
+fn a_resumed_deferred_script_yields_before_the_next_after_a_full_slice() {
+    let mut w = World::new();
+    for file in ["/one.js", "/two.js"] {
+        let code = format!("{{const end = Date.now() + 60; while (Date.now() < end) {{}} order.push('{file}')}}");
+        w.host.web_scripts.insert(file.into(), (code, file == "/one.js"));
+    }
+    w.call(
+        "__lily_load",
+        r##"{"href":"https://net.test/","network":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","c":[
+          {"i":2,"t":"head","c":[
+           {"i":3,"t":"script","r":"globalThis.order=[];document.addEventListener('DOMContentLoaded',()=>order.push('ready'));addEventListener('load',()=>order.push('load'))"},
+           {"i":4,"t":"script","a":{"src":"/one.js","defer":""}},
+           {"i":5,"t":"script","a":{"src":"/two.js","defer":""}}]},
+          {"i":6,"t":"body"}]}]}}"##,
+    );
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("order.join()"), "");
+    w.host.web_scripts.get_mut("/one.js").unwrap().1 = false;
+    assert_eq!(w.call("__lily_pump", "1000"), "1000");
+    assert_eq!(w.eval("order.join() + ':' + document.readyState"), "/one.js:interactive");
+    assert_eq!(w.call("__lily_pump", "1016"), "1016");
+    assert_eq!(w.eval("order.join()"), "/one.js,/two.js");
+    w.call("__lily_pump", "1032");
+    assert_eq!(w.eval("order.join() + ':' + document.readyState"), "/one.js,/two.js,ready,load:complete");
+}
+
 /// A page from the web reads its document as its scripts' files come: a script the parser met waits for its file, and what
 /// is after it with it, the page going on (timers, a script that came); one with `async` waits for its own alone, and
 /// holds `load` only.
@@ -3428,6 +3457,82 @@ fn a_sibling_frame_of_the_same_origin_tells_its_address_and_has_a_document() {
     assert_eq!(w.eval("[o.location.href, o.location.pathname, String(o.location), o === parent.frames['c-k']].join()"), "https://net.test/w/b?k=1,/w/b,https://net.test/w/b?k=1,true");
     assert_eq!(w.eval("const e = parent.frames['other']; try { e.document; 'read' } catch (x) { x.name }"), "SecurityError");
     assert_eq!(w.eval("String(parent.frames['none'])"), "undefined");
+}
+
+/// Only a web window whose host requested form navigations sends its successful controls this way.
+/// Each request goes to this test's in-memory host.
+#[test]
+fn window_forms_use_the_navigation_channel_when_requested() {
+    let w = World::new();
+    let page = PAGE.replace(r#""href":"file:///site/page.html""#, r#""href":"https://form.test/home","goes":true,"network":true,"formNavigation":true"#);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"document.body.innerHTML = `
+         <input form=f name=k value=first><form id=f method=get rel=noreferrer action="/other">
+         <input type=hidden name=next value="https://target.test/?a=b&amp;c=é +">
+         <input type=hidden name=k value=middle>
+         <button name=choice value=no>no</button>
+         <button id=ok name=choice value="yes !" formmethod=POST formaction="/save?state=1">go</button>
+         <input disabled name=ignore value=1><input type=checkbox name=unchecked>
+         <input type=checkbox checked name=check><input type=hidden name=k value="">
+         <textarea name=notes>first
+second</textarea></form><input name=k form=f value=last>`;
+         const f = document.getElementById('f'), button = document.getElementById('ok');
+         const legacy = [];
+         addEventListener('lilyframe:form', e => legacy.push(e.isTrusted));
+         f.addEventListener('submit', e => { if (e.submitter === button) f.elements.next.value += '&'; });
+         button.click();"#,
+    );
+    let body = crate::image::base64(b"k=first&next=https%3A%2F%2Ftarget.test%2F%3Fa%3Db%26c%3D%C3%A9+%2B%26&k=middle&choice=yes+%21&check=on&k=&notes=first%0D%0Asecond&k=last");
+    assert_eq!(w.host.navigated, [format!(r#"{{"url":"https://form.test/save?state=1","replace":false,"policy":"no-referrer","form":true,"post":{{"type":"application/x-www-form-urlencoded","body":"{body}"}}}}"#)]);
+    assert_eq!(w.eval("legacy.length"), "0");
+}
+
+#[test]
+fn window_forms_honor_cancellation_and_do_not_downgrade_unsupported_posts_to_get() {
+    let w = World::new();
+    let page = PAGE.replace(r#""href":"file:///site/page.html""#, r#""href":"https://form.test/home","goes":true,"network":true,"formNavigation":true"#);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"document.body.innerHTML = '<form id=f method=post action="/save"><input name=x value=a><input type=submit name=send id=b value=go></form>';
+         const f = document.getElementById('f'), b = document.getElementById('b');
+         f.addEventListener('submit', e => e.preventDefault(), { once:true });
+         f.requestSubmit(b);
+         b.addEventListener('click', e => e.preventDefault(), { once:true });
+         b.click();
+         f.dispatchEvent(new SubmitEvent('submit', {submitter:b}));
+         f.enctype = 'text/plain'; f.submit();
+         f.enctype = 'multipart/form-data'; f.submit();
+         f.enctype = 'application/x-www-form-urlencoded'; f.action = 'http://form.test/plain'; f.submit();
+         f.action = '/save'; f.target = '_blank'; f.submit(); f.target = '_self';
+         f.addEventListener('submit', () => f.remove(), {once:true}); b.click();"#,
+    );
+    assert!(w.host.navigated.is_empty(), "{:?}", w.host.navigated);
+    assert!(!w.host.ops.iter().any(|op| op == "submit"));
+    w.eval("document.body.appendChild(f); f.submit(); b.formMethod = 'get'; b.formAction = '/go?old=1'; f.requestSubmit(b);");
+    assert_eq!(w.host.navigated, [
+        r#"{"url":"https://form.test/save","replace":false,"form":true,"post":{"type":"application/x-www-form-urlencoded","body":"eD1h"}}"#,
+        r#"{"url":"https://form.test/go?x=a&send=go","replace":false,"form":true}"#,
+    ]);
+}
+
+#[test]
+fn window_forms_keep_the_preload_on_hosts_that_did_not_opt_in() {
+    let w = World::new();
+    let page = PAGE.replace(r#""href":"file:///site/page.html""#, r#""href":"https://form.test/home","goes":true,"network":true"#);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"document.body.innerHTML = '<form method=post action="/save"><button name=action value=ok>go</button></form>';
+         const told = [];
+         addEventListener('lilyframe:form', e => told.push([e.isTrusted, e.detail.submitter.value]));
+         document.querySelector('button').click();"#,
+    );
+    assert_eq!(w.eval("told.join()"), "true,ok");
+    assert!(w.host.navigated.is_empty());
+    assert_eq!(w.host.ops.iter().filter(|op| *op == "submit").count(), 1);
 }
 
 /// A form that goes is told to the host's own script (a browser's preload, which sends it): once, after a `submit` the page

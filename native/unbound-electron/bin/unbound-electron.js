@@ -36,7 +36,7 @@ if (restarted) {
   delete process.env.UNBOUND_ELECTRON_JS_FLAGS_SET;
   require('../lib/malloc.cjs').restoreNodeEnv();
 }
-const given = argv[0];
+let given = argv[0];
 const target = path.resolve(given);
 if (!fs.existsSync(target)) {
   process.stderr.write(`unbound-electron: ${given} does not exist\n`);
@@ -46,7 +46,10 @@ if (!fs.existsSync(target)) {
 let appPath;
 let main;
 if (fs.statSync(target).isDirectory()) {
-  appPath = target;
+  appPath = process.env.UNBOUND_ELECTRON_ASAR_SCRATCH
+    ? require('../lib/secondary-asar.cjs').prepare(target) : target;
+  // Pass the private root through the optional single restart, without mounting it again.
+  if (appPath !== target) given = argv[0] = appPath;
   let pkg = {};
   try {
     pkg = JSON.parse(fs.readFileSync(path.join(appPath, 'package.json'), 'utf8'));
@@ -69,7 +72,9 @@ if (!fs.existsSync(main)) {
 // and on macOS an app bundle to run from (lib/app-bundle.cjs), which the system frameworks take from the path a process
 // was started by. UNBOUND_ELECTRON_JS_FLAGS_SET marks the second start, so that a flag this Node does not show in its
 // execArgv cannot start it over and over.
-if (!restarted && process.platform !== 'win32' && typeof process.execve === 'function') {
+// An Electron executable lent as Node already has its own bundle, flags and loader.
+const borrowedElectron = process.platform === 'darwin' && process.versions.electron && process.env.ELECTRON_RUN_AS_NODE === '1';
+if (!borrowedElectron && !restarted && process.platform !== 'win32' && typeof process.execve === 'function') {
   const again = require('../lib/js-flags.cjs').mainRestartArgs({ execPath: process.execPath, execArgv: process.execArgv, script: __filename, args: argv });
   const bundled = require('../lib/app-bundle.cjs').mainExecutable({ appPath });
   // Use the same exec for libmalloc, the bundle and the V8 flags.

@@ -1270,6 +1270,42 @@ pub extern "C" fn lfh_abi_version() -> u32 {
     guard(HOST_ABI_VERSION, || HOST_ABI_VERSION)
 }
 
+/// Enable complete emoji sequences for the calling thread's glyph callbacks.
+#[unsafe(no_mangle)]
+pub extern "C" fn lfh_enable_emoji_sequences() -> u32 {
+    guard(LFH_PANIC, || {
+        fault::point();
+        crate::clusters::emoji::enable();
+        LFH_OK
+    })
+}
+
+/// The UTF-16 sequence of this glyph, -1 for a continuation, 0 for ordinary text.
+///
+/// # Safety
+/// `file` is the callback's NUL-terminated face name. `out` is null or writable for `capacity` units.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_emoji_sequence(file: *const c_char, codepoint: u32, out: *mut u16, capacity: u32) -> i32 {
+    guard(0, || {
+        fault::point();
+        if file.is_null() || codepoint < 0x231A {
+            return 0;
+        }
+        // SAFETY: the name belongs to the calling glyph callback.
+        let Ok(file) = unsafe { CStr::from_ptr(file) }.to_str() else { return 0 };
+        crate::clusters::emoji::lookup(file, codepoint, |units| {
+            if units.is_empty() {
+                return -1;
+            }
+            if !out.is_null() && units.len() <= capacity as usize {
+                // SAFETY: capacity was checked and the source is private to the host.
+                unsafe { std::ptr::copy_nonoverlapping(units.as_ptr(), out, units.len()) };
+            }
+            units.len() as i32
+        }).unwrap_or(0)
+    })
+}
+
 /// ABI 3: installs the engine's text functions for the process, before the first view opens. The first call counts:
 /// `LFH_ALREADY_SET` after it (or once a page was compiled without them).
 ///

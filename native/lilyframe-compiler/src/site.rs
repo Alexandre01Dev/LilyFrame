@@ -2277,6 +2277,9 @@ pub fn site_face_file(face: &str) -> Option<String> {
 
 /// The file of a face: a site's own, else the platform's.
 pub fn face_file(face: &str) -> Option<String> {
+    if face == crate::fallback::EMOJI_FACE && let Some(file) = crate::fallback::emoji_file() {
+        return Some(file.to_owned());
+    }
     site_face_file(face).or_else(|| platform_faces().get(face).cloned())
 }
 
@@ -2793,6 +2796,9 @@ fn read_faces() -> HashMap<String, String> {
 pub fn add_stand_ins(faces: &mut HashMap<String, String>) {
     #[cfg(target_os = "android")]
     add_android_stand_ins(faces);
+    if cfg!(not(any(target_os = "macos", target_os = "android"))) {
+        add_linux_stand_ins(faces);
+    }
     for (family, stand_ins) in [
         ("system-ui", &["helvetica neue", "helvetica", "arial"][..]),
         ("-apple-system", &["system-ui"][..]),
@@ -2810,6 +2816,60 @@ pub fn add_stand_ins(faces: &mut HashMap<String, String>) {
             }
         }
     }
+}
+
+/// The faces a Linux machine lacks that pages (and the generic families, named after Windows' fonts in
+/// `fallback::generic`) ask for, as fontconfig answers them to Chromium: a font of the same widths first (Liberation's,
+/// Google's, URW's), then what the distributions and a small device have. Of one family for its four styles, and none for
+/// the families a browser takes the next name of the list for (Verdana, Menlo). A face the machine has keeps its own.
+#[cfg(not(windows))]
+pub fn add_linux_stand_ins(faces: &mut HashMap<String, String>) {
+    const SANS: &[&str] = &[
+        "liberation sans", "arimo", "nimbus sans", "dejavu sans", "noto sans", "open sans", "roboto", "ubuntu", "cantarell", "inter", "freesans",
+    ];
+    const SERIF: &[&str] = &["liberation serif", "tinos", "nimbus roman", "dejavu serif", "noto serif", "freeserif"];
+    const MONO: &[&str] = &[
+        "liberation mono", "cousine", "nimbus mono ps", "dejavu sans mono", "noto sans mono", "ubuntu mono", "roboto mono", "freemono",
+    ];
+    const SYSTEM: &[&str] = &["cantarell", "ubuntu", "noto sans", "dejavu sans"];
+    // (A machine with one font has it for every page: a serif text in it rather than no page.)
+    for (family, first, then) in [
+        ("arial", SANS, SERIF),
+        ("helvetica", SANS, SERIF),
+        ("times new roman", SERIF, SANS),
+        ("times", SERIF, SANS),
+        ("courier new", MONO, SANS),
+        ("courier", MONO, SANS),
+        ("consolas", MONO, SANS),
+        ("system-ui", SYSTEM, SANS),
+        ("calibri", &["carlito"][..], &[][..]),
+        ("cambria", &["caladea"][..], &[][..]),
+        ("georgia", &["gelasio"][..], &[][..]),
+    ] {
+        if faces.contains_key(family) {
+            continue;
+        }
+        let Some(stand_in) = first.iter().chain(then).find(|s| faces.contains_key(**s)) else { continue };
+        for style in ["", " bold", " italic", " bold italic"] {
+            if let Some(file) = faces.get(&format!("{stand_in}{style}")).cloned() {
+                faces.entry(format!("{family}{style}")).or_insert(file);
+            }
+        }
+    }
+}
+
+/// The file of the font a page's texts are set in when nothing names one: the machine's Times New Roman, or what stands
+/// in for it. On a machine without it (a device that holds an application and nothing else), the page's own first font
+/// (@font-face), then any of the machine's: always the same one. None: no font at all.
+pub fn default_font_file() -> Option<String> {
+    let faces = platform_faces();
+    if let Some(file) = faces.get("times new roman") {
+        return Some(file.clone());
+    }
+    let mut own: Vec<String> = site_faces().into_iter().filter(|face| !is_subset_face(face)).collect();
+    // (The plain one of a family before its bold and its italic, which are named after it.)
+    own.sort();
+    own.iter().find_map(|face| site_face_file(face)).or_else(|| faces.iter().min().map(|(_, file)| file.clone()))
 }
 
 /// The faces Android lacks that pages (and the generic families, named after Windows' fonts in `fallback::generic`)

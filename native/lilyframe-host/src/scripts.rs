@@ -1749,8 +1749,17 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let request = json::parse(arg)?;
             let url = request.get("url").and_then(Json::str).map(str::to_owned)?;
             let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+            // A window form is for the main process alone. A sandbox refusal or an absent transport
+            // must never fall back to an external opener or a URL-only request.
+            let form = request.get("form").is_some() || request.get("post").is_some();
+            if form {
+                let top = page && !data.frame && crate::electron::active() && crate::electron::network_page();
+                if !window_form_allowed(&request, top, view.sandboxed.kept) {
+                    return Some("1".into());
+                }
+            }
             #[cfg(unix)]
-            if let Some(socket) = data.browser.clone() {
+            if !form && let Some(socket) = data.browser.clone() {
                 if page && !data.frame && matches!(scheme.as_str(), "http" | "https") && crate::external::allowed(&url).is_some() {
                     let replace = request.get("replace").and_then(Json::boolean).unwrap_or(false);
                     let kind = if data.take_activation() { "link" } else if replace { "replace" } else { "redirect" };
@@ -2236,6 +2245,16 @@ fn named(name: &str) -> Named<'_> {
 fn said_by(name: &str) -> (Option<u8>, &str) {
     let said = name.strip_prefix("says ").and_then(|rest| rest.split_once('\n'));
     said.map_or((None, name), |(policy, name)| (Some(lilyframe_compiler::node::referrer_policy(policy)).filter(|&p| p != 0), name))
+}
+
+/// A form submitted by the network window itself. Subframes have their own route and sandbox checks in `frame.go`.
+fn window_form_allowed(request: &Json, top: bool, kept: u8) -> bool {
+    top && kept & lilyframe_compiler::node::Sandbox::NO_FORMS == 0
+        && request.get("form").and_then(Json::boolean) == Some(true)
+        && request.get("url").and_then(Json::str).is_some_and(|url| url.starts_with("https://"))
+        && request.get("post").is_none_or(|post| {
+            post.get("type").and_then(Json::str) == Some("application/x-www-form-urlencoded") && post.get("body").and_then(Json::str).is_some()
+        })
 }
 
 /// What a script's request or a link's says of its page (`policy`, `site::saying`): one of the policies, or '' for a request
@@ -3099,6 +3118,14 @@ impl Scripts {
         self.call(world, view, "__lily_frame_step", &format!("{:.4}", step.as_secs_f64() * 1000.0));
     }
 
+    /// The first beat of the page's animation frames after `after`: the bridge counts them from its clock's start, a step
+    /// apart (`nextFrame`), once it was told the screen's (`report_frame_step`). None before, or on a virtual clock.
+    pub fn beat_after(&self, after: Instant) -> Option<Instant> {
+        // (As told: to a ten-thousandth of a millisecond.)
+        let step = (self.told_frame_step?.as_secs_f64() * 1e7).round() / 1e4;
+        instant_after(self.started, beat_after(after.saturating_duration_since(self.started).as_secs_f64() * 1000.0, step)?)
+    }
+
     /// Whether the page's document is still read, its scripts' files on their way (a page from the web): it has not loaded.
     pub fn reads_page(&self) -> bool {
         self.data.borrow().reads
@@ -3463,8 +3490,9 @@ impl Scripts {
         }
         let target = target.map(|t| t.to_string()).unwrap_or_else(|| "\"none\"".into());
         let screen = crate::session::screen_origin();
+        let source = if mods & crate::session::TOUCH_CONTACT != 0 && matches!(kind, "down" | "up") { "\"pointerType\":\"touch\"," } else { "" };
         let event = format!(
-            "{{\"class\":\"pointer\",\"type\":{},\"target\":{target},\"init\":{{\"x\":{},\"y\":{},\"button\":{button},\"screenX\":{},\"screenY\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{},\"deltaX\":{},\"deltaY\":{}}}}}",
+            "{{\"class\":\"pointer\",\"type\":{},\"target\":{target},\"init\":{{{source}\"x\":{},\"y\":{},\"button\":{button},\"screenX\":{},\"screenY\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{},\"deltaX\":{},\"deltaY\":{}}}}}",
             json::quote(kind),
             at.0,
             at.1,
@@ -4357,6 +4385,38 @@ fn kept_at_its_origin(url: &str, file: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn window_forms_require_the_network_window_and_permission_to_submit() {
+        use lilyframe_compiler::node::Sandbox;
+        for text in [
+            r#"{"url":"https://site.test/a?q=b","form":true}"#,
+            r#"{"url":"https://site.test/b","form":true,"post":{"type":"application/x-www-form-urlencoded","body":"eD1h"}}"#,
+        ] {
+            let request = json::parse(text).unwrap();
+            assert!(window_form_allowed(&request, true, Sandbox::of(Some("allow-forms")).kept));
+            assert!(!window_form_allowed(&request, true, Sandbox::of(Some("allow-scripts")).kept));
+            assert!(!window_form_allowed(&request, false, 0));
+        }
+        for text in [
+            r#"{"url":"https://site.test/a","post":{}}"#,
+            r#"{"url":"https://site.test/a","form":true,"post":null}"#,
+            r#"{"url":"https://site.test/a","form":true,"post":{"type":"text/plain","body":"eD1h"}}"#,
+            r#"{"url":"http://site.test/a","form":true}"#,
+        ] {
+            assert!(!window_form_allowed(&json::parse(text).unwrap(), true, 0));
+        }
+    }
+
+    /// The host's frames fall on the beats the bridge gives the page's animation frames (`nextFrame`, 07-window.js).
+    #[test]
+    fn a_frame_is_due_at_the_next_beat() {
+        assert_eq!(beat_after(0.0, 8.0), Some(8.0));
+        assert_eq!(beat_after(7.9, 8.0), Some(8.0));
+        assert_eq!(beat_after(8.0, 8.0), Some(16.0));
+        assert_eq!(beat_after(100.0, 8.0), Some(104.0));
+        assert_eq!(beat_after(1.0, 0.0), None);
+    }
+
     /// A script's request says one of the policies, or that its page said none yet when it was made.
     #[test]
     fn a_requests_own_policy_is_its_own_the_answers_or_none() {
@@ -4532,6 +4592,11 @@ pub fn due_time(text: &str, now: f64) -> Option<f64> {
     let due: f64 = text.trim().parse().ok()?;
     let now = if now.is_finite() { now.max(0.0) } else { 0.0 };
     Some(if due.is_nan() { now } else { due.clamp(0.0, now + MAX_TIMER_DELAY_MS) })
+}
+
+/// The first of the beats `step` milliseconds apart, counted from zero, that comes after `at`.
+fn beat_after(at: f64, step: f64) -> Option<f64> {
+    (step > 0.0).then(|| ((at / step).floor() + 1.0) * step)
 }
 
 /// The instant `ms` milliseconds after `origin` (a time of the page's clock on the system's): a negative or NaN time

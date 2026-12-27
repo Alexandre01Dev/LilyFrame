@@ -1,7 +1,6 @@
-/// Scalpel v4, an unbound run offered (v1's drawUnbound): the warning, what the run does and its limits, then what this
-/// window can say of starting it. A window that only reads the machine (std.system: no program started, no file read)
-/// cannot start the run nor read the bundle: the screen says so, and what to do (the Node window's command); the same
-/// card, `NeedsDesktop`, is what a browser's page says of the screens that need the machine.
+/// Scalpel V4. Native options distinguish the selected package, a separate
+/// website preview and comparison of open processes. Remote V1 keeps its
+/// original Electron confirmation, and web pages keep NeedsDesktop.
 include std.dom;
 include std.json as json;
 include "../../styles/scalpel.moss" as s;
@@ -51,7 +50,120 @@ fun startButton(pane: Int): Node {
     return <button class={s.tool(primary: true)} disabled={true}>{m.tr("It cannot start")}</button>;
 }
 
+/// The native text backend reports inserted text via beforeinput. Keep only the
+/// current draft per pane, and only while editing. Enter checks it, never starts it.
+var drafts: Map<String, String> = {};
+
+fun optionKey(pane: Int, key: String) {
+    drafts[m.at(pane)] = "";
+    m.focusPane(pane);
+    m.sendTo(pane, json.quote(key));
+}
+
+fun reviewSite(pane: Int) {
+    const address = drafts.get(m.at(pane), "");
+    m.focusPane(pane);
+    m.sendTo(pane, "{\"type\":\"website\",\"text\":" + json.quote(address) + "}");
+}
+
+fun addressKey(pane: Int, e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    if (e.key == "Enter") {
+        e.preventDefault();
+        target.blur();
+        reviewSite(pane);
+    } else if (e.key == "Escape") {
+        e.preventDefault();
+        target.blur();
+        optionKey(pane, "b");
+    } else if (e.key == "Backspace") {
+        e.preventDefault();
+        var text = drafts.get(m.at(pane), "");
+        if (text.length > 0) { text = text.substring(0, text.length - 1); }
+        drafts[m.at(pane)] = text;
+        target.value = text;
+    }
+}
+
+fun addressText(pane: Int, e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    e.preventDefault();
+    var text = drafts.get(m.at(pane), "") + (e.data ?? "");
+    // Never silently truncate to a different *valid* address.
+    if (text.length > 2048) { text = ""; }
+    drafts[m.at(pane)] = text;
+    target.value = text;
+}
+
+fun siteEditor(pane: Int): Node {
+    drafts[m.at(pane)] = "";
+    return <div class={s.needCard}>
+        <p class={s.needText}>{m.tr("Enter a public HTTPS address without credentials, port, query or fragment.")}</p>
+        <p class={s.needText}>{m.tr("Use a simple path with no dots except a final .html or .htm.")}</p>
+        <input class={s.siteAddress} id={"z" + str(pane) + "-website"} placeholder="https://example.org/" autocomplete="off" spellcheck="false"
+            onKeyDown={fun(e: Event) { addressKey(pane, e); }} onBeforeInput={fun(e: Event) { addressText(pane, e); }}/>
+        <button class={s.tool(primary: true)} onClick={fun(e: Event) { reviewSite(pane); }}>{m.tr("Check URL")}</button>
+    </div>;
+}
+
+fun nativeActions(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const u = m.unboundOf(pane);
+    const mode = u.mode ?? "";
+    if (mode == "electron" && u.ready) { out.add(startButton(pane)); }
+    if (mode == "website" && u.ready) {
+        out.add(<button class={s.tool(primary: true)} data-key="x" onClick={fun(e: Event) { optionKey(pane, "x"); }}>{m.tr("Confirm website")}<kbd class={s.toolKbd}>x</kbd></button>);
+    }
+    if (mode == "website" || mode == "edit") {
+        out.add(<button class={s.tool} onClick={fun(e: Event) { optionKey(pane, "b"); }}>{m.tr("Back to options")}</button>);
+    }
+    if (mode != "verify" && mode != "edit") {
+        out.add(<button class={s.tool} data-key="u" onClick={fun(e: Event) { optionKey(pane, "u"); }}>{m.tr("Open a website")}<kbd class={s.toolKbd}>u</kbd></button>);
+    }
+    out.add(<button class={s.tool} data-key="c" onClick={fun(e: Event) { optionKey(pane, "c"); }}>{m.tr("Compare open processes")}<kbd class={s.toolKbd}>c</kbd></button>);
+    out.add(<button class={s.tool} data-key="q" onClick={fun(e: Event) { optionKey(pane, "q"); }}>{m.tr("Cancel")}<kbd class={s.toolKbd}>q</kbd></button>);
+    return out;
+}
+
+fun nativePlan(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const u = m.unboundOf(pane);
+    const mode = u.mode ?? "";
+    if (mode == "electron") {
+        out.add(<div class={s.siteReview}>{u.bundle}</div>);
+        out.add(<div class={s.plan}>
+            <div class={s.planCol}><div class={s.planHead}>{m.tr("What it does")}</div><ul>{items(u.steps)}</ul></div>
+            <div class={s.planCol}><div class={s.planHead}>{m.tr("Its limits")}</div><ul>{items(u.limits)}</ul></div>
+        </div>);
+    } else if (mode == "options") {
+        out.add(<div class={s.needCard}><p class={s.needText}>{m.tr("Tauri needs a FrogRuntime build. WebView2 and CEF adapters are experimental on Windows. NW.js and Qt cannot be relaunched here.")}</p></div>);
+    } else if (mode == "website" || mode == "edit") {
+        out.add(<div class={s.needCard}><p class={s.needText}>{m.tr("Use only trusted public websites. The URL check is syntactic. Navigation is limited.")}</p></div>);
+        if (mode == "website") {
+            drafts[m.at(pane)] = "";
+            out.add(<div class={s.siteReview}>{u.website ?? ""}</div>);
+            if (u.reading) { out.add(<div class={s.needCard}>{m.tr("Checking package…")}</div>); }
+        } else {
+            out.add(siteEditor(pane));
+        }
+    }
+    return out;
+}
+
+fun nativeScreen(pane: Int): Node {
+    return <div class={s.card}>
+        <div class={s.cardTitle(compact: false)}>{m.unboundOf(pane).app}<span class={s.sub}>{"pid " + str(m.unboundOf(pane).pid)}</span></div>
+        <div class={s.needCard}><h2 class={s.needTitle}>{m.unboundOf(pane).title}</h2><p class={s.needText}>{m.unboundOf(pane).warning}</p></div>
+        {nativePlan(pane)}
+        {problemNodes(pane)}
+        <div class={s.optionActions}>{nativeActions(pane)}</div>
+    </div>;
+}
+
 export fun UnboundScreen(pane: Int): Node {
+    if (m.nativeOptions()) { return nativeScreen(pane); }
     return <div>
         <div class={s.card}>
             <div class={s.caution}><div class={s.cautionSign}>!</div><div><h2 class={s.cautionTitle}>{m.unboundOf(pane).title}</h2><p class={s.cautionText}>{m.unboundOf(pane).warning}</p></div></div>

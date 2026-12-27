@@ -190,7 +190,7 @@ export record SplitView { focus: String, sides: List<SplitSide> }
 /// An unbound run offered: the app, what the run does and its limits, and what this window can say about starting it.
 export record UnboundView {
     app: String, pid: Int, bundle: String, title: String, warning: String, steps: List<String>, limits: List<String>,
-    problem: String?, command: String, ready: Bool, reading: Bool
+    problem: String?, command: String, ready: Bool, reading: Bool, mode: String?, website: String?
 }
 
 export record View {

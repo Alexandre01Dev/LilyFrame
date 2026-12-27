@@ -1762,6 +1762,7 @@
   // The document being read (readPage), null once it is loaded; the host told that it waits for scripts on their way;
   // the async ones among them, which its load event waits for; whether it is there.
   let pageRead = null, readWaits = false, asyncComing = 0, loadWaits = false;
+  let readTurn = 0;
   // Whether the page, still read, sent itself elsewhere (Chromium 152, HTML's "abort a document"): none of its scripts not
   // run yet runs, it is `complete` then and there, and neither DOMContentLoaded nor `load` comes, even when there is
   // nothing to show where it goes. What it set going goes on. (Its elements are all put in, unlike there: the host draws them.)
@@ -2174,7 +2175,7 @@
   // menu, the wheel, the pointer captured; a key's default action in a text control (typing, deleting, moving the caret,
   // selecting, the clipboard's events), Tab, Enter on a button or a link. Both hosts share it. ----
   const input = { hovered: 0, down: 0, downButton: -1, downAt: 0, downX: 0, downY: 0, clicks: 0, buttons: 0, x: 0, y: 0,
-    suppressMouse: false, captured: 0 };
+    suppressMouse: false, suppressClick: false, captured: 0 };
   const isElementId = (n) => !!n && N.kind(n) === 1;
   // An element and its ancestors, across shadow roots, innermost first.
   function composedChain(id) {
@@ -2207,7 +2208,8 @@
       button: 0, buttons: input.buttons, detail: 0, movementX: input.dx || 0, movementY: input.dy || 0,
     }, extra);
   }
-  const pointerEvent = (type, m, extra) => new PointerEvent(type, pointerInit(m, Object.assign({}, POINTER, { pressure: input.buttons ? 0.5 : 0 }, extra)));
+  const pointerEvent = (type, m, extra) => new PointerEvent(type, pointerInit(m, Object.assign({}, POINTER, {
+    pointerType: m.init?.pointerType === 'touch' ? 'touch' : 'mouse', pressure: input.buttons ? 0.5 : 0 }, extra)));
   const mouseEvent = (type, m, extra) => new MouseEvent(type, pointerInit(m, extra));
   const bodyId = () => bodyOf(mainDocument) || documentElementOf(mainDocument) || 0;
   function hoverTo(id, m) {
@@ -2224,14 +2226,18 @@
     const toNew = id ? wrap(id) : null, toOld = oldChain.length ? wrap(old) : null;
     const quiet = { bubbles: false, cancelable: false };
     if (oldChain.length) {
-      fireEvent(wrap(old), pointerEvent('pointerout', m, { relatedTarget: toNew }));
-      for (const n of left) fireEvent(wrap(n), pointerEvent('pointerleave', m, Object.assign({ relatedTarget: toNew }, quiet)));
+      if (m.init?.pointerType !== 'touch') {
+        fireEvent(wrap(old), pointerEvent('pointerout', m, { relatedTarget: toNew }));
+        for (const n of left) fireEvent(wrap(n), pointerEvent('pointerleave', m, Object.assign({ relatedTarget: toNew }, quiet)));
+      }
       fireEvent(wrap(old), mouseEvent('mouseout', m, { relatedTarget: toNew }));
       for (const n of left) fireEvent(wrap(n), mouseEvent('mouseleave', m, Object.assign({ relatedTarget: toNew }, quiet)));
     }
     if (newChain.length) {
-      fireEvent(wrap(id), pointerEvent('pointerover', m, { relatedTarget: toOld }));
-      for (const n of entered) fireEvent(wrap(n), pointerEvent('pointerenter', m, Object.assign({ relatedTarget: toOld }, quiet)));
+      if (m.init?.pointerType !== 'touch') {
+        fireEvent(wrap(id), pointerEvent('pointerover', m, { relatedTarget: toOld }));
+        for (const n of entered) fireEvent(wrap(n), pointerEvent('pointerenter', m, Object.assign({ relatedTarget: toOld }, quiet)));
+      }
       fireEvent(wrap(id), mouseEvent('mouseover', m, { relatedTarget: toOld }));
       for (const n of entered) fireEvent(wrap(n), mouseEvent('mouseenter', m, Object.assign({ relatedTarget: toOld }, quiet)));
     }
@@ -2398,8 +2404,38 @@
     return true;
   }
   const BUTTON_BITS = [1, 4, 2, 8, 16];
+  // The host sends a confirmed tap, never a partial drag. Finish the touch
+  // before the compatibility press so touchend may still prevent focus and click.
+  function tapContact(m, id) {
+    const target = wrap(id), chain = composedChain(id), init = pointerInit(m);
+    const quiet = { bubbles: false, cancelable: false, button: -1 };
+    const point = new Touch({ ...init, target, identifier: 0, radiusX: 1, radiusY: 1, force: 0.5,
+      pageX: init.clientX + windowScroll.x, pageY: init.clientY + windowScroll.y });
+    const active = touchList(point), empty = touchList();
+    fireEvent(target, pointerEvent('pointerover', m, { button: -1 }));
+    for (let i = chain.length - 1; i >= 0; i--) fireEvent(wrap(chain[i]), pointerEvent('pointerenter', m, quiet));
+    const pointer = fireEvent(target, pointerEvent('pointerdown', m));
+    const start = fireEvent(target, new TouchEvent('touchstart', { ...init, touches: active, targetTouches: active, changedTouches: active }));
+    captureEvents(m);
+    input.buttons = 0;
+    holdActive(0);
+    const up = pointerCapture && isConnected(pointerCapture) ? wrap(pointerCapture) : target;
+    fireEvent(up, pointerEvent('pointerup', m));
+    if (pointerCapture) { pointerCapture = 0; pointerCaptureChanged = true; captureEvents(m); }
+    fireEvent(target, pointerEvent('pointerout', m, { button: -1 }));
+    for (const n of chain) fireEvent(wrap(n), pointerEvent('pointerleave', m, quiet));
+    const end = fireEvent(target, new TouchEvent('touchend', { ...init, touches: empty, targetTouches: empty, changedTouches: active }));
+    input.suppressClick = !start || !end;
+    if (!pointer || input.suppressClick || !isConnected(id)) return false;
+    hoverTo(id, m);
+    fireEvent(target, mouseEvent('mousemove', m));
+    input.buttons = 1;
+    holdActive(id);
+    return true;
+  }
   function pointerInput(m) {
     const i = m.init || {};
+    const touch = i.pointerType === 'touch';
     // (How far a move went since the last: VS Code's menus ignore a mousemove of none.)
     const [px, py] = [input.hostX ?? input.x, input.hostY ?? input.y];
     input.hostX = input.x = +i.x || 0;
@@ -2437,7 +2473,7 @@
       }
       case 'down': {
         input.buttons |= BUTTON_BITS[button] || 0;
-        if (!captured) hoverTo(under, m);
+        if (!captured && !touch) hoverTo(under, m);
         if (button === 0) holdActive(under);
         const now = Date.now();
         const again = button === input.downButton && now - input.downAt < 500 && Math.abs(input.x - input.downX) < 5 && Math.abs(input.y - input.downY) < 5;
@@ -2445,7 +2481,7 @@
         Object.assign(input, { down: target, downButton: button, downAt: now, downX: input.x, downY: input.y });
         focusRing.keyed = false;
         pressStarts(target, input.x, input.y);
-        const okPointer = fireEvent(wrap(target), pointerEvent('pointerdown', m, { button }));
+        const okPointer = touch ? tapContact(m, target) : fireEvent(wrap(target), pointerEvent('pointerdown', m, { button }));
         // A cancelled pointerdown keeps the mouse events (not click) from the page until the button goes up.
         input.suppressMouse = !okPointer;
         // (A disabled control hears no mousedown, mouseup nor click, but the moves.)
@@ -2477,7 +2513,7 @@
         if (button === 0) pressing = null;
         pressEnds(target, input.x, input.y);
         if (button === 0) captureSlider(m);
-        fireEvent(wrap(target), pointerEvent('pointerup', m, { button }));
+        if (!touch) fireEvent(wrap(target), pointerEvent('pointerup', m, { button }));
         const ok = input.suppressMouse || isDisabledControl(target) || fireEvent(wrap(target), mouseEvent('mouseup', m, { button, detail: input.clicks }));
         if (button === 0 && sliderHeld) releaseSlider(m, ok);
         // click on what the press's target and the release's share (the release's own when nothing was pressed here).
@@ -2487,9 +2523,10 @@
           const a = new Set(composedChain(pressed));
           clickTarget = composedChain(target).find((n) => a.has(n)) || 0;
         }
-        if (clickTarget && !isDisabledControl(clickTarget)) {
+        let prevented = input.suppressClick;
+        if (!prevented && clickTarget && !isDisabledControl(clickTarget)) {
           if (button === 0) {
-            fireEvent(wrap(clickTarget), pointerEvent('click', m, { button, detail: input.clicks }));
+            prevented = !fireEvent(wrap(clickTarget), pointerEvent('click', m, { button, detail: input.clicks }));
             if (input.clicks === 2 && isConnected(clickTarget)) fireEvent(wrap(clickTarget), mouseEvent('dblclick', m, { button, detail: 2 }));
           } else {
             fireEvent(wrap(clickTarget), pointerEvent('auxclick', m, { button, detail: input.clicks }));
@@ -2503,8 +2540,9 @@
         captureEvents(m);
         input.down = 0;
         input.suppressMouse = false;
+        input.suppressClick = false;
         if (captured && !locked && under !== input.hovered) hoverTo(under, m);
-        return '';
+        return touch && prevented ? 'prevented' : '';
       }
       case 'wheel': {
         const ok = fireEvent(wrap(target), new G.WheelEvent('wheel', pointerInit(m, { deltaX: +i.deltaX || 0, deltaY: +i.deltaY || 0, deltaZ: 0, deltaMode: 0 })));
@@ -2940,7 +2978,7 @@
   }
 
   // The document read and its scripts run, to its load event. It stops where a browser's parser or its deferred scripts
-  // wait for a file on its way (yielding its script's name, null for the async ones'), the page shown and going on
+  // wait for a file (yielding its name, null for load, undefined for a turn of the host), the page going on
   // meanwhile (timers, input, the scripts that came).
   function* readPage(model, source) {
     const later = [];
@@ -3007,6 +3045,9 @@
       }
       if (name !== null) yield name;
       run(id, module);
+      // After a download, the parser runs inside a pump. Give the host its
+      // turn between scripts, before their combined time trips its watchdog.
+      if (readWaits && !readStopped && pumpSlice > 0 && realNow() - readTurn >= pumpSlice) yield;
     }
     if (readStopped) return read();
     currentScript = null;
@@ -3040,6 +3081,7 @@
   }
   function readOn() {
     loadWaits = false;
+    if (readWaits) readTurn = realNow();
     let value, done = true;
     try { ({ value, done } = pageRead.next()); } finally {
       if (done) {
@@ -3050,6 +3092,7 @@
     if (done) return;
     if (!readWaits) { readWaits = true; hostCall('page.reads', '1'); }
     if (value === null) loadWaits = true;
+    else if (value === undefined) queueTask(readOn);
     else comingScripts.push({ name: value, ordered: false, run: readOn });
   }
 
@@ -3124,6 +3167,7 @@
         holdsLoad = !!m.liveClock;
         hostGoes = m.goes === true && !realmParent;
         frameWorld = !!m.frame && !realmParent;
+        hostForms = hostGoes && networkPage && !frameWorld && m.formNavigation === true;
         pageFocus = !frameWorld;
         frameCrossOrigin = frameWorld && !!m.crossOrigin;
         if (typeof m.referrer === 'string') pageReferrer = m.referrer;

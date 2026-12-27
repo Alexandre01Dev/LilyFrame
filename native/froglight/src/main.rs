@@ -74,6 +74,7 @@ mod resident;
 mod private_dir;
 mod proc_server;
 mod screen;
+mod screen_room;
 mod pwserve;
 mod pwtest;
 mod snapshot;
@@ -536,6 +537,8 @@ struct Args {
     /// desktop width shown scaled down to it (the "desktop scaled" mode), over what the page's `<meta name="viewport">`
     /// and the app's manifest say. Some(None) is `device`.
     layout_width: Option<Option<f64>>,
+    /// The process's emoji face. Without an override, use the system fallback.
+    emoji_font: Option<String>,
     /// `--device mobile|tablet|desktop`: the form factor pages are told (`data-form-factor`, and a finger's pointer for
     /// mobile and tablet: `pointer: coarse`, `hover: none`), to try a site's phone layout on a desktop.
     device: Option<&'static str>,
@@ -1377,6 +1380,7 @@ fn parse() -> Result<Args, String> {
         memory_profile: true,
         images_displayed: false,
         layout_width: None,
+        emoji_font: None,
         device: None,
         platform: None,
         batch: None,
@@ -1445,6 +1449,7 @@ fn parse() -> Result<Args, String> {
             "--watch-capture" => {
                 a.watch_capture = Some(value(&mut i)?);
             }
+            "--emoji-font" => a.emoji_font = Some(value(&mut i)?),
             "--layout-width" => {
                 let v = value(&mut i)?;
                 a.layout_width = Some(if v.trim().eq_ignore_ascii_case("device") {
@@ -1958,6 +1963,12 @@ fn froglight_main() {
             std::process::exit(64);
         }
     };
+    if let Some(choice) = &args.emoji_font
+        && let Err(e) = lilyframe_host::clusters::set_emoji_font(choice)
+    {
+        eprintln!("froglight: --emoji-font {choice}: {e}");
+        std::process::exit(64);
+    }
     if args.launch.prepare {
         if let Err(e) = prepare_page(&args) {
             eprintln!("froglight: {e}");
@@ -3821,7 +3832,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // the page while its scripts build it.
     let snapshot_for = |w: i32, h: i32| -> Option<std::path::PathBuf> {
         let site = args.site.as_deref()?;
-        if application.is_some() || capture.is_some() || !snapshot::enabled() || args.inspector_window {
+        // Snapshots are shared across launches and do not key on a custom font or its glyph coverage.
+        if application.is_some() || capture.is_some() || !snapshot::enabled() || args.inspector_window || lilyframe_host::font_fallback::emoji_file().is_some() {
             return None;
         }
         snapshot::path(site, &args.page, w, h)
@@ -3918,6 +3930,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // When the last frame began, and when the one that shows what the scripts made of news taken since is due (`news`).
     let mut frame_begun = last_frame;
     let mut owed: Option<Instant> = None;
+    // The screen's room for another picture, and whether the last one made is still to be drawn for want of it.
+    let mut screen_room = screen_room::ScreenRoom::default();
+    let mut undrawn = false;
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     // The scripts' garbage of a page seen, given back in small steps: when the next one is, if some is left.
@@ -5128,9 +5143,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let blind = false;
         let view_wake = view.wake_at().filter(|_| !blind);
         owed = owed.filter(|_| !blind);
+        let timer = script_wake.is_some_and(|t| now >= t);
         let due = view_wake.is_some_and(|t| now >= t)
-            || script_wake.is_some_and(|t| now >= t)
             || owed.is_some_and(|t| now >= t)
+            || undrawn && screen_room.free_within(Duration::ZERO)
             || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
             || out_retry.is_some_and(|t| now >= t)
             || inspector.wants_frame(now)
@@ -5139,7 +5155,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || hot.is_some()
             // (The window's buttons hovered, pressed or left: drawn at once, not on the next heartbeat.)
             || app_chrome.buttons_changed(e, window, &view);
-        let woken = news || due;
+        let woken = news || timer || due;
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
         // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
@@ -5200,18 +5216,21 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 || dirty
                 || settle > 0
                 || splash_wake.is_some_and(|t| now >= t)
-                || view.animating()
-                || host.images.moving()
+                // (What moves, a frame being owed: with that frame.)
+                || (view.animating() || host.images.moving()) && owed.is_none_or(|t| now >= t)
                 || host.webviews.as_ref().is_some_and(|w| w.animating())
                 || woken
                 || step_due
         };
-        // News for the page's scripts (an answer of the network, a worker's message) and nothing else to draw for, before
-        // the screen takes another frame: their turn now, and the frame at the screen's time, as a browser runs its tasks
-        // between two renderings. (A frame for each answer: a page that asks for its files one after the other waited for a
-        // layout and a picture before each.)
-        if news && !due && !dirty && settle == 0 && !step_due && splash.is_none() && !hidden_window && !unseen
-            && now < frame_begun + frame_step
+        // News for the page's scripts (an answer of the network, a worker's message), or a timer of theirs, and nothing else
+        // to draw for, before the screen takes another frame: their turn now, and the frame at the screen's time, as a
+        // browser runs its tasks between two renderings. (A frame for each answer: a page that asks for its files one after
+        // the other waited for a layout and a picture before each. A frame for each timer: a chat given 200 messages in two
+        // seconds made more pictures than the screen takes, and a letter typed meanwhile waited with them.) That time is the
+        // beat of the page's animation frames, for what they change to be drawn as they run.
+        let beat = next_beat(scripts.as_ref(), frame_begun, frame_step);
+        if (news || timer) && !due && !dirty && settle == 0 && !step_due && splash.is_none() && !hidden_window && !unseen
+            && now < beat
             && capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always
             && view.scroll_going_on().is_none()
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
@@ -5219,12 +5238,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if of_page!(s.frame(w, &mut view)).is_none() {
                 continue;
             }
-            owed.get_or_insert(frame_begun + frame_step);
+            owed.get_or_insert(beat);
             let took = ms_since(now, Instant::now());
             times.scripts += took;
             if took >= BUSY_FRAME_MS {
                 quiet_since = Instant::now();
                 moving_rest.worked(quiet_since);
+            }
+            // (Timers of no delay, each asking for the next: a turn each millisecond, not a core spent on them.)
+            let waiting = Instant::now();
+            if scripts.as_ref().is_some_and(|s| !s.io_pending() && s.next_wake().is_some_and(|t| t <= waiting)) {
+                wait_for_input_for(e, Duration::from_millis(1));
+                times.waited += ms_since(waiting, Instant::now());
             }
             continue;
         }
@@ -5440,6 +5465,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         settle = settle.saturating_sub(1);
         (frame_begun, owed) = (now, None);
+        // Soon after a picture, the screen may have no room for this one: asked while it is made (screen_room.rs).
+        let may_wait = slow_presents.since_last(now) < SlowPresents::GAP && !unseen && !hidden_window;
+        #[cfg(any(target_os = "macos", windows))]
+        let may_wait = may_wait && view_out.is_none();
+        if may_wait {
+            screen_room.ask(unsafe { (e.window_get_glfw_handle)(window) }.cast(), e.optional.window_post_empty_event);
+        }
         // (Out of sight, nothing moves: a page with an animation, woken by its timers, never came to rest there.)
         if !unseen && (view.animating() || host.images.moving()) {
             quiet_since = now;
@@ -6262,6 +6294,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
         }
         if target.is_none() && !drawn_anyway && shown == Some(picture) {
+            undrawn = false;
             last_frame = Instant::now();
             skipped += 1;
             unchanged_frames += 1;
@@ -6292,6 +6325,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     times.waited += ms_since(now, Instant::now());
                 }
             }
+            continue;
+        }
+        // No room for it on the screen: drawing would wait for some, the scripts and the input too. The page goes on, its
+        // next beat makes a picture again, and there is one drawn as soon as there is room.
+        if may_wait && target.is_none() && !drawn_anyway && splash.is_none() && !screen_room.free_within(Duration::from_millis(1))
+            && slow_presents.since_last(Instant::now()) < SlowPresents::GAP
+        {
+            undrawn = true;
+            owed = Some(next_beat(scripts.as_ref(), frame_begun, frame_step));
+            last_frame = Instant::now();
+            skipped += 1;
+            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
             continue;
         }
         // FROGLIGHT_TRACE_CHANGES=1: what a presented frame changed of the last one's list (a page that repaints at rest).
@@ -6720,6 +6765,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
         }
         presented_frames += 1;
+        undrawn = false;
         if slow_presents.presented(Instant::now()) {
             spares_due = true;
         }
@@ -7008,6 +7054,12 @@ fn view_sizes(view_out: &Option<view_out::ViewOut>) -> Option<(i32, i32, i32, i3
     Some((fb_w, fb_h, (fb_w as f32 / l.scale).round() as i32, (fb_h as f32 / l.scale).round() as i32))
 }
 
+/// When the frame after one begun at `begun` is due: at the next beat of the page's animation frames, a step of the
+/// screen later for a page without them.
+fn next_beat(scripts: Option<&lilyframe_host::scripts::Scripts>, begun: Instant, step: Duration) -> Instant {
+    scripts.and_then(|s| s.beat_after(begun)).unwrap_or(begun + step)
+}
+
 /// The time between two frames of the screen the window is on: its rate on macOS (120 a second on a ProMotion display),
 /// `FRAME_STEP` elsewhere.
 fn screen_step(_e: &Engine, _window: i32) -> Duration {
@@ -7068,8 +7120,8 @@ fn steps_finished(steps_done: usize, steps: usize, now: Instant, wait_until: Ins
     steps_done >= steps && now >= wait_until
 }
 
-/// How long a page nobody sees draws nothing before it lets go of its graphics device.
-#[cfg(windows)]
+/// How long a page stays out of sight before it gives back what its next frame makes again and, on Windows, how long it
+/// stays still there before it lets go of its graphics device.
 const GRAPHICS_REST: Duration = Duration::from_secs(8);
 
 /// A frame's scripts and view at least this long (ms) are work that puts the trim back (two seconds without such a

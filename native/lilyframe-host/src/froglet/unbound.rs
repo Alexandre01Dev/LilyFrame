@@ -10,7 +10,7 @@
 //! |---|---|---|
 //! | `available` | | `true` |
 //! | `probe` | the app's bundle (the folder holding its executable, with `resources/app.asar` or `resources/app`; a macOS `.app` with `Contents/Resources/…`) | `{kind: "asar"\|"folder", path, resources, files, bytes, runtime}` or `{problem}`; `runtime` is what runs its main process (`unbound_runtime.rs`) |
-//! | `start` | `{id, bundle, settings: {args, env} \| null, vscode, install}` (`install`: fetch the official Electron the probe's `runtime.install` names first) | `{"ok":true}` at once; the work runs on a thread of its own |
+//! | `start` | `{id, bundle, settings: {args, env} \| null, vscode, install, reviewed}` (`reviewed`: exact result of the confirmed probe, `install`: fetch the official Electron the probe's `runtime.install` names first) | `{"ok":true}` at once; the work runs on a thread of its own |
 //! | `poll` | | the events queued since the last poll, oldest first (at most `MAX_POLL_LINES` lines of log): `unbound-started {id, pid, dir, home}`, `unbound-log {id, lines}`, `unbound-exit {id, code, signal, stopped}`, `unbound-failed {id, message}` |
 //! | `stop` | the run's id | `ok`: its tree ended, its scratch folder removed once it has exited |
 //!
@@ -58,7 +58,9 @@ const READERS_GRACE: Duration = Duration::from_secs(2);
 
 /// The variables of FrogLight's own environment a run never inherits (scalpel-unbound.cjs's runEnv): they belong to
 /// the process starting it, or the run sets its own.
-const NOT_INHERITED: [&str; 10] = [
+const NOT_INHERITED: [&str; 12] = [
+    "UNBOUND_ELECTRON_EXE",
+    "UNBOUND_ELECTRON_ASAR_SCRATCH",
     "UNBOUND_ELECTRON_QUIET",
     "UNBOUND_ELECTRON_MAIN",
     "UNBOUND_ELECTRON_SITE",
@@ -203,6 +205,60 @@ fn inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(at)
 }
 
+// Some macOS bundles keep the multi-platform ASAR index after pruning optional native packages on disk.
+// Only the known files of a different target may be absent, never arbitrary files under node_modules.
+fn foreign_macos_prebuild(path: &str, arch: &str) -> bool {
+    let active = match arch {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        _ => return false,
+    };
+    let (koffi, rest) = if let Some(rest) = path.strip_prefix("node_modules/@koromix/koffi-") {
+        (true, rest)
+    } else if let Some(rest) = path.strip_prefix("node_modules/node-pty/prebuilds/") {
+        (false, rest)
+    } else {
+        return false;
+    };
+    let Some((target, file)) = rest.split_once('/') else { return false };
+    let Some((os, cpu)) = target.split_once('-') else { return false };
+    if !matches!(cpu, "arm64" | "x64") || (os == "darwin" && cpu == active) {
+        return false;
+    }
+    match (koffi, os) {
+        (true, "darwin" | "linux") => {
+            matches!(file, "index.js" | "package.json")
+                || file == format!("{os}_{cpu}/koffi.node")
+                || (os == "linux" && file == format!("musl_{cpu}/koffi.node"))
+        }
+        (false, "darwin") => matches!(file, "pty.node" | "spawn-helper"),
+        (false, "win32") => matches!(file, "pty.node" | "conpty.node" | "conpty_console_list.node"),
+        _ => false,
+    }
+}
+
+// Inspect the source before copying. A dangling symlink or an error at the destination is never a pruned file.
+fn pruned_macos_source(root: &Path, path: &str) -> std::io::Result<bool> {
+    let mut at = root.to_path_buf();
+    let mut parts = path.split('/').peekable();
+    loop {
+        let last = parts.peek().is_none();
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if (last && meta.is_file()) || (!last && meta.is_dir()) => {}
+            Ok(_) => return Err(std::io::Error::other("refused link or unexpected file type in unpacked source")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && at != root && foreign_macos_prebuild(path, std::env::consts::ARCH) => {
+                return Ok(true);
+            }
+            Err(e) => return Err(e),
+        }
+        let Some(part) = parts.next() else { return Ok(false) };
+        if matches!(part, "" | "." | "..") || part.contains('\\') {
+            return Err(std::io::Error::other("refused invalid unpacked path"));
+        }
+        at.push(part);
+    }
+}
+
 /// An archive unpacked into `dest` (made if missing): its folders, its files (an unpacked one copied from the
 /// `<archive>.unpacked` folder beside it), its links (only to a place inside `dest`: a link, a junction or a hard link,
 /// a copy when none can be made), the executable ones made executable. `stopped` is asked between files: the
@@ -228,9 +284,12 @@ pub fn extract_asar(file: &Path, dest: &Path, stopped: &dyn Fn() -> bool) -> Res
                 if let Some(parent) = to.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| format!("{path}: {e}"))?;
                 }
-                if *unpacked {
+                let written = if *unpacked {
                     let from = inside(&unpacked_dir, path)?;
-                    std::fs::copy(&from, &to).map_err(|e| format!("{path} (unpacked): {e}"))?;
+                    if cfg!(target_os = "macos") && pruned_macos_source(&unpacked_dir, path).map_err(|e| format!("{path} (unpacked): {e}"))? {
+                        continue;
+                    }
+                    std::fs::copy(&from, &to).map_err(|e| format!("{path} (unpacked): {e}"))?
                 } else {
                     archive.seek(SeekFrom::Start(base + offset)).map_err(|e| format!("{path}: {e}"))?;
                     let mut out = std::fs::File::create(&to).map_err(|e| format!("{path}: {e}"))?;
@@ -239,12 +298,13 @@ pub fn extract_asar(file: &Path, dest: &Path, stopped: &dyn Fn() -> bool) -> Res
                         return Err(format!("{path}: the archive is cut short"));
                     }
                     out.flush().map_err(|e| format!("{path}: {e}"))?;
-                }
+                    copied
+                };
                 if *executable {
                     make_executable(&to);
                 }
                 files += 1;
-                bytes += size;
+                bytes += written;
             }
         }
     }
@@ -483,6 +543,8 @@ pub struct Request {
     /// Install the official Electron of the app's version first when it is missing (the probe's `runtime.install`,
     /// offered to the user by the page).
     pub install: bool,
+    /// Exact probe result shown to the user. Required for a Mac app to supply the Node executable.
+    pub reviewed: Option<String>,
 }
 
 fn safe_name(name: &str) -> bool {
@@ -530,7 +592,8 @@ pub fn parse_request(text: &str) -> Result<Request, String> {
         }
         Some(_) => return Err("std.unbound: `settings` is neither an object nor null.".to_owned()),
     };
-    Ok(Request { id, bundle: PathBuf::from(bundle), settings, vscode, install })
+    let reviewed = json.get("reviewed").and_then(Json::str).map(str::to_owned);
+    Ok(Request { id, bundle: PathBuf::from(bundle), settings, vscode, install, reviewed })
 }
 
 /// FrogLight's arguments as UNBOUND_ELECTRON_FROGLIGHT_ARGS reads them (lib/froglight.cjs's extraArgs): a JSON array of
@@ -1126,6 +1189,10 @@ impl Job {
                     }
                 }
             }
+            let skipped = source.files.unwrap_or(files).saturating_sub(files);
+            if skipped != 0 {
+                say(format!("skipped {skipped} absent prebuild files for other platforms"));
+            }
             say(format!("unpacked: {files} files, {} MB", mb(bytes)));
             (app, resources)
         } else {
@@ -1139,8 +1206,10 @@ impl Job {
         }
         let heaps = dir.join("heaps");
         std::fs::create_dir_all(&heaps).map_err(|e| format!("no heaps folder: {e}"))?;
+        // VS Code places its own IPC endpoints in its portable user data.
+        let profile = if cfg!(target_os = "macos") { &home } else { &dir };
         let (isolated_env, isolated_args) = if request.vscode {
-            vscode_isolation(&dir).map_err(|e| format!("VS Code is not isolated: {e}"))?
+            vscode_isolation(profile).map_err(|e| format!("VS Code is not isolated: {e}"))?
         } else {
             (Vec::new(), Vec::new())
         };
@@ -1180,15 +1249,22 @@ impl Job {
         if request.vscode {
             say(format!(
                 "VS Code isolated: portable, its own user data, extensions and shared data, in {}; no updates, no telemetry",
-                short_path(&dir.join("vscode"))
+                short_path(&profile.join("vscode"))
             ));
         }
         // (The app's native modules are built for its Electron's ABI: its main process runs on its own executable as a
         // plain Node, else on the official Electron of its version, installed when the user asked; else on Node.)
         let (choice, found) = super::unbound_runtime::choose(&request.bundle);
+        #[cfg(target_os = "macos")]
+        {
+            // Do not promote a Node launch to an application executable after confirmation.
+            let observed = probe_result(&source, &super::unbound_runtime::describe(&choice, &found));
+            check_review(request.reviewed.as_deref(), &observed, matches!(choice, super::unbound_runtime::Runner::App(_)))?;
+        }
+        let electron_node = matches!(choice, super::unbound_runtime::Runner::App(_) | super::unbound_runtime::Runner::Cached(_));
         // (app.getPath('exe') is the app's executable, as in Electron: its copy beside the unpacked resources when there
         // is one, so the paths the app derives from it stay in the scratch folder.)
-        if let Some((exe, _)) = &found {
+        if let Some((exe, _)) = found.as_ref().filter(|_| !cfg!(target_os = "macos") || electron_node) {
             let copy = exe.file_name().and_then(|n| resources.parent().map(|m| m.join(n))).filter(|c| c.is_file());
             own_env.push(("UNBOUND_ELECTRON_EXE", shown(copy.as_deref().unwrap_or(exe))));
         }
@@ -1203,7 +1279,7 @@ impl Job {
         };
         let runner = match choice {
             super::unbound_runtime::Runner::App(exe) => {
-                say(format!("its main process runs on its own Electron as Node ({}), whose native modules load", short_path(&exe)));
+                say(format!("main runtime: bundled Electron as Node ({}), {}", short_path(&exe), std::env::consts::ARCH));
                 own_env.push(("ELECTRON_RUN_AS_NODE", "1".to_owned()));
                 exe
             }
@@ -1211,7 +1287,8 @@ impl Job {
                 // (Laid over the app's rebuilt install, the official Electron runs from the app's own folder: what the
                 // app derives from process.execPath, a module beside it or the folder it checks it runs from (Discord's
                 // updater relaunches a host it finds elsewhere), is the app's. Its resources stay the app's.)
-                let mirror = resources.parent().filter(|m| *m != dir.as_path()).map(Path::to_path_buf);
+                // A folder app still points at the installed bundle. Never overlay its Contents.
+                let mirror = resources.parent().filter(|m| m.starts_with(dir.join("install"))).map(Path::to_path_buf);
                 let exe = match (mirror, exe.parent(), exe.file_name()) {
                     (Some(mirror), Some(runtime), Some(name)) => {
                         let laid = (|| -> std::io::Result<()> {
@@ -1244,7 +1321,11 @@ impl Job {
                 ));
                 self.node.clone()
             }
-            super::unbound_runtime::Runner::Node => self.node.clone(),
+            super::unbound_runtime::Runner::Node => {
+                let electron = found.as_ref().and_then(|(_, scan)| scan.version.as_deref()).unwrap_or("unknown");
+                say(format!("main runtime: Node ({}), {}, app Electron {electron}, check native module ABI", short_path(&self.node), std::env::consts::ARCH));
+                self.node.clone()
+            }
         };
         let plan = run_env(&|name| std::env::var(name).ok(), &own_env, request.settings.as_ref());
         let mut command = Command::new(&runner);
@@ -1261,6 +1342,32 @@ impl Job {
         }
         for (name, value) in &plan.set {
             command.env(name, OsString::from(value));
+        }
+        // Set these after settings. A launch may neither select the original GUI by replacing
+        // ELECTRON_RUN_AS_NODE nor redirect the optional dependency mirror into the installation.
+        if electron_node {
+            command.env("ELECTRON_RUN_AS_NODE", "1");
+        } else {
+            command.env_remove("ELECTRON_RUN_AS_NODE");
+        }
+        command.env_remove("UNBOUND_ELECTRON_ASAR_SCRATCH");
+        #[cfg(target_os = "macos")]
+        {
+            let tmp = home.join("tmp");
+            // Darwin sun_path has 104 bytes, including NUL. Keep margin for view and utility IDs.
+            if tmp.as_os_str().len() + 60 >= 104 {
+                return Err("IPC: no short private home available for macOS sockets".to_owned());
+            }
+            std::fs::create_dir(&tmp).map_err(|e| format!("no private IPC folder: {e}"))?;
+            for key in ["TMPDIR", "TMP", "TEMP"] {
+                command.env(key, &tmp);
+            }
+            for key in ["HOME", "CFFIXED_USER_HOME", "USERPROFILE"] {
+                command.env(key, &home);
+            }
+            if request.vscode && !source.asar {
+                command.env("UNBOUND_ELECTRON_ASAR_SCRATCH", &dir);
+            }
         }
         #[cfg(windows)]
         {
@@ -1402,17 +1509,36 @@ fn kill_group(pid: u32, signal: i32) {
     }
 }
 
-/// The page's ask: `verb` and its argument; the answer, or why it is refused.
+fn probe_result(source: &Source, runtime: &str) -> String {
+    let json = source.to_json();
+    format!("{},\"runtime\":{runtime}}}", &json[..json.len() - 1])
+}
+
+#[cfg(target_os = "macos")]
+fn check_review(reviewed: Option<&str>, observed: &str, app_node: bool) -> Result<(), String> {
+    if reviewed.is_some_and(|r| r != observed) || (reviewed.is_none() && app_node) {
+        return Err("the package or its runtime changed or was not confirmed. Select it again".to_owned());
+    }
+    Ok(())
+}
+
+fn probe_problem(bundle: &Path, problem: &str) -> String {
+    let cef = problem.starts_with("no app.asar and no app folder") && bundle.is_absolute()
+        && bundle.join("Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework").is_file();
+    let family = if cef { ",\"family\":\"cef\"" } else { "" };
+    format!("{{\"problem\":{}{family}}}", quote(problem))
+}
+
+/// The page's ask and the answer, or why it is refused.
 pub fn operate(access: &mut UnboundAccess, verb: &str, argument: &str) -> Result<String, String> {
     match verb {
         "available" => Ok("true".to_owned()),
         "probe" => Ok(match probe(Path::new(argument.trim()), free_bytes(&access.scratch)) {
             Ok(source) => {
-                let json = source.to_json();
                 let runtime = super::unbound_runtime::runtime_json(Path::new(argument.trim()));
-                format!("{},\"runtime\":{runtime}}}", &json[..json.len() - 1])
+                probe_result(&source, &runtime)
             }
-            Err(problem) => format!("{{\"problem\":{}}}", quote(&problem)),
+            Err(problem) => probe_problem(Path::new(argument.trim()), &problem),
         }),
         "start" => access.start(argument),
         "poll" => {
@@ -1606,6 +1732,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_cef_bundle_without_an_electron_package_is_reported_as_such() {
+        let bundle = folder("cef.app");
+        let framework = bundle.join("Contents/Frameworks/Chromium Embedded Framework.framework");
+        std::fs::create_dir_all(&framework).unwrap();
+        let problem = probe(&bundle, u64::MAX).unwrap_err();
+        assert!(!probe_problem(&bundle, &problem).contains("family"));
+        std::fs::write(framework.join("Chromium Embedded Framework"), b"fixture").unwrap();
+        let answer = json::parse(&probe_problem(&bundle, &problem)).unwrap();
+        assert_eq!(answer.get("family").and_then(Json::str), Some("cef"));
+        assert!(!probe_problem(&bundle, "not enough disk space").contains("family"));
+        std::fs::remove_dir_all(&bundle).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_never_promotes_an_unreviewed_run_to_the_apps_executable() {
+        assert!(check_review(None, "app", true).is_err());
+        assert!(check_review(Some("node"), "app", true).is_err());
+        assert!(check_review(Some("app"), "node", false).is_err());
+        assert!(check_review(Some("app"), "app", true).is_ok());
+        assert!(check_review(None, "node", false).is_ok());
     }
 
     #[test]
@@ -1928,6 +2078,9 @@ mod tests {
         std::fs::write(
             &launcher,
             "const fs=require('fs'),path=require('path');const app=process.argv[2];\
+             if (process.platform==='darwin') { const h=process.env.HOME,t=require('node:os').tmpdir();\
+             console.log('short ipc '+(t===path.join(h,'tmp') && Buffer.byteLength(t)+60<104 && fs.statSync(t).isDirectory()\
+             && process.env.CFFIXED_USER_HOME===h && process.env.USERPROFILE===h)); }\
              console.log('app '+path.basename(app));\
              console.log('main '+fs.readFileSync(path.join(app,'main.js'),'utf8').trim());\
              console.log('icon '+fs.readFileSync(path.join(process.env.UNBOUND_ELECTRON_RESOURCES,'icon.png'),'utf8'));\
@@ -1957,6 +2110,8 @@ mod tests {
             .iter()
             .flat_map(|e| e.get("lines").unwrap().array().iter().map(|l| l.str().unwrap().to_owned()))
             .collect();
+        #[cfg(target_os = "macos")]
+        assert!(lines.iter().any(|l| l == "short ipc true"), "{lines:?}");
         for wanted in ["app app.asar", "main console.log('hi')", "icon png", "pak pak", "packaged 1 setting on", "args [\"--cpu\"]", "cwd is home true"] {
             assert!(lines.iter().any(|l| l == wanted), "{wanted:?} not in {lines:?}");
         }
@@ -2022,5 +2177,89 @@ mod tests {
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn only_known_foreign_macos_prebuild_files_are_optional() {
+        for (arch, active, foreign) in [("aarch64", "arm64", "x64"), ("x86_64", "x64", "arm64")] {
+            for name in ["index.js", "package.json", &format!("darwin_{foreign}/koffi.node")] {
+                assert!(foreign_macos_prebuild(&format!("node_modules/@koromix/koffi-darwin-{foreign}/{name}"), arch));
+            }
+            for name in ["spawn-helper", "pty.node"] {
+                assert!(foreign_macos_prebuild(&format!("node_modules/node-pty/prebuilds/darwin-{foreign}/{name}"), arch));
+                assert!(!foreign_macos_prebuild(&format!("node_modules/node-pty/prebuilds/darwin-{active}/{name}"), arch));
+            }
+            assert!(!foreign_macos_prebuild(&format!("node_modules/@koromix/koffi-darwin-{active}/index.js"), arch));
+            for cpu in ["arm64", "x64"] {
+                for name in ["index.js", "package.json", &format!("linux_{cpu}/koffi.node"), &format!("musl_{cpu}/koffi.node")] {
+                    assert!(foreign_macos_prebuild(&format!("node_modules/@koromix/koffi-linux-{cpu}/{name}"), arch));
+                }
+                for name in ["pty.node", "conpty.node", "conpty_console_list.node"] {
+                    assert!(foreign_macos_prebuild(&format!("node_modules/node-pty/prebuilds/win32-{cpu}/{name}"), arch));
+                }
+            }
+        }
+        for path in [
+            "node_modules/@koromix/koffi-darwin-x64/private.js",
+            "node_modules/@koromix/koffi-darwin-x64/darwin_arm64/koffi.node",
+            "node_modules/node-pty/prebuilds/darwin-x64/../pty.node",
+            "node_modules/node-pty/prebuilds/darwin-x64-alt/pty.node",
+            "node_modules/node-pty/prebuilds/linux-arm64/pty.node",
+            "node_modules/other/prebuilds/darwin-x64/pty.node",
+            "node_modules/node-pty/build/Release/pty.node",
+        ] {
+            assert!(!foreign_macos_prebuild(path, "aarch64"), "{path}");
+        }
+        assert!(!foreign_macos_prebuild("node_modules/@koromix/koffi-linux-x64/index.js", "unknown"));
+    }
+
+    #[cfg(all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")))]
+    #[test]
+    fn macos_skips_only_absent_foreign_sources_and_counts_the_bytes_actually_copied() {
+        let dir = folder("pruned-prebuilds");
+        let archive = dir.join("app.asar");
+        let foreign = "node_modules/@koromix/koffi-linux-x64/index.js";
+        let active = if cfg!(target_arch = "aarch64") {
+            "node_modules/node-pty/prebuilds/darwin-arm64/pty.node"
+        } else {
+            "node_modules/node-pty/prebuilds/darwin-x64/pty.node"
+        };
+        write_asar(&archive, &[(foreign, b"old"), (active, b"a")], &[foreign, active], &[]);
+        let root = dir.join("app.asar.unpacked");
+        std::fs::write(root.join(active), b"real").unwrap();
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join(foreign)).unwrap();
+        assert!(extract_asar(&archive, &blocked, &|| false).unwrap_err().contains(foreign));
+        let all = dir.join("all");
+        assert_eq!(extract_asar(&archive, &all, &|| false).unwrap(), (2, 7));
+        assert_eq!(std::fs::read(all.join(foreign)).unwrap(), b"old");
+        std::fs::remove_file(root.join(foreign)).unwrap();
+        let out = dir.join("out");
+        assert_eq!(extract_asar(&archive, &out, &|| false).unwrap(), (1, 4));
+        assert!(!out.join(foreign).exists());
+        assert_eq!(std::fs::read(out.join(active)).unwrap(), b"real");
+        std::fs::remove_file(root.join(active)).unwrap();
+        assert!(extract_asar(&archive, &dir.join("required"), &|| false).unwrap_err().contains(active));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn macos_unpacked_source_checks_reject_links_and_traversal() {
+        use std::os::unix::fs::symlink;
+        let dir = folder("unpacked-links");
+        let root = dir.join("app.asar.unpacked");
+        let path = "node_modules/node-pty/prebuilds/win32-x64/pty.node";
+        assert!(pruned_macos_source(&root, path).is_err());
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(pruned_macos_source(&root, "../outside").is_err());
+        assert!(pruned_macos_source(&root, "unknown.js").is_err());
+        symlink(dir.join("missing"), root.join("node_modules")).unwrap();
+        assert!(pruned_macos_source(&root, path).is_err());
+        std::fs::remove_file(root.join("node_modules")).unwrap();
+        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        symlink(dir.join("missing"), root.join(path)).unwrap();
+        assert!(pruned_macos_source(&root, path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

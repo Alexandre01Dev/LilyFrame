@@ -22,15 +22,30 @@ use std::sync::{Mutex, Once};
 type P = *mut c_void;
 type Sync_ = GlSync;
 
-/// The process's ANGLE display (graphic-angle: the library found where `graphic_angle::places` says, on macOS the
-/// system's), opened at the first WebGL context; None when there is none (one line says why, once) or when
-/// LFJS_NO_WEBGL is set.
+/// Android's executable is app_process, outside the app. AOSP's libGLESv2_angle exports both
+/// EGL_* and GL_* entry points. Only ask for a system copy the normal app linker lets us load.
+/// The generic GLES driver does not provide ANGLE's WebGL validation.
+#[cfg(target_os = "android")]
+fn system_angle() -> Option<&'static std::path::Path> {
+    let paths = if cfg!(target_pointer_width = "64") {
+        ["/system/lib64/libGLESv2_angle.so", "/system/lib64/egl/libGLESv2_angle.so"]
+    } else {
+        ["/system/lib/libGLESv2_angle.so", "/system/lib/egl/libGLESv2_angle.so"]
+    };
+    paths.into_iter().map(std::path::Path::new).find(|path| path.is_file())
+}
+
+/// The process's ANGLE display, opened at the first WebGL context.
 fn display() -> Option<&'static Display> {
     if std::env::var_os("LFJS_NO_WEBGL").is_some() {
         return None;
     }
     static TOLD: Once = Once::new();
-    match Display::shared(None) {
+    #[cfg(target_os = "android")]
+    let library = Some(system_angle()?);
+    #[cfg(not(target_os = "android"))]
+    let library = None;
+    match Display::shared(library) {
         Ok(d) => Some(d),
         Err(why) => {
             TOLD.call_once(|| eprintln!("lilyframe: WebGL is unavailable: {why}"));
@@ -202,7 +217,28 @@ impl AngleExec {
         if !e.resize(s) {
             return None;
         }
+        #[cfg(target_os = "android")]
+        if !e.check_readback() {
+            return None;
+        }
         Some(e)
+    }
+
+    /// Prove the offscreen buffer can actually be drawn and read before exposing this context.
+    /// Use the initial pack state and restore the transparent black clear color and contents.
+    #[cfg(any(target_os = "android", test))]
+    fn check_readback(&self) -> bool {
+        let gl = self.gl();
+        let mut pixel = [0u8; 4];
+        // SAFETY: fresh current context, complete framebuffer, no pixel pack buffer, one RGBA8 pixel.
+        unsafe {
+            (gl.ClearColor)(1.0, 0.0, 1.0, 1.0);
+            (gl.Clear)(0x4000);
+            (gl.ReadPixels)(0, 0, 1, 1, 0x1908, 0x1401, pixel.as_mut_ptr().cast());
+            (gl.ClearColor)(0.0, 0.0, 0.0, 0.0);
+            (gl.Clear)(0x4000);
+            (gl.GetError)() == 0 && pixel == [255, 0, 255, 255]
+        }
     }
 
     fn gl(&self) -> &'static Gl {
@@ -1485,4 +1521,28 @@ pub fn end_call() {
 
 pub fn release_turn() {
     graphic_angle::release_turn();
+}
+
+#[test]
+fn readback_probe_leaves_the_new_drawing_buffer_clear() {
+    assert!(take_turn());
+    let display = display();
+    for version in [1, 2] {
+        let surface = Surface { width: 3, height: 2, alpha: true, depth: true, ..Default::default() };
+        let context = AngleExec::new(version, &surface);
+        if display.is_none() {
+            assert!(context.is_none());
+            continue;
+        }
+        let Some(mut gl) = context else {
+            assert!(display.is_some_and(|d| d.max_major() < version + 1), "WebGL {version} unavailable");
+            continue;
+        };
+        assert!(gl.check_readback(), "WebGL {version}");
+        let mut pixels = [255; 24];
+        assert!(gl.present_by_reading(&mut pixels, false));
+        assert_eq!(pixels, [0; 24]);
+        assert_eq!(gl.error(), 0);
+    }
+    release_turn();
 }

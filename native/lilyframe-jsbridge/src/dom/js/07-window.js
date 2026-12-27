@@ -2294,6 +2294,8 @@
   // Whether the host carries iframes' pages elsewhere and keeps the one history of the window's pages (`goes` in the first
   // __lily_load; 0863-goes.js).
   let hostGoes = false;
+  // Only hosts that carry the window's forms over the navigation channel opt in on their first load.
+  let hostForms = false;
   // Whether this page's `load` event is over: what it goes to before that takes its place in the history.
   let loadOver = false;
   const sessionHistory = [{ url: 'about:blank', state: null }];
@@ -2357,7 +2359,7 @@
   // keeps is read to its end, as if nothing had been asked.
   let stopReading = () => {}, beingRead = () => false;
   // `how`: a link's or a form's own (0863-goes.js); `how.policy`: what it says of this page to where it goes.
-  function navigate(url, replace, how = {}) {
+  function navigate(url, replace, how = {}, windowForm = false) {
     // (As a USVString is made: a Symbol is a TypeError.)
     url = `${url}`;
     // (A document that goes goes nowhere else.)
@@ -2367,7 +2369,7 @@
     // (HTML's "navigate to a javascript: URL": run in this page, in a task of its own.)
     if (isScriptAddress(target.href)) { queueTask(() => runScriptAddress(target.href)); return; }
     const current = new URL(currentURL());
-    if (!how.post && target.href.split('#')[0] === current.href.split('#')[0] && target.hash !== '') {
+    if (!windowForm && !how.post && target.href.split('#')[0] === current.href.split('#')[0] && target.hash !== '') {
       const oldURL = current.href;
       if (replace) sessionHistory[historyIndex] = { url: target.href, state: null };
       else {
@@ -2404,7 +2406,10 @@
     // (An address of the web opened from an app's own page is another program's to show: this page stays.)
     if (!/^mailto:/i.test(target.href) && (!/^https?:/i.test(target.href) || /^https?:/i.test(currentURL()))) askedToGo();
     try {
-      if (hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + (how.policy ? ',"policy":' + hostString(how.policy) : '') + '}') === 'goes') stopReading();
+      let request = '{"url":' + hostString(target.href) + ',"replace":' + !!replace;
+      if (how.policy) request += ',"policy":' + hostString(how.policy);
+      if (windowForm) request += ',"form":true' + postFields(how.post);
+      if (hostCall('navigate', request + '}') === 'goes') stopReading();
     } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
   }
   followHyperlink = (id) => {
@@ -3718,7 +3723,7 @@
     get appVersion() { const agent = pageUserAgent || defaultUserAgent; return agent.slice(agent.indexOf('/') + 1); },
     appName: 'Netscape', appCodeName: 'Mozilla', product: 'Gecko', productSub: '20030107',
     vendor: '', vendorSub: '', platform: lilyMacintosh ? 'MacIntel' : 'Win32', get language() { return pageLanguages[0]; }, get languages() { return pageLanguages; }, onLine: true,
-    cookieEnabled: true, hardwareConcurrency: 4, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false,
+    cookieEnabled: true, hardwareConcurrency: 4, get maxTouchPoints() { return touchPointer ? 2 : 0; }, doNotTrack: null, webdriver: false, pdfViewerEnabled: false,
     deviceMemory: 8,
     clipboard: platformObject('Clipboard', {
       writeText: (t) => {

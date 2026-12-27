@@ -160,8 +160,12 @@ impl FontFiles {
     }
 
     /// The font file of a face the texts name, `None` for the page's font or a face without a file of its own (the C#
-    /// host's faceFiles): what the engine shapes emoji sequences in (clusters).
+    /// host's faceFiles): what the engine shapes emoji sequences in (clusters). A host rasterizing complete emoji
+    /// sequences uses the same fallback file as its glyph callback, including for the page's default font.
     pub fn face_file(&self, face: &str) -> Option<&str> {
+        if crate::clusters::emoji::enabled() {
+            return Some(self.file_of(face));
+        }
         if face.is_empty() {
             return None;
         }
@@ -182,6 +186,16 @@ impl FontFiles {
         {
             self.faces.insert(face.to_owned(), file);
         }
+    }
+
+    /// Why a page has no font for a face. (`lib.rs` names Windows' Times New Roman when the machine gave none: elsewhere
+    /// that says nothing of what is missing.)
+    fn unread(&self, face: &str) -> CoreError {
+        let file = self.file_of(face);
+        if !cfg!(windows) && file.to_ascii_lowercase().contains("/windows/fonts/") {
+            return CoreError("this machine has no font: install one, or give the page its own (@font-face)".to_owned());
+        }
+        CoreError(format!("the font file of '{face}' ({file}) cannot be read"))
     }
 
     /// The face read as a browser reads it. A face whose own file cannot be read (a damaged font, a file that is not
@@ -727,13 +741,13 @@ impl Document {
         let source = self
             .fonts
             .metrics(glyph_face)
-            .ok_or_else(|| CoreError(format!("the font file of '{glyph_face}' ({}) cannot be read", self.fonts.file_of(glyph_face))))?;
+            .ok_or_else(|| self.fonts.unread(glyph_face))?;
         let line_source = if metrics_face == glyph_face {
             source.clone()
         } else {
             self.fonts
                 .metrics(metrics_face)
-                .ok_or_else(|| CoreError(format!("the font file of '{metrics_face}' ({}) cannot be read", self.fonts.file_of(metrics_face))))?
+                .ok_or_else(|| self.fonts.unread(metrics_face))?
         };
         // Printable ASCII and what the page uses (a character typed later rebuilds the font): the C# host adds Latin-1
         // too, which measures nothing differently but multiplies the kerning pairs the core keeps per font.
@@ -752,6 +766,12 @@ impl Document {
         // (The archive knows a font by its file's tables, which are not where a stand-in's lines come from.)
         let stand_in = [glyph_face, metrics_face].iter().any(|f| lilyframe_compiler::fallback::stand_in_lines(f).is_some());
         let request = self.fonts.archive.as_ref().filter(|_| !stand_in).and_then(|archive| {
+            // Sequence advances come from the host, not the font tables in the archive.
+            if crate::clusters::emoji::enabled()
+                && characters.range(0x231A..).any(|&c| crate::clusters::advance(self.fonts.file_of(glyph_face), c, measured).is_some())
+            {
+                return None;
+            }
             archive.request(self.fonts.file_of(glyph_face), self.fonts.file_of(metrics_face), size, measured, &characters)
         });
         let (metrics, glyphs, prepared) = if let Some(record) = request.as_ref().and_then(|r| r.load(size, &characters)) {

@@ -12,6 +12,8 @@
 //! `runtime`): the release's SHASUMS256.txt and zip are fetched from GitHub's electron/electron releases with the
 //! system's curl, the zip checked against its SHA-256 and unpacked with the system's tar (unzip on Linux), into
 //! `<runtimes>/<version>`. Nothing is hard-coded for any app: the version is read from the app's executable.
+//! On macOS only a verified arm64 Electron stub with a matching enabled framework can serve as Node.
+//! All other bundles use the supplied Node. The cached/downloaded runtime is never selected on macOS.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -116,8 +118,424 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// The app's Electron executable in `bundle` (a Windows `.exe` beside `resources`, a macOS bundle's `Contents/MacOS`, a
-/// Linux executable without extension): the first large file with a fuse wire or an Electron version.
+// On macOS fuses belong to the framework, while ELECTRON_RUN_AS_NODE is passed
+// to the app's executable. Never infer that the latter is Electron just because
+// a framework or another large executable happens to be in the bundle.
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::{FUSE_SENTINEL, Scan, valid_version};
+    use std::ffi::{CStr, c_char, c_void};
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+
+    type Object = *const c_void;
+    #[repr(C)]
+    struct Range {
+        location: isize,
+        length: isize,
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFDataCreate(allocator: Object, data: *const u8, len: isize) -> Object;
+        fn CFPropertyListCreateWithData(allocator: Object, data: Object, options: usize, format: *mut isize, error: *mut Object) -> Object;
+        fn CFGetTypeID(value: Object) -> usize;
+        fn CFDictionaryGetTypeID() -> usize;
+        fn CFDictionaryGetValue(dict: Object, key: Object) -> Object;
+        fn CFStringGetTypeID() -> usize;
+        fn CFStringCreateWithCString(allocator: Object, text: *const c_char, encoding: u32) -> Object;
+        fn CFStringGetCharacters(value: Object, range: Range, buf: *mut u16);
+        fn CFStringGetLength(value: Object) -> isize;
+        fn CFRelease(value: Object);
+    }
+
+    struct Owned(Object);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: Each non-null object was returned by a Create call.
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    fn regular(path: &Path) -> Option<std::fs::File> {
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+        file.metadata().ok()?.is_file().then_some(file)
+    }
+
+    // Read binary and XML plists without loading a bundle or running a helper.
+    fn plist(path: &Path) -> Option<Owned> {
+        const LIMIT: usize = 1 << 20;
+        let mut bytes = Vec::new();
+        regular(path)?.take((LIMIT + 1) as u64).read_to_end(&mut bytes).ok()?;
+        if bytes.is_empty() || bytes.len() > LIMIT { return None; }
+        // SAFETY: The data is copied, the plist owns its contents, and both
+        // objects are released on every return path. No format or error out-param.
+        unsafe {
+            let data = Owned(CFDataCreate(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize));
+            if data.0.is_null() { return None; }
+            let dict = Owned(CFPropertyListCreateWithData(std::ptr::null(), data.0, 0, std::ptr::null_mut(), std::ptr::null_mut()));
+            (!dict.0.is_null() && CFGetTypeID(dict.0) == CFDictionaryGetTypeID()).then_some(dict)
+        }
+    }
+
+    fn string(dict: &Owned, name: &CStr) -> Option<String> {
+        const UTF8: u32 = 0x0800_0100;
+        let mut buf = [0u16; 256];
+        // SAFETY: dict is a live CFDictionary. The borrowed string stays alive
+        // through conversion. Its full length excludes embedded NULs in a name.
+        unsafe {
+            let key = Owned(CFStringCreateWithCString(std::ptr::null(), name.as_ptr(), UTF8));
+            if key.0.is_null() { return None; }
+            let value = CFDictionaryGetValue(dict.0, key.0);
+            if value.is_null() || CFGetTypeID(value) != CFStringGetTypeID() { return None; }
+            let length = CFStringGetLength(value);
+            let text = buf.get_mut(..usize::try_from(length).ok()?)?;
+            CFStringGetCharacters(value, Range { location: 0, length }, text.as_mut_ptr());
+            String::from_utf16(text).ok().filter(|s| !s.contains('\0'))
+        }
+    }
+
+    const ARM64: u32 = 0x0100_000c;
+    const EXECUTE: u32 = 2;
+    const DYLIB: u32 = 6;
+    const ELECTRON: &[u8] = b"@rpath/Electron Framework.framework/Electron Framework";
+
+    fn word(bytes: &[u8], i: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.get(i..i + 4)?.try_into().ok()?))
+    }
+
+    fn wide(bytes: &[u8], i: usize) -> Option<u64> {
+        Some(u64::from_le_bytes(bytes.get(i..i + 8)?.try_into().ok()?))
+    }
+
+    fn name(bytes: &[u8], i: usize) -> Option<&[u8]> {
+        let rest = bytes.get(i..)?;
+        rest.get(..rest.iter().position(|b| *b == 0)?)
+    }
+
+    // A standard universal header is big-endian. Only a single, generic
+    // arm64 slice is eligible. Reject aliases, overlaps and truncated slices.
+    fn arm64(header: &[u8], len: u64) -> Option<(u64, u64)> {
+        let stride = match word(header, 0)?.swap_bytes() {
+            0xcafe_babe => 20,
+            0xcafe_babf => 32,
+            _ => return Some((0, len)), // The thin header is checked below.
+        };
+        let count = word(header, 4)?.swap_bytes() as usize;
+        if !(1..=16).contains(&count) { return None; }
+        let end = 8 + count * stride;
+        let mut ranges = Vec::new();
+        let mut found = None;
+        for arch in header.get(8..end)?.chunks_exact(stride) {
+            let (at, size) = if stride == 20 {
+                (u64::from(word(arch, 8)?.swap_bytes()), u64::from(word(arch, 12)?.swap_bytes()))
+            } else {
+                (wide(arch, 8)?.swap_bytes(), wide(arch, 16)?.swap_bytes())
+            };
+            let last = at.checked_add(size)?;
+            if at < end as u64 || size < 32 || last > len || ranges.iter().any(|&(a, b)| at < b && a < last) { return None; }
+            ranges.push((at, last));
+            if word(arch, 0)?.swap_bytes() == ARM64 {
+                if word(arch, 4)? != 0 || found.is_some() { return None; }
+                found = Some((at, size));
+            }
+        }
+        found
+    }
+
+    struct Image<R> {
+        input: R,
+        base: u64,
+        size: u64,
+        commands: Vec<Vec<u8>>,
+    }
+
+    impl<R: Read + Seek> Image<R> {
+        fn read(&mut self, at: u64, buf: &mut [u8]) -> Option<()> {
+            if at.checked_add(buf.len() as u64)? > self.size { return None; }
+            self.input.seek(SeekFrom::Start(self.base.checked_add(at)?)).ok()?;
+            self.input.read_exact(buf).ok()
+        }
+
+        fn parse(mut input: R, kind: u32) -> Option<Self> {
+            let len = input.seek(SeekFrom::End(0)).ok()?;
+            input.rewind().ok()?;
+            let mut prefix = [0; 8 + 16 * 32];
+            let n = len.min(prefix.len() as u64) as usize;
+            input.read_exact(&mut prefix[..n]).ok()?;
+            let (base, size) = arm64(&prefix[..n], len)?;
+            let mut image = Self { input, base, size, commands: Vec::new() };
+            let mut h = [0; 32];
+            image.read(0, &mut h)?;
+            if word(&h, 0)? != 0xfeed_facf || word(&h, 4)? != ARM64 || word(&h, 8)? != 0 || word(&h, 12)? != kind { return None; }
+            let count = word(&h, 16)?;
+            let bytes = word(&h, 20)? as usize;
+            if count > 1024 || bytes > 256 * 1024 { return None; }
+            let mut table = vec![0; bytes];
+            image.read(32, &mut table)?;
+            let mut rest = table.as_slice();
+            for _ in 0..count {
+                let length = word(rest, 4)? as usize;
+                if length < 8 || length % 8 != 0 { return None; }
+                image.commands.push(rest.get(..length)?.to_vec());
+                rest = &rest[length..];
+            }
+            rest.is_empty().then_some(image)
+        }
+
+        fn one(&self, cmd: u32) -> Option<&[u8]> {
+            let mut all = self.commands.iter().filter(|c| word(c, 0) == Some(cmd));
+            let first = all.next()?;
+            all.next().is_none().then_some(first)
+        }
+
+        fn section(&self, wanted: &[u8]) -> Option<(u64, u64)> {
+            let mut found = None;
+            for cmd in self.commands.iter().filter(|c| word(c, 0) == Some(0x19)) { // LC_SEGMENT_64
+                if name(cmd, 8)? != b"__TEXT" { continue; }
+                let count = word(cmd, 64)? as usize;
+                if cmd.len() != 72 + count * 80 { return None; }
+                for section in cmd[72..].chunks_exact(80) {
+                    if name(section, 0)? != wanted || name(section, 16)? != b"__TEXT" { continue; }
+                    let offset = u64::from(word(section, 48)?);
+                    let size = wide(section, 40)?;
+                    if found.is_some() || offset.checked_add(size)? > self.size { return None; }
+                    found = Some((offset, size));
+                }
+            }
+            found
+        }
+
+        fn loader(&mut self) -> Option<()> {
+            // Require the small two-library Electron entry stub and its actual
+            // undefined external _ElectronMain from dylib ordinal one.
+            if self.size > 1 << 20 { return None; }
+            let rpath = self.one(0x8000_001c)?;
+            if name(rpath, word(rpath, 8)? as usize)? != b"@executable_path/../Frameworks" { return None; }
+            let mut libs = Vec::new();
+            for cmd in &self.commands {
+                match word(cmd, 0)? {
+                    0xc => libs.push(name(cmd, word(cmd, 8)? as usize)?),
+                    0x8000_0018 | 0x8000_001f | 0x20 | 0x8000_0023 | 0x27 => return None,
+                    _ => {}
+                }
+            }
+            if libs.as_slice() != [ELECTRON, b"/usr/lib/libSystem.B.dylib".as_slice()] { return None; }
+            let (entry, length) = self.section(b"__text")?;
+            if !(4..=4096).contains(&length) || wide(self.one(0x8000_0028)?, 8)? != entry { return None; }
+            let symtab = self.one(2)?;
+            let (symoff, n, stroff, bytes) = (word(symtab, 8)?, word(symtab, 12)?, word(symtab, 16)?, word(symtab, 20)?);
+            if n > 1024 || bytes > 65536 { return None; }
+            let mut symbols = vec![0; n as usize * 16];
+            let mut strings = vec![0; bytes as usize];
+            self.read(symoff.into(), &mut symbols)?;
+            self.read(stroff.into(), &mut strings)?;
+            let mut matches = symbols.chunks_exact(16).filter(|s| name(&strings, word(s, 0).unwrap_or_default() as usize) == Some(b"_ElectronMain"));
+            let sym = matches.next()?;
+            (sym[4] == 1 && sym[5] == 0 && sym[7] == 1 && matches.next().is_none()).then_some(())
+        }
+
+        fn fuse(&mut self) -> Option<bool> {
+            let id = self.one(0xd)?; // LC_ID_DYLIB
+            if name(id, word(id, 8)? as usize)? != ELECTRON { return None; }
+            let (offset, size) = self.section(b"__const")?;
+            if size > 32 << 20 { return None; }
+            const BLOCK: usize = 128 << 10;
+            let mut buf = vec![0; BLOCK + FUSE_SENTINEL.len() - 1];
+            let mut found = None;
+            for start in (0..size).step_by(BLOCK) {
+                let n = (size - start).min(buf.len() as u64) as usize;
+                self.read(offset + start, &mut buf[..n])?;
+                for (i, mark) in buf[..n].windows(FUSE_SENTINEL.len()).enumerate() {
+                    if mark != FUSE_SENTINEL { continue; }
+                    if found.is_some() { return None; }
+                    found = Some(start + (i + FUSE_SENTINEL.len()) as u64);
+                }
+            }
+            let at = found?;
+            if at + 3 > size { return None; }
+            let mut wire = [0; 3];
+            self.read(offset + at, &mut wire)?;
+            if wire[0] != 1 || wire[1] == 0 || at + 2 + u64::from(wire[1]) > size { return None; }
+            match wire[2] {
+                b'1' => Some(true),
+                b'0' | b'r' => Some(false),
+                _ => None,
+            }
+        }
+    }
+
+    pub(super) fn app_electron(bundle: &Path) -> Option<(PathBuf, Scan)> {
+        if !cfg!(target_arch = "aarch64") || !bundle.is_absolute() || bundle.extension()? != "app" { return None; }
+        let contents = bundle.canonicalize().ok()?.join("Contents");
+        let executable = string(&plist(&contents.join("Info.plist"))?, c"CFBundleExecutable")?;
+        if matches!(executable.as_str(), "" | "." | "..") || executable.contains(['/', '\\']) { return None; }
+        let exe = contents.join("MacOS").join(executable);
+        if exe.canonicalize().ok()? != exe { return None; }
+        let framework = contents.join("Frameworks/Electron Framework.framework");
+        let binary = framework.join("Electron Framework").canonicalize().ok()?;
+        let info = framework.join("Resources/Info.plist").canonicalize().ok()?;
+        if !binary.starts_with(&framework) || info != binary.parent()?.join("Resources/Info.plist") { return None; }
+        let meta = plist(&info)?;
+        if string(&meta, c"CFBundleExecutable")? != "Electron Framework" { return None; }
+        let version = string(&meta, c"CFBundleVersion").filter(|v| valid_version(v));
+        let mut run_as_node = Image::parse(regular(&binary)?, DYLIB).and_then(|mut image| image.fuse());
+        if run_as_node == Some(true) {
+            let loader = regular(&exe)?;
+            if version.is_none() || loader.metadata().ok()?.permissions().mode() & 0o111 == 0
+                || Image::parse(loader, EXECUTE).and_then(|mut image| image.loader()).is_none() {
+                run_as_node = None;
+            }
+        }
+        Some((exe, Scan { version, run_as_node }))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::Cursor;
+
+        fn put(buf: &mut [u8], at: usize, n: u32) {
+            buf[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        }
+
+        fn command(kind: u32, length: usize) -> Vec<u8> {
+            let mut out = vec![0; length];
+            put(&mut out, 0, kind);
+            put(&mut out, 4, length as u32);
+            out
+        }
+
+        fn named(kind: u32, text: &[u8]) -> Vec<u8> {
+            let mut out = command(kind, (25 + text.len()).next_multiple_of(8));
+            put(&mut out, 8, 24);
+            out[24..24 + text.len()].copy_from_slice(text);
+            out
+        }
+
+        fn image(kind: u32, section: &[u8], data: &[u8], commands: Vec<Vec<u8>>) -> Vec<u8> {
+            let mut segment = command(0x19, 152);
+            segment[8..14].copy_from_slice(b"__TEXT");
+            put(&mut segment, 64, 1);
+            segment[72..72 + section.len()].copy_from_slice(section);
+            segment[88..94].copy_from_slice(b"__TEXT");
+            put(&mut segment, 112, data.len() as u32);
+            put(&mut segment, 120, 1024);
+            let mut out = vec![0; 32];
+            put(&mut out, 0, 0xfeed_facf);
+            put(&mut out, 4, ARM64);
+            put(&mut out, 12, kind);
+            put(&mut out, 16, commands.len() as u32 + 1);
+            out.extend(segment);
+            out.extend(commands.into_iter().flatten());
+            let bytes = (out.len() - 32) as u32;
+            put(&mut out, 20, bytes);
+            out.resize(1024, 0);
+            out.extend_from_slice(data);
+            out
+        }
+
+        fn framework(data: &[u8]) -> Vec<u8> {
+            image(DYLIB, b"__const", data, vec![named(0xd, ELECTRON)])
+        }
+
+        fn fuse(bytes: &[u8]) -> Option<bool> {
+            Image::parse(Cursor::new(bytes), DYLIB)?.fuse()
+        }
+
+        #[test]
+        fn a_single_complete_v1_fuse_wire_is_required() {
+            let wire = |tail: &[u8]| [FUSE_SENTINEL, tail].concat();
+            let enabled = wire(&[1, 1, b'1']);
+            let mut boundary = vec![0; (128 << 10) - 7];
+            boundary.extend_from_slice(&enabled);
+            assert_eq!(fuse(&framework(&boundary)), Some(true));
+            boundary.extend_from_slice(&enabled);
+            assert_eq!(fuse(&framework(&boundary)), None);
+            for off in [b'0', b'r'] {
+                assert_eq!(fuse(&framework(&wire(&[1, 1, off]))), Some(false));
+            }
+            for bad in [[2, 1, b'1'], [1, 0, b'1'], [1, 8, b'1'], [1, 1, b'?']] {
+                assert_eq!(fuse(&framework(&wire(&bad))), None);
+            }
+            assert_eq!(fuse(&framework(FUSE_SENTINEL)), None);
+            assert_eq!(fuse(&framework(&[])), None);
+        }
+
+        #[test]
+        fn a_universal_framework_uses_only_the_arm64_slice() {
+            let intel = 0x0100_0007;
+            let mut x64 = framework(&[FUSE_SENTINEL, &[1, 1, b'1']].concat());
+            put(&mut x64, 4, intel);
+            assert_eq!(fuse(&x64), None);
+            let arm = framework(&[FUSE_SENTINEL, &[1, 1, b'0']].concat());
+            let mut fat = vec![0; 48];
+            put(&mut fat, 0, 0xcafe_babe_u32.swap_bytes());
+            put(&mut fat, 4, 2u32.swap_bytes());
+            for (at, cpu, slice) in [(8, intel, x64), (28, ARM64, arm)] {
+                let start = fat.len() as u32;
+                put(&mut fat, at, cpu.swap_bytes());
+                put(&mut fat, at + 8, start.swap_bytes());
+                put(&mut fat, at + 12, (slice.len() as u32).swap_bytes());
+                fat.extend(slice);
+            }
+            assert_eq!(fuse(&fat), Some(false));
+            put(&mut fat, 8, ARM64.swap_bytes());
+            assert_eq!(fuse(&fat), None, "two arm64 entries");
+            put(&mut fat, 8, intel.swap_bytes());
+            fat.pop();
+            assert_eq!(fuse(&fat), None, "truncated slice");
+        }
+
+        #[test]
+        fn the_launcher_must_import_electron_main_from_the_matched_framework() {
+            let mut main = command(0x8000_0028, 24);
+            put(&mut main, 8, 1024);
+            let mut symtab = command(2, 24);
+            put(&mut symtab, 8, 1028);
+            put(&mut symtab, 12, 1);
+            put(&mut symtab, 16, 1044);
+            put(&mut symtab, 20, 15);
+            let mut commands = vec![
+                named(0x8000_001c, b"@executable_path/../Frameworks"),
+                named(0xc, ELECTRON),
+                named(0xc, b"/usr/lib/libSystem.B.dylib"),
+                main,
+                symtab,
+            ];
+            let mut data = vec![0; 20];
+            data[4] = 1;
+            data[8] = 1;
+            data[11] = 1;
+            data.extend_from_slice(b"\0_ElectronMain\0");
+            let accepted = |commands: &[Vec<u8>], data: &[u8]| {
+                let file = image(EXECUTE, b"__text", data, commands.to_vec());
+                Image::parse(Cursor::new(file), EXECUTE).and_then(|mut image| image.loader()).is_some()
+            };
+            assert!(accepted(&commands, &data));
+            data[11] = 2;
+            assert!(!accepted(&commands, &data), "wrong import ordinal");
+            data[11] = 1;
+            commands.push(named(0x8000_001c, b"/elsewhere"));
+            assert!(!accepted(&commands, &data), "ambiguous RPATH");
+            commands.pop();
+            commands[1] = named(0xc, b"@rpath/Other");
+            assert!(!accepted(&commands, &data), "wrong framework");
+        }
+    }
+}
+
+/// The executable declared by the bundle and its framework's runtime information.
+#[cfg(target_os = "macos")]
+pub fn app_electron(bundle: &Path) -> Option<(PathBuf, Scan)> {
+    macos::app_electron(bundle)
+}
+
+/// The app's Electron executable in `bundle` (a Windows `.exe` beside `resources` or a Linux executable
+/// without extension): the first large file with a fuse wire or an Electron version.
+#[cfg(not(target_os = "macos"))]
 pub fn app_electron(bundle: &Path) -> Option<(PathBuf, Scan)> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     for dir in [bundle.to_path_buf(), bundle.join("Contents").join("MacOS")] {
@@ -169,7 +587,7 @@ pub fn runtime_exe(dir: &Path) -> PathBuf {
 
 /// The cached Electron `version`'s executable, if it is installed.
 pub fn cached_runtime(version: &str) -> Option<PathBuf> {
-    if !valid_version(version) {
+    if cfg!(target_os = "macos") || !valid_version(version) {
         return None;
     }
     let exe = runtime_exe(&runtimes_dir()?.join(version));
@@ -219,6 +637,7 @@ pub fn choose(bundle: &Path) -> (Runner, Option<(PathBuf, Scan)>) {
     let found = app_electron(bundle);
     let runner = match &found {
         Some((exe, scan)) if scan.run_as_node == Some(true) => Runner::App(exe.clone()),
+        _ if cfg!(target_os = "macos") => Runner::Node,
         Some((_, Scan { version: Some(version), .. })) => match cached_runtime(version) {
             Some(exe) => Runner::Cached(exe),
             None if asset_name(version).is_some() => Runner::Missing(version.clone()),
@@ -241,7 +660,12 @@ fn shown(path: &Path) -> String {
 /// `install` (for "missing") is `{version, url, dir, approxMb}`: what `start` with `install: true` fetches.
 pub fn runtime_json(bundle: &Path) -> String {
     let (runner, found) = choose(bundle);
-    let (exe, version, fuse) = match &found {
+    describe(&runner, &found)
+}
+
+/// Describe the same selection that will start, without reading the bundle again.
+pub fn describe(runner: &Runner, found: &Option<(PathBuf, Scan)>) -> String {
+    let (exe, version, fuse) = match found {
         Some((exe, scan)) => (
             quote(&shown(exe)),
             scan.version.as_deref().map(quote).unwrap_or_else(|| "null".to_owned()),
@@ -252,7 +676,7 @@ pub fn runtime_json(bundle: &Path) -> String {
         ),
         None => ("null".to_owned(), "null".to_owned(), "null".to_owned()),
     };
-    let (kind, install) = match &runner {
+    let (kind, install) = match runner {
         Runner::App(_) => ("app", "null".to_owned()),
         Runner::Cached(_) => ("cached", "null".to_owned()),
         Runner::Node => ("node", "null".to_owned()),
@@ -350,6 +774,9 @@ pub fn sum_of(shasums: &str, asset: &str) -> Option<String> {
 /// Installs the official Electron `version` into the cache (once: an installed one is returned as it is), and returns
 /// its executable. `say` tells the run's log what it does.
 pub fn install(version: &str, say: &dyn Fn(String), stopped: &dyn Fn() -> bool) -> Result<PathBuf, String> {
+    if cfg!(target_os = "macos") {
+        return Err("selecting a downloaded Electron is disabled on macOS".to_owned());
+    }
     let asset = asset_name(version).ok_or_else(|| format!("no official Electron {version} for this system"))?;
     let root = runtimes_dir().ok_or("no folder for the cached Electrons (LOCALAPPDATA, HOME)")?;
     let dir = root.join(version);
