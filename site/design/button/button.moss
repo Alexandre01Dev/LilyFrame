@@ -78,7 +78,7 @@ style button-mood {
     align: center
     grid: minmax(0, 1fr)
     gap: 12px
-    variant roomy { grid: 94px 291px 240px max-content; gap: 24px }
+    variant roomy { grid: 92px minmax(0, 291px) minmax(180px, 240px) max-content; gap: 20px }
 }
 style button-says { font-size: 15px; line-height: 1.35; color: soft }
 style button-cell { min-width: 0 }
