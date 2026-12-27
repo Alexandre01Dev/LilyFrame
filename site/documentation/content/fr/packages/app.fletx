@@ -1,0 +1,53 @@
+// from: 1dee3929
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lily.app</code> vous donne la charpente d’une application : un espace de travail qui ne change jamais de page, des fenêtres au-dessus, des rôles, deux langues et un thème tiré d’une seule couleur.</Lead>
+        <Example id="packages/app"/>
+        <p>Cliquez sur <em>Entrer comme Lily</em>, puis sur <em>Réglages</em>. Tapez Ctrl+K, ou cliquez sur <em>Commandes</em>. Appuyez sur Échap : la fenêtre du dessus se ferme et le curseur revient là où il était.</p>
+        <p>La fenêtre de cette page ne garde pas d’historique ; construite dans un dossier à vous, Retour ferme la fenêtre du dessus.</p>
+
+        <h2>L’ajouter</h2>
+        <p>Avec une copie de LilyFrame à côté de votre dossier :</p>
+        <Excerpt id="packages/app" file="project.pad"/>
+
+        <h2>Déclarer l’application</h2>
+        <p>Un fichier, <code>app.flet</code>, dit ce qu’est l’application. Il commence par <code>use lily.app;</code>, importe vos composants, puis donne les rôles, le thème, les langues, les parties de l’espace de travail et les fenêtres.</p>
+        <Excerpt id="packages/app" file="app.flet"/>
+        <p>Vous écrivez les composants qu’il nomme, dans <code>src/</code>. La section d’une feuille s’appelle <code>{"{"}Fenêtre{"}"}{"{"}Section{"}"}</code>, par exemple <code>SettingsAccount</code>. Un dialogue ou un tiroir s’appelle <code>{"{"}Fenêtre{"}"}Content</code>.</p>
+
+        <h2>Générer et construire</h2>
+        <Run command={"frog install --allow-capability fs\nfrog x lily gen"}/>
+        <p><code>lily</code> lit <code>app.flet</code>, les textes de <code>locales/</code>, les extensions de <code>plugins/</code> et vos sources, puis écrit <code>src/gen/</code>. Quand quelque chose ne va pas, il n’écrit rien et donne le fichier, la ligne, la raison et ce qu’il faut écrire. <code>frog x lily check</code> se contente de vérifier.</p>
+        <p>Ce qu’il écrit est typé. <code>open(Settings.Account)</code> compile ; une section qui n’existe pas, non.</p>
+
+        <h2>Quatre pages</h2>
+        <ul>
+            <li><Xref page="packages/app-commands">Les commandes et les touches</Xref> : la palette, les raccourcis, l’historique.</li>
+            <li><Xref page="packages/app-overlays">Les menus et les dialogues</Xref> : feuilles, dialogues, tiroirs et leur pile.</li>
+            <li><Xref page="packages/app-theme">Les couleurs et le contraste</Xref> : un thème tiré d’une couleur, et les vérifications.</li>
+            <li><Xref page="packages/app-plugins">Les extensions et les rôles</Xref> : qui voit quoi, et ce que d’autres ajoutent.</li>
+        </ul>
+
+        <h2>Le fichier que lit lily</h2>
+        <p>Ce sont les noms du lecteur lui-même. Vous les rencontrez si vous écrivez un outil autour du fichier d’application.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce que c’est</th></tr></thead>
+            <tbody>
+                <tr><td><code>parse(text, file, diags): AppDecl</code></td><td>lit un fichier d’application</td></tr>
+                <tr><td><code>Parser</code>, <code>Token</code>, <code>tokenize</code></td><td>le lecteur et ses mots</td></tr>
+                <tr><td><code>AppDecl</code>, <code>OverlayDecl</code>, <code>SectionDecl</code>, <code>Slot</code>, <code>Param</code>, <code>ThemeToken</code></td><td>ce qui a été lu</td></tr>
+                <tr><td><code>Diag</code>, <code>Allow</code>, <code>quote</code></td><td>un diagnostic, une ligne <code>@allow</code>, un texte entre guillemets</td></tr>
+                <tr><td><code>check</code>, <code>predicates</code>, <code>hickLimit</code></td><td>les vérifications du fichier, les prédicats qu’il appelle, le chiffre 7</td></tr>
+                <tr><td><code>lintMoss</code>, <code>lintFletx</code>, <code>lines</code>, <code>pixels</code></td><td>les vérifications de vos styles et composants</td></tr>
+                <tr><td><code>slugOf</code>, <code>titleOf</code>, <code>sectionTitleOf</code>, <code>hasSections</code></td><td>l’adresse et le titre d’une section ou d’une fenêtre</td></tr>
+                <tr><td><code>emitModel</code>, <code>emitView</code>, <code>emitTheme</code>, <code>importedNames</code>, <code>capitalized</code>, <code>lowered</code></td><td>ceux qui écrivent <code>src/gen</code>, et leurs petits aides</td></tr>
+                <tr><td><code>lowerApp</code></td><td>le même bloc <code>app</code> compilé par Froglet lui-même</td></tr>
+                <tr><td><code>hostStyles</code>, <code>version</code>, <code>main</code></td><td>les styles de la charpente, la version, la commande</td></tr>
+            </tbody>
+        </table>
+        <p>Une seconde voie écrit le modèle sans <code>lily gen</code> : mettez <code>use lily.app;</code> dans un fichier source et autorisez-le dans <code>project.pad</code> avec <code>features</code> et <code>lily.app = [lowering-code]</code>. L’exemple <code>examples/LilyAppNative</code> le montre ; les textes, le thème et la vue viennent toujours de <code>lily gen</code>.</p>
+    </Page>;
+}

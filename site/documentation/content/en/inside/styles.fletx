@@ -1,0 +1,23 @@
+include std.dom;
+import site.{Page, Lead, Window, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The tree says what is on the page. The style sheets say how each thing looks. This step gives every element its values.</Lead>
+        <Window id="inside/page"/>
+
+        <h2>The sheet of our page</h2>
+        <Excerpt id="inside/page" file="notes.css"/>
+
+        <h2>Who wins</h2>
+        <p>Several rules can speak of the same element. The engine sorts them as CSS says: where the rule comes from and whether it says <code>!important</code>, the <code>style</code> attribute, the layer, how precise the selector is, and last the order of writing.</p>
+        <p>Before your sheet comes the browser’s own: the title is large and bold because of it. <code>@media</code> is compared with the size of the window, <code>@supports</code> with what the engine reads, and <code>@import</code> brings its file in.</p>
+        <p>Then each element has its computed values. For the note: a width of 190 pixels at most, 12 pixels before the words, a green line of 4 on the left.</p>
+
+        <h2>Pointer and keyboard</h2>
+        <p>When the pointer goes over the button, only the elements that a rule about <code>:hover</code> applies to differently are styled again, with what inherits from them. The same goes for <code>:focus</code> and <code>:active</code>.</p>
+
+        <h2>Where to read</h2>
+        <p>The folder <code>native/lilyframe-compiler</code>. It reads the HTML, applies the sheets and prepares the boxes. Next: <Xref page="inside/layout">give each box its place</Xref>.</p>
+    </Page>;
+}

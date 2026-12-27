@@ -1,0 +1,25 @@
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The boxes have their places. This step writes the list of everything to draw, in the order it must be drawn.</Lead>
+        <Window id="inside/page"/>
+
+        <h2>The order</h2>
+        <p>What is drawn later covers what was drawn before. For each group of layers, CSS says: its own background and border, then the boxes with a negative <code>z-index</code>, then the page’s flow in the order of the file, then boxes placed with <code>z-index</code> 0 or auto, then the positive ones.</p>
+
+        <h2>The list</h2>
+        <p>For our page, the list is short:</p>
+        <ol>
+            <li>the colour of the page;</li>
+            <li>the letters of the title;</li>
+            <li>the green line of the note, then its letters;</li>
+            <li>the rounded white rectangle of the button, its rounded border, then its letters.</li>
+        </ol>
+        <p>The list is made of few kinds of shapes: rounded rectangles, rounded rings, letters and pictures, each inside its cut. Opacity, filters and masks open a layer that is drawn as one picture.</p>
+
+        <h2>Where to read</h2>
+        <p>The folder <code>native/lilyframe-host</code>. It is the part shared by every program that shows a page. Next: <Xref page="inside/screen">from the picture to the screen</Xref>.</p>
+    </Page>;
+}

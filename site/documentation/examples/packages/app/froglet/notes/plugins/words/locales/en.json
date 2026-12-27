@@ -1,0 +1,5 @@
+{
+    "words.Count": "Words",
+    "words.open": "Count the words",
+    "words.total": "{count, plural, one {# word} other {# words}}"
+}

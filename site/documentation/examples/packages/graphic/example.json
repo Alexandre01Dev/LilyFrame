@@ -1,0 +1,19 @@
+{
+    "id": "packages/graphic",
+    "folder": "notes",
+    "order": [
+        "main.flet",
+        "pond.dew",
+        "index.html",
+        "project.pad"
+    ],
+    "window": {
+        "from": "out",
+        "page": "index.html",
+        "height": 420,
+        "under": true
+    },
+    "run": {
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --size 720x460"
+    }
+}

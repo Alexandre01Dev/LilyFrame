@@ -1,0 +1,22 @@
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>What can be prepared before the window opens is prepared, so that the page is there sooner.</Lead>
+        <Window id="inside/page"/>
+
+        <h2>Scripts already read</h2>
+        <p>An engine reads a script and turns it into its own short form before it runs it. That form is kept on the disk, so the next start of the same file skips the reading.</p>
+
+        <h2>One file for an application</h2>
+        <p><code>froglight --build notes.lfb</code> puts an application in one file, with its page already compiled and its files. See <Xref page="learn/25-one-file">one file</Xref>. For a large local script, the build also prepares its short form.</p>
+        <p>Opening a bundle gives it no new right: what it needs still has to be granted.</p>
+
+        <h2>Sheets and long pages</h2>
+        <p>A page’s style sheets are read on other processor cores while the page is still arriving. A browser built on the engine can also show the top of a long page while the rest is being compiled on another thread, and keep for the next visit which rules each element matched.</p>
+
+        <h2>Where to read</h2>
+        <p>The folders <code>native/froglight</code> and <code>native/lilyframe-jsbridge</code>.</p>
+    </Page>;
+}

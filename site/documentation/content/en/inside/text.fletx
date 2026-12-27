@@ -1,0 +1,20 @@
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A sentence is a row of letters. This step cuts it into lines that fit, and places each letter.</Lead>
+        <Window id="inside/page"/>
+        <p>The note is narrow, so <em>Nine lily pads, shared in</em> stands on a first line and <em>three.</em> on a second.</p>
+
+        <h2>Where a line may end</h2>
+        <p>Spaces that follow one another become one. A line ends at a space, or after a hyphen inside a word such as <code>well-known</code>. The engine fills a line word after word while they fit, then starts the next one. <code>white-space</code> changes these rules, for code for example.</p>
+
+        <h2>Where each letter goes</h2>
+        <p>Each letter takes the width that its font gives it. Some pairs are drawn closer, such as <em>A</em> and <em>V</em>, when the font says so. Text written from right to left is put in order by the rules of Unicode, and <code>text-align: justify</code> shares the empty room between the words.</p>
+        <p>The fonts are drawn by the graphics library of FrogEngine, which gives the engine the width and height of each letter.</p>
+
+        <h2>Where to read</h2>
+        <p>The folder <code>native/lilyframe-ui</code>, for lines and words. Next: <Xref page="inside/painting">from boxes to a picture</Xref>.</p>
+    </Page>;
+}

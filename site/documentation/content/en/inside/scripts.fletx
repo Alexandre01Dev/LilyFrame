@@ -1,0 +1,24 @@
+include std.dom;
+import site.{Page, Lead, Window, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page’s script needs an engine to run it, and a document to speak to. LilyFrame brings both.</Lead>
+        <Window id="inside/page"/>
+        <Excerpt id="inside/page" file="notes.js"/>
+
+        <h2>A document of its own</h2>
+        <p><code>document.querySelector</code> answers from a model of the page that the engine keeps for scripts. When the script changes it, the change goes to the parts that style, place and draw.</p>
+        <p>A screen in Froglet built for the web arrives here as a script too.</p>
+
+        <h2>Which engine</h2>
+        <p>The part that joins scripts to the page is a library of its own. Built without any option it uses QuickJS, a small engine. It can be built with V8, the engine of Chromium and Node, or with JavaScriptCore or Hermes. A program chooses by the library it loads: FrogLight reads <code>FROG_JSBRIDGE</code>, or the package that your project names.</p>
+        <p>The tests of the DOM and the web’s interfaces are run with V8 and with QuickJS.</p>
+
+        <h2>What a script sees</h2>
+        <p>The page, the web’s usual interfaces, and <code>window.lilyframe</code> with what was granted. See <Xref page="inside/safety">what a page may touch</Xref>.</p>
+
+        <h2>Where to read</h2>
+        <p>The folder <code>native/lilyframe-jsbridge</code>.</p>
+    </Page>;
+}

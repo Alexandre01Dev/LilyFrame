@@ -1,0 +1,94 @@
+// from: 56e1ffb1
+include std.dom;
+import site.{Page, Lead, Example, Excerpt};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lily.router</code> donne une adresse à chaque écran de votre application, avec des paramètres, une garde qui peut envoyer quelqu’un ailleurs, des liens et le bouton Retour.</Lead>
+        <Example id="packages/router"/>
+        <p>Cliquez sur <em>Notes</em> : la garde demande d’abord qui vous êtes. Ouvrez ensuite la deuxième note, puis revenez.</p>
+        <p>Une fenêtre montrée dans une autre page n’a pas d’adresse à elle : cet exemple garde donc l’adresse dans le routeur, avec <code>routerMode(Mode.Memory)</code>. Retirez cette ligne et l’adresse passe après <code>#</code>.</p>
+
+        <h2>L’ajouter</h2>
+        <p>Avec une copie de LilyFrame à côté de votre dossier :</p>
+        <Excerpt id="packages/router" file="project.pad"/>
+
+        <h2>Déclarer les écrans</h2>
+        <p>Une route, c’est un motif et une fonction qui dessine l’écran. Le motif commence par <code>/</code>. Un paramètre prend un segment entier :</p>
+        <table>
+            <thead><tr><th>Écrit</th><th>Prend</th></tr></thead>
+            <tbody>
+                <tr><td><code>/notes</code></td><td>ce chemin, et rien d’autre</td></tr>
+                <tr><td><code>/notes/{"{"}id{"}"}</code></td><td>un segment, en texte</td></tr>
+                <tr><td><code>/notes/{"{"}id:int{"}"}</code></td><td>un segment qui est un nombre entier ; <code>/notes/abc</code> ne convient pas</td></tr>
+                <tr><td><code>/help/{"{"}*path{"}"}</code></td><td>tout ce qui reste, à la fin du motif</td></tr>
+            </tbody>
+        </table>
+        <p>Quand plusieurs motifs conviennent, le plus précis gagne : un segment écrit, puis <code>{"{"}id:int{"}"}</code>, puis <code>{"{"}id{"}"}</code>, puis la fin du chemin, puis <code>{"{"}*path{"}"}</code>.</p>
+        <Excerpt id="packages/router" file="main.fletx" lines="63-84"/>
+        <p><code>intParam(m, "id")</code> lit le nombre, <code>param(m, "path")</code> le texte, et <code>query(m, "big")</code> ce qui suit <code>?</code>.</p>
+
+        <h2>Garder un écran</h2>
+        <p>Une garde est une fonction à vous. Elle répond <code>Decision.Allow</code>, <code>Decision.Redirect(adresse)</code> ou <code>Decision.Block</code>. La première qui ne laisse pas passer décide. Le routeur ne connaît ni utilisateur ni rôle : ce qu’une garde regarde est à vous.</p>
+        <p>Ajoutez les gardes avec <code>guard(...)</code> avant <code>startRouter(routes())</code>. Après huit redirections d’affilée, le routeur s’arrête et dit dans la console que les gardes tournent en rond.</p>
+
+        <h2>Montrer et se déplacer</h2>
+        <p><code>&lt;RouterView notFound={"{"}Lost{"}"}/&gt;</code> dessine l’écran de l’adresse courante. <code>&lt;RouteLink to="/notes"&gt;</code> est un vrai lien : il reçoit <code>aria-current="page"</code> quand il nomme le chemin courant, et un clic avec Ctrl, ⌘, Maj ou Alt l’ouvre comme le fait le navigateur.</p>
+
+        <h2>Chaque fonction</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>route(pattern: String, view: fun(Match): Node): Route</code></td><td>un écran</td></tr>
+                <tr><td><code>startRouter(routes: List&lt;Route&gt;)</code></td><td>démarre sur l’adresse courante ; un motif illisible est signalé dans la console</td></tr>
+                <tr><td><code>guard(check: fun(Match): Decision)</code></td><td>ajoute une garde</td></tr>
+                <tr><td><code>routerMode(mode: Mode)</code></td><td>où vit l’adresse, avant <code>startRouter</code></td></tr>
+                <tr><td><code>go(address: String)</code></td><td>se déplace et ajoute une étape à l’historique</td></tr>
+                <tr><td><code>replace(address: String)</code></td><td>se déplace à la place de l’étape courante</td></tr>
+                <tr><td><code>back()</code></td><td>une étape en arrière</td></tr>
+                <tr><td><code>current(): Match?</code></td><td>la correspondance courante</td></tr>
+                <tr><td><code>currentPath(): String</code></td><td>son chemin, <code>/</code> avant le départ</td></tr>
+                <tr><td><code>hrefOf(address: String): String</code></td><td>ce qu’il faut écrire dans un <code>href</code></td></tr>
+                <tr><td><code>onNavigated(listener: fun(Match): Void)</code></td><td>appelé après chaque déplacement</td></tr>
+                <tr><td><code>RouterView(notFound: fun(): Node)</code></td><td>l’écran courant</td></tr>
+                <tr><td><code>RouteLink(to: String)</code></td><td>un lien vers une adresse</td></tr>
+                <tr><td><code>param(m: Match, name: String): String</code></td><td>un paramètre, <code>""</code> quand il manque</td></tr>
+                <tr><td><code>intParam(m: Match, name: String): Int</code></td><td>le même en nombre, 0 s’il n’y en a pas</td></tr>
+                <tr><td><code>query(m: Match, name: String): String?</code></td><td>une valeur après <code>?</code></td></tr>
+                <tr><td><code>pathFor(pattern: String, names: List&lt;String&gt;, values: List&lt;String&gt;): String</code></td><td>l’adresse d’un motif avec ces valeurs, encodées</td></tr>
+            </tbody>
+        </table>
+        <p><code>Mode.Hash</code>, la valeur de départ, garde l’adresse après <code>#</code> : cela marche depuis un fichier et sur n’importe quel hébergement statique. <code>Mode.Path</code> prend le vrai chemin, et le serveur doit alors répondre la page à chaque chemin. <code>Mode.Memory</code> la garde dans le routeur, pour les essais.</p>
+
+        <h2>Ce qu’il y a dessous</h2>
+        <p>Ces noms n’ont pas de page : ils servent à essayer vos routes sans écran.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce que c’est</th></tr></thead>
+            <tbody>
+                <tr><td><code>Match</code></td><td>un enregistrement : <code>address</code>, <code>path</code>, <code>query</code>, <code>route</code>, <code>pattern</code>, <code>params</code></td></tr>
+                <tr><td><code>Outcome</code></td><td><code>Show</code>, <code>NotFound</code>, <code>Blocked</code> ou <code>Loop</code></td></tr>
+                <tr><td><code>Table</code>, <code>table()</code></td><td>les motifs et les gardes, vides au départ</td></tr>
+                <tr><td><code>Setup</code></td><td>la table, les vues et le mode que garde <code>startRouter</code></td></tr>
+                <tr><td><code>addPattern(t, source): String</code></td><td>ajoute un motif ; <code>""</code> ou la raison du refus</td></tr>
+                <tr><td><code>addGuard(t, guard)</code></td><td>ajoute une garde à une table</td></tr>
+                <tr><td><code>find(t, address): Match</code></td><td>la meilleure route d’une adresse ; <code>route</code> vaut -1 s’il n’y en a pas</td></tr>
+                <tr><td><code>ask(t, m): Decision</code></td><td>ce que répondent les gardes</td></tr>
+                <tr><td><code>resolve(t, address): Outcome</code></td><td>trouve, demande, suit les redirections</td></tr>
+                <tr><td><code>describe(o): String</code></td><td>un résultat en une ligne, pour un essai</td></tr>
+                <tr><td><code>maxRedirects(): Int</code></td><td>8</td></tr>
+                <tr><td><code>Pattern</code>, <code>Segment</code></td><td>un motif compilé, ses segments et son <code>error</code></td></tr>
+                <tr><td><code>compile(source): Pattern</code></td><td>lit un motif</td></tr>
+                <tr><td><code>matches(p, path, out): Bool</code></td><td>dit si le chemin convient, les paramètres dans <code>out</code></td></tr>
+                <tr><td><code>rank(p): Int</code></td><td>sa précision, le plus haut gagne</td></tr>
+                <tr><td><code>Params</code>, <code>params(names, values)</code>, <code>noParams()</code>, <code>get(p, name)</code></td><td>des noms et des valeurs, et une valeur ou null</td></tr>
+                <tr><td><code>fill(pattern, values): String</code></td><td>le chemin d’un motif rempli</td></tr>
+                <tr><td><code>Address</code>, <code>splitAddress(address)</code></td><td>le chemin et la requête d’une adresse, sans le fragment</td></tr>
+                <tr><td><code>segmentsOf(path)</code>, <code>normalize(path)</code></td><td>les segments d’un chemin, et le chemin sans segments vides</td></tr>
+                <tr><td><code>parseQuery(query)</code></td><td>les valeurs après <code>?</code>, décodées, <code>+</code> valant une espace</td></tr>
+                <tr><td><code>percentEncode(text)</code>, <code>percentDecode(text, plusIsSpace)</code></td><td>d’un texte à une adresse et retour</td></tr>
+                <tr><td><code>isInt(text)</code>, <code>toInt(text)</code></td><td>dit si c’est un nombre entier, et donne sa valeur</td></tr>
+            </tbody>
+        </table>
+        <p>Dans le paquet, 25 essais les font tourner dans la machine virtuelle : <code>frog test ../../packages/lily.router</code> depuis le dossier de la démo, <code>examples/LilyRouterDemo</code>.</p>
+    </Page>;
+}

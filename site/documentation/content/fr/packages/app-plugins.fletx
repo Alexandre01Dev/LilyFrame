@@ -1,0 +1,59 @@
+// from: b4b8ea6b
+include std.dom;
+import site.{Page, Lead, Window, Excerpt};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Les rôles décident qui voit quoi. Une extension ajoute des fenêtres, des sections et des commandes, et passe les mêmes vérifications que votre application.</Lead>
+        <Window id="packages/app"/>
+        <p>Entrez comme Mint, puis ouvrez les Réglages : la section <em>Partage</em> n’y est pas. Entrez comme Lily : elle y est. La section <em>Mots</em> vient d’une extension.</p>
+
+        <h2>Les règles</h2>
+        <p>Une fenêtre ou une section dit qui peut l’ouvrir, avec des rôles et des questions à vous :</p>
+        <Excerpt id="packages/app" file="app.flet" lines="21-24"/>
+        <Excerpt id="packages/app" file="src/rules.flet"/>
+        <p>Un nom seul est un rôle que l’application déclare. Un nom avec des parenthèses est une fonction à vous qui prend un <code>Access</code>. Ce qui est refusé disparaît des menus et de la palette, et un lien vers lui n’ouvre rien. Une règle qui nomme un rôle que personne n’a déclaré arrête la construction.</p>
+        <p>Ces règles décident de ce que montre l’écran. Un serveur qui garde les données doit vérifier de son côté qui demande.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>access(user, roles, subject)</code>, <code>nobody()</code>, <code>about(a, subject)</code></td><td>qui demande, et au sujet de quel objet</td></tr>
+                <tr><td><code>Access</code>, <code>hasRole(a, name)</code></td><td>un enregistrement : <code>user</code>, <code>roles</code>, <code>subject</code></td></tr>
+                <tr><td><code>role(name)</code>, <code>check(predicate, name)</code>, <code>everyone()</code></td><td>une règle</td></tr>
+                <tr><td><code>allOf(a, b)</code>, <code>anyOf(a, b)</code>, <code>not(a)</code></td><td>des règles ensemble</td></tr>
+                <tr><td><code>Rule</code>, <code>RuleExpr</code>, <code>allows(rule, a)</code>, <code>describe(rule)</code></td><td>répondent à une règle, et l’écrivent en texte</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Une extension</h2>
+        <p>Une extension est un dossier de <code>plugins/</code> avec un <code>lily.plugin.toml</code> :</p>
+        <Excerpt id="packages/app" file="plugins/words/lily.plugin.toml"/>
+        <p>Ses textes sont dans son propre dossier <code>locales/</code>, et ses composants dans le module que nomme <code>module</code>. Elle tourne en <code>froglet</code>, <code>wasm</code>, <code>data</code> ou <code>process</code>, et liste ce qu’elle demande sous <code>[permissions]</code> : <code>net</code>, <code>fs</code>, <code>secrets</code>, <code>roles</code>, <code>process</code>. <code>lily gen</code> vérifie le fichier ; votre hôte lit <code>plugins()</code> et accorde ce qu’il décide. Les clés que lily ne lit pas sont transmises à l’hôte telles qu’écrites.</p>
+
+        <h2>L’hôte et ses modules</h2>
+        <p><code>plugins()</code>, <code>send(module, message)</code>, <code>broadcast(message)</code> et <code>listen(module, receive)</code> sont écrits par <code>lily gen</code>. Une extension qui veut une fenêtre la demande avec <code>RequestOverlay</code>, et la règle de la fenêtre décide.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>PluginInfo</code></td><td>ce qu’une extension a déclaré : id, version, runtime, modes, panels, commands, net, secrets, process, fs, extra</td></tr>
+                <tr><td><code>HostMessage</code></td><td><code>Theme</code>, <code>Locale</code>, <code>Select</code>, <code>Open</code>, <code>Focus</code></td></tr>
+                <tr><td><code>ModuleMessage</code></td><td><code>SelectionChanged</code>, <code>ProposalReady</code>, <code>RunStatus</code>, <code>OpenFile</code>, <code>RequestOverlay</code></td></tr>
+                <tr><td><code>Hub</code>, <code>newHub()</code>, <code>Listener</code>, <code>deliver(hub, plugins, to, message)</code></td><td>qui écoute, et comment part un message</td></tr>
+                <tr><td><code>request(stack, from, message, focus)</code></td><td>un module demande une fenêtre</td></tr>
+                <tr><td><code>hostWire(message)</code>, <code>moduleWire(payload)</code>, <code>moduleMessage(name, first, second)</code></td><td>un message en JSON, pour un module qui est une page à part</td></tr>
+                <tr><td><code>hostMessageName</code>, <code>moduleMessageName</code></td><td>le nom d’un message</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Le lecteur des fichiers d’extension</h2>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce que c’est</th></tr></thead>
+            <tbody>
+                <tr><td><code>read(text, file, diags): Document</code>, <code>TomlEntry</code></td><td>la part de TOML qu’utilise un fichier d’extension</td></tr>
+                <tr><td><code>readPlugin(text, file, folder, diags): PluginDecl</code></td><td>un fichier d’extension</td></tr>
+                <tr><td><code>merge(app, plugins, diags)</code></td><td>les vérifie et les ajoute à l’application</td></tr>
+                <tr><td><code>PluginDecl</code>, <code>CommandDecl</code>, <code>typeNameOf(id)</code></td><td>ce qui a été lu, et le nom de type d’un id</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

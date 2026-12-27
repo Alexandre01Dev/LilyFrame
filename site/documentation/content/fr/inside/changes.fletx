@@ -1,0 +1,28 @@
+// from: cea38c77
+include std.dom;
+import site.{Page, Lead, Window, Excerpt, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Vous appuyez sur le bouton, et une phrase change. Le moteur fait le travail que demande cette phrase, pas toute la page de nouveau.</Lead>
+        <Window id="inside/page"/>
+        <Excerpt id="inside/page" file="notes.js" mark="4"/>
+        <Shot src="examples/inside/page/output/after.fr.png" alt="La même page après l’appui sur le bouton : la note dit maintenant Trois nénuphars chacun, sur une seule ligne">
+            Après l’appui. La note tient sur une ligne, et le bouton est remonté.
+        </Shot>
+
+        <h2>Ce qui se passe</h2>
+        <ol>
+            <li>Le script écrit un nouveau texte dans la note.</li>
+            <li>Le moteur apprend ce qui a changé.</li>
+            <li>Ce qu’un changement pouvait restyler est stylé de nouveau. Un texte seul dans sa boîte est changé sur place.</li>
+            <li>Les boîtes qui peuvent bouger sont recalculées. La note a une ligne de moins : le bouton remonte.</li>
+            <li>La nouvelle liste est dessinée.</li>
+        </ol>
+        <p>Un script qui ajoute une règle à une feuille de style coûte cette règle, pas l’ensemble de la page : ce que chaque élément avait reconnu est gardé.</p>
+        <p>Une transition fait passer une valeur de ce qu’elle était à ce qu’elle devient, image après image.</p>
+
+        <h2>Où lire la suite</h2>
+        <p>Les dossiers <code>native/lilyframe-host</code> et <code>native/lilyframe-compiler</code>. Voilà le chemin. Ensuite : <Xref page="inside/scripts">les moteurs de scripts</Xref>.</p>
+    </Page>;
+}

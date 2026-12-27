@@ -1,0 +1,40 @@
+include std.dom;
+import site.{Page, Lead, Window, Aside, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page is content. Opening one gives its scripts the page and its own files. Everything more has to be granted, by you.</Lead>
+        <Window id="inside/page"/>
+        <p>This page asks for nothing. Its script changes its own note, and that is all it can reach on the machine.</p>
+
+        <h2>Who decides</h2>
+        <table>
+            <thead><tr><th>The rule</th><th>In the code</th></tr></thead>
+            <tbody>
+                <tr><td>Opening a folder or a bundle gives scripts the document and the page’s own files, nothing else.</td><td><code>native/lilyframe-host/src/grants.rs:6</code></td></tr>
+                <tr><td>Only the host grants: an option such as <code>--grant</code>, or the manifest of an application that you installed and approved. A manifest found beside a page is a request.</td><td><code>native/lilyframe-host/src/grants.rs:9</code></td></tr>
+                <tr><td>A run that cannot ask you, such as a capture, grants nothing.</td><td><code>native/lilyframe-host/src/approvals.rs:4</code></td></tr>
+                <tr><td>A frame and a worker get none of the page’s rights.</td><td><code>native/lilyframe-host/src/grants.rs:12</code></td></tr>
+                <tr><td>Each right is checked where the action is done, and again by the part that runs scripts.</td><td><code>native/lilyframe-host/src/grants.rs:13</code></td></tr>
+                <tr><td>A host that declares nothing grants nothing: not even the network of other sites.</td><td><code>native/lilyframe-jsbridge/src/caps.rs:61</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Files, clipboard, links</h2>
+        <table>
+            <thead><tr><th>The rule</th><th>In the code</th></tr></thead>
+            <tbody>
+                <tr><td><code>fs</code> reaches the granted folders only, links followed to where they lead.</td><td><code>native/lilyframe-host/src/grants.rs:21</code></td></tr>
+                <tr><td>Even with <code>fs</code>, a page cannot change what is loaded as code at the next start.</td><td><code>native/lilyframe-host/src/grants.rs:36</code></td></tr>
+                <tr><td>Your own paste and copy need no right. A script that reads or writes the clipboard needs one, and your gesture.</td><td><code>native/lilyframe-host/src/grants.rs:26</code></td></tr>
+                <tr><td>A page opens another application only for a web or mail address, and without your gesture only with <code>open-external</code>.</td><td><code>native/lilyframe-host/src/grants.rs:32</code></td></tr>
+                <tr><td>A gesture counts for 5 seconds, and is known from the host, not from what a script says.</td><td><code>native/lilyframe-jsbridge/src/trust.rs:12</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>A page that goes too far</h2>
+        <p>The memory of its scripts and workers is limited (<code>native/lilyframe-jsbridge/src/memory.rs:4</code>), and the reader of HTML takes a time that grows with the file (<code>native/lilyframe-html/src/lib.rs:5</code>).</p>
+        <p>The guide <Xref page="guides/permissions">ask for permissions</Xref> shows how to grant what your own application needs.</p>
+        <Aside>The line numbers are those of LilyFrame on 27 December 2026.</Aside>
+    </Page>;
+}

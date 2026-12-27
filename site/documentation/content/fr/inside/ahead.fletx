@@ -1,0 +1,23 @@
+// from: 925f8b0c
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Ce qui peut être préparé avant l’ouverture de la fenêtre l’est, pour que la page arrive plus tôt.</Lead>
+        <Window id="inside/page"/>
+
+        <h2>Des scripts déjà lus</h2>
+        <p>Un moteur lit un script et le met sous sa propre forme courte avant de le faire tourner. Cette forme est gardée sur le disque : au démarrage suivant, le même fichier n’est pas relu.</p>
+
+        <h2>Un seul fichier pour une application</h2>
+        <p><code>froglight --build notes.lfb</code> met une application dans un fichier, avec sa page déjà compilée et ses fichiers. Voyez <Xref page="learn/25-one-file">un seul fichier</Xref>. Pour un gros script local, la construction prépare aussi sa forme courte.</p>
+        <p>Ouvrir ce fichier ne lui donne aucun droit nouveau : ce qu’il demande doit toujours être accordé.</p>
+
+        <h2>Les feuilles et les longues pages</h2>
+        <p>Les feuilles de style d’une page sont lues sur d’autres cœurs du processeur pendant que la page arrive encore. Un navigateur construit sur le moteur peut aussi montrer le haut d’une longue page pendant que le reste se compile sur un autre fil, et garder pour la visite suivante les règles que chaque élément a reconnues.</p>
+
+        <h2>Où lire la suite</h2>
+        <p>Les dossiers <code>native/froglight</code> et <code>native/lilyframe-jsbridge</code>.</p>
+    </Page>;
+}

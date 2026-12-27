@@ -1,0 +1,18 @@
+{
+    "id": "packages/willow",
+    "folder": "notes",
+    "order": [
+        "main.fletx",
+        "scene.css",
+        "project.pad"
+    ],
+    "window": {
+        "from": "out",
+        "page": "main.html",
+        "height": 460,
+        "under": true
+    },
+    "run": {
+        "froglet": "frog build --target web notes/main.fletx -o out\nfroglight --site out --page main.html --size 720x460"
+    }
+}

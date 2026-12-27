@@ -1,0 +1,26 @@
+// from: b9bef675
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Les boîtes ont leur place. Cette étape écrit la liste de tout ce qu’il faut dessiner, dans l’ordre où le dessiner.</Lead>
+        <Window id="inside/page"/>
+
+        <h2>L’ordre</h2>
+        <p>Ce qui est dessiné après recouvre ce qui est dessiné avant. Pour chaque groupe de couches, CSS dit : son fond et sa bordure, puis les boîtes à <code>z-index</code> négatif, puis le flux de la page dans l’ordre du fichier, puis les boîtes placées à <code>z-index</code> 0 ou auto, puis les positives.</p>
+
+        <h2>La liste</h2>
+        <p>Pour notre page, elle est courte :</p>
+        <ol>
+            <li>la couleur de la page ;</li>
+            <li>les lettres du titre ;</li>
+            <li>le trait vert de la note, puis ses lettres ;</li>
+            <li>le rectangle blanc arrondi du bouton, sa bordure arrondie, puis ses lettres.</li>
+        </ol>
+        <p>La liste est faite de peu de sortes de formes : rectangles arrondis, anneaux arrondis, lettres et images, chacune dans sa découpe. L’opacité, les filtres et les masques ouvrent une couche qui se dessine comme une seule image.</p>
+
+        <h2>Où lire la suite</h2>
+        <p>Le dossier <code>native/lilyframe-host</code>. C’est la partie commune à tous les programmes qui montrent une page. Ensuite : <Xref page="inside/screen">de l’image à l’écran</Xref>.</p>
+    </Page>;
+}

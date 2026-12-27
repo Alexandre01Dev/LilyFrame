@@ -1,0 +1,22 @@
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The list is ready. FrogLight hands it to the graphics card, which fills the window.</Lead>
+        <Window id="inside/page"/>
+
+        <h2>One shape, one small copy</h2>
+        <p>Each shape of the list becomes a short record. FrogLight sends them all to the card at once for each picture, and draws in one go the shapes that follow one another with the same picture and the same cut. The program on the card that colours the points is the one of FrogEngine’s interface.</p>
+        <p>On a Mac it draws with Metal. The graphics library of FrogEngine is loaded when the program starts.</p>
+
+        <h2>Without a graphics card</h2>
+        <p>On Windows, the environment variable <code>FROGLIGHT_RENDERER=cpu</code> draws the window with the processor alone, without loading a graphics driver. It draws again only the points that changed since the last picture.</p>
+
+        <h2>Into your own program</h2>
+        <p>The same list can also become pixels in a picture that your program receives: see <Xref page="embed/first">A first picture</Xref>.</p>
+
+        <h2>Where to read</h2>
+        <p>The folder <code>native/froglight</code>. Next: <Xref page="inside/changes">only what has changed</Xref>.</p>
+    </Page>;
+}

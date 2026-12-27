@@ -1,0 +1,56 @@
+include std.dom;
+import site.{Page, Lead, Window, Excerpt, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Give one colour. <code>lily.app</code> makes a light and a dark theme from it, and checks that every text can be read.</Lead>
+        <Window id="packages/app"/>
+        <p>Press <em>Dark</em>. Both palettes come from <code>#2f7d4f</code>.</p>
+
+        <h2>One colour</h2>
+        <Excerpt id="packages/app" file="app.flet" lines="9"/>
+        <p><code>lily gen</code> builds the palettes in OKLCH, where lightness is what the eye sees, and writes <code>src/gen/theme.moss</code>. Then it measures each pair a person reads with the contrast of WCAG 2: text on its backgrounds and the label of a main button at 4.5:1, the focus ring at 3:1. It moves the lightness until the pair passes. A pair that cannot pass stops the build, with <code>LF7010</code>.</p>
+        <p>A colour is <code>"#rrggbb"</code> or <code>oklch(L C H)</code>.</p>
+
+        <h2>Write some colours yourself</h2>
+        <Code file="notes/app.flet" text={"theme {\n    light = \"#2f7d4f\";\n    dark { base = \"#6fcf97\"; bg = \"#101512\"; }\n}"}/>
+        <p>The tokens are <code>bg</code>, <code>surface</code>, <code>surface2</code>, <code>border</code>, <code>text</code>, <code>muted</code>, <code>primary</code>, <code>onPrimary</code>, <code>primarySoft</code>, <code>onPrimarySoft</code>, <code>danger</code>, <code>onDanger</code>, <code>focus</code> and <code>scrim</code>. A token you write is measured and never moved.</p>
+        <p>The corners, the background and the blur behind a window can be said too, with <code>window {"{"} radius = 24; blur = 6; {"}"}</code> inside the theme.</p>
+
+        <p>The background of the windows is a property that your own sheet can set, for the night as for the day:</p>
+        <Excerpt id="packages/app" file="src/app.css"/>
+
+        <h2>Two more checks</h2>
+        <p>A target under 24 pixels, or under 44 on a touch system, is <code>LF7002</code>. Two main buttons in one component is <code>LF7003</code>. A sheet with more than 7 sections is <code>LF7001</code>. Each can be lifted with a reason: <code>@allow(ux.hick, reason: "…")</code>.</p>
+
+        <h2>Texts in two languages</h2>
+        <p>Each language is a JSON file in <code>locales/</code>. <code>lily gen</code> makes one typed function a key: <code>side.signed</code> becomes <code>sideSigned(who: String)</code>. A missing key, or a different argument, stops the build. Plurals follow the rules of the language.</p>
+
+        <h2>The names of the colours</h2>
+        <table>
+            <thead><tr><th>Name</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>parseColor(text)</code>, <code>parseHex(text)</code>, <code>parseNumber(text)</code></td><td>read a colour or a number, null when it is none</td></tr>
+                <tr><td><code>Oklch</code>, <code>Rgb</code></td><td>a colour in either space</td></tr>
+                <tr><td><code>toOklch(rgb)</code>, <code>toRgb(color)</code>, <code>fit(color)</code></td><td>convert; <code>fit</code> keeps the look and lowers the chroma to stay on screen</td></tr>
+                <tr><td><code>luminance(rgb)</code>, <code>contrast(a, b)</code></td><td>the measure of WCAG 2, 1 to 21</td></tr>
+                <tr><td><code>derive(base)</code>, <code>lightOf(base)</code>, <code>darkOf(base)</code>, <code>settle(palette)</code></td><td>make both palettes, then fix their contrasts</td></tr>
+                <tr><td><code>Palette</code>, <code>Swatch</code>, <code>Pair</code>, <code>tokenNames()</code></td><td>the colours, their pairs, the names of the tokens</td></tr>
+                <tr><td><code>fixed</code></td><td>a number with a set count of decimals</td></tr>
+            </tbody>
+        </table>
+
+        <h2>The names of the texts</h2>
+        <table>
+            <thead><tr><th>Name</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>parseMessage(text)</code>, <code>Message</code>, <code>Part</code>, <code>Case</code></td><td>read a message of the ICU form, plural and select</td></tr>
+                <tr><td><code>argsOf(parts, out)</code>, <code>Arg</code></td><td>what a message needs</td></tr>
+                <tr><td><code>functionName(key)</code>, <code>literal(text)</code></td><td>the Froglet name and text of a key</td></tr>
+                <tr><td><code>checkStrings(files, required, diags)</code>, <code>Strings</code>, <code>LocaleFile</code></td><td>compare the languages</td></tr>
+                <tr><td><code>emitStrings(strings, from)</code></td><td>writes <code>strings.fletx</code></td></tr>
+                <tr><td><code>category(locale, n)</code>, <code>categories(locale)</code></td><td>the plural form of a number: French, English, Russian and Arabic have their own rules</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

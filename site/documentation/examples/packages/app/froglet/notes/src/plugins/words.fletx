@@ -1,0 +1,6 @@
+include std.dom;
+include gen.strings as t;
+
+export fun SettingsCount(): Node {
+    return <p>{t.wordsTotal(42)}</p>;
+}

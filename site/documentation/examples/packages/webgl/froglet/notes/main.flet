@@ -1,0 +1,97 @@
+include std.fs as fs;
+import lilyframe.webgl.{Gl, call, callWith, close, openContext,
+    readPixels};
+
+const wide = 480;
+const high = 320;
+
+fun shader(gl: Gl, id: Int, kind: Int, text: String) {
+    call(gl, "createObject ${kind}");     // 6 vertex, 7 pixel
+    call(gl, "shaderSource ${id} \"${text}\"");
+    call(gl, "compileShader ${id}");
+}
+
+fun draw(gl: Gl) {
+    call(gl, "createObject 1");           // object 1: a buffer
+    call(gl, "bindBuffer 0x8892 1");
+    callWith(gl, "bufferData 0x8892 0 0x88E4 @f32 1 0 0",
+        [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
+    shader(gl, 2, 6, "attribute vec2 place; varying vec2 p; " +
+        "void main() { p = place; " +
+        "gl_Position = vec4(place, 0.0, 1.0); }");
+    shader(gl, 3, 7, "precision mediump float; varying vec2 p; " +
+        "float leaf(vec2 at, float r, float turn) { " +
+        "vec2 q = vec2(p.x * 1.5, p.y) - at; " +
+        "float side = dot(normalize(q), " +
+        "vec2(cos(turn), sin(turn))); " +
+        "return (1.0 - smoothstep(r - 0.01, r, length(q))) " +
+        "* (1.0 - step(0.92, side)); } " +
+        "void main() { vec2 q = vec2(p.x * 1.5, p.y); " +
+        "float a = length(q - vec2(-0.5, 0.0)); " +
+        "float b = length(q - vec2(0.7, -0.3)); " +
+        "float ring = smoothstep(0.6, 1.0, sin(a * 28.0)) " +
+        "* max(1.0 - a, 0.0) " +
+        "+ smoothstep(0.6, 1.0, sin(b * 28.0)) " +
+        "* max(0.8 - b, 0.0); " +
+        "vec3 c = mix(vec3(0.05, 0.20, 0.22), " +
+        "vec3(0.13, 0.33, 0.33), 0.5 - p.y * 0.5); " +
+        "c = mix(c, vec3(0.50, 0.79, 0.72), ring * 0.7); " +
+        "c = mix(c, vec3(0.31, 0.62, 0.29), " +
+        "leaf(vec2(-0.5, 0.0), 0.45, 0.8)); " +
+        "c = mix(c, vec3(0.49, 0.75, 0.42), " +
+        "leaf(vec2(0.7, -0.3), 0.28, 3.9)); " +
+        "gl_FragColor = vec4(c, 1.0); }");
+    call(gl, "createObject 5");           // object 4: a program
+    call(gl, "attachShader 4 2");
+    call(gl, "attachShader 4 3");
+    call(gl, "linkProgram 4");
+    call(gl, "useProgram 4");
+    call(gl, "attribArray 0 1");
+    call(gl, "vertexAttribPointer 0 2 0x1406 0 0 0 0");
+    call(gl, "drawArrays 4 0 3 -1");
+    print("error:", call(gl, "getError"));
+}
+
+fun number(out: List<UInt8>, value: Int, bytes: Int) {
+    var rest = value;
+    for (i in 0..bytes) {
+        UInt8 one = rest % 256;
+        out.add(one);
+        rest = rest / 256;
+    }
+}
+
+/// A .bmp keeps its bottom row first, as readPixels does.
+fun save(path: String, pixels: List<Int>) {
+    List<UInt8> out = [];
+    number(out, 19778, 2);                // "BM"
+    number(out, 54 + wide * high * 3, 4);
+    number(out, 0, 4);
+    number(out, 54, 4);
+    number(out, 40, 4);
+    number(out, wide, 4);
+    number(out, high, 4);
+    number(out, 1, 2);
+    number(out, 24, 2);
+    number(out, 0, 24);
+    for (at in 0..wide * high) {
+        number(out, pixels[at * 4 + 2], 1);
+        number(out, pixels[at * 4 + 1], 1);
+        number(out, pixels[at * 4], 1);
+    }
+    fs.writeBytes(path, out);
+}
+
+fun main() {
+    const gl = openContext(wide, high, 1);
+    if (gl == null) {
+        print("this machine has no ANGLE");
+        return;
+    }
+    draw(gl);
+    save("pond.bmp", readPixels(gl, 0, 0, wide, high));
+    print("pond.bmp written");
+    close(gl);
+}
+
+main();

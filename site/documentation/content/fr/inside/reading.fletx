@@ -1,0 +1,26 @@
+// from: ad1c94cf
+include std.dom;
+import site.{Page, Lead, Window, Excerpt, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page arrive sous forme de texte. La première étape en fait un arbre : chaque élément, avec ce qu’il contient.</Lead>
+        <Window id="inside/page"/>
+
+        <h2>Le fichier</h2>
+        <Excerpt id="inside/page" file="index.html"/>
+
+        <h2>L’arbre</h2>
+        <p>Le moteur lit le texte lettre après lettre, puis range chaque élément dans celui qui est encore ouvert. Pour notre page :</p>
+        <Code text={"html\n  head\n    meta, title, link\n  body\n    h1        Carnet\n    p.note    Neuf nénuphars, partagés en trois.\n    button    Compter\n    script"}/>
+        <p>Il suit les règles que la norme HTML écrit pour tous les navigateurs, telles que Chromium 152 les applique. Une balise fermante oubliée se place là où un navigateur la place : l’arbre est le même.</p>
+        <p>Une page sans <code>&lt;!doctype html&gt;</code> est lue à l’ancienne, comme les navigateurs le font pour les vieilles pages. On appelle cela le mode « quirks ».</p>
+
+        <h2>Un fichier écrit par quelqu’un d’autre</h2>
+        <p>Le lecteur est fait pour recevoir n’importe quel texte. Le temps qu’il prend grandit avec la longueur du fichier, quel que soit le désordre des balises, et aucun élément n’est placé plus profond que chez Chromium.</p>
+        <p>Le même lecteur sert à la page et à ses scripts : ce que vous donnez à <code>innerHTML</code> est lu de la même façon.</p>
+
+        <h2>Où lire la suite</h2>
+        <p>Le dossier <code>native/lilyframe-html</code>. Ensuite : <Xref page="inside/styles">trouver le style de chaque élément</Xref>.</p>
+    </Page>;
+}

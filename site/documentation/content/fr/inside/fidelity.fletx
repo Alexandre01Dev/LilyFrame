@@ -1,0 +1,24 @@
+// from: 17d2394a
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Le moteur est comparé à Chromium, boîte par boîte, sur 30 822 pages des essais communs du web.</Lead>
+        <Window id="inside/page"/>
+
+        <h2>Le chiffre</h2>
+        <p>Avec la révision <code>a42cd2cf</code>, le 24 décembre 2026, 29 958 des 30 822 pages ont réussi : 97,2 %.</p>
+
+        <h2>Ce qu’il mesure</h2>
+        <p>Les pages sont la partie CSS des <strong>web platform tests</strong>, les essais que partagent les auteurs de navigateurs, au commit <code>c2d2f02c</code>. Chaque page est compilée et mise en page dans une fenêtre de 1000 sur 1000, et la boîte de chaque élément est comparée à celle que donne Chromium 152 pour le même fichier. Une page réussit quand <strong>toutes</strong> les boîtes sont à un demi-pixel près.</p>
+
+        <h2>Ce qu’il ne dit pas</h2>
+        <p>Ce n’est pas le verdict propre de ces essais. Leurs scripts ne sont pas joués, et ni les couleurs ni la forme des lettres ne sont comparées. Il ne faut pas le mettre à côté des pourcentages de <code>wpt.fyi</code>, qui comptent autre chose.</p>
+        <p>La liste des pages n’est jamais raccourcie : la part se calcule toujours sur 30 822. Une page dont une boîte devrait être cachée et ne l’est pas peut réussir, puisque ce qui est peint n’est pas comparé ici.</p>
+
+        <h2>Refaire la mesure</h2>
+        <p>Le programme est dans <code>native/lilyframe-wpt</code>, et l’histoire du chiffre, mesure après mesure, dans <code>docs/browser-tests.md</code>.</p>
+        <p>Pour comparer une de vos pages, ouvrez-la dans votre navigateur et dans FrogLight, côte à côte : la <Xref page="learn/01-window">leçon 1</Xref> montre comment ouvrir une fenêtre.</p>
+    </Page>;
+}

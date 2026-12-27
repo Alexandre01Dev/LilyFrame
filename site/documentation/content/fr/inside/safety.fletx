@@ -1,0 +1,41 @@
+// from: c19f5522
+include std.dom;
+import site.{Page, Lead, Window, Aside, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page est un contenu. L’ouvrir donne à ses scripts la page et ses propres fichiers. Tout le reste doit être accordé, par vous.</Lead>
+        <Window id="inside/page"/>
+        <p>Cette page ne demande rien. Son script change sa propre note, et c’est tout ce qu’il atteint sur la machine.</p>
+
+        <h2>Qui décide</h2>
+        <table>
+            <thead><tr><th>La règle</th><th>Dans le code</th></tr></thead>
+            <tbody>
+                <tr><td>Ouvrir un dossier ou un paquet donne aux scripts le document et les fichiers de la page, rien d’autre.</td><td><code>native/lilyframe-host/src/grants.rs:6</code></td></tr>
+                <tr><td>Seul l’hôte accorde : une option comme <code>--grant</code>, ou le manifeste d’une application que vous avez installée et approuvée. Un manifeste trouvé à côté d’une page est une demande.</td><td><code>native/lilyframe-host/src/grants.rs:9</code></td></tr>
+                <tr><td>Une exécution qui ne peut pas vous interroger, comme une capture, n’accorde rien.</td><td><code>native/lilyframe-host/src/approvals.rs:4</code></td></tr>
+                <tr><td>Un cadre et un worker ne reçoivent aucun des droits de la page.</td><td><code>native/lilyframe-host/src/grants.rs:12</code></td></tr>
+                <tr><td>Chaque droit est vérifié là où l’action se fait, puis encore par la partie qui fait tourner les scripts.</td><td><code>native/lilyframe-host/src/grants.rs:13</code></td></tr>
+                <tr><td>Un hôte qui ne déclare rien n’accorde rien : pas même le réseau vers d’autres sites.</td><td><code>native/lilyframe-jsbridge/src/caps.rs:61</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Fichiers, presse-papiers, liens</h2>
+        <table>
+            <thead><tr><th>La règle</th><th>Dans le code</th></tr></thead>
+            <tbody>
+                <tr><td><code>fs</code> n’atteint que les dossiers accordés, les liens suivis jusqu’où ils mènent.</td><td><code>native/lilyframe-host/src/grants.rs:21</code></td></tr>
+                <tr><td>Même avec <code>fs</code>, une page ne change pas ce qui sera chargé comme programme au démarrage suivant.</td><td><code>native/lilyframe-host/src/grants.rs:36</code></td></tr>
+                <tr><td>Votre propre collage et votre propre copie ne demandent aucun droit. Un script qui lit ou écrit le presse-papiers en demande un, et votre geste.</td><td><code>native/lilyframe-host/src/grants.rs:26</code></td></tr>
+                <tr><td>Une page n’ouvre une autre application que pour une adresse web ou de courrier, et sans votre geste seulement avec <code>open-external</code>.</td><td><code>native/lilyframe-host/src/grants.rs:32</code></td></tr>
+                <tr><td>Un geste compte pendant 5 secondes, et c’est l’hôte qui le connaît, pas ce que dit un script.</td><td><code>native/lilyframe-jsbridge/src/trust.rs:12</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Une page qui en fait trop</h2>
+        <p>La mémoire de ses scripts et de ses workers est limitée (<code>native/lilyframe-jsbridge/src/memory.rs:4</code>), et le lecteur de HTML prend un temps qui grandit avec le fichier (<code>native/lilyframe-html/src/lib.rs:5</code>).</p>
+        <p>Le guide <Xref page="guides/permissions">demander des permissions</Xref> montre comment accorder ce qu’il faut à votre application.</p>
+        <Aside>Les numéros de ligne sont ceux de LilyFrame au 27 décembre 2026.</Aside>
+    </Page>;
+}

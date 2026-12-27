@@ -1,0 +1,15 @@
+project notes {
+    include std
+    startup = "main.flet"
+    capability fs "."
+    dependencies {
+        graphic.angle { path = "../LilyFrame/packages/graphic.angle" }
+        lilyframe.webgl { path = "../LilyFrame/packages/lilyframe.webgl" }
+    }
+    native graphic_angle {
+        osx-arm64 = "native/libgraphic_angle.dylib"
+    }
+    native lilyframe_webgl {
+        osx-arm64 = "native/liblilyframe_webgl.dylib"
+    }
+}

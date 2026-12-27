@@ -1,0 +1,14 @@
+body { font: 15px system-ui, sans-serif; margin: 0;
+    background: #f6f8f4; color: #1f2a22 }
+main { padding: 14px; max-width: 640px }
+.room { display: flex; height: 260px; border: 1px solid #b9cdbd;
+    border-radius: 10px; overflow: hidden; user-select: none }
+.left { flex: none; background: #e4eee2; padding: 0 14px;
+    box-sizing: border-box; overflow: hidden }
+.edge { flex: none; width: 8px; background: #9bbfa5;
+    cursor: col-resize; touch-action: none }
+.right { flex: 1; min-width: 0; padding: 0 14px; background: white }
+h2 { font-size: 16px }
+.drop { max-width: 220px; height: 100px; border: 2px dashed #6f9e7d;
+    border-radius: 8px; display: grid; place-content: center }
+label { display: block; margin-top: 12px }
