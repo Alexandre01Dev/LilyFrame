@@ -28,8 +28,8 @@ fun phoneLook(id: String): Look {
     const next = id.endsWith("-3");
     if (id == "name") { return Look(ink: "#15120E", ground: "", face: "Inter 650, 22px"); }
     if (id == "clock") { return Look(ink: "#15120E", ground: "", face: "Inter 500, 22px"); }
-    if (id.startsWith("follow")) { return Look(ink: "#FFFFFF", ground: "#15120E", face: "Inter 600, 14px"); }
-    if (id.startsWith("track")) { return Look(ink: "#15120E", ground: "", face: "Inter 500, 17px"); }
+    if (id.startsWith("follow")) { return Look(ink: "#FFFFFF", ground: "#15120E", face: "Inter 600, 16px"); }
+    if (id.startsWith("track")) { return Look(ink: "#15120E", ground: "", face: "Inter 650, 28px"); }
     if (id.startsWith("state")) { return Look(ink: if (next) "#15120E" else "#6F695D", ground: "", face: "Inter 500, 16px"); }
     return Look(ink: "#15120E", ground: "", face: "Inter 600, 24px");
 }
@@ -144,7 +144,7 @@ export fun See(): Node {
             </div>
         </div>
         <figure class={s.seeFigure}>
-            <div class={s.seeWindow}><p class={s.seeBar}><i class={s.seeDot}></i><i class={s.seeDot}></i><i class={s.seeDot}></i><span>{tr(fr: "Départs", en: "Departures")}</span></p>{view}</div>
+            <div class={s.seeWindow(thin: !roomy())}><p class={s.seeBar}><i class={s.seeDot}></i><i class={s.seeDot}></i><i class={s.seeDot}></i><span>{tr(fr: "Départs", en: "Departures")}</span></p>{view}</div>
             <dl class={s.seeSaid(thin: !roomy())}>
                 {field(tr(fr: "Élément", en: "Element"), here()?.tag ?? "")}
                 {field(tr(fr: "Texte", en: "Text"), here()?.says ?? "")}

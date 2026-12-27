@@ -4,21 +4,18 @@ import kit.{listen, tr};
 import nav.{Nav};
 import board.{Board};
 import see.{See};
-import point.{Point};
 
-// The page about AI: the bar of the site, what an assistant sees, and what one shows it. site/ai/ gives each its place.
+// The page about AI: the bar of the site, and what an assistant sees. site/ai/ gives each its place.
 // Without those places, the example alone, as LilyFrame opens it to be asked what an assistant is told (check/): ?phone for the narrow one.
 export fun App(): Node {
     listen();
     const bar = document.getElementById("bar");
     const see = document.getElementById("see");
-    const point = document.getElementById("point");
-    if (bar == null || see == null || point == null) {
+    if (bar == null || see == null) {
         effect { document.title = tr(fr: "Départs", en: "Departures"); }
         return <main style={{"height": "100vh"}}><Board phone={location.search.contains("phone")}/></main>;
     }
     bar.replaceWith(Nav("ai", "../"));
-    point.append(Point());
     // (the still words of the page stay until the screen is drawn in the same place: nothing jumps)
     const was = see.querySelectorAll("[data-still]");
     const place = document.createElement("div");
