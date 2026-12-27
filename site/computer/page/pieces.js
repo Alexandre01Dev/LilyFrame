@@ -18,4 +18,4 @@ export const mount = async (id, place, lang, also) => {
   return module[name](place, { lang, ...more, ...also })
 }
 
-export const options = (lang, back) => ({ browser: { back }, begin: { to: { docs: address('docs', lang), home: `../../home/?lang=${lang}`, firms: `../../site/${lang}/enterprise.html` } } })
+export const options = (lang, back) => ({ browser: { back }, begin: { to: { docs: address('docs', lang), home: `../../home/?lang=${lang}`, firms: `../../enterprise/?lang=${lang}` } } })

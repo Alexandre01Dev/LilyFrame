@@ -17,7 +17,7 @@
 
 #begin{z-index:1}
 /* what the first screen promises, and the two ways on */
-.pond .words h1{font-size:clamp(34px,calc(var(--column)*.139),52px);line-height:1.04;letter-spacing:-.036em;margin-left:0;text-wrap:balance}
+.pond .words h1{font-size:calc(var(--column)*.121);line-height:1.08;letter-spacing:-.034em;margin-left:0}.pond .words h1 span{display:block;text-wrap:balance}@media(max-aspect-ratio:3/2),(max-height:540px){.pond .words h1{font-size:clamp(34px,9.6vw,52px)}}
 .pond .ways{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px;margin-top:22px}.pond .see{display:grid;place-items:center;min-height:48px;padding:0 20px;border-radius:12px;background:var(--pink);color:#3B0B22;font-weight:500}.pond .see:hover{background:#FFA3C6}.pond .read{padding:10px 0;color:#D5E6E2;text-decoration:underline;text-underline-offset:5px;text-decoration-color:#A9C6C380}.pond .read:hover{color:#fff}
 /* The header crosses a full-screen GPU surface while scrolling. */
 :root[data-level] .site-bar.follows{background:#07161BF5;-webkit-backdrop-filter:none;backdrop-filter:none;transition:none}

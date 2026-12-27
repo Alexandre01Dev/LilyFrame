@@ -1,19 +1,22 @@
-// The words of the section: what LilyFrame does to a page before it ships. What a .lfb holds: docs/froglight.md, "One file".
+// The words of the section. Every figure: docs/embedding.md, "What a small interface costs", 23 December 2026 (bindings/measures/run.sh).
+export const FIGURES = [{ open: [46, 52], memory: 12 }, { open: [208, 231], memory: 32 }]
 export const strings = {
   en: {
-    title: 'Your page is compiled before you ship it.',
-    steps: [['You write.', 'A page in HTML and CSS, or in Froglet: the file is then <code>app.fletx</code>.'], ['LilyFrame compiles.', 'It reads the page, links each style to its elements, prepares the images and measures the letters.'], ['You ship.', 'One file, <code>app.lfb</code>. FrogLight, the program that opens LilyFrame’s pages, finds that work already done in it.']],
-    note: 'When the page changes, or the window does, the layout is worked out again on the spot.',
-    acts: ['Compile', 'Open app.lfb', 'Start again'], said: ['', 'app.lfb is ready.', 'The page, in four sheets: structure, styles, images, fonts.'],
-    source: 'app.fletx', made: 'app.lfb', layers: ['Structure', 'Styles', 'Images', 'Fonts'], page: ['Living room', '21.5°', 'Warmer'],
-    scene: 'A sheet of code, a press, and the place of the file it will make',
+    title: ['Compiled before.', 'Open sooner.'],
+    lead: 'An interface written in Froglet is compiled before you ship it, like a program. On the user’s machine there is no JavaScript to start.',
+    sides: ['In Froglet, compiled', 'With JavaScript'], to: 'to', ms: 'ms', memory: n => `${n} MB in memory`,
+    again: 'Watch again, slowed down', slow: 'Slowed down 15 times', hud: { health: 'Health', items: [['Healing potion', 3, 'rare'], ['Water lily', 1, 'epic']] },
+    note: 'The same health bar and the same bag, both shown by LilyFrame. Measured on 23 December 2026 on an Apple silicon Mac with macOS 27, busy with other work: 300 by 260, drawn in memory by the processor.',
+    js: 'You already have JavaScript?', unbound: 'See the Unbound project', file: 'For a whole app, <code>app.fletx</code> and <code>app.moss</code> become one file, <code>app.lfb</code>. FrogLight, LilyFrame’s program, opens it.',
+    aloud: 'In Froglet, compiled: opens in 46 to 52 milliseconds, 12 megabytes in memory. With JavaScript: 208 to 231 milliseconds, 32 megabytes.',
   },
   fr: {
-    title: 'Votre page est compilée avant la livraison.',
-    steps: [['Vous écrivez.', 'Une page en HTML et CSS, ou en Froglet\u00a0: le fichier s’appelle alors <code>app.fletx</code>.'], ['LilyFrame compile.', 'Il lit la page, relie chaque style à ses éléments, prépare les images et mesure les lettres.'], ['Vous livrez.', 'Un seul fichier, <code>app.lfb</code>. FrogLight, le programme qui ouvre les pages de LilyFrame, y trouve ce travail déjà fait.']],
-    note: 'Quand la page change, ou la fenêtre, la mise en page se refait sur place.',
-    acts: ['Compiler', 'Ouvrir app.lfb', 'Recommencer'], said: ['', 'app.lfb est prêt.', 'La page, en quatre feuilles\u00a0: structure, styles, images, polices.'],
-    source: 'app.fletx', made: 'app.lfb', layers: ['Structure', 'Styles', 'Images', 'Polices'], page: ['Salon', '21,5°', 'Plus chaud'],
-    scene: 'Une feuille de code, une presse, et la place du fichier qu’elle fera',
+    title: ['Compilé avant.', 'Ouvert plus vite.'],
+    lead: 'Une interface écrite en Froglet est compilée avant la livraison, comme un programme. Sur la machine de l’utilisateur, il n’y a pas de JavaScript à démarrer.',
+    sides: ['En Froglet, compilé', 'Avec JavaScript'], to: 'à', ms: 'ms', memory: n => `${n}\u00a0Mo en mémoire`,
+    again: 'Revoir au ralenti', slow: 'Ralenti 15 fois', hud: { health: 'Vie', items: [['Potion de soin', 3, 'rare'], ['Nénuphar', 1, 'epic']] },
+    note: 'La même barre de vie et le même sac, affichés tous les deux par LilyFrame. Mesuré le 23\u00a0décembre\u00a02026 sur un Mac Apple silicon sous macOS 27, occupé par d’autres travaux\u00a0: 300 par 260, dessinés en mémoire par le processeur.',
+    js: 'Vous avez déjà du JavaScript\u00a0?', unbound: 'Voir le projet Unbound', file: 'Pour une app entière, <code>app.fletx</code> et <code>app.moss</code> deviennent un seul fichier, <code>app.lfb</code>. FrogLight, le programme de LilyFrame, l’ouvre.',
+    aloud: 'En Froglet, compilé\u00a0: ouvert en 46 à 52 millisecondes, 12 mégaoctets en mémoire. Avec JavaScript\u00a0: 208 à 231 millisecondes, 32 mégaoctets.',
   },
 }

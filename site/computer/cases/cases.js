@@ -1,16 +1,17 @@
-// The applications that were tried: an editor one takes through four steps, a scene of OBS with its figures side by side, then what each
-// family asks and what is missing. Nothing moves by itself.
+// The applications that were tried: an editor one takes through four steps, what each kind of app needs, what is missing, then a scene of
+// OBS with its figures side by side. Nothing moves by itself.
 import { strings } from './words.js'
 
-const FILES = ['src', '  lily.ts', '  pond.ts', 'package.json', 'README.md']
+const FILES = ['garden', '  src', '    lily.ts', '    pond.ts', '    table.ts', '  package.json', '  README.md']
 const CODE = [
-  [['k', 'import'], ['', ' { pond } '], ['k', 'from'], ['s', " './pond'"]],
-  [],
-  [['k', 'export function'], ['f', ' lily'], ['', '(petals'], ['k', ': number'], ['', ') {']],
-  [['', '  '], ['k', 'const'], ['', ' leaf = pond.'], ['f', 'leaf'], ['', '()']],
+  "k:import| { pond } |k:from| |s:'./pond'", '',
+  'c:// One water lily for each guest.', 'k:export function| |f:lily|(petals: |t:number|) {', '  |k:const| leaf = pond.|f:leaf|()',
+  "+  leaf.|f:open|(petals, |s:'pink'|)", '  |k:return| leaf', '}', '',
+  "k:const| guests = [|s:'Lily'|, |s:'Mint'|, |s:'Moss'|]", '',
+  'k:export const| table = guests.|f:map|(', '  (name, i) |k:=>| ({ name, seat: |f:lily|(|n:8| + i) })', ')',
 ]
-const ADDED = [['', '  leaf.'], ['f', 'open'], ['', '(petals, '], ['s', "'pink'"], ['', ')']], END = [['', '}']]
-const ink = l => l.map(([c, s]) => c ? `<i class="${c}">${s}</i>` : s).join('')
+const ink = l => l.split('|').map(p => /^[kfstcn]:/.test(p) ? `<i class="${p[0]}">${p.slice(2)}</i>` : p).join('')
+const ICONS = ['M5 3h9l5 5v13H5zM14 3v5h5', 'M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13zM15.300 15.300 21 21', 'M7 5v14M7 12c0-3 10-1 10-6', 'M4 4h7v7H4zM4 13h7v7H4zM13 13h7v7h-7zM14 3h7v7h-7z']
 const sum = (v, lang) => v.toLocaleString(lang)
 
 export function cases(root, { lang = 'en' } = {}) {
@@ -22,10 +23,13 @@ export function cases(root, { lang = 'en' } = {}) {
   root.classList.add('cases')
   root.innerHTML = `<h2>${t.title}</h2>
   <div class="case">
-    <div class="editor" data-step="0" role="img" aria-label="${c.picture}"><div class="head"><i></i><i></i><i></i><span>lily.ts<em></em></span></div>
-      <div class="files">${FILES.map((f, i) => `<p${i === 1 ? ' class="on"' : ''}>${f.replace(/^ +/, s => '&nbsp;'.repeat(s.length))}</p>`).join('')}</div>
-      <div class="code">${CODE.map(l => `<p>${ink(l)}</p>`).join('')}<p class="added"><span>${ink(ADDED)}</span></p><p>${ink(END)}</p></div>
-      <div class="shell"><p><b>$</b> npm test</p><p class="answer">4 passed</p></div></div>
+    <div class="editor" data-step="0" role="img" aria-label="${c.picture}"><div class="head"><i></i><i></i><i></i><span>garden</span></div>
+      <div class="icons">${ICONS.map((d, i) => `<svg viewBox="0 0 24 24"${i ? '' : ' class="on"'}><path d="${d}"/></svg>`).join('')}</div>
+      <div class="files">${FILES.map(f => `<p${f.trim() === 'lily.ts' ? ' class="on"' : ''}>${f.replace(/^ +/, s => '&nbsp;'.repeat(s.length))}</p>`).join('')}</div>
+      <div class="page"><div class="tabs"><span class="on">lily.ts<em></em></span><span>pond.ts</span></div>
+        <div class="code">${CODE.map(l => l[0] === '+' ? `<p class="added"><span>${ink(l.slice(1))}</span></p>` : `<p>${ink(l)}</p>`).join('')}</div>
+        <div class="shell"><span>Terminal</span><p><b>garden %</b> echo ${c.hello}</p><p>${c.hello}</p><p><b>garden %</b> <u></u></p></div></div>
+      <div class="foot"><span>main</span><span>TypeScript</span><span>UTF-8</span></div></div>
     <div class="about"><h3>${c.name}</h3><p>${c.say}</p><div class="steps" role="group" aria-label="${c.name}">${c.steps.map((s, i) => `<button type="button" aria-pressed="${!i}">${s}</button>`).join('')}</div><p class="done" role="status">${c.done[0]}</p><p class="small">${c.note}</p></div>
   </div>
   <div class="terms"><div><h3>${t.asks.title}</h3><dl>${t.asks.rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl></div>

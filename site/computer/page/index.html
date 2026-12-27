@@ -34,7 +34,7 @@ let first = null
 if (query.has('under')) $('.pond').remove()
 else {
   const [{ machine }, { strings }] = await Promise.all([import('../machine.js'), import('../strings.js')]), t = strings[lang]
-  $('h1').textContent = t.title; $('.sentence').textContent = t.sentence; $('.state').textContent = t.state; $('.see').textContent = t.see; $('.read').textContent = t.limits; $('.note').textContent = t.note; $('.machine img').alt = t.picture
+  $('h1').innerHTML = t.title.map(s => `<span>${s}</span>`).join(' '); $('.sentence').textContent = t.sentence; $('.state').textContent = t.state; $('.see').textContent = t.see; $('.read').textContent = t.limits; $('.note').textContent = t.note; $('.machine img').alt = t.picture
   first = window.machine = machine($('.pond'), { lang, words: t })
 }
 window.all = under($('.rest'), { lang, first, firstPlace: $('.pond') })
