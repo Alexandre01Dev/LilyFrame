@@ -679,6 +679,8 @@ pub struct View {
     pub fields: HashMap<usize, Field>,
     pub(crate) scroll_y: f32,
     pub(crate) motion: ScrollAnimation,
+    /// It went on already for the frame being made (`go_on_scrolling`).
+    scrolled_for_frame: bool,
     pub(crate) bar: Scrollbar,
     /// The sideways bar (a page wider than its window), its thumb's drag and its held arrow.
     pub(crate) hbar: Scrollbar,
@@ -1578,7 +1580,7 @@ impl View {
             // Its nodes, for what `adopt` matches.
             page: mut replaced,
             // What the user is in the middle of: where the window is scrolled to and still going, a gesture, a press, a drag.
-            read_again, motion, bar, hbar, drag_start_x, drag_start_scroll_x, arrow_pressed_x, arrow_repeated_x, drag_start_y, drag_start_scroll,
+            read_again, motion, scrolled_for_frame, bar, hbar, drag_start_x, drag_start_scroll_x, arrow_pressed_x, arrow_repeated_x, drag_start_y, drag_start_scroll,
             arrow_pressed, arrow_repeated, axis_lock, window_scrolled, scrolled_down, precise_phase, stretch, stretch_raw,
             bounce, momentum_absorbed, last_precise, pinch, window_pointer, pointer_mods, ctrl, swallow_text, dom_release, page_pressed,
             selecting, held, presses, down_at, down_point, drag_point, press_edits, field_selecting, field_presses, field_down_at,
@@ -1644,7 +1646,7 @@ impl View {
         self.previous = Some(Box::new(Previous { nodes: std::mem::take(&mut replaced.nodes), transitions, animations, hands }));
         // The gesture, the press and the drag go on: Chromium's outlive any change of style. (A wheel's turn stopped short,
         // a pinch went back to the page's own size and a selection dragged ended where the page was compiled again.)
-        (self.read_again, self.motion, self.axis_lock) = (read_again, motion, axis_lock);
+        (self.read_again, self.motion, self.scrolled_for_frame, self.axis_lock) = (read_again, motion, scrolled_for_frame, axis_lock);
         (self.window_scrolled, self.scrolled_down, self.precise_phase) = (window_scrolled, scrolled_down, precise_phase);
         (self.stretch, self.stretch_raw, self.bounce) = (stretch, stretch_raw, bounce);
         (self.momentum_absorbed, self.last_precise, self.pinch) = (momentum_absorbed, last_precise, pinch);
@@ -2122,6 +2124,7 @@ impl View {
             fields,
             scroll_y: 0.0,
             motion: ScrollAnimation::default(),
+            scrolled_for_frame: false,
             selection: TextSelection::default(),
             glyph_buf: Vec::new(),
             quad_buf: Vec::new(),
@@ -2982,6 +2985,17 @@ impl View {
         self.move_to(y as f64);
     }
 
+    /// The window's animated scroll goes on, for the frame that begins, before the page's scripts have their turn: what they
+    /// place by it (a box kept in the window, a canvas drawn for it) is drawn with it, as in a browser. Moved after them,
+    /// those were one frame behind, 30 px and more in a fast scroll.
+    pub(crate) fn go_on_scrolling(&mut self) {
+        if self.motion.running {
+            let p = self.motion.position().clamp(self.min_scroll_y() as f64, self.max_scroll_y() as f64);
+            self.move_to(p);
+            self.scrolled_for_frame = true;
+        }
+    }
+
     pub(crate) fn move_to(&mut self, value: f64) {
         let scroll = if self.page_goes_back()[1] { value.min(0.0) } else { value.max(0.0) } as f32;
         if scroll != self.scroll_y {
@@ -3303,12 +3317,11 @@ impl View {
             self.set_scroll_y(target as f32);
             return;
         }
-        let duration = if wheel {
-            self.options.behavior.wheel_duration(target - self.scroll_y as f64)
-        } else {
-            self.options.behavior.keyboard_duration
-        };
-        self.motion.start(self.scroll_y as f64, target, duration);
+        // From where it is by now: the last frame showed where it was before that frame's work. (From there, a wheel turned
+        // fast lost at each notch the time of a frame, all of it on a page whose scripts take one.)
+        let here = if self.motion.running { self.motion.position() } else { self.scroll_y as f64 };
+        let duration = if wheel { self.options.behavior.wheel_duration(target - here) } else { self.options.behavior.keyboard_duration };
+        self.motion.start(here, target, duration);
     }
 
     /// Scrolls by `delta` at once from where the page is now (a precise scroll: a trackpad's fingers); a wheel's
@@ -3362,7 +3375,7 @@ impl View {
     /// each sticky box not inside another scroll container, with what is under it, kept inside the window by its top or
     /// bottom inset without leaving its containing block (the core says how far it may go: `read_sticky_room`). The C#
     /// host's PlaceSticky.
-    fn place_sticky(&mut self) {
+    pub(crate) fn place_sticky(&mut self) {
         use crate::style::POSITION_STICKY;
         // Which boxes are sticky and where they are: found again when boxes may have moved or what clips changed.
         let key = (self.doc.geometry_revision(), self.subtrees_version);
@@ -5470,7 +5483,8 @@ impl View {
             self.find_content_extent();
             self.height_for = Some(height_key);
         }
-        if self.motion.running {
+        // (Already where it is for this frame when the page's scripts had their turn: `go_on_scrolling`.)
+        if !std::mem::take(&mut self.scrolled_for_frame) && self.motion.running {
             let p = self.motion.position();
             self.move_to(p);
         }
@@ -11258,6 +11272,45 @@ mod anchor_tests {
         view.doc.scroll(sc, 0.0, 40.0);
         view.lay_out_as_shown(400.0, 300.0).unwrap();
         assert_eq!(tops(view), [40.0, 50.0, 60.0]);
+    }
+
+    /// A wheel's scroll goes on before the page's scripts have their turn (`go_on_scrolling`), and the frame is drawn where
+    /// they saw it: what they place by it is with it. A page without scripts goes on as it is drawn.
+    #[test]
+    fn a_frame_is_drawn_at_the_scroll_its_scripts_saw() {
+        let dir = std::env::temp_dir().join(format!("lf-scroll-seen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><body style='margin: 0; height: 9000px'></body>").unwrap();
+        let view = &mut crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap().view;
+        std::fs::remove_dir_all(&dir).ok();
+        let mut frame = |view: &mut super::View| {
+            view.frame(&mut crate::test_host::FakeHost, &mut crate::draw::DrawList::new(), super::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+            view.scroll_y()
+        };
+        let later = || std::thread::sleep(std::time::Duration::from_millis(20));
+        frame(view);
+        view.motion.start(0.0, 6000.0, 30.0);
+        for _ in 0..3 {
+            later();
+            view.go_on_scrolling();
+            let seen = view.scroll_y();
+            assert!(seen > 0.0);
+            later();
+            assert_eq!(frame(view), seen);
+        }
+        let seen = view.scroll_y();
+        later();
+        assert!(frame(view) > seen, "goes on by itself");
+        // A notch after a long frame: on from where the scroll is by then, not from where that frame showed it.
+        view.motion.stop();
+        view.set_scroll_y(0.0);
+        view.motion.start(0.0, 6000.0, 0.4);
+        view.go_on_scrolling();
+        let seen = view.scroll_y();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        view.scroll_by(100.0, true);
+        assert!(view.motion.position() > f64::from(seen) + 500.0, "{} after {seen}", view.motion.position());
+        assert_eq!(view.motion.target(), 6100.0);
     }
 
     /// A page whose overflow is hidden stays where it is scrolled, and scripts scroll it (Chromium 152); the wheel does

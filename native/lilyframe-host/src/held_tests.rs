@@ -111,6 +111,28 @@ fn moved_as_drawn(tag: &str, page: &str) {
     assert!(!picture.move_to(500.0), "where it is");
 }
 
+/// Scrolled since its last frame, as the fingers do before the scripts have their turn, a page is held as it is drawn there:
+/// its sticky boxes too (animejs.com's ring went up with the page for a frame, and came back).
+#[test]
+fn a_page_scrolled_since_its_last_frame_is_held_where_it_is() {
+    for (tag, page) in [("since", PAGE), ("since-nested", NESTED)] {
+        let (mut o, _folder) = opened(tag, page);
+        let v = &mut o.view;
+        frame(v);
+        for (from, to) in [(500.0, 560.0), (600.0, 420.0), (0.0, 380.0)] {
+            v.set_scroll_y(from);
+            frame(v);
+            v.set_scroll_y(to);
+            let mut picture = held(v);
+            let drawn = seen(&frame(v));
+            assert_eq!(seen(&picture.list), drawn, "{tag}: from {from} to {to}");
+            assert!(picture.move_to(to + 50.0));
+            v.set_scroll_y(to + 50.0);
+            assert_eq!(seen(&picture.list), seen(&frame(v)), "{tag}: on to {}", to + 50.0);
+        }
+    }
+}
+
 /// A cell or a row that sticks stays in its table, not in its row or its group, and comes back to its own place.
 #[test]
 fn a_cell_and_a_row_stick_within_their_table() {

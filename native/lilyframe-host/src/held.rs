@@ -239,6 +239,9 @@ impl View {
         list.round_clips = host.round_clips();
         list.pixel_scale = self.pixel_ratio;
         list.raw_clips = Some(Vec::new());
+        // (The page scrolled since its last frame, by the fingers or for the one being made: its sticky boxes, placed for
+        // that one, were drawn as far from their place as it went.)
+        self.place_sticky();
         self.hold = Some(Holding { above, below, ..Holding::default() });
         self.paint_page(host, &mut list, self.bounds, self.pixel_ratio);
         let hold = self.hold.take()?;
@@ -380,7 +383,9 @@ impl Scroll {
                         self.y = (self.y as f64 + delta).clamp(0.0, self.max as f64) as f32;
                     } else if delta != 0.0 {
                         let target = (from + delta).clamp(0.0, self.max as f64);
-                        self.motion.start(self.y as f64, target, self.behavior.wheel_duration(target - self.y as f64));
+                        // (From where it is by now, as `View::scroll_by`.)
+                        let here = if self.motion.running { self.motion.position() } else { self.y as f64 };
+                        self.motion.start(here, target, self.behavior.wheel_duration(target - here));
                     }
                 }
                 Input::Precise { dx, dy, phase, momentum, mods: 0 } if momentum != 0 || (phase != BEGAN && phase != MAY_BEGIN) => {

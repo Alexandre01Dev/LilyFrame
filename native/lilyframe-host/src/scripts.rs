@@ -2866,6 +2866,7 @@ impl Scripts {
     /// The frame's turn: the timers due by now (requestAnimationFrame among them), what they changed applied.
     pub fn frame(&mut self, world: &mut dyn JsWorld, view: &mut View) {
         let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"scripts: frame (timers, tasks, changes)");
+        view.go_on_scrolling();
         // The screen's scale or the page's zoom changed (the window moved to another screen, a zoom step): its
         // devicePixelRatio, its resolution media queries and a resize event, as a browser's.
         if view.device_pixel_ratio() != self.viewport.2 {
