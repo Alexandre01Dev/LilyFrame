@@ -23,7 +23,7 @@ export function inside(world, t, lang, calm) {
     /** Back to the start of a round, on the glass. */
     begin() { clock = OUT - 3.2; round = 0; was = -1; lamps.fill(0); back = BACK[0] },
     /** `here`: the view is this one. Else the computer stands in the world as it is, and shows the lamps that burn. */
-    step(s, here, burn, W, H, narrow) {
+    step(s, here, burn, W, H, narrow, gap = 0) {
       const page = frame.contentWindow, ready = desk.known && page.show; desk.fit(); sheet.style.clipPath = 'none'; if (!ready) { desk.lit = 0; return }
       spots ??= [0, 1, 2, 3, 4].map(i => page.spot(i))
       if (here && !calm) {
@@ -38,8 +38,8 @@ export function inside(world, t, lang, calm) {
       desk.lit = desk.sheet2d ? clamp((k - .93) / .07, 0, 1) : 0
       // the page itself, laid flat or on its way
       const show = k < 1; sheet.style.visibility = show ? 'visible' : 'hidden'; sheet.style.opacity = show ? clamp((1 - k) / .035, 0, 1) : 0; if (!show) return
-      const w = narrow ? W * .9 : Math.min(W * .47, H * 1.02), h = w * desk.page[1] / desk.page[0], x = narrow ? W * .05 : W * .97 - w, y = narrow ? H * .125 : H * .53 - h / 2, flat = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], glass = [[-1, 1], [1, 1], [1, -1], [-1, -1]].map(([i, j]) => world.spot(corner(i, j)))
-      if (glass.some(p => !p)) return; sheet.style.transform = onto(...desk.page, flat.map((p, i) => [mix(p[0], glass[i][0] * W, k), mix(p[1], glass[i][1] * H, k)]))
+      const w = W * (narrow ? .88 : .72), h = w * desk.page[1] / desk.page[0], x = (W - w) / 2, y = H * .5 - h / 2, flat = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], glass = [[-1, 1], [1, 1], [1, -1], [-1, -1]].map(([i, j]) => world.spot(corner(i, j)))
+      if (glass.some(p => !p)) return; sheet.style.transform = `translateZ(${(gap * (1 - k)).toFixed(1)}px) ` + onto(...desk.page, flat.map((p, i) => [mix(p[0], glass[i][0] * W, k), mix(p[1], glass[i][1] * H, k)]))
     },
   }
 }

@@ -20,7 +20,7 @@ export const huds = {
       turnCompass($('.compass'), d); const lit = d.lamps.filter(v => v > .5).length; dots.forEach((n, i) => n.classList.toggle('lit', d.lamps[i] > .5)); say($('.count'), String(lit))
       say($('.life b'), String(round(this.health))); $('.life i').style.transform = `scaleX(${(this.health / 100).toFixed(3)})`; say($('small'), String(this.oranges))
       const l = LAMPS[0], p = d.spot(l.light), away = hypot(l.x + .5 - d.eye[0], l.z + .5 - d.eye[2]), works = d.scene === 'adventure'; show(aim, works && !!p && p[2] > 0 && d.t < 10.4); if (!p || !works) return
-      at(aim, p[0] * d.W, p[1] * d.H); const k = clamp((d.t - 7.5) / 1.1, 0, 1); part.style.strokeDashoffset = 1 - k; aim.classList.toggle('near', away < 4.6); aim.classList.toggle('done', d.lamps[0] > .3); say(aim.lastElementChild, d.lamps[0] > .3 ? t.lit : away < 4.6 ? t.light : round(away) + t.meters)
+      at(aim, p[0] * d.W, p[1] * d.H); const k = clamp((d.t - 7.5) / 1.1, 0, 1); part.style.strokeDashoffset = 1 - k; aim.classList.toggle('near', away < 4.6); aim.classList.toggle('left', p[0] * d.W > d.W - 170); aim.classList.toggle('done', d.lamps[0] > .3); say(aim.lastElementChild, d.lamps[0] > .3 ? t.lit : away < 4.6 ? t.light : round(away) + t.meters)
     } }
   },
   flight(t) {
