@@ -342,6 +342,17 @@ pub fn is_minimized(window: *mut std::ffi::c_void) -> bool {
     unsafe { IsIconic(window) != 0 }
 }
 
+/// `wait_for_input`, ended by `handle` too: whether it was (a wait that takes what it signals).
+#[cfg(windows)]
+pub fn wait_for_input_or(ms: u32, handle: *mut std::ffi::c_void) -> bool {
+    const QS_ALLINPUT: u32 = 0x04FF;
+    const MWMO_INPUTAVAILABLE: u32 = 0x0004;
+    let mut handles = vec![handle];
+    handles.extend(crate::resident::handles());
+    // SAFETY: live handles, as many as said.
+    unsafe { win::MsgWaitForMultipleObjectsEx(handles.len() as u32, handles.as_ptr(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == 0 }
+}
+
 /// Sleeps until a window message arrives for this thread or `ms` pass (or, resident, another FrogLight signals it).
 pub fn wait_for_input(ms: u32) {
     #[cfg(windows)]

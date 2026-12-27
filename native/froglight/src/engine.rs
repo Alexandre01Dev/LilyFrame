@@ -235,6 +235,10 @@ pub struct Optional {
     pub engine_guest_enter: Option<unsafe extern "C" fn(i32)>,
     pub engine_guest_leave: Option<unsafe extern "C" fn(i32)>,
     pub engine_graphics_back: Option<unsafe extern "C" fn()>,
+    /// The handle that says when the screen takes a window's next picture (Windows): the engine's own, the loop's to wait
+    /// for once before each from then on (screen_room.rs). Null: the engine waits as it presents.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub engine_window_room: Option<unsafe extern "C" fn(i32) -> *mut c_void>,
 }
 
 /// frog_cursor_from_rgba(rgba, width, height, hot x, hot y): the pixels top row first (copied), the hotspot from the top left.
@@ -395,6 +399,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
                         engine_resume_graphics: find(b"engine_resume_graphics\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
+                        engine_window_room: find(b"engine_window_room\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> *mut c_void>(p)),
                         engine_lend_graphics: find(b"engine_lend_graphics\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> *mut c_void>(p)),
                         engine_guest_enter: find(b"engine_guest_enter\0")

@@ -3932,6 +3932,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut frame_begun = last_frame;
     let mut owed: Option<Instant> = None;
     // The screen's room for another picture, and whether the last one made is still to be drawn for want of it.
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut screen_room = screen_room::ScreenRoom::default();
     let mut undrawn = false;
     let mut quiet_since = Instant::now();
@@ -4231,6 +4232,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 {
                     shots.take(e, fw, fh, 1_000_000 + live);
                 }
+                #[cfg(windows)]
+                screen_room::takes();
                 unsafe { (e.render_swap_buffers)(window) };
                 // The black box: a live resize frame and its phases (a slow size is a slow frame).
                 {
@@ -5237,8 +5240,17 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             Some(s) if !s.wakes_on_a_beat() => beat.max(last_frame + frame_step / 4),
             _ => beat,
         };
-        if (news || timer) && !due && !dirty && settle == 0 && !step_due && splash.is_none() && !hidden_window && !unseen
-            && now < beat
+        // (The screen has not taken the last picture yet, Windows: the next one is made once it has room for it, which wakes
+        // the loop. Made before, it is made again then: three for one that is seen, on a page that moves.)
+        #[cfg(windows)]
+        let full = capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always && !step_due
+            && view_out.is_none() && !hidden_window && !unseen
+            && slow_presents.since_last(now) < SlowPresents::GAP && !screen_room.free_within(Duration::ZERO);
+        #[cfg(not(windows))]
+        let full = false;
+        // (An animation frame waits for its picture.)
+        let of_frame = full && scripts.as_ref().is_some_and(|s| s.wakes_on_a_beat());
+        if (news || timer && !of_frame) && (full || !due && !dirty && settle == 0 && now < beat) && !step_due && splash.is_none() && !hidden_window && !unseen
             && capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always
             && view.scroll_going_on().is_none()
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
@@ -5247,6 +5259,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 continue;
             }
             owed.get_or_insert(beat);
+            #[cfg(windows)]
+            {
+                frame_owed |= dirty;
+            }
             let took = ms_since(now, Instant::now());
             times.scripts += took;
             if took >= BUSY_FRAME_MS {
@@ -5259,6 +5275,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 wait_for_input_for(e, Duration::from_millis(1));
                 times.waited += ms_since(waiting, Instant::now());
             }
+            continue;
+        }
+        #[cfg(windows)]
+        if full && (asked || heartbeat) {
+            // (What came asks for a frame still: this turn alone knew of it.)
+            frame_owed |= dirty;
+            let waiting = Instant::now();
+            let until = script_wake.filter(|_| !of_frame).map_or(SlowPresents::GAP, |t| t.saturating_duration_since(waiting).min(SlowPresents::GAP));
+            screen_room.wait_with_input(until.as_millis().max(1) as u32);
+            times.waited += ms_since(waiting, Instant::now());
             continue;
         }
         let want = asked || heartbeat;
@@ -5403,6 +5429,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 renderer.release(e);
                 // SAFETY: the engine's export on the loop's thread, nothing being drawn.
                 graphics_away = unsafe { suspend() } != 0;
+                if graphics_away {
+                    screen_room.forget();
+                }
                 graphics_rest = if graphics_away { graphics_rest } else { Duration::from_secs(u64::from(u32::MAX)) };
                 shown = None;
                 sys::trim();
@@ -5428,7 +5457,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // (The window's stats are written on time while it rests.)
             let until = window_stats.as_ref().map_or(until, |s| until.min(s.until_due(now)));
             let waiting = Instant::now();
-            wait_for_input_for(e, until.clamp(Duration::from_micros(300), Duration::from_secs(5)));
+            let until = until.clamp(Duration::from_micros(300), Duration::from_secs(5));
+            // (A picture waits for the screen: drawn as soon as it has room.)
+            #[cfg(windows)]
+            let waited = undrawn && screen_room.wait_with_input(until.as_millis().max(1) as u32);
+            #[cfg(not(windows))]
+            let waited = false;
+            if !waited {
+                wait_for_input_for(e, until);
+            }
             times.waited += ms_since(waiting, Instant::now());
             continue;
         }
@@ -5481,6 +5518,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(any(target_os = "macos", windows))]
         let may_wait = may_wait && view_out.is_none();
         if may_wait {
+            #[cfg(windows)]
+            screen_room.ask_chain(e, window);
+            #[cfg(not(windows))]
             screen_room.ask(unsafe { (e.window_get_glfw_handle)(window) }.cast(), e.optional.window_post_empty_event);
         }
         // (Out of sight, nothing moves: a page with an animation, woken by its timers, never came to rest there.)
@@ -6773,6 +6813,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let present_started = Instant::now();
         // (A page host's frame is in its surface: its own window shows nothing.)
         if out_fbo.is_none() {
+            #[cfg(windows)]
+            screen_room::takes();
             unsafe { (e.render_swap_buffers)(window) };
             #[cfg(target_os = "macos")]
             if let Some(r) = window_rest.as_mut() {
