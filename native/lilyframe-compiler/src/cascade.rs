@@ -761,6 +761,10 @@ pub struct Cascade {
     scroll_parts: Option<(usize, bool)>,
     /// The custom properties its rules and keyframes read (`reads_custom`), for as many of both.
     custom_read: Option<((usize, usize), HashMap<String, u32>)>,
+    /// `readers_of`, once asked: of how many rules and keyframes.
+    custom_readers: Option<((usize, usize), HashMap<String, Rc<Invalidation>>)>,
+    /// `forces_a_transform_or_an_opacity`, once asked: of how many rules.
+    forced: Option<(usize, bool)>,
     /// Whether a rule styles a first line (`has_first_line`), for as many rules.
     first_line: Option<(usize, bool)>,
     /// What a change of each reaches, found once asked.
@@ -1764,6 +1768,8 @@ impl Cascade {
             has_names: None,
             scroll_parts: None,
             custom_read: None,
+            forced: None,
+            custom_readers: None,
             first_line: None,
             invalidation_cache: Default::default(),
             subject_cache: Default::default(),
@@ -2399,6 +2405,8 @@ impl Cascade {
         self.has_names = None;
         self.scroll_parts = None;
         self.custom_read = None;
+        self.forced = None;
+        self.custom_readers = None;
         self.first_line = None;
         self.invalidation_cache = Default::default();
         self.subject_cache = Default::default();
@@ -3260,6 +3268,68 @@ impl Cascade {
             self.custom_read = Some((of, times));
         }
         self.custom_read.as_ref().and_then(|(_, times)| times.get(name)).copied().unwrap_or(0)
+    }
+
+    /// The elements a declaration that reads a custom property may be for: those the subjects of its rules may be, all of them
+    /// for a keyframe's or a function's, and for a subject that names nothing.
+    pub fn readers_of(&mut self, name: &str) -> Rc<Invalidation> {
+        let of = (self.entries.len(), self.keyframes_journal.len());
+        if self.custom_readers.as_ref().is_none_or(|(at, _)| *at != of) {
+            self.custom_readers = Some((of, HashMap::default()));
+        }
+        if let Some(known) = self.custom_readers.as_ref().and_then(|(_, known)| known.get(name)) {
+            return known.clone();
+        }
+        let mut names = HashSet::default();
+        let mut reads = |value: &str| {
+            names.clear();
+            value.contains(name) && {
+                names_read(value, &mut names);
+                names.contains(name)
+            }
+        };
+        let mut readers = Invalidation::default();
+        let elsewhere = self.keyframes.values().flatten().flat_map(|(_, ds)| ds.iter().map(|d| d.value.as_str()));
+        let functions = self.functions.iter().flat_map(|f| f.values().flatten()).flat_map(|f| f.values());
+        readers.all = elsewhere.chain(functions).any(&mut reads);
+        for entry in self.entries.iter() {
+            if !readers.all && entry.declarations.iter().any(|d| reads(&d.value)) {
+                match entry.selector.compounds.last() {
+                    Some(subject) => readers.add(&keys_of(subject)),
+                    None => readers.all = true,
+                }
+            }
+        }
+        let readers = Rc::new(readers);
+        self.custom_readers.as_mut().expect("made above").1.insert(name.to_string(), readers.clone());
+        readers
+    }
+
+    /// Whether a rule's selector names this attribute, in a `:has()` too, or may in its `@scope`.
+    pub fn names_attribute(&mut self, name: &str) -> bool {
+        let _ = self.invalidation(&[]);
+        self.invalidation_index.as_ref().is_some_and(|index| index[2].get_key_value(name).is_some())
+            || self.has_may_see(&[(3, name.to_string())])
+            || self.entries.iter().any(|e| e.scoped.is_some())
+    }
+
+    /// Whether a rule gives a transformation, or an opacity other than 1, with `!important`: above an element's own style, and
+    /// perhaps with the value it has. (`none`, as the browser's own sheet gives a full-screen element, is no transformation.)
+    pub fn forces_a_transform_or_an_opacity(&mut self) -> bool {
+        let count = self.entries.len();
+        match self.forced {
+            Some((of, forced)) if of == count => forced,
+            _ => {
+                let forces = |d: &Declaration| {
+                    d.important
+                        && matches!(d.property.as_str(), "transform" | "-webkit-transform" | "opacity" | "-webkit-opacity")
+                        && !matches!(d.value.trim(), "none" | "1" | "initial" | "unset" | "revert")
+                };
+                let forced = self.entries.iter().any(|e| e.declarations.iter().any(|d| forces(d)));
+                self.forced = Some((count, forced));
+                forced
+            }
+        }
     }
 
     /// Whether a rule is for the parts of a scroll container (`::scroll-button()`, `::scroll-marker-group`,

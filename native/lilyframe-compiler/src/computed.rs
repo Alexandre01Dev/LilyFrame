@@ -193,6 +193,37 @@ impl CustomProperties {
         self.own.is_empty() && self.inherited.is_none()
     }
 
+    /// Whether more than `most` layers are under this one.
+    pub(crate) fn is_deep(&self, most: u16) -> bool {
+        self.depth > most
+    }
+
+    /// The names whose value is another than in `before`, where both are one element's: over the same layer. None where
+    /// that is not known.
+    pub(crate) fn changed_since(&self, before: &CustomProperties) -> Option<Vec<Rc<str>>> {
+        let over = |layer: &CustomProperties| layer.inherited.as_ref().map(Rc::as_ptr);
+        if over(self) != over(before) {
+            return None;
+        }
+        let of = |a: &CustomValues, b: &CustomValues| a.iter().filter(|&(k, v)| b.get(k) != Some(v)).map(|(k, _)| k.clone()).collect::<Vec<_>>();
+        let mut names = of(&self.own, &before.own);
+        names.extend(of(&before.own, &self.own).into_iter().filter(|name| !self.own.contains_key(name)));
+        Some(names)
+    }
+
+    /// This layer over the one that took the place of one under it (`now`, by the layer it was): itself when none did.
+    pub(crate) fn over_another(self: &Rc<Self>, now: &mut std::collections::HashMap<*const CustomProperties, Rc<CustomProperties>>) -> Rc<CustomProperties> {
+        if let Some(known) = now.get(&Rc::as_ptr(self)) {
+            return known.clone();
+        }
+        let made = match self.inherited.as_ref().map(|under| (under, under.over_another(now))) {
+            Some((under, other)) if !Rc::ptr_eq(under, &other) => Rc::new(CustomProperties::over(&other, self.own.clone())),
+            _ => self.clone(),
+        };
+        now.insert(Rc::as_ptr(self), made.clone());
+        made
+    }
+
     /// The layers above its largest one made one, the nearest winning, each value computed where it is declared
     /// (`find`), over that one as it is: a theme's hundreds of properties, on the root, were copied at each chain's fold
     /// for the few that are declared above them.

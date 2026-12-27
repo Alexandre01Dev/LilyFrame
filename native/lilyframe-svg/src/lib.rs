@@ -2490,7 +2490,7 @@ struct Canvas {
 
 impl Canvas {
     fn new(width: usize, height: usize) -> Canvas {
-        Canvas { width, rgba: vec![0; width * height * 4], raster: Raster::new(width, height), auto_msaa: false, analytic: false }
+        Canvas { width, rgba: clear_pixels(width * height * 4), raster: Raster::new(width, height), auto_msaa: false, analytic: false }
     }
 
     fn height(&self) -> usize {
@@ -3021,6 +3021,30 @@ impl Raster {
     }
 }
 
+thread_local! {
+    /// The pixels of a picture no longer needed, for the next this thread draws of that size (`recycle`).
+    static SPENT: std::cell::Cell<Option<Vec<u8>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pixels no longer needed, kept by this thread for the next picture of that size: one as large as a window, drawn again
+/// at each frame, spent half its time on memory the system had just taken back, given clear a page at a time.
+pub fn recycle(rgba: Vec<u8>) {
+    SPENT.set(Some(rgba));
+}
+
+fn clear_pixels(len: usize) -> Vec<u8> {
+    match SPENT.take() {
+        Some(mut rgba) if rgba.len() == len => {
+            rgba.fill(0);
+            rgba
+        }
+        other => {
+            SPENT.set(other);
+            vec![0; len]
+        }
+    }
+}
+
 /// The image with its fully transparent pixels given the colour of their visible neighbours (two pixels deep): a GPU
 /// filtering the image mixes those colours at the edges, and black ones would draw a dark fringe there (the C#
 /// `LilyImageData.Bled`).
@@ -3029,70 +3053,100 @@ pub fn bleed(width: usize, height: usize, rgba: &mut [u8]) {
         return;
     }
     let stride = width * 4;
-    // Whether each pixel of a row is seen (a byte a pixel, one more at each end that is not): its alpha, in the second
-    // pass its colour too (one the first pass coloured).
-    let seen = |row: &[u8], out: &mut [u8], pass: usize| {
-        let pixels = row.as_chunks::<4>().0;
-        if pass == 0 {
-            for (s, p) in out[1..=width].iter_mut().zip(pixels) {
-                *s = u8::from(p[3] != 0);
-            }
-        } else {
-            for (s, p) in out[1..=width].iter_mut().zip(pixels) {
-                *s = u8::from(u32::from_ne_bytes(*p) != 0);
-            }
-        }
-    };
-    let (mut above, mut here, mut below) = (vec![0u8; width + 2], vec![0u8; width + 2], vec![0u8; width + 2]);
+    let mut rows = [SeenRow::new(width), SeenRow::new(width), SeenRow::new(width)];
     let mut around = vec![0u8; width + 2];
     // The pixels to colour: not seen, beside one that is.
     let mut edge = vec![0u8; width];
     for pass in 0..2 {
         let mut changed = false;
-        above.fill(0);
-        seen(&rgba[..stride], &mut here, pass);
+        rows[0].clear();
+        rows[1].look(&rgba[..stride], pass);
         for y in 0..height {
             if y + 1 < height {
-                seen(&rgba[(y + 1) * stride..(y + 2) * stride], &mut below, pass);
+                rows[2].look(&rgba[(y + 1) * stride..(y + 2) * stride], pass);
             } else {
-                below.fill(0);
+                rows[2].clear();
             }
-            for (((a, &p), &q), &r) in around.iter_mut().zip(&above).zip(&here).zip(&below) {
-                *a = p | q | r;
-            }
-            let beside = around[..width].iter().zip(&around[1..=width]).zip(&around[2..]);
-            for ((e, &h), ((&a, &b), &c)) in edge.iter_mut().zip(&here[1..=width]).zip(beside) {
-                *e = (h ^ 1) & (a | b | c);
-            }
-            // (A pixel coloured here was not seen in this pass, and those read are: the picture is changed in place.)
-            for (at, eight) in edge.chunks(8).enumerate() {
-                if eight.iter().fold(0, |any, e| any | e) == 0 {
-                    continue;
+            // (Of a line across a window, most of each row has nothing near.)
+            let near = rows.iter().filter(|r| !r.at.is_empty()).map(|r| &r.at);
+            let near = near.fold(width..0, |all, at| all.start.min(at.start)..all.end.max(at.end));
+            if !near.is_empty() {
+                let span = near.start.saturating_sub(1)..(near.end + 1).min(width);
+                let [above, here, below] = &rows;
+                let wide = span.start..span.end + 2;
+                for (((a, &p), &q), &r) in around[wide.clone()].iter_mut().zip(&above.seen[wide.clone()]).zip(&here.seen[wide.clone()]).zip(&below.seen[wide]) {
+                    *a = p | q | r;
                 }
-                for x in (at * 8..at * 8 + eight.len()).filter(|&x| edge[x] != 0) {
-                    let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-                    for (row, ny) in [(&above, y.wrapping_sub(1)), (&here, y), (&below, y + 1)] {
-                        for (px, &near) in row[x..x + 3].iter().enumerate() {
-                            if near == 0 {
-                                continue;
-                            }
-                            let p = ny * stride + (x + px - 1) * 4;
-                            r += u32::from(rgba[p]);
-                            g += u32::from(rgba[p + 1]);
-                            b += u32::from(rgba[p + 2]);
-                            n += 1;
-                        }
+                let beside = around[span.clone()].iter().zip(&around[span.start + 1..]).zip(&around[span.start + 2..]);
+                for ((e, &h), ((&a, &b), &c)) in edge[span.clone()].iter_mut().zip(&here.seen[span.start + 1..]).zip(beside) {
+                    *e = (h ^ 1) & (a | b | c);
+                }
+                // (A pixel coloured here was not seen in this pass, and those read are: the picture is changed in place.)
+                for (at, eight) in edge[span.clone()].chunks(8).enumerate() {
+                    if eight.iter().fold(0, |any, e| any | e) == 0 {
+                        continue;
                     }
-                    let p = y * stride + x * 4;
-                    (rgba[p], rgba[p + 1], rgba[p + 2]) = ((r / n) as u8, (g / n) as u8, (b / n) as u8);
-                    changed = true;
+                    let from = span.start + at * 8;
+                    for x in (from..from + eight.len()).filter(|&x| edge[x] != 0) {
+                        let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                        for (row, ny) in [(above, y.wrapping_sub(1)), (here, y), (below, y + 1)] {
+                            for (px, &near) in row.seen[x..x + 3].iter().enumerate() {
+                                if near == 0 {
+                                    continue;
+                                }
+                                let p = ny * stride + (x + px - 1) * 4;
+                                r += u32::from(rgba[p]);
+                                g += u32::from(rgba[p + 1]);
+                                b += u32::from(rgba[p + 2]);
+                                n += 1;
+                            }
+                        }
+                        let p = y * stride + x * 4;
+                        (rgba[p], rgba[p + 1], rgba[p + 2]) = ((r / n) as u8, (g / n) as u8, (b / n) as u8);
+                        changed = true;
+                    }
                 }
             }
-            std::mem::swap(&mut above, &mut here);
-            std::mem::swap(&mut here, &mut below);
+            rows.rotate_left(1);
         }
         if !changed {
             break;
+        }
+    }
+}
+
+/// Which pixels of a row are seen (`bleed`).
+struct SeenRow {
+    /// A byte a pixel, one more at each end that is not: its alpha, in the second pass its colour too (one the first pass
+    /// coloured).
+    seen: Vec<u8>,
+    /// Where those that are may be: nothing is seen out of it.
+    at: std::ops::Range<usize>,
+}
+
+impl SeenRow {
+    /// The pixels looked at together.
+    const PIECE: usize = 64;
+
+    fn new(width: usize) -> SeenRow {
+        SeenRow { seen: vec![0; width + 2], at: 0..0 }
+    }
+
+    fn clear(&mut self) {
+        self.seen[self.at.start + 1..self.at.end + 1].fill(0);
+        self.at = 0..0;
+    }
+
+    fn look(&mut self, row: &[u8], pass: usize) {
+        self.clear();
+        let holds = |piece: &[u8]| piece.iter().fold(0, |any, b| any | b) != 0;
+        let mut pieces = row.chunks(Self::PIECE * 4);
+        let Some(first) = pieces.position(holds) else { return };
+        let last = pieces.rposition(holds).map_or(first, |i| first + 1 + i);
+        self.at = first * Self::PIECE..((last + 1) * Self::PIECE).min(row.len() / 4);
+        let pixels = &row.as_chunks::<4>().0[self.at.clone()];
+        for (s, p) in self.seen[self.at.start + 1..].iter_mut().zip(pixels) {
+            *s = if pass == 0 { u8::from(p[3] != 0) } else { u8::from(u32::from_ne_bytes(*p) != 0) };
         }
     }
 }
@@ -4115,6 +4169,19 @@ mod tests {
             bleed_plainly(width, height, &mut plainly);
             bleed(width, height, &mut rgba);
             assert!(rgba == plainly, "{width} by {height}, round {round}");
+        }
+        // A few pixels far from each other.
+        for round in 0..60 {
+            let (width, height) = (1 + (random() % 400) as usize, 1 + (random() % 40) as usize);
+            let mut rgba = vec![0u8; width * height * 4];
+            for _ in 0..random() % 7 {
+                let at = (random() % (width * height) as u64) as usize * 4;
+                rgba[at..at + 4].copy_from_slice(&(random() as u32 | 0x0100_0000).to_le_bytes());
+            }
+            let mut plainly = rgba.clone();
+            bleed_plainly(width, height, &mut plainly);
+            bleed(width, height, &mut rgba);
+            assert!(rgba == plainly, "{width} by {height}, round {round} of a few");
         }
     }
 

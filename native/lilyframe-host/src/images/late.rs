@@ -37,7 +37,7 @@ impl Job {
 #[derive(Default)]
 struct Waiting {
     jobs: VecDeque<Arc<Job>>,
-    /// Pixels no longer needed, given back to the system by these threads.
+    /// Pixels no longer needed, drawn into again or given back to the system by these threads.
     spent: Vec<Vec<u8>>,
     threads: usize,
     idle: usize,
@@ -116,7 +116,8 @@ fn work() {
                 }
             }
         };
-        drop(spent);
+        // (The last for the next picture of its size.)
+        spent.into_iter().for_each(svg::recycle);
         // (Its page went, or shows another: nobody waits for it.)
         if Arc::strong_count(&job) == 1 {
             continue;

@@ -19,7 +19,12 @@ pub fn hashes(width: u32, height: u32, rgba: &[u8]) -> Vec<u64> {
         let mut row_of_tiles: Vec<_> = (0..w.div_ceil(SIDE)).map(|_| seeded.build_hasher()).collect();
         for row in rows.chunks_exact(w * 4) {
             for (tile, part) in row_of_tiles.iter_mut().zip(row.chunks(SIDE * 4)) {
-                tile.write(part);
+                // (Most of a large drawing is clear, and that is quicker seen than hashed.)
+                if part.iter().fold(0, |any, byte| any | byte) == 0 {
+                    tile.write_u64(part.len() as u64);
+                } else {
+                    tile.write(part);
+                }
             }
         }
         all.extend(row_of_tiles.iter().map(Hasher::finish));

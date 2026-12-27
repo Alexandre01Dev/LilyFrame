@@ -69,7 +69,8 @@ pub struct EngineHost<'a> {
     /// The faces the engine did not load, each said once (`font`).
     not_loaded: std::collections::HashSet<String>,
     /// Whether a picture that changes at each frame (a gauge's svg) is written into the texture of the one it was, in place
-    /// of a texture made and one deleted a frame: for a page host (`--view-out`), whose frames `rewrites` tells apart.
+    /// of a texture made and one deleted a frame, and drawn on another thread: for a page host (`--view-out`), whose frames
+    /// `rewrites` tells apart, and for every window on Windows.
     pub reuses_textures: bool,
     /// How many textures were written over: the same draw list after one is another picture (main.rs `picture_key`).
     pub rewrites: u64,

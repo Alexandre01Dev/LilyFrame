@@ -3685,7 +3685,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     lilyframe_host::set_screen_scale(f64::from(scale));
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
-    host.reuses_textures = args.view_out.is_some();
+    // (A window of its own too where the engine writes over a texture: what was drawn from it before keeps its pixels.)
+    host.reuses_textures = args.view_out.is_some() || cfg!(windows);
     host::share_canvases(e);
     // A page compiled in the process: its raster images read from its site's folder (a bundle carries its own).
     host.images.set_site(opened.site.clone());

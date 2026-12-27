@@ -2413,11 +2413,36 @@ impl Page {
             if n >= self.nodes.len() {
                 continue;
             }
-            let Some(record) = self.live.as_ref().map(|l| l.record_of(id)) else { break };
+            let Some(live) = self.live.as_ref() else { break };
+            if let Some(light) = live.light_of(id) {
+                // (Its children are its own: `assign` leaves them.)
+                let children = std::mem::take(&mut self.nodes[n].children);
+                let mut value = self.nodes[n].clone();
+                self.nodes[n].children = children;
+                value.style.set_transform(&light.transform);
+                if value.transform_source.as_deref() != light.source {
+                    value.factors = light.source.and_then(|source| source.factors()).map(Box::new);
+                    value.transform_source = light.source.cloned().map(Box::new);
+                }
+                if value.group_opacity != light.group_opacity {
+                    value.group_opacity = light.group_opacity;
+                }
+                #[cfg(debug_assertions)]
+                if let Some(whole) = Node::from_record(&live.record_of(id)) {
+                    let other = value.differing(&whole);
+                    assert!(other.is_empty(), "a box moved so is what its record says: {other:?}");
+                }
+                changes.extend(self.assign(n, value));
+                continue;
+            }
+            let record = live.record_of(id);
             if let Some(value) = Node::from_record(&record) {
                 drop(record);
                 changes.extend(self.assign(n, value));
             }
+        }
+        if let Some(live) = self.live.as_mut() {
+            live.light_shown();
         }
         changes
     }

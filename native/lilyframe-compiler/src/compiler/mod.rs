@@ -34,6 +34,7 @@ pub(crate) mod grid;
 mod hints;
 mod joins;
 mod lazy_images;
+mod light;
 pub mod motion_path;
 pub(crate) mod mathml;
 pub use mathml::MathBudget;
@@ -61,6 +62,7 @@ pub use resolved::UsedBox;
 pub use lazy_images::LazyImages;
 pub use structure::{DomChanges, Restructured, ASLEEP, DEFINED, REFUSED};
 pub mod transform;
+mod unread;
 pub mod view_transition;
 
 /// A CSS colour as straight 0xRRGGBBAA (the C# `HtmlCssCompiler.ParseColor`): what an SVG image's paints are read with.
@@ -631,6 +633,8 @@ pub struct Compilation {
     /// properties of those whose transitions are of them (`registered_changed`).
     pub(crate) displayed: HashMap<ElementId, crate::atom::Atom>,
     pub(crate) registered_was: HashMap<moments::Moved, Vec<(String, String)>>,
+    /// The elements a script moves (`light.rs`).
+    moved_by_script: light::Moving,
     /// The drop-down lists their page draws (`base_select.rs`).
     pub(crate) base_selects: HashSet<ElementId>,
     /// Whether the page has colours that are not of the old notations (`Computed::wide`), and how many elements a change
@@ -974,6 +978,7 @@ impl Compilation {
             base_selects: HashSet::new(),
             displayed: HashMap::new(),
             registered_was: HashMap::new(),
+            moved_by_script: light::Moving::default(),
             wide_page,
             sizes_page,
             colours_declared: 0,

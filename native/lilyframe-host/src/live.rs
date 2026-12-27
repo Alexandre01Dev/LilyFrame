@@ -34,6 +34,8 @@ pub struct LiveStates {
     whole: bool,
     /// How the last change's places were found (`LF_TRACE_LIVE`).
     how: &'static str,
+    /// The nodes the last change in place gave another transformation or group opacity alone (`Restructured::light`).
+    light: HashSet<NodeId>,
     /// The elements asleep (`sleep`), each with its children as they were in the page's copy of the DOM, out of it while
     /// it sleeps, and the width and height it was laid out at.
     asleep: HashMap<ElementId, (Vec<(ElementId, std::sync::Arc<lilyframe_compiler::html::Element>)>, f64, f64)>,
@@ -121,6 +123,14 @@ pub enum DomRestructured {
     Tree(TreeChange),
 }
 
+/// What a script's animation changes of a node (`LiveStates::light_of`).
+pub(crate) struct LightChange<'a> {
+    /// As its style holds it (`style::Style::transform`).
+    pub transform: [f64; 10],
+    pub source: Option<&'a lilyframe_compiler::compiler::transform::TransformSource>,
+    pub group_opacity: Option<f64>,
+}
+
 /// Why a page whose tree changed cannot be shown in place, which compiling it again says better.
 const FLATTENED: &str = "the page nests deeper than the core lays out under an element whose effect flattening would lose";
 const MOVED: &str = "a node kept under another parent, or before a sibling it was after";
@@ -170,6 +180,7 @@ impl LiveStates {
             epoch,
             whole: whole_by_default(),
             how: "",
+            light: HashSet::new(),
             asleep: HashMap::new(),
             held: Default::default(),
             held_above: HashSet::new(),
@@ -239,6 +250,22 @@ impl LiveStates {
     /// A node's record as the page is now (`Restyled::Records`, `DomRestructured::InPlace` name the nodes).
     pub fn record_of(&self, node: NodeId) -> Vec<u8> {
         record(&self.page.tree, node, &self.at.places)
+    }
+
+    /// The transformation, its functions and the group opacity of a node the last change gave these alone; None for any
+    /// other. (Its record says the same, and all the rest, which did not change: made and read, it was half of what an
+    /// animated box cost.)
+    pub(crate) fn light_of(&self, node: NodeId) -> Option<LightChange<'_>> {
+        self.light.contains(&node).then(|| {
+            let n = &self.page.tree[node];
+            let t = &n.style.transform;
+            LightChange { transform: [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh], source: n.transform_source.as_deref(), group_opacity: n.group_opacity }
+        })
+    }
+
+    /// What the last change gave so is on the page: the next names its own.
+    pub(crate) fn light_shown(&mut self) {
+        self.light.clear();
     }
 
     /// The page restyled for these states (nodes by their place: the one under the pointer, the pressed one, the
@@ -785,6 +812,7 @@ impl LiveStates {
     fn patched_in_place(&mut self, r: &lilyframe_compiler::compiler::Restructured) -> Result<DomRestructured, &'static str> {
         self.page.take_reparented();
         self.how = "in place";
+        self.light.clone_from(&r.light);
         let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, &r.patched);
         if refused.is_some() { Err(FLATTENED) } else { Ok(DomRestructured::InPlace(self.records(patched))) }
     }

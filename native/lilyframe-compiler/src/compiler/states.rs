@@ -237,9 +237,12 @@ impl Compilation {
     /// An element computed again: what is under it is built again too when what it inherits changed, or when it became
     /// a query container or stopped being one (what is under it asks its @container rules of it, or of none now).
     pub(super) fn recomputed(&mut self, element: ElementId, now: &Computed) {
-        let pass = self.pass.as_mut().unwrap();
-        if !pass.before.get(&element).is_some_and(|before| inherits_same(before, now) && before.container_type == now.container_type) {
-            pass.inherit_changed.insert(element);
+        let pass = self.pass.as_ref().unwrap();
+        let before = pass.before.get(&element).filter(|before| inherits_but_custom(before, now) && before.container_type == now.container_type);
+        let custom = before.map(|before| before.custom.clone());
+        // (Of the custom properties, those something under it reads: `unread.rs`.)
+        if !custom.is_some_and(|was| was == now.custom || self.custom_unread(element, &was, &now.custom)) {
+            self.pass.as_mut().unwrap().inherit_changed.insert(element);
         }
     }
 
@@ -1366,9 +1369,9 @@ pub(super) fn outer_kind(n: &Node) -> u32 {
     }
 }
 
-/// Whether what an element's children take from it is the same: what they inherit (all that `Computed::inherit` takes),
-/// and the box they are in.
-fn inherits_same(a: &Computed, b: &Computed) -> bool {
+/// Whether what an element's children take from it is the same: what they inherit (all that `Computed::inherit` takes, but
+/// for the custom properties: `Compilation::custom_unread`), and the box they are in.
+fn inherits_but_custom(a: &Computed, b: &Computed) -> bool {
     // The colour and the style of the line drawn under, over or through the text of what is in the element.
     let decoration = |c: &Computed| {
         if c.own_lines() != [false; 3] {
@@ -1390,9 +1393,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.direction == b.direction
         && a.writing_mode == b.writing_mode
         && a.white_space == b.white_space
-        // (an Rc compares its pointers first: a layer shared is equal at once)
         && a.text_other == b.text_other
-        && a.custom == b.custom
         && a.color == b.color
         && a.visible == b.visible
         && (a.skipped, a.skips_contents()) == (b.skipped, b.skips_contents())

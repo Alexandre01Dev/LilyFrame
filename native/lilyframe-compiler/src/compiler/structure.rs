@@ -135,6 +135,8 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
 pub struct Restructured {
     /// The nodes (kept, by their ids after any compaction) whose content changed.
     pub patched: HashSet<NodeId>,
+    /// Of these, those given another transformation or group opacity and nothing else (`light.rs`).
+    pub light: HashSet<NodeId>,
     /// When the tree was compacted: each old id's new one (None: taken out).
     pub remap: Option<Vec<Option<NodeId>>>,
     /// Nodes patched and adopted.
@@ -196,6 +198,8 @@ struct Reconcile {
     viewport_overflow: bool,
     /// The html element's children changed: the body the canvas may come from is looked for again (`recolour_canvas`).
     root_children: bool,
+    /// The images of the background the canvas took from the body, changed for others: the html element's node has them.
+    canvas_images: Option<Box<crate::node::Image>>,
     /// The canvas's colour taken again (`Restructured::canvas`).
     canvas: Option<u32>,
     /// The viewport's overflow taken again (`Restructured::overflow`).
@@ -372,8 +376,34 @@ impl Compilation {
     }
 
     /// Compiles the DOM's changes into the tree (the DOM changed already). Err (why) when it cannot: the page must then
-    /// be compiled again, and its tree may be half changed.
+    /// be compiled again, and its tree may be half changed. What a script's animation moves is given to its nodes at once
+    /// (`light.rs`), the rest is built again.
     pub(super) fn restructure(&mut self, changes: &DomChanges) -> Result<Restructured, &'static str> {
+        let Some((made, left)) = self.take_light(changes) else { return self.build_changes(changes) };
+        let mut r = if left.parents.is_empty() && left.attributes.is_empty() {
+            Restructured { in_place: true, ..Restructured::default() }
+        } else {
+            self.build_changes(&left)?
+        };
+        r.restyled += made.len();
+        match &r.remap {
+            Some(map) => r.patched.extend(made.iter().filter_map(|&(_, n)| map[n])),
+            None => {
+                r.light = made.iter().map(|&(_, n)| n).filter(|n| !r.patched.contains(n)).collect();
+                r.patched.extend(made.iter().map(|&(_, n)| n));
+            }
+        }
+        if r.remap.is_none() && std::env::var_os("LF_VERIFY_RESTYLE").is_some() {
+            self.verify_restyle(&made.iter().map(|&(e, _)| e).collect())?;
+        }
+        if std::env::var_os("LF_TRACE_REGION").is_some() {
+            eprintln!("trace: light: {} elements moved or faded in place", made.len());
+        }
+        Ok(r)
+    }
+
+    /// `restructure`, what changed built again.
+    fn build_changes(&mut self, changes: &DomChanges) -> Result<Restructured, &'static str> {
         let around = self.with_forms(changes);
         let changes = around.as_ref().unwrap_or(changes);
         let root = self.root_element.ok_or("no root element")?;
@@ -1360,6 +1390,15 @@ impl Compilation {
         {
             st.failed = Some(why);
         }
+        if let Some(images) = st.canvas_images.take()
+            && st.failed.is_none()
+            && let Some(html) = self.root_element.and_then(|r| self.node_of.get(&r))
+        {
+            self.tree[html].background = Some(images);
+            if !st.matched.iter().any(|(o, _)| *o == html) {
+                st.recoloured.push(html);
+            }
+        }
         if std::mem::take(&mut self.body_recoloured) && st.failed.is_none() {
             st.failed = Some("the body's colour, which the tables of a page in quirks mode take");
         }
@@ -1426,7 +1465,7 @@ impl Compilation {
             && remap.is_none()
             && st.matched.iter().all(|(o, before)| before.children == self.tree[*o].children);
         self.settle_math_budget(true);
-        Ok(Restructured { patched, remap, count, restyled: 0, in_place, canvas: st.canvas, overflow: st.overflow })
+        Ok(Restructured { patched, light: HashSet::new(), remap, count, restyled: 0, in_place, canvas: st.canvas, overflow: st.overflow })
     }
 
     /// One element built again, the outermost left of those restyled, its fresh nodes reconciled with its node's
@@ -1728,8 +1767,15 @@ impl Compilation {
         if (content.style.writing_mode, content.style.text_direction) != *flow {
             return Err("the html element's or the body's writing mode or direction (the viewport's)");
         }
+        // (Images for images: the canvas stays of the same element, a gradient a script moves at each frame. Each compiled
+        // the page again.)
+        let mut images = None;
         if content.background != *background {
-            return Err("the html element's or the body's background images (the viewport's)");
+            if content.background.is_none() || background.is_none() {
+                return Err("the html element's or the body's background images (the viewport's)");
+            }
+            background.clone_from(&content.background);
+            images = background.clone();
         }
         if content.style.overflow != *overflow {
             *overflow = content.style.overflow;
@@ -1753,8 +1799,14 @@ impl Compilation {
             }
             if canvas_moved {
                 style.rgba = self.tree[old].style.rgba;
-                // The canvas's images stay where the viewport put them (the root element's).
+                // The canvas's images stay where the viewport put them (the root element's), or go there.
                 content.background = self.tree[old].background.clone();
+                let html = self.root_element.and_then(|r| self.node_of.get(&r)) == Some(old);
+                if html && images.is_some() {
+                    content.background = images;
+                } else if images.is_some() {
+                    st.canvas_images = images;
+                }
             }
             content.style = style.into();
         }
