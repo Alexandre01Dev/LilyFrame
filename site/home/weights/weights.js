@@ -9,11 +9,11 @@ import { perf } from '../../computer/perf/perf.js'
 import { flower } from '../flora.js'
 const { min, max, sin, hypot, exp, round, PI } = Math
 
-/** What was weighed, in MB: the memory, the graphics in it when they were counted apart, the folder to ship. macOS: this very chat, 27 December 2026; Tauri with
- *  the three processes of WebKit that macOS starts for it (29.0 without them), in a second series whose controls gave 28.8 and 94.0. Windows: a
+/** What was weighed, in MB: the memory, the graphics in it when they were counted apart, the folder to ship. macOS: this very chat, 27 December 2026, all in one series of five
+ *  runs (measures/results/chat-memory.json). Tauri with the three processes of WebKit that macOS starts for it (29.3 without them). CEF: the 127 of OBS, 2024. Windows: a
  *  "Hello World!" page, 6 December 2026. `scale` is what the bottom of the pond stands for. An opponent without a figure is offered as coming. */
 export const WEIGHED = {
-  macos: { scale: 100, froglet: { memory: 28.6, graphics: 7.5, disk: 26.4 }, unbound: { memory: 33.6, graphics: 7.4, disk: 76.6 }, electron: { memory: 92.6, graphics: 6.9, disk: 300.6 }, tauri: { memory: 62.6, graphics: 7.9, disk: 3.2 } },
+  macos: { scale: 150, froglet: { memory: 28.8, graphics: 7.5, disk: 26.4 }, unbound: { memory: 33.3, graphics: 7.5, disk: 76.6 }, electron: { memory: 94.1, graphics: 6.9, disk: 300.7 }, tauri: { memory: 66.3, graphics: 8.2, disk: 3.2 }, cef: { memory: 150.9, graphics: 7.5, disk: 271.9 } },
   windows: { scale: 150, quickjs: { memory: 41.5, disk: 33.7 }, electron: { memory: 157.1, disk: 375.1 } },
 }
 /** From left to right. `?ours=right` shows the other order, to compare the two. */
@@ -23,13 +23,13 @@ export const strings = {
   en: { title: 'The same page, weighed twice.', unit: 'MB', graphics: v => `${v}<i> of it</i> for graphics`, disk: v => `${v} on disk`, less: 'less', more: 'See the measurements', hold: (n, v) => `The weight of ${n}, ${v}. Enter picks it up or lets it go, the arrows move it.`,
     system: 'System', unbound: 'See LilyFrame Unbound', windows: 'Windows', macos: 'macOS',
     lead: { macos: ['The same small chat on both sides.', 'The weight is the memory it takes.'], windows: ['Here, the same one-line page.', 'The weight is the memory it takes.'] }, side: { ours: 'LilyFrame', rival: LEFT ? 'Compared with' : 'Today' }, soon: 'coming soon', soonAll: l => `${l.join(' and ')}: coming soon.`,
-    names: { froglet: ['LilyFrame', 'Without JavaScript'], unbound: ['LilyFrame Unbound', 'With JavaScript'], quickjs: ['LilyFrame', 'With JavaScript'], electron: ['Electron', 'Electron'], tauri: ['Tauri', 'Tauri'], cef: ['CEF', 'CEF'] },
-    notes: { macos: { electron: 'Electron\u00a044, taken from an installed app.', tauri: 'Tauri\u00a02.12 is lighter than us on disk: it uses the web engine of macOS, whose memory is counted here.', all: '27\u00a0December\u00a02026, M1\u00a0Pro Mac, macOS\u00a027, ten seconds at rest, five runs, without the small services of macOS.' }, windows: { all: 'On Windows a “Hello World!” page was weighed, not this chat. 6\u00a0December\u00a02026, Windows\u00a011, windows hidden, one run on each side.' } } },
+    names: { froglet: ['LilyFrame', 'Without JavaScript'], unbound: ['LilyFrame Unbound', 'With JavaScript'], quickjs: ['LilyFrame', 'With JavaScript'], electron: ['Electron', 'Electron'], tauri: ['Tauri', 'Tauri'], cef: ['CEF 127', 'CEF'] },
+    notes: { macos: { cef: 'CEF\u00a0127, from 2024, as found in OBS and left as it comes. A newer one may weigh otherwise.', electron: 'Electron\u00a044, taken from an installed app.', tauri: 'Tauri\u00a02.12 is lighter than us on disk: it uses the web engine of macOS, whose memory is counted here.', all: '27\u00a0December\u00a02026, M1\u00a0Pro Mac, macOS\u00a027, ten seconds at rest, five runs, without the small services of macOS.' }, windows: { all: 'On Windows a “Hello World!” page was weighed, not this chat. 6\u00a0December\u00a02026, Windows\u00a011, windows hidden, one run on each side.' } } },
   fr: { title: 'La même page, pesée deux fois.', unit: 'Mo', graphics: v => `<i>dont </i>${v} de graphismes`, disk: v => `${v} sur le disque`, less: 'de moins', more: 'Voir les mesures', hold: (n, v) => `Le poids ${n === 'Electron' ? 'd’' : 'de '}${n}, ${v}. Entrée le prend ou le lâche, les flèches le déplacent.`,
     system: 'Système', unbound: 'Voir LilyFrame Unbound', windows: 'Windows', macos: 'macOS',
     lead: { macos: ['Le même petit chat des deux côtés.', 'Le poids, c’est la mémoire qu’il prend.'], windows: ['Ici, la même page d’une ligne.', 'Le poids, c’est la mémoire qu’elle prend.'] }, side: { ours: 'LilyFrame', rival: LEFT ? 'Comparé à' : 'Aujourd’hui' }, soon: 'bientôt', soonAll: l => `${l.join(' et ')}\u00a0: bientôt.`,
-    names: { froglet: ['LilyFrame', 'Sans JavaScript'], unbound: ['LilyFrame Unbound', 'Avec JavaScript'], quickjs: ['LilyFrame', 'Avec JavaScript'], electron: ['Electron', 'Electron'], tauri: ['Tauri', 'Tauri'], cef: ['CEF', 'CEF'] },
-    notes: { macos: { electron: 'Electron\u00a044, repris d’une app installée.', tauri: 'Tauri\u00a02.12 est plus léger que nous sur le disque\u00a0: il utilise le moteur web de macOS, dont la mémoire est comptée ici.', all: '27\u00a0décembre\u00a02026, Mac M1\u00a0Pro, macOS\u00a027, dix secondes au repos, cinq essais, sans les petits services de macOS.' }, windows: { all: 'Sous Windows, c’est une page «\u00a0Hello World!\u00a0» qui a été pesée, pas ce chat. 6\u00a0décembre\u00a02026, Windows\u00a011, fenêtres masquées, un essai de chaque côté.' } } },
+    names: { froglet: ['LilyFrame', 'Sans JavaScript'], unbound: ['LilyFrame Unbound', 'Avec JavaScript'], quickjs: ['LilyFrame', 'Avec JavaScript'], electron: ['Electron', 'Electron'], tauri: ['Tauri', 'Tauri'], cef: ['CEF 127', 'CEF'] },
+    notes: { macos: { cef: 'CEF\u00a0127, de 2024, celui d’OBS, sans réglage. Une version plus récente peut peser autrement.', electron: 'Electron\u00a044, repris d’une app installée.', tauri: 'Tauri\u00a02.12 est plus léger que nous sur le disque\u00a0: il utilise le moteur web de macOS, dont la mémoire est comptée ici.', all: '27\u00a0décembre\u00a02026, Mac M1\u00a0Pro, macOS\u00a027, dix secondes au repos, cinq essais, sans les petits services de macOS.' }, windows: { all: 'Sous Windows, c’est une page «\u00a0Hello World!\u00a0» qui a été pesée, pas ce chat. 6\u00a0décembre\u00a02026, Windows\u00a011, fenêtres masquées, un essai de chaque côté.' } } },
 }
 
 /** `water`: 'calm' (a gradient and a few shafts) or 'lit' (the net of light, the stems and their leaves). */
@@ -53,10 +53,10 @@ export function weights(root, { lang = document.documentElement.lang, water: loo
     const now = sides(), moves = now.map((n, i) => hung[i] !== chosen.system + n); moves.forEach((m, i) => { if (m) scene.away[i] = true }); clearTimeout(turned); show(); wake()
     turned = setTimeout(() => { hang(); scene.away.fill(false); if (calm) settle(); else { draw(); wake() } }, calm ? 160 : 320) }
   /** What is said in words, at once. */
-  const tell = () => { const m = weighed(), now = sides(), v = now.map(k => m[k].memory), names = now.map(k => t.names[k][0]), note = t.notes[chosen.system], gap = round(Math.abs(v[1] - v[0])) + '\u00a0' + t.unit
-    $('.lead').innerHTML = t.lead[chosen.system].map(l => `<span>${l}</span>`).join(' '); $('.note').innerHTML = [note.all, note[chosen.rival], RIVALS.some(k => !m[k]) && t.soonAll(RIVALS.filter(k => !m[k]).map(k => t.names[k][0]))].filter(Boolean).join(' '); $('.aloud').textContent = names.map((n, i) => `${n}, ${number(v[i])}`).join('. ') + `. ${names[v[0] > v[1] ? 1 : 0]}, ${gap} ${t.less}.`; holds.forEach((b, i) => b.setAttribute('aria-label', t.hold(names[i], number(v[i])))) }
+  const tell = () => { const m = weighed(), now = sides(), v = now.map(k => m[k].memory), names = now.map(k => t.names[k][0]), note = t.notes[chosen.system], gap = Math.floor(Math.abs(v[1] - v[0]) + 1e-6) + '\u00a0' + t.unit
+    $('.lead').innerHTML = t.lead[chosen.system].map(l => `<span>${l}</span>`).join(' '); $('.note').innerHTML = [note.all, note[chosen.rival], RIVALS.some(k => !m[k]) && t.soonAll(RIVALS.filter(k => !m[k]).map(k => t.names[k][1]))].filter(Boolean).join(' '); $('.aloud').textContent = names.map((n, i) => `${n}, ${number(v[i])}`).join('. ') + `. ${names[v[0] > v[1] ? 1 : 0]}, ${gap} ${t.less}.`; holds.forEach((b, i) => b.setAttribute('aria-label', t.hold(names[i], number(v[i])))) }
   /** What hangs in the pond, and what is written beside it. */
-  const hang = () => { const m = weighed(), now = sides(), v = now.map(k => m[k].memory), gap = round(Math.abs(v[1] - v[0])) + '\u00a0' + t.unit, light = v[0] > v[1] ? 1 : 0; now.forEach((k, i) => { hung[i] = chosen.system + k }); scene.weigh(v, m.scale); root.dataset.system = chosen.system; less.firstChild.textContent = gap; less.classList.toggle('back', light === 1)
+  const hang = () => { const m = weighed(), now = sides(), v = now.map(k => m[k].memory), gap = Math.floor(Math.abs(v[1] - v[0]) + 1e-6) + '\u00a0' + t.unit, light = v[0] > v[1] ? 1 : 0; now.forEach((k, i) => { hung[i] = chosen.system + k }); scene.weigh(v, m.scale); root.dataset.system = chosen.system; less.firstChild.textContent = gap; less.classList.toggle('back', light === 1)
     tags.forEach((e, i) => { const w = m[now[i]], [, name, graphics, disk, thin] = e.children; name.textContent = t.names[now[i]][0]; graphics.innerHTML = w.graphics ? t.graphics(number(w.graphics)) : ''; disk.textContent = t.disk(number(w.disk)); thin.textContent = i === light ? `${gap} ${t.less}` : ''; e.long = 0 }) }
   const show = () => { const told = [0, 1].map(i => scene.told(i)); tags.forEach((e, i) => e.classList.toggle('away', !told[i])); less.classList.toggle('away', !told[0] || !told[1]) }
   for (const box of [...$$('.picker'), $('.choices')]) {
@@ -68,7 +68,7 @@ export function weights(root, { lang = document.documentElement.lang, water: loo
   const place = () => {
     W = p.W = pool.clientWidth; H = p.H = pool.clientHeight; small = p.small = W < 861; y0 = p.y0 = small ? 190 : min(322, H - 346); root.style.setProperty('--line', y0 + 'px')
     const homes = small ? [.235, .78] : [.541, .857]
-    $$('.picker').forEach((e, i) => { e.style.left = small ? '' : (W * homes[i]).toFixed(1) + 'px' }); scene.place({ W, H, y0, room: small ? .62 : 1, windows: views.map(v => [v.offsetWidth, v.offsetHeight]), homes, small, sides: small ? [-30, W + 30] : [W * .42, W], top: small ? 8 : 100, margin: small ? 28 : min(180, max(36, H - y0 - 322)) }); shows?.place()
+    $$('.picker').forEach((e, i) => { e.style.left = small ? '' : (W * homes[i]).toFixed(1) + 'px' }); scene.place({ W, H, y0, room: small ? .62 : 1, windows: views.map(v => [v.offsetWidth, v.offsetHeight]), homes, small, sides: small ? [-30, W + 30] : [W * .42, W], top: small ? 8 : 100, margin: small ? 38 : min(180, max(36, H - y0 - 322)) }); shows?.place()
   }
 
   // ---- the string from a window to the other, and what hangs from it: how much less the lighter one weighs, the point on its side
