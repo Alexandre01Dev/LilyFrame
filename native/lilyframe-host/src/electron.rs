@@ -785,7 +785,11 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 // keeps them in stands for the scheme's site, so that the page's other files are asked of it too.)
                 if let Some(site) = json.get("schemeSite") {
                     if let (Some(root), Some(base)) = (site.get("root").and_then(|r| r.str()), site.get("base").and_then(|b| b.str())) {
-                        lilyframe_compiler::site::set_scheme_site(root, base);
+                        if site.get("answerFolders").and_then(|v| v.boolean()) == Some(true) {
+                            lilyframe_compiler::site::set_answer_site(root, base);
+                        } else {
+                            lilyframe_compiler::site::set_scheme_site(root, base);
+                        }
                         // (Bytes of a server or a handler: never a site a page's native logic runs from.)
                         crate::froglet::mark_mirror(std::path::Path::new(root));
                         // (A document of the web has a folder of its own: its other files are in the mirror all share.)

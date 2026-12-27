@@ -677,7 +677,7 @@ fn start_window<T: UserEvent>(ctx: &Context<T>, id: u32, label: &str, url: &str,
         format!("{url} is not of one of the app's protocols ({}); a page of the web (a dev server) is not served yet", protocols.keys().cloned().collect::<Vec<_>>().join(", "))
     })?;
     let (site, base) = scheme::site_of(&ctx.shared.spool, &parsed).ok_or("no spool folder for the address")?;
-    let file = scheme::file_of(&site, &parsed).ok_or("the address leaves its site")?;
+    let file = scheme::answer_file(&site, &parsed).ok_or("the address leaves its site")?;
     let request = http::Request::builder().method("GET").uri(scheme::handler_uri(&parsed, &name)).body(Vec::new()).map_err(|e| e.to_string())?;
     let response = ask(protocols, &name, label, request)?;
     if !response.status().is_success() {
@@ -695,7 +695,7 @@ fn start_window<T: UserEvent>(ctx: &Context<T>, id: u32, label: &str, url: &str,
             "width": w.width,
             "height": w.height,
             "url": url,
-            "schemeSite": { "root": site.to_string_lossy(), "base": base },
+            "schemeSite": { "answerFolders": true, "root": site.to_string_lossy(), "base": base },
             // (Windows' form, http://<name>.localhost: the window asks its web addresses of this process, which answers
             // the app's protocols.)
             "network": web,
@@ -916,7 +916,7 @@ fn request<T: UserEvent>(ctx: &Context<T>, link: &Arc<Link>, request_id: u64, ms
             let target = url::Url::parse(url).ok().and_then(|u| {
                 let name = scheme::protocol_of(&u, protocols.keys())?.clone();
                 let (site, _) = scheme::site_of(&ctx.shared.spool, &u)?;
-                Some((scheme::handler_uri(&u, &name), name, scheme::file_of(&site, &u)?))
+                Some((scheme::handler_uri(&u, &name), name, scheme::answer_file(&site, &u)?))
             });
             let Some((uri, name, file)) = target else {
                 link.reply(request_id, r#"{"error":"not found"}"#);

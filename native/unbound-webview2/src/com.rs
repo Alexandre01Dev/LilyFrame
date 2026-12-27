@@ -270,6 +270,7 @@ struct State {
     /// The virtual host mappings: a host (lower case) and its folder.
     hosts: RefCell<Vec<(String, std::path::PathBuf)>>,
     navigation: Cell<u64>,
+    inline_page: RefCell<Option<Vec<u8>>>,
     started: Cell<bool>,
     loaded: Cell<bool>,
     evals: RefCell<HashMap<u64, ICoreWebView2ExecuteScriptCompletedHandler>>,
@@ -375,6 +376,7 @@ fn make_controller(parent: HWND, env: ICoreWebView2Environment) -> Result<ICoreW
         filters: RefCell::new(Vec::new()),
         hosts: RefCell::new(Vec::new()),
         navigation: Cell::new(0),
+        inline_page: RefCell::new(None),
         started: Cell::new(false),
         loaded: Cell::new(false),
         evals: RefCell::new(HashMap::new()),
@@ -744,8 +746,9 @@ impl ICoreWebView2_Impl for WebView_Impl {
 
     fn Reload(&self) -> Result<()> {
         let uri = self.st.source.borrow().clone();
+        let page = self.st.inline_page.borrow().clone();
         let (id, ui) = (self.st.id, self.st.with(|w| w.ui));
-        ui::post(ui, Box::new(move || navigate(id, uri, None)));
+        ui::post(ui, Box::new(move || navigate(id, uri, page)));
         Ok(())
     }
 
@@ -1487,9 +1490,10 @@ fn navigate(id: u32, uri: String, given: Option<Vec<u8>>) {
         trace(|| format!("controller {id}: navigation to {uri} cancelled by the app"));
         return;
     }
+    if st.navigation.get() != navigation { return; }
     if let Some(bytes) = given {
         // (The app's own page.)
-        start(&sender, &st, &uri, &bytes, true);
+        start(&sender, &st, &uri, &bytes, true, true);
         return;
     }
     let st2 = st.clone();
@@ -1504,8 +1508,9 @@ fn navigate(id: u32, uri: String, given: Option<Vec<u8>>) {
         &[],
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
         Box::new(move |answer| match answer {
+            _ if st2.navigation.get() != navigation => return,
             // (A page the web redirected is the page of the address it ended at: its files are named from there.)
-            Some(a) if (200..300).contains(&a.status) => start(&sender2, &st2, a.url.as_deref().unwrap_or(&uri2), &a.body, may_keep(&a.headers)),
+            Some(a) if (200..300).contains(&a.status) => start(&sender2, &st2, a.url.as_deref().unwrap_or(&uri2), &a.body, may_keep(&a.headers), false),
             Some(a) => {
                 eprintln!("unbound-webview2: {uri2} answered {} {}", a.status, a.reason);
                 completed(&sender2, &st2, false, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
@@ -1525,7 +1530,7 @@ fn may_keep(headers: &[(String, String)]) -> bool {
 }
 
 /// `kept`: the page's answer may be kept (disk.rs).
-fn start(sender: &ICoreWebView2, st: &Rc<State>, uri: &str, page: &[u8], kept: bool) {
+fn start(sender: &ICoreWebView2, st: &Rc<State>, uri: &str, page: &[u8], kept: bool, inline: bool) {
     trace(|| format!("web view {}: page answered ({} bytes), FrogLight starts", st.id, page.len()));
     // Another page in the same web view: FrogLight takes its page at its start, so the window's FrogLight is started
     // again on it (as unbound-electron does for a BrowserWindow's loadURL), the window and its place kept.
@@ -1539,7 +1544,7 @@ fn start(sender: &ICoreWebView2, st: &Rc<State>, uri: &str, page: &[u8], kept: b
         let host = host::host()?;
         let parsed = url::Url::parse(uri).map_err(|e| format!("{uri}: {e}"))?;
         let (site, base) = scheme::site_of(&host.spool, &parsed).ok_or("no spool folder for the address")?;
-        let file = scheme::file_of(&site, &parsed).ok_or("the address leaves its site")?;
+        let file = scheme::answer_file(&site, &parsed).ok_or("the address leaves its site")?;
         keep(&file, page)?;
         let name = scheme::page_name(&site, &file).ok_or("the page is not in its site")?;
         let tracing = std::env::var_os("UNBOUND_WEBVIEW2_TRACE").is_some_and(|v| v != "0");
@@ -1568,7 +1573,7 @@ fn start(sender: &ICoreWebView2, st: &Rc<State>, uri: &str, page: &[u8], kept: b
             "preload": preload,
             "show": false,
             "url": uri,
-            "schemeSite": { "root": site.to_string_lossy(), "base": base },
+            "schemeSite": { "answerFolders": true, "root": site.to_string_lossy(), "base": base },
             // (The page's requests of the web come here: the app's filters answer them.)
             "network": true,
             "disk": crate::disk::of(&site, &base, &host.spool.join(".pages").join(st.id.to_string()), &file, kept),
@@ -1580,6 +1585,7 @@ fn start(sender: &ICoreWebView2, st: &Rc<State>, uri: &str, page: &[u8], kept: b
         Ok(()) => {
             st.started.set(true);
             *st.source.borrow_mut() = uri.to_owned();
+            *st.inline_page.borrow_mut() = inline.then(|| page.to_vec());
             let args: ICoreWebView2SourceChangedEventArgs = SourceChanged.into();
             for h in st.events.source_changed.all() {
                 let _ = unsafe { h.Invoke(sender, &args) };
@@ -1682,7 +1688,7 @@ pub fn request(id: u32, link: Arc<Link>, request_id: u64, msg: Value) {
                 let host = host::host().ok()?;
                 let u = url::Url::parse(&url).ok()?;
                 let (site, _) = scheme::site_of(&host.spool, &u)?;
-                scheme::file_of(&site, &u)
+                scheme::answer_file(&site, &u)
             })();
             let Some(file) = target else {
                 link.reply(request_id, r#"{"error":"not found"}"#);
