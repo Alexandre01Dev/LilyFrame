@@ -1344,7 +1344,7 @@ impl Renderer {
                 continue;
             }
             let unclipped;
-            let item = if lifted >= 0 && item.clip == lifted {
+            let item = if item.clip >= 0 && (item.clip == lifted || is_uncut(list, item, scale)) {
                 unclipped = Item { clip: -1, ..*item };
                 &unclipped
             } else {
@@ -1826,6 +1826,20 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
 /// An item's bounds without the margin `on_surface` adds for its antialiasing.
 fn shrunk(r: Rect) -> Rect {
     Rect::new(r.x + 2.0, r.y + 2.0, (r.w - 4.0).max(0.0), (r.h - 4.0).max(0.0))
+}
+
+/// Whether an item's clip cuts nothing of it: drawn without it, it goes in the same call as those before. (Each box's
+/// background picture is clipped to its box, which it fills: a call for each of them, and a scissor.) A picture's edges are
+/// its own; what else is drawn has a pixel more around it for its antialiasing.
+fn is_uncut(list: &DrawList, item: &Item, scale: f32) -> bool {
+    let at = item.clip as usize;
+    let (Some(clip), Some(round)) = (list.clips.get(at), list.clip_rounds.get(at)) else { return false };
+    if round.is_round() {
+        return false;
+    }
+    let r = if item.matrix > 0 { list.drawn_bounds(item.matrix, item.rect) } else { item.rect };
+    let margin = if item.kind == ItemKind::Image { -0.01 } else { 1.0 / scale.max(0.01) };
+    r.x - margin >= clip.x && r.y - margin >= clip.y && r.right() + margin <= clip.right() && r.bottom() + margin <= clip.bottom()
 }
 
 /// Where an item lands on the surface (physical pixels): through its matrix, within its clip, with two pixels of margin
@@ -3051,7 +3065,7 @@ mod sheet_tests {
 
 #[cfg(test)]
 mod scissor_tests {
-    use super::{Rect, Surface, scissor_box};
+    use super::{DrawList, Item, ItemKind, Rect, Surface, is_uncut, scissor_box};
 
     fn surface(x: i32, y: i32, w: i32, h: i32) -> Surface {
         Surface { x, y, w, h, below: 0, pipeline: 0 }
@@ -3080,6 +3094,22 @@ mod scissor_tests {
     }
 
     /// A clip within the surface gives the box it gave before; one that goes past it is cut to it (what GL drew of it).
+    #[test]
+    fn a_clip_that_cuts_nothing_of_an_item_is_not_drawn_with() {
+        let mut list = DrawList::new();
+        list.push_clip(Rect::new(10.0, 10.0, 100.0, 50.0));
+        let item = |kind, x: f32, w: f32| Item { kind, rgba: !0, rect: Rect::new(x, 10.0, w, 50.0), uv: Rect::default(), radius: 0.0, bottom_radius: 0.0, thickness: 0.0, texture: 0, clip: 0, matrix: 0 };
+        assert!(is_uncut(&list, &item(ItemKind::Image, 10.0, 100.0), 1.0), "a picture that fills it");
+        assert!(!is_uncut(&list, &item(ItemKind::Image, 10.0, 101.0), 1.0), "one past it");
+        assert!(!is_uncut(&list, &item(ItemKind::Rect, 10.0, 100.0), 1.0), "a rectangle, whose edge fades past it");
+        list.push_clip(Rect::new(0.0, 0.0, 300.0, 300.0));
+        list.push_clip(Rect::new(0.0, 0.0, 30.0, 30.0));
+        assert!(!is_uncut(&list, &Item { clip: 1, ..item(ItemKind::Rect, 20.0, 80.0) }, 1.0), "the clip it is in cuts the one pushed");
+        let mut wide = DrawList::new();
+        wide.push_clip(Rect::new(0.0, 0.0, 300.0, 300.0));
+        assert!(is_uncut(&wide, &item(ItemKind::Rect, 20.0, 80.0), 1.0));
+    }
+
     #[test]
     fn a_clip_on_the_surface_keeps_its_box() {
         let window = surface(0, 0, 800, 600);
