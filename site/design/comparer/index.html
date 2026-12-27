@@ -1,31 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Compare</title>
-<link rel="icon" href="../../computer/page/pond.svg">
-<link rel="stylesheet" href="../base.css"><link rel="stylesheet" href="../choice/choice.css"><link rel="stylesheet" href="../button/button.css"><link rel="stylesheet" href="../sign/sign.css"><link rel="stylesheet" href="../number/number.css"><link rel="stylesheet" href="comparer.css">
-<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
-</head>
-<body>
-<main>
-  <section class="pull" id="less">
-    <div class="face">
-      <div class="picker"><p id="ours">LilyFrame</p>
-        <div class="choice" role="radiogroup" aria-labelledby="ours" data-side="ours"><button type="button" role="radio" data-v="froglet" aria-checked="true"><span lang="fr">Sans JavaScript</span><span lang="en">Without JavaScript</span></button><button type="button" role="radio" data-v="unbound" aria-checked="false"><span lang="fr">Avec JavaScript</span><span lang="en">With JavaScript</span></button></div></div>
-      <div class="words">
-        <h1><span lang="fr">Qui prend le moins ?</span><span lang="en">Which one takes less?</span></h1>
-        <p><span lang="fr">Le même petit chat des deux côtés. Sur chaque corde, la pancarte va vers celui qui prend le moins. Plus elle est loin du milieu, plus il est petit à côté de l’autre.</span><span lang="en">The same small chat on both sides. On each rope, the sign goes to the one that takes less. The farther from the middle, the smaller it is beside the other.</span></p>
-      </div>
-      <div class="picker"><p id="rival"><span lang="fr">Comparé à</span><span lang="en">Compared with</span></p>
-        <div class="choice" role="radiogroup" aria-labelledby="rival" data-side="rival"><button type="button" role="radio" data-v="electron" aria-checked="true">Electron</button><button type="button" role="radio" data-v="tauri" aria-checked="false">Tauri</button><button type="button" role="radio" data-v="cef" aria-checked="false">CEF</button></div></div>
-    </div>
-    <ul class="ropes"></ul>
-    <p class="marks" aria-hidden="true"></p>
-    <p class="measured"></p>
-    <p class="aloud" aria-live="polite"></p>
-  </section>
-</main>
-<script type="module" src="comparer.js"></script>
-</body>
+<meta charset="utf-8"><title>Compare</title><link rel="canonical" href="../../compare/">
+<script>location.replace('../../compare/' + location.search)</script>
+<p><a href="../../compare/">Compare</a></p>
 </html>
