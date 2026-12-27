@@ -584,9 +584,11 @@ pub struct ImageStore {
     /// The raster images being decoded on a worker, by address (when it started), those waiting for a worker, and those
     /// that failed (not decoded, too slow, past the page's budgets): not asked for again. With the frame that last asked
     /// for it (`UNASKED`).
-    decoding: AddressMap<(std::sync::mpsc::Receiver<Option<Decoded>>, std::time::Instant, u64)>,
+    decoding: AddressMap<(std::sync::mpsc::Receiver<Option<Decoded>>, std::time::Instant, u64, Option<(u32, u32)>)>,
     queued: AddressSet,
     refused: AddressSet,
+    /// Upload refused by the host: retry once, then wait for a smaller texture footprint.
+    upload_failures: AddressMap<Option<usize>>,
     /// The page's budgets (the audit of site-images, E1): the pixels its raster images' textures hold, and all those
     /// decoded for it so far.
     pub raster_texture_pixels: u64,
@@ -849,6 +851,7 @@ impl ImageStore {
             decoding: AddressMap::default(),
             queued: AddressSet::default(),
             refused: AddressSet::default(),
+            upload_failures: AddressMap::default(),
             raster_texture_pixels: 0,
             most_raster_pixels: PAGE_TEXTURE_PIXELS,
             ahead: false,
@@ -1333,6 +1336,7 @@ impl ImageStore {
         self.decoding.clear();
         self.queued.clear();
         self.refused.clear();
+        self.upload_failures.clear();
     }
 
     /// The file or data: URL a raster image's address may be read from, for a page compiled in the process only
@@ -1427,8 +1431,15 @@ impl ImageStore {
         if self.refused.contains(address) {
             return None;
         }
-        if let Some((receiver, started, asked)) = self.decoding.get_mut(address) {
-            *asked = self.frame;
+        if let Some((receiver, started, asked, size)) = self.decoding.get_mut(address) {
+            // Two elements may draw this file at different sizes. Leave the worker's result for
+            // its own size while that size is still drawn, even if it is second in the next frame.
+            let same_size = *size == shrunk;
+            if same_size {
+                *asked = self.frame;
+            } else if self.frame != 0 && *asked + 1 >= self.frame {
+                return None;
+            }
             let decoded = match receiver.try_recv() {
                 Ok(decoded) => decoded,
                 Err(std::sync::mpsc::TryRecvError::Empty) if started.elapsed() <= self.decode_time => return None,
@@ -1445,7 +1456,10 @@ impl ImageStore {
                 self.refused.insert(address.to_owned());
                 self.rasters.borrow_mut().insert(address.to_owned(), None);
             }
-            return decoded;
+            if same_size || decoded.is_none() {
+                return decoded;
+            }
+            // The box changed while decoding. Never store those pixels under the new size's key.
         }
         let Some((width, height)) = self.raster_size(address) else {
             self.refused.insert(address.to_owned());
@@ -1459,7 +1473,7 @@ impl ImageStore {
             return None;
         }
         let frame = self.frame;
-        self.decoding.retain(|_, (_, _, asked)| *asked + UNASKED >= frame);
+        self.decoding.retain(|_, (_, _, asked, _)| *asked + UNASKED >= frame);
         // A worker's place, taken here and given back by the worker when it ends.
         let taken = DECODING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < DECODES_AT_ONCE).then_some(n + 1)).is_ok();
         if !taken && self.ahead {
@@ -1531,7 +1545,7 @@ impl ImageStore {
             return None;
         }
         self.raster_decoded_pixels += pixels;
-        self.decoding.insert(address.to_owned(), (receive, std::time::Instant::now(), self.frame));
+        self.decoding.insert(address.to_owned(), (receive, std::time::Instant::now(), self.frame, shrunk));
         None
     }
 
@@ -1798,6 +1812,12 @@ impl ImageStore {
         if self.ahead && !self.decoding.contains_key(key) && !self.room_ahead(u64::from(tw) * u64::from(th)) {
             return None;
         }
+        if let Some(Some(bytes)) = self.upload_failures.get(&cache_key) {
+            if self.texture_bytes >= *bytes {
+                return None;
+            }
+            self.upload_failures.remove(&cache_key);
+        }
         // When this texture was first asked for: those of the image not drawn since are no longer shown.
         let asked = *self.asked.entry(cache_key.clone()).or_insert(self.clock);
         let decoded = self.raster_pixels(key, ((tw, th) != (width, height)).then_some((tw, th)));
@@ -1874,18 +1894,28 @@ impl ImageStore {
         }
         let texture = upload(&upload_key, tw, th, &rgba);
         trace_image!("uploaded", cache_key, "{}: uploaded at {tw}x{th}, texture {texture}", traced(key));
+        if texture == 0 {
+            // A failed upload is not a cache hit. Give the host a frame to reclaim memory,
+            // without spending the decode budget every frame if it still has no space.
+            if self.upload_failures.contains_key(&cache_key) {
+                self.upload_failures.insert(cache_key, Some(self.texture_bytes));
+            } else {
+                self.upload_failures.insert(cache_key, None);
+                self.queued.insert(key.to_owned());
+            }
+            return None;
+        }
+        self.upload_failures.remove(&cache_key);
         if let Some(index) = shown_frame {
             self.showing.insert(cache_key.clone(), (index, (tw, th)));
         }
         let t = ImageTexture { texture, width, height };
-        if texture != 0 {
-            self.count_upload(texture, rgba.len());
-            self.raster_texture_pixels += pixels;
-            let drawn = self.drawn_now();
-            self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: drawn, texture });
-            let of = self.shared(key);
-            self.made.insert(texture, (self.uploads, Some(of)));
-        }
+        self.count_upload(texture, rgba.len());
+        self.raster_texture_pixels += pixels;
+        let drawn = self.drawn_now();
+        self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: drawn, texture });
+        let of = self.shared(key);
+        self.made.insert(texture, (self.uploads, Some(of)));
         self.uploaded.insert(cache_key, t);
         Some(t)
     }

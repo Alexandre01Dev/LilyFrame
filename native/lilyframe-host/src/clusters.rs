@@ -10,12 +10,30 @@
 //! cluster's (`font_cluster_advance`), and its other code points with continuations that take no room. The glyph it
 //! draws for the stand-in is the whole shaped cluster. The core is given that text.
 //!
-//! FrogLight installs the two exports from its Engine.dll. Without them (another host, an older engine), texts are set
-//! as they are.
+//! FrogLight installs the two exports from its Engine.dll. A host that rasterizes complete UTF-16 sequences can opt
+//! into the thread-local emoji table instead. Without either feature, texts are set as they are.
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 use std::sync::{Mutex, OnceLock};
+
+pub(crate) mod emoji;
+
+/// Select a local emoji font for this FrogLight process at startup. The default keeps the operating
+/// system's fallback. A collection can be addressed as path#index, just like the engine's face files.
+pub fn set_emoji_font(choice: &str) -> Result<(), String> {
+    if choice == "system" {
+        return if crate::font_fallback::emoji_file().is_none() { Ok(()) } else { Err("emoji font already selected".into()) };
+    }
+    let (path, index) = crate::truetype::split_face(choice);
+    let absolute = std::path::absolute(&path).map_err(|e| e.to_string())?;
+    let name = absolute.to_str().ok_or("expected a UTF-8 font file name")?;
+    if !crate::files::local_font_file(name) || !absolute.is_file() {
+        return Err("expected system or a local font file".into());
+    }
+    let file = if path == choice { name.to_owned() } else { format!("{name}#{index}") };
+    crate::font_fallback::install_emoji(file, emoji::desktop_sequence)
+}
 
 /// `font_shape_clusters(face file, text, length, out)`: the number of clusters replaced.
 pub type ShapeFn = unsafe extern "C" fn(*const c_char, *const u16, i32, *mut u16) -> i32;
@@ -138,6 +156,7 @@ pub fn may_shape(text: &str) -> bool {
     text.chars().any(|c| {
         let c = c as u32;
         matches!(c, 0x200D | 0x20E3 | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF | 0xE0000..=0xE03FF)
+            || (0x1F1E6..=0x1F1FF).contains(&c) && emoji::enabled()
             || cfg!(target_os = "macos")
                 && matches!(c, 0x0300..=0x036F | 0x0900..=0x0DFF | 0x0E31..=0x0E4E | 0x0EB1..=0x0ECE | 0x0F00..=0x109F | 0x1780..=0x17FF | 0x1F1E6..=0x1F1FF)
     })
@@ -146,6 +165,9 @@ pub fn may_shape(text: &str) -> bool {
 /// `text` as the core is given it in the face of `file` (a font file, "path#index" for a face of a collection): its emoji
 /// sequences replaced by their stand-ins; the text itself when it has none or no engine shapes.
 pub fn shaped(file: &str, text: &str) -> String {
+    if emoji::enabled() {
+        return emoji::shaped(file, text);
+    }
     let Some(engine) = engine() else { return text.to_owned() };
     if file.is_empty() || !may_shape(text) {
         return text.to_owned();
@@ -170,6 +192,9 @@ pub fn shaped(file: &str, text: &str) -> String {
 /// The advance of a stand-in (its cluster's) or a continuation (0) of the face of `file` at `size` pixels; `None` for any
 /// other code point.
 pub fn advance(file: &str, codepoint: u32, size: f64) -> Option<f64> {
+    if emoji::enabled() {
+        return emoji::lookup(file, codepoint, |units| if units.is_empty() { 0.0 } else { size });
+    }
     let engine = engine()?;
     if file.is_empty() || !matches!(codepoint, 0xE000..=0xF8FF | 0x100000..) {
         return None;

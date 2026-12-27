@@ -587,17 +587,25 @@ fun namesScalpel(command: String): Bool {
     return false;
 }
 
-/// An executable's bundle has helpers of its own below `pid` (a child whose command has --type= and starts with
-/// the bundle and a slash).
-/// Whether a helper of the app carries Electron's own option: `--app-path=` (or an `app.asar`) on a `--type=` process.
-fun hasAppPath(rows: List<PsRow>, children: List<Int>): Bool {
+/// Only treat a helper's own executable or app path as evidence. A random
+/// URL, log file or unrelated child's argument containing "app.asar" is not.
+fun hasAppPath(rows: List<PsRow>, children: List<Int>, bundle: String): Bool {
     for (i in children) {
         const c = rows[i].command;
-        if (c.contains("--type=") && (c.contains("--app-path=") || c.contains("app.asar"))) { return true; }
+        if (!c.startsWith(bundle + "/")) { continue; }
+        if (c.startsWith(bundle + "/Contents/Frameworks/Electron Framework.framework/")) { return true; }
+        if (!c.contains("--type=")) { continue; }
+        const prefix = " --app-path=" + bundle + "/";
+        if (!c.contains(prefix)) { continue; }
+        for (resource in ["Contents/Resources/app", "resources/app", "Resources/app"]) {
+            const folder = prefix + resource;
+            if (occursEnding(c, folder) || occursEnding(c, folder + ".asar")) { return true; }
+        }
     }
     return false;
 }
 
+/// An executable's bundle has helpers of its own below the root process.
 fun hasHelpers(rows: List<PsRow>, children: List<Int>, bundle: String): Bool {
     for (i in children) {
         const c = rows[i];
@@ -618,9 +626,9 @@ fun kindOf(r: PsRow, rows: List<PsRow>, first: Map<Int, Int>, next: List<Int>, e
     if (r.pid > 1 && !r.command.contains("--type=")) {
         const bundle = bundleOf(r.command);
         if (bundle != "." && bundle != "/" && hasHelpers(rows, childrenOf(r.pid, first, next), bundle)) {
-            if (isVsCode(r.command)) { return "electron"; }
+            if (isVsCode(beforeOption(r.command))) { return "electron"; }
             if (electron.contains(bundle)) { return "electron"; }
-            if (hasAppPath(rows, childrenOf(r.pid, first, next))) { return "electron"; }
+            if (hasAppPath(rows, childrenOf(r.pid, first, next), bundle)) { return "electron"; }
             return "chromium";
         }
     }

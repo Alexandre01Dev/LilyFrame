@@ -2,6 +2,9 @@
 /// report), and of what the window asks of the machine for them: procs.flet (the processes to pick from), pick.flet,
 /// detail.flet, compare.flet and the keys and events of model.flet that open them.
 include model.model as m;
+include model.unbound_options as opt;
+include model.trees_model as tm;
+import model.unbound_options.{Checked};
 include model.pick as pk;
 include model.detail as dt;
 include model.compare as cp;
@@ -9,10 +12,10 @@ include model.procs as pr;
 include model.tree_model as tt;
 include model.history as sh;
 include i18n.i18n as i18n;
-import model.model.{Model, Options, Slot};
+import model.model.{Model, Options, Slot, Run};
 import model.trees_model.{TreeInfo};
 import model.sample.{Process, Sample, SampleProcess, Category, HeapStats, HeapTotals, HeapSpace, WindowStats, WindowFrames, WindowInterval, Percentiles, Stages, SlowFrame, WindowSize, ProcRow};
-import model.view.{View, CmpRow, PickView, ProcessView, HeapsView, FramesView, CompareView, SplitView, UnboundView, ReportView, ReportFile, ReportNote, ReportSection};
+import model.view.{View, CmpRow, PickView, ProcessView, HeapsView, FramesView, CompareView, SplitView, UnboundView, RunView, ReportView, ReportFile, ReportNote, ReportSection};
 
 fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
 fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
@@ -601,7 +604,8 @@ fun testXOnAnElectronAppOffersTheRunAndAsksForItsBundle() {
     model = m.update(model, 1, m.probeInput(999, "other"));
     eq(unboundOf(model).problem ?? "", "cannot read it");
     model = key(model, "x");
-    yes((m.view(model, 1).message ?? "").contains("Node window"), "a window that starts nothing says so");
+    eq(m.view(model, 1).message ?? "", "Bitwarden cannot start: cannot read it");
+    eq(kinds(model), "");
     eq(screenOf(model), "unbound");
     model = key(model, "q");
     eq(screenOf(model), "trees");
@@ -655,4 +659,305 @@ fun testAFileCanBeChosenWhereTheWindowHasADialog() {
     var model = started(true);
     model = key(model, "o");
     eq(kinds(model), "open-report,load-report");
+}
+
+/// Model only. No driver handles the effects and no process is started.
+fun testUnboundNeedsBothACompletedProbeAndConfirmation() {
+    var model = m.initial(opts(false));
+    model = m.addPane(model, null);
+    var trees: List<TreeInfo> = [];
+    trees.add(tree(400, "electron", "Example 400", [400]) with { bundle: "/Applications/Example.app" });
+    model = m.update(model, 1, m.treesInput(trees));
+    model = key(model, "x");
+    eq(kinds(model), "unbound-probe");
+    model = key(model, "enter");
+    eq(screenOf(model), "unbound");
+    eq(kinds(model), "");
+    model = m.update(model, 1, m.probedInput(400, "", "Example"));
+    eq(screenOf(model), "unbound");
+    eq(kinds(model), "");
+    yes(unboundOf(model).ready, "confirmation available");
+    model = key(model, "enter");
+    eq(screenOf(model), "compare");
+    eq(kinds(model), "unbound,sample");
+    eqi(model.effects[0].pid, 400);
+    eq(model.effects[0].bundle, "/Applications/Example.app");
+}
+
+fun fixtureRun(): Model {
+    var model = m.addPane(m.initial(opts(false)), null);
+    const app = tree(400, "electron", "Example 400", [400]) with { bundle: "/Applications/Example.app" };
+    model = m.update(model, 1, m.treesInput([app]));
+    model = m.update(key(model, "x"), 1, m.probedInput(400, "", "Example"));
+    return key(model, "enter");
+}
+
+fun visibleRun(model: Model): RunView {
+    const found = compareOf(model).run;
+    assert(found != null, "run card visible");
+    const run: RunView = found;
+    return run;
+}
+
+fun testTheFirstDiagnosticSurvivesLargeBatchesAndTheEndOfTheRun() {
+    var model = fixtureRun();
+    const id = model.effects[0].id;
+    model = m.update(model, 1, m.runStartedInput(id, 900));
+    const cause = "TypeError: first problem";
+    model = m.update(model, 1, m.runLogInput(id, ["unbound-electron: warning: ERR_IGNORED", "unbound-electron: note: Invalid argument", cause]));
+    var lines: List<String> = ["Error: second problem"];
+    for (i in 0..450) { lines.add("frame " + str(i)); }
+    model = m.update(model, 1, m.runLogInput(id, lines));
+    model = m.update(model, 1, m.runLogInput(id, ["last"]));
+    model = m.update(model, 1, m.runExitInput(id, 1, ""));
+    const retained = model.panes[0].run;
+    assert(retained != null, "ended run retained");
+    const saved: Run = retained;
+    eqi(saved.log.length, 400);
+    eq(saved.log[0], cause);
+    eq(saved.log[399], "last");
+    const shown = visibleRun(model);
+    eqi(shown.log.length, 12);
+    eq(shown.log[0], cause);
+    for (i in 1..11) { eq(shown.log[i], "frame " + str(439 + i)); }
+    eq(shown.log[11], "last");
+}
+
+fun testRunDiagnosticsNeverDisplaceAnotherLineWhenAlreadyVisible() {
+    const base = fixtureRun();
+    const id = base.effects[0].id;
+    var lines: List<String> = [];
+    for (i in 0..13) { lines.add("line " + str(i)); }
+    for (cause in ["Error: problem", "ERR_MODULE_NOT_FOUND", "Invalid argument", "Cannot find module", "unbound-electron: startup failed"]) {
+        var model = m.update(base, 1, m.runLogInput(id, [cause]));
+        model = m.update(model, 1, m.runLogInput(id, lines));
+        const pinned = visibleRun(model);
+        eqi(pinned.log.length, 12);
+        eq(pinned.log[0], cause);
+        eq(pinned.log[1], "line 2");
+        model = m.update(model, 1, m.runLogInput(id, [cause]));
+        const recent = visibleRun(model);
+        eqi(recent.log.length, 12);
+        eq(recent.log[0], "line 2");
+        eq(recent.log[11], cause);
+    }
+    const plain = visibleRun(m.update(base, 1, m.runLogInput(id, lines)));
+    eqi(plain.log.length, 12);
+    eq(plain.log[0], "line 1");
+    eq(plain.log[11], "line 12");
+    const failed = visibleRun(m.update(base, 1, m.runFailedInput(id, "missing file before launch")));
+    yes(failed.state.contains("missing file before launch"), "failure visible even with no log");
+}
+
+fun testAConfirmedVSCodeBundleUsesPortableIsolationFromTheTree() {
+    var model = m.addPane(m.initial(opts(false)), null);
+    const bundle = "/Applications/Visual Studio Code.app";
+    const app = tree(400, "chromium", "Code 400", [400]) with { bundle: bundle };
+    model = m.update(model, 1, m.treesInput([app]));
+    model = key(model, "enter");
+    model = m.update(model, 1, m.sampleInput("a", 400, oneProcess(400, 41943040), 1796310001000));
+    model = key(model, "x");
+    model = m.update(model, 1, m.checkedInput(400, bundle, "", "package"));
+    yes(model.panes[0].trees[0].vscode, "the promoted list entry is VS Code");
+    const selected = model.panes[0].a;
+    assert(selected != null, "selected tree retained");
+    const shown: Slot = selected;
+    yes(shown.tree.vscode, "the selected tree is VS Code too");
+    model = key(model, "enter");
+    eq(model.effects[0].kind, "unbound");
+    yes(model.effects[0].vscode, "launch requests portable isolation");
+}
+
+fun gpuOnly(): List<Process> {
+    return [
+        proc(401, 1, 20000, "F", "", "/Demo/F.app/Contents/MacOS/F") with { started: 12 },
+        proc(402, 401, 4000, "F Helper", "", "/Demo/F.app/Contents/Frameworks/F Helper --type=gpu-process"),
+        proc(403, 1, 1000, "Browser", "", "/Demo/Browser.app/Contents/MacOS/Browser"),
+        proc(404, 403, 300, "Helper", "", "/Demo/Browser.app/Contents/Frameworks/Helper --type=gpu-process")
+    ];
+}
+
+fun ambiguousApps(): Model {
+    var model = m.addPane(m.initial(opts(false)), null);
+    const none: List<String> = [];
+    return m.update(model, 1, m.treesInput(tm.findTrees(gpuOnly(), 0, none)));
+}
+
+fun testGPUOnlyIsAmbiguousUntilACheckOfTheSelectedBundle() {
+    var model = ambiguousApps();
+    eq(model.panes[0].trees[0].kind, "chromium");
+    eq(model.panes[0].trees[1].kind, "chromium");
+    // A row may have moved. The pid, not its old index, chooses the target.
+    model = m.update(model, 1, m.unboundInput(1) with { pid: 401 });
+    eq(kinds(model), "unbound-probe");
+    eq(model.effects[0].bundle, "/Demo/F.app");
+    model = m.update(model, 1, m.checkedInput(401, "/Demo/Browser.app", "", "stale"));
+    yes(!unboundOf(model).ready, "different bundle ignored");
+    model = m.update(model, 1, m.probedInput(401, "", "legacy"));
+    yes(!unboundOf(model).ready, "ambiguous bundle needs a matching check");
+    model = m.update(model, 1, m.checkedInput(401, "/Demo/F.app", "", "package"));
+    yes(unboundOf(model).ready, "a checked package enables confirmation");
+    eq(model.panes[0].trees[0].kind, "electron");
+    eq(model.panes[0].trees[1].kind, "chromium");
+    eq(kinds(model), "");
+    model = key(model, "q");
+    eq(kinds(model), "");
+    eq(screenOf(model), "trees");
+    model = key(model, "x");
+    eq(kinds(model), "unbound-probe");
+    yes(!unboundOf(model).ready, "check again when reopened");
+}
+
+fun testAChromiumFailureStillOffersAComparison() {
+    var model = m.update(ambiguousApps(), 1, m.unboundInput(0) with { pid: 403 });
+    model = m.update(model, 1, m.checkedInput(403, "/Demo/Browser.app", "no package", ""));
+    eq(unboundOf(model).problem ?? "", "no package");
+    eq(unboundOf(model).mode ?? "", "options");
+    model = key(model, "enter");
+    eq(kinds(model), "");
+    eq(model.panes[0].trees[1].kind, "chromium");
+    model = key(model, "c");
+    eq(kinds(model), "sample,list");
+    eq(screenOf(model), "trees");
+    eqi(model.effects[0].pid, 403);
+    model = m.update(model, 1, m.unboundInput(0));
+    eq(screenOf(model), "trees");
+    model = m.update(model, 1, m.pickInput(0));
+    eq(screenOf(model), "compare");
+    eq(kinds(model), "sample");
+    eqi(model.effects[0].pid, 401);
+}
+
+fun testUnboundForAManualPidNeverGuessesAnExecutable() {
+    var model = m.update(started(false), 1, m.openInput(901));
+    model = m.update(model, 1, m.sampleInput("a", 901, oneProcess(901, 1024), 1796310001000));
+    model = key(model, "x");
+    eq(screenOf(model), "unbound");
+    eq(kinds(model), "");
+    yes(!unboundOf(model).ready, "unknown family");
+    model = key(model, "enter");
+    eq(kinds(model), "");
+    model = key(model, "c");
+    eq(kinds(model), "list");
+    model = key(model, "q");
+    eq(screenOf(model), "tree");
+}
+
+fun testAnAddressRequiresExplicitReviewAndConfirmation() {
+    const url = "https://example.org/article-1";
+    var model = key(started(false), "x");
+    model = m.update(model, 1, m.websiteInput(url));
+    eq(kinds(model), "");
+    model = key(model, "u");
+    eq(unboundOf(model).mode ?? "", "edit");
+    model = m.update(model, 1, m.websiteInput("https://example.org/?token=demo"));
+    eq(kinds(model), "");
+    yes(!unboundOf(model).ready, "unsafe address");
+    model = m.update(model, 1, m.websiteInput(url));
+    eq(kinds(model), "unbound-probe");
+    eq(model.effects[0].bundle, "");
+    eq(model.effects[0].website, url);
+    model = m.update(model, 1, m.websiteCheckedInput(100, "https://elsewhere.org", ""));
+    yes(!unboundOf(model).ready, "wrong address");
+    model = key(model, "enter");
+    eq(kinds(model), "");
+    model = m.update(model, 1, m.websiteCheckedInput(100, url, ""));
+    yes(unboundOf(model).ready, "ready to confirm");
+    eq(unboundOf(model).website ?? "", url);
+    eq(kinds(model), "");
+    model = key(model, "x");
+    eq(kinds(model), "unbound,sample");
+    eq(model.effects[0].website, url);
+    eq(model.effects[0].bundle, "");
+    yes(!model.effects[0].vscode, "never treat a site as VS Code");
+    const id = model.effects[0].id;
+    model = m.update(model, 1, m.runFailedInput(id, "fixture unavailable"));
+    yes((m.view(model, 1).message ?? "").contains("fixture unavailable"), "failure visible");
+    model = key(model, "q");
+    eq(kinds(model), "unbound-stop");
+}
+
+fun testWebsiteRefusalBackAndCancelHaveNoLaunchEffect() {
+    var model = key(key(started(false), "x"), "u");
+    const addr = "https://example.org/";
+    model = m.update(model, 1, m.websiteInput(addr));
+    model = m.update(model, 1, m.websiteCheckedInput(100, addr, "not granted"));
+    model = key(model, "enter");
+    eq(kinds(model), "");
+    yes(!unboundOf(model).ready, "no permission");
+    model = key(model, "b");
+    eq(unboundOf(model).mode ?? "", "options");
+    model = key(model, "u");
+    model = m.update(model, 1, m.websiteInput(addr));
+    model = m.update(model, 1, m.websiteCheckedInput(100, addr, ""));
+    model = key(model, "q");
+    eq(screenOf(model), "trees");
+    eq(kinds(model), "");
+}
+
+fun testPackageShapeAndCacheLifetime() {
+    const app = "/Demo/F.app";
+    const dir = app + "/Contents/Resources";
+    yes(opt.packageOK(app, "asar", dir + "/app.asar", dir), "archive with package");
+    yes(opt.packageOK(app, "folder", dir + "/app", dir), "folder with package");
+    yes(!opt.packageOK(app, "asar", dir + "/app", dir), "wrong kind");
+    yes(!opt.packageOK("/Demo/Another.app", "folder", dir + "/app", dir), "other application");
+    yes(!opt.packageOK("relative", "folder", "relative/resources/app", "relative/resources"), "relative path");
+    const check = Checked(pid: 401, bundle: app, started: 12);
+    var known: List<Checked> = [];
+    for (i in 0..50) { known = opt.remember(known, check with { pid: i + 401 }); }
+    eqi(known.length, 32);
+    known = opt.remember(known, check);
+    eqi(opt.stillRunning(gpuOnly(), known).length, 1);
+    yes(!opt.matches(gpuOnly()[0], check with { started: 13 }), "pid reused");
+    yes(!opt.matches(gpuOnly()[0], check with { bundle: "/Demo/New.app" }), "path changed");
+    const empty: List<Process> = [];
+    eqi(opt.stillRunning(empty, known).length, 0);
+}
+
+fun testOnlyExplicitSimplePublicHTTPSAddressesAreReviewed() {
+    for (url in ["https://example.org", "https://EXAMPLE.org/", "https://x.example.org/a-b/ok.htm", "https://example.org/about.html"]) {
+        yes(opt.websiteOK(url), "allowed " + url);
+    }
+    for (url in ["", "http://example.org/", "https://127.0.0.1", "https://localhost/", "https://a.local/", "https://[::1]",
+        "https://example.org:443/", "https://u@example.org", "https://example.org/a?b", "https://example.org/a#part",
+        "https://example.org/../", "https://example.org/%2f", "https://example.org//end", "https://example.org/ok.pdf",
+        "https://example.org/ok.a.html", "https://example.org/a b", "https://-demo.org", "https://example.org/\n",
+        "javascript:alert(1)", "file:///tmp/no", "https://example.org/;echo", "https://xn--bad.org"]) {
+        yes(!opt.websiteOK(url), "refused " + url);
+    }
+}
+
+fun testLauncherRequestQuotesDataAndBindsTheRuntimeChoice() {
+    eq(opt.launchRequest(1, "/Run/F.app", "", true, false), "{\"id\":1,\"bundle\":\"/Run/F.app\",\"settings\":null,\"vscode\":true,\"install\":false}");
+    eq(opt.launchRequest(2, "/Run/A \"B\"", "https://example.org/", true, true),
+        "{\"id\":2,\"bundle\":\"/Run/A \\\"B\\\"\",\"settings\":{\"args\":[],\"env\":{\"SCALPEL_PREVIEW_URL\":\"https://example.org/\"}},\"vscode\":false,\"install\":false}");
+}
+
+fun testUnrelatedArgumentsDoNotTurnChromiumIntoElectron() {
+    const none: List<String> = [];
+    const root = proc(500, 1, 2000, "Web", "", "/Demo/Web.app/Contents/MacOS/Web --app=https://example.org/");
+    const gpu = proc(501, 500, 200, "GPU", "", "/Demo/Web.app/Contents/Frameworks/Helper --type=gpu-process --log-file=/Demo/app.asar");
+    const other = proc(502, 500, 200, "Other", "", "/Demo/Other.app/Contents/MacOS/Other --type=renderer --app-path=/Demo/Other.app/Contents/Resources/app.asar");
+    const framework = proc(503, 500, 200, "Kit", "", "/Demo/Web.app/Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler");
+    eq(tm.findTrees([root, gpu, other], 0, none)[0].kind, "chromium");
+    eq(tm.findTrees([root, gpu, framework], 0, none)[0].kind, "electron");
+}
+
+fun testCefIsAnExplanationAndAComparisonOnly() {
+    var model = m.update(ambiguousApps(), 1, m.unboundInput(0) with { pid: 403 });
+    model = m.update(model, 1, m.checkedInput(403, "/Demo/Browser.app", "cef", ""));
+    const info = unboundOf(model);
+    yes(!info.ready && info.problem == null && info.warning.contains("Chromium Embedded Framework"), "explain CEF");
+    model = key(model, "enter");
+    eq(kinds(model), "");
+    eq(screenOf(model), "unbound");
+    model = key(model, "c");
+    eq(kinds(model), "sample,list");
+    eqi(model.effects[0].pid, 403);
+}
+
+fun testReviewIsPassedAsData() {
+    const result = opt.reviewedLaunch(7, "/Lab/App.app", "", true, false, "{\"runner\":\"app\"}");
+    yes(result.endsWith(",\"reviewed\":\"{\\\"runner\\\":\\\"app\\\"}\"}"), "the proof is a JSON string");
 }

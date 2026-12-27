@@ -266,7 +266,21 @@ pub fn open_app_as(
 
 /// Builds a bundle's page and document.
 pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions>) -> Result<Opened, String> {
-    let page = page::Page::from_bundle(&bundle)?.with_live(bundle.live.take());
+    let compiled = bundle.live.is_none();
+    let mut page = page::Page::from_bundle(&bundle)?.with_live(bundle.live.take());
+    // Live pages choose per sequence in the compiler. A prebuilt page already owns its text nodes
+    // and state indices, so a change of face is possible for a complete emoji run only.
+    if compiled && let Some(file) = font_fallback::emoji_file() {
+        for node in &mut page.nodes {
+            if let Some(text) = &node.text
+                && font_fallback::emoji_runs(text).is_some_and(|runs| runs.len() == 1 && runs[0] == (0..text.len()))
+            {
+                node.text_style.face = font_fallback::EMOJI_FACE.to_owned();
+            }
+        }
+        bundle.faces.retain(|(face, _)| face != font_fallback::EMOJI_FACE);
+        bundle.faces.push((font_fallback::EMOJI_FACE.to_owned(), file.to_owned()));
+    }
     // The records and states read into the page: given back before the core builds its document (the load's peak).
     (bundle.nodes, bundle.deltas) = (Vec::new(), Vec::new());
     // The bundle's font files as it names them, but a share's or a device's: reading one would reach the network (and

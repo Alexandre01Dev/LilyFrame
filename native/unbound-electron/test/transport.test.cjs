@@ -164,3 +164,22 @@ test('the socket is in a folder only this user can open', { skip: process.platfo
   }
   assert.equal(fs.existsSync(path.dirname(server.endpoint.slice(5))), false);
 });
+
+test('long macOS temp paths still permit both window sockets in one private folder', { skip: process.platform !== 'darwin' }, async (t) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  t.mock.method(require('node:os'), 'tmpdir', () => '/tmp/' + 'é'.repeat(48));
+  const server = await new Server(() => {}).listen();
+  const dir = server.folder;
+  try {
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+    assert.ok(Buffer.byteLength(server.endpoint.slice(5)) < 104);
+    assert.ok(Buffer.byteLength(path.join(dir, 'view-9007199254740991-9007199254740991.sock')) < 104);
+    const socket = connect(server.endpoint);
+    await new Promise((resolve, reject) => socket.once('connect', resolve).once('error', reject));
+    socket.destroy();
+  } finally {
+    server.closeSync();
+  }
+  assert.equal(fs.existsSync(dir), false);
+});

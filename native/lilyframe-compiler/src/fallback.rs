@@ -8,6 +8,54 @@
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+/// An application-selected face. The name belongs to the host, independent of a site's @font-face rules.
+pub const EMOJI_FACE: &str = "lilyframe emoji override";
+
+struct EmojiFont {
+    file: String,
+    font: lilyframe_truetype::TrueType<lilyframe_truetype::Edge>,
+    sequence: fn(&str, char) -> (usize, bool),
+}
+
+static EMOJI: OnceLock<EmojiFont> = OnceLock::new();
+
+/// Called once at startup by a host opting into a custom emoji face. The callback gives the byte length
+/// and presentation of the next sequence. Ordinary runs still go through the engine's full font selection.
+pub fn install_emoji(file: String, sequence: fn(&str, char) -> (usize, bool)) -> Result<(), String> {
+    if let Some(previous) = EMOJI.get() {
+        return if previous.file == file { Ok(()) } else { Err("emoji font already selected".into()) };
+    }
+    let font = lilyframe_truetype::TrueType::load(&file).ok_or("cannot read the selected font face")?;
+    EMOJI.set(EmojiFont { file, font, sequence }).map_err(|_| "emoji font already selected".into())
+}
+
+pub fn emoji_file() -> Option<&'static str> {
+    EMOJI.get().map(|selected| selected.file.as_str())
+}
+
+/// The byte ranges that the selected face can render. Never split a partly covered sequence between faces.
+pub fn emoji_runs(text: &str) -> Option<Vec<std::ops::Range<usize>>> {
+    let selected = EMOJI.get()?;
+    if text.is_ascii() {
+        return None;
+    }
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let (length, emoji) = (selected.sequence)(&text[at..], c);
+        let end = at + length;
+        if emoji && text[at..end].chars().all(|ch| lilyframe_truetype::default_ignorable(ch as u32) || selected.font.has(ch as u32)) {
+            if let Some(run) = runs.last_mut().filter(|run| run.end == at) {
+                run.end = end;
+            } else {
+                runs.push(at..end);
+            }
+        }
+        at = end;
+    }
+    (!runs.is_empty()).then_some(runs)
+}
+
 /// What a text's fallback is asked with: the text, the face it is set in, the rest of its font group in order (its
 /// list's families after its face's, then its language's standard font), its list's first family, its weight and
 /// style, whether its generic family is monospace, and its element's language (a BCP 47 tag, empty for none).

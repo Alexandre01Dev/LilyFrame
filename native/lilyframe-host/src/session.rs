@@ -18,6 +18,10 @@ use crate::view::{Host, View};
 /// Windows at 100 %).
 pub const WHEEL_PIXELS: f64 = 100.0;
 
+// The pointer modifiers travel with the press through nested frame views.
+// Keep its source separate from GLFW's modifier bits and the device's capabilities.
+pub(crate) const TOUCH_CONTACT: i32 = 1 << 30;
+
 /// The user's input, as the page's DOM gets it.
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
@@ -450,6 +454,34 @@ impl LiveScripts {
                 view.pointer(host, p);
             }
         }
+    }
+
+    /// A completed single-finger tap. The host already excluded drags and pinches.
+    /// True only when the page suppressed activation, so the host must not follow the link.
+    pub fn touch_tap(&mut self, view: &mut View, host: &mut dyn Host, at: (f32, f32)) -> bool {
+        self.flush_move(view);
+        let previous = std::mem::replace(&mut view.pointer_mods, TOUCH_CONTACT);
+        let mut prevented = false;
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            let cancelled = self.input(view, Input::Button(kind, at, 0, TOUCH_CONTACT));
+            if cancelled && kind == PointerKind::Down {
+                // Preventing the compatibility mousedown blocks focus, but the
+                // click can still be dispatched and activate a link.
+                view.cancel_selection_drag();
+                continue;
+            }
+            if cancelled {
+                prevented = true;
+                // Release selection and controls normally without also activating
+                // a native anchor (including an in-page fragment).
+                if view.pressed.take().is_some() {
+                    view.hover(None);
+                }
+            }
+            view.pointer(host, Pointer { kind, x: at.0, y: at.1, button: 0, notches: 0.0, shift: false });
+        }
+        view.pointer_mods = previous;
+        prevented
     }
 
     /// A trackpad's scroll at `at` (a point of the window), in pixels right and down, with its phase and momentum: the

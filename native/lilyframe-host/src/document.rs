@@ -160,8 +160,12 @@ impl FontFiles {
     }
 
     /// The font file of a face the texts name, `None` for the page's font or a face without a file of its own (the C#
-    /// host's faceFiles): what the engine shapes emoji sequences in (clusters).
+    /// host's faceFiles): what the engine shapes emoji sequences in (clusters). A host rasterizing complete emoji
+    /// sequences uses the same fallback file as its glyph callback, including for the page's default font.
     pub fn face_file(&self, face: &str) -> Option<&str> {
+        if crate::clusters::emoji::enabled() {
+            return Some(self.file_of(face));
+        }
         if face.is_empty() {
             return None;
         }
@@ -752,6 +756,12 @@ impl Document {
         // (The archive knows a font by its file's tables, which are not where a stand-in's lines come from.)
         let stand_in = [glyph_face, metrics_face].iter().any(|f| lilyframe_compiler::fallback::stand_in_lines(f).is_some());
         let request = self.fonts.archive.as_ref().filter(|_| !stand_in).and_then(|archive| {
+            // Sequence advances come from the host, not the font tables in the archive.
+            if crate::clusters::emoji::enabled()
+                && characters.range(0x231A..).any(|&c| crate::clusters::advance(self.fonts.file_of(glyph_face), c, measured).is_some())
+            {
+                return None;
+            }
             archive.request(self.fonts.file_of(glyph_face), self.fonts.file_of(metrics_face), size, measured, &characters)
         });
         let (metrics, glyphs, prepared) = if let Some(record) = request.as_ref().and_then(|r| r.load(size, &characters)) {

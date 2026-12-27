@@ -2181,6 +2181,9 @@ pub fn site_face_file(face: &str) -> Option<String> {
 
 /// The file of a face: a site's own, else the platform's.
 pub fn face_file(face: &str) -> Option<String> {
+    if face == crate::fallback::EMOJI_FACE && let Some(file) = crate::fallback::emoji_file() {
+        return Some(file.to_owned());
+    }
     site_face_file(face).or_else(|| platform_faces().get(face).cloned())
 }
 

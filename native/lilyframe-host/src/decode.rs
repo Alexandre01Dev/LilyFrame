@@ -2,7 +2,7 @@
 //! system's codecs into straight RGBA, top row first, as a bundle carries them decoded by its writer (the C# host's
 //! StbImageSharp). Windows: the Windows Imaging Component (WIC), its COM by hand, on a thread of its own in the
 //! multithreaded apartment (the window's thread enters no apartment, as FrogLight's video keeps it). macOS: ImageIO.
-//! Linux: none yet (a bundle's images are decoded already).
+//! Android: AImageDecoder (API 30). Linux: none yet (a bundle's images are decoded already).
 
 /// The most pixels an image decoded may have (2^26: 256 MB of RGBA while it is decoded, an 8,192 px square): past it,
 /// not shown. (It was a canvas's 2^28: a file of 383 bytes then cost 1 GB, 2 GB with the codec's own copy: E1 of
@@ -1496,7 +1496,11 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "android")]
+#[path = "decode/android.rs"]
+mod platform;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
 mod platform {
     #[allow(dead_code)]
     pub fn decode(_: &[u8], _: super::Format) -> Option<(u32, u32, Vec<u8>)> {
@@ -1558,7 +1562,7 @@ mod tests {
 
     #[test]
     fn a_png_is_decoded_to_straight_rgba() {
-        if !cfg!(any(windows, target_os = "macos")) {
+        if !cfg!(any(windows, target_os = "macos", target_os = "android")) {
             return;
         }
         let (w, h, rgba) = decode(&png()).expect("decoded");
@@ -1842,7 +1846,7 @@ mod tests {
     /// A BMP and an icon are decoded, each by the system's decoder of its own format (found by the container's name).
     #[test]
     fn a_bmp_and_an_icon_are_decoded_by_their_own_decoders() {
-        if !cfg!(any(windows, target_os = "macos")) {
+        if !cfg!(any(windows, target_os = "macos", target_os = "android")) {
             return;
         }
         // Two pixels, blue then red (BGR), the row padded to 8 bytes.
@@ -1864,7 +1868,7 @@ mod tests {
     /// An animated GIF: its first frame only (white), not the second (black).
     #[test]
     fn an_animated_gifs_first_frame_only() {
-        if !cfg!(any(windows, target_os = "macos")) {
+        if !cfg!(any(windows, target_os = "macos", target_os = "android")) {
             return;
         }
         let frame = |index_data: u8| -> Vec<u8> {
@@ -1978,7 +1982,7 @@ mod tests {
         let after = png_with_chunk(&plain, plain.len() - 12, b"eXIf", &tiff_orienting(6, true));
         assert_eq!(orientation(&after), 1, "after the pixels: not read");
         // Its pixels are decoded as they are: the orientation is the canvas's to apply (orient_into).
-        if cfg!(any(windows, target_os = "macos")) {
+        if cfg!(any(windows, target_os = "macos", target_os = "android")) {
             let d = png_with_chunk(&plain, 33, b"eXIf", &tiff_orienting(6, true));
             let (w, h, pixels) = decode(&d).unwrap();
             assert_eq!((w, h), (2, 1));
@@ -2505,7 +2509,7 @@ mod tests {
 
     #[test]
     fn a_still_image_is_one_frame() {
-        if !cfg!(any(windows, target_os = "macos")) {
+        if !cfg!(any(windows, target_os = "macos", target_os = "android")) {
             return;
         }
         let a = decode_frames_here(&png()).expect("decoded");

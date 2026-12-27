@@ -9,6 +9,7 @@
   // or `node`, an iframe of this page.
   const OWN_PAGE = { __proto__: null, up: 0, down: '', node: 0 };
   const pageBy = (up, down, node = 0) => ({ __proto__: null, up, down, node });
+  const postFields = (post) => post ? ',"post":{"type":' + hostString(post.type) + ',"body":' + hostString(post.body) + '}' : '';
   // `how`: replace, reload, policy (a link's or a form's own referrer policy), post ({ type, body in base64 }), form.
   // The host's word: 'goes'; 'nobody', a page it does not have (yet); 'refused', this page may not; 'stays', the app keeps
   // it (asked first of a page still read, which is read no further once it goes).
@@ -23,7 +24,7 @@
     for (const k of ['replace', 'reload', 'form']) if (how[k]) request += ',"' + k + '":true';
     if (way === OWN_PAGE && beingRead()) request += ',"reading":true';
     if (how.policy) request += ',"policy":' + hostString(how.policy);
-    if (how.post) request += ',"post":{"type":' + hostString(how.post.type) + ',"body":' + hostString(how.post.body) + '}';
+    request += postFields(how.post);
     return hostCall('frame.go', request + '}');
   }
   // Whether the host shows what is at `url` in an iframe: an address of the web in a page from the web, an empty page, a
@@ -107,29 +108,34 @@
     else if (askToGo(way, url, how) === 'refused') blockedNavigation(url);
   }
 
-  // A form this engine sends itself: an iframe's page's own, or one aimed at an iframe. (The window's page's is its host's
-  // to send, `lilyframe:form`.) Whether it does.
+  // Forms in or aimed at an iframe go through frame.go. For the window itself an opted-in host receives
+  // a navigation instead of the preload's trusted lilyframe:form event. Never use both paths for one submission.
   // (Its `referrerpolicy` says nothing, as in Chromium: only a link has one.)
   sendsForm = (form, submitter) => {
     if (!hostGoes) return false;
     const of = (k, own) => (submitter ? N.getAttr(submitter, 'form' + k) : null) ?? N.getAttr(form, k) ?? own;
     const target = targetOf(form, of('target', null)), way = pageNamed(target);
-    if (way === null || (way === OWN_PAGE && !frameWorld)) return false;
+    if (way === null) return hostForms;
+    const windowForm = way === OWN_PAGE && !frameWorld;
+    if (windowForm && !hostForms) return false;
+    const method = asciiLower(of('method', 'get')), type = asciiLower(of('enctype', ''));
+    if (windowForm && (method === 'dialog' || (method === 'post' && (type === 'multipart/form-data' || type === 'text/plain')))) return true;
     let url;
     try { url = new URL(of('action', '') || currentURL(), documentBaseURL(mainDocument)); } catch { return true; }
+    if (windowForm && (url.protocol !== 'https:' || !isConnected(form))) return true;
     if (!isWebAddress(url.href)) return false;
-    const data = new FormData(wrap(form), submitter ? wrap(submitter) : undefined), how = { form: true, policy: policyToGo(form) };
+    const data = new FormData(wrap(form), submitter ? wrap(submitter) : undefined), how = { __proto__: null, form: true, policy: policyToGo(form) };
     const lines = (s) => s.replace(/\r\n?|\n/g, '\r\n');
     const pairs = () => [...data].map(([k, v]) => [lines(k), typeof v === 'string' ? lines(v) : v.name]);
-    if (asciiLower(of('method', 'get')) !== 'post') url.search = new URLSearchParams(pairs()).toString();
+    if (method !== 'post') url.search = new URLSearchParams(pairs()).toString();
     else {
-      const type = asciiLower(of('enctype', ''));
       const body = type === 'multipart/form-data' ? extractBody(data)
         : type === 'text/plain' ? { type, bytes: new TextEncoderImpl().encode(pairs().map(([k, v]) => `${k}=${v}\r\n`).join('')) }
           : { type: 'application/x-www-form-urlencoded', bytes: new TextEncoderImpl().encode(new URLSearchParams(pairs()).toString()) };
       how.post = { type: body.type, body: base64Of(body.bytes) };
     }
-    followTo(way, url.href, how);
+    if (windowForm) navigate(url.href, false, how, true);
+    else followTo(way, url.href, how);
     return true;
   };
 

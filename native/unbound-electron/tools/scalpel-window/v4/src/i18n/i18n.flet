@@ -2,11 +2,10 @@
 /// German, Portuguese).
 ///
 /// The interface's words are written in English where they are made and passed through tr(): the English text is the
-/// key, its {name} placeholders filled from `vars`. strings.flet (generated from tools/scalpel-strings.cjs) holds the
-/// translations.
+/// key, its {name} placeholders filled from `vars`. strings.flet holds the translations in matching rows.
 ///
 /// v1 keeps the current language in the module and runs view() within it. Here nothing is global: the caller keeps
-/// its language and that language's dictionary (built once by dictionary(), since it is a map of 610 texts) and hands
+/// its language and that language's dictionary (built once by dictionary()) and hands
 /// them to tr(), trn() and colon(). v1's within(lang, fn) is therefore the caller's own call with langOf(lang): it is
 /// not ported, since all it does is set that holder, and a function value cannot cross the C ABI of a native library.
 include i18n.strings as s;

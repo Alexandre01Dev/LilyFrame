@@ -943,15 +943,92 @@ fn a_warning_takes_the_pictures_not_on_screen_and_they_come_back() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// N5 of the check of 2a70c60: a texture drawn in the frame being made is never given back in it. The probe's
-/// sequence: an image shown at 300 px; a decode at 500 px started, then ended; in one frame, 300 px drawn (its texture
-/// found), then 700 px asked for the first time (the ended decode's pixels given to it in that call, its `asked` now).
-/// The 300 px texture, drawn earlier in that frame, was given back and FrogLight deleted it before drawing the list.
+/// Two elements share a file, but each must get its own displayed size, even if the order changes
+/// while the first decode is in flight.
+#[cfg(any(windows, target_os = "macos", target_os = "android"))]
+#[test]
+fn two_displayed_sizes_share_neither_the_workers_pixels_nor_the_cache_key() {
+    let dir = std::env::temp_dir().join(format!("lfh-sizes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("picture.png"), large_png(64)).unwrap();
+    let address = dir.join("picture.png").to_string_lossy().into_owned();
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(dir.to_string_lossy().into_owned()));
+    store.displayed = true;
+    let mut uploads = 0;
+    for frame in 0..5000 {
+        store.begin_frame();
+        let mut shown = 0;
+        for side in if frame % 2 == 0 { [12, 38] } else { [38, 12] } {
+            let result = store.image(&address, None, (side as f32, side as f32), &mut |_, w, h, _| {
+                assert_eq!((w, h), (side, side));
+                uploads += 1;
+                side
+            });
+            if let Some(t) = result {
+                assert_eq!((t.texture, t.width, t.height), (side, 64, 64));
+                shown += 1;
+            }
+        }
+        if shown == 2 {
+            assert_eq!(uploads, 2);
+            assert_eq!(store.raster_decoded_pixels, 2 * 64 * 64);
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("both sizes should be available together");
+}
+
+/// A refused upload is retried once. A persistent refusal waits for the host to free space,
+/// without spending the decode budget every frame or permanently caching a zero texture.
+#[cfg(any(windows, target_os = "macos", target_os = "android"))]
+#[test]
+fn a_refused_raster_upload_can_recover() {
+    let dir = std::env::temp_dir().join(format!("lfh-upload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["a.png", "b.png"] {
+        std::fs::write(dir.join(name), png([7, 8, 9, 255])).unwrap();
+    }
+    let a = dir.join("a.png").to_string_lossy().into_owned();
+    let b = dir.join("b.png").to_string_lossy().into_owned();
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(dir.to_string_lossy().into_owned()));
+    let mut attempts = 0;
+    let mut draw = |store: &mut ImageStore, name: &str, fail: u32| {
+        for _ in 0..5000 {
+            store.begin_frame();
+            let picture = store.image(name, None, (2.0, 2.0), &mut |_, _, _, _| {
+                attempts += 1;
+                if attempts <= fail { 0 } else { attempts }
+            });
+            if !store.pending(name) {
+                return picture.map(|t| t.texture);
+            }
+            assert!(picture.is_none());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("no result for {name}");
+    };
+    assert_eq!(draw(&mut store, &a, 1), Some(2));
+    assert_eq!(draw(&mut store, &a, 1), Some(2));
+    assert_eq!(draw(&mut store, &b, 4), None);
+    let decoded = store.raster_decoded_pixels;
+    for _ in 0..10 {
+        assert_eq!(draw(&mut store, &b, 4), None);
+    }
+    assert_eq!(store.raster_decoded_pixels, decoded);
+    assert_eq!(store.release_undrawn_rasters(1), (vec![2], 16));
+    assert_eq!(draw(&mut store, &b, 4), Some(5));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// N5 of the check of 2a70c60: the texture drawn earlier in the frame must survive the
+/// upload of another size. The worker's earlier 500 px decode must not serve the 700 px key.
+#[cfg(any(windows, target_os = "macos", target_os = "android"))]
 #[test]
 fn a_texture_drawn_in_the_frame_being_made_is_never_given_back() {
-    if !windows() {
-        return;
-    }
     let dir = std::env::temp_dir().join(format!("lilyframe-site-images-midframe-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -974,27 +1051,38 @@ fn a_texture_drawn_in_the_frame_being_made_is_never_given_back() {
         }
         store.begin_frame();
         assert!(store.image(&address, None, (500.0, 500.0), &mut |_, _, _, _| unreachable!("not decoded yet")).is_none());
+        if store.decodes_held() == 0 {
+            continue; // Another test took the last decoder before this one could start.
+        }
         while ImageStore::decodes_running() > 0 {
             assert!(started.elapsed().as_secs() < 60);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
-        // One frame: 300 px drawn (found), then 700 px asked for the first time.
-        store.begin_frame();
-        let drawn = store.image(&address, None, (300.0, 300.0), &mut |_, _, _, _| unreachable!("found")).expect("300 px shown");
-        assert_eq!(drawn.texture, small);
-        let large = store.image(&address, None, (700.0, 700.0), &mut |_, _, _, _| {
-            made += 1;
-            made
-        });
-        let given_back = store.take_dropped();
-        let Some(large) = large else { continue };
+        // Keep drawing the smaller texture while the right size is made.
+        let large = loop {
+            store.begin_frame();
+            let drawn = store.image(&address, None, (300.0, 300.0), &mut |_, _, _, _| unreachable!("found")).expect("300 px shown");
+            assert_eq!(drawn.texture, small);
+            let large = store.image(&address, None, (700.0, 700.0), &mut |_, w, h, _| {
+                assert_eq!((w, h), (704, 704), "700 px at the next 64 px step");
+                made += 1;
+                made
+            });
+            let given_back = store.take_dropped();
+            assert!(!given_back.contains(&small), "the 300 px texture of this frame's list given back in it: {given_back:?}");
+            if let Some(large) = large {
+                assert!(!given_back.contains(&large.texture));
+                break large;
+            }
+            assert!(store.pending(&address) && started.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
         reproduced += 1;
-        assert!(!given_back.contains(&small), "the 300 px texture of this frame's list given back in it: {given_back:?}");
-        assert!(!given_back.contains(&large.texture));
         // A later frame that draws only the large size lets the small one go (N2's bound kept).
         store.begin_frame();
-        let _ = store.image(&address, None, (700.0, 700.0), &mut |_, _, _, _| unreachable!("found"));
+        let kept = store.image(&address, None, (700.0, 700.0), &mut |_, _, _, _| unreachable!("found"));
+        assert_eq!(kept.unwrap().texture, large.texture);
         store.begin_frame();
         let _ = shown_at(&mut store, &address, 1200.0, &mut made, &mut dropped);
         assert!(dropped.contains(&small) || store.take_dropped().contains(&small), "the small size never let go: {dropped:?}");

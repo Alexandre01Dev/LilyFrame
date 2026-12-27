@@ -1,0 +1,114 @@
+/// Only explicitly entered public site addresses. No command lines, profiles, credentials
+/// or inferred browser URLs cross this boundary. Keep in sync with site-preview's main.cjs.
+include model.trees_model as tm;
+include std.json as json;
+import model.sample.{Process};
+
+const LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const NUMBERS = "0123456789";
+
+fun labelOK(label: String, last: Bool): Bool {
+    if (label == "" || label.length > 63 || label.startsWith("-") || label.endsWith("-") || label.toLower().startsWith("xn--")) { return false; }
+    var alphabet = LETTERS + NUMBERS + "-";
+    if (last) {
+        if (label.length < 2) { return false; }
+        const blocked = "|localhost|local|internal|lan|home|arpa|test|invalid|example|onion|corp|intranet|private|alt|";
+        if (blocked.contains("|" + label.toLower() + "|")) { return false; }
+        alphabet = LETTERS;
+    }
+    for (i in 0..label.length) {
+        if (!alphabet.contains(label.substring(i, 1))) { return false; }
+    }
+    return true;
+}
+
+export fun websiteOK(address: String): Bool {
+    if (!address.startsWith("https://") || address.length <= 8 || address.length > 2048) { return false; }
+    const rest = address.substring(8, address.length - 8);
+    var end = rest.indexOf("/");
+    if (end < 0) { end = rest.length; }
+    if (end < 4 || end > 253) { return false; }
+    var start = 0;
+    for (i in 0..end) {
+        if (rest.substring(i, 1) == ".") {
+            if (!labelOK(rest.substring(start, i - start), false)) { return false; }
+            start = i + 1;
+        }
+    }
+    if (start == 0 || !labelOK(rest.substring(start, end - start), true)) { return false; }
+    if (rest.length == end) { return true; }
+    const path = rest.substring(end, rest.length - end);
+    if (path.contains("//") || path.contains("/.")) { return false; }
+    const allowed = LETTERS + NUMBERS + "._~/-";
+    for (i in 0..path.length) {
+        if (!allowed.contains(path.substring(i, 1))) { return false; }
+    }
+    const dot = path.indexOf(".");
+    if (dot < 0) { return true; }
+    const ext = path.substring(dot, path.length - dot).toLower();
+    return ext == ".html" || ext == ".htm";
+}
+
+/// A generic Chromium helper is not proof of Electron. Require a host-checked
+/// package.json at the standard path in the *same* application bundle.
+export fun packageOK(bundle: String, kind: String, path: String, resources: String): Bool {
+    if (bundle == "" || bundle == "/" || bundle == "." || bundle.contains("/../") || bundle.contains("/./")) { return false; }
+    if (!bundle.startsWith("/") && bundle.indexOf(":/") != 1) { return false; }
+    if (bundle.endsWith(".app")) {
+        if (resources != bundle + "/Contents/Resources") { return false; }
+    } else if (resources != bundle + "/resources" && resources != bundle + "/Resources") { return false; }
+    return (kind == "asar" && path == resources + "/app.asar") || (kind == "folder" && path == resources + "/app");
+}
+
+/// Retain only the identity of a checked process. Forget a changed pid, bundle or start time.
+export record Checked { pid: Int, bundle: String, started: Int }
+
+export fun matches(p: Process, check: Checked): Bool {
+    if (p.pid != check.pid || p.command.contains("--type=")) { return false; }
+    if (check.started != 0 && (p.started ?? 0) != check.started) { return false; }
+    return tm.bundleOf(p.command) == check.bundle;
+}
+
+export fun stillRunning(table: List<Process>, previous: List<Checked>): List<Checked> {
+    var out: List<Checked> = [];
+    if (previous.length == 0) { return out; }
+    for (check in previous) {
+        for (p in table) {
+            if (matches(p, check)) {
+                out.add(check);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+export fun remember(previous: List<Checked>, check: Checked): List<Checked> {
+    var out: List<Checked> = [check];
+    for (item in previous) {
+        if (item.pid != check.pid && out.length < 32) { out.add(item); }
+    }
+    return out;
+}
+
+/// Only the fixed preview package accepts an address as data. It never requests
+/// an Electron download or VS Code isolation. Keep JSON booleans lexical.
+export fun launchRequest(id: Int, target: String, website: String, vscode: Bool, install: Bool): String {
+    var settings = "null";
+    var vs = "false";
+    var getRuntime = "false";
+    if (website != "") {
+        settings = "{\"args\":[],\"env\":{\"SCALPEL_PREVIEW_URL\":" + json.quote(website) + "}}";
+    } else {
+        if (vscode) { vs = "true"; }
+        if (install) { getRuntime = "true"; }
+    }
+    const header = "{\"id\":" + str(id) + ",\"bundle\":" + json.quote(target) + ",\"settings\":";
+    return header + settings + ",\"vscode\":" + vs + ",\"install\":" + getRuntime + "}";
+}
+
+/// Bind the worker's runtime choice to the probe that the user saw and confirmed.
+export fun reviewedLaunch(id: Int, target: String, website: String, vscode: Bool, install: Bool, answer: String): String {
+    const request = launchRequest(id, target, website, vscode, install);
+    return request.substring(0, request.length - 1) + ",\"reviewed\":" + json.quote(answer) + "}";
+}
