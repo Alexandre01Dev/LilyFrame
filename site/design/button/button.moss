@@ -1,0 +1,87 @@
+// Three pieces: the main button (one on a screen), the second one, and the link. The two buttons only differ by their colour.
+tokens {
+    ink: #EFF7F2
+    text: #D5E6E2
+    soft: #A9C6C3
+    faint: #8FAFB3
+    pink: #F78BB6
+    pink-over: #FFA3C6
+    pink-down: #E97AA7
+    on-pink: #3B0B22
+    deep: #17414A
+    deep-over: #1F525D
+    deep-down: #12353D
+    rim: #CFE9E440
+    sun: #FFCF5C
+}
+
+page { * { box-sizing: border-box } }
+
+style button-face {
+    display: inline-block
+    min-height: 52px
+    padding: 15px 24px
+    radius: 14px
+    background: deep
+    color: ink
+    font-weight: 500
+    font-size: 18px
+    line-height: 22px
+    text-align: center
+    transition: background-color 160ms ease-out
+    :hover { background: deep-over }
+    [data-show=hover] { background: deep-over }
+    :active { background: deep-down }
+    [data-show=pressed] { background: deep-down }
+    :focus { outline: 3px solid sun; outline-offset: 3px }
+    [data-show=focus] { outline: 3px solid sun; outline-offset: 3px }
+    variant main {
+        background: pink
+        color: on-pink
+        :hover { background: pink-over }
+        [data-show=hover] { background: pink-over }
+        :active { background: pink-down }
+        [data-show=pressed] { background: pink-down }
+    }
+    // the panel is of the same blue-green: there, the rim of the choice keeps the button in sight
+    variant rimmed { shadow: inset 0 0 0 1.5px rim }
+    // not there yet: the word is in the button, and the colour is gone
+    variant soon {
+        background: deep-down
+        color: faint
+        cursor: default
+        :hover { background: deep-down }
+        :active { background: deep-down }
+    }
+}
+style button-soon { font-weight: 400; font-size: 15px; line-height: 1; white-space: nowrap }
+
+style button-link {
+    radius: 4px
+    color: ink
+    text-decoration: underline
+    text-decoration-color: #A9C6C380
+    text-underline-offset: 5px
+    transition: text-decoration-color 160ms ease-out
+    :hover { text-decoration-color: ink }
+    [data-show=hover] { text-decoration-color: ink }
+    :active { text-decoration-color: ink; text-decoration-thickness: 2px }
+    [data-show=pressed] { text-decoration-color: ink; text-decoration-thickness: 2px }
+    :focus { outline: 3px solid sun; outline-offset: 3px }
+    [data-show=focus] { outline: 3px solid sun; outline-offset: 3px }
+}
+
+// ---- the workshop only
+style button-moods { display: grid; gap: 14px }
+style button-mood {
+    display: grid
+    align: center
+    grid: minmax(0, 1fr)
+    gap: 12px
+    variant roomy { grid: 94px 291px 180px max-content; gap: 24px }
+}
+style button-says { font-size: 15px; line-height: 1.35; color: soft }
+style button-cell { min-width: 0 }
+style button-beside { display: inline-block; vertical-align: middle; margin: 0 24px 0 0 }
+style button-said { max-width: 19em; color: text }
+style button-lagoon { padding: 28px; radius: 18px; background: radial-gradient(ellipse at 26% 120%, #2E8C97, #17414A 58%, #12333C) }

@@ -1,0 +1,56 @@
+// The workshop in Froglet: how the pieces are shown. The same page as index.html, sheet.css and index.css.
+// frog 0.1.0 (21 December 2026) reads the blocks of width (@wide { … }) and writes nothing for them: here the width is a variant,
+// that kit.fletx turns on (GAPS.md).
+tokens {
+    ground: #07161B
+    ink: #EFF7F2
+    text: #D5E6E2
+    soft: #A9C6C3
+}
+
+page {
+    * { box-sizing: border-box }
+    html { background: ground }
+    body { margin: 0; background: ground; color: ink; font: 18px 1.55 Fira, sans-serif; font-smoothing: antialiased; overflow-x: clip }
+    h1, h2, p, ul, ol, figure { margin: 0; padding: 0 }
+    ul, ol { list-style: none }
+    a { color: inherit; text-decoration: none }
+    button, input { font: inherit; color: inherit }
+    button { background: none; border: 0; padding: 0; cursor: pointer }
+}
+
+style front {
+    display: flex
+    direction: column
+    align: start
+    gap: 24px
+    padding: 56px max(18px, 4vw) 0
+    variant wide { direction: row; align: end; justify: space-between; padding: 56px max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 0 }
+}
+style name { font-weight: 500; font-size: clamp(38px, 4.1vw, 60px); line-height: 1.02; letter-spacing: -0.036em }
+style purpose { margin-top: 14px; max-width: 36em; color: text }
+
+style sheet { padding: 0 max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 90px }
+
+style piece {
+    display: grid
+    grid: minmax(0, 1fr)
+    gap: 28px clamp(36px, 5vw, 90px)
+    padding-top: clamp(56px, 9vh, 84px)
+    variant wide { grid: minmax(0, 300px) minmax(0, 1fr) }
+}
+style title { font-weight: 500; font-size: 34px; line-height: 1.08; letter-spacing: -0.025em }
+style about { margin-top: 12px; font-size: 17px; line-height: 1.5; color: text }
+
+// MOSS has neither flex-wrap nor grid-column: the states are pieces of a line (inline-block), and a whole one takes a line.
+style states { min-width: 0; variant wide { margin-right: -44px } }
+style shown {
+    display: inline-block
+    vertical-align: top
+    max-width: 100%
+    margin: 0 30px 28px 0
+    variant wide { max-width: calc(100% - 44px); margin: 0 44px 34px 0 }
+    variant whole { display: block; margin-right: 0 }
+    when wide and whole { margin-right: 44px }
+}
+style says { margin-top: 12px; font-size: 15px; line-height: 1.35; color: soft }

@@ -1,0 +1,25 @@
+/* Three pieces: the main button (one on a screen), the second one, and the link. The two buttons only differ by their colour. */
+.button{--face:var(--deep);--over:var(--deep-over);--down:var(--deep-down);display:inline-block;min-height:52px;padding:15px 24px;border-radius:14px;background:var(--face);color:var(--ink);font-weight:500;font-size:18px;line-height:22px;text-align:center;transition:background-color .16s ease-out}
+.button.main{--face:var(--pink);--over:var(--pink-over);--down:var(--pink-down);color:var(--on-pink)}
+.button:is(:hover,[data-show=hover]){background:var(--over)}
+.button:is(:active,[data-show=pressed]){background:var(--down)}
+/* not there yet: the word is in the button, and the colour is gone */
+.button:is(:disabled,[aria-disabled=true]){background:var(--deep-down);color:var(--faint);cursor:default}
+.button small{display:inline-block;white-space:nowrap;font-weight:400;font-size:15px;line-height:1}
+/* the panel is of the same blue-green: there, the rim of the choice keeps the button in sight */
+.panel .button:not(.main){box-shadow:inset 0 0 0 1.5px var(--rim)}
+.link{border-radius:4px;color:var(--ink);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--soft) 50%,transparent);text-underline-offset:5px;transition:text-decoration-color .16s ease-out}
+.link:is(:hover,[data-show=hover]){text-decoration-color:currentColor}
+.link:is(:active,[data-show=pressed]){text-decoration-color:currentColor;text-decoration-thickness:2px}
+@media(pointer:coarse){.link{padding-block:12px}}
+@media(prefers-reduced-motion:reduce){.button,.link{transition:none}}
+
+/* the workshop only */
+#button .moods{flex:1 0 100%;display:grid;grid-template-columns:repeat(4,auto);justify-content:start;gap:14px 20px}
+#button .mood{display:grid;grid-template-columns:subgrid;grid-column:1/-1;align-items:center;justify-items:start}
+#button .mood>figcaption{margin:0}
+#button .together{flex:1 0 100%;display:grid;grid-template-columns:repeat(2,auto);justify-content:start;gap:30px 32px}
+#button .ways{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px}
+#button .panel{padding:28px;border-radius:18px;background:var(--lagoon)}
+#button .said{max-width:19em;color:var(--text)}
+@media(max-width:900px){#button :is(.moods,.together){display:block}#button .together>.state+.state{margin-top:28px}#button .mood{display:flex;flex-wrap:wrap;gap:14px 20px;margin-bottom:26px}#button .mood>figcaption{flex:1 0 100%}}
