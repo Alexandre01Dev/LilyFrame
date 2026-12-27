@@ -1,0 +1,24 @@
+// The two choices of the page Compare, in sight all the way down.
+tokens { ground: #07161Bf7 }
+page { * { box-sizing: border-box } }
+style chosen-sides {
+    display: grid
+    grid: max-content
+    gap: 14px
+    padding: 92px 18px 0
+    variant broad {
+        position: sticky
+        z-index: 9
+        top: 62px
+        display: flex
+        direction: row
+        justify: space-between
+        align: end
+        height: 84px
+        margin-top: 84px
+        padding: 0 max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 10px
+        transition: background-color 200ms
+    }
+    variant stuck { }
+    when broad and stuck { background: ground; shadow: 0 1px 0 #ffffff14 }
+}

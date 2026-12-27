@@ -1,0 +1,91 @@
+// The bar and the foot of every page of the site: site/home/bar.js and home.css.
+tokens {
+    ground: #07161B
+    ink: #EFF7F2
+    soft: #A9C6C3
+    pink: #F78BB6
+    sun: #FFCF5C
+}
+
+page { * { box-sizing: border-box } }
+
+style bar-face {
+    position: fixed
+    z-index: 20
+    top: 0
+    left: 0
+    right: 0
+    height: 76px
+    padding: 0 max(clamp(18px, 4vw, 60px), calc(50% - 780px))
+    display: flex
+    direction: row
+    align: center
+    gap: clamp(14px, 3.4vw, 52px)
+    transition: background-color 250ms
+    variant follows { height: 62px; background: #07161Bf5; shadow: 0 1px 0 #ffffff14 }
+    variant unfolded { height: 62px; background: ground }
+}
+style bar-logo {
+    display: flex
+    direction: row
+    align: center
+    gap: 10px
+    font-weight: 500
+    font-size: 22px
+    letter-spacing: -0.02em
+    white-space: nowrap
+    :focus { outline: 3px solid sun; outline-offset: 3px; radius: 4px }
+}
+style bar-badge { margin-left: 2px; padding: 6px 10px; radius: 8px; background: #CFE9E424; color: #CFE3E0; font-size: 14px; font-weight: 400; line-height: 1; letter-spacing: 0; white-space: nowrap }
+style bar-version { margin-right: 5px; font-weight: 500; color: ink }
+
+style bar-nav { display: flex; direction: row; gap: clamp(18px, 2.2vw, 32px); font-size: 18px; variant beside { margin-left: auto } }
+style bar-link {
+    padding: 6px 0
+    color: soft
+    :hover { color: ink }
+    :focus { outline: 3px solid sun; outline-offset: 3px; radius: 4px }
+    variant here { color: ink; text-decoration: underline; text-decoration-color: pink; text-decoration-thickness: 2px; text-underline-offset: 7px }
+    variant folded { display: block; padding: 11px 0; font-size: 21px; color: ink; :hover { color: pink } }
+}
+style bar-language {
+    height: 38px
+    padding: 0 12px
+    border: 0
+    radius: 10px
+    background: #CFE9E41c
+    color: ink
+    font: inherit
+    font-size: 16.5px
+    cursor: pointer
+    :hover { background: #CFE9E433 }
+    :focus { outline: 3px solid sun; outline-offset: 3px }
+}
+style bar-menu {
+    height: 38px
+    margin-left: auto
+    padding: 0 16px
+    radius: 10px
+    background: #CFE9E41c
+    color: ink
+    :hover { background: #CFE9E42b }
+    :focus { outline: 3px solid sun; outline-offset: 3px }
+}
+// on a narrow screen, what the button unfolds
+style bar-panel {
+    position: absolute
+    left: 0
+    right: 0
+    top: 100%
+    display: grid
+    grid: 1fr 1fr
+    align: start
+    gap: 14px 32px
+    padding: 6px max(18px, 4vw) 26px
+    background: ground
+    shadow: 0 1px 0 #ffffff14, 0 40px 60px #0008
+}
+style bar-column { display: grid; grid: minmax(0, 1fr) }
+
+style bar-foot { background: ground; padding: 54px max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 46px; color: soft; font-size: 16.5px; line-height: 1.5 }
+style bar-said { display: inline-block; margin-right: 30px }

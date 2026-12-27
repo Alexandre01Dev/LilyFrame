@@ -1,0 +1,74 @@
+include std.dom;
+include "bar.moss" as s;
+import kit.{tr, speak, speaks};
+
+store { below: Bool = false; broad: Bool = true; unfolded: Bool = false }
+
+/// The way from this page to the folder of the site: a page stands in a folder of it, its trial build two folders deeper.
+export fun site(): String { return if (location.pathname.contains("/design/built/")) "../../../" else "../"; }
+
+/// The address of another page of the site, in the reader's language.
+export fun to(page: String): String { return site() + page + "?lang=" + speaks(); }
+
+fun Logo(): Node {
+    return <svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true">
+        <path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/>
+        <circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/>
+    </svg>;
+}
+
+fun Way(id: String, name: String, page: String, here: String): Node {
+    return <a class={s.barLink(here: id == here, folded: !broad())} href={to(page)} aria-current={if (id == here) "page" else null}>{name}</a>;
+}
+
+fun Pages(here: String): Node {
+    return <nav class={if (broad()) s.barNav else s.barColumn} aria-label={tr(fr: "Le site", en: "The site")}>
+        <Way id="start" name={tr(fr: "Essayer", en: "Try it")} page="home/" here={here}/>
+        <Way id="games" name={tr(fr: "Jeux", en: "Games")} page="games/" here={here}/>
+        <Way id="enterprise" name={tr(fr: "Entreprises", en: "Enterprise")} page="enterprise/" here={here}/>
+        <Way id="nano" name="Nano" page="nano/" here={here}/>
+        <Way id="compare" name={tr(fr: "Comparer", en: "Compare")} page="compare/" here={here}/>
+    </nav>;
+}
+
+fun Beside(here: String): Node {
+    return <nav class={if (broad()) s.barNav(beside: true) else s.barColumn} aria-label={tr(fr: "À côté", en: "Beside it")}>
+        <Way id="unbound" name="Unbound" page="computer/page/" here={here}/>
+        <Way id="scalpel" name="Scalpel" page="scalpel/" here={here}/>
+    </nav>;
+}
+
+fun Languages(): Node {
+    return <select class={s.barLanguage} aria-label={tr(fr: "Langue", en: "Language")} onChange={fun(e: Event) {
+        const field = e.target as Element;
+        speak(field.value);
+    }}>
+        <option value="en" selected={speaks() == "en"}>English</option>
+        <option value="fr" selected={speaks() == "fr"}>Français</option>
+    </select>;
+}
+
+/// The bar at the top of a page. here: the page one is on.
+export fun SiteBar(here: String): Node {
+    const look = fun() { setBelow(document.documentElement.scrollTop > 24); setBroad(window.innerWidth > 1160); };
+    look();
+    window.addEventListener("scroll", fun(e: Event) { look(); });
+    window.addEventListener("resize", fun(e: Event) { look(); });
+    window.addEventListener("keydown", fun(e: Event) { if (e.key == "Escape") { setUnfolded(false); } });
+    return <header class={s.barFace(follows: below(), unfolded: unfolded() && !broad())}>
+        <a class={s.barLogo} href={to("home/")} aria-label={tr(fr: "LilyFrame, page d’accueil", en: "LilyFrame, home page")}><Logo/><span>LilyFrame</span>{if (window.innerWidth > 450 || broad()) <span class={s.barBadge}><b class={s.barVersion}>0.1.0</b>{tr(fr: "expérimental", en: "experimental")}</span>}</a>
+        {if (broad()) <Pages here={here}/>}
+        {if (broad()) <Beside here={here}/>}
+        {if (broad()) <Languages/>}
+        {if (!broad()) <button type="button" class={s.barMenu} aria-expanded={unfolded()} onClick={fun(e: Event) { setUnfolded(!unfolded()); }}>Menu</button>}
+        {if (!broad() && unfolded()) <div class={s.barPanel}><Pages here={here}/><Beside here={here}/><Languages/></div>}
+    </header>;
+}
+
+export fun SiteFoot(): Node {
+    return <footer class={s.barFoot}>
+        <span class={s.barSaid}>© 2026 Alexandre Taillet</span>
+        <span class={s.barSaid}>{tr(fr: "Créé par Alexandre Taillet", en: "Created by Alexandre Taillet")}</span>
+        <span class={s.barSaid}>{tr(fr: "Apple, Windows et Electron sont des marques de leurs propriétaires.", en: "Apple, Windows and Electron are trademarks of their owners.")}</span>
+    </footer>;
+}

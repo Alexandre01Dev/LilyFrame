@@ -1,0 +1,45 @@
+include std.dom;
+import kit.{tr};
+
+// What was measured: the same figures as ../data.js, under the same conditions. A figure that is null is being measured.
+
+/// One app: memory and graphics in MB of 1,048,576 bytes, disk in MB of a million bytes.
+export record Weighed { name: String, memory: Float?, graphics: Float?, disk: Float?, opening: Float?, answer: Float? }
+
+export fun weighed(app: String): Weighed {
+    if (app == "froglet") { return Weighed(name: "LilyFrame", memory: 28.6, graphics: 7.5, disk: 26.4, opening: null, answer: null); }
+    if (app == "unbound") { return Weighed(name: "LilyFrame Unbound", memory: 33.6, graphics: 7.4, disk: 76.6, opening: null, answer: null); }
+    if (app == "electron") { return Weighed(name: "Electron", memory: 92.6, graphics: 6.9, disk: 300.6, opening: null, answer: null); }
+    if (app == "tauri") { return Weighed(name: "Tauri", memory: null, graphics: null, disk: null, opening: null, answer: null); }
+    return Weighed(name: "CEF", memory: null, graphics: null, disk: null, opening: null, answer: null);
+}
+
+/// One decimal at most: std.math does not work in a page yet (GAPS.md).
+export fun tenths(v: Float): Float {
+    const n: Int = Int(v * 10.0 + 0.5);
+    return Float(n) / 10.0;
+}
+
+/// The logarithm in base 2 of a positive number: halved or doubled into 1..2, then a series.
+export fun log2(v: Float): Float {
+    var x: Float = v;
+    var whole: Float = 0.0;
+    while (x >= 2.0) { x = x / 2.0; whole = whole + 1.0; }
+    while (x < 1.0) { x = x * 2.0; whole = whole - 1.0; }
+    const y = (x - 1.0) / (x + 1.0);
+    const z = y * y;
+    var power: Float = y;
+    var sum: Float = 0.0;
+    for (i in 0..12) {
+        sum = sum + power / (2.0 * Float(i) + 1.0);
+        power = power * z;
+    }
+    return whole + 2.0 * sum / 0.6931471805599453;
+}
+
+/// A number as the reader's language writes it, with its unit held by a space that does not break the line.
+export fun sized(v: Float): String {
+    const n = str(tenths(v));
+    return if (n.endsWith(".0")) unit(n.substring(0, n.length - 2)) else unit(n);
+}
+fun unit(n: String): String { return tr(fr: n.replace(".", ",") + " Mo", en: n + " MB"); }

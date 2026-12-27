@@ -1,0 +1,17 @@
+include std.dom;
+import kit.{listen};
+import bar.{SiteBar, SiteFoot};
+import chosen.{Sides};
+import ropes.{Ropes};
+
+export fun App(): Node {
+    listen();
+    return <div>
+        <SiteBar here="compare"/>
+        <main>
+            <Sides/>
+            <Ropes/>
+        </main>
+        <SiteFoot/>
+    </div>;
+}

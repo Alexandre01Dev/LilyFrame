@@ -1,0 +1,25 @@
+include std.dom;
+include "chosen.moss" as s;
+import kit.{tr, roomy, speaks};
+import choice.{Picker, option};
+
+// The two choices of the page, one on each side. They stay in sight, and every view follows them.
+store { left: String = "froglet"; right: String = "electron"; scrolled: Bool = false }
+
+export fun ours(): String { return left(); }
+export fun rival(): String { return right(); }
+
+fun remember() { history.replaceState("", "?lang=" + speaks() + "&ours=" + left() + "&with=" + right()); }
+
+export fun Sides(): Node {
+    if (location.search.contains("ours=unbound")) { setLeft("unbound"); }
+    if (location.search.contains("with=tauri")) { setRight("tauri"); }
+    if (location.search.contains("with=cef")) { setRight("cef"); }
+    window.addEventListener("scroll", fun(e: Event) { setScrolled(document.documentElement.scrollTop > 30); });
+    return <div class={s.chosenSides(broad: roomy(), stuck: scrolled())}>
+        <Picker label="LilyFrame" value={fun(): String { return left(); }} onChoose={fun(v: String): Void { setLeft(v); remember(); }}
+            options={[option("froglet", tr(fr: "Sans JavaScript", en: "Without JavaScript")), option("unbound", tr(fr: "Avec JavaScript", en: "With JavaScript"))]}/>
+        <Picker label={tr(fr: "Comparé à", en: "Compared with")} value={fun(): String { return right(); }} onChoose={fun(v: String): Void { setRight(v); remember(); }}
+            options={[option("electron", "Electron"), option("tauri", "Tauri"), option("cef", "CEF")]}/>
+    </div>;
+}

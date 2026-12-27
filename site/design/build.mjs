@@ -1,5 +1,6 @@
 // Compiles the kit with frog: node site/design/build.mjs            every piece, in built/kit/
 //                             node site/design/build.mjs choice …    these pieces alone, in built/choice…/
+//                             node site/design/build.mjs --page compare   the page of site/compare/froglet/, in built/compare-page/
 // The sources are laid flat in one folder first: frog 0.1.0 (21 December 2026) loses, without a word, the style sheet of a
 // .fletx that is imported from another folder (GAPS.md). FROG=<path> for another frog.
 import { readFileSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync, readdirSync, statSync } from 'node:fs'
@@ -8,14 +9,16 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 const here = new URL('.', import.meta.url).pathname, all = ['choice', 'button', 'edge', 'window', 'panel', 'sign', 'number', 'compare']
 const frog = process.env.FROG ?? join(homedir(), '.local/share/unbound-web/runtime/froglet/bin/frog')
-const asked = process.argv.slice(2), names = (asked.length ? asked : all).filter(n => existsSync(join(here, n, n + '.fletx')) || console.log(`${n}: no ${n}.fletx yet`))
-const name = asked.length ? asked.join('-') : 'kit', stage = join(here, 'built/.stage', name), out = join(here, 'built', name)
+const paged = process.argv[2] === '--page' ? process.argv[3] : null, asked = paged ? [] : process.argv.slice(2), pages = paged && join(here, '..', paged, 'froglet'), names = (paged ? [] : asked.length ? asked : all).filter(n => existsSync(join(here, n, n + '.fletx')) || console.log(`${n}: no ${n}.fletx yet`))
+const name = paged ? paged + '-page' : asked.length ? asked.join('-') : 'kit', stage = join(here, 'built/.stage', name), out = join(here, 'built', name)
 rmSync(stage, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true }); mkdirSync(stage, { recursive: true })
 for (const f of ['kit.fletx', 'kit.moss', 'fonts.css']) cpSync(join(here, f), join(stage, f)); cpSync(join(here, 'froglet.html'), join(stage, 'index.html'))
 // the pieces asked for, and those they import: frog reads every .fletx of the folder
-const needed = new Set(['choice']), take = n => { if (!all.includes(n) || !existsSync(join(here, n, n + '.fletx'))) return; needed.add(n); for (const m of readFileSync(join(here, n, n + '.fletx'), 'utf8').matchAll(/^import (\w+)\./gm)) if (!needed.has(m[1])) take(m[1]) }
+const needed = new Set(['choice']), take = n => { if (![...all, 'bar'].includes(n) || !existsSync(join(here, n, n + '.fletx'))) return; needed.add(n); for (const m of readFileSync(join(here, n, n + '.fletx'), 'utf8').matchAll(/^import (\w+)\./gm)) if (!needed.has(m[1])) take(m[1]) }
 for (const n of names) take(n)
+if (paged) for (const f of readdirSync(pages)) { cpSync(join(pages, f), join(stage, f)); if (f.endsWith('.fletx')) for (const m of readFileSync(join(pages, f), 'utf8').matchAll(/^import (\w+)\./gm)) take(m[1]) }
 for (const n of needed) for (const e of ['.fletx', '.moss']) if (existsSync(join(here, n, n + e))) cpSync(join(here, n, n + e), join(stage, n + e))
+if (!paged) {
 const Name = n => n[0].toUpperCase() + n.slice(1) + 'Sheet'
 writeFileSync(join(stage, 'main.fletx'), `include std.dom;
 import kit.{listen, Front, Sheet};
@@ -30,6 +33,7 @@ export fun App(): Node {
     </div>;
 }
 `)
+}
 const r = spawnSync('nice', ['-n', '10', frog, 'build', '--target', 'web', '.', '-o', out], { cwd: stage, encoding: 'utf8' })
 process.stdout.write((r.status ? r.stderr || r.stdout : r.stdout).replaceAll(stage + '/', '')); if (r.status) process.exit(r.status)
 console.log(readdirSync(out).map(f => `  ${f}  ${(statSync(join(out, f)).size / 1024).toFixed(1)} KB`).join('\n') + `\nhttp://localhost:8801/design/built/${name}/?lang=fr`)
