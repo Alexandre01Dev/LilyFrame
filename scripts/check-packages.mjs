@@ -20,7 +20,7 @@ if (!frog || !workFolder) {
   process.exit(2);
 }
 const packages = path.resolve(import.meta.dirname, '../packages'), work = path.resolve(workFolder);
-let failed = 0;
+let failed = 0, skippedPages = 0;
 
 function check(name, good, seen = '') {
   if (!good) failed++;
@@ -297,7 +297,7 @@ async function test(name) {
   fs.writeFileSync(path.join(site, page), text.replace('</head>', () => `${head}</head>`));
   for (const file of fs.readdirSync(folder)) if (file.endsWith('.glb')) fs.copyFileSync(path.join(folder, file), path.join(site, file));
   if (process.env.BROWSER) await open(site, page, use);
-  else console.log('skip the page: BROWSER is not set');
+  else { skippedPages++; console.log('skip the page: BROWSER is not set'); }
   if (name === 'lilyframe.willow/examples/frog') {
     // As the guide says it, and compiled as a browser that reads .flet compiles it: no package, only the folder.
     const flet = path.join(folder, 'flet');
@@ -347,11 +347,16 @@ for (const name of asked.length ? asked : all) {
       const site = path.join(folder, 'site'), page = fs.readdirSync(site).find(file => file.endsWith('.html'));
       check('it builds', page !== undefined);
       if (process.env.BROWSER) await open(site, page, pages[name]);
-      else console.log('skip the page: BROWSER is not set');
+      else { skippedPages++; console.log('skip the page: BROWSER is not set'); }
     }
   } catch (error) {
     check('it runs', false, error.message);
   }
 }
-console.log(failed === 0 ? 'every guide and every test is good' : `${failed} checks failed`);
-process.exit(failed === 0 ? 0 : 1);
+const selected = asked.length ? asked : all;
+const outside = ['lily.app', 'lily.router', 'lily.workspace'].filter((pkg) => !selected.some((name) => name === pkg || name.startsWith(pkg + '/')));
+console.log(`${selected.length} selected, ${failed} failed checks, ${skippedPages} skipped pages`);
+if (outside.length) console.log('Outside selection: ' + outside.join(', '));
+const missingPages = process.env.REQUIRE_PAGES === '1' && skippedPages > 0;
+const incomplete = process.env.REQUIRE_PACKAGES === '1' && outside.length > 0;
+process.exit(failed || missingPages || incomplete ? 1 : 0);

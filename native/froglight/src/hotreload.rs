@@ -262,10 +262,15 @@ pub fn restore(view: &mut View, kept: &Kept, scroll: bool) -> usize {
     let mut nodes: Vec<usize> = view.fields.keys().copied().collect();
     nodes.sort_unstable();
     let mut restored = 0;
-    for (name, rank, value) in &kept.fields {
+    for (name, _rank, value) in &kept.fields {
         let target = match name {
-            Some(name) => nodes.iter().copied().find(|&n| view.page.nodes.get(n).and_then(|node| node.name.as_deref()) == Some(name.as_str())),
-            None => nodes.get(*rank).copied(),
+            Some(name) if !name.is_empty() => {
+                let mut matching = nodes.iter().copied().filter(|&n| view.page.nodes.get(n).and_then(|node| node.name.as_deref()) == Some(name.as_str()));
+                let first = matching.next();
+                if matching.next().is_some() { continue; }
+                first
+            }
+            _ => None,
         };
         let Some(n) = target else { continue };
         let Some(f) = view.fields.get_mut(&n) else { continue };

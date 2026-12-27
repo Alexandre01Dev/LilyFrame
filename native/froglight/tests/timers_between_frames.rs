@@ -1,14 +1,16 @@
 //! A page's timers run between two frames of the screen, not one frame each: a page given many messages at once drew one
 //! picture a timer, and spent its time waiting for the screen to take them, what the user typed waiting too. What an
 //! animation frame changes is still drawn in that very frame. Needs the bridge in FROG_JSBRIDGE and the engine in
-//! FROG_ENGINE; without them it says so and passes.
+//! FROG_ENGINE. Set REQUIRE_FROGLIGHT=1 in release checks to fail on a missing runtime.
 use std::process::Command;
 
 /// A page whose `script` counts its turns in `n`, a second long: how many it had, and how many frames were presented in
 /// the process's life (froglight's exit line).
 fn turns_and_frames(name: &str, script: &str) -> Option<(u64, u64)> {
     let (Some(bridge), Some(engine)) = (std::env::var_os("FROG_JSBRIDGE"), std::env::var_os("FROG_ENGINE")) else {
-        eprintln!("FROG_JSBRIDGE and FROG_ENGINE not both set: froglight not run");
+        assert!(std::env::var("REQUIRE_FROGLIGHT").as_deref() != Ok("1"),
+            "FROG_JSBRIDGE and FROG_ENGINE are required for timer checks");
+        eprintln!("SKIP: FROG_JSBRIDGE and FROG_ENGINE not both set: froglight not run");
         return None;
     };
     let dir = std::env::temp_dir().join(format!("froglight-{name}-{}", std::process::id()));
