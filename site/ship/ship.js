@@ -1,5 +1,8 @@
 // Compile and ship. The first view: a real app in its window, which comes apart into the two things one hands over. The picture is FrogLight's (app/build.sh).
+// Below, the home page's own two sections, not copies: the code in its layers with the three steps, then the same interface opened twice.
 import { nav } from '../nav/nav.js'
+import { compile } from '../home/sections/compile/compile.js'
+import { race } from '../home/sections/race/race.js'
 const lang = document.documentElement.lang === 'fr' ? 'fr' : 'en', main = document.querySelector('main'), calm = matchMedia('(prefers-reduced-motion: reduce)').matches
 const t = {
   en: {
@@ -20,7 +23,9 @@ const t = {
 document.title = t.page; document.querySelector('meta[name=description]').content = t.about; nav({ lang, here: 'ship' }); main.className = 'ship'
 main.innerHTML = `<section class="ship-top"><div><h1>${t.title}</h1><p class="lead">${t.lead}</p><p class="ship-ways"><button type="button" class="button main">${t.whole}</button><a class="link" href="../compare/?lang=${lang}#ship">${t.weigh}</a></p></div>
 <figure><div class="ship-panel"><div class="ship-app"><div class="ship-window"><p><i></i><i></i><i></i>${t.name}</p></div><img class="ship-page" src="app/notebook.${lang}.png" width="1440" height="960" alt="${t.shot}"></div>
-<ul class="ship-parts"><li><b>app.lfb</b><span>${t.file}</span></li><li><b>FrogLight</b><span>${t.light}</span></li></ul></div><figcaption>${t.note}</figcaption></figure></section>`
+<ul class="ship-parts"><li><b>app.lfb</b><span>${t.file}</span></li><li><b>FrogLight</b><span>${t.light}</span></li></ul></div><figcaption>${t.note}</figcaption></figure></section>
+<section id="layers"></section><section id="before"></section>`
+compile(main.querySelector('#layers'), { lang }); race(main.querySelector('#before'), { lang })
 
 const panel = main.querySelector('.ship-panel'), button = main.querySelector('.ship-ways button')
 const close = on => { panel.classList.toggle('ship-whole', on); button.textContent = on ? t.apart : t.whole }
