@@ -1036,6 +1036,15 @@ static void bound(const char *scratch, uint32_t flags) {
     IS(lfe_view_call(view, "never", "[]", 2, &call), LFE_OK);
     IS(lfe_view_result(view, call, 50, json, sizeof json, &length), LFE_TIMEOUT);
     uint32_t never = call;
+    IS(lfe_view_call(view, "never", "[]", 2, &call), LFE_OK);
+    IS(lfe_view_result(view, call, 0, json, sizeof json, &length), LFE_TIMEOUT);
+    IS(lfe_view_abandon(view, call), LFE_OK);
+    IS(lfe_view_abandon(view, call), LFE_OK);
+    IS(lfe_view_result(view, call, 0, json, sizeof json, &length), LFE_INVALID_ARGUMENT);
+    IS(lfe_view_call(view, "nothing", "", 0, &call), LFE_OK);
+    IS(lfe_view_result(view, call, 10000, NULL, 0, &length), LFE_BUFFER_TOO_SMALL);
+    IS(lfe_view_abandon(view, call), LFE_OK);
+    IS(lfe_view_result(view, call, 0, json, sizeof json, &length), LFE_INVALID_ARGUMENT);
     IS(lfe_view_result(view, 999999, 0, json, sizeof json, &length), LFE_INVALID_ARGUMENT);
 
     /* The application's. */

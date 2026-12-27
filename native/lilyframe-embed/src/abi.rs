@@ -1148,6 +1148,14 @@ pub unsafe extern "C" fn lfe_view_result(
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn lfe_view_abandon(view: u64, number: u32) -> u32 {
+    on(view, |v| {
+        v.abandon_result(number);
+        Ok(())
+    })
+}
+
 /// # Safety
 /// `function` is a text that ends with a NUL; `f` and its context stay good until it is taken back or the view destroyed.
 #[unsafe(no_mangle)]

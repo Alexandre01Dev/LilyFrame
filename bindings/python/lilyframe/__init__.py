@@ -257,6 +257,7 @@ _FUNCTIONS = {
     "lfe_view_get": [c_uint64, c_char_p, c_char_p, c_uint32, POINTER(c_uint32)],
     "lfe_view_call": [c_uint64, c_char_p, c_char_p, c_uint32, POINTER(c_uint32)],
     "lfe_view_result": [c_uint64, c_uint32, c_uint32, c_char_p, c_uint32, POINTER(c_uint32)],
+    "lfe_view_abandon": [c_uint64, c_uint32],
     "lfe_view_define": [c_uint64, c_char_p, c_void_p, c_void_p],
     "lfe_reply_json": [c_void_p, c_char_p, c_uint32],
     "lfe_reply_error": [c_void_p, c_char_p],
@@ -298,6 +299,9 @@ def _library(given: Optional[_PathLike] = None) -> ctypes.CDLL:
             if abi != _ABI:
                 raise Error(Status.ABI_MISMATCH, f"this package is made for ABI {_ABI}, the library is ABI {abi}: {lib._name}")
             for name, arguments in _FUNCTIONS.items():
+                # Older libraries of this ABI predate explicit result abandonment.
+                if name == "lfe_view_abandon" and not hasattr(lib, name):
+                    continue
                 function = getattr(lib, name)
                 function.argtypes, function.restype = arguments, c_uint32
             _lib = lib
