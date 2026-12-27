@@ -985,13 +985,21 @@ pub fn stacking_context(c: &Computed, s: &UiStyle, below_one: bool) -> bool {
     let z_index_applies = c.position != "static"
         || matches!(c.parent_display.as_deref().unwrap_or("block"), "flex" | "inline-flex" | "grid" | "inline-grid");
     let contained = containable(s);
+    // An inline box is none for what does not apply to it: a transform to come, a perspective, a space of its own.
+    let of_boxes = if transformable(s) {
+        context::PERSPECTIVE | context::PRESERVE_3D | context::WILL_CHANGE
+    } else if reasons & context::WILL_CHANGE_PAINT != 0 {
+        context::WILL_CHANGE
+    } else {
+        0
+    };
     below_one
         || c.filter.is_some()
         || c.backdrop_filter.is_some()
         || c.mix_blend != 0
         || c.mask_image.is_some()
         || reasons
-            & (context::ISOLATION | context::CLIP_PATH | context::PERSPECTIVE | context::PRESERVE_3D | context::VIEW_TRANSITION | context::WILL_CHANGE)
+            & (context::ISOLATION | context::CLIP_PATH | context::VIEW_TRANSITION | of_boxes)
             != 0
         || (reasons & context::WILL_CHANGE_Z_INDEX != 0 && z_index_applies)
         // A flex or grid item with an integer z-index, positioned or not (CSS Flexbox 1 §4.3, CSS Grid 1 §9.5): painted

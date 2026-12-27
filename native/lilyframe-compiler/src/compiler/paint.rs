@@ -1943,6 +1943,9 @@ fn stacking_reason(property: &str, value: &str) -> Option<u32> {
                 } else if name == "z-index" {
                     set |= context::WILL_CHANGE_Z_INDEX;
                 }
+                if matches!(name, "opacity" | "filter" | "-webkit-filter" | "backdrop-filter") {
+                    set |= context::WILL_CHANGE_PAINT;
+                }
                 set |= match name.strip_prefix("-webkit-").unwrap_or(name) {
                     "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "offset-path" => {
                         context::WILL_CHANGE_TRANSFORM

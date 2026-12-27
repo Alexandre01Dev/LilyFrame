@@ -385,6 +385,9 @@ pub mod context {
         | WILL_CHANGE_POSITION
         | WILL_CHANGE_GROUP
         | WILL_CHANGE_SETTLES;
+    /// will-change naming opacity, filter or backdrop-filter: what makes a context of an inline box too, which the other
+    /// properties do not apply to (Edge 159).
+    pub const WILL_CHANGE_PAINT: u32 = 1 << 18;
 }
 
 /// The computed values few elements have, apart (`Computed::rare`): 1.1 KB that each of a page's thousands of styles held

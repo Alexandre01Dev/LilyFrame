@@ -18,6 +18,9 @@
 //! it; the other in-flow boxes' come after step 3, in tree order, then the context's own (or a positioned box's, after
 //! the in-flow boxes inside it), before step 4. Each is clipped by its ancestors' clips, never by its own.
 //!
+//! An inline box of a block's lines that is positioned, or a stacking context, is painted there too: its background, its
+//! borders and its text are set with the lines, kept apart, and drawn in its turn (`UiDocument::paint_sorted_runs`).
+//!
 //! "Its" boxes are those inside it that are not inside a stacking context it holds, which paints its own. When every
 //! box is positioned (the core's initial `position` is relative) or none is, and no `z-index` is set, this is tree
 //! (pre)order. Floats and inline content do not exist yet, and a flex item is painted as an in-flow box, not as an
@@ -431,6 +434,9 @@ pub(crate) enum Taped {
 pub(crate) struct CachedRuns {
     key: (super::LayoutIdentity, PaintRect, Map),
     tape: Vec<Taped>,
+    /// What is not painted with the lines: each inline box with a layer of its own (`UiDocument::lifted`), and what is in
+    /// it but in no other such box, as `tape` holds the rest.
+    lifted: Vec<(u32, Vec<Taped>)>,
     /// False once something in the block changed (`UiDocument::forget_runs`): set again into the same tape, so that a
     /// paint in a steady state allocates nothing.
     pub(crate) valid: bool,
@@ -606,6 +612,47 @@ impl<S: PaintSink> Counting<'_, S> {
         }
         self.sink.glyph(glyph);
     }
+}
+
+/// Draws again what was kept (`CachedRuns`), moved by `moved`: its glyphs counted from where the list is now.
+fn replay<S: PaintSink>(tape: &[Taped], moved: Map, out: &mut Counting<'_, S>) {
+    let (shift, base) = (out.shift, out.counts.glyphs as u32);
+    out.shift = moved;
+    for taped in tape {
+        match *taped {
+            Taped::Glyph(glyph) => out.glyph(glyph),
+            Taped::Command(PaintCommand::Text { node, line, baseline, font, font_size, rgba, first_glyph, glyph_count }) => {
+                out.command(PaintCommand::Text { node, line, baseline, font, font_size, rgba, first_glyph: first_glyph + base, glyph_count })
+            }
+            Taped::Command(command) => out.command(command),
+        }
+    }
+    out.shift = shift;
+}
+
+/// The node a command draws.
+fn drawn(command: &PaintCommand) -> NodeId {
+    match *command {
+        PaintCommand::Fill { node, .. }
+        | PaintCommand::Border { node, .. }
+        | PaintCommand::Text { node, .. }
+        | PaintCommand::Content { node, .. }
+        | PaintCommand::PushClip { node, .. }
+        | PaintCommand::PopClip { node }
+        | PaintCommand::PushTransform { node, .. }
+        | PaintCommand::PushPlane { node, .. }
+        | PaintCommand::PopTransform { node }
+        | PaintCommand::Outline { node, .. }
+        | PaintCommand::ColumnRule { node, .. } => node,
+    }
+}
+
+/// Takes a list that is only kept (`Counting::tape`).
+struct Nowhere;
+
+impl PaintSink for Nowhere {
+    fn command(&mut self, _command: PaintCommand) {}
+    fn glyph(&mut self, _glyph: PaintGlyph) {}
 }
 
 /// Sets a text leaf's lines into `Text` commands and glyphs.
@@ -1633,6 +1680,9 @@ impl UiDocument {
     /// nothing in it changed (`CachedRuns`): setting the lines of a page's text again is most of a paint (Tadpole's
     /// code panel, 2 252 blocks: 23 of 26 ms each time a wire moved). The sink gets the same commands and glyphs.
     fn paint_runs_cached<S: PaintSink>(&self, slot: u32, content_box: PaintRect, out: &mut Counting<'_, S>) {
+        if self.lifts(slot) {
+            return self.paint_sorted_runs(slot, None, content_box, out);
+        }
         // (Of a part, its lines alone: not what is kept.)
         let Some(identity) = self.slots[slot as usize].node.and_then(|node| node.layout).filter(|_| out.part.is_none()) else {
             self.paint_runs(slot, content_box, out);
@@ -1641,21 +1691,10 @@ impl UiDocument {
         let key = (identity, content_box, out.shift);
         if out.tape.is_none()
             && let Ok(cache) = self.run_cache.try_borrow()
-            && let Some((runs, moved)) = cache.get(&slot).and_then(|runs| Some((runs, runs.moved(key)?)))
+            && let Some((runs, moved)) = cache.get(&slot).filter(|runs| runs.lifted.is_empty()).and_then(|runs| Some((runs, runs.moved(key)?)))
         {
-            // Moved already, but for what the block moved since: their glyphs counted from where the list is now.
-            let (shift, base) = (out.shift, out.counts.glyphs as u32);
-            out.shift = moved;
-            for taped in &runs.tape {
-                match *taped {
-                    Taped::Glyph(glyph) => out.glyph(glyph),
-                    Taped::Command(PaintCommand::Text { node, line, baseline, font, font_size, rgba, first_glyph, glyph_count }) => {
-                        out.command(PaintCommand::Text { node, line, baseline, font, font_size, rgba, first_glyph: first_glyph + base, glyph_count })
-                    }
-                    Taped::Command(command) => out.command(command),
-                }
-            }
-            out.shift = shift;
+            // Moved already, but for what the block moved since.
+            replay(&runs.tape, moved, out);
             return;
         }
         // (A paint inside a paint keeps nothing: its own list.)
@@ -1686,11 +1725,151 @@ impl UiDocument {
         }
         if let Ok(mut cache) = self.run_cache.try_borrow_mut() {
             match cache.get_mut(&slot) {
-                Some(runs) => *runs = CachedRuns { key, tape, valid, moves },
+                Some(runs) => *runs = CachedRuns { key, tape, lifted: Vec::new(), valid, moves },
                 None => {
-                    cache.insert(slot, CachedRuns { key, tape, valid, moves });
+                    cache.insert(slot, CachedRuns { key, tape, lifted: Vec::new(), valid, moves });
                 }
             }
+        }
+    }
+
+    /// An inline box or a text run whose fragments are painted with its container's lines.
+    fn lined(&self, slot: u32) -> bool {
+        self.in_lines(slot) && self.styles[slot as usize].content.is_none()
+    }
+
+    /// An inline box of a block's lines that is not painted with them: positioned, or a stacking context. (Never a run of
+    /// text, whatever its style says: only elements are.)
+    fn lifted_box(&self, slot: u32) -> bool {
+        let style = &self.styles[slot as usize];
+        style.text.is_none() && !style.line_break && self.lined(slot) && self.layer(slot) != Layer::Flow
+    }
+
+    /// The inline box in whose turn `node`, of the lines of `container`, is painted: the nearest around it, itself
+    /// included, that is positioned or a stacking context; None for what is painted with the lines.
+    fn lifted(&self, container: u32, node: u32) -> Option<u32> {
+        let mut current = node;
+        for _ in 0..DEPTH {
+            if current == container {
+                return None;
+            }
+            if self.lifted_box(current) {
+                return Some(current);
+            }
+            current = self.slots.get(current as usize)?.node?.parent?;
+        }
+        None
+    }
+
+    /// Whether the lines of `container` hold an inline box that is not painted with them (`lifted`).
+    fn lifts(&self, container: u32) -> bool {
+        // (Nothing in it is out of the flow: most blocks of text.)
+        if self.extents.try_borrow().is_ok_and(|extents| extents.of.get(container as usize).is_some_and(|extent| !extent.layered)) {
+            return false;
+        }
+        let boxes = self.boxes();
+        let mut next = boxes.first_child(container);
+        for _ in 0..self.live_count {
+            let Some(current) = next else { return false };
+            if self.lifted_box(current) {
+                return true;
+            }
+            next = (if self.lined(current) { boxes.first_child(current) } else { None }).or_else(|| boxes.after_subtree(current, container));
+        }
+        false
+    }
+
+    /// The runs of a block some of whose inline boxes are painted later than its lines (`lifts`): what is painted with the
+    /// lines, or what is in the box `of` (`lifted`). Set once, sorted, and drawn from what is kept.
+    fn paint_sorted_runs<S: PaintSink>(&self, slot: u32, of: Option<u32>, content_box: PaintRect, out: &mut Counting<'_, S>) {
+        let mine = |runs: &CachedRuns, moved: Map, out: &mut Counting<'_, S>| match of {
+            None => replay(&runs.tape, moved, out),
+            Some(of) => {
+                if let Some((_, tape)) = runs.lifted.iter().find(|(node, _)| *node == of) {
+                    replay(tape, moved, out);
+                }
+            }
+        };
+        // (Of a part, its lines alone: not what is kept.)
+        let identity = self.slots[slot as usize].node.and_then(|node| node.layout).filter(|_| out.part.is_none() && out.tape.is_none());
+        if let Some(identity) = identity
+            && let Ok(cache) = self.run_cache.try_borrow()
+            && let Some((runs, moved)) = cache
+                .get(&slot)
+                .filter(|runs| !runs.lifted.is_empty())
+                .and_then(|runs| Some((runs, runs.moved((identity, content_box, out.shift))?)))
+        {
+            return mine(runs, moved, out);
+        }
+        let mut nowhere = Nowhere;
+        let mut set = Counting {
+            sink: &mut nowhere,
+            counts: PaintCounts::default(),
+            clips: 0,
+            shift: out.shift,
+            budget: out.budget,
+            texts: 0,
+            rules: 0,
+            fragments: out.fragments,
+            part: out.part,
+            passes: 0,
+            parts_room: 0,
+            tape: Some(Vec::new()),
+        };
+        self.paint_runs(slot, content_box, &mut set);
+        let (all, refused) = (set.tape.take().unwrap_or_default(), set.counts.over_budget);
+        // (More than a whole list may hold: refused as it would have been.)
+        out.counts.over_budget |= refused;
+        let glyphs: Vec<PaintGlyph> = all.iter().filter_map(|taped| if let Taped::Glyph(glyph) = taped { Some(*glyph) } else { None }).collect();
+        let (mut tape, mut lifted) = (Vec::new(), Vec::<(u32, Vec<Taped>)>::new());
+        let mut last: Option<(NodeId, Option<u32>)> = None;
+        for taped in all {
+            let Taped::Command(command) = taped else { continue };
+            let node = drawn(&command);
+            let turn = match last {
+                Some((before, turn)) if before == node => turn,
+                _ => self.lifted(slot, node.slot()),
+            };
+            last = Some((node, turn));
+            let into = match turn {
+                None => &mut tape,
+                Some(of) => match lifted.iter().position(|(node, _)| *node == of) {
+                    Some(at) => &mut lifted[at].1,
+                    None => {
+                        lifted.push((of, Vec::new()));
+                        &mut lifted.last_mut().expect("just added").1
+                    }
+                },
+            };
+            match command {
+                PaintCommand::Text { node, line, baseline, font, font_size, rgba, first_glyph, glyph_count } => {
+                    let first = into.iter().filter(|taped| matches!(taped, Taped::Glyph(_))).count();
+                    let from = (first_glyph as usize).min(glyphs.len());
+                    let to = from.saturating_add(glyph_count as usize).min(glyphs.len());
+                    into.extend(glyphs[from..to].iter().map(|glyph| Taped::Glyph(*glyph)));
+                    into.push(Taped::Command(PaintCommand::Text { node, line, baseline, font, font_size, rgba, first_glyph: saturate(first), glyph_count }));
+                }
+                command => into.push(Taped::Command(command)),
+            }
+        }
+        if lifted.is_empty() {
+            // (Nothing of theirs shows: kept all the same, as sorted.)
+            lifted.push((u32::MAX, Vec::new()));
+        }
+        let moves = |tape: &[Taped]| !tape.iter().any(|taped| matches!(taped, Taped::Command(PaintCommand::PushTransform { .. } | PaintCommand::PushPlane { .. })));
+        let runs = CachedRuns {
+            // (Without a layout of its own, not kept.)
+            key: (identity.unwrap_or(super::LayoutIdentity { era: 0, children: 0, child_count: 0 }), content_box, out.shift),
+            moves: moves(&tape) && lifted.iter().all(|(_, tape)| moves(tape)),
+            valid: !refused,
+            tape,
+            lifted,
+        };
+        mine(&runs, Map::IDENTITY, out);
+        if identity.is_some()
+            && let Ok(mut cache) = self.run_cache.try_borrow_mut()
+        {
+            cache.insert(slot, runs);
         }
     }
 
@@ -3801,6 +3980,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         frame.band = self.band_in(slot, &frame, band);
         frame.parted = parted;
         self.frames[depth] = frame;
+        self.lifted_lines(slot, depth);
         if enter && depth + 1 < DEPTH {
             let mark = self.pending_len;
             if self.layers {
@@ -3830,6 +4010,26 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         if frame.pushed {
             self.pop_transform(slot);
         }
+    }
+
+    /// `slot`, at `depth`, painted out of the flow: when it is an inline box of a block's lines, what of them is in it (its
+    /// background, its borders and its text, set with the lines: `UiDocument::paint_sorted_runs`).
+    #[inline(never)]
+    fn lifted_lines(&mut self, slot: u32, depth: usize) {
+        if self.hidden() || !self.document.lifted_box(slot) {
+            return;
+        }
+        // The block whose lines they are: the nearest box around it that is not in lines.
+        let boxed = |at: &usize| {
+            let around = self.frames[*at].slot;
+            !self.transparent(around) && !self.document.lined(around)
+        };
+        let Some(at) = (0..depth).rev().find(boxed) else { return };
+        let container = self.frames[at].slot;
+        let Some(geometry) = self.document.geometry(container, self.containing(container, at.checked_sub(1))) else { return };
+        let shift = std::mem::replace(&mut self.out.shift, self.frames[at].inner);
+        self.document.paint_sorted_runs(container, Some(slot), geometry.content_box, &mut self.out);
+        self.out.shift = shift;
     }
 
     fn pop_transform(&mut self, slot: u32) {
@@ -4064,6 +4264,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         frame.held = self.frames[depth].held || self.holds(current, &frame);
         frame.band = self.band_in(current, &frame, self.frames[above].band);
         self.frames[depth + 1] = frame;
+        self.lifted_lines(current, depth + 1);
         let inside = enter && depth + 2 < DEPTH;
         if inside {
             self.flow(current, depth + 1);

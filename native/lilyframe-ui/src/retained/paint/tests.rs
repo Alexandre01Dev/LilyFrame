@@ -2303,6 +2303,7 @@ fn inline_content_lays_out_and_paints_without_allocating() {
         paragraph(&mut operations, 0, font, &mut text, index % 2 == 0);
         // And an inline box with padding and a background around "ij", whose fragments are painted.
         let mut boxed = inline_level(Style::default());
+        boxed.layout.position = flex::Position::Static;
         boxed.layout.padding = padding(Length::Points(2.0));
         boxed.rgba = 0xff00_00ff;
         operations.push(insert(Some(at), boxed));
@@ -8123,6 +8124,7 @@ fn contents_nodes_in_lines_put_their_children_on_the_line() {
     let mut boxed = Style::default();
     boxed.layout.display = Display::Block;
     boxed.layout.inline = true;
+    boxed.layout.position = flex::Position::Static;
     let first = inline(&mut text, "ab ");
     let second = inline(&mut text, "cd ");
     let third = inline(&mut text, "ef");
@@ -26696,6 +26698,9 @@ mod chosen_beside_floats;
 /// Thousands of boxes in one inline box.
 mod many_in_inline_boxes;
 
+/// Inline boxes painted out of the flow.
+mod lifted_inline_boxes;
+
 /// What no layout can take up any more taken out of the layout's pools.
 mod compaction;
 
@@ -27818,10 +27823,12 @@ fn white_space_collapses_after_a_marker() {
                     leaf.text.as_mut().unwrap().style.white_space = wrap;
                     leaf
                 };
+                let mut in_flow = inline_level(Style::default());
+                in_flow.layout.position = flex::Position::Static;
                 let operations = [
                     insert(None, block),
                     insert(Some(0), marker),
-                    insert(Some(0), inline_level(Style::default())),
+                    insert(Some(0), in_flow),
                     insert(Some(2), leaf(boxed)),
                     insert(Some(0), leaf(" ef")),
                 ];
@@ -27959,6 +27966,7 @@ fn a_first_line_of_its_own_style_is_laid_out_and_painted() {
     line.strut = Some(Strut { font, style: tall });
     let boxed = |size: TextStyle, edge: f64| {
         let mut style = Style { rgba: 0x0000_ffff, ..Style::default() };
+        style.layout.position = flex::Position::Static;
         style.layout.padding = EdgeLengths { left: Length::Points(edge), right: Length::Points(edge), ..padding(Length::Points(0.0)) };
         style.strut = Some(Strut { font, style: size });
         style
