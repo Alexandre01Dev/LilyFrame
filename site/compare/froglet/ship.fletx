@@ -15,10 +15,7 @@ fun root(v: Float): Float {
     for (i in 0..14) { x = (x + v / x) / 2.0; }
     return x;
 }
-fun side(app: String): Float? {
-    const v = weighed(app).disk;
-    return if (v == null) null else root(v) * pixels();
-}
+fun side(app: String): Float { return root(weighed(app).disk) * pixels(); }
 fun widest(apps: List<String>): Float {
     var most: Float = 0.0;
     for (app in apps) {
