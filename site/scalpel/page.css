@@ -1,0 +1,12 @@
+/* The page of Scalpel: the place of its first screen, and what is there before the app is. The rest is in app/main.css and scalpel.css. */
+@font-face{font-family:News;src:url(../polices/Newsreader-latin-Medium.woff2);font-weight:500;font-display:swap}
+html{scroll-behavior:smooth}
+#cut{position:relative;min-height:max(100vh,660px)}
+.top-bar{position:absolute;z-index:20;left:0;right:0;top:0;height:76px;display:flex;align-items:center;gap:10px;padding:0 var(--marge);font:500 22px/1.4 Fira,sans-serif;letter-spacing:-.02em}
+/* (the words of the first screen, at the very place the app gives them: cut.moss) */
+#cut [data-still]{position:absolute;inset:0 0 auto;padding:98px var(--marge) 0}
+#cut h1{font-weight:500;font-size:clamp(36px,4.3vw,66px);line-height:1.04;letter-spacing:-.038em;white-space:nowrap}#cut [data-still] p{margin-top:16px;max-width:min(560px,37vw);text-wrap:pretty;color:#D5E6E2;font-size:clamp(17px,1.35vw,20px);line-height:1.5}
+@media(max-width:900px){#cut{min-height:1000px}#cut [data-still]{padding:92px 18px 0}#cut [data-still] p{max-width:none}#cut h1{white-space:normal}}
+html[lang=fr] #cut [lang=en],html[lang=en] #cut [lang=fr]{display:none!important}
+#try{scroll-margin-top:20px}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}

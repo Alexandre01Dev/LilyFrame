@@ -17,10 +17,12 @@ export const PAGES = {
   enterprise: { url: 'enterprise/', ready: true, next: 'compare', en: ['Enterprise', 'Keep the software, change the screen.'], fr: ['Entreprises', 'Gardez le logiciel, changez l’écran.'] },
   unbound: { url: 'computer/page/', beside: true, ready: true, next: 'scalpel', en: ['Unbound', 'For the app you already have.'], fr: ['Unbound', 'Pour l’application que vous avez déjà.'] },
   scalpel: { url: 'scalpel/', beside: true, ready: true, next: 'compare', en: ['Scalpel', 'See where the memory goes.'], fr: ['Scalpel', 'Voyez où passe la mémoire.'] },
+  // (`of`: the page whose bar names it; everywhere else, the menu of a phone and the foot do, by its third name. `ask`: what its address says after the language)
+  guide: { url: 'computer/page/docs.html', ask: '&topic=scalpel', of: 'scalpel', ready: true, en: ['Documentation', 'Measure an app, then compare two moments.', 'Scalpel documentation'], fr: ['Documentation', 'Mesurez une app, puis comparez deux moments.', 'Documentation de Scalpel'] },
 }
 export const GROUPS = { make: { en: 'Create', fr: 'Créer' }, place: { en: 'Embed', fr: 'Intégrer' } }
 /** The bar from left to right: a group opens its pages, a page is a link. */
-export const BAR = ['make', 'place', 'froglet', 'compare', 'demos', 'enterprise'], BESIDE = ['unbound', 'scalpel']
+export const BAR = ['make', 'place', 'froglet', 'compare', 'demos', 'enterprise'], BESIDE = ['unbound', 'scalpel'], GUIDES = ['guide']
 
 const plan = new URLSearchParams(location.search).has('plan')
 export const ready = id => plan || PAGES[id].ready
