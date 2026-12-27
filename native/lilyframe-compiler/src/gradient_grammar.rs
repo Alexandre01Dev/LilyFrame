@@ -28,8 +28,17 @@ enum Part<'a> {
     Refused,
 }
 
-/// Whether a value (lower case, its variables replaced) holds a gradient the browser refuses. One pass, whatever it nests.
+/// Whether a value (lower case, its variables replaced) holds a gradient the browser refuses, read once for a text
+/// (`known.rs`): a declaration is asked it by its property's grammar, by its cascade and as it is applied.
 pub(crate) fn refused(value: &str) -> bool {
+    thread_local! {
+        static KNOWN: std::cell::RefCell<crate::known::Known<bool>> = std::cell::RefCell::default();
+    }
+    crate::known::known_or(&KNOWN, value, || Some(refused_as_read(value))).unwrap_or(false)
+}
+
+/// `refused`, in one pass, whatever the value nests.
+fn refused_as_read(value: &str) -> bool {
     let b = value.as_bytes();
     let (mut i, mut name) = (0, 0);
     while i < b.len() {

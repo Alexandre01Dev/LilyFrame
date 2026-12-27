@@ -826,22 +826,20 @@ const PREFIXED_CALC: &str = "-webkit-calc(";
 /// `\b(?:calc|min|max|clamp|round|…)\(` (`MATH_FUNCTIONS`) from `from`: where it starts and how long it is.
 fn math_function(value: &str, from: usize) -> Option<(usize, usize)> {
     let b = value.as_bytes();
-    let mut i = from;
-    while i < b.len() {
-        if value.is_char_boundary(i) {
+    let mut next = from;
+    // (Each name ends at a parenthesis: looked for before those alone, not at each letter.)
+    while let Some(open) = b.get(next..).and_then(|rest| rest.iter().position(|&c| c == b'(')).map(|p| next + p) {
+        next = open + 1;
+        for name in MATH_FUNCTIONS {
+            let Some(i) = next.checked_sub(name.len()).filter(|&i| i >= from && b[i..next] == *name.as_bytes()) else { continue };
             let before = value[..i].chars().next_back();
-            if before.is_none_or(|c| !is_word_char(c)) {
-                for name in MATH_FUNCTIONS {
-                    // A hyphen before one of CSS Values 4's newer functions makes it another name (`my-sqrt(`).
-                    let old = matches!(*name, "calc(" | "min(" | "max(" | "clamp(");
-                    if value[i..].starts_with(name) && (old || before != Some('-')) {
-                        let prefix = i.checked_sub(PREFIXED_CALC.len() - name.len()).filter(|&at| *name == "calc(" && value.get(at..).is_some_and(|v| v.starts_with(PREFIXED_CALC)));
-                        return Some(prefix.map_or((i, name.len()), |at| (at, PREFIXED_CALC.len())));
-                    }
-                }
+            // A hyphen before one of CSS Values 4's newer functions makes it another name (`my-sqrt(`).
+            let old = matches!(*name, "calc(" | "min(" | "max(" | "clamp(");
+            if before.is_none_or(|c| !is_word_char(c)) && (old || before != Some('-')) {
+                let prefix = i.checked_sub(PREFIXED_CALC.len() - name.len()).filter(|&at| *name == "calc(" && value.get(at..).is_some_and(|v| v.starts_with(PREFIXED_CALC)));
+                return Some(prefix.map_or((i, name.len()), |at| (at, PREFIXED_CALC.len())));
             }
         }
-        i += 1;
     }
     None
 }
@@ -888,9 +886,21 @@ pub fn resolve_box_math(value: &str) -> String {
 }
 
 fn reduce_math(value: &str, of_box: bool) -> String {
-    if !value.contains('(') {
+    if !value.contains('(') || math_function(value, 0).is_none() {
         return value.to_string();
     }
+    thread_local! {
+        static KNOWN: [std::cell::RefCell<crate::known::Known<std::rc::Rc<str>>>; 2] = Default::default();
+    }
+    if let Some(known) = KNOWN.with(|k| k[usize::from(of_box)].borrow_mut().find(value)) {
+        return known.to_string();
+    }
+    let reduced = reduce_math_as_read(value, of_box);
+    KNOWN.with(|k| k[usize::from(of_box)].borrow_mut().keep(value, reduced.as_str().into()));
+    reduced
+}
+
+fn reduce_math_as_read(value: &str, of_box: bool) -> String {
     let b = value.as_bytes();
     let mut result = String::new();
     let mut i = 0;
@@ -1738,6 +1748,41 @@ mod tests {
         assert_eq!(length("33554429px", false), Some(UiLength::Points(33554429.0)));
         assert_eq!(box_length("calc(100% - 9999999999px)", false), Some(UiLength::Calc(LEAST as f32, 100.0)));
         assert_eq!(box_length("min(50%, 9999999999px)", false), Some(UiLength::Min(0.0, 50.0, LONGEST as f32)));
+    }
+
+    /// `math_function` as it was, each letter looked at.
+    fn math_function_letter_by_letter(value: &str, from: usize) -> Option<(usize, usize)> {
+        for i in (from..value.len()).filter(|&i| value.is_char_boundary(i)) {
+            let before = value[..i].chars().next_back();
+            if before.is_some_and(is_word_char) {
+                continue;
+            }
+            for name in MATH_FUNCTIONS {
+                let old = matches!(*name, "calc(" | "min(" | "max(" | "clamp(");
+                if value[i..].starts_with(name) && (old || before != Some('-')) {
+                    let prefixed = *name == "calc(" && value[..i].ends_with("-webkit-");
+                    return Some(if prefixed { (i - 8, name.len() + 8) } else { (i, name.len()) });
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_math_function_is_found_by_its_parenthesis() {
+        let pieces = ["calc(", "-webkit-calc(", "min(", "atan(", "tan(", "atan2(", "my-", "-", "é", "_", "1px", " ", ")", "(", "rgb(", "sqrt(", "progress(", "x", ","];
+        let mut seed = 7_u32;
+        for _ in 0..20_000 {
+            let mut value = String::new();
+            for _ in 0..6 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                value.push_str(pieces[(seed >> 16) as usize % pieces.len()]);
+            }
+            for from in (0..=value.len()).filter(|&i| value.is_char_boundary(i)) {
+                assert_eq!(math_function(&value, from), math_function_letter_by_letter(&value, from), "{value} from {from}");
+            }
+        }
+        assert_eq!(math_function("-webkit-calc(1px)", 0), Some((0, 13)));
     }
 
     #[test]

@@ -15,9 +15,10 @@ const IDLE: Duration = Duration::from_secs(5);
 /// A picture of more pixels than this is worth several threads (`svg`'s bands), at the price of more work in all.
 const LARGE: u64 = 1 << 20;
 
-/// What came of a picture asked for: its pixels and its natural size; None for one these threads do not draw (no svg,
+/// What came of a picture asked for: its pixels, its natural size and its tiles' hashes (none where a texture is always
+/// written whole, off Windows); None for one these threads do not draw (no svg,
 /// one that moves by itself, one naming a picture not given): drawn by the page's thread, as any other.
-pub(super) type Drawn = Option<(Vec<u8>, (u32, u32))>;
+pub(super) type Drawn = Option<(Vec<u8>, (u32, u32), Vec<u64>)>;
 
 /// A picture asked for, by its key (`address|WxH|WxH`), with the pictures its `image`s may name.
 pub(super) struct Job {
@@ -136,5 +137,6 @@ fn draw(key: &str, pictures: &HashMap<String, Picture>) -> Drawn {
     let given = pictures.clone();
     let render = || svg::with_images(Box::new(move |href| given.get(href).cloned()), || svg::render_in(&text, w, h, vw, vh));
     let rgba = if u64::from(w) * u64::from(h) > LARGE { render() } else { svg::on_this_thread(render) }?;
-    Some((rgba, natural))
+    let tiles = if cfg!(windows) { super::tiles::hashes(w, h, &rgba) } else { Vec::new() };
+    Some((rgba, natural, tiles))
 }

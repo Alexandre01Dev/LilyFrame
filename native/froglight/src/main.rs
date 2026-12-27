@@ -4168,7 +4168,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
                 let t_scripts = Instant::now();
                 list.clear();
-                host.images.begin_frame();
+                host.begin_frame();
                 let s = inspector.begin_page(&mut list);
                 if s != 1.0 {
                     host.set_scale(scale * s);
@@ -4397,6 +4397,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     let _ = snapshot::save(l, &p);
                 }
                 view.trim_idle(&mut host);
+                host.trim_spares();
                 if let Some(s) = scripts.as_mut() {
                     s.trim_idle();
                 }
@@ -5002,7 +5003,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 Some(w) => w.heap_stats(),
                 None => None,
             };
-            let (resident, footprint) = sys::memory();
+            // (What the page has in RAM, as the system's own task manager says it. Windows's private bytes count what is asked
+            // for and never written too: the graphics driver's pools are 140 MB of a page's 490, 7 of them in RAM.)
+            let (resident, footprint) = (sys::memory().0, sys::private_working_set());
             if let Err(err) = stats.write(now, (win_w, win_h, scale), &gpu, (footprint, resident), js.as_deref()) {
                 eprintln!("froglight: FROGLIGHT_STATS {}: {err}", stats.file().display());
             }
@@ -5274,6 +5277,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 // What the next frame rebuilds anyway: shadows, script startup sources, V8/QuickJS garbage, VBO/layer targets,
                 // Metal spare drawables/retired resources, and malloc free pages.
                 view.trim_idle(&mut host);
+                host.trim_spares();
                 if let Some(s) = scripts.as_mut() {
                     s.trim_idle();
                 }

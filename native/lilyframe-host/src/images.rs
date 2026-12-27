@@ -17,6 +17,7 @@ use crate::view::{ImageTexture, LateSvg};
 
 mod late;
 pub mod prepared;
+pub mod tiles;
 
 /// Addresses are the keys here, an inline svg's its whole text (thousands of bytes, asked for several times a frame).
 type AddressMap<V> = HashMap<String, V, AddressHash>;
@@ -1216,8 +1217,9 @@ impl ImageStore {
     /// The svg `want` (a key at a size) of a node that shows `before`, drawn on another thread (`late`) while the node
     /// goes on showing the one it has: the texture to show now, which picture's it is when a new one came, and the one
     /// under way (`flying`, given back at the next frame). None when it is to be drawn at once, as any other: one here
-    /// already, one these threads do not draw, no picture to show meanwhile.
-    pub fn svg_late(&mut self, want: &str, flying: Option<&str>, before: &str, upload: &mut dyn FnMut(u32, u32, &[u8]) -> u32) -> Option<LateSvg> {
+    /// already, one these threads do not draw, no picture to show meanwhile. (`upload` is given its tiles' hashes too,
+    /// `tiles.rs`.)
+    pub fn svg_late(&mut self, want: &str, flying: Option<&str>, before: &str, upload: &mut dyn FnMut(u32, u32, &[u8], Vec<u64>) -> u32) -> Option<LateSvg> {
         if self.uploaded.contains_key(want) || self.moments.contains_key(before) || self.incomplete.contains(before) {
             return None;
         }
@@ -1234,9 +1236,9 @@ impl ImageStore {
                     }
                     Some(come) => {
                         self.late.remove(at);
-                        let (rgba, natural) = come?;
+                        let (rgba, natural, tiles) = come?;
                         let (w, h) = svg_key(&key).1?;
-                        let t = ImageTexture { texture: upload(w, h, &rgba), width: natural.0, height: natural.1 };
+                        let t = ImageTexture { texture: upload(w, h, &rgba, tiles), width: natural.0, height: natural.1 };
                         if t.texture != 0 {
                             self.count_upload(t.texture, rgba.len());
                         }
@@ -2739,18 +2741,19 @@ mod tests {
         };
         store.begin_frame();
         let first = store.image(&svg(5), None, (40.0, 40.0), &mut |_, _, _, p| put(p)).unwrap();
-        assert!(store.svg_late(&svg(5), None, &svg(5), &mut |_, _, _| unreachable!()).is_none(), "here already");
-        assert!(store.svg_late(&svg(6), None, &svg(9), &mut |_, _, _| unreachable!()).is_none(), "nothing to show meanwhile");
+        assert!(store.svg_late(&svg(5), None, &svg(5), &mut |_, _, _, _| unreachable!()).is_none(), "here already");
+        assert!(store.svg_late(&svg(6), None, &svg(9), &mut |_, _, _, _| unreachable!()).is_none(), "nothing to show meanwhile");
         store.begin_frame();
-        let mut late = store.svg_late(&svg(6), None, &svg(5), &mut |_, _, _| unreachable!()).unwrap();
+        let mut late = store.svg_late(&svg(6), None, &svg(5), &mut |_, _, _, _| unreachable!()).unwrap();
         assert_eq!((late.texture, late.drawn.clone(), late.flying.clone()), (first, None, Some(svg(6))));
         let mut before = svg(5);
         for _ in 0..5000 {
             std::thread::sleep(std::time::Duration::from_millis(1));
             store.begin_frame();
             // (Changed again meanwhile: the one under way is shown, then the last.)
-            late = store.svg_late(&svg(7), late.flying.as_deref(), &before, &mut |w, h, p| {
+            late = store.svg_late(&svg(7), late.flying.as_deref(), &before, &mut |w, h, p, tiles| {
                 assert_eq!((w, h), (40, 40));
+                assert!(!cfg!(windows) || tiles == super::tiles::hashes(w, h, p));
                 put(p)
             }).unwrap();
             before = late.drawn.clone().unwrap_or(before);

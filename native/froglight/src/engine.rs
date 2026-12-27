@@ -223,6 +223,9 @@ pub struct Optional {
     pub engine_open_shared_texture: Option<unsafe extern "C" fn(u64, i32, i32, *mut u32) -> i32>,
     /// Other pixels (RGBA) in a texture made of that size: 0 written, -1 where the backend cannot (all but Direct3D 11).
     pub engine_rewrite_texture: Option<unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>,
+    /// As `engine_rewrite_texture`, a part of it alone: its left, top, width and height, its first pixel, and the bytes from
+    /// one of its rows to the next.
+    pub engine_rewrite_texture_part: Option<unsafe extern "C" fn(u32, i32, i32, i32, i32, *const u8, i32) -> i32>,
     /// The graphics device let go of while nothing is drawn, and made again: 1 when done. All that was made on it, the
     /// fonts too, is to be made again after.
     pub engine_suspend_graphics: Option<unsafe extern "C" fn() -> i32>,
@@ -381,6 +384,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u64, i32, i32, *mut u32) -> i32>(p)),
                         engine_rewrite_texture: find(b"engine_rewrite_texture\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>(p)),
+                        engine_rewrite_texture_part: find(b"engine_rewrite_texture_part\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, i32, i32, i32, i32, *const u8, i32) -> i32>(p)),
                         engine_suspend_graphics: find(b"engine_suspend_graphics\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
                         engine_resume_graphics: find(b"engine_resume_graphics\0")

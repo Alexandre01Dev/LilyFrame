@@ -75,8 +75,9 @@ pub struct EngineHost<'a> {
     pub rewrites: u64,
     /// The frames begun (`begin_frame`).
     frame: u64,
-    /// The size of each image's texture, and the textures let go of that the next pictures of their size take.
-    sizes: HashMap<u32, (u32, u32)>,
+    /// The size of each image's texture and what is known of its tiles, and the textures let go of that the next pictures
+    /// of their size take.
+    sizes: HashMap<u32, Written>,
     spares: Vec<Spare>,
     /// The videos' textures by key, with their size, and the pass that draws a decoder's picture into them (made at the
     /// first one; None inside where it cannot be: Metal).
@@ -86,17 +87,23 @@ pub struct EngineHost<'a> {
     planes: Option<Option<crate::media::gl::Planes>>,
 }
 
+/// What was written in an image's texture: its size, and the hashes of its tiles where they were given (`images::tiles`).
+struct Written {
+    size: (u32, u32),
+    tiles: Vec<u64>,
+}
+
 /// A texture no image shows any more, since when, and in which frame.
 struct Spare {
     texture: u32,
-    size: (u32, u32),
+    of: Written,
     since: std::time::Instant,
     frame: u64,
 }
 
-/// How many spares are kept, of how many pixels each at most, and for how long.
+/// How many spares are kept, of how many pixels in all, and for how long.
 const SPARES: usize = 6;
-const SPARE_PIXELS: u64 = 1024 * 1024;
+const SPARE_PIXELS: u64 = 6 * 1024 * 1024;
 const SPARE_FOR: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// What an image's upload changes of its host, the image store borrowed apart.
@@ -105,7 +112,7 @@ struct Uploads<'a> {
     window: i32,
     bytes: &'a mut usize,
     spares: &'a mut Vec<Spare>,
-    sizes: &'a mut HashMap<u32, (u32, u32)>,
+    sizes: &'a mut HashMap<u32, Written>,
     rewrites: &'a mut u64,
     frame: u64,
     reuses: bool,
@@ -113,11 +120,13 @@ struct Uploads<'a> {
 
 impl Uploads<'_> {
     /// An image's pixels, in the texture of one let go of or in a new one.
-    fn put(&mut self, w: u32, h: u32, rgba: &[u8]) -> u32 {
-        if let Some(texture) = spare_for(self.spares, (w, h), self.frame) {
-            if write_over(self.e, texture, (w, h), rgba) {
+    /// (`tiles`: its tiles' hashes, or none. Of a texture whose tiles are known, those that changed are written alone.)
+    fn put(&mut self, w: u32, h: u32, rgba: &[u8], tiles: Vec<u64>) -> u32 {
+        if let Some((texture, before)) = spare_for(self.spares, (w, h), self.frame) {
+            let parts = lilyframe_host::images::tiles::changed(w, h, &before, &tiles);
+            if parts.is_some_and(|parts| write_parts(self.e, texture, (w, h), rgba, &parts)) || write_over(self.e, texture, (w, h), rgba) {
                 *self.rewrites += 1;
-                self.sizes.insert(texture, (w, h));
+                self.sizes.insert(texture, Written { size: (w, h), tiles });
                 return texture;
             }
             // SAFETY: a texture this host uploaded, which nothing shows.
@@ -128,7 +137,7 @@ impl Uploads<'_> {
         let texture = EngineHost::upload_pixels(self.e, self.window, self.bytes, self.reuses, w, h, rgba);
         // (One reduced to what the GPU takes is not of its picture's size: no other is written over it.)
         if self.reuses && texture != 0 && w.max(h) <= MOST_TEXELS {
-            self.sizes.insert(texture, (w, h));
+            self.sizes.insert(texture, Written { size: (w, h), tiles });
         }
         texture
     }
@@ -166,9 +175,24 @@ fn within_texture_limit(width: u32, height: u32, rgba: &[u8], most: u32) -> (u32
 
 /// The spare a picture of `size` made in frame `frame` takes: one let go of in an earlier frame (the picture the last one
 /// showed may still be on its way to the screen: the oldest first).
-fn spare_for(spares: &mut Vec<Spare>, size: (u32, u32), frame: u64) -> Option<u32> {
-    let at = spares.iter().position(|s| s.size == size && s.frame < frame)?;
-    Some(spares.remove(at).texture)
+fn spare_for(spares: &mut Vec<Spare>, size: (u32, u32), frame: u64) -> Option<(u32, Vec<u64>)> {
+    let at = spares.iter().position(|s| s.of.size == size && s.frame < frame)?;
+    let spare = spares.remove(at);
+    Some((spare.texture, spare.of.tiles))
+}
+
+/// Writes the `parts` of `rgba`, a picture of `size`, over the same ones of the texture `texture`, of that size; false where
+/// it cannot be done (what is written of it before is written again with the rest).
+fn write_parts(e: &Engine, texture: u32, (width, height): (u32, u32), rgba: &[u8], parts: &[lilyframe_host::images::tiles::Part]) -> bool {
+    let Some(write) = e.optional.engine_rewrite_texture_part else { return false };
+    let row = width as usize * 4;
+    parts.iter().all(|&(x, y, w, h)| {
+        let from = y as usize * row + x as usize * 4;
+        let within = w > 0 && h > 0 && x + w <= width && y + h <= height && from + (h as usize - 1) * row + w as usize * 4 <= rgba.len();
+        // SAFETY: the engine's export on its thread, which looks whether the part is within the texture; the rows it reads
+        // are within `rgba`, which lives through the call.
+        within && unsafe { write(texture, x as i32, y as i32, w as i32, h as i32, rgba[from..].as_ptr(), row as i32) } == 0
+    })
 }
 
 /// Writes `rgba` over the texture `texture`, of the same size; false where it cannot be done (no OpenGL context current).
@@ -340,6 +364,11 @@ impl<'a> EngineHost<'a> {
         }
     }
 
+    /// The page at rest: no picture comes to take the spare textures.
+    pub fn trim_spares(&mut self) {
+        self.drop_spares(None);
+    }
+
     /// Deletes the spare textures kept for longer than `kept` (all of them without it).
     fn drop_spares(&mut self, kept: Option<std::time::Duration>) {
         let (e, window) = (self.e, self.window);
@@ -355,14 +384,15 @@ impl<'a> EngineHost<'a> {
 
     /// An image's texture drawn from no more: kept a moment for the next picture of its size, or deleted.
     fn let_go(&mut self, texture: u32) {
-        let size = self.sizes.remove(&texture);
-        if let Some(size) = size.filter(|s| self.reuses_textures && u64::from(s.0) * u64::from(s.1) <= SPARE_PIXELS) {
-            if self.spares.len() >= SPARES {
+        let pixels = |of: &Written| u64::from(of.size.0) * u64::from(of.size.1);
+        let of = self.sizes.remove(&texture);
+        if let Some(of) = of.filter(|of| self.reuses_textures && pixels(of) <= SPARE_PIXELS) {
+            while self.spares.len() >= SPARES || self.spares.iter().map(|s| pixels(&s.of)).sum::<u64>() + pixels(&of) > SPARE_PIXELS {
                 let oldest = self.spares.remove(0);
                 // SAFETY: as below.
                 unsafe { (self.e.texture_delete)(oldest.texture, self.window) };
             }
-            self.spares.push(Spare { texture, size, since: std::time::Instant::now(), frame: self.frame });
+            self.spares.push(Spare { texture, of, since: std::time::Instant::now(), frame: self.frame });
             return;
         }
         // SAFETY: a texture this host uploaded, drawn from no more.
@@ -1144,7 +1174,7 @@ impl Host for EngineHost<'_> {
             if trace_uploads() {
                 eprintln!("upload: image {w}x{h} shown {:.0}x{:.0} {}", shown.0, shown.1, key.chars().take(120).collect::<String>());
             }
-            uploads.put(w, h, rgba)
+            uploads.put(w, h, rgba, Vec::new())
         });
         // The textures of raster images no longer drawn (another size of the image took their place), last drawn at an
         // earlier frame.
@@ -1222,11 +1252,11 @@ impl Host for EngineHost<'_> {
             frame: self.frame,
             reuses: true,
         };
-        self.images.svg_late(want, flying, before, &mut |w, h, rgba| {
+        self.images.svg_late(want, flying, before, &mut |w, h, rgba, tiles| {
             if trace_uploads() {
                 eprintln!("upload: image {w}x{h} drawn late");
             }
-            uploads.put(w, h, rgba)
+            uploads.put(w, h, rgba, tiles)
         })
     }
 
@@ -1579,7 +1609,7 @@ mod collection_face_tests {
 
 #[cfg(test)]
 mod spare_tests {
-    use super::{BAND_BYTES, Spare, bands, spare_for, within_texture_limit};
+    use super::{BAND_BYTES, Spare, Written, bands, spare_for, within_texture_limit};
 
     /// A picture takes the texture of one of its size, let go of before this frame: the one the last frame shows is not
     /// written over in the frame that lets it go.
@@ -1610,12 +1640,12 @@ mod spare_tests {
 
     #[test]
     fn a_picture_takes_a_texture_let_go_of_in_an_earlier_frame() {
-        let spare = |texture, size, frame| Spare { texture, size, since: std::time::Instant::now(), frame };
+        let spare = |texture, size, frame| Spare { texture, of: Written { size, tiles: vec![u64::from(texture)] }, since: std::time::Instant::now(), frame };
         let mut spares = vec![spare(1, (80, 80), 4), spare(2, (572, 572), 5), spare(3, (572, 572), 6)];
         assert_eq!(spare_for(&mut spares, (80, 40), 6), None);
-        assert_eq!(spare_for(&mut spares, (572, 572), 6), Some(2));
+        assert_eq!(spare_for(&mut spares, (572, 572), 6), Some((2, vec![2])), "with what is written in it");
         assert_eq!(spare_for(&mut spares, (572, 572), 6), None, "let go of in this frame");
-        assert_eq!(spare_for(&mut spares, (572, 572), 7), Some(3));
+        assert_eq!(spare_for(&mut spares, (572, 572), 7), Some((3, vec![3])));
         assert_eq!(spares.len(), 1);
     }
 }

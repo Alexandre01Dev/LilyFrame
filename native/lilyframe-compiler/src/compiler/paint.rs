@@ -2410,8 +2410,18 @@ fn first_box(word: &str) -> Option<&'static str> {
 
 /// A CSS colour (lower case) as straight 0xRRGGBBAA: a named or system colour, hex, and every CSS Color 4 and 5
 /// function (`css_color.rs`, within its bounds); Some(None) for currentcolor.
+///
+/// A function is read once for its text (`known.rs`): a gradient names a page's dozen `oklch()` and `color-mix()` at each of
+/// its steps, and each is asked of it by its grammar and as it is drawn.
 pub fn try_color(value: &str) -> Option<Option<u32>> {
-    lilyframe_css_color::try_color(&crate::values::plain_math(value), crate::css_color::LIMITS)
+    let read = || lilyframe_css_color::try_color(&crate::values::plain_math(value), crate::css_color::LIMITS);
+    if !value.contains('(') {
+        return read();
+    }
+    thread_local! {
+        static KNOWN: std::cell::RefCell<crate::known::Known<Option<Option<u32>>>> = std::cell::RefCell::default();
+    }
+    crate::known::known_or(&KNOWN, value, || Some(read())).flatten()
 }
 
 /// Whether a word of `text-decoration` is its lines' thickness: a length, a percentage, a calculation or the font's own.

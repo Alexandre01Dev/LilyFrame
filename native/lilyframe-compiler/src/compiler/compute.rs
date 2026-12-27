@@ -1363,9 +1363,24 @@ impl Compilation {
     pub(crate) fn layer_image(&mut self, image: &str, c: &Computed, paint: &mut HashSet<String>) -> Option<Image> {
         let lower = image.trim().to_lowercase();
         if lower.contains("gradient(") {
-            let canonical = self.gradient_text(&lower, c);
-            if crate::gradient::Gradient::parse(&canonical).is_some() {
-                return Some(Image::new(&format!("{}{canonical}", crate::gradient::PREFIX)));
+            thread_local! {
+                static KNOWN: std::cell::RefCell<crate::known::Known<Rc<str>>> = std::cell::RefCell::default();
+            }
+            let read = |this: &mut Self, gradient: &str| {
+                let canonical = this.gradient_text(gradient, c);
+                crate::gradient::Gradient::parse(&canonical).map(|_| Rc::from(format!("{}{canonical}", crate::gradient::PREFIX)))
+            };
+            // Read once (`known.rs`) for what it says of this element: its lengths in pixels, and its colour where it is
+            // named. (In a zoom, those in pixels are scaled as they are read, and would be twice.)
+            let address = if c.zoom == 1.0 {
+                let resolved = self.resolve_units(&lower, c.font_size, self.root_font_size, c);
+                let coloured = resolved.contains("currentcolor").then(|| format!("{:08x} {resolved}", c.color));
+                crate::known::known_or(&KNOWN, coloured.as_deref().unwrap_or(&resolved), || read(self, &resolved))
+            } else {
+                read(self, &lower)
+            };
+            if let Some(address) = address {
+                return Some(Image::new(&address));
             }
             paint.insert("background gradient not read (a grey fill where no colour is under it)".into());
             return None;
