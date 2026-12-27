@@ -39,6 +39,13 @@ body{margin:0;background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-seri
 .d .win.whole{background:none;box-shadow:none}.d .whole>.sheen,.d .whole:before,.d .whole:after{display:none}.d .opened .front{cursor:grab}.d .turning,.d .turning *{cursor:grabbing!important}.d .front .pane{pointer-events:none}
 .d .pond>.shut{position:absolute;z-index:6;left:50%;top:84px;translate:-50% 0;min-height:44px;padding:0 20px;border-radius:12px;background:#17414A;color:#EFF7F2;font-weight:500;font-size:16px;clip-path:inset(50%);opacity:0}.d .pond>.shut:focus-visible{clip-path:none;opacity:1;outline:3px solid #FFCF5C;outline-offset:2px}
 
+/* Where one is among the scenes: small, on the water, under what it changes. */
+.d .scenes{position:absolute;z-index:5;left:50%;translate:-50% 0;display:flex;align-items:center;gap:2px;color:#CFE3DF}.d .scenes button{height:32px;display:grid;place-items:center;cursor:pointer;border-radius:10px}.d .scenes button:focus-visible{outline:3px solid #FFCF5C;outline-offset:1px}
+.d .dots{display:flex}.d .dots button{width:18px}.d .dots button::before{content:"";width:7px;height:7px;border-radius:4px;background:currentColor;opacity:.42;transition:width .45s cubic-bezier(.3,.9,.3,1),opacity .3s,scale .2s}.d .dots button:hover::before{opacity:.85;scale:1.25}.d .dots [aria-checked=true]{width:33px}.d .dots [aria-checked=true]::before{width:22px;opacity:1;background:#EFF7F2;scale:1}
+.d .step{width:38px;opacity:.62;transition:opacity .2s}.d .step:hover,.d .step:focus-visible{opacity:1}.d .step svg{width:9px;height:15px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.d .narrow .step{display:none}.d .narrow .dots button{width:26px;height:40px}.d .narrow .dots [aria-checked=true]{width:36px}
+@media(prefers-reduced-motion:reduce){.d .scenes *,.d .scenes *::before{transition:none!important}}
+
 /* The words change with what one sees: the windows, then the whole objects. */
 .d .pond-words :is(h1,p:not(.pond-links)){display:grid}.d .pond-words :is(.said,.then){grid-area:1/1;transition:opacity .5s,transform .9s cubic-bezier(.2,.8,.25,1),filter .5s}
 .d .then,.d .free .said{opacity:0;transform:translateY(-.34em);filter:blur(7px)}.d .then{transform:translateY(.34em)}.d .free .then{opacity:1;transform:none;filter:none;transition-delay:.28s}.d :not(.free)>.pond-words .said{transition-delay:.28s}
