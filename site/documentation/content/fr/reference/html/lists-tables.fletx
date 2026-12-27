@@ -1,0 +1,109 @@
+// from: c0b44b97
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une liste range des choses qui se suivent, un tableau des choses à deux entrées. Les deux se construisent de l’intérieur : les éléments, puis ce qui les tient.</Lead>
+        <Example id="reference/html/lists-tables"/>
+        <p>Pressez le bouton : le script ajoute une ligne avec <code>insertRow()</code>. Retirez <code>reversed</code> du code et la liste compte à l’endroit.</p>
+        <h2>Les listes</h2>
+        <h3 id="el-ul"><code>&lt;ul&gt;</code></h3>
+        <p>Une liste dont l’ordre ne compte pas.</p>
+        <p>Au départ : un disque devant chaque élément, 40 px de retrait, une ligne de marge. Une liste dans une liste reçoit un cercle, la suivante un carré.</p>
+        <p>Attention. Pour un menu fait d’une liste, écrivez <code>list-style: none; padding: 0;</code>.</p>
+        <h3 id="el-ol"><code>&lt;ol&gt;</code></h3>
+        <p>Une liste numérotée.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>start</code></td><td>le premier numéro</td></tr>
+                <tr><td><code>reversed</code></td><td>compter à rebours</td></tr>
+                <tr><td><code>type</code></td><td><code>1</code>, <code>a</code>, <code>A</code>, <code>i</code> ou <code>I</code></td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : des numéros devant les éléments, 40 px de retrait.</p>
+        <h3 id="el-li"><code>&lt;li&gt;</code></h3>
+        <p>Un élément d’une liste.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>dans un <code>&lt;ol&gt;</code>, le numéro de cet élément. Les suivants partent de lui</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : une ligne avec sa puce.</p>
+        <h3 id="el-menu"><code>&lt;menu&gt;</code></h3>
+        <p>Une liste de commandes, comme les boutons d’une barre d’outils.</p>
+        <p>Au départ : comme <code>&lt;ul&gt;</code>.</p>
+        <h3 id="el-dl"><code>&lt;dl&gt;</code></h3>
+        <p>Des paires : un terme et ce qu’on en dit.</p>
+        <p>Au départ : un bloc avec une ligne de marge.</p>
+        <h3 id="el-dt"><code>&lt;dt&gt;</code></h3>
+        <p>Le terme.</p>
+        <p>Au départ : un bloc.</p>
+        <h3 id="el-dd"><code>&lt;dd&gt;</code></h3>
+        <p>Ce qu’on dit du terme.</p>
+        <p>Au départ : un bloc en retrait de 40 px.</p>
+        <h2>Les tableaux</h2>
+        <h3 id="el-table"><code>&lt;table&gt;</code></h3>
+        <p>Des données en lignes et en colonnes.</p>
+        <p>Au départ : sans bordures, 2 px entre les cases.</p>
+        <p>Attention. Pour des traits entre les cases, écrivez <code>border-collapse: collapse;</code> sur le tableau et une <code>border</code> sur les cases.</p>
+        <h3 id="el-caption"><code>&lt;caption&gt;</code></h3>
+        <p>Le titre du tableau. C’est la première chose à l’intérieur.</p>
+        <p>Au départ : centré, au-dessus du tableau.</p>
+        <h3 id="el-colgroup"><code>&lt;colgroup&gt;</code></h3>
+        <p>Un groupe de colonnes, pour leur donner un style.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>span</code></td><td>combien de colonnes, quand il ne contient pas de <code>&lt;col&gt;</code></td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien de particulier.</p>
+        <h3 id="el-col"><code>&lt;col&gt;</code></h3>
+        <p>Une colonne.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>span</code></td><td>combien de colonnes il représente</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien de particulier. Un <code>background</code> ou un <code>width</code> donné à la colonne se voit.</p>
+        <h3 id="el-thead"><code>&lt;thead&gt;</code></h3>
+        <p>Les lignes des titres de colonnes.</p>
+        <p>Au départ : ses lignes viennent en premier.</p>
+        <h3 id="el-tbody"><code>&lt;tbody&gt;</code></h3>
+        <p>Les lignes de données.</p>
+        <p>Au départ : des lignes centrées en hauteur. Le moteur l’ajoute quand vous écrivez des lignes directement dans le tableau.</p>
+        <p>Attention. <code>table &gt; tr</code> dans un sélecteur ne trouve rien dans une page lue d’un fichier : visez <code>tbody tr</code>.</p>
+        <h3 id="el-tfoot"><code>&lt;tfoot&gt;</code></h3>
+        <p>Les lignes des totaux.</p>
+        <p>Au départ : ses lignes viennent en dernier.</p>
+        <h3 id="el-tr"><code>&lt;tr&gt;</code></h3>
+        <p>Une ligne.</p>
+        <p>Au départ : une ligne du tableau.</p>
+        <h3 id="el-th"><code>&lt;th&gt;</code></h3>
+        <p>Une case qui donne son titre à une ligne ou à une colonne.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>scope</code></td><td><code>row</code> ou <code>col</code> : ce qu’elle titre</td></tr>
+                <tr><td><code>abbr</code></td><td>une forme courte du titre</td></tr>
+                <tr><td><code>colspan</code>, <code>rowspan</code></td><td>combien de colonnes ou de lignes elle occupe</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : en gras et centrée.</p>
+        <h3 id="el-td"><code>&lt;td&gt;</code></h3>
+        <p>Une case de données.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>colspan</code></td><td>combien de colonnes elle occupe</td></tr>
+                <tr><td><code>rowspan</code></td><td>combien de lignes elle occupe</td></tr>
+                <tr><td><code>headers</code></td><td>les <code>id</code> des cases qui lui servent de titre</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : 1 px de marge intérieure, texte à gauche.</p>
+    </Page>;
+}

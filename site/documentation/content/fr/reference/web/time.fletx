@@ -1,0 +1,44 @@
+// from: 2e6e999a
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Faire quelque chose plus tard, encore et encore, ou à chaque image de l'écran.</Lead>
+        <Example id="reference/web/time"/>
+        <p>Écrivez dans le champ, puis arrêtez : <em>Gardé.</em> arrive un instant plus tard. Changez <code>600</code> pour attendre davantage.</p>
+
+        <h2>Une fois, plus tard</h2>
+        <p><code>setTimeout</code> appelle votre fonction après un délai en millièmes de seconde. Il rend un numéro que <code>clearTimeout</code> annule.</p>
+        <Code type="js" text={"const later = setTimeout(save, 600);\n" +
+            "clearTimeout(later);"}/>
+        <p>En Froglet : <code>setTimeout(fun() {"{"} {"}"}, 600);</code>, voyez <Xref page="learn/05-scripts">la leçon sur les scripts</Xref>.</p>
+
+        <h2>Encore et encore</h2>
+        <Code type="js" text={"const tick = setInterval(showTime, 1000);\n" +
+            "clearInterval(tick);"}/>
+        <p>En Froglet, <code>setInterval</code> et <code>clearInterval</code> s'écrivent de la même façon.</p>
+
+        <h2>À chaque image</h2>
+        <p>Pour tout ce qui bouge, demandez l'image suivante : le mouvement suit l'écran. La fonction reçoit l'heure.</p>
+        <Code type="js" text={"function move(now) {\n" +
+            "  frog.style.left = (now / 10 % 300) + \"px\";\n" +
+            "  requestAnimationFrame(move);\n" +
+            "}\n" +
+            "requestAnimationFrame(move);"}/>
+        <p>Pour déplacer un élément sur un trajet connu, <Xref page="reference/web/animations">une animation</Xref> le fait sans votre fonction.</p>
+
+        <h2>D'autres façons d'attendre</h2>
+        <table>
+            <thead><tr><th>Appel</th><th>À savoir</th></tr></thead>
+            <tbody>
+                <tr><td><code>queueMicrotask(fn)</code></td><td>Juste après le script en cours</td></tr>
+                <tr><td><code>requestIdleCallback(fn)</code></td><td>Quand la page n'a rien d'autre à faire</td></tr>
+                <tr><td><code>performance.now()</code></td><td>Les millièmes de seconde depuis l'ouverture, avec décimales</td></tr>
+                <tr><td><code>performance.mark(name)</code></td><td>Poser un repère dans ce temps</td></tr>
+                <tr><td><code>Date.now()</code></td><td>L'heure de l'ordinateur</td></tr>
+                <tr><td><code>AbortSignal.timeout(ms)</code></td><td>Renoncer après un délai, voyez <Xref page="reference/web/fetch#abortsignal">interroger un serveur</Xref></td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

@@ -1,4 +1,4 @@
-// from: 98380474
+// from: 8ffd3378
 include std.dom;
 import site.{Page, Lead, Run, Example, Shot, InFroglet, InHtml, Care, Aside, Xref};
 
@@ -53,7 +53,7 @@ export fun App(): Node {
             <tbody>
                 <tr><td><em>graphics</em></td><td>de grandes images, une très grande fenêtre, du flou et des ombres sur de grandes surfaces</td></tr>
                 <tr><td><em>native heap</em></td><td>de très longues listes, un texte gardé deux fois</td></tr>
-                <tr><td>un deuxième processus</td><td>un <Xref page="learn/10-node">programme Node</Xref> ou une deuxième fenêtre : chacun a sa mémoire</td></tr>
+                <tr><td>un deuxième processus</td><td>un <Xref page="learn/22-node">programme Node</Xref> ou une deuxième fenêtre : chacun a sa mémoire</td></tr>
             </tbody>
         </table>
     </Page>;

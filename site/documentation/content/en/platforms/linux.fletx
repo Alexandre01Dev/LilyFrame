@@ -1,0 +1,37 @@
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Aside, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>On Linux your pages are laid out and drawn by the same engine. Build its library on the machine, and give your pages the fonts that they need.</Lead>
+        <Example id="platforms/linux"/>
+        <p>In FrogLight, <code>--platform linux</code> tells the page that it is on Linux, on any computer: try your rules for <code>[data-platform="linux"]</code> that way.</p>
+
+        <h2>Build the library</h2>
+        <p>With the sources of LilyFrame and Rust on the Linux machine:</p>
+        <Run command={"cd native/lilyframe-embed\ncargo build --release"} on="Linux"/>
+        <p>It makes <code>liblilyframe_embed.so</code> in <code>target/release</code>. The library draws a page into pixels for your program. <code>cargo test --release</code>, in the same folder, checks it on your machine.</p>
+        <p>Then your program opens a page with it: see <Xref page="embed/first">A first picture, in C</Xref>.</p>
+        <Aside>Checked on 27 December 2026 on Linux ARM64, Debian, without network.</Aside>
+
+        <h2>Fonts</h2>
+        <p>A page that asks for Arial, Times New Roman, Courier New or the system font takes what the machine has: Liberation, Arimo, Nimbus, DejaVu or Noto, among others. A machine without any font uses the one that your page brings with <code>@font-face</code>.</p>
+        <p>With no font at all, the message says it:</p>
+        <Code text={"this machine has no font: install one, or give the page its own (@font-face)"}/>
+        <Care>Put your font in the folder of the application and name it in <code>@font-face</code>: the page then looks the same on every Linux.</Care>
+
+        <h2>What an application finds in FrogLight</h2>
+        <table>
+            <thead><tr><th>Part</th><th>On Linux</th></tr></thead>
+            <tbody>
+                <tr><td>Open and save dialogs</td><td><code>zenity</code>, or else <code>kdialog</code>: install one</td></tr>
+                <tr><td>Show in the file manager</td><td>the folder of the file, opened with <code>xdg-open</code></td></tr>
+                <tr><td>Name of the application</td><td><code>--app-id</code> becomes <code>WM_CLASS</code> on X11 and <code>app_id</code> on Wayland</td></tr>
+                <tr><td>Icon</td><td>from a <code>.desktop</code> file named after the <code>app_id</code></td></tr>
+                <tr><td>Menus</td><td>drawn by the page: keep a button for each action</td></tr>
+                <tr><td><code>data-platform</code></td><td><code>linux</code>, on the root element</td></tr>
+            </tbody>
+        </table>
+        <p>Other systems are on <Xref page="platforms/index">One application, everywhere</Xref>.</p>
+    </Page>;
+}

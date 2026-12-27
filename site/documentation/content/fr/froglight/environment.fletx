@@ -1,0 +1,92 @@
+// from: a6728d68
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Quelques réglages passent par l’environnement de FrogLight et non par une option : ce qui répond à une boîte de dialogue, où vont les fichiers, ce qu’il doit raconter.</Lead>
+        <Example id="reference/host/dialog"/>
+        <p>Placez la variable devant la commande. Ici, elle choisit un fichier à la place de la personne :</p>
+        <Run command={"LILYFRAME_DIALOG_ANSWER=\"$HOME/PondNotes/lily.txt\" froglight --site notes --app --grant \"fs=$HOME/PondNotes\" --click 50,140 --wait 400 --capture opened.bmp"} on="macOS"/>
+        <p>Dans PowerShell, définissez-la d’abord sur sa propre ligne :</p>
+        <Run command={"$env:LILYFRAME_DIALOG_ANSWER = \"$HOME\\PondNotes\\lily.txt\""} on="Windows"/>
+        <p>Les options de la ligne de commande sont sur <Xref page="froglight/options">Toutes les options</Xref>.</p>
+
+        <h2>Pour les tests</h2>
+        <table>
+            <thead><tr><th>Variable</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>LILYFRAME_DIALOG_ANSWER</code></td><td>les chemins que répond une boîte : <code>:</code> entre eux, <code>;</code> sous Windows ; vide pour annuler</td></tr>
+                <tr><td><code>LILYFRAME_HOME</code></td><td>ce que répond <code>lilyframe.fs.home()</code></td></tr>
+                <tr><td><code>LILYFRAME_APPROVALS</code></td><td>le fichier de ce que la personne a autorisé</td></tr>
+                <tr><td><code>LILYFRAME_CHOSEN</code></td><td>le fichier de ce que la personne a choisi dans les boîtes</td></tr>
+            </tbody>
+        </table>
+        <Care>Un test qui ne doit pas toucher à vos fichiers donne à <code>LILYFRAME_HOME</code> un dossier vide à lui, et accorde ce dossier avec <code>--grant</code>.</Care>
+
+        <h2>Où les choses sont gardées</h2>
+        <table>
+            <thead><tr><th>Variable</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>LILYFRAME_CACHE</code></td><td>le dossier des scripts compilés et de tout ce qui peut être refait</td></tr>
+                <tr><td><code>LILYFRAME_DATA</code></td><td>le dossier des bases de données des pages, en chemin complet</td></tr>
+                <tr><td><code>LFJS_CODE_CACHE</code></td><td><code>0</code> ne garde aucun script compilé ; un chemin les garde là</td></tr>
+                <tr><td><code>LFJS_CODE_CACHE_MB</code></td><td>la place qu’ils peuvent prendre, 256 si rien n’est dit</td></tr>
+                <tr><td><code>FROGLIGHT_STARTUP_SNAPSHOT</code></td><td><code>0</code> ne garde pas d’image du premier écran</td></tr>
+                <tr><td><code>FROGLIGHT_BUILD_BASE</code></td><td>un <code>.lfb</code> précédent dont <code>--build</code> peut reprendre des morceaux</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Bibliothèques, dessin et fenêtre</h2>
+        <table>
+            <thead><tr><th>Variable</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>FROG_ENGINE</code></td><td>le moteur graphique à charger</td></tr>
+                <tr><td><code>FROG_JSBRIDGE</code></td><td>la bibliothèque qui exécute les scripts, sans projet</td></tr>
+                <tr><td><code>FROG_WEBVIEW</code></td><td>la bibliothèque de la vue web</td></tr>
+                <tr><td><code>FROG_RENDERER</code></td><td>comme <code>--renderer</code></td></tr>
+                <tr><td><code>FROGLIGHT_RENDERER</code></td><td><code>cpu</code> dessine sans la carte graphique</td></tr>
+                <tr><td><code>FROG_MEMORY_BUDGET_MB</code></td><td>comme <code>--memory-budget</code></td></tr>
+                <tr><td><code>FROG_WINDOW_EFFECT</code></td><td><code>regular</code>, <code>clear</code>, <code>sidebar</code> ou <code>transparent</code>, sur macOS et Linux</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Ce qui est dit à la page</h2>
+        <table>
+            <thead><tr><th>Variable</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>LILYFRAME_USER_AGENT</code></td><td>l’agent utilisateur des pages, comme <code>--user-agent</code></td></tr>
+                <tr><td><code>LC_ALL</code>, <code>LC_MESSAGES</code>, <code>LANG</code></td><td>la langue de <code>navigator.language</code> sous Linux ; macOS et Windows prennent le réglage du système</td></tr>
+                <tr><td><code>FROGLIGHT_CHANNEL</code></td><td>où vont les <code>send</code> d’un programme Froglet, comme <code>--channel</code></td></tr>
+                <tr><td><code>FROGLIGHT_FETCH_TOKEN</code></td><td>le jeton envoyé avec un canal <code>fetch:</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>L’inspecteur</h2>
+        <table>
+            <thead><tr><th>Variable</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>LILY_INSPECT_PORT</code></td><td>comme <code>--inspect-port</code></td></tr>
+                <tr><td><code>LILY_INSPECT_DOCK</code></td><td><code>bottom</code> ou <code>window</code> ; à droite sinon</td></tr>
+                <tr><td><code>LILY_INSPECT_MOTION</code></td><td><code>0</code> arrête le mouvement des contours</td></tr>
+                <tr><td><code>LILY_INSPECTOR_PLUGINS</code></td><td>des dossiers de panneaux à vous</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Quand quelque chose ne va pas</h2>
+        <p>Chacune de celles-ci fait dire à FrogLight ce qu’il fait, dans le terminal :</p>
+        <table>
+            <thead><tr><th>Variable</th><th>Ce qu’elle raconte</th></tr></thead>
+            <tbody>
+                <tr><td><code>LILYFRAME_TRACE_IMAGES=1</code></td><td>ce que devient chaque image : fichier, taille, premier dessin</td></tr>
+                <tr><td><code>FROG_TRACE_POINTER=1</code></td><td>chaque appui, et l’élément qui l’a entendu</td></tr>
+                <tr><td><code>FROGLIGHT_TRACE_MENU=1</code></td><td>la barre des menus telle que le système l’a</td></tr>
+                <tr><td><code>LF_TRACE_NODE=1</code></td><td>les programmes Node qui démarrent et s’arrêtent</td></tr>
+                <tr><td><code>LF_TRACE_PTY=1</code></td><td>ce que font les terminaux</td></tr>
+                <tr><td><code>FROGLIGHT_TRACE_COMPILED=1</code></td><td>ce qui a été pris dans un <code>.lfb</code></td></tr>
+            </tbody>
+        </table>
+        <p><strong>Une valeur est fausse.</strong> FrogLight le dit et continue sans elle :</p>
+        <Code text={"memory: --memory-budget or FROG_MEMORY_BUDGET_MB invalid (frog-memory: invalid argument): the budget is off"}/>
+    </Page>;
+}

@@ -1,0 +1,76 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A background is what is painted behind the content of a box: a colour, pictures and gradients, stacked as many as you like.</Lead>
+        <Example id="reference/css/backgrounds"/>
+        <p>In <code>style.css</code>, change the angle of <code>.sunrise</code>, or the distance between the dots of <code>.dots</code>: the window follows.</p>
+        <h2>Colour and pictures</h2>
+        <h3><code>background-color</code></h3>
+        <p>Fills the box with one colour, under every picture. Every way of writing a colour is on <Xref page="reference/css/colours">the colours page</Xref>.</p>
+        <p>First value: <code>transparent</code>. Not passed to the children.</p>
+        <h3><code>background-image</code></h3>
+        <p>Paints one or several pictures. The first one in the list is on top.</p>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>none</code></td><td>No picture.</td></tr>
+            <tr><td><code>url(leaf.svg)</code></td><td>A picture of the folder, or a <code>data:</code> address.</td></tr>
+            <tr><td><code>linear-gradient()</code></td><td>A change of colour along a line. See below.</td></tr>
+            <tr><td><code>radial-gradient()</code></td><td>Around a centre.</td></tr>
+            <tr><td><code>conic-gradient()</code></td><td>Turning around a centre.</td></tr>
+            <tr><td><code>image-set()</code></td><td>Several sizes of the same picture: the screen takes the one that suits it.</td></tr>
+            <tr><td><code>light-dark(a, b)</code></td><td>The first picture by day, the second at night, as <code>color-scheme</code> says.</td></tr>
+        </tbody></table>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <h2>Gradients</h2>
+        <p>A gradient is a picture that the engine draws at the size of the box. Each colour can have its place, such as <code>red 30%</code>. Two places for one colour, such as <code>red 0 33%</code>, make a flat band.</p>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>linear-gradient(90deg, a, b)</code></td><td>Along a line. Also <code>to right</code>, <code>to bottom left</code>.</td></tr>
+            <tr><td><code>radial-gradient(circle at 30% 30%, a, b)</code></td><td>A circle or an <code>ellipse</code>, its centre where you say; <code>closest-side</code>, <code>farthest-corner</code> give its size.</td></tr>
+            <tr><td><code>conic-gradient(from 45deg at 50% 50%, a, b)</code></td><td>Around the centre, like a clock hand.</td></tr>
+            <tr><td><code>repeating-linear-gradient()</code></td><td>The same pattern again and again: stripes, lined paper.</td></tr>
+            <tr><td><code>repeating-radial-gradient()</code></td><td>Rings.</td></tr>
+            <tr><td><code>repeating-conic-gradient()</code></td><td>Rays.</td></tr>
+        </tbody></table>
+        <p>A number between two colours moves the middle of the change. <code>linear-gradient(in oklab, blue, yellow)</code> mixes the colours in another colour space; <code>in oklch longer hue</code> takes the long way around the wheel.</p>
+        <h2>Size and place</h2>
+        <h3><code>background-size</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>auto</code></td><td>The size of the picture.</td></tr>
+            <tr><td><code>cover</code></td><td>Fills the box, and cuts what sticks out.</td></tr>
+            <tr><td><code>contain</code></td><td>The whole picture, as large as it fits.</td></tr>
+            <tr><td><code>40px 20px</code></td><td>A width and a height, in lengths or percentages.</td></tr>
+        </tbody></table>
+        <p>First value: <code>auto</code>. Not passed to the children.</p>
+        <h3><code>background-position</code>, <code>background-position-x</code>, <code>background-position-y</code></h3>
+        <p>Places the picture: <code>center</code>, <code>right 10px bottom 5px</code>, <code>30% 70%</code>. The two longhands set one direction each.</p>
+        <p>First value: <code>0% 0%</code>. Not passed to the children.</p>
+        <h3><code>background-repeat</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>repeat</code></td><td>Again in both directions.</td></tr>
+            <tr><td><code>repeat-x</code>, <code>repeat-y</code></td><td>In one direction only.</td></tr>
+            <tr><td><code>no-repeat</code></td><td>Once.</td></tr>
+        </tbody></table>
+        <p>To fit a tile a whole number of times, give it a share of the box: <code>background-size: 25% 50%</code>.</p>
+        <p>First value: <code>repeat</code>. Not passed to the children.</p>
+        <h2>Where it starts and stops</h2>
+        <h3><code>background-origin</code>, <code>background-clip</code></h3>
+        <p><code>background-origin</code> says from which box the picture is placed, <code>background-clip</code> where the paint stops.</p>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>border-box</code></td><td>Out to the outside of the border.</td></tr>
+            <tr><td><code>padding-box</code></td><td>Inside the border.</td></tr>
+            <tr><td><code>content-box</code></td><td>Inside the padding.</td></tr>
+            <tr><td><code>text</code></td><td>For <code>background-clip</code>: the paint shows through the letters. Give the text <code>color: transparent</code>.</td></tr>
+        </tbody></table>
+        <p>A border made of a gradient comes from <code>border-image</code>, on <Xref page="reference/css/borders">the borders page</Xref>.</p>
+        <p>First value: <code>padding-box</code> for <code>background-origin</code>, <code>border-box</code> for <code>background-clip</code>. Not passed to the children.</p>
+        <h3><code>background-attachment</code></h3>
+        <p>A background stays with its box (<code>scroll</code>). To have a picture that moves with what one scrolls, put it on the element inside the scrolling box; to have one that stays still, put it on the box that scrolls.</p>
+        <p>First value: <code>scroll</code>. Not passed to the children.</p>
+        <h2>All in one</h2>
+        <h3><code>background</code></h3>
+        <p>Sets the colour, pictures, positions, sizes, repeats, boxes and attachment at once. Layers are separated by commas, the size comes after a slash, and the colour goes in the last layer.</p>
+        <h3><code>background-blend-mode</code></h3>
+        <p>To mix two pictures, give the top one its own element, or <code>::before</code>, and set [<code>mix-blend-mode</code> on it](reference/css/effects). That draws the mix in every window.</p>
+    </Page>;
+}

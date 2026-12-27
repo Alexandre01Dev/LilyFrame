@@ -1,0 +1,104 @@
+// from: 96318893
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un script lit le style d'un élément, le change, et suit les choix du système.</Lead>
+        <Example id="reference/web/styles"/>
+        <p>Appuyez sur les deux boutons. Puis donnez une autre couleur à <code>--edge</code> dans <code>notes.js</code>.</p>
+
+        <h2>Poser un style</h2>
+        <p><code>element.style</code> est le style écrit sur l'élément lui-même. Une variable CSS se pose avec <code>setProperty</code>.</p>
+        <Code type="js" text={"note.style.fontSize = \"20px\";\n" +
+            "note.style.setProperty(\"--edge\", \"#d9822b\");"}/>
+        <p>En Froglet : <code>note.style.setProperty("--edge", "#d9822b");</code>, voyez <Xref page="learn/05-scripts">la leçon sur les scripts</Xref>.</p>
+
+        <h2>Lire le style en vigueur</h2>
+        <p><code>getComputedStyle</code> donne ce que décident ensemble les feuilles et l'élément.</p>
+        <Code type="js" text={"const style = getComputedStyle(note);\n" +
+            "console.log(style.fontSize);"}/>
+
+        <h2>Suivre le système</h2>
+        <p><code>matchMedia</code> pose une requête de média et vous prévient quand la réponse change.</p>
+        <Code type="js" text={"const dark =\n" +
+            "  matchMedia(\"(prefers-color-scheme: dark)\");\n" +
+            "dark.addEventListener(\"change\", () => {\n" +
+            "  console.log(dark.matches);\n" +
+            "});"}/>
+        <p>Dans la seule feuille de style, <code>light-dark()</code> et <code>@media</code> le font sans script : voyez <Xref page="guides/dark">le mode sombre</Xref>.</p>
+
+        <h2>Ajouter une feuille entière</h2>
+        <Code type="js" text={"const sheet = new CSSStyleSheet();\n" +
+            "sheet.replaceSync(\".done { opacity: .5 }\");\n" +
+            "document.adoptedStyleSheets = [sheet];"}/>
+
+        <h2>Les interfaces</h2>
+        <h3><code>CSSStyleDeclaration</code></h3>
+        <p>Un ensemble de déclarations : <code>element.style</code>, <code>getComputedStyle(element)</code>, ou le corps d'une règle.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>style.color</code>, <code>style.fontSize</code></td><td>Une propriété, sous son nom JavaScript</td></tr>
+                <tr><td><code>getPropertyValue(n)</code>, <code>setProperty(n, v)</code></td><td>Par son nom CSS, variables comprises</td></tr>
+                <tr><td><code>removeProperty(n)</code></td><td>La retirer</td></tr>
+                <tr><td><code>cssText</code></td><td>Tout, en texte</td></tr>
+            </tbody>
+        </table>
+        <h3><code>StyleSheet</code></h3>
+        <p>La partie commune des feuilles. Celle que vous rencontrez est sa sorte <code>CSSStyleSheet</code>.</p>
+        <h3><code>CSSStyleSheet</code></h3>
+        <p>Une feuille de la page, dans <code>document.styleSheets</code>, ou une que vous créez avec <code>new CSSStyleSheet()</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>cssRules</code></td><td>Ses règles</td></tr>
+                <tr><td><code>insertRule(text, i)</code>, <code>deleteRule(i)</code></td><td>Les changer</td></tr>
+                <tr><td><code>replace(text)</code>, <code>replaceSync(text)</code></td><td>Écrire tout le contenu</td></tr>
+                <tr><td><code>disabled</code></td><td>La mettre hors service</td></tr>
+                <tr><td><code>ownerNode</code>, <code>href</code></td><td>D'où elle vient</td></tr>
+            </tbody>
+        </table>
+        <h3><code>CSSRule</code></h3>
+        <p>Une règle d'une feuille, prise dans <code>cssRules</code>. Chaque sorte, règle de style ou <code>@media</code>, ajoute ses membres.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>cssText</code></td><td>La règle en texte</td></tr>
+                <tr><td><code>selectorText</code>, <code>style</code></td><td>Pour une règle de style</td></tr>
+                <tr><td><code>cssRules</code></td><td>Les règles à l'intérieur, pour <code>@media</code> et semblables</td></tr>
+                <tr><td><code>type</code>, <code>parentRule</code>, <code>parentStyleSheet</code></td><td>Quoi et où</td></tr>
+            </tbody>
+        </table>
+        <h3><code>MediaQueryList</code></h3>
+        <p>Ce que rend <code>matchMedia</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>matches</code>, <code>media</code></td><td>La réponse, et la question</td></tr>
+                <tr><td><code>addEventListener("change", fn)</code></td><td>Être prévenu d'un changement</td></tr>
+            </tbody>
+        </table>
+        <h3><code>FontFace</code></h3>
+        <p>Une police donnée par un script : <code>new FontFace(nom, "url(…)")</code>, puis <code>document.fonts.add(police)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>load()</code></td><td>Lire le fichier, en promesse</td></tr>
+                <tr><td><code>status</code>, <code>loaded</code></td><td>Où elle en est</td></tr>
+                <tr><td><code>family</code>, <code>style</code>, <code>weight</code></td><td>Sa description</td></tr>
+            </tbody>
+        </table>
+        <h3><code>FontFaceSet</code></h3>
+        <p>Les polices de la page : <code>document.fonts</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>ready</code></td><td>Une promesse tenue quand les polices sont lues</td></tr>
+                <tr><td><code>add</code>, <code>delete</code>, <code>has</code>, <code>size</code></td><td>La liste</td></tr>
+                <tr><td><code>load(font)</code>, <code>check(font)</code></td><td>Lire, ou tester, une police comme <code>"16px Pond"</code></td></tr>
+                <tr><td><code>status</code></td><td><code>loading</code> ou <code>loaded</code></td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

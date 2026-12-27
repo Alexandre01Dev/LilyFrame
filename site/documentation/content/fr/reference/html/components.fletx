@@ -1,0 +1,50 @@
+// from: 31981152
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Quand un morceau de page revient, écrivez-le une fois. Un modèle garde son HTML, et une balise à vous le dessine partout où vous l’écrivez.</Lead>
+        <Example id="reference/html/components"/>
+        <p>Ajoutez un <code>&lt;frog-card&gt;</code> dans le code, avec un nom dans <code>slot="name"</code>. Sans nom, la carte affiche <em>Une invitée</em>.</p>
+        <h3 id="el-template"><code>&lt;template&gt;</code></h3>
+        <p>Du HTML lu et mis de côté : rien ne s’affiche et aucun script ne s’exécute. Un script le copie avec <code>content.cloneNode(true)</code>.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>shadowrootmode</code></td><td><code>open</code> ou <code>closed</code> : le contenu devient l’arbre caché de l’élément qui le contient, sans script</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien.</p>
+        <h3 id="el-slot"><code>&lt;slot&gt;</code></h3>
+        <p>Dans un arbre caché, l’endroit où apparaît ce qui est écrit à l’intérieur de votre balise.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code></td><td>reçoit le contenu qui dit <code>slot="…"</code> avec ce nom. Sans lui, reçoit le reste</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien de particulier (<code>display: contents</code>). Son propre contenu s’affiche quand personne ne le remplit.</p>
+        <h2>Une balise à vous</h2>
+        <p>Son nom contient un trait d’union, comme <code>frog-card</code>. <code>customElements.define()</code> le relie à une classe qui étend <code>HTMLElement</code>.</p>
+        <table>
+            <thead><tr><th>Dans la classe</th><th>Quand elle s’exécute</th></tr></thead>
+            <tbody>
+                <tr><td><code>constructor()</code></td><td>l’élément est créé</td></tr>
+                <tr><td><code>connectedCallback()</code></td><td>il entre dans la page</td></tr>
+                <tr><td><code>disconnectedCallback()</code></td><td>il en sort</td></tr>
+                <tr><td><code>attributeChangedCallback()</code></td><td>un attribut cité dans <code>static observedAttributes</code> change</td></tr>
+            </tbody>
+        </table>
+        <h2>L’arbre fermé</h2>
+        <p><code>attachShadow({"{"} mode: "closed" {"}"})</code> donne à l’élément un arbre à lui. Les styles écrits dedans y restent, ceux de la page n’y entrent pas, et vu du dehors <code>element.shadowRoot</code> vaut <code>null</code>. Gardez ce que rend <code>attachShadow</code> si vous avez besoin de l’arbre plus tard.</p>
+        <table>
+            <thead><tr><th>Sélecteur</th><th>Ce qu’il atteint</th></tr></thead>
+            <tbody>
+                <tr><td><code>:host</code></td><td>dans l’arbre : l’élément lui-même</td></tr>
+                <tr><td><code>::slotted(em)</code></td><td>dans l’arbre : ce qu’un slot a reçu</td></tr>
+                <tr><td><code>frog-card::part(title)</code></td><td>depuis la page : un élément de l’arbre qui a <code>part="title"</code></td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

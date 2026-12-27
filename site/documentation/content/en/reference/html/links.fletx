@@ -1,0 +1,55 @@
+include std.dom;
+import site.{Page, Lead, Example, Yet};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A link leads to a place in the page, to another page or to the web. <code>&lt;a&gt;</code> does all three, with one attribute.</Lead>
+        <Example id="reference/html/links"/>
+        <p>Click <em>The bank</em>, then move over a link: the script reads the parts of its address.</p>
+        <h2>Where a link leads</h2>
+        <table>
+            <thead><tr><th>You write</th><th>What happens</th></tr></thead>
+            <tbody>
+                <tr><td><code>href="#bank"</code></td><td>the window scrolls to the element with <code>id="bank"</code></td></tr>
+                <tr><td><code>href="second.html"</code></td><td>that page of your folder opens in place of this one</td></tr>
+                <tr><td><code>href="https://…"</code></td><td>a click opens the system’s browser</td></tr>
+                <tr><td><code>href="mailto:…"</code></td><td>a click opens the mail program</td></tr>
+            </tbody>
+        </table>
+        <h3 id="el-a"><code>&lt;a&gt;</code></h3>
+        <p>The link.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>href</code></td><td>where it leads</td></tr>
+                <tr><td><code>target</code></td><td><code>_blank</code> asks for another window</td></tr>
+                <tr><td><code>rel</code></td><td>what the target is for you, such as <code>noopener</code></td></tr>
+                <tr><td><code>hreflang</code>, <code>type</code></td><td>the language and the kind of the target</td></tr>
+            </tbody>
+        </table>
+        <p>At first: blue and underlined, with a hand under the pointer. Lighter blue at night when the page has a dark scheme.</p>
+        <p>Watch out. An <code>&lt;a&gt;</code> with no <code>href</code> is not a link: it has no colour and <code>Tab</code> skips it. For an action, use <code>&lt;button&gt;</code>.</p>
+        <h3 id="el-map"><code>&lt;map&gt;</code></h3>
+        <p>Names a set of zones over a picture. The picture points to it with <code>usemap="#name"</code>.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code></td><td>the name that <code>usemap</code> repeats</td></tr>
+            </tbody>
+        </table>
+        <p>At first: nothing of its own.</p>
+        <h3 id="el-area"><code>&lt;area&gt;</code></h3>
+        <p>One zone of a <code>&lt;map&gt;</code>, a link or not.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>shape</code></td><td><code>rect</code>, <code>circle</code> or <code>poly</code></td></tr>
+                <tr><td><code>coords</code></td><td>its points, in the pixels of the picture</td></tr>
+                <tr><td><code>href</code>, <code>alt</code></td><td>where it leads and what it says</td></tr>
+            </tbody>
+        </table>
+        <p>At first: nothing.</p>
+        <p>Watch out. Clicking a zone in a FrogLight window: <Yet/> Today, lay an <code>&lt;a&gt;</code> over the picture with <code>position: absolute</code>, one a zone.</p>
+        <p>A script moves the window with <code>location.href = "second.html"</code>, and <code>history.back()</code> returns.</p>
+    </Page>;
+}

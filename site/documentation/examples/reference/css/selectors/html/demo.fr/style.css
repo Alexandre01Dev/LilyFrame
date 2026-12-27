@@ -1,0 +1,23 @@
+body {
+  margin: 16px;
+  font: 16px system-ui, sans-serif;
+  color: #1d3326;
+  background: #f4f7f5;
+}
+h2 { margin: 0 0 8px; font-size: 18px; }
+.list { margin: 0; padding: 0; list-style: none; }
+.list li { padding: 8px 12px; }
+.list li:nth-child(odd) { background: white; }
+.list li:hover { background: #cfe6d6; }
+.list li.done {
+  color: #6b7d72;
+  text-decoration: line-through;
+}
+.list li:first-child::before {
+  content: "Ensuite : ";
+  font-weight: 700;
+}
+h2:has(+ .list .done)::after {
+  content: " (1)";
+  color: #2f7d55;
+}

@@ -1,0 +1,31 @@
+// from: 7ec2c2f9
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un composant Swing, ou des pixels en mémoire. Java 22 ou plus récent, sans JNI ni dépendance.</Lead>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion"/>
+
+        <h2>Installer</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Les classes sont dans <code>bindings/java/src</code>. Compilez-les avec les vôtres, et donnez à Java <code>--enable-native-access=ALL-UNNAMED</code>. Les bibliothèques sont celles de <code>bindings/lib</code>.</p>
+
+        <h2>Montrer une page</h2>
+        <Code file="Game.java" text={"LilyFramePanel panel = new LilyFramePanel(\n    Path.of(\"ui/hud.fletx\"),\n    new View.Options(292, 260));\nPage hud = panel.page();"}/>
+        <p>Ajoutez le panneau à un <code>JFrame</code>. Il transmet tout seul la souris, les touches, sa taille et l’échelle de l’écran. Sans Swing, <code>Page.open</code> donne la même page.</p>
+
+        <h2>Donner une valeur</h2>
+        <Code file="Game.java" text={"hud.set(\"health\", 73);\nhud.set(\"items\",\n    List.of(new Item(\"Sword\", 1, \"epic\")));\nint now = hud.call(\"heal\", Integer.class, 10);\nhud.onChange(\"health\", Integer.class,\n    System.out::println);"}/>
+        <p>Les enregistrements, tableaux associatifs, listes, tableaux et énumérations de Java deviennent les valeurs de la page. Un mauvais nom est une erreur à l’appel.</p>
+
+        <h2>Recevoir un clic</h2>
+        <Code file="Game.java" text={"hud.define(\"use\",\n    (String item) -> System.out.println(item));"}/>
+        <p>Un clic sur une case appelle <code>use</code>. Dans un panneau, vos fonctions tournent sur le fil des événements : elles peuvent toucher à Swing.</p>
+
+        <h2>Tout l’exemple</h2>
+        <p>L’exemple pose la page sur une scène que Swing dessine.</p>
+        <Excerpt id="embed/java" file="Hud.java"/>
+        <Run command={"bash bindings/java/run.sh Hud"} on="macOS"/>
+    </Page>;
+}

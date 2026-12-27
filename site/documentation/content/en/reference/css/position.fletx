@@ -1,0 +1,79 @@
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A box normally stands where the page puts it. These properties move it, pin it to a corner or keep it on the screen, and say what passes in front.</Lead>
+        <Example id="reference/css/position"/>
+        <p>Change <code>top</code>, <code>right</code> or <code>z-index</code> in <code>style.css</code> and watch the badge and the cards. Scroll the list: its title stays.</p>
+
+        <h2>Choose how the box is placed</h2>
+
+        <h3 id="position"><code>position</code></h3>
+        <p>The way the box is placed. The offsets below act on every value but <code>static</code>.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>static</code></td><td>in its place in the page</td></tr>
+                <tr><td><code>relative</code></td><td>in its place, then shifted; the neighbours do not move</td></tr>
+                <tr><td><code>absolute</code></td><td>taken out of the page, placed against the nearest box around it that is positioned</td></tr>
+                <tr><td><code>fixed</code></td><td>placed against the window: it stays when the page scrolls</td></tr>
+                <tr><td><code>sticky</code></td><td>scrolls with the page, then stays at the offset that you give</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>static</code>. Passes to children: no.</p>
+        <Care>A <code>sticky</code> box needs an offset, such as <code>top: 0</code>, and it stays only inside its parent.</Care>
+
+        <h2>The offsets</h2>
+
+        <h3 id="top"><code>top</code>, <code>right</code>, <code>bottom</code>, <code>left</code></h3>
+        <p>The distance from an edge. With <code>relative</code> it is the shift; with <code>absolute</code> and <code>fixed</code> it is the distance from the edge of the box of reference.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>no distance asked: the box stays where it would be</td></tr>
+                <tr><td><code>&lt;length&gt;</code></td><td>this far from the edge</td></tr>
+                <tr><td><code>&lt;percentage&gt;</code></td><td>a share of the box of reference</td></tr>
+                <tr><td><code>-10px</code></td><td>a negative value goes past the edge</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+
+        <h3 id="inset"><code>inset</code></h3>
+        <p>The four offsets in one, written like <code>margin</code>. <code>inset: 0</code> covers the box of reference.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>0</code></td><td>all four edges</td></tr>
+                <tr><td><code>10px 20px</code></td><td>top and bottom, then left and right</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+
+        <h3 id="inset-block"><code>inset-block</code>, <code>inset-inline</code>, <code>inset-block-start</code>, <code>inset-block-end</code>, <code>inset-inline-start</code>, <code>inset-inline-end</code></h3>
+        <p>The same offsets named after the writing: in a text from right to left, <code>inset-inline-start</code> is the right edge.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>the distance</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+        <p>To tie a floating box to another element, such as a menu under its button, see <Xref page="reference/css/anchors">Anchors and floating panels</Xref>.</p>
+
+        <h2>Layers</h2>
+
+        <h3 id="z-index"><code>z-index</code></h3>
+        <p>Which box passes in front when two overlap: the larger number wins. It acts on positioned boxes and on the items of a flex box or a grid.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>in the order of the page: the later one is in front</td></tr>
+                <tr><td><code>1</code></td><td>in front of the boxes that say nothing</td></tr>
+                <tr><td><code>-1</code></td><td>behind the content of its parent</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+        <p>A <code>z-index</code> makes a group of its own: what is inside it cannot pass in front of what is in front of the group. <code>isolation: isolate</code> makes such a group on purpose, see <Xref page="reference/css/effects">Filters, masks and blending</Xref>.</p>
+    </Page>;
+}

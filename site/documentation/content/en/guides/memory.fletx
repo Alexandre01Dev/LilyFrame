@@ -52,7 +52,7 @@ export fun App(): Node {
             <tbody>
                 <tr><td><em>graphics</em></td><td>large pictures, a very large window, blur and shadows on large surfaces</td></tr>
                 <tr><td><em>native heap</em></td><td>very long lists, text kept twice</td></tr>
-                <tr><td>a second process</td><td>a <Xref page="learn/10-node">Node program</Xref> or a second window: each has its own memory</td></tr>
+                <tr><td>a second process</td><td>a <Xref page="learn/22-node">Node program</Xref> or a second window: each has its own memory</td></tr>
             </tbody>
         </table>
     </Page>;

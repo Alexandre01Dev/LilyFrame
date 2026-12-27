@@ -1,0 +1,51 @@
+// from: d3d37967
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un fichier <code>.lfb</code> est votre page déjà compilée, avec ce qu’il lui faut à côté. Une commande le fabrique, et FrogLight l’ouvre.</Lead>
+        <Example id="froglight/bundle"/>
+        <p>Pour les étapes avec une application entière, voyez <Xref page="learn/25-one-file">la leçon 25</Xref>.</p>
+
+        <h2>En fabriquer un</h2>
+        <Run command={"froglight --site notes --app --size 640x220 --build notes.lfb"}/>
+        <Run command={"froglight notes.lfb"}/>
+        <p>FrogLight dit ce qui y est entré :</p>
+        <Code text={"froglight: built notes.lfb (137739 bytes, 2 assets, 143 selectors, 3 sheets, 5 metric sets, 10 raster bytes)"}/>
+
+        <h2>Ce qu’il contient</h2>
+        <table>
+            <thead><tr><th>Partie</th><th>Ce qu’elle renferme</th></tr></thead>
+            <tbody>
+                <tr><td>La page</td><td>ses éléments, ses règles de style et sa mise en page, déjà lus et calculés</td></tr>
+                <tr><td>Les images</td><td>décodées à la taille demandée</td></tr>
+                <tr><td>Les scripts</td><td><code>.js</code>, <code>.mjs</code>, <code>.cjs</code>, <code>.wasm</code></td></tr>
+                <tr><td>Les fichiers</td><td>le manifeste (<code>.webmanifest</code>), les images, les polices, le son et la vidéo</td></tr>
+                <tr><td>Froglet</td><td>la bibliothèque native d’un programme compilé pour la machine</td></tr>
+                <tr><td>La fenêtre</td><td>le nom de la page, la taille, et <code>--app</code> quand vous l’avez demandé</td></tr>
+            </tbody>
+        </table>
+        <p><strong>Restent dehors :</strong> les dossiers dont le nom commence par un point, <code>node_modules</code>, <code>target</code>, <code>tests</code>, <code>test</code>, <code>obj</code>, les fichiers avec <code>.test.</code> ou <code>.spec.</code> dans leur nom, les liens, et les autres sortes de fichiers.</p>
+        <Care>Un fichier <code>.json</code> ou <code>.txt</code> n’est pas emporté. Les données qu’un script lit en tournant vont dans un fichier <code>.js</code>.</Care>
+        <p>Une seule page y entre. Un fichier contient 256 Mo au plus, et chaque partie 96 Mo au plus. Les sources des scripts peuvent y être lues.</p>
+
+        <h2>Comment il est relu</h2>
+        <p>Le fichier commence par <code>LFBUNDLE</code>, puis sa version, 15, puis la marque d’une application, <code>LFA1</code>. Viennent ensuite des sections, avec un nom de quatre lettres, une longueur et les octets : <code>META</code>, <code>FACE</code>, <code>NODE</code>, <code>IMGS</code> et <code>LAOT</code>. Une vérification de tous les octets précède le <code>END</code> final.</p>
+        <p>FrogLight lit tout d’abord, déballe les fichiers dans un dossier privé à lui, et retire ce dossier à la fermeture. Un fichier ne se donne jamais une permission : <code>--grant</code> est tapé par qui l’ouvre.</p>
+
+        <h2>Ce qui le rend invalide</h2>
+        <table>
+            <thead><tr><th>Le terminal affiche</th><th>Pourquoi</th></tr></thead>
+            <tbody>
+                <tr><td><code>froglight: invalid compiled application header</code></td><td>le fichier est coupé, ou vient d’une autre version de FrogLight</td></tr>
+                <tr><td><code>froglight: corrupt compiled application</code></td><td>des octets ont changé en route</td></tr>
+                <tr><td><code>froglight: no.lfb: not a LilyFrame bundle</code></td><td>c’est une autre sorte de fichier</td></tr>
+                <tr><td><code>froglight: nothing.lfb: No such file or directory (os error 2)</code></td><td>le chemin est faux</td></tr>
+            </tbody>
+        </table>
+        <p>Donnez le fichier avec le FrogLight qui l’a fabriqué, et refaites-le après avoir mis FrogLight à jour.</p>
+        <p>À la fabrication, <code>--build expects an output with extension .lfb</code> réclame cette terminaison, et <code>output exists and is not an application bundle</code> signifie que le nom est pris par un autre fichier, qui reste tel quel.</p>
+        <p>La vérification trouve les dégâts. Elle ne dit pas qui a fait le fichier : envoyez-le par un moyen auquel vous faites confiance tous les deux.</p>
+    </Page>;
+}

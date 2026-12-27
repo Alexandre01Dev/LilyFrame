@@ -1,0 +1,21 @@
+include std.dom;
+
+export fun App(): Node {
+    state note = "Five lily pads.";
+    state answer = "Not saved yet.";
+
+    document.addEventListener("kept",
+        fun(e: Event) { answer = e.data ?? ""; });
+
+    return <main>
+        <h1>Pond notes</h1>
+        <textarea aria-label="Your note"
+            onInput={fun(e: Event) {
+                note = e.target.value;
+            }}>{note}</textarea>
+        <button onClick={fun(e: Event) {
+            send("keep", note);
+        }}>Save</button>
+        <p>{answer}</p>
+    </main>;
+}

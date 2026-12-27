@@ -1,0 +1,34 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>One node, <code>LilyFrameView</code>, shows a page over a 2D or a 3D scene. It works from C# and from GDScript.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion">
+            The page that the Godot example shows, as the library draws it.
+        </Shot>
+
+        <h2>Install</h2>
+        <p>Build the libraries and pack the addon. You need Godot 4's .NET edition (run with Godot 4.8) and .NET 10.</p>
+        <Run command={"bash bindings/build.sh\nbash bindings/godot/pack.sh"} on="macOS"/>
+        <p>Copy <code>addons/lilyframe</code> from <code>bindings/out/godot</code> into your project, and add this line to your <code>.csproj</code>, so that the libraries go with what Godot exports:</p>
+        <Code file="game.csproj" text={"<Import Project=\"addons/lilyframe/LilyFrame.props\" />"}/>
+
+        <h2>Show a page</h2>
+        <p>Add a <code>LilyFrameView</code> to your scene, name it <code>Hud</code>, give it a size, and set <em>File</em> to <code>res://hud/hud.fletx</code>. That is all for the picture. It takes the mouse, the wheel, a trackpad, the keys and the input method.</p>
+
+        <h2>Give a value</h2>
+        <Code file="Main.cs" text={"public override void _Ready()\n{\n    Page hud = GetNode<LilyFrameView>(\"Hud\").Page!;\n    hud.Define(\"use\",\n        (string item) => GD.Print(item));\n    hud.Set(\"health\", 73);\n}"}/>
+        <p>The same from GDScript:</p>
+        <Code file="main.gd" text={"@onready var hud = $Hud\n\nfunc _ready() -> void:\n	hud.Define(\"use\", func(item): print(item))\n	hud.SetValue(\"health\", 73)"}/>
+
+        <h2>Hear a click</h2>
+        <p>Define the functions that the page asks for, as above. A click on a slot calls <code>use</code>. When the page changes a value, C# gets <code>OnChange&lt;int&gt;("health", …)</code> and GDScript the signal <code>ValueChanged</code>.</p>
+        <p>The page runs on the main thread, so your functions may use the whole scene. <em>Threaded</em> gives it a thread of the library's, so that a slow page never slows a frame; your functions then run there, where the scene cannot be used.</p>
+
+        <h2>The whole example</h2>
+        <Excerpt id="embed/godot" file="World.cs"/>
+        <Run command={"bash bindings/run.sh godot hud"} on="macOS"/>
+        <p>An exported game reads its pages from the disk, beside the executable. Build them there with <code>frog embed --release</code>.</p>
+    </Page>;
+}

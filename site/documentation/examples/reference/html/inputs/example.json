@@ -1,0 +1,1 @@
+{"id": "reference/html/inputs", "folder": "inputs", "order": ["index.html", "show.js", "go.svg", "style.css"], "run": {"html": "froglight --site inputs --size 480x820"}, "window": {"height": 560}}

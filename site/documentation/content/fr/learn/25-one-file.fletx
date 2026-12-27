@@ -1,0 +1,82 @@
+// from: d936763d
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Folder, Care, InFroglet, InHtml, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une commande met toute l’application dans un seul fichier. Quelqu’un d’autre l’ouvre, sans votre dossier et sans frog.</Lead>
+        <Example id="learn/25-one-file"/>
+        <InFroglet><p>
+            La première commande est celle que vous connaissez. La deuxième fait <code>notes.lfb</code>. La troisième l’ouvre, et vous
+            pouvez la taper n’importe où : mettez le fichier sur votre bureau et essayez.
+        </p></InFroglet>
+        <InHtml><p>
+            La première commande fait <code>notes.lfb</code>. La deuxième l’ouvre, et vous pouvez la taper n’importe où : mettez le
+            fichier sur votre bureau et essayez.
+        </p></InHtml>
+        <InFroglet><Run command="froglight --site notes --page notes.html --app --size 720x480 --build notes.lfb" output="learn/25-one-file/output/built.txt"/></InFroglet>
+
+        <h2>Ce qu’il y a dans le fichier</h2>
+        <ul>
+            <li>la page, ses styles, ses images et ses polices ;</li>
+            <InFroglet><li>votre programme, compilé pour le système de la machine qui l’a fait ;</li></InFroglet>
+            <InHtml><li>vos scripts, que l’on peut lire si on les cherche ;</li></InHtml>
+            <li>la taille de fenêtre que vous avez demandée.</li>
+        </ul>
+        <p>
+            Ce qui commence par un point et les fichiers de test restent dehors. FrogLight aussi : la personne en a besoin pour ouvrir
+            votre fichier. Le guide <Xref page="guides/package">Donner votre application</Xref> va plus loin.
+        </p>
+
+        <InFroglet>
+            <h2>Les notes vont chez la personne</h2>
+            <p>
+                Jusqu’ici, elles allaient dans <code>saved</code>, à côté du projet. Ce dossier est sur votre ordinateur, et personne
+                d’autre ne l’a. Deux fichiers changent donc, <code>files.flet</code> ci-dessus et le projet :
+            </p>
+            <Excerpt id="learn/25-one-file" file="project.pad"/>
+            <p>
+                <code>env.get("HOME")</code> donne le dossier de la personne qui a ouvert l’application ; sur Windows, il
+                s’appelle <code>USERPROFILE</code>. <code>??</code> donne le suivant quand le premier n’existe pas.
+            </p>
+            <p>
+                Dans <code>project.pad</code>, <code>capability env</code> nomme les variables que le programme peut lire,
+                et <code>capability froglet-native</code> dit qu’il peut travailler hors du dossier du projet.
+            </p>
+        </InFroglet>
+
+        <h2>Le fichier ne se donne aucun droit</h2>
+        <InFroglet>
+            <p>La personne qui l’ouvre dit oui, avec <code>--grant</code>. Sans cela, la page est dessinée et rien ne répond :</p>
+            <Run command="froglight notes.lfb --app" output="learn/25-one-file/output/no-grant.txt"/>
+        </InFroglet>
+        <InHtml><p>
+            La personne qui l’ouvre dit oui, avec <code>--grant</code>, et nomme le dossier. Sans cela, <code>lilyframe.fs</code> n’existe
+            pas et la liste reste vide.
+        </p></InHtml>
+        <Care>
+            Le fichier n’est pas signé. FrogLight peut détecter un fichier endommagé, sans pouvoir en identifier l’auteur.
+            Pour le partager, choisissez un moyen de transmission auquel vous faites confiance tous les deux.
+        </Care>
+
+        <h2>Ce qui change dans la fenêtre</h2>
+        <p>
+            Ouverte depuis le fichier, l’application n’a pas encore son nom ni son icône dans le Dock, et la barre du système est
+            au-dessus de la vôtre. Le fichier contient une page : un lien vers une deuxième n’ouvre rien.
+        </p>
+
+        <h2>Quand quelque chose ne va pas</h2>
+        <p>
+            <strong>Votre dernier changement n’y est pas.</strong> Le fichier est une copie. Créez-le à nouveau après chaque
+            modification. L’option <code>--watch</code> fonctionne uniquement sur le dossier.
+        </p>
+        <InFroglet><p>
+            <strong>Il ne s’ouvre pas sur un autre système.</strong> Le programme est compilé pour un seul. Faites un fichier sur
+            chacun, ou une page <Xref page="learn/01-window">pour le web</Xref>, qui va partout.
+        </p></InFroglet>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Une application qui tient dans une pièce jointe. Ensuite, vous <Xref page="learn/23-inside">regardez dedans</Xref>.</p>
+        <Folder id="learn/25-one-file"/>
+    </Page>;
+}

@@ -1,0 +1,14 @@
+style card {
+    height: 116px
+    padding: 32px
+    background: #12261c
+    color: #e8f5ec
+    font-family: system-ui, sans-serif
+}
+
+style title {
+    margin: 0
+    margin-bottom: 12px
+    font-size: 30px
+    font-weight: 700
+}

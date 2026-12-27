@@ -1,0 +1,146 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref, Yet};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A form gathers what someone chooses and hands it over in one go. Your script takes it when it is sent.</Lead>
+        <Example id="reference/html/forms"/>
+        <p>Press <em>Order</em> with no name, then with one. The last line shows what the form holds: a name and a value for each field that has a <code>name</code>.</p>
+        <h2>Take what is sent</h2>
+        <p><code>Enter</code> in a field, or a click on a button of the form, sends it. Listen for <code>submit</code>, call <code>preventDefault()</code>, then read the fields with <code>new FormData(form)</code>. Decide there whether the values are good, and only then do what you have to do, a <code>fetch</code> for example.</p>
+        <h2>The elements</h2>
+        <h3 id="el-form"><code>&lt;form&gt;</code></h3>
+        <p>The whole of what is sent.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code></td><td>a name for <code>document.forms</code></td></tr>
+                <tr><td><code>action</code>, <code>method</code></td><td>where it is meant to go: read them in your handler</td></tr>
+                <tr><td><code>method="dialog"</code></td><td>in a <code>&lt;dialog&gt;</code>: sending closes it</td></tr>
+                <tr><td><code>autocomplete</code>, <code>novalidate</code></td><td>kept on the element for your script</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a block.</p>
+        <p>Watch out. A form does not send itself to a server: your <code>submit</code> handler does that.</p>
+        <h3 id="el-fieldset"><code>&lt;fieldset&gt;</code></h3>
+        <p>A group of fields that go together.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>disabled</code></td><td>turns off every field inside it</td></tr>
+                <tr><td><code>name</code></td><td>a name for scripts</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a grooved border and some padding.</p>
+        <h3 id="el-legend"><code>&lt;legend&gt;</code></h3>
+        <p>The title of a <code>&lt;fieldset&gt;</code>. It comes first inside it.</p>
+        <p>At first: on the top border.</p>
+        <h3 id="el-label"><code>&lt;label&gt;</code></h3>
+        <p>The words of a field. A click on them goes to the field.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>for</code></td><td>the <code>id</code> of the field. Without it, the label holds the field</td></tr>
+            </tbody>
+        </table>
+        <p>At first: like the text around it.</p>
+        <h3 id="el-button"><code>&lt;button&gt;</code></h3>
+        <p>A button. It holds text, pictures, anything that is not another control.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>type</code></td><td><code>submit</code> (the default in a form), <code>reset</code> or <code>button</code></td></tr>
+                <tr><td><code>name</code>, <code>value</code></td><td>sent with the form when it is the button pressed</td></tr>
+                <tr><td><code>disabled</code></td><td>cannot be pressed</td></tr>
+                <tr><td><code>popovertarget</code>, <code>commandfor</code>, <code>command</code></td><td>opens or closes a <Xref page="reference/html/panels">panel</Xref></td></tr>
+            </tbody>
+        </table>
+        <p>At first: small Arial text, a border that stands out, a grey background.</p>
+        <p>Watch out. In a form, a <code>&lt;button&gt;</code> with no <code>type</code> sends it. For a button that only runs your script, write <code>type="button"</code>.</p>
+        <h3 id="el-select"><code>&lt;select&gt;</code></h3>
+        <p>A list to choose from.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>multiple</code></td><td>several choices</td></tr>
+                <tr><td><code>size</code></td><td>how many rows show at once</td></tr>
+                <tr><td><code>name</code>, <code>required</code>, <code>disabled</code></td><td>as for a field</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a bordered box with an arrow. It opens on a click, on <code>Enter</code> and with the arrow keys.</p>
+        <p>Watch out. To give the closed field your own colours and corners, write <code>appearance: base-select;</code> and style it like a box. The window draws the open list.</p>
+        <h3 id="el-optgroup"><code>&lt;optgroup&gt;</code></h3>
+        <p>A titled group inside a list.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>label</code></td><td>the title of the group</td></tr>
+                <tr><td><code>disabled</code></td><td>none of its options can be chosen</td></tr>
+            </tbody>
+        </table>
+        <p>At first: its title in bold.</p>
+        <h3 id="el-option"><code>&lt;option&gt;</code></h3>
+        <p>One choice.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>what is sent. Without it, the text of the option</td></tr>
+                <tr><td><code>selected</code></td><td>chosen at the start</td></tr>
+                <tr><td><code>disabled</code></td><td>cannot be chosen</td></tr>
+                <tr><td><code>label</code></td><td>another text to show</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a line of the list.</p>
+        <h3 id="el-selectedcontent"><code>&lt;selectedcontent&gt;</code></h3>
+        <p>Inside a <code>&lt;button&gt;</code> that is the first child of a <code>&lt;select&gt;</code>: a copy of what the chosen option holds, pictures included.</p>
+        <p>At first: the content of the chosen option.</p>
+        <h3 id="el-datalist"><code>&lt;datalist&gt;</code></h3>
+        <p>A set of suggested values for a field, which names it with <code>list="id"</code>.</p>
+        <p>At first: nothing. A script reads the values with <code>input.list.options</code>.</p>
+        <p>Watch out. Suggestions shown under the field: <Yet/> Today, offer the values in a <code>&lt;select&gt;</code>, or draw your own list under the field.</p>
+        <h3 id="el-textarea"><code>&lt;textarea&gt;</code></h3>
+        <p>A field of several lines.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>rows</code>, <code>cols</code></td><td>its size in lines and letters (2 and 20 without them)</td></tr>
+                <tr><td><code>placeholder</code></td><td>a grey word while it is empty</td></tr>
+                <tr><td><code>maxlength</code></td><td>the most letters that can be typed</td></tr>
+                <tr><td><code>required</code>, <code>readonly</code></td><td>must be filled; can only be read</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a thin border, a fixed-width font. <code>Enter</code> adds a line.</p>
+        <p>Watch out. The text of a <code>&lt;textarea&gt;</code> stands between its two tags, not in a <code>value</code> attribute.</p>
+        <h3 id="el-output"><code>&lt;output&gt;</code></h3>
+        <p>The place for a result.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>for</code></td><td>the <code>id</code>s of the fields it comes from</td></tr>
+                <tr><td><code>name</code></td><td>a name for scripts</td></tr>
+            </tbody>
+        </table>
+        <p>At first: like the text around it. Write it with <code>output.value</code>.</p>
+        <h3 id="el-progress"><code>&lt;progress&gt;</code></h3>
+        <p>How far a task has gone.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>what is done</td></tr>
+                <tr><td><code>max</code></td><td>the whole, 1 without it</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a bar 10 letters wide. Without <code>value</code>, it shows that the end is not known.</p>
+        <h3 id="el-meter"><code>&lt;meter&gt;</code></h3>
+        <p>A measure inside known limits: a level, a note.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code>, <code>min</code>, <code>max</code></td><td>the measure and its limits (0 and 1)</td></tr>
+                <tr><td><code>low</code>, <code>high</code>, <code>optimum</code></td><td>what is low, high and best. The bar changes colour</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a bar 5 letters wide.</p>
+        <p>Watch out. For a task that moves forward, use <code>&lt;progress&gt;</code>.</p>
+    </Page>;
+}

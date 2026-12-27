@@ -1,0 +1,7 @@
+{
+    "id": "learn/05-piece",
+    "folder": "notes",
+    "after": "learn/04-layout",
+    "order": ["notes.fletx", "reminder.html", "index.html", "notes.css"],
+    "run": "frog build --target web notes -o out\nfroglight --site out --size 720x480"
+}

@@ -1,0 +1,167 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Yet, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Sound and video are elements of the page, <code>&lt;audio></code> and <code>&lt;video></code>, that a script plays, stops and follows.</Lead>
+        <Example id="reference/web/media"/>
+        <p>Press Play. The script writes a sound file of three notes, then plays it. Change the numbers in <code>note</code> to change the tune.</p>
+
+        <h2>Play a file of the folder</h2>
+        <Code type="js" text={"<audio src=\"pond.mp3\" controls></audio>\n" +
+            "<video src=\"pond.mp4\" controls width=\"320\"></video>"}/>
+        <p>An MP4 file in H.264 and AAC is a safe choice for video; MP3, M4A, WAV, FLAC and Ogg play for sound. In a script, <code>new Audio("pond.mp3")</code> makes a sound that is not on the page.</p>
+
+        <h2>Follow it</h2>
+        <Code type="js" text={"sound.play().catch((error) => console.log(error.name));\n" +
+            "sound.ontimeupdate = () => console.log(sound.currentTime);\n" +
+            "sound.onended = () => console.log(\"end\");"}/>
+
+        <h2>Add captions</h2>
+        <p>Put a <code>&lt;track kind="captions" src="pond.vtt"></code> inside the video, or add lines from the script.</p>
+        <Code type="js" text={"const track = video.addTextTrack(\"captions\", \"English\", \"en\");\n" +
+            "track.addCue(new VTTCue(0, 2, \"The pond wakes up.\"));\n" +
+            "track.mode = \"showing\";"}/>
+
+        <h2>The interfaces</h2>
+        <p><code>&lt;audio></code> and <code>&lt;video></code> share their members: <code>play</code>, <code>pause</code>, <code>load</code>, <code>currentTime</code>, <code>duration</code>, <code>paused</code>, <code>ended</code>, <code>volume</code>, <code>muted</code>, <code>playbackRate</code>, <code>loop</code>, <code>autoplay</code>, <code>readyState</code>, <code>buffered</code>, <code>canPlayType</code>. A video adds <code>videoWidth</code>, <code>videoHeight</code>, <code>poster</code> and <code>requestVideoFrameCallback</code>. The tags are in <Xref page="reference/html/media">pictures, sound and frames</Xref>.</p>
+
+        <h3><code>TimeRanges</code></h3>
+        <p>Parts of a media, as <code>buffered</code>, <code>played</code> and <code>seekable</code> give them.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>start</code>, <code>end</code></td><td>How many, and where each begins and ends.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaError</code></h3>
+        <p>Why a media failed, in <code>element.error</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>code</code>, <code>message</code></td><td>The number and its words.</td></tr>
+                <tr><td><code>MEDIA_ERR_ABORTED</code>, <code>MEDIA_ERR_NETWORK</code>, <code>MEDIA_ERR_DECODE</code>, <code>MEDIA_ERR_SRC_NOT_SUPPORTED</code></td><td>The four numbers.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextTrack</code></h3>
+        <p>A list of lines shown with the media.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>mode</code></td><td><code>"showing"</code>, <code>"hidden"</code> or <code>"disabled"</code>.</td></tr>
+                <tr><td><code>addCue</code>, <code>removeCue</code>, <code>cues</code>, <code>activeCues</code></td><td>The lines, and those of this moment.</td></tr>
+                <tr><td><code>kind</code>, <code>label</code>, <code>language</code>, <code>id</code>, <code>oncuechange</code>, <code>inBandMetadataTrackDispatchType</code></td><td>What it is, and being told.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextTrackList</code></h3>
+        <p>The tracks of an element, <code>element.textTracks</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>getTrackById</code>, <code>onaddtrack</code>, <code>onremovetrack</code>, <code>onchange</code></td><td>Find one, and follow the list.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextTrackCue</code></h3>
+        <p>One line, with its times.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>track</code>, <code>onenter</code>, <code>onexit</code></td><td>Its track, and the moments it appears and leaves.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextTrackCueList</code></h3>
+        <p>The lines of a track.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>getCueById</code></td><td>How many, and one by its name.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>VTTCue</code></h3>
+        <p>A caption line: <code>new VTTCue(start, end, text)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>startTime</code>, <code>endTime</code>, <code>text</code></td><td>When, and what.</td></tr>
+                <tr><td><code>getCueAsHTML</code></td><td>The text as page nodes.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaSource</code></h3>
+        <p>Feed a video yourself, piece by piece: <code>video.src = URL.createObjectURL(new MediaSource())</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>addSourceBuffer</code>, <code>removeSourceBuffer</code>, <code>endOfStream</code></td><td>Open a lane of data, remove it, finish.</td></tr>
+                <tr><td><code>readyState</code>, <code>duration</code>, <code>sourceBuffers</code>, <code>activeSourceBuffers</code></td><td>Where it stands.</td></tr>
+                <tr><td><code>MediaSource.isTypeSupported</code>, <code>MediaSource.canConstructInDedicatedWorker</code></td><td>Ask before.</td></tr>
+                <tr><td><code>setLiveSeekableRange</code>, <code>clearLiveSeekableRange</code>, <code>onsourceopen</code>, <code>onsourceended</code>, <code>onsourceclose</code></td><td>Live streams and events.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>SourceBuffer</code></h3>
+        <p>One lane of data.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>appendBuffer</code>, <code>remove</code>, <code>abort</code>, <code>changeType</code></td><td>Add bytes, take some out, stop, change the format.</td></tr>
+                <tr><td><code>mode</code>, <code>updating</code>, <code>buffered</code>, <code>timestampOffset</code>, <code>appendWindowStart</code>, <code>appendWindowEnd</code></td><td>Where it stands.</td></tr>
+                <tr><td><code>onupdatestart</code>, <code>onupdate</code>, <code>onupdateend</code>, <code>onerror</code>, <code>onabort</code></td><td>Be told.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>SourceBufferList</code></h3>
+        <p>The lanes of a <code>MediaSource</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>onaddsourcebuffer</code>, <code>onremovesourcebuffer</code></td><td>How many, and changes.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaCapabilities</code></h3>
+        <p><code>navigator.mediaCapabilities</code>: ask whether a format plays.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>decodingInfo</code>, <code>encodingInfo</code></td><td>An answer for a format, a size and a rate.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaMetadata</code></h3>
+        <p>What is playing: <code>new MediaMetadata({"{"} title, artist, album, artwork {"}"})</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>title</code>, <code>artist</code>, <code>album</code>, <code>artwork</code></td><td>The words and pictures.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaSession</code></h3>
+        <p><code>navigator.mediaSession</code>, where the page describes what plays.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>metadata</code>, <code>playbackState</code>, <code>setPositionState</code></td><td>What, playing or paused, and how far.</td></tr>
+                <tr><td><code>setActionHandler</code>, <code>setMicrophoneActive</code>, <code>setCameraActive</code></td><td>The actions that the page answers.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaDevices</code></h3>
+        <p><code>navigator.mediaDevices</code>, the devices of the computer.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>enumerateDevices</code>, <code>getSupportedConstraints</code>, <code>ondevicechange</code></td><td>List them, the settings that exist, and changes. Test the length of the list before counting on a device.</td></tr>
+                <tr><td><code>getUserMedia</code>, <code>getDisplayMedia</code></td><td>Camera, microphone, screen. The promise fails when there is nothing to give: catch it.</td></tr>
+            </tbody>
+        </table>
+        <p><Yet/> Capture from the camera, the microphone or the screen. Today, bring a recording in as a file, and play it with <code>&lt;audio></code> or <code>&lt;video></code>.</p>
+    </Page>;
+}

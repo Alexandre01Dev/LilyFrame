@@ -1,0 +1,86 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A length is a number and a unit. CSS can also compute lengths, and keep values in variables that the whole page reads.</Lead>
+        <Example id="reference/css/units"/>
+        <p>Change <code>--size</code> in <code>style.css</code>: the whole card follows.</p>
+
+        <h2>Lengths</h2>
+        <table>
+            <thead><tr><th>Unit</th><th>What it measures</th></tr></thead>
+            <tbody>
+                <tr><td><code>px</code></td><td>a CSS dot; a dense screen draws it with several of its own</td></tr>
+                <tr><td><code>cm</code>, <code>mm</code>, <code>q</code>, <code>in</code>, <code>pt</code>, <code>pc</code></td><td>paper units: 1in is 96px</td></tr>
+                <tr><td><code>em</code></td><td>the size of the text of the element</td></tr>
+                <tr><td><code>rem</code></td><td>the size of the text of <code>html</code></td></tr>
+                <tr><td><code>ex</code>, <code>rex</code></td><td>the height of a small x</td></tr>
+                <tr><td><code>ch</code>, <code>rch</code></td><td>the width of a zero</td></tr>
+                <tr><td><code>cap</code>, <code>rcap</code></td><td>the height of a capital</td></tr>
+                <tr><td><code>ic</code>, <code>ric</code></td><td>the width of a Chinese character</td></tr>
+                <tr><td><code>lh</code>, <code>rlh</code></td><td>the height of a line</td></tr>
+                <tr><td><code>%</code></td><td>a share of another size, which each property names</td></tr>
+                <tr><td><code>fr</code></td><td>a share of the free room of a <Xref page="reference/css/grid">grid</Xref></td></tr>
+            </tbody>
+        </table>
+
+        <h2>The window and the container</h2>
+        <table>
+            <thead><tr><th>Unit</th><th>What it measures</th></tr></thead>
+            <tbody>
+                <tr><td><code>vw</code>, <code>vh</code></td><td>a hundredth of the width, of the height of the window</td></tr>
+                <tr><td><code>vmin</code>, <code>vmax</code></td><td>of the smaller, of the larger side</td></tr>
+                <tr><td><code>vi</code>, <code>vb</code></td><td>along the line, across the lines</td></tr>
+                <tr><td><code>svw</code>, <code>lvh</code>, <code>dvh</code></td><td>with the bars of a telephone shown (small), hidden (large) or as they are (dynamic)</td></tr>
+                <tr><td><code>cqw</code>, <code>cqh</code>, <code>cqi</code>, <code>cqb</code>, <code>cqmin</code>, <code>cqmax</code></td><td>the same, on the nearest <Xref page="reference/css/adapt">container</Xref></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Other quantities</h2>
+        <table>
+            <thead><tr><th>Kind</th><th>Units</th></tr></thead>
+            <tbody>
+                <tr><td>Angles</td><td><code>deg</code>, <code>grad</code>, <code>rad</code>, <code>turn</code></td></tr>
+                <tr><td>Times</td><td><code>s</code>, <code>ms</code></td></tr>
+                <tr><td>Resolution</td><td><code>dpi</code>, <code>dpcm</code>, <code>dppx</code>, <code>x</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Compute</h2>
+        <table>
+            <thead><tr><th>Function</th><th>What it gives</th></tr></thead>
+            <tbody>
+                <tr><td><code>calc(100% - 32px)</code></td><td>a sum of any units</td></tr>
+                <tr><td><code>min(400px, 90vw)</code></td><td>the smallest</td></tr>
+                <tr><td><code>max(16px, 2vw)</code></td><td>the largest</td></tr>
+                <tr><td><code>clamp(16px, 2vw, 24px)</code></td><td>a value kept between two bounds</td></tr>
+                <tr><td><code>round(up, 13px, 5px)</code>, <code>mod(13px, 5px)</code>, <code>rem(13px, 5px)</code></td><td>rounding and remainders</td></tr>
+                <tr><td><code>abs()</code>, <code>sign()</code></td><td>size and sign of a number</td></tr>
+                <tr><td><code>sin()</code>, <code>cos()</code>, <code>tan()</code>, <code>asin()</code>, <code>acos()</code>, <code>atan()</code>, <code>atan2()</code></td><td>trigonometry</td></tr>
+                <tr><td><code>pow()</code>, <code>sqrt()</code>, <code>hypot()</code>, <code>log()</code>, <code>exp()</code></td><td>powers and logarithms</td></tr>
+                <tr><td><code>progress(5, 0, 10)</code></td><td>how far a value is between two others</td></tr>
+                <tr><td><code>sibling-index()</code>, <code>sibling-count()</code></td><td>the number of the element among its siblings, and how many they are</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Variables</h2>
+        <p>A name that starts with two dashes is a variable. It passes to the children, and <code>var()</code> reads it.</p>
+        <Code type="css" text={":root { --leaf: #2f7d55; --gap: 12px; }\n" +
+            ".card {\n" +
+            "  border: 2px solid var(--leaf);\n" +
+            "  padding: var(--gap, 8px);\n" +
+            "}"}/>
+        <p>The second argument of <code>var()</code> serves when the variable is not set. A script writes a variable with <code>element.style.setProperty("--leaf", "teal")</code>. To give a variable a type, see <Xref page="reference/css/rules#property"><code>@property</code></Xref>.</p>
+
+        <h2>Values from elsewhere</h2>
+        <table>
+            <thead><tr><th>Function</th><th>What it reads</th></tr></thead>
+            <tbody>
+                <tr><td><code>attr(data-width type(&lt;length&gt;), 80px)</code></td><td>an attribute of the element, with its type</td></tr>
+                <tr><td><code>env(safe-area-inset-bottom, 0px)</code></td><td>a measure of the screen, such as the room under a telephone’s bar</td></tr>
+                <tr><td><code>if(media(width &lt; 600px): 8px; else: 16px)</code></td><td>a value chosen on a condition</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

@@ -1,0 +1,144 @@
+include std.dom;
+import site.{Page, Lead, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The 54 functions of <code>lilyframe_embed.h</code>, grouped by use.</Lead>
+        <p>Each one returns a status, except the four that return information: <code>lfe_abi_version</code>, <code>lfe_version</code>, <code>lfe_status_text</code> and <code>lfe_key_from_name</code>. <code>LFE_OK</code> is 0. The full declarations, with their types, are in the header.</p>
+        <Code file="main.c" text={"char why[512];\nlfe_view view;\nlfe_view_options options = { .size = sizeof options };\noptions.width = 800, options.height = 600;\nif (lfe_view_create(LFE_ABI_VERSION, &options,\n        &view) != LFE_OK) {\n    lfe_last_error(why, sizeof why, NULL);\n}"}/>
+
+        <h2>The library</h2>
+        <p>Once, before the first view.</p>
+        <table>
+            <thead><tr><th>Function</th><th>Parameters</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lfe_abi_version</code></td><td><code>uint32_t (void)</code></td><td>The ABI that the library was built with. Compare it with <code>LFE_ABI_VERSION</code>.</td></tr>
+                <tr><td><code>lfe_version</code></td><td><code>const char *(void)</code></td><td>The version of the library, <code>"0.1.0"</code>.</td></tr>
+                <tr><td><code>lfe_status_text</code></td><td><code>(status)</code></td><td>What a status means, in English. Never <code>NULL</code>.</td></tr>
+                <tr><td><code>lfe_last_error</code></td><td><code>(buffer, capacity, length)</code></td><td>The sentence of this thread's last failure, cut to <code>capacity - 1</code> bytes, with a NUL.</td></tr>
+                <tr><td><code>lfe_init</code></td><td><code>(abi, options)</code></td><td>Optional, once, before the first view: where the script library, the storage folder, <code>frog</code> and the program of web pages are. <code>NULL</code> keeps the defaults. A second call, or one after a view, says <code>LFE_ALREADY_SET</code>.</td></tr>
+                <tr><td><code>lfe_machine_info</code></td><td><code>(out)</code></td><td>What this machine can do: surfaces, textures, scripts, the largest picture, how many views, pages of the web.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>A view</h2>
+        <p>One page and its picture. A view is a number, never given twice.</p>
+        <table>
+            <thead><tr><th>Function</th><th>Parameters</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lfe_view_create</code></td><td><code>(abi, options, out)</code></td><td>Makes a view without a page.</td></tr>
+                <tr><td><code>lfe_view_destroy</code></td><td><code>(view)</code></td><td>Ends the view and its page. A picture that you hold stays readable until its release. Call it from the thread that runs the page.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Pages</h2>
+        <p>A new page takes the place of the one there. It is read at the page's next turn: <code>LFE_EVENT_LOADED</code> or <code>LFE_EVENT_LOAD_FAILED</code> says how it went.</p>
+        <table>
+            <thead><tr><th>Function</th><th>Parameters</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lfe_view_open</code></td><td><code>(view, path)</code></td><td>Your page or script, by its absolute path: <code>.fletx</code>, <code>.flet</code>, <code>.html</code> or a folder. Or an <code>https://</code> address.</td></tr>
+                <tr><td><code>lfe_view_open_sources</code></td><td><code>(view, sources, count)</code></td><td>The same, with the files given as texts. The first is the page or the script.</td></tr>
+                <tr><td><code>lfe_view_load_folder</code></td><td><code>(view, folder, page)</code></td><td>A folder of HTML: the page reads it and nothing above it.</td></tr>
+                <tr><td><code>lfe_view_load_file</code></td><td><code>(view, path)</code></td><td>One HTML file. Its own folder is the site.</td></tr>
+                <tr><td><code>lfe_view_load_html</code></td><td><code>(view, html, length)</code></td><td>A page given as text. It has no folder: only what the text holds.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Turns and state</h2>
+        <p>What the application tells the page about itself.</p>
+        <table>
+            <thead><tr><th>Function</th><th>Parameters</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lfe_view_update</code></td><td><code>(view, wake)</code></td><td>The page's turn, on this thread. <code>wake</code> says in how many seconds it wants the next one.</td></tr>
+                <tr><td><code>lfe_view_wait</code></td><td><code>(view, what, ms)</code></td><td>Waits, for scripts, captures and tests: <code>LFE_WAIT_LOADED</code> or <code>LFE_WAIT_IDLE</code>.</td></tr>
+                <tr><td><code>lfe_view_resize</code></td><td><code>(view, w, h, scale)</code></td><td>A new size in CSS pixels and a new scale. The picture of that size comes with the next turn.</td></tr>
+                <tr><td><code>lfe_view_focus</code></td><td><code>(view, focused)</code></td><td>Whether the keyboard is the page's.</td></tr>
+                <tr><td><code>lfe_view_visible</code></td><td><code>(view, visible)</code></td><td>A hidden page draws nothing and its animations wait.</td></tr>
+                <tr><td><code>lfe_view_color_scheme</code></td><td><code>(view, scheme)</code></td><td>Light or dark.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Values and styles</h2>
+        <p>What the page and your program share. Names and types of a Froglet page are checked.</p>
+        <table>
+            <thead><tr><th>Function</th><th>Parameters</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lfe_view_set</code></td><td><code>(view, name, json, length)</code></td><td>Gives a value as JSON.</td></tr>
+                <tr><td><code>lfe_view_set_int</code></td><td><code>(view, name, value)</code></td><td>Gives a whole number.</td></tr>
+                <tr><td><code>lfe_view_set_number</code></td><td><code>(view, name, value)</code></td><td>Gives a number with a fraction.</td></tr>
+                <tr><td><code>lfe_view_set_bool</code></td><td><code>(view, name, value)</code></td><td>Gives true (1) or false (0).</td></tr>
+                <tr><td><code>lfe_view_set_text</code></td><td><code>(view, name, text, length)</code></td><td>Gives a text.</td></tr>
+                <tr><td><code>lfe_view_get</code></td><td><code>(view, name, json, capacity, length)</code></td><td>Reads the last value as JSON. <code>LFE_BUFFER_TOO_SMALL</code> writes the length needed.</td></tr>
+                <tr><td><code>lfe_view_get_int</code></td><td><code>(view, name, value)</code></td><td>Reads a whole number. A Bool is 0 or 1.</td></tr>
+                <tr><td><code>lfe_view_get_number</code></td><td><code>(view, name, value)</code></td><td>Reads a number with a fraction.</td></tr>
+                <tr><td><code>lfe_view_get_text</code></td><td><code>(view, name, text, capacity, length)</code></td><td>Reads a text.</td></tr>
+                <tr><td><code>lfe_view_style</code></td><td><code>(view, name, value)</code></td><td>A MOSS token (<code>"color.accent"</code>) or a CSS custom property (<code>"--accent"</code>). <code>NULL</code> or <code>""</code> gives it back its own.</td></tr>
+                <tr><td><code>lfe_view_describe</code></td><td><code>(view, json, capacity, length)</code></td><td>What a Froglet page or script shares, as JSON: names, types, comments.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Functions</h2>
+        <p>Calls in both directions.</p>
+        <table>
+            <thead><tr><th>Function</th><th>Parameters</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lfe_view_call</code></td><td><code>(view, function, args, length, call)</code></td><td>Calls a function of the page at its next turn. The arguments are a JSON array.</td></tr>
+                <tr><td><code>lfe_view_result</code></td><td><code>(view, call, ms, json, capacity, length)</code></td><td>The answer, taken once. With 0 milliseconds it only looks.</td></tr>
+                <tr><td><code>lfe_view_define</code></td><td><code>(view, name, function, context)</code></td><td>A function of your program that the page calls by its name. <code>NULL</code> takes it back.</td></tr>
+                <tr><td><code>lfe_reply_json</code></td><td><code>(reply, json, length)</code></td><td>From inside your function: its answer.</td></tr>
+                <tr><td><code>lfe_reply_error</code></td><td><code>(reply, why)</code></td><td>From inside your function: an error, thrown where the page called.</td></tr>
+                <tr><td><code>lfe_reply_later</code></td><td><code>(reply, ask)</code></td><td>From inside your function: the answer will come later.</td></tr>
+                <tr><td><code>lfe_view_answer</code></td><td><code>(view, ask, json, length, error)</code></td><td>Gives that later answer, from any thread.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Events and messages</h2>
+        <p>What the page says, and JSON to it.</p>
+        <table>
+            <thead><tr><th>Function</th><th>Parameters</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lfe_view_poll</code></td><td><code>(view, event, text, capacity)</code></td><td>Takes the oldest event. <code>LFE_NOTHING</code> when there is none.</td></tr>
+                <tr><td><code>lfe_view_post</code></td><td><code>(view, json, length)</code></td><td>Sends JSON to the page: its <code>lilyframe.onmessage</code> receives it.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Pictures</h2>
+        <p>The finished picture, in the way that suits your program.</p>
+        <table>
+            <thead><tr><th>Function</th><th>Parameters</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lfe_view_copy_pixels</code></td><td><code>(view, frame, pixels, capacity)</code></td><td>Copies the newest picture into your memory. Only what changed since <code>frame.since</code> is written.</td></tr>
+                <tr><td><code>lfe_view_acquire</code></td><td><code>(view, frame)</code></td><td>Lends the newest picture without a copy: memory, IOSurface or Metal texture.</td></tr>
+                <tr><td><code>lfe_view_release</code></td><td><code>(token)</code></td><td>Gives a borrowed picture back.</td></tr>
+                <tr><td><code>lfe_view_fill</code></td><td><code>(view, target, frame)</code></td><td>Writes what changed into your OpenGL, Metal or D3D11 texture.</td></tr>
+                <tr><td><code>lfe_view_alpha_at</code></td><td><code>(view, x, y, alpha)</code></td><td>The opacity of the page at a point, 0 to 255.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Input</h2>
+        <p>See <Xref page="embed/input">mouse, keyboard and touch</Xref>.</p>
+        <table>
+            <thead><tr><th>Function</th><th>Parameters</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lfe_view_pointer</code></td><td><code>(view, kind, x, y, button, mods)</code></td><td>The pointer: move, down, up, leave.</td></tr>
+                <tr><td><code>lfe_view_wheel</code></td><td><code>(view, x, y, dx, dy, unit, mods)</code></td><td>A wheel or a trackpad. A positive <code>dy</code> goes towards the end of the page.</td></tr>
+                <tr><td><code>lfe_view_key</code></td><td><code>(view, action, key, mods, text)</code></td><td>A key, and the text that it types.</td></tr>
+                <tr><td><code>lfe_view_text</code></td><td><code>(view, text, length)</code></td><td>Text typed, pasted or dictated, without a key.</td></tr>
+                <tr><td><code>lfe_view_compose</code></td><td><code>(view, text, length, start, end)</code></td><td>The text that an input method is composing. A length of 0 takes it away.</td></tr>
+                <tr><td><code>lfe_view_clipboard</code></td><td><code>(view, text, length)</code></td><td>The text that the next paste takes.</td></tr>
+                <tr><td><code>lfe_key_from_name</code></td><td><code>(name)</code></td><td>The number of a key by its web name (<code>"KeyA"</code>, <code>"Enter"</code>) or its character. 0 for none.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Pages of the web</h2>
+        <p>See <Xref page="embed/web-pages">a page of the web</Xref>.</p>
+        <table>
+            <thead><tr><th>Function</th><th>Parameters</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lfe_view_allow</code></td><td><code>(view, origin, functions, values)</code></td><td>Binds a site to the view. <code>NULL</code> as <code>functions</code> takes all back.</td></tr>
+                <tr><td><code>lfe_view_run</code></td><td><code>(view, origin, script, length, call)</code></td><td>Runs a script in the page of the web there.</td></tr>
+                <tr><td><code>lfe_view_go</code></td><td><code>(view, where)</code></td><td>Back, forward, reload, stop.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

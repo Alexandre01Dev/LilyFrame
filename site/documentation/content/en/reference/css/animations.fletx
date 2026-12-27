@@ -1,0 +1,66 @@
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>An animation plays a list of steps by itself, without a change to set it off: a lily that floats, dots that wait, a note that arrives.</Lead>
+        <Example id="reference/css/animations"/>
+        <p>Change <code>4s</code>, or the move inside <code>@keyframes float</code>.</p>
+        <Care>Under <code>@media (prefers-reduced-motion: reduce)</code>, stop what moves, as the end of <code>style.css</code> does. People who ask for less movement are then comfortable.</Care>
+        <h2>Steps and timing</h2>
+        <p>The steps are written in a rule <code>@keyframes name {"{"} from {"{"}…{"}"} 50% {"{"}…{"}"} to {"{"}…{"}"} {"}"}</code>. See <Xref page="reference/css/rules">the at-rules</Xref>.</p>
+        <h3><code>animation</code></h3>
+        <p>Sets everything below at once: <code>animation: float 4s ease-in-out -2s infinite alternate</code>. Separate several with commas.</p>
+        <h3><code>animation-name</code>, <code>animation-duration</code>, <code>animation-delay</code></h3>
+        <p>Which <code>@keyframes</code>, how long for one turn, and how long to wait. A negative delay starts part way through.</p>
+        <p>First value: <code>none</code>, <code>0s</code>, <code>0s</code>. Not passed to the children.</p>
+        <h3><code>animation-timing-function</code></h3>
+        <p>The rhythm, with the same words as <Xref page="reference/css/transitions">a transition</Xref>. Written inside a step, it rules from that step to the next.</p>
+        <p>First value: <code>ease</code>. Not passed to the children.</p>
+        <h3><code>animation-iteration-count</code>, <code>animation-direction</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>1</code>, <code>3</code>, <code>1.5</code>, <code>infinite</code></td><td>How many turns.</td></tr>
+            <tr><td><code>normal</code>, <code>reverse</code></td><td>Forwards, backwards.</td></tr>
+            <tr><td><code>alternate</code>, <code>alternate-reverse</code></td><td>One turn each way.</td></tr>
+        </tbody></table>
+        <p>First value: <code>1</code>, <code>normal</code>. Not passed to the children.</p>
+        <h3><code>animation-fill-mode</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>none</code></td><td>Before and after, the box keeps its own values.</td></tr>
+            <tr><td><code>forwards</code></td><td>Stays on the last step.</td></tr>
+            <tr><td><code>backwards</code></td><td>Takes the first step during the delay.</td></tr>
+            <tr><td><code>both</code></td><td>Both.</td></tr>
+        </tbody></table>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <h3><code>animation-play-state</code></h3>
+        <p><code>paused</code> holds the time, <code>running</code> goes on from there.</p>
+        <p>First value: <code>running</code>. Not passed to the children.</p>
+        <h3><code>animation-composition</code></h3>
+        <p>To add a movement to where a box already is, give the resting place to <code>translate</code>, <code>rotate</code> or <code>scale</code>, and animate <code>transform</code>: the two add up.</p>
+        <h3><code>interpolate-size</code></h3>
+        <p><code>allow-keywords</code>, on <code>:root</code>, lets a step go from a number to <code>auto</code> or <code>max-content</code>: a panel that opens to the height of its content.</p>
+        <p>First value: <code>numeric-only</code>. Passes to the children.</p>
+        <h3><code>will-change</code></h3>
+        <p>Says in advance what is about to move: <code>will-change: transform, opacity</code>. What one sees stays the same; write the animation as usual.</p>
+        <p>First value: <code>auto</code>. Not passed to the children.</p>
+        <h2>Driven by scrolling</h2>
+        <p>An animation can follow the scroll bar instead of the clock. Such pages need a script tag, which may be empty: <code>&lt;script&gt;&lt;/script&gt;</code>. The example on <Xref page="reference/css/scroll">the scrolling page</Xref> does it.</p>
+        <h3><code>animation-timeline</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>auto</code></td><td>The clock.</td></tr>
+            <tr><td><code>scroll()</code></td><td>How far the nearest box that scrolls has gone; <code>scroll(root)</code> the page.</td></tr>
+            <tr><td><code>view()</code></td><td>Where this box is, as it crosses the view.</td></tr>
+            <tr><td><code>--name</code></td><td>A timeline that another box names.</td></tr>
+        </tbody></table>
+        <p>First value: <code>auto</code>. Not passed to the children.</p>
+        <h3><code>animation-range</code>, <code>animation-range-start</code>, <code>animation-range-end</code></h3>
+        <p>Which part of the way plays the animation: <code>entry 0% cover 30%</code>. With <code>view()</code>, the words are <code>cover</code>, <code>contain</code>, <code>entry</code>, <code>exit</code>, <code>entry-crossing</code>, <code>exit-crossing</code>.</p>
+        <p>First value: <code>normal</code>. Not passed to the children.</p>
+        <p>A box that scrolls can also name its movement with <code>scroll-timeline</code>, on <Xref page="reference/css/scroll">the scrolling page</Xref>.</p>
+        <h3><code>view-timeline</code>, <code>view-timeline-name</code>, <code>view-timeline-axis</code>, <code>view-timeline-inset</code></h3>
+        <p>The same, for the way of one box across the view. <code>view-timeline-inset</code> moves the edges that count.</p>
+        <h3><code>timeline-scope</code></h3>
+        <p>A name is heard inside the box that gives it. <code>timeline-scope: --list</code> on a parent lets its other children hear it too.</p>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+    </Page>;
+}

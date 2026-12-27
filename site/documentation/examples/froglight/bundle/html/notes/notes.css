@@ -1,0 +1,11 @@
+:root { color-scheme: light dark; }
+body {
+  margin: 0;
+  background: light-dark(#dff3e4, #0f2019);
+  color: light-dark(#1b2130, #e3efe8);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+main { padding: 20px 24px; }
+h1 { margin: 0 0 12px; font-size: 18px; }
+.note { margin: 0 0 12px; padding: 8px; }
+button { padding: 6px 14px; font: inherit; }

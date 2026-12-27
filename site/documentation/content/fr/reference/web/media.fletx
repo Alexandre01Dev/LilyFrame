@@ -1,0 +1,168 @@
+// from: 58b10c9e
+include std.dom;
+import site.{Page, Lead, Example, Code, Yet, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Le son et la vidéo sont des éléments de la page, <code>&lt;audio></code> et <code>&lt;video></code>, qu’un script lance, arrête et suit.</Lead>
+        <Example id="reference/web/media"/>
+        <p>Appuyez sur Jouer. Le script écrit un fichier sonore de trois notes, puis le joue. Changez les nombres de <code>note</code> pour changer l’air.</p>
+
+        <h2>Jouer un fichier du dossier</h2>
+        <Code type="js" text={"<audio src=\"pond.mp3\" controls></audio>\n" +
+            "<video src=\"pond.mp4\" controls width=\"320\"></video>"}/>
+        <p>Un fichier MP4 en H.264 et AAC est un choix sûr pour la vidéo ; MP3, M4A, WAV, FLAC et Ogg se lisent pour le son. Dans un script, <code>new Audio("pond.mp3")</code> crée un son qui n’est pas dans la page.</p>
+
+        <h2>Le suivre</h2>
+        <Code type="js" text={"sound.play().catch((error) => console.log(error.name));\n" +
+            "sound.ontimeupdate = () => console.log(sound.currentTime);\n" +
+            "sound.onended = () => console.log(\"end\");"}/>
+
+        <h2>Ajouter des sous-titres</h2>
+        <p>Mettez un <code>&lt;track kind="captions" src="pond.vtt"></code> dans la vidéo, ou ajoutez les lignes depuis le script.</p>
+        <Code type="js" text={"const track = video.addTextTrack(\"captions\", \"Français\", \"fr\");\n" +
+            "track.addCue(new VTTCue(0, 2, \"La mare s’éveille.\"));\n" +
+            "track.mode = \"showing\";"}/>
+
+        <h2>Les interfaces</h2>
+        <p><code>&lt;audio></code> et <code>&lt;video></code> ont les mêmes membres : <code>play</code>, <code>pause</code>, <code>load</code>, <code>currentTime</code>, <code>duration</code>, <code>paused</code>, <code>ended</code>, <code>volume</code>, <code>muted</code>, <code>playbackRate</code>, <code>loop</code>, <code>autoplay</code>, <code>readyState</code>, <code>buffered</code>, <code>canPlayType</code>. Une vidéo ajoute <code>videoWidth</code>, <code>videoHeight</code>, <code>poster</code> et <code>requestVideoFrameCallback</code>. Les balises sont dans <Xref page="reference/html/media">les images, le son et les cadres</Xref>.</p>
+
+        <h3><code>TimeRanges</code></h3>
+        <p>Des portions d’un média, telles que les donnent <code>buffered</code>, <code>played</code> et <code>seekable</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>start</code>, <code>end</code></td><td>Combien, et le début et la fin de chacune.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaError</code></h3>
+        <p>La raison d’un échec, dans <code>element.error</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>code</code>, <code>message</code></td><td>Le numéro et ses mots.</td></tr>
+                <tr><td><code>MEDIA_ERR_ABORTED</code>, <code>MEDIA_ERR_NETWORK</code>, <code>MEDIA_ERR_DECODE</code>, <code>MEDIA_ERR_SRC_NOT_SUPPORTED</code></td><td>Les quatre numéros.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextTrack</code></h3>
+        <p>Une liste de lignes montrées avec le média.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>mode</code></td><td><code>"showing"</code>, <code>"hidden"</code> ou <code>"disabled"</code>.</td></tr>
+                <tr><td><code>addCue</code>, <code>removeCue</code>, <code>cues</code>, <code>activeCues</code></td><td>Les lignes, et celles de l’instant.</td></tr>
+                <tr><td><code>kind</code>, <code>label</code>, <code>language</code>, <code>id</code>, <code>oncuechange</code>, <code>inBandMetadataTrackDispatchType</code></td><td>Ce qu’elle est, et être prévenu.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextTrackList</code></h3>
+        <p>Les pistes d’un élément, <code>element.textTracks</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>getTrackById</code>, <code>onaddtrack</code>, <code>onremovetrack</code>, <code>onchange</code></td><td>En trouver une, et suivre la liste.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextTrackCue</code></h3>
+        <p>Une ligne, avec ses instants.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>track</code>, <code>onenter</code>, <code>onexit</code></td><td>Sa piste, et les instants où elle apparaît et disparaît.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextTrackCueList</code></h3>
+        <p>Les lignes d’une piste.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>getCueById</code></td><td>Combien, et une par son nom.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>VTTCue</code></h3>
+        <p>Une ligne de sous-titre : <code>new VTTCue(start, end, text)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>startTime</code>, <code>endTime</code>, <code>text</code></td><td>Quand, et quoi.</td></tr>
+                <tr><td><code>getCueAsHTML</code></td><td>Le texte sous forme de nœuds de page.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaSource</code></h3>
+        <p>Alimenter une vidéo vous-même, morceau par morceau : <code>video.src = URL.createObjectURL(new MediaSource())</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>addSourceBuffer</code>, <code>removeSourceBuffer</code>, <code>endOfStream</code></td><td>Ouvrir une voie de données, la retirer, terminer.</td></tr>
+                <tr><td><code>readyState</code>, <code>duration</code>, <code>sourceBuffers</code>, <code>activeSourceBuffers</code></td><td>Où elle en est.</td></tr>
+                <tr><td><code>MediaSource.isTypeSupported</code>, <code>MediaSource.canConstructInDedicatedWorker</code></td><td>Interroger d’abord.</td></tr>
+                <tr><td><code>setLiveSeekableRange</code>, <code>clearLiveSeekableRange</code>, <code>onsourceopen</code>, <code>onsourceended</code>, <code>onsourceclose</code></td><td>Le direct et les événements.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>SourceBuffer</code></h3>
+        <p>Une voie de données.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>appendBuffer</code>, <code>remove</code>, <code>abort</code>, <code>changeType</code></td><td>Ajouter des octets, en retirer, arrêter, changer de format.</td></tr>
+                <tr><td><code>mode</code>, <code>updating</code>, <code>buffered</code>, <code>timestampOffset</code>, <code>appendWindowStart</code>, <code>appendWindowEnd</code></td><td>Où elle en est.</td></tr>
+                <tr><td><code>onupdatestart</code>, <code>onupdate</code>, <code>onupdateend</code>, <code>onerror</code>, <code>onabort</code></td><td>Être prévenu.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>SourceBufferList</code></h3>
+        <p>Les voies d’une <code>MediaSource</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>onaddsourcebuffer</code>, <code>onremovesourcebuffer</code></td><td>Combien, et les changements.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaCapabilities</code></h3>
+        <p><code>navigator.mediaCapabilities</code> : demander si un format se lit.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>decodingInfo</code>, <code>encodingInfo</code></td><td>Une réponse pour un format, une taille et un débit.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaMetadata</code></h3>
+        <p>Ce qui se joue : <code>new MediaMetadata({"{"} title, artist, album, artwork {"}"})</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>title</code>, <code>artist</code>, <code>album</code>, <code>artwork</code></td><td>Les mots et les images.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaSession</code></h3>
+        <p><code>navigator.mediaSession</code>, où la page décrit ce qui se joue.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>metadata</code>, <code>playbackState</code>, <code>setPositionState</code></td><td>Quoi, en lecture ou en pause, et où l’on en est.</td></tr>
+                <tr><td><code>setActionHandler</code>, <code>setMicrophoneActive</code>, <code>setCameraActive</code></td><td>Les actions auxquelles la page répond.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MediaDevices</code></h3>
+        <p><code>navigator.mediaDevices</code>, les appareils de l’ordinateur.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>enumerateDevices</code>, <code>getSupportedConstraints</code>, <code>ondevicechange</code></td><td>Les lister, les réglages qui existent, et les changements. Regardez la longueur de la liste avant de compter sur un appareil.</td></tr>
+                <tr><td><code>getUserMedia</code>, <code>getDisplayMedia</code></td><td>La caméra, le micro, l’écran. La promesse échoue quand il n’y a rien à donner : rattrapez l’erreur.</td></tr>
+            </tbody>
+        </table>
+        <p><Yet/> La capture de la caméra, du micro ou de l’écran. Dès aujourd’hui, apportez un enregistrement sous forme de fichier, et lisez-le avec <code>&lt;audio></code> ou <code>&lt;video></code>.</p>
+    </Page>;
+}

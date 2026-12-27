@@ -1,0 +1,45 @@
+include std.dom;
+include "timer.css" as css;
+
+// 90 seconds are read as 1:30.
+fun clock(seconds: Int): String {
+    const rest = seconds % 60;
+    const zero = if (rest < 10) "0" else "";
+    return "${seconds / 60}:${zero}${rest}";
+}
+
+export fun App(): Node {
+    state tea = 240;
+    state left = 240;
+
+    fun choose(seconds: Int): Void {
+        tea = seconds;
+        left = seconds;
+    }
+    fun tick(): Void {
+        if (left > 0) { left = left - 1; }
+    }
+    fun press(): Void {
+        setInterval(tick, 1000);
+    }
+
+    return <main class={css.steeping}>
+        <div class={css.dial}>
+            <svg viewBox="-64 -64 128 128" aria-hidden="true">
+                <circle class={css.track} r="57.3"/>
+                <circle class={css.ring} r="57.3"
+                    stroke-dasharray={"${left} 360"}/>
+            </svg>
+            <p class={css.time} role="timer">{clock(left)}</p>
+        </div>
+        <div class={css.teas} role="group" aria-label="Tea">
+            <button aria-pressed={tea == 120}
+                onClick={() -> choose(120)}>Green tea</button>
+            <button aria-pressed={tea == 240}
+                onClick={() -> choose(240)}>Black tea</button>
+            <button aria-pressed={tea == 360}
+                onClick={() -> choose(360)}>Herbal tea</button>
+        </div>
+        <button class={css.go} onClick={press}>Start</button>
+    </main>;
+}

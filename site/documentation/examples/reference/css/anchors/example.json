@@ -1,0 +1,16 @@
+{
+    "id": "reference/css/anchors",
+    "folder": "anchors",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": {
+        "html": "froglight --site anchors --size 720x220",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 220,
+        "under": true
+    }
+}

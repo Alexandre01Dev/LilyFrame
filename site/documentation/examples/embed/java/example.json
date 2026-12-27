@@ -1,0 +1,7 @@
+{
+    "id": "embed/java",
+    "folder": "hud",
+    "order": [
+        "Hud.java"
+    ]
+}

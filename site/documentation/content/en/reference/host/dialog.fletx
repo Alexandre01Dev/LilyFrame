@@ -1,0 +1,44 @@
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lilyframe.dialog</code> shows the open and save dialogs of the system. The person chooses, and the page receives the path.</Lead>
+        <Example id="reference/host/dialog"/>
+        <Shot src="examples/reference/host/dialog/output/opened.png" alt="The page after a choice: the field holds the text of lily.txt, and the line under the buttons says Opened lily.txt">
+            FrogLight, after the person chose a file.
+        </Shot>
+        <p>Every name of <code>window.lilyframe</code> is listed on <Xref page="reference/host">the desktop host</Xref>.</p>
+
+        <h2>Start with a folder</h2>
+        <p>Give one folder, so that <code>lilyframe.fs</code> is there to read what the person chooses:</p>
+        <Run command={"froglight --site notes --app --grant \"fs=$HOME/PondNotes\""} on="macOS"/>
+        <p>What the person chooses is then added to what the page may reach, even outside that folder. It is kept for the next start of the application.</p>
+        <Care>Without any <code>--grant fs=</code>, the dialogs show and give a path, and the page has no <code>lilyframe.fs</code> to read it with.</Care>
+
+        <h2>Open</h2>
+        <p><code>dialog.showOpenDialog(options)</code> gives a promise of <code>{"{"} canceled, filePaths {"}"}</code>. Every option can be left out.</p>
+        <table>
+            <thead><tr><th>Option</th><th>Value</th></tr></thead>
+            <tbody>
+                <tr><td><code>title</code> or <code>message</code></td><td>the words of the dialog</td></tr>
+                <tr><td><code>buttonLabel</code></td><td>the words of its main button</td></tr>
+                <tr><td><code>defaultPath</code></td><td>the folder that it opens in</td></tr>
+                <tr><td><code>properties</code></td><td>a list: <code>openFile</code>, <code>openDirectory</code>, <code>multiSelections</code>. Files only, when nothing is said</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Save</h2>
+        <p><code>dialog.showSaveDialog(options)</code> gives a promise of <code>{"{"} canceled, filePath {"}"}</code>. It takes <code>title</code>, <code>buttonLabel</code> and <code>defaultPath</code>, which is a folder, or a file whose name is offered. The dialog gives a path: <code>lilyframe.fs.writeFile</code> writes the file.</p>
+
+        <h2>When it refuses</h2>
+        <p><strong>The call does not come from a person.</strong> A dialog opens during a click or a key only, and the promise is refused otherwise:</p>
+        <Code text={"NotAllowedError: lilyframe.dialog.open: the system's dialogs open on the user's gesture only"}/>
+        <p><strong>Two dialogs for one click.</strong> Each click opens one. The second call is refused with <code>The system's dialog was not shown (one a gesture of the user's)</code>. Ask for the second from another click.</p>
+        <p><strong><code>lilyframe.dialog</code> is missing.</strong> On Linux it uses <code>zenity</code> or <code>kdialog</code>: install one of them. A frame of the page has none.</p>
+
+        <h2>Try it without a hand</h2>
+        <p><code>LILYFRAME_DIALOG_ANSWER</code> answers in the place of the person. Its value is a path, and an empty value cancels:</p>
+        <Run command={"LILYFRAME_DIALOG_ANSWER=\"$HOME/PondNotes/lily.txt\" froglight --site notes --app --grant \"fs=$HOME/PondNotes\" --click 50,140 --wait 400 --capture opened.bmp"} on="macOS"/>
+    </Page>;
+}

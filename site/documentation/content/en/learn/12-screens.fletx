@@ -1,0 +1,68 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Folder, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>An address for each screen: links work, the Back button works, and you can open the application where you want.</Lead>
+        <Example id="learn/12-screens"/>
+        <p>
+            Lily has shared her lily pads. Press <em>Under the willow</em>, take it for Mint, then come back: the list knows.
+        </p>
+
+        <h2>The address chooses the screen</h2>
+        <p>
+            What follows <code>#</code> in an address stays in the page. <code>{"<a href=\"#/pads/2\">"}</code> changes it without loading
+            anything, and the window says so with <code>hashchange</code>. The state <code>address</code> keeps it, and one <code>if</code> chooses
+            between two components.
+        </p>
+        <p>
+            You have written no Back button. Each address that you visit is a step, and the mouse, the keyboard or a gesture goes back
+            through them.
+        </p>
+
+        <h2>What the screens share</h2>
+        <Excerpt id="learn/12-screens" file="pads.fletx"/>
+        <p>
+            A <code>state</code> belongs to one screen and leaves with it. What two screens need goes into a <code>store</code>, in a file of its
+            own. <code>pads()</code> reads it, <code>setPads(…)</code> changes it, and every screen that reads it follows.
+        </p>
+
+        <h2>Read it each time, not once</h2>
+        <p>
+            The function of a component runs once. If <code>OnePad</code> kept the name of the frog in a <code>const</code>, the screen
+            would still say that nobody is there after you have pressed the button. With <code>derived</code>, it follows the store:
+        </p>
+        <Shot src="examples/learn/12-screens/output/taken.png" alt="The screen “Under the willow” says “Mint is on it.” and the button has gone"/>
+        <p>
+            <code>find(id)?.frog ?? ""</code> is for the lily pad that does not exist: <code>?.</code> stops there, and <code>??</code> gives an
+            empty text in its place.
+        </p>
+
+        <h2>Open it on one screen</h2>
+        <Run command="froglight --site out --page &quot;pond.html#/pads/2&quot; --size 480x360"/>
+        <p>Useful when you work on that screen, and you save it ten times.</p>
+
+        <h2>When something is wrong</h2>
+        <p>
+            <strong>The link changes nothing.</strong> The address must start with <code>#</code>. Without it, it is another page.
+        </p>
+        <p>
+            <strong>An address leads nowhere.</strong> Somebody types number 9, or keeps an old link. Always have a sentence for it, and a way
+            back, as here.
+        </p>
+
+        <h2>When there are ten screens</h2>
+        <p>
+            LilyFrame has a package for that, <code>lily.router</code>: a table of addresses, such
+            as <code>/pads/{"{"}id:int{"}"}</code>, and a rule that is asked before each screen, for the pages that need a name and a password.
+            Two or three screens do not need it.
+        </p>
+
+        <h2>What you have now</h2>
+        <p>
+            The whole path: a window, a screen, files, a menu, one file to hand over, and an application with several rooms. From
+            here, choose: <Xref page="guides/index">the guides</Xref> answer one question each.
+        </p>
+        <Folder id="learn/12-screens"/>
+    </Page>;
+}

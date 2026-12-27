@@ -1,0 +1,30 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>One folder, <code>ctypes</code> only, Python 3.9 or later. Nothing to compile.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
+
+        <h2>Install</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Copy the folder <code>bindings/python/lilyframe</code> beside your program, with the two libraries of <code>bindings/lib</code> in it, or name <code>bindings/python</code> in <code>PYTHONPATH</code>.</p>
+
+        <h2>Show a page</h2>
+        <Code file="hud.py" text={"import lilyframe\n\nhud = lilyframe.Page.open(\n    \"ui/hud.fletx\", 300, 260, scale=2)"}/>
+        <p>In tkinter, <code>lilyframe.tk.Page(root, "ui/hud.fletx", width=300, height=260)</code> is a widget: call <code>pack()</code> on it.</p>
+
+        <h2>Give a value</h2>
+        <Code file="hud.py" text={"hud.set(\"health\", 73)\nnow = hud.call(\"heal\", 10)\nhud.on_change(\"health\", print)"}/>
+        <p>Values are dicts, lists and dataclasses. A wrong name raises <code>lilyframe.Error</code>: <em>the page has no value helth: health?</em></p>
+
+        <h2>Hear a click</h2>
+        <Code file="hud.py" text={"hud.define(\"use\", bag.use)\n\nhud.pointer(lilyframe.Pointer.DOWN, 40, 80)\nhud.pointer(lilyframe.Pointer.UP, 40, 80)"}/>
+        <p>The clicks come from your window. In tkinter the widget passes them on for you.</p>
+
+        <h2>The whole example</h2>
+        <p>This program has no window. It keeps the picture above in <code>bag.png</code>.</p>
+        <Excerpt id="embed/python" file="bag.py"/>
+        <Run command={"cd bindings/python\npython3 examples/bag.py"} on="macOS"/>
+    </Page>;
+}

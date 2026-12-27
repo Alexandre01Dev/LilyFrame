@@ -1,4 +1,4 @@
-// from: 501801b5
+// from: b1a9dbb5
 include std.dom;
 import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
 
@@ -12,6 +12,6 @@ export fun App(): Node {
         <h2>Que voulez-vous vérifier ?</h2>
         <ul><li><Xref page="platforms/one-code">Lire la page dans une fenêtre plus étroite</Xref></li>
         <li><Xref page="guides/picture-of-a-page">Comparer deux images après un clic</Xref></li>
-        <li><Xref page="learn/12-inside">Trouver la règle qui a dessiné un élément</Xref></li></ul>
+        <li><Xref page="learn/23-inside">Trouver la règle qui a dessiné un élément</Xref></li></ul>
     </Page>;
 }

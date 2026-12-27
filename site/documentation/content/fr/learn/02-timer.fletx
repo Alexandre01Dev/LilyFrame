@@ -1,0 +1,174 @@
+// from: a0903606
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Term, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Un petit minuteur à garder ouvert à côté de votre travail. Vous choisissez un thé, le cercle se vide, et la
+            fenêtre devient dorée quand c’est prêt.
+        </Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/02-timer"/></div>
+        <p>
+            Choisissez un thé, puis appuyez sur <em>Démarrer</em>. Vous allez faire cette fenêtre en cinq morceaux. Chaque
+            morceau tourne dans cette page, et ajoute une idée au précédent.
+        </p>
+
+        <h2>Un cadran immobile</h2>
+        <Example id="learn/02-timer/1-dial"/>
+        <p>
+            <strong>À vous.</strong> Cliquez sur le nombre <code>240</code> dans le code, et écrivez <code>90</code> à la
+            place. Le temps et le cercle changent ensemble.
+        </p>
+        <p>
+            <code>state left = 240;</code> garde le nombre de secondes qui restent. Un <Term id="state">état</Term> est une
+            valeur que l’écran suit : quand elle change, ce qui la lit est redessiné. Celle-ci est lue à deux endroits.
+        </p>
+        <ul>
+            <li>Le temps. La fonction <code>clock</code>, en haut du fichier, reçoit un nombre
+                entier, <code>Int</code>, et rend un texte, <code>String</code>. De 240, elle fait <em>4:00</em>.</li>
+            <li>Le cercle. <code>stroke-dasharray</code> ne dessine qu’une partie de son contour, aussi longue
+                que <code>left</code>. Avec ce rayon, le contour entier mesure 360. Un tour complet fait donc 360 secondes,
+                c’est-à-dire six minutes.</li>
+        </ul>
+        <p>
+            Pour avoir le minuteur sur votre ordinateur, créez un dossier nommé <code>timer</code> et mettez-y les trois
+            fichiers. Puis tapez les deux commandes qui sont sous le code, comme à
+            la <Xref page="learn/01-window">leçon 1</Xref>. Pour chaque morceau suivant, recopiez les lignes surlignées dans
+            votre fichier, et tapez à nouveau les commandes. La feuille de style est déjà prête pour les boutons.
+        </p>
+
+        <h2>Choisir un thé</h2>
+        <Example id="learn/02-timer/2-choose"/>
+        <p>Cliquez sur chaque thé. Le cercle va jusqu’à son temps.</p>
+        <p>
+            Ce qui suit <code>-&gt;</code> dans <code>onClick</code> se fait à chaque clic. Ici, c’est <code>choose</code>, qui
+            change deux valeurs : <code>tea</code>, la durée du thé que vous avez choisi, et <code>left</code>. Personne ne dit
+            au cercle de bouger. Il lit <code>left</code>, et cela suffit. Dans
+            l’onglet <em>HTML et JavaScript</em>, c’est le travail de la fonction <code>draw</code>.
+        </p>
+        <p>
+            <code>aria-pressed</code> dit quel bouton est choisi : celui dont la durée est dans <code>tea</code>. La feuille de
+            style le colore, et un lecteur d’écran le dit à voix haute.
+        </p>
+        <p>
+            <strong>À vous.</strong> Pour une infusion plus légère, écrivez <code>300</code> à la place
+            de <code>360</code>, sur les deux lignes. À la <Xref page="learn/11-components">leçon 11</Xref>, un composant vous
+            permettra de n’écrire ce nombre qu’une fois.
+        </p>
+
+        <h2>Laisser passer le temps</h2>
+        <Example id="learn/02-timer/3-time"/>
+        <p>
+            Appuyez sur <em>Démarrer</em>. <code>setInterval(tick, 1000)</code> demande au système
+            d’appeler <code>tick</code> toutes les 1 000 millisecondes, donc chaque seconde. <code>tick</code> enlève un
+            à <code>left</code>, jusqu’à 0, et l’écran suit, comme pour le clic.
+        </p>
+        <p>
+            <strong>À vous.</strong> Écrivez <code>100</code> à la place de <code>1000</code> : quatre minutes passent en
+            vingt-quatre secondes. Puis remettez <code>1000</code>, et appuyez deux fois sur <em>Démarrer</em>. Le temps va
+            deux fois plus vite, car chaque clic a lancé une minuterie. Le morceau suivant répare cela.
+        </p>
+
+        <h2>Mettre en pause</h2>
+        <Example id="learn/02-timer/4-pause"/>
+        <p>
+            Un seul bouton lance maintenant le temps et l’arrête. <code>setInterval</code> rend un numéro, celui de la
+            minuterie qu’il vient de lancer. L’état <code>timer</code> garde ce numéro, et <code>clearInterval(timer)</code> arrête
+            cette minuterie-là. Quand <code>timer</code> vaut 0, aucune ne tourne.
+        </p>
+        <p>
+            <code>running</code>, « en marche », est une <Term id="derived">valeur dérivée</Term>. Elle se calcule à partir
+            de <code>timer</code> : vous ne lui donnez jamais de valeur, et elle est toujours juste. Le mot du bouton la
+            lit. <code>press</code> aussi, pour savoir s’il faut arrêter le temps ou le lancer.
+        </p>
+        <p>
+            <strong>À vous.</strong> Dans <code>stop</code>, enlevez la ligne <code>timer = 0;</code>. Appuyez deux fois sur
+            le bouton : le temps s’arrête, mais le bouton dit toujours <em>Pause</em>. Pour l’écran, une minuterie tourne
+            encore. Remettez la ligne.
+        </p>
+
+        <h2>C’est prêt</h2>
+        <Example id="learn/02-timer/5-ready"/>
+        <p>
+            Ce morceau commence à trois secondes de la fin, pour ne pas vous faire attendre. Appuyez
+            sur <em>Démarrer</em>. La fenêtre devient dorée et le cercle respire. Vous le verrez du coin de l’œil, en plein
+            travail. Pour une autre tasse, appuyez encore sur <em>Démarrer</em>.
+        </p>
+        <p>
+            <code>ready</code>, « prêt », est vrai quand <code>left</code> vaut 0. L’écran prend alors la
+            classe <code>css.ready</code> à la place de <code>css.steeping</code>, et la feuille de style fait le reste.
+        </p>
+        <Excerpt id="learn/02-timer/5-ready" file="timer.css" lines="18-27"/>
+        <p>
+            Chaque classe donne ses couleurs à deux noms, <code>--ink</code> et <code>--ring</code>, dont les autres règles se
+            servent. <code>light-dark()</code> contient une couleur pour le jour, puis une pour la
+            nuit. <code>transition</code> laisse venir la couleur dorée en deux secondes. Un peu plus bas dans le
+            fichier, <code>.ready .ring</code> referme le cercle et le fait respirer.
+        </p>
+        <p>
+            <strong>À vous.</strong> L’infusion d’hibiscus est rose. Dans <code>timer.css</code>, cherchez <code>.ready</code>,
+            et donnez-lui pour <code>background</code> la valeur <code>light-dark(#f8ccd8, #4d2030)</code>.
+        </p>
+
+        <h2>Un minuteur pour tout le monde</h2>
+        <ul>
+            <li><strong>Sans souris.</strong> <kbd>Tab</kbd> va d’un bouton au suivant, et la barre d’espace appuie
+                dessus. <code>button:focus-visible</code> trace une ligne autour de celui où vous êtes.</li>
+            <li><strong>Sans le voir.</strong> Un lecteur d’écran dit à voix haute ce qui arrive
+                dans <code>role="status"</code> : <em>C’est prêt</em>.</li>
+            <li><strong>Sans mouvement.</strong> Certaines personnes demandent à leur système d’en montrer moins. Pour elles,
+                la dernière règle de la feuille de style arrête tout ce qui bouge : la fenêtre devient dorée d’un coup, et le
+                cercle reste immobile.</li>
+        </ul>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Le minuteur entier, avec ses quatre minutes. Gardez-le à côté de votre travail.</p>
+        <Folder id="learn/02-timer"/>
+
+        <Recap>
+            <ul>
+                <li><code>state</code> garde une valeur que l’écran suit. À
+                    la <Xref page="learn/11-components">leçon 11</Xref>, il garde une liste.</li>
+                <li><code>onClick</code> répond à un clic. La <Xref page="learn/09-forms">leçon 9</Xref> répond à tout un
+                    formulaire.</li>
+                <li><code>setInterval</code> demande au système de vous rappeler régulièrement.
+                    La <Xref page="learn/14-modules">leçon 14</Xref> se sert de son voisin, <code>setTimeout</code>, pour un long
+                    calcul.</li>
+                <li><code>derived</code> calcule une valeur à partir d’une autre.
+                    La <Xref page="learn/11-components">leçon 11</Xref> compte des tâches avec lui.</li>
+                <li>Une classe qui suit un état change l’allure de l’écran. La <Xref page="learn/10-motion">leçon 10</Xref> la fait
+                    bouger.</li>
+            </ul>
+            <Try>
+                Sous l’autre bouton, ajoutez <em>Encore une minute</em>. Il doit marcher pendant que le temps passe, et aussi
+                quand c’est prêt.
+            </Try>
+            <Answer>
+                <Change file="timer/timer.fletx" text={"         </button>\n" +
+                    "+        <button onClick={() -> { left = left + 60; }}>\n" +
+                    "+            Encore une minute\n" +
+                    "+        </button>\n" +
+                    "     </main>;"}/>
+                <p>
+                    Quand c’est prêt, un clic met 60 dans <code>left</code>. <code>ready</code> redevient donc faux, et la
+                    fenêtre reprend ses premières couleurs. Vous n’avez rien eu à écrire pour cela.
+                </p>
+            </Answer>
+            <Try>Après une pause, le bouton doit dire <em>Continuer</em>, et non <em>Démarrer</em>.</Try>
+            <Answer>
+                <Change file="timer/timer.fletx" text={"     derived ready = left == 0;\n" +
+                    "+    derived begun = left > 0 && left < tea;"}/>
+                <Change file="timer/timer.fletx" text={"         <button class={css.go} onClick={press}>\n" +
+                    "-            {if (running) \"Pause\" else \"Démarrer\"}\n" +
+                    "+            {if (running) \"Pause\"\n" +
+                    "+             else if (begun) \"Continuer\" else \"Démarrer\"}\n" +
+                    "         </button>"}/>
+                <p>
+                    Le temps est entamé quand il en manque un peu et qu’il en reste un peu. Une valeur dérivée peut lire deux
+                    états, ou dix.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

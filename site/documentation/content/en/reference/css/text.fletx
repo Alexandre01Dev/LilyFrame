@@ -1,0 +1,428 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>These properties say how words are placed: spaced, aligned, cut at the end of a line, underlined. The shapes of the letters are in <Xref page="reference/css/fonts">Fonts</Xref>.</Lead>
+        <Example id="reference/css/text"/>
+        <p>Change <code>text-align</code>, <code>text-wrap</code> or <code>text-decoration</code> in <code>style.css</code>.</p>
+
+        <h2>Align and space</h2>
+
+        <h3 id="text-align"><code>text-align</code></h3>
+        <p>Where the lines stand between the left and the right edge.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>start</code></td><td>on the side where reading starts</td></tr>
+                <tr><td><code>end</code></td><td>on the other side</td></tr>
+                <tr><td><code>left</code></td><td>to the left</td></tr>
+                <tr><td><code>right</code></td><td>to the right</td></tr>
+                <tr><td><code>center</code></td><td>in the middle</td></tr>
+                <tr><td><code>justify</code></td><td>both edges straight</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>start</code>. Passes to children: yes.</p>
+
+        <h3 id="text-align-last"><code>text-align-last</code></h3>
+        <p>The same for the last line of a paragraph.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>follows <code>text-align</code>; <code>start</code> when it is <code>justify</code></td></tr>
+                <tr><td><code>center</code></td><td>the last line in the middle</td></tr>
+                <tr><td><code>justify</code></td><td>the last line stretched too</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="text-justify"><code>text-justify</code></h3>
+        <p>Where the extra room of a justified line goes.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>the engine chooses</td></tr>
+                <tr><td><code>inter-word</code></td><td>between the words</td></tr>
+                <tr><td><code>inter-character</code></td><td>between the letters</td></tr>
+                <tr><td><code>none</code></td><td>lines are not stretched</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="text-indent"><code>text-indent</code></h3>
+        <p>The room before the first line.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>1.5em</code></td><td>the first line starts further in</td></tr>
+                <tr><td><code>10%</code></td><td>a share of the width</td></tr>
+                <tr><td><code>-1em</code></td><td>the first line sticks out</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>0</code>. Passes to children: yes.</p>
+
+        <h3 id="letter-spacing"><code>letter-spacing</code>, <code>word-spacing</code></h3>
+        <p>The room added between the letters, or between the words.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>the font’s own</td></tr>
+                <tr><td><code>0.05em</code></td><td>a little more, good for capitals</td></tr>
+                <tr><td><code>-0.02em</code></td><td>a little less, good for large titles</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="tab-size"><code>tab-size</code></h3>
+        <p>The width of a tab character, where the spaces are kept.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>4</code></td><td>four spaces</td></tr>
+                <tr><td><code>2em</code></td><td>a length</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>8</code>. Passes to children: yes.</p>
+
+        <h3 id="text-autospace"><code>text-autospace</code></h3>
+        <p>The small room between Chinese or Japanese characters and Latin letters or digits.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>the room is added</td></tr>
+                <tr><td><code>no-autospace</code></td><td>no room added</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>no-autospace</code>. Passes to children: yes.</p>
+
+        <h3 id="text-spacing-trim"><code>text-spacing-trim</code></h3>
+        <p>The blank that wide East Asian punctuation carries.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>trimmed where two marks meet</td></tr>
+                <tr><td><code>space-all</code></td><td>all the blank is kept</td></tr>
+                <tr><td><code>trim-start</code></td><td>trimmed at the start of lines</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h2>Spaces and line breaks</h2>
+
+        <h3 id="white-space"><code>white-space</code></h3>
+        <p>What happens to the spaces and line breaks of the source, and whether lines wrap.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>spaces run together, lines wrap</td></tr>
+                <tr><td><code>nowrap</code></td><td>spaces run together, one line</td></tr>
+                <tr><td><code>pre</code></td><td>all kept as written, no wrapping</td></tr>
+                <tr><td><code>pre-wrap</code></td><td>all kept, and lines wrap</td></tr>
+                <tr><td><code>pre-line</code></td><td>line breaks kept, spaces run together</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="white-space-collapse"><code>white-space-collapse</code></h3>
+        <p>The part of <code>white-space</code> about spaces.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>collapse</code></td><td>run together</td></tr>
+                <tr><td><code>preserve</code></td><td>kept</td></tr>
+                <tr><td><code>preserve-breaks</code></td><td>only the line breaks are kept</td></tr>
+                <tr><td><code>break-spaces</code></td><td>kept, and a line can break after any of them</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>collapse</code>. Passes to children: yes.</p>
+
+        <h3 id="text-wrap"><code>text-wrap</code>, <code>text-wrap-mode</code>, <code>text-wrap-style</code></h3>
+        <p>Whether lines wrap, and how the breaks are chosen. <code>text-wrap</code> sets the two others.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>wrap</code></td><td>lines wrap</td></tr>
+                <tr><td><code>nowrap</code></td><td>they do not</td></tr>
+                <tr><td><code>balance</code></td><td>lines of about the same length, good for titles</td></tr>
+                <tr><td><code>pretty</code></td><td>avoids a last line of one short word</td></tr>
+                <tr><td><code>stable</code></td><td>the lines already written do not move while typing</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>wrap</code>. Passes to children: yes.</p>
+
+        <h3 id="word-break"><code>word-break</code></h3>
+        <p>Where a word may be cut.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>between words; anywhere in Chinese or Japanese</td></tr>
+                <tr><td><code>break-all</code></td><td>between any two letters</td></tr>
+                <tr><td><code>keep-all</code></td><td>Chinese, Japanese and Korean words are not cut</td></tr>
+                <tr><td><code>break-word</code></td><td>a word too long for its line is cut</td></tr>
+                <tr><td><code>auto-phrase</code></td><td>keeps the words of a Japanese phrase together</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="overflow-wrap"><code>overflow-wrap</code>, <code>word-wrap</code></h3>
+        <p>Whether a long word, such as an address, may be cut to stay in its box. <code>word-wrap</code> is the older name.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>only between words</td></tr>
+                <tr><td><code>break-word</code></td><td>cut when it cannot fit</td></tr>
+                <tr><td><code>anywhere</code></td><td>the same, and it counts for the smallest width of the box</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="line-break"><code>line-break</code></h3>
+        <p>How strict the breaks of Chinese and Japanese text are.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>the usual rules</td></tr>
+                <tr><td><code>loose</code></td><td>more places to break</td></tr>
+                <tr><td><code>strict</code></td><td>fewer</td></tr>
+                <tr><td><code>anywhere</code></td><td>between any two characters</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="hyphens"><code>hyphens</code></h3>
+        <p>Whether a word is cut with a hyphen at the end of a line.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>manual</code></td><td>only at a soft hyphen that you write, <code>&amp;shy;</code></td></tr>
+                <tr><td><code>none</code></td><td>never</td></tr>
+                <tr><td><code>auto</code></td><td>by the rules of the language given by <code>lang</code></td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>manual</code>. Passes to children: yes.</p>
+
+        <h3 id="hyphenate-character"><code>hyphenate-character</code>, <code>hyphenate-limit-chars</code></h3>
+        <p>The mark drawn at the cut, and the smallest word that may be cut.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>"="</code></td><td><code>hyphenate-character: "="</code> draws <code>=</code> in place of <code>-</code></td></tr>
+                <tr><td><code>6 3 2</code></td><td><code>hyphenate-limit-chars</code>: words of 6 letters, 3 before the cut, 2 after</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="text-overflow"><code>text-overflow</code></h3>
+        <p>The mark at the end of a line that is cut off. The box needs <code>overflow: hidden</code> and <code>white-space: nowrap</code>.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>clip</code></td><td>cut without a mark</td></tr>
+                <tr><td><code>ellipsis</code></td><td>ends with three dots</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>clip</code>. Passes to children: no.</p>
+        <p>To stop after a number of lines, write <code>display: -webkit-box</code>, <code>-webkit-box-orient: vertical</code>, <code>-webkit-line-clamp: 3</code> and <code>overflow: hidden</code>.</p>
+
+        <h3 id="text-fit"><code>text-fit</code></h3>
+        <p>Grows or shrinks the size of the letters so that the lines fill the width.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>the size stays</td></tr>
+                <tr><td><code>grow</code></td><td>letters grow to fill the line</td></tr>
+                <tr><td><code>shrink</code></td><td>letters shrink so that the line fits</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>none</code>. Passes to children: no.</p>
+
+        <h2>Capitals and placing in the line</h2>
+
+        <h3 id="text-transform"><code>text-transform</code></h3>
+        <p>The case in which the text is shown. The text itself does not change.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>uppercase</code></td><td>all capitals</td></tr>
+                <tr><td><code>lowercase</code></td><td>all small</td></tr>
+                <tr><td><code>capitalize</code></td><td>a capital at the start of each word</td></tr>
+                <tr><td><code>none</code></td><td>as written</td></tr>
+                <tr><td><code>math-auto</code></td><td>a single letter in italic, as in a formula</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>none</code>. Passes to children: yes.</p>
+
+        <h3 id="vertical-align"><code>vertical-align</code></h3>
+        <p>Where an inline element or a table cell stands up and down.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>baseline</code></td><td>on the line of the text</td></tr>
+                <tr><td><code>sub</code></td><td>lower, as an index</td></tr>
+                <tr><td><code>super</code></td><td>higher, as a power</td></tr>
+                <tr><td><code>middle</code></td><td>in the middle</td></tr>
+                <tr><td><code>top</code></td><td>against the top of the line</td></tr>
+                <tr><td><code>bottom</code></td><td>against the bottom</td></tr>
+                <tr><td><code>text-top</code></td><td>against the top of the letters</td></tr>
+                <tr><td><code>4px</code></td><td>4px above the line</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>baseline</code>. Passes to children: no.</p>
+
+        <h3 id="baseline-source"><code>baseline-source</code></h3>
+        <p>Which line of a box of several lines is aligned with its neighbours.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>first</code></td><td>the first</td></tr>
+                <tr><td><code>last</code></td><td>the last</td></tr>
+                <tr><td><code>auto</code></td><td>the last for an inline-block, the first for the others</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+
+        <h3 id="text-box"><code>text-box</code>, <code>text-box-trim</code>, <code>text-box-edge</code></h3>
+        <p>Trims the blank above and below the letters, so that a title or a button sits exactly.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td><code>text-box-trim</code>: nothing trimmed</td></tr>
+                <tr><td><code>trim-both</code></td><td>above and below</td></tr>
+                <tr><td><code>trim-start</code></td><td>above</td></tr>
+                <tr><td><code>cap alphabetic</code></td><td><code>text-box-edge</code>: from the top of the capitals to the baseline</td></tr>
+                <tr><td><code>trim-both cap alphabetic</code></td><td><code>text-box</code>: the two in one</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: no.</p>
+
+        <h3 id="initial-letter"><code>initial-letter</code></h3>
+        <p>A large first letter that spans several lines, written on <code>::first-letter</code>.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>an ordinary letter</td></tr>
+                <tr><td><code>3</code></td><td>three lines tall</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: no.</p>
+        <p>The other way to make a large first letter is <code>float: left</code> and a large <code>font-size</code> on <Xref page="reference/css/selectors"><code>::first-letter</code></Xref>.</p>
+
+        <h2>Lines under, over and through</h2>
+
+        <h3 id="text-decoration-line"><code>text-decoration-line</code>, <code>text-decoration-style</code>, <code>text-decoration-color</code>, <code>text-decoration-thickness</code></h3>
+        <p>Which line is drawn, its look, its colour and its thickness.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>underline</code></td><td>under the text</td></tr>
+                <tr><td><code>overline</code></td><td>above</td></tr>
+                <tr><td><code>line-through</code></td><td>through the middle</td></tr>
+                <tr><td><code>solid</code></td><td>a plain line, style</td></tr>
+                <tr><td><code>wavy</code></td><td>a wave</td></tr>
+                <tr><td><code>dotted</code></td><td>dots</td></tr>
+                <tr><td><code>dashed</code></td><td>dashes</td></tr>
+                <tr><td><code>double</code></td><td>two lines</td></tr>
+                <tr><td><code>from-font</code></td><td>thickness: the one that the font asks for</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>none solid currentcolor auto</code>. Passes to children: no.</p>
+
+        <h3 id="text-decoration"><code>text-decoration</code></h3>
+        <p>The four in one: <code>underline wavy green 2px</code>.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>removes the line of a link</td></tr>
+                <tr><td><code>underline dotted</code></td><td>a dotted underline</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>none</code>. Passes to children: no.</p>
+
+        <h3 id="text-underline-offset"><code>text-underline-offset</code>, <code>text-underline-position</code></h3>
+        <p>How far below the text the underline stands.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>the usual place</td></tr>
+                <tr><td><code>4px</code></td><td><code>text-underline-offset</code>: 4px lower</td></tr>
+                <tr><td><code>under</code></td><td><code>text-underline-position</code>: below the tails of the letters</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="text-decoration-skip-ink"><code>text-decoration-skip-ink</code></h3>
+        <p>Whether the underline breaks round the tails of letters.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>it breaks</td></tr>
+                <tr><td><code>none</code></td><td>it runs through</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="text-emphasis"><code>text-emphasis</code>, <code>text-emphasis-style</code>, <code>text-emphasis-color</code>, <code>text-emphasis-position</code></h3>
+        <p>A small mark above or below each character, as used to stress a word in East Asian writing.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>dot</code></td><td>a dot</td></tr>
+                <tr><td><code>open circle</code></td><td>an empty circle</td></tr>
+                <tr><td><code>sesame</code></td><td>a comma-like mark</td></tr>
+                <tr><td><code>"*"</code></td><td>a character of your own</td></tr>
+                <tr><td><code>over right</code></td><td><code>text-emphasis-position</code>: above the text</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>none</code>. Passes to children: yes.</p>
+
+        <h3 id="text-shadow"><code>text-shadow</code></h3>
+        <p>A shadow behind the letters: sideways, down, blur, colour. Several are separated by commas.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>no shadow</td></tr>
+                <tr><td><code>1px 1px 2px gray</code></td><td>a soft shadow</td></tr>
+                <tr><td><code>0 0 8px gold</code></td><td>a glow</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>none</code>. Passes to children: yes.</p>
+
+        <h2>How the engine draws the text</h2>
+
+        <h3 id="text-rendering"><code>text-rendering</code></h3>
+        <p>A hint about speed or precision.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>the engine chooses</td></tr>
+                <tr><td><code>optimizeLegibility</code></td><td>favours reading</td></tr>
+                <tr><td><code>geometricPrecision</code></td><td>favours exact shapes</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="text-size-adjust"><code>text-size-adjust</code></h3>
+        <p>On telephones, whether the text may be enlarged by the system.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>it may</td></tr>
+                <tr><td><code>none</code></td><td>it may not</td></tr>
+                <tr><td><code>120%</code></td><td>enlarged by a fifth</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="speak"><code>speak</code></h3>
+        <p>How a screen reader should read the text.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>as usual</td></tr>
+                <tr><td><code>none</code></td><td>not read</td></tr>
+                <tr><td><code>spell-out</code></td><td>letter by letter</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+    </Page>;
+}

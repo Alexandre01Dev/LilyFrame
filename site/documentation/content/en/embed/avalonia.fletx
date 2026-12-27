@@ -1,0 +1,32 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A control among Avalonia's own, bound to the same view model as they are.</Lead>
+        <Shot src="examples/embed/avalonia/output/hud.png" alt="A window with a list, a slider and buttons beside a page with a health bar and a bag">
+            The page beside Avalonia's own controls, on one view model.
+        </Shot>
+
+        <h2>Install</h2>
+        <p>You need Avalonia 11.2 and .NET 10. Build the libraries, then reference <code>bindings/avalonia/LilyFrame.Avalonia.csproj</code>, or copy its two files beside the two of <code>bindings/csharp</code>. Put the libraries of <code>bindings/lib</code> beside your program.</p>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+
+        <h2>Show a page</h2>
+        <p><code>lf</code> is <code>xmlns:lf="using:LilyFrame.Embed"</code>.</p>
+        <Code file="MainWindow.axaml" text={"<lf:LilyFrameView Name=\"Hud\" Source=\"ui/hud.fletx\">\n  <lf:Bind Name=\"health\" Value=\"{Binding Health}\" />\n  <lf:Bind Name=\"items\" Value=\"{Binding Bag}\" />\n  <lf:Define Name=\"use\" Command=\"{Binding Use}\" />\n  <lf:Define Name=\"price\"\n             Function=\"{Binding PriceOf}\" />\n</lf:LilyFrameView>"}/>
+        <p>The <code>.moss</code> styles come with the page. A <code>menu.html</code> and a folder open too. The page starts when the control is first seen, and ends when it leaves the window. Hide it (<code>IsVisible</code>) to keep it, for a tab.</p>
+
+        <h2>Give a value</h2>
+        <p><code>Bind</code> gives your view model's value to the page, then every change of it: of the property, the collection, or an item that notifies. What the page changes comes back when it is a number, a text, true or false, or an enum's name. <code>Mode=OneWay</code> keeps the page's changes out.</p>
+
+        <h2>Hear a click</h2>
+        <p><code>Define</code> with a <code>Command</code> runs it on Avalonia's thread after the page's turn, so it may open a dialog. With a <code>Function</code>, it answers at once, inside the page's turn. From code:</p>
+        <Code file="MainWindow.axaml.cs" text={"int now = Hud.Page!.Call<int>(\"heal\", 10);\nHud.Page!.SetStyle(\"color.accent\", \"#2f9e44\");"}/>
+        <p><code>IsThreaded="True"</code> gives the page a thread of the library's, so that a slow page does not slow your application.</p>
+
+        <h2>The whole example</h2>
+        <Excerpt id="embed/avalonia" file="Player.cs"/>
+        <Run command={"dotnet run --project bindings/avalonia/Example hud"} on="macOS"/>
+    </Page>;
+}

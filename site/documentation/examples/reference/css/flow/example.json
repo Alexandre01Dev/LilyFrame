@@ -1,0 +1,12 @@
+{
+    "id": "reference/css/flow",
+    "folder": "demo",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": "froglight --site demo --size 640x300",
+    "window": {
+        "height": 300
+    }
+}

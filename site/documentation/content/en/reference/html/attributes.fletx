@@ -1,0 +1,46 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Some attributes work on every element: to name it, to hide it, to give it the keyboard.</Lead>
+        <Example id="reference/html/attributes"/>
+        <p>Press <em>hidden</em>, <em>inert</em> and <em>dir</em>: each button changes one attribute of the box.</p>
+        <h2>Name it</h2>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>id</code></td><td>a name that only this element has</td></tr>
+                <tr><td><code>class</code></td><td>names it shares with others, for the style sheet</td></tr>
+                <tr><td><code>style</code></td><td>CSS for this element alone</td></tr>
+                <tr><td><code>data-*</code></td><td>a value of your own, read as <code>element.dataset</code>: <code>data-kind="frog"</code> gives <code>dataset.kind</code></td></tr>
+                <tr><td><code>title</code></td><td>a note about the element, read as <code>element.title</code></td></tr>
+                <tr><td><code>slot, part</code></td><td>for <Xref page="reference/html/components">your own tags</Xref></td></tr>
+            </tbody>
+        </table>
+        <h2>Show and reach it</h2>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>hidden</code></td><td>not drawn and takes no room</td></tr>
+                <tr><td><code>inert</code></td><td>drawn, but takes no click and no keyboard, with all that is inside</td></tr>
+                <tr><td><code>tabindex</code></td><td><code>0</code>: reached with <code>Tab</code>. <code>-1</code>: by a script only</td></tr>
+                <tr><td><code>autofocus</code></td><td>takes the keyboard when the page opens</td></tr>
+                <tr><td><code>contenteditable</code></td><td>its text can be written in</td></tr>
+                <tr><td><code>popover</code></td><td>makes it a <Xref page="reference/html/panels">panel</Xref></td></tr>
+            </tbody>
+        </table>
+        <h2>Language and direction</h2>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lang</code></td><td>the language of what is inside</td></tr>
+                <tr><td><code>dir</code></td><td><code>ltr</code>, <code>rtl</code>, or <code>auto</code> to follow the text</td></tr>
+                <tr><td><code>translate</code></td><td><code>no</code> marks a name that must not be translated, for a script that translates</td></tr>
+            </tbody>
+        </table>
+        <h2>Kept for your script</h2>
+        <p><code>accesskey</code>, <code>draggable</code>, <code>spellcheck</code>, <code>inputmode</code>, <code>enterkeyhint</code> and <code>autocapitalize</code> stay on the element and a script reads them. For a shortcut, listen for <code>keydown</code>; to move something with the pointer, listen for <code>pointerdown</code>, <code>pointermove</code> and <code>pointerup</code>.</p>
+        <Care><code>[hidden]</code> is a rule of the engine like any other. A <code>display</code> in your style sheet wins over it: write <code>[hidden] {"{"} display: none; {"}"}</code> after your rules.</Care>
+    </Page>;
+}

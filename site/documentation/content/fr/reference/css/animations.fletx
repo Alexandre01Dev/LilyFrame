@@ -1,0 +1,67 @@
+// from: 40c88705
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une animation joue seule une suite d’étapes, sans qu’un changement la déclenche : un nénuphar qui flotte, des points qui attendent, un mot qui arrive.</Lead>
+        <Example id="reference/css/animations"/>
+        <p>Changez <code>4s</code>, ou le mouvement dans <code>@keyframes float</code>.</p>
+        <Care>Sous <code>@media (prefers-reduced-motion: reduce)</code>, arrêtez ce qui bouge, comme le fait la fin de <code>style.css</code>. Les personnes qui demandent moins de mouvement seront à l’aise.</Care>
+        <h2>Les étapes et le temps</h2>
+        <p>Les étapes s’écrivent dans une règle <code>@keyframes nom {"{"} from {"{"}…{"}"} 50% {"{"}…{"}"} to {"{"}…{"}"} {"}"}</code>. Voyez <Xref page="reference/css/rules">les règles @</Xref>.</p>
+        <h3><code>animation</code></h3>
+        <p>Règle d’un coup tout ce qui suit : <code>animation: float 4s ease-in-out -2s infinite alternate</code>. Séparez-en plusieurs par des virgules.</p>
+        <h3><code>animation-name</code>, <code>animation-duration</code>, <code>animation-delay</code></h3>
+        <p>Quels <code>@keyframes</code>, combien de temps pour un tour, et combien attendre. Un délai négatif commence en cours de route.</p>
+        <p>Valeur de départ : <code>none</code>, <code>0s</code>, <code>0s</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>animation-timing-function</code></h3>
+        <p>Le rythme, avec les mêmes mots qu’une <Xref page="reference/css/transitions">transition</Xref>. Écrit dans une étape, il vaut de cette étape à la suivante.</p>
+        <p>Valeur de départ : <code>ease</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>animation-iteration-count</code>, <code>animation-direction</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>1</code>, <code>3</code>, <code>1.5</code>, <code>infinite</code></td><td>Le nombre de tours.</td></tr>
+            <tr><td><code>normal</code>, <code>reverse</code></td><td>À l’endroit, à l’envers.</td></tr>
+            <tr><td><code>alternate</code>, <code>alternate-reverse</code></td><td>Un tour dans chaque sens.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>1</code>, <code>normal</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>animation-fill-mode</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>none</code></td><td>Avant et après, la boîte garde ses valeurs.</td></tr>
+            <tr><td><code>forwards</code></td><td>Reste sur la dernière étape.</td></tr>
+            <tr><td><code>backwards</code></td><td>Prend la première étape pendant le délai.</td></tr>
+            <tr><td><code>both</code></td><td>Les deux.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>animation-play-state</code></h3>
+        <p><code>paused</code> retient le temps, <code>running</code> reprend là.</p>
+        <p>Valeur de départ : <code>running</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>animation-composition</code></h3>
+        <p>Pour ajouter un mouvement à la position d’une boîte, donnez sa position au repos à <code>translate</code>, <code>rotate</code> ou <code>scale</code>, et animez <code>transform</code> : les deux s’additionnent.</p>
+        <h3><code>interpolate-size</code></h3>
+        <p><code>allow-keywords</code>, sur <code>:root</code>, permet à une étape d’aller d’un nombre à <code>auto</code> ou <code>max-content</code> : un panneau qui s’ouvre à la hauteur de son contenu.</p>
+        <p>Valeur de départ : <code>numeric-only</code>. Les enfants en héritent.</p>
+        <h3><code>will-change</code></h3>
+        <p>Annonce ce qui va bouger : <code>will-change: transform, opacity</code>. L’image reste la même ; écrivez l’animation comme d’habitude.</p>
+        <p>Valeur de départ : <code>auto</code>. Les enfants n’en héritent pas.</p>
+        <h2>Menée par le défilement</h2>
+        <p>Une animation peut suivre la barre de défilement au lieu de l’horloge. La page a alors besoin d’une balise de script, qui peut être vide : <code>&lt;script&gt;&lt;/script&gt;</code>. L’exemple de <Xref page="reference/css/scroll">la page du défilement</Xref> le fait.</p>
+        <h3><code>animation-timeline</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>auto</code></td><td>L’horloge.</td></tr>
+            <tr><td><code>scroll()</code></td><td>L’avancée de la boîte qui défile la plus proche ; <code>scroll(root)</code> celle de la page.</td></tr>
+            <tr><td><code>view()</code></td><td>La place de cette boîte pendant qu’elle traverse la vue.</td></tr>
+            <tr><td><code>--name</code></td><td>Une ligne de temps nommée par une autre boîte.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>auto</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>animation-range</code>, <code>animation-range-start</code>, <code>animation-range-end</code></h3>
+        <p>La part du trajet qui joue l’animation : <code>entry 0% cover 30%</code>. Avec <code>view()</code>, les mots sont <code>cover</code>, <code>contain</code>, <code>entry</code>, <code>exit</code>, <code>entry-crossing</code>, <code>exit-crossing</code>.</p>
+        <p>Valeur de départ : <code>normal</code>. Les enfants n’en héritent pas.</p>
+        <p>Une boîte qui défile peut aussi nommer son mouvement avec <code>scroll-timeline</code>, sur <Xref page="reference/css/scroll">la page du défilement</Xref>.</p>
+        <h3><code>view-timeline</code>, <code>view-timeline-name</code>, <code>view-timeline-axis</code>, <code>view-timeline-inset</code></h3>
+        <p>De même, pour le trajet d’une boîte à travers la vue. <code>view-timeline-inset</code> déplace les bords qui comptent.</p>
+        <h3><code>timeline-scope</code></h3>
+        <p>Un nom s’entend dans la boîte qui le donne. <code>timeline-scope: --list</code> sur un parent le fait entendre à ses autres enfants.</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+    </Page>;
+}

@@ -1,0 +1,12 @@
+{
+    "id": "reference/css/lists",
+    "folder": "demo",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": "froglight --site demo --size 640x250",
+    "window": {
+        "height": 250
+    }
+}

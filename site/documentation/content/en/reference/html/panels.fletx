@@ -1,0 +1,61 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A panel shows when it is asked: a dialog that waits for an answer, a part that unfolds, a small box over the page. HTML opens the three of them without a script.</Lead>
+        <Example id="reference/html/panels"/>
+        <p>Open the first question, then the second: the first closes, since they share a <code>name</code>. Then give a pad away, and answer.</p>
+        <h2>Parts that unfold</h2>
+        <h3 id="el-details"><code>&lt;details&gt;</code></h3>
+        <p>A part whose content is folded away until its title is clicked.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>open</code></td><td>shown from the start</td></tr>
+                <tr><td><code>name</code></td><td>those with the same name open one at a time</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a block with its title only.</p>
+        <p>Watch out. The <code>toggle</code> event tells a script that it opened or closed.</p>
+        <h3 id="el-summary"><code>&lt;summary&gt;</code></h3>
+        <p>The title of a <code>&lt;details&gt;</code>. A click, <code>Enter</code> or <code>Space</code> opens and closes it.</p>
+        <p>At first: a line with a small triangle. <code>summary {"{"} list-style: none; {"}"}</code> removes it.</p>
+        <h2>Dialogs</h2>
+        <p><code>alert()</code>, <code>confirm()</code> and <code>prompt()</code> write their words to the log and go on. To ask a question on the screen, draw it with <code>&lt;dialog&gt;</code>.</p>
+        <h3 id="el-dialog"><code>&lt;dialog&gt;</code></h3>
+        <p>A box of its own, over the page.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>open</code></td><td>shown, as part of the page</td></tr>
+                <tr><td><code>closedby</code></td><td><code>any</code>: <code>Escape</code> and a click outside close it. <code>closerequest</code>: <code>Escape</code> only. <code>none</code>: neither</td></tr>
+            </tbody>
+        </table>
+        <p>At first: centred, a solid border, 1em of padding. Opened as modal, it dims the page, and the page under it takes no click.</p>
+        <p>Watch out. <code>showModal()</code> blocks the page and <code>Escape</code> closes the dialog. <code>show()</code> does not block.</p>
+        <table>
+            <thead><tr><th>To do</th><th>In a script</th></tr></thead>
+            <tbody>
+                <tr><td>open it as modal</td><td><code>dialog.showModal()</code></td></tr>
+                <tr><td>open it without blocking</td><td><code>dialog.show()</code></td></tr>
+                <tr><td>close it with an answer</td><td><code>dialog.close("yes")</code></td></tr>
+                <tr><td>read the answer</td><td><code>dialog.returnValue</code>, in the <code>close</code> event</td></tr>
+            </tbody>
+        </table>
+        <p>Without a script, a button with <code>commandfor="ask"</code> and <code>command="show-modal"</code> opens the dialog, and a form with <code>method="dialog"</code> closes it with the <code>value</code> of the button. <code>::backdrop</code> styles the dimmed page.</p>
+        <h2>Popovers</h2>
+        <p>Any element becomes a popover with the attribute <code>popover</code>. It stays hidden until something opens it, then shows above the page.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>popover</code> or <code>popover="auto"</code></td><td>a click outside or <code>Escape</code> closes it, and it closes the others</td></tr>
+                <tr><td><code>popover="hint"</code></td><td>closes other hints, and leaves the <code>auto</code> ones</td></tr>
+                <tr><td><code>popover="manual"</code></td><td>closes when you say so</td></tr>
+                <tr><td><code>popovertarget="tip"</code></td><td>on a button: opens and closes the popover <code>tip</code></td></tr>
+                <tr><td><code>popovertargetaction</code></td><td><code>show</code>, <code>hide</code> or <code>toggle</code></td></tr>
+            </tbody>
+        </table>
+        <p>A script has <code>showPopover()</code>, <code>hidePopover()</code> and <code>togglePopover()</code>. The selector <code>:popover-open</code> matches it while it shows. To place it beside its button, see <Xref page="reference/css/anchors">positioning</Xref>.</p>
+    </Page>;
+}

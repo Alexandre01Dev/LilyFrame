@@ -1,0 +1,81 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A form gathers what somebody typed. A script reads it, checks it and says what is wrong.</Lead>
+        <Example id="reference/web/forms"/>
+        <p>Press <em>Order</em> with no name, then write one. Change the limit in <code>check</code>.</p>
+
+        <h2>Read a field</h2>
+        <p><code>value</code> is the text of a field, <code>checked</code> the state of a box. Listen to <code>input</code> to follow the typing.</p>
+        <Code type="js" text={"text.addEventListener(\"input\", () => {\n" +
+            "  console.log(text.value);\n" +
+            "});"}/>
+        <p>In Froglet, with an included page: <code>page.text.value()</code> and <code>page.text.onInput(…)</code>, see <Xref page="learn/05-scripts">the lesson on scripts</Xref>.</p>
+
+        <h2>Take the whole form</h2>
+        <p><code>new FormData(form)</code> reads every field that has a <code>name</code>. Cancel the usual sending, then do what you want with the data.</p>
+        <Code type="js" text={"form.addEventListener(\"submit\", (event) => {\n" +
+            "  event.preventDefault();\n" +
+            "  const data = new FormData(form);\n" +
+            "  const name = data.get(\"name\");\n" +
+            "});"}/>
+
+        <h2>Check before you keep</h2>
+        <p>Write your checks in the script, as the example does, and show the message in the page. You decide the words, and they are the same everywhere.</p>
+        <Care>Test the values in the script. The attributes <code>required</code> and <code>pattern</code> alone do not hold a form back.</Care>
+
+        <h2>The interfaces</h2>
+        <h3><code>FormData</code></h3>
+        <p>The pairs of name and value of a form. <code>new FormData()</code> starts an empty one that you fill, to send it with <code>fetch</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>get(n)</code>, <code>getAll(n)</code>, <code>has(n)</code></td><td>Read</td></tr>
+                <tr><td><code>set(n, v)</code>, <code>append(n, v)</code>, <code>delete(n)</code></td><td>Write</td></tr>
+                <tr><td><code>entries</code>, <code>keys</code>, <code>values</code>, <code>forEach</code></td><td>Go through all</td></tr>
+            </tbody>
+        </table>
+        <h3><code>HTMLFormControlsCollection</code></h3>
+        <p>The fields of a form: <code>form.elements</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>item(i)</code></td><td>Count and read</td></tr>
+                <tr><td><code>namedItem(n)</code>, <code>[n]</code></td><td>By id or name</td></tr>
+            </tbody>
+        </table>
+        <h3><code>RadioNodeList</code></h3>
+        <p>What <code>form.elements</code> gives when several fields share a name, as radio buttons do.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>The checked one, or set which one</td></tr>
+            </tbody>
+        </table>
+        <h3><code>HTMLOptionsCollection</code></h3>
+        <p>The choices of a <code>&lt;select></code>: <code>select.options</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>item(i)</code>, <code>[i]</code></td><td>Count and read</td></tr>
+                <tr><td><code>add(option)</code>, <code>remove(i)</code></td><td>Change the choices</td></tr>
+            </tbody>
+        </table>
+        <p>To read or set the chosen one, use <code>select.selectedIndex</code> and <code>select.value</code>.</p>
+
+        <h2>Members of a field</h2>
+        <table>
+            <thead><tr><th>Member</th><th>What to know</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code>, <code>checked</code>, <code>files</code></td><td>What the person gave</td></tr>
+                <tr><td><code>form</code>, <code>labels</code></td><td>Its form and its labels</td></tr>
+                <tr><td><code>setCustomValidity(text)</code>, <code>validationMessage</code></td><td>Keep your own message on a field</td></tr>
+                <tr><td><code>selectionStart</code>, <code>setSelectionRange</code></td><td>The selected text of a field</td></tr>
+                <tr><td><code>form.requestSubmit()</code>, <code>form.reset()</code></td><td>Send, or empty</td></tr>
+                <tr><td><code>stepUp()</code>, <code>stepDown()</code></td><td>Count in a number field</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

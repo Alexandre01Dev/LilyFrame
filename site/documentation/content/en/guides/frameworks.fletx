@@ -44,7 +44,7 @@ export fun App(): Node {
         <h2>What to know before you start</h2>
         <ul>
             <li>The page may read the files of its own folder. For an address outside, see <Xref page="guides/network">Use the network</Xref>.</li>
-            <li>The tools of the browser, such as React’s extension, do not come along. LilyFrame has its own <Xref page="learn/12-inside">inspector</Xref>.</li>
+            <li>The tools of the browser, such as React’s extension, do not come along. LilyFrame has its own <Xref page="learn/23-inside">inspector</Xref>.</li>
             <li>While you work, <code>npm run build -- --watch</code> writes the folder at each change, and <code>froglight --site dist --watch</code> shows it.</li>
         </ul>
     </Page>;

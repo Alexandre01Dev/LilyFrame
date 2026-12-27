@@ -1,0 +1,33 @@
+// from: 60151051
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>En C++, deux en-têtes et aucune autre dépendance. En C, l’en-tête de la bibliothèque.</Lead>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion"/>
+
+        <h2>Installer</h2>
+        <p>Construisez la bibliothèque, puis liez-la. Les fichiers C++ sont <code>bindings/c/lilyframe.hpp</code> et <code>lilyframe_json.hpp</code>, au-dessus de l’en-tête C.</p>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Avec CMake 3.21 ou plus récent, trois lignes dans votre projet :</p>
+        <Code file="CMakeLists.txt" text={"add_subdirectory(path/to/bindings/c lilyframe)\ntarget_link_libraries(app PRIVATE lilyframe::embed)\nlilyframe_copy_libraries(app)"}/>
+
+        <h2>Montrer une page</h2>
+        <Code file="main.cpp" text={"#include \"lilyframe.hpp\"\n\nauto hud = lilyframe::Page::open(\n    \"/path/to/ui/hud.fletx\", {300, 260, 2});"}/>
+        <p>Les styles <code>.moss</code> viennent avec la page. Un <code>menu.html</code> ou un dossier s’ouvrent de la même façon.</p>
+
+        <h2>Donner une valeur</h2>
+        <Code file="main.cpp" text={"hud.set(\"health\", 73);\nhud.on_change(\"health\", [](int now) {\n    std::cout << now << \"\\n\";\n});\nint now = hud.call<int>(\"heal\", 10);"}/>
+        <p>Un mauvais nom ou un mauvais type lève <code>lilyframe::Error</code>. En C, <code>lfe_view_set_int</code> et <code>lfe_view_define</code> font de même, avec les listes et les enregistrements en textes JSON.</p>
+
+        <h2>Recevoir un clic</h2>
+        <Code file="main.cpp" text={"hud.define(\"use\", [&](std::string item) {\n    bag.use(item);\n});\n\nhud.pointer(LFE_POINTER_DOWN, 40, 118);\nhud.pointer(LFE_POINTER_UP, 40, 118);\nhud.update();"}/>
+        <p>Le pointeur vient de votre fenêtre. La page trouve la case dessous, et appelle votre <code>use</code>.</p>
+
+        <h2>Tout l’exemple</h2>
+        <p>Ce programme n’a pas de fenêtre : il écrit l’image dans un fichier.</p>
+        <Excerpt id="embed/cpp" file="hud.cpp"/>
+        <Run command={"cd bindings/c\nmake hud"} on="macOS"/>
+    </Page>;
+}

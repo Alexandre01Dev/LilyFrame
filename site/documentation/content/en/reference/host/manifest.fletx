@@ -1,0 +1,43 @@
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>One small JSON file makes an application of a page: its name, its icon and its window. It is the manifest of web applications.</Lead>
+        <Example id="reference/host/manifest"/>
+        <p>The page links it with <code>&lt;link rel="manifest" href="manifest.json"></code>, and FrogLight reads it with <code>--app</code>.</p>
+
+        <h2>What is read</h2>
+        <table>
+            <thead><tr><th>Key</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code></td><td>the name of the application; <code>short_name</code> when there is none</td></tr>
+                <tr><td><code>display</code></td><td><code>standalone</code> when you say nothing; <code>fullscreen</code> hides the bars of a telephone</td></tr>
+                <tr><td><code>display_override</code></td><td>a list, tried in order; <code>window-controls-overlay</code> lets the page draw the bar</td></tr>
+                <tr><td><code>theme_color</code></td><td>the colour of the title bar, until the page says another with <code>meta name="theme-color"</code></td></tr>
+                <tr><td><code>icons</code></td><td><code>src</code>, <code>sizes</code>, <code>type</code> and <code>purpose</code> of each</td></tr>
+                <tr><td><code>layout_width</code></td><td>on telephones and tablets, the width that the page is laid out at, from 200 to 10000</td></tr>
+                <tr><td><code>inspector</code></td><td>what opens the inspector: <code>true</code>, <code>"program"</code> or <code>false</code></td></tr>
+            </tbody>
+        </table>
+        <p><code>layout_width</code> and <code>inspector</code> are LilyFrame's own keys.</p>
+
+        <h2>The icons</h2>
+        <p>An icon is a PNG of the folder, of 1024 pixels a side at most and 4 MB at most, with no <code>purpose</code> or the purpose <code>any</code>. Its <code>src</code> is read from the folder of the manifest, or from the top of the application when it starts with <code>/</code>.</p>
+        <p>The first line in the terminal says what was taken:</p>
+        <Code text={"froglight: app Pond notes (dev.froglight.pond-notes); name taken; icon none"}/>
+        <p><code>--app-name</code>, <code>--app-id</code> and <code>--icon</code> say otherwise than the manifest. See <Xref page="learn/18-identity">lesson 18</Xref>.</p>
+
+        <h2>Ask for permissions in the project</h2>
+        <p>A Froglet project has a second file, <code>froglet.fletproj</code>. Its lines say what the application asks for, and <code>--project</code> names its folder.</p>
+        <Code file="froglet.fletproj" text={"capability fs data\n" +
+            "capability node\n" +
+            "capability net https://example.com\n" +
+            "capability scripts memory=384M"}/>
+        <p>A folder is read from the folder of the project. The names are those of <Xref page="reference/permissions">Permissions by name</Xref>, except <code>system</code>, <code>project</code> and <code>unbound</code>, which only <code>--grant</code> gives. <code>net</code> gives web addresses, and <code>scripts</code> a memory limit of 512 MB at most.</p>
+        <p>A project also lists its packages: add the one that runs scripts with <code>frog add lilyframe.jsbridge</code>.</p>
+        <p>On Windows, FrogLight asks the person once, and keeps the answer for that folder and those lines. On macOS and Linux, give the same names with <code>--grant</code>: that works on every system.</p>
+        <Care>A line in a file gives nothing by itself. Until someone says yes, the terminal says <code>the project's capabilities are not granted</code>.</Care>
+        <p>The page's own names are on <Xref page="reference/host">the desktop host</Xref>.</p>
+    </Page>;
+}

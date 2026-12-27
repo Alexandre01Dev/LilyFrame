@@ -1,0 +1,39 @@
+// from: edcca88a
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page peut demander la taille de la fenêtre, la largeur de sa colonne et s’il fait jour ou nuit, puis s’adapter.</Lead>
+        <Example id="reference/css/adapt"/>
+        <p>Rétrécissez la fenêtre : la carte passe en colonne. Changez <code>420px</code>, ou passez le système du jour à la nuit.</p>
+        <h2>La fenêtre et la boîte</h2>
+        <p><code>@media (width &gt; 600px)</code> interroge la fenêtre, <code>@media (prefers-color-scheme: dark)</code> le système. <code>@container</code> interroge la boîte autour. Les deux sont sur <Xref page="reference/css/rules">la page des règles @</Xref>.</p>
+        <h3><code>container-type</code>, <code>container-name</code>, <code>container</code></h3>
+        <p><code>container-type: inline-size</code> permet d’interroger la largeur d’une boîte ; <code>container-name: side</code> la nomme ; <code>container: side / inline-size</code> fait les deux. Dans <code>@container side (width &gt; 300px)</code>, les unités <code>cqw</code> et <code>cqh</code> sont des parts de cette boîte.</p>
+        <p>Valeur de départ : <code>normal</code>, <code>none</code>. Les enfants n’en héritent pas.</p>
+        <p><code>@container style(--mode: dark)</code> interroge une variable de la boîte autour.</p>
+        <h2>Jour et nuit</h2>
+        <h3><code>color-scheme</code></h3>
+        <p><code>light dark</code> dit que la page a les deux apparences : le fond et les champs suivent le système, et <code>light-dark(white, black)</code> prend la couleur du moment.</p>
+        <p>Valeur de départ : <code>normal</code>. Les enfants en héritent.</p>
+        <h3><code>forced-color-adjust</code>, <code>print-color-adjust</code></h3>
+        <p><code>forced-color-adjust: none</code> garde vos couleurs quand le système impose les siennes ; <code>print-color-adjust: exact</code> garde les fonds sur le papier.</p>
+        <p>Valeur de départ : <code>auto</code>, <code>economy</code>. Les enfants en héritent.</p>
+        <h2>Isoler une partie</h2>
+        <h3><code>contain</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>layout</code>, <code>style</code></td><td>Ce qui se passe dedans ne change pas le reste.</td></tr>
+            <tr><td><code>paint</code></td><td>Rien ne se dessine au-delà du bord.</td></tr>
+            <tr><td><code>size</code>, <code>inline-size</code></td><td>La boîte est mesurée sans regarder son contenu.</td></tr>
+            <tr><td><code>content</code>, <code>strict</code></td><td>Les trois premiers, ou tous.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>content-visibility</code></h3>
+        <p><code>hidden</code> garde une partie dans la page sans la dessiner ; <code>auto</code> la dessine quand elle arrive à l’écran.</p>
+        <p>Valeur de départ : <code>visible</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>contain-intrinsic-size</code>, <code>contain-intrinsic-width</code>, <code>contain-intrinsic-height</code>, <code>contain-intrinsic-block-size</code>, <code>contain-intrinsic-inline-size</code></h3>
+        <p>La taille à donner à une boîte dont le contenu n’est pas mesuré, pour que la barre de défilement ne saute pas : <code>contain-intrinsic-size: auto 300px</code>.</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+    </Page>;
+}

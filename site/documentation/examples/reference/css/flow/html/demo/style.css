@@ -1,0 +1,27 @@
+body {
+  margin: 16px;
+  font: 16px system-ui, sans-serif;
+  color: #1d3326;
+  background: #f4f7f5;
+}
+.columns {
+  margin-top: 12px;
+  clear: both;
+  columns: 2;
+  column-gap: 24px;
+  column-rule: 1px solid #2f7d55;
+}
+.leaf {
+  float: left;
+  width: 72px;
+  height: 72px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: #4f9a6c;
+  shape-outside: circle();
+  color: white;
+  text-align: center;
+  line-height: 72px;
+}
+h2 { margin: 0 0 8px; font-size: 18px; }
+p  { margin: 0; }

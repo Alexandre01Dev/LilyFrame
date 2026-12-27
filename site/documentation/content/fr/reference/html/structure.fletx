@@ -1,0 +1,62 @@
+// from: 14c3b5ee
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page a des parties : un en-tête, des menus, le contenu, un pied. Un élément pour chaque partie rend le code lisible et dit à un lecteur d’écran où il se trouve.</Lead>
+        <Example id="reference/html/structure"/>
+        <p>Les cadres en pointillés viennent de la feuille de style. Changez-y <code>grid-template-columns</code> pour déplacer la colonne.</p>
+        <p>Au départ, ces éléments se ressemblent. Ce qui change, c’est leur sens : choisissez d’après ce qu’est la partie, et dessinez-la en <Xref page="reference/css/index">CSS</Xref>.</p>
+        <h3 id="el-header"><code>&lt;header&gt;</code></h3>
+        <p>Le haut d’une page ou d’une section : titre, logo, recherche.</p>
+        <p>Au départ : un bloc, sans style propre.</p>
+        <h3 id="el-nav"><code>&lt;nav&gt;</code></h3>
+        <p>Un groupe de liens pour se déplacer.</p>
+        <p>Au départ : un bloc, sans style propre.</p>
+        <h3 id="el-main"><code>&lt;main&gt;</code></h3>
+        <p>Le contenu de cette page, un seul par page.</p>
+        <p>Au départ : un bloc, sans style propre.</p>
+        <h3 id="el-section"><code>&lt;section&gt;</code></h3>
+        <p>Une partie qui a son propre sujet, d’habitude avec un titre.</p>
+        <p>Au départ : un bloc, sans style propre.</p>
+        <h3 id="el-article"><code>&lt;article&gt;</code></h3>
+        <p>Quelque chose qui a un sens à lui seul : un message, une note, une fiche.</p>
+        <p>Au départ : un bloc, sans style propre.</p>
+        <h3 id="el-aside"><code>&lt;aside&gt;</code></h3>
+        <p>Ce qui est à côté du sujet : une marge, une colonne latérale.</p>
+        <p>Au départ : un bloc, sans style propre.</p>
+        <h3 id="el-footer"><code>&lt;footer&gt;</code></h3>
+        <p>La fin d’une page ou d’une section.</p>
+        <p>Au départ : un bloc, sans style propre.</p>
+        <h3 id="el-hgroup"><code>&lt;hgroup&gt;</code></h3>
+        <p>Un titre et la ligne qui l’accompagne.</p>
+        <p>Au départ : un bloc, sans style propre.</p>
+        <h3 id="el-search"><code>&lt;search&gt;</code></h3>
+        <p>La partie qui cherche ou qui filtre.</p>
+        <p>Au départ : un bloc, sans style propre.</p>
+        <h3 id="el-address"><code>&lt;address&gt;</code></h3>
+        <p>Comment joindre l’auteur de la page ou de l’article.</p>
+        <p>Au départ : un bloc en italique.</p>
+        <h3 id="el-blockquote"><code>&lt;blockquote&gt;</code></h3>
+        <p>Une citation d’un ou plusieurs paragraphes.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>cite</code></td><td>l’adresse de la source</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : un bloc en retrait de 40 px de chaque côté.</p>
+        <h3 id="el-div"><code>&lt;div&gt;</code></h3>
+        <p>Une boîte sans signification, pour la mise en page et le style.</p>
+        <p>Au départ : un bloc, sans style propre.</p>
+        <p>Attention. Quand une partie a son nom dans cette page, prenez cet élément à la place de <code>&lt;div&gt;</code>.</p>
+        <h3 id="el-span"><code>&lt;span&gt;</code></h3>
+        <p>Un morceau de ligne sans signification, pour le style ou pour un script.</p>
+        <p>Au départ : comme le texte autour.</p>
+        <h3 id="el-hr"><code>&lt;hr&gt;</code></h3>
+        <p>Un changement de sujet.</p>
+        <p>Au départ : un trait gris, avec une demi-ligne d’espace au-dessus et au-dessous.</p>
+        <p>Attention. Dessinez le vôtre avec <code>border: 0; border-top: 1px solid …</code>.</p>
+    </Page>;
+}

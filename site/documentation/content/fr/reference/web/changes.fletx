@@ -1,0 +1,114 @@
+// from: 7677187b
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un script ajoute, retire et récrit ce que contient la page, et la fenêtre est redessinée aussitôt.</Lead>
+        <Example id="reference/web/changes"/>
+        <p>Écrivez une note et appuyez sur <em>Ajouter</em>. Cliquez sur une note pour la barrer. Dans <code>notes.js</code>, essayez <code>list.prepend(item)</code> pour ajouter en haut.</p>
+
+        <h2>Ajouter un élément</h2>
+        <p>Créez-le, remplissez-le, placez-le. <code>textContent</code> prend vos mots tels quels : un prénom qui contient <code>&lt;</code> reste un prénom.</p>
+        <Code type="js" text={"const item = document.createElement(\"li\");\n" +
+            "item.textContent = \"Arroser les nénuphars\";\n" +
+            "list.append(item);"}/>
+        <p>En Froglet : <code>list.append(item);</code> après <code>document.createElement("li")</code>, puis <code>item.textContent = "…";</code>. Voyez <Xref page="learn/05-scripts">la leçon sur les scripts</Xref>.</p>
+
+        <h2>Changer ce qui est là</h2>
+        <p>Une classe est la façon habituelle de changer un aspect : la feuille de style dit ce qu'elle veut dire, le script la pose ou la retire.</p>
+        <Code type="js" text={"item.classList.toggle(\"done\");\n" +
+            "item.setAttribute(\"title\", \"Lily\");\n" +
+            "item.remove();\n" +
+            "list.replaceChildren();"}/>
+        <p>En Froglet, <code>item.classList.toggle("done");</code> et <code>item.remove();</code> s'écrivent de la même façon.</p>
+
+        <h2>Insérer un morceau de balisage</h2>
+        <p><code>innerHTML</code> lit du balisage dans du texte. Pour un texte venu d'ailleurs, <code>setHTML</code> le lit aussi et laisse de côté les scripts et les attributs d'événements.</p>
+        <Code type="js" text={"card.innerHTML = \"<h2>Aujourd'hui</h2>\";\n" +
+            "card.insertAdjacentHTML(\"beforeend\", \"<p>Lily</p>\");\n" +
+            "card.setHTML(textFromSomeone);"}/>
+
+        <h2>Créer une balise à vous</h2>
+        <p>Un nom avec un trait d'union devient une balise qui a son propre comportement. Sa classe prolonge <code>HTMLElement</code>.</p>
+        <Code type="js" text={"class LilyNote extends HTMLElement {\n" +
+            "  connectedCallback() {\n" +
+            "    this.textContent = \"Cinq nénuphars\";\n" +
+            "  }\n" +
+            "}\n" +
+            "customElements.define(\"lily-note\", LilyNote);"}/>
+
+        <h2>Les interfaces</h2>
+        <h3><code>DOMTokenList</code></h3>
+        <p>Les classes d'un élément, en liste : <code>element.classList</code>. La même forme sert à <code>relList</code> et <code>part</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>add(c)</code>, <code>remove(c)</code></td><td>Poser, retirer</td></tr>
+                <tr><td><code>toggle(c)</code></td><td>Basculer, et dire le nouvel état</td></tr>
+                <tr><td><code>contains(c)</code></td><td>Tester</td></tr>
+                <tr><td><code>replace(a, b)</code></td><td>Échanger l'une contre l'autre</td></tr>
+                <tr><td><code>length</code>, <code>value</code>, <code>forEach</code></td><td>Les lire toutes</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DOMParser</code></h3>
+        <p>Lit un texte dans un nouveau document, à l'écart de la page : <code>new DOMParser()</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>parseFromString(text, type)</code></td><td><code>text/html</code> ou <code>application/xml</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>XMLSerializer</code></h3>
+        <p>Dans l'autre sens : <code>new XMLSerializer()</code> récrit un nœud en texte.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>serializeToString(node)</code></td><td>Le balisage du nœud</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DOMImplementation</code></h3>
+        <p>Fabrique des documents entiers : <code>document.implementation</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>createHTMLDocument(title)</code></td><td>Une page HTML neuve en mémoire</td></tr>
+                <tr><td><code>createDocument(ns, name)</code></td><td>Un nouveau document XML</td></tr>
+                <tr><td><code>createDocumentType(name, pub, sys)</code></td><td>Un doctype</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Sanitizer</code></h3>
+        <p>La liste de ce que <code>setHTML</code> garde : <code>new Sanitizer()</code>, puis <code>card.setHTML(text, {"{"} sanitizer {"}"})</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>allowElement</code>, <code>removeElement</code></td><td>Les balises gardées</td></tr>
+                <tr><td><code>allowAttribute</code>, <code>removeAttribute</code></td><td>Les attributs gardés</td></tr>
+                <tr><td><code>setComments</code>, <code>setDataAttributes</code></td><td>Garder les commentaires, les <code>data-</code></td></tr>
+                <tr><td><code>removeUnsafe()</code></td><td>Retirer ce qui peut exécuter du code</td></tr>
+            </tbody>
+        </table>
+        <h3><code>ShadowRoot</code></h3>
+        <p>Un arbre privé à l'intérieur d'un élément, avec ses styles à lui : <code>element.attachShadow({"{"} mode: "open" {"}"})</code>. Un <code>&lt;slot></code> y montre les enfants de l'élément.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>innerHTML</code>, <code>append</code></td><td>Le remplir</td></tr>
+                <tr><td><code>querySelector</code></td><td>Chercher à l'intérieur</td></tr>
+                <tr><td><code>host</code></td><td>L'élément qui le porte</td></tr>
+                <tr><td><code>adoptedStyleSheets</code></td><td>Les feuilles données par un script</td></tr>
+            </tbody>
+        </table>
+        <h3><code>CustomElementRegistry</code></h3>
+        <p>La liste de vos balises : <code>customElements</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>define(name, class)</code></td><td>Déclarer une balise</td></tr>
+                <tr><td><code>get(name)</code>, <code>getName(class)</code></td><td>En retrouver une</td></tr>
+                <tr><td><code>whenDefined(name)</code></td><td>L'attendre</td></tr>
+                <tr><td><code>upgrade(node)</code></td><td>L'appliquer à un arbre créé avant</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

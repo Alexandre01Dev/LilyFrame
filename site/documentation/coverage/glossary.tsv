@@ -1,1 +1,53 @@
-id	term	definition
+id	term	definition	terme	definition_fr
+element	Element	One tag of a page with what it holds: a paragraph, a button, a picture.	Élément	Une balise d’une page avec ce qu’elle contient : un paragraphe, un bouton, une image.
+document	Document	The whole page as a tree of elements, which a script can read and change.	Document	La page entière, sous la forme d’un arbre d’éléments qu’un script peut lire et changer.
+attribute	Attribute	A value written in a tag, such as `href` in `<a href="…">`.	Attribut	Une valeur écrite dans une balise, comme `href` dans `<a href="…">`.
+stylesheet	Style sheet	A file of CSS rules.	Feuille de style	Un fichier de règles CSS.
+selector	Selector	The part of a CSS rule that says which elements it is for.	Sélecteur	La partie d’une règle CSS qui dit à quels éléments elle s’adresse.
+property	Property	What a CSS rule sets, such as `color` or `width`.	Propriété	Ce qu’une règle CSS règle, comme `color` ou `width`.
+cascade	Cascade	How LilyFrame chooses when several rules set the same property on the same element.	Cascade	La façon de choisir quand plusieurs règles donnent la même propriété au même élément.
+viewport	Viewport	The part of the window where the page is seen.	Zone d’affichage	La partie de la fenêtre où l’on voit la page.
+css-pixel	CSS pixel	The unit of a page. On a dense screen it covers several dots.	Pixel CSS	L’unité d’une page. Sur un écran dense, il couvre plusieurs points.
+layout	Layout	The step that gives each box its place and its size.	Mise en page	L’étape qui donne à chaque boîte sa place et sa taille.
+painting	Painting	The step that turns the boxes into shapes, letters and pictures to draw.	Dessin	L’étape qui change les boîtes en formes, en lettres et en images à dessiner.
+frame	Frame	One picture of the window. At 60 a second, each one has 16.7 milliseconds.	Image	Une vue de la fenêtre. À 60 par seconde, chacune a 16,7 millisecondes.
+media-query	Media query	A condition of a style sheet on the screen, such as its width or its colours at night.	Requête média	Une condition d’une feuille de style sur l’écran, comme sa largeur ou ses couleurs de nuit.
+container-query	Container query	The same on the box that holds an element, instead of the screen.	Requête de conteneur	La même chose sur la boîte qui contient l’élément, au lieu de l’écran.
+flexbox	Flexible box	A row or a column whose elements share the room that is left.	Boîte flexible	Une ligne ou une colonne dont les éléments se partagent la place restante.
+grid	Grid	Rows and columns drawn in advance, in which elements take their cells.	Grille	Des lignes et des colonnes tracées d’avance, où les éléments prennent leurs cases.
+event	Event	Something that happens in the page: a click, a key, a file that has arrived.	Événement	Quelque chose qui arrive dans la page : un clic, une touche, un fichier reçu.
+state	State	A value that the screen follows. When it changes, what shows it changes too.	État	Une valeur que l’écran suit. Quand elle change, ce qui la montre change aussi.
+derived	Derived value	A value counted from others, always up to date.	Valeur dérivée	Une valeur calculée à partir d’autres, toujours à jour.
+component	Component	A function that gives back a piece of screen, used as a tag.	Composant	Une fonction qui rend un morceau d’écran, et que l’on emploie comme une balise.
+store	Store	A state in a file of its own, which several screens read.	Réserve	Un état dans un fichier à lui, que plusieurs écrans lisent.
+key	Key	What tells one line of a list from another when the list changes.	Clé	Ce qui distingue une ligne d’une liste des autres quand la liste change.
+route	Route	An address inside the application, and the screen that it opens.	Route	Une adresse dans l’application, et l’écran qu’elle ouvre.
+module	Module	A file of code that gives some of its names to others.	Module	Un fichier de code qui donne certains de ses noms aux autres.
+worker	Worker	A script that runs beside the page, so that a long calculation does not stop it.	Worker	Un script qui tourne à côté de la page, pour qu’un long calcul ne l’arrête pas.
+promise	Promise	A value that will come later. `await` waits for it.	Promesse	Une valeur qui viendra plus tard. `await` l’attend.
+froglet	Froglet	The language that LilyFrame’s screens and programs are written in first.	Froglet	Le langage dans lequel s’écrivent d’abord les écrans et les programmes de LilyFrame.
+fletx	.fletx	A Froglet file that holds markup: a screen or a component.	.fletx	Un fichier Froglet qui contient des balises : un écran ou un composant.
+moss	MOSS	Froglet’s language for styles. frog checks its names.	MOSS	Le langage de Froglet pour les styles. frog en vérifie les noms.
+frog	frog	The command that checks, runs and builds Froglet programs.	frog	La commande qui vérifie, lance et construit les programmes Froglet.
+froglight	FrogLight	The program that opens a page in a window of its own.	FrogLight	Le programme qui ouvre une page dans une fenêtre à elle.
+lfb	.lfb	A page with its styles, its pictures and its fonts, compiled into one file.	.lfb	Une page avec ses styles, ses images et ses polices, compilée en un seul fichier.
+manifest	Manifest	The file that gives the application its name, its icon and its colours.	Manifeste	Le fichier qui donne à l’application son nom, son icône et ses couleurs.
+permission	Permission	What a page is allowed to touch outside itself. Nothing, until somebody says so.	Permission	Ce qu’une page a le droit de toucher en dehors d’elle. Rien, tant que personne ne l’a dit.
+grant	Grant	A permission given when the application starts, with `--grant`.	Droit accordé	Une permission donnée au lancement de l’application, avec `--grant`.
+origin	Origin	Where a page comes from. Pages of another origin cannot read its data.	Origine	L’endroit d’où vient une page. Les pages d’une autre origine ne lisent pas ses données.
+inspector	Inspector	The panel that shows the elements, the styles and the cost of a running page.	Inspecteur	Le panneau qui montre les éléments, les styles et le coût d’une page qui tourne.
+hot-reload	Reload while running	The window follows a file as soon as it is saved.	Rechargement en marche	La fenêtre suit un fichier dès qu’il est enregistré.
+host	Host	The program that holds the window and shows the page in it.	Hôte	Le programme qui tient la fenêtre et y montre la page.
+view	View	One page shown by another program, through the C library.	Vue	Une page montrée par un autre programme, avec la bibliothèque C.
+texture	Texture	A picture held by the graphics card.	Texture	Une image gardée par la carte graphique.
+shader	Shader	A small program that the graphics card runs for each point.	Shader	Un petit programme que la carte graphique exécute pour chaque point.
+canvas	Canvas	An element that a script draws on, point by point or shape by shape.	Canvas	Un élément sur lequel un script dessine, point par point ou forme par forme.
+accessibility-tree	Accessibility tree	What a screen reader is told of the page: names, roles and states.	Arbre d’accessibilité	Ce que la page dit à un lecteur d’écran : des noms, des rôles et des états.
+signing	Signing	A mark on a program that says who made it, which systems check.	Signature	Une marque sur un programme qui dit qui l’a fait, et que les systèmes vérifient.
+glyph	Glyph	The drawing of a letter in a font.	Glyphe	Le dessin d’une lettre dans une police.
+baseline	Baseline	The line that letters stand on.	Ligne de base	La ligne sur laquelle les lettres sont posées.
+stacking	Stacking order	Which box is in front when two of them share a place.	Ordre des plans	Quelle boîte passe devant quand deux partagent une place.
+timer	Timer	What the system calls back after a time that you give.	Minuterie	Ce que le système rappelle après un temps que vous donnez.
+gradient	Gradient	A colour that turns into another along a line or around a point.	Dégradé	Une couleur qui en devient une autre le long d’une ligne ou autour d’un point.
+mask	Mask	A picture that says which parts of an element are seen.	Masque	Une image qui dit quelles parties d’un élément se voient.
+anchor	Anchor	An element that another one keeps beside it, wherever it goes.	Ancre	Un élément à côté duquel un autre reste, où qu’il aille.

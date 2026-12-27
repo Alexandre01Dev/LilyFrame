@@ -1,0 +1,36 @@
+// from: b32152e8
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Rien n’est supposé de votre moteur. Vous donnez la saisie, vous recevez une image, vous dessinez un rectangle avec.</Lead>
+        <Shot src="examples/embed/own-engine/output/scene.fr.png" alt="Un panneau d’une page posé sur un dégradé bleu et vert qui bouge">
+            L’image que le programme de cette page écrit.
+        </Shot>
+
+        <h2>Les appels, dans l’ordre</h2>
+        <ul>
+            <li><code>lfe_abi_version</code> : la bibliothèque est celle de l’en-tête.</li>
+            <li><code>lfe_view_create</code> : une taille en pixels CSS, une échelle, et <code>LFE_VIEW_TRANSPARENT</code> pour une page sur une scène.</li>
+            <li><code>lfe_view_open</code> : le chemin d’une page, ou une adresse.</li>
+            <li>À chaque image : la saisie qui revient à la page, <code>lfe_view_update</code>, puis <code>lfe_view_poll</code> jusqu’à <code>LFE_NOTHING</code>.</li>
+            <li>L’image : <code>lfe_view_copy_pixels</code>, <code>lfe_view_fill</code> ou <code>lfe_view_acquire</code>. Voyez <Xref page="embed/drawing">des pixels, une surface ou une texture</Xref>.</li>
+            <li>Un rectangle : page + scène × (1 − alpha de la page), sans drapeau sRGB sur la texture.</li>
+            <li><code>lfe_view_resize</code> quand la taille ou l’échelle change, <code>lfe_view_destroy</code> à la fin.</li>
+        </ul>
+
+        <h2>Dans un moteur OpenGL</h2>
+        <p>La page demande <code>use</code>, le moteur la lui donne :</p>
+        <Code file="engine.c" text={"static void use(void *game, const char *name,\n    const char *arguments, uint32_t length,\n    lfe_reply *reply) {\n    game_use_item(game, arguments);\n}\n\nlfe_view_create(LFE_ABI_VERSION, &options, &hud);\nlfe_view_open(hud, page);\nlfe_view_define(hud, \"use\", use, game);"}/>
+        <p>Puis une fois par image, avant de dessiner :</p>
+        <Code file="engine.c" text={"void hud_frame(void) {\n    lfe_view_update(hud, NULL);\n    lfe_frame frame = { .size = sizeof frame,\n                        .since = picture };\n    if (lfe_view_fill(hud, &target, &frame)\n            == LFE_BUFFER_TOO_SMALL) {\n        /* faites la texture de frame.width sur\n           frame.height, puis remplissez-la encore */\n    }\n    if (frame.number) picture = frame.number;\n}"}/>
+        <p><code>lfe_view_fill</code> écrit ce qui a changé dans votre texture, sur ce fil, avec votre propre contexte. <code>bindings/engine</code> contient cette boucle avec une fenêtre et une scène en 3D, avec SDL3 et OpenGL et avec AppKit et Metal.</p>
+        <Run command={"bash bindings/engine/check.sh"} on="macOS"/>
+
+        <h2>Sans fenêtre</h2>
+        <p>Ce programme est complet : une page sur une scène, dans un moteur qui dessine dans sa propre mémoire. <code>scene</code>, <code>input</code> et <code>blend</code> sont ceux du moteur.</p>
+        <Excerpt id="embed/own-engine" file="own_engine.c" fold={30}/>
+        <Run command={"cc -std=c11 -I native/lilyframe-embed/include own_engine.c -L bindings/lib -llilyframe_embed -Wl,-rpath,\"$PWD/bindings/lib\" -o own_engine\n./own_engine \"$PWD/bindings/page\" scene.ppm"} on="macOS"/>
+    </Page>;
+}

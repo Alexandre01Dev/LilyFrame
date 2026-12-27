@@ -1,0 +1,60 @@
+// from: a7ae3dcd
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Dans une page, un fichier est un <code>Blob</code> : des octets avec un type. On en crée à partir de texte ou d’octets, on le lit, et on lui donne une adresse que la page sait montrer.</Lead>
+        <Example id="reference/web/files"/>
+        <p>Choisissez une couleur : un nouveau fichier SVG est écrit puis montré. Changez les nombres de la liste pour tourner les pétales.</p>
+
+        <h2>En lire un</h2>
+        <Code type="js" text={"const file = new File([\"Water the lilies\"], \"note.txt\",\n" +
+            "  { type: \"text/plain\" });\n" +
+            "await file.text();         // \"Water the lilies\"\n" +
+            "await file.arrayBuffer();  // its bytes\n" +
+            "file.slice(0, 5);          // a part"}/>
+
+        <h2>En montrer un</h2>
+        <p><code>URL.createObjectURL(blob)</code> donne une adresse pour une <code>&lt;img></code>, un son ou un worker. Rendez-la avec <code>URL.revokeObjectURL</code> quand vous avez fini.</p>
+
+        <h2>Atteindre les fichiers de la personne</h2>
+        <p>Une page voit les fichiers de son dossier. Pour laisser la personne en choisir un à elle, servez-vous des <Xref page="reference/host/dialog">boîtes de dialogue du système</Xref> et de <Xref page="reference/host/fs">lilyframe.fs</Xref> : un fichier choisi là ne demande aucune permission. Pour un dossier entier, lancez l’application avec <code>--grant "fs=&lt;dossier>"</code>, comme le dit <Xref page="reference/permissions">les permissions</Xref>.</p>
+
+        <h2>Les interfaces</h2>
+
+        <h3><code>Blob</code></h3>
+        <p>Des octets qui ne changent pas : <code>new Blob(parts, {"{"} type {"}"})</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code>, <code>type</code></td><td>Sa longueur en octets et son genre.</td></tr>
+                <tr><td><code>text</code>, <code>arrayBuffer</code>, <code>bytes</code>, <code>stream</code></td><td>Le lire, en entier ou en <Xref page="reference/web/streams">flux</Xref>.</td></tr>
+                <tr><td><code>slice</code></td><td>Une partie, sous la forme d’un autre <code>Blob</code>.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>File</code></h3>
+        <p>Un <code>Blob</code> qui a un nom : <code>new File(parts, name, options)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code>, <code>lastModified</code></td><td>Le nom, et la date du dernier changement.</td></tr>
+                <tr><td><code>webkitRelativePath</code></td><td>Le chemin dans un dossier choisi.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>FileReader</code></h3>
+        <p>La façon plus ancienne de lire, avec des événements : <code>new FileReader()</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>readAsText</code>, <code>readAsArrayBuffer</code>, <code>readAsDataURL</code>, <code>readAsBinaryString</code></td><td>Commencent la lecture sous la forme voulue.</td></tr>
+                <tr><td><code>result</code>, <code>error</code>, <code>readyState</code></td><td>Le résultat et l’état.</td></tr>
+                <tr><td><code>onload</code>, <code>onerror</code>, <code>onloadend</code>, <code>abort</code></td><td>Être prévenu, ou arrêter.</td></tr>
+                <tr><td><code>EMPTY</code>, <code>LOADING</code>, <code>DONE</code></td><td>Les valeurs de <code>readyState</code>.</td></tr>
+            </tbody>
+        </table>
+        <p>Pour passer du texte aux octets et inversement, il y a <code>TextEncoder</code> et <code>TextDecoder</code>, dans <Xref page="reference/web/text-numbers">les adresses, le texte et les langues</Xref>.</p>
+    </Page>;
+}

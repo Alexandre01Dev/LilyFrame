@@ -1,0 +1,81 @@
+// from: cc35339c
+include std.dom;
+import site.{Page, Lead, Example, Code, Term};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>WebGL laisse la carte graphique peindre un canvas, avec de petits programmes, les <Term id="shader">shaders</Term>, que vous écrivez.</Lead>
+        <Example id="reference/web/webgl"/>
+        <p>Changez <code>bright</code>, ou le nombre 6.0 qui règle la taille des vagues. Quand le système demande moins de mouvement, une seule image est dessinée et elle reste immobile.</p>
+
+        <h2>Obtenir le contexte</h2>
+        <p><code>canvas.getContext("webgl2")</code> donne WebGL 2, <code>"webgl"</code> la première version. Aucune permission n’est nécessaire. Interrogez <code>getSupportedExtensions()</code> avant d’employer une extension.</p>
+
+        <h2>Lire une erreur de shader</h2>
+        <p>Un shader qui ne compile pas dit pourquoi. Demandez-le-lui, puis demandez au programme après l’édition de liens.</p>
+        <Code type="js" text={"if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {\n" +
+            "  console.log(gl.getShaderInfoLog(shader));\n" +
+            "}\n" +
+            "if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {\n" +
+            "  console.log(gl.getProgramInfoLog(program));\n" +
+            "}"}/>
+
+        <h2>Dessiner</h2>
+        <p>Créez un programme, donnez-lui des données dans des tampons, réglez ses uniformes, puis appelez <code>drawArrays</code> ou <code>drawElements</code>. Redessinez à chaque <code>requestAnimationFrame</code> pour animer.</p>
+
+        <h2>Les interfaces</h2>
+
+        <h3><code>WebGLRenderingContext</code></h3>
+        <p>Le contexte de WebGL 1. Ses méthodes, par usage :</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>createShader</code>, <code>shaderSource</code>, <code>compileShader</code>, <code>getShaderParameter</code>, <code>getShaderInfoLog</code>, <code>createProgram</code>, <code>attachShader</code>, <code>linkProgram</code>, <code>useProgram</code></td><td>Les programmes.</td></tr>
+                <tr><td><code>createBuffer</code>, <code>bindBuffer</code>, <code>bufferData</code>, <code>bufferSubData</code>, <code>vertexAttribPointer</code>, <code>enableVertexAttribArray</code>, <code>getAttribLocation</code>, <code>bindAttribLocation</code></td><td>Les points à dessiner.</td></tr>
+                <tr><td><code>getUniformLocation</code>, <code>uniform1f</code>, <code>uniform2f</code>, <code>uniform3f</code>, <code>uniform4f</code>, <code>uniform1i</code>, <code>uniformMatrix4fv</code></td><td>Les valeurs pour les shaders.</td></tr>
+                <tr><td><code>createTexture</code>, <code>bindTexture</code>, <code>activeTexture</code>, <code>texImage2D</code>, <code>texSubImage2D</code>, <code>texParameteri</code>, <code>generateMipmap</code>, <code>pixelStorei</code></td><td>Des images sur les formes.</td></tr>
+                <tr><td><code>createFramebuffer</code>, <code>bindFramebuffer</code>, <code>createRenderbuffer</code>, <code>framebufferTexture2D</code>, <code>checkFramebufferStatus</code>, <code>readPixels</code></td><td>Dessiner ailleurs qu’à l’écran.</td></tr>
+                <tr><td><code>viewport</code>, <code>clear</code>, <code>clearColor</code>, <code>enable</code>, <code>disable</code>, <code>blendFunc</code>, <code>depthFunc</code>, <code>scissor</code>, <code>cullFace</code></td><td>Les réglages.</td></tr>
+                <tr><td><code>drawArrays</code>, <code>drawElements</code>, <code>flush</code>, <code>finish</code></td><td>Dessiner.</td></tr>
+                <tr><td><code>getParameter</code>, <code>getError</code>, <code>getExtension</code>, <code>getSupportedExtensions</code>, <code>isContextLost</code>, <code>getContextAttributes</code></td><td>Interroger la carte.</td></tr>
+                <tr><td><code>canvas</code>, <code>drawingBufferWidth</code>, <code>drawingBufferHeight</code>, <code>drawingBufferColorSpace</code></td><td>La surface.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>WebGL2RenderingContext</code></h3>
+        <p>WebGL 2 : tout ce qui précède, et davantage.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>createVertexArray</code>, <code>bindVertexArray</code></td><td>Garder les réglages des points sous un seul nom.</td></tr>
+                <tr><td><code>drawArraysInstanced</code>, <code>drawElementsInstanced</code>, <code>vertexAttribDivisor</code>, <code>drawRangeElements</code>, <code>drawBuffers</code></td><td>Beaucoup de copies en un seul appel.</td></tr>
+                <tr><td><code>texImage3D</code>, <code>texStorage2D</code>, <code>texStorage3D</code>, <code>renderbufferStorageMultisample</code>, <code>blitFramebuffer</code>, <code>readBuffer</code></td><td>Textures en couches, bords lissés.</td></tr>
+                <tr><td><code>getUniformBlockIndex</code>, <code>uniformBlockBinding</code>, <code>bindBufferBase</code>, <code>bindBufferRange</code></td><td>Les blocs d’uniformes.</td></tr>
+                <tr><td><code>createQuery</code>, <code>createSampler</code>, <code>fenceSync</code>, <code>clientWaitSync</code></td><td>Des questions à la carte, et son attente.</td></tr>
+                <tr><td><code>createTransformFeedback</code>, <code>beginTransformFeedback</code>, <code>transformFeedbackVaryings</code></td><td>Récupérer les points calculés.</td></tr>
+                <tr><td><code>uniform1ui</code>, <code>uniformMatrix2x3fv</code>, <code>vertexAttribI4i</code>, <code>clearBufferfv</code>, <code>copyBufferSubData</code>, <code>getBufferSubData</code></td><td>Des nombres entiers et d’autres formes de données.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>WebGLUniformLocation</code></h3>
+        <p>L’emplacement d’un uniforme, obtenu par <code>getUniformLocation</code>. Vous le rendez à <code>uniform…</code>.</p>
+
+        <h3><code>WebGLActiveInfo</code></h3>
+        <p>Ce que donnent <code>getActiveUniform</code> et <code>getActiveAttrib</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code>, <code>type</code>, <code>size</code></td><td>Le nom, le genre, le nombre d’éléments.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>WebGLShaderPrecisionFormat</code></h3>
+        <p>Ce que donne <code>getShaderPrecisionFormat</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>rangeMin</code>, <code>rangeMax</code>, <code>precision</code></td><td>L’étendue et la finesse de ses nombres.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

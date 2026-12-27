@@ -1,0 +1,11 @@
+{
+    "id": "learn/14-modules",
+    "folder": "crossing",
+    "order": ["crossing.fletx", "bars.fletx", "ways.flet", "ways_test.flet", "crossing.js", "bars.js", "ways.js", "index.html", "crossing.css"],
+    "run": {
+        "froglet": "frog build --target web crossing -o out\nfroglight --site out --size 720x480",
+        "html": "froglight --site crossing --size 720x480",
+        "on": "Windows, macOS"
+    },
+    "window": { "height": 440 }
+}

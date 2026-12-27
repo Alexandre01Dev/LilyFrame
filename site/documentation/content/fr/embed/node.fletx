@@ -1,0 +1,31 @@
+// from: 97d263e5
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un module pour Node et Deno. Aucune dépendance, rien à compiler.</Lead>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion"/>
+
+        <h2>Installer</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Copiez <code>bindings/node/lilyframe.mjs</code> (ses types sont dans <code>lilyframe.d.ts</code>) et les bibliothèques de <code>bindings/lib</code>. Node 26 demande <code>--experimental-ffi</code> ; Deno 2.9 demande <code>--allow-ffi --allow-env --allow-read --allow-write</code>.</p>
+
+        <h2>Montrer une page</h2>
+        <Code file="hud.mjs" text={"import { Page } from './lilyframe.mjs';\n\nusing hud = await Page.open('hud.fletx',\n  { width: 300, height: 260 });"}/>
+        <p>Il n’y a pas de fenêtre ici : le module fait des images, pour des tests, des scripts et des pages envoyées ailleurs. <code>picture()</code> donne les pixels.</p>
+
+        <h2>Donner une valeur</h2>
+        <Code file="hud.mjs" text={"hud.set('health', 25);\nconsole.log(await hud.call('heal', 10));\nhud.on('change', ({ name, value }) => log(name));"}/>
+        <p><code>call</code> rend une promesse, car la fonction de la page peut elle-même attendre l’une des vôtres.</p>
+
+        <h2>Recevoir un clic</h2>
+        <Code file="hud.mjs" text={"hud.define('use', (item) => console.log(item));\nawait hud.wait();\nhud.click(40, 80);"}/>
+        <p><code>click</code>, <code>pointer</code>, <code>wheel</code> et <code>key</code> portent les noms des événements du web : on peut donc transmettre ceux d’un navigateur.</p>
+
+        <h2>Tout l’exemple</h2>
+        <p>Il écrit une image avant et après le clic.</p>
+        <Excerpt id="embed/node" file="hud.mjs"/>
+        <Run command={"cd bindings/node\nnode --experimental-ffi examples/hud.mjs"} on="macOS"/>
+    </Page>;
+}

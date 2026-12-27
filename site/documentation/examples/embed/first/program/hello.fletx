@@ -1,0 +1,9 @@
+include std.dom;
+include "hello.moss" as s;
+
+export fun App(): Node {
+    return <main class={s.card}>
+        <h1 class={s.title}>Hello, Lily</h1>
+        <p>This page is inside a C program.</p>
+    </main>;
+}

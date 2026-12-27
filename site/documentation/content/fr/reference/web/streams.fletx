@@ -1,0 +1,182 @@
+// from: 57efa463
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un flux donne les données morceau par morceau, à mesure qu’elles arrivent. Vous pouvez montrer le premier morceau pendant que les autres sont en route.</Lead>
+        <Example id="reference/web/streams"/>
+        <p>Chaque mot arrive un tiers de seconde après le précédent. Changez la phrase, ou le 300.</p>
+
+        <h2>Lire un flux</h2>
+        <p>Le corps d’une <Xref page="reference/web/fetch">réponse</Xref> est un flux, et <code>file.stream()</code> aussi. Une boucle <code>for await</code> le parcourt.</p>
+        <Code type="js" text={"const answer = await fetch(\"pond.json\");\n" +
+            "const text = answer.body\n" +
+            "  .pipeThrough(new TextDecoderStream());\n" +
+            "for await (const piece of text) console.log(piece);"}/>
+
+        <h2>Le changer en route</h2>
+        <p>Un <code>TransformStream</code> reçoit chaque morceau et en passe un autre. <code>pipeThrough</code> le place sur le chemin, <code>pipeTo</code> termine le chemin dans un flux qui reçoit.</p>
+        <Code type="js" text={"await ReadableStream.from([\"lily\", \"moss\"])\n" +
+            "  .pipeThrough(new TransformStream({\n" +
+            "    transform(word, controller) {\n" +
+            "      controller.enqueue(word.toUpperCase());\n" +
+            "    },\n" +
+            "  }))\n" +
+            "  .pipeTo(new WritableStream({\n" +
+            "    write(word) { console.log(word); },\n" +
+            "  }));"}/>
+
+        <h2>Les flux qu’on lit</h2>
+
+        <h3><code>ReadableStream</code></h3>
+        <p>La source. On la crée avec <code>new ReadableStream({"{"} start, pull, cancel {"}"})</code>, ou on la reçoit de <code>fetch</code> et d’un <code>Blob</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>getReader</code></td><td>Prend un lecteur, un seul à la fois.</td></tr>
+                <tr><td><code>pipeThrough</code>, <code>pipeTo</code>, <code>tee</code></td><td>L’envoient dans une transformation, vers une destination, ou le séparent en deux.</td></tr>
+                <tr><td><code>values</code>, <code>cancel</code>, <code>locked</code></td><td>Le parcourir en boucle, l’abandonner, et savoir si un lecteur le tient.</td></tr>
+                <tr><td><code>ReadableStream.from</code></td><td>Fait un flux d’un tableau ou d’un autre itérable.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ReadableStreamDefaultReader</code></h3>
+        <p>Ce que donne <code>getReader()</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>read</code></td><td>Le morceau suivant, sous la forme <code>{"{"} value, done {"}"}</code>.</td></tr>
+                <tr><td><code>releaseLock</code>, <code>cancel</code>, <code>closed</code></td><td>Lâcher le flux, l’arrêter, ou attendre sa fin.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ReadableStreamBYOBReader</code></h3>
+        <p>Pour un flux d’octets, <code>getReader({"{"} mode: "byob" {"}"})</code> : vous fournissez la mémoire à remplir.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>read</code></td><td>Remplit la vue que vous donnez, et la rend.</td></tr>
+                <tr><td><code>releaseLock</code>, <code>cancel</code>, <code>closed</code></td><td>Comme pour le lecteur ci-dessus.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ReadableStreamDefaultController</code></h3>
+        <p>Ce que reçoivent <code>start</code> et <code>pull</code>, pour alimenter le flux.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>enqueue</code>, <code>close</code>, <code>error</code></td><td>Ajoutent un morceau, terminent, ou signalent un échec.</td></tr>
+                <tr><td><code>desiredSize</code></td><td>La place qui reste avant que la file soit pleine.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ReadableByteStreamController</code></h3>
+        <p>La même chose pour un flux d’octets, créé avec <code>type: "bytes"</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>enqueue</code>, <code>close</code>, <code>error</code>, <code>desiredSize</code></td><td>Comme ci-dessus.</td></tr>
+                <tr><td><code>byobRequest</code></td><td>La mémoire qu’un lecteur attend de voir remplie, ou <code>null</code>.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ReadableStreamBYOBRequest</code></h3>
+        <p>Cette mémoire en attente.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>view</code></td><td>Les octets où écrire.</td></tr>
+                <tr><td><code>respond</code>, <code>respondWithNewView</code></td><td>Dire combien ont été écrits, ou donner une autre vue.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les flux qu’on écrit et qu’on transforme</h2>
+
+        <h3><code>WritableStream</code></h3>
+        <p>La destination : <code>new WritableStream({"{"} write, close, abort {"}"})</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>getWriter</code></td><td>Prend un écrivain.</td></tr>
+                <tr><td><code>close</code>, <code>abort</code>, <code>locked</code></td><td>La terminer, l’interrompre, et savoir si un écrivain la tient.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>WritableStreamDefaultWriter</code></h3>
+        <p>Ce que donne <code>getWriter()</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>write</code></td><td>Envoie un morceau.</td></tr>
+                <tr><td><code>ready</code>, <code>desiredSize</code></td><td>Attendre qu’il y ait de la place.</td></tr>
+                <tr><td><code>close</code>, <code>abort</code>, <code>releaseLock</code>, <code>closed</code></td><td>Terminer, interrompre, lâcher, attendre la fin.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>WritableStreamDefaultController</code></h3>
+        <p>Ce que reçoit la destination.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>signal</code>, <code>error</code></td><td>Savoir qu’on l’interrompt, ou signaler un échec.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TransformStream</code></h3>
+        <p>Une destination reliée à une source.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>writable</code>, <code>readable</code></td><td>Par où les morceaux entrent, et par où ils sortent.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TransformStreamDefaultController</code></h3>
+        <p>Ce que reçoivent <code>transform</code> et <code>flush</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>enqueue</code>, <code>error</code>, <code>terminate</code>, <code>desiredSize</code></td><td>Passer un morceau, signaler un échec, arrêter, voir la place qui reste.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les pièces toutes faites</h2>
+
+        <h3><code>TextEncoderStream</code></h3>
+        <p>Change du texte en octets.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>readable</code>, <code>writable</code>, <code>encoding</code></td><td>Les deux bouts, et <code>utf-8</code>.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextDecoderStream</code></h3>
+        <p>Change des octets en texte, même quand une lettre est coupée entre deux morceaux.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>readable</code>, <code>writable</code>, <code>encoding</code>, <code>fatal</code>, <code>ignoreBOM</code></td><td>Les deux bouts, et les réglages.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>CountQueuingStrategy</code></h3>
+        <p>Dit combien de morceaux peuvent attendre : <code>new CountQueuingStrategy({"{"} highWaterMark: 4 {"}"})</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>highWaterMark</code>, <code>size</code></td><td>La limite, et la mesure d’un morceau : un.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ByteLengthQueuingStrategy</code></h3>
+        <p>La même chose, comptée en octets.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>highWaterMark</code>, <code>size</code></td><td>La limite, et la mesure d’un morceau : sa longueur.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

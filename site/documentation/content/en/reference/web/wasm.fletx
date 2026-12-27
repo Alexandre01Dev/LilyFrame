@@ -1,0 +1,40 @@
+include std.dom;
+import site.{Page, Lead, Example, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>WebAssembly runs code compiled from another language, C, Rust or Zig, inside the page.</Lead>
+        <Example id="reference/web/wasm"/>
+        <p>Change the two numbers. The sum is computed by the module, whose bytes are written in the script.</p>
+
+        <h2>Load a file</h2>
+        <p>Put the <code>.wasm</code> file in the folder of the page and load it as it arrives. No permission is needed.</p>
+        <Code type="js" text={"const { instance } = await WebAssembly.instantiateStreaming(\n" +
+            "  fetch(\"add.wasm\"), {});\n" +
+            "console.log(instance.exports.add(2, 3));"}/>
+
+        <h2>Give it functions</h2>
+        <p>The second argument gives the module what it imports from the page, under the names it asks for.</p>
+        <Code type="js" text={"const imports = { env: { log: (n) => console.log(n) } };\n" +
+            "WebAssembly.instantiate(bytes, imports);"}/>
+
+        <h2>Memory</h2>
+        <p>The memory of a module counts in the memory of the page’s scripts, 64 MB unless the project asks for more. What does not fit is a <code>RangeError</code>.</p>
+
+        <h2>The interface</h2>
+
+        <h3><code>WebAssembly</code></h3>
+        <p>Not a class but a box of tools.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>instantiate</code>, <code>instantiateStreaming</code></td><td>Compile and start a module.</td></tr>
+                <tr><td><code>compile</code>, <code>compileStreaming</code>, <code>validate</code></td><td>Compile alone, or check the bytes.</td></tr>
+                <tr><td><code>Module</code>, <code>Instance</code></td><td>A compiled module, and one that runs, with its <code>exports</code>.</td></tr>
+                <tr><td><code>Memory</code>, <code>Table</code>, <code>Global</code></td><td>Shared bytes, a list of functions, one value.</td></tr>
+                <tr><td><code>Tag</code>, <code>JSTag</code>, <code>Exception</code></td><td>Exceptions that cross the border.</td></tr>
+                <tr><td><code>CompileError</code>, <code>LinkError</code>, <code>RuntimeError</code></td><td>What can go wrong.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

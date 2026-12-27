@@ -1,0 +1,60 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page keeps short texts under a name with <code>localStorage</code>, and whole answers with <code>caches</code>.</Lead>
+        <Example id="reference/web/storage"/>
+        <p>Write in the field: the line below follows. Change the name <code>"draft"</code> and the page looks for another draft.</p>
+
+        <h2>Keep a text</h2>
+        <Code type="js" text={"localStorage.setItem(\"theme\", \"night\");\n" +
+            "localStorage.getItem(\"theme\");    // \"night\"\n" +
+            "localStorage.removeItem(\"theme\");"}/>
+        <p>Every value is a text. For an object, write <code>JSON.stringify(object)</code> and read it back with <code>JSON.parse</code>. About five million characters fit; beyond that, <code>setItem</code> throws <code>QuotaExceededError</code>.</p>
+        <Care>In FrogLight, <code>localStorage</code> lasts as long as the window. To find something again at the next start, write a file with <Xref page="reference/host/fs">lilyframe.fs</Xref>, or use <Xref page="reference/web/database">a database</Xref> with a project.</Care>
+
+        <h2>Keep an answer</h2>
+        <p>A cache holds answers, each under a request. The address is a name that starts with <code>https://</code> or <code>http://</code>: when you put the answer yourself, no server is needed. A cache lasts as long as the page.</p>
+        <Code type="js" text={"const cache = await caches.open(\"pond\");\n" +
+            "const name = \"https://pond.example/today\";\n" +
+            "await cache.put(name, new Response(\"12 lily pads\"));\n" +
+            "const answer = await cache.match(name);\n" +
+            "console.log(await answer.text());"}/>
+
+        <h2>The interfaces</h2>
+
+        <h3><code>Storage</code></h3>
+        <p>What <code>localStorage</code> and <code>sessionStorage</code> are. Neither needs a permission.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>setItem</code>, <code>getItem</code>, <code>removeItem</code></td><td>Write, read (<code>null</code> when absent), remove.</td></tr>
+                <tr><td><code>length</code>, <code>key</code></td><td>How many names, and the name at a place.</td></tr>
+                <tr><td><code>clear</code></td><td>Removes all.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>CacheStorage</code></h3>
+        <p><code>caches</code>: the caches of the page, by name.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>open</code>, <code>has</code>, <code>delete</code>, <code>keys</code></td><td>Open or make one, ask for it, remove it, list the names.</td></tr>
+                <tr><td><code>match</code></td><td>Looks in all of them.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>Cache</code></h3>
+        <p>One cache, given by <code>caches.open(name)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>put</code>, <code>match</code>, <code>matchAll</code></td><td>Put an answer under a request, and find it again.</td></tr>
+                <tr><td><code>add</code>, <code>addAll</code></td><td>Fetch an address, or several, and keep the answers. For another address, see the network permission in <Xref page="reference/web/fetch">fetch</Xref>.</td></tr>
+                <tr><td><code>delete</code>, <code>keys</code></td><td>Remove one, or list the requests.</td></tr>
+            </tbody>
+        </table>
+        <p><code>navigator.storage.estimate()</code> tells how much is used and how much fits.</p>
+    </Page>;
+}

@@ -1,0 +1,61 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page has parts: a heading, menus, the content, a foot. An element for each part keeps the code readable and tells a screen reader where it is.</Lead>
+        <Example id="reference/html/structure"/>
+        <p>The dashed frames come from the style sheet. Change <code>grid-template-columns</code> in it to move the aside.</p>
+        <p>These elements look alike at first. What differs is their meaning: choose by what the part is, and draw it with <Xref page="reference/css/index">CSS</Xref>.</p>
+        <h3 id="el-header"><code>&lt;header&gt;</code></h3>
+        <p>The top of a page or of a section: title, logo, search.</p>
+        <p>At first: a block, with no style of its own.</p>
+        <h3 id="el-nav"><code>&lt;nav&gt;</code></h3>
+        <p>A group of links to move around.</p>
+        <p>At first: a block, with no style of its own.</p>
+        <h3 id="el-main"><code>&lt;main&gt;</code></h3>
+        <p>The content of this page, one per page.</p>
+        <p>At first: a block, with no style of its own.</p>
+        <h3 id="el-section"><code>&lt;section&gt;</code></h3>
+        <p>A part with a subject of its own, usually with a title.</p>
+        <p>At first: a block, with no style of its own.</p>
+        <h3 id="el-article"><code>&lt;article&gt;</code></h3>
+        <p>Something that makes sense on its own: a message, a note, a card.</p>
+        <p>At first: a block, with no style of its own.</p>
+        <h3 id="el-aside"><code>&lt;aside&gt;</code></h3>
+        <p>What is beside the subject: a margin, a side column.</p>
+        <p>At first: a block, with no style of its own.</p>
+        <h3 id="el-footer"><code>&lt;footer&gt;</code></h3>
+        <p>The end of a page or of a section.</p>
+        <p>At first: a block, with no style of its own.</p>
+        <h3 id="el-hgroup"><code>&lt;hgroup&gt;</code></h3>
+        <p>A title and the line that goes with it.</p>
+        <p>At first: a block, with no style of its own.</p>
+        <h3 id="el-search"><code>&lt;search&gt;</code></h3>
+        <p>The part that searches or filters.</p>
+        <p>At first: a block, with no style of its own.</p>
+        <h3 id="el-address"><code>&lt;address&gt;</code></h3>
+        <p>How to reach the author of the page or of the article.</p>
+        <p>At first: a block in italic.</p>
+        <h3 id="el-blockquote"><code>&lt;blockquote&gt;</code></h3>
+        <p>A quotation of one or several paragraphs.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>cite</code></td><td>the address of the source</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a block moved in by 40 px on each side.</p>
+        <h3 id="el-div"><code>&lt;div&gt;</code></h3>
+        <p>A box with no meaning, for layout and style.</p>
+        <p>At first: a block, with no style of its own.</p>
+        <p>Watch out. When a part has a name in this page, use that element in place of <code>&lt;div&gt;</code>.</p>
+        <h3 id="el-span"><code>&lt;span&gt;</code></h3>
+        <p>A piece of a line with no meaning, for style or for a script.</p>
+        <p>At first: like the text around it.</p>
+        <h3 id="el-hr"><code>&lt;hr&gt;</code></h3>
+        <p>A change of subject.</p>
+        <p>At first: a grey line, with half a line of space above and below.</p>
+        <p>Watch out. Draw your own with <code>border: 0; border-top: 1px solid …</code>.</p>
+    </Page>;
+}

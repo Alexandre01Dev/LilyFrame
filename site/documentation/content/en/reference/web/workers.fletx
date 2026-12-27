@@ -1,0 +1,89 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Term};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A <Term id="worker">worker</Term> is a script that runs beside the page. While it computes, the page goes on answering to the mouse.</Lead>
+        <Example id="reference/web/workers"/>
+        <p>Press the first button, then tap the second while it counts. Change <code>3_000_000</code> to make the work longer.</p>
+
+        <h2>Start one, and talk to it</h2>
+        <p><code>new Worker("primes.js")</code> takes a file of the folder, or an address made from a <code>Blob</code>. Add <code>{"{"} type: "module" {"}"}</code> to use <code>import</code>. The two sides send copies of values with <code>postMessage</code>.</p>
+        <Code type="js" text={"const worker = new Worker(\"lib.js\", { type: \"module\" });\n" +
+            "worker.onmessage = (event) => console.log(event.data);\n" +
+            "worker.onerror = (event) => console.log(event.message);\n" +
+            "worker.postMessage(21);"}/>
+
+        <h2>What a worker has</h2>
+        <p>It has <code>fetch</code> for the files of the folder, timers, <code>indexedDB</code>, <code>caches</code>, <code>crypto</code>, <code>OffscreenCanvas</code> and <code>WebAssembly</code>. It has no page: the page receives its results and shows them. A worker receives none of the permissions: for the network or a file, ask the page to do it.</p>
+        <p>The page and its workers share 64 MB for their scripts. A project can ask for more with <code>capability scripts memory=384M</code>.</p>
+
+        <h2>Send without copying</h2>
+        <p>An <code>ArrayBuffer</code>, a <code>MessagePort</code> or an <code>OffscreenCanvas</code> can be handed over: name it in the second argument, and the sender no longer has it.</p>
+        <Code type="js" text={"const buffer = new ArrayBuffer(8);\n" +
+            "worker.postMessage(buffer, [buffer]);\n" +
+            "buffer.byteLength;   // 0"}/>
+
+        <h2>The interfaces</h2>
+
+        <h3><code>Worker</code></h3>
+        <p>The worker, seen from the page.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>postMessage</code>, <code>terminate</code></td><td>Send a value, or stop it.</td></tr>
+                <tr><td><code>onmessage</code>, <code>onmessageerror</code>, <code>onerror</code></td><td>What it sends, and what goes wrong.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>DedicatedWorkerGlobalScope</code></h3>
+        <p>Inside the worker, <code>self</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>postMessage</code>, <code>onmessage</code></td><td>Talk to the page.</td></tr>
+                <tr><td><code>close</code>, <code>name</code>, <code>location</code></td><td>Stop, its name, its address.</td></tr>
+                <tr><td><code>importScripts</code></td><td>Loads other scripts, in a classic worker.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>WorkerGlobalScope</code></h3>
+        <p>What every worker’s <code>self</code> inherits.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>onerror</code>, <code>onunhandledrejection</code>, <code>onlanguagechange</code>, <code>ononline</code>, <code>onoffline</code></td><td>Events of its own.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MessageChannel</code></h3>
+        <p>Two ends joined: <code>new MessageChannel()</code>. Give one to a worker, and two parts talk directly.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>port1</code>, <code>port2</code></td><td>The two ends.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MessagePort</code></h3>
+        <p>One end.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>postMessage</code></td><td>Send to the other end.</td></tr>
+                <tr><td><code>onmessage</code>, <code>start</code>, <code>close</code></td><td>Listen; <code>start</code> is needed after <code>addEventListener</code>.</td></tr>
+                <tr><td><code>onmessageerror</code></td><td>A value that cannot be read.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>BroadcastChannel</code></h3>
+        <p>A name that several parts listen to: <code>new BroadcastChannel("pond")</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>postMessage</code>, <code>onmessage</code></td><td>Say to all the others, and hear them.</td></tr>
+                <tr><td><code>name</code>, <code>close</code></td><td>Its name, and leaving.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

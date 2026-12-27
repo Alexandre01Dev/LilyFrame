@@ -1,0 +1,32 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A safe crate with no dependency and no build script, for winit, SDL, a game engine or no window at all.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
+
+        <h2>Install</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Name the crate by its path:</p>
+        <Code file="Cargo.toml" text={"[dependencies]\nlilyframe-embed = { path = \"…/bindings/rust\" }"}/>
+        <p>The library is found while the program runs: in the file given to <code>init</code>, in <code>$LILYFRAME_EMBED</code>, or beside the program.</p>
+
+        <h2>Show a page</h2>
+        <Code file="main.rs" text={"use lilyframe_embed::{Page, ViewOptions};\n\nlet hud = Page::open(\"ui/hud.fletx\",\n    ViewOptions { width: 300, height: 260,\n        scale: 2.0, ..ViewOptions::default() })?;"}/>
+        <p><code>refresh</code> keeps a copy of the picture up to date: upload <code>picture.frame().dirty</code> to your texture.</p>
+
+        <h2>Give a value</h2>
+        <Code file="main.rs" text={"hud.set(\"health\", 73)?;\nlet now: i64 = hud.call(\"heal\", 10)?;\nhud.on_change(\"health\",\n    |health: i64| println!(\"{health}\"));"}/>
+        <p>Values are numbers, <code>bool</code>, <code>String</code>, <code>Vec</code>, <code>HashMap</code>, and the structs and enums you write in <code>record!</code>.</p>
+
+        <h2>Hear a click</h2>
+        <Code file="main.rs" text={"hud.define(\"use\",\n    |item: String| println!(\"{item}\"))?;\nhud.pointer_down(40.0, 118.0,\n    Button::Left, Mods::NONE)?;\nhud.pointer_up(40.0, 118.0,\n    Button::Left, Mods::NONE)?;"}/>
+        <p>The thread that opens a page runs it. <code>Page::threaded</code> gives one that a thread of the library's runs.</p>
+
+        <h2>The whole example</h2>
+        <p>The example draws the game's scene, then the page over it, in a file.</p>
+        <Excerpt id="embed/rust" file="hud.rs"/>
+        <Run command={"cd bindings/rust\ncargo run --example hud -- hud.bmp"} on="macOS"/>
+    </Page>;
+}

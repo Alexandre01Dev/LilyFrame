@@ -1,0 +1,111 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The rules that begin with <code>@</code> do not dress an element by themselves: they set conditions, order the sheets, or declare what the sheet uses.</Lead>
+        <Example id="reference/css/rules"/>
+        <p>Make the window narrower than 500px, or change the value of <code>--gap</code>.</p>
+
+        <h2>Conditions</h2>
+
+        <h3 id="media"><code>@media</code></h3>
+        <p>Applies rules when the window or the system fits: <code>(width &lt; 600px)</code>, <code>(400px &lt;= width)</code>, <code>(orientation: portrait)</code>, <code>(prefers-color-scheme: dark)</code>, <code>(prefers-reduced-motion: reduce)</code>, <code>(prefers-contrast: more)</code>, <code>(forced-colors: active)</code>, <code>(hover: none)</code>, <code>(pointer: coarse)</code>, <code>(resolution &gt;= 2dppx)</code>, <code>(display-mode: standalone)</code>. Join them with <code>and</code>, <code>or</code>, <code>not</code> and commas.</p>
+        <Code type="css" text={"@media (width < 600px) {\n" +
+            "  .side { display: none; }\n" +
+            "}"}/>
+
+        <h3 id="container"><code>@container</code></h3>
+        <p>The same, asked of a box around the element in place of the window: see <Xref page="reference/css/adapt">Adapt to the screen and the container</Xref>.</p>
+
+        <h3 id="supports"><code>@supports</code></h3>
+        <p>Applies rules when a property and its value, or a selector, are understood: <code>@supports (display: grid)</code>, <code>@supports selector(:has(a))</code>, with <code>not</code>, <code>and</code>, <code>or</code>.</p>
+
+        <h2>Order and scope</h2>
+
+        <h3 id="import"><code>@import</code></h3>
+        <p>Brings in another style sheet of your folder. It stands before the other rules. A condition or a layer can follow: <code>@import url("print.css") layer(base);</code>.</p>
+
+        <h3 id="layer"><code>@layer</code></h3>
+        <p>Names layers and sets their order, so that a later layer wins whatever the selectors are. See <Xref page="reference/css/cascade">Which rule wins</Xref>.</p>
+        <Code type="css" text={"@layer base, theme;\n" +
+            "@layer theme { button { background: #2f7d55; } }\n" +
+            "@layer base  { button.big { background: gray; } }"}/>
+
+        <h3 id="scope"><code>@scope</code></h3>
+        <p>Keeps rules inside one part of the page, and can stop before an inner part.</p>
+        <Code type="css" text={"@scope (.card) to (.comment) {\n" +
+            "  p { margin: 0; }\n" +
+            "}"}/>
+
+        <h3 id="namespace"><code>@namespace</code></h3>
+        <p>Says which language of tags a selector means, when a page mixes HTML and SVG: <code>@namespace svg url(http://www.w3.org/2000/svg);</code>, then <code>svg|a</code>.</p>
+
+        <h2>Declare what the sheet uses</h2>
+
+        <h3 id="font-face"><code>@font-face</code></h3>
+        <p>Gives a name to a font of your folder, or of the system. See <Xref page="guides/fonts">Fonts</Xref>.</p>
+        <Code type="css" text={"@font-face {\n" +
+            "  font-family: \"Pond\";\n" +
+            "  src: url(\"fonts/pond.woff2\") format(\"woff2\");\n" +
+            "  font-weight: 100 900;\n" +
+            "  font-display: swap;\n" +
+            "}"}/>
+
+        <h3 id="font-feature-values"><code>@font-feature-values</code></h3>
+        <p>Gives names to the other drawings of a font, for <code>font-variant-alternates</code>. To turn one on by its tag, use <Xref page="reference/css/fonts#font-feature-settings"><code>font-feature-settings</code></Xref>.</p>
+
+        <h3 id="counter-style"><code>@counter-style</code></h3>
+        <p>Makes a new way of numbering, used by <code>list-style-type</code>. Its <code>system</code> is <code>cyclic</code>, <code>fixed</code>, <code>symbolic</code>, <code>alphabetic</code>, <code>numeric</code>, <code>additive</code> or <code>extends</code>.</p>
+        <Code type="css" text={"@counter-style lily {\n" +
+            "  system: cyclic;\n" +
+            "  symbols: \"❀\";\n" +
+            "  suffix: \" \";\n" +
+            "}\n" +
+            "ul { list-style-type: lily; }"}/>
+
+        <h3 id="property"><code>@property</code></h3>
+        <p>Declares a variable with a type, a first value and whether it passes to children. A typed variable can be animated.</p>
+        <Code type="css" text={"@property --gap {\n" +
+            "  syntax: \"<length>\";\n" +
+            "  inherits: true;\n" +
+            "  initial-value: 12px;\n" +
+            "}"}/>
+
+        <h3 id="function"><code>@function</code></h3>
+        <p>Makes a function of your own, called with its dashed name.</p>
+        <Code type="css" text={"@function --double(--x) {\n" +
+            "  result: calc(var(--x) * 2);\n" +
+            "}\n" +
+            ".box { width: --double(80px); }"}/>
+
+        <h3 id="keyframes"><code>@keyframes</code></h3>
+        <p>Names the steps of an animation. See <Xref page="reference/css/animations">Animations</Xref>.</p>
+
+        <h2>Around the display</h2>
+
+        <h3 id="starting-style"><code>@starting-style</code></h3>
+        <p>Gives the values from which a transition starts when an element appears. See <Xref page="reference/css/transitions">Transitions</Xref>.</p>
+
+        <h3 id="position-try"><code>@position-try</code></h3>
+        <p>Names another place for a floating box, tried when the first one does not fit. See <Xref page="reference/css/anchors">Anchors and floating panels</Xref>.</p>
+
+        <h3 id="view-transition"><code>@view-transition</code></h3>
+        <p>Asks for an animated change from one page to another. Pages change at once; animate your own elements with <Xref page="reference/css/transitions">transitions</Xref> or <Xref page="reference/css/animations">animations</Xref>.</p>
+
+        <h3 id="at-page"><code>@page</code></h3>
+        <p>Describes printed pages: their size and margins. To hand a page over as a picture, see <Xref page="guides/picture-of-a-page">Take a picture of a page</Xref>.</p>
+
+        <h3 id="page"><code>page</code>, <code>page-orientation</code></h3>
+        <p><code>page</code> sends an element to a named <code>@page</code> rule. <code>page-orientation</code>, written inside <code>@page</code>, turns the printed sheet.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>the ordinary page</td></tr>
+                <tr><td><code>upright</code></td><td><code>page-orientation</code>: not turned</td></tr>
+                <tr><td><code>rotate-left</code></td><td>a quarter turn to the left</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+    </Page>;
+}

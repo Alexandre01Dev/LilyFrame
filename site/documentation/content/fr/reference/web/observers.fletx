@@ -1,0 +1,102 @@
+// from: d1a6ff59
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un observateur vous appelle quand quelque chose change : l'arbre, une taille, ou ce qui se voit. Vous n'avez pas à regarder sans cesse.</Lead>
+        <Example id="reference/web/observers"/>
+        <p>Appuyez sur <em>Ajouter une ligne</em> : le compte et la taille suivent tout seuls.</p>
+
+        <h2>Surveiller l'arbre</h2>
+        <p>Dites ce qu'il faut surveiller : <code>childList</code> pour les enfants, <code>attributes</code>, <code>characterData</code> pour le texte, <code>subtree</code> pour descendre jusqu'au bout.</p>
+        <Code type="js" text={"const watcher = new MutationObserver((records) => {\n" +
+            "  console.log(records.length);\n" +
+            "});\n" +
+            "watcher.observe(list, { childList: true });"}/>
+
+        <h2>Surveiller une taille</h2>
+        <p>Mieux que l'événement <code>resize</code> de la fenêtre : il prévient quand un élément change, quelle qu'en soit la cause.</p>
+        <Code type="js" text={"new ResizeObserver(([entry]) => {\n" +
+            "  console.log(entry.contentRect.width);\n" +
+            "}).observe(list);"}/>
+
+        <h2>Savoir quand quelque chose se voit</h2>
+        <p>L'observateur vous appelle quand l'élément entre dans la vue ou en sort. C'est ainsi qu'on charge une image seulement quand on arrive à elle.</p>
+        <Code type="js" text={"const seen = new IntersectionObserver(([entry]) => {\n" +
+            "  if (entry.isIntersecting) load(entry.target);\n" +
+            "});\n" +
+            "seen.observe(picture);"}/>
+
+        <h2>Les interfaces</h2>
+        <h3><code>MutationObserver</code></h3>
+        <p><code>new MutationObserver(fn)</code> : votre fonction reçoit les changements en un lot, une fois votre script terminé.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>observe(node, options)</code></td><td>Commencer</td></tr>
+                <tr><td><code>disconnect()</code></td><td>Arrêter</td></tr>
+                <tr><td><code>takeRecords()</code></td><td>Prendre ce qui attend</td></tr>
+            </tbody>
+        </table>
+        <h3><code>MutationRecord</code></h3>
+        <p>Un changement, dans la liste que reçoit l'observateur.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>type</code></td><td><code>childList</code>, <code>attributes</code> ou <code>characterData</code></td></tr>
+                <tr><td><code>target</code></td><td>Le nœud qui a changé</td></tr>
+                <tr><td><code>addedNodes</code>, <code>removedNodes</code></td><td>Ce qui est arrivé ou parti</td></tr>
+                <tr><td><code>attributeName</code>, <code>oldValue</code></td><td>Quel attribut, et son ancienne valeur</td></tr>
+            </tbody>
+        </table>
+        <h3><code>ResizeObserver</code></h3>
+        <p><code>new ResizeObserver(fn)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>observe(element)</code>, <code>unobserve(element)</code></td><td>Choisir ce que l'on surveille</td></tr>
+                <tr><td><code>disconnect()</code></td><td>Tout arrêter</td></tr>
+            </tbody>
+        </table>
+        <h3><code>ResizeObserverEntry</code></h3>
+        <p>La nouvelle taille d'un élément.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>target</code></td><td>L'élément</td></tr>
+                <tr><td><code>contentRect</code></td><td>Largeur et hauteur du contenu</td></tr>
+                <tr><td><code>contentBoxSize</code>, <code>borderBoxSize</code></td><td>Les tailles des boîtes</td></tr>
+            </tbody>
+        </table>
+        <h3><code>IntersectionObserver</code></h3>
+        <p><code>new IntersectionObserver(fn, {"{"} root, rootMargin, threshold {"}"})</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>observe</code>, <code>unobserve</code>, <code>disconnect</code></td><td>Choisir ce que l'on surveille</td></tr>
+                <tr><td><code>root</code>, <code>rootMargin</code>, <code>thresholds</code></td><td>Le cadre de référence</td></tr>
+                <tr><td><code>takeRecords()</code></td><td>Prendre ce qui attend</td></tr>
+            </tbody>
+        </table>
+        <h3><code>IntersectionObserverEntry</code></h3>
+        <p>La part d'un élément qui se voit.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>isIntersecting</code></td><td>S'il est dans la vue</td></tr>
+                <tr><td><code>intersectionRatio</code></td><td>De 0 à 1</td></tr>
+                <tr><td><code>boundingClientRect</code>, <code>intersectionRect</code>, <code>rootBounds</code></td><td>Les rectangles</td></tr>
+                <tr><td><code>target</code>, <code>time</code></td><td>Lequel, et quand</td></tr>
+            </tbody>
+        </table>
+        <h3><code>PerformanceObserver</code></h3>
+        <p>Les bibliothèques qui le cherchent le trouvent, et il n'envoie aucune entrée : <code>PerformanceObserver.supportedEntryTypes</code> est vide. Pour mesurer un bout de code, lisez <code>performance.now()</code> avant et après, voyez <Xref page="reference/web/time">le temps</Xref>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>observe()</code>, <code>disconnect()</code>, <code>takeRecords()</code></td><td>Acceptés</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

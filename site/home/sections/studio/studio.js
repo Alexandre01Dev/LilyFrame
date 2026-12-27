@@ -229,7 +229,7 @@ export function studio(root, { lang = 'en', calm = matchMedia('(prefers-reduced-
     }
     send(words)
   }
-  const files = NAMES.map(n => fetch(new URL(`alder-mill/${n}`, import.meta.url)).then(r => r.text())), faces = ['500 18px Fira', '400 18px Inter', '700 18px Inter', '13px JB'].map(f => document.fonts.load(f).catch(() => {}))
+  const files = NAMES.map(n => fetch(new URL(`alder-mill/${n}`, import.meta.url)).then(r => r.text())), faces = ['400 18px Inter', '700 18px Inter', '13px JB'].map(f => document.fonts.load(f).catch(() => {}))
   Promise.all([...files, ...faces]).then(texts => {
     app.history = new History(Object.fromEntries(NAMES.map((n, i) => [n, openFile(n, texts[i])]))); clock.hurry = calm; fit(); show(); tall = desk.page.host.offsetHeight || tall; fit(); show(); pointer()
     new ResizeObserver(() => { fit(); show() }).observe($('header')); document.addEventListener('visibilitychange', run)

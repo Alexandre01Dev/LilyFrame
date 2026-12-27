@@ -6,5 +6,8 @@
 #   ../../../../frog build --target web notes -o out
 #
 # ./run-example does it for a whole example, on both sides and in both languages.
-export CC=$HOME/build/macos-shims/clang FROG_REPO_ROOT=$HOME/build/froglet-current
-exec /opt/homebrew/bin/timeout 120 nice -n 5 "${FROG:-$HOME/build/site-frog-3/frog}" "$@"
+. "${0:A:h}/kit.sh"
+# Two frogs that share a folder of objects write over each other: one at a time.
+mkdir -p "${0:A:h}/.cache"
+[[ -z $FROG_TURN ]] && exec env FROG_TURN=1 /usr/bin/lockf -k -t 900 "${0:A:h}/.cache/frog" "$0" "$@"
+exec /opt/homebrew/bin/timeout 120 nice -n 5 "$FROG" "$@"

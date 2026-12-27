@@ -1,0 +1,32 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>In C++, two headers and no other dependency. In C, the header of the library.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
+
+        <h2>Install</h2>
+        <p>Build the library, then link it. The C++ files are <code>bindings/c/lilyframe.hpp</code> and <code>lilyframe_json.hpp</code>, over the C header.</p>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>With CMake 3.21 or later, three lines in your project:</p>
+        <Code file="CMakeLists.txt" text={"add_subdirectory(path/to/bindings/c lilyframe)\ntarget_link_libraries(app PRIVATE lilyframe::embed)\nlilyframe_copy_libraries(app)"}/>
+
+        <h2>Show a page</h2>
+        <Code file="main.cpp" text={"#include \"lilyframe.hpp\"\n\nauto hud = lilyframe::Page::open(\n    \"/path/to/ui/hud.fletx\", {300, 260, 2});"}/>
+        <p>The <code>.moss</code> styles come with the page. A <code>menu.html</code> or a folder opens the same way.</p>
+
+        <h2>Give a value</h2>
+        <Code file="main.cpp" text={"hud.set(\"health\", 73);\nhud.on_change(\"health\", [](int now) {\n    std::cout << now << \"\\n\";\n});\nint now = hud.call<int>(\"heal\", 10);"}/>
+        <p>A wrong name or type throws <code>lilyframe::Error</code>. In C, <code>lfe_view_set_int</code> and <code>lfe_view_define</code> do the same, with lists and records as JSON texts.</p>
+
+        <h2>Hear a click</h2>
+        <Code file="main.cpp" text={"hud.define(\"use\", [&](std::string item) {\n    bag.use(item);\n});\n\nhud.pointer(LFE_POINTER_DOWN, 40, 118);\nhud.pointer(LFE_POINTER_UP, 40, 118);\nhud.update();"}/>
+        <p>The pointer comes from your window. The page finds the slot under it, and calls your <code>use</code>.</p>
+
+        <h2>The whole example</h2>
+        <p>This program has no window: it writes the picture in a file.</p>
+        <Excerpt id="embed/cpp" file="hud.cpp"/>
+        <Run command={"cd bindings/c\nmake hud"} on="macOS"/>
+    </Page>;
+}

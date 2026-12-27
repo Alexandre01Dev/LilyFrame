@@ -1,0 +1,33 @@
+// from: 9dfec86a
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un iPhone ou un iPad affiche le même dossier qu’un ordinateur. Vous adaptez la page à son écran, et vous voyez le résultat sur votre ordinateur.</Lead>
+        <Example id="platforms/iphone"/>
+
+        <h2>La voir comme un iPhone</h2>
+        <Run command={"froglight --site notes --device mobile --platform ios --size 390x640"}/>
+        <p>La page fait alors 390 pixels de large, le pointeur est un doigt, et <code>&lt;html></code> porte <code>data-platform="ios"</code> et <code>data-form-factor="mobile"</code>. Pour une tablette, utilisez <code>--device tablet</code>.</p>
+
+        <h2>Rester à l’écart des bords</h2>
+        <p>La ligne <code>viewport-fit=cover</code> de <code>index.html</code> laisse la page passer sous les barres du système. Les quatre valeurs <code>env(safe-area-inset-top)</code>, <code>right</code>, <code>bottom</code> et <code>left</code> donnent alors la place à laisser, comme le fait l’en-tête de l’exemple. Elles valent 0 sur un ordinateur.</p>
+
+        <h2>Dessiner pour un doigt</h2>
+        <Code file="notes.css" text={"@media (pointer: coarse) {\n" +
+            "  button { min-height: 44px; }\n" +
+            "}\n" +
+            "[data-platform=\"ios\"] h1 { text-align: center; }\n" +
+            "[data-form-factor=\"tablet\"] main { padding: 32px; }"}/>
+        <p>Pour un champ caché par le clavier et pour les gestes, voyez <Xref page="guides/every-screen">Téléphones et petits écrans</Xref>.</p>
+
+        <h2>Ou garder la mise en page d’un ordinateur</h2>
+        <p>Une page peut être mise en page comme sur un grand écran, puis montrée plus petite, et la personne pince pour zoomer. Dites la largeur dans la page, ou ajoutez <code>"layout_width": 800</code> au <Xref page="reference/host/manifest">manifeste</Xref> :</p>
+        <Code file="index.html" text={"<meta name=\"viewport\" content=\"width=800\">"}/>
+        <Run command={"froglight --site notes --device mobile --platform ios --size 390x640 --layout-width 800"}/>
+        <Shot src="examples/platforms/iphone/output/wide.png" alt="Le carnet mis en page sur 800 pixels dans un écran étroit : deux cartes côte à côte, en petit texte">
+            Mise en page sur 800 pixels, dans un écran de 390.
+        </Shot>
+    </Page>;
+}

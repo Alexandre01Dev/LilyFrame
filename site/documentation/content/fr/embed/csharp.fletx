@@ -1,0 +1,31 @@
+// from: c3569dbc
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Deux fichiers source, aucun paquet, et aucune boîte à outils supposée.</Lead>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion"/>
+
+        <h2>Installer</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Référencez le projet <code>bindings/csharp/LilyFrame.Embed.csproj</code>, ou copiez <code>LilyFrameEmbed.cs</code> et <code>LilyFrameBound.cs</code> dans le vôtre. Ils sont pour .NET Standard 2.0 et plus. Posez les bibliothèques de <code>bindings/lib</code> à côté de votre programme.</p>
+
+        <h2>Montrer une page</h2>
+        <Code file="Program.cs" text={"using LilyFrame.Embed;\n\nusing Page hud = Page.Open(\"ui/hud.fletx\",\n    new ViewOptions { Width = 300, Height = 260, Scale = 2 });"}/>
+        <p>Les styles <code>.moss</code> viennent avec la page. <code>"menu.html"</code> et un dossier s’ouvrent aussi.</p>
+
+        <h2>Donner une valeur</h2>
+        <Code file="Program.cs" text={"hud.Set(\"health\", 73);\nhud.Set(\"items\", bag.Items);\nint now = hud.Call<int>(\"heal\", 10);\nhud.OnChange<int>(\"health\", Console.WriteLine);"}/>
+        <p>Un mauvais nom ou un mauvais type est une <code>EmbedException</code> à l’appel. Vos enregistrements, classes et énumérations deviennent ceux de la page : <code>Count</code> y est <code>count</code>.</p>
+
+        <h2>Recevoir un clic</h2>
+        <Code file="Program.cs" text={"hud.Define(\"use\", bag.Use);\n\nhud.PointerDown(40, 118);\nhud.PointerUp(40, 118);\nhud.Update(out _);"}/>
+        <p>Donnez votre fonction à la page par son nom, puis transmettez le pointeur depuis votre boîte à outils.</p>
+
+        <h2>Tout l’exemple</h2>
+        <p>L’exemple écrit <code>hud.png</code>. Il se lance depuis la racine de LilyFrame :</p>
+        <Excerpt id="embed/csharp" file="Hud.cs"/>
+        <Run command={"dotnet run --project bindings/csharp/Example hud"} on="macOS"/>
+    </Page>;
+}

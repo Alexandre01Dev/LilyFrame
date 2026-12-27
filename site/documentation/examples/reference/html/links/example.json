@@ -1,0 +1,1 @@
+{"id": "reference/html/links", "folder": "links", "order": ["index.html", "links.js", "style.css"], "run": {"html": "froglight --site links --size 480x300"}, "window": {"height": 300}}

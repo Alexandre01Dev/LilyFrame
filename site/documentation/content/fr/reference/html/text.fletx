@@ -1,0 +1,158 @@
+// from: 2f63a25b
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une balise dit ce qu’est un morceau de texte : un titre, une mise en garde, une touche à presser. La feuille de style dit ensuite à quoi il ressemble.</Lead>
+        <Example id="reference/html/text"/>
+        <p>Entourez un autre mot de <code>&lt;mark&gt;</code> ou de <code>&lt;kbd&gt;</code> dans le code : la fenêtre suit.</p>
+        <h3 id="el-h1"><code>&lt;h1&gt;</code>, <code>&lt;h2&gt;</code>, <code>&lt;h3&gt;</code>, <code>&lt;h4&gt;</code>, <code>&lt;h5&gt;</code>, <code>&lt;h6&gt;</code></h3>
+        <p>Les titres, du plus important au moins important.</p>
+        <p>Au départ : des blocs en gras avec une marge au-dessus et au-dessous. Leurs tailles, de <code>h1</code> à <code>h6</code> : 2, 1,5, 1,17, 1, 0,83 et 0,67 fois le texte autour.</p>
+        <p>Attention. Choisissez le niveau d’après la place du titre dans la page, et réglez sa taille dans la feuille de style.</p>
+        <h3 id="el-p"><code>&lt;p&gt;</code></h3>
+        <p>Un paragraphe.</p>
+        <p>Au départ : un bloc avec une marge d’une ligne au-dessus et au-dessous.</p>
+        <p>Attention. Un <code>&lt;p&gt;</code> se ferme tout seul quand un bloc commence à l’intérieur, comme <code>&lt;div&gt;</code> ou <code>&lt;ul&gt;</code>.</p>
+        <h3 id="el-br"><code>&lt;br&gt;</code></h3>
+        <p>Termine la ligne.</p>
+        <p>Au départ : un retour à la ligne.</p>
+        <p>Attention. Pour de l’espace entre deux blocs, utilisez une marge.</p>
+        <h3 id="el-wbr"><code>&lt;wbr&gt;</code></h3>
+        <p>Un endroit où un long mot peut être coupé.</p>
+        <p>Au départ : rien, tant que la ligne n’en a pas besoin.</p>
+        <h3 id="el-strong"><code>&lt;strong&gt;</code></h3>
+        <p>Quelque chose d’important.</p>
+        <p>Au départ : en gras.</p>
+        <h3 id="el-b"><code>&lt;b&gt;</code></h3>
+        <p>Des mots que l’on distingue, comme un nom dans un résumé, sans leur donner plus de poids.</p>
+        <p>Au départ : en gras.</p>
+        <h3 id="el-em"><code>&lt;em&gt;</code></h3>
+        <p>L’insistance : le mot que l’on dirait plus fort.</p>
+        <p>Au départ : en italique.</p>
+        <h3 id="el-i"><code>&lt;i&gt;</code></h3>
+        <p>Des mots d’une autre voix : un terme, une pensée, un mot étranger.</p>
+        <p>Au départ : en italique.</p>
+        <h3 id="el-mark"><code>&lt;mark&gt;</code></h3>
+        <p>Surligne un passage, par exemple ce qu’une recherche a trouvé.</p>
+        <p>Au départ : noir sur jaune.</p>
+        <h3 id="el-small"><code>&lt;small&gt;</code></h3>
+        <p>Les petits caractères.</p>
+        <p>Au départ : une taille en dessous.</p>
+        <h3 id="el-s"><code>&lt;s&gt;</code></h3>
+        <p>Ce qui n’est plus juste.</p>
+        <p>Au départ : barré.</p>
+        <h3 id="el-del"><code>&lt;del&gt;</code></h3>
+        <p>Ce qui a été retiré d’un texte.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>cite</code></td><td>l’adresse d’une page qui dit pourquoi</td></tr>
+                <tr><td><code>datetime</code></td><td>quand</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : barré.</p>
+        <h3 id="el-ins"><code>&lt;ins&gt;</code></h3>
+        <p>Ce qui a été ajouté à un texte.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>cite</code></td><td>l’adresse d’une page qui dit pourquoi</td></tr>
+                <tr><td><code>datetime</code></td><td>quand</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : souligné.</p>
+        <h3 id="el-u"><code>&lt;u&gt;</code></h3>
+        <p>Un mot signalé pour une autre raison que l’insistance, par exemple une faute.</p>
+        <p>Au départ : souligné.</p>
+        <p>Attention. Les lecteurs prennent un trait sous un mot pour un lien.</p>
+        <h3 id="el-sub"><code>&lt;sub&gt;</code></h3>
+        <p>En indice.</p>
+        <p>Au départ : plus petit et plus bas.</p>
+        <h3 id="el-sup"><code>&lt;sup&gt;</code></h3>
+        <p>En exposant.</p>
+        <p>Au départ : plus petit et plus haut.</p>
+        <h3 id="el-abbr"><code>&lt;abbr&gt;</code></h3>
+        <p>Une abréviation.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>title</code></td><td>les mots en entier</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : un soulignement en pointillés, quand elle a un <code>title</code>.</p>
+        <p>Attention. Écrivez les mots en entier la première fois, dans le texte : sans souris, un <code>title</code> ne se voit pas.</p>
+        <h3 id="el-dfn"><code>&lt;dfn&gt;</code></h3>
+        <p>Le mot qu’une phrase définit.</p>
+        <p>Au départ : en italique.</p>
+        <h3 id="el-cite"><code>&lt;cite&gt;</code></h3>
+        <p>Le titre d’une œuvre.</p>
+        <p>Au départ : en italique.</p>
+        <h3 id="el-q"><code>&lt;q&gt;</code></h3>
+        <p>Une courte citation dans une phrase.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>cite</code></td><td>l’adresse de la source</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : les guillemets de la langue de la page, ajoutés pour vous.</p>
+        <p>Attention. Ne tapez pas les guillemets : ils apparaîtraient deux fois.</p>
+        <h3 id="el-code"><code>&lt;code&gt;</code></h3>
+        <p>Un morceau de code.</p>
+        <p>Au départ : une police à chasse fixe.</p>
+        <h3 id="el-kbd"><code>&lt;kbd&gt;</code></h3>
+        <p>Une touche, ou ce que l’on tape.</p>
+        <p>Au départ : une police à chasse fixe. L’exemple l’entoure d’un cadre.</p>
+        <h3 id="el-samp"><code>&lt;samp&gt;</code></h3>
+        <p>Ce qu’un programme a répondu.</p>
+        <p>Au départ : une police à chasse fixe.</p>
+        <h3 id="el-var"><code>&lt;var&gt;</code></h3>
+        <p>Une variable d’une formule ou d’un programme.</p>
+        <p>Au départ : en italique.</p>
+        <h3 id="el-pre"><code>&lt;pre&gt;</code></h3>
+        <p>Un texte dont les espaces et les retours à la ligne comptent : du code, un dessin fait de lettres.</p>
+        <p>Au départ : un bloc en police à chasse fixe, espaces conservés.</p>
+        <p>Attention. Une longue ligne ne revient pas à la ligne : ajoutez <code>overflow: auto</code>, ou <code>white-space: pre-wrap</code>.</p>
+        <h3 id="el-time"><code>&lt;time&gt;</code></h3>
+        <p>Une date ou une heure, avec une forme qu’un programme peut lire.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>datetime</code></td><td>la date pour un programme : <code>2026-12-27</code>, <code>09:30</code></td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : comme le texte autour.</p>
+        <h3 id="el-data"><code>&lt;data&gt;</code></h3>
+        <p>Des mots qui représentent une valeur d’un programme.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>la valeur, lue avec <code>element.value</code></td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : comme le texte autour.</p>
+        <h3 id="el-ruby"><code>&lt;ruby&gt;</code></h3>
+        <p>De petits signes au-dessus d’un texte, pour dire comment il se lit.</p>
+        <p>Au départ : le texte, avec au-dessus ce que contient <code>&lt;rt&gt;</code>.</p>
+        <h3 id="el-rt"><code>&lt;rt&gt;</code></h3>
+        <p>Les petits signes d’un <code>&lt;ruby&gt;</code>.</p>
+        <p>Au départ : à la moitié de la taille du texte, au-dessus.</p>
+        <h3 id="el-rp"><code>&lt;rp&gt;</code></h3>
+        <p>Des parenthèses pour un lecteur qui ne sait pas dessiner le ruby.</p>
+        <p>Au départ : rien.</p>
+        <h3 id="el-bdi"><code>&lt;bdi&gt;</code></h3>
+        <p>Empêche un texte dont on ignore le sens, comme un nom tapé par quelqu’un, de déranger la phrase.</p>
+        <p>Au départ : comme le texte autour.</p>
+        <h3 id="el-bdo"><code>&lt;bdo&gt;</code></h3>
+        <p>Impose un sens d’écriture.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>dir</code></td><td><code>ltr</code> ou <code>rtl</code></td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : les lettres dans le sens de <code>dir</code>.</p>
+    </Page>;
+}

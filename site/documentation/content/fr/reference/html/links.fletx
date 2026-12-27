@@ -1,0 +1,56 @@
+// from: 49474c69
+include std.dom;
+import site.{Page, Lead, Example, Yet};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un lien mène à un endroit de la page, à une autre page ou au web. <code>&lt;a&gt;</code> fait les trois, avec un seul attribut.</Lead>
+        <Example id="reference/html/links"/>
+        <p>Cliquez sur <em>La berge</em>, puis passez sur un lien : le script lit les morceaux de son adresse.</p>
+        <h2>Où mène un lien</h2>
+        <table>
+            <thead><tr><th>Vous écrivez</th><th>Ce qui se passe</th></tr></thead>
+            <tbody>
+                <tr><td><code>href="#bank"</code></td><td>la fenêtre défile jusqu’à l’élément qui a <code>id="bank"</code></td></tr>
+                <tr><td><code>href="second.html"</code></td><td>cette page de votre dossier s’ouvre à la place de celle-ci</td></tr>
+                <tr><td><code>href="https://…"</code></td><td>un clic ouvre le navigateur du système</td></tr>
+                <tr><td><code>href="mailto:…"</code></td><td>un clic ouvre le logiciel de courrier</td></tr>
+            </tbody>
+        </table>
+        <h3 id="el-a"><code>&lt;a&gt;</code></h3>
+        <p>Le lien.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>href</code></td><td>où il mène</td></tr>
+                <tr><td><code>target</code></td><td><code>_blank</code> demande une autre fenêtre</td></tr>
+                <tr><td><code>rel</code></td><td>ce que la cible est pour vous, par exemple <code>noopener</code></td></tr>
+                <tr><td><code>hreflang</code>, <code>type</code></td><td>la langue et la nature de la cible</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : bleu et souligné, avec une main sous le pointeur. Un bleu plus clair la nuit quand la page a un thème sombre.</p>
+        <p>Attention. Un <code>&lt;a&gt;</code> sans <code>href</code> n’est pas un lien : il n’a pas de couleur et la touche <code>Tab</code> le saute. Pour une action, prenez <code>&lt;button&gt;</code>.</p>
+        <h3 id="el-map"><code>&lt;map&gt;</code></h3>
+        <p>Nomme un ensemble de zones posées sur une image. L’image le désigne avec <code>usemap="#nom"</code>.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code></td><td>le nom que <code>usemap</code> reprend</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien de particulier.</p>
+        <h3 id="el-area"><code>&lt;area&gt;</code></h3>
+        <p>Une zone d’une <code>&lt;map&gt;</code>, avec ou sans lien.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>shape</code></td><td><code>rect</code>, <code>circle</code> ou <code>poly</code></td></tr>
+                <tr><td><code>coords</code></td><td>ses points, en pixels de l’image</td></tr>
+                <tr><td><code>href</code>, <code>alt</code></td><td>où elle mène et ce qu’elle dit</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien.</p>
+        <p>Attention. Le clic sur une zone dans une fenêtre FrogLight : <Yet/> Aujourd’hui, posez un <code>&lt;a&gt;</code> sur l’image avec <code>position: absolute</code>, un par zone.</p>
+        <p>Un script change de page avec <code>location.href = "second.html"</code>, et <code>history.back()</code> revient.</p>
+    </Page>;
+}

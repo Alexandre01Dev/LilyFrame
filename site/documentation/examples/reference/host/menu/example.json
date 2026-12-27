@@ -1,0 +1,10 @@
+{
+    "id": "reference/host/menu",
+    "folder": "notes",
+    "order": ["notes.js", "index.html", "notes.css"],
+    "run": {
+        "html": "froglight --site notes --app --size 640x200",
+        "on": "macOS"
+    },
+    "window": { "height": 200, "under": true }
+}

@@ -1,0 +1,60 @@
+include std.dom;
+include "timer.css" as css;
+
+// 90 secondes se lisent 1:30.
+fun clock(seconds: Int): String {
+    const rest = seconds % 60;
+    const zero = if (rest < 10) "0" else "";
+    return "${seconds / 60}:${zero}${rest}";
+}
+
+export fun App(): Node {
+    state tea = 240;
+    state left = 240;
+    state timer = 0;
+    derived running = timer != 0;
+    derived ready = left == 0;
+
+    fun choose(seconds: Int): Void {
+        tea = seconds;
+        left = seconds;
+    }
+    fun stop(): Void {
+        clearInterval(timer);
+        timer = 0;
+    }
+    fun tick(): Void {
+        left = left - 1;
+        if (ready) { stop(); }
+    }
+    fun press(): Void {
+        if (running) { stop(); return; }
+        if (ready) { left = tea; }
+        timer = setInterval(tick, 1000);
+    }
+
+    return <main class={if (ready) css.ready else css.steeping}>
+        <div class={css.dial}>
+            <svg viewBox="-64 -64 128 128" aria-hidden="true">
+                <circle class={css.track} r="57.3"/>
+                <circle class={css.ring} r="57.3"
+                    stroke-dasharray={"${left} 360"}/>
+            </svg>
+            <p class={css.time} role="timer">{clock(left)}</p>
+            <p class={css.word} role="status">
+                {if (ready) "C’est prêt"}
+            </p>
+        </div>
+        <div class={css.teas} role="group" aria-label="Thé">
+            <button aria-pressed={tea == 120}
+                onClick={() -> choose(120)}>Thé vert</button>
+            <button aria-pressed={tea == 240}
+                onClick={() -> choose(240)}>Thé noir</button>
+            <button aria-pressed={tea == 360}
+                onClick={() -> choose(360)}>Infusion</button>
+        </div>
+        <button class={css.go} onClick={press}>
+            {if (running) "Pause" else "Démarrer"}
+        </button>
+    </main>;
+}

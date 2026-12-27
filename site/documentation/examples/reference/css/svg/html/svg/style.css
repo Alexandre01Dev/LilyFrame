@@ -1,0 +1,48 @@
+body {
+  margin: 0;
+  padding: 20px;
+  font: 15px/1.4 system-ui, sans-serif;
+  background: #f4f7f5;
+  color: #14342c;
+}
+
+svg {
+  margin-right: 24px;
+  overflow: visible;
+}
+
+.ring {
+  fill: none;
+  stroke-width: 14;
+}
+
+.back { stroke: #d6ece4; }
+
+/* The circle is 289 long: 202 is 70 %.
+   Try 72, a quarter. */
+.done {
+  stroke: #12806a;
+  stroke-linecap: round;
+  stroke-dasharray: 202 289;
+  rotate: -90deg;
+  transform-origin: center;
+}
+
+text {
+  font-size: 22px;
+  text-anchor: middle;
+  dominant-baseline: central;
+  fill: #14342c;
+}
+
+.top { stop-color: #3d8ad6; }
+.bottom { stop-color: #3d8ad6; stop-opacity: 0; }
+
+.area { fill: url(#water); }
+
+.line {
+  fill: none;
+  stroke: #3d8ad6;
+  stroke-width: 4;
+  stroke-linejoin: round;
+}

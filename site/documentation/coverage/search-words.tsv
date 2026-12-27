@@ -3,19 +3,19 @@ say	to	language
 install | download | setup | get started | getting started | quickstart | requirements	learn/index	
 installer | télécharger | commencer | démarrer | premiers pas	learn/index	fr
 open a window | first page | hello world | froglight | size of the window | --size | --site | --page	learn/01-window	
-froglet | fletx | .fletx | main.fletx | frog build | include css | style sheet | FLET1343	learn/01-window learn/13-froglet	
+froglet | fletx | .fletx | main.fletx | frog build | include css | style sheet | FLET1343	learn/01-window learn/11-components	
 ouvrir une fenêtre | première page | taille de la fenêtre	learn/01-window	fr
 feuille de style | classe | écran	learn/01-window	fr
 screenshot | screen shot | picture of the page | --capture | bmp	guides/picture-of-a-page learn/01-window	
 capture d’écran | image de la page | photo de la page	guides/picture-of-a-page learn/01-window	fr
-hot reload | live reload | reload | watch | --watch	learn/02-change	
-recharger | rechargement	learn/02-change	fr
-responsive | media query | container query | flexbox | grid	learn/03-layout	
-include html | my own html | existing page | plain javascript | FLET1771	learn/04-scripts	
-garder mon html | page existante	learn/04-scripts	fr
+hot reload | live reload | reload | watch | --watch	learn/03-change	
+recharger | rechargement	learn/03-change	fr
+responsive | media query | container query | flexbox | grid	learn/04-layout	
+include html | my own html | existing page | plain javascript | FLET1771	learn/05-scripts	
+garder mon html | page existante	learn/05-scripts	fr
 react | vue | svelte | framework | bundler	guides/frameworks	
-moss | component | state | derived | list	learn/13-froglet	
-composant | liste | état	learn/13-froglet	fr
+moss | component | state | derived | list	learn/11-components	
+composant | liste | état	learn/11-components	fr
 agent | assistant | claude | cursor | copilot | mcp	ai/index ai/set-up	
 the | a | an | of | to | how | do | i | my | is | it | in | on	-	en
 le | la | les | un | une | des | de | du | à | comment | mon | ma | je | est | dans | sur	-	fr

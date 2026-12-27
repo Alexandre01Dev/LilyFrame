@@ -1,0 +1,87 @@
+// from: d97d091d
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une longueur est un nombre et une unité. CSS sait aussi calculer des longueurs, et garder des valeurs dans des variables que toute la page lit.</Lead>
+        <Example id="reference/css/units"/>
+        <p>Changez <code>--size</code> dans <code>style.css</code> : toute la carte suit.</p>
+
+        <h2>Les longueurs</h2>
+        <table>
+            <thead><tr><th>Unité</th><th>Ce qu’elle mesure</th></tr></thead>
+            <tbody>
+                <tr><td><code>px</code></td><td>un point CSS ; un écran dense le dessine avec plusieurs des siens</td></tr>
+                <tr><td><code>cm</code>, <code>mm</code>, <code>q</code>, <code>in</code>, <code>pt</code>, <code>pc</code></td><td>des unités de papier : 1in vaut 96px</td></tr>
+                <tr><td><code>em</code></td><td>la taille du texte de l’élément</td></tr>
+                <tr><td><code>rem</code></td><td>la taille du texte de <code>html</code></td></tr>
+                <tr><td><code>ex</code>, <code>rex</code></td><td>la hauteur d’un petit x</td></tr>
+                <tr><td><code>ch</code>, <code>rch</code></td><td>la largeur d’un zéro</td></tr>
+                <tr><td><code>cap</code>, <code>rcap</code></td><td>la hauteur d’une majuscule</td></tr>
+                <tr><td><code>ic</code>, <code>ric</code></td><td>la largeur d’un caractère chinois</td></tr>
+                <tr><td><code>lh</code>, <code>rlh</code></td><td>la hauteur d’une ligne</td></tr>
+                <tr><td><code>%</code></td><td>une part d’une autre taille, que chaque propriété désigne</td></tr>
+                <tr><td><code>fr</code></td><td>une part de la place libre d’une <Xref page="reference/css/grid">grille</Xref></td></tr>
+            </tbody>
+        </table>
+
+        <h2>La fenêtre et le conteneur</h2>
+        <table>
+            <thead><tr><th>Unité</th><th>Ce qu’elle mesure</th></tr></thead>
+            <tbody>
+                <tr><td><code>vw</code>, <code>vh</code></td><td>un centième de la largeur, de la hauteur de la fenêtre</td></tr>
+                <tr><td><code>vmin</code>, <code>vmax</code></td><td>du petit côté, du grand côté</td></tr>
+                <tr><td><code>vi</code>, <code>vb</code></td><td>le long de la ligne, en travers des lignes</td></tr>
+                <tr><td><code>svw</code>, <code>lvh</code>, <code>dvh</code></td><td>avec les barres du téléphone affichées (petite), cachées (grande) ou telles quelles (dynamique)</td></tr>
+                <tr><td><code>cqw</code>, <code>cqh</code>, <code>cqi</code>, <code>cqb</code>, <code>cqmin</code>, <code>cqmax</code></td><td>la même chose, sur le <Xref page="reference/css/adapt">conteneur</Xref> le plus proche</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les autres grandeurs</h2>
+        <table>
+            <thead><tr><th>Genre</th><th>Unités</th></tr></thead>
+            <tbody>
+                <tr><td>Angles</td><td><code>deg</code>, <code>grad</code>, <code>rad</code>, <code>turn</code></td></tr>
+                <tr><td>Durées</td><td><code>s</code>, <code>ms</code></td></tr>
+                <tr><td>Résolution</td><td><code>dpi</code>, <code>dpcm</code>, <code>dppx</code>, <code>x</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Calculer</h2>
+        <table>
+            <thead><tr><th>Fonction</th><th>Ce qu’elle donne</th></tr></thead>
+            <tbody>
+                <tr><td><code>calc(100% - 32px)</code></td><td>un calcul entre unités différentes</td></tr>
+                <tr><td><code>min(400px, 90vw)</code></td><td>le plus petit</td></tr>
+                <tr><td><code>max(16px, 2vw)</code></td><td>le plus grand</td></tr>
+                <tr><td><code>clamp(16px, 2vw, 24px)</code></td><td>une valeur tenue entre deux bornes</td></tr>
+                <tr><td><code>round(up, 13px, 5px)</code>, <code>mod(13px, 5px)</code>, <code>rem(13px, 5px)</code></td><td>les arrondis et les restes</td></tr>
+                <tr><td><code>abs()</code>, <code>sign()</code></td><td>la valeur absolue et le signe</td></tr>
+                <tr><td><code>sin()</code>, <code>cos()</code>, <code>tan()</code>, <code>asin()</code>, <code>acos()</code>, <code>atan()</code>, <code>atan2()</code></td><td>la trigonométrie</td></tr>
+                <tr><td><code>pow()</code>, <code>sqrt()</code>, <code>hypot()</code>, <code>log()</code>, <code>exp()</code></td><td>les puissances et les logarithmes</td></tr>
+                <tr><td><code>progress(5, 0, 10)</code></td><td>où se trouve une valeur entre deux autres</td></tr>
+                <tr><td><code>sibling-index()</code>, <code>sibling-count()</code></td><td>le numéro de l’élément parmi ses voisins, et leur nombre</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les variables</h2>
+        <p>Un nom qui commence par deux tirets est une variable. Elle passe aux enfants, et <code>var()</code> la lit.</p>
+        <Code type="css" text={":root { --leaf: #2f7d55; --gap: 12px; }\n" +
+            ".card {\n" +
+            "  border: 2px solid var(--leaf);\n" +
+            "  padding: var(--gap, 8px);\n" +
+            "}"}/>
+        <p>Le second argument de <code>var()</code> sert quand la variable n’est pas donnée. Un script écrit une variable avec <code>element.style.setProperty("--leaf", "teal")</code>. Pour lui donner un type, voyez <Xref page="reference/css/rules#property"><code>@property</code></Xref>.</p>
+
+        <h2>Des valeurs venues d’ailleurs</h2>
+        <table>
+            <thead><tr><th>Fonction</th><th>Ce qu’elle lit</th></tr></thead>
+            <tbody>
+                <tr><td><code>attr(data-width type(&lt;length&gt;), 80px)</code></td><td>un attribut de l’élément, avec son type</td></tr>
+                <tr><td><code>env(safe-area-inset-bottom, 0px)</code></td><td>une mesure de l’écran, comme la place sous la barre d’un téléphone</td></tr>
+                <tr><td><code>if(media(width &lt; 600px): 8px; else: 16px)</code></td><td>une valeur choisie selon une condition</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}
