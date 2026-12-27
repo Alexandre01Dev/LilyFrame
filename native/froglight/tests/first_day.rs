@@ -107,3 +107,97 @@ fn a_bundle_holds_the_files_its_page_fetches() {
     let text = said(froglight(&[&bundle, "--exit-after", "3", "--wait", "300"], &[]).unwrap());
     assert!(text.contains("PROBE {\"n\":7}|words|1;2|p{}|<i>part</i>"), "{text}");
 }
+
+/// How many pixels of a picture (a BMP) are of this colour, give or take what a screen's profile does to it.
+fn pixels(picture: &Path, colour: [u8; 3]) -> usize {
+    let bytes = std::fs::read(picture).unwrap();
+    let word = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let (start, width, height) = (word(10) as usize, word(18) as usize, word(22).unsigned_abs() as usize);
+    let each = u16::from_le_bytes([bytes[28], bytes[29]]) as usize / 8;
+    let row = (width * each).div_ceil(4) * 4;
+    let near = |p: &[u8]| (0..3).all(|k| p[2 - k].abs_diff(colour[k]) <= 12);
+    (0..height).map(|y| bytes[start + y * row..][..width * each].chunks(each).filter(|p| near(p)).count()).sum()
+}
+
+/// A page without a script answers its user all the same, whatever they do first: its `details`, its lists, its popovers and its
+/// labels; and starts no engine for a user who only reads.
+#[test]
+fn a_page_without_a_script_answers_its_user() {
+    const PAGE: &str = "<!doctype html><style>
+        body { margin: 0; font: 16px sans-serif; height: 3000px } body > * { position: absolute; left: 10px; margin: 0 }
+        i { display: block; width: 50px; height: 50px } .on { display: none; left: 300px; top: 10px; width: 50px; height: 50px; background: #f00 }
+        #box:checked ~ .on, body:has(option.b:checked) .on, a:focus ~ .on { display: block }</style>
+        <p style='top:10px'>Plain words</p>
+        <details style='top:50px'><summary>More</summary><i style='background:#f00'></i></details>
+        <label for=box style='top:150px'>the box</label><input type=checkbox id=box style='top:150px;left:200px'>
+        <select style='top:200px;width:100px;height:24px'><option>Lily<option class=b>Mint</select>
+        <button popovertarget=pop style='top:250px;width:100px;height:30px'>Show</button><div popover id=pop style='left:300px;top:10px;border:0;padding:0'><i style='background:#f00'></i></div>
+        <a href='#far' style='top:300px'>Far</a><p id=far style='top:2000px'>far</p><div class=on></div>";
+    let site = Site::new("still", &[("index.html", PAGE)]);
+    let folder = site.path().to_string_lossy();
+    let ran = |name: &str, steps: &[&str]| {
+        let shot = site.path().join(format!("{name}.bmp"));
+        let text = said(froglight(&[&["--site", &folder], steps, &["--wait", "300", "--capture", &shot.to_string_lossy()]].concat(), &[])?);
+        Some((text, pixels(&shot, [255, 0, 0])))
+    };
+    let Some((read, red)) = ran("read", &["--click", "40,18", "--wheel-at", "300,300,1"]) else { return };
+    assert!(red == 0 && !read.contains("scripts:"), "an engine for a user who reads: {read}");
+    for (name, steps) in [
+        ("details", vec!["--click", "40,60"]),
+        ("label", vec!["--click", "40,160"]),
+        ("list", vec!["--click", "50,212", "--wait", "200", "--key", "Down", "--key", "Enter"]),
+        ("popover", vec!["--click", "50,265"]),
+        ("tab", vec!["--key", "Tab", "--key", "Tab", "--key", "Tab", "--key", "Tab", "--key", "Tab"]),
+    ] {
+        let (text, red) = ran(name, &steps).unwrap();
+        assert!(red >= 2000, "{name}: {red} pixels: {text}");
+    }
+    let (text, _) = ran("fragment", &["--click", "20,310"]).unwrap();
+    assert!(!text.contains("captured scrolled 0.0"), "{text}");
+}
+
+/// A link of a page without a script opens the other page, at its fragment, from a site's folder and from the bundle made of it,
+/// where the way back is there too.
+#[test]
+fn a_link_of_a_page_without_a_script_opens_the_other_page() {
+    let site = Site::new(
+        "link",
+        &[
+            ("index.html", "<!doctype html><body style='margin:0'><a href='sub/two.html?a=1#part' style='font-size:20px'>go</a>"),
+            ("sub/two.css", "#part { margin-top: 1500px; height: 900px; color: rgb(1, 2, 3) }"),
+            ("sub/two.html", "<!doctype html><link rel=stylesheet href=two.css><body style='margin:0'><p style='height:60px'></p><a id=back href='../three.html'>on</a><p id=part>part</p>
+                <script>setTimeout(() => { console.log('PROBE two', location.search, scrollY > 1000, getComputedStyle(part).color); back.click(); }, 300)</script>"),
+            ("three.html", "<!doctype html><p>three</p><script>console.log('PROBE three', location.pathname.split('/').pop())</script>"),
+        ],
+    );
+    let folder = site.path().to_string_lossy();
+    let bundles = Site::new("link-made", &[]);
+    let bundle = bundles.path().join("app.lfb");
+    let bundle = bundle.to_string_lossy();
+    let Some(build) = froglight(&["--site", &folder, "--app", "--build", &bundle], &[]) else { return };
+    said(build);
+    for from in [vec!["--site", &folder], vec![&bundle]] {
+        let text = said(froglight(&[&from[..], &["--click", "10,12", "--wait", "300", "--exit-after", "4"]].concat(), &[]).unwrap());
+        assert!(text.contains("PROBE two ?a=1 true rgb(1, 2, 3)") && text.contains("PROBE three three.html"), "{from:?}: {text}");
+    }
+}
+
+/// An animation along the scroll moves in a page without a script.
+#[test]
+fn an_animation_follows_the_scroll_without_a_script() {
+    let site = Site::new("along", &[("index.html", "<!doctype html><style>body { margin: 0; height: 3000px } @keyframes g { from { width: 0 } to { width: 100% } }
+        div { position: fixed; top: 0; left: 0; height: 30px; background: #f00; animation: g linear both; animation-timeline: scroll() }</style><div></div>")]);
+    let shot = site.path().join("shot.bmp");
+    let Some(run) = froglight(&["--site", &site.path().to_string_lossy(), "--wheel-at", "300,200,8", "--wait", "500", "--capture", &shot.to_string_lossy()], &[]) else { return };
+    let text = said(run);
+    assert!(pixels(&shot, [255, 0, 0]) > 3000, "{text}");
+}
+
+/// A script that makes the page longer reads its new height and scrolls there at once.
+#[test]
+fn a_script_scrolls_to_what_it_just_added() {
+    let site = Site::new("grown", &[("index.html", "<!doctype html><body style='margin:0'><div id=d></div><script>
+        setTimeout(() => { d.style.height = '3000px'; scrollTo(0, 2000); console.log('PROBE', scrollY, document.documentElement.scrollHeight); }, 300)</script>")]);
+    let Some(text) = page_says(&site, &[]) else { return };
+    assert!(text.contains("PROBE 2000 3000"), "{text}");
+}

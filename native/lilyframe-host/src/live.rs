@@ -1618,10 +1618,15 @@ pub fn recompile_into(
 
 /// A page compiled in the process that runs no scripts: nothing of its site is kept (its DOM is its file's), it is read
 /// again from its file when a resize adds or removes boxes (what a restyle in place cannot do) and compiled for the
-/// window's size.
+/// window's size. Its scripts' world, megabytes, is made only when its user does something that world answers (`wakes`,
+/// `wake`): follows a link, opens a list or a `details`, sends a form.
 pub struct Reopen {
     folder: String,
     page: String,
+    /// The DOM of a page compiled ahead, which has no file to be read again from.
+    compiled: Option<crate::scripts::Dom>,
+    /// The elements a press on does something, and all they hold (`Dom::acting`).
+    acting: HashSet<i32>,
     /// The page's elements by node (their ids as the DOM numbers them, the same at each reading).
     node_element: HashMap<usize, i32>,
     /// How many times the page was compiled again.
@@ -1629,33 +1634,88 @@ pub struct Reopen {
 }
 
 impl Reopen {
-    pub fn new(folder: &str, page: &str, map: &[(i32, i32)]) -> Reopen {
-        let node_element = map.iter().map(|&(e, n)| (n as usize, e)).collect();
-        Reopen { folder: folder.to_owned(), page: page.to_owned(), node_element, compiles: 0 }
+    pub fn new(folder: &str, page: &str, dom: &crate::scripts::Dom) -> Reopen {
+        let mut opened = Reopen {
+            folder: folder.to_owned(),
+            page: page.to_owned(),
+            compiled: None,
+            acting: HashSet::new(),
+            node_element: HashMap::new(),
+            compiles: 0,
+        };
+        opened.read(dom);
+        opened
+    }
+
+    /// The same for a page compiled ahead: never compiled again.
+    pub fn compiled(dom: crate::scripts::Dom) -> Reopen {
+        let mut opened = Reopen::new("", "", &dom);
+        opened.compiled = Some(dom);
+        opened
+    }
+
+    fn read(&mut self, dom: &crate::scripts::Dom) {
+        self.node_element = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
+        self.acting = dom.acting();
     }
 
     /// The frame's turn: the page compiled again when a resize asked for it.
     pub fn frame(&mut self, view: &mut crate::view::View) {
-        if !view.recompile_wanted {
+        if !view.recompile_wanted || self.compiled.is_some() {
             return;
         }
         view.recompile_wanted = false;
-        view.read_again = true;
-        let area = view.app_window.as_ref().and_then(|a| a.titlebar_area());
-        let compiled = LiveSite::open(&self.folder, &self.page, view.bounds.w as f64, view.bounds.h as f64).and_then(|mut site| {
-            site.set_titlebar_area(area);
-            site.share_math_budget(view.math_budget.clone(), view.math_budget_key);
-            recompile_into(&mut site, view, &self.node_element)
-        });
-        match compiled {
-            Ok(dom) => {
-                self.compiles += 1;
+        match self.compile(view) {
+            Ok((dom, _)) => {
                 if let Some(d) = dom {
-                    self.node_element = d.map.iter().map(|&(e, n)| (n as usize, e)).collect();
+                    self.read(&d);
                 }
             }
             Err(e) => eprintln!("froglight: {e}"),
         }
+    }
+
+    fn compile(&mut self, view: &mut crate::view::View) -> Result<(Option<crate::scripts::Dom>, LiveSite), String> {
+        view.read_again = true;
+        let area = view.app_window.as_ref().and_then(|a| a.titlebar_area());
+        let mut site = LiveSite::open(&self.folder, &self.page, view.bounds.w as f64, view.bounds.h as f64)?;
+        site.set_titlebar_area(area);
+        site.share_math_budget(view.math_budget.clone(), view.math_budget_key);
+        let dom = recompile_into(&mut site, view, &self.node_element)?;
+        self.compiles += 1;
+        Ok((dom, site))
+    }
+
+    /// Whether this input is one the scripts' world answers and the view alone does not: a press on what acts (or in it), the
+    /// key that goes to the next of them, a key or a character for the one that has the focus.
+    pub fn wakes(&self, view: &mut crate::view::View, input: &crate::session::Input) -> bool {
+        use crate::input::{PointerKind, keys};
+        use crate::session::Input;
+        if self.acting.is_empty() {
+            return false;
+        }
+        match *input {
+            // (GLFW's 1: the right button, which does nothing in a page nobody listens in.)
+            Input::Button(PointerKind::Down, at, button, _) if button != 1 => {
+                view.doc.settle();
+                let at = view.page_point(at.0, at.1);
+                view.node_at(at.0, at.1)
+                    .and_then(|n| crate::scripts::element_of(&view.page, &self.node_element, n))
+                    .is_some_and(|e| self.acting.contains(&e))
+            }
+            Input::Key(key, action, ..) => action != keys::RELEASE && (key == keys::TAB || view.doc.focused().0.is_some()),
+            Input::Text(_) => view.doc.focused().0.is_some(),
+            _ => false,
+        }
+    }
+
+    /// What its scripts' world starts from: its DOM and its site, read again and shown as it was.
+    pub fn wake(mut self, view: &mut crate::view::View) -> Result<(crate::scripts::Dom, Option<LiveSite>), String> {
+        if let Some(dom) = self.compiled.take() {
+            return Ok((dom, None));
+        }
+        let (dom, site) = self.compile(view)?;
+        Ok((dom.ok_or("the page read again has no DOM")?, Some(site)))
     }
 }
 

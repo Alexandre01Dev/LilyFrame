@@ -514,6 +514,8 @@ struct Args {
     /// page may start Electron apps' code on (std.unbound: Scalpel) and the Node that runs it (`node` on PATH by default).
     unbound: UnboundArgs,
     page: String,
+    /// `--page` was given: an application's bundle opens on that page of its site, not on its first one (`navigate`).
+    page_named: bool,
     /// `--eval <function>`: one of the page's functions called once its scripts ran (`runScenario`).
     eval: Option<String>,
     /// `--capture-steps <prefix>`: a capture at each console message `TODO-STEP <name>` (<prefix>-<name>.bmp).
@@ -1346,6 +1348,7 @@ fn parse() -> Result<Args, String> {
         overlay_symbol_color: None,
         project: None,
         page: "index.html".into(),
+        page_named: false,
         eval: None,
         capture_steps: None,
         frames: 30,
@@ -1558,7 +1561,7 @@ fn parse() -> Result<Args, String> {
             "--project-root" => a.project_window.root = Some(value(&mut i)?),
             "--unbound-launcher" => a.unbound.launcher = Some(value(&mut i)?),
             "--unbound-node" => a.unbound.node = Some(value(&mut i)?),
-            "--page" => a.page = value(&mut i)?,
+            "--page" => (a.page, a.page_named) = (value(&mut i)?, true),
             "--eval" => a.eval = Some(value(&mut i)?),
             "--capture-steps" => {
                 let prefix = value(&mut i)?;
@@ -2419,6 +2422,37 @@ fn script_compose(
     lilyframe_host::session::script_compose(w, s, view, c)
 }
 
+/// Makes the scripts' world of a page without scripts, for what its user does now: a link followed, a list opened, a form
+/// sent are that world's. The page stays as it was, its site read again.
+fn wake_page(
+    reopen: &mut Option<lilyframe_host::live::Reopen>,
+    view: &mut lilyframe_host::view::View,
+    grants: &lilyframe_host::grants::Grants,
+) -> Option<(js::JsBridge, lilyframe_host::scripts::Scripts)> {
+    let began = Instant::now();
+    let Some(mut world) = js::JsBridge::new() else {
+        eprintln!("froglight: the page's links, lists and forms need the JS bridge: set FROG_JSBRIDGE or put it beside froglight");
+        return None;
+    };
+    let (dom, live) = match reopen.take()?.wake(view) {
+        Ok(woken) => woken,
+        Err(why) => {
+            eprintln!("froglight: {why}");
+            return None;
+        }
+    };
+    view.opens_pages = true;
+    let size = (view.bounds.w as f64, view.bounds.h as f64);
+    let mut scripts = lilyframe_host::scripts::Scripts::start_with_preload(&mut world, view, &dom, &[], size, live, "", grants.clone(), None);
+    world.set_budget(250);
+    // (Loaded and laid out, as the page its user sees: the input finds what it is over, and what it does comes after the
+    // page's own start.)
+    scripts.frame(&mut world, view);
+    view.reflow();
+    println!("scripts: a world made for the user's input in {:.1} ms (the page has none)", ms_since(began, Instant::now()));
+    Some((world, scripts))
+}
+
 /// Whether a window of FrogLight's own is made hidden and shown once its first frame is in it: on macOS, and on
 /// Windows unless this FrogLight is resident (its window is another start's to show again: resident.rs).
 fn shown_at_first_frame() -> bool {
@@ -2728,12 +2762,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             return Err("use --site to change launch modes, watch files or load an Electron page".into());
         }
         args.site = Some(app.site());
-        args.page = app.page.clone();
+        if !args.page_named {
+            args.page = app.page.clone();
+        }
         args.app |= app.app;
         args.size.get_or_insert(app.size);
     }
     // A re-open, viewport change, or live script can need the original sheets after startup.
-    let _packed_scope = application.as_ref().map(|app| lilyframe_host::prepared::enter(Some(app.store())));
+    // (The bundle's first page alone was compiled ahead: another of its pages is compiled from its file, as a site's.)
+    let ahead = application.as_ref().filter(|app| args.page.split(['?', '#']).next() == Some(app.page.as_str()));
+    let _packed_scope = ahead.map(|app| lilyframe_host::prepared::enter(Some(app.store())));
     // FROG_CPU_PROFILE=<seconds>: where the main thread's time goes from then on (cpuprof.rs).
     cpuprof::start();
     #[cfg(windows)]
@@ -2979,7 +3017,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     if args.watch_capture.is_some() && !launch.watches() {
         launch = args.launch.resolve(args.site.as_deref(), true)?;
     }
-    let startup_cache = application.as_ref().map(aot::Application::store).or_else(|| launch.cache());
+    let startup_cache = ahead.map(aot::Application::store).or_else(|| launch.cache());
     // An Electron window without the system's title bar (titleBarStyle, frame: false): an app window whose page draws
     // its title bar, as `--app` opens an installed app's, its buttons and overlay as its options say (electron.rs).
     let electron_title_bar = electron_start.as_ref().and_then(|s| s.title_bar.clone());
@@ -3182,7 +3220,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     if let Some(cache) = startup_cache {
         opened.view.use_prepared_plan(cache);
     }
-    if let Some(app) = &application {
+    if let Some(app) = ahead {
         app.attach(&mut opened)?;
     }
     let mut live = opened.live.take();
@@ -3375,13 +3413,17 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     if !js::set_capabilities(granted) && ready_world.is_some() {
         return Err("the page's scripts were made ready with other grants than the page's".into());
     }
-    // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes). Made before the
+    // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes), whose animations follow a
+    // scroll, which it moves (0867-animations.js), or opened at a fragment, which it goes to (07-window.js); another's is
+    // made at its user's first gesture that needs it (`wake_page`). Made before the
     // window: the bridge loaded and its world started while the engine still makes the graphics device
     // (engine_prepare_context).
     // The browser uses one watched index.html for unrelated navigations.
     // Even a static page needs default link actions and may be followed by a scripted one.
     let browser_navigation = cfg!(unix) && std::env::var_os("FROGLIGHT_OPEN_SOCKET").is_some();
     let has_scripts = !bytecode.is_empty()
+        || opened.view.follows_scroll()
+        || args.page.contains('#')
         || dom.as_ref().is_some_and(|d| d.has_scripts() || ((electron_start.is_some() || browser_navigation) && args.scripts));
     // A page whose logic is Froglet (`<script type="application/froglet">`, lilyframe-host's froglet.rs) runs it from
     // the native library its site was built with, only when granted `froglet-native` (native code is the user's to
@@ -3897,9 +3939,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // Without a JS bridge the page's DOM and bytecode are of no use, nor is the site's DOM kept to be compiled again as
     // scripts change it: given back now (a page compiled here is read again from its file if a resize needs it).
     let mut reopen: Option<lilyframe_host::live::Reopen> = None;
+    // Whether its user's gesture may still start its scripts' world (`wake_page`): a page without scripts.
+    let mut asleep = false;
     if world.is_none() {
+        asleep = args.scripts && !has_scripts && !froglet_page;
         if let (Some(folder), Some(d), Some(_)) = (&args.site, &dom, &live) {
-            reopen = Some(lilyframe_host::live::Reopen::new(folder, &args.page, &d.map));
+            reopen = Some(lilyframe_host::live::Reopen::new(folder, &args.page, d));
+        } else if asleep {
+            reopen = dom.take().map(lilyframe_host::live::Reopen::compiled);
         }
         (dom, bytecode, live) = (None, Vec::new(), None);
     }
@@ -4076,6 +4123,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     lilyframe_host::failed::replace(&mut view, &mut scripts, None, &mut world, broken);
                     settle = 3;
                     None
+                }
+            }
+        };
+    }
+    // The scripts' world of a page without scripts, made for this input when it needs it, before the page is given it.
+    macro_rules! wake_for {
+        ($input:expr) => {
+            if asleep && reopen.as_ref().is_some_and(|r| r.wakes(&mut view, &$input)) {
+                asleep = false;
+                if let Some((w, s)) = wake_page(&mut reopen, &mut view, &grants) {
+                    (world, scripts, scripts_started_at) = (Some(w), Some(s), Some(Instant::now()));
+                    inspector.forget_page();
                 }
             }
         };
@@ -4519,6 +4578,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         let mut index = 0;
         let heard = of_page!({
+        if asleep {
+            let mut at = pointer;
+            for ev in &events {
+                match ev {
+                    &Event::Move(x, y) => at = (x as f32, y as f32),
+                    &Event::Button(button, 1, mods) => wake_for!(Input::Button(PointerKind::Down, inspector.page_point(at), button as u32, mods)),
+                    &Event::Key(key, action, mods) => wake_for!(Input::Key(key, action, mods, None, true)),
+                    &Event::Char(c) => wake_for!(Input::Text(c)),
+                    Event::Compose(_) => wake_for!(Input::Text(0)),
+                    _ => {}
+                }
+            }
+        }
         while index < events.len() {
             let ev = events[index].clone();
             // The batch's last move before any other event, to the page and then to the view, as at the batch's end: given
@@ -5634,6 +5706,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if frames == 3
                 && let Some(t) = args.type_text.clone()
             {
+                wake_for!(Input::Text(0));
                 for c in t.chars() {
                     let mods = if c.is_ascii_uppercase() { keys::MOD_SHIFT } else { 0 };
                     scripted_key(&mut world, &mut scripts, &mut view, &mut host, key_of_char(c), mods, Some(c));
@@ -5652,6 +5725,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
                 steps_done += 1;
                 // Each step goes as the user's input would: to the page's DOM first, then to the view.
+                match step {
+                    Step::Click(x, y) | Step::DoubleClick(x, y) | Step::Drag(x, y, ..) => {
+                        wake_for!(Input::Button(PointerKind::Down, inspector.page_point((x, y)), 0, 0))
+                    }
+                    Step::Key(key, mods) => wake_for!(Input::Key(key, keys::PRESS, mods, None, false)),
+                    Step::Type(_) => wake_for!(Input::Text(0)),
+                    _ => {}
+                }
                 match step {
                     Step::Click(x, y) if inspector.scripted_click(&mut host, &view, (x, y)) => println!("click: the inspector"),
                     Step::Click(x, y) if view_pages.as_mut().is_some_and(|v| v.click(&mut host, (x, y), 0)) => {
@@ -6606,7 +6687,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if let Some((site, page)) = reload_to.take() {
             let (ww, wh) = viewport.map(|(w, h)| (w as f64, h as f64)).unwrap_or((width as f64, height as f64));
             let cache = if args.site.as_deref() == Some(site.as_str()) {
-                application.as_ref().map(aot::Application::store).or_else(|| launch.cache())
+                ahead.map(aot::Application::store).or_else(|| launch.cache())
             } else {
                 // A test server may open another site, whose preferences are its own.
                 args.launch.resolve(Some(&site), false)?.cache()
@@ -6643,7 +6724,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     dom = o.dom.take();
                     bytecode = std::mem::take(&mut o.scripts);
                     live = o.live.take();
-                    let page_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts() || browser_navigation);
+                    let page_scripts =
+                        !bytecode.is_empty() || view.follows_scroll() || page.contains('#') || dom.as_ref().is_some_and(|d| d.has_scripts() || browser_navigation);
                     scripts = None;
                     // (A Froglet page on FletVm, --fletvm: its world made again, which opens the logic's bytecode as
                     // it is now. The last one let go first: the runner runs one page at a time.)
@@ -6661,9 +6743,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     script_viewport = None;
                     reopen = None;
                     splash = None;
+                    asleep = false;
                     if world.is_none() {
+                        asleep = args.scripts && !page_scripts && !froglet_page;
                         if let (Some(d), Some(_)) = (&dom, &live) {
-                            reopen = Some(lilyframe_host::live::Reopen::new(&site, &page, &d.map));
+                            reopen = Some(lilyframe_host::live::Reopen::new(&site, &page, d));
                         }
                         (dom, bytecode, live) = (None, Vec::new(), None);
                     }

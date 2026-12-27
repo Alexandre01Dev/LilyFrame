@@ -428,8 +428,9 @@ fonts and the GPU remain device-dependent. The distribution includes supported l
 media, fonts and web manifests, and the files a page fetches or adds while it runs (`.json`, `.txt`,
 `.csv`, `.xml`, `.css`, `.html` and the like: `CARRIED` in `aot.rs`). Hidden directories, test files,
 symlinks, unrelated native libraries and the project's own `package.json` are skipped, and the build
-names what it leaves out. Keep private data outside the distribution. Multi-page navigation and
-external services need separate provisioning. The format is limited to
+names what it leaves out. Keep private data outside the distribution. A link opens another page of
+the bundle; only the first page is prepared ahead, the others are compiled from their files when
+they open. External services need separate provisioning. The format is limited to
 256 MiB per application and 96 MiB per component. It does not conceal source code.
 
 With the corresponding QuickJS or V8 bridge, the build prepares the DOM bootstrap and eligible
@@ -763,7 +764,13 @@ as the core reads them (document ABI 26, `lf_ui_document_read_boxes`) for offset
 as 26 numbers (`[]` for an element without a box), the root standing for itself as an offset parent.
 
 A bundle compiled from HTML carries the page's DOM (`DOMS`). A page that cannot run a script (no `script` element,
-no `on…` handler attribute) gets no JS world: its DOM and bytecode are given back at once. Otherwise FrogLight loads
+no `on…` handler attribute) gets no JS world as it opens: its DOM and bytecode are given back at once. Its world is made
+at its user's first gesture that needs one (`Reopen::wakes`: a press on a link, a control, a label or a `summary`, Tab, a
+key for what has the focus), from its site read again, then given that gesture: links, lists, `details`, popovers and
+forms work as in a page with scripts, and a page that is only read pays nothing (measured on 2026-12-28 on a page of 33
+nodes: 106 MB of working set before and after this change, 132 MB once a control was used, as with an empty script). Two
+kinds of page without a script have a world from the start: one whose animations follow a scroll (`animation-timeline`),
+and one opened at a fragment (`page.html#part`). Otherwise FrogLight loads
 the JS bridge (`lilyframe_jsbridge.dll`,
 ABI `lfjs_*`: QuickJS-ng and the emulated DOM) at run time; it is an optional module, and nothing is linked at build
 time. Where it comes from:
@@ -1497,7 +1504,7 @@ What was FrogLight's own, and was cut:
 - **The host's page**: one copy of each distinct style (`SharedStyle`, interned as the bundle is read: big-wikipedia-earth
   has a few hundred), the rare members boxed (a node 1,384 → 432 bytes): big-wikipedia-earth's page 43.5 → 13.6 MB.
   The document's build buffers are given back after the build.
-- **The JS world**: none for a page that cannot run a script (QuickJS and the DOM in it: 3 MB on an empty page).
+- **The JS world**: none for a page that cannot run a script until its user acts on it (QuickJS and the DOM in it: 3 MB on an empty page).
 - **The compilation kept for a `--site` page's states** (the compiler, `lily/compiler-rs` PORT.md): a compiler node
   2,528 → 536 bytes, styles interned, no room kept that it does not use: about 100 → 40 MB on big-wikipedia-earth.
 - **The engine's faces**: given back when the display list no longer draws with them (`Host::fonts_in_use`,

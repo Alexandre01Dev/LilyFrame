@@ -2797,6 +2797,11 @@ impl View {
         self.page_bar = true;
     }
 
+    /// Whether an animation of the page follows a scroll (`animation-timeline`), which the scripts' world moves.
+    pub fn follows_scroll(&mut self) -> bool {
+        self.page.live_mut().is_some_and(|p| p.names_timeline())
+    }
+
     /// The deepest node at a point of the window (what a script's mouse event targets).
     /// The node a pointer event at a point of the window targets, as a browser hit-tests: the core's hit test, which
     /// sees every box (a script's transparent containers among them); the painted boxes' where it says nothing, and on
@@ -3516,6 +3521,23 @@ impl View {
             holds.push((inside, if self.contains_absolute(n) { inside } else { around.1 }));
         }
         out
+    }
+
+    /// The content's extent as the page is laid out now: walked again only when boxes may have moved or what is fixed and
+    /// clipped changed. (A script reads it, or scrolls as far as it goes, before the frame that draws what it changed.)
+    pub(crate) fn measure_content(&mut self) {
+        let height_key = (self.doc.geometry_revision(), self.subtrees_version);
+        if !self.holds_scroll() {
+            (self.content_width, self.content_height, self.content_start) = (0.0, 0.0, [0.0; 2]);
+            self.height_for = None;
+        } else if self.height_for != Some(height_key) {
+            self.fixed_nodes();
+            if self.clipped.is_none() {
+                self.clipped = Some(self.clipped_nodes());
+            }
+            self.find_content_extent();
+            self.height_for = Some(height_key);
+        }
     }
 
     /// The content's extent as the scene has it now: how far it goes right and down, and left and up (`content_start`).
@@ -5474,15 +5496,7 @@ impl View {
         if self.clipped.is_none() {
             self.clipped = Some(self.clipped_nodes());
         }
-        // The content's height: walked again only when boxes may have moved or what is fixed and clipped changed.
-        let height_key = (self.doc.geometry_revision(), self.subtrees_version);
-        if !self.holds_scroll() {
-            (self.content_width, self.content_height, self.content_start) = (0.0, 0.0, [0.0; 2]);
-            self.height_for = None;
-        } else if self.height_for != Some(height_key) {
-            self.find_content_extent();
-            self.height_for = Some(height_key);
-        }
+        self.measure_content();
         // (Already where it is for this frame when the page's scripts had their turn: `go_on_scrolling`.)
         if !std::mem::take(&mut self.scrolled_for_frame) && self.motion.running {
             let p = self.motion.position();

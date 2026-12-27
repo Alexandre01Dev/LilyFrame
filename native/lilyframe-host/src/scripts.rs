@@ -222,6 +222,69 @@ impl Dom {
                 at > 0 && matches!(bytes[at - 1], b'{' | b',') && name > 0 && rest[name..].starts_with(b"\":")
             })
     }
+
+    /// The elements a user acts on without any script of the page's (a link, a control, a label, a `summary`, what takes the
+    /// focus), by their ids, and all they hold: read in one pass over the JSON, no tree of it made.
+    pub(crate) fn acting(&self) -> std::collections::HashSet<i32> {
+        fn acts(tag: &str, mut attribute: impl FnMut(&str) -> Option<String>) -> bool {
+            match tag {
+                "button" | "select" | "textarea" | "label" | "summary" => true,
+                "input" => attribute("type").is_none_or(|t| !t.eq_ignore_ascii_case("hidden")),
+                "a" | "area" if attribute("href").is_some() || attribute("xlink:href").is_some() => true,
+                _ => attribute("tabindex").is_some() || attribute("contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")),
+            }
+        }
+        // The string whose opening quote is before `at`: its text as written, and the place after its closing one.
+        fn string(text: &str, at: usize) -> Option<(&str, usize)> {
+            let bytes = text.as_bytes();
+            let mut end = at;
+            while *bytes.get(end)? != b'"' {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            Some((&text[at..end], end + 1))
+        }
+        fn element(text: &str, open: usize) -> Option<(i32, bool)> {
+            let rest = text[open..].strip_prefix("{\"i\":")?;
+            let (id, rest) = rest.split_once(',')?;
+            let (tag, rest) = rest.strip_prefix("\"t\":\"")?.split_once('"')?;
+            let mut attributes = Vec::new();
+            if let Some(list) = rest.strip_prefix(",\"a\":{") {
+                let mut at = 0;
+                while list[at..].starts_with('"') {
+                    let (name, after) = string(list, at + 1)?;
+                    let value = list[after..].starts_with(":\"").then(|| string(list, after + 2)).flatten();
+                    let Some((value, after)) = value else { break };
+                    attributes.push((name, value));
+                    at = after + usize::from(list[after..].starts_with(','));
+                }
+            }
+            Some((id.parse().ok()?, acts(tag, |name| attributes.iter().find(|a| a.0 == name).map(|a| a.1.to_owned()))))
+        }
+        let (text, bytes) = (self.document.as_str(), self.document.as_bytes());
+        let (mut found, mut open, mut at) = (std::collections::HashSet::new(), Vec::new(), 0);
+        while at < bytes.len() {
+            match bytes[at] {
+                b'"' => {
+                    let Some((_, after)) = string(text, at + 1) else { break };
+                    at = after;
+                    continue;
+                }
+                b'{' => {
+                    let within = open.last().copied().unwrap_or(false);
+                    let here = element(text, at);
+                    let acting = within || here.is_some_and(|(_, acts)| acts);
+                    if let (true, Some((id, _))) = (acting, here) {
+                        found.insert(id);
+                    }
+                    open.push(acting);
+                }
+                b'}' => drop(open.pop()),
+                _ => {}
+            }
+            at += 1;
+        }
+        found
+    }
 }
 
 pub(crate) struct HostData {
@@ -1023,6 +1086,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // The window's as its scroller has it: [client width, client height (less its classic scrollbars), its
             // content's width, height]: what the root element's (the body's in quirks mode) clientWidth and scrollHeight
             // give, whatever their own boxes are (CSSOM View §6).
+            view.measure_content();
             let ([w, h], [wide, high]) = view.scroller_size();
             Some(format!("[{w},{h},{wide},{high}]"))
         }
@@ -2228,6 +2292,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             if v.first()?.is_null() {
                 view.snapping.at_once = true;
+                view.measure_content();
                 view.set_scroll_x(x as f32);
                 view.set_scroll_y((y as f32).clamp(view.min_scroll_y(), view.max_scroll_y()));
                 data.window_scroll = (view.scroll_x as f64, view.scroll_y as f64);
@@ -4597,6 +4662,21 @@ mod tests {
 
     /// An image's bytes are read from the file the main process keeps only when that file stands for its own origin's
     /// address (a redirect to another origin is kept at that origin's place, outside the page's site).
+    #[test]
+    fn what_acts_in_a_page_without_scripts_is_found_with_what_it_holds() {
+        let of = |document: &str| {
+            let mut ids: Vec<i32> = super::Dom { document: document.into(), ..Default::default() }.acting().into_iter().collect();
+            ids.sort();
+            ids
+        };
+        let page = r#"{"i":1,"t":"body","a":{"title":"{\"i\":9,\"t\":\"a\""},"c":[
+            {"i":2,"t":"a","a":{"class":"x","href":"two.html"},"c":[{"i":3,"t":"b","a":{},"c":[{"i":4,"x":"go"}]}]},
+            {"i":5,"t":"a","a":{"name":"no"},"c":[]},{"i":6,"t":"input","a":{"type":"hidden"},"c":[]},{"i":7,"t":"input","a":{},"c":[]},
+            {"i":8,"t":"p","a":{"tabindex":"0"},"c":[]},{"i":10,"t":"p","a":{"contenteditable":"false"},"c":[{"i":11,"x":"a"}]}]}"#;
+        assert_eq!(of(&page.replace("\n            ", "")), [2, 3, 7, 8]);
+        assert_eq!(of(r#"{"i":1,"t":"p","a":{},"c":[{"i":2,"x":"plain"}]}"#), []);
+    }
+
     #[test]
     fn a_kept_picture_is_read_only_at_its_origins_place() {
         let dir = std::env::temp_dir().join(format!("lily-kept-{}", std::process::id()));
