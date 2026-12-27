@@ -1,4 +1,4 @@
-// from: c5e64c92
+// from: 31e626a1
 include std.dom;
 import site.{Page, Lead, Xref, Code};
 
@@ -13,6 +13,6 @@ export fun App(): Node {
         <h2>node</h2><p>Lancer un programme avec start. Gardez son identifiant pour les messages et écoutez sa fin.</p><p><code>info</code>, <code>start</code>, <code>write</code>, <code>end</code>, <code>send</code>, <code>disconnect</code>, <code>kill</code>, <code>listen</code></p>
         <h2>pty</h2><p>Ouvrir un terminal avec spawn. La fonction d’écoute reçoit le texte et le code de sortie.</p><p><code>info</code>, <code>environment</code>, <code>spawn</code>, <code>write</code>, <code>resize</code>, <code>kill</code>, <code>listen</code></p>
         <h2>plugins</h2><p>Choisir l’extension par son nom avant d’appeler une méthode.</p><p><code>call</code>, <code>json</code>, <code>onEvent</code>, <code>toBase64</code>, <code>fromBase64</code></p>
-        <p>Voyez un échange complet dans <Xref page="learn/10-node">la leçon sur Node</Xref>.</p>
+        <p>Voyez un échange complet dans <Xref page="learn/22-node">la leçon sur Node</Xref>.</p>
     </Page>;
 }

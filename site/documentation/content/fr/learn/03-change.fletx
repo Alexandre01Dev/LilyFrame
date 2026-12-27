@@ -1,0 +1,75 @@
+// from: d3de411d
+include std.dom;
+import site.{Page, Lead, Run, Example, Folder, Change, InFroglet, InHtml, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Laissez la fenêtre ouverte. Elle prend chaque compilation dès qu’elle est écrite, et un nouveau style garde le texte que vous avez tapé.</Lead>
+        <Example id="learn/03-change"/>
+        <p>
+            Un seul mot est nouveau dans les commandes : <code>--watch</code>. FrogLight surveille le dossier qu’il a
+            ouvert, et montre chaque changement dans la même fenêtre.
+        </p>
+
+        <h2>Changer une couleur</h2>
+        <p>
+            Lancez les deux commandes et écrivez quelques mots dans le champ. La fenêtre occupe ce terminal : ouvrez-en
+            un deuxième, dans le même dossier. Puis changez le fond dans <code>notes.css</code> :
+        </p>
+        <Change file="notes/notes.css" text={" body {\n   margin: 0;\n-  background: #f4f7f5;\n+  background: #dff3e4;"}/>
+        <InFroglet><p>Enregistrez, et compilez à nouveau dans le deuxième terminal :</p><Run command="frog build --target web notes -o out"/></InFroglet>
+        <InHtml><p>Enregistrez. Il n’y a rien à compiler : la fenêtre suit le fichier lui-même.</p></InHtml>
+        <Shot src="examples/learn/03-change/output/kept.fr.png" alt="Carnet sur un fond vert pâle : les mots « un deux trois » sont toujours dans le champ">
+            Le fond a changé. Les mots écrits dans le champ sont toujours là.
+        </Shot>
+        <p>
+            Ensuite, la flèche du haut et Entrée suffisent : le deuxième terminal se souvient de la commande.
+        </p>
+
+        <h2>Ce qui reste, et ce qui recommence</h2>
+        <table>
+            <thead><tr><th>Ce que vous changez</th><th>Ce que fait la fenêtre</th></tr></thead>
+            <tbody>
+                <tr><td>un style, une image, une police</td><td>elle redessine la page. Ce que vous avez tapé reste, et l’endroit où vous étiez aussi</td></tr>
+                <tr><td>l’écran, <code>notes.fletx</code></td><td>l’écran repart du début, comme si vous veniez de l’ouvrir. Ce que vous avez tapé est perdu</td></tr>
+            </tbody>
+        </table>
+        <p>
+            Travaillez donc le style avec une page remplie sous les yeux, et l’écran avec une page vide. À
+            la <Xref page="learn/20-keep">leçon 20</Xref>, l’application gardera le texte toute seule, et cette différence
+            disparaîtra.
+        </p>
+
+        <h2>Quand la fenêtre ne suit pas</h2>
+        <p>
+            <strong>frog a refusé l’écran.</strong> Il n’écrit alors rien dans <code>out</code>, et la fenêtre reste sur
+            la dernière version juste. Le terminal donne la raison et la ligne, comme à
+            la <Xref page="learn/01-window">leçon 1</Xref>.
+        </p>
+        <p>
+            <strong>La compilation est allée dans un autre dossier.</strong> Ce qui suit <code>-o</code> et ce qui
+            suit <code>--site</code> doivent être le même dossier.
+        </p>
+        <p>
+            À chaque changement qu’il prend, FrogLight écrit dans son terminal une ligne qui commence
+            par <code>HOTRELOAD</code>. Pas de ligne : il n’a rien vu.
+        </p>
+
+        <h2>Changer le code dans cette page</h2>
+        <p>
+            Vous pouvez aussi essayer sans terminal. Cliquez sur une ligne du code, plus haut : Ribbit, l’éditeur écrit
+            en Froglet, prend sa place, et la fenêtre d’à côté suit ce que vous écrivez. <em>Échap</em> rend la page
+            comme elle était, <em>Remettre</em> rend le premier texte.
+        </p>
+        <p>
+            <em>Ouvrir dans Ribbit</em> ouvre tout le dossier en grand : les fichiers à gauche, ce qu’ils dessinent à droite.
+            La flèche verte lance le programme dans un terminal. Le bouton aux quatre carrés range les
+            extensions : <em>Rendu</em> est le dessin de droite, <em>Étang</em> montre qui appelle la fonction sous le curseur. Le compilateur y parle anglais, comme dans votre terminal. Ce que
+            vous avez changé est dans la page quand vous fermez Ribbit.
+        </p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Les trois mêmes fichiers, dont un plus vert, et une fenêtre que vous ne fermez plus.</p>
+        <Folder id="learn/03-change"/>
+    </Page>;
+}

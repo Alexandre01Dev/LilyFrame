@@ -1,0 +1,70 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Folder, InFroglet, InHtml, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            One small file gives the name and the icon, and one option makes an application of the page. Then the page draws the
+            bar at the top itself.
+        </Lead>
+        <Example id="learn/18-identity"/>
+
+        <h2>The name and the icon</h2>
+        <p>
+            Open <code>manifest.json</code>, in the code above. It is the manifest that web applications already have, and LilyFrame
+            reads the same one:
+        </p>
+        <ul>
+            <li><code>name</code> is the name of the application. On macOS, it is in the menu bar at the top of the screen.</li>
+            <li><code>icons</code> gives one or several PNG files. The icon goes to the Dock.</li>
+            <li><code>display</code> says that it opens in a window of its own.</li>
+        </ul>
+        <p>
+            Two things are needed for it to be read: <code>index.html</code> links it, and the command
+            has <code>--app</code>. The first line in the terminal then says what was taken:
+        </p>
+        <InFroglet><Run command="froglight --site out --app --size 720x480" output="learn/18-identity/output/start.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --size 720x480" output="learn/18-identity/output/start.txt"/></InHtml>
+
+        <h2>Your own title bar</h2>
+        <p>
+            The line <code>display_override</code> asks the system for a window without a title bar. Its three buttons stay,
+            and the page is drawn under them. The bar is now an element of yours,
+            the <code>header</code> of <code>notes.fletx</code>, and its style does three things:
+        </p>
+        <ul>
+            <li><code>app-region: drag</code>: the window moves when one pulls the bar.</li>
+            <li><code>env(titlebar-area-x)</code> is the place that the buttons take on the left. The title starts after
+                it.</li>
+            <li><code>env(titlebar-area-height)</code> is the height of the system's bar, so that everything stands on one
+                line.</li>
+        </ul>
+        <p>
+            The second value in <code>env(titlebar-area-x, 0px)</code> is for a page that has no such bar, in a browser for
+            instance.
+        </p>
+        <p>
+            In Froglet, a screen is one element. That is why a <code>div</code> now holds the bar and the notebook.
+        </p>
+
+        <h2>When something is wrong</h2>
+        <p>
+            <strong>The name does not come.</strong> Look for the line that starts with <code>froglight: app</code>. If it is not
+            there, <code>--app</code> is missing, or the <code>link</code> in <code>index.html</code>.
+        </p>
+        <p>
+            <strong>The icon does not come.</strong> It has to be a PNG of 1024 pixels a side at most. An SVG is left out.
+        </p>
+        <p>
+            <strong>A button in the bar does nothing.</strong> The bar takes the click to move the window. Give the
+            button <code>app-region: no-drag</code>.
+        </p>
+
+        <h2>What you have now</h2>
+        <p>
+            Pond notes, under its own name. It does not reach any file yet: that is
+            the <Xref page="learn/19-files">next lesson</Xref>.
+        </p>
+        <Folder id="learn/18-identity"/>
+    </Page>;
+}

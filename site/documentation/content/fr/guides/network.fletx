@@ -1,4 +1,4 @@
-// from: 0f8ba033
+// from: f950a03b
 include std.dom;
 import site.{Page, Lead, Run, Example, Code, InFroglet, InHtml, Shot, Xref};
 
@@ -39,7 +39,7 @@ export fun App(): Node {
         <InHtml><Run command="froglight --site notes --net-local 8770"/></InHtml>
         <InFroglet>
             <p>
-                Un programme compilé pour la machine, comme dans la <Xref page="learn/07-files">leçon 7</Xref>, se passe de script. Un mot dans la
+                Un programme compilé pour la machine, comme dans la <Xref page="learn/19-files">leçon 19</Xref>, se passe de script. Un mot dans la
                 page donne l’adresse où va chaque <code>send</code> :
             </p>
             <Code file="notes.html" text={"<script type=\"application/froglet\" src=\"notes.fletx\"\n        data-channel=\"fetch:http://127.0.0.1:8770/pond\"></script>"}/>
@@ -62,7 +62,7 @@ export fun App(): Node {
         </table>
         <p>
             Pour voir les demandes une par une, avec ce qui est revenu, ouvrez l’inspecteur et son onglet Network, comme dans
-            la <Xref page="learn/12-inside">leçon 12</Xref>.
+            la <Xref page="learn/23-inside">leçon 23</Xref>.
         </p>
     </Page>;
 }

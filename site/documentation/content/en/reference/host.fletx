@@ -12,6 +12,6 @@ export fun App(): Node {
         <h2>node</h2><p>Start a program with start. Keep its id for messages and listen for its exit.</p><p><code>info</code>, <code>start</code>, <code>write</code>, <code>end</code>, <code>send</code>, <code>disconnect</code>, <code>kill</code>, <code>listen</code></p>
         <h2>pty</h2><p>Open a terminal with spawn. Its listener receives text and an exit code.</p><p><code>info</code>, <code>environment</code>, <code>spawn</code>, <code>write</code>, <code>resize</code>, <code>kill</code>, <code>listen</code></p>
         <h2>plugins</h2><p>Choose the plugin by name before calling a method.</p><p><code>call</code>, <code>json</code>, <code>onEvent</code>, <code>toBase64</code>, <code>fromBase64</code></p>
-        <p>See a complete exchange in <Xref page="learn/10-node">the Node lesson</Xref>.</p>
+        <p>See a complete exchange in <Xref page="learn/22-node">the Node lesson</Xref>.</p>
     </Page>;
 }

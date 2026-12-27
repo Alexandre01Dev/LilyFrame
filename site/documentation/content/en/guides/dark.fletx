@@ -25,10 +25,10 @@ export fun App(): Node {
         <Excerpt id="guides/dark" file="notes.css" lines="14-15"/>
         <InFroglet><p>
             In the screen, <code>state look</code> holds the word, and <code>{"data-look={look}"}</code> puts it on the page. To find it again tomorrow, keep it
-            as in <Xref page="learn/08-keep">lesson 8</Xref>.
+            as in <Xref page="learn/20-keep">lesson 20</Xref>.
         </p></InFroglet>
         <InHtml><p>
-            The script writes the word in <code>data-look</code>. To find it again tomorrow, keep it as in <Xref page="learn/08-keep">lesson 8</Xref>.
+            The script writes the word in <code>data-look</code>. To find it again tomorrow, keep it as in <Xref page="learn/20-keep">lesson 20</Xref>.
         </p></InHtml>
         <Care>
             <code>@media (prefers-color-scheme: dark)</code> works too, but it listens to the system alone: the choice of the person changes nothing in it.
@@ -39,7 +39,7 @@ export fun App(): Node {
         <p>
             MOSS, Froglet’s language for styles, names the colours once, with a second list for the night. The rest of the sheet only uses the names:
         </p>
-        <Excerpt id="learn/13-froglet" file="tasks.moss" lines="1-2"/>
+        <Excerpt id="learn/11-components" file="tasks.moss" lines="1-2"/>
 
         <h2>See both without changing your computer</h2>
         <InFroglet><Run command={"froglight --site out --color-scheme light\nfroglight --site out --color-scheme dark"}/></InFroglet>

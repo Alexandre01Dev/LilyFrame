@@ -34,7 +34,7 @@ export fun App(): Node {
                 <tr><td><code>clipboard-write</code></td><td>put text in the clipboard, during a click or a key</td></tr>
                 <tr><td><code>clipboard-read</code></td><td>read the clipboard, during a click or a key</td></tr>
                 <tr><td><code>open-external</code></td><td>open a web or mail address in another application without a click</td></tr>
-                <tr><td><code>node</code></td><td>start its own Node program (<Xref page="learn/10-node">lesson 10</Xref>)</td></tr>
+                <tr><td><code>node</code></td><td>start its own Node program (<Xref page="learn/22-node">lesson 22</Xref>)</td></tr>
                 <tr><td><code>pty</code></td><td>open a terminal and run commands in it</td></tr>
                 <tr><td><code>froglet-native</code></td><td>run Froglet code built for this machine</td></tr>
             </tbody>

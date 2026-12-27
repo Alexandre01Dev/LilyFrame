@@ -1,0 +1,12 @@
+{
+    "id": "learn/18-identity",
+    "folder": "notes",
+    "after": "learn/04-layout",
+    "order": ["notes.fletx", "manifest.json", "index.html", "notes.css"],
+    "run": {
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --app --size 720x480",
+        "html": "froglight --site notes --app --size 720x480",
+        "on": "Windows, macOS"
+    },
+    "window": { "height": 400, "bar": "page" }
+}

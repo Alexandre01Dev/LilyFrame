@@ -12,7 +12,7 @@ export fun App(): Node {
             </p>
             <p>
                 If your application always writes in the same folder, you do not need this: <code>std.fs</code> does it in Froglet, as
-                in <Xref page="learn/07-files">lesson 7</Xref>.
+                in <Xref page="learn/19-files">lesson 19</Xref>.
             </p>
         </InFroglet>
         <InHtml><p>

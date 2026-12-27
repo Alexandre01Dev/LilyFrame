@@ -86,3 +86,31 @@ if(sourcePath){
     console.log(items.length+' names for '+id)
   }
 }
+
+// Every name of features.tsv (inventory.mjs reads them in the engine) stands in <code> on a page of its family, in both languages.
+// "node coverage/check.mjs --family css-property" lists what is missing, and "--page reference/css/flex" what a page holds.
+const homes = { 'css-': 'reference/css/', 'html-element': 'reference/html/', 'web-interface': 'reference/web/', 'host-member': 'reference/host/', 'c-': 'embed/', 'inspector-message': 'froglight/', 'package:': 'packages/' }
+const features = rows('features').filter(([family]) => family !== 'family')
+const family = process.argv[process.argv.indexOf('--family') + 1]
+const missing = new Map()
+for (const lang of ['en', 'fr']) {
+  const said = new Map(Object.values(homes).map(home => [home, new Set()]))
+  for (const id of lang === 'en' ? en : fr) {
+    const home = Object.values(homes).find(h => id.startsWith(h))
+    if (!home) continue
+    for (const [, code] of read('content/' + lang + '/' + id + '.fletx').matchAll(/<code>([\s\S]*?)<\/code>/g))
+      for (const name of code.replaceAll('&lt;', ' ').replaceAll('&gt;', ' ').replace(/\{"([^"]*)"\}/g, '$1').match(/(?:::?|@)?[A-Za-z_][\w.-]*/g) ?? []) {
+        said.get(home).add(name.replace(/[.-]+$/, ''))
+        if (home === 'reference/html/') said.get(home).add(name.toLowerCase())
+      }
+  }
+  for (const [kind, name] of features) {
+    const home = homes[Object.keys(homes).find(k => kind.startsWith(k))]
+    const names = said.get(home)
+    if (!names.has(name) && !names.has('lilyframe.' + name)) missing.set(kind, [...(missing.get(kind) ?? []), lang + ' ' + name])
+  }
+}
+const owed = [...missing.values()].reduce((sum, list) => sum + list.length, 0)
+console.log(features.length + ' names of the engine, ' + (owed ? owed + ' times one is missing: ' + [...missing].map(([kind, list]) => kind + ' ' + list.length).join(', ') : 'all of them in both languages'))
+if (process.argv.includes('--family')) console.log((missing.get(family) ?? ['nothing is missing']).join('\n'))
+if (strict && owed) process.exitCode = 1

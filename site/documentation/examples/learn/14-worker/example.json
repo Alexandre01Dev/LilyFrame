@@ -1,0 +1,10 @@
+{
+    "id": "learn/14-worker",
+    "folder": "crossing",
+    "after": "learn/14-modules",
+    "order": ["crossing.fletx", "bars.fletx", "ways.flet", "crossing.css"],
+    "run": {
+        "froglet": "frog build --lib crossing/crossing.fletx -o crossing/.lily/froglet\nfroglight --site crossing --page crossing.html --app --grant froglet-native --size 720x480",
+        "on": "macOS"
+    }
+}

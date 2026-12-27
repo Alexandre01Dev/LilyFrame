@@ -151,6 +151,19 @@ h2:hover > .anchor::before, .anchor:focus-visible::before { opacity: 1; }
 .yet svg { width: .72em; height: .72em; margin-right: .38em; overflow: visible; fill: none; stroke: var(--lf-lampLight); stroke-width: 2.2; stroke-linejoin: round; vertical-align: -.02em; }
 .care { position: relative; }
 .care::before { content: ""; position: absolute; left: calc(var(--out) * -1); top: .58em; width: 8px; height: 8px; border-radius: 50%; background: var(--lf-lampLight); }
+.term { color: inherit; text-decoration: underline dotted var(--lf-lampLight); text-underline-offset: .22em; text-decoration-thickness: 1.5px; }
+.term:hover { text-decoration-style: solid; }
+.margin { margin: 26px 0 28px; padding: 2px 0 2px 22px; border-left: 2px solid var(--lf-line); color: var(--lf-soft); }
+.margin p { margin-top: 10px; font-size: 17px; line-height: 1.55; text-wrap: pretty; }
+.margin .margin-for { margin-top: 0; color: var(--lf-ink); font-weight: 500; }
+.recap { margin-top: 56px; }
+.recap ul { margin-top: 16px; }
+.try-it { margin-top: 24px; text-wrap: pretty; }
+.try-it strong { color: var(--lf-ink); font-weight: 500; }
+.answer { margin-top: 12px; }
+.answer summary { width: fit-content; min-height: 32px; padding: 4px 0; color: var(--lf-ink); text-decoration: underline; text-decoration-color: var(--lf-lampLight); text-underline-offset: .22em; cursor: pointer; }
+.answer summary:focus-visible { outline: 2px solid var(--lf-lampLight); outline-offset: 4px; border-radius: 4px; }
+.answer p { margin-top: 12px; }
 .run-note { margin-top: 20px; font-size: 16px; line-height: 1.55; color: var(--lf-soft); text-wrap: pretty; }
 
 /* ---- Blocks: the head is what one does (a file's name, a command, a question); under the line, what is there */

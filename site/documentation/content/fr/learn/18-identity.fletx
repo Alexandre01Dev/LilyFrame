@@ -1,0 +1,73 @@
+// from: 3f39e47a
+include std.dom;
+import site.{Page, Lead, Run, Example, Folder, InFroglet, InHtml, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Un petit fichier donne le nom et l’icône, et une option fait de la page une application. Ensuite, la page dessine
+            elle-même la barre du haut.
+        </Lead>
+        <Example id="learn/18-identity"/>
+
+        <h2>Le nom et l’icône</h2>
+        <p>
+            Ouvrez <code>manifest.json</code>, dans le code ci-dessus. C’est le manifeste que les applications web ont déjà, et
+            LilyFrame lit le même :
+        </p>
+        <ul>
+            <li><code>name</code> est le nom de l’application. Sur macOS, il est dans la barre de menus, en haut de
+                l’écran.</li>
+            <li><code>icons</code> donne un ou plusieurs fichiers PNG. L’icône va dans le Dock.</li>
+            <li><code>display</code> dit qu’elle s’ouvre dans une fenêtre à elle.</li>
+        </ul>
+        <p>
+            Il faut deux choses pour qu’il soit lu : <code>index.html</code> le cite, et la commande
+            porte <code>--app</code>. La première ligne du terminal dit alors ce qui a été pris :
+        </p>
+        <InFroglet><Run command="froglight --site out --app --size 720x480" output="learn/18-identity/output/start.fr.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --size 720x480" output="learn/18-identity/output/start.fr.txt"/></InHtml>
+
+        <h2>Votre propre barre de titre</h2>
+        <p>
+            La ligne <code>display_override</code> demande au système une fenêtre sans barre de titre. Ses trois boutons
+            restent, et la page est dessinée dessous. La barre est maintenant un élément à vous,
+            le <code>header</code> de <code>notes.fletx</code>, et son style fait trois choses :
+        </p>
+        <ul>
+            <li><code>app-region: drag</code> : la fenêtre se déplace quand on tire la barre.</li>
+            <li><code>env(titlebar-area-x)</code> est la place que les boutons prennent à gauche. Le titre commence
+                après.</li>
+            <li><code>env(titlebar-area-height)</code> est la hauteur de la barre du système : tout se retrouve sur une même
+                ligne.</li>
+        </ul>
+        <p>
+            La deuxième valeur, dans <code>env(titlebar-area-x, 0px)</code>, sert à une page qui n’a pas cette barre, dans un
+            navigateur par exemple.
+        </p>
+        <p>
+            En Froglet, un écran est un seul élément. C’est pourquoi un <code>div</code> contient maintenant la barre et le
+            carnet.
+        </p>
+
+        <h2>Quand quelque chose ne va pas</h2>
+        <p>
+            <strong>Le nom ne vient pas.</strong> Cherchez la ligne qui commence par <code>froglight: app</code>. Si elle n’est
+            pas là, il manque <code>--app</code>, ou le <code>link</code> dans <code>index.html</code>.
+        </p>
+        <p>
+            <strong>L’icône ne vient pas.</strong> Il faut un PNG de 1024 pixels de côté au plus. Un SVG est laissé de côté.
+        </p>
+        <p>
+            <strong>Un bouton de la barre ne répond pas.</strong> La barre prend le clic pour déplacer la fenêtre. Donnez au
+            bouton <code>app-region: no-drag</code>.
+        </p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>
+            Le carnet, sous son propre nom. Il ne touche encore aucun fichier : c’est
+            la <Xref page="learn/19-files">leçon suivante</Xref>.
+        </p>
+        <Folder id="learn/18-identity"/>
+    </Page>;
+}

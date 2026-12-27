@@ -1,4 +1,4 @@
-// from: f91b0664
+// from: 488d571e
 include std.dom;
 import site.{Page, Lead, Run, Example, Folder, InFroglet, InHtml, Shot, Xref};
 
@@ -40,14 +40,14 @@ export fun App(): Node {
         </ul>
         <p>
             Pour l’instant, la barre de titre dit <em>FrogLight — out</em>. L’application aura un nom à elle dès
-            la <Xref page="learn/06-identity">leçon 6</Xref>.
+            la <Xref page="learn/18-identity">leçon 18</Xref>.
         </p>
 
         <h2>Ce qui se passe</h2>
         <p>
             LilyFrame lit le HTML et le CSS, place chaque élément et dessine la page dans la fenêtre. Les fichiers
             viennent directement du dossier : il n’y a pas de serveur à lancer. Quand vous changez l’écran, compilez-le
-            à nouveau. La <Xref page="learn/02-change">leçon 2</Xref> montre comment laisser ce travail à un programme.
+            à nouveau. La <Xref page="learn/03-change">leçon 3</Xref> montre comment laisser ce travail à un programme.
         </p>
 
         <h2>Quand quelque chose cloche</h2>
