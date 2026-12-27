@@ -1,37 +1,41 @@
-/* Compiled before it ships: under the water of the weights, a bench with three things on it and one thread through them. */
-.compile{position:relative;overflow:hidden;display:grid;grid-template-columns:minmax(0,.82fr) minmax(0,1.18fr);gap:44px clamp(30px,5vw,96px);align-items:center;padding:clamp(84px,12vh,140px) var(--marge) clamp(90px,13vh,150px);background:linear-gradient(#050F13,#07161B 38%,#0D2B34);color:#EFF7F2}
+/* Compiled before it ships: under the water of the weights, a shelf, a sheet of code, a press, a file. One button leads through it. */
+.compile{position:relative;overflow:hidden;display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:44px clamp(30px,5vw,96px);align-items:center;padding:clamp(84px,12vh,140px) var(--marge) clamp(90px,13vh,150px);background:linear-gradient(#050F13,#0B2029 55%,#07161B);color:#EFF7F2}
 .compile h2{font-weight:500;font-size:clamp(34px,4vw,60px);line-height:1.04;letter-spacing:-.036em;text-wrap:balance}
-.compile ol{margin:30px 0 0;padding:0;list-style:none;display:grid;gap:16px;max-width:33em}.compile li b{font-weight:500}.compile ol li{color:#BBD5D2;font-size:18.5px;line-height:1.5}.compile ol li b{color:#EFF7F2}
+.compile ol{margin:30px 0 0;padding:0;list-style:none;display:grid;gap:16px;max-width:33em}.compile li{color:#A9C6C3;font-size:18.5px;line-height:1.5;text-wrap:pretty;transition:color .25s}.compile li b{font-weight:500}.compile li[aria-current]{color:#EFF7F2}
 .compile code{font:400 .86em/1 JB,monospace;color:#FFD27A}
+.compile .act{min-height:52px;min-width:188px;margin-top:28px;padding:0 24px;border-radius:14px;background:#F78BB6;color:#3B0B22;font-weight:500;font-size:18px}.compile .act:hover{background:#FFA3C6}.compile .act:focus-visible{outline:3px solid #FFCF5C;outline-offset:3px}
+.compile .note{margin-top:18px;max-width:34em;font-size:15.5px;line-height:1.5;color:#A9C6C3;text-wrap:pretty}.compile .aloud{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
-/* the bench */
-.compile .bench{position:relative;display:grid;grid-template-columns:1.22fr .8fr 1fr;align-items:end;gap:clamp(12px,2vw,30px);min-height:452px;padding-bottom:34px}
-.compile .bench::after{content:"";position:absolute;left:-4%;right:-4%;bottom:0;height:34px;border-radius:12px 12px 26px 26px;background:linear-gradient(#DDA061 0 9px,#B5743A 9px)}
-.compile .line{position:absolute;left:16%;right:14%;bottom:86px;height:4px;border-radius:2px;background:repeating-linear-gradient(90deg,#F3EAD0 0 8px,#BFAE86 8px 14px)}
-.compile .sheet{position:relative;transform:rotate(-3deg);transform-origin:50% 100%;border-radius:12px;background:#FBE7B5;color:#2B0918;padding:14px 16px 20px;box-shadow:0 18px 30px #0006}
-.compile .sheet span{display:block;margin-bottom:10px;font:500 13px/1 JB,monospace;color:#8A5A1E}.compile .sheet pre{margin:0;overflow:hidden;font:400 clamp(11px,.92vw,14px)/1.75 JB,monospace;white-space:pre}
-.compile pre{font-variant-ligatures:none}.compile pre i{font-style:normal}.compile pre .m{color:#A32D61}.compile pre .t{color:#2B0918}.compile pre .n{color:#1D5C66}.compile pre .c{color:#8A5A1E}
-.compile .press{position:relative;z-index:1}.compile .press svg{display:block;width:100%;max-width:190px;margin:0 auto -4px;overflow:visible}
-.compile .plate{transition:transform .5s cubic-bezier(.3,1.5,.5,1)}.compile .bench.open .plate{transform:translateY(40px)}
+/* the scene is drawn in hundredths of its width */
+.compile .scene{container-type:inline-size;position:relative;aspect-ratio:1/.705}.compile .scene>*{position:absolute}
+.compile .shelf{left:-2cqw;right:-2cqw;bottom:0;height:3.4cqw;border-radius:1.2cqw;background:linear-gradient(#2E8C97 0 24%,#17414A 24%)}
+.compile .sheet{left:1cqw;bottom:3.4cqw;width:36cqw;padding:1.7cqw 1.8cqw 2cqw;border-radius:1.2cqw;background:#FBE7B5;color:#2B0918;transform:rotate(-2deg);transform-origin:50% 100%}
+.compile .sheet span{display:block;margin-bottom:1.1cqw;font:500 max(12px,1.75cqw)/1 JB,monospace;color:#7A4B12}.compile .sheet pre{margin:0;overflow:hidden;font:400 max(11.5px,1.82cqw)/1.65 JB,monospace;font-variant-ligatures:none;white-space:pre}
+.compile pre i{font-style:normal}.compile pre .m{color:#A32D61}.compile pre .t{color:#2B0918}.compile pre .n{color:#1D5C66}.compile pre .c{color:#7A4B12}
+.compile .copy{opacity:0}
+.compile .press{left:42.5cqw;bottom:3.4cqw;width:22cqw}.compile .press svg{display:block;width:100%;overflow:visible}
+.compile .file{left:70cqw;bottom:3.4cqw;width:27cqw;height:19cqw}.compile .place{position:absolute;inset:0;border:2px dashed #2E8C97;border-bottom:0;border-radius:1.4cqw 1.4cqw 0 0;transition:opacity .2s .5s}
+.compile .box{position:absolute;inset:0;opacity:0;transform:translateX(-26cqw) scale(.25);transform-origin:50% 100%}.compile .front{position:absolute;inset:18% 0 0;border-radius:1cqw 1cqw .4cqw .4cqw;background:#3E98A3}.compile .lid{position:absolute;z-index:1;left:-2%;right:-2%;top:8%;height:21%;border-radius:1.1cqw;background:#8FD9DF;transform-origin:3% 100%}
+.compile .box b{position:absolute;left:0;right:0;bottom:13%;text-align:center;font:500 max(13px,2.5cqw)/1 JB,monospace;color:#07161B}.compile .seal{position:absolute;z-index:2;left:50%;top:14%;width:32%;transform:translateX(-50%)}.compile .seal svg{display:block;width:100%}
 
-/* the box one opens */
-.compile .box{position:relative;z-index:2}.compile .box button{position:relative;display:block;width:100%;aspect-ratio:1/.86;color:#07161B;cursor:pointer}
-.compile .front{position:absolute;inset:16% 0 0;border-radius:10px 10px 16px 16px;background:linear-gradient(#5CBBC4,#3E98A3)}.compile .lid{position:absolute;left:-3%;right:-3%;top:6%;height:22%;border-radius:12px;background:#8FD9DF;transform-origin:4% 100%;transition:transform .5s cubic-bezier(.3,1.4,.5,1)}
-.compile .name{position:absolute;left:0;right:0;bottom:15%;text-align:center;font:500 clamp(15px,1.5vw,21px)/1 JB,monospace}.compile .seal{position:absolute;left:50%;top:15%;width:34%;transform:translateX(-50%);transition:transform .4s,opacity .3s}.compile .seal svg{display:block;width:100%}
-.compile .say{position:absolute;left:50%;bottom:calc(100% + 6px);transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#CFE9E41F;color:#EFF7F2;font:500 16px/1.2 Fira,sans-serif;white-space:nowrap;transition:background-color .18s}.compile .box button:hover .say{background:#CFE9E433}
-.compile .box button:focus-visible{outline:3px solid #FFCF5C;outline-offset:6px;border-radius:14px}
-.compile .open .lid{transform:rotate(-13deg)}.compile .open .seal{opacity:0;transform:translateX(-50%) scale(.6)}
-.compile .inside{position:absolute;z-index:3;left:0;right:0;top:0;margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(14px,2vw,30px)}
-.compile .inside li{opacity:0;transform:translate(calc((3 - var(--i))*70%),230px) scale(.3);transition:transform .55s cubic-bezier(.3,1.2,.5,1) calc(var(--i)*55ms),opacity .25s calc(var(--i)*55ms)}
-.compile .inside svg{display:block;width:100%;max-width:132px;margin-bottom:10px}.compile .inside b{display:block;font-weight:500;font-size:18px;line-height:1.2}.compile .inside small{display:block;margin-top:2px;font-size:15px;line-height:1.35;color:#BBD5D2}
-.compile .open .inside li{opacity:1;transform:none}
-.compile .open .say{opacity:0}
+/* the page, pulled apart */
+.compile .bench{inset:0;transform:translateY(-17cqw);transition:transform .55s cubic-bezier(.4,0,.2,1)}.compile .bench>*{position:absolute}.compile .scene[data-at="2"] .bench{transform:none}
+.compile .apart{left:4%;top:0;width:92%;overflow:visible}.compile .glass{fill:#102B34;fill-opacity:.86;stroke:#CFE9E45C;stroke-width:1.5}.compile .apart text{font:500 17px Fira,sans-serif;fill:#EFF7F2}
+.compile .along{stroke:#CFE9E440;stroke-width:1.4;stroke-dasharray:4 5;fill:none;opacity:0}.compile .layer{opacity:0;transform:translate(calc((3 - var(--i))*150px),230px) scale(.2)}
+/* compile: the sheet goes under the plate, the plate comes down, the file comes out */
+.compile .plate,.compile .lid,.compile .seal,.compile .box,.compile .layer{transition:none}
+.compile .scene[data-at="1"] .copy{animation:lfb-under .62s cubic-bezier(.5,0,.3,1) both}.compile .scene[data-at="1"] .plate{animation:lfb-press 1s .34s ease-in-out both}
+.compile .scene:not([data-at="0"]) .place{opacity:0}.compile .scene:not([data-at="0"]) .box{opacity:1;transform:none}.compile .scene[data-at="1"] .box{transition:transform .5s 1s cubic-bezier(.3,1.25,.5,1),opacity .15s 1s}
+@keyframes lfb-under{0%{opacity:1;transform:rotate(-2deg)}70%{opacity:1;transform:translate(34.5cqw,-5cqw) scale(.36,.1)}100%{opacity:0;transform:translate(34.5cqw,-5cqw) scale(.36,.04)}}
+@keyframes lfb-press{0%,100%{transform:none}35%,60%{transform:translateY(66px)}}
+/* open: the lid lifts, and the four sheets come up, one after the other */
+.compile .scene[data-at="2"] .lid{transform:rotate(-14deg);transition:transform .45s cubic-bezier(.3,1.4,.5,1)}.compile .scene[data-at="2"] .seal{opacity:0;transition:opacity .2s}
+.compile .scene[data-at="2"] .layer{opacity:1;transform:none;transition:transform .6s cubic-bezier(.3,1.1,.4,1) calc(240ms + (3 - var(--i))*90ms),opacity .2s calc(240ms + (3 - var(--i))*90ms)}.compile .scene[data-at="2"] .along{opacity:1;transition:opacity .4s .8s}
 
-/* what it gives */
-.compile .proof{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,.82fr) minmax(0,1.18fr);gap:10px clamp(30px,5vw,96px);padding-top:34px;border-top:1px solid #CFE9E424}
-.compile h3{font-weight:500;font-size:clamp(20px,1.8vw,26px);line-height:1.2;letter-spacing:-.015em}.compile dl{margin:0;display:grid;gap:16px}.compile dt{font-size:17px;color:#BBD5D2}.compile dd{margin:6px 0 0;display:flex;align-items:center;gap:14px}
-.compile dd i{height:20px;border-radius:6px;width:calc(var(--long)*(100% - 170px));background:#4C6C74}.compile .ahead i{background:#4FB36B}.compile dd b{font-weight:500;font-size:19px;white-space:nowrap;font-variant-numeric:tabular-nums}
-.compile .proof p{grid-column:1;grid-row:2;font-size:15.5px;line-height:1.5;color:#A9C6C3;max-width:36em}.compile dl{grid-column:2;grid-row:1/3}
-@media(max-width:860px){.compile,.compile .proof{grid-template-columns:minmax(0,1fr)}.compile .proof p,.compile dl{grid-column:1;grid-row:auto}.compile .bench{min-height:0;padding-top:0;grid-template-columns:1.15fr .72fr .95fr;gap:10px}.compile .sheet{padding:10px 10px 14px}.compile .sheet pre{font-size:9px}.compile .sheet span{font-size:11px}.compile .say{left:auto;right:0;transform:none;font-size:15px}
-.compile .inside{position:static;grid-column:1/-1;grid-row:1;grid-template-columns:1fr 1fr;margin-bottom:26px;display:none}.compile .open .inside{display:grid}.compile .line{bottom:70px}}
-@media(prefers-reduced-motion:reduce){.compile :is(.lid,.seal,.plate,.inside li){transition:none}}
+@media(max-width:860px){.compile{grid-template-columns:minmax(0,1fr)}
+.compile .scene{aspect-ratio:auto;display:flex;flex-direction:column}.compile .bench{display:grid;grid-template-columns:1fr 1.15fr;align-items:end;column-gap:8cqw}.compile .scene .bench{position:relative;inset:auto;transform:none}.compile .bench>*{position:relative;left:auto;right:auto;bottom:auto}
+.compile .sheet{grid-column:1/-1;width:auto;padding:14px 16px 16px;margin-bottom:26px;transform:none;border-radius:12px}.compile .sheet span{font-size:13px;margin-bottom:8px}.compile .sheet pre{font-size:14px}.compile .copy{display:none}
+.compile .press{grid-column:1;width:auto;margin-inline:3cqw 0}.compile .file{grid-column:2;width:auto;height:38cqw;margin-right:3cqw}.compile .place,.compile .front{border-radius:12px 12px 0 0}.compile .lid{border-radius:10px}.compile .box b{font-size:19px}.compile .box{transform:translateX(-40cqw) scale(.25)}
+.compile .shelf{order:1;grid-column:1/-1;height:18px;border-radius:7px;margin-inline:-6px}
+.compile .scene .apart{order:2;position:relative;left:0;width:100%;margin-top:22px}.compile .apart text{font-size:28px}.compile .layer{transform:translateY(-60px) scale(.8)}}
+@media(prefers-reduced-motion:reduce){.compile *{animation:none!important;transition:none!important}}

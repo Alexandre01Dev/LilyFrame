@@ -1,0 +1,31 @@
+/* The applications that were tried. The lamp of the old computer is above: here one reads. */
+.cases{padding:clamp(40px,7vh,80px) var(--marge,var(--margin)) clamp(90px,13vh,140px);color:#EFF7F2}
+.cases h2{font-weight:500;font-size:clamp(36px,4vw,60px);line-height:1.04;letter-spacing:-.036em;text-wrap:balance}
+.cases h3{font-weight:500;font-size:clamp(24px,2.1vw,32px);line-height:1.15;letter-spacing:-.02em}
+.cases p,.cases dd,.cases li{text-wrap:pretty}
+.cases .case{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:clamp(28px,5vw,90px);align-items:center;margin-top:clamp(44px,6vh,68px)}.cases .case.turned{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);margin-top:clamp(56px,8vh,90px);padding-top:clamp(34px,5vh,52px);border-top:1px solid #CFE9E424}
+.cases .about>p{margin-top:14px;font-size:18.5px;line-height:1.5;color:#D5E6E2;max-width:31em}.cases .about>.small{font-size:15.5px;color:#A9C6C3}
+
+/* the editor: a drawing, with the four things one can ask of it */
+.cases .editor{display:grid;grid-template:42px minmax(0,1fr) auto/minmax(110px,24%) minmax(0,1fr);height:clamp(330px,29vw,430px);border-radius:12px;overflow:hidden;background:#12262C;font:400 clamp(12.5px,1.1vw,16px)/1.75 JB,monospace;font-variant-ligatures:none;color:#D5E6E2}
+.cases .head{grid-column:1/-1;display:flex;align-items:center;gap:7px;padding:0 14px;background:#0C1B20}.cases .head i{width:10px;height:10px;border-radius:50%;background:#3A565C}.cases .head span{margin-left:14px;font:500 14px/1 Fira,sans-serif;color:#EFF7F2}
+.cases .head em{display:inline-block;width:9px;height:9px;margin-left:8px;border-radius:50%;background:#F2B44E;opacity:0}.cases .editor:is([data-step="1"],[data-step="2"]) .head em{opacity:1}
+.cases .files{padding:14px 0;background:#0F2026;font-size:.92em;color:#A9C6C3}.cases .files p{padding:0 14px;white-space:nowrap;overflow:hidden}.cases .files .on{background:#1D3A41;color:#EFF7F2}
+.cases .code{padding:14px 18px;overflow:hidden;white-space:pre}.cases .code p{min-height:1.75em}.cases .code i{font-style:normal}.cases .code .k{color:#D9A8F0}.cases .code .f{color:#8FD9DF}.cases .code .s{color:#F2C879}
+.cases .added{display:none}.cases .added span{display:inline-block;overflow:hidden;vertical-align:bottom;border-right:2px solid #FFCF5C;animation:cases-write .7s steps(26) both}.cases .editor:not([data-step="0"]) .added{display:block}.cases .editor:not([data-step="1"]) .added span{animation:none;border-color:#0000}
+@keyframes cases-write{from{max-width:0}to{max-width:26ch}}
+.cases .shell{grid-column:2;height:0;overflow:hidden;background:#0A171B}.cases .editor:is([data-step="2"],[data-step="3"]) .shell{height:auto;padding:12px 18px 14px}.cases .shell b{font-weight:500;color:#8FE0A4}.cases .shell .answer{color:#8FE0A4}
+.cases .steps{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px}.cases .steps button{min-height:44px;padding:0 16px;border-radius:12px;background:#17414A;color:#EFF7F2;font-weight:500;font-size:16.5px;transition:background-color .16s}.cases .steps button:hover{background:#1F525D}.cases .steps button[aria-pressed=true]{background:#EFF7F2;color:#07161B}
+.cases .about>.done{min-height:1.5em;color:#EFF7F2}
+
+/* the figures of OBS: two columns, three lines; the longest bar is the largest memory */
+.cases table{width:100%;border-collapse:collapse;font-size:17.5px}.cases :is(th,td){padding:16px 0;text-align:left;font-weight:400;vertical-align:middle}.cases thead :is(th,td){padding:0 0 10px;font-weight:500}.cases tbody tr{border-top:1px solid #CFE9E424}
+.cases tbody th{width:27%;padding-right:18px;color:#BBD5D2}.cases td b{display:inline-block;font-weight:500;font-size:20px;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle}.cases td+td{padding-left:clamp(12px,2vw,30px)}.cases thead th+th{padding-left:clamp(12px,2vw,30px)}
+.cases .bar{display:block;height:16px;margin-bottom:8px;border-radius:5px;width:calc(var(--long)*100%);background:#5F8089}.cases .s1 .bar{background:#4FB36B}.cases .many{display:flex;gap:5px;margin-bottom:8px}.cases .many i{width:16px;height:16px;border-radius:4px;background:#5F8089}.cases .s1 .many i{background:#4FB36B}
+
+/* what each family asks, what is missing */
+.cases .terms{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:clamp(28px,5vw,90px);margin-top:clamp(64px,10vh,110px);padding-top:clamp(34px,5vh,52px);border-top:1px solid #CFE9E424}
+.cases dl{margin-top:20px}.cases dt{font-weight:500;font-size:18.5px}.cases dd{margin:2px 0 18px;color:#BBD5D2;font-size:17px;line-height:1.5}
+.cases #limits{scroll-margin-top:96px}.cases ul{margin:20px 0 0;padding:0;list-style:none}.cases li{padding:0 0 14px;margin-bottom:14px;border-bottom:1px solid #CFE9E424;font-size:17px;line-height:1.5;color:#D5E6E2}.cases li:last-child{border:0;margin:0}
+@media(max-width:900px){.cases :is(.case,.case.turned,.terms){grid-template-columns:minmax(0,1fr)}.cases .editor{height:330px;font-size:12px}.cases .files{font-size:11px}.cases .files p{padding:0 10px}.cases .code{padding:12px}.cases table{font-size:16px}.cases tbody th{width:30%}.cases td b{font-size:17px}.cases .many{gap:3px}.cases .many i{width:9px;height:13px;border-radius:3px}}
+@media(prefers-reduced-motion:reduce){.cases .added span{animation:none}.cases .steps button{transition:none}}

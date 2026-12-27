@@ -2,17 +2,18 @@
 // de l'adresse montrée à la page servie, et retour : un lien suivi dans une page change l'adresse comme sur le vrai site.
 import { LANGUE, mots } from './mots.js';
 
+/** Le site de Froglet est-il servi à la même adresse que celui-ci ? Sinon, ses pages sont sur le web comme les autres. */
+export const FROGLET = false;
 const RACINE = new URL('/', import.meta.url), LILY = new URL('../', import.meta.url).pathname;
 
 /** `hote` : son nom. `dossier` : où il est servi. `tu` : le dossier de sa première page, que ses adresses taisent. `dit` : ceux qu'elles disent. `perdue` : sa page pour une adresse sans page. `parle` : il attend sa langue dans l'adresse. */
 const SITES = [
   { hote: 'lilyframe.dev', dossier: LILY, tu: 'home', dit: /./, parle: true },
-  { hote: 'froglet.run', dossier: '/', tu: LANGUE, dit: /^([a-z]{2}(-\w+)?|shared|try)(\/|$)/, perdue: `/${LANGUE}/404.html` },
-];
-/** Les trois onglets du départ, qui sont aussi les favoris. Le dernier est devant. */
+  FROGLET && { hote: 'froglet.run', dossier: '/', tu: LANGUE, dit: /^([a-z]{2}(-\w+)?|shared|try)(\/|$)/, perdue: `/${LANGUE}/404.html` },
+].filter(Boolean);
+/** Les onglets du départ, qui sont aussi les favoris. Le dernier est devant. */
 export const DEPART = [
-  { url: 'https://froglet.run/', titre: 'Froglet' },
-  { url: 'https://froglet.run/book', titre: mots.livre },
+  ...(FROGLET ? [{ url: 'https://froglet.run/', titre: 'Froglet' }, { url: 'https://froglet.run/book', titre: mots.livre }] : [{ url: 'https://lilyframe.dev/scalpel', titre: 'Scalpel' }]),
   { url: 'https://lilyframe.dev/', titre: 'LilyFrame' },
 ];
 /** Où mènent les mots écrits dans la barre d'adresse : sur le web, après une question (outside.js). Un nom de la documentation va dans sa recherche. */

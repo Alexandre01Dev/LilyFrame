@@ -12,7 +12,7 @@ export const strings = {
   en: { room: 'Everyone', names: { lily: 'Lily', moss: 'Moss', mint: 'Mint', you: 'You' }, write: 'Write to everyone', send: 'Send', answer: 'Got it, in both windows.',
     talk: [['lily', 'Lily pad ordered.'], ['moss', 'How many slices?'], ['mint', 'With flies.'], ['lily', 'Without.'], ['moss', 'Where is it?'], ['mint', 'On its way.'], ['lily', 'It’s here!'], ['moss', 'There’s a slice missing.']] },
   fr: { room: 'Tout le monde', names: { lily: 'Lily', moss: 'Moss', mint: 'Mint', you: 'Vous' }, write: 'Écrire à tout le monde', send: 'Envoyer', answer: 'Bien reçu, dans les deux fenêtres.',
-    talk: [['lily', 'Nénuphar commandé.'], ['moss', 'En combien de parts ?'], ['mint', 'Avec des mouches.'], ['lily', 'Sans.'], ['moss', 'Il est où ?'], ['mint', 'En route.'], ['lily', 'Il est arrivé !'], ['moss', 'Il manque une part.']] },
+    talk: [['lily', 'Nénuphar prêt.'], ['moss', 'On coupe en 4 ?'], ['mint', 'Avec des mouches.'], ['lily', 'Sans.'], ['moss', 'Il est où ?'], ['mint', 'En route.'], ['lily', 'Il est arrivé !'], ['moss', 'Et ma part ?']] },
 }
 const face = who => `<svg viewBox="0 0 40 40" aria-hidden="true">${FACES[who]}</svg>`, safe = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`)
 

@@ -276,3 +276,4 @@ export function ask(verb, argument) {
 }
 
 export const choose = (name, value) => { settings[name] = value; };
+export const chosen = (name) => settings[name];

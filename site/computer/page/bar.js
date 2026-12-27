@@ -49,6 +49,7 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
       link('pilot', say('Essayer le prototype agentique', 'Try the agent prototype'), visit('browser') + '#pilot'),
     ]),
     group('Scalpel', [
+      link('try', say('Essayer Scalpel ici', 'Try Scalpel here'), `../../scalpel/?lang=${lang}`),
       link('scalpel', say('Repérer une fuite de mémoire', 'Find a memory leak')),
       link('measure', say('Mesurer un processus', 'Measure a process'), guide('scalpel')),
     ]),
@@ -59,7 +60,7 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
   top.innerHTML = `<a class="logo" href="${visit()}">${LOGO}Unbound<span class="version-badge" title="${t.stageNote}"><b>0.3.17</b>${t.stage}</span></a>
 <button class="menu" type="button" aria-expanded="false" aria-controls="menu">${t.menu}</button>
 <div class="panel" id="menu"><nav aria-label="Unbound">${tools.join('')}</nav>
-<a class="return-home" href="${start}" aria-label="${t.home}"><span aria-hidden="true">←</span> LilyFrame</a><label class="language"><span>${t.language}</span><select>${Object.entries(LANGUAGES).map(([key, name]) => `<option value="${key}" lang="${key}"${key === lang ? ' selected' : ''}>${name}</option>`).join('')}</select></label></div>`
+<a class="return-home" href="${start}" aria-label="${t.home}">LilyFrame</a><label class="language"><span>${t.language}</span><select>${Object.entries(LANGUAGES).map(([key, name]) => `<option value="${key}" lang="${key}"${key === lang ? ' selected' : ''}>${name}</option>`).join('')}</select></label></div>`
   top.querySelector('select').addEventListener('change', (e) => { const to = new URL(location.href); to.searchParams.set('lang', e.target.value); location.href = to.href })
   // The same disclosures work with a mouse, touch and the keyboard.
   const compact = matchMedia('(max-width:1160px)')
