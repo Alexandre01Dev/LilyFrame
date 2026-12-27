@@ -6,7 +6,7 @@ export const CHAT = {
   froglet: { memory: 28.8, disk: 26.4, processes: 1 }, unbound: { memory: 33.3, disk: 76.6, processes: 1 },
   electron: { memory: 94.1, disk: 300.7, processes: 4 }, tauri: { memory: 66.3, disk: 3.2, processes: 4 }, cef: { memory: 150.9, disk: 271.9, processes: 6 },
 }
-/** A page shows what LilyFrame wins, against the opponent that was chosen. */
+/** What LilyFrame wins, against the opponent that was chosen. Tauri is smaller on disk, and everyone knows it: its figure is shown, with our answer as large beside it. */
 export const wins = (key, ours, rival) => CHAT[ours][key] < CHAT[rival][key]
 /** The same small counter as a web page: every file served, gzip level 9, headers left out. 27 December 2026, Vue and React the day before. In bytes. */
 export const WEB = { lily: 12700, vue: 23009, svelte: 23765, react: 69419 }

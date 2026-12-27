@@ -7,14 +7,14 @@ const WORDS = {
   en: {
     title: 'One engine, on every system.', lead: 'LilyFrame brings its own: the same code lays out your page on Windows, macOS, Linux, Android and iOS.',
     chat: ['Ready?', 'Yes!', '8\u00a0pm'], own: 'its own engine', plank: 'LilyFrame’s engine', colon: ': ',
-    by: { electron: ['Electron', 'its own Chromium', 'With Electron, the page is drawn by Chromium on Windows, macOS and Linux.'], cef: ['CEF\u00a0127', 'its own Chromium', 'With CEF\u00a0127, the page is drawn by Chromium on Windows, macOS and Linux.'], tauri: ['Tauri', 'the web view of the system', 'By default, Tauri uses the web view of each system: WebView2, WebKit, or Android’s WebView.'] },
+    by: { electron: ['Electron', 'its own Chromium', 'With Electron, the page is drawn by Chromium on Windows, macOS and Linux.'], cef: ['CEF\u00a0127', 'its own Chromium', 'With CEF\u00a0127, the page is drawn by Chromium on Windows, macOS and Linux.'], tauri: ['Tauri', 'the web view of the system', 'Tauri borrows the web engine of each system. Ours is the same everywhere.'] },
     tests: [[`A simple page has ${part(SAME, 'en')} identical pixels on Android and on Windows.`, `Android emulator, 1\u00a0December\u00a02026.`],
       [`Out of ${count(BOXES.pages, 'en')} CSS test pages, ${part(BOXES.near, 'en')} are laid out as in Chromium\u00a0152.`, 'Every box within half a pixel. Our own measure of positions, macOS, 24\u00a0December\u00a02026.']],
   },
   fr: {
     title: 'Un seul moteur, sur chaque système.', lead: 'LilyFrame apporte le sien\u00a0: c’est le même code qui place votre page sous Windows, macOS, Linux, Android et iOS.',
     chat: ['Prêt\u00a0?', 'Oui\u00a0!', '20\u00a0h'], own: 'son propre moteur', plank: 'Le moteur de LilyFrame', colon: '\u00a0: ',
-    by: { electron: ['Electron', 'son Chromium', 'Avec Electron, la page est dessinée par Chromium sous Windows, macOS et Linux.'], cef: ['CEF\u00a0127', 'son Chromium', 'Avec CEF\u00a0127, la page est dessinée par Chromium sous Windows, macOS et Linux.'], tauri: ['Tauri', 'la vue web du système', 'Par défaut, Tauri se sert de la vue web de chaque système\u00a0: WebView2, WebKit, ou la WebView d’Android.'] },
+    by: { electron: ['Electron', 'son Chromium', 'Avec Electron, la page est dessinée par Chromium sous Windows, macOS et Linux.'], cef: ['CEF\u00a0127', 'son Chromium', 'Avec CEF\u00a0127, la page est dessinée par Chromium sous Windows, macOS et Linux.'], tauri: ['Tauri', 'la vue web du système', 'Tauri emprunte le moteur web de chaque système. Le nôtre est le même partout.'] },
     tests: [[`Une page simple a ${part(SAME, 'fr')} de pixels identiques sur Android et sous Windows.`, `Émulateur Android, 1ᵉʳ\u00a0décembre\u00a02026.`],
       [`Sur ${count(BOXES.pages, 'fr')} pages de test CSS, ${part(BOXES.near, 'fr')} sont placées comme dans Chromium\u00a0152.`, 'Toutes les boîtes à moins d’un demi-pixel. Notre mesure des positions, macOS, 24\u00a0décembre\u00a02026.']],
   },

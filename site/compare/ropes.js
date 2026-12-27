@@ -1,9 +1,9 @@
 // The ropes: what LilyFrame takes less of, tied to a post on each side. The paper sign says how much, and slides to our side as the gap grows.
 import { CHAT, NAMES, amount, gap as less, wins } from './data.js'
 const WORDS = {
-  en: { title: 'The same app, with less memory.', lead: 'The same small chat on both sides. On each rope, the sign says what LilyFrame saves you.', rows: { memory: 'Memory', disk: 'On disk', processes: 'Processes' }, less: 'less', one: ['Just one', 'process'], same: 'the same',
+  en: { title: 'The same app, with less memory.', lead: 'The same small chat on both sides. On each rope, the sign says what LilyFrame saves you.', rows: { memory: 'Memory', disk: 'On disk', processes: 'Processes' }, less: 'less', one: ['Just one', 'process'], boxed: ['engine included', 'engine not included'], answer: ['Engine included', 'the same everywhere'], same: 'the same',
     note: '27\u00a0December\u00a02026, M1\u00a0Pro Mac, macOS\u00a027, window open, ten seconds at rest, five runs.', v8: 'LilyFrame Unbound with V8.', by: { electron: 'Electron\u00a044.', tauri: 'Tauri\u00a02.12, with the WebKit processes that macOS starts for it.', cef: 'CEF\u00a0127, of 2024.' }, wins: (n, l) => `LilyFrame against ${n}: ${l.join(', ')}.` },
-  fr: { title: 'La même app, avec moins de mémoire.', lead: 'Le même petit chat des deux côtés. Sur chaque corde, la pancarte dit ce que LilyFrame vous fait gagner.', rows: { memory: 'Mémoire', disk: 'Sur le disque', processes: 'Processus' }, less: 'de moins', one: ['Un seul', 'processus'], same: 'autant',
+  fr: { title: 'La même app, avec moins de mémoire.', lead: 'Le même petit chat des deux côtés. Sur chaque corde, la pancarte dit ce que LilyFrame vous fait gagner.', rows: { memory: 'Mémoire', disk: 'Sur le disque', processes: 'Processus' }, less: 'de moins', one: ['Un seul', 'processus'], boxed: ['moteur compris', 'moteur non compris'], answer: ['Moteur compris', 'le même partout'], same: 'autant',
     note: '27\u00a0décembre\u00a02026, Mac M1\u00a0Pro, macOS\u00a027, fenêtre ouverte, dix secondes au repos, cinq essais.', v8: 'LilyFrame Unbound avec V8.', by: { electron: 'Electron\u00a044.', tauri: 'Tauri\u00a02.12, avec les processus de WebKit que macOS lance pour lui.', cef: 'CEF\u00a0127, de 2024.' }, wins: (n, l) => `LilyFrame face à ${n}\u00a0: ${l.join(', ')}.` },
 }
 const KEYS = Object.keys(WORDS.en.rows), FAR = Math.log2(26)
@@ -18,10 +18,10 @@ const rows = KEYS.map(k => { const e = list.querySelector(`[data-k=${k}]`), [, o
 const aim = () => {
   const a = CHAT[chosen.ours], b = CHAT[chosen.rival]
   for (const r of rows) {
-    const u = a[r.k], v = b[r.k], won = wins(r.k, chosen.ours, chosen.rival); r.e.hidden = !won; r.from = { x: r.x, loose: r.loose }; r.to = won ? { x: Math.log2(u / v) / FAR, loose: 0 } : { x: 0, loose: 1 }
-    if (!won) continue
-    r.ours.textContent = amount(r.k, u, lang); r.theirs.textContent = amount(r.k, v, lang);
-    [r.gap.textContent, r.under.textContent] = r.k === 'processes' && u === 1 ? t.one : [less(r.k, u, v, lang), t.less]
+    const u = a[r.k], v = b[r.k], won = wins(r.k, chosen.ours, chosen.rival), answered = !won && r.k === 'disk', both = [u, v].map((n, i) => amount(r.k, n, lang) + (answered ? `<small>${t.boxed[i]}</small>` : ''))
+    r.e.hidden = !won && !answered; r.from = { x: r.x, loose: r.loose }; r.to = won ? { x: Math.log2(u / v) / FAR, loose: 0 } : { x: 0, loose: answered ? 0 : 1 }; if (r.e.hidden) continue
+    [r.ours.innerHTML, r.theirs.innerHTML] = both; r.sign.classList.toggle('even', answered);
+    [r.gap.textContent, r.under.textContent] = answered ? t.answer : r.k === 'processes' && u === 1 ? t.one : [less(r.k, u, v, lang), t.less]
   }
   list.style.setProperty('--ropes', rows.filter(r => !r.e.hidden).length)
   $('.measured').textContent = [t.note, chosen.ours === 'unbound' && t.v8, t.by[chosen.rival]].filter(Boolean).join(' ')
